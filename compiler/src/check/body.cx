@@ -25830,7 +25830,7 @@ fn operator_call(
     }
     let code = ops_lookup_spec(op, is_unary);
     if (code == 0) {
-        discard declare::ops_method(cx, left_id, "Eq".bytes(), "eq".bytes(), 0, 0);
+        discard declare::ops_method(cx, left_id, "Add".bytes(), "add".bytes(), 0, 0);
         let st0 = declare::ops_status(cx);
         if (st0 == 0) {
             return false;

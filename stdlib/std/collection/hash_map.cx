@@ -39,6 +39,8 @@ import std::memory::AllocError;
 import std::memory::AllocRef;
 import std::ops;
 import std::slice;
+import std::string::view::StringView;
+import std::string::view::Text;
 
 type SlotPtr<K, V> = KeyValue<K, V>*;
 type BytePtr = u8*;
@@ -461,6 +463,35 @@ fn Map.find(self: &Self, h: u64, key: &K): usize? {
     return null;
 }
 
+/// The slot holding a `Text` key equal to borrowed `key` (hash `h`), or `null`.
+/// Caller contract: `K`'s `Hash` feeds the same bytes as `StringView.hash` (as `String` does).
+fn Map<K: Text, V>.find_str(self: &Self, h: u64, key: StringView): usize? {
+    if (self.room == 0) {
+        return null;
+    }
+    let gmask = self.room / GROUP - 1;
+    var g = ((h >> 7) as usize) & gmask;
+    var stride: usize = 0;
+    while (true) {
+        let word = load_group(self.ctrl, g);
+        var bits = match_tag(word, h & 0x7f);
+        while (bits != 0) {
+            let i = lowest(g, bits);
+            let cur = self.slot(i).key.view();
+            if (cur.eq(&key)) {
+                return i;
+            }
+            bits = bits & (bits - 1);
+        }
+        if (match_empty(word) != 0) {
+            return null;
+        }
+        stride = stride + 1;
+        g = (g + stride) & gmask;
+    }
+    return null;
+}
+
 /// The first `EMPTY` or `DELETED` slot on `h`'s probe run (room > count + tombs).
 fn Map.free_slot(self: &Self, h: u64): usize {
     return free_in(self.ctrl, self.room, h);
@@ -741,6 +772,67 @@ pub fn Map.get_entry(self: &Self, key: &K): &KeyValue<K, V>? from self {
 /// `remove_entry`).
 pub fn Map.remove_entry(self: &mut Self, key: &K): KeyValue<K, V>? {
     if let i = self.find(self.hash_of(key), key) {
+        return self.take_slot(i);
+    }
+    return null;
+}
+
+/// Zero-allocation lookup by borrowed `Text` key (literal, `StringView`, or `&String`).
+/// `K`'s `Hash` must match `StringView.hash` (true for `std::string::String`).
+pub fn Map<K: Text, V>.get_str<ref Q: Text>(self: &Self, key: Q): &V? from self {
+    let sv = key.view();
+    let h = hash::hash_one<StringView>(self.k0, self.k1, &sv);
+    if let i = self.find_str(h, sv) {
+        return &self.slot(i).value;
+    }
+    return null;
+}
+
+/// Zero-allocation mutable lookup by borrowed `Text` key (literal, `StringView`, or `&String`).
+/// `K`'s `Hash` must match `StringView.hash` (true for `std::string::String`).
+pub fn Map<K: Text, V>.get_mut_str<ref Q: Text>(self: &mut Self, key: Q): &mut V? from self {
+    let sv = key.view();
+    let h = hash::hash_one<StringView>(self.k0, self.k1, &sv);
+    if let i = self.find_str(h, sv) {
+        return &mut self.slot_mut(i).value;
+    }
+    return null;
+}
+
+/// True when the map holds a key matching borrowed `Text` `key`.
+/// `K`'s `Hash` must match `StringView.hash` (true for `std::string::String`).
+pub fn Map<K: Text, V>.contains_str<ref Q: Text>(self: &Self, key: Q): bool {
+    let sv = key.view();
+    let h = hash::hash_one<StringView>(self.k0, self.k1, &sv);
+    return self.find_str(h, sv) != null;
+}
+
+/// Returns the stored entry matching borrowed `Text` `key`, or `null`.
+/// `K`'s `Hash` must match `StringView.hash` (true for `std::string::String`).
+pub fn Map<K: Text, V>.get_entry_str<ref Q: Text>(self: &Self, key: Q): &KeyValue<K, V>? from self {
+    let sv = key.view();
+    let h = hash::hash_one<StringView>(self.k0, self.k1, &sv);
+    if let i = self.find_str(h, sv) {
+        return self.slot(i);
+    }
+    return null;
+}
+
+/// Removes the entry matching borrowed `Text` `key`, returning its value or `null`.
+/// `K`'s `Hash` must match `StringView.hash` (true for `std::string::String`).
+pub fn Map<K: Text, V>.remove_str<ref Q: Text>(self: &mut Self, key: Q): V? {
+    if let entry = self.remove_entry_str<Q>(move key) {
+        return move entry.value;
+    }
+    return null;
+}
+
+/// Removes the entry matching borrowed `Text` `key`, returning its key and value or `null`.
+/// `K`'s `Hash` must match `StringView.hash` (true for `std::string::String`).
+pub fn Map<K: Text, V>.remove_entry_str<ref Q: Text>(self: &mut Self, key: Q): KeyValue<K, V>? {
+    let sv = key.view();
+    let h = hash::hash_one<StringView>(self.k0, self.k1, &sv);
+    if let i = self.find_str(h, sv) {
         return self.take_slot(i);
     }
     return null;

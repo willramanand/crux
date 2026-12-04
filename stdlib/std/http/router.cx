@@ -377,12 +377,6 @@ pub fn RouteTemplate.has_param(self: &Self, name: StringView): bool {
     return false;
 }
 
-fn hash_segment(sv: StringView): u64 {
-    var st = SipHash13.new();
-    st.write(sv.bytes());
-    return st.finish();
-}
-
 fn hash_static_tmpl(segments: Slice<Segment>): u64 {
     var st = SipHash13.new();
     if (segments.is_empty()) {
@@ -697,7 +691,7 @@ struct RouteEntry {
 pub struct App impl unsafe Share, unsafe Transfer {
     routes: ArrayList<RouteEntry>;
     static_routes: Map<u64, ArrayList<usize>>;
-    prefix_routes: Map<u64, ArrayList<usize>>;
+    prefix_routes: Map<String, ArrayList<usize>>;
     param_head_routes: ArrayList<usize>;
     wildcard_routes: ArrayList<usize>;
     middlewares: ArrayList<PolicyFn>;
@@ -712,7 +706,7 @@ pub fn App.new(): Self {
     return App {
         routes: ArrayList<RouteEntry>.new(),
         static_routes: Map<u64, ArrayList<usize>>.new(),
-        prefix_routes: Map<u64, ArrayList<usize>>.new(),
+        prefix_routes: Map<String, ArrayList<usize>>.new(),
         param_head_routes: ArrayList<usize>.new(),
         wildcard_routes: ArrayList<usize>.new(),
         middlewares: ArrayList<PolicyFn>.new(),
@@ -795,6 +789,20 @@ fn App.check_route(self: &Self, method: Method, pattern: StringView, meta: &Rout
     return ok();
 }
 
+fn insert_prefix_route(
+    map: &mut Map<String, ArrayList<usize>>,
+    key: StringView,
+    route_idx: usize
+) {
+    if let bucket = map.get_mut_str(key) {
+        bucket.push(route_idx);
+        return;
+    }
+    var list = ArrayList<usize>.new();
+    list.push(route_idx);
+    discard map.insert(String.from(key), move list);
+}
+
 fn insert_indexed_route(
     map: &mut Map<u64, ArrayList<usize>>,
     key: u64,
@@ -850,9 +858,9 @@ pub fn App.route_with_meta<F: Fn(&mut RequestContext): Response + Share + Transf
             route_idx
         );
     } else if (!tmpl.segments.is_empty() && !tmpl.segments[0].is_param) {
-        insert_indexed_route(
+        insert_prefix_route(
             &mut self.prefix_routes,
-            hash_segment(tmpl.segments[0].text.view()),
+            tmpl.segments[0].text.view(),
             route_idx
         );
     } else if (!tmpl.segments.is_empty() && tmpl.segments[0].is_wildcard) {
@@ -1075,8 +1083,7 @@ pub fn App.dispatch_ctx(self: &Self, ctx: &mut RequestContext): Response {
         );
     }
     if (!segs.is_empty()) {
-        let prefix_key = hash_segment(segs[0].view());
-        if let bucket = self.prefix_routes.get(&prefix_key) {
+        if let bucket = self.prefix_routes.get_str(segs[0].view()) {
             self.probe_bucket(
                 (*bucket).as_slice(),
                 segs.as_slice(),
@@ -1629,7 +1636,14 @@ pub fn App.serve_one_tls(self: &Self, listener: &TcpListener, tls_ctx: &ServerCo
     return ok();
 }
 
-type ConnTask = (AtomicShared<App>, AtomicShared<ServerContext>?, TcpStream, String, ShutdownToken, ConnSlotGuard);
+struct ConnTask {
+    app: AtomicShared<App>;
+    tls_ctx: AtomicShared<ServerContext>?;
+    stream: TcpStream;
+    peer_txt: String;
+    token: ShutdownToken;
+    slot: ConnSlotGuard;
+}
 
 struct ConnWorkerQueue {
     pending: ArrayList<ConnTask?>;
@@ -1675,7 +1689,14 @@ fn conn_worker_loop(shared: AtomicShared<ConnWorkerPoolShared>): i32 {
             }
         }
         if let task = move task_opt {
-            let (app_c, tls_opt, raw_s, peer_txt, tok_c, _held) = move task;
+            let ConnTask {
+                app: app_c,
+                tls_ctx: tls_opt,
+                stream: raw_s,
+                peer_txt,
+                token: tok_c,
+                slot: _held,
+            } = move task;
             var tcp_s = move raw_s;
             if let tls_c = move tls_opt {
                 match tls_c.get().accept(move tcp_s) {
@@ -1792,14 +1813,14 @@ fn serve_accept_loop(
                     enqueue_conn_task(
                         &pool_shared,
                         &mut handles,
-                        (
-                            (*app).clone(),
-                            move req_tls,
-                            move conn_stream,
-                            peer.to_string(),
-                            (*shutdown).clone(),
-                            move slot
-                        )
+                        ConnTask {
+                            app: (*app).clone(),
+                            tls_ctx: move req_tls,
+                            stream: move conn_stream,
+                            peer_txt: peer.to_string(),
+                            token: (*shutdown).clone(),
+                            slot: move slot,
+                        }
                     );
                 } else if (is_plain) {
                     var busy = Response.problem(

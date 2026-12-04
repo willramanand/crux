@@ -16,6 +16,8 @@ import std::memory::AllocError;
 import std::memory::AllocRef;
 import std::memory::Layout;
 import std::ops;
+import std::string::view::StringView;
+import std::string::view::Text;
 
 type BytePtr = u8*;
 type ElementPtr<T> = T*;
@@ -783,6 +785,85 @@ pub fn FrozenMap.get_key_value(self: &Self, key: &K): (&K, &V)? from self {
     return null;
 }
 
+fn FrozenMap<K: Text, V>.find_index_str(self: &Self, key: StringView): usize? {
+    if (self.mode == MODE_EMPTY || self.count == 0) {
+        return null;
+    }
+    unsafe {
+        if (self.mode == MODE_LINEAR) {
+            var i: usize = 0;
+            while (i < self.count) {
+                let cur = (&*self.key_buf.add(i).cast_const()).view();
+                if (cur.eq(&key)) {
+                    return i;
+                }
+                i += 1;
+            }
+            return null;
+        }
+        let h = hash::hash_one<StringView>(self.k0, self.k1, &key);
+        if (self.mode == MODE_MPH) {
+            let bucket = (splitmix64(h ^ 0x243f6a8885a308d3) as usize) % self.num_buckets;
+            let p = self.pilots.add(bucket).read() as usize;
+            let slot = (pilot_mix(h, p) as usize) % self.slot_cap;
+            let entry = self.slots.add(slot).read();
+            if (entry == 0) {
+                return null;
+            }
+            let idx = entry - 1;
+            let cur = (&*self.key_buf.add(idx).cast_const()).view();
+            if (cur.eq(&key)) {
+                return idx;
+            }
+            return null;
+        }
+        // MODE_FALLBACK: linear probing over power-of-two table.
+        let mask = self.slot_cap - 1;
+        var slot = (h as usize) & mask;
+        while (true) {
+            let entry = self.slots.add(slot).read();
+            if (entry == 0) {
+                return null;
+            }
+            let idx = entry - 1;
+            let cur = (&*self.key_buf.add(idx).cast_const()).view();
+            if (cur.eq(&key)) {
+                return idx;
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+    return null;
+}
+
+/// True when a stored key matches borrowed `Text` `key` (`K`'s `Hash` must match `StringView.hash`).
+pub fn FrozenMap<K: Text, V>.contains_str<ref Q: Text>(self: &Self, key: Q): bool {
+    return self.find_index_str(key.view()) != null;
+}
+
+/// Returns a reference to the value matching borrowed `Text` `key`, or `null` when absent.
+pub fn FrozenMap<K: Text, V>.get_str<ref Q: Text>(self: &Self, key: Q): &V? from self {
+    if let i = self.find_index_str(key.view()) {
+        unsafe {
+            return &*self.val_buf.add(i).cast_const();
+        }
+    }
+    return null;
+}
+
+/// Returns references to `(stored_key, value)` matching borrowed `Text` `key`, or `null`.
+pub fn FrozenMap<K: Text, V>.get_key_value_str<ref Q: Text>(self: &Self, key: Q): (&K, &V)? from self {
+    if let i = self.find_index_str(key.view()) {
+        unsafe {
+            return (
+                &*self.key_buf.add(i).cast_const(),
+                &*self.val_buf.add(i).cast_const()
+            );
+        }
+    }
+    return null;
+}
+
 fn borrow_kv_idx<K: hash::Hash + ops::Eq, V>(map: &FrozenMap<K, V>, i: usize): (&K, &V) from map {
     unsafe {
         return (
@@ -958,6 +1039,19 @@ pub fn FrozenSet.contains(self: &Self, value: &K): bool {
 /// Returns a reference to the stored element equal to `value`, or `null` when absent.
 pub fn FrozenSet.get(self: &Self, value: &K): &K? from self {
     if let kv = self.map.get_key_value(value) {
+        return kv.0;
+    }
+    return null;
+}
+
+/// True when borrowed `Text` `value` matches an element in the set (`K`'s `Hash` must match `StringView.hash`).
+pub fn FrozenSet<K: Text>.contains_str<ref Q: Text>(self: &Self, value: Q): bool {
+    return self.map.contains_str(value.view());
+}
+
+/// Returns a reference to the stored element matching borrowed `Text` `value`, or `null`.
+pub fn FrozenSet<K: Text>.get_str<ref Q: Text>(self: &Self, value: Q): &K? from self {
+    if let kv = self.map.get_key_value_str(value.view()) {
         return kv.0;
     }
     return null;

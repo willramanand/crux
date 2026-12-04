@@ -7,10 +7,11 @@
 /// `hash_one(k0, k1, &v)` is `BuildHasher::hash_one`. Differences: `Hash.hash` takes the
 /// concrete `&mut SipHash13` (Crux has no generic interface methods yet, so no
 /// `fn hash<H: Hasher>`); integers feed their little-endian bytes (Rust: native-endian, the same
-/// bytes on every Crux target); text / byte views have no `Hash` conformance yet (std cannot
-/// conform `StringView` / `Slice<u8>`), so feed them with `write_str` / `write`.
+/// bytes on every Crux target); `StringView` conforms to `Hash` (`write_str`), while raw byte
+/// views (`Slice<u8>`) feed `write`.
 module std::hash;
 
+import std::string::view as sv;
 import std::string::view::Text;
 
 /// A value that feeds its identity into a hasher: equal values (`ops::Eq`) must feed equal
@@ -218,10 +219,17 @@ pub fn SipHash13.write_str<ref T: Text>(self: &mut Self, text: T) {
 ///     return 0;
 /// }
 /// ```
-pub fn hash_one<T: Hash>(k0: u64, k1: u64, value: &T): u64 {
+pub fn hash_one<ref T: Hash>(k0: u64, k1: u64, value: &T): u64 {
     var state = SipHash13.with_keys(k0, k1);
     value.hash(&mut state);
     return state.finish();
+}
+
+sv::StringView impl Hash;
+
+/// Feeds borrowed UTF-8 text via `write_str`, matching `std::string::String.hash`.
+pub fn sv::StringView.hash(self: &sv::StringView, state: &mut SipHash13) {
+    state.write_str(*self);
 }
 
 u8 impl Hash;

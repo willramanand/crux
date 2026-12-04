@@ -15,10 +15,13 @@ import std::memory::AllocRef;
 import std::collection;
 import std::collection::ArrayList;
 import std::fmt;
+import std::hash::Hash;
+import std::hash::SipHash13;
 import std::iter;
 import std::ops::Eq;
 import std::slice;
 import std::string::StringView;
+import std::string::view as sv;
 import std::string::view::Text;
 
 import std::string::float as float;
@@ -28,7 +31,7 @@ import std::string::utf8;
 import std::string::utf8::Utf8Error;
 
 /// Owned, growable, always well-formed UTF-8 text. Invariant: `bytes` holds well-formed UTF-8.
-pub struct String impl Eq, Eq<StringView>, fmt::Describe, Text {
+pub struct String impl Eq, Eq<StringView>, Hash, fmt::Describe, Text {
     bytes: ArrayList<u8>;
 }
 
@@ -255,6 +258,18 @@ pub fn String.Eq<String>.eq(self: &Self, other: &Self): bool {
 /// `s == view`: byte equality with a view or literal (`s == "text"`).
 pub fn String.Eq<StringView>.eq(self: &Self, other: &StringView): bool {
     return slice::eq<u8>(self.bytes.as_slice(), other.bytes());
+}
+
+sv::StringView impl Eq<String>;
+
+/// `view == s`: byte equality between a view or literal and a `String` (`"text" == s`).
+pub fn sv::StringView.Eq<String>.eq(self: &sv::StringView, other: &String): bool {
+    return slice::eq<u8>(self.bytes(), other.bytes.as_slice());
+}
+
+/// Feeds UTF-8 bytes via `SipHash13.write_str`, matching `StringView.hash`.
+pub fn String.hash(self: &Self, state: &mut SipHash13) {
+    state.write_str(self.view());
 }
 
 // Stops the program when a growing operation's `try_` twin failed (D830).

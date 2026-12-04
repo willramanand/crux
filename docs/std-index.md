@@ -14,14 +14,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::atomic` (7 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
 - `std::collection` (63 items, `stdlib/std/collection.cx`)
-- `std::collection::array_list` (62 items, `stdlib/std/collection/array_list.cx`)
+- `std::collection::array_list` (63 items, `stdlib/std/collection/array_list.cx`)
 - `std::collection::binary_heap` (29 items, `stdlib/std/collection/binary_heap.cx`)
 - `std::collection::bit_set` (39 items, `stdlib/std/collection/bit_set.cx`)
 - `std::collection::deque` (52 items, `stdlib/std/collection/deque.cx`)
 - `std::collection::fixed_bit_set` (29 items, `stdlib/std/collection/fixed_bit_set.cx`)
-- `std::collection::frozen` (52 items, `stdlib/std/collection/frozen.cx`)
-- `std::collection::hash_map` (63 items, `stdlib/std/collection/hash_map.cx`)
-- `std::collection::hash_set` (47 items, `stdlib/std/collection/hash_set.cx`)
+- `std::collection::frozen` (57 items, `stdlib/std/collection/frozen.cx`)
+- `std::collection::hash_map` (69 items, `stdlib/std/collection/hash_map.cx`)
+- `std::collection::hash_set` (50 items, `stdlib/std/collection/hash_set.cx`)
 - `std::collection::inline_list` (30 items, `stdlib/std/collection/inline_list.cx`)
 - `std::collection::ordered_map` (48 items, `stdlib/std/collection/ordered_map.cx`)
 - `std::collection::ordered_set` (47 items, `stdlib/std/collection/ordered_set.cx`)
@@ -55,7 +55,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::fs` (35 items, `stdlib/std/fs.cx`)
 - `std::fs::debounce` (6 items, `stdlib/std/fs/debounce.cx`)
 - `std::fs::watch` (13 items, `stdlib/std/fs/watch.cx`)
-- `std::hash` (26 items, `stdlib/std/hash.cx`)
+- `std::hash` (27 items, `stdlib/std/hash.cx`)
 - `std::hint` (1 items, `stdlib/std/hint.cx`)
 - `std::http` (25 items, `stdlib/std/http.cx`)
 - `std::http::controller` (45 items, `stdlib/std/http/controller.cx`)
@@ -98,7 +98,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::net::tcp` (35 items, `stdlib/std/net/tcp.cx`)
 - `std::net::tls` (52 items, `stdlib/std/net/tls.cx`)
 - `std::net::udp` (23 items, `stdlib/std/net/udp.cx`)
-- `std::ops` (35 items, `stdlib/std/ops.cx`)
+- `std::ops` (36 items, `stdlib/std/ops.cx`)
 - `std::option` (10 items, `stdlib/std/option.cx`)
 - `std::os` (6 items, `stdlib/std/os.cx`)
 - `std::os::signal` (10 items, `stdlib/std/os/signal.cx`)
@@ -132,7 +132,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sql::sqlite` (21 items, `stdlib/std/sql/sqlite.cx`)
 - `std::sql::table` (61 items, `stdlib/std/sql/table.cx`)
 - `std::sql::value` (61 items, `stdlib/std/sql/value.cx`)
-- `std::string` (49 items, `stdlib/std/string.cx`)
+- `std::string` (51 items, `stdlib/std/string.cx`)
 - `std::string::ascii` (14 items, `stdlib/std/string/ascii.cx`)
 - `std::string::float` (10 items, `stdlib/std/string/float.cx`)
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
@@ -316,6 +316,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ArrayList.try_resize_zeroed` | fn | `pub fn ArrayList<T: Plain>.try_resize_zeroed(self: &mut Self, n: usize) fails AllocError` | Sets the length to `n`: drops the tail when shorter, else appends all-zero elements (a buffer a C call fills: `VkExtensionProperties[count]`). |
 | `ArrayList.resize_zeroed` | fn | `pub fn ArrayList<T: Plain>.resize_zeroed(self: &mut Self, n: usize)` | `try_resize_zeroed`; stops the program when the allocator fails (D830). |
 | `ArrayList.eq` | fn | `pub fn ArrayList<T: ops::Eq>.eq(self: &Self, other: &Self): bool` | `a == b`: both lists hold equal elements in the same order (`ops::Eq` per element; the allocators and capacities are not compared). |
+| `ArrayList.hash` | fn | `pub fn ArrayList<T: hash::Hash>.hash(self: &Self, state: &mut hash::SipHash13)` | Feeds length followed by each element's hash into `state` (Rust `Vec::hash` parity). |
 | `ArrayList.as_slice` | fn | `pub fn ArrayList<T>.as_slice(self: &Self): Slice<T> from self` | A view of the elements, borrowing the list (any non-linear `T`; views of linear elements are staged, spec section 9): `list.as_slice()`. |
 | `ArrayList.try_extend_with` | fn | `pub fn ArrayList<T>.try_extend_with<ref I: iter::Iterator, ref F: FnMut(I.Item): T>(self: &mut Self, it: I, f: F ) fails AllocError` | Appends all elements from `it` mapped through `f`, returning `AllocError` if growth fails. |
 | `ArrayList.extend_with` | fn | `pub fn ArrayList<T>.extend_with<ref I: iter::Iterator, ref F: FnMut(I.Item): T>(self: &mut Self, it: I, f: F )` | Appends all elements from `it` mapped through `f`; panics if allocation fails. |
@@ -535,6 +536,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `FrozenMap.contains_key` | fn | `pub fn FrozenMap.contains_key(self: &Self, key: &K): bool` | True when `key` is stored in the map. |
 | `FrozenMap.get` | fn | `pub fn FrozenMap.get(self: &Self, key: &K): &V? from self` | Returns a reference to the value for `key`, or `null` when absent. |
 | `FrozenMap.get_key_value` | fn | `pub fn FrozenMap.get_key_value(self: &Self, key: &K): (&K, &V)? from self` | Returns references to `(stored_key, value)` for `key`, or `null` when absent. |
+| `FrozenMap.contains_str` | fn | `pub fn FrozenMap<K: Text, V>.contains_str<ref Q: Text>(self: &Self, key: Q): bool` | True when a stored key matches borrowed `Text` `key` (`K`'s `Hash` must match `StringView.hash`). |
+| `FrozenMap.get_str` | fn | `pub fn FrozenMap<K: Text, V>.get_str<ref Q: Text>(self: &Self, key: Q): &V? from self` | Returns a reference to the value matching borrowed `Text` `key`, or `null` when absent. |
+| `FrozenMap.get_key_value_str` | fn | `pub fn FrozenMap<K: Text, V>.get_key_value_str<ref Q: Text>(self: &Self, key: Q): (&K, &V)? from self` | Returns references to `(stored_key, value)` matching borrowed `Text` `key`, or `null`. |
 | `FrozenMapIter` | ref struct | `pub ref struct FrozenMapIter<K: hash::Hash + ops::Eq, V> impl iter::Iterator` | Forward iterator yielding `(&K, &V)` across all entries of a `FrozenMap`. |
 | `FrozenMap.iter` | fn | `pub fn FrozenMap.iter(self: &Self): FrozenMapIter<K, V> from self` | Returns a forward iterator yielding `(&K, &V)`. |
 | `FrozenMapIter.next` | fn | `pub fn FrozenMapIter.next(self: &mut Self): (&K, &V)? from self.map` | Returns the next `(&K, &V)` entry, or `null` at the end. |
@@ -553,6 +557,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `FrozenSet.allocator` | fn | `pub fn FrozenSet.allocator(self: &Self): &AllocRef from self` | The allocator owning this frozen set's storage. |
 | `FrozenSet.contains` | fn | `pub fn FrozenSet.contains(self: &Self, value: &K): bool` | True when `value` is in the set. |
 | `FrozenSet.get` | fn | `pub fn FrozenSet.get(self: &Self, value: &K): &K? from self` | Returns a reference to the stored element equal to `value`, or `null` when absent. |
+| `FrozenSet.contains_str` | fn | `pub fn FrozenSet<K: Text>.contains_str<ref Q: Text>(self: &Self, value: Q): bool` | True when borrowed `Text` `value` matches an element in the set (`K`'s `Hash` must match `StringView.hash`). |
+| `FrozenSet.get_str` | fn | `pub fn FrozenSet<K: Text>.get_str<ref Q: Text>(self: &Self, value: Q): &K? from self` | Returns a reference to the stored element matching borrowed `Text` `value`, or `null`. |
 | `FrozenSetIter` | ref struct | `pub ref struct FrozenSetIter<K: hash::Hash + ops::Eq> impl iter::Iterator` | Forward iterator yielding `&K` across all elements of a `FrozenSet`. |
 | `FrozenSet.iter` | fn | `pub fn FrozenSet.iter(self: &Self): FrozenSetIter<K> from self` | Returns a forward iterator yielding `&K`. |
 | `FrozenSetIter.next` | fn | `pub fn FrozenSetIter.next(self: &mut Self): &K? from self.inner` | Returns the next `&K`, or `null` at the end. |
@@ -592,6 +598,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Map.remove` | fn | `pub fn Map.remove(self: &mut Self, key: &K): V?` | Removes `key`; returns its value, or `null` when absent. |
 | `Map.get_entry` | fn | `pub fn Map.get_entry(self: &Self, key: &K): &KeyValue<K, V>? from self` | The stored entry for `key` (key and value), or `null` (Rust `get_key_value`). |
 | `Map.remove_entry` | fn | `pub fn Map.remove_entry(self: &mut Self, key: &K): KeyValue<K, V>?` | Removes `key`; returns the stored key and value, or `null` when absent (Rust `remove_entry`). |
+| `Map.get_str` | fn | `pub fn Map<K: Text, V>.get_str<ref Q: Text>(self: &Self, key: Q): &V? from self` | Zero-allocation lookup by borrowed `Text` key (literal, `StringView`, or `&String`). |
+| `Map.get_mut_str` | fn | `pub fn Map<K: Text, V>.get_mut_str<ref Q: Text>(self: &mut Self, key: Q): &mut V? from self` | Zero-allocation mutable lookup by borrowed `Text` key (literal, `StringView`, or `&String`). |
+| `Map.contains_str` | fn | `pub fn Map<K: Text, V>.contains_str<ref Q: Text>(self: &Self, key: Q): bool` | True when the map holds a key matching borrowed `Text` `key`. |
+| `Map.get_entry_str` | fn | `pub fn Map<K: Text, V>.get_entry_str<ref Q: Text>(self: &Self, key: Q): &KeyValue<K, V>? from self` | Returns the stored entry matching borrowed `Text` `key`, or `null`. |
+| `Map.remove_str` | fn | `pub fn Map<K: Text, V>.remove_str<ref Q: Text>(self: &mut Self, key: Q): V?` | Removes the entry matching borrowed `Text` `key`, returning its value or `null`. |
+| `Map.remove_entry_str` | fn | `pub fn Map<K: Text, V>.remove_entry_str<ref Q: Text>(self: &mut Self, key: Q): KeyValue<K, V>?` | Removes the entry matching borrowed `Text` `key`, returning its key and value or `null`. |
 | `Map.clear` | fn | `pub fn Map.clear(self: &mut Self)` | Drops every entry (slot order); the capacity is kept. |
 | `Map.iter` | fn | `pub fn Map.iter(self: &Self): MapIter<K, V> from self` | The entries in slot order (unspecified, stable while the map is unchanged), borrowing the map: `for (kv in map) { .. |
 | `Map.keys` | fn | `pub fn Map.keys(self: &Self): Keys<K, V> from self` | The keys in `iter` order, borrowing the map. |
@@ -648,6 +660,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Set.try_insert` | fn | `pub fn Set.try_insert(self: &mut Self, value: T): bool fails AllocError` | `insert`, returning the `AllocError` instead; on failure the set is unchanged and `value` is dropped. |
 | `Set.remove` | fn | `pub fn Set.remove(self: &mut Self, value: &T): bool` | Removes `value`; `true` when it was present (the stored value is dropped). |
 | `Set.take` | fn | `pub fn Set.take(self: &mut Self, value: &T): T?` | Removes `value` and returns the stored one, or `null` when absent (Rust `take`). |
+| `Set.contains_str` | fn | `pub fn Set<T: Text>.contains_str<ref Q: Text>(self: &Self, value: Q): bool` | True when the set holds an element matching borrowed `Text` `value`. |
+| `Set.get_str` | fn | `pub fn Set<T: Text>.get_str<ref Q: Text>(self: &Self, value: Q): &T? from self` | Returns the stored element matching borrowed `Text` `value`, or `null`. |
+| `Set.remove_str` | fn | `pub fn Set<T: Text>.remove_str<ref Q: Text>(self: &mut Self, value: Q): bool` | Removes an element matching borrowed `Text` `value`; `true` when it was present. |
 | `Set.try_reserve` | fn | `pub fn Set.try_reserve(self: &mut Self, additional: usize) fails AllocError` | Makes room for at least `additional` more values without another rebuild. |
 | `Set.reserve` | fn | `pub fn Set.reserve(self: &mut Self, additional: usize)` | `try_reserve`; stops the program when the allocator fails (D830). |
 | `Set.clear` | fn | `pub fn Set.clear(self: &mut Self)` | Drops every value; the capacity is kept. |
@@ -1481,7 +1496,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SipHash13.write_u64` | fn | `pub fn SipHash13.write_u64(self: &mut Self, x: u64)` | Feeds 8 little-endian bytes. |
 | `SipHash13.write_usize` | fn | `pub fn SipHash13.write_usize(self: &mut Self, x: usize)` | Feeds 8 little-endian bytes (`usize` is 64-bit on every Crux target). |
 | `SipHash13.write_str` | fn | `pub fn SipHash13.write_str<ref T: Text>(self: &mut Self, text: T)` | Feeds text the way Rust's `str` hashes: its UTF-8 bytes, then `0xff` (a byte no UTF-8 text contains, so `("ab", "c")` and `("a", "bc")` feed different bytes). |
-| `hash_one` | fn | `pub fn hash_one<T: Hash>(k0: u64, k1: u64, value: &T): u64` | The SipHash-1-3 hash of `value` under key (`k0`, `k1`) (Rust `BuildHasher::hash_one`). |
+| `hash_one` | fn | `pub fn hash_one<ref T: Hash>(k0: u64, k1: u64, value: &T): u64` | The SipHash-1-3 hash of `value` under key (`k0`, `k1`) (Rust `BuildHasher::hash_one`). |
+| `sv::StringView.hash` | fn | `pub fn sv::StringView.hash(self: &sv::StringView, state: &mut SipHash13)` | Feeds borrowed UTF-8 text via `write_str`, matching `std::string::String.hash`. |
 | `u8.hash` | fn | `pub fn u8.hash(self: &u8, state: &mut SipHash13)` | Feeds 1 byte. |
 | `u16.hash` | fn | `pub fn u16.hash(self: &u16, state: &mut SipHash13)` | Feeds 2 little-endian bytes. |
 | `u32.hash` | fn | `pub fn u32.hash(self: &u32, state: &mut SipHash13)` | Feeds 4 little-endian bytes. |
@@ -3456,6 +3472,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Shr` | interface | `pub interface Shr<Rhs = Self>` | `a >> b`. |
 | `BitNot` | interface | `pub interface BitNot` | Unary `~a`. |
 | `Eq` | interface | `pub interface Eq<Rhs = Self>` | `a == b` and `a != b` (`!=` is `!a.eq(&b)`). |
+| `sv::StringView.eq` | fn | `pub fn sv::StringView.eq(self: &sv::StringView, other: &sv::StringView): bool` | `a == b` on borrowed text views: byte equality (no normalization, spec section 10). |
 | `Ordering` | enum | `pub enum Ordering impl Eq` | The result of `Order.compare`: how the receiver sorts against the other value. |
 | `Ordering.eq` | fn | `pub fn Ordering.eq(self: &Ordering, other: &Ordering): bool` | `x == y` on two orderings. |
 | `Ordering.is_eq` | fn | `pub fn Ordering.is_eq(self: Ordering): bool` | `self` is `equal`. |
@@ -4353,7 +4370,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `ParseFloatError` | re-export | `pub import std::string::float::ParseFloatError` | Why decimal float parsing refused its text (`std::string::float`). |
-| `String` | struct | `pub struct String impl Eq, Eq<StringView>, fmt::Describe, Text` | Owned, growable, always well-formed UTF-8 text. |
+| `String` | struct | `pub struct String impl Eq, Eq<StringView>, Hash, fmt::Describe, Text` | Owned, growable, always well-formed UTF-8 text. |
 | `String.new` | fn | `pub fn String.new(): Self` | An empty string on the global heap. |
 | `String.using` | fn | `pub fn String.using(allocator: AllocRef): Self` | An empty string whose bytes come from `allocator`. |
 | `String.try_with_capacity` | fn | `pub fn String.try_with_capacity(bytes: usize): Self fails AllocError` | An empty string on the global heap with room for at least `bytes` bytes, or the allocator's error. |
@@ -4380,6 +4397,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `String.description` | fn | `pub fn String.description(self: &Self): StringView` | The text as is: what a `$"{s}"` hole prints (`fmt::Describe`, SA.7). |
 | `String.Eq` | fn | `pub fn String.Eq<String>.eq(self: &Self, other: &Self): bool` | `a == b`: byte equality (no normalization, spec section 10). |
 | `String.Eq` | fn | `pub fn String.Eq<StringView>.eq(self: &Self, other: &StringView): bool` | `s == view`: byte equality with a view or literal (`s == "text"`). |
+| `sv::StringView.Eq` | fn | `pub fn sv::StringView.Eq<String>.eq(self: &sv::StringView, other: &String): bool` | `view == s`: byte equality between a view or literal and a `String` (`"text" == s`). |
+| `String.hash` | fn | `pub fn String.hash(self: &Self, state: &mut SipHash13)` | Feeds UTF-8 bytes via `SipHash13.write_str`, matching `StringView.hash`. |
 | `StringView.starts_with` | fn | `pub fn StringView.starts_with(self: Self, prefix: StringView): bool` | True when `self` begins with `prefix` (Rust `str::starts_with`, byte compare). |
 | `StringView.ends_with` | fn | `pub fn StringView.ends_with(self: Self, suffix: StringView): bool` | True when `self` ends with `suffix` (Rust `str::ends_with`, byte compare). |
 | `StringView.find` | fn | `pub fn StringView.find(self: Self, needle: StringView): usize?` | The byte offset of the first occurrence of `needle` in `self`, or `null` (Rust `str::find` with a `&str` pattern); an empty needle is found at 0. |

@@ -13155,8 +13155,10 @@ pub fn ops_method(
     }
     let sv_id = c.names.find("std.string.view.StringView".bytes());
     if (sv_id != 0 && lk == table::k_struct && c.types.operand(left_tid) == sv_id) {
-        c.cf.cm_status = 0;
-        return no_index;
+        if (!slice::eq<u8>(if_name, "Eq".bytes()) || find_std_ops_if(c, if_name) == no_index as usize) {
+            c.cf.cm_status = 0;
+            return no_index;
+        }
     }
     let n = nominal_of(c, left_tid);
     if (n != 0 && (c.n_c[n - 1] == n_distinct || c.n_c[n - 1] == n_c_enum)) {

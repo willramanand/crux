@@ -17560,7 +17560,9 @@ class Checker {
                 }
                 return right && user_operand(*right) && !distinct_structure(program, *right);
             }();
-        if (!left || (!parameter && !scalar_left && !user_operand(*left)) ||
+        const bool sv_eq = !is_unary && (text == "==" || text == "!=") && left &&
+                           left->string_view() && ops_interface("Eq") != nullptr;
+        if (!left || (!parameter && !scalar_left && !sv_eq && !user_operand(*left)) ||
             distinct_structure(program, *left) ||
             ((text == "==" || text == "!=") && backed_enumeration(program, *left))) {
             return false;

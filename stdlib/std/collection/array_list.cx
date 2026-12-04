@@ -3,6 +3,7 @@
 module std::collection::array_list;
 
 import std::collection::frozen::FrozenList;
+import std::hash;
 import std::iter;
 import std::memory;
 import std::memory::Layout;
@@ -790,6 +791,19 @@ pub fn ArrayList<T: ops::Eq>.eq(self: &Self, other: &Self): bool {
         i = i + 1;
     }
     return true;
+}
+
+// `hash` on lists of a `hash::Hash` element (conditional conformance, D-C294).
+ArrayList<T: hash::Hash> impl hash::Hash;
+
+/// Feeds length followed by each element's hash into `state` (Rust `Vec::hash` parity).
+pub fn ArrayList<T: hash::Hash>.hash(self: &Self, state: &mut hash::SipHash13) {
+    state.write_usize(self.count);
+    var i: usize = 0;
+    while (i < self.count) {
+        self[i].hash(state);
+        i = i + 1;
+    }
 }
 
 /// A view of the elements, borrowing the list (any non-linear `T`; views of linear elements

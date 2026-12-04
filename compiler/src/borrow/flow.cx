@@ -845,8 +845,18 @@ fn record_sym(f: &mut F, sym: i64, borrow_bits: u32, bt: u32, ob: u32, opt: u32)
 /// opt) records, `ret` = the return facts, `from` = the input name, `text` = the unit's source
 /// (E0202's line:col and notes). Sets `f.reason` (unsupported) or `f.diag` (rejected; m_none =
 /// accepted).
-pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Slice<u32>,
-             from: Slice<u8>, text: Slice<u8>, unit_bytes: Slice<u8>, fn_name: Slice<u8>) {
+pub fn check(
+    f: &mut F,
+    g: &G,
+    v: &View,
+    body: u32,
+    params: Slice<u32>,
+    ret: Slice<u32>,
+    from: Slice<u8>,
+    text: Slice<u8>,
+    unit_bytes: Slice<u8>,
+    fn_name: Slice<u8>
+) {
     f.reason = r_none;
     f.diag = m_none;
     f.work = g.work;
@@ -1161,8 +1171,7 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
             let n = params[i + 5] as usize;
             var j = i + 6;
             let bt = params[i + 2];
-            let use_fields = (pb & tb_ref_struct) != 0 ||
-                             (bt != 0 && (f.bt_flags[(bt - 1) as usize] & 2) != 0);
+            let use_fields = (pb & tb_ref_struct) != 0 || (bt != 0 && (f.bt_flags[(bt - 1) as usize] & 2) != 0);
             var outer_r: u32 = none;
             for (var k: usize = 0; k < n; k += 1) {
                 let len = (params[j] >> 1) as usize;
@@ -1186,8 +1195,14 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
                 refs = bs_add(f, refs, r as usize);
                 j += 1 + len;
             }
-            if ((pb & tb_carried) != 0 &&
-                !carried_params(f, at, mut_bit(pb), outer_r, params, i)) {
+            if ((pb & tb_carried) != 0 && !carried_params(
+                f,
+                at,
+                mut_bit(pb),
+                outer_r,
+                params,
+                i
+            )) {
                 return;
             }
         } else if ((pb & tb_borrow) != 0) {
@@ -1218,8 +1233,17 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
 }
 
 // Appends one loan record to the loan table and returns its id.
-fn push_loan(f: &mut F, kind: u8, root: u32, first: u32, len: u32, mutable: u8, start: u32,
-             end: u32, site: u32): u32 {
+fn push_loan(
+    f: &mut F,
+    kind: u8,
+    root: u32,
+    first: u32,
+    len: u32,
+    mutable: u8,
+    start: u32,
+    end: u32,
+    site: u32
+): u32 {
     let id = f.ln_kind.len() as u32;
     f.ln_kind.push(kind);
     f.ln_root.push(root);
@@ -1241,16 +1265,30 @@ fn push_loan(f: &mut F, kind: u8, root: u32, first: u32, len: u32, mutable: u8, 
 
 // A signature loan on parameter slot `at`'s referent at `fields` and its reference (at =
 // `fields`: a ref struct's paths root at their own field paths); none on `unsupported size`.
-fn signature_loan(f: &mut F, at: usize, mutable: u8, loan_fields: Slice<u32>,
-                  at_fields: Slice<u32>): u32 {
+fn signature_loan(
+    f: &mut F,
+    at: usize,
+    mutable: u8,
+    loan_fields: Slice<u32>,
+    at_fields: Slice<u32>
+): u32 {
     if (f.ln_kind.len() >= max_loans) {
         f.reason = r_size;
         return none;
     }
     let first = f.ln_pool.len() as u32;
     f.ln_pool.extend_from_slice(loan_fields);
-    let id = push_loan(f, root_param, at as u32, first, loan_fields.len() as u32, mutable, 0, 0,
-                       0);
+    let id = push_loan(
+        f,
+        root_param,
+        at as u32,
+        first,
+        loan_fields.len() as u32,
+        mutable,
+        0,
+        0,
+        0
+    );
     f.at_tmp.clear();
     f.at_tmp.extend_from_slice(at_fields);
     let permits = bs_bit(f, id as usize);
@@ -1262,8 +1300,14 @@ fn signature_loan(f: &mut F, at: usize, mutable: u8, loan_fields: Slice<u32>,
 // exclusive when both the path and the parameter are `&mut`, its reference (permits = it and the
 // parameter's own loan `outer`, `at` = the path) in `cr_*`, plus any `carried_nested` groups
 // (second carried level) in `cn_*`.
-fn carried_params(f: &mut F, at: usize, outer_mut: u8, outer: u32, params: Slice<u32>,
-                  i: usize): bool {
+fn carried_params(
+    f: &mut F,
+    at: usize,
+    outer_mut: u8,
+    outer: u32,
+    params: Slice<u32>,
+    i: usize
+): bool {
     var j = i + 5;
     let n = params[j] as usize;
     j += 1;
@@ -1289,8 +1333,17 @@ fn carried_params(f: &mut F, at: usize, outer_mut: u8, outer: u32, params: Slice
         f.ln_pool.push(carried_loans);
         f.ln_pool.extend_from_slice(params[j + 1..j + 1 + len]);
         let path_mut = (params[j] & 1) as u8;
-        let id = push_loan(f, root_param, at as u32, first, (len + 1) as u32,
-                           path_mut & outer_mut, 0, 0, 0);
+        let id = push_loan(
+            f,
+            root_param,
+            at as u32,
+            first,
+            (len + 1) as u32,
+            path_mut & outer_mut,
+            0,
+            0,
+            0
+        );
         f.at_tmp.clear();
         f.at_tmp.extend_from_slice(params[j + 1..j + 1 + len]);
         let permits = bs_add(f, outer_permits, id as usize);
@@ -1330,8 +1383,17 @@ fn carried_params(f: &mut F, at: usize, outer_mut: u8, outer: u32, params: Slice
             f.ln_pool.extend_from_slice(params[p_first..p_first + p_len]);
             f.ln_pool.push(carried_loans);
             f.ln_pool.extend_from_slice(params[j + 1..j + 1 + blen]);
-            let id = push_loan(f, root_param, at as u32, first, (p_len + blen + 2) as u32,
-                               p_mut & bmut, 0, 0, 0);
+            let id = push_loan(
+                f,
+                root_param,
+                at as u32,
+                first,
+                (p_len + blen + 2) as u32,
+                p_mut & bmut,
+                0,
+                0,
+                0
+            );
             f.at_tmp.clear();
             f.at_tmp.extend_from_slice(params[j + 1..j + 1 + blen]);
             let permits = bs_add(f, p_permits, id as usize);
@@ -1425,9 +1487,7 @@ fn supported_stmt(f: &mut F, v: &View, s: u32) {
         return;
     }
     let k = v.subs[s as usize];
-    if (k != s_block && k != s_binding && k != s_expression && k != s_assign && k != s_if &&
-        k != s_if_let && k != s_while && k != s_for && k != s_return && k != s_break &&
-        k != s_continue && k != s_defer && k != s_match && k != s_discard && k != s_const_for) {
+    if (k != s_block && k != s_binding && k != s_expression && k != s_assign && k != s_if && k != s_if_let && k != s_while && k != s_for && k != s_return && k != s_break && k != s_continue && k != s_defer && k != s_match && k != s_discard && k != s_const_for) {
         f.reason = r_stmt;
         return;
     }
@@ -1466,8 +1526,11 @@ fn supported_stmt(f: &mut F, v: &View, s: u32) {
             f.reason = r_place;
             return;
         }
-        if (!flag(v, s, CxfTag.op) &&
-            (v.subs[e as usize] != e_binary || view::count(v, e, CxfTag.args) != 2)) {
+        if (!flag(v, s, CxfTag.op) && (v.subs[e as usize] != e_binary || view::count(
+            v,
+            e,
+            CxfTag.args
+        ) != 2)) {
             f.reason = r_place;
             return;
         }
@@ -1483,12 +1546,9 @@ fn supported_stmt(f: &mut F, v: &View, s: u32) {
         if (tag == CxfTag.expr.raw() && k == s_assign && !flag(v, s, CxfTag.op)) {
             // `a op= b` evaluates `b` only (its place operand is the `place` child).
             supported_expr(f, v, view::nth(v, node, CxfTag.args, 1));
-        } else if (tag == CxfTag.expr.raw() || tag == CxfTag.condition.raw() ||
-                   tag == CxfTag.place.raw()) {
+        } else if (tag == CxfTag.expr.raw() || tag == CxfTag.condition.raw() || tag == CxfTag.place.raw()) {
             supported_expr(f, v, node);
-        } else if (tag == CxfTag.statements.raw() || tag == CxfTag.body.raw() ||
-                   tag == CxfTag.otherwise.raw() || tag == CxfTag.init.raw() ||
-                   tag == CxfTag.increment.raw()) {
+        } else if (tag == CxfTag.statements.raw() || tag == CxfTag.body.raw() || tag == CxfTag.otherwise.raw() || tag == CxfTag.init.raw() || tag == CxfTag.increment.raw()) {
             supported_stmt(f, v, node);
         }
     }
@@ -1512,16 +1572,21 @@ fn place_ok(v: &View, e: u32, global: bool): bool {
         return flag(v, e, CxfTag.is_place) && symbol(v, e) >= 0;
     }
     if (k == e_member) {
-        return flag(v, e, CxfTag.is_place) &&
-               (flag(v, e, CxfTag.op) || view::num(v, e, CxfTag.field_indices, none) != none) &&
-               place_ok(v, first_arg(v, e), global);
+        return flag(v, e, CxfTag.is_place) && (flag(v, e, CxfTag.op) || view::num(
+            v,
+            e,
+            CxfTag.field_indices,
+            none
+        ) != none) && place_ok(v, first_arg(v, e), global);
     }
     if (k == e_dereference) {
         let arg = first_arg(v, e);
         let op = view::num(v, e, CxfTag.op, 0);
-        return flag(v, e, CxfTag.is_place) &&
-               ((bits(v, arg) & tb_reference) != 0 || op == 2 ||
-                (op == 3 && place_ok(v, arg, global)));
+        return flag(v, e, CxfTag.is_place) && ((bits(v, arg) & tb_reference) != 0 || op == 2 || (op == 3 && place_ok(
+            v,
+            arg,
+            global
+        )));
     }
     return false;
 }
@@ -1553,9 +1618,12 @@ fn paths_ok(v: &View, e: u32): bool {
 
 // An element place `a[i]` (borrowing.cpp `place_paths` Index): a place base and an index.
 fn index_ok(v: &View, e: u32, global: bool): bool {
-    return view::count(v, e, CxfTag.args) == 2 && flag(v, e, CxfTag.is_place) &&
-           view::nth(v, e, CxfTag.args, 1) != 0 && first_arg(v, e) != 0 &&
-           place_ok(v, first_arg(v, e), global);
+    return view::count(v, e, CxfTag.args) == 2 && flag(v, e, CxfTag.is_place) && view::nth(
+        v,
+        e,
+        CxfTag.args,
+        1
+    ) != 0 && first_arg(v, e) != 0 && place_ok(v, first_arg(v, e), global);
 }
 
 fn supported_arm(f: &mut F, v: &View, arm: u32) {
@@ -1576,8 +1644,14 @@ fn supported_arm(f: &mut F, v: &View, arm: u32) {
         let b = view::nth(v, arm, CxfTag.types, i);
         let ob = view::nth(v, arm, CxfTag.result_positions, i);
         let sym = signed(view::nth(v, arm, CxfTag.symbols, i));
-        record_sym(f, sym, b, view::nth(v, arm, CxfTag.type_, i), ob,
-                   view::nth(v, arm, CxfTag.depth, i));
+        record_sym(
+            f,
+            sym,
+            b,
+            view::nth(v, arm, CxfTag.type_, i),
+            ob,
+            view::nth(v, arm, CxfTag.depth, i)
+        );
     }
     let fc = view::count(v, arm, CxfTag.fields);
     var fp_count: u32 = 0;
@@ -1629,10 +1703,15 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
     let k = v.subs[e as usize];
     let b = bits(v, e);
     let cb = view::num(v, e, CxfTag.borrow_source, 0);
-    if (k == e_call && cb != 0 &&
-        (((cb & cb_source) != 0 && ((cb >> 9) >= view::count(v, e, CxfTag.args) || e >= split_field - 2)) ||
-         ((cb & cb_carried_view) != 0 && (bt_of(v, e) == 0 || view::count(v, e, CxfTag.args) == 0)) ||
-         ((cb & cb_fresh_loan) != 0 && e >= split_field - 2))) {
+    if (k == e_call && cb != 0 && (((cb & cb_source) != 0 && ((cb >> 9) >= view::count(
+        v,
+        e,
+        CxfTag.args
+    ) || e >= split_field - 2)) || ((cb & cb_carried_view) != 0 && (bt_of(v, e) == 0 || view::count(
+        v,
+        e,
+        CxfTag.args
+    ) == 0)) || ((cb & cb_fresh_loan) != 0 && e >= split_field - 2))) {
         f.reason = r_call;
         return;
     }
@@ -1648,14 +1727,21 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
         return;
     }
     if (k == e_member && !flag(v, e, CxfTag.is_place)) {
-        if (view::count(v, e, CxfTag.args) != 1 || first_arg(v, e) == 0 ||
-            (!flag(v, e, CxfTag.op) && view::num(v, e, CxfTag.field_indices, none) == none)) {
+        if (view::count(v, e, CxfTag.args) != 1 || first_arg(v, e) == 0 || (!flag(
+            v,
+            e,
+            CxfTag.op
+        ) && view::num(v, e, CxfTag.field_indices, none) == none)) {
             f.reason = r_place;
             return;
         }
     } else if (k == e_index && !flag(v, e, CxfTag.is_place)) {
-        if (view::count(v, e, CxfTag.args) != 2 || first_arg(v, e) == 0 ||
-            view::nth(v, e, CxfTag.args, 1) == 0) {
+        if (view::count(v, e, CxfTag.args) != 2 || first_arg(v, e) == 0 || view::nth(
+            v,
+            e,
+            CxfTag.args,
+            1
+        ) == 0) {
             f.reason = r_place;
             return;
         }
@@ -1677,8 +1763,10 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
             return;
         }
     } else if (k == e_variant) {
-        if (view::count(v, e, CxfTag.field_indices) != view::count(v, e, CxfTag.args) ||
-            ((b & (tb_borrow | tb_obligation)) != 0 && symbol(v, e) < 0)) {
+        if (view::count(v, e, CxfTag.field_indices) != view::count(v, e, CxfTag.args) || ((b & (tb_borrow | tb_obligation)) != 0 && symbol(
+            v,
+            e
+        ) < 0)) {
             f.reason = r_expr;
             return;
         }
@@ -1688,8 +1776,11 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
             return;
         }
     } else if (k == e_match) {
-        if (view::count(v, e, CxfTag.args) != 1 || first_arg(v, e) == 0 ||
-            view::count(v, e, CxfTag.arms) == 0) {
+        if (view::count(v, e, CxfTag.args) != 1 || first_arg(v, e) == 0 || view::count(
+            v,
+            e,
+            CxfTag.arms
+        ) == 0) {
             f.reason = r_expr;
             return;
         }
@@ -1705,10 +1796,11 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
         let arg = first_arg(v, e);
         // B5: an unanchored `from_raw_parts(p, n)` borrows its pointer place (a chain root:
         // punted); a split view's origin field carries the node id.
-        if ((op != 0 && (n == 0 || arg == 0)) ||
-            (op == pm_raw_parts && n != 3 &&
-             (n != 2 || !flag(v, arg, CxfTag.is_place) || !place_ok(v, arg, true))) ||
-            (op == pm_split && e >= split_field - 2)) {
+        if ((op != 0 && (n == 0 || arg == 0)) || (op == pm_raw_parts && n != 3 && (n != 2 || !flag(
+            v,
+            arg,
+            CxfTag.is_place
+        ) || !place_ok(v, arg, true))) || (op == pm_split && e >= split_field - 2)) {
             f.reason = r_expr;
             return;
         }
@@ -1719,8 +1811,7 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
         }
     } else if (k == e_borrow || k == e_length) {
         let operand = first_arg(v, e);
-        if (operand == 0 || view::count(v, e, CxfTag.args) != 1 ||
-            !place_ok(v, operand, true)) {
+        if (operand == 0 || view::count(v, e, CxfTag.args) != 1 || !place_ok(v, operand, true)) {
             f.reason = r_place;
             return;
         }
@@ -1728,8 +1819,11 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
         // B5: `base[a..b]`: a view through a reference (`(*r)[..]`) or of a local/global place.
         let n = view::count(v, e, CxfTag.args);
         let base = first_arg(v, e);
-        if ((n != 2 && n != 3) || base == 0 ||
-            (!subslice_inherits(v, subslice_view(v, base)) && !place_ok(v, base, true))) {
+        if ((n != 2 && n != 3) || base == 0 || (!subslice_inherits(v, subslice_view(v, base)) && !place_ok(
+            v,
+            base,
+            true
+        ))) {
             f.reason = r_place;
             return;
         }
@@ -1739,9 +1833,7 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
             f.reason = r_expr;
             return;
         }
-    } else if (k != e_integer && k != e_float && k != e_boolean && k != e_name && k != e_call &&
-               k != e_unary && k != e_binary && k != e_cast && k != e_initializer &&
-               k != e_null && k != e_method_call && k != e_array_literal && k != e_new) {
+    } else if (k != e_integer && k != e_float && k != e_boolean && k != e_name && k != e_call && k != e_unary && k != e_binary && k != e_cast && k != e_initializer && k != e_null && k != e_method_call && k != e_array_literal && k != e_new) {
         f.reason = r_expr;
         return;
     }
@@ -1830,8 +1922,14 @@ fn tp_cmp(f: &mut F, a: u32, b: u32): i32 {
     return 0;
 }
 
-fn intern_holes(f: &mut F, tps: Slice<u32>, certs: Slice<u8>, starts: Slice<u32>,
-                ends: Slice<u32>, exprs: Slice<u32>): u32 {
+fn intern_holes(
+    f: &mut F,
+    tps: Slice<u32>,
+    certs: Slice<u8>,
+    starts: Slice<u32>,
+    ends: Slice<u32>,
+    exprs: Slice<u32>
+): u32 {
     if (tps.len() == 0) {
         return 0;
     }
@@ -1843,8 +1941,7 @@ fn intern_holes(f: &mut F, tps: Slice<u32>, certs: Slice<u8>, starts: Slice<u32>
         let first = f.hl_first[i] as usize;
         var same = true;
         for (var k: usize = 0; k < tps.len(); k += 1) {
-            if (f.hl_tp[first + k] != tps[k] || f.hl_cert[first + k] != certs[k] ||
-                f.hl_start[first + k] != starts[k] || f.hl_end[first + k] != ends[k]) {
+            if (f.hl_tp[first + k] != tps[k] || f.hl_cert[first + k] != certs[k] || f.hl_start[first + k] != starts[k] || f.hl_end[first + k] != ends[k]) {
                 same = false;
                 break;
             }
@@ -1927,11 +2024,24 @@ fn unite_holes(f: &mut F, ha: u32, hb: u32): u32 {
             ib += 1;
         }
     }
-    return intern_holes(f, tps.as_slice(), certs.as_slice(), starts.as_slice(), ends.as_slice(),
-                        exprs.as_slice());
+    return intern_holes(
+        f,
+        tps.as_slice(),
+        certs.as_slice(),
+        starts.as_slice(),
+        ends.as_slice(),
+        exprs.as_slice()
+    );
 }
 
-fn hl_set_entry(f: &mut F, slot: usize, path: Slice<u32>, start: u32, end: u32, expr: u32) {
+fn hl_set_entry(
+    f: &mut F,
+    slot: usize,
+    path: Slice<u32>,
+    start: u32,
+    end: u32,
+    expr: u32
+) {
     let key = intern_tp(f, path);
     let hl = holes_of(f, slot);
     var hf: usize = 0;
@@ -1979,8 +2089,14 @@ fn hl_set_entry(f: &mut F, slot: usize, path: Slice<u32>, start: u32, end: u32, 
         ends.push(end);
         exprs.push(expr);
     }
-    let nhl = intern_holes(f, tps.as_slice(), certs.as_slice(), starts.as_slice(), ends.as_slice(),
-                           exprs.as_slice());
+    let nhl = intern_holes(
+        f,
+        tps.as_slice(),
+        certs.as_slice(),
+        starts.as_slice(),
+        ends.as_slice(),
+        exprs.as_slice()
+    );
     set_holes(f, slot, nhl);
 }
 
@@ -2007,8 +2123,14 @@ fn hl_erase_prefix(f: &mut F, slot: usize, prefix: Slice<u32>) {
         ends.push(f.hl_end[hf + i]);
         exprs.push(f.hl_expr[hf + i]);
     }
-    let nhl = intern_holes(f, tps.as_slice(), certs.as_slice(), starts.as_slice(), ends.as_slice(),
-                           exprs.as_slice());
+    let nhl = intern_holes(
+        f,
+        tps.as_slice(),
+        certs.as_slice(),
+        starts.as_slice(),
+        ends.as_slice(),
+        exprs.as_slice()
+    );
     set_holes(f, slot, nhl);
 }
 
@@ -2017,8 +2139,7 @@ fn moved_owner(f: &mut F, kind: u8, root: u32): u32 {
         return none;
     }
     let slot = root as usize;
-    if (f.cur[k_w * slot] == absent ||
-        (kind == root_local) == ((f.local_bits[slot] & tb_reference) != 0)) {
+    if (f.cur[k_w * slot] == absent || (kind == root_local) == ((f.local_bits[slot] & tb_reference) != 0)) {
         return none;
     }
     return root;
@@ -2028,8 +2149,11 @@ fn build_field_name(v: &View, operand: u32, out: &mut ArrayList<u8>) {
     out.clear();
     var parts = ArrayList<u32>.new();
     var at = operand;
-    while ((v.subs[at as usize] == e_member || v.subs[at as usize] == e_dereference) &&
-           view::count(v, at, CxfTag.args) > 0) {
+    while ((v.subs[at as usize] == e_member || v.subs[at as usize] == e_dereference) && view::count(
+        v,
+        at,
+        CxfTag.args
+    ) > 0) {
         let base = first_arg(v, at);
         if (v.subs[at as usize] == e_dereference) {
             if ((bits(v, base) & tb_reference) == 0) {
@@ -2134,7 +2258,13 @@ fn check_moved(f: &mut F, v: &View, p: usize, overwrite: bool, e: u32) {
                 f.d_certain = cert;
                 let hs = f.hl_start[hf + i];
                 let he = f.hl_end[hf + i];
-                fail(f, 206, m_partial_moved_whole, v.starts[e as usize], v.ends[e as usize]);
+                fail(
+                    f,
+                    206,
+                    m_partial_moved_whole,
+                    v.starts[e as usize],
+                    v.ends[e as usize]
+                );
                 note(f, hs, he, "field moved here".bytes());
             }
             break;
@@ -2218,8 +2348,11 @@ fn same_place(v: &View, a: u32, b: u32): bool {
         return false;
     }
     if (ka == e_name) {
-        return symbol(v, a) >= 0 && symbol(v, a) == symbol(v, b) &&
-               !flag(v, a, CxfTag.link_name) && !flag(v, b, CxfTag.link_name);
+        return symbol(v, a) >= 0 && symbol(v, a) == symbol(v, b) && !flag(
+            v,
+            a,
+            CxfTag.link_name
+        ) && !flag(v, b, CxfTag.link_name);
     }
     if (ka == e_member) {
         let ca = view::count(v, a, CxfTag.field_indices);
@@ -2228,8 +2361,12 @@ fn same_place(v: &View, a: u32, b: u32): bool {
             return false;
         }
         for (var i: u32 = 0; i < ca; i += 1) {
-            if (view::num(v, a, CxfTag.field_indices, i) !=
-                view::num(v, b, CxfTag.field_indices, i)) {
+            if (view::num(v, a, CxfTag.field_indices, i) != view::num(
+                v,
+                b,
+                CxfTag.field_indices,
+                i
+            )) {
                 return false;
             }
         }
@@ -2384,8 +2521,13 @@ fn intern_tm(f: &mut F, projs: Slice<u32>, masks: Slice<u32>): u32 {
     return id;
 }
 
-fn insert_tm_sorted(f: &mut F, projs: &mut ArrayList<u32>, masks: &mut ArrayList<u32>, p: u32,
-                      m: u32) {
+fn insert_tm_sorted(
+    f: &mut F,
+    projs: &mut ArrayList<u32>,
+    masks: &mut ArrayList<u32>,
+    p: u32,
+    m: u32
+) {
     for (var i: usize = 0; i < projs.len(); i += 1) {
         if (projs[i] == p) {
             masks[i] = m;
@@ -2645,7 +2787,13 @@ fn summarize_into(f: &mut F, ob: u32, prefix_len: usize, out: &mut u32) {
     }
 }
 
-fn result_paths_into(f: &mut F, ob: u32, prefix_len: usize, one_level: bool, out: &mut u32) {
+fn result_paths_into(
+    f: &mut F,
+    ob: u32,
+    prefix_len: usize,
+    one_level: bool,
+    out: &mut u32
+) {
     if (ob == 0 || failed(f)) {
         return;
     }
@@ -2699,8 +2847,7 @@ fn result_paths_into(f: &mut F, ob: u32, prefix_len: usize, one_level: bool, out
 fn expand_toward(f: &mut F, paths: &mut u32, prefix: Slice<u32>, inclusive: bool) {
     while (*paths != 0 && !failed(f)) {
         var found: usize = no_ref;
-        for (var r = bs_next_bit(f, *paths, no_ref); r != no_ref;
-             r = bs_next_bit(f, *paths, r)) {
+        for (var r = bs_next_bit(f, *paths, no_ref); r != no_ref; r = bs_next_bit(f, *paths, r)) {
             if (!rp_is_summary(f, r)) {
                 continue;
             }
@@ -2792,8 +2939,11 @@ fn replace_results(f: &mut F, paths: &mut u32, prefix: Slice<u32>, replacement: 
             *paths = bs_remove(f, *paths, r);
         }
     }
-    for (var r = bs_next_bit(f, replacement, no_ref); r != no_ref;
-         r = bs_next_bit(f, replacement, r)) {
+    for (var r = bs_next_bit(f, replacement, no_ref); r != no_ref; r = bs_next_bit(
+        f,
+        replacement,
+        r
+    )) {
         f.rp_tmp.clear();
         f.rp_tmp.extend_from_slice(prefix);
         let rf = f.rp_first[r] as usize;
@@ -2839,8 +2989,11 @@ fn filter_results(f: &mut F, v: &mut Val) {
         }
     }
     var kept: u32 = 0;
-    for (var r = bs_next_bit(f, v.results, no_ref); r != no_ref;
-         r = bs_next_bit(f, v.results, r)) {
+    for (var r = bs_next_bit(f, v.results, no_ref); r != no_ref; r = bs_next_bit(
+        f,
+        v.results,
+        r
+    )) {
         let rf = f.rp_first[r] as usize;
         let rl = f.rp_len[r] as usize;
         var active = true;
@@ -2946,8 +3099,7 @@ fn store_value(f: &mut F, at: usize, val: Val, level: u32) {
 }
 
 fn store(f: &mut F, at: usize, val: Val, level: u32, v: &View, s: u32) {
-    for (var r = bs_next_bit(f, val.refs, no_ref); r != no_ref;
-         r = bs_next_bit(f, val.refs, r)) {
+    for (var r = bs_next_bit(f, val.refs, no_ref); r != no_ref; r = bs_next_bit(f, val.refs, r)) {
         charge(f, 1);
         let id = f.rf_loan[r] as usize;
         if (f.ln_kind[id] != root_local) {
@@ -3332,7 +3484,15 @@ fn unite_out(f: &mut F, edge: usize) {
 }
 
 // dst[dst_at..dst_at + k_w] = unite(a = mine, b = theirs): join_local.
-fn unite_slot(f: &mut F, dst_k: u8, dst_at: usize, a_k: u8, a_at: usize, b_k: u8, b_at: usize) {
+fn unite_slot(
+    f: &mut F,
+    dst_k: u8,
+    dst_at: usize,
+    a_k: u8,
+    a_at: usize,
+    b_k: u8,
+    b_at: usize
+) {
     let a = slot_word(f, a_k, a_at);
     let b = slot_word(f, b_k, b_at);
     if (a == absent) {
@@ -3465,10 +3625,19 @@ fn transfer(f: &mut F, g: &G, v: &View, at: usize) {
                 }
             }
             f.held_results = 0;
-            let err_exit = e != 0 && v.subs[e as usize] == e_variant &&
-                           (view::num(v, e, CxfTag.borrow_source, 0) & 128) != 0 &&
-                           symbol(v, e) == 1;
-            check_results(f, v, v.starts[node as usize], v.ends[node as usize], err_exit);
+            let err_exit = e != 0 && v.subs[e as usize] == e_variant && (view::num(
+                v,
+                e,
+                CxfTag.borrow_source,
+                0
+            ) & 128) != 0 && symbol(v, e) == 1;
+            check_results(
+                f,
+                v,
+                v.starts[node as usize],
+                v.ends[node as usize],
+                err_exit
+            );
             return;
         } else if (kind == cfg::st_end) {
             check_results(f, v, f.fn_start, f.fn_end, false);
@@ -3509,8 +3678,7 @@ fn transfer(f: &mut F, g: &G, v: &View, at: usize) {
     let w = f.w;
     let first = g.e_first[at] as usize;
     let last = g.e_first[at + 1] as usize;
-    if (branch == cfg::br_loop && v.subs[st as usize] == s_const_for && symbol(v, st) >= 0 &&
-        first < last) {
+    if (branch == cfg::br_loop && v.subs[st as usize] == s_const_for && symbol(v, st) >= 0 && first < last) {
         let slot = find(f, symbol(v, st));
         if (slot == 0xffffffff) {
             f.reason = r_local;
@@ -3638,15 +3806,17 @@ fn assign(f: &mut F, g: &G, v: &View, s: u32) {
         if (v.subs[place as usize] == e_name) {
             if (!flag(v, place, CxfTag.link_name)) {
                 let at = find(f, symbol(v, place));
-                if (at != 0xffffffff && f.cur[k_w * at] != absent && f.cur[k_w * at] != moved &&
-                    (f.local_bits[at] & tb_drop) != 0) {
+                if (at != 0xffffffff && f.cur[k_w * at] != absent && f.cur[k_w * at] != moved && (f.local_bits[at] & tb_drop) != 0) {
                     overwritten = refs_of(f, at);
                 }
             }
         } else if ((bits(v, place) & tb_drop) != 0) {
             var root = place;
-            while ((v.subs[root as usize] == e_member || v.subs[root as usize] == e_dereference) &&
-                   view::count(v, root, CxfTag.args) > 0) {
+            while ((v.subs[root as usize] == e_member || v.subs[root as usize] == e_dereference) && view::count(
+                v,
+                root,
+                CxfTag.args
+            ) > 0) {
                 root = first_arg(v, root);
             }
             if (v.subs[root as usize] == e_name && !flag(v, root, CxfTag.link_name)) {
@@ -3686,10 +3856,27 @@ fn assign(f: &mut F, g: &G, v: &View, s: u32) {
                 let w = f.pl_pool[pf + k];
                 f.pl_pool.push(w);
             }
-            push_place(f, f.pl_kind[p], f.pl_root[p], hpool, i as u32, f.pl_permits[p], false,
-                       f.pl_certain[p] != 0);
+            push_place(
+                f,
+                f.pl_kind[p],
+                f.pl_root[p],
+                hpool,
+                i as u32,
+                f.pl_permits[p],
+                false,
+                f.pl_certain[p] != 0
+            );
             f.pl_handle_read[hp] = 1;
-            access(f, hp, false, none, none, none, v.starts[s as usize], v.ends[s as usize]);
+            access(
+                f,
+                hp,
+                false,
+                none,
+                none,
+                none,
+                v.starts[s as usize],
+                v.ends[s as usize]
+            );
             if (failed(f)) {
                 pop_places(f, hp, hpool as usize);
                 pop_places(f, lo, pool);
@@ -3701,7 +3888,11 @@ fn assign(f: &mut F, g: &G, v: &View, s: u32) {
                 pop_places(f, lo, pool);
                 return;
             }
-            f.pl_permits[p] = bs_add(f, f.pl_permits[p], f.rf_loan[res as usize] as usize);
+            f.pl_permits[p] = bs_add(
+                f,
+                f.pl_permits[p],
+                f.rf_loan[res as usize] as usize
+            );
             var cert: u32 = 0;
             if (f.pl_certain[p] != 0) {
                 cert = held_certain;
@@ -3717,7 +3908,16 @@ fn assign(f: &mut F, g: &G, v: &View, s: u32) {
     f.restore_place = 0;
     if (!whole) {
         for (var p = lo; p < hi; p += 1) {
-            access(f, p, false, none, none, none, v.starts[s as usize], v.ends[s as usize]);
+            access(
+                f,
+                p,
+                false,
+                none,
+                none,
+                none,
+                v.starts[s as usize],
+                v.ends[s as usize]
+            );
             if (failed(f)) {
                 return;
             }
@@ -3757,7 +3957,13 @@ fn assign(f: &mut F, g: &G, v: &View, s: u32) {
             }
         }
         if (!all_holes) {
-            drop_carried(f, overwritten, true, v.starts[s as usize], v.ends[s as usize]);
+            drop_carried(
+                f,
+                overwritten,
+                true,
+                v.starts[s as usize],
+                v.ends[s as usize]
+            );
             if (failed(f)) {
                 pop_places(f, lo, pool);
                 return;
@@ -3786,13 +3992,28 @@ fn assign(f: &mut F, g: &G, v: &View, s: u32) {
                     }
                     let kt = intern_tp(f, prefix.as_slice());
                     if (hl_find(f, hl, kt) != no_ref) {
-                        fail(f, 205, m_overlap, v.starts[s as usize], v.ends[s as usize]);
+                        fail(
+                            f,
+                            205,
+                            m_overlap,
+                            v.starts[s as usize],
+                            v.ends[s as usize]
+                        );
                         return;
                     }
                 }
             }
         }
-        access(f, p, true, none, none, none, v.starts[s as usize], v.ends[s as usize]);
+        access(
+            f,
+            p,
+            true,
+            none,
+            none,
+            none,
+            v.starts[s as usize],
+            v.ends[s as usize]
+        );
         if (failed(f)) {
             return;
         }
@@ -3805,15 +4026,32 @@ fn assign(f: &mut F, g: &G, v: &View, s: u32) {
             let pend = pend_of(f, at);
             if (pend != 0) {
                 if (any_result(f, f.local_ob[at], pend)) {
-                    fail(f, 301, m_ob_assign_result, v.starts[s as usize], v.ends[s as usize]);
+                    fail(
+                        f,
+                        301,
+                        m_ob_assign_result,
+                        v.starts[s as usize],
+                        v.ends[s as usize]
+                    );
                     return;
                 }
-                fail_linear_ob(f, f.local_ob[at], m_ob_assign_linear, v.starts[s as usize],
-                               v.ends[s as usize]);
+                fail_linear_ob(
+                    f,
+                    f.local_ob[at],
+                    m_ob_assign_linear,
+                    v.starts[s as usize],
+                    v.ends[s as usize]
+                );
                 return;
             }
             if (f.cur[k_w * at] != moved && overwritten != 0) {
-                drop_carried(f, overwritten, true, v.starts[s as usize], v.ends[s as usize]);
+                drop_carried(
+                    f,
+                    overwritten,
+                    true,
+                    v.starts[s as usize],
+                    v.ends[s as usize]
+                );
                 if (failed(f)) {
                     return;
                 }
@@ -3869,10 +4107,17 @@ fn assign(f: &mut F, g: &G, v: &View, s: u32) {
         let place_ob = ob_of(v, place);
         for (var p = lo; p < hi; p += 1) {
             if (f.pl_kind[p] != root_local) {
-                if (place_ob != 0 && (f.ob_flags[(place_ob - 1) as usize] & 2) != 0 &&
-                    !refills_hole(f, p)) {
-                    fail_linear_ob(f, place_ob, m_ob_ref_assign_linear, v.starts[s as usize],
-                                   v.ends[s as usize]);
+                if (place_ob != 0 && (f.ob_flags[(place_ob - 1) as usize] & 2) != 0 && !refills_hole(
+                    f,
+                    p
+                )) {
+                    fail_linear_ob(
+                        f,
+                        place_ob,
+                        m_ob_ref_assign_linear,
+                        v.starts[s as usize],
+                        v.ends[s as usize]
+                    );
                     pop_places(f, lo, pool);
                     return;
                 }
@@ -3898,11 +4143,21 @@ fn assign(f: &mut F, g: &G, v: &View, s: u32) {
                     check_ob = ob_type_at(f, f.local_ob[at], pbuf.as_slice(), 0);
                 }
                 if (check_ob == 0 || any_result(f, check_ob, old)) {
-                    fail(f, 301, m_ob_field_assign_result, v.starts[s as usize],
-                         v.ends[s as usize]);
+                    fail(
+                        f,
+                        301,
+                        m_ob_field_assign_result,
+                        v.starts[s as usize],
+                        v.ends[s as usize]
+                    );
                 } else {
-                    fail_linear_ob(f, f.local_ob[at], m_ob_field_assign_linear, v.starts[s as usize],
-                                   v.ends[s as usize]);
+                    fail_linear_ob(
+                        f,
+                        f.local_ob[at],
+                        m_ob_field_assign_linear,
+                        v.starts[s as usize],
+                        v.ends[s as usize]
+                    );
                 }
                 pop_places(f, lo, pool);
                 return;
@@ -4072,9 +4327,15 @@ fn retain_val(f: &mut F, val: Val) {
     retain_refs(f, val.refs, cert);
 }
 
-fn collect_bt_paths(f: &mut F, bt: u32, prefix: &mut ArrayList<u32>, p_first: &mut ArrayList<u32>,
-                    p_len: &mut ArrayList<u32>, p_pool: &mut ArrayList<u32>,
-                    p_mut: &mut ArrayList<u8>) {
+fn collect_bt_paths(
+    f: &mut F,
+    bt: u32,
+    prefix: &mut ArrayList<u32>,
+    p_first: &mut ArrayList<u32>,
+    p_len: &mut ArrayList<u32>,
+    p_pool: &mut ArrayList<u32>,
+    p_mut: &mut ArrayList<u8>
+) {
     if (bt == 0) {
         return;
     }
@@ -4120,8 +4381,15 @@ fn collect_bt_paths(f: &mut F, bt: u32, prefix: &mut ArrayList<u32>, p_first: &m
             for (var fk: usize = 0; fk < fc; fk += 1) {
                 prefix.push(vi as u32);
                 prefix.push(f.bt_data[pos + 1 + 2 * fk]);
-                collect_bt_paths(f, f.bt_data[pos + 1 + 2 * fk + 1], prefix, p_first, p_len,
-                                 p_pool, p_mut);
+                collect_bt_paths(
+                    f,
+                    f.bt_data[pos + 1 + 2 * fk + 1],
+                    prefix,
+                    p_first,
+                    p_len,
+                    p_pool,
+                    p_mut
+                );
                 prefix.truncate(save);
             }
             pos += 1 + 2 * fc;
@@ -4133,8 +4401,15 @@ fn collect_bt_paths(f: &mut F, bt: u32, prefix: &mut ArrayList<u32>, p_first: &m
         let save = prefix.len();
         for (var fk: usize = 0; fk < fc; fk += 1) {
             prefix.push(f.bt_data[df + 1 + 2 * fk]);
-            collect_bt_paths(f, f.bt_data[df + 1 + 2 * fk + 1], prefix, p_first, p_len, p_pool,
-                             p_mut);
+            collect_bt_paths(
+                f,
+                f.bt_data[df + 1 + 2 * fk + 1],
+                prefix,
+                p_first,
+                p_len,
+                p_pool,
+                p_mut
+            );
             prefix.truncate(save);
         }
     }
@@ -4151,8 +4426,11 @@ fn available(f: &mut F, bt: u32, val: &mut Val, prefix: &mut ArrayList<u32>): bo
         return available(f, f.bt_data[df + 1], val, prefix);
     }
     if (kind == 0 || kind == 1) {
-        for (var r = bs_next_bit(f, val.refs, no_ref); r != no_ref;
-             r = bs_next_bit(f, val.refs, r)) {
+        for (var r = bs_next_bit(f, val.refs, no_ref); r != no_ref; r = bs_next_bit(
+            f,
+            val.refs,
+            r
+        )) {
             if (f.rf_len[r] as usize != prefix.len()) {
                 continue;
             }
@@ -4473,8 +4751,7 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): Val {
     if (k == e_move) {
         let operand = first_arg(v, e);
         let op_k = v.subs[operand as usize];
-        let projected = ob != 0 && flag(v, operand, CxfTag.is_place) &&
-                        (op_k == e_dereference || op_k == e_member);
+        let projected = ob != 0 && flag(v, operand, CxfTag.is_place) && (op_k == e_dereference || op_k == e_member);
         f.consume_next = projected;
         let val = expression(f, g, v, operand, true);
         f.consume_next = false;
@@ -4509,7 +4786,13 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): Val {
             return empty_val();
         }
         if (op_k != e_name) {
-            fail(f, 902, m_move_place_unsupp, v.starts[e as usize], v.ends[e as usize]);
+            fail(
+                f,
+                902,
+                m_move_place_unsupp,
+                v.starts[e as usize],
+                v.ends[e as usize]
+            );
             return empty_val();
         }
         let sym = symbol(v, operand);
@@ -4608,15 +4891,26 @@ fn member_deref(f: &mut F, g: &G, v: &View, e: u32, k: u8, inspect: bool): Val {
             for (var r = bs_next_bit(f, res, no_ref); r != no_ref; r = bs_next_bit(f, res, r)) {
                 if (!rp_starts_with(f, r, prefix[0..1])) {
                     if (result_position(f, base_ob, r)) {
-                        fail(f, 301, m_ob_select_result, v.starts[e as usize], v.ends[e as usize]);
+                        fail(
+                            f,
+                            301,
+                            m_ob_select_result,
+                            v.starts[e as usize],
+                            v.ends[e as usize]
+                        );
                         return empty_val();
                     }
                 }
             }
             for (var r = bs_next_bit(f, res, no_ref); r != no_ref; r = bs_next_bit(f, res, r)) {
                 if (!rp_starts_with(f, r, prefix[0..1])) {
-                    fail_linear_ob(f, base_ob, m_ob_select_linear, v.starts[e as usize],
-                                   v.ends[e as usize]);
+                    fail_linear_ob(
+                        f,
+                        base_ob,
+                        m_ob_select_linear,
+                        v.starts[e as usize],
+                        v.ends[e as usize]
+                    );
                     return empty_val();
                 }
             }
@@ -4645,7 +4939,13 @@ fn member_deref(f: &mut F, g: &G, v: &View, e: u32, k: u8, inspect: bool): Val {
             pbuf.extend_from_slice(f.pl_pool.as_slice()[pf..pf + pl]);
             let cur_pend = pend_of(f, slot);
             if (project_results(f, cur_pend, pbuf.as_slice()) != 0) {
-                fail(f, 902, m_unidentified_referent, v.starts[e as usize], v.ends[e as usize]);
+                fail(
+                    f,
+                    902,
+                    m_unidentified_referent,
+                    v.starts[e as usize],
+                    v.ends[e as usize]
+                );
                 pop_places(f, lo, pool);
                 return empty_val();
             }
@@ -4655,7 +4955,16 @@ fn member_deref(f: &mut F, g: &G, v: &View, e: u32, k: u8, inspect: bool): Val {
     var out = empty_val();
     var pbuf2 = ArrayList<u32>.new();
     for (var p = lo; p < hi; p += 1) {
-        access(f, p, false, none, none, none, v.starts[e as usize], v.ends[e as usize]);
+        access(
+            f,
+            p,
+            false,
+            none,
+            none,
+            none,
+            v.starts[e as usize],
+            v.ends[e as usize]
+        );
         if (failed(f)) {
             pop_places(f, lo, pool);
             return empty_val();
@@ -4679,7 +4988,13 @@ fn member_deref(f: &mut F, g: &G, v: &View, e: u32, k: u8, inspect: bool): Val {
                     return empty_val();
                 }
                 if (!ok) {
-                    fail(f, 902, m_member_carried, v.starts[e as usize], v.ends[e as usize]);
+                    fail(
+                        f,
+                        902,
+                        m_member_carried,
+                        v.starts[e as usize],
+                        v.ends[e as usize]
+                    );
                     pop_places(f, lo, pool);
                     return empty_val();
                 }
@@ -4864,7 +5179,15 @@ fn detached_field(w: u32): bool {
     return fresh_field(w) || pointee_field(w);
 }
 
-fn same_loan_store(f: &mut F, v: &View, place: u32, lo: usize, hi: usize, val: Val, s: u32) {
+fn same_loan_store(
+    f: &mut F,
+    v: &View,
+    place: u32,
+    lo: usize,
+    hi: usize,
+    val: Val,
+    s: u32
+) {
     if ((bits(v, place) & tb_borrow) == 0) {
         return;
     }
@@ -4917,10 +5240,12 @@ fn same_loan_store(f: &mut F, v: &View, place: u32, lo: usize, hi: usize, val: V
         var have_carried = false;
         var carried: u32 = 0;
         let permits = f.pl_permits[p];
-        for (var id = bs_next_bit(f, permits, no_ref); id != no_ref;
-             id = bs_next_bit(f, permits, id)) {
-            if (f.ln_kind[id] != f.pl_kind[p] || f.ln_root[id] != f.pl_root[p] ||
-                f.ln_len[id] as usize != base_len) {
+        for (var id = bs_next_bit(f, permits, no_ref); id != no_ref; id = bs_next_bit(
+            f,
+            permits,
+            id
+        )) {
+            if (f.ln_kind[id] != f.pl_kind[p] || f.ln_root[id] != f.pl_root[p] || f.ln_len[id] as usize != base_len) {
                 continue;
             }
             let lf = f.ln_first[id] as usize;
@@ -4947,8 +5272,16 @@ fn same_loan_store(f: &mut F, v: &View, place: u32, lo: usize, hi: usize, val: V
                     f.pl_pool.push(w);
                 }
                 f.pl_pool.extend_from_slice(extra.as_slice());
-                push_place(f, root_param, f.ln_root[id], lpool, (base_len + extra.len()) as u32,
-                           0, false, true);
+                push_place(
+                    f,
+                    root_param,
+                    f.ln_root[id],
+                    lpool,
+                    (base_len + extra.len()) as u32,
+                    0,
+                    false,
+                    true
+                );
                 carried = carried_refs_opt(f, lp, &mut have_carried);
                 pop_places(f, lp, lpool as usize);
                 if (failed(f)) {
@@ -4959,8 +5292,11 @@ fn same_loan_store(f: &mut F, v: &View, place: u32, lo: usize, hi: usize, val: V
         }
         let d_param = direct_parameter(f, p);
         var all_relaxed = true;
-        for (var r = bs_next_bit(f, val.refs, no_ref); r != no_ref;
-             r = bs_next_bit(f, val.refs, r)) {
+        for (var r = bs_next_bit(f, val.refs, no_ref); r != no_ref; r = bs_next_bit(
+            f,
+            val.refs,
+            r
+        )) {
             if (!relaxed_store(f, d_param, f.rf_loan[r] as usize)) {
                 all_relaxed = false;
                 break;
@@ -4973,14 +5309,20 @@ fn same_loan_store(f: &mut F, v: &View, place: u32, lo: usize, hi: usize, val: V
             fail(f, 204, m_same_loan_store, v.starts[s as usize], v.ends[s as usize]);
             return;
         }
-        for (var r = bs_next_bit(f, val.refs, no_ref); r != no_ref;
-             r = bs_next_bit(f, val.refs, r)) {
+        for (var r = bs_next_bit(f, val.refs, no_ref); r != no_ref; r = bs_next_bit(
+            f,
+            val.refs,
+            r
+        )) {
             let r_loan = f.rf_loan[r] as usize;
             var held = relaxed_store(f, d_param, r_loan);
             let rl = f.rf_len[r];
             let rf = f.rf_first[r] as usize;
-            for (var inner = bs_next_bit(f, carried, no_ref); inner != no_ref && !held;
-                 inner = bs_next_bit(f, carried, inner)) {
+            for (var inner = bs_next_bit(f, carried, no_ref); inner != no_ref && !held; inner = bs_next_bit(
+                f,
+                carried,
+                inner
+            )) {
                 if (f.rf_len[inner] != rl) {
                     continue;
                 }
@@ -5002,7 +5344,13 @@ fn same_loan_store(f: &mut F, v: &View, place: u32, lo: usize, hi: usize, val: V
                 }
             }
             if (!held) {
-                fail(f, 204, m_same_loan_store, v.starts[s as usize], v.ends[s as usize]);
+                fail(
+                    f,
+                    204,
+                    m_same_loan_store,
+                    v.starts[s as usize],
+                    v.ends[s as usize]
+                );
                 return;
             }
         }
@@ -5121,7 +5469,16 @@ fn store_source_loans(f: &mut F, v: &View, arg: u32, kind: u32, refs: u32): u32 
             let lf = f.ln_first[loan] as usize;
             let ll = f.ln_len[loan] as usize;
             f.pl_pool.extend_from_slice(f.ln_pool.as_slice()[lf..lf + ll]);
-            push_place(f, root_param, f.ln_root[loan], lpool as u32, ll as u32, 0, false, true);
+            push_place(
+                f,
+                root_param,
+                f.ln_root[loan],
+                lpool as u32,
+                ll as u32,
+                0,
+                false,
+                true
+            );
             carried = carried_refs_opt(f, lp, &mut ok);
             pop_places(f, lp, lpool);
             if (failed(f)) {
@@ -5137,7 +5494,13 @@ fn store_source_loans(f: &mut F, v: &View, arg: u32, kind: u32, refs: u32): u32 
     return out;
 }
 
-fn same_loan_call_store(f: &mut F, v: &View, span_arg: u32, target_r: usize, stored: u32) {
+fn same_loan_call_store(
+    f: &mut F,
+    v: &View,
+    span_arg: u32,
+    target_r: usize,
+    stored: u32
+) {
     if (stored == 0) {
         return;
     }
@@ -5153,7 +5516,16 @@ fn same_loan_call_store(f: &mut F, v: &View, span_arg: u32, target_r: usize, sto
         let lf = f.ln_first[loan] as usize;
         let ll = f.ln_len[loan] as usize;
         f.pl_pool.extend_from_slice(f.ln_pool.as_slice()[lf..lf + ll]);
-        push_place(f, root_param, f.ln_root[loan], lpool as u32, ll as u32, 0, false, true);
+        push_place(
+            f,
+            root_param,
+            f.ln_root[loan],
+            lpool as u32,
+            ll as u32,
+            0,
+            false,
+            true
+        );
         carried = carried_refs_opt(f, lp, &mut ok);
         pop_places(f, lp, lpool);
         if (failed(f)) {
@@ -5161,8 +5533,13 @@ fn same_loan_call_store(f: &mut F, v: &View, span_arg: u32, target_r: usize, sto
         }
     }
     if (!ok) {
-        fail(f, 204, m_same_loan_call_store, v.starts[span_arg as usize],
-             v.ends[span_arg as usize]);
+        fail(
+            f,
+            204,
+            m_same_loan_call_store,
+            v.starts[span_arg as usize],
+            v.ends[span_arg as usize]
+        );
         return;
     }
     for (var r = bs_next_bit(f, stored, no_ref); r != no_ref; r = bs_next_bit(f, stored, r)) {
@@ -5170,8 +5547,11 @@ fn same_loan_call_store(f: &mut F, v: &View, span_arg: u32, target_r: usize, sto
         let rl = f.rf_len[r];
         let rf = f.rf_first[r] as usize;
         let r_loan = f.rf_loan[r] as usize;
-        for (var inner = bs_next_bit(f, carried, no_ref); inner != no_ref;
-             inner = bs_next_bit(f, carried, inner)) {
+        for (var inner = bs_next_bit(f, carried, no_ref); inner != no_ref; inner = bs_next_bit(
+            f,
+            carried,
+            inner
+        )) {
             if (f.rf_len[inner] != rl) {
                 continue;
             }
@@ -5193,19 +5573,34 @@ fn same_loan_call_store(f: &mut F, v: &View, span_arg: u32, target_r: usize, sto
             }
         }
         if (!held) {
-            fail(f, 204, m_same_loan_call_store, v.starts[span_arg as usize],
-                 v.ends[span_arg as usize]);
+            fail(
+                f,
+                204,
+                m_same_loan_call_store,
+                v.starts[span_arg as usize],
+                v.ends[span_arg as usize]
+            );
             return;
         }
     }
 }
 
-fn whole_store_call(f: &mut F, v: &View, span_arg: u32, elem_bt: u32, opaque: bool,
-                    loans_in: u32, targets: u32) {
+fn whole_store_call(
+    f: &mut F,
+    v: &View,
+    span_arg: u32,
+    elem_bt: u32,
+    opaque: bool,
+    loans_in: u32,
+    targets: u32
+) {
     var placed: u32 = 0;
     if (opaque) {
-        for (var r = bs_next_bit(f, loans_in, no_ref); r != no_ref;
-             r = bs_next_bit(f, loans_in, r)) {
+        for (var r = bs_next_bit(f, loans_in, no_ref); r != no_ref; r = bs_next_bit(
+            f,
+            loans_in,
+            r
+        )) {
             f.at_tmp.clear();
             let id = intern(f, f.rf_loan[r], f.rf_permits[r], 0, 0);
             if (id == none) {
@@ -5219,12 +5614,23 @@ fn whole_store_call(f: &mut F, v: &View, span_arg: u32, elem_bt: u32, opaque: bo
         var pl_l = ArrayList<u32>.new();
         var pp_l = ArrayList<u32>.new();
         var pm_l = ArrayList<u8>.new();
-        collect_bt_paths(f, elem_bt, &mut pref, &mut pf_l, &mut pl_l, &mut pp_l, &mut pm_l);
+        collect_bt_paths(
+            f,
+            elem_bt,
+            &mut pref,
+            &mut pf_l,
+            &mut pl_l,
+            &mut pp_l,
+            &mut pm_l
+        );
         for (var k: usize = 0; k < pl_l.len(); k += 1) {
             let pf = pf_l[k] as usize;
             let pl = pl_l[k] as usize;
-            for (var r = bs_next_bit(f, loans_in, no_ref); r != no_ref;
-                 r = bs_next_bit(f, loans_in, r)) {
+            for (var r = bs_next_bit(f, loans_in, no_ref); r != no_ref; r = bs_next_bit(
+                f,
+                loans_in,
+                r
+            )) {
                 f.at_tmp.clear();
                 f.at_tmp.extend_from_slice(pp_l.as_slice()[pf..pf + pl]);
                 let id = intern(f, f.rf_loan[r], f.rf_permits[r], 0, pl);
@@ -5235,11 +5641,13 @@ fn whole_store_call(f: &mut F, v: &View, span_arg: u32, elem_bt: u32, opaque: bo
             }
         }
     }
-    for (var target = bs_next_bit(f, targets, no_ref); target != no_ref;
-         target = bs_next_bit(f, targets, target)) {
+    for (var target = bs_next_bit(f, targets, no_ref); target != no_ref; target = bs_next_bit(
+        f,
+        targets,
+        target
+    )) {
         let loan = f.rf_loan[target] as usize;
-        if (f.ln_kind[loan] == root_local && f.ln_len[loan] == 0 &&
-            f.ln_has_carried[loan] != 0 && f.cur[k_w * f.ln_root[loan] as usize] != absent) {
+        if (f.ln_kind[loan] == root_local && f.ln_len[loan] == 0 && f.ln_has_carried[loan] != 0 && f.cur[k_w * f.ln_root[loan] as usize] != absent) {
             store_into_local(f, loan, placed);
             if (failed(f)) {
                 return;
@@ -5248,8 +5656,11 @@ fn whole_store_call(f: &mut F, v: &View, span_arg: u32, elem_bt: u32, opaque: bo
         }
         let d_param = direct_parameter_loan(f, loan);
         var rest: u32 = 0;
-        for (var r = bs_next_bit(f, loans_in, no_ref); r != no_ref;
-             r = bs_next_bit(f, loans_in, r)) {
+        for (var r = bs_next_bit(f, loans_in, no_ref); r != no_ref; r = bs_next_bit(
+            f,
+            loans_in,
+            r
+        )) {
             if (!relaxed_store(f, d_param, f.rf_loan[r] as usize)) {
                 rest = bs_add(f, rest, r);
             }
@@ -5270,7 +5681,16 @@ fn whole_store_call(f: &mut F, v: &View, span_arg: u32, elem_bt: u32, opaque: bo
             let lf = f.ln_first[loan] as usize;
             let ll = f.ln_len[loan] as usize;
             f.pl_pool.extend_from_slice(f.ln_pool.as_slice()[lf..lf + ll]);
-            push_place(f, root_param, f.ln_root[loan], lpool as u32, ll as u32, 0, false, true);
+            push_place(
+                f,
+                root_param,
+                f.ln_root[loan],
+                lpool as u32,
+                ll as u32,
+                0,
+                false,
+                true
+            );
             var has_cr = false;
             let carried = carried_refs_opt(f, lp, &mut has_cr);
             pop_places(f, lp, lpool);
@@ -5278,12 +5698,18 @@ fn whole_store_call(f: &mut F, v: &View, span_arg: u32, elem_bt: u32, opaque: bo
                 return;
             }
             var all_held = has_cr;
-            for (var r = bs_next_bit(f, rest, no_ref); r != no_ref && all_held;
-                 r = bs_next_bit(f, rest, r)) {
+            for (var r = bs_next_bit(f, rest, no_ref); r != no_ref && all_held; r = bs_next_bit(
+                f,
+                rest,
+                r
+            )) {
                 let r_loan = f.rf_loan[r] as usize;
                 var one = false;
-                for (var inner = bs_next_bit(f, carried, no_ref); inner != no_ref;
-                     inner = bs_next_bit(f, carried, inner)) {
+                for (var inner = bs_next_bit(f, carried, no_ref); inner != no_ref; inner = bs_next_bit(
+                    f,
+                    carried,
+                    inner
+                )) {
                     let in_loan = f.rf_loan[inner] as usize;
                     if (in_loan == r_loan || returned_below(f, r_loan, in_loan)) {
                         one = true;
@@ -5336,7 +5762,13 @@ fn store_call(f: &mut F, v: &View, e: u32, cb: u32, store_mark: usize): u32 {
             let from = f.call_store_src[store_mark + s_idx as usize];
             if (s_kind == 2 && from != 0) {
                 let s_arg = view::nth(v, e, CxfTag.args, s_idx);
-                fail(f, 204, m_store_other, v.starts[s_arg as usize], v.ends[s_arg as usize]);
+                fail(
+                    f,
+                    204,
+                    m_store_other,
+                    v.starts[s_arg as usize],
+                    v.ends[s_arg as usize]
+                );
                 return 0;
             }
             loans_in = bs_or(f, loans_in, from);
@@ -5354,16 +5786,17 @@ fn store_call(f: &mut F, v: &View, e: u32, cb: u32, store_mark: usize): u32 {
             }
             continue;
         }
-        if ((cb & cb_store_result) != 0 && (cb & cb_source) != 0 && (flags & 2) != 0 &&
-            dest == (cb >> 9)) {
+        if ((cb & cb_store_result) != 0 && (cb & cb_source) != 0 && (flags & 2) != 0 && dest == (cb >> 9)) {
             result_stored = bs_or(f, result_stored, loans_in);
         }
         let dest_refs = f.call_store_dst[store_mark + dest as usize];
-        for (var target = bs_next_bit(f, dest_refs, no_ref); target != no_ref;
-             target = bs_next_bit(f, dest_refs, target)) {
+        for (var target = bs_next_bit(f, dest_refs, no_ref); target != no_ref; target = bs_next_bit(
+            f,
+            dest_refs,
+            target
+        )) {
             let loan = f.rf_loan[target] as usize;
-            if (f.ln_kind[loan] == root_local && f.ln_has_carried[loan] != 0 &&
-                f.cur[k_w * f.ln_root[loan] as usize] != absent) {
+            if (f.ln_kind[loan] == root_local && f.ln_has_carried[loan] != 0 && f.cur[k_w * f.ln_root[loan] as usize] != absent) {
                 store_into_local(f, loan, loans_in);
                 if (failed(f)) {
                     return 0;
@@ -5445,7 +5878,16 @@ fn access_local(f: &mut F, at: usize, write: bool, mutable: bool, v: &View, site
     push_place(f, root_local, at as u32, pool as u32, 0, 0, mutable, true);
     check_moved(f, v, p, false, site);
     if (!failed(f)) {
-        access(f, p, write, none, none, none, v.starts[site as usize], v.ends[site as usize]);
+        access(
+            f,
+            p,
+            write,
+            none,
+            none,
+            none,
+            v.starts[site as usize],
+            v.ends[site as usize]
+        );
     }
     pop_places(f, p, pool);
 }
@@ -5459,7 +5901,16 @@ fn places_access(f: &mut F, g: &G, v: &View, e: u32, write: bool, site: u32) {
         if (failed(f)) {
             break;
         }
-        access(f, p, write, none, none, none, v.starts[site as usize], v.ends[site as usize]);
+        access(
+            f,
+            p,
+            write,
+            none,
+            none,
+            none,
+            v.starts[site as usize],
+            v.ends[site as usize]
+        );
     }
     pop_places(f, lo, pool);
 }
@@ -5622,7 +6073,13 @@ fn borrow_expr(f: &mut F, g: &G, v: &View, e: u32): Val {
                 break;
             }
             if (!ok) {
-                fail(f, 902, m_carried_unknown, v.starts[e as usize], v.ends[e as usize]);
+                fail(
+                    f,
+                    902,
+                    m_carried_unknown,
+                    v.starts[e as usize],
+                    v.ends[e as usize]
+                );
                 break;
             }
             for (var r = next_ref(f, carried, no_ref); r != no_ref; r = next_ref(f, carried, r)) {
@@ -5650,7 +6107,13 @@ fn borrow_expr(f: &mut F, g: &G, v: &View, e: u32): Val {
 // HX1.2 (D1000): a use of a borrow-carrying value accesses each carried loan's place below
 // `carried_use_origin` (`write` for an exclusive loan when the use may write through it).
 fn carried_access(f: &mut F, carried: u32, write: bool, v: &View, site: u32) {
-    carried_access_span(f, carried, write, v.starts[site as usize], v.ends[site as usize]);
+    carried_access_span(
+        f,
+        carried,
+        write,
+        v.starts[site as usize],
+        v.ends[site as usize]
+    );
 }
 
 fn carried_access_span(f: &mut F, carried: u32, write: bool, start: u32, end: u32) {
@@ -5699,19 +6162,43 @@ fn drop_carried(f: &mut F, carried: u32, has_span: bool, start: u32, end: u32) {
 
 // borrowing.cpp `borrow`: E0202 for `&mut` from a shared place, the site's loan for the path
 // (identities), E0902 for a loop-carried identity, the access, the loan. none on a failure.
-fn borrow(f: &mut F, v: &View, site: u32, p: usize, mutable: bool, ignore: u32,
-          limit: u32): u32 {
+fn borrow(
+    f: &mut F,
+    v: &View,
+    site: u32,
+    p: usize,
+    mutable: bool,
+    ignore: u32,
+    limit: u32
+): u32 {
     return borrow_at(f, v, site, p, mutable, ignore, limit, 0);
 }
 
 // `borrow` whose reference sits at at_tmp[0..at_len] (`output.at = at`).
-fn borrow_at(f: &mut F, v: &View, site: u32, p: usize, mutable: bool, ignore: u32, limit: u32,
-             at_len: usize): u32 {
+fn borrow_at(
+    f: &mut F,
+    v: &View,
+    site: u32,
+    p: usize,
+    mutable: bool,
+    ignore: u32,
+    limit: u32,
+    at_len: usize
+): u32 {
     return borrow_at_opt(f, v, site, p, mutable, ignore, limit, at_len, true);
 }
 
-fn borrow_at_opt(f: &mut F, v: &View, site: u32, p: usize, mutable: bool, ignore: u32, limit: u32,
-                 at_len: usize, check_access: bool): u32 {
+fn borrow_at_opt(
+    f: &mut F,
+    v: &View,
+    site: u32,
+    p: usize,
+    mutable: bool,
+    ignore: u32,
+    limit: u32,
+    at_len: usize,
+    check_access: bool
+): u32 {
     if (mutable && f.pl_mut[p] == 0) {
         fail(f, 202, m_shared_loan, v.starts[site as usize], v.ends[site as usize]);
         return none;
@@ -5736,7 +6223,16 @@ fn borrow_at_opt(f: &mut F, v: &View, site: u32, p: usize, mutable: bool, ignore
         return none;
     }
     if (check_access) {
-        access(f, p, mutable, ignore, limit, site, v.starts[site as usize], v.ends[site as usize]);
+        access(
+            f,
+            p,
+            mutable,
+            ignore,
+            limit,
+            site,
+            v.starts[site as usize],
+            v.ends[site as usize]
+        );
         if (failed(f)) {
             return none;
         }
@@ -5755,14 +6251,31 @@ fn borrow_at_opt(f: &mut F, v: &View, site: u32, p: usize, mutable: bool, ignore
     if (mutable) {
         m = 1;
     }
-    let loan = push_loan(f, f.pl_kind[p], f.pl_root[p], pool_first, f.pl_len[p], m,
-                         v.starts[site as usize], v.ends[site as usize], site);
+    let loan = push_loan(
+        f,
+        f.pl_kind[p],
+        f.pl_root[p],
+        pool_first,
+        f.pl_len[p],
+        m,
+        v.starts[site as usize],
+        v.ends[site as usize],
+        site
+    );
     f.ln_handle_read[loan as usize] = f.pl_handle_read[p];
     return intern(f, id, permits, 0, at_len);
 }
 
-fn trunc_call_scratch(f: &mut F, rep_mark: usize, rep_pool_mark: usize, cap_mark: usize,
-                      store_mark: usize, res_mark: usize, rp_mark: usize, rp_pool_mark: usize) {
+fn trunc_call_scratch(
+    f: &mut F,
+    rep_mark: usize,
+    rep_pool_mark: usize,
+    cap_mark: usize,
+    store_mark: usize,
+    res_mark: usize,
+    rp_mark: usize,
+    rp_pool_mark: usize
+) {
     f.rep_kind.truncate(rep_mark);
     f.rep_root.truncate(rep_mark);
     f.rep_first.truncate(rep_mark);
@@ -5848,20 +6361,34 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
         if (root != 0) {
             let value = expression(f, g, v, arg, true);
             if (!f.reachable || failed(f)) {
-                trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark, res_mark,
-                                   rp_mark, rp_pool_mark);
+                trunc_call_scratch(
+                    f,
+                    rep_mark,
+                    rep_pool_mark,
+                    cap_mark,
+                    store_mark,
+                    res_mark,
+                    rp_mark,
+                    rp_pool_mark
+                );
                 return empty_val();
             }
             let through_deref = has_deref_reborrow(v, arg);
-            let two_phase = index + 1 < n && !rotate && !capture &&
-                            (cb & (cb_store_into | cb_scoped_spawn)) == 0 &&
-                            v.subs[arg as usize] != e_dereference && !through_deref;
+            let two_phase = index + 1 < n && !rotate && !capture && (cb & (cb_store_into | cb_scoped_spawn)) == 0 && v.subs[arg as usize] != e_dereference && !through_deref;
             let own_end = f.held.len();
             let ignore_slot = find(f, symbol(v, root));
             if (ignore_slot == 0xffffffff) {
                 f.reason = r_local;
-                trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark, res_mark,
-                                   rp_mark, rp_pool_mark);
+                trunc_call_scratch(
+                    f,
+                    rep_mark,
+                    rep_pool_mark,
+                    cap_mark,
+                    store_mark,
+                    res_mark,
+                    rp_mark,
+                    rp_pool_mark
+                );
                 return empty_val();
             }
             let ignore = ignore_slot as u32;
@@ -5874,17 +6401,41 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
                     places(f, g, v, arg, false);
                     if (failed(f)) {
                         pop_places(f, hp_lo, hpool);
-                        trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark,
-                                           res_mark, rp_mark, rp_pool_mark);
+                        trunc_call_scratch(
+                            f,
+                            rep_mark,
+                            rep_pool_mark,
+                            cap_mark,
+                            store_mark,
+                            res_mark,
+                            rp_mark,
+                            rp_pool_mark
+                        );
                         return empty_val();
                     }
                     for (var hp = hp_lo; hp < f.pl_kind.len(); hp += 1) {
-                        access(f, hp, true, none, start, arg, v.starts[arg as usize],
-                               v.ends[arg as usize]);
+                        access(
+                            f,
+                            hp,
+                            true,
+                            none,
+                            start,
+                            arg,
+                            v.starts[arg as usize],
+                            v.ends[arg as usize]
+                        );
                         if (failed(f)) {
                             pop_places(f, hp_lo, hpool);
-                            trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark,
-                                               res_mark, rp_mark, rp_pool_mark);
+                            trunc_call_scratch(
+                                f,
+                                rep_mark,
+                                rep_pool_mark,
+                                cap_mark,
+                                store_mark,
+                                res_mark,
+                                rp_mark,
+                                rp_pool_mark
+                            );
                             return empty_val();
                         }
                     }
@@ -5905,14 +6456,38 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
                     let hp = f.pl_kind.len();
                     let hpool = f.pl_pool.len() as u32;
                     f.pl_pool.extend_from_slice(f.call_tmp.as_slice());
-                    push_place(f, root_local, ignore, hpool, f.call_tmp.len() as u32, 0, true,
-                               true);
-                    access(f, hp, true, none, start, arg, v.starts[arg as usize],
-                           v.ends[arg as usize]);
+                    push_place(
+                        f,
+                        root_local,
+                        ignore,
+                        hpool,
+                        f.call_tmp.len() as u32,
+                        0,
+                        true,
+                        true
+                    );
+                    access(
+                        f,
+                        hp,
+                        true,
+                        none,
+                        start,
+                        arg,
+                        v.starts[arg as usize],
+                        v.ends[arg as usize]
+                    );
                     pop_places(f, hp, hpool as usize);
                     if (failed(f)) {
-                        trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark,
-                                           res_mark, rp_mark, rp_pool_mark);
+                        trunc_call_scratch(
+                            f,
+                            rep_mark,
+                            rep_pool_mark,
+                            cap_mark,
+                            store_mark,
+                            res_mark,
+                            rp_mark,
+                            rp_pool_mark
+                        );
                         return empty_val();
                     }
                 }
@@ -5921,8 +6496,11 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
             var reserve_refs: u32 = 0;
             let rp_entry_first = f.call_rp_kind.len();
             let only = sure_val(f, value);
-            for (var id = next_ref(f, value.refs, no_ref); id != no_ref;
-                 id = next_ref(f, value.refs, id)) {
+            for (var id = next_ref(f, value.refs, no_ref); id != no_ref; id = next_ref(
+                f,
+                value.refs,
+                id
+            )) {
                 let rf = f.rf_first[id] as usize;
                 if (f.rf_len[id] > 0 && f.rf_pool[rf] == carried_loans) {
                     reborrow_refs = bs_add(f, reborrow_refs, id);
@@ -5933,17 +6511,43 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
                 let pool_at = f.pl_first[p] as usize;
                 if (failed(f)) {
                     pop_places(f, p, pool_at);
-                    trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark, res_mark,
-                                       rp_mark, rp_pool_mark);
+                    trunc_call_scratch(
+                        f,
+                        rep_mark,
+                        rep_pool_mark,
+                        cap_mark,
+                        store_mark,
+                        res_mark,
+                        rp_mark,
+                        rp_pool_mark
+                    );
                     return empty_val();
                 }
                 reborrow_refs = bs_add(f, reborrow_refs, out as usize);
                 if (two_phase) {
-                    let res_id = borrow_at_opt(f, v, arg, p, false, ignore, start, 0, false);
+                    let res_id = borrow_at_opt(
+                        f,
+                        v,
+                        arg,
+                        p,
+                        false,
+                        ignore,
+                        start,
+                        0,
+                        false
+                    );
                     if (failed(f)) {
                         pop_places(f, p, pool_at);
-                        trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark,
-                                           res_mark, rp_mark, rp_pool_mark);
+                        trunc_call_scratch(
+                            f,
+                            rep_mark,
+                            rep_pool_mark,
+                            cap_mark,
+                            store_mark,
+                            res_mark,
+                            rp_mark,
+                            rp_pool_mark
+                        );
                         return empty_val();
                     }
                     reserve_refs = bs_add(f, reserve_refs, res_id as usize);
@@ -5956,7 +6560,8 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
                     f.call_rp_cert.push(f.pl_certain[p]);
                     f.call_rp_ignore.push(ignore);
                     f.call_rp_pool.extend_from_slice(
-                        f.pl_pool.as_slice()[pool_at..pool_at + f.pl_len[p] as usize]);
+                        f.pl_pool.as_slice()[pool_at..pool_at + f.pl_len[p] as usize]
+                    );
                 }
                 pop_places(f, p, pool_at);
             }
@@ -5992,8 +6597,16 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
         } else {
             arg_val = expression(f, g, v, arg, false);
             if (!f.reachable || failed(f)) {
-                trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark, res_mark,
-                                   rp_mark, rp_pool_mark);
+                trunc_call_scratch(
+                    f,
+                    rep_mark,
+                    rep_pool_mark,
+                    cap_mark,
+                    store_mark,
+                    res_mark,
+                    rp_mark,
+                    rp_pool_mark
+                );
                 return empty_val();
             }
             refs = arg_val.refs;
@@ -6007,7 +6620,16 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
         for (var id = next_ref(f, refs, no_ref); id != no_ref; id = next_ref(f, refs, id)) {
             let p = loan_place(f, id, only);
             let write = f.ln_mut[f.rf_loan[id] as usize] != 0;
-            access(f, p, write, source, start, none, v.starts[arg as usize], v.ends[arg as usize]);
+            access(
+                f,
+                p,
+                write,
+                source,
+                start,
+                none,
+                v.starts[arg as usize],
+                v.ends[arg as usize]
+            );
             let pool_at = f.pl_first[p] as usize;
             if (!failed(f) && arg_bt != 0) {
                 let rf = f.rf_first[id] as usize;
@@ -6015,8 +6637,7 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
                 f.call_tmp.clear();
                 f.call_tmp.extend_from_slice(f.rf_pool.as_slice()[rf..rf + rl]);
                 let ref_bt = reference_bt(&*f, arg_bt, f.call_tmp.as_slice());
-                if (ref_bt != 0 && f.bt_kind[(ref_bt - 1) as usize] == 0 &&
-                    (f.bt_flags[(ref_bt - 1) as usize] & 4) != 0) {
+                if (ref_bt != 0 && f.bt_kind[(ref_bt - 1) as usize] == 0 && (f.bt_flags[(ref_bt - 1) as usize] & 4) != 0) {
                     let ref_ob = f.bt_ref_ob[(ref_bt - 1) as usize];
                     if (ref_ob != 0 && (f.ob_flags[(ref_ob - 1) as usize] & 1) != 0) {
                         if (f.pl_kind[p] == root_local) {
@@ -6025,12 +6646,19 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
                             let pl = f.pl_len[p] as usize;
                             let pref_len = obligation_prefix_len(f, pf, pl);
                             var tmp_path = ArrayList<u32>.new();
-                            tmp_path.extend_from_slice(f.pl_pool.as_slice()[pf..pf + pref_len]);
+                            tmp_path.extend_from_slice(
+                                f.pl_pool.as_slice()[pf..pf + pref_len]
+                            );
                             let cur_pend = pend_of(f, slot);
                             let pend = project_results(f, cur_pend, tmp_path.as_slice());
                             if (any_result(f, ref_ob, pend)) {
-                                fail(f, 301, m_ob_call_result, v.starts[arg as usize],
-                                     v.ends[arg as usize]);
+                                fail(
+                                    f,
+                                    301,
+                                    m_ob_call_result,
+                                    v.starts[arg as usize],
+                                    v.ends[arg as usize]
+                                );
                             } else {
                                 f.rep_kind.push(f.pl_kind[p]);
                                 f.rep_root.push(f.pl_root[p]);
@@ -6048,8 +6676,16 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
             }
             pop_places(f, p, pool_at);
             if (failed(f)) {
-                trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark, res_mark,
-                                   rp_mark, rp_pool_mark);
+                trunc_call_scratch(
+                    f,
+                    rep_mark,
+                    rep_pool_mark,
+                    cap_mark,
+                    store_mark,
+                    res_mark,
+                    rp_mark,
+                    rp_pool_mark
+                );
                 return empty_val();
             }
         }
@@ -6064,8 +6700,11 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
                     break;
                 }
                 if (dest == index) {
-                    f.call_store_dst[store_mark + index as usize] =
-                        bs_or(f, f.call_store_dst[store_mark + index as usize], refs);
+                    f.call_store_dst[store_mark + index as usize] = bs_or(
+                        f,
+                        f.call_store_dst[store_mark + index as usize],
+                        refs
+                    );
                 }
                 let dest_arg = view::nth(v, e, CxfTag.args, dest);
                 let has_elem_b = bt_elem(f, bt_of(v, dest_arg)) != 0;
@@ -6075,12 +6714,23 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
                     if (s_idx == index && has_elem_b) {
                         let sl = store_source_loans(f, v, arg, s_kind, refs);
                         if (failed(f)) {
-                            trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark,
-                                               res_mark, rp_mark, rp_pool_mark);
+                            trunc_call_scratch(
+                                f,
+                                rep_mark,
+                                rep_pool_mark,
+                                cap_mark,
+                                store_mark,
+                                res_mark,
+                                rp_mark,
+                                rp_pool_mark
+                            );
                             return empty_val();
                         }
-                        f.call_store_src[store_mark + index as usize] =
-                            bs_or(f, f.call_store_src[store_mark + index as usize], sl);
+                        f.call_store_src[store_mark + index as usize] = bs_or(
+                            f,
+                            f.call_store_src[store_mark + index as usize],
+                            sl
+                        );
                     }
                 }
                 ep += 2 * ns;
@@ -6114,20 +6764,50 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
                     let lf = f.ln_first[loan] as usize;
                     let ll = f.ln_len[loan] as usize;
                     f.pl_pool.extend_from_slice(f.ln_pool.as_slice()[lf..lf + ll]);
-                    push_place(f, root_param, f.ln_root[loan], lpool as u32, ll as u32, 0, false,
-                               true);
+                    push_place(
+                        f,
+                        root_param,
+                        f.ln_root[loan],
+                        lpool as u32,
+                        ll as u32,
+                        0,
+                        false,
+                        true
+                    );
                     carried = carried_refs_opt(f, lp, &mut ok);
                     pop_places(f, lp, lpool);
                     if (failed(f)) {
-                        trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark,
-                                           res_mark, rp_mark, rp_pool_mark);
+                        trunc_call_scratch(
+                            f,
+                            rep_mark,
+                            rep_pool_mark,
+                            cap_mark,
+                            store_mark,
+                            res_mark,
+                            rp_mark,
+                            rp_pool_mark
+                        );
                         return empty_val();
                     }
                 }
                 if (!ok) {
-                    fail(f, 902, m_list_carried, v.starts[arg as usize], v.ends[arg as usize]);
-                    trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark, res_mark,
-                                       rp_mark, rp_pool_mark);
+                    fail(
+                        f,
+                        902,
+                        m_list_carried,
+                        v.starts[arg as usize],
+                        v.ends[arg as usize]
+                    );
+                    trunc_call_scratch(
+                        f,
+                        rep_mark,
+                        rep_pool_mark,
+                        cap_mark,
+                        store_mark,
+                        res_mark,
+                        rp_mark,
+                        rp_pool_mark
+                    );
                     return empty_val();
                 }
                 fresh_carried = bs_or(f, fresh_carried, carried);
@@ -6136,8 +6816,16 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
         if ((cb & cb_scoped_spawn) != 0 && index == 1) {
             scoped_spawn_scan(f, v, refs, arg);
             if (failed(f)) {
-                trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark, res_mark,
-                                   rp_mark, rp_pool_mark);
+                trunc_call_scratch(
+                    f,
+                    rep_mark,
+                    rep_pool_mark,
+                    cap_mark,
+                    store_mark,
+                    res_mark,
+                    rp_mark,
+                    rp_pool_mark
+                );
                 return empty_val();
             }
             has_spawned = true;
@@ -6146,8 +6834,16 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
         if (capture) {
             defer_scan(f, v, refs, arg);
             if (failed(f)) {
-                trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark, res_mark,
-                                   rp_mark, rp_pool_mark);
+                trunc_call_scratch(
+                    f,
+                    rep_mark,
+                    rep_pool_mark,
+                    cap_mark,
+                    store_mark,
+                    res_mark,
+                    rp_mark,
+                    rp_pool_mark
+                );
                 return empty_val();
             }
             f.call_cap_refs.push(arg_val.refs);
@@ -6181,14 +6877,38 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
             let pf = f.call_rp_first[pi];
             let pl = f.call_rp_len[pi];
             f.pl_pool.extend_from_slice(f.call_rp_pool.as_slice()[pf..pf + pl]);
-            push_place(f, f.call_rp_kind[pi], f.call_rp_root[pi], hpool, pl as u32,
-                       f.call_rp_permits[pi], f.call_rp_mut[pi] != 0, f.call_rp_cert[pi] != 0);
-            access(f, p, true, f.call_rp_ignore[pi], none, r_arg, v.starts[r_arg as usize],
-                   v.ends[r_arg as usize]);
+            push_place(
+                f,
+                f.call_rp_kind[pi],
+                f.call_rp_root[pi],
+                hpool,
+                pl as u32,
+                f.call_rp_permits[pi],
+                f.call_rp_mut[pi] != 0,
+                f.call_rp_cert[pi] != 0
+            );
+            access(
+                f,
+                p,
+                true,
+                f.call_rp_ignore[pi],
+                none,
+                r_arg,
+                v.starts[r_arg as usize],
+                v.ends[r_arg as usize]
+            );
             pop_places(f, p, hpool as usize);
             if (failed(f)) {
-                trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark, res_mark,
-                                   rp_mark, rp_pool_mark);
+                trunc_call_scratch(
+                    f,
+                    rep_mark,
+                    rep_pool_mark,
+                    cap_mark,
+                    store_mark,
+                    res_mark,
+                    rp_mark,
+                    rp_pool_mark
+                );
                 return empty_val();
             }
         }
@@ -6204,17 +6924,38 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
             let rl = f.rep_len[ri] as usize;
             var rep_buf = ArrayList<u32>.new();
             rep_buf.extend_from_slice(f.rep_pool.as_slice()[rf..rf + rl]);
-            reinstate(f, f.rep_root[ri] as usize, rep_buf.as_slice(), f.rep_ob[ri]);
+            reinstate(
+                f,
+                f.rep_root[ri] as usize,
+                rep_buf.as_slice(),
+                f.rep_ob[ri]
+            );
             if (failed(f)) {
-                trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark, res_mark,
-                                   rp_mark, rp_pool_mark);
+                trunc_call_scratch(
+                    f,
+                    rep_mark,
+                    rep_pool_mark,
+                    cap_mark,
+                    store_mark,
+                    res_mark,
+                    rp_mark,
+                    rp_pool_mark
+                );
                 return empty_val();
             }
         }
     } else if (f.rep_kind.len() > rep_mark) {
         fail(f, 902, m_defer_result_ref, v.starts[e as usize], v.ends[e as usize]);
-        trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark, res_mark, rp_mark,
-                           rp_pool_mark);
+        trunc_call_scratch(
+            f,
+            rep_mark,
+            rep_pool_mark,
+            cap_mark,
+            store_mark,
+            res_mark,
+            rp_mark,
+            rp_pool_mark
+        );
         return empty_val();
     }
     if (has_spawned && spawned_val.refs != 0) {
@@ -6227,7 +6968,16 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
         if (held_arg.terminal) {
             s_term[0] = 1;
         }
-        upsert_def(f, spawn_site, 0, true, s_refs[0..1], s_tags[0..1], s_abs[0..1], s_term[0..1]);
+        upsert_def(
+            f,
+            spawn_site,
+            0,
+            true,
+            s_refs[0..1],
+            s_tags[0..1],
+            s_abs[0..1],
+            s_term[0..1]
+        );
     }
     if (capture) {
         let cap_end = f.call_cap_refs.len();
@@ -6239,24 +6989,59 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
         cap_tags.extend_from_slice(f.call_cap_tags.as_slice()[cap_mark..cap_end]);
         cap_abs.extend_from_slice(f.call_cap_abs.as_slice()[cap_mark..cap_end]);
         cap_term.extend_from_slice(f.call_cap_term.as_slice()[cap_mark..cap_end]);
-        upsert_def(f, f.reg_defer, f.scope, true, cap_refs.as_slice(), cap_tags.as_slice(),
-                   cap_abs.as_slice(), cap_term.as_slice());
+        upsert_def(
+            f,
+            f.reg_defer,
+            f.scope,
+            true,
+            cap_refs.as_slice(),
+            cap_tags.as_slice(),
+            cap_abs.as_slice(),
+            cap_term.as_slice()
+        );
     }
     var result_stored: u32 = 0;
     if ((cb & cb_store_into) != 0) {
         result_stored = store_call(f, v, e, cb, store_mark);
         if (failed(f)) {
-            trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark, res_mark,
-                               rp_mark, rp_pool_mark);
+            trunc_call_scratch(
+                f,
+                rep_mark,
+                rep_pool_mark,
+                cap_mark,
+                store_mark,
+                res_mark,
+                rp_mark,
+                rp_pool_mark
+            );
             return empty_val();
         }
     }
-    trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark, res_mark, rp_mark,
-                       rp_pool_mark);
+    trunc_call_scratch(
+        f,
+        rep_mark,
+        rep_pool_mark,
+        cap_mark,
+        store_mark,
+        res_mark,
+        rp_mark,
+        rp_pool_mark
+    );
     let store_borrows = (cb & cb_store_result) != 0 && (bits(v, e) & tb_borrow) != 0;
     if ((cb & cb_source) != 0 && !capture && ((cb & cb_store_result) == 0 || store_borrows)) {
-        return returned(f, v, e, cb, input, input_arg, more_input_refs, more_absences,
-                        fresh_carried, result_stored, store_borrows);
+        return returned(
+            f,
+            v,
+            e,
+            cb,
+            input,
+            input_arg,
+            more_input_refs,
+            more_absences,
+            fresh_carried,
+            result_stored,
+            store_borrows
+        );
     }
     let ob = ob_of(v, e);
     let opt = opt_of(v, e);
@@ -6271,8 +7056,15 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
     var p_len = ArrayList<u32>.new();
     var p_pool = ArrayList<u32>.new();
     var p_mut = ArrayList<u8>.new();
-    collect_bt_paths(f, bt_of(v, e), &mut bt_pref, &mut p_first, &mut p_len, &mut p_pool,
-                     &mut p_mut);
+    collect_bt_paths(
+        f,
+        bt_of(v, e),
+        &mut bt_pref,
+        &mut p_first,
+        &mut p_len,
+        &mut p_pool,
+        &mut p_mut
+    );
     for (var k: usize = 0; k < p_len.len(); k += 1) {
         if (p_mut[k] != 0) {
             continue;
@@ -6365,7 +7157,13 @@ fn field_references(f: &mut F, v: &View, e: u32, arg: u32, input: u32): u32 {
         let l_len = f.ln_len[loan] as usize;
         for (var i: usize = 0; i < l_len; i += 1) {
             if (special_field(f.ln_pool[l_first + i])) {
-                fail(f, 902, m_field_carried, v.starts[e as usize], v.ends[e as usize]);
+                fail(
+                    f,
+                    902,
+                    m_field_carried,
+                    v.starts[e as usize],
+                    v.ends[e as usize]
+                );
                 return 0;
             }
         }
@@ -6394,8 +7192,12 @@ fn field_references(f: &mut F, v: &View, e: u32, arg: u32, input: u32): u32 {
             }
             if (within) {
                 for (var i: u32 = 0; i < bf_len; i += 1) {
-                    if (f.rf_pool[at + l_len + i as usize] !=
-                        view::nth(v, e, CxfTag.borrow_field, i)) {
+                    if (f.rf_pool[at + l_len + i as usize] != view::nth(
+                        v,
+                        e,
+                        CxfTag.borrow_field,
+                        i
+                    )) {
                         within = false;
                         break;
                     }
@@ -6422,16 +7224,29 @@ fn field_references(f: &mut F, v: &View, e: u32, arg: u32, input: u32): u32 {
 // on its referent below the call's origin (`split_field` when through `&R` and exclusive, else
 // `origin_field`; `&mut` only from an exclusive one), E0902 when the input already sits below
 // that origin (a loop-carried result). No loan (result unavailable) punts `call`.
-fn returned(f: &mut F, v: &View, e: u32, cb: u32, input: Val, input_arg: u32, more_refs: u32,
-            more_absences: bool, fresh_carried: u32, result_stored: u32,
-            store_borrows: bool): Val {
+fn returned(
+    f: &mut F,
+    v: &View,
+    e: u32,
+    cb: u32,
+    input: Val,
+    input_arg: u32,
+    more_refs: u32,
+    more_absences: bool,
+    fresh_carried: u32,
+    result_stored: u32,
+    store_borrows: bool
+): Val {
     let fresh = (cb & cb_fresh_loan) != 0;
     let cview = (cb & cb_carried_view) != 0;
     let from_field = (cb & cb_field) != 0 || store_borrows;
     var input_permits: u32 = 0;
     if (from_field) {
-        for (var r = next_ref(f, input.refs, no_ref); r != no_ref;
-             r = next_ref(f, input.refs, r)) {
+        for (var r = next_ref(f, input.refs, no_ref); r != no_ref; r = next_ref(
+            f,
+            input.refs,
+            r
+        )) {
             input_permits = bs_or(f, input_permits, f.rf_permits[r]);
         }
     }
@@ -6457,7 +7272,15 @@ fn returned(f: &mut F, v: &View, e: u32, cb: u32, input: Val, input_arg: u32, mo
     var p_len = ArrayList<u32>.new();
     var p_pool = ArrayList<u32>.new();
     var p_mut = ArrayList<u8>.new();
-    collect_bt_paths(f, bt, &mut bt_pref, &mut p_first, &mut p_len, &mut p_pool, &mut p_mut);
+    collect_bt_paths(
+        f,
+        bt,
+        &mut bt_pref,
+        &mut p_first,
+        &mut p_len,
+        &mut p_pool,
+        &mut p_mut
+    );
     var out = unknown(f, ob_of(v, e), opt_of(v, e));
     for (var id = next_ref(f, refs_in, no_ref); id != no_ref; id = next_ref(f, refs_in, id)) {
         let p = loan_place(f, id, certain);
@@ -6514,7 +7337,16 @@ fn returned(f: &mut F, v: &View, e: u32, cb: u32, input: Val, input_arg: u32, mo
                     }
                 }
                 f.pl_permits[p] = check_permits;
-                access(f, p, mutable, none, none, e, v.starts[e as usize], v.ends[e as usize]);
+                access(
+                    f,
+                    p,
+                    mutable,
+                    none,
+                    none,
+                    e,
+                    v.starts[e as usize],
+                    v.ends[e as usize]
+                );
                 f.pl_permits[p] = saved_permits;
                 if (failed(f)) {
                     f.pl_pool.truncate(pool_base);
@@ -6553,8 +7385,11 @@ fn returned(f: &mut F, v: &View, e: u32, cb: u32, input: Val, input_arg: u32, mo
             }
             let pf = p_first[k] as usize;
             let pl = p_len[k] as usize;
-            for (var r = bs_next_bit(f, fresh_carried, no_ref); r != no_ref;
-                 r = bs_next_bit(f, fresh_carried, r)) {
+            for (var r = bs_next_bit(f, fresh_carried, no_ref); r != no_ref; r = bs_next_bit(
+                f,
+                fresh_carried,
+                r
+            )) {
                 f.at_tmp.clear();
                 f.at_tmp.extend_from_slice(p_pool.as_slice()[pf..pf + pl]);
                 f.at_tmp.push(carried_loans);
@@ -6588,13 +7423,23 @@ fn returned(f: &mut F, v: &View, e: u32, cb: u32, input: Val, input_arg: u32, mo
             ip_pool.clear();
             ip_mut.clear();
             in_pref.clear();
-            collect_bt_paths(f, elem_bt, &mut in_pref, &mut ip_first, &mut ip_len, &mut ip_pool,
-                             &mut ip_mut);
+            collect_bt_paths(
+                f,
+                elem_bt,
+                &mut in_pref,
+                &mut ip_first,
+                &mut ip_len,
+                &mut ip_pool,
+                &mut ip_mut
+            );
             for (var bk: usize = 0; bk < ip_len.len(); bk += 1) {
                 let bf = ip_first[bk] as usize;
                 let bl = ip_len[bk] as usize;
-                for (var r = bs_next_bit(f, fresh_carried, no_ref); r != no_ref;
-                     r = bs_next_bit(f, fresh_carried, r)) {
+                for (var r = bs_next_bit(f, fresh_carried, no_ref); r != no_ref; r = bs_next_bit(
+                    f,
+                    fresh_carried,
+                    r
+                )) {
                     f.at_tmp.clear();
                     f.at_tmp.extend_from_slice(p_pool.as_slice()[pf..pf + pl]);
                     f.at_tmp.push(carried_loans);
@@ -6619,8 +7464,11 @@ fn returned(f: &mut F, v: &View, e: u32, cb: u32, input: Val, input_arg: u32, mo
 
 // The reborrowed root of a `&mut` argument: the name itself, or a member place's root name
 fn deref_reborrow_step(v: &View, n: u32): bool {
-    if (v.subs[n as usize] != e_dereference || !flag(v, n, CxfTag.is_place) ||
-        !flag(v, n, CxfTag.mutable_place)) {
+    if (v.subs[n as usize] != e_dereference || !flag(v, n, CxfTag.is_place) || !flag(
+        v,
+        n,
+        CxfTag.mutable_place
+    )) {
         return false;
     }
     return view::num(v, n, CxfTag.op, 0) != 2;
@@ -6661,8 +7509,10 @@ fn reborrow_root(v: &View, arg: u32): u32 {
         return 0;
     }
     var base = arg;
-    while ((v.subs[base as usize] == e_member && flag(v, base, CxfTag.is_place)) ||
-           deref_reborrow_step(v, base)) {
+    while ((v.subs[base as usize] == e_member && flag(v, base, CxfTag.is_place)) || deref_reborrow_step(
+        v,
+        base
+    )) {
         base = first_arg(v, base);
     }
     if (v.subs[base as usize] == e_name && !flag(v, base, CxfTag.link_name)) {
@@ -6697,22 +7547,49 @@ fn move_restore(f: &mut F, v: &View, e: u32, root: u32, moved_val: Val) {
     }
     var uses: usize = 0;
     if (!restorable_value(v, f.restore_value, symbol(v, root), &mut uses) || uses != 1) {
-        fail(f, 201, m_move_restore_unreadable, v.starts[e as usize], v.ends[e as usize]);
+        fail(
+            f,
+            201,
+            m_move_restore_unreadable,
+            v.starts[e as usize],
+            v.ends[e as usize]
+        );
         return;
     }
     for (var p = f.restore_t_lo; p < f.restore_t_hi; p += 1) {
-        access(f, p, true, none, none, none, v.starts[e as usize], v.ends[e as usize]);
+        access(
+            f,
+            p,
+            true,
+            none,
+            none,
+            none,
+            v.starts[e as usize],
+            v.ends[e as usize]
+        );
         if (failed(f)) {
             return;
         }
     }
     let certain = bs_single(f, moved_val.refs);
-    for (var id = next_ref(f, moved_val.refs, no_ref); id != no_ref;
-         id = next_ref(f, moved_val.refs, id)) {
+    for (var id = next_ref(f, moved_val.refs, no_ref); id != no_ref; id = next_ref(
+        f,
+        moved_val.refs,
+        id
+    )) {
         let lp = loan_place(f, id, certain);
         let pool_at = f.pl_first[lp] as usize;
         let w = f.pl_mut[lp] != 0;
-        access(f, lp, w, none, none, none, v.starts[e as usize], v.ends[e as usize]);
+        access(
+            f,
+            lp,
+            w,
+            none,
+            none,
+            none,
+            v.starts[e as usize],
+            v.ends[e as usize]
+        );
         pop_places(f, lp, pool_at);
         if (failed(f)) {
             return;
@@ -6721,12 +7598,23 @@ fn move_restore(f: &mut F, v: &View, e: u32, root: u32, moved_val: Val) {
     f.restore_moved = true;
 }
 
-fn move_out(f: &mut F, g: &G, v: &View, e: u32, root: u32, hops: usize, path: Slice<u32>,
-            moved_val: Val) {
+fn move_out(
+    f: &mut F,
+    g: &G,
+    v: &View,
+    e: u32,
+    root: u32,
+    hops: usize,
+    path: Slice<u32>,
+    moved_val: Val
+) {
     let rsym = symbol(v, root);
     let rslot = find(f, rsym);
-    let is_mut_param = rslot != 0xffffffff && f.local_param_mut[rslot] != 0 &&
-                       !flag(v, root, CxfTag.link_name);
+    let is_mut_param = rslot != 0xffffffff && f.local_param_mut[rslot] != 0 && !flag(
+        v,
+        root,
+        CxfTag.link_name
+    );
     if (!is_mut_param || hops != 1 || path.len() == 0) {
         fail(f, 902, m_move_out_nested, v.starts[e as usize], v.ends[e as usize]);
         return;
@@ -6749,8 +7637,7 @@ fn move_out(f: &mut F, g: &G, v: &View, e: u32, root: u32, hops: usize, path: Sl
         return;
     }
     for (var p = lo; p < f.pl_kind.len(); p += 1) {
-        var same = f.pl_kind[p] == root_param && f.pl_root[p] == rslot as u32 &&
-                   f.pl_len[p] as usize == path.len();
+        var same = f.pl_kind[p] == root_param && f.pl_root[p] == rslot as u32 && f.pl_len[p] as usize == path.len();
         if (same) {
             let pf = f.pl_first[p] as usize;
             for (var k: usize = 0; k < path.len(); k += 1) {
@@ -6764,10 +7651,25 @@ fn move_out(f: &mut F, g: &G, v: &View, e: u32, root: u32, hops: usize, path: Sl
             f.d_name.clear();
             f.d_name.extend_from_slice(view::text(v, v.texts[root as usize]));
             pop_places(f, lo, pool);
-            fail(f, 206, m_move_out_provenance, v.starts[e as usize], v.ends[e as usize]);
+            fail(
+                f,
+                206,
+                m_move_out_provenance,
+                v.starts[e as usize],
+                v.ends[e as usize]
+            );
             return;
         }
-        access(f, p, true, none, none, none, v.starts[e as usize], v.ends[e as usize]);
+        access(
+            f,
+            p,
+            true,
+            none,
+            none,
+            none,
+            v.starts[e as usize],
+            v.ends[e as usize]
+        );
         if (failed(f)) {
             pop_places(f, lo, pool);
             return;
@@ -6775,12 +7677,24 @@ fn move_out(f: &mut F, g: &G, v: &View, e: u32, root: u32, hops: usize, path: Sl
     }
     pop_places(f, lo, pool);
     let certain = bs_single(f, moved_val.refs);
-    for (var id = next_ref(f, moved_val.refs, no_ref); id != no_ref;
-         id = next_ref(f, moved_val.refs, id)) {
+    for (var id = next_ref(f, moved_val.refs, no_ref); id != no_ref; id = next_ref(
+        f,
+        moved_val.refs,
+        id
+    )) {
         let lp = loan_place(f, id, certain);
         let pool_at = f.pl_first[lp] as usize;
         let w = f.pl_mut[lp] != 0;
-        access(f, lp, w, none, none, none, v.starts[e as usize], v.ends[e as usize]);
+        access(
+            f,
+            lp,
+            w,
+            none,
+            none,
+            none,
+            v.starts[e as usize],
+            v.ends[e as usize]
+        );
         pop_places(f, lp, pool_at);
         if (failed(f)) {
             return;
@@ -6793,8 +7707,11 @@ fn move_field(f: &mut F, g: &G, v: &View, e: u32, moved_val: Val) {
     var at = first_arg(v, e);
     var through = false;
     var hops: usize = 0;
-    while ((v.subs[at as usize] == e_member || v.subs[at as usize] == e_dereference) &&
-           view::count(v, at, CxfTag.args) > 0) {
+    while ((v.subs[at as usize] == e_member || v.subs[at as usize] == e_dereference) && view::count(
+        v,
+        at,
+        CxfTag.args
+    ) > 0) {
         let ak = v.subs[at as usize];
         let base = first_arg(v, at);
         let bb = bits(v, base);
@@ -6814,7 +7731,13 @@ fn move_field(f: &mut F, g: &G, v: &View, e: u32, moved_val: Val) {
             }
         }
         if (view::num(v, at, CxfTag.struct_type, 0) != 0) {
-            fail(f, 902, m_move_struct_unsupp, v.starts[e as usize], v.ends[e as usize]);
+            fail(
+                f,
+                902,
+                m_move_struct_unsupp,
+                v.starts[e as usize],
+                v.ends[e as usize]
+            );
             return;
         }
         let dt_id = view::num(v, at, CxfTag.destructor_target, 0);
@@ -6829,7 +7752,13 @@ fn move_field(f: &mut F, g: &G, v: &View, e: u32, moved_val: Val) {
             if (!destructuring) {
                 f.d_name.clear();
                 f.d_name.extend_from_slice(view::text(v, dt_id));
-                fail(f, 206, m_move_destructor, v.starts[e as usize], v.ends[e as usize]);
+                fail(
+                    f,
+                    206,
+                    m_move_destructor,
+                    v.starts[e as usize],
+                    v.ends[e as usize]
+                );
                 return;
             }
         }
@@ -6871,7 +7800,14 @@ fn move_field(f: &mut F, g: &G, v: &View, e: u32, moved_val: Val) {
     if (!f.reachable || root_slot == 0xffffffff || f.cur[k_w * root_slot] == absent) {
         return;
     }
-    hl_set_entry(f, root_slot, path.as_slice(), v.starts[e as usize], v.ends[e as usize], e);
+    hl_set_entry(
+        f,
+        root_slot,
+        path.as_slice(),
+        v.starts[e as usize],
+        v.ends[e as usize],
+        e
+    );
 }
 
 // borrowing.cpp `place_paths` on the subset, onto the place stack.
@@ -6884,8 +7820,16 @@ fn place_paths(f: &mut F, g: &G, v: &View, e: u32, overwrite: bool) {
     if (k == e_name) {
         if (flag(v, e, CxfTag.link_name)) {
             let pool = f.pl_pool.len() as u32;
-            push_place(f, root_global, view::num(v, e, CxfTag.link_name, 0), pool, 0, 0, false,
-                       true);
+            push_place(
+                f,
+                root_global,
+                view::num(v, e, CxfTag.link_name, 0),
+                pool,
+                0,
+                0,
+                false,
+                true
+            );
             return;
         }
         let at = find(f, symbol(v, e));
@@ -6994,7 +7938,16 @@ fn place_paths(f: &mut F, g: &G, v: &View, e: u32, overwrite: bool) {
         }
         for (var p = lo; p < f.pl_kind.len(); p += 1) {
             f.pl_handle_read[p] = 1;
-            access(f, p, false, none, none, none, v.starts[e as usize], v.ends[e as usize]);
+            access(
+                f,
+                p,
+                false,
+                none,
+                none,
+                none,
+                v.starts[e as usize],
+                v.ends[e as usize]
+            );
             f.pl_handle_read[p] = 0;
             if (failed(f)) {
                 return;
@@ -7069,8 +8022,16 @@ fn loan_place(f: &mut F, r: usize, certain: bool): usize {
     return p;
 }
 
-fn push_place(f: &mut F, kind: u8, root: u32, first: u32, len: u32, permits: u32,
-              mutable: bool, certain: bool) {
+fn push_place(
+    f: &mut F,
+    kind: u8,
+    root: u32,
+    first: u32,
+    len: u32,
+    permits: u32,
+    mutable: bool,
+    certain: bool
+) {
     f.pl_kind.push(kind);
     f.pl_root.push(root);
     f.pl_first.push(first);
@@ -7107,8 +8068,16 @@ fn pop_places(f: &mut F, lo: usize, pool: usize) {
 // E0202 at `start..end` (`conflict_notes` adds its line:col and notes; a signature loan's span
 // is its parameter's, not in the facts: `conflict`). `ignore` = a slot not counted, `limit` =
 // the held entries counted.
-fn access(f: &mut F, p: usize, write: bool, ignore: u32, limit: u32, site: u32, start: u32,
-          end: u32) {
+fn access(
+    f: &mut F,
+    p: usize,
+    write: bool,
+    ignore: u32,
+    limit: u32,
+    site: u32,
+    start: u32,
+    end: u32
+) {
     if (f.ln_kind.len() == 0) {
         return;
     }
@@ -7130,16 +8099,13 @@ fn access(f: &mut F, p: usize, write: bool, ignore: u32, limit: u32, site: u32, 
         }
         let plen = f.pl_len[p] as usize;
         let llen = f.ln_len[id] as usize;
-        if (f.ln_handle_read[id] != 0 && plen > llen &&
-            f.pl_pool[f.pl_first[p] as usize + llen] == owner_deref) {
+        if (f.ln_handle_read[id] != 0 && plen > llen && f.pl_pool[f.pl_first[p] as usize + llen] == owner_deref) {
             continue;
         }
-        if (f.pl_handle_read[p] != 0 && llen > plen &&
-            f.ln_pool[f.ln_first[id] as usize + plen] == owner_deref) {
+        if (f.pl_handle_read[p] != 0 && llen > plen && f.ln_pool[f.ln_first[id] as usize + plen] == owner_deref) {
             var same = true;
             for (var k: usize = 0; k < plen; k += 1) {
-                if (f.pl_pool[f.pl_first[p] as usize + k] !=
-                    f.ln_pool[f.ln_first[id] as usize + k]) {
+                if (f.pl_pool[f.pl_first[p] as usize + k] != f.ln_pool[f.ln_first[id] as usize + k]) {
                     same = false;
                     break;
                 }
@@ -7219,8 +8185,11 @@ fn active(f: &mut F, ignore: u32, limit: u32): u32 {
                     continue;
                 }
                 let only = act_cert && sure_val(f, dv);
-                for (var r = bs_next_bit(f, dv.refs, no_ref); r != no_ref;
-                     r = bs_next_bit(f, dv.refs, r)) {
+                for (var r = bs_next_bit(f, dv.refs, no_ref); r != no_ref; r = bs_next_bit(
+                    f,
+                    dv.refs,
+                    r
+                )) {
                     live = bs_or(f, live, f.rf_permits[r]);
                     if (only) {
                         certain = bs_or(f, certain, f.rf_permits[r]);
@@ -7290,8 +8259,7 @@ fn origin_word(w: u32): bool {
 
 // The identities key: the same root and field path exactly.
 fn same_path(f: &mut F, p: usize, id: usize): bool {
-    if (f.pl_kind[p] != f.ln_kind[id] || f.pl_root[p] != f.ln_root[id] ||
-        f.pl_len[p] != f.ln_len[id]) {
+    if (f.pl_kind[p] != f.ln_kind[id] || f.pl_root[p] != f.ln_root[id] || f.pl_len[p] != f.ln_len[id]) {
         return false;
     }
     let a = f.pl_first[p] as usize;
@@ -7429,8 +8397,7 @@ fn pointer_method(f: &mut F, g: &G, v: &View, e: u32): Val {
     if (op == pm_variant_is) {
         let arg = first_arg(v, e);
         let b = bits(v, arg);
-        let reborrow = v.subs[arg as usize] == e_name && (b & tb_reference) != 0 &&
-                       (b & tb_noncopyable) != 0;
+        let reborrow = v.subs[arg as usize] == e_name && (b & tb_reference) != 0 && (b & tb_noncopyable) != 0;
         expression(f, g, v, arg, reborrow);
         return unknown(f, ob, opt);
     }
@@ -7466,14 +8433,23 @@ fn raw_view(f: &mut F, g: &G, v: &View, e: u32, op: u32): Val {
         }
         let origin = split_field | e;
         let certain = sure_val(f, anchor);
-        for (var id = next_ref(f, anchor.refs, no_ref); id != no_ref;
-             id = next_ref(f, anchor.refs, id)) {
+        for (var id = next_ref(f, anchor.refs, no_ref); id != no_ref; id = next_ref(
+            f,
+            anchor.refs,
+            id
+        )) {
             let p = loan_place(f, id, certain);
             let pool_at = f.pl_first[p] as usize;
             for (var i = pool_at; i < f.pl_pool.len(); i += 1) {
                 if (f.pl_pool[i] == origin) {
                     pop_places(f, p, pool_at);
-                    fail(f, 902, m_origin_loop, v.starts[e as usize], v.ends[e as usize]);
+                    fail(
+                        f,
+                        902,
+                        m_origin_loop,
+                        v.starts[e as usize],
+                        v.ends[e as usize]
+                    );
                     return empty_val();
                 }
             }
@@ -7491,8 +8467,7 @@ fn raw_view(f: &mut F, g: &G, v: &View, e: u32, op: u32): Val {
     }
     if (op == pm_bytes || op == pm_variant_field || n == 3) {
         let b = bits(v, arg);
-        let reborrow = v.subs[arg as usize] == e_name && (b & tb_reference) != 0 &&
-                       (b & tb_noncopyable) != 0;
+        let reborrow = v.subs[arg as usize] == e_name && (b & tb_reference) != 0 && (b & tb_noncopyable) != 0;
         let start = f.held.len() as u32;
         let anchor = expression(f, g, v, arg, reborrow);
         if (!f.reachable || failed(f)) {
@@ -7511,8 +8486,11 @@ fn raw_view(f: &mut F, g: &G, v: &View, e: u32, op: u32): Val {
         }
         let mutable = (bits(v, e) & tb_noncopyable) != 0;
         let certain = sure_val(f, anchor);
-        for (var id = next_ref(f, anchor.refs, no_ref); id != no_ref;
-             id = next_ref(f, anchor.refs, id)) {
+        for (var id = next_ref(f, anchor.refs, no_ref); id != no_ref; id = next_ref(
+            f,
+            anchor.refs,
+            id
+        )) {
             let p = loan_place(f, id, certain);
             let exclusive = mutable && f.pl_mut[p] != 0;
             let pool_at = f.pl_first[p] as usize;
@@ -7601,10 +8579,11 @@ fn returned_below(f: &mut F, loan: usize, held: usize): bool {
         if (f.ln_anchor[prev] != 0) {
             origin_idx += 1;
         }
-        if (f.ln_kind[cur] != f.ln_kind[held] || f.ln_root[cur] != f.ln_root[held] ||
-            f.ln_len[cur] <= f.ln_len[held] || (f.ln_len[cur] as usize) <= origin_idx ||
-            !loan_within_loan(f, cur, held) ||
-            !origin_word(f.ln_pool[f.ln_first[cur] as usize + origin_idx])) {
+        if (f.ln_kind[cur] != f.ln_kind[held] || f.ln_root[cur] != f.ln_root[held] || f.ln_len[cur] <= f.ln_len[held] || (f.ln_len[cur] as usize) <= origin_idx || !loan_within_loan(
+            f,
+            cur,
+            held
+        ) || !origin_word(f.ln_pool[f.ln_first[cur] as usize + origin_idx])) {
             return false;
         }
         cur = prev;
@@ -7643,9 +8622,11 @@ fn verify_split_return(f: &mut F, refs: u32, v: &View, s: u32) {
                 continue;
             }
             let held = f.rf_loan[cr] as usize;
-            if (f.ln_kind[loan] != f.ln_kind[held] || f.ln_root[loan] != f.ln_root[held] ||
-                !loan_within_loan(f, loan, held) || loan == held ||
-                returned_below(f, loan, held)) {
+            if (f.ln_kind[loan] != f.ln_kind[held] || f.ln_root[loan] != f.ln_root[held] || !loan_within_loan(
+                f,
+                loan,
+                held
+            ) || loan == held || returned_below(f, loan, held)) {
                 continue;
             }
             fail(f, 204, m_split_return, v.starts[s as usize], v.ends[s as usize]);
@@ -7737,8 +8718,11 @@ fn if_let(f: &mut F, g: &G, v: &View, at: usize, st: u32) {
         if (borrowed) {
             let mutable = (bits(v, st) & tb_noncopyable) != 0;
             let only = bs_single(f, value.refs);
-            for (var id = next_ref(f, value.refs, no_ref); id != no_ref;
-                 id = next_ref(f, value.refs, id)) {
+            for (var id = next_ref(f, value.refs, no_ref); id != no_ref; id = next_ref(
+                f,
+                value.refs,
+                id
+            )) {
                 let p = loan_place(f, id, only);
                 f.pl_pool.push(optional_payload);
                 f.pl_len[p] += 1;
@@ -7801,8 +8785,11 @@ fn scrutinee(f: &mut F, g: &G, v: &View, arg: u32): Val {
     }
     var out_val = unknown(f, ob_of(v, arg), opt_of(v, arg));
     let only = sure_val(f, parent);
-    for (var id = next_ref(f, parent.refs, no_ref); id != no_ref;
-         id = next_ref(f, parent.refs, id)) {
+    for (var id = next_ref(f, parent.refs, no_ref); id != no_ref; id = next_ref(
+        f,
+        parent.refs,
+        id
+    )) {
         let p = loan_place(f, id, only);
         let out = borrow(f, v, arg, p, true, at as u32, start);
         let pool_at = f.pl_first[p] as usize;
@@ -7819,8 +8806,7 @@ fn scrutinee(f: &mut F, g: &G, v: &View, arg: u32): Val {
 fn match_scrutinee_val(f: &mut F, g: &G, v: &View, e: u32): Val {
     let arg0 = first_arg(v, e);
     let cb = bits(v, arg0);
-    if (v.subs[arg0 as usize] == e_name && (cb & tb_reference) != 0 &&
-        (cb & tb_noncopyable) != 0) {
+    if (v.subs[arg0 as usize] == e_name && (cb & tb_reference) != 0 && (cb & tb_noncopyable) != 0) {
         return scrutinee(f, g, v, arg0);
     }
     return expression(f, g, v, arg0, false);
@@ -7862,8 +8848,11 @@ fn freeze_guards(f: &mut F, v: &View, e: u32, scrutinee_v: Val) {
             continue;
         }
         clear_gf_arm(f, arm);
-        for (var r = bs_next_bit(f, scrutinee_v.refs, no_ref); r != no_ref;
-             r = bs_next_bit(f, scrutinee_v.refs, r)) {
+        for (var r = bs_next_bit(f, scrutinee_v.refs, no_ref); r != no_ref; r = bs_next_bit(
+            f,
+            scrutinee_v.refs,
+            r
+        )) {
             let loan = f.rf_loan[r] as usize;
             let lk = f.ln_kind[loan];
             let lr = f.ln_root[loan];
@@ -7871,8 +8860,7 @@ fn freeze_guards(f: &mut F, v: &View, e: u32, scrutinee_v: Val) {
             let ll = f.ln_len[loan] as usize;
             var dup = false;
             for (var g_idx: usize = 0; g_idx < f.gf_arm.len(); g_idx += 1) {
-                if (f.gf_arm[g_idx] != arm || f.gf_kind[g_idx] != lk || f.gf_root[g_idx] != lr ||
-                    f.gf_len[g_idx] as usize != ll) {
+                if (f.gf_arm[g_idx] != arm || f.gf_kind[g_idx] != lk || f.gf_root[g_idx] != lr || f.gf_len[g_idx] as usize != ll) {
                     continue;
                 }
                 let gf = f.gf_first[g_idx] as usize;
@@ -7956,8 +8944,11 @@ fn match_arm_possible(f: &mut F, v: &View, e: u32, arm: u32, value: Val): bool {
     var named: u32 = 0;
     for (var i: u32 = 0; i < arms; i += 1) {
         let cand = view::nth(v, e, CxfTag.arms, i);
-        if (cand != 0 && !flag(v, cand, CxfTag.wildcard) &&
-            child(v, cand, CxfTag.guard) == 0 && !flag(v, cand, CxfTag.test)) {
+        if (cand != 0 && !flag(v, cand, CxfTag.wildcard) && child(v, cand, CxfTag.guard) == 0 && !flag(
+            v,
+            cand,
+            CxfTag.test
+        )) {
             let vi = view::num(v, cand, CxfTag.variant_index, 0);
             named = bs_add(f, named, vi as usize);
         }
@@ -7997,8 +8988,11 @@ fn match_payload(f: &mut F, v: &View, e: u32, arm: u32, index: u32, scrutinee_v:
     var res = unknown(f, sym_ob, sym_opt);
     let mut_out = (sym_b & tb_reference) != 0 && (sym_b & tb_noncopyable) != 0;
     let only = bs_single(f, scrutinee_v.refs);
-    for (var r = next_ref(f, scrutinee_v.refs, no_ref); r != no_ref;
-         r = next_ref(f, scrutinee_v.refs, r)) {
+    for (var r = next_ref(f, scrutinee_v.refs, no_ref); r != no_ref; r = next_ref(
+        f,
+        scrutinee_v.refs,
+        r
+    )) {
         let p = loan_place(f, r, only);
         let pool_at = f.pl_first[p] as usize;
         for (var k: usize = 0; k < proj.len(); k += 1) {
@@ -8018,8 +9012,11 @@ fn match_payload(f: &mut F, v: &View, e: u32, arm: u32, index: u32, scrutinee_v:
 
 fn discharge(f: &mut F, scrutinee_v: Val, v: &View, span_node: u32) {
     let single_ref = bs_single(f, scrutinee_v.refs);
-    for (var r = bs_next_bit(f, scrutinee_v.refs, no_ref); r != no_ref;
-         r = bs_next_bit(f, scrutinee_v.refs, r)) {
+    for (var r = bs_next_bit(f, scrutinee_v.refs, no_ref); r != no_ref; r = bs_next_bit(
+        f,
+        scrutinee_v.refs,
+        r
+    )) {
         let loan = f.rf_loan[r] as usize;
         if (f.ln_kind[loan] != root_local) {
             continue;
@@ -8028,8 +9025,13 @@ fn discharge(f: &mut F, scrutinee_v: Val, v: &View, span_node: u32) {
         let lf = f.ln_first[loan] as usize;
         let ll = f.ln_len[loan] as usize;
         if (!single_ref || obligation_prefix_len(f, lf, ll) != ll) {
-            fail(f, 902, m_unidentified_referent, v.starts[span_node as usize],
-                 v.ends[span_node as usize]);
+            fail(
+                f,
+                902,
+                m_unidentified_referent,
+                v.starts[span_node as usize],
+                v.ends[span_node as usize]
+            );
             return;
         }
         var lpath = ArrayList<u32>.new();
@@ -8040,8 +9042,7 @@ fn discharge(f: &mut F, scrutinee_v: Val, v: &View, span_node: u32) {
             return;
         }
         var cur = pend;
-        for (var rp = bs_next_bit(f, cur, no_ref); rp != no_ref;
-             rp = bs_next_bit(f, cur, rp)) {
+        for (var rp = bs_next_bit(f, cur, no_ref); rp != no_ref; rp = bs_next_bit(f, cur, rp)) {
             if (f.rp_len[rp] as usize != ll) {
                 continue;
             }
@@ -8061,8 +9062,13 @@ fn discharge(f: &mut F, scrutinee_v: Val, v: &View, span_node: u32) {
     }
 }
 
-fn borrowed_referent(f: &mut F, v: &View, arg0: u32, scrutinee_v: Val,
-                     out_fields: &mut ArrayList<u32>): usize {
+fn borrowed_referent(
+    f: &mut F,
+    v: &View,
+    arg0: u32,
+    scrutinee_v: Val,
+    out_fields: &mut ArrayList<u32>
+): usize {
     if ((bits(v, arg0) & tb_reference) == 0 || !bs_single(f, scrutinee_v.refs)) {
         return no_ref;
     }
@@ -8087,7 +9093,14 @@ fn borrowed_referent(f: &mut F, v: &View, arg0: u32, scrutinee_v: Val,
     return slot;
 }
 
-fn narrow(f: &mut F, v: &View, e: u32, arm: u32, slot: usize, path_fields: Slice<u32>) {
+fn narrow(
+    f: &mut F,
+    v: &View,
+    e: u32,
+    arm: u32,
+    slot: usize,
+    path_fields: Slice<u32>
+) {
     let arms = view::count(v, e, CxfTag.arms);
     for (var i: u32 = 0; i < arms; i += 1) {
         let a = view::nth(v, e, CxfTag.arms, i);
@@ -8100,8 +9113,11 @@ fn narrow(f: &mut F, v: &View, e: u32, arm: u32, slot: usize, path_fields: Slice
     if (is_wc) {
         for (var i: u32 = 0; i < arms; i += 1) {
             let cand = view::nth(v, e, CxfTag.arms, i);
-            if (cand != 0 && !flag(v, cand, CxfTag.wildcard) &&
-                child(v, cand, CxfTag.guard) == 0 && !flag(v, cand, CxfTag.test)) {
+            if (cand != 0 && !flag(v, cand, CxfTag.wildcard) && child(v, cand, CxfTag.guard) == 0 && !flag(
+                v,
+                cand,
+                CxfTag.test
+            )) {
                 let vi = view::num(v, cand, CxfTag.variant_index, 0);
                 named = bs_add(f, named, vi as usize);
             }
@@ -8168,9 +9184,12 @@ fn leaving_arm(f: &mut F, g: &G, v: &View, body: u32) {
             }
         }
         f.held_results = 0;
-        let err_exit = ex != 0 && v.subs[ex as usize] == e_variant &&
-                       (view::num(v, ex, CxfTag.borrow_source, 0) & 128) != 0 &&
-                       symbol(v, ex) == 1;
+        let err_exit = ex != 0 && v.subs[ex as usize] == e_variant && (view::num(
+            v,
+            ex,
+            CxfTag.borrow_source,
+            0
+        ) & 128) != 0 && symbol(v, ex) == 1;
         check_results(f, v, v.starts[st as usize], v.ends[st as usize], err_exit);
         if (failed(f)) {
             return;
@@ -8342,8 +9361,11 @@ fn match_expr(f: &mut F, g: &G, v: &View, e: u32): Val {
             f.reachable = false;
         }
         if (f.reachable) {
-            for (var r = next_ref(f, res.refs, no_ref); r != no_ref;
-                 r = next_ref(f, res.refs, r)) {
+            for (var r = next_ref(f, res.refs, no_ref); r != no_ref; r = next_ref(
+                f,
+                res.refs,
+                r
+            )) {
                 let loan = f.rf_loan[r] as usize;
                 if (f.ln_kind[loan] == root_local) {
                     let root = f.root_level[f.ln_root[loan] as usize];
@@ -8352,7 +9374,13 @@ fn match_expr(f: &mut F, g: &G, v: &View, e: u32): Val {
                         if (flag(v, e, CxfTag.op)) {
                             msg = m_if_escape;
                         }
-                        fail(f, 204, msg, v.starts[arm as usize], v.ends[arm as usize]);
+                        fail(
+                            f,
+                            204,
+                            msg,
+                            v.starts[arm as usize],
+                            v.ends[arm as usize]
+                        );
                         f.close_syms.truncate(arm_mark);
                         f.scope = saved_scope;
                         f.saved.truncate(state_base);
@@ -8397,7 +9425,15 @@ fn match_expr(f: &mut F, g: &G, v: &View, e: u32): Val {
             } else {
                 for (var l: usize = 0; l < w / k_w; l += 1) {
                     let j = k_w * l;
-                    unite_slot(f, sl_saved, joined_base + j, sl_saved, joined_base + j, sl_cur, j);
+                    unite_slot(
+                        f,
+                        sl_saved,
+                        joined_base + j,
+                        sl_saved,
+                        joined_base + j,
+                        sl_cur,
+                        j
+                    );
                 }
                 let arm_def = f.cur_def;
                 joined_def = join_def(f, joined_def, arm_def);
@@ -8525,14 +9561,11 @@ fn note(f: &mut F, start: u32, end: u32, text: Slice<u8>) {
     f.notes.push(f.note_text.len() as u32);
 }
 
-const for_head_note: StringView =
-    "the `for` loop borrows this until the loop ends; change the sequence after the loop, ";
+const for_head_note: StringView = "the `for` loop borrows this until the loop ends; change the sequence after the loop, ";
 const for_head_way: StringView = "or loop over indices (`for (i in 0..xs.len())`)";
 
-const drop_use_msg: StringView =
-    "the value holding this loan runs a destructor where its scope ends or it is overwritten, ";
-const drop_use_tail: StringView =
-    "which may use the loan; end the other borrow first, or move the value out before";
+const drop_use_msg: StringView = "the value holding this loan runs a destructor where its scope ends or it is overwritten, ";
+const drop_use_tail: StringView = "which may use the loan; end the other borrow first, or move the value out before";
 
 // borrowing.cpp `conflict`: the loan's line:col (Source::position: lines by '\n', the column in
 // UTF-8 lead bytes) and the related notes: the loan, optional destructor use, the first `for`
@@ -8620,7 +9653,8 @@ fn iterator_note(f: &mut F, text: Slice<u8>, start: u32, end: u32) {
     out.extend_from_slice("` until its last use; finish iterating before changing `".bytes());
     out.extend_from_slice(receiver);
     out.extend_from_slice(
-        "`, or collect the changes first and apply them after (`retain` / indices)".bytes());
+        "`, or collect the changes first and apply them after (`retain` / indices)".bytes()
+    );
     note(f, start, end, out.as_slice());
 }
 
@@ -8628,14 +9662,12 @@ fn iterator_note(f: &mut F, text: Slice<u8>, start: u32, end: u32) {
 // `.name()`; 0 = neither.
 fn iter_receiver(loaned: Slice<u8>, after: Slice<u8>, name: Slice<u8>): usize {
     let n = name.len();
-    if (after.len() >= n + 2 && after[0] == b'.' && has_at(after, 1, name) &&
-        after[n + 1] == b'(') {
+    if (after.len() >= n + 2 && after[0] == b'.' && has_at(after, 1, name) && after[n + 1] == b'(') {
         return loaned.len() + 1;
     }
     if (loaned.len() >= n + 3) {
         let at = loaned.len() - (n + 3);
-        if (loaned[at] == b'.' && has_at(loaned, at + 1, name) && loaned[at + n + 1] == b'(' &&
-            loaned[at + n + 2] == b')') {
+        if (loaned[at] == b'.' && has_at(loaned, at + 1, name) && loaned[at + n + 1] == b'(' && loaned[at + n + 2] == b')') {
             return at + 1;
         }
     }
@@ -8679,21 +9711,24 @@ fn decimal(out: &mut ArrayList<u8>, value: u32) {
     }
 }
 
-const element_hint: StringView =
-    "borrow it (`&a[i]`) or take it with `memory::replace(&mut a[i], v)`";
+const element_hint: StringView = "borrow it (`&a[i]`) or take it with `memory::replace(&mut a[i], v)`";
 
 /// Writes the diagnostic message of `f.diag`.
 pub fn message_text(out: &mut ArrayList<u8>, f: &F) {
     let m = f.diag;
     if (m == m_return_static) {
-        out.extend_from_slice("a returned borrow with no borrowed input may only hold ".bytes());
+        out.extend_from_slice(
+            "a returned borrow with no borrowed input may only hold ".bytes()
+        );
         out.extend_from_slice("static text; add a borrowed input".bytes());
     } else if (m == m_return_input) {
         out.extend_from_slice("returned reference must borrow from input '".bytes());
         out.extend_from_slice(f.from.as_slice());
         out.push(b'\'');
     } else if (m == m_index_copy) {
-        out.extend_from_slice("a noncopyable array or view element cannot be copied out; ".bytes());
+        out.extend_from_slice(
+            "a noncopyable array or view element cannot be copied out; ".bytes()
+        );
         out.extend_from_slice(element_hint.bytes());
     } else if (m == m_index_move) {
         out.extend_from_slice("cannot move out of an array or view element; ".bytes());
@@ -8705,17 +9740,20 @@ pub fn message_text(out: &mut ArrayList<u8>, f: &F) {
         out.extend_from_slice("an existing noncopyable value requires explicit move".bytes());
     } else if (m == m_static_copy) {
         out.extend_from_slice(
-            "a noncopyable static cannot be copied or moved out; borrow it with `&`".bytes());
+            "a noncopyable static cannot be copied or moved out; borrow it with `&`".bytes()
+        );
     } else if (m == m_static_move) {
         out.extend_from_slice("a static is never moved out; borrow it with `&`".bytes());
     } else if (m == m_overlap) {
         out.extend_from_slice("overlapping move/reassignment is forbidden".bytes());
     } else if (m == m_fields) {
         out.extend_from_slice(
-            "noncopyable fields/payloads require move; partial moves are not implemented"
-                .bytes());
+            "noncopyable field requires explicit `move` (`move x.field`), borrow (`&x.field`), or struct destructuring".bytes()
+        );
     } else if (m == m_partial) {
-        out.extend_from_slice("partial moves of noncopyable places are not implemented".bytes());
+        out.extend_from_slice(
+            "partial moves of noncopyable places are not implemented".bytes()
+        );
     } else if (m == m_shared_loan) {
         out.extend_from_slice("exclusive access cannot be obtained from a shared loan".bytes());
     } else if (m == m_liveness) {
@@ -8724,49 +9762,60 @@ pub fn message_text(out: &mut ArrayList<u8>, f: &F) {
         out.extend_from_slice("dereference provenance could not be established".bytes());
     } else if (m == m_loop_carried) {
         out.extend_from_slice(
-            "loop-carried reborrow identity requires a more precise analysis".bytes());
+            "loop-carried reborrow identity requires a more precise analysis".bytes()
+        );
     } else if (m == m_escape) {
         out.extend_from_slice(
-            "a reference cannot escape the lifetime of its source storage".bytes());
+            "a reference cannot escape the lifetime of its source storage".bytes()
+        );
     } else if (m == m_outlive) {
         out.extend_from_slice("a reference would outlive its source storage".bytes());
     } else if (m == m_origin_loop) {
         out.extend_from_slice(
-            "loop-carried returned-borrow origin requires a more precise analysis".bytes());
+            "loop-carried returned-borrow origin requires a more precise analysis".bytes()
+        );
     } else if (m == m_split_return) {
         out.extend_from_slice("a result returned from '".bytes());
         out.extend_from_slice(f.from.as_slice());
         out.extend_from_slice(
-            "' reaches an exclusive loan the field still holds, so the next call could ".bytes());
+            "' reaches an exclusive loan the field still holds, so the next call could ".bytes()
+        );
+        out.extend_from_slice("return it again; move the view out and split it ".bytes());
         out.extend_from_slice(
-            "return it again; move the view out and split it ".bytes());
-        out.extend_from_slice(
-            "(`slice::split_first_mut(move self.rest)`), restore the rest, and ".bytes());
+            "(`slice::split_first_mut(move self.rest)`), restore the rest, and ".bytes()
+        );
         out.extend_from_slice("return the split part".bytes());
     } else if (m == m_field_carried) {
         out.extend_from_slice("the loans this ref struct field carries could not be ".bytes());
         out.extend_from_slice("identified".bytes());
     } else if (m == m_ob_return_result) {
         out.extend_from_slice(
-            "a result must be handled or explicitly discarded on every exit path".bytes());
+            "a result must be handled or explicitly discarded on every exit path".bytes()
+        );
     } else if (m == m_ob_held_result) {
         out.extend_from_slice(
-            "error propagation would discard an earlier unhandled result argument".bytes());
+            "error propagation would discard an earlier unhandled result argument".bytes()
+        );
     } else if (m == m_ob_close_result) {
         out.extend_from_slice(
-            "a result leaves its scope without being handled or explicitly discarded".bytes());
+            "a result leaves its scope without being handled or explicitly discarded".bytes()
+        );
     } else if (m == m_ob_assign_result) {
         out.extend_from_slice(
-            "a result cannot be overwritten before it is handled or discarded".bytes());
+            "a result cannot be overwritten before it is handled or discarded".bytes()
+        );
     } else if (m == m_ob_field_assign_result) {
         out.extend_from_slice(
-            "a result field cannot be overwritten before it is handled or discarded".bytes());
+            "a result field cannot be overwritten before it is handled or discarded".bytes()
+        );
     } else if (m == m_ob_call_result) {
         out.extend_from_slice(
-            "a result may be overwritten by the callee before it is handled or discarded".bytes());
+            "a result may be overwritten by the callee before it is handled or discarded".bytes()
+        );
     } else if (m == m_ob_select_result) {
         out.extend_from_slice(
-            "field selection would discard an unhandled result in another field".bytes());
+            "field selection would discard an unhandled result in another field".bytes()
+        );
     } else if (m == m_ob_return_linear) {
         out.extend_from_slice("a linear value is not consumed before this exit".bytes());
         out.extend_from_slice(f.hint_text.as_slice());
@@ -8775,78 +9824,105 @@ pub fn message_text(out: &mut ArrayList<u8>, f: &F) {
         out.extend_from_slice(f.hint_text.as_slice());
     } else if (m == m_ob_assign_linear) {
         out.extend_from_slice(
-            "a linear value cannot be overwritten before it is consumed".bytes());
+            "a linear value cannot be overwritten before it is consumed".bytes()
+        );
         out.extend_from_slice(f.hint_text.as_slice());
     } else if (m == m_ob_field_assign_linear) {
         out.extend_from_slice(
-            "a linear field cannot be overwritten before it is consumed".bytes());
+            "a linear field cannot be overwritten before it is consumed".bytes()
+        );
         out.extend_from_slice(f.hint_text.as_slice());
     } else if (m == m_ob_ref_assign_linear) {
         out.extend_from_slice(
-            "a linear value behind a reference cannot be overwritten (the old value would be ".bytes());
+            "a linear value behind a reference cannot be overwritten (the old value would be ".bytes()
+        );
         out.extend_from_slice("dropped)".bytes());
         out.extend_from_slice(f.hint_text.as_slice());
     } else if (m == m_ob_select_linear) {
         out.extend_from_slice(
-            "field selection would drop a linear value in another field or the value itself".bytes());
+            "field selection would drop a linear value in another field or the value itself".bytes()
+        );
         out.extend_from_slice(f.hint_text.as_slice());
     } else if (m == m_if_escape) {
         out.extend_from_slice(
-            "an `if` expression value cannot borrow a local of its arm".bytes());
+            "an `if` expression value cannot borrow a local of its arm".bytes()
+        );
     } else if (m == m_match_escape) {
         out.extend_from_slice("a match result cannot borrow an arm-local payload".bytes());
     } else if (m == m_unidentified_referent) {
         out.extend_from_slice(
-            "the result this reference designates could not be identified; match the owner or a ".bytes());
+            "the result this reference designates could not be identified; match the owner or a ".bytes()
+        );
         out.extend_from_slice("reference with one target".bytes());
     } else if (m == m_same_loan_store) {
         out.extend_from_slice(
-            "a borrow stored through a reference may carry only the loans that field already ".bytes());
+            "a borrow stored through a reference may carry only the loans that field already ".bytes()
+        );
         out.extend_from_slice(
-            "holds (same-loan store: `self.v = self.v.slice(i, j)`; move an exclusive view out ".bytes());
+            "holds (same-loan store: `self.v = self.v.slice(i, j)`; move an exclusive view out ".bytes()
+        );
         out.extend_from_slice("first)".bytes());
     } else if (m == m_carried_unknown) {
-        out.extend_from_slice("the loans this ref struct carries could not be identified".bytes());
+        out.extend_from_slice(
+            "the loans this ref struct carries could not be identified".bytes()
+        );
     } else if (m == m_member_carried) {
         out.extend_from_slice(
-            "the loans this ref struct field carries could not be identified".bytes());
+            "the loans this ref struct field carries could not be identified".bytes()
+        );
     } else if (m == m_temp_res) {
-        out.extend_from_slice("bind the owning temporary before retaining a loan into it".bytes());
+        out.extend_from_slice(
+            "bind the owning temporary before retaining a loan into it".bytes()
+        );
     } else if (m == m_temp_root) {
-        out.extend_from_slice("a retained reference cannot borrow a temporary receiver".bytes());
+        out.extend_from_slice(
+            "a retained reference cannot borrow a temporary receiver".bytes()
+        );
     } else if (m == m_arg_carried) {
         out.extend_from_slice(
-            "the loans this argument's referent carries could not be identified".bytes());
+            "the loans this argument's referent carries could not be identified".bytes()
+        );
     } else if (m == m_list_carried) {
         out.extend_from_slice(
-            "the loans this list holds could not be identified; call `get` on a list local".bytes());
+            "the loans this list holds could not be identified; call `get` on a list local".bytes()
+        );
     } else if (m == m_store_other) {
         out.extend_from_slice(
-            "this call may store a borrow from an argument whose type only mentions `T` into a ".bytes());
+            "this call may store a borrow from an argument whose type only mentions `T` into a ".bytes()
+        );
         out.extend_from_slice(
-            "`&mut` parameter; only `T`, `&T` and `&mut T` arguments are tracked (pass the ".bytes());
+            "`&mut` parameter; only `T`, `&T` and `&mut T` arguments are tracked (pass the ".bytes()
+        );
         out.extend_from_slice("value itself)".bytes());
     } else if (m == m_whole_opaque) {
         out.extend_from_slice(
-            "`ArenaList.push` of a borrowed value needs the list itself as a local ".bytes());
+            "`ArenaList.push` of a borrowed value needs the list itself as a local ".bytes()
+        );
         out.extend_from_slice(
-            "(`list.push(v)` on a `var list`), or `self` of a function whose signature may ".bytes());
+            "(`list.push(v)` on a `var list`), or `self` of a function whose signature may ".bytes()
+        );
         out.extend_from_slice(
-            "store a by-value `<ref T>` parameter into it (`fn G.pass<ref F>(self: &mut G, ".bytes());
+            "store a by-value `<ref T>` parameter into it (`fn G.pass<ref F>(self: &mut G, ".bytes()
+        );
         out.extend_from_slice(
-            "f: F)`); a list behind another reference or inside another value cannot take new ".bytes());
+            "f: F)`); a list behind another reference or inside another value cannot take new ".bytes()
+        );
         out.extend_from_slice("loans".bytes());
     } else if (m == m_whole_store) {
         out.extend_from_slice(
-            "this call may store a borrowed value anywhere into a `&mut` argument; pass a ".bytes());
+            "this call may store a borrowed value anywhere into a `&mut` argument; pass a ".bytes()
+        );
         out.extend_from_slice(
-            "whole local's `&mut`, or `self` of a function whose signature may store the same ".bytes());
+            "whole local's `&mut`, or `self` of a function whose signature may store the same ".bytes()
+        );
         out.extend_from_slice("by-value `<ref T>` parameter".bytes());
     } else if (m == m_same_loan_call_store) {
         out.extend_from_slice(
-            "a call that may store into `*dest` (a `&mut T` parameter) may store only the loans ".bytes());
+            "a call that may store into `*dest` (a `&mut T` parameter) may store only the loans ".bytes()
+        );
         out.extend_from_slice(
-            "`*dest` already holds (same-loan store); pass a local's `&mut` (or assign it ".bytes());
+            "`*dest` already holds (same-loan store); pass a local's `&mut` (or assign it ".bytes()
+        );
         out.extend_from_slice("directly) to give it new loans".bytes());
     } else if (m == m_partial_moved_read) {
         out.extend_from_slice("field '".bytes());
@@ -8872,36 +9948,48 @@ pub fn message_text(out: &mut ArrayList<u8>, f: &F) {
         out.extend_from_slice("; reinitialise it before using the whole value".bytes());
     } else if (m == m_move_shared) {
         out.extend_from_slice(
-            "cannot move a field out through a shared reference (only a `&mut` place restored ".bytes());
+            "cannot move a field out through a shared reference (only a `&mut` place restored ".bytes()
+        );
         out.extend_from_slice("before every exit may move)".bytes());
     } else if (m == m_move_struct_unsupp) {
         out.extend_from_slice(
-            "partial moves through references or owned allocations are not implemented".bytes());
+            "partial moves through references or owned allocations are not implemented".bytes()
+        );
     } else if (m == m_move_destructor) {
         out.extend_from_slice("cannot move a field out of '".bytes());
         out.extend_from_slice(f.d_name.as_slice());
-        out.extend_from_slice("': it has a custom destructor (move the whole value instead)".bytes());
+        out.extend_from_slice(
+            "': it has a custom destructor (move the whole value instead)".bytes()
+        );
     } else if (m == m_move_place_unsupp) {
-        out.extend_from_slice("partial moves of noncopyable places are not implemented".bytes());
+        out.extend_from_slice(
+            "partial moves of noncopyable places are not implemented".bytes()
+        );
     } else if (m == m_move_restore_unreadable) {
         out.extend_from_slice(
-            "the moved place is unreadable until the store restores it: the value may name its ".bytes());
+            "the moved place is unreadable until the store restores it: the value may name its ".bytes()
+        );
         out.extend_from_slice(
-            "root only inside the `move`, without `match` or `try` (read what you need before ".bytes());
+            "root only inside the `move`, without `match` or `try` (read what you need before ".bytes()
+        );
         out.extend_from_slice("the statement)".bytes());
     } else if (m == m_move_cleanup) {
         out.extend_from_slice(
-            "cannot move a field that needs cleanup out through a reference (take it with ".bytes());
+            "cannot move a field that needs cleanup out through a reference (take it with ".bytes()
+        );
         out.extend_from_slice("`memory::replace`)".bytes());
     } else if (m == m_move_out_nested) {
         out.extend_from_slice(
-            "a field moves out through a reference only from a `&mut` parameter's referent ".bytes());
+            "a field moves out through a reference only from a `&mut` parameter's referent ".bytes()
+        );
         out.extend_from_slice(
-            "(one reference deep), or when the same statement stores it back (`self.f = ".bytes());
+            "(one reference deep), or when the same statement stores it back (`self.f = ".bytes()
+        );
         out.extend_from_slice("(move self.f).slice(1, n)`)".bytes());
     } else if (m == m_move_restore_dup) {
         out.extend_from_slice(
-            "a field moves out through a reference only when the same statement stores it back ".bytes());
+            "a field moves out through a reference only when the same statement stores it back ".bytes()
+        );
         out.extend_from_slice("(`self.f = (move self.f).slice(1, n)`)".bytes());
     } else if (m == m_move_out_dead) {
         out.extend_from_slice("field of '*".bytes());
@@ -8909,15 +9997,18 @@ pub fn message_text(out: &mut ArrayList<u8>, f: &F) {
         out.extend_from_slice("' moves out here but '".bytes());
         out.extend_from_slice(f.d_name.as_slice());
         out.extend_from_slice(
-            "' is not used again, so the field is never restored before the exit (store it ".bytes());
+            "' is not used again, so the field is never restored before the exit (store it ".bytes()
+        );
         out.extend_from_slice("back first)".bytes());
     } else if (m == m_move_out_provenance) {
         out.extend_from_slice("cannot move a field out through '".bytes());
         out.extend_from_slice(f.d_name.as_slice());
         out.extend_from_slice(
-            "': it may not designate the incoming referent (e.g. after a reassignment); move ".bytes());
+            "': it may not designate the incoming referent (e.g. after a reassignment); move ".bytes()
+        );
         out.extend_from_slice(
-            "out only through the incoming reference, or take it with `memory::replace`".bytes());
+            "out only through the incoming reference, or take it with `memory::replace`".bytes()
+        );
     } else if (m == m_hole_unrestored) {
         out.extend_from_slice("field '".bytes());
         out.extend_from_slice(f.d_field.as_slice());
@@ -8929,7 +10020,8 @@ pub fn message_text(out: &mut ArrayList<u8>, f: &F) {
             out.extend_from_slice("' may have been".bytes());
         }
         out.extend_from_slice(
-            " moved out and is not restored before this exit (store it back first)".bytes());
+            " moved out and is not restored before this exit (store it back first)".bytes()
+        );
     } else if (m == m_conflict) {
         let mutable = f.ln_mut[f.c_loan as usize] != 0;
         if (f.c_certain) {
@@ -8948,23 +10040,32 @@ pub fn message_text(out: &mut ArrayList<u8>, f: &F) {
         out.extend_from_slice("a scoped thread cannot borrow a temporary (S1)".bytes());
     } else if (m == m_spawn_local) {
         out.extend_from_slice(
-            "a scoped thread may borrow only what lives outside the scope body ".bytes());
+            "a scoped thread may borrow only what lives outside the scope body ".bytes()
+        );
         out.extend_from_slice(
-            "(S1): this closure borrows a local of the body, which dies before ".bytes());
+            "(S1): this closure borrows a local of the body, which dies before ".bytes()
+        );
         out.extend_from_slice("the scope joins; move it in with `fn [move x](..)`".bytes());
     } else if (m == m_spawn_param) {
-        out.extend_from_slice("a scoped thread may borrow only in the closure given to ".bytes());
         out.extend_from_slice(
-            "`thread::scope` (S1): here the borrowed input may end before the ".bytes());
+            "a scoped thread may borrow only in the closure given to ".bytes()
+        );
+        out.extend_from_slice(
+            "`thread::scope` (S1): here the borrowed input may end before the ".bytes()
+        );
         out.extend_from_slice("scope joins; start it there or move the values in".bytes());
     } else if (m == m_defer_temp_res) {
         out.extend_from_slice(
-            "bind the owning receiver/temporary before deferring a loan into it".bytes());
+            "bind the owning receiver/temporary before deferring a loan into it".bytes()
+        );
     } else if (m == m_defer_temp_root) {
-        out.extend_from_slice("a deferred reference cannot borrow a temporary receiver".bytes());
+        out.extend_from_slice(
+            "a deferred reference cannot borrow a temporary receiver".bytes()
+        );
     } else if (m == m_defer_result_ref) {
         out.extend_from_slice(
-            "a deferred call cannot take '&mut' to result-bearing storage".bytes());
+            "a deferred call cannot take '&mut' to result-bearing storage".bytes()
+        );
     } else if (m == m_budget) {
         out.extend_from_slice("borrow analysis of '".bytes());
         out.extend_from_slice(f.fn_name.as_slice());
@@ -8975,7 +10076,8 @@ pub fn message_text(out: &mut ArrayList<u8>, f: &F) {
         out.extend_from_slice(" for ".bytes());
         decimal64(out, f.work_bytes);
         out.extend_from_slice(
-            " source bytes); split the function or pass --borrow-work-scale 0".bytes());
+            " source bytes); split the function or pass --borrow-work-scale 0".bytes()
+        );
     }
 }
 
@@ -9324,8 +10426,11 @@ fn sure_val(f: &mut F, val: Val): bool {
         if (step == optional_payload) {
             tag = 1;
         }
-        if (idx == no_ref || !bs_single(f, f.tm_mask[idx]) ||
-            !bs_has(f, f.tm_mask[idx], tag as usize)) {
+        if (idx == no_ref || !bs_single(f, f.tm_mask[idx]) || !bs_has(
+            f,
+            f.tm_mask[idx],
+            tag as usize
+        )) {
             return false;
         }
         prefix.push(step);
@@ -9499,11 +10604,23 @@ fn defer_scan(f: &mut F, v: &View, refs: u32, arg: u32) {
         }
         let slot = f.ln_root[loan] as usize;
         if (f.local_temp_res[slot] != 0) {
-            fail(f, 902, m_defer_temp_res, v.starts[arg as usize], v.ends[arg as usize]);
+            fail(
+                f,
+                902,
+                m_defer_temp_res,
+                v.starts[arg as usize],
+                v.ends[arg as usize]
+            );
             return;
         }
         if (f.local_temp_root[slot] != 0) {
-            fail(f, 204, m_defer_temp_root, v.starts[arg as usize], v.ends[arg as usize]);
+            fail(
+                f,
+                204,
+                m_defer_temp_root,
+                v.starts[arg as usize],
+                v.ends[arg as usize]
+            );
             return;
         }
     }
@@ -9515,7 +10632,13 @@ fn scoped_spawn_scan(f: &mut F, v: &View, refs: u32, arg: u32) {
         if (f.ln_kind[loan] == root_local) {
             let slot = f.ln_root[loan] as usize;
             if (f.local_temp_res[slot] != 0 || f.local_temp_root[slot] != 0) {
-                fail(f, 204, m_spawn_temp, v.starts[arg as usize], v.ends[arg as usize]);
+                fail(
+                    f,
+                    204,
+                    m_spawn_temp,
+                    v.starts[arg as usize],
+                    v.ends[arg as usize]
+                );
                 return;
             }
             fail(f, 204, m_spawn_local, v.starts[arg as usize], v.ends[arg as usize]);
@@ -9552,9 +10675,18 @@ fn unite_existing_def_arg(f: &mut F, site: u32, val: Val): Val {
     return out;
 }
 
-fn intern_def(f: &mut F, sites: Slice<u32>, scopes: Slice<u32>, certs: Slice<u8>,
-              arg_firsts: Slice<u32>, arg_lens: Slice<u32>, a_refs: Slice<u32>,
-              a_tags: Slice<u32>, a_abs: Slice<u32>, a_term: Slice<u8>): u32 {
+fn intern_def(
+    f: &mut F,
+    sites: Slice<u32>,
+    scopes: Slice<u32>,
+    certs: Slice<u8>,
+    arg_firsts: Slice<u32>,
+    arg_lens: Slice<u32>,
+    a_refs: Slice<u32>,
+    a_tags: Slice<u32>,
+    a_abs: Slice<u32>,
+    a_term: Slice<u8>
+): u32 {
     let n = sites.len();
     if (n == 0) {
         return 0;
@@ -9568,8 +10700,7 @@ fn intern_def(f: &mut F, sites: Slice<u32>, scopes: Slice<u32>, certs: Slice<u8>
         let d0 = f.df_first[id] as usize;
         var eq = true;
         for (var k: usize = 0; k < n; k += 1) {
-            if (f.df_site[d0 + k] != sites[k] || f.df_scope[d0 + k] != scopes[k] ||
-                f.df_cert[d0 + k] != certs[k] || f.df_arg_len[d0 + k] != arg_lens[k]) {
+            if (f.df_site[d0 + k] != sites[k] || f.df_scope[d0 + k] != scopes[k] || f.df_cert[d0 + k] != certs[k] || f.df_arg_len[d0 + k] != arg_lens[k]) {
                 eq = false;
                 break;
             }
@@ -9577,10 +10708,7 @@ fn intern_def(f: &mut F, sites: Slice<u32>, scopes: Slice<u32>, certs: Slice<u8>
             let pf = f.df_arg_first[d0 + k] as usize;
             let qf = arg_firsts[k] as usize;
             for (var ai: usize = 0; ai < al; ai += 1) {
-                if (f.df_arg_refs[pf + ai] != a_refs[qf + ai] ||
-                    f.df_arg_tags[pf + ai] != a_tags[qf + ai] ||
-                    f.df_arg_abs[pf + ai] != a_abs[qf + ai] ||
-                    f.df_arg_term[pf + ai] != a_term[qf + ai]) {
+                if (f.df_arg_refs[pf + ai] != a_refs[qf + ai] || f.df_arg_tags[pf + ai] != a_tags[qf + ai] || f.df_arg_abs[pf + ai] != a_abs[qf + ai] || f.df_arg_term[pf + ai] != a_term[qf + ai]) {
                     eq = false;
                     break;
                 }
@@ -9614,11 +10742,20 @@ fn intern_def(f: &mut F, sites: Slice<u32>, scopes: Slice<u32>, certs: Slice<u8>
     return out_id;
 }
 
-fn push_def_copy(f: &mut F, di: usize, cert_override: u8, sites: &mut ArrayList<u32>,
-                 scopes: &mut ArrayList<u32>, certs: &mut ArrayList<u8>,
-                 arg_firsts: &mut ArrayList<u32>, arg_lens: &mut ArrayList<u32>,
-                 a_refs: &mut ArrayList<u32>, a_tags: &mut ArrayList<u32>,
-                 a_abs: &mut ArrayList<u32>, a_term: &mut ArrayList<u8>) {
+fn push_def_copy(
+    f: &mut F,
+    di: usize,
+    cert_override: u8,
+    sites: &mut ArrayList<u32>,
+    scopes: &mut ArrayList<u32>,
+    certs: &mut ArrayList<u8>,
+    arg_firsts: &mut ArrayList<u32>,
+    arg_lens: &mut ArrayList<u32>,
+    a_refs: &mut ArrayList<u32>,
+    a_tags: &mut ArrayList<u32>,
+    a_abs: &mut ArrayList<u32>,
+    a_term: &mut ArrayList<u8>
+) {
     sites.push(f.df_site[di]);
     scopes.push(f.df_scope[di]);
     certs.push(cert_override);
@@ -9662,18 +10799,46 @@ fn drop_def(f: &mut F, level: u32) {
     var a_term = ArrayList<u8>.new();
     for (var di = first; di < first + len; di += 1) {
         if (f.df_scope[di] < level) {
-            push_def_copy(f, di, f.df_cert[di], &mut sites, &mut scopes, &mut certs,
-                          &mut arg_firsts, &mut arg_lens, &mut a_refs, &mut a_tags,
-                          &mut a_abs, &mut a_term);
+            push_def_copy(
+                f,
+                di,
+                f.df_cert[di],
+                &mut sites,
+                &mut scopes,
+                &mut certs,
+                &mut arg_firsts,
+                &mut arg_lens,
+                &mut a_refs,
+                &mut a_tags,
+                &mut a_abs,
+                &mut a_term
+            );
         }
     }
-    f.cur_def = intern_def(f, sites.as_slice(), scopes.as_slice(), certs.as_slice(),
-                           arg_firsts.as_slice(), arg_lens.as_slice(), a_refs.as_slice(),
-                           a_tags.as_slice(), a_abs.as_slice(), a_term.as_slice());
+    f.cur_def = intern_def(
+        f,
+        sites.as_slice(),
+        scopes.as_slice(),
+        certs.as_slice(),
+        arg_firsts.as_slice(),
+        arg_lens.as_slice(),
+        a_refs.as_slice(),
+        a_tags.as_slice(),
+        a_abs.as_slice(),
+        a_term.as_slice()
+    );
 }
 
-fn upsert_def(f: &mut F, site: u32, scope: u32, certain: bool, refs: Slice<u32>,
-              tags: Slice<u32>, abs: Slice<u32>, term: Slice<u8>) {
+fn upsert_def(
+    f: &mut F,
+    site: u32,
+    scope: u32,
+    certain: bool,
+    refs: Slice<u32>,
+    tags: Slice<u32>,
+    abs: Slice<u32>,
+    term: Slice<u8>
+) {
     var sites = ArrayList<u32>.new();
     var scopes = ArrayList<u32>.new();
     var certs = ArrayList<u8>.new();
@@ -9709,9 +10874,20 @@ fn upsert_def(f: &mut F, site: u32, scope: u32, certain: bool, refs: Slice<u32>,
                 a_term.extend_from_slice(term);
                 inserted = true;
             }
-            push_def_copy(f, di, f.df_cert[di], &mut sites, &mut scopes, &mut certs,
-                          &mut arg_firsts, &mut arg_lens, &mut a_refs, &mut a_tags,
-                          &mut a_abs, &mut a_term);
+            push_def_copy(
+                f,
+                di,
+                f.df_cert[di],
+                &mut sites,
+                &mut scopes,
+                &mut certs,
+                &mut arg_firsts,
+                &mut arg_lens,
+                &mut a_refs,
+                &mut a_tags,
+                &mut a_abs,
+                &mut a_term
+            );
         }
     }
     if (!inserted) {
@@ -9725,9 +10901,18 @@ fn upsert_def(f: &mut F, site: u32, scope: u32, certain: bool, refs: Slice<u32>,
         a_abs.extend_from_slice(abs);
         a_term.extend_from_slice(term);
     }
-    f.cur_def = intern_def(f, sites.as_slice(), scopes.as_slice(), certs.as_slice(),
-                           arg_firsts.as_slice(), arg_lens.as_slice(), a_refs.as_slice(),
-                           a_tags.as_slice(), a_abs.as_slice(), a_term.as_slice());
+    f.cur_def = intern_def(
+        f,
+        sites.as_slice(),
+        scopes.as_slice(),
+        certs.as_slice(),
+        arg_firsts.as_slice(),
+        arg_lens.as_slice(),
+        a_refs.as_slice(),
+        a_tags.as_slice(),
+        a_abs.as_slice(),
+        a_term.as_slice()
+    );
 }
 
 fn join_def(f: &mut F, a: u32, b: u32): u32 {
@@ -9775,12 +10960,36 @@ fn join_def(f: &mut F, a: u32, b: u32): u32 {
             take_b = true;
         }
         if (take_a) {
-            push_def_copy(f, ia, 0, &mut sites, &mut scopes, &mut certs, &mut arg_firsts,
-                          &mut arg_lens, &mut a_refs, &mut a_tags, &mut a_abs, &mut a_term);
+            push_def_copy(
+                f,
+                ia,
+                0,
+                &mut sites,
+                &mut scopes,
+                &mut certs,
+                &mut arg_firsts,
+                &mut arg_lens,
+                &mut a_refs,
+                &mut a_tags,
+                &mut a_abs,
+                &mut a_term
+            );
             ia += 1;
         } else if (take_b) {
-            push_def_copy(f, ib, 0, &mut sites, &mut scopes, &mut certs, &mut arg_firsts,
-                          &mut arg_lens, &mut a_refs, &mut a_tags, &mut a_abs, &mut a_term);
+            push_def_copy(
+                f,
+                ib,
+                0,
+                &mut sites,
+                &mut scopes,
+                &mut certs,
+                &mut arg_firsts,
+                &mut arg_lens,
+                &mut a_refs,
+                &mut a_tags,
+                &mut a_abs,
+                &mut a_term
+            );
             ib += 1;
         } else {
             sites.push(f.df_site[ia]);
@@ -9824,9 +11033,18 @@ fn join_def(f: &mut F, a: u32, b: u32): u32 {
             ib += 1;
         }
     }
-    return intern_def(f, sites.as_slice(), scopes.as_slice(), certs.as_slice(),
-                      arg_firsts.as_slice(), arg_lens.as_slice(), a_refs.as_slice(),
-                      a_tags.as_slice(), a_abs.as_slice(), a_term.as_slice());
+    return intern_def(
+        f,
+        sites.as_slice(),
+        scopes.as_slice(),
+        certs.as_slice(),
+        arg_firsts.as_slice(),
+        arg_lens.as_slice(),
+        a_refs.as_slice(),
+        a_tags.as_slice(),
+        a_abs.as_slice(),
+        a_term.as_slice()
+    );
 }
 
 fn sat_mul(a: u64, b: u64): u64 {

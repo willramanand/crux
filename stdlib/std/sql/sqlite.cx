@@ -517,26 +517,11 @@ fn is_cache_invalidating_sql(sql: StringView): bool {
     );
 }
 
-fn bytes_equal(a: Slice<u8>, b: Slice<u8>): bool {
-    if (a.len() != b.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < a.len()) {
-        if (a[i] != b[i]) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
-}
-
 fn SqliteConn.take_stmt_for(self: &mut Self, sql: StringView): StmtGuard fails SqlError {
-    let sql_bytes = sql.bytes();
     var i = self.stmt_cache.len();
     while (i > 0) {
         i -= 1;
-        if (bytes_equal(self.stmt_cache[i].sql.view().bytes(), sql_bytes)) {
+        if (self.stmt_cache[i].sql == sql) {
             let entry = self.stmt_cache.remove(i);
             return ok(StmtGuard { stmt: entry.stmt });
         }

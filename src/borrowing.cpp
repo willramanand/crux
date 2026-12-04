@@ -5919,10 +5919,10 @@ class BorrowChecker {
         case Expr::Dereference:
         case Expr::Member:
             if (!inspect && !e.type.copyable()) {
-                source.fail(
-                    e.is_place ? "E0205" : "E0902",
-                    "noncopyable fields/payloads require move; partial moves are not implemented",
-                    e.span);
+                source.fail(e.is_place ? "E0205" : "E0902",
+                            "noncopyable field requires explicit `move` (`move x.field`), borrow "
+                            "(`&x.field`), or struct destructuring",
+                            e.span);
             }
             if (e.is_place) {
                 // Consumed (a copy, or the operand of `move`): its obligations go with the value.

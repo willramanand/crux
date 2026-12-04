@@ -26,6 +26,7 @@ import std::memory::core as memory;
 import std::memory::AllocError;
 import std::memory::AllocRef;
 import std::ops;
+import std::string::view::Text;
 
 /// The zero-sized map value of a set entry.
 pub struct Present {}
@@ -138,6 +139,27 @@ pub fn Set.take(self: &mut Self, value: &T): T? {
         return move entry.key;
     }
     return null;
+}
+
+/// True when the set holds an element matching borrowed `Text` `value`.
+/// `T`'s `Hash` must match `StringView.hash` (true for `std::string::String`).
+pub fn Set<T: Text>.contains_str<ref Q: Text>(self: &Self, value: Q): bool {
+    return self.map.contains_str(value.view());
+}
+
+/// Returns the stored element matching borrowed `Text` `value`, or `null`.
+/// `T`'s `Hash` must match `StringView.hash` (true for `std::string::String`).
+pub fn Set<T: Text>.get_str<ref Q: Text>(self: &Self, value: Q): &T? from self {
+    if let entry = self.map.get_entry_str(value.view()) {
+        return &entry.key;
+    }
+    return null;
+}
+
+/// Removes an element matching borrowed `Text` `value`; `true` when it was present.
+/// `T`'s `Hash` must match `StringView.hash` (true for `std::string::String`).
+pub fn Set<T: Text>.remove_str<ref Q: Text>(self: &mut Self, value: Q): bool {
+    return self.map.remove_str(value.view()) != null;
 }
 
 /// Makes room for at least `additional` more values without another rebuild. On failure the

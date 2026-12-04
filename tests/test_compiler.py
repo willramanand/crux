@@ -52861,6 +52861,211 @@ fn main(): i32 {
             self.assertIn("ngtcp2", ntext)
             self.assertIn("aws-lc", ntext)
 
+    def test_string_hash_eq_borrowed_map_and_struct_destructure(self):
+        source_text = """\
+module main;
+
+import std::ops;
+import std::string::String;
+import std::collection::ArrayList;
+import std::collection::FrozenMap;
+import std::collection::FrozenSet;
+import std::collection::Map;
+import std::collection::Set;
+
+struct Pair {
+    a: String;
+    b: String;
+}
+
+fn take_pair(p: Pair): i32 {
+    let Pair { a, b } = move p;
+    if (a == "alpha" && b == "beta") {
+        return 1;
+    }
+    return 0;
+}
+
+fn take_field_move(p: Pair): i32 {
+    let a = move p.a;
+    let b = move p.b;
+    if (a == "gamma" && b == "delta") {
+        return 1;
+    }
+    return 0;
+}
+
+fn main(): i32 {
+    // 1. StringView == / != StringView and StringView <-> String Eq
+    let sv1 = "hello";
+    let sv2 = "hello";
+    let sv3 = "world";
+    if (!(sv1 == sv2)) { return 1; }
+    if (sv1 == sv3) { return 2; }
+    if (!(sv1 != sv3)) { return 3; }
+
+    let s1 = String.from("hello");
+    if (!(sv1 == s1)) { return 4; }
+    if (!(s1 == sv1)) { return 5; }
+    if (sv3 == s1) { return 6; }
+
+    // 2. Map<String, i32> borrowed Text lookups (*_str)
+    var map = Map<String, i32>.new();
+    discard map.insert(String.from("one"), 10);
+    discard map.insert(String.from("two"), 20);
+    if (!map.contains_str("one")) { return 10; }
+    if (map.contains_str("three")) { return 11; }
+    if let v = map.get_str("one") {
+        if (*v != 10) { return 12; }
+    } else { return 13; }
+    if let v = map.get_mut_str("two") {
+        *v = 25;
+    } else { return 14; }
+    if let entry = map.get_entry_str("two") {
+        if (!(entry.key == "two") || entry.value != 25) { return 15; }
+    } else { return 16; }
+    if let removed = map.remove_str("one") {
+        if (removed != 10) { return 17; }
+    } else { return 18; }
+    if (map.contains_str("one")) { return 19; }
+    if let entry = map.remove_entry_str("two") {
+        let rk = move entry.key;
+        let rv = entry.value;
+        if (!(rk == "two") || rv != 25) { return 20; }
+    } else { return 21; }
+
+    // 3. Set<String> borrowed Text lookups (*_str)
+    var set = Set<String>.new();
+    discard set.insert(String.from("red"));
+    discard set.insert(String.from("blue"));
+    if (!set.contains_str("red")) { return 30; }
+    if let v = set.get_str("blue") {
+        if (!(*v == "blue")) { return 31; }
+    } else { return 32; }
+    if (!set.remove_str("red")) { return 33; }
+    if (set.contains_str("red")) { return 34; }
+
+    // 4. FrozenMap<String, i32> & FrozenSet<String> (*_str across linear <= 8 and MPH > 8)
+    var fm_lin_b = Map<String, i32>.new();
+    discard fm_lin_b.insert(String.from("k1"), 100);
+    discard fm_lin_b.insert(String.from("k2"), 200);
+    let fm_lin = (move fm_lin_b).freeze();
+    if (!fm_lin.contains_str("k1")) { return 40; }
+    if let v = fm_lin.get_str("k2") {
+        if (*v != 200) { return 41; }
+    } else { return 42; }
+    if let kv = fm_lin.get_key_value_str("k1") {
+        if (!(*kv.0 == "k1") || *kv.1 != 100) { return 43; }
+    } else { return 44; }
+
+    var fm_mph_b = Map<String, i32>.new();
+    discard fm_mph_b.insert(String.from("m0"), 0);
+    discard fm_mph_b.insert(String.from("m1"), 1);
+    discard fm_mph_b.insert(String.from("m2"), 2);
+    discard fm_mph_b.insert(String.from("m3"), 3);
+    discard fm_mph_b.insert(String.from("m4"), 4);
+    discard fm_mph_b.insert(String.from("m5"), 5);
+    discard fm_mph_b.insert(String.from("m6"), 6);
+    discard fm_mph_b.insert(String.from("m7"), 7);
+    discard fm_mph_b.insert(String.from("m8"), 8);
+    discard fm_mph_b.insert(String.from("m9"), 9);
+    discard fm_mph_b.insert(String.from("m10"), 10);
+    discard fm_mph_b.insert(String.from("m11"), 11);
+    let fm_mph = (move fm_mph_b).freeze();
+    if (!fm_mph.contains_str("m7") || fm_mph.contains_str("m99")) { return 45; }
+    if let v = fm_mph.get_str("m11") {
+        if (*v != 11) { return 46; }
+    } else { return 47; }
+    if let kv = fm_mph.get_key_value_str("m0") {
+        if (!(*kv.0 == "m0") || *kv.1 != 0) { return 48; }
+    } else { return 49; }
+
+    var fs_lin_b = Set<String>.new();
+    discard fs_lin_b.insert(String.from("x"));
+    let fs_lin = (move fs_lin_b).freeze();
+    if (!fs_lin.contains_str("x") || fs_lin.contains_str("y")) { return 50; }
+    if let v = fs_lin.get_str("x") {
+        if (!(*v == "x")) { return 51; }
+    } else { return 52; }
+
+    var fs_mph_b = Set<String>.new();
+    discard fs_mph_b.insert(String.from("s0"));
+    discard fs_mph_b.insert(String.from("s1"));
+    discard fs_mph_b.insert(String.from("s2"));
+    discard fs_mph_b.insert(String.from("s3"));
+    discard fs_mph_b.insert(String.from("s4"));
+    discard fs_mph_b.insert(String.from("s5"));
+    discard fs_mph_b.insert(String.from("s6"));
+    discard fs_mph_b.insert(String.from("s7"));
+    discard fs_mph_b.insert(String.from("s8"));
+    discard fs_mph_b.insert(String.from("s9"));
+    let fs_mph = (move fs_mph_b).freeze();
+    if (!fs_mph.contains_str("s8") || fs_mph.contains_str("s99")) { return 53; }
+    if let v = fs_mph.get_str("s3") {
+        if (!(*v == "s3")) { return 54; }
+    } else { return 55; }
+
+    // 5. Map<ArrayList<u8>, i32> Hash + Eq conformance on ArrayList
+    var bytes_map = Map<ArrayList<u8>, i32>.new();
+    var k_ins = ArrayList<u8>.new();
+    k_ins.push(1 as u8);
+    k_ins.push(2 as u8);
+    k_ins.push(3 as u8);
+    discard bytes_map.insert(move k_ins, 77);
+    var k_probe = ArrayList<u8>.new();
+    k_probe.push(1 as u8);
+    k_probe.push(2 as u8);
+    k_probe.push(3 as u8);
+    if let v = bytes_map.get(&k_probe) {
+        if (*v != 77) { return 60; }
+    } else { return 61; }
+
+    // 6. Named struct destructuring and field move
+    let p1 = Pair { a: String.from("alpha"), b: String.from("beta") };
+    if (take_pair(move p1) != 1) { return 70; }
+    let p2 = Pair { a: String.from("gamma"), b: String.from("delta") };
+    if (take_field_move(move p2) != 1) { return 71; }
+
+    return 0;
+}
+"""
+        for fe in ("cxx", "clynx"):
+            source = self.fixture(source_text, name=f"ergonomics_{fe}.cx")
+            exe = source.parent / f"ergonomics_{fe}.exe"
+            r = self.invoke("build", source, "-o", exe, f"--frontend={fe}", "--format", "json", timeout=60)
+            data = self.envelope(r)
+            self.assertEqual(r.returncode, 0, (fe, data))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
+        bad_source_text = """\
+module main;
+
+import std::string::String;
+
+struct Pair {
+    a: String;
+    b: String;
+}
+
+fn bad(p: Pair): usize {
+    let a = p.a;
+    return a.len();
+}
+
+fn main(): i32 {
+    return 0;
+}
+"""
+        for fe in ("cxx", "clynx"):
+            bad_src = self.fixture(bad_source_text, name=f"bad_field_move_{fe}.cx")
+            r = self.invoke("check", bad_src, f"--frontend={fe}", "--format", "json")
+            data = self.envelope(r)
+            self.assertNotEqual(r.returncode, 0, (fe, data))
+            e0205 = [d for d in data["diagnostics"] if d["code"] == "E0205"]
+            self.assertTrue(e0205, (fe, data))
+            self.assertIn("noncopyable field requires explicit", e0205[0]["message"], (fe, e0205))
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 
