@@ -122,7 +122,7 @@ struct Machine {
     const Function* instance_of = nullptr;
     std::vector<Type> instance_args{};
     struct MetaScope {
-        enum class Kind { StructField, Variant, VariantField };
+        enum class Kind { StructField, Variant, VariantField, Method };
         Kind kind = Kind::StructField;
         int symbol = 0;
         std::string param_name;
@@ -132,6 +132,8 @@ struct Machine {
         const Structure* structure = nullptr;
         const Enumeration* enumeration = nullptr;
         size_t variant_index = 0;
+        const Function* method = nullptr;
+        std::string method_short_name;
     };
     std::vector<MetaScope> meta_scopes{};
 
@@ -645,7 +647,8 @@ struct Machine {
         const std::string& method = e.instance_call->generic->name;
         if (method.starts_with("Field.")) {
             const MetaScope* scope = e.args.empty() ? nullptr : find_meta_scope(e.args[0]->symbol);
-            if (!scope || scope->kind == MetaScope::Kind::Variant) {
+            if (!scope || (scope->kind != MetaScope::Kind::StructField &&
+                           scope->kind != MetaScope::Kind::VariantField)) {
                 fail("`meta::Field` method has no enclosing `const for` iteration", e.span);
             }
             const Field& fld =
@@ -697,6 +700,33 @@ struct Machine {
                 return annotation_lookup(&var.user_annotations, ann, method == "Variant.has");
             }
             fail("borrow method `" + method + "` cannot run inside a `const fn`", e.span);
+        }
+        if (method.starts_with("Method.")) {
+            const MetaScope* scope = e.args.empty() ? nullptr : find_meta_scope(e.args[0]->symbol);
+            if (!scope || scope->kind != MetaScope::Kind::Method || !scope->method) {
+                fail("`meta::Method` method has no enclosing `const for` iteration", e.span);
+            }
+            if (method == "Method.name") {
+                charge(std::max<uint64_t>(1, scope->method_short_name.size()), e.span);
+                Value v;
+                v.text = scope->method_short_name;
+                return v;
+            }
+            if (method == "Method.index") {
+                return Value{Wide(scope->index)};
+            }
+            if (method == "Method.arity") {
+                return Value{Wide(scope->method->parameters.size())};
+            }
+            if (method == "Method.has_receiver") {
+                return Value{Wide{scope->method->receiver ? 1 : 0}};
+            }
+            if (method == "Method.has" || method == "Method.annotation") {
+                const Type ann = concrete(e.instance_call->args[1]);
+                return annotation_lookup(&scope->method->user_annotations, ann,
+                                         method == "Method.has");
+            }
+            fail("method `" + method + "` cannot run inside a `const fn`", e.span);
         }
         if (method.starts_with("Type.")) {
             Type target = concrete(e.args[0]->type);
@@ -917,6 +947,9 @@ struct Machine {
                 }
                 return Flow::Normal;
             }
+            if (st.const_for->kind == Stmt::ConstForInfo::Kind::MethodSig) {
+                fail("`m.match_fn*()` cannot run inside a `const fn`", st.span);
+            }
             const Type target = concrete(st.const_for->target_type);
             const auto found_st =
                 prog.structures ? prog.structures->find(target.name) : prog.structures->end();
@@ -924,6 +957,30 @@ struct Machine {
                 fail("`const for` record target was not resolved", st.span);
             }
             const Structure* st_ptr = found_st->second;
+            if (st.const_for->kind == Stmt::ConstForInfo::Kind::Methods) {
+                const auto methods = meta_collect_methods(prog, *st_ptr, generics->site_module);
+                Flow exit_flow = Flow::Normal;
+                for (size_t i = 0; i < methods.size(); ++i) {
+                    MetaScope scope;
+                    scope.kind = MetaScope::Kind::Method;
+                    scope.symbol = st.symbol;
+                    scope.target_type = target;
+                    scope.index = i;
+                    scope.structure = st_ptr;
+                    scope.method = methods[i].fn;
+                    scope.method_short_name = methods[i].short_name;
+                    meta_scopes.push_back(std::move(scope));
+                    const bool keep_going = run_body(exit_flow);
+                    meta_scopes.pop_back();
+                    if (exit_flow == Flow::Return) {
+                        return Flow::Return;
+                    }
+                    if (!keep_going) {
+                        break;
+                    }
+                }
+                return Flow::Normal;
+            }
             Flow exit_flow = Flow::Normal;
             for (size_t i = 0; i < st_ptr->fields.size(); ++i) {
                 if (!meta_field_visible(*st_ptr, st_ptr->fields[i], generics->site_module)) {
@@ -1057,6 +1114,9 @@ struct Subset {
                     method == "Field.annotation" || method == "Field.has" || method == "Field.is" ||
                     method == "Variant.name" || method == "Variant.tag" ||
                     method == "Variant.annotation" || method == "Variant.has" ||
+                    method == "Method.name" || method == "Method.index" ||
+                    method == "Method.arity" || method == "Method.has_receiver" ||
+                    method == "Method.annotation" || method == "Method.has" ||
                     method == "Type.name" || method == "Type.annotation" || method == "Type.has") {
                     break;
                 }

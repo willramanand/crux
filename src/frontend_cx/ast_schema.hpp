@@ -251,8 +251,8 @@ template <class V> void schema(V& v, Stmt::ConstForInfo& c) {
     v.text(c.var_name);
     v.nodes(CxfTag_bounds, c.bounds);
     v.unencoded(c.kind == Stmt::ConstForInfo::Kind::Fields && c.param_name.empty() &&
-                    plain_type(c.target_type) && plain_type(c.field_type) &&
-                    c.parent_variant_symbol == -1,
+                    c.prefix_types.empty() && plain_type(c.target_type) &&
+                    plain_type(c.field_type) && c.parent_variant_symbol == -1,
                 "ConstForInfo checker state");
 }
 template <class V> void schema(V& v, Stmt& s) {

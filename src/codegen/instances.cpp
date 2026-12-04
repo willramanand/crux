@@ -37,6 +37,68 @@ static_assert(sizeof(Function) == 2232,
               "Function changed: copy the new field in Instantiator::create if the borrow "
               "check or lowering reads it on instances");
 #endif
+
+static std::optional<bool> eval_meta_const_bool(const Expr& e) {
+    if (e.kind == Expr::Boolean && e.constant) {
+        return *e.constant != 0;
+    }
+    if (e.kind == Expr::Unary && e.text == "!" && e.args.size() == 1 && e.args[0]) {
+        if (const auto inner = eval_meta_const_bool(*e.args[0])) {
+            return !*inner;
+        }
+        return std::nullopt;
+    }
+    if (e.kind == Expr::Binary && e.args.size() == 2 && e.args[0] && e.args[1]) {
+        if (e.text == "&&") {
+            const auto l = eval_meta_const_bool(*e.args[0]);
+            if (l && !*l) {
+                return false;
+            }
+            const auto r = eval_meta_const_bool(*e.args[1]);
+            if (l && r) {
+                return *l && *r;
+            }
+            return std::nullopt;
+        }
+        if (e.text == "||") {
+            const auto l = eval_meta_const_bool(*e.args[0]);
+            if (l && *l) {
+                return true;
+            }
+            const auto r = eval_meta_const_bool(*e.args[1]);
+            if (l && r) {
+                return *l || *r;
+            }
+            return std::nullopt;
+        }
+        const auto is_int_or_bool = [](const Expr& x) {
+            return (x.kind == Expr::Integer || x.kind == Expr::Boolean) && x.constant;
+        };
+        if (is_int_or_bool(*e.args[0]) && is_int_or_bool(*e.args[1])) {
+            const Wide& l = *e.args[0]->constant;
+            const Wide& r = *e.args[1]->constant;
+            if (e.text == "==") {
+                return l == r;
+            }
+            if (e.text == "!=") {
+                return l != r;
+            }
+            if (e.text == "<") {
+                return l < r;
+            }
+            if (e.text == "<=") {
+                return l <= r;
+            }
+            if (e.text == ">") {
+                return l > r;
+            }
+            if (e.text == ">=") {
+                return l >= r;
+            }
+        }
+    }
+    return std::nullopt;
+}
 // CRUX_INTERNAL_RECHECK_INSTANCES: "1" = recheck each instance (D466), "fault" = also break the
 // first instance's substitution so a test sees the recheck fire; anything else = off.
 const std::string& recheck_mode() {
@@ -414,9 +476,9 @@ class Instantiator {
     bool expanding_concrete = false;
     bool preserve_place = false;
     std::map<int, const Expr*> const_struct_bindings;
-    // UA.2 / UA.5: active `const for` expansion scopes and per-iteration symbol remapping.
+    // UA.2 / UA.5 / M3: active `const for` expansion scopes and per-iteration symbol remapping.
     struct MetaScope {
-        enum class Kind : uint8_t { StructField, Variant, VariantField };
+        enum class Kind : uint8_t { StructField, Variant, VariantField, Method, MethodSig };
         Kind kind = Kind::StructField;
         int var_symbol = -1;
         std::string param_name;
@@ -428,6 +490,12 @@ class Instantiator {
         Type field_type;
         std::string site_module;
         GenericParam bound_param;
+        const Function* method = nullptr;
+        size_t method_index = 0;
+        std::string method_short_name;
+        size_t method_unit = 0;
+        std::vector<std::pair<std::string, Type>> type_bindings;
+        std::vector<GenericParam> bound_params;
     };
     std::vector<MetaScope> meta_scopes;
     std::vector<std::unordered_map<int, int>> symbol_remaps;
@@ -464,43 +532,68 @@ class Instantiator {
     }
 
     Type substitute(const Type& t) const {
+        return substitute_in(t, generic, arguments, true);
+    }
+    Type substitute_in(const Type& t, const Function* g, const std::vector<Type>* args,
+                       bool use_meta_scopes) const {
         if (t.form == Type::Parameter) {
             // D475: a projection `T.Name` maps through T's argument's impl.
             const auto parts = projection_parts(t);
-            for (auto it = meta_scopes.rbegin(); it != meta_scopes.rend(); ++it) {
-                if (it->kind == MetaScope::Kind::Variant) {
-                    continue;
-                }
-                if (parts && it->param_name == parts->first) {
-                    Type projected =
-                        project_associated(program, it->bound_param, it->field_type, t);
-                    if (const auto why = associated_bound_miss(
-                            program, it->bound_param, it->field_type, parts->second, projected);
-                        !why.empty()) {
-                        fail(request_unit, "E0414", why, request_span);
+            if (use_meta_scopes) {
+                for (auto it = meta_scopes.rbegin(); it != meta_scopes.rend(); ++it) {
+                    if (it->kind == MetaScope::Kind::Variant ||
+                        it->kind == MetaScope::Kind::Method) {
+                        continue;
                     }
-                    return projected;
-                }
-                if (it->param_name == t.name) {
-                    return it->field_type;
-                }
-            }
-            if (generic && arguments) {
-                for (size_t i = 0; i < generic->generics.size(); ++i) {
-                    if (parts && generic->generics[i].name == parts->first) {
+                    if (it->kind == MetaScope::Kind::MethodSig) {
+                        for (size_t k = 0; k < it->type_bindings.size(); ++k) {
+                            if (parts && it->type_bindings[k].first == parts->first) {
+                                Type projected = project_associated(program, it->bound_params[k],
+                                                                    it->type_bindings[k].second, t);
+                                if (const auto why = associated_bound_miss(
+                                        program, it->bound_params[k], it->type_bindings[k].second,
+                                        parts->second, projected);
+                                    !why.empty()) {
+                                    fail(request_unit, "E0414", why, request_span);
+                                }
+                                return projected;
+                            }
+                            if (it->type_bindings[k].first == t.name) {
+                                return it->type_bindings[k].second;
+                            }
+                        }
+                        continue;
+                    }
+                    if (parts && it->param_name == parts->first) {
                         Type projected =
-                            project_associated(program, generic->generics[i], (*arguments)[i], t);
-                        // R4-2 (D1014): a definition naming template params is checked here.
-                        if (const auto why =
-                                associated_bound_miss(program, generic->generics[i],
-                                                      (*arguments)[i], parts->second, projected);
+                            project_associated(program, it->bound_param, it->field_type, t);
+                        if (const auto why = associated_bound_miss(
+                                program, it->bound_param, it->field_type, parts->second, projected);
                             !why.empty()) {
                             fail(request_unit, "E0414", why, request_span);
                         }
                         return projected;
                     }
-                    if (generic->generics[i].name == t.name) {
-                        return (*arguments)[i];
+                    if (it->param_name == t.name) {
+                        return it->field_type;
+                    }
+                }
+            }
+            if (g && args) {
+                for (size_t i = 0; i < g->generics.size() && i < args->size(); ++i) {
+                    if (parts && g->generics[i].name == parts->first) {
+                        Type projected =
+                            project_associated(program, g->generics[i], (*args)[i], t);
+                        // R4-2 (D1014): a definition naming template params is checked here.
+                        if (const auto why = associated_bound_miss(
+                                program, g->generics[i], (*args)[i], parts->second, projected);
+                            !why.empty()) {
+                            fail(request_unit, "E0414", why, request_span);
+                        }
+                        return projected;
+                    }
+                    if (g->generics[i].name == t.name) {
+                        return (*args)[i];
                     }
                 }
             }
@@ -512,9 +605,10 @@ class Instantiator {
         if (t.traits && t.traits->parametric) {
             // R4c c5 (D473): `Pair<T, u8>` -> the concrete instance (the checker makes it once;
             // partition runs on one thread before lowering reads the type maps).
-            Type made =
-                substitute_instance_type(const_cast<Program&>(program), t,
-                                         [this](const Type& arg) { return substitute(arg); });
+            Type made = substitute_instance_type(
+                const_cast<Program&>(program), t, [&](const Type& arg) {
+                    return substitute_in(arg, g, args, use_meta_scopes);
+                });
             // H4.2: `Atomic<T>` formed in a generic body, T bound to a non-lock-free type.
             if (const auto why = atomic_instance_lock_free(program, made); !why.empty()) {
                 fail(request_unit, "E0860", why, request_span);
@@ -522,11 +616,14 @@ class Instantiator {
             return made;
         }
         if (t.signature_leaf()) { // RF2.d.2 (F-035): `fn(&mut Boxed<T>)` / `Fn(T): R`
-            return t.map_signature([this](const Type& p) { return substitute(p); });
+            return t.map_signature([&](const Type& p) {
+                return substitute_in(p, g, args, use_meta_scopes);
+            });
         }
-        auto element = substitute(*t.element);
+        auto element = substitute_in(*t.element, g, args, use_meta_scopes);
         if (t.form == Type::Result) {
-            Type made = Type::result(std::move(element), substitute(*t.error));
+            Type made = Type::result(std::move(element),
+                                     substitute_in(*t.error, g, args, use_meta_scopes));
             if (!mentions_parameter(made)) {
                 made = instance_result_shape(const_cast<Program&>(program), request_unit, made);
             }
@@ -536,11 +633,10 @@ class Instantiator {
             Type made = substitute_array_length(
                 program, std::move(element), t,
                 [&](std::string_view param_name) -> const Type* {
-                    if (generic && arguments) {
-                        for (size_t i = 0; i < generic->generics.size() && i < arguments->size();
-                             ++i) {
-                            if (generic->generics[i].name == param_name) {
-                                return &(*arguments)[i];
+                    if (g && args) {
+                        for (size_t i = 0; i < g->generics.size() && i < args->size(); ++i) {
+                            if (g->generics[i].name == param_name) {
+                                return &(*args)[i];
                             }
                         }
                     }
@@ -757,6 +853,11 @@ class Instantiator {
             key = "Option";
             opt_args.push_back(*type.element);
             args = &opt_args;
+        } else if (type.form == Type::Result && type.element && type.error) {
+            key = "Result";
+            opt_args.push_back(*type.element);
+            opt_args.push_back(*type.error);
+            args = &opt_args;
         } else if (const auto s = program.structures->find(type.name);
                    s != program.structures->end() && s->second->instance_of) {
             // R9 s5: a generic async fn's operation instance polls through its template's
@@ -875,6 +976,8 @@ class Instantiator {
             std::string key = type.name.str();
             if (type.form == Type::Optional) {
                 key = "Option";
+            } else if (type.form == Type::Result) {
+                key = "Result";
             } else if (auto s = program.structures->find(type.name);
                        s != program.structures->end() && s->second->instance_of) {
                 key = s->second->instance_of->type.name.str();
@@ -1304,6 +1407,144 @@ class Instantiator {
         n->type = opt_type;
         return n;
     }
+    void resolve_meta_method_sig(const MetaScope& scope, std::vector<Type>& out_params,
+                                 Type& out_ret, std::shared_ptr<const InstanceCall>& out_call) {
+        const Function* m = scope.method;
+        const std::vector<Type>* owner_args =
+            (scope.structure && scope.structure->instance_of &&
+             !scope.structure->instance_args.empty())
+                ? &scope.structure->instance_args
+                : nullptr;
+        out_params.clear();
+        out_params.reserve(m->parameters.size());
+        for (const auto& p : m->parameters) {
+            out_params.push_back(owner_args ? substitute_in(p.type, m, owner_args, false) : p.type);
+        }
+        out_ret = owner_args ? substitute_in(m->result, m, owner_args, false) : m->result;
+        if (!m->generics.empty() && owner_args) {
+            auto c = std::make_shared<InstanceCall>();
+            c->generic = m;
+            c->args = *owner_args;
+            out_call = std::move(c);
+        } else {
+            out_call.reset();
+        }
+    }
+    E make_fn_ptr_expr(const MetaScope& scope, const Type& fn_ptr_type,
+                       const std::shared_ptr<const InstanceCall>& call, Span span) {
+        auto fn_expr = std::make_unique<Expr>();
+        fn_expr->kind = Expr::Name;
+        fn_expr->span = span;
+        fn_expr->text = scope.method_short_name;
+        fn_expr->type = fn_ptr_type;
+        fn_expr->symbol = -1;
+        fn_expr->dyn_slot = Expr::fn_pointer_slot;
+        if (call) {
+            fn_expr->link_name = instance_link_name(call->generic->link_name, call->args);
+            fn_expr->instance_call = call;
+            queue_callee(call, span);
+        } else {
+            fn_expr->link_name = scope.method->link_name;
+            note_callee(fn_expr->link_name);
+        }
+        return fn_expr;
+    }
+    bool method_can_become_fn_ptr(const Function& fn, const Type& ret) const {
+        if (fn.unsafe_function || fn.store_into || fn.borrow_source || ret.contains_borrow() ||
+            std::ranges::find(fn.replaces_parameters, true) != fn.replaces_parameters.end()) {
+            return false;
+        }
+        return true;
+    }
+    E rewrite_meta_method_call(const Expr& e, const std::string& method, const MetaScope& scope) {
+        const Function* m = scope.method;
+        auto make_bool = [&](bool val) {
+            auto b = std::make_unique<Expr>();
+            b->kind = Expr::Boolean;
+            b->span = e.span;
+            b->text = val ? "true" : "false";
+            b->constant = Wide{val ? 1 : 0};
+            b->type = Type{"bool"};
+            return b;
+        };
+        auto make_usize = [&](uint64_t val) {
+            auto u = std::make_unique<Expr>();
+            u->kind = Expr::Integer;
+            u->literal = Expr::Literal::Number;
+            u->span = e.span;
+            u->text = std::to_string(val);
+            u->constant = Wide{val};
+            u->type = Type{"usize"};
+            return u;
+        };
+        if (method == "Method.name") {
+            auto s = std::make_unique<Expr>();
+            s->kind = Expr::Integer;
+            s->literal = Expr::Literal::Text;
+            s->span = e.span;
+            s->text = scope.method_short_name;
+            s->type = substitute(e.type);
+            return s;
+        }
+        if (method == "Method.index") {
+            return make_usize(scope.method_index);
+        }
+        if (method == "Method.arity") {
+            return make_usize(m->parameters.size());
+        }
+        if (method == "Method.has_receiver") {
+            return make_bool(m->receiver);
+        }
+        if (method == "Method.has") {
+            const Type ann = substitute(e.instance_call->args[1]);
+            const bool found = std::ranges::any_of(
+                m->user_annotations, [&](const UserAnnotation& ua) {
+                    return ua.resolved_struct == ann.name.str();
+                });
+            return make_bool(found);
+        }
+        if (method == "Method.annotation") {
+            const Type ann = substitute(e.instance_call->args[1]);
+            const Type opt_type = substitute(e.type);
+            for (const auto& ua : m->user_annotations) {
+                if (ua.resolved_struct == ann.name.str() && ua.evaluated) {
+                    auto p = std::make_unique<Expr>();
+                    p->kind = Expr::Present;
+                    p->span = e.span;
+                    p->type = opt_type;
+                    p->args.push_back(clone_constant_expr(*ua.evaluated, e.span));
+                    return p;
+                }
+            }
+            auto n = std::make_unique<Expr>();
+            n->kind = Expr::Null;
+            n->span = e.span;
+            n->type = opt_type;
+            return n;
+        }
+        // Method.as_fn<F>(): F?
+        const Type want_fn = substitute(e.instance_call->args[1]);
+        const Type opt_type = substitute(e.type);
+        std::vector<Type> params;
+        Type ret;
+        std::shared_ptr<const InstanceCall> call;
+        resolve_meta_method_sig(scope, params, ret, call);
+        const Type actual_fn = Type::function_pointer(std::move(params), ret);
+        if (want_fn.form == Type::FnPointer && actual_fn == want_fn &&
+            method_can_become_fn_ptr(*m, ret)) {
+            auto p = std::make_unique<Expr>();
+            p->kind = Expr::Present;
+            p->span = e.span;
+            p->type = opt_type;
+            p->args.push_back(make_fn_ptr_expr(scope, actual_fn, call, e.span));
+            return p;
+        }
+        auto n = std::make_unique<Expr>();
+        n->kind = Expr::Null;
+        n->span = e.span;
+        n->type = opt_type;
+        return n;
+    }
     // UA2: a block `static_assert` the checker deferred (its condition asks `meta::has_hidden`
     // about a type parameter) holds per instance: the cloned condition folds here, for every
     // instance, however it was reached (a generic conformance, a generic caller forwarding its
@@ -1463,6 +1704,17 @@ class Instantiator {
                     }
                     const MetaScope scope_copy = *scope;
                     return rewrite_meta_variant_call(e, e.instance_call->generic->name, scope_copy);
+                }
+                if (e.instance_call->generic->name.starts_with("Method.")) {
+                    const MetaScope* scope =
+                        e.args.empty() ? nullptr : find_meta_scope(e.args[0]->symbol);
+                    if (!scope || scope->kind != MetaScope::Kind::Method || !scope->method) {
+                        fail(current_unit, "E0805",
+                             "`meta::Method` method has no enclosing `const for` iteration",
+                             e.span);
+                    }
+                    const MetaScope scope_copy = *scope;
+                    return rewrite_meta_method_call(e, e.instance_call->generic->name, scope_copy);
                 }
                 if (e.instance_call->generic->name.starts_with("Type.") && !e.args.empty()) {
                     const std::string& method = e.instance_call->generic->name;
@@ -2171,6 +2423,110 @@ class Instantiator {
                 }
                 return out;
             }
+            if (s.const_for->kind == Stmt::ConstForInfo::Kind::MethodSig) {
+                out->symbol = -1;
+                const MetaScope* parent = find_meta_scope(s.const_for->parent_variant_symbol);
+                if (!parent || parent->kind != MetaScope::Kind::Method || !parent->method) {
+                    fail(request_unit, "E0805",
+                         "`m.match_fn*()` has no enclosing `meta::methods<T>()` iteration",
+                         s.span);
+                }
+                const MetaScope parent_copy = *parent;
+                std::vector<Type> m_params;
+                Type m_ret;
+                std::shared_ptr<const InstanceCall> m_call;
+                resolve_meta_method_sig(parent_copy, m_params, m_ret, m_call);
+                const size_t prefix_n = s.const_for->prefix_types.size();
+                const size_t bounds_n = s.const_for->bounds.size();
+                if (bounds_n == 0) {
+                    return out;
+                }
+                const size_t trailing_n = bounds_n - 1;
+                if (m_params.size() != prefix_n + trailing_n) {
+                    return out;
+                }
+                for (size_t k = 0; k < prefix_n; ++k) {
+                    if (substitute(s.const_for->prefix_types[k]) != m_params[k]) {
+                        return out;
+                    }
+                }
+                if (!method_can_become_fn_ptr(*parent_copy.method, m_ret)) {
+                    fail(request_unit, "E0901",
+                         "method '" + parent_copy.method_short_name +
+                             "' cannot become a function pointer",
+                         s.span);
+                }
+                auto build_chain = [&]() {
+                    std::string chain;
+                    for (const auto& step : instantiation_stack) {
+                        chain += (chain.empty() ? " (instantiation chain: " : " -> ") + step;
+                    }
+                    if (!chain.empty()) {
+                        chain += ')';
+                    }
+                    return chain;
+                };
+                for (size_t j = 0; j < trailing_n; ++j) {
+                    if (const auto why = const_for_bound_miss(program, s.const_for->bounds[j],
+                                                              m_params[prefix_n + j]);
+                        !why.empty()) {
+                        std::string message = "method '" + parent_copy.method_short_name +
+                                              "' parameter " + std::to_string(prefix_n + j) +
+                                              " of " + display_type(parent_copy.target_type) +
+                                              " does not satisfy `const for` bound '" +
+                                              s.const_for->bounds[j].name + "': " + why +
+                                              build_chain();
+                        fail(request_unit, "E0806", message, request_span);
+                    }
+                }
+                if (const auto why = const_for_bound_miss(program, s.const_for->bounds.back(), m_ret);
+                    !why.empty()) {
+                    std::string message =
+                        "method '" + parent_copy.method_short_name + "' return type of " +
+                        display_type(parent_copy.target_type) +
+                        " does not satisfy `const for` bound '" +
+                        s.const_for->bounds.back().name + "': " + why + build_chain();
+                    fail(request_unit, "E0806", message, request_span);
+                }
+                MetaScope scope;
+                scope.kind = MetaScope::Kind::MethodSig;
+                scope.var_symbol = s.symbol;
+                scope.target_type = parent_copy.target_type;
+                scope.structure = parent_copy.structure;
+                scope.method = parent_copy.method;
+                scope.method_index = parent_copy.method_index;
+                scope.method_short_name = parent_copy.method_short_name;
+                scope.method_unit = parent_copy.method_unit;
+                scope.site_module = site_module;
+                for (size_t j = 0; j < trailing_n; ++j) {
+                    scope.type_bindings.emplace_back(s.const_for->bounds[j].name,
+                                                     m_params[prefix_n + j]);
+                    scope.bound_params.push_back(s.const_for->bounds[j]);
+                }
+                scope.type_bindings.emplace_back(s.const_for->bounds.back().name, m_ret);
+                scope.bound_params.push_back(s.const_for->bounds.back());
+                meta_scopes.push_back(std::move(scope));
+                symbol_remaps.emplace_back();
+                const Type concrete_fn = Type::function_pointer(std::move(m_params), m_ret);
+                const int f_sym = declare_remapped_symbol(s.symbol);
+                auto bind_stmt = std::make_unique<Stmt>();
+                bind_stmt->kind = Stmt::Binding;
+                bind_stmt->span = s.span;
+                bind_stmt->name = s.name;
+                bind_stmt->type = concrete_fn;
+                bind_stmt->symbol = f_sym;
+                bind_stmt->expr = make_fn_ptr_expr(parent_copy, concrete_fn, m_call, s.span);
+                auto iter_block = std::make_unique<Stmt>();
+                iter_block->kind = Stmt::Block;
+                iter_block->span = s.span;
+                iter_block->type = Type{"void"};
+                iter_block->statements.push_back(std::move(bind_stmt));
+                iter_block->statements.push_back(clone(*s.body));
+                out->statements.push_back(std::move(iter_block));
+                symbol_remaps.pop_back();
+                meta_scopes.pop_back();
+                return out;
+            }
             const Type target = substitute(s.const_for->target_type);
             if (!is_meta_record(program, target)) {
                 fail(request_unit, "E0102",
@@ -2184,6 +2540,27 @@ class Instantiator {
                      "type " + display_type(target) + " is not a concrete struct", s.span);
             }
             const Structure* st = found->second;
+            if (s.const_for->kind == Stmt::ConstForInfo::Kind::Methods) {
+                const auto methods = meta_collect_methods(program, *st, site_module);
+                for (size_t i = 0; i < methods.size(); ++i) {
+                    MetaScope scope;
+                    scope.kind = MetaScope::Kind::Method;
+                    scope.var_symbol = s.symbol;
+                    scope.target_type = target;
+                    scope.structure = st;
+                    scope.method = methods[i].fn;
+                    scope.method_index = i;
+                    scope.method_short_name = methods[i].short_name;
+                    scope.method_unit = methods[i].unit_index;
+                    scope.site_module = site_module;
+                    meta_scopes.push_back(std::move(scope));
+                    symbol_remaps.emplace_back();
+                    out->statements.push_back(clone(*s.body));
+                    symbol_remaps.pop_back();
+                    meta_scopes.pop_back();
+                }
+                return out;
+            }
             for (size_t i = 0; i < st->fields.size(); ++i) {
                 const Field& field = st->fields[i];
                 if (!meta_field_visible(*st, field, site_module)) {
@@ -2228,6 +2605,36 @@ class Instantiator {
             }
             return out;
         }
+        E precloned_cond;
+        if (!meta_scopes.empty() && (s.kind == Stmt::If || s.kind == Stmt::IfLet) && s.condition) {
+            precloned_cond = clone(*s.condition);
+            if (s.kind == Stmt::If && precloned_cond) {
+                if (const auto b = eval_meta_const_bool(*precloned_cond)) {
+                    if (!*b) {
+                        if (s.otherwise) {
+                            return clone(*s.otherwise);
+                        }
+                    } else if (s.body) {
+                        return clone(*s.body);
+                    }
+                    auto empty = std::make_unique<Stmt>();
+                    empty->kind = Stmt::Block;
+                    empty->span = s.span;
+                    empty->type = Type{"void"};
+                    return empty;
+                }
+            }
+            if (s.kind == Stmt::IfLet && precloned_cond && precloned_cond->kind == Expr::Null) {
+                if (s.otherwise) {
+                    return clone(*s.otherwise);
+                }
+                auto empty = std::make_unique<Stmt>();
+                empty->kind = Stmt::Block;
+                empty->span = s.span;
+                empty->type = Type{"void"};
+                return empty;
+            }
+        }
         auto c = std::make_unique<Stmt>();
         c->kind = s.kind;
         c->span = s.span;
@@ -2258,7 +2665,8 @@ class Instantiator {
                         ? declare_remapped_symbol(s.symbol)
                         : s.symbol;
         c->expr = s.expr ? clone(*s.expr) : nullptr;
-        c->condition = s.condition ? clone(*s.condition) : nullptr;
+        c->condition = precloned_cond ? std::move(precloned_cond)
+                                      : (s.condition ? clone(*s.condition) : nullptr);
         if (s.place) {
             preserve_place = (s.kind == Stmt::Assign);
             c->place = clone(*s.place);

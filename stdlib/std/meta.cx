@@ -148,3 +148,57 @@ pub fn Variant.is(self: Self, e: &E): bool;
 /// Only valid as the iterable of a `const for` statement.
 @runtime::builtin
 pub fn Variant.fields(self: Self);
+
+/// Compile-time descriptor for an inherent method or associated function on `T`.
+/// Only valid as the loop variable of a `const for` statement over `meta::methods<T>()`.
+pub struct Method<linear ref T> {
+    _sealed: u8;
+}
+
+/// Returns the compile-time sequence of inherent methods/functions of record `T`.
+/// Only valid as the iterable of a `const for` statement.
+@runtime::builtin
+pub fn methods<ref T: Record>();
+
+/// Returns the method's short declared identifier (without owner type prefix).
+@runtime::builtin
+pub fn Method.name(self: Self): StringView;
+
+/// Returns the zero-based visible index of the method within `meta::methods<T>()`.
+@runtime::builtin
+pub fn Method.index(self: Self): usize;
+
+/// Returns the total parameter count of the method (including `self` if present).
+@runtime::builtin
+pub fn Method.arity(self: Self): usize;
+
+/// Returns `true` if the method takes a `self` receiver parameter.
+@runtime::builtin
+pub fn Method.has_receiver(self: Self): bool;
+
+/// Returns the attached user annotation value of type `A` on the method, or `null` if absent.
+@runtime::builtin
+pub fn Method.annotation<ref A>(self: Self): A?;
+
+/// Returns `true` if the method carries a user annotation of type `A`.
+@runtime::builtin
+pub fn Method.has<ref A>(self: Self): bool;
+
+/// Returns the underlying method as a function pointer of exact type `F`, or `null` on signature mismatch.
+@runtime::builtin
+pub fn Method.as_fn<ref F>(self: Self): F?;
+
+/// Compile-time iterable matching zero fixed prefix parameters followed by loop-bound trailing parameters and return type `<A0..., R>`.
+/// Only valid as the iterable of a `const for` statement inside `meta::methods<T>()`.
+@runtime::builtin
+pub fn Method.match_fn0(self: Self);
+
+/// Compile-time iterable matching one fixed prefix parameter `P0` followed by `<A0..., R>`.
+/// Only valid as the iterable of a `const for` statement inside `meta::methods<T>()`.
+@runtime::builtin
+pub fn Method.match_fn1<linear ref P0>(self: Self);
+
+/// Compile-time iterable matching two fixed prefix parameters `(P0, P1)` followed by `<A0..., R>`.
+/// Only valid as the iterable of a `const for` statement inside `meta::methods<T>()`.
+@runtime::builtin
+pub fn Method.match_fn2<linear ref P0, linear ref P1>(self: Self);

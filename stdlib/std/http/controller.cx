@@ -22,6 +22,7 @@ import std::json::error::Options as JsonOptions;
 import std::json::typed::Decode;
 import std::json::typed::Encode;
 import std::json::typed::decode_bytes;
+import std::memory::core as memory;
 import std::meta;
 import std::string;
 import std::string::String;
@@ -252,6 +253,13 @@ pub fn result_to_response<T: IntoResponse, E: IntoHttpError>(res: Result<T, E>):
             return prob.to_response();
         },
     };
+}
+
+Result<T: IntoResponse, E: IntoHttpError> impl IntoResponse;
+
+/// Converts `Result<T, E>` into an HTTP `Response` via `IntoResponse` and `IntoHttpError`.
+pub fn Result<T: IntoResponse, E: IntoHttpError>.into_response(self: Self): Response {
+    return result_to_response<T, E>(move self);
 }
 
 // --- Endpoint Registration Descriptor ---
@@ -794,4 +802,129 @@ pub fn mount_json<C: meta::Record + Share + Transfer, Input: meta::Record + Bind
     };
 
     return app.route_with_meta(method, tmpl.pattern(), move route_meta, move wrapped);
+}
+
+/// Mounts a controller endpoint receiving only `(&C, &mut RequestContext)` without a bound
+/// `Input` struct (`PreAuth -> Handler -> AfterHook`).
+///
+/// @fails Returns `ConfigError` on missing `@Controller`, invalid route, or duplicate route.
+pub fn mount_ctx<C: meta::Record + Share + Transfer, R: IntoResponse, F: Fn(
+    &C,
+    &mut RequestContext
+): R + Share + Transfer>(
+    app: &mut App,
+    ctrl: &AtomicShared<C>,
+    spec: EndpointSpec,
+    handler: F
+) fails ConfigError {
+    let method = spec.method;
+    let sub_path = String.from(spec.path.view());
+    let route_meta = move spec.meta;
+    let tmpl = try prepare_controller_route<C, EmptyInput>(sub_path.view());
+    let shared_ctrl = ctrl.clone();
+
+    let wrapped = fn [move shared_ctrl, move handler](ctx: &mut RequestContext): Response {
+        ctx.last_stage = .handler;
+        ctx.handler_ran = true;
+        let result = handler(shared_ctrl.get(), ctx);
+        return (move result).into_response();
+    };
+
+    return app.route_with_meta(method, tmpl.pattern(), move route_meta, move wrapped);
+}
+
+/// Discovers and registers every `@controller::Route`-annotated method on `C` onto `app`,
+/// invoking `enrich(method_name, base_spec)` before mounting so callers can attach metadata tags,
+/// Stage 1 PreAuth policies, or Stage 5 after-hooks from custom method annotations.
+///
+/// Supported `@Route` method signatures:
+/// - `fn(&C, &mut RequestContext): R` (`R: IntoResponse`)
+/// - `fn(&C, &mut RequestContext, Input): R` (`Input: meta::Record + Bindable`, `R: IntoResponse`)
+/// - `fn(&C, &mut RequestContext, Input, Body): R` (`Input: Bindable`, `Body: Decode + Validate`, `R: IntoResponse`)
+///
+/// @fails Returns `ConfigError` if `C` lacks `@Controller`, a `@Route` method has an unsupported
+/// signature or method string, or route registration fails.
+pub fn register_with<C: meta::Record + Share + Transfer, H: Fn(StringView, EndpointSpec): Result<EndpointSpec, ConfigError>>(
+    app: &mut App,
+    ctrl: &AtomicShared<C>,
+    enrich: H
+) fails ConfigError {
+    if (!meta::of<C>().has<Controller>()) {
+        return err(
+            ConfigError.of(
+                .invalid_route,
+                "",
+                "controller struct missing @controller::Controller"
+            )
+        );
+    }
+    const for (m in meta::methods<C>()) {
+        if let route = m.annotation<Route>() {
+            let base = try EndpointSpec.of(route);
+            var spec_opt: EndpointSpec? = try enrich(m.name(), move base);
+            var matched = false;
+            if (m.arity() == 2) {
+                const for <R: IntoResponse>(f in m.match_fn2<&C, &mut RequestContext>()) {
+                    if let sp = memory::replace(&mut spec_opt, null) {
+                        matched = true;
+                        try mount_ctx<C, R, fn(&C, &mut RequestContext): R>(
+                            app,
+                            ctrl,
+                            move sp,
+                            f
+                        );
+                    }
+                }
+            } else if (m.arity() == 3) {
+                const for <Input: meta::Record + Bindable, R: IntoResponse>(f in m.match_fn2<&C, &mut RequestContext>()) {
+                    if let sp = memory::replace(&mut spec_opt, null) {
+                        matched = true;
+                        try mount<C, Input, R, fn(&C, &mut RequestContext, Input): R>(
+                            app,
+                            ctrl,
+                            move sp,
+                            f
+                        );
+                    }
+                }
+            } else if (m.arity() == 4) {
+                const for <Input: meta::Record + Bindable, B: meta::Record + Decode + Validate, R: IntoResponse>(f in m.match_fn2<&C, &mut RequestContext>()) {
+                    if let sp = memory::replace(&mut spec_opt, null) {
+                        matched = true;
+                        try mount_json<C, Input, B, R, fn(&C, &mut RequestContext, Input, B): R>(
+                            app,
+                            ctrl,
+                            move sp,
+                            f
+                        );
+                    }
+                }
+            }
+            if (!matched) {
+                return err(
+                    ConfigError.of(
+                        .invalid_route,
+                        m.name(),
+                        "unsupported @Route method signature"
+                    )
+                );
+            }
+        }
+    }
+    return ok();
+}
+
+/// Discovers and registers every `@controller::Route`-annotated method on `C` onto `app`.
+///
+/// @fails Returns `ConfigError` if `C` lacks `@Controller`, a `@Route` method has an unsupported
+/// signature or method string, or route registration fails.
+pub fn register<C: meta::Record + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>) fails ConfigError {
+    return register_with<C, fn(StringView, EndpointSpec): Result<EndpointSpec, ConfigError>>(
+        app,
+        ctrl,
+        fn(name: StringView, spec: EndpointSpec): EndpointSpec fails ConfigError {
+            discard name;
+            return ok(move spec);
+        }
+    );
 }

@@ -1410,15 +1410,16 @@ struct Stmt {
         bool allow_ref = false;
     };
     std::shared_ptr<const Destructure> destructure;
-    // UA.2 / UA.5: `const for [<F: Bounds>] (f in meta::fields<T>() | meta::variants<E>() |
-    // v.fields()) { body }`.
+    // UA.2 / UA.5 / M3: `const for [<F: Bounds>] (f in meta::fields<T>() | meta::variants<E>() |
+    // v.fields() | meta::methods<T>() | m.match_fn*<...>()) { body }`.
     struct ConstForInfo {
-        enum class Kind : uint8_t { Fields, Variants, VariantFields };
+        enum class Kind : uint8_t { Fields, Variants, VariantFields, Methods, MethodSig };
         Kind kind = Kind::Fields;
         std::string var_name;
         Span var_span;
         std::string param_name;
         std::vector<GenericParam> bounds;
+        std::vector<Type> prefix_types;
         Type target_type;
         Type field_type;
         int parent_variant_symbol = -1;
@@ -3221,6 +3222,14 @@ bool is_meta_enum(const Program& program, const Type& type);
 std::string const_for_bound_miss(const Program& program, const GenericParam& param,
                                  const Type& field_type);
 uint64_t meta_field_offset(const Program& program, const Type& type, size_t field_index);
+struct MetaMethodEntry {
+    const Function* fn = nullptr;
+    size_t unit_index = 0;
+    std::string short_name;
+};
+std::vector<MetaMethodEntry> meta_collect_methods(const Program& program,
+                                                  const Structure& structure,
+                                                  const std::string& site_module);
 bool meta_field_visible(const Structure& structure, const Field& field,
                         const std::string& site_module);
 bool meta_has_hidden(const Program& program, const Type& type, const std::string& site_module);

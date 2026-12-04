@@ -3906,6 +3906,9 @@ std::string conformance_key(const Program& program, const Type& type) {
     if (type.form == Type::Optional) {
         return "Option";
     }
+    if (type.form == Type::Result) {
+        return "Result";
+    }
     if (auto s = program.structures->find(type.name);
         s != program.structures->end() && s->second->instance_of) {
         return s->second->instance_of->type.name.str();
@@ -4016,6 +4019,10 @@ bool satisfies_interface(const Program& program, const Type& type, const Interfa
     std::vector<Type> opt_args;
     if (type.form == Type::Optional && type.element) {
         opt_args.push_back(*type.element);
+        args = &opt_args;
+    } else if (type.form == Type::Result && type.element && type.error) {
+        opt_args.push_back(*type.element);
+        opt_args.push_back(*type.error);
         args = &opt_args;
     } else if (auto s = program.structures->find(type.name); s != program.structures->end()) {
         args = &s->second->instance_args;
@@ -6537,7 +6544,7 @@ static bool through_shared(const Expr& e) {
     return false;
 }
 static bool impl_target(const Program& program, const Type& t) {
-    if (t.form == Type::Optional) {
+    if (t.form == Type::Optional || t.form == Type::Result) {
         return true;
     }
     if (t.form != Type::Named) {
@@ -6626,6 +6633,40 @@ bool meta_field_visible(const Structure& structure, const Field& field,
                         const std::string& site_module) {
     return field.public_symbol || structure.module_name == site_module ||
            meta_fields_all_opt_in(structure);
+}
+std::vector<MetaMethodEntry> meta_collect_methods(const Program& program,
+                                                  const Structure& structure,
+                                                  const std::string& site_module) {
+    const Structure& owner = structure.instance_of ? *structure.instance_of : structure;
+    std::vector<MetaMethodEntry> out;
+    for (size_t ui = 0; ui < program.units.size(); ++ui) {
+        const auto& unit_ptr = program.units[ui];
+        if (!unit_ptr) {
+            continue;
+        }
+        const std::string& unit_mod = unit_ptr->module.name;
+        for (const auto& f : unit_ptr->module.functions) {
+            if (!f.method_type || *f.method_type != owner.type) {
+                continue;
+            }
+            if (!f.destructor_target.empty() || f.poisoned || f.instance ||
+                f.conformance_statement || f.conformance_qualifier || f.bound_interface ||
+                f.dyn_interface || f.async_body || f.builtin || f.c_abi != Function::CAbi::None ||
+                f.test || f.bench) {
+                continue;
+            }
+            if (f.generics.size() != f.owner_generics) {
+                continue;
+            }
+            if (!f.public_symbol && unit_mod != site_module) {
+                continue;
+            }
+            const auto dot = f.name.rfind('.');
+            std::string short_name = dot == std::string::npos ? f.name : f.name.substr(dot + 1);
+            out.push_back({&f, ui, std::move(short_name)});
+        }
+    }
+    return out;
 }
 bool meta_has_hidden(const Program& program, const Type& type, const std::string& site_module) {
     if (type.form != Type::Named || !program.structures) {
@@ -7053,10 +7094,11 @@ class Checker {
     std::unordered_set<int> static_symbols;
     // Binding ids of `extern C let / var` (E0601 / E0602 checks on a place's root Name).
     std::unordered_set<int> foreign_symbols;
-    // UA.2 / UA.5: active `const for` handles (`std::meta::Field` / `std::meta::Variant`).
-    enum class ConstForHandle : uint8_t { StructField, Variant, VariantField };
+    // UA.2 / UA.5 / M3: active `const for` handles (`std::meta::{Field,Variant,Method}`).
+    enum class ConstForHandle : uint8_t { StructField, Variant, VariantField, Method };
     std::unordered_map<int, ConstForHandle> const_for_symbols;
     std::unordered_map<int, Type> const_for_variant_enums;
+    std::unordered_map<int, Type> const_for_method_targets;
     std::vector<const GenericParam*> const_for_params;
     bool allow_meta_receiver = false;
     bool user_annotations_checked = false;
@@ -11421,7 +11463,9 @@ class Checker {
                         g.method_type &&
                         (*g.method_type == type ||
                          (type.form == Type::Optional && g.method_type->form == Type::Optional &&
-                          g.owner_generics == 1));
+                          g.owner_generics == 1) ||
+                         (type.form == Type::Result && g.method_type->form == Type::Result &&
+                          g.owner_generics == 2));
                     if (!g.conformance_statement || !target_match ||
                         g.name.substr(g.name.rfind('.') + 1) != name || &g == match) {
                         continue;
@@ -15849,8 +15893,9 @@ class Checker {
             return std::nullopt;
         }
         if (selected->second == "fields" || selected->second == "variants" ||
-            selected->second == "has_hidden" || selected->second == "of" ||
-            selected->second == "annotation" || selected->second == "has_annotation") {
+            selected->second == "methods" || selected->second == "has_hidden" ||
+            selected->second == "of" || selected->second == "annotation" ||
+            selected->second == "has_annotation") {
             return selected->second;
         }
         return std::nullopt;
@@ -15870,6 +15915,11 @@ class Checker {
                 "E0805",
                 "'meta::variants<E>()' can only appear as the iterable of a `const for` statement",
                 e->span);
+        }
+        if (*found == "methods") {
+            s.fail("E0805",
+                   "'meta::methods<T>()' can only appear as the iterable of a `const for` statement",
+                   e->span);
         }
         if (*found == "of") {
             if (!e->args.empty() || !e->type_args || e->type_args->size() != 1 ||
@@ -19480,11 +19530,14 @@ class Checker {
                 break;
             }
             if (const_for_symbols.contains(b.id) && !allow_meta_receiver) {
-                const bool is_variant = const_for_symbols.at(b.id) == ConstForHandle::Variant;
+                const ConstForHandle h = const_for_symbols.at(b.id);
+                const char* kind_name = h == ConstForHandle::Variant ? "Variant"
+                                        : h == ConstForHandle::Method ? "Method"
+                                                                      : "Field";
                 s.fail("E0805",
                        std::string("compile-time descriptor '") + e->text +
-                           "' cannot leave `const for` (call `meta::" +
-                           (is_variant ? "Variant" : "Field") + "` methods directly on it)",
+                           "' cannot leave `const for` (call `meta::" + kind_name +
+                           "` methods directly on it)",
                        e->span);
             }
             e->type = b.type;
@@ -19909,6 +19962,7 @@ class Checker {
                                      fn_unit->module.name == "std.meta";
             const bool meta_field_builtin = is_meta_std && function->name.starts_with("Field.");
             const bool meta_variant_builtin = is_meta_std && function->name.starts_with("Variant.");
+            const bool meta_method_builtin = is_meta_std && function->name.starts_with("Method.");
             const bool meta_type_builtin = is_meta_std && function->name.starts_with("Type.");
             if (instance && !e->args.empty() && e->args[0]->kind == Expr::Name &&
                 const_for_symbols.contains(e->args[0]->symbol)) {
@@ -19923,6 +19977,21 @@ class Checker {
                     if (function->name == "Variant.fields") {
                         s.fail("E0805",
                                "'v.fields()' can only appear as the iterable of a `const for` "
+                               "statement",
+                               e->span);
+                    }
+                } else if (handle_kind == ConstForHandle::Method) {
+                    if (!meta_method_builtin) {
+                        s.fail("E0805",
+                               "only `meta::Method` methods may be called on a `meta::methods` "
+                               "loop handle",
+                               e->span);
+                    }
+                    if (function->name == "Method.match_fn0" ||
+                        function->name == "Method.match_fn1" ||
+                        function->name == "Method.match_fn2") {
+                        s.fail("E0805",
+                               "'m.match_fn*()' can only appear as the iterable of a `const for` "
                                "statement",
                                e->span);
                     }
@@ -19960,7 +20029,8 @@ class Checker {
             if (meta_field_builtin) {
                 if (!instance || e->args.empty() || e->args[0]->kind != Expr::Name ||
                     !const_for_symbols.contains(e->args[0]->symbol) ||
-                    const_for_symbols.at(e->args[0]->symbol) == ConstForHandle::Variant) {
+                    (const_for_symbols.at(e->args[0]->symbol) != ConstForHandle::StructField &&
+                     const_for_symbols.at(e->args[0]->symbol) != ConstForHandle::VariantField)) {
                     s.fail("E0805",
                            "`meta::Field` methods must be called directly on the `const for` loop "
                            "handle",
@@ -19975,6 +20045,15 @@ class Checker {
                         "`meta::Variant` methods must be called directly on the `const for` loop "
                         "handle",
                         e->span);
+                }
+            } else if (meta_method_builtin) {
+                if (!instance || e->args.empty() || e->args[0]->kind != Expr::Name ||
+                    !const_for_symbols.contains(e->args[0]->symbol) ||
+                    const_for_symbols.at(e->args[0]->symbol) != ConstForHandle::Method) {
+                    s.fail("E0805",
+                           "`meta::Method` methods must be called directly on the `const for` loop "
+                           "handle",
+                           e->span);
                 }
             } else if (meta_type_builtin) {
                 // `Type.{annotation,has,name}` are `@runtime::builtin` methods handled inline.
@@ -20053,6 +20132,20 @@ class Checker {
                     (f.name == "Variant.annotation" || f.name == "Variant.has") &&
                     e->instance_call && e->instance_call->args.size() >= 2) {
                     validate_meta_annotation_type(e->instance_call->args[1], e->span);
+                }
+                if (meta_method_builtin &&
+                    (f.name == "Method.annotation" || f.name == "Method.has") &&
+                    e->instance_call && e->instance_call->args.size() >= 2) {
+                    validate_meta_annotation_type(e->instance_call->args[1], e->span);
+                }
+                if (meta_method_builtin && f.name == "Method.as_fn" && e->instance_call &&
+                    e->instance_call->args.size() >= 2) {
+                    const Type& f_arg = e->instance_call->args[1];
+                    if (!type_mentions_parameter(f_arg) && f_arg.form != Type::FnPointer) {
+                        s.fail("E0102",
+                               "`meta::Method.as_fn<F>()` requires a function pointer type `fn(..): R`",
+                               e->span);
+                    }
                 }
                 if (meta_type_builtin && (f.name == "Type.annotation" || f.name == "Type.has") &&
                     e->instance_call && e->instance_call->args.size() >= 2) {
@@ -21303,41 +21396,46 @@ class Checker {
             if (!st.const_for) {
                 return false;
             }
-            if (st.const_for->bounds.size() > 1) {
-                s.fail("E0805", "`const for` takes at most one field-type parameter `<F: Bounds>`",
-                       st.const_for->bounds[1].span);
-            }
             std::optional<Binding> found_var;
             bool is_variant_fields = false;
-            if (st.expr && !st.expr->type_args) {
+            int match_fn_arity = -1;
+            if (st.expr) {
                 std::string recv_name;
                 Span recv_span = st.expr->span;
-                if (st.expr->kind == Expr::MethodCall && st.expr->text == "fields" &&
-                    st.expr->args.size() == 1 && st.expr->args[0]->kind == Expr::Name) {
+                std::string mname;
+                if (st.expr->kind == Expr::MethodCall && st.expr->args.size() == 1 &&
+                    st.expr->args[0]->kind == Expr::Name) {
                     recv_name = st.expr->args[0]->text;
                     recv_span = st.expr->args[0]->span;
-                    is_variant_fields = true;
+                    mname = st.expr->text;
                 } else if (st.expr->kind == Expr::Call && st.expr->args.empty()) {
                     const auto dot = st.expr->text.rfind('.');
-                    if (dot != std::string::npos && st.expr->text.substr(dot + 1) == "fields") {
+                    if (dot != std::string::npos && local_root(st.expr->text)) {
                         recv_name = st.expr->text.substr(0, dot);
-                        if (local_root(st.expr->text)) {
-                            is_variant_fields = true;
-                        }
+                        mname = st.expr->text.substr(dot + 1);
                     }
                 }
-                if (is_variant_fields) {
+                if (!mname.empty() && mname == "fields" && !st.expr->type_args) {
+                    is_variant_fields = true;
+                } else if (!mname.empty() && (mname == "match_fn0" || mname == "match_fn1" ||
+                                              mname == "match_fn2")) {
+                    match_fn_arity = mname == "match_fn0" ? 0 : (mname == "match_fn1" ? 1 : 2);
+                }
+                if (is_variant_fields || match_fn_arity >= 0) {
                     for (auto i = scopes.rbegin(); i != scopes.rend(); ++i) {
                         if (const auto it = i->find(recv_name); it != i->end()) {
                             found_var = it->second;
                             break;
                         }
                     }
+                    const ConstForHandle want_handle =
+                        is_variant_fields ? ConstForHandle::Variant : ConstForHandle::Method;
                     if (!found_var || !const_for_symbols.contains(found_var->id) ||
-                        const_for_symbols.at(found_var->id) != ConstForHandle::Variant) {
+                        const_for_symbols.at(found_var->id) != want_handle) {
                         s.fail("E0805",
                                "`const for` iterable must be `meta::fields<T>()`, "
-                               "`meta::variants<E>()`, or `v.fields()`",
+                               "`meta::variants<E>()`, `v.fields()`, `meta::methods<T>()`, or "
+                               "`m.match_fn*()`",
                                st.expr->span);
                     }
                     if (st.expr->kind == Expr::Call) {
@@ -21345,7 +21443,7 @@ class Checker {
                         obj->kind = Expr::Name;
                         obj->text = recv_name;
                         obj->span = recv_span;
-                        st.expr->text = "fields";
+                        st.expr->text = mname;
                         st.expr->kind = Expr::MethodCall;
                         st.expr->args.push_back(std::move(obj));
                     }
@@ -21353,10 +21451,124 @@ class Checker {
                     st.expr->args[0]->type = found_var->type;
                 }
             }
+            if (match_fn_arity >= 0) {
+                const size_t got_ta = st.expr->type_args ? st.expr->type_args->size() : 0;
+                bool has_val_ta = false;
+                if (st.expr->type_args) {
+                    for (const auto& ta : *st.expr->type_args) {
+                        if (ta.value) {
+                            has_val_ta = true;
+                            break;
+                        }
+                    }
+                }
+                if (got_ta != static_cast<size_t>(match_fn_arity) || has_val_ta) {
+                    s.fail("E0102",
+                           "meta::Method.match_fn" + std::to_string(match_fn_arity) + " takes " +
+                               std::to_string(match_fn_arity) + " type argument" +
+                               (match_fn_arity == 1 ? "" : "s"),
+                           st.expr->span);
+                }
+                if (st.const_for->bounds.empty()) {
+                    s.fail("E0805",
+                           "`const for` over `m.match_fn*()` requires at least a return type "
+                           "parameter `<R>`",
+                           st.span);
+                }
+                std::vector<Type> resolved_prefixes;
+                resolved_prefixes.reserve(got_ta);
+                if (st.expr->type_args) {
+                    for (const auto& ta : *st.expr->type_args) {
+                        resolved_prefixes.push_back(resolve_local(ta.type, ta.span));
+                    }
+                }
+                for (auto& p : st.const_for->bounds) {
+                    p.type = Type{p.name};
+                    p.type.form = Type::Parameter;
+                }
+                resolve_bounds_in(program, unit, st.const_for->bounds, false);
+                std::vector<GenericParam> loop_params;
+                if (program.type_parameters) {
+                    loop_params = *program.type_parameters;
+                }
+                for (const auto& p : st.const_for->bounds) {
+                    loop_params.push_back(p);
+                }
+                struct ParamScope {
+                    Program& program;
+                    const std::vector<GenericParam>* prev;
+                    ~ParamScope() {
+                        program.type_parameters = prev;
+                    }
+                } param_scope{program, program.type_parameters};
+                program.type_parameters = &loop_params;
+                std::vector<Type> fn_params = resolved_prefixes;
+                for (size_t i = 0; i + 1 < st.const_for->bounds.size(); ++i) {
+                    fn_params.push_back(st.const_for->bounds[i].type);
+                }
+                const Type fn_ret = st.const_for->bounds.back().type;
+                const Type fn_type = Type::function_pointer(std::move(fn_params), fn_ret);
+                st.const_for->kind = Stmt::ConstForInfo::Kind::MethodSig;
+                st.const_for->parent_variant_symbol = found_var->id;
+                st.const_for->target_type = const_for_method_targets.at(found_var->id);
+                st.const_for->prefix_types = std::move(resolved_prefixes);
+                st.const_for->field_type = fn_type;
+                st.expr->type = Type{"void"};
+                if (!st.label.empty()) {
+                    for (const auto& frame : loop_breaks) {
+                        if (frame.label == st.label) {
+                            s.fail("E0911",
+                                   "label '" + st.label +
+                                       "' shadows the label of an enclosing loop",
+                                   st.span);
+                        }
+                    }
+                }
+                scopes.emplace_back();
+                st.name = st.const_for->var_name;
+                st.type = fn_type;
+                st.symbol = bind(st.name, st.type, false, st.const_for->var_span);
+                struct MultiParamCleanup {
+                    std::vector<const GenericParam*>& cf_params;
+                    size_t count = 0;
+                    ~MultiParamCleanup() {
+                        while (count-- > 0) {
+                            cf_params.pop_back();
+                        }
+                    }
+                } mp_cleanup{const_for_params, st.const_for->bounds.size()};
+                for (const auto& bp : st.const_for->bounds) {
+                    const_for_params.push_back(&bp);
+                }
+                loop_breaks.push_back({false, false, st.label});
+                try {
+                    statement(*st.body);
+                } catch (...) {
+                    loop_breaks.pop_back();
+                    scopes.pop_back();
+                    throw;
+                }
+                const bool used = loop_breaks.back().label_used;
+                loop_breaks.pop_back();
+                if (!st.label.empty() && !used) {
+                    s.fail("E0912",
+                           "label '" + st.label +
+                               "' is never used; remove it or name it in a 'break' / 'continue'",
+                           st.span);
+                }
+                scopes.pop_back();
+                return false;
+            }
             bool is_variants = false;
+            bool is_methods = false;
             int parent_variant_symbol = -1;
             Type target;
             if (is_variant_fields) {
+                if (st.const_for->bounds.size() > 1) {
+                    s.fail("E0805",
+                           "`const for` takes at most one field-type parameter `<F: Bounds>`",
+                           st.const_for->bounds[1].span);
+                }
                 parent_variant_symbol = found_var->id;
                 target = const_for_variant_enums.at(parent_variant_symbol);
                 st.const_for->kind = Stmt::ConstForInfo::Kind::VariantFields;
@@ -21366,20 +21578,24 @@ class Checker {
                     local_root(st.expr->text)) {
                     s.fail("E0805",
                            "`const for` iterable must be `meta::fields<T>()`, "
-                           "`meta::variants<E>()`, or `v.fields()`",
+                           "`meta::variants<E>()`, `v.fields()`, `meta::methods<T>()`, or "
+                           "`m.match_fn*()`",
                            st.expr ? st.expr->span : st.span);
                 }
                 const auto selected = module_member(program, unit, st.expr->text);
                 const Unit* meta_owner = selected ? unit_named(selected->first->name) : nullptr;
                 if (!meta_owner || !meta_owner->shipped_std ||
                     meta_owner->module.name != "std.meta" ||
-                    (selected->second != "fields" && selected->second != "variants")) {
+                    (selected->second != "fields" && selected->second != "variants" &&
+                     selected->second != "methods")) {
                     s.fail("E0805",
                            "`const for` iterable must be `meta::fields<T>()`, "
-                           "`meta::variants<E>()`, or `v.fields()`",
+                           "`meta::variants<E>()`, `v.fields()`, `meta::methods<T>()`, or "
+                           "`m.match_fn*()`",
                            st.expr->span);
                 }
                 is_variants = selected->second == "variants";
+                is_methods = selected->second == "methods";
                 if (is_variants) {
                     if (!st.const_for->bounds.empty()) {
                         s.fail("E0805",
@@ -21401,7 +21617,33 @@ class Checker {
                                st.expr->span);
                     }
                     st.const_for->kind = Stmt::ConstForInfo::Kind::Variants;
+                } else if (is_methods) {
+                    if (!st.const_for->bounds.empty()) {
+                        s.fail("E0805",
+                               "`const for` over `meta::methods<T>()` takes no type parameter",
+                               st.const_for->bounds[0].span);
+                    }
+                    if (!st.expr->type_args || st.expr->type_args->size() != 1 ||
+                        (*st.expr->type_args)[0].value) {
+                        s.fail("E0102", "meta::methods<T>() takes one type argument",
+                               st.expr->span);
+                    }
+                    target =
+                        resolve_local((*st.expr->type_args)[0].type, (*st.expr->type_args)[0].span);
+                    if (!is_meta_record(program, target) && !is_self_record_ok(target)) {
+                        s.fail("E0102",
+                               "type " + display_type(target) +
+                                   " does not implement meta::Record (expected a `struct` or `c "
+                                   "struct`)",
+                               st.expr->span);
+                    }
+                    st.const_for->kind = Stmt::ConstForInfo::Kind::Methods;
                 } else {
+                    if (st.const_for->bounds.size() > 1) {
+                        s.fail("E0805",
+                               "`const for` takes at most one field-type parameter `<F: Bounds>`",
+                               st.const_for->bounds[1].span);
+                    }
                     if (!st.expr->type_args || st.expr->type_args->size() != 1 ||
                         (*st.expr->type_args)[0].value) {
                         s.fail("E0102", "meta::fields<T>() takes one type argument", st.expr->span);
@@ -21428,6 +21670,54 @@ class Checker {
                                st.span);
                     }
                 }
+            }
+            if (is_methods) {
+                const auto* method_template = [&]() -> const Structure* {
+                    if (const auto found = program.structures->find("std.meta.Method");
+                        found != program.structures->end() && !found->second->instance_of) {
+                        return found->second;
+                    }
+                    return nullptr;
+                }();
+                if (!method_template) {
+                    s.fail("E9000", "internal error: std::meta::Method not loaded", st.span);
+                }
+                const Type meth_type =
+                    make_instance(program, method_template, nullptr, {target}, &unit, st.span);
+                st.const_for->field_type = meth_type;
+                scopes.emplace_back();
+                st.name = st.const_for->var_name;
+                st.type = meth_type;
+                st.symbol = bind(st.name, st.type, false, st.const_for->var_span);
+                const_for_symbols[st.symbol] = ConstForHandle::Method;
+                const_for_method_targets[st.symbol] = target;
+                struct MethodCleanup {
+                    std::unordered_map<int, ConstForHandle>& syms;
+                    std::unordered_map<int, Type>& targets;
+                    int sym;
+                    ~MethodCleanup() {
+                        syms.erase(sym);
+                        targets.erase(sym);
+                    }
+                } meth_cleanup{const_for_symbols, const_for_method_targets, st.symbol};
+                loop_breaks.push_back({false, false, st.label});
+                try {
+                    statement(*st.body);
+                } catch (...) {
+                    loop_breaks.pop_back();
+                    scopes.pop_back();
+                    throw;
+                }
+                const bool used = loop_breaks.back().label_used;
+                loop_breaks.pop_back();
+                if (!st.label.empty() && !used) {
+                    s.fail("E0912",
+                           "label '" + st.label +
+                               "' is never used; remove it or name it in a 'break' / 'continue'",
+                           st.span);
+                }
+                scopes.pop_back();
+                return false;
             }
             if (is_variants) {
                 const auto* variant_template = [&]() -> const Structure* {
@@ -24554,6 +24844,9 @@ class Phases {
         } else if (stmt_owner_target && stmt_owner_target->name == "Option" &&
                    stmt_owner_params.size() == 1 && !scope_item_in(unit, "Option")) {
             with = Type::compose(Type::Optional, Type{stmt_owner_params[0].name});
+        } else if (stmt_owner_target && stmt_owner_target->name == "Result" &&
+                   stmt_owner_params.size() == 2 && !scope_item_in(unit, "Result")) {
+            with = Type::result(Type{stmt_owner_params[0].name}, Type{stmt_owner_params[1].name});
         } else if (stmt_owner_target) {
             with = *stmt_owner_target;
             with.args = std::move(self);
@@ -25896,6 +26189,7 @@ class Phases {
                     if (f.borrow_from.empty() &&
                         ((unit->shipped_std && unit->module.name == "std.meta" && f.builtin &&
                           (f.name == "Field.annotation" || f.name == "Variant.annotation" ||
+                           f.name == "Method.annotation" || f.name == "Method.as_fn" ||
                            f.name == "Type.annotation" || f.name == "annotation")) ||
                          (unit->shipped_std && unit->module.name == "std.reflect" &&
                           (f.name == "reflect_field_annotation" ||
@@ -26860,6 +27154,23 @@ class Phases {
                 elem.form = Type::Parameter;
                 return Type::compose(Type::Optional, std::move(elem));
             }
+            const bool is_result = impl.target.form == Type::Named &&
+                                   impl.target.name == "Result" && !impl.target.args &&
+                                   !scope_item(unit, "Result");
+            if (is_result) {
+                if (impl.statement_generics.size() != 2 || impl.statement_generics[0].const_type ||
+                    impl.statement_generics[1].const_type) {
+                    unit.source->fail("E0102",
+                                      "`Result` takes 2 type parameters; conditional conformance "
+                                      "must match",
+                                      impl.target_span);
+                }
+                Type ok_t{impl.statement_generics[0].name};
+                ok_t.form = Type::Parameter;
+                Type err_t{impl.statement_generics[1].name};
+                err_t.form = Type::Parameter;
+                return Type::result(std::move(ok_t), std::move(err_t));
+            }
             Module* owner = nullptr;
             auto [structure, enumeration] =
                 impl.target.form == Type::Named
@@ -27479,6 +27790,8 @@ class Phases {
                     const bool may_be_foreign_or_opt =
                         (decl.target.name == "Option" && !decl.target.args &&
                          !scope_item(unit, "Option")) ||
+                        (decl.target.name == "Result" && !decl.target.args &&
+                         !scope_item(unit, "Result")) ||
                         decl.target.name.str().find('.') != std::string::npos;
                     if (!may_be_foreign_or_opt) {
                         each(source, decl, [&] {
@@ -28114,14 +28427,17 @@ class Phases {
                 const bool local_argument = resolved.local_argument;
                 const auto& target = *impl.resolved_target;
                 const bool is_option = target.form == Type::Optional;
+                const bool is_result = target.form == Type::Result;
+                const bool is_builtin_generic = is_option || is_result;
                 // A statement reads in its own spelling (`u32 impl Hash`, D715).
                 const std::string what = display_type(target) + " impl " + path;
                 auto structure = program.structures->find(target.name);
                 auto enumeration = program.enumerations->find(target.name);
-                const bool primitive = is_option || (structure == program.structures->end() &&
-                                                     impl_target(program, target) &&
-                                                     enumeration == program.enumerations->end());
-                if (!is_option && structure == program.structures->end() &&
+                const bool primitive = is_builtin_generic ||
+                                       (structure == program.structures->end() &&
+                                        impl_target(program, target) &&
+                                        enumeration == program.enumerations->end());
+                if (!is_builtin_generic && structure == program.structures->end() &&
                     !impl_target(program, target)) {
                     source.fail("E0901", "impls for this kind of type are not implemented",
                                 impl.target_span);
@@ -28129,9 +28445,11 @@ class Phases {
                 // A primitive or built-in optional has no defining module: only the interface's
                 // module may impl for it (D570; spec 11 coherence).
                 std::string type_module,
-                    type_name = is_option ? std::string("Option") : target.name.str();
+                    type_name = is_option   ? std::string("Option")
+                                : is_result ? std::string("Result")
+                                            : target.name.str();
                 bool type_public = true;
-                if (is_option) {
+                if (is_builtin_generic) {
                 } else if (structure != program.structures->end()) {
                     type_module = structure->second->module_name;
                     type_name = structure->second->name;
@@ -28159,7 +28477,7 @@ class Phases {
                 // type name, or a module path to a foreign type, finds its type in the
                 // signature pass (an alias or a path through the module's own name poisons the
                 // methods quietly).
-                if (primitive && !is_option && impl.target.name != target.name) {
+                if (primitive && !is_builtin_generic && impl.target.name != target.name) {
                     source.fail("E0111",
                                 "conformance through an alias is not supported; name the "
                                 "primitive '" +
@@ -28184,7 +28502,9 @@ class Phases {
                                 impl.target_span);
                 }
                 const std::string target_key =
-                    is_option ? std::string("Option") : target.name.str();
+                    is_option   ? std::string("Option")
+                    : is_result ? std::string("Result")
+                                : target.name.str();
                 auto& lists = declared[{instance, target_key}];
                 if (std::ranges::find(lists, instance_arguments) != lists.end()) {
                     source.fail("E0418",
