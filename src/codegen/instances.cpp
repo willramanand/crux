@@ -582,8 +582,7 @@ class Instantiator {
             if (g && args) {
                 for (size_t i = 0; i < g->generics.size() && i < args->size(); ++i) {
                     if (parts && g->generics[i].name == parts->first) {
-                        Type projected =
-                            project_associated(program, g->generics[i], (*args)[i], t);
+                        Type projected = project_associated(program, g->generics[i], (*args)[i], t);
                         // R4-2 (D1014): a definition naming template params is checked here.
                         if (const auto why = associated_bound_miss(
                                 program, g->generics[i], (*args)[i], parts->second, projected);
@@ -605,8 +604,8 @@ class Instantiator {
         if (t.traits && t.traits->parametric) {
             // R4c c5 (D473): `Pair<T, u8>` -> the concrete instance (the checker makes it once;
             // partition runs on one thread before lowering reads the type maps).
-            Type made = substitute_instance_type(
-                const_cast<Program&>(program), t, [&](const Type& arg) {
+            Type made =
+                substitute_instance_type(const_cast<Program&>(program), t, [&](const Type& arg) {
                     return substitute_in(arg, g, args, use_meta_scopes);
                 });
             // H4.2: `Atomic<T>` formed in a generic body, T bound to a non-lock-free type.
@@ -616,14 +615,13 @@ class Instantiator {
             return made;
         }
         if (t.signature_leaf()) { // RF2.d.2 (F-035): `fn(&mut Boxed<T>)` / `Fn(T): R`
-            return t.map_signature([&](const Type& p) {
-                return substitute_in(p, g, args, use_meta_scopes);
-            });
+            return t.map_signature(
+                [&](const Type& p) { return substitute_in(p, g, args, use_meta_scopes); });
         }
         auto element = substitute_in(*t.element, g, args, use_meta_scopes);
         if (t.form == Type::Result) {
-            Type made = Type::result(std::move(element),
-                                     substitute_in(*t.error, g, args, use_meta_scopes));
+            Type made =
+                Type::result(std::move(element), substitute_in(*t.error, g, args, use_meta_scopes));
             if (!mentions_parameter(made)) {
                 made = instance_result_shape(const_cast<Program&>(program), request_unit, made);
             }
@@ -1410,11 +1408,10 @@ class Instantiator {
     void resolve_meta_method_sig(const MetaScope& scope, std::vector<Type>& out_params,
                                  Type& out_ret, std::shared_ptr<const InstanceCall>& out_call) {
         const Function* m = scope.method;
-        const std::vector<Type>* owner_args =
-            (scope.structure && scope.structure->instance_of &&
-             !scope.structure->instance_args.empty())
-                ? &scope.structure->instance_args
-                : nullptr;
+        const std::vector<Type>* owner_args = (scope.structure && scope.structure->instance_of &&
+                                               !scope.structure->instance_args.empty())
+                                                  ? &scope.structure->instance_args
+                                                  : nullptr;
         out_params.clear();
         out_params.reserve(m->parameters.size());
         for (const auto& p : m->parameters) {
@@ -1497,8 +1494,8 @@ class Instantiator {
         }
         if (method == "Method.has") {
             const Type ann = substitute(e.instance_call->args[1]);
-            const bool found = std::ranges::any_of(
-                m->user_annotations, [&](const UserAnnotation& ua) {
+            const bool found =
+                std::ranges::any_of(m->user_annotations, [&](const UserAnnotation& ua) {
                     return ua.resolved_struct == ann.name.str();
                 });
             return make_bool(found);
@@ -2428,8 +2425,7 @@ class Instantiator {
                 const MetaScope* parent = find_meta_scope(s.const_for->parent_variant_symbol);
                 if (!parent || parent->kind != MetaScope::Kind::Method || !parent->method) {
                     fail(request_unit, "E0805",
-                         "`m.match_fn*()` has no enclosing `meta::methods<T>()` iteration",
-                         s.span);
+                         "`m.match_fn*()` has no enclosing `meta::methods<T>()` iteration", s.span);
                 }
                 const MetaScope parent_copy = *parent;
                 std::vector<Type> m_params;
@@ -2479,13 +2475,14 @@ class Instantiator {
                         fail(request_unit, "E0806", message, request_span);
                     }
                 }
-                if (const auto why = const_for_bound_miss(program, s.const_for->bounds.back(), m_ret);
+                if (const auto why =
+                        const_for_bound_miss(program, s.const_for->bounds.back(), m_ret);
                     !why.empty()) {
                     std::string message =
                         "method '" + parent_copy.method_short_name + "' return type of " +
                         display_type(parent_copy.target_type) +
-                        " does not satisfy `const for` bound '" +
-                        s.const_for->bounds.back().name + "': " + why + build_chain();
+                        " does not satisfy `const for` bound '" + s.const_for->bounds.back().name +
+                        "': " + why + build_chain();
                     fail(request_unit, "E0806", message, request_span);
                 }
                 MetaScope scope;

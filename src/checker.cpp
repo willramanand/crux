@@ -15917,9 +15917,10 @@ class Checker {
                 e->span);
         }
         if (*found == "methods") {
-            s.fail("E0805",
-                   "'meta::methods<T>()' can only appear as the iterable of a `const for` statement",
-                   e->span);
+            s.fail(
+                "E0805",
+                "'meta::methods<T>()' can only appear as the iterable of a `const for` statement",
+                e->span);
         }
         if (*found == "of") {
             if (!e->args.empty() || !e->type_args || e->type_args->size() != 1 ||
@@ -19531,7 +19532,7 @@ class Checker {
             }
             if (const_for_symbols.contains(b.id) && !allow_meta_receiver) {
                 const ConstForHandle h = const_for_symbols.at(b.id);
-                const char* kind_name = h == ConstForHandle::Variant ? "Variant"
+                const char* kind_name = h == ConstForHandle::Variant  ? "Variant"
                                         : h == ConstForHandle::Method ? "Method"
                                                                       : "Field";
                 s.fail("E0805",
@@ -20134,8 +20135,8 @@ class Checker {
                     validate_meta_annotation_type(e->instance_call->args[1], e->span);
                 }
                 if (meta_method_builtin &&
-                    (f.name == "Method.annotation" || f.name == "Method.has") &&
-                    e->instance_call && e->instance_call->args.size() >= 2) {
+                    (f.name == "Method.annotation" || f.name == "Method.has") && e->instance_call &&
+                    e->instance_call->args.size() >= 2) {
                     validate_meta_annotation_type(e->instance_call->args[1], e->span);
                 }
                 if (meta_method_builtin && f.name == "Method.as_fn" && e->instance_call &&
@@ -20143,7 +20144,8 @@ class Checker {
                     const Type& f_arg = e->instance_call->args[1];
                     if (!type_mentions_parameter(f_arg) && f_arg.form != Type::FnPointer) {
                         s.fail("E0102",
-                               "`meta::Method.as_fn<F>()` requires a function pointer type `fn(..): R`",
+                               "`meta::Method.as_fn<F>()` requires a function pointer type "
+                               "`fn(..): R`",
                                e->span);
                     }
                 }
@@ -21417,8 +21419,8 @@ class Checker {
                 }
                 if (!mname.empty() && mname == "fields" && !st.expr->type_args) {
                     is_variant_fields = true;
-                } else if (!mname.empty() && (mname == "match_fn0" || mname == "match_fn1" ||
-                                              mname == "match_fn2")) {
+                } else if (!mname.empty() &&
+                           (mname == "match_fn0" || mname == "match_fn1" || mname == "match_fn2")) {
                     match_fn_arity = mname == "match_fn0" ? 0 : (mname == "match_fn1" ? 1 : 2);
                 }
                 if (is_variant_fields || match_fn_arity >= 0) {
@@ -28433,10 +28435,10 @@ class Phases {
                 const std::string what = display_type(target) + " impl " + path;
                 auto structure = program.structures->find(target.name);
                 auto enumeration = program.enumerations->find(target.name);
-                const bool primitive = is_builtin_generic ||
-                                       (structure == program.structures->end() &&
-                                        impl_target(program, target) &&
-                                        enumeration == program.enumerations->end());
+                const bool primitive =
+                    is_builtin_generic ||
+                    (structure == program.structures->end() && impl_target(program, target) &&
+                     enumeration == program.enumerations->end());
                 if (!is_builtin_generic && structure == program.structures->end() &&
                     !impl_target(program, target)) {
                     source.fail("E0901", "impls for this kind of type are not implemented",
@@ -28444,10 +28446,9 @@ class Phases {
                 }
                 // A primitive or built-in optional has no defining module: only the interface's
                 // module may impl for it (D570; spec 11 coherence).
-                std::string type_module,
-                    type_name = is_option   ? std::string("Option")
-                                : is_result ? std::string("Result")
-                                            : target.name.str();
+                std::string type_module, type_name = is_option   ? std::string("Option")
+                                                     : is_result ? std::string("Result")
+                                                                 : target.name.str();
                 bool type_public = true;
                 if (is_builtin_generic) {
                 } else if (structure != program.structures->end()) {
@@ -28501,10 +28502,9 @@ class Phases {
                                     target.name.substr(module.name.size() + 1) + "'",
                                 impl.target_span);
                 }
-                const std::string target_key =
-                    is_option   ? std::string("Option")
-                    : is_result ? std::string("Result")
-                                : target.name.str();
+                const std::string target_key = is_option   ? std::string("Option")
+                                               : is_result ? std::string("Result")
+                                                           : target.name.str();
                 auto& lists = declared[{instance, target_key}];
                 if (std::ranges::find(lists, instance_arguments) != lists.end()) {
                     source.fail("E0418",
