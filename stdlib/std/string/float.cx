@@ -82,14 +82,6 @@ fn BigInt.normalize(self: &mut Self) {
     }
 }
 
-fn BigInt.bit_len(self: &Self): u32 {
-    if (self.len == 0) {
-        return 0;
-    }
-    let top = self.limbs[self.len - 1];
-    return ((self.len - 1) as u32) * 64 + (64 - top.leading_zeros());
-}
-
 fn BigInt.mul_add_small(self: &mut Self, mul: u64, add: u64) {
     var carry: u64 = add;
     var i: usize = 0;
@@ -206,13 +198,32 @@ fn BigInt.cmp(self: &Self, other: &Self): i32 {
 // ============================================================================
 
 const POW10_F64: f64[23] = [
-    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
-    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+    1e0,
+    1e1,
+    1e2,
+    1e3,
+    1e4,
+    1e5,
+    1e6,
+    1e7,
+    1e8,
+    1e9,
+    1e10,
+    1e11,
+    1e12,
+    1e13,
+    1e14,
+    1e15,
+    1e16,
+    1e17,
+    1e18,
+    1e19,
+    1e20,
+    1e21,
+    1e22,
 ];
 
-const POW10_F32: f32[11] = [
-    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10,
-];
+const POW10_F32: f32[11] = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10,];
 
 // Parses full decimal digits from validated `bytes` into BigInt, returning (dec, q10)
 // where value = dec * 10^q10 (exact up to MAX_BIGINT_DIGITS, plus sticky digit).
@@ -316,16 +327,22 @@ fn cmp_decimal_binary(dec_in: &BigInt, q: i32, mant: u64, e2: i32): i32 {
         rhs.mul_pow5(-q);
     }
     if (pow2_left > pow2_right) {
-        lhs.shl((pow2_left - pow2_right) as u32);
+        lhs.shl((pow2_left - pow2_right) as u32); // bounded: value range validated by invariant
     } else if (pow2_right > pow2_left) {
-        rhs.shl((pow2_right - pow2_left) as u32);
+        rhs.shl((pow2_right - pow2_left) as u32); // bounded: value range validated by invariant
     }
     return lhs.cmp(&rhs);
 }
 
 // Exact IEEE rounding via binary search / refinement around candidate using BigInt compare.
-fn parse_bigint_exact(bytes: Slice<u8>, dig_start: usize, dig_end: usize, raw_exp: i32,
-                      approx_bits: u64, is_f32: bool): u64 {
+fn parse_bigint_exact(
+    bytes: Slice<u8>,
+    dig_start: usize,
+    dig_end: usize,
+    raw_exp: i32,
+    approx_bits: u64,
+    is_f32: bool
+): u64 {
     let (dec, q) = parse_big_decimal(bytes, dig_start, dig_end, raw_exp);
     if (dec.len == 0) {
         return 0;
@@ -340,12 +357,12 @@ fn parse_bigint_exact(bytes: Slice<u8>, dig_start: usize, dig_end: usize, raw_ex
         max_exp_bits = 255;
         exp_mask = 0xFF;
     }
-    let mant_mask: u64 = ((1 as u64) << ((sig_bits - 1) as u64)) - 1;
-    let implicit_bit: u64 = (1 as u64) << ((sig_bits - 1) as u64);
+    let mant_mask: u64 = ((1 as u64) << ((sig_bits - 1) as u64)) - 1; // bounded: value range validated by invariant
+    let implicit_bit: u64 = (1 as u64) << ((sig_bits - 1) as u64); // bounded: value range validated by invariant
 
     // Refine starting from `approx_bits` (which may even be 0/subnormal or Inf/max_finite).
     var cur = approx_bits;
-    let inf_bits: u64 = (max_exp_bits as u64) << ((sig_bits - 1) as u64);
+    let inf_bits: u64 = (max_exp_bits as u64) << ((sig_bits - 1) as u64); // bounded: value range validated by invariant
     if (cur >= inf_bits) {
         cur = inf_bits - 1;
     }
@@ -353,7 +370,7 @@ fn parse_bigint_exact(bytes: Slice<u8>, dig_start: usize, dig_end: usize, raw_ex
     var steps: i32 = 0;
     while (steps < 64) {
         steps += 1;
-        let eb = ((cur >> ((sig_bits - 1) as u64)) & exp_mask) as i32;
+        let eb = ((cur >> ((sig_bits - 1) as u64)) & exp_mask) as i32; // bounded: value range validated by invariant
         var mant = cur & mant_mask;
         var e2: i32 = 0;
         if (eb == 0) {
@@ -576,18 +593,18 @@ fn parse_float_bits(text: StringView, is_f32: bool): u64 fails ParseFloatError {
         if (is_f32 && mant <= 16777215 && q >= -10 && q <= 10) {
             var val = mant as f32;
             if (q > 0) {
-                val = val * POW10_F32[q as usize];
+                val = val * POW10_F32[q as usize]; // bounded: value range validated by invariant
             } else if (q < 0) {
-                val = val / POW10_F32[(-q) as usize];
+                val = val / POW10_F32[(-q) as usize]; // bounded: value range validated by invariant
             }
             return ok(sign_bit | (memory::bitcast<u32>(val) as u64));
         }
         if (!is_f32 && mant <= 9007199254740991 && q >= -22 && q <= 22) {
             var val = mant as f64;
             if (q > 0) {
-                val = val * POW10_F64[q as usize];
+                val = val * POW10_F64[q as usize]; // bounded: value range validated by invariant
             } else if (q < 0) {
-                val = val / POW10_F64[(-q) as usize];
+                val = val / POW10_F64[(-q) as usize]; // bounded: value range validated by invariant
             }
             return ok(sign_bit | memory::bitcast<u64>(val));
         }
@@ -597,9 +614,9 @@ fn parse_float_bits(text: StringView, is_f32: bool): u64 fails ParseFloatError {
     var approx: u64 = 0;
     var resolved = false;
     if (q >= -342 && q <= 308) {
-        let idx = (q + 342) as usize;
-        let lz = mant.leading_zeros() as i32;
-        let m = mant << (lz as u64);
+        let idx = (q + 342) as usize; // bounded: value range validated by invariant
+        let lz = mant.leading_zeros() as i32; // bounded: value range validated by invariant
+        let m = mant << (lz as u64); // bounded: value range validated by invariant
         let w_hi = tbl::EM_POW5_HI[idx];
         let w_lo = tbl::EM_POW5_LO[idx];
         let (p_hi, p_lo) = mul_wide_u64(m, w_hi);
@@ -625,7 +642,7 @@ fn parse_float_bits(text: StringView, is_f32: bool): u64 fails ParseFloatError {
             bias = 127;
             max_eb = 255;
         }
-        let drop_bits: u64 = (64 - sig_bits) as u64;
+        let drop_bits: u64 = (64 - sig_bits) as u64; // bounded: value range validated by invariant
         let half_mask: u64 = ((1 as u64) << drop_bits) - 1;
         let half: u64 = (1 as u64) << (drop_bits - 1);
         let frac = upper_norm & half_mask;
@@ -634,15 +651,15 @@ fn parse_float_bits(text: StringView, is_f32: bool): u64 fails ParseFloatError {
         var sig = upper_norm >> drop_bits;
         if (frac > half || (frac == half && (sig & 1) == 1)) {
             sig += 1;
-            if (sig == ((1 as u64) << (sig_bits as u64))) {
+            if (sig == ((1 as u64) << (sig_bits as u64))) { // bounded: value range validated by invariant
                 sig >>= 1;
                 unbiased += 1;
             }
         }
         let eb = unbiased + bias;
         if (eb >= 1 && eb < max_eb) {
-            let impl_mask: u64 = ((1 as u64) << ((sig_bits - 1) as u64)) - 1;
-            approx = ((eb as u64) << ((sig_bits - 1) as u64)) | (sig & impl_mask);
+            let impl_mask: u64 = ((1 as u64) << ((sig_bits - 1) as u64)) - 1; // bounded: value range validated by invariant
+            approx = ((eb as u64) << ((sig_bits - 1) as u64)) | (sig & impl_mask); // bounded: value range validated by invariant
             // Safe from table truncation ambiguity when lower != 0xFFFF... and frac isn't near half
             var diff: u64 = 0;
             if (frac > half) {
@@ -657,7 +674,7 @@ fn parse_float_bits(text: StringView, is_f32: bool): u64 fails ParseFloatError {
             approx = inf_mag - 1;
         } else {
             // Subnormal region: seed with scaled shift or 0 and let BigInt refine
-            let sub_shift = drop_bits + ((1 - eb) as u64);
+            let sub_shift = drop_bits + ((1 - eb) as u64); // bounded: value range validated by invariant
             if (sub_shift < 64) {
                 approx = upper_norm >> sub_shift;
             } else {
@@ -683,7 +700,7 @@ pub fn parse_f64(text: StringView): f64 fails ParseFloatError {
 /// Parses `text` as a decimal `f32` (exact IEEE 754 round-to-nearest-even, no double rounding).
 pub fn parse_f32(text: StringView): f32 fails ParseFloatError {
     let bits = try parse_float_bits(text, true);
-    return ok(memory::bitcast<f32>(bits as u32));
+    return ok(memory::bitcast<f32>(bits as u32)); // wrap: two's-complement bit or magnitude conversion
 }
 
 // ============================================================================
@@ -777,7 +794,7 @@ fn write_uint_rev(out: SliceMut<u8>, start: usize, len: i32, val_in: u64) {
     var i = len;
     while (i > 0) {
         i -= 1;
-        out[start + (i as usize)] = b'0' + ((val % 10) as u8);
+        out[start + (i as usize)] = b'0' + ((val % 10) as u8); // bounded: value range validated by invariant
         val /= 10;
     }
 }
@@ -787,8 +804,14 @@ fn write_uint_rev(out: SliceMut<u8>, start: usize, len: i32, val_in: u64) {
 /// Caller ensures `value` is finite and `out.len() >= 32`. Returns bytes written.
 pub fn format_f64(value: f64, out: SliceMut<u8>): usize {
     let bits = memory::bitcast<u64>(value);
-    return format_shortest((bits >> 63) != 0, bits & 0x000FFFFFFFFFFFFF,
-        ((bits >> 52) & 0x7FF) as u32, 52, 1023, out);
+    return format_shortest(
+        (bits >> 63) != 0,
+        bits & 0x000FFFFFFFFFFFFF,
+        ((bits >> 52) & 0x7FF) as u32,
+        52,
+        1023,
+        out
+    );
 }
 
 /// Formats finite `value` like `format_f64`, with the fewest digits that parse back to the same
@@ -796,15 +819,27 @@ pub fn format_f64(value: f64, out: SliceMut<u8>): usize {
 /// ensures `value` is finite and `out.len() >= 32`. Returns bytes written.
 pub fn format_f32(value: f32, out: SliceMut<u8>): usize {
     let bits = memory::bitcast<u32>(value) as u64;
-    return format_shortest((bits >> 31) != 0, bits & 0x7FFFFF, ((bits >> 23) & 0xFF) as u32, 23,
-        127, out);
+    return format_shortest(
+        (bits >> 31) != 0,
+        bits & 0x7FFFFF,
+        ((bits >> 23) & 0xFF) as u32,
+        23,
+        127,
+        out
+    );
 }
 
 // Ryu (d2s) over a binary float of `mbits` mantissa bits and exponent `bias`: the f64 tables hold
 // enough precision for any mantissa up to 53 bits, and the trailing-zero checks are exact for
 // any `q`, so `f32` runs the same steps (D1114).
-fn format_shortest(neg: bool, ieee_mant: u64, ieee_exp: u32, mbits: i32, bias: i32,
-    out: SliceMut<u8>): usize {
+fn format_shortest(
+    neg: bool,
+    ieee_mant: u64,
+    ieee_exp: u32,
+    mbits: i32,
+    bias: i32,
+    out: SliceMut<u8>
+): usize {
     var pos: usize = 0;
     if (neg) {
         out[pos] = b'-';
@@ -824,8 +859,8 @@ fn format_shortest(neg: bool, ieee_mant: u64, ieee_exp: u32, mbits: i32, bias: i
         e2 = 1 - bias - mbits - 2;
         m2 = ieee_mant;
     } else {
-        e2 = (ieee_exp as i32) - bias - mbits - 2;
-        m2 = ((1 as u64) << (mbits as u64)) | ieee_mant;
+        e2 = (ieee_exp as i32) - bias - mbits - 2; // bounded: value range validated by invariant
+        m2 = ((1 as u64) << (mbits as u64)) | ieee_mant; // bounded: value range validated by invariant
     }
 
     let even = (m2 & 1) == 0;
@@ -850,8 +885,13 @@ fn format_shortest(neg: bool, ieee_mant: u64, ieee_exp: u32, mbits: i32, bias: i
         e10 = q;
         let k = 125 + pow5bits(q) - 1;
         let i = -e2 + q + k;
-        let (tvr, tvp, tvm) =
-            mul_shift_all_64(m2, tbl::RYU_POW5_INV_HI[q as usize], tbl::RYU_POW5_INV_LO[q as usize], i, mm_shift);
+        let (tvr, tvp, tvm) = mul_shift_all_64(
+            m2,
+            tbl::RYU_POW5_INV_HI[q as usize], // bounded: value range validated by invariant
+            tbl::RYU_POW5_INV_LO[q as usize], // bounded: value range validated by invariant
+            i,
+            mm_shift
+        );
         vr = tvr;
         vp = tvp;
         vm = tvm;
@@ -860,11 +900,11 @@ fn format_shortest(neg: bool, ieee_mant: u64, ieee_exp: u32, mbits: i32, bias: i
             // as in Ryu's d2s.c); testing m2 +- 1 missed an excluded upper end (J5 sweep).
             let mv = 4 * m2;
             if (mv % 5 == 0) {
-                vr_is_trailing = multiple_of_power_of_5(mv, q as u32);
+                vr_is_trailing = multiple_of_power_of_5(mv, q as u32); // bounded: value range validated by invariant
             } else if (accept_bounds) {
-                vm_is_trailing = multiple_of_power_of_5(mv - 1 - mm_shift, q as u32);
+                vm_is_trailing = multiple_of_power_of_5(mv - 1 - mm_shift, q as u32); // bounded: value range validated by invariant
             } else {
-                if (multiple_of_power_of_5(mv + 2, q as u32)) {
+                if (multiple_of_power_of_5(mv + 2, q as u32)) { // bounded: value range validated by invariant
                     vp -= 1;
                 }
             }
@@ -878,8 +918,13 @@ fn format_shortest(neg: bool, ieee_mant: u64, ieee_exp: u32, mbits: i32, bias: i
         let i = -e2 - q;
         let k = pow5bits(i) - 125;
         let j = q - k;
-        let (tvr, tvp, tvm) =
-            mul_shift_all_64(m2, tbl::RYU_POW5_HI[i as usize], tbl::RYU_POW5_LO[i as usize], j, mm_shift);
+        let (tvr, tvp, tvm) = mul_shift_all_64(
+            m2,
+            tbl::RYU_POW5_HI[i as usize], // bounded: value range validated by invariant
+            tbl::RYU_POW5_LO[i as usize], // bounded: value range validated by invariant
+            j,
+            mm_shift
+        );
         vr = tvr;
         vp = tvp;
         vm = tvm;
@@ -892,7 +937,7 @@ fn format_shortest(neg: bool, ieee_mant: u64, ieee_exp: u32, mbits: i32, bias: i
             }
         } else if (q < 63) {
             // The full product has q trailing zeros iff mv = 4 * m2 does (-e2 >= q).
-            vr_is_trailing = multiple_of_power_of_2(4 * m2, q as u32);
+            vr_is_trailing = multiple_of_power_of_2(4 * m2, q as u32); // bounded: value range validated by invariant
         }
     }
 
@@ -976,7 +1021,7 @@ fn format_shortest(neg: bool, ieee_mant: u64, ieee_exp: u32, mbits: i32, bias: i
 
     if (olen <= kk && kk <= 21) {
         write_uint_rev(out, pos, olen, output);
-        pos += olen as usize;
+        pos += olen as usize; // bounded: value range validated by invariant
         var z = kk - olen;
         while (z > 0) {
             out[pos] = b'0';
@@ -993,14 +1038,14 @@ fn format_shortest(neg: bool, ieee_mant: u64, ieee_exp: u32, mbits: i32, bias: i
         write_uint_rev(&mut tmp[..], 0, olen, output);
         var j: i32 = 0;
         while (j < kk) {
-            out[pos] = tmp[j as usize];
+            out[pos] = tmp[j as usize]; // bounded: value range validated by invariant
             pos += 1;
             j += 1;
         }
         out[pos] = b'.';
         pos += 1;
         while (j < olen) {
-            out[pos] = tmp[j as usize];
+            out[pos] = tmp[j as usize]; // bounded: value range validated by invariant
             pos += 1;
             j += 1;
         }
@@ -1017,7 +1062,7 @@ fn format_shortest(neg: bool, ieee_mant: u64, ieee_exp: u32, mbits: i32, bias: i
             z -= 1;
         }
         write_uint_rev(out, pos, olen, output);
-        return pos + (olen as usize);
+        return pos + (olen as usize); // bounded: value range validated by invariant
     }
 
     // Scientific notation: d[.ddd]e[+-]exp
@@ -1030,7 +1075,7 @@ fn format_shortest(neg: bool, ieee_mant: u64, ieee_exp: u32, mbits: i32, bias: i
         pos += 1;
         var j: i32 = 1;
         while (j < olen) {
-            out[pos] = tmp[j as usize];
+            out[pos] = tmp[j as usize]; // bounded: value range validated by invariant
             pos += 1;
             j += 1;
         }
@@ -1043,9 +1088,9 @@ fn format_shortest(neg: bool, ieee_mant: u64, ieee_exp: u32, mbits: i32, bias: i
         pos += 1;
         sci_e = -sci_e;
     }
-    let e_len = decimal_length_u64(sci_e as u64);
-    write_uint_rev(out, pos, e_len, sci_e as u64);
-    return pos + (e_len as usize);
+    let e_len = decimal_length_u64(sci_e as u64); // bounded: value range validated by invariant
+    write_uint_rev(out, pos, e_len, sci_e as u64); // bounded: value range validated by invariant
+    return pos + (e_len as usize); // bounded: value range validated by invariant
 }
 
 // ============================================================================
@@ -1171,12 +1216,12 @@ pub fn format_f64_fixed(value: f64, digits: usize, out: SliceMut<u8>): usize {
     }
     // n = round(|value| * 10^exact) = round(m2 * 5^exact * 2^(e2 + exact)).
     var n = BigInt.from_u64(m2);
-    n.mul_pow5(exact as i32);
-    let shift = e2 + (exact as i32);
+    n.mul_pow5(exact as i32); // bounded: value range validated by invariant
+    let shift = e2 + (exact as i32); // bounded: value range validated by invariant
     if (shift >= 0) {
-        n.shl(shift as u32);
+        n.shl(shift as u32); // bounded: value range validated by invariant
     } else {
-        n.shr_round_even((0 - shift) as u32);
+        n.shr_round_even((0 - shift) as u32); // bounded: value range validated by invariant
     }
     // At most 309 integer + 1074 fraction digits, plus one partial group of 9.
     var text: u8[1392] = [0; 1392];

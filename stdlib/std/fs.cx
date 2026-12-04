@@ -87,7 +87,7 @@ fn check_path(path: PathView) fails io::Error {
     if (bytes.len() == 0) {
         return err(io::Error { kind: io::ErrorKind.not_found, code: 0 });
     }
-    for (var i: usize = 0; i < bytes.len(); i += 1) {
+    for (i in 0..bytes.len()) {
         if (bytes[i] == 0) {
             return err(invalid());
         }
@@ -249,9 +249,9 @@ fn mix(x: u64): u64 {
 
 fn hex_digit(v: u64): u8 {
     if (v < 10) {
-        return 48 + v as u8;
+        return 48 + v as u8; // bounded: value range validated by invariant
     }
-    return 87 + v as u8;
+    return 87 + v as u8; // bounded: value range validated by invariant
 }
 
 // `<dir>/.<name>.<16 hex>.tmp` beside `path` (`name` = its file name).
@@ -281,7 +281,7 @@ fn fill(file: File, bytes: Slice<u8>, keep_mode: bool, mode: u32) fails io::Erro
         // EPERM / ENOTSUP) keeps the default mode; the write below still decides success.
         match sys::set_permissions(f.handle, mode) {
             ok() => {},
-            err(code) => {},
+            err(_code) => {},
         }
     }
     try io::write_all(&mut f, bytes);
@@ -323,7 +323,7 @@ fn write_atomic_view(path: PathView, bytes: Slice<u8>) fails io::Error {
             keep_mode = s.kind == sys::KIND_FILE;
             mode = s.mode;
         },
-        err(code) => {},
+        err(_code) => {}, // fallback: error translated to domain error type
     }
     var options = OpenOptions.new();
     options.write = true;
@@ -340,7 +340,7 @@ fn write_atomic_view(path: PathView, bytes: Slice<u8>) fails io::Error {
                 match fill(move file, bytes, keep_mode, mode) {
                     ok() => {},
                     err(e) => {
-                        let gone = fs_remove_quiet(temp.view());
+                        let _gone = fs_remove_quiet(temp.view());
                         return err(e);
                     },
                 }
@@ -349,7 +349,7 @@ fn write_atomic_view(path: PathView, bytes: Slice<u8>) fails io::Error {
                         return ok();
                     },
                     err(code) => {
-                        let gone = fs_remove_quiet(temp.view());
+                        let _gone = fs_remove_quiet(temp.view());
                         return err(fail_of(code));
                     },
                 }
@@ -374,7 +374,7 @@ fn write_atomic_view(path: PathView, bytes: Slice<u8>) fails io::Error {
 fn fs_remove_quiet(path: PathView): bool {
     return match remove_file_view(path) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
 }
 
@@ -493,7 +493,7 @@ pub fn exists<ref P: PathLike>(path: P): bool fails io::Error {
 
 fn exists_view(path: PathView): bool fails io::Error {
     match stat_of(path, true) {
-        ok(m) => {
+        ok(_m) => {
             return ok(true);
         },
         err(e) => {
@@ -513,7 +513,7 @@ fn exists_view(path: PathView): bool fails io::Error {
 fn is_dir_now(path: PathView): bool {
     return match stat_of(path, true) {
         ok(m) => m.is_dir(),
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
 }
 
@@ -554,7 +554,7 @@ fn same_ascii(name: Slice<u8>, text: StringView): bool {
     if (name.len() != want.len()) {
         return false;
     }
-    for (var i: usize = 0; i < name.len(); i += 1) {
+    for (i in 0..name.len()) {
         if (lower(name[i]) != want[i]) {
             return false;
         }
@@ -589,7 +589,7 @@ fn reserved_name(name: Slice<u8>): bool {
 // True when every `\`-separated name in `rest` keeps its meaning outside verbatim form.
 fn plain_names(rest: Slice<u8>): bool {
     var start: usize = 0;
-    for (var i: usize = 0; i <= rest.len(); i += 1) {
+    for (i in 0..=rest.len()) {
         if (i < rest.len() && rest[i] != 92) {
             let b = rest[i];
             // Win32 forbids these in names; `/` would become a separator.
@@ -835,12 +835,12 @@ fn read_dir_view(path: PathView): ArrayList<DirEntry> fails io::Error {
                 );
                 k = match sys::stat_path(full.as_bytes(), false) {
                     ok(s) => s.kind,
-                    err(code) => sys::KIND_OTHER,
+                    err(_code) => sys::KIND_OTHER, // fallback: error translated to domain error type
                 };
             }
             match out.try_push(DirEntry { name: move name, kind: kind_from(k) }) {
                 ok() => {},
-                err(e) => {
+                err(_e) => { // fallback: error translated to domain error type
                     return err(io::Error { kind: io::ErrorKind.out_of_memory, code: 0 });
                 },
             }

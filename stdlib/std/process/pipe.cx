@@ -34,14 +34,22 @@ pub fn ChildStdin.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Erro
     }
     @target::os("windows") {
         match sys::pipe_write_overlapped(self.handle, bytes) {
-            ok(n) => { return ok(n); },
-            err(ec) => { return err(io_err(ec)); },
+            ok(n) => {
+                return ok(n);
+            },
+            err(ec) => {
+                return err(io_err(ec));
+            },
         }
     }
     @target::family("posix") {
         match sys::write_handle(self.handle, bytes) {
-            ok(n) => { return ok(n); },
-            err(ec) => { return err(io_err(ec)); },
+            ok(n) => {
+                return ok(n);
+            },
+            err(ec) => {
+                return err(io_err(ec));
+            },
         }
     }
 }
@@ -71,14 +79,22 @@ pub fn ChildStdout.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Err
     }
     @target::os("windows") {
         match sys::pipe_read_overlapped(self.handle, buf) {
-            ok(n) => { return ok(n); },
-            err(ec) => { return err(io_err(ec)); },
+            ok(n) => {
+                return ok(n);
+            },
+            err(ec) => {
+                return err(io_err(ec));
+            },
         }
     }
     @target::family("posix") {
         match sys::read_handle(self.handle, buf) {
-            ok(n) => { return ok(n); },
-            err(ec) => { return err(io_err(ec)); },
+            ok(n) => {
+                return ok(n);
+            },
+            err(ec) => {
+                return err(io_err(ec));
+            },
         }
     }
 }
@@ -108,14 +124,22 @@ pub fn ChildStderr.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Err
     }
     @target::os("windows") {
         match sys::pipe_read_overlapped(self.handle, buf) {
-            ok(n) => { return ok(n); },
-            err(ec) => { return err(io_err(ec)); },
+            ok(n) => {
+                return ok(n);
+            },
+            err(ec) => {
+                return err(io_err(ec));
+            },
         }
     }
     @target::family("posix") {
         match sys::read_handle(self.handle, buf) {
-            ok(n) => { return ok(n); },
-            err(ec) => { return err(io_err(ec)); },
+            ok(n) => {
+                return ok(n);
+            },
+            err(ec) => {
+                return err(io_err(ec));
+            },
         }
     }
 }

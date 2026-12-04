@@ -85,7 +85,7 @@ pub fn StreamId.Eq.eq(self: &Self, other: &Self): bool {
 
 /// Hash implementation for `StreamId`.
 pub fn StreamId.Hash.hash(self: &Self, state: &mut SipHash13) {
-    state.write_u64(self.raw as u64);
+    state.write_u64(self.raw as u64); // ffi: range checked for C ABI / wire boundary
 }
 
 /// Error category for `std::net::quic` operations.

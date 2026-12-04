@@ -13,13 +13,13 @@ import std::http::message::Request;
 import std::http::message::Response;
 import std::http::parser::HttpReader;
 import std::http::types::HttpError;
-import std::http::types::HttpErrorKind;
+
 import std::http::types::Method;
 import std::http::types::QueryParam;
 import std::http::types::ServerLimits;
 import std::http::types::eq_sv;
 import std::io;
-import std::io::ErrorKind;
+
 import std::io::error::Error as IoError;
 import std::memory::core as memory;
 import std::net::tcp::TcpListener;
@@ -1219,7 +1219,7 @@ pub fn App.serve_conn_with_shutdown<ref S: io::Read + io::Write>(
                     }
                     match resp.write_to(stream, keep_alive, is_head) {
                         ok() => {},
-                        err(_) => {
+                        err(_) => { // fallback: error translated to domain error type
                             return;
                         },
                     }
@@ -1294,7 +1294,7 @@ fn App.serve_tcp_conn_with_shutdown(
                     }
                     match resp.write_to(stream, keep_alive, is_head) {
                         ok() => {},
-                        err(_) => {
+                        err(_) => { // fallback: error translated to domain error type
                             return;
                         },
                     }
@@ -1410,7 +1410,7 @@ pub fn App.serve_one_tls(self: &Self, listener: &TcpListener, tls_ctx: &ServerCo
     var tls = try tls_ctx.accept(move raw_stream);
     let peer_txt = match tls.get_ref().peer_addr() {
         ok(addr) => addr.to_string(),
-        err(_) => String.from(""),
+        err(_) => String.from(""), // fallback: error translated to domain error type
     };
     if (tls_negotiated_h2(tls.alpn_protocol())) {
         self.serve_h2_conn(&mut tls, peer_txt.view());
@@ -1541,7 +1541,7 @@ pub fn App.serve_tls_with_drain(
                                     }
                                     discard tls_stream.shutdown();
                                 },
-                                err(_) => {},
+                                err(_) => {}, // fallback: error translated to domain error type
                             }
                             return 0;
                         }
@@ -1587,7 +1587,7 @@ pub fn App.serve_listener(self: &Self, listener: &TcpListener) {
     while (true) {
         match self.serve_one(listener) {
             ok() => {},
-            err(_) => {
+            err(_) => { // fallback: error translated to domain error type
                 return;
             },
         }
@@ -1599,7 +1599,7 @@ pub fn App.serve_tls_listener(self: &Self, listener: &TcpListener, tls_ctx: &Ser
     while (true) {
         match self.serve_one_tls(listener, tls_ctx) {
             ok() => {},
-            err(_) => {
+            err(_) => { // fallback: error translated to domain error type
                 return;
             },
         }

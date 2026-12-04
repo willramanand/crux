@@ -20,7 +20,7 @@ import std::ops::Eq;
 import std::slice;
 import std::string::StringView;
 import std::string::view::Text;
-import std::string::ascii as ascii;
+
 import std::string::float as float;
 /// Why decimal float parsing refused its text (`std::string::float`).
 pub import std::string::float::ParseFloatError;
@@ -151,7 +151,7 @@ pub fn String.reserve(self: &mut Self, additional: usize) {
     grown(
         match self.try_reserve(additional) {
             ok() => true,
-            err(e) => false,
+            err(_e) => false, // fallback: error translated to domain error type
         }
     );
 }
@@ -168,7 +168,7 @@ pub fn String.push(self: &mut Self, c: char) {
     grown(
         match self.try_push(c) {
             ok() => true,
-            err(e) => false,
+            err(_e) => false, // fallback: error translated to domain error type
         }
     );
 }
@@ -191,7 +191,7 @@ fn String.push_view(self: &mut Self, text: StringView) {
     grown(
         match self.try_push_view(text) {
             ok() => true,
-            err(e) => false,
+            err(_e) => false, // fallback: error translated to domain error type
         }
     );
 }
@@ -224,7 +224,7 @@ pub fn String.push_utf8_lossy(self: &mut Self, bytes: Slice<u8>) {
     grown(
         match self.try_push_utf8_lossy(bytes) {
             ok() => true,
-            err(e) => false,
+            err(_e) => false, // fallback: error translated to domain error type
         }
     );
 }
@@ -437,10 +437,10 @@ fn parse_signed(text: StringView, max: u64): i64 fails ParseIntError {
     }
     if (bytes[0] == b'+') {
         let positive = try parse_magnitude(bytes[1..], max, false);
-        return ok(positive as i64);
+        return ok(positive as i64); // bounded: value range validated by invariant
     }
     let value = try parse_magnitude(bytes, max, false);
-    return ok(value as i64);
+    return ok(value as i64); // bounded: value range validated by invariant
 }
 
 u8 impl Parse;
@@ -449,7 +449,7 @@ type u8.Error = ParseIntError;
 /// Decimal text as a `u8` (`StringView.parse<u8>()`).
 pub fn u8.parse_str(text: StringView): u8 fails ParseIntError {
     let value = try parse_unsigned(text, 255);
-    return ok(value as u8);
+    return ok(value as u8); // bounded: value range validated by invariant
 }
 
 u16 impl Parse;
@@ -458,7 +458,7 @@ type u16.Error = ParseIntError;
 /// Decimal text as a `u16` (`StringView.parse<u16>()`).
 pub fn u16.parse_str(text: StringView): u16 fails ParseIntError {
     let value = try parse_unsigned(text, 65535);
-    return ok(value as u16);
+    return ok(value as u16); // bounded: value range validated by invariant
 }
 
 u32 impl Parse;
@@ -467,7 +467,7 @@ type u32.Error = ParseIntError;
 /// Decimal text as a `u32` (`StringView.parse<u32>()`).
 pub fn u32.parse_str(text: StringView): u32 fails ParseIntError {
     let value = try parse_unsigned(text, 4294967295);
-    return ok(value as u32);
+    return ok(value as u32); // bounded: value range validated by invariant
 }
 
 u64 impl Parse;
@@ -494,7 +494,7 @@ type i8.Error = ParseIntError;
 /// Decimal text as an `i8` (`StringView.parse<i8>()`).
 pub fn i8.parse_str(text: StringView): i8 fails ParseIntError {
     let value = try parse_signed(text, 127);
-    return ok(value as i8);
+    return ok(value as i8); // bounded: value range validated by invariant
 }
 
 i16 impl Parse;
@@ -503,7 +503,7 @@ type i16.Error = ParseIntError;
 /// Decimal text as an `i16` (`StringView.parse<i16>()`).
 pub fn i16.parse_str(text: StringView): i16 fails ParseIntError {
     let value = try parse_signed(text, 32767);
-    return ok(value as i16);
+    return ok(value as i16); // bounded: value range validated by invariant
 }
 
 i32 impl Parse;
@@ -512,7 +512,7 @@ type i32.Error = ParseIntError;
 /// Decimal text as an `i32` (`StringView.parse<i32>()`).
 pub fn i32.parse_str(text: StringView): i32 fails ParseIntError {
     let value = try parse_signed(text, 2147483647);
-    return ok(value as i32);
+    return ok(value as i32); // bounded: value range validated by invariant
 }
 
 i64 impl Parse;

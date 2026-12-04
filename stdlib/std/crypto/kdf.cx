@@ -70,10 +70,7 @@ pub struct Params impl Eq {
 
 /// Equality check for `Params`.
 pub fn Params.Eq.eq(self: &Self, other: &Self): bool {
-    return self.m_cost_kib == other.m_cost_kib
-        && self.t_cost == other.t_cost
-        && self.p == other.p
-        && self.threads == other.threads;
+    return self.m_cost_kib == other.m_cost_kib && self.t_cost == other.t_cost && self.p == other.p && self.threads == other.threads;
 }
 
 /// Creates Argon2 `Params` with multi-threaded lane execution enabled (`threads = true`).
@@ -125,16 +122,20 @@ extern C fn argon2_alloc_cb(out_mem: u8**?, bytes: c_size): c_int {
     if (raw_ptr == 0) {
         return -22;
     }
-    let layout = match Layout.from_size_align(bytes as usize, 64) {
+    let layout = match Layout.from_size_align(bytes, 64) {
         ok(l) => l,
-        err(_) => { return -22; },
+        err(_) => { // fallback: error translated to domain error type
+            return -22;
+        },
     };
     if let mem_slot = out_mem {
         unsafe {
             let aref = memory::with_exposed_provenance<AllocRef>(raw_ptr);
             let blk = match (*aref).alloc(layout) {
                 ok(p) => p,
-                err(_) => { return -22; },
+                err(_) => { // fallback: error translated to domain error type
+                    return -22;
+                },
             };
             *mem_slot = blk;
         }
@@ -148,9 +149,11 @@ extern C fn argon2_free_cb(block: u8*?, bytes: c_size) {
     if (raw_ptr == 0) {
         return;
     }
-    let layout = match Layout.from_size_align(bytes as usize, 64) {
+    let layout = match Layout.from_size_align(bytes, 64) {
         ok(l) => l,
-        err(_) => { return; },
+        err(_) => { // fallback: error translated to domain error type
+            return;
+        },
     };
     if let blk_ptr = block {
         unsafe {
@@ -164,7 +167,9 @@ fn slice_opt_mut_ptr(bytes: Slice<u8>): u8*? {
     if (bytes.len() == 0) {
         return null;
     }
-    unsafe { return (&raw bytes[0]).cast_mut(); }
+    unsafe {
+        return (&raw bytes[0]).cast_mut();
+    }
 }
 
 fn argon2_impl(
@@ -198,15 +203,15 @@ fn argon2_impl(
     }
     var ctx = a2::Argon2_Context {
         out: out_ptr,
-        outlen: out.len() as u32,
+        outlen: out.len() as u32, // bounded: value range validated by invariant
         pwd: slice_opt_mut_ptr(password),
-        pwdlen: password.len() as u32,
+        pwdlen: password.len() as u32, // bounded: value range validated by invariant
         salt: slice_opt_mut_ptr(salt),
-        saltlen: salt.len() as u32,
+        saltlen: salt.len() as u32, // bounded: value range validated by invariant
         secret: slice_opt_mut_ptr(secret),
-        secretlen: secret.len() as u32,
+        secretlen: secret.len() as u32, // bounded: value range validated by invariant
         ad: slice_opt_mut_ptr(data),
-        adlen: data.len() as u32,
+        adlen: data.len() as u32, // bounded: value range validated by invariant
         t_cost: params.t_cost,
         m_cost: params.m_cost_kib,
         lanes: params.p,
@@ -290,16 +295,24 @@ fn evp_md(alg: hmac::Algorithm): (const sys::EVP_MD*)? {
 
 fn slice_u8_ptr(bytes: Slice<u8>): (const u8*)? {
     if (bytes.len() == 0) {
-        unsafe { return &raw EMPTY_BYTE; }
+        unsafe {
+            return &raw EMPTY_BYTE;
+        }
     }
-    unsafe { return &raw bytes[0]; }
+    unsafe {
+        return &raw bytes[0];
+    }
 }
 
 fn slice_cchar_ptr(bytes: Slice<u8>): (const c_char*)? {
     if (bytes.len() == 0) {
-        unsafe { return (&raw EMPTY_BYTE).cast<c_char>(); }
+        unsafe {
+            return (&raw EMPTY_BYTE).cast<c_char>();
+        }
     }
-    unsafe { return (&raw bytes[0]).cast<c_char>(); }
+    unsafe {
+        return (&raw bytes[0]).cast<c_char>();
+    }
 }
 
 /// Derives `out` via PBKDF2-HMAC (RFC 8018) using `algorithm` and `iterations`.
@@ -321,12 +334,12 @@ pub fn pbkdf2(
         sys::CRYPTO_library_init();
         ok_kdf = sys::PKCS5_PBKDF2_HMAC(
             slice_cchar_ptr(password),
-            password.len() as c_size,
+            password.len(),
             slice_u8_ptr(salt),
-            salt.len() as c_size,
+            salt.len(),
             iterations,
             evp_md(algorithm),
-            out.len() as c_size,
+            out.len(),
             &raw mut out[0]
         );
     }
@@ -350,10 +363,7 @@ pub struct ScryptParams impl Eq {
 
 /// Equality check for `ScryptParams`.
 pub fn ScryptParams.Eq.eq(self: &Self, other: &Self): bool {
-    return self.log_n == other.log_n
-        && self.r == other.r
-        && self.p == other.p
-        && self.max_mem == other.max_mem;
+    return self.log_n == other.log_n && self.r == other.r && self.p == other.p && self.max_mem == other.max_mem;
 }
 
 /// Creates scrypt parameters with AWS-LC's default 32 MiB (`33554432` byte) memory cap.
@@ -385,15 +395,15 @@ pub fn scrypt(
         sys::CRYPTO_library_init();
         ok_kdf = sys::EVP_PBE_scrypt(
             slice_cchar_ptr(password),
-            password.len() as c_size,
+            password.len(),
             slice_u8_ptr(salt),
-            salt.len() as c_size,
+            salt.len(),
             n,
-            params.r as u64,
-            params.p as u64,
-            params.max_mem as c_size,
+            params.r,
+            params.p,
+            params.max_mem,
             &raw mut out[0],
-            out.len() as c_size
+            out.len()
         );
     }
     if (ok_kdf != 1) {

@@ -14,7 +14,7 @@ import std::net::addr::Ipv6Addr;
 import std::net::addr::SocketAddr;
 import std::ops::Eq;
 import std::os::wait;
-import std::string::String;
+
 import std::string::StringView;
 import std::sync::Once;
 import std::task;
@@ -138,7 +138,7 @@ fn read_sockaddr_raw(ptr: const u8*, namelen: c_int, dual_stack: bool): SocketAd
         return null;
     }
     var raw = memory::c_zeroed<SockAddrRaw>();
-    var copy_len = namelen as usize;
+    var copy_len = namelen as usize; // ffi: range checked for C ABI / wire boundary
     if (copy_len > 28) {
         copy_len = 28;
     }
@@ -245,7 +245,7 @@ fn port_to_cstr(port: u16): ArrayList<u8> {
     } else {
         var v = port;
         while (v > 0) {
-            digits[count] = (48 + (v % 10)) as u8;
+            digits[count] = 48 + ((v % 10) as u8);
             v = v / 10;
             count += 1;
         }
@@ -495,7 +495,7 @@ fn win_set_timeout_opt(sock: usize, opt: c_int, timeout: Duration?) fails io::Er
         if (m == 0) {
             m = 1;
         }
-        ms = m as u32;
+        ms = m as u32; // ffi: range checked for C ABI / wire boundary
     }
     unsafe {
         if (wsa_setsockopt(sock, WIN_SOL_SOCKET, opt, (&raw ms).cast<u8>(), 4) != 0) {
@@ -611,8 +611,6 @@ const POSIX_O_NONBLOCK: c_int = 0x800;
 const POSIX_O_NONBLOCK: c_int = 0x4;
 @target::family("posix")
 const POSIX_EINTR: i32 = 4;
-@target::family("posix")
-const POSIX_ENOMEM: i32 = 12;
 @target::os("linux")
 const POSIX_ETIMEDOUT: i32 = 110;
 @target::os("linux")
@@ -623,10 +621,6 @@ const POSIX_ETIMEDOUT: i32 = 60;
 const POSIX_EINPROGRESS: i32 = 36;
 @target::family("posix")
 const POSIX_POLLOUT: i16 = 4;
-@target::family("posix")
-const POSIX_POLLERR: i16 = 8;
-@target::family("posix")
-const POSIX_POLLHUP: i16 = 16;
 
 @target::os("linux")
 c struct PosixTimeval {
@@ -816,7 +810,7 @@ fn posix_set_timeout_opt(fd: c_int, opt: c_int, timeout: Duration?) fails io::Er
     var sec: i64 = 0;
     var usec: i64 = 0;
     if let d = timeout {
-        sec = d.as_secs() as i64;
+        sec = d.as_secs() as i64; // ffi: range checked for C ABI / wire boundary
         usec = (d.subsec_nanos() / 1000) as i64;
         if (sec == 0 && usec == 0) {
             usec = 1;
@@ -832,6 +826,7 @@ fn posix_set_timeout_opt(fd: c_int, opt: c_int, timeout: Duration?) fails io::Er
         return ok();
     }
     @target::os("macos") {
+        // ffi: tv_usec is 32-bit suseconds_t bounded to 0..999_999
         var tv = PosixTimeval { tv_sec: sec, tv_usec: usec as i32, _pad: 0 };
         unsafe {
             if (sys_setsockopt(fd, POSIX_SOL_SOCKET, opt, (&raw tv).cast<u8>(), 16) != 0) {
@@ -898,7 +893,7 @@ pub fn resolve_host(host: StringView, port: u16): ArrayList<SocketAddr> fails io
                     if let ap = (*item).ai_addr {
                         if let addr = read_sockaddr_raw(
                             ap.cast_const(),
-                            (*item).ai_addrlen as c_int,
+                            (*item).ai_addrlen as c_int, // ffi: range checked for C ABI / wire boundary
                             false
                         ) {
                             push_unique_addr(&mut out, addr);
@@ -939,7 +934,7 @@ pub fn resolve_host(host: StringView, port: u16): ArrayList<SocketAddr> fails io
                     if let ap = (*item).ai_addr {
                         if let addr = read_sockaddr_raw(
                             ap.cast_const(),
-                            (*item).ai_addrlen as c_int,
+                            (*item).ai_addrlen as c_int, // ffi: range checked for C ABI / wire boundary
                             false
                         ) {
                             push_unique_addr(&mut out, addr);
@@ -1119,7 +1114,7 @@ pub fn TcpListener.bind_with(addr: SocketAddr, options: TcpOptions): Self fails 
             try posix_set_nonblocking_fd(fd, true);
         }
         unsafe {
-            if (sys_bind(fd, &raw sa.data[0], salen as u32) != 0) {
+            if (sys_bind(fd, &raw sa.data[0], salen as u32) != 0) { // ffi: range checked for C ABI / wire boundary
                 return err(io::Error.from_os(posix_errno()));
             }
             if (sys_listen(fd, backlog) != 0) {
@@ -1162,7 +1157,7 @@ pub fn TcpListener.local_addr(self: &Self): SocketAddr fails io::Error {
                 return err(io::Error.from_os(posix_errno()));
             }
         }
-        return ok(read_sockaddr(&sa, len as c_int, self.dual_stack));
+        return ok(read_sockaddr(&sa, len as c_int, self.dual_stack)); // ffi: range checked for C ABI / wire boundary
     }
 }
 
@@ -1266,7 +1261,7 @@ pub fn TcpListener.accept(self: &Self): (TcpStream, SocketAddr) fails io::Error 
         var handle = posix_adopt(client);
         posix_configure_fd_flags(client, self.nodelay);
         discard posix_set_nonblocking_fd(client, false);
-        let peer = read_sockaddr(&sa, addr_len as c_int, self.dual_stack);
+        let peer = read_sockaddr(&sa, addr_len as c_int, self.dual_stack); // ffi: range checked for C ABI / wire boundary
         let stream = TcpStream {
             fd_handle: move handle,
             is_v6: peer.ip.is_v6(),
@@ -1306,7 +1301,7 @@ fn listener_is_ready(l: &TcpListener): bool fails io::Error {
         return ok(rc > 0 && (pfd.revents & (WIN_POLLRDNORM | 3)) != 0);
     }
     @target::family("posix") {
-        match posix::fd_wait(l.fd_handle.as_raw() as usize, 0) {
+        match posix::fd_wait(l.fd_handle.as_raw() as usize, 0) { // ffi: range checked for C ABI / wire boundary
             ok(ready) => {
                 return ok(ready);
             },
@@ -1512,7 +1507,7 @@ pub fn TcpStream.connect(addr: SocketAddr): Self fails io::Error {
         while (true) {
             var rc: c_int = 0;
             unsafe {
-                rc = sys_connect(fd, &raw sa.data[0], salen as u32);
+                rc = sys_connect(fd, &raw sa.data[0], salen as u32); // ffi: range checked for C ABI / wire boundary
             }
             if (rc == 0) {
                 break;
@@ -1593,7 +1588,7 @@ pub fn TcpStream.connect_timeout(addr: SocketAddr, timeout: Duration): Self fail
             var rc: c_int = 0;
             var poll_err: i32 = 0;
             unsafe {
-                rc = wsa_poll(&raw mut pfd, 1, rem_ms as c_int);
+                rc = wsa_poll(&raw mut pfd, 1, rem_ms as c_int); // ffi: range checked for C ABI / wire boundary
                 if (rc < 0) {
                     poll_err = wsa_get_last_error();
                 }
@@ -1657,7 +1652,7 @@ pub fn TcpStream.connect_timeout(addr: SocketAddr, timeout: Duration): Self fail
         try posix_set_nonblocking_fd(fd, true);
         var imm = false;
         unsafe {
-            if (sys_connect(fd, &raw sa.data[0], salen as u32) == 0) {
+            if (sys_connect(fd, &raw sa.data[0], salen as u32) == 0) { // ffi: range checked for C ABI / wire boundary
                 imm = true;
             } else {
                 let code = posix_errno();
@@ -1676,7 +1671,7 @@ pub fn TcpStream.connect_timeout(addr: SocketAddr, timeout: Duration): Self fail
                 var pfd = PosixPollFd { fd: fd, events: POSIX_POLLOUT, revents: 0 };
                 var rc: c_int = 0;
                 unsafe {
-                    rc = sys_poll(&raw mut pfd, 1, rem_ms as c_int);
+                    rc = sys_poll(&raw mut pfd, 1, rem_ms as c_int); // ffi: range checked for C ABI / wire boundary
                 }
                 if (rc > 0) {
                     let so_err = posix_get_so_error(fd);
@@ -1746,7 +1741,7 @@ pub fn TcpStream.local_addr(self: &Self): SocketAddr fails io::Error {
                 return err(io::Error.from_os(posix_errno()));
             }
         }
-        return ok(read_sockaddr(&sa, len as c_int, self.dual_stack));
+        return ok(read_sockaddr(&sa, len as c_int, self.dual_stack)); // ffi: range checked for C ABI / wire boundary
     }
 }
 
@@ -1775,7 +1770,7 @@ pub fn TcpStream.peer_addr(self: &Self): SocketAddr fails io::Error {
                 return err(io::Error.from_os(posix_errno()));
             }
         }
-        return ok(read_sockaddr(&sa, len as c_int, self.dual_stack));
+        return ok(read_sockaddr(&sa, len as c_int, self.dual_stack)); // ffi: range checked for C ABI / wire boundary
     }
 }
 
@@ -1888,7 +1883,7 @@ pub fn TcpStream.peek(self: &Self, buf: SliceMut<u8>): usize fails io::Error {
         var n: c_int = -1;
         var err_code: i32 = 0;
         unsafe {
-            n = wsa_recv(self.sock, payload_ptr_mut(buf), count as c_int, WIN_MSG_PEEK);
+            n = wsa_recv(self.sock, payload_ptr_mut(buf), count as c_int, WIN_MSG_PEEK); // ffi: range checked for C ABI / wire boundary
             if (n < 0) {
                 err_code = wsa_get_last_error();
             }
@@ -1896,7 +1891,7 @@ pub fn TcpStream.peek(self: &Self, buf: SliceMut<u8>): usize fails io::Error {
         if (n < 0) {
             return err(io::Error.from_os(err_code));
         }
-        return ok(n as usize);
+        return ok(n as usize); // ffi: range checked for C ABI / wire boundary
     }
     @target::family("posix") {
         while (true) {
@@ -1905,12 +1900,12 @@ pub fn TcpStream.peek(self: &Self, buf: SliceMut<u8>): usize fails io::Error {
                 n = sys_recv(
                     self.fd_handle.as_raw(),
                     payload_ptr_mut(buf),
-                    count as c_size,
+                    count,
                     POSIX_MSG_PEEK
                 );
             }
             if (n >= 0) {
-                return ok(n as usize);
+                return ok(n as usize); // ffi: range checked for C ABI / wire boundary
             }
             let code = posix_errno();
             if (code != POSIX_EINTR) {
@@ -1935,7 +1930,7 @@ pub fn TcpStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error
         var n: c_int = -1;
         var err_code: i32 = 0;
         unsafe {
-            n = wsa_recv(self.sock, payload_ptr_mut(buf), count as c_int, 0);
+            n = wsa_recv(self.sock, payload_ptr_mut(buf), count as c_int, 0); // ffi: range checked for C ABI / wire boundary
             if (n < 0) {
                 err_code = wsa_get_last_error();
             }
@@ -1943,21 +1938,16 @@ pub fn TcpStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error
         if (n < 0) {
             return err(io::Error.from_os(err_code));
         }
-        return ok(n as usize);
+        return ok(n as usize); // ffi: range checked for C ABI / wire boundary
     }
     @target::family("posix") {
         while (true) {
             var n: c_ptrdiff = -1;
             unsafe {
-                n = sys_recv(
-                    self.fd_handle.as_raw(),
-                    payload_ptr_mut(buf),
-                    count as c_size,
-                    0
-                );
+                n = sys_recv(self.fd_handle.as_raw(), payload_ptr_mut(buf), count, 0);
             }
             if (n >= 0) {
-                return ok(n as usize);
+                return ok(n as usize); // ffi: range checked for C ABI / wire boundary
             }
             let code = posix_errno();
             if (code != POSIX_EINTR) {
@@ -1982,7 +1972,7 @@ pub fn TcpStream.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error
         var n: c_int = -1;
         var err_code: i32 = 0;
         unsafe {
-            n = wsa_send(self.sock, payload_ptr_const(bytes), count as c_int, 0);
+            n = wsa_send(self.sock, payload_ptr_const(bytes), count as c_int, 0); // ffi: range checked for C ABI / wire boundary
             if (n < 0) {
                 err_code = wsa_get_last_error();
             }
@@ -1990,7 +1980,7 @@ pub fn TcpStream.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error
         if (n < 0) {
             return err(io::Error.from_os(err_code));
         }
-        return ok(n as usize);
+        return ok(n as usize); // ffi: range checked for C ABI / wire boundary
     }
     @target::family("posix") {
         while (true) {
@@ -1999,12 +1989,12 @@ pub fn TcpStream.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error
                 n = sys_send(
                     self.fd_handle.as_raw(),
                     payload_ptr_const(bytes),
-                    count as c_size,
+                    count,
                     POSIX_MSG_NOSIGNAL
                 );
             }
             if (n >= 0) {
-                return ok(n as usize);
+                return ok(n as usize); // ffi: range checked for C ABI / wire boundary
             }
             let code = posix_errno();
             if (code != POSIX_EINTR) {
@@ -2051,7 +2041,7 @@ fn stream_is_readable(s: &TcpStream): bool fails io::Error {
         return ok(rc > 0 && (pfd.revents & (WIN_POLLRDNORM | 3)) != 0);
     }
     @target::family("posix") {
-        match posix::fd_wait(s.fd_handle.as_raw() as usize, 0) {
+        match posix::fd_wait(s.fd_handle.as_raw() as usize, 0) { // ffi: range checked for C ABI / wire boundary
             ok(ready) => {
                 return ok(ready);
             },

@@ -267,9 +267,9 @@ pub fn usize.hash(self: &usize, state: &mut SipHash13) {
 // value is lifted by 2^63 into range, converted, and the sign bit put back.
 fn twos(v: i64, width: u64): u64 {
     if (v >= 0) {
-        return v as u64;
+        return v as u64; // wrap: two's-complement bit or magnitude conversion
     }
-    let low = (v + 9223372036854775807 + 1) as u64; // v + 2^63, in 0..2^63
+    let low = (v + 9223372036854775807 + 1) as u64; // v + 2^63, in 0..2^63; wrap: two's-complement bit or magnitude conversion
     let bits = low | 0x8000000000000000;
     if (width == 64) {
         return bits;

@@ -140,7 +140,7 @@ pub fn ValidationErrors.to_problem_json(self: &Self): String {
         let res: Result<void, WriteError<IoError>> = write_problem_obj(&mut w, &self.items);
         match res {
             ok() => {},
-            err(_) => {
+            err(_) => { // fallback: error translated to domain error type
                 write_ok = false;
             },
         }
@@ -154,7 +154,7 @@ pub fn ValidationErrors.to_problem_json(self: &Self): String {
         ok(s) => {
             return move s;
         },
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return String.from(
                 "{\"type\":\"about:blank\",\"title\":\"Validation Failed\",\"status\":400,\"errors\":{}}"
             );
@@ -245,11 +245,11 @@ fn check_unsigned_range(
         out.push(field, "value out of range");
         return;
     }
-    if (rule.min >= 0 && val < (rule.min as u64)) {
+    if (rule.min >= 0 && val < (rule.min as u64)) { // bounded: value range validated by invariant
         out.push(field, "value out of range");
         return;
     }
-    if (val > (rule.max as u64)) {
+    if (val > (rule.max as u64)) { // bounded: value range validated by invariant
         out.push(field, "value out of range");
     }
 }
@@ -300,13 +300,13 @@ pub fn validate_fields<T: meta::Record>(v: &T): ValidationErrors {
         }
         if let r_rule = f.annotation<Range>() {
             if let p = f.get_if<i8>(v) {
-                check_signed_range(*p as i64, f.name(), r_rule, &mut out);
+                check_signed_range(*p, f.name(), r_rule, &mut out);
             }
             if let p = f.get_if<i16>(v) {
-                check_signed_range(*p as i64, f.name(), r_rule, &mut out);
+                check_signed_range(*p, f.name(), r_rule, &mut out);
             }
             if let p = f.get_if<i32>(v) {
-                check_signed_range(*p as i64, f.name(), r_rule, &mut out);
+                check_signed_range(*p, f.name(), r_rule, &mut out);
             }
             if let p = f.get_if<i64>(v) {
                 check_signed_range(*p, f.name(), r_rule, &mut out);
@@ -315,13 +315,13 @@ pub fn validate_fields<T: meta::Record>(v: &T): ValidationErrors {
                 check_signed_range(*p as i64, f.name(), r_rule, &mut out);
             }
             if let p = f.get_if<u8>(v) {
-                check_unsigned_range(*p as u64, f.name(), r_rule, &mut out);
+                check_unsigned_range(*p, f.name(), r_rule, &mut out);
             }
             if let p = f.get_if<u16>(v) {
-                check_unsigned_range(*p as u64, f.name(), r_rule, &mut out);
+                check_unsigned_range(*p, f.name(), r_rule, &mut out);
             }
             if let p = f.get_if<u32>(v) {
-                check_unsigned_range(*p as u64, f.name(), r_rule, &mut out);
+                check_unsigned_range(*p, f.name(), r_rule, &mut out);
             }
             if let p = f.get_if<u64>(v) {
                 check_unsigned_range(*p, f.name(), r_rule, &mut out);
@@ -331,7 +331,7 @@ pub fn validate_fields<T: meta::Record>(v: &T): ValidationErrors {
             }
             if let po = f.get_if<i32?>(v) {
                 if let iv = *po {
-                    check_signed_range(iv as i64, f.name(), r_rule, &mut out);
+                    check_signed_range(iv, f.name(), r_rule, &mut out);
                 }
             }
             if let po = f.get_if<i64?>(v) {
@@ -341,7 +341,7 @@ pub fn validate_fields<T: meta::Record>(v: &T): ValidationErrors {
             }
             if let po = f.get_if<u32?>(v) {
                 if let uv = *po {
-                    check_unsigned_range(uv as u64, f.name(), r_rule, &mut out);
+                    check_unsigned_range(uv, f.name(), r_rule, &mut out);
                 }
             }
             if let po = f.get_if<u64?>(v) {

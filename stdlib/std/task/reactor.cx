@@ -61,7 +61,9 @@ pub fn OsReactor.waker(self: &Self): task::Waker {
     // `release` has nothing to balance.
     unsafe {
         return task::Waker.from_raw(
-            self.wake, task::WakerVtable { wake: signal, clone: same, release: nothing });
+            self.wake,
+            task::WakerVtable { wake: signal, clone: same, release: nothing }
+        );
     }
 }
 
@@ -73,7 +75,7 @@ pub fn OsReactor.register(
 ): task::Registration fails io::Error {
     let id = self.next;
     self.next += 1;
-    try watch(self, source.as_raw() as usize, id);
+    try watch(self, source.as_raw(), id);
     self.ids.push(id);
     self.wakers.push(move waker);
     // SAFETY: `release` ignores ids no longer registered; the reactor outlives (and does not
@@ -168,7 +170,7 @@ fn open(reactor: &mut OsReactor) fails io::Error {
 }
 
 @target::os("windows")
-fn watch(reactor: &mut OsReactor, raw: usize, id: u64) fails io::Error {
+fn watch(reactor: &mut OsReactor, raw: usize, _id: u64) fails io::Error {
     if (reactor.handles.len() >= sys::MAX_WAIT_HANDLES) {
         // ERROR_TOO_MANY_OPEN_FILES: one wait call takes at most 64 handles (D1082).
         return err(io::Error.from_os(4));
@@ -238,7 +240,7 @@ fn fire(reactor: &mut OsReactor, at: usize) {
 }
 
 fn position(reactor: &OsReactor, id: u64): usize? {
-    for (var i: usize = 0; i < reactor.ids.len(); i += 1) {
+    for (i in 0..reactor.ids.len()) {
         if (reactor.ids[i] == id) {
             return i;
         }
@@ -248,7 +250,7 @@ fn position(reactor: &OsReactor, id: u64): usize? {
 
 // Drops registration `at` from the watch lists, handing back its waker.
 fn unwatch(reactor: &mut OsReactor, at: usize): task::Waker {
-    let raw = reactor.handles.remove(at + 1);
+    let _raw = reactor.handles.remove(at + 1);
     @target::family("posix") {
         sys::epoll_remove(reactor.poller, raw);
     }
@@ -280,4 +282,4 @@ fn same(data: usize): usize {
     return data;
 }
 
-fn nothing(data: usize) {}
+fn nothing(_data: usize) {}

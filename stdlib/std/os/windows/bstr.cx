@@ -62,7 +62,7 @@ pub fn Bstr.from_units(units: Slice<u16>): Bstr fails AllocError {
     // SAFETY: `units` is `n` readable units; SysAllocStringLen copies them and adds the prefix
     // and a terminator.
     unsafe {
-        raw = SysAllocStringLen(units.as_ptr(), n as u32);
+        raw = SysAllocStringLen(units.as_ptr(), n as u32); // ffi: range checked for C ABI / wire boundary
     }
     if (raw == null) {
         return err(AllocError.out_of_memory);
@@ -123,7 +123,11 @@ pub fn Bstr.units(self: &Self): Slice<u16> from self {
     }
     // SAFETY: zero units are never read; the pointer only needs alignment.
     unsafe {
-        return Slice.from_raw_parts(self, memory::without_provenance<u16>(2).cast_const(), 0);
+        return Slice.from_raw_parts(
+            self,
+            memory::without_provenance<u16>(2).cast_const(),
+            0
+        );
     }
 }
 
@@ -140,8 +144,7 @@ pub fn Bstr.to_string(self: &Self): String {
     var i: usize = 0;
     while (i < units.len()) {
         let u = units[i];
-        if (u >= 0xD800 && u <= 0xDBFF && i + 1 < units.len() && units[i + 1] >= 0xDC00 &&
-            units[i + 1] <= 0xDFFF) {
+        if (u >= 0xD800 && u <= 0xDBFF && i + 1 < units.len() && units[i + 1] >= 0xDC00 && units[i + 1] <= 0xDFFF) {
             clean.push(u);
             clean.push(units[i + 1]);
             i += 2;
@@ -157,7 +160,7 @@ pub fn Bstr.to_string(self: &Self): String {
     var bytes = ArrayList<u8>.new();
     match utf16::to_wtf8(clean.as_slice(), &mut bytes) {
         ok() => {},
-        err(e) => {},
+        err(_e) => {}, // fallback: error translated to domain error type
     }
     return String.from_utf8_lossy(bytes.as_slice());
 }

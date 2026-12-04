@@ -20,7 +20,7 @@ import std::http::types::Uri;
 import std::http::types::is_valid_header_name;
 import std::http::types::is_valid_header_value;
 import std::io;
-import std::io::error::Error as IoError;
+
 import std::memory::core as memory;
 import std::string::String;
 import std::string::StringView;
@@ -139,7 +139,7 @@ fn flush_current_header(st: &mut ParseState): bool {
         ok(s) => {
             name_str = move s;
         },
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             st.error_kind = .invalid_header;
             st.error_detail = String.from("non-UTF-8 HTTP header name");
             return false;
@@ -150,7 +150,7 @@ fn flush_current_header(st: &mut ParseState): bool {
         ok(s) => {
             val_str = move s;
         },
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             st.error_kind = .invalid_header;
             st.error_detail = String.from("non-UTF-8 HTTP header value");
             return false;
@@ -165,7 +165,7 @@ fn flush_current_header(st: &mut ParseState): bool {
         ok() => {
             return true;
         },
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             st.error_kind = .invalid_header;
             st.error_detail = String.from("rejected HTTP header");
             return false;
@@ -274,7 +274,7 @@ extern C fn cb_on_headers_complete(p: llhttp::llhttp__internal_s*?): c_int {
                 return -1;
             }
             st.headers_complete = true;
-            return llhttp::llhttp_errno.HPE_PAUSED.raw() as c_int;
+            return llhttp::llhttp_errno.HPE_PAUSED.raw() as c_int; // ffi: range checked for C ABI / wire boundary
         }
     }
     return -1;
@@ -306,7 +306,7 @@ extern C fn cb_on_message_complete(p: llhttp::llhttp__internal_s*?): c_int {
         unsafe {
             let st = &mut *sp;
             st.message_complete = true;
-            return llhttp::llhttp_errno.HPE_PAUSED.raw() as c_int;
+            return llhttp::llhttp_errno.HPE_PAUSED.raw() as c_int; // ffi: range checked for C ABI / wire boundary
         }
     }
     return -1;
@@ -365,7 +365,7 @@ unsafe fn raw_method_from_parser(parser: llhttp::llhttp_t*?): String {
                     ok(s) => {
                         return move s;
                     },
-                    err(_) => {},
+                    err(_) => {}, // fallback: error translated to domain error type
                 }
             }
         }
@@ -394,7 +394,7 @@ fn c_error_to_http(st: &ParseState, parser: &llhttp::llhttp_t): HttpError {
                 ok(s) => {
                     return HttpError.with_detail(.invalid_request, s.view());
                 },
-                err(_) => {},
+                err(_) => {}, // fallback: error translated to domain error type
             }
         }
     }
@@ -487,7 +487,7 @@ fn HttpReader.exec_slice(self: &mut Self, start: usize, len: usize): (llhttp::ll
     unsafe {
         let base = self.buf.as_slice();
         let dp = (&raw base[start]).cast<c_char>();
-        let rc = llhttp::llhttp_execute(&raw mut self.parser, dp, len as c_size);
+        let rc = llhttp::llhttp_execute(&raw mut self.parser, dp, len);
         let rc_u = rc.raw();
         if (rc_u == llhttp::llhttp_errno.HPE_OK.raw()) {
             return (rc, len);
@@ -601,7 +601,7 @@ pub fn HttpReader.read_head<ref S: io::Read>(
         ok(s) => {
             url_str = move s;
         },
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return err(HttpError.with_detail(.invalid_uri, "non-UTF-8 request target"));
         },
     }

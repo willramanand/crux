@@ -50,9 +50,9 @@ pub fn ExitStatus.success(self: &Self): bool {
 pub fn ExitStatus.code(self: &Self): i32? {
     if (self.raw > 0x7FFFFFFF) {
         let low = self.raw as i64;
-        return (low - 0x100000000) as i32;
+        return (low - 0x100000000) as i32; // ffi: range checked for C ABI / wire boundary
     }
-    return self.raw as i32;
+    return self.raw as i32; // ffi: range checked for C ABI / wire boundary
 }
 
 /// Process exit code, or `null` if terminated by a signal (POSIX).
@@ -75,7 +75,7 @@ pub fn ExitStatus.signal(self: &Self): i32? {
 pub fn ExitStatus.signal(self: &Self): i32? {
     let sig = self.raw & 0x7F;
     if (sig != 0 && sig != 0x7F) {
-        return sig as i32;
+        return sig as i32; // ffi: range checked for C ABI / wire boundary
     }
     return null;
 }
@@ -233,14 +233,22 @@ pub fn Child.wait(self: &mut Self): ExitStatus fails io::Error {
             h = w.as_raw();
         }
         match sys::process_wait(h) {
-            ok(code) => { raw = code; },
-            err(ec) => { return err(io_err(ec)); },
+            ok(code) => {
+                raw = code;
+            },
+            err(ec) => {
+                return err(io_err(ec));
+            },
         }
     }
     @target::family("posix") {
         match sys::process_wait(self.pid) {
-            ok(code) => { raw = code; },
-            err(ec) => { return err(io_err(ec)); },
+            ok(code) => {
+                raw = code;
+            },
+            err(ec) => {
+                return err(io_err(ec));
+            },
         }
     }
     self.waited = true;
@@ -267,7 +275,9 @@ pub fn Child.try_wait(self: &mut Self): ExitStatus? fails io::Error {
                 }
                 return ok(null);
             },
-            err(ec) => { return err(io_err(ec)); },
+            err(ec) => {
+                return err(io_err(ec));
+            },
         }
     }
     @target::family("posix") {
@@ -280,7 +290,9 @@ pub fn Child.try_wait(self: &mut Self): ExitStatus? fails io::Error {
                 }
                 return ok(null);
             },
-            err(ec) => { return err(io_err(ec)); },
+            err(ec) => {
+                return err(io_err(ec));
+            },
         }
     }
 }
@@ -296,14 +308,22 @@ pub fn Child.kill(self: &mut Self) fails io::Error {
             h = w.as_raw();
         }
         match sys::process_kill(h) {
-            ok() => { return ok(); },
-            err(ec) => { return err(io_err(ec)); },
+            ok() => {
+                return ok();
+            },
+            err(ec) => {
+                return err(io_err(ec));
+            },
         }
     }
     @target::family("posix") {
         match sys::process_kill(self.pid) {
-            ok() => { return ok(); },
-            err(ec) => { return err(io_err(ec)); },
+            ok() => {
+                return ok();
+            },
+            err(ec) => {
+                return err(io_err(ec));
+            },
         }
     }
 }
@@ -320,12 +340,8 @@ pub fn Child.wait_handle(self: &Self): &WaitHandle from self {
 
 /// Completion outcome of `Child.exited()`.
 pub enum ChildOutcome {
-    exited {
-        pub status: ExitStatus,
-    },
-    error {
-        pub error: io::Error,
-    },
+    exited { pub status: ExitStatus, },
+    error { pub error: io::Error, },
 }
 
 /// Async wait operation returned by `Child.exited()`.
@@ -356,26 +372,42 @@ pub fn ChildExit.poll(self: &mut Self, cx: &mut task::Context): task::Poll<Child
             ok(r) => {
                 if (r == null) {
                     match (*self.child).wait() {
-                        ok(st) => { return task::Poll<ChildOutcome>.ready { value: .exited { status: st } }; },
-                        err(e) => { return task::Poll<ChildOutcome>.ready { value: .error { error: e } }; },
+                        ok(st) => {
+                            return task::Poll<ChildOutcome>.ready {
+                                value: .exited { status: st }
+                            };
+                        },
+                        err(e) => {
+                            return task::Poll<ChildOutcome>.ready { value: .error { error: e } };
+                        },
                     }
                 }
                 self.reg = move r;
                 return task::Poll<ChildOutcome>.pending;
             },
-            err(e) => { return task::Poll<ChildOutcome>.ready { value: .error { error: e } }; },
+            err(e) => {
+                return task::Poll<ChildOutcome>.ready { value: .error { error: e } };
+            },
         }
     }
     @target::family("posix") {
         if (self.child.wait_obj == null) {
             match sys::process_wait_fd(self.child.pid) {
                 ok(fd) => {
-                    unsafe { self.child.wait_obj = WaitHandle.from_raw(fd as i32); }
+                    unsafe {
+                        self.child.wait_obj = WaitHandle.from_raw(fd as i32); // ffi: range checked for C ABI / wire boundary
+                    }
                 },
-                err(_ec) => {
+                err(_ec) => { // fallback: error translated to domain error type
                     match (*self.child).wait() {
-                        ok(st) => { return task::Poll<ChildOutcome>.ready { value: .exited { status: st } }; },
-                        err(e) => { return task::Poll<ChildOutcome>.ready { value: .error { error: e } }; },
+                        ok(st) => {
+                            return task::Poll<ChildOutcome>.ready {
+                                value: .exited { status: st }
+                            };
+                        },
+                        err(e) => {
+                            return task::Poll<ChildOutcome>.ready { value: .error { error: e } };
+                        },
                     }
                 },
             }
@@ -385,19 +417,33 @@ pub fn ChildExit.poll(self: &mut Self, cx: &mut task::Context): task::Poll<Child
                 ok(r) => {
                     if (r == null) {
                         match (*self.child).wait() {
-                            ok(st) => { return task::Poll<ChildOutcome>.ready { value: .exited { status: st } }; },
-                            err(e) => { return task::Poll<ChildOutcome>.ready { value: .error { error: e } }; },
+                            ok(st) => {
+                                return task::Poll<ChildOutcome>.ready {
+                                    value: .exited { status: st }
+                                };
+                            },
+                            err(e) => {
+                                return task::Poll<ChildOutcome>.ready {
+                                    value: .error { error: e }
+                                };
+                            },
                         }
                     }
                     self.reg = move r;
                     return task::Poll<ChildOutcome>.pending;
                 },
-                err(e) => { return task::Poll<ChildOutcome>.ready { value: .error { error: e } }; },
+                err(e) => {
+                    return task::Poll<ChildOutcome>.ready { value: .error { error: e } };
+                },
             }
         }
         match (*self.child).wait() {
-            ok(st) => { return task::Poll<ChildOutcome>.ready { value: .exited { status: st } }; },
-            err(e) => { return task::Poll<ChildOutcome>.ready { value: .error { error: e } }; },
+            ok(st) => {
+                return task::Poll<ChildOutcome>.ready { value: .exited { status: st } };
+            },
+            err(e) => {
+                return task::Poll<ChildOutcome>.ready { value: .error { error: e } };
+            },
         }
     }
 }

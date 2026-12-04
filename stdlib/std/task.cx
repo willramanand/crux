@@ -88,11 +88,11 @@ pub fn Waker.clone(self: &Self): Waker {
 pub fn Waker.will_wake(self: &Self, other: &Waker): bool {
     unsafe {
         // SAFETY: a fn pointer is one code address word; only compared, never called.
-        return self.data == other.data && memory::transmute<usize>(self.vtable.wake) ==
-                                              memory::transmute<usize>(other.vtable.wake);
+        return self.data == other.data && memory::transmute<usize>(self.vtable.wake) == memory::transmute<usize>(
+            other.vtable.wake
+        );
     }
 }
-
 
 drop fn Waker(self: &mut Waker) {
     unsafe {
@@ -100,14 +100,13 @@ drop fn Waker(self: &mut Waker) {
     }
 }
 
-fn noop_wake(data: usize) {}
+fn noop_wake(_data: usize) {}
 
 fn noop_clone(data: usize): usize {
     return data;
 }
 
-fn noop_release(data: usize) {}
-
+fn noop_release(_data: usize) {}
 
 /// What one `poll` sees: the waker of the task being polled and, under a reactor executor, the
 /// reactor native wake sources register with (D1059: reached through the context, never a

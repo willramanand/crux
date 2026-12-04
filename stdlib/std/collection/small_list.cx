@@ -4,11 +4,10 @@
 /// Users import it through the facade: `import std::collection::SmallList;`.
 module std::collection::small_list;
 
-import std::iter;
 import std::memory;
 import std::memory::Layout;
 import std::memory::AllocError;
-import std::memory::Allocator;
+
 import std::memory::AllocRef;
 import std::ops;
 import std::slice;
@@ -199,7 +198,7 @@ pub fn SmallList.try_reserve(self: &mut Self, additional: usize) fails AllocErro
 pub fn SmallList.reserve(self: &mut Self, additional: usize) {
     let grown = match self.try_reserve(additional) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     assert(grown, "SmallList: allocation failed");
 }
@@ -346,7 +345,7 @@ pub fn SmallList<T, const N: usize>.truncate(self: &mut Self, n: usize) {
     var i = n;
     while (i < end) {
         unsafe {
-            let gone = base.add(i).read();
+            let _gone = base.add(i).read();
         }
         i += 1;
     }
@@ -365,7 +364,7 @@ pub fn SmallList.shrink_to_fit(self: &mut Self) {
     }
     let old = match block_layout<T>(self.room) {
         ok(l) => l,
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return;
         }
     };
@@ -383,7 +382,7 @@ pub fn SmallList.shrink_to_fit(self: &mut Self) {
     }
     let wanted = match block_layout<T>(self.count) {
         ok(l) => l,
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return;
         }
     };
@@ -397,7 +396,7 @@ pub fn SmallList.shrink_to_fit(self: &mut Self) {
                 self.heap_ptr = memory::transmute<ElementPtr<T>>(block);
                 self.room = self.count;
             }
-            err(_) => {}
+            err(_) => {} // fallback: error translated to domain error type
         }
     }
 }
@@ -472,7 +471,7 @@ drop fn SmallList(self: &mut Self) {
     var i: usize = 0;
     while (i < self.count) {
         unsafe {
-            let gone = base.add(i).read();
+            let _gone = base.add(i).read();
         }
         i += 1;
     }
@@ -486,6 +485,6 @@ drop fn SmallList(self: &mut Self) {
                 self.alloc.free(memory::transmute<BytePtr>(self.heap_ptr), layout);
             }
         },
-        err(e) => {},
+        err(_e) => {}, // fallback: error translated to domain error type
     }
 }

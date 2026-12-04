@@ -53,7 +53,7 @@ pub fn Debouncer.new(window: Duration): Self {
 }
 
 fn Debouncer.find_path(self: &Self, p: &Path): usize? {
-    for (var i: usize = 0; i < self.entries.len(); i += 1) {
+    for (i in 0..self.entries.len()) {
         if (kind_tag(&self.entries[i].kind) != 5 && self.entries[i].path == *p) {
             return i;
         }

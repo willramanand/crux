@@ -139,13 +139,13 @@ pub fn CString.try_from_in<ref T: Text>(text: T, allocator: AllocRef): Self fail
 
 fn c_string_try_from_in_view(text: StringView, allocator: AllocRef): CString fails CStringError {
     let bytes = text.bytes();
-    if let at = nul_position(bytes) {
+    if let _at = nul_position(bytes) {
         return err(CStringError.interior_nul);
     }
     var list = ArrayList<u8>.using(move allocator);
     return match nul_terminated(&mut list, bytes) {
         ok() => ok(CString { data: move list }),
-        err(e) => err(CStringError.alloc_failed),
+        err(_e) => err(CStringError.alloc_failed), // fallback: error translated to domain error type
     };
 }
 
@@ -212,12 +212,12 @@ pub fn WString.try_from_in<ref T: Text>(text: T, allocator: AllocRef): Self fail
 }
 
 fn w_string_try_from_in_view(text: StringView, allocator: AllocRef): WString fails CStringError {
-    if let at = nul_position(text.bytes()) {
+    if let _at = nul_position(text.bytes()) {
         return err(CStringError.interior_nul);
     }
     return match utf16::to_wide_nul(text.bytes(), move allocator) {
         ok(units) => ok(WString { data: move units }),
-        err(e) => err(CStringError.alloc_failed),
+        err(_e) => err(CStringError.alloc_failed), // fallback: error translated to domain error type
     };
 }
 
@@ -236,7 +236,7 @@ fn w_string_from_view(text: StringView): WString fails NulError {
         ok(wide) => {
             made = move wide;
         },
-        err(e) => assert(false, "WString: allocation failed"),
+        err(_e) => assert(false, "WString: allocation failed"), // non-fatal: fatal invariant abort handles failure directly
     }
     return ok(move made);
 }

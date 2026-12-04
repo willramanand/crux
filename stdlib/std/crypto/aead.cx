@@ -85,9 +85,13 @@ fn evp_aead(alg: Algorithm): (const sys::EVP_AEAD*)? {
 
 fn slice_u8_ptr(bytes: Slice<u8>): (const u8*)? {
     if (bytes.len() == 0) {
-        unsafe { return &raw EMPTY_BYTE; }
+        unsafe {
+            return &raw EMPTY_BYTE;
+        }
     }
-    unsafe { return &raw bytes[0]; }
+    unsafe {
+        return &raw bytes[0];
+    }
 }
 
 /// Heap home of one `EVP_AEAD_CTX`: AWS-LC's AES-GCM-SIV keeps its key schedule at an offset
@@ -110,7 +114,7 @@ drop fn Key(self: &mut Key) {
         sys::EVP_AEAD_CTX_cleanup(&raw mut self.ctx.ctx);
         sys::OPENSSL_cleanse(
             (&raw mut self.ctx.ctx).cast<void>(),
-            memory::size_of<sys::EVP_AEAD_CTX>() as c_size
+            memory::size_of<sys::EVP_AEAD_CTX>()
         );
     }
 }
@@ -137,7 +141,7 @@ pub fn Key.new(algorithm: Algorithm, bytes: Slice<u8>): Self fails Error {
             &raw mut boxed.ctx,
             evp_aead(algorithm),
             slice_u8_ptr(bytes),
-            bytes.len() as c_size,
+            bytes.len(),
             0,
             null
         );
@@ -146,7 +150,7 @@ pub fn Key.new(algorithm: Algorithm, bytes: Slice<u8>): Self fails Error {
         unsafe {
             sys::OPENSSL_cleanse(
                 (&raw mut boxed.ctx).cast<void>(),
-                memory::size_of<sys::EVP_AEAD_CTX>() as c_size
+                memory::size_of<sys::EVP_AEAD_CTX>()
             );
         }
         return err(Error.unsupported);
@@ -182,13 +186,13 @@ pub fn Key.seal(
             &raw self.ctx.ctx,
             &raw mut out[0],
             &raw mut out_len,
-            out.len() as c_size,
+            out.len(),
             slice_u8_ptr(nonce),
-            nonce.len() as c_size,
+            nonce.len(),
             slice_u8_ptr(plain),
-            plain.len() as c_size,
+            plain.len(),
             slice_u8_ptr(aad),
-            aad.len() as c_size
+            aad.len()
         );
     }
     if (ok_seal != 1) {
@@ -232,13 +236,13 @@ pub fn Key.open(
             &raw self.ctx.ctx,
             out_ptr,
             &raw mut out_len,
-            out.len() as c_size,
+            out.len(),
             slice_u8_ptr(nonce),
-            nonce.len() as c_size,
+            nonce.len(),
             slice_u8_ptr(sealed),
-            sealed.len() as c_size,
+            sealed.len(),
             slice_u8_ptr(aad),
-            aad.len() as c_size
+            aad.len()
         );
     }
     if (ok_open != 1) {

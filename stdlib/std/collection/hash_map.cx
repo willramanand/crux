@@ -98,8 +98,10 @@ fn publish_default_keys(k0: u64, k1: u64): (u64, u64) {
 
 fn decode_key_half(bytes: Slice<u8>): u64 {
     var v: u64 = 0;
-    for (i in 0..8) {
-        v = v | ((bytes[i as usize] as u64) << ((i * 8) as u64));
+    let count: usize = 8;
+    for (i in 0..count) {
+        // bounded: byte index i in 0..8 shifts by 0..56 bits
+        v = v | ((bytes[i] as u64) << ((i as u64) * 8));
     }
     return v;
 }
@@ -322,7 +324,7 @@ pub fn Map.freeze(self: Self): FrozenMap<K, V> {
         ok(fm) => {
             return move fm;
         },
-        err(_) => {
+        err(_) => { // non-fatal: fatal invariant abort handles failure directly
             while (true) {
                 assert(false, "Map: allocation failed");
             }
@@ -539,7 +541,7 @@ fn Map.free_blocks(self: &mut Self) {
                 self.alloc.free(self.ctrl, layout);
             }
         },
-        err(e) => {},
+        err(_e) => {}, // fallback: error translated to domain error type
     }
     if (memory::size_of<KeyValue<K, V>>() == 0) {
         return;
@@ -550,7 +552,7 @@ fn Map.free_blocks(self: &mut Self) {
                 self.alloc.free(memory::transmute<BytePtr>(self.slots), layout);
             }
         },
-        err(e) => {},
+        err(_e) => {}, // fallback: error translated to domain error type
     }
 }
 
@@ -586,7 +588,7 @@ pub fn Map.try_reserve(self: &mut Self, additional: usize) fails AllocError {
 pub fn Map.reserve(self: &mut Self, additional: usize) {
     let grown = match self.try_reserve(additional) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     assert(grown, "Map: allocation failed");
 }
@@ -696,7 +698,7 @@ pub fn Map.retain<F: Fn(&K, &mut V): bool>(self: &mut Self, keep: F) {
         if (self.tag(i) < 0x80) {
             let slot = self.slot_mut(i);
             if (!keep(&slot.key, &mut slot.value)) {
-                let gone = self.take_slot(i);
+                let _gone = self.take_slot(i);
             }
         }
         i = i + 1;
@@ -753,7 +755,7 @@ pub fn Map.clear(self: &mut Self) {
         if (tag < 0x80) {
             self.count = self.count - 1;
             unsafe {
-                let entry = self.slots.add(i).read();
+                let _entry = self.slots.add(i).read();
             }
         }
         i = i + 1;
@@ -911,7 +913,7 @@ fn Entry.try_fill(self: &mut Self, value: V) fails AllocError {
 pub fn Entry.or_insert(self: &mut Self, value: V): &mut V from self {
     let filled = match self.try_fill(move value) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     assert(filled, "Map: allocation failed");
     return self.stored();
@@ -955,7 +957,7 @@ pub fn Entry.insert(self: &mut Self, value: V): V? {
     if (self.occupied) {
         return memory::replace(self.stored(), move value);
     }
-    let r = self.or_insert(move value);
+    let _r = self.or_insert(move value);
     return null;
 }
 
@@ -1076,7 +1078,7 @@ pub fn Map.drain(self: &mut Self): MapDrain<K, V> from self {
 pub fn Map.extend(self: &mut Self, other: Map<K, V>) {
     let grown = match self.try_extend(move other) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     assert(grown, "Map: allocation failed");
 }
@@ -1091,7 +1093,7 @@ pub fn Map.try_extend(self: &mut Self, other: Map<K, V>) fails AllocError {
         if (from.tag(i) < 0x80) {
             let kv = from.take_slot(i);
             // Room is reserved: `insert` neither grows nor fails here.
-            let old = self.insert(move kv.key, move kv.value);
+            let _old = self.insert(move kv.key, move kv.value);
         }
         i = i + 1;
     }
@@ -1139,7 +1141,7 @@ drop fn Map(self: &mut Self) {
     while (i < self.room) {
         if (self.tag(i) < 0x80) {
             unsafe {
-                let entry = self.slots.add(i).read();
+                let _entry = self.slots.add(i).read();
             }
         }
         i = i + 1;

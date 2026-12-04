@@ -22,7 +22,7 @@ import std::memory;
 import std::memory::InteriorMut;
 import std::ops::Eq;
 import std::string::String;
-import std::string::StringView;
+
 import std::string::view::Text;
 import std::time::Duration;
 
@@ -154,7 +154,7 @@ fn release<linear R>(packet: Packet<R>*) {
         if (refs.fetch_sub_wrapping(1) != 1) {
             return;
         }
-        let left = (&raw mut (*packet).result).read();
+        let _left = (&raw mut (*packet).result).read();
         memory::free(
             memory::transmute<BytePtr>(packet),
             memory::size_of<Packet<R>>(),
@@ -323,7 +323,7 @@ pub fn start<linear R: Transfer, F: FnOnce(): R + Transfer>(f: F): JoinHandle<R>
         ok(handle) => {
             return move handle;
         },
-        err(code) => {},
+        err(_code) => {}, // fallback: error translated to domain error type
     }
     assert(false, "thread::start: the OS could not start a thread");
     while (true) {}
@@ -552,7 +552,7 @@ pub fn Scope.start<linear R: Transfer, ref F: FnOnce(): R + Transfer>(self: &Sel
         ok(os) => {
             return JoinHandle<R> { os: os, packet: packet };
         },
-        err(code) => {},
+        err(_code) => {}, // fallback: error translated to domain error type
     }
     assert(false, "Scope.start: the OS could not start a thread");
     while (true) {}

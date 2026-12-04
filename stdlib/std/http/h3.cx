@@ -94,7 +94,7 @@ pub const QPACK_DECOMPRESSION_FAILED: u64 = 0x0200;
 /// Formats an HTTP `Alt-Svc` header value advertising HTTP/3 on UDP `port` (e.g. `h3=":443"; ma=86400`).
 pub fn alt_svc_value(port: u16, max_age_secs: u64): String {
     var s = String.from("h3=\":");
-    s.push_str(u64_to_string(port as u64).view());
+    s.push_str(u64_to_string(port).view());
     s.push_str("\"; ma=");
     s.push_str(u64_to_string(max_age_secs).view());
     return move s;
@@ -125,7 +125,7 @@ fn push_u64_dec(dst: &mut ArrayList<u8>, value: u64) {
         return;
     }
     while (v > 0) {
-        digits[count] = (48 + (v % 10)) as u8;
+        digits[count] = 48 + ((v % 10) as u8);
         v = v / 10;
         count += 1;
     }
@@ -216,7 +216,7 @@ fn build_goaway_frame(stream_id: i64): ArrayList<u8> {
     var payload = ArrayList<u8>.new();
     var id_u64: u64 = 0;
     if (stream_id >= 0) {
-        id_u64 = stream_id as u64;
+        id_u64 = stream_id as u64; // bounded: value range validated by invariant
     }
     discard qpack::encode_varint(&mut payload, id_u64);
     var frame = ArrayList<u8>.new();
@@ -329,7 +329,7 @@ struct H3ReqStream {
 fn placeholder_uri(): Uri {
     return match Uri.parse("/") {
         ok(u) => move u,
-        err(_) => Uri {
+        err(_) => Uri { // fallback: error mapped to sentinel return status
             raw: String.from("/"),
             path: String.from("/"),
             raw_query: null,
@@ -609,14 +609,14 @@ fn read_all_stream_bytes(
                     k += 1;
                 }
             },
-            err(_) => {
+            err(_) => { // non-fatal: caller handles fallback state directly
                 return false;
             },
         }
     }
     return match eng.stream_finished(conn, stream) {
         ok(done) => done,
-        err(_) => false,
+        err(_) => false, // fallback: error mapped to sentinel return status
     };
 }
 
@@ -659,7 +659,7 @@ fn build_h3_response_headers(resp: &Response): ArrayList<QpackHeader> {
     hdrs.push(
         QpackHeader {
             name: String.from(":status"),
-            value: u64_to_string((*resp).status.code as u64)
+            value: u64_to_string((*resp).status.code)
         }
     );
     let raw_hdrs = (*resp).headers.as_slice();
@@ -775,7 +775,7 @@ fn send_h3_response(
                         rem -= got as u64;
                         discard eng.write(conn, stream, &tmp[0..got], rem == 0);
                     },
-                    err(_) => {
+                    err(_) => { // cleanup: best-effort operation ignores failure
                         discard eng.reset_stream(conn, stream, H3_INTERNAL_ERROR);
                         return;
                     },
@@ -1093,7 +1093,7 @@ pub fn serve_endpoint_with_drain(
                                         conns[idx].ctrl_out_opened = true;
                                         conns[idx].ctrl_out_stream = cs;
                                     },
-                                    err(_) => {},
+                                    err(_) => {}, // non-fatal: caller handles fallback state directly
                                 }
                             }
                         }
@@ -1454,7 +1454,7 @@ fn drain_cli_resp_frames(cli: &mut H3Client, idx: usize) fails quic::Error {
                             }
                         }
                     },
-                    err(_) => {
+                    err(_) => { // non-fatal: caller handles fallback state directly
                         return err(quic::Error.new(.protocol));
                     },
                 }

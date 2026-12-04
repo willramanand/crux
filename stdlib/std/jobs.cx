@@ -105,8 +105,11 @@ fn run_task(task: usize) {
     unsafe {
         let block = memory::transmute<TaskPtr>(task);
         let taken = block.read();
-        memory::free(memory::transmute<BytePtr>(block), memory::size_of<Task>(),
-                     memory::align_of<Task>());
+        memory::free(
+            memory::transmute<BytePtr>(block),
+            memory::size_of<Task>(),
+            memory::align_of<Task>()
+        );
         let run = move taken.run;
         run();
     }
@@ -172,10 +175,14 @@ pub fn Pool.new(workers: usize): Pool {
     let spot = block_of(memory::size_of<PoolState>(), memory::align_of<PoolState>());
     // SAFETY: a fresh block sized for a PoolState.
     unsafe {
-        memory::transmute<StatePtr>(spot).write(PoolState {
-            queue: Mutex<Queue>.new(Queue { pending: ArrayList<usize>.new(), stop: false }),
-            ready: Condvar.new()
-        });
+        memory::transmute<StatePtr>(spot).write(
+            PoolState {
+                queue: Mutex<Queue>.new(
+                    Queue { pending: ArrayList<usize>.new(), stop: false }
+                ),
+                ready: Condvar.new()
+            }
+        );
     }
     var state: usize = 0;
     // SAFETY: an address as an integer (the pool keeps it as a plain key).
@@ -185,10 +192,14 @@ pub fn Pool.new(workers: usize): Pool {
     var handles = ArrayList<thread::JoinHandle<u8>>.new();
     var i: usize = 0;
     while (i < workers) {
-        handles.push(thread::start(fn [move state](): u8 {
-            work(state);
-            return 0;
-        }));
+        handles.push(
+            thread::start(
+                fn [move state](): u8 {
+                    work(state);
+                    return 0;
+                }
+            )
+        );
         i += 1;
     }
     return Pool { state: state, threads: move handles };
@@ -228,9 +239,12 @@ drop fn Pool(self: &mut Pool) {
     }
     unsafe {
         let block = memory::transmute<StatePtr>(self.state);
-        let left = block.read();
-        memory::free(memory::transmute<BytePtr>(block), memory::size_of<PoolState>(),
-                     memory::align_of<PoolState>());
+        let _left = block.read();
+        memory::free(
+            memory::transmute<BytePtr>(block),
+            memory::size_of<PoolState>(),
+            memory::align_of<PoolState>()
+        );
     }
 }
 
@@ -239,9 +253,11 @@ static SHARED: Once<Pool> = Once.new();
 
 /// `Pool.scope` on the shared pool (built by the first call, one worker per processor).
 pub fn scope<linear R, F: FnOnce(&Scope): R>(f: F): R {
-    let pool = SHARED.get_or_init(fn(): Pool {
-        return Pool.new(thread::available_parallelism());
-    });
+    let pool = SHARED.get_or_init(
+        fn(): Pool {
+            return Pool.new(thread::available_parallelism());
+        }
+    );
     return pool.scope(move f);
 }
 
@@ -276,9 +292,12 @@ fn release<linear R>(packet: Packet<R>*) {
         if (refs.fetch_sub_wrapping(1) != 1) {
             return;
         }
-        let left = (&raw mut (*packet).result).read();
-        memory::free(memory::transmute<BytePtr>(packet), memory::size_of<Packet<R>>(),
-                     memory::align_of<Packet<R>>());
+        let _left = (&raw mut (*packet).result).read();
+        memory::free(
+            memory::transmute<BytePtr>(packet),
+            memory::size_of<Packet<R>>(),
+            memory::align_of<Packet<R>>()
+        );
     }
 }
 
@@ -296,13 +315,20 @@ fn finish<linear R>(packet: Packet<R>*, value: R) {
 
 /// Queues `f` as a job of this scope; it may borrow what lives outside the scope body (see
 /// `scope`).
-pub fn Scope.start<linear R: Transfer, ref F: FnOnce(): R + Transfer>(self: &Self, f: F):
-    Handle<R> {
-    let bytes = block_of(memory::size_of<Packet<R>>(), memory::align_of<Packet<R>>());
+pub fn Scope.start<linear R: Transfer, ref F: FnOnce(): R + Transfer>(self: &Self, f: F): Handle<R> {
+    let bytes = block_of(
+        memory::size_of<Packet<R>>(),
+        memory::align_of<Packet<R>>()
+    );
     var packet: Packet<R>* = bytes.cast<Packet<R>>();
     unsafe {
-        packet.write(Packet<R> { refs: Atomic<u32>.new(2), done: Atomic<u32>.new(0),
-                                 result: null });
+        packet.write(
+            Packet<R> {
+                refs: Atomic<u32>.new(2),
+                done: Atomic<u32>.new(0),
+                result: null
+            }
+        );
     }
     // Type erasure (as `thread::Scope.start`, R8.8 reviews it): `f` may borrow, so its bytes
     // move to a block the job takes back. Invariant: S1-S2 keep every loan `f` holds alive and
@@ -310,15 +336,22 @@ pub fn Scope.start<linear R: Transfer, ref F: FnOnce(): R + Transfer>(self: &Sel
     let cell = block_of(memory::size_of<F?>(), memory::align_of<F?>());
     var held: F? = move f;
     unsafe {
-        memory::copy_nonoverlapping(&raw held, memory::transmute<SlotPtr<F>>(cell), 1);
+        memory::copy_nonoverlapping(
+            &raw held,
+            memory::transmute<SlotPtr<F>>(cell),
+            1
+        );
     }
     memory::forget(move held);
     let counter: ScopePtr = &raw *self;
     let run: own FnOnce(): void = new fn [move cell, move packet, move counter]() {
         var taken: F? = null;
         unsafe {
-            memory::copy_nonoverlapping(memory::transmute<ConstSlotPtr<F>>(cell),
-                                        &raw mut taken, 1);
+            memory::copy_nonoverlapping(
+                memory::transmute<ConstSlotPtr<F>>(cell),
+                &raw mut taken,
+                1
+            );
             memory::free(cell, memory::size_of<F?>(), memory::align_of<F?>());
         }
         if let g = move taken {

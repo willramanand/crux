@@ -476,7 +476,7 @@ pub fn percent_decode(raw: Slice<u8>, plus_as_space: bool): String fails HttpErr
         ok(s) => {
             return ok(move s);
         },
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return err(HttpError.with_detail(.invalid_uri, "non-UTF-8 bytes in URI"));
         },
     }
@@ -589,7 +589,7 @@ pub fn Uri.parse(target: StringView): Self fails HttpError {
             ok(s) => {
                 raw_q = move s;
             },
-            err(_) => {
+            err(_) => { // fallback: error translated to domain error type
                 return err(HttpError.with_detail(.invalid_uri, "non-UTF-8 query string"));
             },
         }

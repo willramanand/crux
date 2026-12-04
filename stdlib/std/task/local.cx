@@ -244,7 +244,7 @@ fn poll_task<O: task::Operation>(address: usize, cx: &mut task::Context): bool {
     }
 }
 
-fn poll_none(address: usize, cx: &mut task::Context): bool {
+fn poll_none(_address: usize, _cx: &mut task::Context): bool {
     return true;
 }
 
@@ -264,4 +264,4 @@ fn same(data: usize): usize {
     return data;
 }
 
-fn nothing(data: usize) {}
+fn nothing(_data: usize) {}

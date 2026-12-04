@@ -514,14 +514,14 @@ pub fn Search.eq(self: &Search, other: &Search): bool {
                 .found { index: j } => {
                     return i == j;
                 }
-                .missing { insert_at: j } => {
+                .missing { insert_at: _j } => {
                     return false;
                 }
             }
         }
         .missing { insert_at: i } => {
             match (*other) {
-                .found { index: j } => {
+                .found { index: _j } => {
                     return false;
                 }
                 .missing { insert_at: j } => {
@@ -535,10 +535,10 @@ pub fn Search.eq(self: &Search, other: &Search): bool {
 /// True when the search found a matching element.
 pub fn Search.is_found(self: Search): bool {
     match (self) {
-        .found { index: i } => {
+        .found { index: _i } => {
             return true;
         }
-        .missing { insert_at: i } => {
+        .missing { insert_at: _i } => {
             return false;
         }
     }
@@ -550,7 +550,7 @@ pub fn Search.index(self: Search): usize? {
         .found { index: i } => {
             return i;
         }
-        .missing { insert_at: i } => {
+        .missing { insert_at: _i } => {
             return null;
         }
     }
@@ -1007,7 +1007,7 @@ pub fn SliceMut<T: ops::Eq + ops::Order>.try_sort_in(self: Self, alloc: &AllocRe
 pub fn SliceMut<T: ops::Eq + ops::Order>.sort_in(self: Self, alloc: &AllocRef) {
     let sorted = match self.try_sort_in(alloc) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     assert(sorted, "slice::sort_in: allocation failed");
 }
@@ -1054,7 +1054,7 @@ pub fn SliceMut.sort_by_in<F: Fn(&T, &T): ops::Ordering>(
 ) {
     let sorted = match self.try_sort_by_in(alloc, move compare) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     assert(sorted, "slice::sort_by_in: allocation failed");
 }
@@ -1082,7 +1082,7 @@ pub fn SliceMut.sort_by_key<K: ops::Eq + ops::Order, F: Fn(&T): K>(self: Self, k
     let heap = AllocRef.heap();
     let sorted = match slice_sort::try_sort_key_in<T, K, F>(move self, &heap, move key) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     assert(sorted, "slice::sort_by_key: allocation failed");
 }

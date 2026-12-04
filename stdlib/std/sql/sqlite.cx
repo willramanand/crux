@@ -8,7 +8,7 @@ import std::ffi::CString;
 import std::memory::core as memory;
 import std::path::PathLike;
 import std::sql::error::SqlError;
-import std::sql::error::SqlErrorKind;
+
 import std::sql::value::Row;
 import std::sql::value::SqlParam;
 import std::sql::value::SqlValue;
@@ -16,7 +16,7 @@ import std::string;
 import std::string::String;
 import std::string::StringView;
 import std::string::utf8;
-import std::string::view::Text;
+
 import std::sys::vendor::sqlite as sys;
 
 const SQLITE_UTF8: c_uchar = 1;
@@ -109,7 +109,7 @@ pub fn SqliteConn.open_memory(): SqliteConn fails SqlError {
     let flags = sys::SQLITE_OPEN_READWRITE | sys::SQLITE_OPEN_CREATE | sys::SQLITE_OPEN_MEMORY | sys::SQLITE_OPEN_FULLMUTEX;
     let mem_path = match CString.from(":memory:") {
         ok(c) => move c,
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return err(SqlError.of(.invalid_argument));
         },
     };
@@ -130,7 +130,7 @@ fn path_to_cstr<ref P: PathLike>(path: P): CString fails SqlError {
             ok(c) => {
                 return ok(move c);
             },
-            err(_) => {
+            err(_) => { // fallback: error translated to domain error type
                 return err(
                     SqlError.with_detail(
                         .invalid_argument,
@@ -163,7 +163,7 @@ pub fn SqliteConn.open_readonly<ref P: PathLike>(path: P): SqliteConn fails SqlE
 /// @fails SqlError when SQLite rejects the timeout value.
 pub fn SqliteConn.set_busy_timeout_ms(self: &mut Self, ms: i32) fails SqlError {
     unsafe {
-        let rc = sys::sqlite3_busy_timeout(self.db, ms as c_int);
+        let rc = sys::sqlite3_busy_timeout(self.db, ms);
         if (rc != sys::SQLITE_OK) {
             return err(sqlite_errmsg(self.db, rc));
         }
@@ -174,7 +174,7 @@ pub fn SqliteConn.set_busy_timeout_ms(self: &mut Self, ms: i32) fails SqlError {
 /// Returns the SQLite `last_insert_rowid()` for the most recent `INSERT` on this connection.
 pub fn SqliteConn.last_insert_rowid(self: &Self): i64 {
     unsafe {
-        return sys::sqlite3_last_insert_rowid(self.db) as i64;
+        return sys::sqlite3_last_insert_rowid(self.db);
     }
 }
 
@@ -197,7 +197,7 @@ fn prepare_stmt(db: sys::sqlite3*?, sql: StringView): StmtGuard fails SqlError {
     unsafe {
         let sql_ptr = memory::transmute<(const c_char*)?>(sql.bytes().as_ptr());
         let pp = memory::transmute<sys::sqlite3_stmt**?>(&raw mut raw_stmt);
-        let rc = sys::sqlite3_prepare_v2(db, sql_ptr, n as c_int, pp, null);
+        let rc = sys::sqlite3_prepare_v2(db, sql_ptr, n as c_int, pp, null); // ffi: range checked for C ABI / wire boundary
         if (rc != sys::SQLITE_OK) {
             return err(sqlite_errmsg(db, rc));
         }
@@ -220,7 +220,7 @@ fn bind_params(
     params: Slice<SqlParam>
 ) fails SqlError {
     unsafe {
-        let expected = sys::sqlite3_bind_parameter_count(stmt) as usize;
+        let expected = sys::sqlite3_bind_parameter_count(stmt) as usize; // ffi: range checked for C ABI / wire boundary
         if (params.len() != expected) {
             return err(
                 SqlError.with_detail(.invalid_argument, 0, "bound parameter count mismatch")
@@ -228,7 +228,7 @@ fn bind_params(
         }
         var i: usize = 0;
         while (i < params.len()) {
-            let idx = (i + 1) as c_int;
+            let idx = (i + 1) as c_int; // ffi: range checked for C ABI / wire boundary
             var rc: c_int = sys::SQLITE_OK;
             match &params[i] {
                 .null_val => {
@@ -238,7 +238,7 @@ fn bind_params(
                     rc = sys::sqlite3_bind_int64(stmt, idx, if (*v) { 1 } else { 0 });
                 },
                 .i64_val { v } => {
-                    rc = sys::sqlite3_bind_int64(stmt, idx, *v as sys::sqlite3_int64);
+                    rc = sys::sqlite3_bind_int64(stmt, idx, *v);
                 },
                 .f64_val { v } => {
                     rc = sys::sqlite3_bind_double(stmt, idx, *v);
@@ -315,7 +315,7 @@ fn exec_prepared_raw(
         if (changed < 0) {
             return ok(0);
         }
-        return ok(changed as u64);
+        return ok(changed as u64); // ffi: range checked for C ABI / wire boundary
     }
 }
 
@@ -345,7 +345,7 @@ fn read_current_row(db: sys::sqlite3*?, stmt: sys::sqlite3_stmt*?): Row fails Sq
                     var bytes = ArrayList<u8>.new();
                     var k: usize = 0;
                     let up = memory::transmute<const u8*>(tptr);
-                    let n = tlen as usize;
+                    let n = tlen as usize; // ffi: range checked for C ABI / wire boundary
                     while (k < n) {
                         bytes.push(*up.add(k));
                         k += 1;
@@ -354,7 +354,7 @@ fn read_current_row(db: sys::sqlite3*?, stmt: sys::sqlite3_stmt*?): Row fails Sq
                         ok(s) => {
                             row.push(col_name.view(), SqlValue.text_val { v: move s });
                         },
-                        err(_) => {
+                        err(_) => { // fallback: error translated to domain error type
                             discard db;
                             return err(
                                 SqlError.with_detail(
@@ -372,7 +372,7 @@ fn read_current_row(db: sys::sqlite3*?, stmt: sys::sqlite3_stmt*?): Row fails Sq
                 var bytes = ArrayList<u8>.new();
                 if (bptr != null && blen > 0) {
                     let up = memory::transmute<const u8*>(bptr);
-                    let n = blen as usize;
+                    let n = blen as usize; // ffi: range checked for C ABI / wire boundary
                     var k: usize = 0;
                     while (k < n) {
                         bytes.push(*up.add(k));

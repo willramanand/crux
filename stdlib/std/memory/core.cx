@@ -282,8 +282,7 @@ pub unsafe interface Allocator {
     /// a shrink may fail too (callers keep the larger block).
     /// Unsafe as `free`; after success only the returned block is used. Required for
     /// now: a default body (alloc + copy + free) waits for L7 default methods.
-    unsafe fn realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8*
-        fails AllocError;
+    unsafe fn realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8* fails AllocError;
 }
 
 /// The global system heap (the runtime `crux_rt_*` trio; zero-sized, D952 default).
@@ -306,8 +305,7 @@ pub unsafe fn Heap.free(self: &Self, block: u8*, layout: Layout) {
 }
 
 /// `memory::realloc` on the system heap; `new_size` is checked as a `Layout` first.
-pub unsafe fn Heap.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8*
-    fails AllocError {
+pub unsafe fn Heap.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8* fails AllocError {
     let resized = try Layout.from_size_align(new_size, old.alignment);
     unsafe {
         if let moved = realloc(block, old.bytes, resized.alignment, resized.bytes) {

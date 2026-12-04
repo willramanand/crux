@@ -59,7 +59,7 @@ drop fn Blake3(self: &mut Blake3) {
     unsafe {
         awslc::OPENSSL_cleanse(
             (&raw mut self.hasher).cast<void>(),
-            memory::size_of<sys::blake3_hasher>() as c_size
+            memory::size_of<sys::blake3_hasher>()
         );
     }
 }
@@ -95,7 +95,7 @@ pub fn Blake3.derive_key(context: StringView): Self {
         sys::blake3_hasher_init_derive_key_raw(
             &raw mut h,
             data_ptr(ctx_bytes),
-            ctx_bytes.len() as c_size
+            ctx_bytes.len()
         );
     }
     return Blake3 { hasher: move h };
@@ -110,7 +110,7 @@ pub fn Blake3.update(self: &mut Self, bytes: Slice<u8>) {
         sys::blake3_hasher_update(
             &raw mut self.hasher,
             (&raw bytes[0]).cast<void>(),
-            bytes.len() as c_size
+            bytes.len()
         );
     }
 }
@@ -138,11 +138,7 @@ pub fn Blake3.finish_xof(self: &Self, out: SliceMut<u8>) {
         return;
     }
     unsafe {
-        sys::blake3_hasher_finalize(
-            &raw self.hasher,
-            &raw mut out[0],
-            out.len() as c_size
-        );
+        sys::blake3_hasher_finalize(&raw self.hasher, &raw mut out[0], out.len());
     }
 }
 
@@ -156,7 +152,7 @@ pub fn Blake3.finish_xof_seek(self: &Self, seek: u64, out: SliceMut<u8>) {
             &raw self.hasher,
             seek,
             &raw mut out[0],
-            out.len() as c_size
+            out.len()
         );
     }
 }

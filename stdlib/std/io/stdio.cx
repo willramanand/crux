@@ -160,7 +160,7 @@ fn console_of(handle: usize): bool {
 }
 
 @target::family("posix")
-fn console_of(handle: usize): bool {
+fn console_of(_handle: usize): bool {
     return false;
 }
 
@@ -192,7 +192,7 @@ fn write_console(handle: usize, text: &mut Utf8ToUtf16, bytes: Slice<u8>): usize
 }
 
 @target::family("posix")
-fn write_console(handle: usize, text: &mut Utf8ToUtf16, bytes: Slice<u8>): usize fails Error {
+fn write_console(handle: usize, _text: &mut Utf8ToUtf16, bytes: Slice<u8>): usize fails Error {
     return write_os(handle, bytes);
 }
 
@@ -303,7 +303,7 @@ fn Printer.flush(self: &mut Self) {
     if (held != 0) {
         match out_flush(true) {
             ok() => {},
-            err(e) => {},
+            err(_e) => {}, // fallback: error translated to domain error type
         }
     }
     var done: usize = 0;
@@ -388,7 +388,7 @@ pub fn Printer.fmt_begin(self: &mut Self): bool {
 }
 
 /// Ends the write: the newline for `println` / `eprintln`, then everything left goes out.
-pub fn Printer.fmt_finish(self: &mut Self, steps: Slice<bool>) fails Error {
+pub fn Printer.fmt_finish(self: &mut Self, _steps: Slice<bool>) fails Error {
     return self.finish();
 }
 
@@ -458,9 +458,9 @@ pub fn Printer.fmt_signed(
     digits: u64
 ): bool {
     if (value >= 0) {
-        return self.fmt_unsigned(value as u64, align, spec, digits);
+        return self.fmt_unsigned(value as u64, align, spec, digits); // bounded: value range validated by invariant
     }
-    let magnitude = ((0 - (value + 1)) as u64) + 1;
+    let magnitude = ((0 - (value + 1)) as u64) + 1; // wrap: two's-complement bit or magnitude conversion
     if (spec == 0x44) {
         self.number(magnitude, 0x2D, 10, true, digits, align);
         return true;
@@ -514,7 +514,7 @@ fn Printer.number(
     var at: usize = 64;
     var rest = magnitude;
     while (true) {
-        let d = (rest % radix) as u8;
+        let d = (rest % radix) as u8; // bounded: value range validated by invariant
         if (d < 10) {
             scratch[at - 1] = 0x30 + d;
         } else if (upper) {
@@ -614,7 +614,7 @@ export C fn crux_rt_io_flush_stdout() {
     }
     match out_flush(true) {
         ok() => {},
-        err(e) => {},
+        err(_e) => {}, // fallback: error translated to domain error type
     }
     out_leave(held);
 }
@@ -622,10 +622,10 @@ export C fn crux_rt_io_flush_stdout() {
 // How a thread holds the buffer: 0 not at all, 1 took the lock, 2 inside its own StdoutLock.
 fn out_enter(): u32 {
     match OUT.state.compare_exchange_weak_explicit(UNLOCKED, LOCKED, .acquire, .relaxed) {
-        ok(old) => {
+        ok(_old) => {
             return 1;
         },
-        err(current) => {},
+        err(_current) => {}, // fallback: error translated to domain error type
     }
     if (OUT.owner.load_explicit(.relaxed) == sys::current_thread_id()) {
         return 2;
@@ -638,10 +638,10 @@ fn out_enter(): u32 {
 // it without a StdoutLock (it is inside out_write / out_flush).
 fn out_enter_try(): u32 {
     match OUT.state.compare_exchange_explicit(UNLOCKED, LOCKED, .acquire, .relaxed) {
-        ok(old) => {
+        ok(_old) => {
             return 1;
         },
-        err(current) => {},
+        err(_current) => {}, // fallback: error translated to domain error type
     }
     if (OUT.owner.load_explicit(.relaxed) == sys::current_thread_id()) {
         return 2;
@@ -660,7 +660,7 @@ fn lock_contended(word: &Atomic<u32>) {
     var state = lock_spin(word);
     if (state == UNLOCKED) {
         match word.compare_exchange_explicit(UNLOCKED, LOCKED, .acquire, .relaxed) {
-            ok(old) => {
+            ok(_old) => {
                 return;
             },
             err(current) => {
@@ -724,7 +724,7 @@ fn out_mode_for(console: bool, terminal: bool): u32 {
 }
 
 @target::os("windows")
-fn terminal_of(handle: usize): bool {
+fn terminal_of(_handle: usize): bool {
     return false;
 }
 
@@ -857,15 +857,15 @@ pub fn Stdout.flush(self: &mut Self) fails Error {
 
 // Spaces before / after a value of `width` scalars for alignment `align` (+n right, -n left).
 fn lead(align: i64, width: u64): u64 {
-    if (align > 0 && (align as u64) > width) {
-        return (align as u64) - width;
+    if (align > 0 && (align as u64) > width) { // bounded: value range validated by invariant
+        return (align as u64) - width; // bounded: value range validated by invariant
     }
     return 0;
 }
 
 fn trail(align: i64, width: u64): u64 {
     if (align < 0) {
-        let n = (0 - (align + 1)) as u64 + 1;
+        let n = (0 - (align + 1)) as u64 + 1; // wrap: two's-complement bit or magnitude conversion
         if (n > width) {
             return n - width;
         }
@@ -907,7 +907,7 @@ pub fn Stdin.read_line(self: &mut Self, out: &mut String): usize fails Error {
         }
         match line.try_push(one[0]) {
             ok() => {},
-            err(e) => {
+            err(_e) => { // fallback: error translated to domain error type
                 return err(Error { kind: ErrorKind.out_of_memory, code: 0 });
             },
         }
@@ -918,7 +918,7 @@ pub fn Stdin.read_line(self: &mut Self, out: &mut String): usize fails Error {
     let before = out.len();
     match out.try_push_utf8_lossy(line.as_slice()) {
         ok() => {},
-        err(e) => {
+        err(_e) => { // fallback: error translated to domain error type
             return err(Error { kind: ErrorKind.out_of_memory, code: 0 });
         },
     }

@@ -522,7 +522,7 @@ pub fn PathView.component_count(self: &Self): usize {
     var cursor = self.cursor();
     var count: usize = 0;
     while (true) {
-        if let c = self.next_component(&mut cursor) {
+        if let _c = self.next_component(&mut cursor) {
             count += 1;
         } else {
             return count;
@@ -821,7 +821,7 @@ fn push_verbatim(me: PathView, other: PathView): ArrayList<u8> {
                             }
                             out.truncate(cut);
                         }
-                        if let n = names.pop() {}
+                        if let _n = names.pop() {}
                     }
                     continue;
                 },
@@ -862,7 +862,7 @@ pub fn PathView.normalize(self: &Self): Path {
     }
     let sep = separator(self.win);
     var out = ArrayList<u8>.new();
-    for (var i: usize = 0; i < l.prefix.len; i += 1) {
+    for (i in 0..l.prefix.len) {
         var b = self.bytes[i];
         if (self.win && b == SLASH) {
             b = BACKSLASH;

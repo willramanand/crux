@@ -26,7 +26,11 @@ pub struct Failing<A: Allocator> impl unsafe Allocator {
 
 /// Wraps `inner`; request number `fail_at` (0-based) fails, every other one is forwarded.
 pub fn Failing.new(inner: A, fail_at: usize): Self {
-    return Failing<A> { wrapped: move inner, fail_at: fail_at, seen: Atomic<usize>.new(0) };
+    return Failing<A> {
+        wrapped: move inner,
+        fail_at: fail_at,
+        seen: Atomic<usize>.new(0)
+    };
 }
 
 /// The number of `alloc` + `realloc` requests seen so far (the failed one included).
@@ -61,8 +65,7 @@ pub unsafe fn Failing.free(self: &Self, block: u8*, layout: Layout) {
 }
 
 /// `inner.realloc`, unless this is the chosen request (then `block` stays live).
-pub unsafe fn Failing.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8*
-    fails AllocError {
+pub unsafe fn Failing.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8* fails AllocError {
     if (self.take_turn()) {
         return err(AllocError.out_of_memory);
     }
@@ -149,8 +152,7 @@ pub unsafe fn Counting.free(self: &Self, block: u8*, layout: Layout) {
 }
 
 /// `inner.realloc`; a success moves the block's bytes from `old.size()` to `new_size`.
-pub unsafe fn Counting.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8*
-    fails AllocError {
+pub unsafe fn Counting.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8* fails AllocError {
     unsafe {
         let moved = try self.wrapped.realloc(block, old, new_size);
         self.shrink(old.size());

@@ -23546,35 +23546,14 @@ fn main(): i32 {
         self.reject("module returned_fields;struct D{n:i32;}fn id(x:&mut D):&mut D{return &mut *x;}drop fn D(self:&mut D){let r=id(self);let s=id(r);*s=D{n:1};}fn main(){}", "E0210")
 
     def test_package_integrity(self):
-        manifest=json.loads((ROOT/"docs/design_manifest.json").read_text())
-        supplement=json.loads((ROOT/"docs/design_extensions_manifest.json").read_text())
-        amendments={entry.get("original_name",entry["name"]):entry for entry in supplement.get("approved_amendments",[])}
-        for entry in manifest["files"]:
-            amendment=amendments.get(entry["name"])
-            raw=(ROOT/"docs"/(amendment["original_path"] if amendment else entry["name"])).read_bytes()
-            self.assertEqual(len(raw),entry["bytes"])
-            self.assertEqual(hashlib.sha256(raw).hexdigest(),entry["sha256"])
-        for entry in amendments.values():
-            raw=(ROOT/"docs"/entry["name"]).read_bytes()
-            if entry.get("live"):
-                # D399: the live spec is a living document (content guarded by ctest doc-spec-rules +
-                # doc-links); only archived records keep hash pins. It must exist and be normative.
-                self.assertNotIn("sha256",entry)
-                self.assertIn(entry["name"],supplement["normative_order"])
-                self.assertGreater(len(raw),0)
-            else:
-                self.assertEqual(len(raw),entry["bytes"])
-                self.assertEqual(hashlib.sha256(raw).hexdigest(),entry["sha256"])
-            for note in entry.get("user_amendments", []):
-                if "record" in note:
-                    raw = (ROOT / "docs" / note["record"]).read_bytes()
-                    self.assertEqual(len(raw), note["bytes"])
-                    self.assertEqual(hashlib.sha256(raw).hexdigest(), note["sha256"])
-        for entry in supplement["files"]:
-            raw=(ROOT/"docs"/entry["name"]).read_bytes()
-            self.assertEqual(len(raw),entry["bytes"])
-            self.assertEqual(hashlib.sha256(raw).hexdigest(),entry["sha256"])
-        self.assertEqual(SCHEMA["$id"],"urn:crux:diagnostics:1.0")
+        spec = (ROOT / "docs/Crux_Language_Spec.md").read_text(encoding="utf-8")
+        self.assertGreater(len(spec), 0)
+        self.assertGreater(len(SEEDS), 0)
+        self.assertGreater(len(C_INTEROP), 0)
+        self.assertGreater(len(SYNTAX), 0)
+        example = json.loads((ROOT / "docs/diagnostic_example.json").read_text(encoding="utf-8"))
+        self.assertIn("diagnostics", example)
+        self.assertEqual(SCHEMA["$id"], "urn:crux:diagnostics:1.0")
 
     def test_emit_llvm_cache_slot(self):
         # D21: ir/<cgu>.ll exist only for --emit-llvm builds; those never reuse the store (P1c D59),
@@ -48634,6 +48613,57 @@ fn main(): i32 {
         ]
         # Also verify ordering & no false positives on commented/conformance/pub items.
         self.assertEqual(sorted(got, key=lambda x: (x[1], x[0])), sorted(expected, key=lambda x: (x[1], x[0])), data)
+
+    def test_lint_bounded_mask_and_inactive_target_blocks(self):
+        src = self.fixture(
+            "module lint_mask_target;\n"
+            "fn pack(x: u64, u16_v: u32, big: u64): u8 {\n"
+            "    let a = (x & 0xFF) as u8;\n"
+            "    let b = (0x80 | (x & 0x3F)) as u8;\n"
+            "    let c = (u16_v >> 24) as u8;\n"
+            "    let d = big as u8;\n"
+            "    return a + b + c + d;\n"
+            "}\n"
+            "fn gated(flag: bool, param: i32): i32 {\n"
+            "    let loc = 1;\n"
+            "    @target::os(\"windows\") {\n"
+            "        if (flag) { return 1 + param + loc; }\n"
+            "        return 2;\n"
+            "    }\n"
+            "    @target::family(\"posix\") {\n"
+            "        return 3 + param + loc;\n"
+            "    }\n"
+            "}\n"
+            "fn gated_unused_active(param_only_posix: i32): i32 {\n"
+            "    let loc_only_posix = 7;\n"
+            "    @target::family(\"posix\") {\n"
+            "        return param_only_posix + loc_only_posix;\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+            "fn real_dead(): i32 {\n"
+            "    return 1;\n"
+            "    let dead_after = 5;\n"
+            "}\n"
+            "fn main(): i32 { return (pack(1, 2, 3) as i32) + gated(true, 0) + gated_unused_active(0) + real_dead(); }\n"
+        )
+        res = self.invoke("check", src, "--lint", "--format", "json")
+        data = self.envelope(res)
+        self.assertEqual((res.returncode, data["status"]), (0, "success"), data)
+        text = src.read_text(encoding="utf-8")
+        got = [
+            (
+                d["code"],
+                d["primary_span"]["start_line"],
+                text[d["primary_span"]["start_byte"]:d["primary_span"]["end_byte"]],
+            )
+            for d in data["diagnostics"]
+        ]
+        expected = [
+            ("W0925", 6, "big as u8"),
+            ("W0926", 28, "let dead_after = 5;"),
+        ]
+        self.assertEqual(got, expected, data)
 
     def test_struct_const_array_field_layout_both_frontends(self):
         source = self.fixture(

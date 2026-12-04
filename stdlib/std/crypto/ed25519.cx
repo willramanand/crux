@@ -14,9 +14,13 @@ const EMPTY_BYTE: u8 = 0;
 
 fn data_ptr(bytes: Slice<u8>): (const u8*)? {
     if (bytes.len() == 0) {
-        unsafe { return &raw EMPTY_BYTE; }
+        unsafe {
+            return &raw EMPTY_BYTE;
+        }
     }
-    unsafe { return &raw bytes[0]; }
+    unsafe {
+        return &raw bytes[0];
+    }
 }
 
 /// A 64-byte Ed25519 signature.
@@ -81,7 +85,7 @@ pub fn VerifyingKey.verify(self: &Self, message: Slice<u8>, signature: &Signatur
         sys::CRYPTO_library_init();
         ok_sig = sys::ED25519_verify(
             data_ptr(message),
-            message.len() as c_size,
+            message.len(),
             (&raw signature.bytes[0]).cast<c_uchar>(),
             (&raw self.bytes[0]).cast<c_uchar>()
         );
@@ -146,7 +150,7 @@ pub fn SigningKey.sign(self: &Self, message: Slice<u8>): Signature {
             sys::ED25519_sign(
                 (&raw mut sig[0]).cast<c_uchar>(),
                 data_ptr(message),
-                message.len() as c_size,
+                message.len(),
                 (&raw self.priv_key[0]).cast<c_uchar>()
             ) == 1,
             "ED25519_sign failed"

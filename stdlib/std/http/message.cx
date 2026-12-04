@@ -6,10 +6,10 @@ module std::http::message;
 
 import std::collection::ArrayList;
 import std::fs::File;
-import std::http::types::Header;
+
 import std::http::types::Headers;
 import std::http::types::HttpError;
-import std::http::types::HttpErrorKind;
+
 import std::http::types::Method;
 import std::http::types::QueryParam;
 import std::http::types::Status;
@@ -48,7 +48,7 @@ fn push_u64_dec(dst: &mut ArrayList<u8>, value: u64) {
         return;
     }
     while (v > 0) {
-        digits[count] = (48 + (v % 10)) as u8;
+        digits[count] = 48 + ((v % 10) as u8);
         v = v / 10;
         count += 1;
     }
@@ -357,7 +357,7 @@ pub fn Response.problem(code: u16, title: StringView, detail: StringView): Self 
         );
         match res {
             ok() => {},
-            err(_) => {
+            err(_) => { // non-fatal: caller handles fallback state directly
                 ok_json = false;
             },
         }
@@ -368,7 +368,7 @@ pub fn Response.problem(code: u16, title: StringView, detail: StringView): Self 
             ok(s) => {
                 json_str = move s;
             },
-            err(_) => {},
+            err(_) => {}, // non-fatal: caller handles fallback state directly
         }
     }
     return Response.problem_json(code, move json_str);
@@ -381,7 +381,7 @@ fn write_simple_problem(w: &mut Writer, code: u16, title: StringView, detail: St
     try w.key_view("title");
     try w.string_view(title);
     try w.key_view("status");
-    try w.int(code as i64);
+    try w.int(code);
     if (detail.byte_len() > 0) {
         try w.key_view("detail");
         try w.string_view(detail);
@@ -475,7 +475,7 @@ pub fn Response.write_to<ref W: io::Write>(
 ) fails IoError {
     var head = ArrayList<u8>.new();
     append_bytes(&mut head, "HTTP/1.1 ".bytes());
-    push_u64_dec(&mut head, self.status.code as u64);
+    push_u64_dec(&mut head, self.status.code);
     head.push(32);
     append_bytes(&mut head, self.status.reason().bytes());
     append_bytes(&mut head, "\r\n".bytes());

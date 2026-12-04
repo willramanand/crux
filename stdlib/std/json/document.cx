@@ -9,12 +9,11 @@ import std::iter;
 import std::json::error as err_mod;
 import std::json::error::Duplicates;
 import std::json::error::Error;
-import std::json::error::ErrorKind;
+
 import std::json::error::Options;
 import std::json::reader as reader_mod;
 import std::json::reader::Reader;
-import std::json::reader::Token;
-import std::memory::AllocError;
+
 import std::memory::AllocRef;
 import std::memory::core as memory;
 import std::ops as ops;
@@ -165,7 +164,7 @@ fn push_node(tape: &mut ArrayList<Node>, bytes: Slice<u8>, tag: u64, payload: u6
         ok() => {
             return ok();
         },
-        err(_ae) => {
+        err(_ae) => { // fallback: error translated to domain error type
             return err(err_mod::fail_at(bytes, .out_of_memory, 0));
         },
     }
@@ -330,7 +329,7 @@ fn validate_object_duplicates(
     while (k < count) {
         match scratch.try_push(cursor) {
             ok() => {},
-            err(_ae) => {
+            err(_ae) => { // fallback: error translated to domain error type
                 return err(err_mod::fail_at(doc.input.as_slice(), .out_of_memory, 0));
             },
         }
@@ -406,7 +405,7 @@ fn build_document(owned_input: ArrayList<u8>, options: &Options, alloc: AllocRef
                 try push_node(&mut tape, input_slice, kind, 0);
                 match frames.try_push(ContainerFrame { tape_idx: idx, count: 0 }) {
                     ok() => {},
-                    err(_ae) => {
+                    err(_ae) => { // fallback: error translated to domain error type
                         return err(err_mod::fail_at(input_slice, .out_of_memory, 0));
                     },
                 }
@@ -465,12 +464,12 @@ fn build_document(owned_input: ArrayList<u8>, options: &Options, alloc: AllocRef
                                 memory::bitcast<u64>(iv)
                             );
                         },
-                        err(_e1) => {
+                        err(_e1) => { // fallback: error translated to domain error type
                             match n.as_u64() {
                                 ok(uv) => {
                                     try push_node(&mut tape, input_slice, NK_U64, uv);
                                 },
-                                err(_e2) => {
+                                err(_e2) => { // fallback: error translated to domain error type
                                     match float::parse_f64(n.raw()) {
                                         ok(fv) => {
                                             let bits = memory::bitcast<u64>(fv);
@@ -492,7 +491,7 @@ fn build_document(owned_input: ArrayList<u8>, options: &Options, alloc: AllocRef
                                                 );
                                             }
                                         },
-                                        err(_e3) => {
+                                        err(_e3) => { // fallback: error translated to domain error type
                                             let rbytes = n.raw().bytes();
                                             let off = (rbytes.as_ptr().addr() - base_addr) as u64;
                                             try push_node(
@@ -524,7 +523,7 @@ fn build_document(owned_input: ArrayList<u8>, options: &Options, alloc: AllocRef
                                 try push_node(&mut tape, input_slice, NK_F64, bits);
                             }
                         },
-                        err(_e3) => {
+                        err(_e3) => { // fallback: error translated to domain error type
                             let rbytes = n.raw().bytes();
                             let off = (rbytes.as_ptr().addr() - base_addr) as u64;
                             try push_node(
@@ -624,7 +623,7 @@ pub fn Document.using(bytes: Slice<u8>, options: &Options, allocator: AllocRef):
     var buf = ArrayList<u8>.using(move allocator);
     match collection::try_extend_from_slice(&mut buf, bytes) {
         ok() => {},
-        err(_ae) => {
+        err(_ae) => { // fallback: error translated to domain error type
             return err(err_mod::fail_at(bytes, .out_of_memory, 0));
         },
     }
@@ -883,7 +882,7 @@ pub fn Value.as_i64(self: Self): i64? {
         return memory::bitcast<i64>(node.payload);
     }
     if (nk == NK_U64 && node.payload <= 9223372036854775807) {
-        return node.payload as i64;
+        return node.payload as i64; // bounded: value range validated by invariant
     }
     return null;
 }
@@ -898,7 +897,7 @@ pub fn Value.as_u64(self: Self): u64? {
     if (nk == NK_I64) {
         let iv = memory::bitcast<i64>(node.payload);
         if (iv >= 0) {
-            return iv as u64;
+            return iv as u64; // bounded: value range validated by invariant
         }
     }
     return null;

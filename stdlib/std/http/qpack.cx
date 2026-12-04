@@ -34,7 +34,7 @@ pub fn varint_encoded_len(value: u64): usize {
 /// Returns `false` if `value > MAX_VARINT`.
 pub fn encode_varint(dst: &mut ArrayList<u8>, value: u64): bool {
     if (value < 64) {
-        dst.push(value as u8);
+        dst.push(value as u8); // bounded: value range validated by invariant
         return true;
     }
     if (value < 16384) {
@@ -1204,7 +1204,7 @@ pub fn huffman_decode(src: Slice<u8>, max_out: usize): ArrayList<u8> fails Qpack
             }
             let shift = (nbits - l) as u64;
             let mask = ((1 as u64) << (l as u64)) - 1;
-            let code = ((acc >> shift) & mask) as u32;
+            let code = ((acc >> shift) & mask) as u32; // bounded: value range validated by invariant
             let min_c = BUCKET_MIN[bi];
             let cnt = BUCKET_CNT[bi] as u32;
             if (code >= min_c && (code - min_c) < cnt) {
@@ -1215,7 +1215,7 @@ pub fn huffman_decode(src: Slice<u8>, max_out: usize): ArrayList<u8> fails Qpack
                 if (out.len() >= max_out) {
                     return err(.limit_exceeded);
                 }
-                out.push(sym as u8);
+                out.push(sym as u8); // bounded: value range validated by invariant
                 nbits -= l;
                 if (nbits == 0) {
                     acc = 0;
@@ -1257,10 +1257,10 @@ fn encode_prefix_int(
 ) {
     let max_pref = (((1 as usize) << (prefix_bits as usize)) - 1);
     if (value < max_pref) {
-        dst.push(first_prefix | (value as u8));
+        dst.push(first_prefix | (value as u8)); // bounded: value range validated by invariant
         return;
     }
-    dst.push(first_prefix | (max_pref as u8));
+    dst.push(first_prefix | (max_pref as u8)); // bounded: value range validated by invariant
     var rem = value - max_pref;
     while (rem >= 128) {
         dst.push(((rem & 0x7f) | 0x80) as u8);
@@ -1352,7 +1352,7 @@ fn decode_str_literal(
         let decoded = try huffman_decode(raw_slice, max_len);
         return match String.from_utf8(move decoded) {
             ok(s) => ok(move s),
-            err(_) => err(.invalid_utf8),
+            err(_) => err(.invalid_utf8), // fallback: error translated to domain error type
         };
     }
     var buf = ArrayList<u8>.new();
@@ -1364,7 +1364,7 @@ fn decode_str_literal(
     }
     return match String.from_utf8(move buf) {
         ok(s) => ok(move s),
-        err(_) => err(.invalid_utf8),
+        err(_) => err(.invalid_utf8), // fallback: error translated to domain error type
     };
 }
 

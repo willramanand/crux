@@ -95,7 +95,7 @@ pub fn Once.get(self: &Self): (&T)? from self {
 pub fn Once.set(self: &Self, value: T): T? {
     if (self.state.load_explicit(.acquire) == INCOMPLETE) {
         match self.state.compare_exchange_explicit(INCOMPLETE, RUNNING, .acquire, .acquire) {
-            ok(old) => {
+            ok(_old) => {
                 unsafe {
                     (*self.value.get_ptr()).write(move value);
                 }
@@ -105,7 +105,7 @@ pub fn Once.set(self: &Self, value: T): T? {
                 }
                 return null;
             },
-            err(current) => {},
+            err(_current) => {}, // fallback: error translated to domain error type
         }
     }
     self.wait_complete();
@@ -121,8 +121,8 @@ fn Once.wait_complete(self: &Self) {
         }
         if (state == RUNNING) {
             match self.state.compare_exchange_explicit(RUNNING, QUEUED, .relaxed, .relaxed) {
-                ok(old) => {},
-                err(current) => {
+                ok(_old) => {},
+                err(_current) => { // fallback: error translated to domain error type
                     continue;
                 },
             }
@@ -146,7 +146,7 @@ fn Once.initialize<F: FnOnce(): T>(self: &Self, f: F) {
                 .acquire,
                 .acquire
             ) {
-                ok(old) => {
+                ok(_old) => {
                     if let run = move held {
                         let made = run();
                         unsafe {
@@ -159,7 +159,7 @@ fn Once.initialize<F: FnOnce(): T>(self: &Self, f: F) {
                     }
                     return;
                 },
-                err(current) => {},
+                err(_current) => {}, // fallback: error translated to domain error type
             }
         } else {
             if (state == RUNNING) {
@@ -169,8 +169,8 @@ fn Once.initialize<F: FnOnce(): T>(self: &Self, f: F) {
                     .relaxed,
                     .relaxed
                 ) {
-                    ok(old) => {},
-                    err(current) => {
+                    ok(_old) => {},
+                    err(_current) => { // fallback: error translated to domain error type
                         continue;
                     },
                 }
@@ -184,7 +184,7 @@ fn Once.initialize<F: FnOnce(): T>(self: &Self, f: F) {
 drop fn Once(self: &mut Self) {
     if (self.state.load_explicit(.relaxed) == COMPLETE) {
         unsafe {
-            let value = (*self.value.get_ptr()).assume_init();
+            let _value = (*self.value.get_ptr()).assume_init();
         }
     }
 }

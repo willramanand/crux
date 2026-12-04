@@ -11,7 +11,7 @@ import std::http::message::Request;
 import std::http::message::Response;
 import std::http::router::App;
 import std::http::router::ConfigError;
-import std::http::router::ConfigErrorKind;
+
 import std::http::router::PipelineOutcome;
 import std::http::router::RequestContext;
 import std::http::router::RouteMeta;
@@ -435,7 +435,7 @@ fn set_i64(dst: &mut i64, src_kind: StringView, wire: StringView, text: StringVi
             *dst = v;
             return null;
         },
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return bad_binding_response(src_kind, wire, "must be a valid 64-bit integer");
         },
     }
@@ -452,7 +452,7 @@ fn set_opt_i64(
             *dst = v;
             return null;
         },
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return bad_binding_response(src_kind, wire, "must be a valid 64-bit integer");
         },
     }
@@ -464,7 +464,7 @@ fn set_i32(dst: &mut i32, src_kind: StringView, wire: StringView, text: StringVi
             *dst = v;
             return null;
         },
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return bad_binding_response(src_kind, wire, "must be a valid 32-bit integer");
         },
     }
@@ -481,7 +481,7 @@ fn set_opt_i32(
             *dst = v;
             return null;
         },
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return bad_binding_response(src_kind, wire, "must be a valid 32-bit integer");
         },
     }
@@ -493,7 +493,7 @@ fn set_u64(dst: &mut u64, src_kind: StringView, wire: StringView, text: StringVi
             *dst = v;
             return null;
         },
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return bad_binding_response(
                 src_kind,
                 wire,
@@ -509,7 +509,7 @@ fn set_u32(dst: &mut u32, src_kind: StringView, wire: StringView, text: StringVi
             *dst = v;
             return null;
         },
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return bad_binding_response(
                 src_kind,
                 wire,

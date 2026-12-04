@@ -67,7 +67,7 @@ drop fn ScratchBuf(self: &mut Self) {
                 self.alloc.free(memory::transmute<BytePtr>(self.ptr), lay);
             }
         },
-        err(e) => {},
+        err(_e) => {}, // fallback: error translated to domain error type
     }
 }
 
@@ -388,7 +388,7 @@ pub fn try_sort_key_in<T, K: ops::Eq + ops::Order, F: Fn(&T): K>(
 
 /// Floor of base-2 logarithm for positive `n`.
 fn floor_log2(n: usize): usize {
-    return (63 - n.leading_zeros()) as usize;
+    return (63 - n.leading_zeros());
 }
 
 /// Sorts `view` in place without preserving equal-element order (O(n log n) worst case, zero

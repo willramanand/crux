@@ -177,7 +177,15 @@ pub c enum nghttp2_data_flag: c_uint {
 }
 
 /// Binding of the C type `nghttp2_data_source_read_callback2`.
-pub type nghttp2_data_source_read_callback2 = extern C fn(nghttp2_session*?, i32, u8*?, c_size, u32*?, nghttp2_data_source*?, void*?): nghttp2_ssize;
+pub type nghttp2_data_source_read_callback2 = extern C fn(
+    nghttp2_session*?,
+    i32,
+    u8*?,
+    c_size,
+    u32*?,
+    nghttp2_data_source*?,
+    void*?
+): nghttp2_ssize;
 
 /// Binding of the C type `nghttp2_data_provider2`.
 pub c struct nghttp2_data_provider2 {
@@ -348,19 +356,43 @@ pub c union nghttp2_frame {
 }
 
 /// Binding of the C type `nghttp2_on_frame_recv_callback`.
-pub type nghttp2_on_frame_recv_callback = extern C fn(nghttp2_session*?, (const nghttp2_frame*)?, void*?): c_int;
+pub type nghttp2_on_frame_recv_callback = extern C fn(
+    nghttp2_session*?,
+    (const nghttp2_frame*)?,
+    void*?
+): c_int;
 
 /// Binding of the C type `nghttp2_on_data_chunk_recv_callback`.
-pub type nghttp2_on_data_chunk_recv_callback = extern C fn(nghttp2_session*?, u8, i32, (const u8*)?, c_size, void*?): c_int;
+pub type nghttp2_on_data_chunk_recv_callback = extern C fn(
+    nghttp2_session*?,
+    u8,
+    i32,
+    (const u8*)?,
+    c_size,
+    void*?
+): c_int;
 
 /// Binding of the C type `nghttp2_on_stream_close_callback`.
 pub type nghttp2_on_stream_close_callback = extern C fn(nghttp2_session*?, i32, u32, void*?): c_int;
 
 /// Binding of the C type `nghttp2_on_begin_headers_callback`.
-pub type nghttp2_on_begin_headers_callback = extern C fn(nghttp2_session*?, (const nghttp2_frame*)?, void*?): c_int;
+pub type nghttp2_on_begin_headers_callback = extern C fn(
+    nghttp2_session*?,
+    (const nghttp2_frame*)?,
+    void*?
+): c_int;
 
 /// Binding of the C type `nghttp2_on_header_callback`.
-pub type nghttp2_on_header_callback = extern C fn(nghttp2_session*?, (const nghttp2_frame*)?, (const u8*)?, c_size, (const u8*)?, c_size, u8, void*?): c_int;
+pub type nghttp2_on_header_callback = extern C fn(
+    nghttp2_session*?,
+    (const nghttp2_frame*)?,
+    (const u8*)?,
+    c_size,
+    (const u8*)?,
+    c_size,
+    u8,
+    void*?
+): c_int;
 
 /// Binding of the C type `nghttp2_session_callbacks`.
 pub c opaque nghttp2_session_callbacks;
@@ -375,23 +407,38 @@ pub extern C fn nghttp2_session_callbacks_del(callbacks: nghttp2_session_callbac
 
 /// Binding of the C function `nghttp2_session_callbacks_set_on_frame_recv_callback`.
 @link::name("crux_nghttp2_1_66_nghttp2_session_callbacks_set_on_frame_recv_callback")
-pub extern C fn nghttp2_session_callbacks_set_on_frame_recv_callback(cbs: nghttp2_session_callbacks*?, on_frame_recv_callback: nghttp2_on_frame_recv_callback?);
+pub extern C fn nghttp2_session_callbacks_set_on_frame_recv_callback(
+    cbs: nghttp2_session_callbacks*?,
+    on_frame_recv_callback: nghttp2_on_frame_recv_callback?
+);
 
 /// Binding of the C function `nghttp2_session_callbacks_set_on_data_chunk_recv_callback`.
 @link::name("crux_nghttp2_1_66_nghttp2_session_callbacks_set_on_data_chunk_recv_callback")
-pub extern C fn nghttp2_session_callbacks_set_on_data_chunk_recv_callback(cbs: nghttp2_session_callbacks*?, on_data_chunk_recv_callback: nghttp2_on_data_chunk_recv_callback?);
+pub extern C fn nghttp2_session_callbacks_set_on_data_chunk_recv_callback(
+    cbs: nghttp2_session_callbacks*?,
+    on_data_chunk_recv_callback: nghttp2_on_data_chunk_recv_callback?
+);
 
 /// Binding of the C function `nghttp2_session_callbacks_set_on_stream_close_callback`.
 @link::name("crux_nghttp2_1_66_nghttp2_session_callbacks_set_on_stream_close_callback")
-pub extern C fn nghttp2_session_callbacks_set_on_stream_close_callback(cbs: nghttp2_session_callbacks*?, on_stream_close_callback: nghttp2_on_stream_close_callback?);
+pub extern C fn nghttp2_session_callbacks_set_on_stream_close_callback(
+    cbs: nghttp2_session_callbacks*?,
+    on_stream_close_callback: nghttp2_on_stream_close_callback?
+);
 
 /// Binding of the C function `nghttp2_session_callbacks_set_on_begin_headers_callback`.
 @link::name("crux_nghttp2_1_66_nghttp2_session_callbacks_set_on_begin_headers_callback")
-pub extern C fn nghttp2_session_callbacks_set_on_begin_headers_callback(cbs: nghttp2_session_callbacks*?, on_begin_headers_callback: nghttp2_on_begin_headers_callback?);
+pub extern C fn nghttp2_session_callbacks_set_on_begin_headers_callback(
+    cbs: nghttp2_session_callbacks*?,
+    on_begin_headers_callback: nghttp2_on_begin_headers_callback?
+);
 
 /// Binding of the C function `nghttp2_session_callbacks_set_on_header_callback`.
 @link::name("crux_nghttp2_1_66_nghttp2_session_callbacks_set_on_header_callback")
-pub extern C fn nghttp2_session_callbacks_set_on_header_callback(cbs: nghttp2_session_callbacks*?, on_header_callback: nghttp2_on_header_callback?);
+pub extern C fn nghttp2_session_callbacks_set_on_header_callback(
+    cbs: nghttp2_session_callbacks*?,
+    on_header_callback: nghttp2_on_header_callback?
+);
 
 /// Binding of the C type `nghttp2_option`.
 pub c opaque nghttp2_option;
@@ -410,15 +457,28 @@ pub extern C fn nghttp2_option_set_no_http_messaging(option: nghttp2_option*?, v
 
 /// Binding of the C function `nghttp2_session_client_new`.
 @link::name("crux_nghttp2_1_66_nghttp2_session_client_new")
-pub extern C fn nghttp2_session_client_new(session_ptr: nghttp2_session**?, callbacks: (const nghttp2_session_callbacks*)?, user_data: void*?): c_int;
+pub extern C fn nghttp2_session_client_new(
+    session_ptr: nghttp2_session**?,
+    callbacks: (const nghttp2_session_callbacks*)?,
+    user_data: void*?
+): c_int;
 
 /// Binding of the C function `nghttp2_session_server_new`.
 @link::name("crux_nghttp2_1_66_nghttp2_session_server_new")
-pub extern C fn nghttp2_session_server_new(session_ptr: nghttp2_session**?, callbacks: (const nghttp2_session_callbacks*)?, user_data: void*?): c_int;
+pub extern C fn nghttp2_session_server_new(
+    session_ptr: nghttp2_session**?,
+    callbacks: (const nghttp2_session_callbacks*)?,
+    user_data: void*?
+): c_int;
 
 /// Binding of the C function `nghttp2_session_server_new2`.
 @link::name("crux_nghttp2_1_66_nghttp2_session_server_new2")
-pub extern C fn nghttp2_session_server_new2(session_ptr: nghttp2_session**?, callbacks: (const nghttp2_session_callbacks*)?, user_data: void*?, option: (const nghttp2_option*)?): c_int;
+pub extern C fn nghttp2_session_server_new2(
+    session_ptr: nghttp2_session**?,
+    callbacks: (const nghttp2_session_callbacks*)?,
+    user_data: void*?,
+    option: (const nghttp2_option*)?
+): c_int;
 
 /// Binding of the C function `nghttp2_session_del`.
 @link::name("crux_nghttp2_1_66_nghttp2_session_del")
@@ -426,11 +486,18 @@ pub extern C fn nghttp2_session_del(session: nghttp2_session*?);
 
 /// Binding of the C function `nghttp2_session_mem_send2`.
 @link::name("crux_nghttp2_1_66_nghttp2_session_mem_send2")
-pub extern C fn nghttp2_session_mem_send2(session: nghttp2_session*?, data_ptr: (const u8*)*?): nghttp2_ssize;
+pub extern C fn nghttp2_session_mem_send2(
+    session: nghttp2_session*?,
+    data_ptr: (const u8*)*?
+): nghttp2_ssize;
 
 /// Binding of the C function `nghttp2_session_mem_recv2`.
 @link::name("crux_nghttp2_1_66_nghttp2_session_mem_recv2")
-pub extern C fn nghttp2_session_mem_recv2(session: nghttp2_session*?, in: (const u8*)?, inlen: c_size): nghttp2_ssize;
+pub extern C fn nghttp2_session_mem_recv2(
+    session: nghttp2_session*?,
+    in: (const u8*)?,
+    inlen: c_size
+): nghttp2_ssize;
 
 /// Binding of the C function `nghttp2_session_want_read`.
 @link::name("crux_nghttp2_1_66_nghttp2_session_want_read")
@@ -450,23 +517,53 @@ pub extern C fn nghttp2_strerror(lib_error_code: c_int): (const c_char*)?;
 
 /// Binding of the C function `nghttp2_submit_request2`.
 @link::name("crux_nghttp2_1_66_nghttp2_submit_request2")
-pub extern C fn nghttp2_submit_request2(session: nghttp2_session*?, pri_spec: (const nghttp2_priority_spec*)?, nva: (const nghttp2_nv*)?, nvlen: c_size, data_prd: (const nghttp2_data_provider2*)?, stream_user_data: void*?): i32;
+pub extern C fn nghttp2_submit_request2(
+    session: nghttp2_session*?,
+    pri_spec: (const nghttp2_priority_spec*)?,
+    nva: (const nghttp2_nv*)?,
+    nvlen: c_size,
+    data_prd: (const nghttp2_data_provider2*)?,
+    stream_user_data: void*?
+): i32;
 
 /// Binding of the C function `nghttp2_submit_response2`.
 @link::name("crux_nghttp2_1_66_nghttp2_submit_response2")
-pub extern C fn nghttp2_submit_response2(session: nghttp2_session*?, stream_id: i32, nva: (const nghttp2_nv*)?, nvlen: c_size, data_prd: (const nghttp2_data_provider2*)?): c_int;
+pub extern C fn nghttp2_submit_response2(
+    session: nghttp2_session*?,
+    stream_id: i32,
+    nva: (const nghttp2_nv*)?,
+    nvlen: c_size,
+    data_prd: (const nghttp2_data_provider2*)?
+): c_int;
 
 /// Binding of the C function `nghttp2_submit_rst_stream`.
 @link::name("crux_nghttp2_1_66_nghttp2_submit_rst_stream")
-pub extern C fn nghttp2_submit_rst_stream(session: nghttp2_session*?, flags: u8, stream_id: i32, error_code: u32): c_int;
+pub extern C fn nghttp2_submit_rst_stream(
+    session: nghttp2_session*?,
+    flags: u8,
+    stream_id: i32,
+    error_code: u32
+): c_int;
 
 /// Binding of the C function `nghttp2_submit_settings`.
 @link::name("crux_nghttp2_1_66_nghttp2_submit_settings")
-pub extern C fn nghttp2_submit_settings(session: nghttp2_session*?, flags: u8, iv: (const nghttp2_settings_entry*)?, niv: c_size): c_int;
+pub extern C fn nghttp2_submit_settings(
+    session: nghttp2_session*?,
+    flags: u8,
+    iv: (const nghttp2_settings_entry*)?,
+    niv: c_size
+): c_int;
 
 /// Binding of the C function `nghttp2_submit_goaway`.
 @link::name("crux_nghttp2_1_66_nghttp2_submit_goaway")
-pub extern C fn nghttp2_submit_goaway(session: nghttp2_session*?, flags: u8, last_stream_id: i32, error_code: u32, opaque_data: (const u8*)?, opaque_data_len: c_size): c_int;
+pub extern C fn nghttp2_submit_goaway(
+    session: nghttp2_session*?,
+    flags: u8,
+    last_stream_id: i32,
+    error_code: u32,
+    opaque_data: (const u8*)?,
+    opaque_data_len: c_size
+): c_int;
 
 /// Binding of the C function `nghttp2_session_get_last_proc_stream_id`.
 @link::name("crux_nghttp2_1_66_nghttp2_session_get_last_proc_stream_id")

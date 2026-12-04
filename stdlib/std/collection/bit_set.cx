@@ -117,7 +117,7 @@ pub fn BitSet.try_grow(self: &mut Self, bits: usize) fails AllocError {
 pub fn BitSet.grow(self: &mut Self, bits: usize) {
     let grown = match self.try_grow(bits) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     assert(grown, "BitSet: allocation failed");
 }
@@ -149,7 +149,7 @@ pub fn BitSet.insert(self: &mut Self, bit: usize): bool {
         ok(was_new) => {
             return was_new;
         }
-        err(e) => {
+        err(_e) => { // non-fatal: fatal invariant abort handles failure directly
             assert(false, "BitSet: allocation failed");
             return false;
         }
@@ -204,7 +204,7 @@ pub fn BitSet.toggle(self: &mut Self, bit: usize): bool {
         ok(v) => {
             return v;
         }
-        err(e) => {
+        err(_e) => { // non-fatal: fatal invariant abort handles failure directly
             assert(false, "BitSet: allocation failed");
             return false;
         }
@@ -349,7 +349,7 @@ pub fn BitSet.try_union_with(self: &mut Self, other: &BitSet) fails AllocError {
 pub fn BitSet.union_with(self: &mut Self, other: &BitSet) {
     let done = match self.try_union_with(other) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     assert(done, "BitSet: allocation failed");
 }
@@ -407,7 +407,7 @@ pub fn BitSet.try_symmetric_difference_with(self: &mut Self, other: &BitSet) fai
 pub fn BitSet.symmetric_difference_with(self: &mut Self, other: &BitSet) {
     let done = match self.try_symmetric_difference_with(other) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     assert(done, "BitSet: allocation failed");
 }

@@ -59,9 +59,9 @@ pub fn extract(
             &raw mut produced,
             evp_md(algorithm),
             slice_u8_ptr(ikm),
-            ikm.len() as c_size,
+            ikm.len(),
             slice_u8_ptr(salt),
-            salt.len() as c_size
+            salt.len()
         ) != 1) {
             return err(Error.invalid_length);
         }
@@ -88,12 +88,12 @@ pub fn expand(
         sys::CRYPTO_library_init();
         if (sys::HKDF_expand(
             slice_mut_u8_ptr(out),
-            out.len() as c_size,
+            out.len(),
             evp_md(algorithm),
             slice_u8_ptr(prk),
-            prk.len() as c_size,
+            prk.len(),
             slice_u8_ptr(info),
-            info.len() as c_size
+            info.len()
         ) != 1) {
             return err(Error.invalid_length);
         }
@@ -121,14 +121,14 @@ pub fn derive(
         sys::CRYPTO_library_init();
         if (sys::HKDF(
             slice_mut_u8_ptr(out),
-            out.len() as c_size,
+            out.len(),
             evp_md(algorithm),
             slice_u8_ptr(ikm),
-            ikm.len() as c_size,
+            ikm.len(),
             slice_u8_ptr(salt),
-            salt.len() as c_size,
+            salt.len(),
             slice_u8_ptr(info),
-            info.len() as c_size
+            info.len()
         ) != 1) {
             return err(Error.invalid_length);
         }

@@ -107,7 +107,13 @@ pub extern C fn ZSTD_freeDCtx(dctx: ZSTD_DCtx*?): c_size;
 
 /// Binding of the C function `ZSTD_decompressDCtx`.
 @link::name("crux_zstd_1_5_ZSTD_decompressDCtx")
-pub extern C fn ZSTD_decompressDCtx(dctx: ZSTD_DCtx*?, dst: void*?, dstCapacity: c_size, src: (const void*)?, srcSize: c_size): c_size;
+pub extern C fn ZSTD_decompressDCtx(
+    dctx: ZSTD_DCtx*?,
+    dst: void*?,
+    dstCapacity: c_size,
+    src: (const void*)?,
+    srcSize: c_size
+): c_size;
 
 /// Binding of the C type `ZSTD_cParameter`.
 pub c enum ZSTD_cParameter: c_uint {
@@ -154,7 +160,11 @@ pub c enum ZSTD_cParameter: c_uint {
 
 /// Binding of the C function `ZSTD_CCtx_setParameter`.
 @link::name("crux_zstd_1_5_ZSTD_CCtx_setParameter")
-pub extern C fn ZSTD_CCtx_setParameter(cctx: ZSTD_CCtx*?, param: ZSTD_cParameter, value: c_int): c_size;
+pub extern C fn ZSTD_CCtx_setParameter(
+    cctx: ZSTD_CCtx*?,
+    param: ZSTD_cParameter,
+    value: c_int
+): c_size;
 
 /// Binding of the C type `ZSTD_ResetDirective`.
 pub c enum ZSTD_ResetDirective: c_uint {
@@ -169,7 +179,13 @@ pub extern C fn ZSTD_CCtx_reset(cctx: ZSTD_CCtx*?, reset: ZSTD_ResetDirective): 
 
 /// Binding of the C function `ZSTD_compress2`.
 @link::name("crux_zstd_1_5_ZSTD_compress2")
-pub extern C fn ZSTD_compress2(cctx: ZSTD_CCtx*?, dst: void*?, dstCapacity: c_size, src: (const void*)?, srcSize: c_size): c_size;
+pub extern C fn ZSTD_compress2(
+    cctx: ZSTD_CCtx*?,
+    dst: void*?,
+    dstCapacity: c_size,
+    src: (const void*)?,
+    srcSize: c_size
+): c_size;
 
 /// Binding of the C type `ZSTD_dParameter`.
 pub c enum ZSTD_dParameter: c_uint {
@@ -184,7 +200,11 @@ pub c enum ZSTD_dParameter: c_uint {
 
 /// Binding of the C function `ZSTD_DCtx_setParameter`.
 @link::name("crux_zstd_1_5_ZSTD_DCtx_setParameter")
-pub extern C fn ZSTD_DCtx_setParameter(dctx: ZSTD_DCtx*?, param: ZSTD_dParameter, value: c_int): c_size;
+pub extern C fn ZSTD_DCtx_setParameter(
+    dctx: ZSTD_DCtx*?,
+    param: ZSTD_dParameter,
+    value: c_int
+): c_size;
 
 /// Binding of the C function `ZSTD_DCtx_reset`.
 @link::name("crux_zstd_1_5_ZSTD_DCtx_reset")
@@ -225,7 +245,12 @@ pub c enum ZSTD_EndDirective: c_uint {
 
 /// Binding of the C function `ZSTD_compressStream2`.
 @link::name("crux_zstd_1_5_ZSTD_compressStream2")
-pub extern C fn ZSTD_compressStream2(cctx: ZSTD_CCtx*?, output: ZSTD_outBuffer*?, input: ZSTD_inBuffer*?, endOp: ZSTD_EndDirective): c_size;
+pub extern C fn ZSTD_compressStream2(
+    cctx: ZSTD_CCtx*?,
+    output: ZSTD_outBuffer*?,
+    input: ZSTD_inBuffer*?,
+    endOp: ZSTD_EndDirective
+): c_size;
 
 /// Binding of the C function `ZSTD_CStreamOutSize`.
 @link::name("crux_zstd_1_5_ZSTD_CStreamOutSize")
@@ -236,7 +261,11 @@ pub type ZSTD_DStream = ZSTD_DCtx;
 
 /// Binding of the C function `ZSTD_decompressStream`.
 @link::name("crux_zstd_1_5_ZSTD_decompressStream")
-pub extern C fn ZSTD_decompressStream(zds: ZSTD_DStream*?, output: ZSTD_outBuffer*?, input: ZSTD_inBuffer*?): c_size;
+pub extern C fn ZSTD_decompressStream(
+    zds: ZSTD_DStream*?,
+    output: ZSTD_outBuffer*?,
+    input: ZSTD_inBuffer*?
+): c_size;
 
 /// Binding of the C function `ZSTD_DStreamInSize`.
 @link::name("crux_zstd_1_5_ZSTD_DStreamInSize")
@@ -251,7 +280,11 @@ pub c opaque ZSTD_CDict;
 
 /// Binding of the C function `ZSTD_createCDict`.
 @link::name("crux_zstd_1_5_ZSTD_createCDict")
-pub extern C fn ZSTD_createCDict(dictBuffer: (const void*)?, dictSize: c_size, compressionLevel: c_int): ZSTD_CDict*?;
+pub extern C fn ZSTD_createCDict(
+    dictBuffer: (const void*)?,
+    dictSize: c_size,
+    compressionLevel: c_int
+): ZSTD_CDict*?;
 
 /// Binding of the C function `ZSTD_freeCDict`.
 @link::name("crux_zstd_1_5_ZSTD_freeCDict")
@@ -278,7 +311,13 @@ pub extern C fn ZSTD_DCtx_refDDict(dctx: ZSTD_DCtx*?, ddict: (const ZSTD_DDict*)
 
 /// Binding of the C function `ZDICT_trainFromBuffer`.
 @link::name("crux_zstd_1_5_ZDICT_trainFromBuffer")
-pub extern C fn ZDICT_trainFromBuffer(dictBuffer: void*?, dictBufferCapacity: c_size, samplesBuffer: (const void*)?, samplesSizes: (const c_size*)?, nbSamples: c_uint): c_size;
+pub extern C fn ZDICT_trainFromBuffer(
+    dictBuffer: void*?,
+    dictBufferCapacity: c_size,
+    samplesBuffer: (const void*)?,
+    samplesSizes: (const c_size*)?,
+    nbSamples: c_uint
+): c_size;
 
 /// Binding of the C function `ZDICT_isError`.
 @link::name("crux_zstd_1_5_ZDICT_isError")

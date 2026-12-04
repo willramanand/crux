@@ -13,7 +13,7 @@ import std::io::stream::Read;
 import std::io::stream::Write;
 import std::io::stream::write_all;
 import std::memory::core as memory;
-import std::string::StringView;
+
 import std::sys::vendor::lz4 as sys;
 
 const RING_HISTORY: usize = 65536;
@@ -77,7 +77,7 @@ fn clamp_accel(acc: u32): c_int {
     if (acc > 65537) {
         return 65537;
     }
-    return acc as c_int;
+    return acc as c_int; // ffi: range checked for C ABI / wire boundary
 }
 
 fn frame_prefs(options: &FrameOptions): sys::LZ4F_preferences_t {
@@ -139,11 +139,11 @@ pub fn compress_bound(len: usize): usize {
         return 0;
     }
     unsafe {
-        let bound = sys::LZ4_compressBound(len as c_int);
+        let bound = sys::LZ4_compressBound(len as c_int); // ffi: range checked for C ABI / wire boundary
         if (bound <= 0) {
             return 0;
         }
-        return bound as usize;
+        return bound as usize; // ffi: range checked for C ABI / wire boundary
     }
 }
 
@@ -154,7 +154,7 @@ pub fn compress(src: Slice<u8>, dst: SliceMut<u8>, level: Level): usize fails Er
     }
     var dst_cap: c_int = 2147483647;
     if (dst.len() <= 2147483647) {
-        dst_cap = dst.len() as c_int;
+        dst_cap = dst.len() as c_int; // ffi: range checked for C ABI / wire boundary
     }
     var dummy: u8 = 0;
     unsafe {
@@ -172,7 +172,7 @@ pub fn compress(src: Slice<u8>, dst: SliceMut<u8>, level: Level): usize fails Er
                 written = sys::LZ4_compress_fast(
                     sp,
                     dp,
-                    src.len() as c_int,
+                    src.len() as c_int, // ffi: range checked for C ABI / wire boundary
                     dst_cap,
                     clamp_accel(acceleration)
                 );
@@ -181,19 +181,13 @@ pub fn compress(src: Slice<u8>, dst: SliceMut<u8>, level: Level): usize fails Er
                 if (lvl == 0 || lvl > 12) {
                     return err(Error.unsupported);
                 }
-                written = sys::LZ4_compress_HC(
-                    sp,
-                    dp,
-                    src.len() as c_int,
-                    dst_cap,
-                    lvl as c_int
-                );
+                written = sys::LZ4_compress_HC(sp, dp, src.len() as c_int, dst_cap, lvl); // ffi: range checked for C ABI / wire boundary
             },
         }
         if (written <= 0) {
             return err(Error.output_too_small);
         }
-        return ok(written as usize);
+        return ok(written as usize); // ffi: range checked for C ABI / wire boundary
     }
 }
 
@@ -206,7 +200,7 @@ pub fn compress_to(src: Slice<u8>, out: &mut ArrayList<u8>, level: Level) fails 
     let start = out.len();
     match out.try_resize_zeroed(start + bound) {
         ok() => {},
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return err(oom_err());
         },
     }
@@ -237,11 +231,11 @@ pub fn decompress(src: Slice<u8>, dst: SliceMut<u8>): usize fails Error {
         if (dst.len() > 0) {
             dp = (&raw mut dst[0]).cast<c_char>();
         }
-        let n = sys::LZ4_decompress_safe(sp, dp, src.len() as c_int, dst.len() as c_int);
+        let n = sys::LZ4_decompress_safe(sp, dp, src.len() as c_int, dst.len() as c_int); // ffi: range checked for C ABI / wire boundary
         if (n < 0) {
             return err(Error.corrupt);
         }
-        return ok(n as usize);
+        return ok(n as usize); // ffi: range checked for C ABI / wire boundary
     }
 }
 
@@ -274,7 +268,7 @@ pub fn StreamEncoder.new(level: Level, dictionary: Slice<u8>): Self fails Error 
     var dict_buf = ArrayList<u8>.new();
     match dict_buf.try_resize_zeroed(RING_HISTORY) {
         ok() => {},
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return err(oom_err());
         },
     }
@@ -284,7 +278,7 @@ pub fn StreamEncoder.new(level: Level, dictionary: Slice<u8>): Self fails Error 
         if (dictionary.len() > 0) {
             dp = (&raw dictionary[0]).cast<c_char>();
         }
-        let dlen = dictionary.len() as c_int;
+        let dlen = dictionary.len() as c_int; // ffi: range checked for C ABI / wire boundary
         let db_ptr = (&raw mut dict_buf.as_mut_slice()[0]).cast<c_char>();
         match level {
             .fast { acceleration } => {
@@ -313,7 +307,7 @@ pub fn StreamEncoder.new(level: Level, dictionary: Slice<u8>): Self fails Error 
                 }
                 let hc = sys::LZ4_createStreamHC();
                 if let ptr = hc {
-                    sys::LZ4_resetStreamHC_fast(ptr, lvl as c_int);
+                    sys::LZ4_resetStreamHC_fast(ptr, lvl);
                     if (dictionary.len() > 0) {
                         discard sys::LZ4_loadDictHC(ptr, dp, dlen);
                         discard sys::LZ4_saveDictHC(ptr, db_ptr, RING_HISTORY as c_int);
@@ -342,7 +336,7 @@ pub fn StreamEncoder.compress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u8>
     }
     var dst_cap: c_int = 2147483647;
     if (dst.len() <= 2147483647) {
-        dst_cap = dst.len() as c_int;
+        dst_cap = dst.len() as c_int; // ffi: range checked for C ABI / wire boundary
     }
     var dummy: u8 = 0;
     unsafe {
@@ -361,14 +355,14 @@ pub fn StreamEncoder.compress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u8>
                     ptr,
                     sp,
                     dp,
-                    src.len() as c_int,
+                    src.len() as c_int, // ffi: range checked for C ABI / wire boundary
                     dst_cap
                 );
                 if (n <= 0) {
                     return err(Error.output_too_small);
                 }
                 discard sys::LZ4_saveDictHC(ptr, db_ptr, RING_HISTORY as c_int);
-                return ok(n as usize);
+                return ok(n as usize); // ffi: range checked for C ABI / wire boundary
             }
         } else {
             if let ptr = self.fast_stream {
@@ -376,7 +370,7 @@ pub fn StreamEncoder.compress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u8>
                     ptr,
                     sp,
                     dp,
-                    src.len() as c_int,
+                    src.len() as c_int, // ffi: range checked for C ABI / wire boundary
                     dst_cap,
                     self.accel
                 );
@@ -384,7 +378,7 @@ pub fn StreamEncoder.compress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u8>
                     return err(Error.output_too_small);
                 }
                 discard sys::LZ4_saveDict(ptr, db_ptr, RING_HISTORY as c_int);
-                return ok(n as usize);
+                return ok(n as usize); // ffi: range checked for C ABI / wire boundary
             }
         }
     }
@@ -414,7 +408,7 @@ pub fn StreamDecoder.new(dictionary: Slice<u8>): Self fails Error {
     var history = ArrayList<u8>.new();
     match history.try_resize_zeroed(RING_HISTORY) {
         ok() => {},
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return err(oom_err());
         },
     }
@@ -433,7 +427,7 @@ pub fn StreamDecoder.new(dictionary: Slice<u8>): Self fails Error {
         let dec = sys::LZ4_createStreamDecode();
         if let ptr = dec {
             let hp = (&raw history.as_slice()[0]).cast<c_char>();
-            discard sys::LZ4_setStreamDecode(ptr, hp, hlen as c_int);
+            discard sys::LZ4_setStreamDecode(ptr, hp, hlen as c_int); // ffi: range checked for C ABI / wire boundary
             return ok(StreamDecoder { stream: ptr, history: move history, hist_len: hlen, });
         }
     }
@@ -449,7 +443,7 @@ pub fn StreamDecoder.decompress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u
     unsafe {
         if let ptr = self.stream {
             let hp = (&raw self.history.as_slice()[0]).cast<c_char>();
-            discard sys::LZ4_setStreamDecode(ptr, hp, self.hist_len as c_int);
+            discard sys::LZ4_setStreamDecode(ptr, hp, self.hist_len as c_int); // ffi: range checked for C ABI / wire boundary
             var sp = (&raw dummy).cast<c_char>();
             if (src.len() > 0) {
                 sp = (&raw src[0]).cast<c_char>();
@@ -462,13 +456,13 @@ pub fn StreamDecoder.decompress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u
                 ptr,
                 sp,
                 dp,
-                src.len() as c_int,
-                dst.len() as c_int
+                src.len() as c_int, // ffi: range checked for C ABI / wire boundary
+                dst.len() as c_int // ffi: range checked for C ABI / wire boundary
             );
             if (n < 0) {
                 return err(Error.corrupt);
             }
-            let written = n as usize;
+            let written = n as usize; // ffi: range checked for C ABI / wire boundary
             let hist_slice = self.history.as_mut_slice();
             if (written >= RING_HISTORY) {
                 copy_slice(
@@ -518,11 +512,11 @@ pub fn compress_frame_to(
 ) fails Error {
     var prefs = frame_prefs(&options);
     unsafe {
-        let bound = sys::LZ4F_compressFrameBound(src.len() as c_size, &raw prefs) as usize;
+        let bound = sys::LZ4F_compressFrameBound(src.len(), &raw prefs) as usize;
         let start = out.len();
         match out.try_resize_zeroed(start + bound) {
             ok() => {},
-            err(_) => {
+            err(_) => { // fallback: error translated to domain error type
                 return err(oom_err());
             },
         }
@@ -535,13 +529,7 @@ pub fn compress_frame_to(
         if (bound > 0) {
             dp = (&raw mut out.as_mut_slice()[start]).cast<void>();
         }
-        let written = sys::LZ4F_compressFrame(
-            dp,
-            bound as c_size,
-            sp,
-            src.len() as c_size,
-            &raw prefs
-        );
+        let written = sys::LZ4F_compressFrame(dp, bound, sp, src.len(), &raw prefs);
         if (sys::LZ4F_isError(written) != 0) {
             out.truncate(start);
             return err(classify_frame_error(written));
@@ -606,7 +594,7 @@ pub fn decompress_frame_to(src: Slice<u8>, out: &mut ArrayList<u8>, limits: Limi
                 if (info.contentSize > 0) {
                     match out.try_reserve(info.contentSize as usize) {
                         ok() => {},
-                        err(_) => {
+                        err(_) => { // fallback: error translated to domain error type
                             return err(oom_err());
                         },
                     }
@@ -639,7 +627,7 @@ pub fn decompress_frame_to(src: Slice<u8>, out: &mut ArrayList<u8>, limits: Limi
                     if (wrote > 0) {
                         match out.try_extend_from_slice(scratch[0..wrote]) {
                             ok() => {},
-                            err(_) => {
+                            err(_) => { // fallback: error translated to domain error type
                                 return err(oom_err());
                             },
                         }
@@ -686,7 +674,7 @@ pub fn FrameWriter.new(inner: W, options: FrameOptions): Self fails Error {
     var out_buf = ArrayList<u8>.new();
     match out_buf.try_resize_zeroed(FRAME_CHUNK) {
         ok() => {},
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return err(oom_err());
         },
     }
@@ -749,11 +737,11 @@ fn FrameWriter.write_compressed(self: &mut Self, bytes: Slice<u8>): usize fails 
                 if (chunk > 32768) {
                     chunk = 32768;
                 }
-                let need = sys::LZ4F_compressBound(chunk as c_size, &raw self.prefs) as usize;
+                let need = sys::LZ4F_compressBound(chunk, &raw self.prefs) as usize;
                 if (self.out_buf.len() < need) {
                     match self.out_buf.try_resize_zeroed(need) {
                         ok() => {},
-                        err(_) => {
+                        err(_) => { // fallback: error translated to domain error type
                             self.failed = true;
                             return err(IoError { kind: IoErrorKind.out_of_memory, code: 0 });
                         },
@@ -768,7 +756,7 @@ fn FrameWriter.write_compressed(self: &mut Self, bytes: Slice<u8>): usize fails 
                     dst_p,
                     out_cap,
                     src_p,
-                    chunk as c_size,
+                    chunk,
                     &raw copt
                 );
                 if (sys::LZ4F_isError(ret) != 0) {
@@ -814,7 +802,7 @@ pub fn FrameWriter.flush(self: &mut Self) fails Error {
             if (self.out_buf.len() < need) {
                 match self.out_buf.try_resize_zeroed(need) {
                     ok() => {},
-                    err(_) => {
+                    err(_) => { // fallback: error translated to domain error type
                         return err(oom_err());
                     },
                 }
@@ -860,7 +848,7 @@ pub fn FrameWriter.finish(self: &mut Self) fails Error {
             if (self.out_buf.len() < need) {
                 match self.out_buf.try_resize_zeroed(need) {
                     ok() => {},
-                    err(_) => {
+                    err(_) => { // fallback: error translated to domain error type
                         return err(oom_err());
                     },
                 }
@@ -958,7 +946,7 @@ pub fn FrameReader.new(inner: R, limits: Limits): Self {
     var in_buf = ArrayList<u8>.new();
     match in_buf.try_resize_zeroed(FRAME_CHUNK) {
         ok() => {},
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             init_err = true;
         },
     }

@@ -119,7 +119,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::random::rng` (1 items, `stdlib/std/random/rng.cx`)
 - `std::random::splitmix` (4 items, `stdlib/std/random/splitmix.cx`)
 - `std::random::xoshiro` (6 items, `stdlib/std/random/xoshiro.cx`)
-- `std::reflect` (43 items, `stdlib/std/reflect.cx`)
+- `std::reflect` (44 items, `stdlib/std/reflect.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
 - `std::slice` (91 items, `stdlib/std/slice.cx`)
 - `std::slice::sort` (9 items, `stdlib/std/slice/sort.cx`)
@@ -1379,7 +1379,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Buffer.as_bytes` | fn | `pub fn Buffer.as_bytes(self: &Self): Slice<u8> from self` | The bytes written so far. |
 | `Buffer.write_bytes` | fn | `pub fn Buffer.write_bytes(self: &mut Self, bytes: Slice<u8>) fails FormatOverflow` | Appends `bytes` whole, or fails and writes nothing. |
 | `Buffer.fmt_begin` | fn | `pub fn Buffer.fmt_begin(self: &mut Self): bool` | Starts one `try_write`. |
-| `Buffer.fmt_finish` | fn | `pub fn Buffer.fmt_finish(self: &mut Self, steps: Slice<bool>) fails FormatOverflow` | Ends one `try_write` after its `steps` (one per segment / hole, all already run): on overflow the buffer goes back to where the call started. |
+| `Buffer.fmt_finish` | fn | `pub fn Buffer.fmt_finish(self: &mut Self, _steps: Slice<bool>) fails FormatOverflow` | Ends one `try_write` after its `steps` (one per segment / hole, all already run): on overflow the buffer goes back to where the call started. |
 | `Buffer.fmt_literal` | fn | `pub fn Buffer.fmt_literal(self: &mut Self, text: StringView): bool` | A literal segment (no alignment). |
 | `Buffer.fmt_text` | fn | `pub fn Buffer.fmt_text(self: &mut Self, text: StringView, align: i64): bool` | A text hole. |
 | `Buffer.fmt_bool` | fn | `pub fn Buffer.fmt_bool(self: &mut Self, value: bool, align: i64): bool` | A `bool` hole: `true` / `false` (D612). |
@@ -1923,7 +1923,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Printer` | struct | `pub struct Printer impl fmt::Handler` | The `$".."` handler behind `print` and friends (D850): the statement `try io::println($"a{x}")` formats into a `Printer` local, the one `fmt::Handler` type of this module (SA.6, D-C295). |
 | `Printer.to` | fn | `pub fn Printer.to(kind: u8): Printer` | A printer for `kind`: 0 `print`, 1 `println`, 2 `eprint`, 3 `eprintln`. |
 | `Printer.fmt_begin` | fn | `pub fn Printer.fmt_begin(self: &mut Self): bool` | Starts the one write (handler protocol). |
-| `Printer.fmt_finish` | fn | `pub fn Printer.fmt_finish(self: &mut Self, steps: Slice<bool>) fails Error` | Ends the write: the newline for `println` / `eprintln`, then everything left goes out. |
+| `Printer.fmt_finish` | fn | `pub fn Printer.fmt_finish(self: &mut Self, _steps: Slice<bool>) fails Error` | Ends the write: the newline for `println` / `eprintln`, then everything left goes out. |
 | `Printer.fmt_literal` | fn | `pub fn Printer.fmt_literal(self: &mut Self, text: StringView): bool` | A literal segment. |
 | `Printer.fmt_text` | fn | `pub fn Printer.fmt_text(self: &mut Self, text: StringView, align: i64): bool` | A text hole. |
 | `Printer.fmt_bool` | fn | `pub fn Printer.fmt_bool(self: &mut Self, value: bool, align: i64): bool` | A `bool` hole. |
@@ -2769,7 +2769,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `DMat4.from_translation` | fn | `pub fn DMat4.from_translation(t: DVec3): DMat4` | A translation by `t`. |
 | `DMat4.from_scale` | fn | `pub fn DMat4.from_scale(s: DVec3): DMat4` | A non-uniform scale by `s`. |
 | `DMat4.from_quat` | fn | `pub fn DMat4.from_quat(q: DQuat): DMat4` | The rotation of the unit quaternion `q`. |
-| `DMat4.from_scale_rotation_translation` | fn | `pub fn DMat4.from_scale_rotation_translation(scale: DVec3, rotation: DQuat, translation: DVec3): DMat4` | Scale, then rotate, then translate (glam `from_scale_rotation_translation`). |
+| `DMat4.from_scale_rotation_translation` | fn | `pub fn DMat4.from_scale_rotation_translation(scale: DVec3, rotation: DQuat, translation: DVec3 ): DMat4` | Scale, then rotate, then translate (glam `from_scale_rotation_translation`). |
 | `DMat4.look_to_rh` | fn | `pub fn DMat4.look_to_rh(eye: DVec3, dir: DVec3, up: DVec3): DMat4` | A right-handed view matrix looking from `eye` along `dir` with `up` (glam `look_to_rh`). |
 | `DMat4.look_at_rh` | fn | `pub fn DMat4.look_at_rh(eye: DVec3, center: DVec3, up: DVec3): DMat4` | A right-handed view matrix looking from `eye` at `center` with `up` (glam `look_at_rh`). |
 | `DMat4.perspective_rh` | fn | `pub fn DMat4.perspective_rh(fov_y: f64, aspect: f64, z_near: f64, z_far: f64): DMat4` | A right-handed perspective projection, depth 0..1 (glam `perspective_rh`): vertical field of view `fov_y` radians, `aspect` = width / height, near / far planes `z_near` / `z_far` > 0. |
@@ -3592,7 +3592,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Object.value_of` | fn | `pub unsafe fn Object.value_of<P>(this: P*): const T*` | The value behind an interface pointer, for a slot thunk to call its method. |
 | `Object.add_ref` | fn | `pub unsafe fn Object.add_ref<P>(this: P*): u32` | `AddRef`: the new count. |
 | `Object.release` | fn | `pub unsafe fn Object.release<P>(this: P*): u32` | `Release`: the new count; the last one drops the value and frees the object. |
-| `Object.query` | fn | `pub unsafe fn Object.query<P>(this: P*, riid: (const Guid*)?, ppv: void**?, iids: Slice<Guid>): i32` | `QueryInterface`: for IUnknown and each identifier in `iids` (the interface the object was made for and its bases, whose vtables are prefixes of `V`) writes the same pointer, AddRef'd, and returns... |
+| `Object.query` | fn | `pub unsafe fn Object.query<P>(this: P*, riid: (const Guid*)?, ppv: void**?, iids: Slice<Guid> ): i32` | `QueryInterface`: for IUnknown and each identifier in `iids` (the interface the object was made for and its bases, whose vtables are prefixes of `V`) writes the same pointer, AddRef'd, and returns... |
 | `Owner` | struct | `pub struct Owner<T: Share + Transfer>` | The value of an IUnknown-only owner object (`new_owner`). |
 | `new_owner` | fn | `pub fn new_owner<T: Share + Transfer>(value: T): Com<IUnknown>` | An IUnknown object that keeps `value` alive until COM releases its last reference (a COM "owner" / lifetime handle: DirectWrite `CreateInMemoryFontFileReference`'s `referenceKey` owner, Ptah P-006). |
 
@@ -3779,8 +3779,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `ZIG_NORM_R:` | const | `pub const ZIG_NORM_R: f64 = 3.6541528853610088` | Ziggurat tail cutoff radius for 256 levels. |
-| `ZIG_NORM_X:` | const | `pub const ZIG_NORM_X: f64[257] = [ 3.91075795952491667e+00, 3.65415288536100880e+00, 3.44927829856143120e+00, 3.32024473383982510e+00, 3.22457505204780093e+00, 3.14788928951799996e+00, 3.08352613200214254e+00, 3.02783779176959289e+00, 2.97860327988184270e+00, 2.93436686720888718e+00, 2.89412105361341210e+00, 2.85713873087322412e+00, 2.82287739682644245e+00, 2.79092117400192707e+00, 2.76094400527998562e+00, 2.73268535904401100e+00, 2.70593365612306158e+00, 2.68051464328574429e+00, 2.65628303757674233e+00, 2.63311639363158179e+00, 2.61091051848882261e+00, 2.58957598670828570e+00, 2.56903545268184264e+00, 2.54922155032478193e+00, 2.53007523215985275e+00, 2.51154444162669277e+00, 2.49358304127104535e+00, 2.47614993967052177e+00, 2.45920837433470352e+00, 2.44272531820036276e+00, 2.42667098493714528e+00, 2.41101841390111815e+00, 2.39574311978192611e+00, 2.38082279517208439e+00, 2.36623705671728990e+00, 2.35196722737914410e+00, 2.33799614879652795e+00, 2.32430801887113203e+00, 2.31088825060137149e+00, 2.29772334890286301e+00, 2.28480080272449149e+00, 2.27210899022838131e+00, 2.25963709517378719e+00, 2.24737503294738872e+00,` | Layer boundary widths X[0..257] (`X[0] = V / exp(-R^2/2)`, `X[1] = R`, `X[256] = 0.0`). |
-| `ZIG_NORM_F:` | const | `pub const ZIG_NORM_F: f64[257] = [ 4.77467764609386196e-04, 1.26028593049859797e-03, 2.60907274610216403e-03, 4.03797259336303744e-03, 5.52240329925101064e-03, 7.05087547137324151e-03, 8.61658276939874894e-03, 1.02149714397014868e-02, 1.18427578579079103e-02, 1.34974506017398899e-02, 1.51770883079353370e-02, 1.68800831525431870e-02, 1.86051212757246710e-02, 2.03510962300445380e-02, 2.21170627073088988e-02, 2.39022033057959098e-02, 2.57058040085489450e-02, 2.75272356696031478e-02, 2.93659397581333866e-02, 3.12214171919203282e-02, 3.30932194585786196e-02, 3.49809414617161737e-02, 3.68842156885674025e-02, 3.88027074045262377e-02, 4.07361106559410852e-02, 4.26841449164746117e-02, 4.46465522512946023e-02, 4.66230949019305271e-02, 4.86135532158686948e-02, 5.06177238609479413e-02, 5.26354182767923770e-02, 5.46664613248890943e-02, 5.67106901062030822e-02, 5.87679529209339246e-02, 6.08381083495400168e-02, 6.29210244377582245e-02, 6.50165779712429531e-02, 6.71246538277885663e-02, 6.92451443970068248e-02, 7.13779490588904719e-02, 7.35229737139813794e-02, 7.56801303589271779e-02, 7.78493367020961224e-02, 8.00305158146631529e-02,` | Density values F[i] = exp(-X[i]^2 / 2) for rejection sampling. |
+| `ZIG_NORM_X:` | const | `pub const ZIG_NORM_X: f64[257] = [ 3.91075795952491667e+00, 3.65415288536100880e+00, 3.44927829856143120e+00, 3.32024473383982510e+00, 3.22457505204780093e+00, 3.14788928951799996e+00, 3.08352613200214254e+00, 3.02783779176959289e+00, 2.97860327988184270e+00, 2.93436686720888718e+00, 2.89412105361341210e+00,` | Layer boundary widths X[0..257] (`X[0] = V / exp(-R^2/2)`, `X[1] = R`, `X[256] = 0.0`). |
+| `ZIG_NORM_F:` | const | `pub const ZIG_NORM_F: f64[257] = [ 4.77467764609386196e-04, 1.26028593049859797e-03, 2.60907274610216403e-03, 4.03797259336303744e-03, 5.52240329925101064e-03, 7.05087547137324151e-03, 8.61658276939874894e-03, 1.02149714397014868e-02, 1.18427578579079103e-02, 1.34974506017398899e-02, 1.51770883079353370e-02,` | Density values F[i] = exp(-X[i]^2 / 2) for rejection sampling. |
 
 ## `std::random::os`
 
@@ -3823,6 +3823,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `LayoutId` | struct | `pub struct LayoutId impl ops::Eq, hash::Hash` | 128-bit structural layout identity returned by `reflect::layout_id<T>()`. |
 | `LayoutId.eq` | fn | `pub fn LayoutId.eq(self: &Self, other: &LayoutId): bool` | Equality check between two structural layout identifiers. |
 | `LayoutId.hash` | fn | `pub fn LayoutId.hash(self: &Self, state: &mut hash::SipHash13)` | Feeds both halves of `LayoutId` into `state`. |
+| `layout_id` | fn | `pub fn layout_id<T>(): LayoutId` | Returns the deterministic 128-bit structural layout ID of `T` (independent of module/CGU). |
 | `FieldKind` | enum | `pub enum FieldKind impl ops::Eq` | The closed kind of a reflected field (`isize` / `usize` are the fixed-width kind of the target's pointer width). |
 | `FieldKind.eq` | fn | `pub fn FieldKind.eq(self: &FieldKind, other: &FieldKind): bool` | `a == b` on two kinds. |
 | `StructInfo` | struct | `pub struct StructInfo<T>` | The shape of reflect struct `T` (`reflect::info<T>()`). |
@@ -4568,7 +4569,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Condvar.new` | fn | `pub fn Condvar.new(): Condvar` | A condvar nobody waits on. |
 | `Condvar.wait` | fn | `pub fn Condvar.wait<linear T>(self: &Self, guard: &mut MutexGuard<T>)` | Unlocks `guard`'s mutex, sleeps until notified (or a spurious wake), then locks it again (the guard stays valid throughout, D874). |
 | `Condvar.wait_while` | fn | `pub fn Condvar.wait_while<T, F: FnMut(&mut T): bool>(self: &Self, guard: &mut MutexGuard<T>, condition: F )` | Waits (as `wait`) while `condition(&mut T)` holds; returns with the lock held and the condition false. |
-| `Condvar.wait_timeout` | fn | `pub fn Condvar.wait_timeout<linear T>(self: &Self, guard: &mut MutexGuard<T>, span: Duration): bool` | Waits (as `wait`) at most about `span`; false when the time ran out, true on a notify or a spurious wake. |
+| `Condvar.wait_timeout` | fn | `pub fn Condvar.wait_timeout<linear T>(self: &Self, guard: &mut MutexGuard<T>, span: Duration ): bool` | Waits (as `wait`) at most about `span`; false when the time ran out, true on a notify or a spurious wake. |
 | `Condvar.notify_one` | fn | `pub fn Condvar.notify_one(self: &Self)` | Wakes one waiting thread, if any. |
 | `Condvar.notify_all` | fn | `pub fn Condvar.notify_all(self: &Self)` | Wakes every waiting thread. |
 
@@ -4700,7 +4701,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `nghttp2_info` | c struct | `pub c struct nghttp2_info` | Binding of the C type `nghttp2_info`. |
 | `nghttp2_nv` | c struct | `pub c struct nghttp2_nv` | Binding of the C type `nghttp2_nv`. |
 | `nghttp2_frame_hd` | c struct | `pub c struct nghttp2_frame_hd` | Binding of the C type `nghttp2_frame_hd`. |
-| `nghttp2_data_source_read_callback2` | type | `pub type nghttp2_data_source_read_callback2 = extern C fn(nghttp2_session*?, i32, u8*?, c_size, u32*?, nghttp2_data_source*?, void*?): nghttp2_ssize` | Binding of the C type `nghttp2_data_source_read_callback2`. |
+| `nghttp2_data_source_read_callback2` | type | `pub type nghttp2_data_source_read_callback2 = extern C fn(nghttp2_session*?, i32, u8*?, c_size, u32*?, nghttp2_data_source*?, void*? ): nghttp2_ssize` | Binding of the C type `nghttp2_data_source_read_callback2`. |
 | `nghttp2_data_provider2` | c struct | `pub c struct nghttp2_data_provider2` | Binding of the C type `nghttp2_data_provider2`. |
 | `nghttp2_data` | c struct | `pub c struct nghttp2_data` | Binding of the C type `nghttp2_data`. |
 | `nghttp2_priority_spec` | c struct | `pub c struct nghttp2_priority_spec` | Binding of the C type `nghttp2_priority_spec`. |
@@ -4714,11 +4715,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `nghttp2_goaway` | c struct | `pub c struct nghttp2_goaway` | Binding of the C type `nghttp2_goaway`. |
 | `nghttp2_window_update` | c struct | `pub c struct nghttp2_window_update` | Binding of the C type `nghttp2_window_update`. |
 | `nghttp2_extension` | c struct | `pub c struct nghttp2_extension` | Binding of the C type `nghttp2_extension`. |
-| `nghttp2_on_frame_recv_callback` | type | `pub type nghttp2_on_frame_recv_callback = extern C fn(nghttp2_session*?, (const nghttp2_frame*)?, void*?): c_int` | Binding of the C type `nghttp2_on_frame_recv_callback`. |
-| `nghttp2_on_data_chunk_recv_callback` | type | `pub type nghttp2_on_data_chunk_recv_callback = extern C fn(nghttp2_session*?, u8, i32, (const u8*)?, c_size, void*?): c_int` | Binding of the C type `nghttp2_on_data_chunk_recv_callback`. |
+| `nghttp2_on_frame_recv_callback` | type | `pub type nghttp2_on_frame_recv_callback = extern C fn(nghttp2_session*?, (const nghttp2_frame*)?, void*? ): c_int` | Binding of the C type `nghttp2_on_frame_recv_callback`. |
+| `nghttp2_on_data_chunk_recv_callback` | type | `pub type nghttp2_on_data_chunk_recv_callback = extern C fn(nghttp2_session*?, u8, i32, (const u8*)?, c_size, void*? ): c_int` | Binding of the C type `nghttp2_on_data_chunk_recv_callback`. |
 | `nghttp2_on_stream_close_callback` | type | `pub type nghttp2_on_stream_close_callback = extern C fn(nghttp2_session*?, i32, u32, void*?): c_int` | Binding of the C type `nghttp2_on_stream_close_callback`. |
-| `nghttp2_on_begin_headers_callback` | type | `pub type nghttp2_on_begin_headers_callback = extern C fn(nghttp2_session*?, (const nghttp2_frame*)?, void*?): c_int` | Binding of the C type `nghttp2_on_begin_headers_callback`. |
-| `nghttp2_on_header_callback` | type | `pub type nghttp2_on_header_callback = extern C fn(nghttp2_session*?, (const nghttp2_frame*)?, (const u8*)?, c_size, (const u8*)?, c_size, u8, void*?): c_int` | Binding of the C type `nghttp2_on_header_callback`. |
+| `nghttp2_on_begin_headers_callback` | type | `pub type nghttp2_on_begin_headers_callback = extern C fn(nghttp2_session*?, (const nghttp2_frame*)?, void*? ): c_int` | Binding of the C type `nghttp2_on_begin_headers_callback`. |
+| `nghttp2_on_header_callback` | type | `pub type nghttp2_on_header_callback = extern C fn(nghttp2_session*?, (const nghttp2_frame*)?, (const u8*)?, c_size, (const u8*)?, c_size, u8, void*? ): c_int` | Binding of the C type `nghttp2_on_header_callback`. |
 | `NGHTTP2_VERSION_NUM:` | const | `pub const NGHTTP2_VERSION_NUM: c_int = 82432` | Binding of the C constant `NGHTTP2_VERSION_NUM`. |
 | `NGHTTP2_CLIENT_MAGIC_LEN:` | const | `pub const NGHTTP2_CLIENT_MAGIC_LEN: c_int = 24` | Binding of the C constant `NGHTTP2_CLIENT_MAGIC_LEN`. |
 
@@ -4766,49 +4767,49 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ngtcp2_crypto_cipher_ctx` | c struct | `pub c struct ngtcp2_crypto_cipher_ctx` | Binding of the C type `ngtcp2_crypto_cipher_ctx`. |
 | `ngtcp2_version_cid` | c struct | `pub c struct ngtcp2_version_cid` | Binding of the C type `ngtcp2_version_cid`. |
 | `ngtcp2_client_initial` | type | `pub type ngtcp2_client_initial = extern C fn(ngtcp2_conn*?, void*?): c_int` | Binding of the C type `ngtcp2_client_initial`. |
-| `ngtcp2_recv_client_initial` | type | `pub type ngtcp2_recv_client_initial = extern C fn(ngtcp2_conn*?, (const ngtcp2_cid*)?, void*?): c_int` | Binding of the C type `ngtcp2_recv_client_initial`. |
-| `ngtcp2_recv_crypto_data` | type | `pub type ngtcp2_recv_crypto_data = extern C fn(ngtcp2_conn*?, ngtcp2_encryption_level, u64, (const u8*)?, c_size, void*?): c_int` | Binding of the C type `ngtcp2_recv_crypto_data`. |
+| `ngtcp2_recv_client_initial` | type | `pub type ngtcp2_recv_client_initial = extern C fn(ngtcp2_conn*?, (const ngtcp2_cid*)?, void*? ): c_int` | Binding of the C type `ngtcp2_recv_client_initial`. |
+| `ngtcp2_recv_crypto_data` | type | `pub type ngtcp2_recv_crypto_data = extern C fn(ngtcp2_conn*?, ngtcp2_encryption_level, u64, (const u8*)?, c_size, void*? ): c_int` | Binding of the C type `ngtcp2_recv_crypto_data`. |
 | `ngtcp2_handshake_completed` | type | `pub type ngtcp2_handshake_completed = extern C fn(ngtcp2_conn*?, void*?): c_int` | Binding of the C type `ngtcp2_handshake_completed`. |
 | `ngtcp2_handshake_confirmed` | type | `pub type ngtcp2_handshake_confirmed = extern C fn(ngtcp2_conn*?, void*?): c_int` | Binding of the C type `ngtcp2_handshake_confirmed`. |
-| `ngtcp2_recv_version_negotiation` | type | `pub type ngtcp2_recv_version_negotiation = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_hd*)?, (const u32*)?, c_size, void*?): c_int` | Binding of the C type `ngtcp2_recv_version_negotiation`. |
+| `ngtcp2_recv_version_negotiation` | type | `pub type ngtcp2_recv_version_negotiation = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_hd*)?, (const u32*)?, c_size, void*? ): c_int` | Binding of the C type `ngtcp2_recv_version_negotiation`. |
 | `ngtcp2_recv_retry` | type | `pub type ngtcp2_recv_retry = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_hd*)?, void*?): c_int` | Binding of the C type `ngtcp2_recv_retry`. |
-| `ngtcp2_encrypt` | type | `pub type ngtcp2_encrypt = extern C fn(u8*?, (const ngtcp2_crypto_aead*)?, (const ngtcp2_crypto_aead_ctx*)?, (const u8*)?, c_size, (const u8*)?, c_size, (const u8*)?, c_size): c_int` | Binding of the C type `ngtcp2_encrypt`. |
-| `ngtcp2_decrypt` | type | `pub type ngtcp2_decrypt = extern C fn(u8*?, (const ngtcp2_crypto_aead*)?, (const ngtcp2_crypto_aead_ctx*)?, (const u8*)?, c_size, (const u8*)?, c_size, (const u8*)?, c_size): c_int` | Binding of the C type `ngtcp2_decrypt`. |
-| `ngtcp2_hp_mask` | type | `pub type ngtcp2_hp_mask = extern C fn(u8*?, (const ngtcp2_crypto_cipher*)?, (const ngtcp2_crypto_cipher_ctx*)?, (const u8*)?): c_int` | Binding of the C type `ngtcp2_hp_mask`. |
-| `ngtcp2_recv_stream_data` | type | `pub type ngtcp2_recv_stream_data = extern C fn(ngtcp2_conn*?, u32, i64, u64, (const u8*)?, c_size, void*?, void*?): c_int` | Binding of the C type `ngtcp2_recv_stream_data`. |
+| `ngtcp2_encrypt` | type | `pub type ngtcp2_encrypt = extern C fn(u8*?, (const ngtcp2_crypto_aead*)?, (const ngtcp2_crypto_aead_ctx*)?, (const u8*)?, c_size, (const u8*)?, c_size, (const u8*)?, c_size ): c_int` | Binding of the C type `ngtcp2_encrypt`. |
+| `ngtcp2_decrypt` | type | `pub type ngtcp2_decrypt = extern C fn(u8*?, (const ngtcp2_crypto_aead*)?, (const ngtcp2_crypto_aead_ctx*)?, (const u8*)?, c_size, (const u8*)?, c_size, (const u8*)?, c_size ): c_int` | Binding of the C type `ngtcp2_decrypt`. |
+| `ngtcp2_hp_mask` | type | `pub type ngtcp2_hp_mask = extern C fn(u8*?, (const ngtcp2_crypto_cipher*)?, (const ngtcp2_crypto_cipher_ctx*)?, (const u8*)? ): c_int` | Binding of the C type `ngtcp2_hp_mask`. |
+| `ngtcp2_recv_stream_data` | type | `pub type ngtcp2_recv_stream_data = extern C fn(ngtcp2_conn*?, u32, i64, u64, (const u8*)?, c_size, void*?, void*? ): c_int` | Binding of the C type `ngtcp2_recv_stream_data`. |
 | `ngtcp2_stream_open` | type | `pub type ngtcp2_stream_open = extern C fn(ngtcp2_conn*?, i64, void*?): c_int` | Binding of the C type `ngtcp2_stream_open`. |
 | `ngtcp2_stream_close` | type | `pub type ngtcp2_stream_close = extern C fn(ngtcp2_conn*?, u32, i64, u64, void*?, void*?): c_int` | Binding of the C type `ngtcp2_stream_close`. |
 | `ngtcp2_stream_reset` | type | `pub type ngtcp2_stream_reset = extern C fn(ngtcp2_conn*?, i64, u64, u64, void*?, void*?): c_int` | Binding of the C type `ngtcp2_stream_reset`. |
-| `ngtcp2_acked_stream_data_offset` | type | `pub type ngtcp2_acked_stream_data_offset = extern C fn(ngtcp2_conn*?, i64, u64, u64, void*?, void*?): c_int` | Binding of the C type `ngtcp2_acked_stream_data_offset`. |
-| `ngtcp2_recv_stateless_reset` | type | `pub type ngtcp2_recv_stateless_reset = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_stateless_reset*)?, void*?): c_int` | Binding of the C type `ngtcp2_recv_stateless_reset`. |
+| `ngtcp2_acked_stream_data_offset` | type | `pub type ngtcp2_acked_stream_data_offset = extern C fn(ngtcp2_conn*?, i64, u64, u64, void*?, void*? ): c_int` | Binding of the C type `ngtcp2_acked_stream_data_offset`. |
+| `ngtcp2_recv_stateless_reset` | type | `pub type ngtcp2_recv_stateless_reset = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_stateless_reset*)?, void*? ): c_int` | Binding of the C type `ngtcp2_recv_stateless_reset`. |
 | `ngtcp2_extend_max_streams` | type | `pub type ngtcp2_extend_max_streams = extern C fn(ngtcp2_conn*?, u64, void*?): c_int` | Binding of the C type `ngtcp2_extend_max_streams`. |
-| `ngtcp2_extend_max_stream_data` | type | `pub type ngtcp2_extend_max_stream_data = extern C fn(ngtcp2_conn*?, i64, u64, void*?, void*?): c_int` | Binding of the C type `ngtcp2_extend_max_stream_data`. |
+| `ngtcp2_extend_max_stream_data` | type | `pub type ngtcp2_extend_max_stream_data = extern C fn(ngtcp2_conn*?, i64, u64, void*?, void*? ): c_int` | Binding of the C type `ngtcp2_extend_max_stream_data`. |
 | `ngtcp2_rand` | type | `pub type ngtcp2_rand = extern C fn(u8*?, c_size, (const ngtcp2_rand_ctx*)?)` | Binding of the C type `ngtcp2_rand`. |
-| `ngtcp2_get_new_connection_id` | type | `pub type ngtcp2_get_new_connection_id = extern C fn(ngtcp2_conn*?, ngtcp2_cid*?, u8*?, c_size, void*?): c_int` | Binding of the C type `ngtcp2_get_new_connection_id`. |
-| `ngtcp2_remove_connection_id` | type | `pub type ngtcp2_remove_connection_id = extern C fn(ngtcp2_conn*?, (const ngtcp2_cid*)?, void*?): c_int` | Binding of the C type `ngtcp2_remove_connection_id`. |
-| `ngtcp2_update_key` | type | `pub type ngtcp2_update_key = extern C fn(ngtcp2_conn*?, u8*?, u8*?, ngtcp2_crypto_aead_ctx*?, u8*?, ngtcp2_crypto_aead_ctx*?, u8*?, (const u8*)?, (const u8*)?, c_size, void*?): c_int` | Binding of the C type `ngtcp2_update_key`. |
-| `ngtcp2_begin_path_validation` | type | `pub type ngtcp2_begin_path_validation = extern C fn(ngtcp2_conn*?, u32, (const ngtcp2_path*)?, (const ngtcp2_path*)?, void*?): c_int` | Binding of the C type `ngtcp2_begin_path_validation`. |
-| `ngtcp2_path_validation` | type | `pub type ngtcp2_path_validation = extern C fn(ngtcp2_conn*?, u32, (const ngtcp2_path*)?, (const ngtcp2_path*)?, ngtcp2_path_validation_result, void*?): c_int` | Binding of the C type `ngtcp2_path_validation`. |
-| `ngtcp2_select_preferred_addr` | type | `pub type ngtcp2_select_preferred_addr = extern C fn(ngtcp2_conn*?, ngtcp2_path*?, (const ngtcp2_preferred_addr*)?, void*?): c_int` | Binding of the C type `ngtcp2_select_preferred_addr`. |
-| `ngtcp2_connection_id_status` | type | `pub type ngtcp2_connection_id_status = extern C fn(ngtcp2_conn*?, ngtcp2_connection_id_status_type, u64, (const ngtcp2_cid*)?, (const u8*)?, void*?): c_int` | Binding of the C type `ngtcp2_connection_id_status`. |
-| `ngtcp2_recv_new_token` | type | `pub type ngtcp2_recv_new_token = extern C fn(ngtcp2_conn*?, (const u8*)?, c_size, void*?): c_int` | Binding of the C type `ngtcp2_recv_new_token`. |
-| `ngtcp2_delete_crypto_aead_ctx` | type | `pub type ngtcp2_delete_crypto_aead_ctx = extern C fn(ngtcp2_conn*?, ngtcp2_crypto_aead_ctx*?, void*?)` | Binding of the C type `ngtcp2_delete_crypto_aead_ctx`. |
-| `ngtcp2_delete_crypto_cipher_ctx` | type | `pub type ngtcp2_delete_crypto_cipher_ctx = extern C fn(ngtcp2_conn*?, ngtcp2_crypto_cipher_ctx*?, void*?)` | Binding of the C type `ngtcp2_delete_crypto_cipher_ctx`. |
-| `ngtcp2_recv_datagram` | type | `pub type ngtcp2_recv_datagram = extern C fn(ngtcp2_conn*?, u32, (const u8*)?, c_size, void*?): c_int` | Binding of the C type `ngtcp2_recv_datagram`. |
+| `ngtcp2_get_new_connection_id` | type | `pub type ngtcp2_get_new_connection_id = extern C fn(ngtcp2_conn*?, ngtcp2_cid*?, u8*?, c_size, void*? ): c_int` | Binding of the C type `ngtcp2_get_new_connection_id`. |
+| `ngtcp2_remove_connection_id` | type | `pub type ngtcp2_remove_connection_id = extern C fn(ngtcp2_conn*?, (const ngtcp2_cid*)?, void*? ): c_int` | Binding of the C type `ngtcp2_remove_connection_id`. |
+| `ngtcp2_update_key` | type | `pub type ngtcp2_update_key = extern C fn(ngtcp2_conn*?, u8*?, u8*?, ngtcp2_crypto_aead_ctx*?, u8*?, ngtcp2_crypto_aead_ctx*?, u8*?, (const u8*)?, (const u8*)?, c_size, void*?` | Binding of the C type `ngtcp2_update_key`. |
+| `ngtcp2_begin_path_validation` | type | `pub type ngtcp2_begin_path_validation = extern C fn(ngtcp2_conn*?, u32, (const ngtcp2_path*)?, (const ngtcp2_path*)?, void*? ): c_int` | Binding of the C type `ngtcp2_begin_path_validation`. |
+| `ngtcp2_path_validation` | type | `pub type ngtcp2_path_validation = extern C fn(ngtcp2_conn*?, u32, (const ngtcp2_path*)?, (const ngtcp2_path*)?, ngtcp2_path_validation_result, void*? ): c_int` | Binding of the C type `ngtcp2_path_validation`. |
+| `ngtcp2_select_preferred_addr` | type | `pub type ngtcp2_select_preferred_addr = extern C fn(ngtcp2_conn*?, ngtcp2_path*?, (const ngtcp2_preferred_addr*)?, void*? ): c_int` | Binding of the C type `ngtcp2_select_preferred_addr`. |
+| `ngtcp2_connection_id_status` | type | `pub type ngtcp2_connection_id_status = extern C fn(ngtcp2_conn*?, ngtcp2_connection_id_status_type, u64, (const ngtcp2_cid*)?, (const u8*)?, void*? ): c_int` | Binding of the C type `ngtcp2_connection_id_status`. |
+| `ngtcp2_recv_new_token` | type | `pub type ngtcp2_recv_new_token = extern C fn(ngtcp2_conn*?, (const u8*)?, c_size, void*? ): c_int` | Binding of the C type `ngtcp2_recv_new_token`. |
+| `ngtcp2_delete_crypto_aead_ctx` | type | `pub type ngtcp2_delete_crypto_aead_ctx = extern C fn(ngtcp2_conn*?, ngtcp2_crypto_aead_ctx*?, void*? )` | Binding of the C type `ngtcp2_delete_crypto_aead_ctx`. |
+| `ngtcp2_delete_crypto_cipher_ctx` | type | `pub type ngtcp2_delete_crypto_cipher_ctx = extern C fn(ngtcp2_conn*?, ngtcp2_crypto_cipher_ctx*?, void*? )` | Binding of the C type `ngtcp2_delete_crypto_cipher_ctx`. |
+| `ngtcp2_recv_datagram` | type | `pub type ngtcp2_recv_datagram = extern C fn(ngtcp2_conn*?, u32, (const u8*)?, c_size, void*? ): c_int` | Binding of the C type `ngtcp2_recv_datagram`. |
 | `ngtcp2_ack_datagram` | type | `pub type ngtcp2_ack_datagram = extern C fn(ngtcp2_conn*?, u64, void*?): c_int` | Binding of the C type `ngtcp2_ack_datagram`. |
 | `ngtcp2_lost_datagram` | type | `pub type ngtcp2_lost_datagram = extern C fn(ngtcp2_conn*?, u64, void*?): c_int` | Binding of the C type `ngtcp2_lost_datagram`. |
 | `ngtcp2_get_path_challenge_data` | type | `pub type ngtcp2_get_path_challenge_data = extern C fn(ngtcp2_conn*?, u8*?, void*?): c_int` | Binding of the C type `ngtcp2_get_path_challenge_data`. |
-| `ngtcp2_stream_stop_sending` | type | `pub type ngtcp2_stream_stop_sending = extern C fn(ngtcp2_conn*?, i64, u64, void*?, void*?): c_int` | Binding of the C type `ngtcp2_stream_stop_sending`. |
+| `ngtcp2_stream_stop_sending` | type | `pub type ngtcp2_stream_stop_sending = extern C fn(ngtcp2_conn*?, i64, u64, void*?, void*? ): c_int` | Binding of the C type `ngtcp2_stream_stop_sending`. |
 | `ngtcp2_recv_stop_sending` | type | `pub type ngtcp2_recv_stop_sending = extern C fn(ngtcp2_conn*?, i64, u64, void*?, void*?): c_int` | Binding of the C type `ngtcp2_recv_stop_sending`. |
-| `ngtcp2_version_negotiation` | type | `pub type ngtcp2_version_negotiation = extern C fn(ngtcp2_conn*?, u32, (const ngtcp2_cid*)?, void*?): c_int` | Binding of the C type `ngtcp2_version_negotiation`. |
+| `ngtcp2_version_negotiation` | type | `pub type ngtcp2_version_negotiation = extern C fn(ngtcp2_conn*?, u32, (const ngtcp2_cid*)?, void*? ): c_int` | Binding of the C type `ngtcp2_version_negotiation`. |
 | `ngtcp2_recv_key` | type | `pub type ngtcp2_recv_key = extern C fn(ngtcp2_conn*?, ngtcp2_encryption_level, void*?): c_int` | Binding of the C type `ngtcp2_recv_key`. |
 | `ngtcp2_tls_early_data_rejected` | type | `pub type ngtcp2_tls_early_data_rejected = extern C fn(ngtcp2_conn*?, void*?): c_int` | Binding of the C type `ngtcp2_tls_early_data_rejected`. |
-| `ngtcp2_recv_stateless_reset2` | type | `pub type ngtcp2_recv_stateless_reset2 = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_stateless_reset2*)?, void*?): c_int` | Binding of the C type `ngtcp2_recv_stateless_reset2`. |
-| `ngtcp2_get_new_connection_id2` | type | `pub type ngtcp2_get_new_connection_id2 = extern C fn(ngtcp2_conn*?, ngtcp2_cid*?, ngtcp2_stateless_reset_token*?, c_size, void*?): c_int` | Binding of the C type `ngtcp2_get_new_connection_id2`. |
-| `ngtcp2_connection_id_status2` | type | `pub type ngtcp2_connection_id_status2 = extern C fn(ngtcp2_conn*?, ngtcp2_connection_id_status_type, u64, (const ngtcp2_cid*)?, (const ngtcp2_stateless_reset_token*)?, void*?): c_int` | Binding of the C type `ngtcp2_connection_id_status2`. |
+| `ngtcp2_recv_stateless_reset2` | type | `pub type ngtcp2_recv_stateless_reset2 = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_stateless_reset2*)?, void*? ): c_int` | Binding of the C type `ngtcp2_recv_stateless_reset2`. |
+| `ngtcp2_get_new_connection_id2` | type | `pub type ngtcp2_get_new_connection_id2 = extern C fn(ngtcp2_conn*?, ngtcp2_cid*?, ngtcp2_stateless_reset_token*?, c_size, void*? ): c_int` | Binding of the C type `ngtcp2_get_new_connection_id2`. |
+| `ngtcp2_connection_id_status2` | type | `pub type ngtcp2_connection_id_status2 = extern C fn(ngtcp2_conn*?, ngtcp2_connection_id_status_type, u64, (const ngtcp2_cid*)?, (const ngtcp2_stateless_reset_token*)?, void*? ): c_int` | Binding of the C type `ngtcp2_connection_id_status2`. |
 | `ngtcp2_path_challenge_data` | c struct | `pub c struct ngtcp2_path_challenge_data` | Binding of the C type `ngtcp2_path_challenge_data`. |
-| `ngtcp2_get_path_challenge_data2` | type | `pub type ngtcp2_get_path_challenge_data2 = extern C fn(ngtcp2_conn*?, ngtcp2_path_challenge_data*?, void*?): c_int` | Binding of the C type `ngtcp2_get_path_challenge_data2`. |
-| `ngtcp2_stream_close2` | type | `pub type ngtcp2_stream_close2 = extern C fn(ngtcp2_conn*?, u32, i64, u64, u64, void*?, void*?): c_int` | Binding of the C type `ngtcp2_stream_close2`. |
+| `ngtcp2_get_path_challenge_data2` | type | `pub type ngtcp2_get_path_challenge_data2 = extern C fn(ngtcp2_conn*?, ngtcp2_path_challenge_data*?, void*? ): c_int` | Binding of the C type `ngtcp2_get_path_challenge_data2`. |
+| `ngtcp2_stream_close2` | type | `pub type ngtcp2_stream_close2 = extern C fn(ngtcp2_conn*?, u32, i64, u64, u64, void*?, void*? ): c_int` | Binding of the C type `ngtcp2_stream_close2`. |
 | `ngtcp2_extend_max_data` | type | `pub type ngtcp2_extend_max_data = extern C fn(ngtcp2_conn*?, u64, void*?): c_int` | Binding of the C type `ngtcp2_extend_max_data`. |
 | `ngtcp2_callbacks` | c struct | `pub c struct ngtcp2_callbacks` | Binding of the C type `ngtcp2_callbacks`. |
 | `ngtcp2_ccerr` | c struct | `pub c struct ngtcp2_ccerr` | Binding of the C type `ngtcp2_ccerr`. |
@@ -4910,7 +4911,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `split` | fn | `pub fn split(units: Slice<u16>, out: &mut ArrayList<OsString>) fails AllocError` | Appends the arguments of `units` (a command line, no NUL) to `out`; an empty line gives none. |
-| `join` | fn | `pub fn join(program: Slice<u8>, args: Slice<OsString>, out: &mut ArrayList<u16> ): bool fails AllocError` | Encodes `program` and `args` (WTF-8 bytes, inverse of `split`) into a NUL-terminated UTF-16 Windows command line in `out`. |
+| `join` | fn | `pub fn join(program: Slice<u8>, args: Slice<OsString>, out: &mut ArrayList<u16>): bool fails AllocError` | Encodes `program` and `args` (WTF-8 bytes, inverse of `split`) into a NUL-terminated UTF-16 Windows command line in `out`. |
 
 ## `std::task`
 

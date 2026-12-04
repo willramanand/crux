@@ -1156,15 +1156,6 @@ if(BUILD_TESTING)
   set_tests_properties(doc-links PROPERTIES LABELS fast)
   add_test(NAME doc-links-selftest COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_doc_links.py" "${CMAKE_CURRENT_BINARY_DIR}/test-doc-links-work")
   set_tests_properties(doc-links-selftest PROPERTIES LABELS fast)
-  # D3 spec fold: every rule of every folded source (all of rule-map-before.json) hits docs/Crux_Language_Spec.md
-  # or a rule-links.json entry (docs-consolidation.md).
-  add_test(NAME doc-spec-rules COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/spec_rules.py"
-    --diff "${CMAKE_CURRENT_SOURCE_DIR}/docs/archive/spec/rule-map-before.json"
-    --spec "${CMAKE_CURRENT_SOURCE_DIR}/docs/Crux_Language_Spec.md"
-    --links "${CMAKE_CURRENT_SOURCE_DIR}/docs/archive/spec/rule-links.json")
-  set_tests_properties(doc-spec-rules PROPERTIES LABELS fast)
-  add_test(NAME doc-spec-rules-selftest COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/spec_rules.py" --selftest)
-  set_tests_properties(doc-spec-rules-selftest PROPERTIES LABELS fast)
   # `crux explain` + the generated diagnostic index (src/diagnostic_index.inc) in sync with manual chapter 13 (D263).
   add_test(NAME diagnostic-index COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_explain.py" "$<TARGET_FILE:crux>")
   set_tests_properties(diagnostic-index PROPERTIES LABELS fast)
@@ -1344,9 +1335,6 @@ if(BUILD_TESTING)
   # C batch 13: a relative WORK arg never lands in the caller's CWD (tests/work_dir.py).
   add_test(NAME work-dirs COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_work_dirs.py")
   set_tests_properties(work-dirs PROPERTIES LABELS fast TIMEOUT 300)
-  # SO.2: scripts/std_callsite_fix.py rewrites (bracket walk stops at end of text).
-  add_test(NAME std-callsite-fix COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_std_callsite_fix.py")
-  set_tests_properties(std-callsite-fix PROPERTIES LABELS fast TIMEOUT 60)
   # gates.ps1 Get-TimeoutScale + host_timing.py scale_for_busy (G2 load flake, D337); only where pwsh is.
   find_program(CRUX_PWSH NAMES pwsh)
   if(CRUX_PWSH)

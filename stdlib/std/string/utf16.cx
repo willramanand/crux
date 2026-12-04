@@ -100,7 +100,7 @@ pub fn first_error(units: Slice<u16>): Utf16Error? {
 
 /// True when `units` is well-formed UTF-16.
 pub fn validate(units: Slice<u16>): bool {
-    if let error = first_error(units) {
+    if let _error = first_error(units) {
         return false;
     }
     return true;
@@ -134,15 +134,15 @@ fn put_point(value: u32, out: SliceMut<u16>, at: usize): usize {
         if (at >= out.len()) {
             return 0;
         }
-        out[at] = value as u16;
+        out[at] = (value & 0xFFFF) as u16;
         return 1;
     }
     if (at + 1 >= out.len()) {
         return 0;
     }
     let rest = value - 0x10000;
-    out[at] = (0xD800 + (rest >> 10)) as u16;
-    out[at + 1] = (0xDC00 + (rest & 0x3FF)) as u16;
+    out[at] = (0xD800 | ((rest >> 10) & 0x3FF)) as u16;
+    out[at + 1] = (0xDC00 | (rest & 0x3FF)) as u16;
     return 2;
 }
 
@@ -189,7 +189,7 @@ pub fn to_wtf8(units: Slice<u16>, out: &mut ArrayList<u8>) fails AllocError {
             let n = point_len8(point.value);
             var rest = point.value;
             if (n == 1) {
-                buf[0] = rest as u8;
+                buf[0] = (rest & 0x7F) as u8;
             } else {
                 var i: usize = n - 1;
                 while (i > 0) {
@@ -198,11 +198,11 @@ pub fn to_wtf8(units: Slice<u16>, out: &mut ArrayList<u8>) fails AllocError {
                     i -= 1;
                 }
                 if (n == 2) {
-                    buf[0] = (0xC0 | rest) as u8;
+                    buf[0] = (0xC0 | (rest & 0x1F)) as u8;
                 } else if (n == 3) {
-                    buf[0] = (0xE0 | rest) as u8;
+                    buf[0] = (0xE0 | (rest & 0x0F)) as u8;
                 } else {
-                    buf[0] = (0xF0 | rest) as u8;
+                    buf[0] = (0xF0 | (rest & 0x07)) as u8;
                 }
             }
             var k: usize = 0;
@@ -261,7 +261,7 @@ pub fn wtf8_first_error(bytes: Slice<u8>): utf8::Utf8Error? {
 
 /// True when `bytes` is well-formed WTF-8.
 pub fn wtf8_validate(bytes: Slice<u8>): bool {
-    if let error = wtf8_first_error(bytes) {
+    if let _error = wtf8_first_error(bytes) {
         return false;
     }
     return true;

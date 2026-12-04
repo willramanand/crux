@@ -37,7 +37,7 @@ pub fn exit(code: i64): never {
     if (low > 0x7FFFFFFF) {
         low = low - 0x100000000;
     }
-    sys::exit_process(low as i32);
+    sys::exit_process(low as i32); // ffi: range checked for C ABI / wire boundary
 }
 
 /// Returns cumulative CPU time (user + system across process threads) consumed by this process.

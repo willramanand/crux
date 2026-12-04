@@ -70,7 +70,7 @@ fn io_err(code: i32): io::Error {
 }
 
 fn has_nul(bytes: Slice<u8>): bool {
-    for (var i: usize = 0; i < bytes.len(); i += 1) {
+    for (i in 0..bytes.len()) {
         if (bytes[i] == 0) {
             return true;
         }
@@ -108,7 +108,7 @@ fn validate_windows_program(bytes: Slice<u8>): bool {
     // Reject `"` anywhere in program path (cannot safely delimit argv[0]), and `:` past drive prefix.
     var last_sep: usize = 0;
     var has_sep = false;
-    for (var i: usize = 0; i < bytes.len(); i += 1) {
+    for (i in 0..bytes.len()) {
         let ch = bytes[i];
         if (ch == b'"') {
             return false;
@@ -283,13 +283,13 @@ fn Command.start_with_modes(self: &Self, in_m: Stdio, out_m: Stdio, err_m: Stdio
     if (prog_bytes.len() == 0 || has_nul(prog_bytes) || !sys::os_bytes_ok(prog_bytes)) {
         return err(invalid_input());
     }
-    for (var i: usize = 0; i < self.args.len(); i += 1) {
+    for (i in 0..self.args.len()) {
         let ab = self.args[i].as_bytes();
         if (has_nul(ab) || !sys::os_bytes_ok(ab)) {
             return err(invalid_input());
         }
     }
-    for (var i: usize = 0; i < self.env_keys.len(); i += 1) {
+    for (i in 0..self.env_keys.len()) {
         let kb = self.env_keys[i].as_bytes();
         let vb = self.env_vals[i].as_bytes();
         if (kb.len() == 0 || has_nul(kb) || has_nul(vb) || !sys::os_bytes_ok(kb) || !sys::os_bytes_ok(
@@ -297,7 +297,7 @@ fn Command.start_with_modes(self: &Self, in_m: Stdio, out_m: Stdio, err_m: Stdio
         )) {
             return err(invalid_input());
         }
-        for (var j: usize = 1; j < kb.len(); j += 1) {
+        for (j in 1..kb.len()) {
             if (kb[j] == b'=') {
                 return err(invalid_input());
             }
@@ -536,7 +536,7 @@ fn check_candidate_file(candidate: &Path): bool {
             ok(meta) => {
                 return meta.is_file();
             },
-            err(_e) => {
+            err(_e) => { // fallback: error translated to domain error type
                 return false;
             },
         }
@@ -546,7 +546,7 @@ fn check_candidate_file(candidate: &Path): bool {
             ok(st) => {
                 return st.kind == sys::KIND_FILE && (st.mode & 73) != 0;
             },
-            err(_e) => {
+            err(_e) => { // fallback: error translated to domain error type
                 return false;
             },
         }
@@ -562,7 +562,7 @@ fn find_program_view(name_bytes: Slice<u8>): Path? fails io::Error {
     if (name_bytes.len() == 0 || has_nul(name_bytes) || !sys::os_bytes_ok(name_bytes)) {
         return err(invalid_input());
     }
-    for (var i: usize = 0; i < name_bytes.len(); i += 1) {
+    for (i in 0..name_bytes.len()) {
         if (name_bytes[i] == b'/' || name_bytes[i] == b'\\' || name_bytes[i] == b':') {
             return err(invalid_input());
         }
@@ -615,7 +615,7 @@ fn find_program_view(name_bytes: Slice<u8>): Path? fails io::Error {
             }
             @target::os("windows") {
                 var has_ext = false;
-                for (var k: usize = 0; k < name_bytes.len(); k += 1) {
+                for (k in 0..name_bytes.len()) {
                     if (name_bytes[k] == b'.') {
                         has_ext = true;
                     }

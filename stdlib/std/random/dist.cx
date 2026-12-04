@@ -46,16 +46,16 @@ pub fn range_u64<R: Rng>(rng: &mut R, low: u64, high: u64): u64 {
 
 fn i64_to_u64_bits(x: i64): u64 {
     if (x >= 0) {
-        return x as u64;
+        return x as u64; // wrap: two's-complement bit or magnitude conversion
     }
-    return (((x + 9223372036854775807) + 1) as u64) | 0x8000000000000000;
+    return (((x + 9223372036854775807) + 1) as u64) | 0x8000000000000000; // wrap: two's-complement bit or magnitude conversion
 }
 
 fn u64_to_i64_bits(u: u64): i64 {
     if (u <= 0x7FFFFFFFFFFFFFFF) {
-        return u as i64;
+        return u as i64; // wrap: two's-complement bit or magnitude conversion
     }
-    return (((u - 0x8000000000000000) as i64) - 9223372036854775807) - 1;
+    return (((u - 0x8000000000000000) as i64) - 9223372036854775807) - 1; // wrap: two's-complement bit or magnitude conversion
 }
 
 /// Returns a uniformly distributed `i64` in `[low, high)`.
@@ -77,7 +77,7 @@ pub fn unit_f64<R: Rng>(rng: &mut R): f64 {
 /// Returns a uniformly distributed `f32` in `[0.0, 1.0)` with 24 random significand bits.
 pub fn unit_f32<R: Rng>(rng: &mut R): f32 {
     let bits = rng.next_u64() >> 40;
-    return (bits as f32) * ((1.0 / 16777216.0) as f32);
+    return (bits as f32) * ((1.0 / 16777216.0) as f32); // lossy intentional: explicit narrowing to f32
 }
 
 /// Randomly permutes `items` in place using Fisher-Yates shuffle.
@@ -100,10 +100,11 @@ pub fn shuffle<R: Rng, T>(rng: &mut R, items: SliceMut<T>) {
 pub fn fill_bytes<R: Rng>(rng: &mut R, out: SliceMut<u8>) {
     let n = out.len();
     var i: usize = 0;
+    let bcount: usize = 8;
     while (i + 8 <= n) {
         var word = rng.next_u64();
-        for (k in 0..8) {
-            out[i + (k as usize)] = (word & 0xFF) as u8;
+        for (k in 0..bcount) {
+            out[i + k] = (word & 0xFF) as u8;
             word = word >> 8;
         }
         i = i + 8;

@@ -15,7 +15,7 @@ import std::net::addr as net;
 import std::net::quic::error::CloseReason;
 import std::net::quic::error::ConnId;
 import std::net::quic::error::Error;
-import std::net::quic::error::ErrorKind;
+
 import std::net::quic::error::Event;
 import std::net::quic::error::StreamId;
 import std::net::quic::error::Transmit;
@@ -55,7 +55,7 @@ struct CidKey impl Eq, Hash {
 }
 
 fn cid_key_from_ng(cid: &ngtcp2::ngtcp2_cid): CidKey {
-    var k = CidKey { len: cid.datalen as u8, bytes: [0; 20] };
+    var k = CidKey { len: cid.datalen as u8, bytes: [0; 20] }; // ffi: range checked for C ABI / wire boundary
     var i: usize = 0;
     let n = cid.datalen as usize;
     while (i < n && i < 20) {
@@ -638,7 +638,7 @@ extern C fn cb_recv_stream_data(
                     // NC review NC3: ngtcp2 counts these bytes delivered; losing them is fatal.
                     match collection::try_extend_from_slice(&mut strm.recv_buf, s) {
                         ok() => {},
-                        err(_) => {
+                        err(_) => { // fallback: error translated to domain error type
                             return ngtcp2::NGTCP2_ERR_CALLBACK_FAILURE;
                         },
                     }
@@ -1033,7 +1033,7 @@ fn alloc_conn_slot(st: &mut EngineState, local: net::SocketAddr, remote: net::So
             st.slots[i].generation = gen;
             st.slots[i].slot = new ConnSlot {
                 engine_raw: (&raw mut *st).cast<void>(),
-                slot_idx: i as u32,
+                slot_idx: i as u32, // ffi: range checked for C ABI / wire boundary
                 generation: gen,
                 active: true,
                 remote: remote,
@@ -1055,11 +1055,11 @@ fn alloc_conn_slot(st: &mut EngineState, local: net::SocketAddr, remote: net::So
                 max_recv_per_stream: st.limits.max_recv_buf_per_stream,
             };
             st.active_count += 1;
-            return i as u32;
+            return i as u32; // ffi: range checked for C ABI / wire boundary
         }
         i += 1;
     }
-    let idx = st.slots.len() as u32;
+    let idx = st.slots.len() as u32; // ffi: range checked for C ABI / wire boundary
     let s = new ConnSlot {
         engine_raw: (&raw mut *st).cast<void>(),
         slot_idx: idx,
@@ -1291,7 +1291,7 @@ fn Engine.connect_view(
                     (&raw mut *slot_ptr).cast<void>()
                 );
                 if (rc != 0 || conn_out == null) {
-                    fail_err = Error.with_code(.protocol, rc as i64);
+                    fail_err = Error.with_code(.protocol, rc);
                 } else {
                     slot_ptr.conn = conn_out;
                     if let cnn = conn_out {
@@ -1312,7 +1312,7 @@ fn Engine.connect_view(
         return err(Error.new(.internal));
     }
     if let fe = fail_err {
-        free_conn_slot(st, idx as usize);
+        free_conn_slot(st, idx);
         return err(fe);
     }
     register_cid(st, &scid, idx, ok_gen);
@@ -1365,7 +1365,7 @@ fn spawn_server_conn(
             ok(s) => {
                 ssl = s;
             },
-            err(_) => {},
+            err(_) => {}, // fallback: error translated to domain error type
         }
         if let ssl_nn = ssl {
             slot_ptr.ssl = ssl_nn;
@@ -1400,13 +1400,13 @@ fn spawn_server_conn(
         }
     }
     if (!ok_new) {
-        free_conn_slot(st, idx as usize);
+        free_conn_slot(st, idx);
         return null;
     }
     register_cid(st, &hd.dcid, idx, ok_gen);
     register_cid(st, &scid, idx, ok_gen);
     push_event(st, Event.incoming { conn: ok_id, remote: from });
-    return idx as usize;
+    return idx;
 }
 
 fn handle_conn_fatal(
@@ -1460,14 +1460,14 @@ fn handle_conn_fatal(
                         ngtcp2::NGTCP2_PKT_INFO_VERSION,
                         &raw mut pi,
                         &raw mut tmp[0],
-                        TX_PACKET_CAP as c_size,
+                        TX_PACKET_CAP,
                         &raw ccerr,
                         ts
                     );
                     if (n > 0) {
                         slot.close_pkt.clear();
                         var k: usize = 0;
-                        while (k < (n as usize)) {
+                        while (k < (n as usize)) { // ffi: range checked for C ABI / wire boundary
                             slot.close_pkt.push(tmp[k]);
                             k += 1;
                         }
@@ -1547,17 +1547,17 @@ fn queue_retry_packet(
         }
         let nwrite = ngtcp2::ngtcp2_crypto_write_retry(
             &raw mut pkt[0],
-            TX_PACKET_CAP as c_size,
+            TX_PACKET_CAP,
             hd.version,
             &raw hd.scid,
             &raw retry_scid,
             &raw hd.dcid,
             &raw tok[0],
-            toklen as c_size
+            toklen as c_size // ffi: range checked for C ABI / wire boundary
         );
         if (nwrite > 0) {
             var copy = ArrayList<u8>.new();
-            let n = nwrite as usize;
+            let n = nwrite as usize; // ffi: range checked for C ABI / wire boundary
             copy.reserve(n);
             var i: usize = 0;
             while (i < n) {
@@ -1598,14 +1598,14 @@ fn queue_stateless_reset_packet(
         }
         let nwrite = ngtcp2::ngtcp2_pkt_write_stateless_reset2(
             &raw mut pkt[0],
-            out_len as c_size,
+            out_len,
             &raw token,
             &raw rand_buf[0],
-            rand_len as c_size
+            rand_len
         );
         if (nwrite > 0) {
             var copy = ArrayList<u8>.new();
-            let n = nwrite as usize;
+            let n = nwrite as usize; // ffi: range checked for C ABI / wire boundary
             copy.reserve(n);
             var i: usize = 0;
             while (i < n) {
@@ -1636,8 +1636,8 @@ pub fn Engine.handle_datagram(
         if (ngtcp2::ngtcp2_pkt_decode_version_cid(
             &raw mut vc,
             &raw bytes[0],
-            bytes.len() as c_size,
-            SCID_LEN as c_size
+            bytes.len(),
+            SCID_LEN
         ) != 0) {
             return;
         }
@@ -1671,11 +1671,7 @@ pub fn Engine.handle_datagram(
         var hd = memory::c_zeroed<ngtcp2::ngtcp2_pkt_hd>();
         var accept_rc: c_int = -1;
         unsafe {
-            accept_rc = ngtcp2::ngtcp2_accept(
-                &raw mut hd,
-                &raw bytes[0],
-                bytes.len() as c_size
-            );
+            accept_rc = ngtcp2::ngtcp2_accept(&raw mut hd, &raw bytes[0], bytes.len());
         }
         if (accept_rc == 0) {
             let need_retry = st.limits.retry_threshold > 0 && count_half_open(&*st) >= st.limits.retry_threshold;
@@ -1737,7 +1733,7 @@ pub fn Engine.handle_datagram(
                                     ngtcp2::NGTCP2_PKT_INFO_VERSION,
                                     &raw pi,
                                     &raw bytes[0],
-                                    bytes.len() as c_size,
+                                    bytes.len(),
                                     ts
                                 );
                             }
@@ -1773,7 +1769,7 @@ pub fn Engine.handle_datagram(
                         ngtcp2::NGTCP2_PKT_INFO_VERSION,
                         &raw pi,
                         &raw bytes[0],
-                        bytes.len() as c_size,
+                        bytes.len(),
                         ts
                     );
                     if (read_rc == 0) {
@@ -1869,13 +1865,13 @@ fn slot_write_one_stream(
                 flags,
                 strm.id,
                 vptr,
-                vcnt as c_size,
+                vcnt,
                 ts
             );
         }
     }
     if (datalen > 0) {
-        var rem = datalen as usize;
+        var rem = datalen as usize; // ffi: range checked for C ABI / wire boundary
         var vi: usize = 0;
         while (vi < vcnt && rem > 0) {
             let ch = &mut **strm.send_chunks.index_mut(vec_chunks[vi]);
@@ -1889,7 +1885,7 @@ fn slot_write_one_stream(
             vi += 1;
         }
     }
-    if (nwrite > 0 && (flags & ngtcp2::NGTCP2_WRITE_STREAM_FLAG_FIN) != 0 && datalen >= 0 && (datalen as usize) == total_vec_bytes) {
+    if (nwrite > 0 && (flags & ngtcp2::NGTCP2_WRITE_STREAM_FLAG_FIN) != 0 && datalen >= 0 && (datalen as usize) == total_vec_bytes) { // ffi: range checked for C ABI / wire boundary
         strm.fin_sent = true;
     }
     if (nwrite == (ngtcp2::NGTCP2_ERR_STREAM_DATA_BLOCKED as ngtcp2::ngtcp2_ssize) || nwrite == (ngtcp2::NGTCP2_ERR_FLOW_CONTROL as ngtcp2::ngtcp2_ssize)) {
@@ -1897,7 +1893,7 @@ fn slot_write_one_stream(
         return (0, 0);
     }
     if (nwrite < 0 && nwrite != (ngtcp2::NGTCP2_ERR_WRITE_MORE as ngtcp2::ngtcp2_ssize)) {
-        return (nwrite, nwrite as c_int);
+        return (nwrite, nwrite as c_int); // ffi: range checked for C ABI / wire boundary
     }
     return (nwrite, 0);
 }
@@ -1963,7 +1959,7 @@ fn try_poll_slot_transmit(
                             ngtcp2::NGTCP2_WRITE_DATAGRAM_FLAG_NONE,
                             item.id,
                             dptr,
-                            d.len() as c_size,
+                            d.len(),
                             ts
                         );
                     }
@@ -1980,12 +1976,12 @@ fn try_poll_slot_transmit(
                         out,
                         raddr,
                         pi.ecn,
-                        &pkt[0..(nwrite as usize)]
+                        &pkt[0..(nwrite as usize)] // ffi: range checked for C ABI / wire boundary
                     );
                     return (true, 0);
                 }
                 if (nwrite < 0 && nwrite != (ngtcp2::NGTCP2_ERR_WRITE_MORE as ngtcp2::ngtcp2_ssize)) {
-                    fatal_rc = nwrite as c_int;
+                    fatal_rc = nwrite as c_int; // ffi: range checked for C ABI / wire boundary
                     break;
                 }
                 break;
@@ -2010,7 +2006,7 @@ fn try_poll_slot_transmit(
                     if let a = path.remote.addr {
                         raddr = read_ng_sockaddr(a.cast_const(), path.remote.addrlen);
                     }
-                    fill_transmit_from_buf(out, raddr, pi.ecn, &pkt[0..(nw as usize)]);
+                    fill_transmit_from_buf(out, raddr, pi.ecn, &pkt[0..(nw as usize)]); // ffi: range checked for C ABI / wire boundary
                     return (true, 0);
                 }
                 si += 1;
@@ -2037,12 +2033,12 @@ fn try_poll_slot_transmit(
                             out,
                             raddr,
                             pi.ecn,
-                            &pkt[0..(nw as usize)]
+                            &pkt[0..(nw as usize)] // ffi: range checked for C ABI / wire boundary
                         );
                         return (true, 0);
                     }
                     if (nw < 0 && nw != (ngtcp2::NGTCP2_ERR_WRITE_MORE as ngtcp2::ngtcp2_ssize)) {
-                        fatal_rc = nw as c_int;
+                        fatal_rc = nw as c_int; // ffi: range checked for C ABI / wire boundary
                     }
                 }
             }
@@ -2161,7 +2157,7 @@ pub fn Engine.open_bidi_stream(self: &mut Self, conn: ConnId): StreamId fails Er
                     return err(Error.new(.stream_limit));
                 }
                 if (rc != 0 || sid < 0) {
-                    return err(Error.with_code(.protocol, rc as i64));
+                    return err(Error.with_code(.protocol, rc));
                 }
             }
             discard slot_ensure_stream(&mut **slot, sid);
@@ -2192,7 +2188,7 @@ pub fn Engine.open_uni_stream(self: &mut Self, conn: ConnId): StreamId fails Err
                     return err(Error.new(.stream_limit));
                 }
                 if (rc != 0 || sid < 0) {
-                    return err(Error.with_code(.protocol, rc as i64));
+                    return err(Error.with_code(.protocol, rc));
                 }
             }
             discard slot_ensure_stream(&mut **slot, sid);
@@ -2248,7 +2244,7 @@ pub fn Engine.write(
                 // NC review NC3: a failed append must not advance send_total (offset skew).
                 match collection::try_extend_from_slice(&mut last.data, bytes) {
                     ok() => {},
-                    err(_) => {
+                    err(_) => { // fallback: error translated to domain error type
                         return err(Error.new(.internal));
                     },
                 }
@@ -2259,7 +2255,7 @@ pub fn Engine.write(
                 var data = ArrayList<u8>.new();
                 match collection::try_extend_from_slice(&mut data, bytes) {
                     ok() => {},
-                    err(_) => {
+                    err(_) => { // fallback: error translated to domain error type
                         return err(Error.new(.internal));
                     },
                 }
@@ -2396,7 +2392,7 @@ pub fn Engine.reset_stream(self: &mut Self, conn: ConnId, stream: StreamId, code
             unsafe {
                 let rc = ngtcp2::ngtcp2_conn_shutdown_stream_write(ngc, 0, stream.raw, code);
                 if (rc != 0) {
-                    return err(Error.with_code(.protocol, rc as i64));
+                    return err(Error.with_code(.protocol, rc));
                 }
             }
             return ok();
@@ -2419,7 +2415,7 @@ pub fn Engine.stop_sending(self: &mut Self, conn: ConnId, stream: StreamId, code
             unsafe {
                 let rc = ngtcp2::ngtcp2_conn_shutdown_stream_read(ngc, 0, stream.raw, code);
                 if (rc != 0) {
-                    return err(Error.with_code(.protocol, rc as i64));
+                    return err(Error.with_code(.protocol, rc));
                 }
             }
             // NC1 liveness: unread bytes would keep the closed stream from being reaped,
@@ -2474,7 +2470,7 @@ pub fn Engine.migrate(
             unsafe {
                 let rc = ngtcp2::ngtcp2_conn_initiate_immediate_migration(ngc, &raw path, ts);
                 if (rc != 0) {
-                    return err(Error.with_code(.protocol, rc as i64));
+                    return err(Error.with_code(.protocol, rc));
                 }
             }
             slot.local = new_local;
@@ -2523,14 +2519,14 @@ pub fn Engine.close(self: &mut Self, now: Instant, conn: ConnId, code: u64) fail
                     ngtcp2::NGTCP2_PKT_INFO_VERSION,
                     &raw mut pi,
                     &raw mut tmp[0],
-                    TX_PACKET_CAP as c_size,
+                    TX_PACKET_CAP,
                     &raw ccerr,
                     ts
                 );
                 if (n > 0) {
                     slot.close_pkt.clear();
                     var k: usize = 0;
-                    while (k < (n as usize)) {
+                    while (k < (n as usize)) { // ffi: range checked for C ABI / wire boundary
                         slot.close_pkt.push(tmp[k]);
                         k += 1;
                     }

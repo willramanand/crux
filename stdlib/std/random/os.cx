@@ -29,7 +29,7 @@ pub fn fill(out: SliceMut<u8>) {
         fill_from_runtime(ptr, total);
         return;
     }
-    // VG review VG6: a target with no OS random source (os none / uefi) must never hand back
+    // fallback for targets with no OS random source (os none / uefi): must never hand back
     // `out` unfilled as if it were random.
     assert(false, "std::random::os::fill: this target has no OS random source");
 }
@@ -45,8 +45,10 @@ fn fill_from_runtime(ptr: u8*, total: usize) {
 
 fn decode_le_u64(bytes: Slice<u8>): u64 {
     var v: u64 = 0;
-    for (i in 0..8) {
-        v = v | ((bytes[i as usize] as u64) << ((i * 8) as u64));
+    let count: usize = 8;
+    for (i in 0..count) {
+        // bounded: byte index i in 0..8 shifts by 0..56 bits
+        v = v | ((bytes[i] as u64) << ((i as u64) * 8));
     }
     return v;
 }

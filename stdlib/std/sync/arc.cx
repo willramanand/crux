@@ -175,7 +175,7 @@ drop fn AtomicShared(self: &mut Self) {
     }
     discard self.inner().strong.load_explicit(.acquire);
     unsafe {
-        let value = (&raw mut (*block).value).read();
+        let _value = (&raw mut (*block).value).read();
     }
     release_weak(block);
 }
@@ -196,7 +196,7 @@ pub fn AtomicWeak.upgrade(self: &Self): AtomicShared<T>? {
     while (n != 0) {
         assert(n < MAX_REFS, "reference count overflow");
         match strong.compare_exchange_weak_explicit(n, n + 1, .acquire, .relaxed) {
-            ok(old) => {
+            ok(_old) => {
                 return AtomicShared<T> { block: self.block };
             },
             err(current) => {

@@ -182,9 +182,17 @@ pub c struct llhttp_settings_s {
     /// C field `on_header_value`.
     pub on_header_value: (extern C fn(llhttp__internal_s*?, (const c_char*)?, c_ulong): c_int)?;
     /// C field `on_chunk_extension_name`.
-    pub on_chunk_extension_name: (extern C fn(llhttp__internal_s*?, (const c_char*)?, c_ulong): c_int)?;
+    pub on_chunk_extension_name: (extern C fn(
+        llhttp__internal_s*?,
+        (const c_char*)?,
+        c_ulong
+    ): c_int)?;
     /// C field `on_chunk_extension_value`.
-    pub on_chunk_extension_value: (extern C fn(llhttp__internal_s*?, (const c_char*)?, c_ulong): c_int)?;
+    pub on_chunk_extension_value: (extern C fn(
+        llhttp__internal_s*?,
+        (const c_char*)?,
+        c_ulong
+    ): c_int)?;
     /// C field `on_headers_complete`.
     pub on_headers_complete: (extern C fn(llhttp__internal_s*?): c_int)?;
     /// C field `on_body`.
@@ -228,7 +236,11 @@ pub type llhttp_cb = extern C fn(llhttp_t*?): c_int;
 
 /// Binding of the C function `llhttp_init`.
 @link::name("crux_llhttp_9_5_llhttp_init")
-pub extern C fn llhttp_init(parser: llhttp_t*?, type_: llhttp_type_t, settings: (const llhttp_settings_t*)?);
+pub extern C fn llhttp_init(
+    parser: llhttp_t*?,
+    type_: llhttp_type_t,
+    settings: (const llhttp_settings_t*)?
+);
 
 /// Binding of the C function `llhttp_get_type`.
 @link::name("crux_llhttp_9_5_llhttp_get_type")

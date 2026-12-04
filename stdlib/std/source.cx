@@ -4,7 +4,7 @@ module std::source;
 
 import std::ffi::CStr;
 import std::ops as ops;
-import std::slice;
+
 import std::string::StringView;
 
 /// Static rodata record emitted in the caller's CGU for a `Caller` call site.
@@ -72,7 +72,7 @@ pub fn Caller.file_c(self: &Self): CStr from self {
 
 /// Returns a unique address identifying this distinct call site within the running binary.
 pub fn Caller.id(self: &Self): usize {
-    return self.record.addr() as usize;
+    return self.record.addr();
 }
 
 /// Identity equality between two `Caller` values (comparing their static call-site records).

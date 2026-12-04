@@ -39,8 +39,5 @@ pub struct Limits {
 
 /// Default safety limits (`max_output` = 1 GiB, `window_log_max` = 27).
 pub fn Limits.new(): Self {
-    return Limits {
-        max_output: 1024 * 1024 * 1024,
-        window_log_max: 27,
-    };
+    return Limits { max_output: 1024 * 1024 * 1024, window_log_max: 27, };
 }

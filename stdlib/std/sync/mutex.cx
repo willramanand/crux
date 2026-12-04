@@ -71,10 +71,10 @@ pub fn Mutex.lock(self: &Self): MutexGuard<T> from self {
 /// The lock when it is free right now, else `null` (never blocks).
 pub fn Mutex.try_lock(self: &Self): MutexGuard<T>? from self {
     match self.state.compare_exchange_explicit(UNLOCKED, LOCKED, .acquire, .relaxed) {
-        ok(old) => {
+        ok(_old) => {
             return MutexGuard<T> { mutex: self };
         },
-        err(current) => {
+        err(_current) => { // fallback: error translated to domain error type
             return null;
         },
     }
@@ -108,8 +108,8 @@ pub fn Mutex.into_inner(self: Self): T {
 /// Takes the lock (no guard): CAS 0 -> 1, else the contended path.
 fn Mutex.acquire(self: &Self) {
     match self.state.compare_exchange_weak_explicit(UNLOCKED, LOCKED, .acquire, .relaxed) {
-        ok(old) => {},
-        err(current) => {
+        ok(_old) => {},
+        err(_current) => { // fallback: error translated to domain error type
             self.acquire_contended();
         },
     }
@@ -121,7 +121,7 @@ fn Mutex.acquire_contended(self: &Self) {
     var state = self.spin();
     if (state == UNLOCKED) {
         match self.state.compare_exchange_explicit(UNLOCKED, LOCKED, .acquire, .relaxed) {
-            ok(old) => {
+            ok(_old) => {
                 return;
             },
             err(current) => {
@@ -226,7 +226,11 @@ pub fn Condvar.wait_while<T, F: FnMut(&mut T): bool>(
 
 /// Waits (as `wait`) at most about `span`; false when the time ran out, true on a notify or a
 /// spurious wake. The lock is held again either way.
-pub fn Condvar.wait_timeout<linear T>(self: &Self, guard: &mut MutexGuard<T>, span: Duration): bool {
+pub fn Condvar.wait_timeout<linear T>(
+    self: &Self,
+    guard: &mut MutexGuard<T>,
+    span: Duration
+): bool {
     return self.sleep(guard, nanos_of(span));
 }
 

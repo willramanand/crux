@@ -16,7 +16,6 @@ import std::memory::AllocError;
 import std::memory::AllocRef;
 import std::memory::Layout;
 import std::ops;
-import std::slice;
 
 type BytePtr = u8*;
 type ElementPtr<T> = T*;
@@ -82,7 +81,7 @@ fn free_typed<T>(alloc: &AllocRef, ptr: T*, count: usize) {
                 alloc.free(memory::transmute<BytePtr>(ptr), lay);
             }
         },
-        err(_) => {},
+        err(_) => {}, // fallback: error translated to domain error type
     }
 }
 
@@ -506,7 +505,7 @@ fn try_build_mph<K: hash::Hash + ops::Eq>(
                             node = b_next.add(node).read();
                         }
                         if (placed_ok) {
-                            pilots.add(cur_b).write(p as u8);
+                            pilots.add(cur_b).write(p as u8); // bounded: value range validated by invariant
                             pilot_found = true;
                             break;
                         }

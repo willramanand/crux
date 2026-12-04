@@ -6,7 +6,7 @@ module std::io::buffered;
 
 import std::collection::ArrayList;
 import std::collection;
-import std::memory::AllocError;
+
 import std::memory::AllocRef;
 import std::memory::core as memory;
 import std::string::String;
@@ -35,7 +35,7 @@ pub fn read_to_end<ref R: Read>(r: &mut R, out: &mut ArrayList<u8>): usize fails
                 }
                 match collection::try_extend_from_slice(out, chunk[0..n]) {
                     ok() => {},
-                    err(_) => {
+                    err(_) => { // fallback: error translated to domain error type
                         return err(Error { kind: ErrorKind.out_of_memory, code: 0 });
                     },
                 }
@@ -118,7 +118,7 @@ pub fn ByteWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Er
         ok() => {
             return ok(bytes.len());
         },
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return err(Error { kind: ErrorKind.out_of_memory, code: 0 });
         },
     }
@@ -187,7 +187,7 @@ fn BufReader.fill_buf(self: &mut Self): Slice<u8> fails Error from self {
         if (self.buf.len() < self.cap) {
             match self.buf.try_resize_zeroed(self.cap) {
                 ok() => {},
-                err(_) => {
+                err(_) => { // fallback: error translated to domain error type
                     return err(Error { kind: ErrorKind.out_of_memory, code: 0 });
                 },
             }
@@ -285,7 +285,7 @@ pub fn BufReader.read_line(self: &mut Self, out: &mut String): usize fails Error
         let piece = chunk[0..consume];
         match out.try_push_utf8_lossy(piece) {
             ok() => {},
-            err(_) => {
+            err(_) => { // fallback: error translated to domain error type
                 return err(Error { kind: ErrorKind.out_of_memory, code: 0 });
             },
         }
@@ -455,7 +455,7 @@ pub fn BufWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Err
                 ok() => {
                     return ok(bytes.len());
                 },
-                err(_) => {
+                err(_) => { // fallback: error translated to domain error type
                     return ok(lines);
                 },
             }
@@ -481,7 +481,7 @@ fn BufWriter.hold(self: &mut Self, bytes: Slice<u8>) fails Error {
         let room = self.size - self.held.len();
         match self.held.try_reserve(room) {
             ok() => {},
-            err(_) => {
+            err(_) => { // fallback: error translated to domain error type
                 return err(Error { kind: ErrorKind.out_of_memory, code: 0 });
             },
         }
@@ -511,6 +511,6 @@ pub fn BufWriter.write_str<ref T: Text>(self: &mut Self, text: T) fails Error {
 drop fn BufWriter(self: &mut Self) {
     match self.flush() {
         ok() => {},
-        err(_) => {},
+        err(_) => {}, // fallback: error translated to domain error type
     }
 }

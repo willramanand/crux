@@ -109,7 +109,7 @@ pub fn Hmac.new(algorithm: Algorithm, key: Slice<u8>): Self {
             sys::HMAC_Init_ex(
                 &raw mut ctx,
                 key_ptr(key),
-                key.len() as c_size,
+                key.len(),
                 evp_md(algorithm),
                 null
             ) == 1,
@@ -126,7 +126,7 @@ pub fn Hmac.update(self: &mut Self, bytes: Slice<u8>) {
     }
     unsafe {
         assert(
-            sys::HMAC_Update(&raw mut self.ctx, data_ptr(bytes), bytes.len() as c_size) == 1,
+            sys::HMAC_Update(&raw mut self.ctx, data_ptr(bytes), bytes.len()) == 1,
             "HMAC_Update failed"
         );
     }

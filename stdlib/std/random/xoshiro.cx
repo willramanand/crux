@@ -50,10 +50,12 @@ fn apply_jump(self: &mut Xoshiro256StarStar, c0: u64, c1: u64, c2: u64, c3: u64)
     var s1: u64 = 0;
     var s2: u64 = 0;
     var s3: u64 = 0;
-    for (i in 0..4) {
-        let word = jump_words[i as usize];
-        for (b in 0..64) {
-            if ((word & ((1 as u64) << (b as u64))) != 0) {
+    let wcount: usize = 4;
+    let bcount: u64 = 64;
+    for (i in 0..wcount) {
+        let word = jump_words[i];
+        for (b in 0..bcount) {
+            if ((word & ((1 as u64) << b)) != 0) {
                 s0 = s0 ^ self.state[0];
                 s1 = s1 ^ self.state[1];
                 s2 = s2 ^ self.state[2];

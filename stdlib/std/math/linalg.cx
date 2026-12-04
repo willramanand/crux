@@ -944,7 +944,11 @@ pub fn Vec3A.dot(self: Vec3A, rhs: Vec3A): f32 {
 pub fn Vec3A.cross(self: Vec3A, rhs: Vec3A): Vec3A {
     let a = self.v;
     let b = rhs.v;
-    return { v: a.shuffle([1, 2, 0]) * b.shuffle([2, 0, 1]) - a.shuffle([2, 0, 1]) * b.shuffle([1, 2, 0]) };
+    return {
+        v: a.shuffle([1, 2, 0]) * b.shuffle([2, 0, 1]) - a.shuffle([2, 0, 1]) * b.shuffle(
+            [1, 2, 0]
+        )
+    };
 }
 
 /// The squared length.
@@ -1005,12 +1009,20 @@ pub fn Mat3.from_cols(x_axis: Vec3A, y_axis: Vec3A, z_axis: Vec3A): Mat3 {
 
 /// The identity.
 pub fn Mat3.identity(): Mat3 {
-    return Mat3.from_cols(Vec3A.new(1.0, 0.0, 0.0), Vec3A.new(0.0, 1.0, 0.0), Vec3A.new(0.0, 0.0, 1.0));
+    return Mat3.from_cols(
+        Vec3A.new(1.0, 0.0, 0.0),
+        Vec3A.new(0.0, 1.0, 0.0),
+        Vec3A.new(0.0, 0.0, 1.0)
+    );
 }
 
 /// The columns of `a` (column-major: `a[3 * col + row]`).
 pub fn Mat3.from_cols_array(a: f32[9]): Mat3 {
-    return Mat3.from_cols(Vec3A.new(a[0], a[1], a[2]), Vec3A.new(a[3], a[4], a[5]), Vec3A.new(a[6], a[7], a[8]));
+    return Mat3.from_cols(
+        Vec3A.new(a[0], a[1], a[2]),
+        Vec3A.new(a[3], a[4], a[5]),
+        Vec3A.new(a[6], a[7], a[8])
+    );
 }
 
 /// The elements, column-major.
@@ -1018,7 +1030,17 @@ pub fn Mat3.to_cols_array(self: Mat3): f32[9] {
     let x = self.x_axis.v;
     let y = self.y_axis.v;
     let z = self.z_axis.v;
-    return [x[0], x[1], x[2], y[0], y[1], y[2], z[0], z[1], z[2]];
+    return [
+        x[0],
+        x[1],
+        x[2],
+        y[0],
+        y[1],
+        y[2],
+        z[0],
+        z[1],
+        z[2]
+    ];
 }
 
 /// The rotation of unit quaternion `q` (the upper-left 3x3 of `Mat4.from_quat`).
@@ -1028,12 +1050,20 @@ pub fn Mat3.from_quat(q: Quat): Mat3 {
 
 /// The upper-left 3x3 of `m`.
 pub fn Mat3.from_mat4(m: Mat4): Mat3 {
-    return Mat3.from_cols(Vec3A.from_vec3(m.x_axis.truncate()), Vec3A.from_vec3(m.y_axis.truncate()), Vec3A.from_vec3(m.z_axis.truncate()));
+    return Mat3.from_cols(
+        Vec3A.from_vec3(m.x_axis.truncate()),
+        Vec3A.from_vec3(m.y_axis.truncate()),
+        Vec3A.from_vec3(m.z_axis.truncate())
+    );
 }
 
 /// A non-uniform scale.
 pub fn Mat3.from_scale(s: Vec3): Mat3 {
-    return Mat3.from_cols(Vec3A.new(s.x, 0.0, 0.0), Vec3A.new(0.0, s.y, 0.0), Vec3A.new(0.0, 0.0, s.z));
+    return Mat3.from_cols(
+        Vec3A.new(s.x, 0.0, 0.0),
+        Vec3A.new(0.0, s.y, 0.0),
+        Vec3A.new(0.0, 0.0, s.z)
+    );
 }
 
 /// Whether every column equals `other`'s.
@@ -1044,7 +1074,9 @@ pub fn Mat3.eq(self: &Mat3, other: &Mat3): bool {
 /// `self * rhs`: columns `x * c0 + y * c1 + z * c2` (summed in that order).
 pub fn Mat3.ops::Mul<Vec3A>.mul(self: Mat3, rhs: Vec3A): Vec3A {
     let r = rhs.v;
-    return { v: self.x_axis.v * r[0] + self.y_axis.v * r[1] + self.z_axis.v * r[2] };
+    return {
+        v: self.x_axis.v * r[0] + self.y_axis.v * r[1] + self.z_axis.v * r[2]
+    };
 }
 
 /// `self * rhs` for a plain `Vec3` (the `Vec3A` product's bits).
@@ -1060,7 +1092,9 @@ pub fn Mat3.ops::Mul<Mat3>.mul(self: Mat3, rhs: Mat3): Mat3 {
 /// Rows and columns swapped.
 pub fn Mat3.transpose(self: Mat3): Mat3 {
     let a = self.to_cols_array();
-    return Mat3.from_cols_array([a[0], a[3], a[6], a[1], a[4], a[7], a[2], a[5], a[8]]);
+    return Mat3.from_cols_array(
+        [a[0], a[3], a[6], a[1], a[4], a[7], a[2], a[5], a[8]]
+    );
 }
 
 /// The determinant `z_axis . (x_axis x y_axis)` (glam order).
@@ -1085,7 +1119,10 @@ pub fn Mat3.inverse(self: Mat3): Mat3? {
 
 /// Whether every element differs from `other`'s by at most `eps`.
 pub fn Mat3.abs_diff_eq(self: Mat3, other: Mat3, eps: f32): bool {
-    return self.x_axis.abs_diff_eq(other.x_axis, eps) && self.y_axis.abs_diff_eq(other.y_axis, eps) && self.z_axis.abs_diff_eq(other.z_axis, eps);
+    return self.x_axis.abs_diff_eq(other.x_axis, eps) && self.y_axis.abs_diff_eq(
+        other.y_axis,
+        eps
+    ) && self.z_axis.abs_diff_eq(other.z_axis, eps);
 }
 
 // The adjugate of column-major `m` (MESA gluInvertMatrix order): `inverse = adj / det`, and
@@ -1795,7 +1832,11 @@ pub fn DMat4.from_quat(q: DQuat): DMat4 {
 }
 
 /// Scale, then rotate, then translate (glam `from_scale_rotation_translation`).
-pub fn DMat4.from_scale_rotation_translation(scale: DVec3, rotation: DQuat, translation: DVec3): DMat4 {
+pub fn DMat4.from_scale_rotation_translation(
+    scale: DVec3,
+    rotation: DQuat,
+    translation: DVec3
+): DMat4 {
     let r = DMat4.from_quat(rotation);
     return DMat4.from_cols(
         r.x_axis * scale.x,
@@ -1866,7 +1907,12 @@ pub fn DMat4.orthographic_rh(
         DVec4.new(rcp_width + rcp_width, 0.0, 0.0, 0.0),
         DVec4.new(0.0, rcp_height + rcp_height, 0.0, 0.0),
         DVec4.new(0.0, 0.0, r, 0.0),
-        DVec4.new(-(left + right) * rcp_width, -(top + bottom) * rcp_height, r * near, 1.0)
+        DVec4.new(
+            -(left + right) * rcp_width,
+            -(top + bottom) * rcp_height,
+            r * near,
+            1.0
+        )
     );
 }
 

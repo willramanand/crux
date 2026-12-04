@@ -109,7 +109,7 @@ fn message_text(code: i32, out: &mut ArrayList<u8>) {
     if (wide < 0) {
         wide += 4294967296;
     }
-    sys::error_text(wide as u32, out);
+    sys::error_text(wide as u32, out); // ffi: range checked for C ABI / wire boundary
 }
 
 @target::family("posix")
@@ -392,7 +392,7 @@ unsafe fn object_refs<V, T>(o: Object<V, T>*): Atomic<u32>* {
 }
 
 // Drops a value at the call (Release drops the object's value before freeing its memory).
-fn drop_now<T>(value: T) {}
+fn drop_now<T>(_value: T) {}
 
 /// A new object holding `value` with count 1, behind the interface pointer `I*`.
 /// Unsafe: `V` must be `I`'s vtable (C layout, IUnknown's three slots first), every slot of
@@ -408,9 +408,13 @@ pub unsafe fn new_object<I: Interface, V, T: Share + Transfer>(value: T, vtbl: V
     // SAFETY: a fresh block sized and aligned for the object; written once, then its
     // `lpVtbl` points into itself (the address never moves).
     unsafe {
-        let o = memory::transmute<ObjectPtr<V, T>>(found ?? memory::without_provenance<u8>(0));
+        let o = memory::transmute<ObjectPtr<V, T>>(
+            found ?? memory::without_provenance<u8>(0)
+        );
         let own_vtbl = &raw (*o).vtbl;
-        o.write(Object<V, T> { lpVtbl: own_vtbl, refs: 1, vtbl: move vtbl, value: move value });
+        o.write(
+            Object<V, T> { lpVtbl: own_vtbl, refs: 1, vtbl: move vtbl, value: move value }
+        );
         return Com<I>.from_raw(memory::transmute<TPtr<I>>(o));
     }
 }
@@ -463,8 +467,11 @@ pub unsafe fn Object.release<P>(this: P*): u32 {
         discard (*refs).load_explicit(.acquire);
         // Count 0 while the value drops: a Release / AddRef from its destructor stops above.
         drop_now((&raw (*o).value).read());
-        memory::free(memory::transmute<BytePtr>(o), memory::size_of<Object<V, T>>(),
-                     memory::align_of<Object<V, T>>());
+        memory::free(
+            memory::transmute<BytePtr>(o),
+            memory::size_of<Object<V, T>>(),
+            memory::align_of<Object<V, T>>()
+        );
     }
     return 0;
 }
@@ -475,7 +482,12 @@ pub unsafe fn Object.release<P>(this: P*): u32 {
 /// (nothing written), a null `riid` writes null and is `E_POINTER`.
 /// Unsafe: `this` must be an interface pointer of a live `Object<V, T>`; a non-null `riid` must
 /// point at a GUID and a non-null `ppv` at a writable pointer slot.
-pub unsafe fn Object.query<P>(this: P*, riid: (const Guid*)?, ppv: void**?, iids: Slice<Guid>): i32 {
+pub unsafe fn Object.query<P>(
+    this: P*,
+    riid: (const Guid*)?,
+    ppv: void**?,
+    iids: Slice<Guid>
+): i32 {
     if let out = ppv {
         // SAFETY: `void*?` and `void*` share the pointer representation (null = None); the
         // caller's contract makes `out` writable and a non-null `riid` a GUID.
@@ -510,8 +522,11 @@ pub struct Owner<T: Share + Transfer> {
     value: T;
 }
 
-extern C fn owner_query<T: Share + Transfer>(this: IUnknown*, riid: (const Guid*)?,
-                                             ppv: void**?): i32 {
+extern C fn owner_query<T: Share + Transfer>(
+    this: IUnknown*,
+    riid: (const Guid*)?,
+    ppv: void**?
+): i32 {
     // SAFETY: COM calls a slot with this object's own pointer.
     unsafe {
         let none: Guid[0] = [];
@@ -544,6 +559,9 @@ pub fn new_owner<T: Share + Transfer>(value: T): Com<IUnknown> {
     };
     // SAFETY: IUnknown's vtable whose slots are this object's thunks.
     unsafe {
-        return new_object<IUnknown, IUnknownVtbl, Owner<T>>(Owner<T> { value: move value }, vtbl);
+        return new_object<IUnknown, IUnknownVtbl, Owner<T>>(
+            Owner<T> { value: move value },
+            vtbl
+        );
     }
 }

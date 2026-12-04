@@ -45,19 +45,36 @@ pub extern C fn blake3_hasher_init_keyed(self: blake3_hasher*?, key: (const c_uc
 
 /// Binding of the C function `blake3_hasher_init_derive_key_raw`.
 @link::name("crux_blake3_1_8_blake3_hasher_init_derive_key_raw")
-pub extern C fn blake3_hasher_init_derive_key_raw(self: blake3_hasher*?, context: (const void*)?, context_len: c_size);
+pub extern C fn blake3_hasher_init_derive_key_raw(
+    self: blake3_hasher*?,
+    context: (const void*)?,
+    context_len: c_size
+);
 
 /// Binding of the C function `blake3_hasher_update`.
 @link::name("crux_blake3_1_8_blake3_hasher_update")
-pub extern C fn blake3_hasher_update(self: blake3_hasher*?, input: (const void*)?, input_len: c_size);
+pub extern C fn blake3_hasher_update(
+    self: blake3_hasher*?,
+    input: (const void*)?,
+    input_len: c_size
+);
 
 /// Binding of the C function `blake3_hasher_finalize`.
 @link::name("crux_blake3_1_8_blake3_hasher_finalize")
-pub extern C fn blake3_hasher_finalize(self: (const blake3_hasher*)?, out: u8*?, out_len: c_size);
+pub extern C fn blake3_hasher_finalize(
+    self: (const blake3_hasher*)?,
+    out: u8*?,
+    out_len: c_size
+);
 
 /// Binding of the C function `blake3_hasher_finalize_seek`.
 @link::name("crux_blake3_1_8_blake3_hasher_finalize_seek")
-pub extern C fn blake3_hasher_finalize_seek(self: (const blake3_hasher*)?, seek: u64, out: u8*?, out_len: c_size);
+pub extern C fn blake3_hasher_finalize_seek(
+    self: (const blake3_hasher*)?,
+    seek: u64,
+    out: u8*?,
+    out_len: c_size
+);
 
 /// Binding of the C function `blake3_hasher_reset`.
 @link::name("crux_blake3_1_8_blake3_hasher_reset")

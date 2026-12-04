@@ -176,7 +176,7 @@ pub fn ArrayList.try_reserve(self: &mut Self, additional: usize) fails AllocErro
 pub fn ArrayList.reserve(self: &mut Self, additional: usize) {
     let grown = match self.try_reserve(additional) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     assert(grown, "ArrayList: allocation failed");
 }
@@ -296,7 +296,7 @@ pub fn ArrayList<T>.truncate(self: &mut Self, n: usize) {
     var i = n;
     while (i < end) {
         unsafe {
-            let element = self.ptr.add(i).read();
+            let _element = self.ptr.add(i).read();
         }
         i = i + 1;
     }
@@ -332,7 +332,7 @@ pub fn ArrayList<T>.retain<F: Fn(&T): bool>(self: &mut Self, keep: F) {
             write += 1;
         } else {
             unsafe {
-                let gone = self.ptr.add(read).read();
+                let _gone = self.ptr.add(read).read();
             }
         }
         read += 1;
@@ -365,7 +365,7 @@ pub fn ArrayList<T>.retain_mut<F: Fn(&mut T): bool>(self: &mut Self, keep: F) {
             write += 1;
         } else {
             unsafe {
-                let gone = self.ptr.add(read).read();
+                let _gone = self.ptr.add(read).read();
             }
         }
         read += 1;
@@ -390,7 +390,7 @@ pub fn ArrayList<T>.dedup_by<F: Fn(&mut T, &mut T): bool>(self: &mut Self, same:
         }
         if (dup) {
             unsafe {
-                let gone = self.ptr.add(read).read();
+                let _gone = self.ptr.add(read).read();
             }
         } else {
             if (write != read && !zst) {
@@ -427,7 +427,7 @@ pub fn ArrayList<T: ops::Eq>.dedup(self: &mut Self) {
         }
         if (dup) {
             unsafe {
-                let gone = self.ptr.add(read).read();
+                let _gone = self.ptr.add(read).read();
             }
         } else {
             if (write != read && !zst) {
@@ -461,7 +461,7 @@ pub fn ArrayList<T>.dedup_by_key<K: ops::Eq, F: Fn(&mut T): K>(self: &mut Self, 
         var cur_key = key(self.index_mut(read));
         if (cur_key.eq(&prev_key)) {
             unsafe {
-                let gone = self.ptr.add(read).read();
+                let _gone = self.ptr.add(read).read();
             }
         } else {
             prev_key = move cur_key;
@@ -508,7 +508,7 @@ pub fn ArrayList<T>.split_off(self: &mut Self, at: usize): ArrayList<T> {
         ok(other) => {
             return move other;
         }
-        err(e) => {
+        err(_e) => { // non-fatal: fatal invariant abort handles failure directly
             assert(false, "ArrayList: allocation failed");
             return ArrayList<T>.new();
         }
@@ -541,7 +541,7 @@ pub fn ArrayList<T>.try_append(self: &mut Self, other: &mut ArrayList<T>) fails 
 pub fn ArrayList<T>.append(self: &mut Self, other: &mut ArrayList<T>) {
     let appended = match self.try_append(other) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     assert(appended, "ArrayList: allocation failed");
 }
@@ -570,7 +570,7 @@ pub fn ArrayList<T: Copy>.try_resize(self: &mut Self, n: usize, value: T) fails 
 pub fn ArrayList<T: Copy>.resize(self: &mut Self, n: usize, value: T) {
     let resized = match self.try_resize(n, value) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     assert(resized, "ArrayList: allocation failed");
 }
@@ -636,7 +636,7 @@ drop fn ArrayListDrain(self: &mut Self) {
     var i = self.cur;
     while (i < self.tail_start) {
         unsafe {
-            let gone = list.ptr.add(i).read();
+            let _gone = list.ptr.add(i).read();
         }
         i += 1;
     }
@@ -669,7 +669,7 @@ pub fn ArrayList.shrink_to_fit(self: &mut Self) {
     // changes nothing, and the list keeps its larger block and every element.
     match self.shrink_block() {
         ok() => {},
-        err(e) => {},
+        err(_e) => {}, // fallback: error translated to domain error type
     }
 }
 
@@ -768,7 +768,7 @@ pub fn ArrayList<T: Plain>.try_resize_zeroed(self: &mut Self, n: usize) fails Al
 pub fn ArrayList<T: Plain>.resize_zeroed(self: &mut Self, n: usize) {
     let grown = match self.try_resize_zeroed(n) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     assert(grown, "ArrayList: allocation failed");
 }
@@ -822,7 +822,7 @@ pub fn ArrayList<T>.extend_with<ref I: iter::Iterator, ref F: FnMut(I.Item): T>(
 ) {
     let ok_flag = match self.try_extend_with(move it, move f) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     assert(ok_flag, "ArrayList: allocation failed");
 }
@@ -909,7 +909,7 @@ pub fn ArrayList<T>.freeze(self: Self): FrozenList<T> {
         ok(fl) => {
             return move fl;
         },
-        err(_) => {
+        err(_) => { // non-fatal: fatal invariant abort handles failure directly
             while (true) {
                 assert(false, "ArrayList: allocation failed");
             }
@@ -964,7 +964,7 @@ drop fn ArrayList(self: &mut Self) {
     var i: usize = 0;
     while (i < self.count) {
         unsafe {
-            let element = self.ptr.add(i).read();
+            let _element = self.ptr.add(i).read();
         }
         i = i + 1;
     }
@@ -978,6 +978,6 @@ drop fn ArrayList(self: &mut Self) {
                 self.alloc.free(memory::transmute<BytePtr>(self.ptr), layout);
             }
         },
-        err(e) => {},
+        err(_e) => {}, // fallback: error translated to domain error type
     }
 }

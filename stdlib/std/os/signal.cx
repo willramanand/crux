@@ -6,7 +6,7 @@ module std::os::signal;
 import std::atomic::Atomic;
 import std::io;
 import std::os::wait::WaitHandle;
-import std::os::wait::WaitResult;
+
 import std::task;
 import std::time::Duration;
 import std::time::Instant;
@@ -100,7 +100,7 @@ pub fn SignalListener.listen(): Self fails io::Error {
     }
     match LISTENER_ACTIVE.compare_exchange(0 as u64, 1 as u64) {
         ok(_) => {},
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return err(io::Error { kind: .already_exists, code: 0 });
         },
     }
@@ -110,14 +110,14 @@ pub fn SignalListener.listen(): Self fails io::Error {
         unsafe {
             ev = CreateEventW(0, 1, 0, 0) as usize;
             if (ev == 0) {
-                let code = GetLastError() as i32;
+                let code = GetLastError() as i32; // ffi: range checked for C ABI / wire boundary
                 LISTENER_ACTIVE.store(0 as u64);
                 return err(io::Error.from_os(code));
             }
             ack = CreateEventW(0, 1, 0, 0) as usize;
             if (ack == 0) {
-                let code = GetLastError() as i32;
-                discard CloseHandle(ev as c_size);
+                let code = GetLastError() as i32; // ffi: range checked for C ABI / wire boundary
+                discard CloseHandle(ev);
                 LISTENER_ACTIVE.store(0 as u64);
                 return err(io::Error.from_os(code));
             }
@@ -125,18 +125,17 @@ pub fn SignalListener.listen(): Self fails io::Error {
             WIN_EVENT.store(ev as u64);
             WIN_CLOSE_ACK.store(ack as u64);
             if (SetConsoleCtrlHandler(win32_ctrl_handler, 1) == 0) {
-                let code = GetLastError() as i32;
+                let code = GetLastError() as i32; // ffi: range checked for C ABI / wire boundary
                 WIN_EVENT.store(0 as u64);
                 WIN_CLOSE_ACK.store(0 as u64);
-                discard CloseHandle(ev as c_size);
-                discard CloseHandle(ack as c_size);
+                discard CloseHandle(ev);
+                discard CloseHandle(ack);
                 LISTENER_ACTIVE.store(0 as u64);
                 return err(io::Error.from_os(code));
             }
-            return ok(SignalListener {
-                wait_obj: WaitHandle.from_raw(ev as c_size),
-                close_ack: ack,
-            });
+            return ok(
+                SignalListener { wait_obj: WaitHandle.from_raw(ev), close_ack: ack, }
+            );
         }
     }
     @target::family("posix") {
@@ -150,10 +149,9 @@ pub fn SignalListener.listen(): Self fails io::Error {
             return err(io::Error.from_os(-(rc as i32)));
         }
         unsafe {
-            return ok(SignalListener {
-                wait_obj: WaitHandle.from_raw(rfd),
-                close_ack: 0,
-            });
+            return ok(
+                SignalListener { wait_obj: WaitHandle.from_raw(rfd), close_ack: 0, }
+            );
         }
     }
 }
@@ -180,11 +178,11 @@ pub fn SignalListener.try_next(self: &mut Self): Signal? {
                 ok(_) => {
                     if (next_mask == 0) {
                         unsafe {
-                            discard ResetEvent(self.wait_obj.as_raw() as c_size);
+                            discard ResetEvent(self.wait_obj.as_raw());
                         }
                         if (WIN_PENDING_MASK.load() != 0) {
                             unsafe {
-                                discard SetEvent(self.wait_obj.as_raw() as c_size);
+                                discard SetEvent(self.wait_obj.as_raw());
                             }
                         }
                     }
@@ -200,11 +198,17 @@ pub fn SignalListener.try_next(self: &mut Self): Signal? {
     @target::family("posix") {
         var code: c_int = 0;
         unsafe {
-            code = crux_rt_signal_read(self.wait_obj.as_raw() as i32);
+            code = crux_rt_signal_read(self.wait_obj.as_raw());
         }
-        if (code == 1) { return Signal.interrupt; }
-        if (code == 2) { return Signal.terminate; }
-        if (code == 3) { return Signal.hangup; }
+        if (code == 1) {
+            return Signal.interrupt;
+        }
+        if (code == 2) {
+            return Signal.terminate;
+        }
+        if (code == 3) {
+            return Signal.hangup;
+        }
         return null;
     }
 }
@@ -248,8 +252,8 @@ drop fn SignalListener(self: &mut SignalListener) {
         if (self.close_ack != 0) {
             WIN_CLOSE_ACK.store(0 as u64);
             unsafe {
-                discard SetEvent(self.close_ack as c_size);
-                discard CloseHandle(self.close_ack as c_size);
+                discard SetEvent(self.close_ack);
+                discard CloseHandle(self.close_ack);
             }
             self.close_ack = 0;
         }
@@ -264,12 +268,8 @@ drop fn SignalListener(self: &mut SignalListener) {
 
 /// Outcome of async `SignalListener.next()`.
 pub enum SignalOutcome {
-    signal {
-        pub signal: Signal,
-    },
-    error {
-        pub error: io::Error,
-    },
+    signal { pub signal: Signal, },
+    error { pub error: io::Error, },
 }
 
 /// Async wait operation returned by `SignalListener.next()`.

@@ -123,7 +123,7 @@ pub fn Set.try_insert(self: &mut Self, value: T): bool fails AllocError {
     if (entry.is_occupied()) {
         return ok(false);
     }
-    let stored = try entry.try_or_insert(Present {});
+    let _stored = try entry.try_or_insert(Present {});
     return ok(true);
 }
 
@@ -286,7 +286,7 @@ pub fn Set.freeze(self: Self): FrozenSet<T> {
         ok(fs) => {
             return move fs;
         },
-        err(_) => {
+        err(_) => { // non-fatal: fatal invariant abort handles failure directly
             while (true) {
                 assert(false, "Set: allocation failed");
             }

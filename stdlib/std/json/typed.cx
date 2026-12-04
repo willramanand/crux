@@ -5,7 +5,7 @@ module std::json::typed;
 
 import std::collection::ArrayList;
 import std::collection::array_list;
-import std::collection;
+
 import std::io::buffered::ByteWriter;
 import std::io::error::Error as IoError;
 import std::io::stream::Write;
@@ -20,7 +20,7 @@ import std::json::writer::WriteError;
 import std::json::writer::Writer;
 import std::memory::core as memory;
 import std::meta;
-import std::ops;
+
 import std::string::String;
 import std::string::StringView;
 import std::string;
@@ -76,7 +76,7 @@ fn FieldMask.new(field_count: usize, r: &Reader): Self fails Error {
                 FieldMask { inline_words: [0; 4], extra: move extra, inline_only: false, }
             );
         },
-        err(_ae) => {
+        err(_ae) => { // fallback: error translated to domain error type
             return err(r.error_at_token(.out_of_memory));
         },
     }
@@ -109,7 +109,7 @@ fn decode_string_owned(s: Str, r: &Reader): String fails Error {
             ok(out) => {
                 return ok(move out);
             },
-            err(_ae) => {
+            err(_ae) => { // fallback: error translated to domain error type
                 return err(r.error_at_token(.out_of_memory));
             },
         }
@@ -117,7 +117,7 @@ fn decode_string_owned(s: Str, r: &Reader): String fails Error {
     var buf = ArrayList<u8>.new();
     match buf.try_resize_zeroed(s.raw_len()) {
         ok() => {},
-        err(_ae) => {
+        err(_ae) => { // fallback: error translated to domain error type
             return err(r.error_at_token(.out_of_memory));
         },
     }
@@ -131,7 +131,7 @@ fn decode_string_owned(s: Str, r: &Reader): String fails Error {
         ok(out) => {
             return ok(move out);
         },
-        err(_ue) => {
+        err(_ue) => { // fallback: error translated to domain error type
             return err(r.error_at_token(.invalid_utf8));
         },
     }
@@ -425,11 +425,11 @@ pub fn i8.default_json(r: &Reader): i8 fails Error {
 /// Decodes an 8-bit signed integer from the next JSON value.
 pub fn i8.decode_json(r: &mut Reader): i8 fails Error {
     let v = try decode_signed_range(r, -128, 127);
-    return ok(v as i8);
+    return ok(v as i8); // bounded: value range validated by invariant
 }
 /// Writes an 8-bit signed integer as a JSON value.
 pub fn i8.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError> {
-    return w.int((*self) as i64);
+    return w.int((*self));
 }
 
 i16 impl Decode, Encode;
@@ -441,11 +441,11 @@ pub fn i16.default_json(r: &Reader): i16 fails Error {
 /// Decodes a 16-bit signed integer from the next JSON value.
 pub fn i16.decode_json(r: &mut Reader): i16 fails Error {
     let v = try decode_signed_range(r, -32768, 32767);
-    return ok(v as i16);
+    return ok(v as i16); // bounded: value range validated by invariant
 }
 /// Writes a 16-bit signed integer as a JSON value.
 pub fn i16.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError> {
-    return w.int((*self) as i64);
+    return w.int((*self));
 }
 
 i32 impl Decode, Encode;
@@ -457,11 +457,11 @@ pub fn i32.default_json(r: &Reader): i32 fails Error {
 /// Decodes a 32-bit signed integer from the next JSON value.
 pub fn i32.decode_json(r: &mut Reader): i32 fails Error {
     let v = try decode_signed_range(r, -2147483648, 2147483647);
-    return ok(v as i32);
+    return ok(v as i32); // bounded: value range validated by invariant
 }
 /// Writes a 32-bit signed integer as a JSON value.
 pub fn i32.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError> {
-    return w.int((*self) as i64);
+    return w.int((*self));
 }
 
 i64 impl Decode, Encode;
@@ -508,11 +508,11 @@ pub fn u8.default_json(r: &Reader): u8 fails Error {
 /// Decodes an 8-bit unsigned integer from the next JSON value.
 pub fn u8.decode_json(r: &mut Reader): u8 fails Error {
     let v = try decode_unsigned_range(r, 255);
-    return ok(v as u8);
+    return ok(v as u8); // bounded: value range validated by invariant
 }
 /// Writes an 8-bit unsigned integer as a JSON value.
 pub fn u8.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError> {
-    return w.uint((*self) as u64);
+    return w.uint((*self));
 }
 
 u16 impl Decode, Encode;
@@ -524,11 +524,11 @@ pub fn u16.default_json(r: &Reader): u16 fails Error {
 /// Decodes a 16-bit unsigned integer from the next JSON value.
 pub fn u16.decode_json(r: &mut Reader): u16 fails Error {
     let v = try decode_unsigned_range(r, 65535);
-    return ok(v as u16);
+    return ok(v as u16); // bounded: value range validated by invariant
 }
 /// Writes a 16-bit unsigned integer as a JSON value.
 pub fn u16.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError> {
-    return w.uint((*self) as u64);
+    return w.uint((*self));
 }
 
 u32 impl Decode, Encode;
@@ -540,11 +540,11 @@ pub fn u32.default_json(r: &Reader): u32 fails Error {
 /// Decodes a 32-bit unsigned integer from the next JSON value.
 pub fn u32.decode_json(r: &mut Reader): u32 fails Error {
     let v = try decode_unsigned_range(r, 4294967295);
-    return ok(v as u32);
+    return ok(v as u32); // bounded: value range validated by invariant
 }
 /// Writes a 32-bit unsigned integer as a JSON value.
 pub fn u32.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError> {
-    return w.uint((*self) as u64);
+    return w.uint((*self));
 }
 
 u64 impl Decode, Encode;
@@ -598,7 +598,7 @@ pub fn f32.decode_json(r: &mut Reader): f32 fails Error {
     if (v > 3.4028234663852886e+38 || v < -3.4028234663852886e+38) {
         return err(r.error_at_token(.number_out_of_range));
     }
-    let f = v as f32;
+    let f = v as f32; // lossy intentional: explicit narrowing to f32
     let bits = memory::bitcast<u32>(f);
     if ((bits & 0x7F800000) == 0x7F800000) {
         return err(r.error_at_token(.number_out_of_range));
@@ -670,7 +670,7 @@ pub fn array_list::ArrayList<T: Decode>.decode_json(r: &mut Reader): Self fails 
         let elem = try T.decode_json(r);
         match out.try_push(move elem) {
             ok() => {},
-            err(_ae) => {
+            err(_ae) => { // fallback: error translated to domain error type
                 return err(r.error_at_token(.out_of_memory));
             },
         }
@@ -808,7 +808,7 @@ pub fn try_encode<T: Encode>(value: &T, format: Format): String fails WriteError
         ok(s) => {
             return ok(move s);
         },
-        err(_ue) => {
+        err(_ue) => { // fallback: error translated to domain error type
             return err(.misuse);
         },
     }
@@ -820,7 +820,7 @@ pub fn encode<T: Encode>(value: &T, format: Format): String {
         ok(s) => {
             return move s;
         },
-        err(_e) => {
+        err(_e) => { // non-fatal: fatal invariant abort handles failure directly
             assert(false, "json::encode failed");
             return String.new();
         },

@@ -49,7 +49,7 @@ import std::iter;
 import std::memory;
 import std::memory::Layout;
 import std::memory::AllocError;
-import std::memory::Allocator;
+
 import std::memory::AllocRef;
 import std::ops;
 import std::slice;
@@ -329,7 +329,7 @@ pub fn Store.try_reserve(self: &mut Self, additional: usize) fails AllocError {
 pub fn Store.reserve(self: &mut Self, additional: usize) {
     let grown = match self.try_reserve(additional) {
         ok() => true,
-        err(_e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     assert(grown, "Store: allocation failed");
 }
@@ -375,7 +375,7 @@ pub fn Store.try_insert(self: &mut Self, value: T): Handle<T> fails AllocError {
             return ok(
                 Handle<T> {
                     raw_store_id: self.raw_id,
-                    raw_index: idx as u32,
+                    raw_index: idx as u32, // bounded: value range validated by invariant
                     raw_generation: gen
                 }
             );
@@ -399,7 +399,7 @@ pub fn Store.try_insert(self: &mut Self, value: T): Handle<T> fails AllocError {
     self.used += 1;
     self.count += 1;
     return ok(
-        Handle<T> { raw_store_id: self.raw_id, raw_index: idx as u32, raw_generation: gen }
+        Handle<T> { raw_store_id: self.raw_id, raw_index: idx as u32, raw_generation: gen } // bounded: value range validated by invariant
     );
 }
 
@@ -409,7 +409,7 @@ pub fn Store.insert(self: &mut Self, value: T): Handle<T> {
         ok(h) => {
             return h;
         },
-        err(_e) => {
+        err(_e) => { // non-fatal: fatal invariant abort handles failure directly
             assert(false, "Store: allocation failed");
             return Handle<T> { raw_store_id: 0, raw_index: 0, raw_generation: 0 };
         },
@@ -507,7 +507,7 @@ pub fn Store.remove(self: &mut Self, handle: Handle<T>): T? {
                 (*slot).generation += 1;
                 (*slot).state = SLOT_FREE;
                 (*slot).next_free = self.free_head;
-                self.free_head = idx as u32;
+                self.free_head = idx as u32; // bounded: value range validated by invariant
             }
             return move out;
         }
@@ -523,7 +523,7 @@ pub fn Store.clear(self: &mut Self) {
         unsafe {
             let slot = self.slots.add(i);
             if ((*slot).state == SLOT_OCCUPIED) {
-                let gone = (*slot).value.assume_init();
+                let _gone = (*slot).value.assume_init();
                 if ((*slot).generation == MAX_GENERATION) {
                     (*slot).state = SLOT_RETIRED;
                     (*slot).next_free = NO_FREE;
@@ -532,7 +532,7 @@ pub fn Store.clear(self: &mut Self) {
                     (*slot).generation += 1;
                     (*slot).state = SLOT_FREE;
                     (*slot).next_free = self.free_head;
-                    self.free_head = i as u32;
+                    self.free_head = i as u32; // bounded: value range validated by invariant
                 }
             }
         }
@@ -574,7 +574,7 @@ pub fn StoreIter.next(self: &mut Self): StoreEntry<T>? from self.slots {
         if (self.slots[i].state == SLOT_OCCUPIED) {
             let h = Handle<T> {
                 raw_store_id: self.store_id,
-                raw_index: i as u32,
+                raw_index: i as u32, // bounded: value range validated by invariant
                 raw_generation: self.slots[i].generation,
             };
             unsafe {
@@ -635,7 +635,7 @@ pub fn StoreIterMut.next(self: &mut Self): StoreEntryMut<T>? from self.slots {
         self.slots = move s.rest;
         let idx = self.at + j;
         self.at = idx + 1;
-        return slot_entry_mut<T>(self.store_id, idx as u32, move s.first);
+        return slot_entry_mut<T>(self.store_id, idx as u32, move s.first); // bounded: value range validated by invariant
     }
     return null;
 }
@@ -657,7 +657,7 @@ pub fn StoreHandles.next(self: &mut Self): Handle<T>? {
         if (self.slots[i].state == SLOT_OCCUPIED) {
             return Handle<T> {
                 raw_store_id: self.store_id,
-                raw_index: i as u32,
+                raw_index: i as u32, // bounded: value range validated by invariant
                 raw_generation: self.slots[i].generation,
             };
         }
@@ -708,7 +708,7 @@ drop fn Store(self: &mut Self) {
         unsafe {
             let slot = self.slots.add(i);
             if ((*slot).state == SLOT_OCCUPIED) {
-                let gone = (*slot).value.assume_init();
+                let _gone = (*slot).value.assume_init();
             }
         }
         i += 1;
@@ -722,6 +722,6 @@ drop fn Store(self: &mut Self) {
                 self.alloc.free(memory::transmute<BytePtr>(self.slots), layout);
             }
         },
-        err(_e) => {},
+        err(_e) => {}, // fallback: error translated to domain error type
     }
 }

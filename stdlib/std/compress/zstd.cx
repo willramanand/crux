@@ -82,7 +82,7 @@ pub fn Dictionary.from_bytes(bytes: Slice<u8>): Self fails Error {
     var buf = ArrayList<u8>.new();
     match buf.try_extend_from_slice(bytes) {
         ok() => {},
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return err(oom_err());
         },
     }
@@ -103,13 +103,13 @@ pub fn Dictionary.train(samples: Slice<Slice<u8>>, max_size: usize): Self fails 
         if (s.len() > 0) {
             match flat.try_extend_from_slice(s) {
                 ok() => {},
-                err(_) => {
+                err(_) => { // fallback: error translated to domain error type
                     return err(oom_err());
                 },
             }
             match sizes.try_push(s.len() as c_size) {
                 ok() => {},
-                err(_) => {
+                err(_) => { // fallback: error translated to domain error type
                     return err(oom_err());
                 },
             }
@@ -123,7 +123,7 @@ pub fn Dictionary.train(samples: Slice<Slice<u8>>, max_size: usize): Self fails 
     var dict_buf = ArrayList<u8>.new();
     match dict_buf.try_resize_zeroed(max_size) {
         ok() => {},
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return err(oom_err());
         },
     }
@@ -131,13 +131,7 @@ pub fn Dictionary.train(samples: Slice<Slice<u8>>, max_size: usize): Self fails 
         let dp = (&raw mut dict_buf.as_mut_slice()[0]).cast<void>();
         let sp = (&raw flat.as_slice()[0]).cast<void>();
         let lp = &raw sizes.as_slice()[0];
-        let res = sys::ZDICT_trainFromBuffer(
-            dp,
-            max_size as c_size,
-            sp,
-            lp,
-            non_empty as c_uint,
-        );
+        let res = sys::ZDICT_trainFromBuffer(dp, max_size, sp, lp, non_empty as c_uint,); // ffi: range checked for C ABI / wire boundary
         if (sys::ZDICT_isError(res) != 0) {
             return err(Error.corrupt);
         }
@@ -154,7 +148,7 @@ pub fn Dictionary.bytes(self: &Self): Slice<u8> from self {
 /// Returns the worst-case compressed size for a single Zstandard frame of `len` bytes.
 pub fn compress_bound(len: usize): usize {
     unsafe {
-        return sys::ZSTD_compressBound(len as c_size) as usize;
+        return sys::ZSTD_compressBound(len);
     }
 }
 
@@ -218,7 +212,7 @@ pub fn Encoder.new(level: i32): Self fails Error {
             let r = sys::ZSTD_CCtx_setParameter(
                 cctx,
                 sys::ZSTD_cParameter.ZSTD_c_compressionLevel,
-                level as c_int,
+                level,
             );
             if (sys::ZSTD_isError(r) != 0) {
                 discard sys::ZSTD_freeCCtx(cctx);
@@ -246,7 +240,7 @@ pub fn Encoder.with_dictionary(level: i32, dict: &Dictionary): Self fails Error 
         if (db.len() > 0) {
             dp = (&raw db[0]).cast<void>();
         }
-        let raw_cd = sys::ZSTD_createCDict(dp, db.len() as c_size, level as c_int);
+        let raw_cd = sys::ZSTD_createCDict(dp, db.len(), level);
         if let cd = raw_cd {
             let cd_c: const sys::ZSTD_CDict* = cd;
             let r = sys::ZSTD_CCtx_refCDict(raw_cctx, cd_c);
@@ -269,7 +263,7 @@ pub fn Encoder.set_window_log(self: &mut Self, window_log: u8) fails Error {
             let r = sys::ZSTD_CCtx_setParameter(
                 cctx,
                 sys::ZSTD_cParameter.ZSTD_c_windowLog,
-                window_log as c_int,
+                window_log,
             );
             if (sys::ZSTD_isError(r) != 0) {
                 return err(map_zstd_code(r));
@@ -324,13 +318,7 @@ pub fn Encoder.compress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u8>): usi
                 dp = (&raw mut dst[0]).cast<void>();
             }
             if (!self.custom_wlog) {
-                let res = sys::ZSTD_compress2(
-                    cctx,
-                    dp,
-                    dst.len() as c_size,
-                    sp,
-                    src.len() as c_size
-                );
+                let res = sys::ZSTD_compress2(cctx, dp, dst.len(), sp, src.len());
                 if (sys::ZSTD_isError(res) != 0) {
                     return err(map_zstd_code(res));
                 }
@@ -377,7 +365,7 @@ pub fn Encoder.compress_to(self: &mut Self, src: Slice<u8>, out: &mut ArrayList<
     let start = out.len();
     match out.try_resize_zeroed(start + bound) {
         ok() => {},
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return err(oom_err());
         },
     }
@@ -419,7 +407,7 @@ pub fn Decoder.new(limits: Limits): Self fails Error {
             let r = sys::ZSTD_DCtx_setParameter(
                 dctx,
                 sys::ZSTD_dParameter.ZSTD_d_windowLogMax,
-                limits.window_log_max as c_int,
+                limits.window_log_max,
             );
             if (sys::ZSTD_isError(r) != 0) {
                 discard sys::ZSTD_freeDCtx(dctx);
@@ -443,7 +431,7 @@ pub fn Decoder.with_dictionary(limits: Limits, dict: &Dictionary): Self fails Er
         let rw = sys::ZSTD_DCtx_setParameter(
             raw_dctx,
             sys::ZSTD_dParameter.ZSTD_d_windowLogMax,
-            limits.window_log_max as c_int,
+            limits.window_log_max,
         );
         if (sys::ZSTD_isError(rw) != 0) {
             discard sys::ZSTD_freeDCtx(raw_dctx);
@@ -453,7 +441,7 @@ pub fn Decoder.with_dictionary(limits: Limits, dict: &Dictionary): Self fails Er
         if (db.len() > 0) {
             dp = (&raw db[0]).cast<void>();
         }
-        let raw_dd = sys::ZSTD_createDDict(dp, db.len() as c_size);
+        let raw_dd = sys::ZSTD_createDDict(dp, db.len());
         if let dd = raw_dd {
             let dd_c: const sys::ZSTD_DDict* = dd;
             let r = sys::ZSTD_DCtx_refDDict(raw_dctx, dd_c);
@@ -485,7 +473,7 @@ pub fn Decoder.decompress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u8>): u
                 return err(map_zstd_code(rr));
             }
             let sp = (&raw src[0]).cast<void>();
-            let fcs = sys::ZSTD_getFrameContentSize(sp, src.len() as c_size) as u64;
+            let fcs = sys::ZSTD_getFrameContentSize(sp, src.len()) as u64;
             if (fcs == sys::ZSTD_CONTENTSIZE_ERROR) {
                 return err(Error.corrupt);
             }
@@ -499,13 +487,7 @@ pub fn Decoder.decompress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u8>): u
             if (dst.len() > 0) {
                 dp = (&raw mut dst[0]).cast<void>();
             }
-            let res = sys::ZSTD_decompressDCtx(
-                dctx,
-                dp,
-                dst.len() as c_size,
-                sp,
-                src.len() as c_size
-            );
+            let res = sys::ZSTD_decompressDCtx(dctx, dp, dst.len(), sp, src.len());
             if (sys::ZSTD_isError(res) != 0) {
                 return err(map_zstd_code(res));
             }
@@ -534,7 +516,7 @@ pub fn Decoder.decompress_to(self: &mut Self, src: Slice<u8>, out: &mut ArrayLis
                 return err(map_zstd_code(rr));
             }
             let sp = (&raw src[0]).cast<void>();
-            let fcs = sys::ZSTD_getFrameContentSize(sp, src.len() as c_size) as u64;
+            let fcs = sys::ZSTD_getFrameContentSize(sp, src.len()) as u64;
             if (fcs == sys::ZSTD_CONTENTSIZE_ERROR) {
                 return err(Error.corrupt);
             }
@@ -545,7 +527,7 @@ pub fn Decoder.decompress_to(self: &mut Self, src: Slice<u8>, out: &mut ArrayLis
                 if (fcs > 0) {
                     match out.try_reserve(fcs as usize) {
                         ok() => {},
-                        err(_) => {
+                        err(_) => { // fallback: error translated to domain error type
                             return err(oom_err());
                         },
                     }
@@ -574,7 +556,7 @@ pub fn Decoder.decompress_to(self: &mut Self, src: Slice<u8>, out: &mut ArrayLis
                 if (wrote > 0) {
                     match out.try_extend_from_slice(scratch[0..wrote]) {
                         ok() => {},
-                        err(_) => {
+                        err(_) => { // fallback: error translated to domain error type
                             return err(oom_err());
                         },
                     }
@@ -630,7 +612,7 @@ fn init_writer_buf(): ArrayList<u8> fails Error {
     }
     match out_buf.try_resize_zeroed(cap) {
         ok() => {},
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return err(oom_err());
         },
     }
@@ -649,7 +631,7 @@ pub fn FrameWriter.new(inner: W, level: i32): Self fails Error {
             let r = sys::ZSTD_CCtx_setParameter(
                 cctx,
                 sys::ZSTD_cParameter.ZSTD_c_compressionLevel,
-                level as c_int,
+                level,
             );
             if (sys::ZSTD_isError(r) != 0) {
                 discard sys::ZSTD_freeCCtx(cctx);
@@ -687,7 +669,7 @@ pub fn FrameWriter.with_dictionary(inner: W, level: i32, dict: &Dictionary): Sel
         if (db.len() > 0) {
             dp = (&raw db[0]).cast<void>();
         }
-        let raw_cd = sys::ZSTD_createCDict(dp, db.len() as c_size, level as c_int);
+        let raw_cd = sys::ZSTD_createCDict(dp, db.len(), level);
         if let cd = raw_cd {
             let cd_c: const sys::ZSTD_CDict* = cd;
             let r = sys::ZSTD_CCtx_refCDict(raw_cctx, cd_c);
@@ -889,7 +871,7 @@ fn init_reader_buf(): ArrayList<u8> fails Error {
     }
     match in_buf.try_resize_zeroed(cap) {
         ok() => {},
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return err(oom_err());
         },
     }
@@ -908,7 +890,7 @@ pub fn FrameReader.new(inner: R, limits: Limits): Self {
             let rw = sys::ZSTD_DCtx_setParameter(
                 raw,
                 sys::ZSTD_dParameter.ZSTD_d_windowLogMax,
-                limits.window_log_max as c_int,
+                limits.window_log_max,
             );
             if (sys::ZSTD_isError(rw) != 0) {
                 discard sys::ZSTD_freeDCtx(raw);
@@ -923,7 +905,7 @@ pub fn FrameReader.new(inner: R, limits: Limits): Self {
         ok(b) => {
             in_buf = move b;
         },
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             init_err = true;
         },
     }
@@ -958,13 +940,13 @@ pub fn FrameReader.with_dictionary(inner: R, limits: Limits, dict: &Dictionary):
             let rw = sys::ZSTD_DCtx_setParameter(
                 raw,
                 sys::ZSTD_dParameter.ZSTD_d_windowLogMax,
-                limits.window_log_max as c_int,
+                limits.window_log_max,
             );
             var dp = (&raw dummy).cast<void>();
             if (db.len() > 0) {
                 dp = (&raw db[0]).cast<void>();
             }
-            let dd_opt = sys::ZSTD_createDDict(dp, db.len() as c_size);
+            let dd_opt = sys::ZSTD_createDDict(dp, db.len());
             if (sys::ZSTD_isError(rw) != 0) {
                 if let dd = dd_opt {
                     discard sys::ZSTD_freeDDict(dd);
@@ -993,7 +975,7 @@ pub fn FrameReader.with_dictionary(inner: R, limits: Limits, dict: &Dictionary):
         ok(b) => {
             in_buf = move b;
         },
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             init_err = true;
         },
     }

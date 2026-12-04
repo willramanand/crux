@@ -2,7 +2,6 @@
 /// Users import it through the facade: `import std::collection::InlineList;`.
 module std::collection::inline_list;
 
-import std::iter;
 import std::memory;
 import std::ops;
 import std::slice;
@@ -216,7 +215,7 @@ pub fn InlineList<T, const N: usize>.truncate(self: &mut Self, n: usize) {
     var i = n;
     while (i < end) {
         unsafe {
-            let gone = base.add(i).read();
+            let _gone = base.add(i).read();
         }
         i += 1;
     }
@@ -297,7 +296,7 @@ drop fn InlineList(self: &mut Self) {
     var i: usize = 0;
     while (i < self.length) {
         unsafe {
-            let gone = base.add(i).read();
+            let _gone = base.add(i).read();
         }
         i += 1;
     }

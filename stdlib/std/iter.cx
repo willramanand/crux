@@ -228,7 +228,7 @@ type Skip.Item = I.Item;
 /// Discards `remaining` items on the first call, then yields remaining items from `inner`.
 pub fn Skip.next(self: &mut Self): I.Item? from self.inner {
     while (self.remaining > 0) {
-        if let skipped = self.inner.next() {
+        if let _skipped = self.inner.next() {
             self.remaining -= 1;
         } else {
             self.remaining = 0;
@@ -302,7 +302,7 @@ pub fn StepBy.next(self: &mut Self): I.Item? from self.inner {
     }
     var n = self.step - 1;
     while (n > 0) {
-        if let skipped = self.inner.next() {
+        if let _skipped = self.inner.next() {
             n -= 1;
         } else {
             return null;
@@ -448,7 +448,7 @@ pub fn for_each<ref I: Iterator, ref F: FnMut(I.Item)>(it: I, f: F) {
 pub fn count<ref I: Iterator>(it: I): usize {
     var cur = move it;
     var n: usize = 0;
-    while let item = cur.next() {
+    while let _item = cur.next() {
         n += 1;
     }
     return n;

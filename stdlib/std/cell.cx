@@ -28,7 +28,7 @@ pub fn Cell<T: Copy>.get(self: &Self): T {
 
 /// Stores `value`; the old contents are dropped (D-C125: any `T`).
 pub fn Cell.set(self: &Self, value: T) {
-    let old = self.replace(move value);
+    let _old = self.replace(move value);
 }
 
 /// Stores `value` and returns the old contents.

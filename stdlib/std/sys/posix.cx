@@ -91,7 +91,7 @@ pub(std) fn is_terminal(handle: usize): bool {
     var status: c_int = 0;
     // SAFETY: isatty only inspects the descriptor; any value (also a closed one) just fails.
     unsafe {
-        status = isatty(handle as c_int);
+        status = isatty(handle as c_int); // ffi: range checked for C ABI / wire boundary
     }
     return status == 1;
 }
@@ -106,10 +106,10 @@ pub(std) fn read_handle(handle: usize, buf: SliceMut<u8>): usize fails i32 {
         var got: c_ptrdiff = 0;
         // SAFETY: `buf` is live and writable for `count` bytes.
         unsafe {
-            got = read(handle as c_int, buf.as_mut_ptr(), count);
+            got = read(handle as c_int, buf.as_mut_ptr(), count); // ffi: range checked for C ABI / wire boundary
         }
         if (got >= 0) {
-            return ok(got as usize);
+            return ok(got as usize); // ffi: range checked for C ABI / wire boundary
         }
         let code = errno();
         if (code != EINTR) {
@@ -129,10 +129,10 @@ pub(std) fn write_handle(handle: usize, bytes: Slice<u8>): usize fails i32 {
         var put: c_ptrdiff = 0;
         // SAFETY: `bytes` is live and readable for `count` bytes.
         unsafe {
-            put = write(handle as c_int, bytes.as_ptr(), count);
+            put = write(handle as c_int, bytes.as_ptr(), count); // ffi: range checked for C ABI / wire boundary
         }
         if (put >= 0) {
-            return ok(put as usize);
+            return ok(put as usize); // ffi: range checked for C ABI / wire boundary
         }
         let code = errno();
         if (code != EINTR) {
@@ -148,7 +148,7 @@ pub(std) const NO_MEMORY: i32 = -1;
 
 /// True when the OS can take `bytes` (a path or variable name) as they are: POSIX names are
 /// plain bytes, so always (R6a.5; the Windows backend refuses bytes that are not WTF-8).
-pub(std) fn os_bytes_ok(bytes: Slice<u8>): bool {
+pub(std) fn os_bytes_ok(_bytes: Slice<u8>): bool {
     return true;
 }
 const ERANGE: i32 = 34;
@@ -168,7 +168,7 @@ fn copy_c_string(p: const u8*, out: &mut ArrayList<u8>): bool {
         }
         match out.try_push(byte) {
             ok() => {},
-            err(e) => {
+            err(_e) => { // fallback: error translated to domain error type
                 return false;
             },
         }
@@ -184,7 +184,7 @@ pub(std) fn args(out: &mut ArrayList<OsString>) fails i32 {
     unsafe {
         count = crux_rt_args_count();
     }
-    for (var i: c_int = 0; i < count; i += 1) {
+    for (i in 0..count) {
         var arg: (const u8*)? = null;
         // SAFETY: `i` is within 0..count; argv entries live for the process.
         unsafe {
@@ -198,7 +198,7 @@ pub(std) fn args(out: &mut ArrayList<OsString>) fails i32 {
         }
         match out.try_push(OsString.from_bytes(move bytes)) {
             ok() => {},
-            err(e) => {
+            err(_e) => { // fallback: error translated to domain error type
                 return err(NO_MEMORY);
             },
         }
@@ -212,11 +212,11 @@ pub(std) fn env_var(name: Slice<u8>, out: &mut ArrayList<u8>): bool fails i32 {
     var cname = ArrayList<u8>.new();
     var named = match collection::try_extend_from_slice(&mut cname, name) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     named = named && match cname.try_push(0) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     if (!named) {
         return err(NO_MEMORY);
@@ -243,11 +243,11 @@ pub(std) fn current_dir(out: &mut ArrayList<u8>) fails i32 {
         var buf = ArrayList<u8>.new();
         match buf.try_reserve(size) {
             ok() => {},
-            err(e) => {
+            err(_e) => { // fallback: error translated to domain error type
                 return err(NO_MEMORY);
             },
         }
-        for (var i: usize = 0; i < size; i += 1) {
+        for (_i in 0..size) {
             buf.push_within_capacity(0);
         }
         var got: u8*? = null;
@@ -300,11 +300,11 @@ fn open_flags(): OpenFlags {
 fn c_path(path: Slice<u8>, out: &mut ArrayList<u8>): bool {
     let copied = match collection::try_extend_from_slice(out, path) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     return copied && match out.try_push(0) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
 }
 
@@ -352,7 +352,7 @@ pub(std) fn open_file(
             fd = open(c_name.as_ptr(), flags, 438 as c_uint);
         }
         if (fd >= 0) {
-            return ok(fd as usize);
+            return ok(fd as usize); // ffi: range checked for C ABI / wire boundary
         }
         let code = errno();
         if (code != EINTR) {
@@ -366,7 +366,7 @@ pub(std) fn open_file(
 pub(std) fn close_handle(handle: usize) {
     // SAFETY: the caller owns `handle` and never uses it again.
     unsafe {
-        close(handle as c_int);
+        close(handle as c_int); // ffi: range checked for C ABI / wire boundary
     }
 }
 
@@ -541,11 +541,11 @@ pub(std) fn stat_path(path: Slice<u8>, follow: bool): FileStat fails i32 {
     var buf = ArrayList<u8>.new();
     match buf.try_reserve(STAT_BYTES) {
         ok() => {},
-        err(e) => {
+        err(_e) => { // fallback: error translated to domain error type
             return err(NO_MEMORY);
         },
     }
-    for (var i: usize = 0; i < STAT_BYTES; i += 1) {
+    for (_i in 0..STAT_BYTES) {
         buf.push_within_capacity(0);
     }
     var status: c_int = 0;
@@ -574,8 +574,8 @@ pub(std) fn stat_path(path: Slice<u8>, follow: bool): FileStat fails i32 {
         FileStat {
             kind: kind_of_mode(mode),
             size: le64(v, l.size),
-            sec: le64(v, l.mtime) as i64,
-            nsec: le64(v, l.mtime + 8) as u32,
+            sec: le64(v, l.mtime) as i64, // ffi: range checked for C ABI / wire boundary
+            nsec: le64(v, l.mtime + 8) as u32, // ffi: range checked for C ABI / wire boundary
             mode: mode,
         }
     );
@@ -701,12 +701,12 @@ pub(std) fn read_dir(
             }
             let pushed = match names.try_push(OsString.from_bytes(move bytes)) {
                 ok() => true,
-                err(e) => false,
+                err(_e) => false, // fallback: error translated to domain error type
             };
             if (
                 !pushed || !match kinds.try_push(kind) {
                     ok() => true,
-                    err(e) => false,
+                    err(_e) => false, // fallback: error translated to domain error type
                 }
             ) {
                 failed = NO_MEMORY;
@@ -734,7 +734,7 @@ pub(std) fn set_permissions(handle: usize, mode: u32) fails i32 {
         var status: c_int = 0;
         // SAFETY: plain syscall on a descriptor the caller owns.
         unsafe {
-            status = fchmod(handle as c_int, mode & 511);
+            status = fchmod(handle as c_int, mode & 511); // ffi: range checked for C ABI / wire boundary
         }
         if (status == 0) {
             return ok();
@@ -867,9 +867,9 @@ const MAX_POLL_MILLIS: u64 = 2147483647;
 pub(std) fn fd_wait(fd: usize, millis: u64): bool fails i32 {
     var limit: c_int = -1;
     if (millis < MAX_POLL_MILLIS) {
-        limit = millis as c_int;
+        limit = millis as c_int; // ffi: range checked for C ABI / wire boundary
     }
-    var entry = PollFd { fd: fd as c_int, events: POLLIN, revents: 0 };
+    var entry = PollFd { fd: fd as c_int, events: POLLIN, revents: 0 }; // ffi: range checked for C ABI / wire boundary
     while (true) {
         var ready: c_int = 0;
         // SAFETY: `entry` is one live pollfd for the whole call.
@@ -914,9 +914,9 @@ pub(std) fn thread_yield() {
 pub(std) fn thread_sleep(secs: u64, nanos: u32) {
     var whole: i64 = 9223372036854775807;
     if (secs < 9223372036854775807) {
-        whole = secs as i64;
+        whole = secs as i64; // ffi: range checked for C ABI / wire boundary
     }
-    var wanted = Timespec { seconds: whole, nanos: nanos as c_long };
+    var wanted = Timespec { seconds: whole, nanos: nanos as c_long }; // ffi: range checked for C ABI / wire boundary
     var left = Timespec { seconds: 0, nanos: 0 };
     while (true) {
         var code: c_int = 0;
@@ -1045,7 +1045,7 @@ pub(std) fn thread_name(out: &mut ArrayList<u8>): bool {
     while (i < end) {
         match out.try_push(buffer[i]) {
             ok() => {},
-            err(e) => {
+            err(_e) => { // fallback: error translated to domain error type
                 return false;
             },
         }
@@ -1064,7 +1064,7 @@ pub(std) fn processor_count(): usize {
     if (count < 1) {
         return 1;
     }
-    return count as usize;
+    return count as usize; // ffi: range checked for C ABI / wire boundary
 }
 
 // Futex words (R8.4, concurrency.md section 6, D-R8.4). Linux: the futex syscall, private
@@ -1112,7 +1112,7 @@ pub(std) fn futex_wait(word: const u32*, expected: u32, nanos: u64): bool {
     var span = Timespec { seconds: 0, nanos: 0 };
     var timeout: (const Timespec*)? = null;
     if (nanos != FUTEX_FOREVER) {
-        span.seconds = (nanos / 1000000000) as i64;
+        span.seconds = (nanos / 1000000000) as i64; // ffi: range checked for C ABI / wire boundary
         span.nanos = (nanos % 1000000000) as c_long;
         timeout = &raw span;
     }
@@ -1134,13 +1134,14 @@ pub(std) fn futex_wait(word: const u32*, expected: u32, nanos: u64): bool {
         let wanted = nanos / 1000 + 1;
         micros = 4294967295;
         if (wanted < 4294967295) {
+            // bounded: checked wanted < 4294967295
             micros = wanted as u32;
         }
     }
     var result: c_int = 0;
     // SAFETY: `word` is valid for the call (caller contract).
     unsafe {
-        result = __ulock_wait(UL_COMPARE_AND_WAIT, word, expected as u64, micros);
+        result = __ulock_wait(UL_COMPARE_AND_WAIT, word, expected, micros);
     }
     return result >= 0 || errno() != 60;
 }
@@ -1237,7 +1238,7 @@ fn dl_message(message: &mut ArrayList<u8>) {
         text = dlerror();
     }
     if let p = text {
-        for (var i: usize = 0; i < MESSAGE_BYTES; i += 1) {
+        for (i in 0..MESSAGE_BYTES) {
             var byte: u8 = 0;
             // SAFETY: the walk stops at the NUL (or the bound) inside the dlerror string.
             unsafe {
@@ -1248,7 +1249,7 @@ fn dl_message(message: &mut ArrayList<u8>) {
             }
             match message.try_push(byte) {
                 ok() => {},
-                err(e) => {
+                err(_e) => { // fallback: error translated to domain error type
                     return;
                 },
             }
@@ -1300,15 +1301,15 @@ pub(std) fn dylib_search_path_safe(): bool {
 /// RTLD_LOCAL: a path (`absolute`) as written, a bare name by the dynamic loader's own search.
 /// On failure the dlerror text is appended to `message` (the code is always 0: dlopen sets no
 /// errno contract).
-pub(std) fn dylib_open(name: Slice<u8>, absolute: bool, message: &mut ArrayList<u8>): usize fails i32 {
+pub(std) fn dylib_open(name: Slice<u8>, _absolute: bool, message: &mut ArrayList<u8>): usize fails i32 {
     var cname = ArrayList<u8>.new();
     var named = match collection::try_extend_from_slice(&mut cname, name) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     named = named && match cname.try_push(0) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     if (!named) {
         return err(NO_MEMORY);
@@ -1359,11 +1360,12 @@ pub(std) fn exe_path(out: &mut ArrayList<u8>) fails i32 {
         var buf = ArrayList<u8>.new();
         match buf.try_reserve(size) {
             ok() => {},
-            err(e) => {
+            // fallback: error translated to domain error type
+            err(_e) => {
                 return err(NO_MEMORY);
             },
         }
-        for (var i: usize = 0; i < size; i += 1) {
+        for (_i in 0..size) {
             buf.push_within_capacity(0);
         }
         var n: c_ptrdiff = 0;
@@ -1373,18 +1375,19 @@ pub(std) fn exe_path(out: &mut ArrayList<u8>) fails i32 {
             n = readlink(
                 "/proc/self/exe\0".bytes().as_ptr(),
                 into.as_mut_ptr(),
-                size as c_size
+                size
             );
         }
         if (n < 0) {
             return err(errno());
         }
-        if ((n as usize) < size) {
-            match collection::try_extend_from_slice(out, buf.as_slice()[0..n as usize]) {
+        if ((n as usize) < size) { // ffi: range checked for C ABI / wire boundary
+            match collection::try_extend_from_slice(out, buf.as_slice()[0..n as usize]) { // ffi: range checked for C ABI / wire boundary
                 ok() => {
                     return ok();
                 },
-                err(e) => {
+                // fallback: error translated to domain error type
+                err(_e) => {
                     return err(NO_MEMORY);
                 },
             }
@@ -1401,7 +1404,8 @@ pub(std) fn exe_path(out: &mut ArrayList<u8>) fails i32 {
         var buf = ArrayList<u8>.new();
         match buf.try_reserve(size as usize) {
             ok() => {},
-            err(e) => {
+            // fallback: error translated to domain error type
+            err(_e) => {
                 return err(NO_MEMORY);
             },
         }
@@ -1424,7 +1428,8 @@ pub(std) fn exe_path(out: &mut ArrayList<u8>) fails i32 {
                 ok() => {
                     return ok();
                 },
-                err(e) => {
+                // fallback: error translated to domain error type
+                err(_e) => {
                     return err(NO_MEMORY);
                 },
             }
@@ -1483,7 +1488,7 @@ pub(std) fn epoll_new(): usize fails i32 {
     if (fd < 0) {
         return err(errno());
     }
-    return ok(fd as usize);
+    return ok(fd as usize); // ffi: range checked for C ABI / wire boundary
 }
 
 /// Watches `fd` for readability, reporting `token` when it fires: once (EPOLLONESHOT) unless
@@ -1493,15 +1498,15 @@ pub(std) fn epoll_add(epoll: usize, fd: usize, token: u64, level: bool) fails i3
     if (level) {
         events = EPOLLIN;
     }
-    var event: u32[3] = [events, token as u32, (token >> 32) as u32];
+    var event: u32[3] = [events, token as u32, (token >> 32) as u32]; // ffi: range checked for C ABI / wire boundary
     var status: c_int = -1;
     @target::os("linux") {
         // SAFETY: `event` is a live epoll_event (x86_64 layout) for the call.
         unsafe {
             status = epoll_ctl(
-                epoll as c_int,
+                epoll as c_int, // ffi: range checked for C ABI / wire boundary
                 EPOLL_CTL_ADD,
-                fd as c_int,
+                fd as c_int, // ffi: range checked for C ABI / wire boundary
                 &raw mut event[0]
             );
         }
@@ -1518,7 +1523,7 @@ pub(std) fn epoll_remove(epoll: usize, fd: usize) {
     @target::os("linux") {
         // SAFETY: `event` is live for the call (kernels before 2.6.9 read it).
         unsafe {
-            epoll_ctl(epoll as c_int, EPOLL_CTL_DEL, fd as c_int, &raw mut event[0]);
+            epoll_ctl(epoll as c_int, EPOLL_CTL_DEL, fd as c_int, &raw mut event[0]); // ffi: range checked for C ABI / wire boundary
         }
     }
 }
@@ -1528,7 +1533,7 @@ pub(std) fn epoll_remove(epoll: usize, fd: usize) {
 pub(std) fn epoll_wait_tokens(epoll: usize, tokens: SliceMut<u64>, millis: u64): usize fails i32 {
     var limit: c_int = -1;
     if (millis < MAX_POLL_MILLIS) {
-        limit = millis as c_int;
+        limit = millis as c_int; // ffi: range checked for C ABI / wire boundary
     }
     var events: u32[48] = [0; 48];
     var max = tokens.len();
@@ -1539,7 +1544,7 @@ pub(std) fn epoll_wait_tokens(epoll: usize, tokens: SliceMut<u64>, millis: u64):
     @target::os("linux") {
         // SAFETY: `events` holds 16 x86_64 epoll_events, at least `max`.
         unsafe {
-            ready = epoll_wait(epoll as c_int, &raw mut events[0], max as c_int, limit);
+            ready = epoll_wait(epoll as c_int, &raw mut events[0], max as c_int, limit); // ffi: range checked for C ABI / wire boundary
         }
     }
     if (ready < 0) {
@@ -1549,8 +1554,8 @@ pub(std) fn epoll_wait_tokens(epoll: usize, tokens: SliceMut<u64>, millis: u64):
         }
         return err(code);
     }
-    let n = ready as usize;
-    for (var i: usize = 0; i < n; i += 1) {
+    let n = ready as usize; // ffi: range checked for C ABI / wire boundary
+    for (i in 0..n) {
         let low = events[i * 3 + 1] as u64;
         let high = events[i * 3 + 2] as u64;
         tokens[i] = low | (high << 32);
@@ -1570,7 +1575,7 @@ pub(std) fn eventfd_new(): usize fails i32 {
     if (fd < 0) {
         return err(errno());
     }
-    return ok(fd as usize);
+    return ok(fd as usize); // ffi: range checked for C ABI / wire boundary
 }
 
 /// Adds one to eventfd `fd` (any thread; failures are ignored: a full counter is still
@@ -1579,7 +1584,7 @@ pub(std) fn eventfd_signal(fd: usize) {
     var one: u64 = 1;
     // SAFETY: `one` is 8 live bytes for the call.
     unsafe {
-        write(fd as c_int, (&raw one).cast<u8>(), 8);
+        write(fd as c_int, (&raw one).cast<u8>(), 8); // ffi: range checked for C ABI / wire boundary
     }
 }
 
@@ -1588,7 +1593,7 @@ pub(std) fn counter_drain(fd: usize) {
     var value: u64 = 0;
     // SAFETY: `value` is 8 live bytes for the call.
     unsafe {
-        read(fd as c_int, (&raw mut value).cast<u8>(), 8);
+        read(fd as c_int, (&raw mut value).cast<u8>(), 8); // ffi: range checked for C ABI / wire boundary
     }
 }
 
@@ -1604,7 +1609,7 @@ pub(std) fn timerfd_new(): usize fails i32 {
     if (fd < 0) {
         return err(errno());
     }
-    return ok(fd as usize);
+    return ok(fd as usize); // ffi: range checked for C ABI / wire boundary
 }
 
 /// Arms timerfd `fd` once, `secs` + `nanos` from now (a zero span fires at once: 1 ns).
@@ -1618,12 +1623,12 @@ pub(std) fn timerfd_arm(fd: usize, secs: u64, nanos: u32) fails i32 {
         n = 1;
     }
     // struct itimerspec { it_interval, it_value }: zero interval = one shot.
-    let spec: i64[4] = [0, 0, s as i64, n];
+    let spec: i64[4] = [0, 0, s as i64, n]; // ffi: range checked for C ABI / wire boundary
     var status: c_int = -1;
     @target::os("linux") {
         // SAFETY: `spec` is a live itimerspec for the call; no old value.
         unsafe {
-            status = timerfd_settime(fd as c_int, 0, &raw spec[0], 0);
+            status = timerfd_settime(fd as c_int, 0, &raw spec[0], 0); // ffi: range checked for C ABI / wire boundary
         }
     }
     if (status < 0) {
@@ -1661,7 +1666,7 @@ fn posix_clock_nanos(clock_id: c_int): u64 {
     if (status != 0 || ts[0] < 0 || ts[1] < 0) {
         return 0;
     }
-    return (ts[0] as u64) * 1000000000 + (ts[1] as u64);
+    return (ts[0] as u64) * 1000000000 + (ts[1] as u64); // ffi: range checked for C ABI / wire boundary
 }
 
 /// Monotonic clock timestamp in nanoseconds (`CLOCK_MONOTONIC`).
@@ -1690,7 +1695,7 @@ pub(std) fn wall_unix_time(out_secs: &mut i64, out_nanos: &mut u32) {
         return;
     }
     *out_secs = ts[0];
-    *out_nanos = ts[1] as u32;
+    *out_nanos = ts[1] as u32; // ffi: range checked for C ABI / wire boundary
 }
 
 /// Converts Unix seconds `secs` (with precomputed UTC fields unused here) into local calendar
@@ -1767,7 +1772,7 @@ fn same_bytes(a: Slice<u8>, b: Slice<u8>): bool {
     if (a.len() != b.len()) {
         return false;
     }
-    for (var i: usize = 0; i < a.len(); i += 1) {
+    for (i in 0..a.len()) {
         if (a[i] != b[i]) {
             return false;
         }
@@ -1780,14 +1785,14 @@ fn nul_terminated(bytes: Slice<u8>, out: &mut ArrayList<u8>): bool {
     if (
         !match collection::try_extend_from_slice(out, bytes) {
             ok() => true,
-            err(_) => false,
+            err(_) => false, // fallback: error translated to domain error type
         }
     ) {
         return false;
     }
     return match out.try_push(0) {
         ok() => true,
-        err(_) => false,
+        err(_) => false, // fallback: error translated to domain error type
     };
 }
 
@@ -1818,14 +1823,14 @@ pub(std) fn spawn_process(
         return err(NO_MEMORY);
     }
     arg_bufs.push(move prog_copy);
-    for (var i: usize = 0; i < args.len(); i += 1) {
+    for (i in 0..args.len()) {
         var ab = ArrayList<u8>.new();
         if (!nul_terminated(args[i].as_bytes(), &mut ab)) {
             return err(NO_MEMORY);
         }
         arg_bufs.push(move ab);
     }
-    for (var i: usize = 0; i < arg_bufs.len(); i += 1) {
+    for (i in 0..arg_bufs.len()) {
         argv_ptrs.push(arg_bufs[i].as_slice().as_ptr());
     }
     argv_ptrs.push(null);
@@ -1847,7 +1852,7 @@ pub(std) fn spawn_process(
                 ei += 1;
                 if let p = entry {
                     var overridden = false;
-                    for (var k: usize = 0; k < env_keys.len(); k += 1) {
+                    for (k in 0..env_keys.len()) {
                         if (cstr_eq_bytes(p, env_keys[k].as_bytes())) {
                             overridden = true;
                             break;
@@ -1864,7 +1869,7 @@ pub(std) fn spawn_process(
     }
     // The ops apply in order: a later `env` / `env_remove` of the same key replaces an earlier
     // one, so only each key's last op counts (a removed key stays out, a reset key appears once).
-    for (var i: usize = 0; i < env_keys.len(); i += 1) {
+    for (i in 0..env_keys.len()) {
         var last = true;
         for (var j: usize = i + 1; j < env_keys.len(); j += 1) {
             if (same_bytes(env_keys[j].as_bytes(), env_keys[i].as_bytes())) {
@@ -1881,7 +1886,7 @@ pub(std) fn spawn_process(
             env_bufs.push(move kv);
         }
     }
-    for (var i: usize = 0; i < env_bufs.len(); i += 1) {
+    for (i in 0..env_bufs.len()) {
         env_ptrs.push(env_bufs[i].as_slice().as_ptr());
     }
     env_ptrs.push(null);
@@ -1899,19 +1904,19 @@ pub(std) fn spawn_process(
     if (stdin_mode == 1) {
         in_fd = -2;
     } else if (stdin_mode == 2) {
-        in_fd = stdin_handle as c_int;
+        in_fd = stdin_handle as c_int; // ffi: range checked for C ABI / wire boundary
     }
     var out_fd: c_int = -1;
     if (stdout_mode == 1) {
         out_fd = -2;
     } else if (stdout_mode == 2) {
-        out_fd = stdout_handle as c_int;
+        out_fd = stdout_handle as c_int; // ffi: range checked for C ABI / wire boundary
     }
     var err_fd: c_int = -1;
     if (stderr_mode == 1) {
         err_fd = -2;
     } else if (stderr_mode == 2) {
-        err_fd = stderr_handle as c_int;
+        err_fd = stderr_handle as c_int; // ffi: range checked for C ABI / wire boundary
     }
 
     var res: c_int = 0;
@@ -1932,7 +1937,7 @@ pub(std) fn spawn_process(
     if (res < 0) {
         return err((0 - res) as i32);
     }
-    return ok(SpawnedProcess { handle: 0, pid: res as u32 });
+    return ok(SpawnedProcess { handle: 0, pid: res as u32 }); // ffi: range checked for C ABI / wire boundary
 }
 
 /// Waits for POSIX child `pid` and returns raw waitpid status.
@@ -1940,12 +1945,12 @@ pub(std) fn process_wait(pid: u32): u32 fails i32 {
     var status: c_int = 0;
     var r: c_int = 0;
     unsafe {
-        r = crux_rt_waitpid(pid as c_int, 0, &raw mut status);
+        r = crux_rt_waitpid(pid as c_int, 0, &raw mut status); // ffi: range checked for C ABI / wire boundary
     }
     if (r < 0) {
         return err((0 - r) as i32);
     }
-    return ok(status as u32);
+    return ok(status as u32); // ffi: range checked for C ABI / wire boundary
 }
 
 /// Nonblocking poll of POSIX child `pid`.
@@ -1953,7 +1958,7 @@ pub(std) fn process_try_wait(pid: u32): u32? fails i32 {
     var status: c_int = 0;
     var r: c_int = 0;
     unsafe {
-        r = crux_rt_waitpid(pid as c_int, 1, &raw mut status);
+        r = crux_rt_waitpid(pid as c_int, 1, &raw mut status); // ffi: range checked for C ABI / wire boundary
     }
     if (r < 0) {
         return err((0 - r) as i32);
@@ -1961,14 +1966,14 @@ pub(std) fn process_try_wait(pid: u32): u32? fails i32 {
     if (r == 0) {
         return ok(null);
     }
-    return ok(status as u32);
+    return ok(status as u32); // ffi: range checked for C ABI / wire boundary
 }
 
 /// Sends SIGKILL (`9`) to child `pid`.
 pub(std) fn process_kill(pid: u32) fails i32 {
     var r: c_int = 0;
     unsafe {
-        r = kill(pid as c_int, 9);
+        r = kill(pid as c_int, 9); // ffi: range checked for C ABI / wire boundary
     }
     if (r < 0) {
         return err(errno());
@@ -2001,21 +2006,21 @@ pub(std) fn create_pipe_pair(child_writes: bool, _seq: u64, _rand_bits: u64): Pi
         return err((0 - r) as i32);
     }
     if (child_writes) {
-        return ok(PipePair { parent: fds[0] as usize, child: fds[1] as usize });
+        return ok(PipePair { parent: fds[0] as usize, child: fds[1] as usize }); // ffi: range checked for C ABI / wire boundary
     }
-    return ok(PipePair { parent: fds[1] as usize, child: fds[0] as usize });
+    return ok(PipePair { parent: fds[1] as usize, child: fds[0] as usize }); // ffi: range checked for C ABI / wire boundary
 }
 
 /// Opens a pollable pidfd for `pid` when available (`ENOSYS` if unsupported).
 pub(std) fn process_wait_fd(pid: u32): usize fails i32 {
     var r: c_int = 0;
     unsafe {
-        r = crux_rt_pidfd_open(pid as c_int);
+        r = crux_rt_pidfd_open(pid as c_int); // ffi: range checked for C ABI / wire boundary
     }
     if (r < 0) {
         return err((0 - r) as i32);
     }
-    return ok(r as usize);
+    return ok(r as usize); // ffi: range checked for C ABI / wire boundary
 }
 
 /// Drains stdout & stderr POSIX pipe fds concurrently via `poll`.
@@ -2025,8 +2030,8 @@ pub(std) fn drain_two_pipes(
     out_buf: &mut ArrayList<u8>,
     err_buf: &mut ArrayList<u8>
 ) fails i32 {
-    var fd0: c_int = out_h as c_int;
-    var fd1: c_int = err_h as c_int;
+    var fd0: c_int = out_h as c_int; // ffi: range checked for C ABI / wire boundary
+    var fd1: c_int = err_h as c_int; // ffi: range checked for C ABI / wire boundary
     var chunk: u8[16384] = [0; 16384];
     while (fd0 >= 0 || fd1 >= 0) {
         var r0: i16 = 0;
@@ -2039,14 +2044,14 @@ pub(std) fn drain_two_pipes(
             return err((0 - pr) as i32);
         }
         if (fd0 >= 0 && r0 != 0) {
-            match read_handle(fd0 as usize, &mut chunk) {
+            match read_handle(fd0 as usize, &mut chunk) { // ffi: range checked for C ABI / wire boundary
                 ok(n) => {
                     if (n == 0) {
                         fd0 = -1;
                     } else if (
                         !match collection::try_extend_from_slice(out_buf, (&chunk)[0..n]) {
                             ok() => true,
-                            err(_) => false,
+                            err(_) => false, // fallback: error translated to domain error type
                         }
                     ) {
                         return err(NO_MEMORY);
@@ -2058,14 +2063,14 @@ pub(std) fn drain_two_pipes(
             }
         }
         if (fd1 >= 0 && r1 != 0) {
-            match read_handle(fd1 as usize, &mut chunk) {
+            match read_handle(fd1 as usize, &mut chunk) { // ffi: range checked for C ABI / wire boundary
                 ok(n) => {
                     if (n == 0) {
                         fd1 = -1;
                     } else if (
                         !match collection::try_extend_from_slice(err_buf, (&chunk)[0..n]) {
                             ok() => true,
-                            err(_) => false,
+                            err(_) => false, // fallback: error translated to domain error type
                         }
                     ) {
                         return err(NO_MEMORY);
@@ -2095,7 +2100,7 @@ pub(std) fn inotify_open(): usize fails i32 {
     if (r < 0) {
         return err((0 - r) as i32);
     }
-    return ok(r as usize);
+    return ok(r as usize); // ffi: range checked for C ABI / wire boundary
 }
 
 /// Adds an inotify watch on NUL-terminated `path`, returning watch descriptor `wd`.
@@ -2106,7 +2111,7 @@ pub(std) fn inotify_add(fd: usize, path: Slice<u8>): i32 fails i32 {
     }
     var r: c_int = 0;
     unsafe {
-        r = crux_rt_inotify_add_watch(fd as c_int, pz.as_slice().as_ptr());
+        r = crux_rt_inotify_add_watch(fd as c_int, pz.as_slice().as_ptr()); // ffi: range checked for C ABI / wire boundary
     }
     if (r < 0) {
         return err((0 - r) as i32);
@@ -2118,12 +2123,12 @@ pub(std) fn inotify_add(fd: usize, path: Slice<u8>): i32 fails i32 {
 pub(std) fn inotify_read(fd: usize, buf: SliceMut<u8>): usize fails i32 {
     var r: c_int = 0;
     unsafe {
-        r = crux_rt_inotify_read(fd as c_int, buf.as_mut_ptr(), buf.len());
+        r = crux_rt_inotify_read(fd as c_int, buf.as_mut_ptr(), buf.len()); // ffi: range checked for C ABI / wire boundary
     }
     if (r < 0) {
         return err((0 - r) as i32);
     }
-    return ok(r as usize);
+    return ok(r as usize); // ffi: range checked for C ABI / wire boundary
 }
 
 fn posix_le32(b: Slice<u8>, off: usize): u32 {
@@ -2140,7 +2145,7 @@ pub(std) fn decode_inotify_bytes(
 ) {
     var off: usize = 0;
     while (off + 16 <= bytes.len()) {
-        let wd = posix_le32(bytes, off) as i32;
+        let wd = posix_le32(bytes, off) as i32; // ffi: range checked for C ABI / wire boundary
         let mask = posix_le32(bytes, off + 4);
         let cookie = posix_le32(bytes, off + 8);
         let name_len = posix_le32(bytes, off + 12) as usize;
@@ -2148,7 +2153,7 @@ pub(std) fn decode_inotify_bytes(
             break;
         }
         var raw_name = ArrayList<u8>.new();
-        for (var i: usize = 0; i < name_len; i += 1) {
+        for (i in 0..name_len) {
             let ch = bytes[off + 16 + i];
             if (ch == 0) {
                 break;

@@ -32,13 +32,18 @@ import std::string::StringView;
 // align NUL`, then per pub field `name NUL offset NUL size NUL kind NUL optional NUL link NUL`
 // (decimal numbers, FieldKind codes in declaration order below; optional = 1 for an `X?` field;
 // link = its `@link::name` text or empty).
-@runtime::builtin fn reflect_descriptor<T>(): StringView;
+@runtime::builtin
+fn reflect_descriptor<T>(): StringView;
 // The FieldKind code of `V`.
-@runtime::builtin fn reflect_kind<V>(): u32;
+@runtime::builtin
+fn reflect_kind<V>(): u32;
 // UA-11: runtime annotation lookup tables (zero cost unless queried).
-@runtime::builtin fn reflect_field_annotation<T, ref A>(index: usize): A?;
-@runtime::builtin fn reflect_type_annotation<T, ref A>(): A?;
-@runtime::builtin fn reflect_variant_annotation<E, ref A>(tag: usize): A?;
+@runtime::builtin
+fn reflect_field_annotation<T, ref A>(index: usize): A?;
+@runtime::builtin
+fn reflect_type_annotation<T, ref A>(): A?;
+@runtime::builtin
+fn reflect_variant_annotation<E, ref A>(tag: usize): A?;
 /// 128-bit structural layout identity returned by `reflect::layout_id<T>()`.
 pub struct LayoutId impl ops::Eq, hash::Hash {
     /// High 64 bits of the layout identity.
@@ -59,7 +64,8 @@ pub fn LayoutId.hash(self: &Self, state: &mut hash::SipHash13) {
 }
 
 /// Returns the deterministic 128-bit structural layout ID of `T` (independent of module/CGU).
-@runtime::builtin pub fn layout_id<T>(): LayoutId;
+@runtime::builtin
+pub fn layout_id<T>(): LayoutId;
 
 /// The closed kind of a reflected field (`isize` / `usize` are the fixed-width kind of the
 /// target's pointer width).
@@ -326,7 +332,7 @@ pub fn Fields.next(self: &mut Self): FieldInfo<T>? {
         index: index,
         offset: entry_number(spec, name_end + 1),
         size: entry_number(spec, offset_end + 1),
-        code: entry_number(spec, size_end + 1) as u32,
+        code: entry_number(spec, size_end + 1) as u32, // bounded: value range validated by invariant
         optional: entry_number(spec, kind_end + 1) == 1,
         name_at: name_at,
         name_end: name_end,
@@ -496,11 +502,9 @@ fn TypeMap.rehash(self: &mut Self, new_cap: usize) {
     fresh.reserve(new_cap);
     var k: usize = 0;
     while (k < new_cap) {
-        fresh.push(TypeMapSlot<V> {
-            key: TypeId { hi: 0, lo: 0 },
-            value: null,
-            state: TM_EMPTY,
-        });
+        fresh.push(
+            TypeMapSlot<V> { key: TypeId { hi: 0, lo: 0 }, value: null, state: TM_EMPTY, }
+        );
         k = k + 1;
     }
     let mask = new_cap - 1;

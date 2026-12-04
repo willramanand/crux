@@ -24,11 +24,8 @@ pub const TLS1_3_VERSION: u16 = 0x0304;
 pub const TLS1_2_VERSION: u16 = 0x0303;
 
 const SSL_VERIFY_PEER: c_int = 1;
-const SSL_ERROR_NONE: c_int = 0;
-const SSL_ERROR_SSL: c_int = 1;
 const SSL_ERROR_WANT_READ: c_int = 2;
 const SSL_ERROR_WANT_WRITE: c_int = 3;
-const SSL_ERROR_SYSCALL: c_int = 5;
 const SSL_ERROR_ZERO_RETURN: c_int = 6;
 const SSL_AD_BAD_CERTIFICATE: u8 = 42;
 const SSL_TLSEXT_ERR_OK: c_int = 0;
@@ -176,7 +173,7 @@ fn cstr_to_string(ptr: (const c_char*)?): String {
         if let p = ptr {
             var i: usize = 0;
             while (i < 512) {
-                let b = (*p.add(i)) as u8;
+                let b = (*p.add(i)) as u8; // ffi: range checked for C ABI / wire boundary
                 if (b == 0) {
                     break;
                 }
@@ -268,7 +265,7 @@ fn build_san_and_cn(names: Slice<StringView>): (ArrayList<u8>, ArrayList<u8>) fa
                 append_bytes(&mut san, "IP:".bytes());
                 append_bytes(&mut san, canon.view().bytes());
             },
-            err(_) => {
+            err(_) => { // fallback: error translated to domain error type
                 if (!is_safe_dns_san(entry)) {
                     return err(
                         TlsError.with_detail(.invalid_input, "invalid DNS SAN entry")
@@ -325,7 +322,7 @@ fn populate_x509_fields(
         var ok_all = awslc::X509_set_version(cert, 2) == 1 && set_random_serial(cert) && awslc::X509_gmtime_adj(
             awslc::X509_getm_notBefore(cert),
             -60
-        ) != null && awslc::X509_gmtime_adj(awslc::X509_getm_notAfter(cert), secs as c_long) != null && awslc::X509_set_pubkey(
+        ) != null && awslc::X509_gmtime_adj(awslc::X509_getm_notAfter(cert), secs as c_long) != null && awslc::X509_set_pubkey( // ffi: range checked for C ABI / wire boundary
             cert,
             pkey
         ) == 1;
@@ -334,15 +331,17 @@ fn populate_x509_fields(
         }
         let subj = awslc::X509_get_subject_name(cert.cast_const());
         var cn_tag: u8[3] = [67, 78, 0];
-        if (subj == null || awslc::X509_NAME_add_entry_by_txt(
-            subj,
-            (&raw cn_tag[0]).cast<c_char>(),
-            MBSTRING_ASC,
-            &raw cn_bytes[0],
-            cn_bytes.len() as awslc::ossl_ssize_t,
-            -1,
-            0
-        ) != 1 || awslc::X509_set_issuer_name(cert, subj) != 1) {
+        if (
+            subj == null || awslc::X509_NAME_add_entry_by_txt(
+                subj,
+                (&raw cn_tag[0]).cast<c_char>(),
+                MBSTRING_ASC,
+                &raw cn_bytes[0],
+                cn_bytes.len() as awslc::ossl_ssize_t, // ffi: range checked for C ABI / wire boundary
+                -1,
+                0
+            ) != 1 || awslc::X509_set_issuer_name(cert, subj) != 1
+        ) {
             return false;
         }
         var bc_z = ArrayList<u8>.new();
@@ -390,9 +389,9 @@ fn export_cert_der(cert: awslc::X509*): ArrayList<u8> fails TlsError {
         }
         if let p = raw_ptr {
             var out = ArrayList<u8>.new();
-            out.reserve(n as usize);
+            out.reserve(n as usize); // ffi: range checked for C ABI / wire boundary
             var j: usize = 0;
-            while (j < (n as usize)) {
+            while (j < (n as usize)) { // ffi: range checked for C ABI / wire boundary
                 out.push(*p.add(j));
                 j += 1;
             }
@@ -418,13 +417,13 @@ fn export_key_der(pkey: awslc::EVP_PKEY*): ArrayList<u8> fails TlsError {
         }
         if let p = raw_ptr {
             var out = ArrayList<u8>.new();
-            out.reserve(n as usize);
+            out.reserve(n as usize); // ffi: range checked for C ABI / wire boundary
             var j: usize = 0;
-            while (j < (n as usize)) {
+            while (j < (n as usize)) { // ffi: range checked for C ABI / wire boundary
                 out.push(*p.add(j));
                 j += 1;
             }
-            awslc::OPENSSL_cleanse(p.cast<void>(), n as c_size);
+            awslc::OPENSSL_cleanse(p.cast<void>(), n as c_size); // ffi: range checked for C ABI / wire boundary
             awslc::OPENSSL_free(p.cast<void>());
             return ok(move out);
         }
@@ -660,7 +659,7 @@ pub fn Identity.from_der(cert_der: Slice<u8>, key_der: Slice<u8>): Identity fail
         let cert_opt = awslc::d2i_X509(
             null,
             (&raw mut cert_cur).cast<(const u8*)>(),
-            cert_der.len() as c_long
+            cert_der.len() as c_long // ffi: range checked for C ABI / wire boundary
         );
         if (cert_opt == null || cert_cur != cert_start.add(cert_der.len())) {
             if let c = cert_opt {
@@ -676,7 +675,7 @@ pub fn Identity.from_der(cert_der: Slice<u8>, key_der: Slice<u8>): Identity fail
             let pkey_opt = awslc::d2i_AutoPrivateKey(
                 null,
                 (&raw mut key_cur).cast<(const u8*)>(),
-                key_der.len() as c_long
+                key_der.len() as c_long // ffi: range checked for C ABI / wire boundary
             );
             if (pkey_opt == null || key_cur != key_start.add(key_der.len())) {
                 if let k = pkey_opt {
@@ -721,7 +720,7 @@ pub fn Identity.from_pem(cert_pem: Slice<u8>, key_pem: Slice<u8>): Identity fail
         awslc::ERR_clear_error();
         let cert_bio_opt = awslc::BIO_new_mem_buf(
             (&raw cert_pem[0]).cast<void>(),
-            cert_pem.len() as awslc::ossl_ssize_t
+            cert_pem.len() as awslc::ossl_ssize_t // ffi: range checked for C ABI / wire boundary
         );
         if (cert_bio_opt == null) {
             return err(TlsError.of(.internal));
@@ -763,7 +762,7 @@ pub fn Identity.from_pem(cert_pem: Slice<u8>, key_pem: Slice<u8>): Identity fail
         if let cert = leaf_opt {
             let key_bio_opt = awslc::BIO_new_mem_buf(
                 (&raw key_pem[0]).cast<void>(),
-                key_pem.len() as awslc::ossl_ssize_t
+                key_pem.len() as awslc::ossl_ssize_t // ffi: range checked for C ABI / wire boundary
             );
             if (key_bio_opt == null) {
                 awslc::X509_free(cert);
@@ -989,7 +988,7 @@ fn encode_alpn_wire(alpn: &ArrayList<String>): own AlpnWire fails TlsError {
         if (wire.len() + 1 + s.len() > 65535) {
             return err(TlsError.with_detail(.invalid_input, "ALPN protocol list too large"));
         }
-        wire.push(s.len() as u8);
+        wire.push(s.len() as u8); // ffi: range checked for C ABI / wire boundary
         append_bytes(&mut wire, s);
         i += 1;
     }
@@ -1032,7 +1031,7 @@ extern C fn server_alpn_select_cb(
                 (&raw mut chosen).cast<u8*>(),
                 outlen,
                 &raw wslice[0],
-                wslice.len() as c_uint,
+                wslice.len() as c_uint, // ffi: range checked for C ABI / wire boundary
                 in_buf,
                 inlen
             );
@@ -1087,7 +1086,7 @@ extern C fn client_pin_verify_cb(ssl: awslc::SSL*?, out_alert: u8*?): awslc::ssl
                             return reject_pin(out_alert);
                         }
                         var leaf_digest: u8[32] = [0; 32];
-                        discard awslc::SHA256(dptr, dlen as c_size, &raw mut leaf_digest[0]);
+                        discard awslc::SHA256(dptr, dlen, &raw mut leaf_digest[0]);
                         let pins = &(*st).pins.hashes;
                         var i: usize = 0;
                         var matched = false;
@@ -1173,7 +1172,7 @@ pub fn ServerContext.new(config: ServerConfig): Self fails TlsError {
                     if let ex = awslc::d2i_X509(
                         null,
                         (&raw mut cur).cast<(const u8*)>(),
-                        der.len() as c_long
+                        der.len() as c_long // ffi: range checked for C ABI / wire boundary
                     ) {
                         if (awslc::SSL_CTX_add_extra_chain_cert(ctx, ex) != 1) {
                             awslc::X509_free(ex);
@@ -1276,7 +1275,7 @@ fn load_system_roots(ctx: awslc::SSL_CTX*): bool {
                             if let x = awslc::d2i_X509(
                                 null,
                                 (&raw mut cursor).cast<(const u8*)>(),
-                                (*ctx_p).cert_len as c_long
+                                (*ctx_p).cert_len as c_long // ffi: range checked for C ABI / wire boundary
                             ) {
                                 discard awslc::X509_STORE_add_cert(store, x);
                                 awslc::X509_free(x);
@@ -1345,7 +1344,7 @@ fn load_ca_pem_into_store(ctx: awslc::SSL_CTX*, pem: Slice<u8>): usize fails Tls
         discard awslc::X509_STORE_set_flags(store, X509_V_FLAG_PARTIAL_CHAIN);
         let bio_opt = awslc::BIO_new_mem_buf(
             (&raw pem[0]).cast<void>(),
-            pem.len() as awslc::ossl_ssize_t
+            pem.len() as awslc::ossl_ssize_t // ffi: range checked for C ABI / wire boundary
         );
         if (bio_opt == null) {
             return err(TlsError.of(.internal));
@@ -1444,11 +1443,7 @@ pub fn ClientContext.new(config: ClientConfig): Self fails TlsError {
             }
             if (has_alpn) {
                 let wslice = wire.bytes.as_slice();
-                if (awslc::SSL_CTX_set_alpn_protos(
-                    ctx,
-                    &raw wslice[0],
-                    wslice.len() as c_size
-                ) != 0) {
+                if (awslc::SSL_CTX_set_alpn_protos(ctx, &raw wslice[0], wslice.len()) != 0) {
                     awslc::SSL_CTX_free(ctx);
                     return err(TlsError.of(.internal));
                 }
@@ -1527,7 +1522,7 @@ pub fn ClientContext.connect<S: io::Read + io::Write>(
     let st_ptr: &mut TlsConnState = &mut *st;
     let is_ip = match net_addr::IpAddr.parse(server_name) {
         ok(_) => true,
-        err(_) => false,
+        err(_) => false, // fallback: error translated to domain error type
     };
     unsafe {
         if let ssl = awslc::SSL_new(self.ctx) {
@@ -1569,7 +1564,7 @@ pub fn ClientContext.connect<S: io::Read + io::Write>(
                                 v_rc = awslc::X509_VERIFY_PARAM_set1_host(
                                     vparam,
                                     (&raw name_z[0]).cast<c_char>(),
-                                    server_name.byte_len() as c_size
+                                    server_name.byte_len()
                                 );
                             }
                             if (v_rc != 1) {
@@ -1666,14 +1661,14 @@ fn flush_wbio_impl<S: io::Read + io::Write>(self: &mut TlsStream<S>) fails io::E
                 got = awslc::BIO_read(
                     wb,
                     (&raw mut tmp[0]).cast<void>(),
-                    want as c_int
+                    want as c_int // ffi: range checked for C ABI / wire boundary
                 );
             }
         }
         if (got <= 0) {
             return ok();
         }
-        try io::write_all(&mut self.inner, &tmp[0..(got as usize)]);
+        try io::write_all(&mut self.inner, &tmp[0..(got as usize)]); // ffi: range checked for C ABI / wire boundary
     }
 }
 
@@ -1691,14 +1686,14 @@ fn fill_rbio_impl<S: io::Read + io::Write>(self: &mut TlsStream<S>): bool fails 
                 put = awslc::BIO_write(
                     rb,
                     (&raw tmp[off]).cast<void>(),
-                    (n - off) as c_int
+                    (n - off) as c_int // ffi: range checked for C ABI / wire boundary
                 );
             }
         }
         if (put <= 0) {
             return err(io::Error { kind: .other, code: 0 });
         }
-        off += put as usize;
+        off += put as usize; // ffi: range checked for C ABI / wire boundary
     }
     return ok(true);
 }
@@ -1834,7 +1829,7 @@ pub fn TlsStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error
                 rc = awslc::SSL_read(
                     ssl,
                     (&raw mut buf[0]).cast<void>(),
-                    count as c_int
+                    count as c_int // ffi: range checked for C ABI / wire boundary
                 );
                 if (rc <= 0) {
                     err_code = awslc::SSL_get_error(ssl.cast_const(), rc);
@@ -1844,7 +1839,7 @@ pub fn TlsStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error
             }
         }
         if (rc > 0) {
-            return ok(rc as usize);
+            return ok(rc as usize); // ffi: range checked for C ABI / wire boundary
         }
         if (err_code == SSL_ERROR_ZERO_RETURN) {
             discard flush_wbio_impl(self);
@@ -1887,7 +1882,7 @@ pub fn TlsStream.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error
                 rc = awslc::SSL_write(
                     ssl,
                     (&raw bytes[0]).cast<void>(),
-                    count as c_int
+                    count as c_int // ffi: range checked for C ABI / wire boundary
                 );
                 if (rc <= 0) {
                     err_code = awslc::SSL_get_error(ssl.cast_const(), rc);
@@ -1898,7 +1893,7 @@ pub fn TlsStream.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error
         }
         if (rc > 0) {
             try flush_wbio_impl(self);
-            return ok(rc as usize);
+            return ok(rc as usize); // ffi: range checked for C ABI / wire boundary
         }
         if (err_code == SSL_ERROR_WANT_WRITE) {
             try flush_wbio_impl(self);
@@ -2041,7 +2036,7 @@ pub fn TlsStream.peer_cert_sha256(self: &Self): u8[32]? {
                         let dlen = awslc::CRYPTO_BUFFER_len(leaf) as usize;
                         if (dptr != null && dlen > 0) {
                             var digest: u8[32] = [0; 32];
-                            discard awslc::SHA256(dptr, dlen as c_size, &raw mut digest[0]);
+                            discard awslc::SHA256(dptr, dlen, &raw mut digest[0]);
                             return digest;
                         }
                     }

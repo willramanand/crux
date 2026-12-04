@@ -279,7 +279,7 @@ fn main(): i32 {
 
 ## Common tasks: Crux vs Rust vs Go
 
-The comparisons below track ergonomic parity for everyday compression, AEAD encryption, and QUIC tasks (`docs/architecture/std-standards.md`, rule 9a).
+The comparisons below track ergonomic parity for everyday compression, AEAD encryption, and QUIC tasks.
 
 ### Zstd compress and bounded decompress
 

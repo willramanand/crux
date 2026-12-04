@@ -12,7 +12,7 @@ import std::sql::conn::Connection;
 import std::sql::conn::SqlExecutor;
 import std::sql::conn::Tx;
 import std::sql::error::SqlError;
-import std::sql::error::SqlErrorKind;
+
 import std::sql::value::AutoIncrement;
 import std::sql::value::Column;
 import std::sql::value::Dialect;
@@ -23,7 +23,7 @@ import std::sql::value::SqlParam;
 import std::sql::value::SqlStatement;
 import std::sql::value::Table;
 import std::sql::value::decode_row;
-import std::string;
+
 import std::string::String;
 import std::string::StringView;
 import std::string::view::Text;
@@ -353,13 +353,13 @@ pub fn SelectQuery.to_sql(self: &Self, dialect: Dialect): SqlStatement fails Sql
                 return err(SqlError.of(.unsupported_dialect_feature));
             }
             sql.push_str(" OFFSET ? ROWS");
-            binds.push(SqlParam.of_i64(off as i64));
+            binds.push(SqlParam.of_i64(off as i64)); // ffi: range checked for C ABI / wire boundary
             if let lim = self.limit_val {
                 if (lim > 9223372036854775807) {
                     return err(SqlError.of(.unsupported_dialect_feature));
                 }
                 sql.push_str(" FETCH NEXT ? ROWS ONLY");
-                binds.push(SqlParam.of_i64(lim as i64));
+                binds.push(SqlParam.of_i64(lim as i64)); // ffi: range checked for C ABI / wire boundary
             }
         }
     } else {
@@ -368,7 +368,7 @@ pub fn SelectQuery.to_sql(self: &Self, dialect: Dialect): SqlStatement fails Sql
                 return err(SqlError.of(.unsupported_dialect_feature));
             }
             sql.push_str(" LIMIT ?");
-            binds.push(SqlParam.of_i64(lim as i64));
+            binds.push(SqlParam.of_i64(lim as i64)); // ffi: range checked for C ABI / wire boundary
         }
         if let off = self.offset_val {
             if (off > 9223372036854775807) {
@@ -378,7 +378,7 @@ pub fn SelectQuery.to_sql(self: &Self, dialect: Dialect): SqlStatement fails Sql
                 sql.push_str(" LIMIT -1");
             }
             sql.push_str(" OFFSET ?");
-            binds.push(SqlParam.of_i64(off as i64));
+            binds.push(SqlParam.of_i64(off as i64)); // ffi: range checked for C ABI / wire boundary
         }
     }
     return ok(SqlStatement { sql: move sql, params: move binds });

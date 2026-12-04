@@ -8,7 +8,7 @@ import std::collection::ArrayList;
 import std::net::addr as net;
 import std::net::quic::engine::Engine;
 import std::net::quic::error::Error;
-import std::net::quic::error::ErrorKind;
+
 import std::net::quic::error::Event;
 import std::net::quic::error::Transmit;
 import std::net::quic::tls::ClientConfig;

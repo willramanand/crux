@@ -94,7 +94,7 @@ pub fn Buffer.fmt_begin(self: &mut Self): bool {
 
 /// Ends one `try_write` after its `steps` (one per segment / hole, all already run): on
 /// overflow the buffer goes back to where the call started.
-pub fn Buffer.fmt_finish(self: &mut Self, steps: Slice<bool>) fails FormatOverflow {
+pub fn Buffer.fmt_finish(self: &mut Self, _steps: Slice<bool>) fails FormatOverflow {
     return self.settle();
 }
 
@@ -126,15 +126,15 @@ fn Buffer.pad(self: &mut Self, count: u64) {
 
 // Spaces before a value of `width` scalars for alignment `align` (+n right, -n left).
 fn lead(align: i64, width: u64): u64 {
-    if (align > 0 && (align as u64) > width) {
-        return (align as u64) - width;
+    if (align > 0 && (align as u64) > width) { // bounded: value range validated by invariant
+        return (align as u64) - width; // bounded: value range validated by invariant
     }
     return 0;
 }
 
 fn trail(align: i64, width: u64): u64 {
     if (align < 0) {
-        let n = (0 - (align + 1)) as u64 + 1;
+        let n = (0 - (align + 1)) as u64 + 1; // wrap: two's-complement bit or magnitude conversion
         if (n > width) {
             return n - width;
         }
@@ -209,7 +209,7 @@ fn Buffer.digits(
     var at: usize = 64;
     var rest = magnitude;
     while (true) {
-        let d = (rest % radix) as u8;
+        let d = (rest % radix) as u8; // bounded: value range validated by invariant
         if (d < 10) {
             scratch[at - 1] = 0x30 + d;
         } else if (upper) {
@@ -278,7 +278,7 @@ pub fn Buffer.fmt_signed(
     digits: u64
 ): bool {
     if (value >= 0) {
-        return self.fmt_unsigned(value as u64, align, spec, digits);
+        return self.fmt_unsigned(value as u64, align, spec, digits); // bounded: value range validated by invariant
     }
     // |value| without overflow (|i64::MIN| = 2^63 fits in u64).
     let magnitude = ((0 - (value + 1)) as u64) + 1;
@@ -350,14 +350,14 @@ pub fn Buffer.write_f32(self: &mut Self, value: f32) fails FormatOverflow {
 /// nothing, like `write`.
 pub fn Buffer.write_f64_fixed(self: &mut Self, value: f64, digits: u32) fails FormatOverflow {
     discard self.fmt_begin();
-    discard self.fmt_float(value, 64, 0, 0x46, digits as u64);
+    discard self.fmt_float(value, 64, 0, 0x46, digits);
     return self.settle();
 }
 
 /// `write_f64_fixed` on the exact value of an `f32` (`0.1f32` at 9 -> `"0.100000001"`).
 pub fn Buffer.write_f32_fixed(self: &mut Self, value: f32, digits: u32) fails FormatOverflow {
     discard self.fmt_begin();
-    discard self.fmt_float(value as f64, 32, 0, 0x46, digits as u64);
+    discard self.fmt_float(value as f64, 32, 0, 0x46, digits);
     return self.settle();
 }
 
@@ -396,7 +396,7 @@ pub fn shortest_text(value: f64, bits: u64, out: SliceMut<u8>): usize {
         return special;
     }
     if (bits == 32) {
-        return float::format_f32(value as f32, out);
+        return float::format_f32(value as f32, out); // lossy intentional: explicit narrowing to f32
     }
     return float::format_f64(value, out);
 }

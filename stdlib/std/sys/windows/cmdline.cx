@@ -86,7 +86,7 @@ pub fn split(units: Slice<u16>, out: &mut ArrayList<OsString>) fails AllocError 
             if (at < n && units[at] == QUOTE) {
                 keep = count / 2;
             }
-            for (var k: usize = 0; k < keep; k += 1) {
+            for (_k in 0..keep) {
                 try cur.try_push(BACKSLASH);
             }
             if (at < n && units[at] == QUOTE && count % 2 == 1) {
@@ -118,7 +118,7 @@ pub fn split(units: Slice<u16>, out: &mut ArrayList<OsString>) fails AllocError 
 }
 
 fn push_n(out: &mut ArrayList<u16>, unit: u16, count: usize) fails AllocError {
-    for (var i: usize = 0; i < count; i += 1) {
+    for (_i in 0..count) {
         try out.try_push(unit);
     }
     return ok();
@@ -127,16 +127,12 @@ fn push_n(out: &mut ArrayList<u16>, unit: u16, count: usize) fails AllocError {
 /// Encodes `program` and `args` (WTF-8 bytes, inverse of `split`) into a NUL-terminated UTF-16
 /// Windows command line in `out`. Returns `false` if `program` contains `"` or NUL, or any arg
 /// contains NUL.
-pub fn join(
-    program: Slice<u8>,
-    args: Slice<OsString>,
-    out: &mut ArrayList<u16>
-): bool fails AllocError {
+pub fn join(program: Slice<u8>, args: Slice<OsString>, out: &mut ArrayList<u16>): bool fails AllocError {
     var prog_u16 = ArrayList<u16>.new();
     try utf16::from_wtf8(program, &mut prog_u16);
     let pn = prog_u16.len();
     var quote_prog = pn == 0;
-    for (var i: usize = 0; i < pn; i += 1) {
+    for (i in 0..pn) {
         let u = prog_u16[i];
         if (u == 0 || u == QUOTE) {
             return ok(false);
@@ -154,13 +150,13 @@ pub fn join(
     }
 
     var arg_u16 = ArrayList<u16>.new();
-    for (var ai: usize = 0; ai < args.len(); ai += 1) {
+    for (ai in 0..args.len()) {
         try out.try_push(SPACE);
         arg_u16.clear();
         try utf16::from_wtf8(args[ai].as_bytes(), &mut arg_u16);
         let an = arg_u16.len();
         var needs_q = an == 0;
-        for (var j: usize = 0; j < an; j += 1) {
+        for (j in 0..an) {
             let u = arg_u16[j];
             if (u == 0) {
                 return ok(false);
@@ -174,7 +170,7 @@ pub fn join(
         } else {
             try out.try_push(QUOTE);
             var bs: usize = 0;
-            for (var j: usize = 0; j < an; j += 1) {
+            for (j in 0..an) {
                 let u = arg_u16[j];
                 if (u == BACKSLASH) {
                     bs += 1;

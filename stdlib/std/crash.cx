@@ -29,7 +29,7 @@ pub struct CrashConfig {
 fn path_copy(view: PathView): Path {
     let bytes = view.as_bytes();
     var out = ArrayList<u8>.new();
-    for (var i: usize = 0; i < bytes.len(); i += 1) {
+    for (i in 0..bytes.len()) {
         out.push(bytes[i]);
     }
     return Path.from_os(OsString.from_bytes(move out));
@@ -44,8 +44,18 @@ pub fn CrashConfig.new<ref P: PathLike>(dir: P): Self {
     };
 }
 
-extern C fn crux_rt_crash_install(dir_utf8: const u8*, dir_len: usize, dump_kind: c_int, keep_last: u32): c_int;
-extern C fn crux_rt_crash_dump_now(dir_utf8: const u8*, dir_len: usize, dump_kind: c_int, keep_last: u32): c_int;
+extern C fn crux_rt_crash_install(
+    dir_utf8: const u8*,
+    dir_len: usize,
+    dump_kind: c_int,
+    keep_last: u32
+): c_int;
+extern C fn crux_rt_crash_dump_now(
+    dir_utf8: const u8*,
+    dir_len: usize,
+    dump_kind: c_int,
+    keep_last: u32
+): c_int;
 extern C fn crux_rt_crash_uninstall();
 
 /// Process-wide crash handler registration guard; dropping uninstalls the handler.
@@ -77,8 +87,12 @@ fn map_crash_err(rc: i32): io::Error {
 
 fn kind_code(kind: DumpKind): c_int {
     match kind {
-        .mini => { return 0; },
-        .full => { return 1; },
+        .mini => {
+            return 0;
+        },
+        .full => {
+            return 1;
+        },
     }
 }
 
@@ -87,10 +101,15 @@ pub fn install(config: CrashConfig): CrashGuard fails io::Error {
     let bytes = config.dir.as_bytes();
     var rc: c_int = 0;
     unsafe {
-        rc = crux_rt_crash_install(bytes.as_ptr(), bytes.len(), kind_code(config.kind), config.keep_last);
+        rc = crux_rt_crash_install(
+            bytes.as_ptr(),
+            bytes.len(),
+            kind_code(config.kind),
+            config.keep_last
+        );
     }
     if (rc != 0) {
-        return err(map_crash_err(rc as i32));
+        return err(map_crash_err(rc));
     }
     return ok(CrashGuard { active: true });
 }
@@ -105,10 +124,15 @@ fn dump_now_view(dir: PathView, kind: DumpKind, keep_last: u32) fails io::Error 
     let bytes = copy.as_bytes();
     var rc: c_int = 0;
     unsafe {
-        rc = crux_rt_crash_dump_now(bytes.as_ptr(), bytes.len(), kind_code(kind), keep_last);
+        rc = crux_rt_crash_dump_now(
+            bytes.as_ptr(),
+            bytes.len(),
+            kind_code(kind),
+            keep_last
+        );
     }
     if (rc != 0) {
-        return err(map_crash_err(rc as i32));
+        return err(map_crash_err(rc));
     }
     return ok();
 }

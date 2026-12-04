@@ -408,6 +408,94 @@ bool integer_fits(Wide value, int bits, bool is_signed) {
     return value >= -half && value <= half - Wide{1};
 }
 
+bool expr_is_nonneg(const Expr& expr, int depth = 0) {
+    if (depth > 16) {
+        return false;
+    }
+    if (expr.constant) {
+        return *expr.constant >= Wide{0};
+    }
+    if (expr.type.integer() && !expr.type.signed_int()) {
+        return true;
+    }
+    if (expr.kind == Expr::Cast && expr.args.size() == 1 && expr.args[0]) {
+        const Type& inner = expr.args[0]->type;
+        if (inner.integer() && !inner.signed_int() && expr.type.integer() &&
+            expr.type.bits() >= inner.bits()) {
+            return true;
+        }
+    }
+    if (expr.kind == Expr::Binary && expr.args.size() == 2 && expr.args[0] && expr.args[1]) {
+        if (expr.text == "&") {
+            return (expr.args[0]->constant && *expr.args[0]->constant >= Wide{0}) ||
+                   (expr.args[1]->constant && *expr.args[1]->constant >= Wide{0});
+        }
+        if (expr.text == "|") {
+            return expr_is_nonneg(*expr.args[0], depth + 1) &&
+                   expr_is_nonneg(*expr.args[1], depth + 1);
+        }
+    }
+    return false;
+}
+
+bool expr_fits_integer(const Expr& expr, int dst_bits, bool dst_signed, int depth = 0) {
+    if (depth > 16 || dst_bits <= 0 || dst_bits > 128) {
+        return false;
+    }
+    if (expr.constant) {
+        return integer_fits(*expr.constant, dst_bits, dst_signed);
+    }
+    if (expr.kind == Expr::Cast && expr.args.size() == 1 && expr.args[0]) {
+        const Type& inner = expr.args[0]->type;
+        if (inner.integer() && expr.type.integer() && expr.type.bits() >= inner.bits() &&
+            (!inner.signed_int() || expr.type.signed_int())) {
+            if (expr_fits_integer(*expr.args[0], dst_bits, dst_signed, depth + 1)) {
+                return true;
+            }
+        }
+    }
+    if (expr.kind == Expr::Binary && expr.args.size() == 2 && expr.args[0] && expr.args[1]) {
+        if (expr.text == "&") {
+            if ((expr.args[0]->constant && *expr.args[0]->constant >= Wide{0} &&
+                 integer_fits(*expr.args[0]->constant, dst_bits, dst_signed)) ||
+                (expr.args[1]->constant && *expr.args[1]->constant >= Wide{0} &&
+                 integer_fits(*expr.args[1]->constant, dst_bits, dst_signed))) {
+                return true;
+            }
+        } else if (expr.text == "|") {
+            return expr_is_nonneg(*expr.args[0]) && expr_is_nonneg(*expr.args[1]) &&
+                   expr_fits_integer(*expr.args[0], dst_bits, dst_signed, depth + 1) &&
+                   expr_fits_integer(*expr.args[1], dst_bits, dst_signed, depth + 1);
+        } else if (expr.text == ">>") {
+            const Type& lhs = expr.args[0]->type;
+            if (lhs.integer() && !lhs.signed_int() && lhs.bits() > 0 && expr.args[1]->constant &&
+                *expr.args[1]->constant >= Wide{0}) {
+                const int src_bits = lhs.bits();
+                const int sh = (*expr.args[1]->constant >= Wide{src_bits})
+                                   ? src_bits
+                                   : static_cast<int>(*expr.args[1]->constant);
+                const int rem = src_bits - sh;
+                return dst_signed ? (rem < dst_bits) : (rem <= dst_bits);
+            }
+        } else if (expr.text == "%") {
+            const Type& lhs = expr.args[0]->type;
+            if (lhs.integer() && !lhs.signed_int() && expr.args[1]->constant &&
+                *expr.args[1]->constant > Wide{0}) {
+                return integer_fits(*expr.args[1]->constant - Wide{1}, dst_bits, dst_signed);
+            }
+        }
+    }
+    if (depth > 0 && expr.type.integer()) {
+        const bool src_signed = expr.type.signed_int();
+        const int src_bits = expr.type.bits();
+        if (src_bits > 0 && ((src_signed == dst_signed && src_bits <= dst_bits) ||
+                             (!src_signed && dst_signed && src_bits < dst_bits))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void collect_used_symbols_expr(const Expr* e, std::unordered_set<int>& used);
 
 void collect_used_symbols_stmt(const Stmt* st, std::unordered_set<int>& used) {
@@ -595,8 +683,36 @@ struct Linter {
     const Source& source;
     const SourceIndex& index;
     const std::unordered_set<const Function*>& conformance_fns;
+    const std::vector<Span>& inactive_spans;
     std::vector<Diagnostic>& out;
     std::unordered_set<int> used_symbols;
+    Span current_fn_span = {};
+
+    bool is_inactive(Span s) const {
+        if (s.start >= s.end) {
+            return false;
+        }
+        for (const auto& in : inactive_spans) {
+            if (in.start <= s.start && s.end <= in.end) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool used_in_inactive_block(std::string_view name) const {
+        const auto it = index.code_words.find(name);
+        if (it == index.code_words.end()) {
+            return false;
+        }
+        for (const auto& s : it->second) {
+            if (s.start >= current_fn_span.start && s.end <= current_fn_span.end &&
+                is_inactive(s)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     void emit(std::string code, std::string message, Span span,
               std::optional<std::string> fix = std::nullopt) {
@@ -693,7 +809,7 @@ struct Linter {
 
     void check_unused_binding(std::string_view name, int symbol, Span stmt_span, Span id_span) {
         if (name.empty() || name[0] == '_' || name[0] == '$' || symbol < 0 ||
-            used_symbols.contains(symbol)) {
+            used_symbols.contains(symbol) || used_in_inactive_block(name)) {
             return;
         }
         static constexpr std::initializer_list<std::string_view> kUnusedVarWords = {
@@ -727,8 +843,7 @@ struct Linter {
         if ((src.bits() == 0 && !src.pointer()) || (dst.bits() == 0 && !dst.pointer())) {
             return;
         }
-        if (e.args[0]->constant && dst.integer() &&
-            integer_fits(*e.args[0]->constant, dst.bits(), dst.signed_int())) {
+        if (dst.integer() && expr_fits_integer(*e.args[0], dst.bits(), dst.signed_int())) {
             return;
         }
         std::string reason;
@@ -855,7 +970,7 @@ struct Linter {
             };
             bool ended = false;
             for (const auto& s : st->statements) {
-                if (!s) {
+                if (!s || is_inactive(s->span)) {
                     continue;
                 }
                 if (ended) {
@@ -986,6 +1101,7 @@ struct Linter {
         if (f.instance || f.poisoned || f.partial_body) {
             return;
         }
+        current_fn_span = f.span;
         check_receiver_view(f);
         used_symbols.clear();
         collect_used_symbols_stmt(f.body.get(), used_symbols);
@@ -1003,7 +1119,8 @@ struct Linter {
             };
             for (const auto& p : f.parameters) {
                 if (p.name.empty() || p.name == "self" || p.name[0] == '_' || p.name[0] == '$' ||
-                    p.symbol < 0 || used_symbols.contains(p.symbol)) {
+                    p.symbol < 0 || used_symbols.contains(p.symbol) ||
+                    used_in_inactive_block(p.name)) {
                     continue;
                 }
                 if (has_intentional_comment(source, index, p.span, "W0924", "unused_parameter",
@@ -1217,7 +1334,8 @@ std::vector<Diagnostic> lint(const Program& program, const Source* only) {
         }
         SourceIndex index;
         scan_source(unit->source->text, index);
-        Linter linter{program, *unit->source, index, conformance_fns, out, {}};
+        Linter linter{program, *unit->source, index, conformance_fns, unit->inactive_spans, out,
+                      {}};
         for (const auto& f : unit->module.functions) {
             linter.check_function(f);
         }

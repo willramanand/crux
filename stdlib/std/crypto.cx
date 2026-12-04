@@ -9,8 +9,6 @@ module std::crypto;
 pub import std::crypto::error::Error;
 import std::sys::vendor::awslc as sys;
 
-const EMPTY_BYTE: u8 = 0;
-
 /// Compares `a` and `b` in time independent of byte contents (delegates to AWS-LC
 /// `CRYPTO_memcmp`). Returns `false` immediately when `a.len() != b.len()`; lengths are public.
 pub fn constant_time_eq(a: Slice<u8>, b: Slice<u8>): bool {
@@ -24,7 +22,7 @@ pub fn constant_time_eq(a: Slice<u8>, b: Slice<u8>): bool {
     unsafe {
         let pa = (&raw a[0]).cast<void>();
         let pb = (&raw b[0]).cast<void>();
-        return sys::CRYPTO_memcmp(pa, pb, n as c_size) == 0;
+        return sys::CRYPTO_memcmp(pa, pb, n) == 0;
     }
 }
 
@@ -38,6 +36,6 @@ pub fn cleanse(bytes: SliceMut<u8>) {
         return;
     }
     unsafe {
-        sys::OPENSSL_cleanse((&raw mut bytes[0]).cast<void>(), bytes.len() as c_size);
+        sys::OPENSSL_cleanse((&raw mut bytes[0]).cast<void>(), bytes.len());
     }
 }

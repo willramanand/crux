@@ -71,8 +71,7 @@ pub struct Error impl fmt::Describe, ops::Eq {
 
 /// Equality on `Error`.
 pub fn Error.eq(self: &Self, other: &Self): bool {
-    return self.kind == other.kind && self.offset == other.offset && self.line == other.line &&
-           self.column == other.column;
+    return self.kind == other.kind && self.offset == other.offset && self.line == other.line && self.column == other.column;
 }
 
 /// Readable kind description for `$"{err}"` and `main(): .. fails json::Error` (D-GX.33).

@@ -1,6 +1,6 @@
 # P3 frontend profile evidence (CONTENDED baseline)
 
-Raw `--timings` JSON + gprofng hot-function text behind `docs/architecture/frontend-crux.md` `## Profile`
+Raw `--timings` JSON + gprofng hot-function text for P3 frontend profiling
 (P3 planner, 2026-11-28). Host was CONTENDED (Win CPU 41-71%): ratios hold, absolutes +10-40%. The quiet rerun
 (P3.0 item 1) replaces these files in a quiet window.
 

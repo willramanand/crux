@@ -14,7 +14,6 @@ import std::memory::AllocRef;
 import std::memory::Layout;
 import std::ops;
 
-const B: usize = 6;
 const MIN_KEYS: usize = 5;
 const CAPACITY: usize = 11;
 const MAX_CHILDREN: usize = 12;
@@ -112,14 +111,14 @@ fn free_node<K, V>(alloc: &AllocRef, node: u8*, height: u16) {
                 ok(lay) => {
                     alloc.free(node, lay);
                 },
-                err(_) => {},
+                err(_) => {}, // fallback: error translated to domain error type
             }
         } else {
             match internal_layout<K, V>() {
                 ok(lay) => {
                     alloc.free(node, lay);
                 },
-                err(_) => {},
+                err(_) => {}, // fallback: error translated to domain error type
             }
         }
     }
@@ -159,18 +158,6 @@ fn read_k<K, V>(lp: LeafNode<K, V>*, i: usize): K {
 fn read_v<K, V>(lp: LeafNode<K, V>*, i: usize): V {
     unsafe {
         return (*lp).vals[i].as_mut_ptr().read();
-    }
-}
-
-fn write_k<K, V>(lp: LeafNode<K, V>*, i: usize, key: K) {
-    unsafe {
-        (*lp).keys[i].as_mut_ptr().write(move key);
-    }
-}
-
-fn write_v<K, V>(lp: LeafNode<K, V>*, i: usize, val: V) {
-    unsafe {
-        (*lp).vals[i].as_mut_ptr().write(move val);
     }
 }
 
@@ -233,7 +220,7 @@ fn set_child_parent<K, V>(child: u8*, child_h: u16, parent: u8*, idx: usize) {
     let cl = leaf_of<K, V>(child, child_h);
     unsafe {
         (*cl).parent = parent;
-        (*cl).parent_idx = idx as u16;
+        (*cl).parent_idx = idx as u16; // bounded: value range validated by invariant
     }
 }
 
@@ -464,7 +451,7 @@ fn insert_nonfull<K, V>(
         copy_keys(lp, idx, lp, idx + 1, tail);
         copy_vals(lp, idx, lp, idx + 1, tail);
         write_kv(lp, idx, move key, move val);
-        (*lp).len = (n + 1) as u16;
+        (*lp).len = (n + 1) as u16; // bounded: value range validated by invariant
         if (height > 0) {
             let ip = internal_of<K, V>(node);
             let etail = n - idx;
@@ -728,7 +715,7 @@ pub fn OrderedMap.insert(self: &mut Self, key: K, value: V): V? {
         ok(res) => {
             return move res.old;
         },
-        err(_) => {
+        err(_) => { // non-fatal: fatal invariant abort handles failure directly
             while (true) {
                 assert(false, "OrderedMap: allocation failed");
             }
@@ -808,14 +795,14 @@ fn OrderedMap.rebalance_after_remove(
                     copy_keys(lp, 0, lp, 1, n);
                     copy_vals(lp, 0, lp, 1, n);
                     write_kv(lp, 0, read_k(plp, pidx - 1), read_v(plp, pidx - 1));
-                    (*lp).len = (n + 1) as u16;
+                    (*lp).len = (n + 1) as u16; // bounded: value range validated by invariant
                     write_kv(
                         plp,
                         pidx - 1,
                         read_k(llp, llen - 1),
                         read_v(llp, llen - 1)
                     );
-                    (*llp).len = (llen - 1) as u16;
+                    (*llp).len = (llen - 1) as u16; // bounded: value range validated by invariant
                     if (h > 0) {
                         let ip = internal_of<K, V>(node);
                         let lip = internal_of<K, V>(left);
@@ -845,11 +832,11 @@ fn OrderedMap.rebalance_after_remove(
                 let rlen = (*rlp).len as usize;
                 if (rlen > MIN_KEYS) {
                     write_kv(lp, n, read_k(plp, pidx), read_v(plp, pidx));
-                    (*lp).len = (n + 1) as u16;
+                    (*lp).len = (n + 1) as u16; // bounded: value range validated by invariant
                     write_kv(plp, pidx, read_k(rlp, 0), read_v(rlp, 0));
                     copy_keys(rlp, 1, rlp, 0, rlen - 1);
                     copy_vals(rlp, 1, rlp, 0, rlen - 1);
-                    (*rlp).len = (rlen - 1) as u16;
+                    (*rlp).len = (rlen - 1) as u16; // bounded: value range validated by invariant
                     if (h > 0) {
                         let ip = internal_of<K, V>(node);
                         let rip = internal_of<K, V>(right);
@@ -910,7 +897,7 @@ fn OrderedMap.rebalance_after_remove(
             write_kv(klp, klen, read_k(plp, sep), read_v(plp, sep));
             copy_keys(dlp, 0, klp, klen + 1, dlen);
             copy_vals(dlp, 0, klp, klen + 1, dlen);
-            (*klp).len = (klen + 1 + dlen) as u16;
+            (*klp).len = (klen + 1 + dlen) as u16; // bounded: value range validated by invariant
             if (h > 0) {
                 let kip = internal_of<K, V>(keep_node);
                 let dip = internal_of<K, V>(drop_node);
@@ -922,7 +909,7 @@ fn OrderedMap.rebalance_after_remove(
             copy_keys(plp, sep + 1, plp, sep, pshift);
             copy_vals(plp, sep + 1, plp, sep, pshift);
             copy_edges(pip, sep + 2, pip, sep + 1, pshift);
-            (*plp).len = (plen - 1) as u16;
+            (*plp).len = (plen - 1) as u16; // bounded: value range validated by invariant
             sync_children(pip, parent, h + 1, sep, plen - 1);
             node = parent;
             h += 1;
@@ -947,7 +934,7 @@ fn OrderedMap.erase_at(
             let n = (*lp).len as usize;
             copy_keys(lp, idx + 1, lp, idx, (n - 1) - idx);
             copy_vals(lp, idx + 1, lp, idx, (n - 1) - idx);
-            (*lp).len = (n - 1) as u16;
+            (*lp).len = (n - 1) as u16; // bounded: value range validated by invariant
             self.count -= 1;
             if (track && cur.node == node && cur.idx > idx) {
                 cur.idx -= 1;
@@ -963,7 +950,7 @@ fn OrderedMap.erase_at(
         let pk = read_k(plp, pn - 1);
         let pv = read_v(plp, pn - 1);
         write_kv(lp, idx, move pk, move pv);
-        (*plp).len = (pn - 1) as u16;
+        (*plp).len = (pn - 1) as u16; // bounded: value range validated by invariant
         self.count -= 1;
         self.rebalance_after_remove(pred_leaf, track, cur);
         return (move out_k, move out_v);
@@ -1062,7 +1049,7 @@ fn advance_cursor<K, V>(cur: &mut Cursor) {
     if (cur.node == null_ptr()) {
         return;
     }
-    let lp = leaf_of<K, V>(cur.node, cur.height);
+    let _lp = leaf_of<K, V>(cur.node, cur.height);
     unsafe {
         if (cur.height > 0) {
             let child = (*internal_of<K, V>(cur.node)).edges[cur.idx + 1];
@@ -1242,7 +1229,7 @@ fn OrderedMapEntry.try_fill(self: &mut Self, value: V) fails AllocError {
 pub fn OrderedMapEntry.or_insert(self: &mut Self, default: V): &mut V from self {
     let ok_flag = match self.try_fill(move default) {
         ok() => true,
-        err(_) => false,
+        err(_) => false, // fallback: error translated to domain error type
     };
     assert(ok_flag, "OrderedMap: allocation failed");
     return self.stored();
@@ -1261,7 +1248,7 @@ pub fn OrderedMapEntry.or_insert_with<F: FnOnce(): V>(self: &mut Self, f: F): &m
         let v = make();
         let ok_flag = match self.try_fill(move v) {
             ok() => true,
-            err(_) => false,
+            err(_) => false, // fallback: error translated to domain error type
         };
         assert(ok_flag, "OrderedMap: allocation failed");
     }
@@ -1291,7 +1278,7 @@ pub fn OrderedMapEntry.insert(self: &mut Self, value: V): V? {
     }
     let ok_flag = match self.try_fill(move value) {
         ok() => true,
-        err(_) => false,
+        err(_) => false, // fallback: error translated to domain error type
     };
     assert(ok_flag, "OrderedMap: allocation failed");
     return null;

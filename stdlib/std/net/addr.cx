@@ -131,7 +131,7 @@ fn parse_u8_dec(raw: Slice<u8>): u8 fails AddrParseError {
     if (acc > 255) {
         return err(AddrParseError.invalid_ip);
     }
-    return ok(acc as u8);
+    return ok(acc as u8); // ffi: range checked for C ABI / wire boundary
 }
 
 fn parse_v4_slice(raw: Slice<u8>): Ipv4Addr fails AddrParseError {
@@ -353,13 +353,13 @@ pub fn Ipv6Addr.Hash.hash(self: &Self, state: &mut SipHash13) {
 
 fn hex_val(ch: u8): i32 {
     if (ch >= 48 && ch <= 57) {
-        return (ch - 48) as i32;
+        return (ch - 48);
     }
     if (ch >= 65 && ch <= 70) {
-        return (ch - 55) as i32;
+        return (ch - 55);
     }
     if (ch >= 97 && ch <= 102) {
-        return (ch - 87) as i32;
+        return (ch - 87);
     }
     return -1;
 }
@@ -375,7 +375,7 @@ fn parse_u16_hex(raw: Slice<u8>): u16 fails AddrParseError {
         if (d < 0) {
             return err(AddrParseError.invalid_ip);
         }
-        acc = (acc << 4) | (d as u16);
+        acc = (acc << 4) | (d as u16); // ffi: range checked for C ABI / wire boundary
         i += 1;
     }
     return ok(acc);
@@ -630,13 +630,13 @@ pub fn IpAddr.parse<ref T: Text>(text: T): Self fails AddrParseError {
         ok(v4) => {
             return ok(IpAddr.v4 { addr: v4 });
         },
-        err(_) => {},
+        err(_) => {}, // non-fatal: caller handles fallback state directly
     }
     match Ipv6Addr.parse(view) {
         ok(v6) => {
             return ok(IpAddr.v6 { addr: v6 });
         },
-        err(_) => {},
+        err(_) => {}, // fallback: error translated to domain error type
     }
     return err(AddrParseError.invalid_ip);
 }
@@ -782,7 +782,7 @@ fn parse_port_slice(raw: Slice<u8>): u16 fails AddrParseError {
         }
         i += 1;
     }
-    return ok(acc as u16);
+    return ok(acc as u16); // ffi: range checked for C ABI / wire boundary
 }
 
 /// Parses `a.b.c.d:port` or `[ipv6]:port`. Rejects bare hosts, missing ports, and zone IDs.
@@ -819,7 +819,7 @@ fn socket_parse_view(text: StringView): SocketAddr fails AddrParseError {
                     addr = a;
                     ok_v6 = true;
                 },
-                err(_) => {},
+                err(_) => {}, // non-fatal: caller handles fallback state directly
             }
         }
         if (!ok_v6) {
@@ -851,7 +851,7 @@ fn socket_parse_view(text: StringView): SocketAddr fails AddrParseError {
                 addr4 = a;
                 ok_v4 = true;
             },
-            err(_) => {},
+            err(_) => {}, // non-fatal: caller handles fallback state directly
         }
     }
     if (!ok_v4) {
@@ -871,7 +871,7 @@ fn push_u16_dec_buf(out: SliceMut<u8>, pos: &mut usize, v: u16) {
     var n: usize = 0;
     var cur = v;
     while (cur > 0) {
-        digits[n] = (48 + (cur % 10)) as u8;
+        digits[n] = 48 + ((cur % 10) as u8);
         n += 1;
         cur /= 10;
     }

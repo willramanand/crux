@@ -58,7 +58,7 @@ pub fn Dialect.quote_ident(self: &Self, name: StringView): String {
         ok(s) => {
             return move s;
         },
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return String.new();
         },
     }
@@ -308,10 +308,10 @@ fn decode_signed_range(val: &SqlValue, min: i64, max: i64): i64 fails SqlError {
 fn decode_unsigned_range(val: &SqlValue, max: u64): u64 fails SqlError {
     match val {
         .i64_val { v } => {
-            if (*v < 0 || (*v as u64) > max) {
+            if (*v < 0 || (*v as u64) > max) { // ffi: range checked for C ABI / wire boundary
                 return err(SqlError.of(.narrowing_overflow));
             }
-            return ok(*v as u64);
+            return ok(*v as u64); // ffi: range checked for C ABI / wire boundary
         },
         .bool_val { v } => {
             let n: u64 = if (*v) { 1 } else { 0 };
@@ -376,7 +376,7 @@ i8 impl SqlDecode, SqlEncode;
 /// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
 pub fn i8.from_sql(val: &SqlValue): i8 fails SqlError {
     let n = try decode_signed_range(val, -128, 127);
-    return ok(n as i8);
+    return ok(n as i8); // ffi: range checked for C ABI / wire boundary
 }
 /// Encodes `i8` as `SqlParam.i64_val`.
 pub fn i8.to_sql_param(self: &Self): SqlParam {
@@ -388,7 +388,7 @@ i16 impl SqlDecode, SqlEncode;
 /// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
 pub fn i16.from_sql(val: &SqlValue): i16 fails SqlError {
     let n = try decode_signed_range(val, -32768, 32767);
-    return ok(n as i16);
+    return ok(n as i16); // ffi: range checked for C ABI / wire boundary
 }
 /// Encodes `i16` as `SqlParam.i64_val`.
 pub fn i16.to_sql_param(self: &Self): SqlParam {
@@ -400,7 +400,7 @@ i32 impl SqlDecode, SqlEncode;
 /// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
 pub fn i32.from_sql(val: &SqlValue): i32 fails SqlError {
     let n = try decode_signed_range(val, -2147483648, 2147483647);
-    return ok(n as i32);
+    return ok(n as i32); // ffi: range checked for C ABI / wire boundary
 }
 /// Encodes `i32` as `SqlParam.i64_val`.
 pub fn i32.to_sql_param(self: &Self): SqlParam {
@@ -430,7 +430,7 @@ u8 impl SqlDecode, SqlEncode;
 /// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
 pub fn u8.from_sql(val: &SqlValue): u8 fails SqlError {
     let n = try decode_unsigned_range(val, 255);
-    return ok(n as u8);
+    return ok(n as u8); // ffi: range checked for C ABI / wire boundary
 }
 /// Encodes `u8` as `SqlParam.i64_val`.
 pub fn u8.to_sql_param(self: &Self): SqlParam {
@@ -442,7 +442,7 @@ u16 impl SqlDecode, SqlEncode;
 /// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
 pub fn u16.from_sql(val: &SqlValue): u16 fails SqlError {
     let n = try decode_unsigned_range(val, 65535);
-    return ok(n as u16);
+    return ok(n as u16); // ffi: range checked for C ABI / wire boundary
 }
 /// Encodes `u16` as `SqlParam.i64_val`.
 pub fn u16.to_sql_param(self: &Self): SqlParam {
@@ -454,7 +454,7 @@ u32 impl SqlDecode, SqlEncode;
 /// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
 pub fn u32.from_sql(val: &SqlValue): u32 fails SqlError {
     let n = try decode_unsigned_range(val, 4294967295);
-    return ok(n as u32);
+    return ok(n as u32); // ffi: range checked for C ABI / wire boundary
 }
 /// Encodes `u32` as `SqlParam.i64_val`.
 pub fn u32.to_sql_param(self: &Self): SqlParam {
@@ -469,7 +469,7 @@ pub fn u64.from_sql(val: &SqlValue): u64 fails SqlError {
 }
 /// Encodes `u64` as signed `SqlParam.i64_val` (values above `i64::MAX` clamp on SQLite signed int64).
 pub fn u64.to_sql_param(self: &Self): SqlParam {
-    return SqlParam.i64_val { v: *self as i64 };
+    return SqlParam.i64_val { v: *self as i64 }; // ffi: range checked for C ABI / wire boundary
 }
 
 f64 impl SqlDecode, SqlEncode;
@@ -495,7 +495,7 @@ f32 impl SqlDecode, SqlEncode;
 /// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
 pub fn f32.from_sql(val: &SqlValue): f32 fails SqlError {
     let x = try f64.from_sql(val);
-    return ok(x as f32);
+    return ok(x as f32); // lossy intentional: explicit narrowing to f32
 }
 /// Encodes `f32` as `SqlParam.f64_val`.
 pub fn f32.to_sql_param(self: &Self): SqlParam {

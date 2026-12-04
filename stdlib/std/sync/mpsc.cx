@@ -52,7 +52,9 @@ fn Ring.with_room(room: usize): Ring<T> {
         let found = memory::alloc(room * size, memory::align_of<T>());
         assert(found != null, "allocation failed");
         unsafe {
-            slots = memory::transmute<SlotPtr<T>>(found ?? memory::without_provenance<u8>(0));
+            slots = memory::transmute<SlotPtr<T>>(
+                found ?? memory::without_provenance<u8>(0)
+            );
         }
     }
     return Ring<T> {
@@ -102,13 +104,16 @@ fn Ring.wake_sender(self: &Self): bool {
 /// Drops the values still queued and frees the slots.
 drop fn Ring(self: &mut Self) {
     while (self.count != 0) {
-        let left = self.pop();
+        let _left = self.pop();
     }
     let size = memory::size_of<T>();
     if (size != 0) {
         unsafe {
-            memory::free(memory::transmute<BytePtr>(self.slots), self.room * size,
-                         memory::align_of<T>());
+            memory::free(
+                memory::transmute<BytePtr>(self.slots),
+                self.room * size,
+                memory::align_of<T>()
+            );
         }
     }
 }
@@ -165,11 +170,13 @@ pub enum TryRecvError {
 /// `send` blocks while it is full, `recv` while it is empty. Several producers (clone the
 /// sender), one consumer; each sender's values arrive in the order it sent them.
 pub fn channel<T>(capacity: usize): Channel<T> {
-    let state = AtomicShared.new(ChannelState<T> {
-        ring: Mutex.new(Ring<T>.with_room(capacity)),
-        filled: Condvar.new(),
-        emptied: Condvar.new()
-    });
+    let state = AtomicShared.new(
+        ChannelState<T> {
+            ring: Mutex.new(Ring<T>.with_room(capacity)),
+            filled: Condvar.new(),
+            emptied: Condvar.new()
+        }
+    );
     let receiver = Receiver<T> { state: state.clone() };
     return Channel<T> { sender: Sender<T> { state: move state }, receiver: move receiver };
 }

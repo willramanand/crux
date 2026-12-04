@@ -7,21 +7,17 @@ Crux is a C++20 language compiler prototype using LLVM/Clang 23 for native code 
 
 Both reuse the existing frontend. The private repository is [willramanand/crux](https://github.com/willramanand/crux); existing checkouts may retain their local `cairn` folder names.
 
-The [Crux specification](docs/Crux_Language_Spec.md) is one file: the base spec with every addendum and amendment folded in (C interop, syntax, systems hardware, naming, toolchain, package and performance); the folded sources live in [docs/archive/spec/](docs/archive/spec/). Supplied artifacts and historical measurements retain their original identities and bytes; [the extension manifest](docs/design_extensions_manifest.json) records precedence and hashes.
+The [Crux language specification](docs/Crux_Language_Spec.md) is the single normative authority. For day-to-day learning and API lookup, see the [Programmer's Manual](docs/manual/README.md), [Crux for Agents](docs/agents/crux-for-agents.md), and the [Standard Library Index](docs/std-index.md).
 
-This is partial M0/M1/M2 implementation: checked scalars, modules/privacy, structs, references/loans, input-dependent returned references, unique ownership, cleanup, methods, destructors/defer, optionals, enums, and results including fields in by-value aggregates. Full ownership conformance, collections/text, interfaces, C interoperability, concurrency and the standard library remain unfinished. See [implementation status](docs/IMPLEMENTATION.md) and [toolchain contracts](docs/TOOLCHAIN.md).
+`crux fmt FILE...` provides canonical source formatting (`--check`, `--stdin`, `crux.toml`), and `crux lsp` provides compiler-backed diagnostics, symbols, hover, definition, code actions, and formatting over stdio.
 
-First-class Zed and VS Code support is an [early parallel milestone](docs/archive/spec/Crux_Editor_Tooling_Requirements.md). The shared [formatter](docs/FORMATTING.md) now supports `crux fmt FILE...`, `--check`, stdin and project style configuration without type checking or builds. `crux lsp` provides compiler-backed diagnostics, symbols, hover, definition and formatting over stdio ([LSP.md](docs/LSP.md)); editor extensions and in-editor acceptance remain unfinished.
+Declarations and fields are private to their module by default. Use `pub fn`, `pub struct`, `pub const` or `pub field: Type` to expose them; an exposed type does not automatically expose its fields or methods.
 
-Declarations and fields are private to their module by default. Use `pub fn`, `pub struct`, `pub const` or `pub field: Type` to expose them; an exposed type does not automatically expose its fields or methods. Legacy `public` declarations require explicit migration to `pub`.
+Module declaration/import paths and module qualification use `::`; fields, instance methods and associated factories retain `.`. Fully qualified module paths require declared imports and preserve privacy.
 
-Module declaration/import paths and module qualification use `::`; fields, instance methods and associated factories retain `.`. Fully qualified module paths require declared imports and preserve privacy. Migration converts recognized module paths while preserving literals, file paths and member dots; ambiguous shadowed names require an explicit edit.
+Explicit public symbol imports introduce short names: `import library::Value;` and `import library::read as read_value;`. Module imports retain qualification and never add their members' short names automatically. Collisions are errors even for unused imports; aliases preserve defining-symbol identity and do not re-export symbols. The standard library uses the public `std` root; [executable import fixtures](examples/imports/README.md) demonstrate module resolution.
 
-Explicit public symbol imports introduce short names: `import library::Value;` and `import library::read as read_value;`. Module imports retain qualification and never add their members' short names automatically. Collisions are errors even for unused imports; aliases preserve defining-symbol identity and do not re-export symbols. The standard library uses the public `std` root with allocation/target layers retained internally. Its proposed APIs remain future work; [executable import fixtures](examples/imports/README.md) demonstrate the implemented resolution behavior.
-
-Built-in [target conditions](docs/TARGETS.md) select declarations and imports with `@target::os`, `@target::arch` and `@target::family`. Stacked conditions use AND; inactive source still parses but does not resolve imports or types. `cruxc check --target PROFILE` and project checking use one shared target model, including six Windows/Linux/macOS x64/ARM64 analysis profiles. Native execution is validated on Windows/Linux x64 only. The first real filesystem API/conformance milestone remains unfinished.
-
-The next [standard-library foundation](docs/STANDARD_LIBRARY.md) starts with UTF-8 literals, views and owned strings before filesystem integration. The document records portable error/API contracts and the distinction between planned operations and tested backends.
+Built-in target conditions select declarations and imports with `@target::os`, `@target::arch`, `@target::family`, `@target::feature`, `@build::profile`, and `@build::feature`. See [Manual Chapter 12](docs/manual/12-targets.md) for target selection and freestanding contracts, and [Standard Library Index](docs/std-index.md) for exported `std` APIs.
 
 ## Build the toolchain
 
@@ -64,7 +60,7 @@ The arithmetic example returns 30; module and aggregate-result examples return 4
 
 `import demo::math as numbers;` loads `demo/math.cx` under the entry directory or explicit `--module-root`. Visibility, aliases, ownership and result obligations are checked. Cyclic source imports remain unsupported.
 
-Borrowed results default to the sole borrowed input or borrowed receiver. Use `fn choose(a: &i32, b: &i32): &i32 from b { return b; }` to select an explicit source. The compiler verifies the function body and retains the selected input loan until the result's last dependent use. References can be carried by value inside optional/nested `Result` payloads, including borrowed errors propagated by `try`. Borrowing result storage itself (`&Result`) and user-defined borrowed aggregates remain unsupported. See the [direct](examples/returned-borrows.cx) and [fallible](examples/borrowed-results.cx) examples and [ownership amendment](docs/archive/spec/Crux_Ownership_Refinements.md).
+Borrowed results default to the sole borrowed input or borrowed receiver. Use `fn choose(a: &i32, b: &i32): &i32 from b { return b; }` to select an explicit source. The compiler verifies the function body and retains the selected input loan until the result's last dependent use. References can be carried by value inside optional/nested `Result` payloads, including borrowed errors propagated by `try`. Borrowing result storage itself (`&Result`) and user-defined borrowed aggregates remain unsupported. See the [direct](examples/returned-borrows.cx) and [fallible](examples/borrowed-results.cx) examples and [Manual Chapter 6](docs/manual/06-borrowing.md).
 
 Borrowed enum matches use `match &event` or `match &mut event`. Payload names bind `&T` or `&mut T`, so scalar reads use `*value`. Matching preserves ownership of the enum and its fields. See [the borrowed enum example](examples/borrowed-enums.cx).
 
@@ -112,4 +108,4 @@ On Ubuntu, `bash scripts/setup-linux-quality.sh` stages matching tools under ign
 
 Sanitizers and fuzzing (Linux Clang): `bash scripts/build-linux.sh --sanitize` builds `build-linux-asan` with ASan + UBSan and runs the whole suite; `bash scripts/build-linux.sh --fuzz` builds libFuzzer harnesses `build-linux-fuzz/crux-fuzz-{lexer,parser,checker,borrow,formatter}`. Run one with a writable corpus first and `examples/` as seed, e.g. `crux-fuzz-parser corpus/ examples/ -max_total_time=60`. Other builds replay `examples/` through the same harnesses as `fuzz-replay-*` tests.
 
-Native Windows/Linux development and optimized builds exercise both language optimization modes. Unsupported fixtures and platform skips are explicit. Completed checkpoints live in [validation records](docs/validation); [performance status](docs/PERFORMANCE.md) preserves measured baselines and their limits.
+Native Windows/Linux development and optimized builds exercise both language optimization modes (`--frontend=cxx` and `--frontend=clynx`). See the [Programmer's Manual](docs/manual/README.md) for feature details and examples.

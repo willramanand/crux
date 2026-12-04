@@ -66,11 +66,7 @@ pub fn Sha3_256.new(): Self {
 pub fn Sha3_256.update(self: &mut Self, bytes: Slice<u8>) {
     unsafe {
         assert(
-            sys::EVP_DigestUpdate(
-                &raw mut self.ctx,
-                data_ptr(bytes),
-                bytes.len() as c_size
-            ) == 1,
+            sys::EVP_DigestUpdate(&raw mut self.ctx, data_ptr(bytes), bytes.len()) == 1,
             "SHA3-256 update failed"
         );
     }
@@ -109,7 +105,7 @@ pub fn sha3_256(bytes: Slice<u8>): u8[32] {
         assert(
             sys::EVP_Digest(
                 data_ptr(bytes),
-                bytes.len() as c_size,
+                bytes.len(),
                 &raw mut out[0],
                 &raw mut out_len,
                 sys::EVP_sha3_256(),
@@ -156,11 +152,7 @@ pub fn Sha3_512.new(): Self {
 pub fn Sha3_512.update(self: &mut Self, bytes: Slice<u8>) {
     unsafe {
         assert(
-            sys::EVP_DigestUpdate(
-                &raw mut self.ctx,
-                data_ptr(bytes),
-                bytes.len() as c_size
-            ) == 1,
+            sys::EVP_DigestUpdate(&raw mut self.ctx, data_ptr(bytes), bytes.len()) == 1,
             "SHA3-512 update failed"
         );
     }
@@ -199,7 +191,7 @@ pub fn sha3_512(bytes: Slice<u8>): u8[64] {
         assert(
             sys::EVP_Digest(
                 data_ptr(bytes),
-                bytes.len() as c_size,
+                bytes.len(),
                 &raw mut out[0],
                 &raw mut out_len,
                 sys::EVP_sha3_512(),
@@ -246,11 +238,7 @@ pub fn Shake128.new(): Self {
 pub fn Shake128.update(self: &mut Self, bytes: Slice<u8>) {
     unsafe {
         assert(
-            sys::EVP_DigestUpdate(
-                &raw mut self.ctx,
-                data_ptr(bytes),
-                bytes.len() as c_size
-            ) == 1,
+            sys::EVP_DigestUpdate(&raw mut self.ctx, data_ptr(bytes), bytes.len()) == 1,
             "SHAKE128 update failed"
         );
     }
@@ -274,11 +262,7 @@ pub fn Shake128.finish_xof(self: &mut Self, out: SliceMut<u8>) {
     }
     unsafe {
         assert(
-            sys::EVP_DigestFinalXOF(
-                &raw mut self.ctx,
-                &raw mut out[0],
-                out.len() as c_size
-            ) == 1,
+            sys::EVP_DigestFinalXOF(&raw mut self.ctx, &raw mut out[0], out.len()) == 1,
             "SHAKE128 final failed"
         );
     }
@@ -327,11 +311,7 @@ pub fn Shake256.new(): Self {
 pub fn Shake256.update(self: &mut Self, bytes: Slice<u8>) {
     unsafe {
         assert(
-            sys::EVP_DigestUpdate(
-                &raw mut self.ctx,
-                data_ptr(bytes),
-                bytes.len() as c_size
-            ) == 1,
+            sys::EVP_DigestUpdate(&raw mut self.ctx, data_ptr(bytes), bytes.len()) == 1,
             "SHAKE256 update failed"
         );
     }
@@ -355,11 +335,7 @@ pub fn Shake256.finish_xof(self: &mut Self, out: SliceMut<u8>) {
     }
     unsafe {
         assert(
-            sys::EVP_DigestFinalXOF(
-                &raw mut self.ctx,
-                &raw mut out[0],
-                out.len() as c_size
-            ) == 1,
+            sys::EVP_DigestFinalXOF(&raw mut self.ctx, &raw mut out[0], out.len()) == 1,
             "SHAKE256 final failed"
         );
     }

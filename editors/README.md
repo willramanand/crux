@@ -73,8 +73,7 @@ Grammars:
 
 ## Pending
 
-- Manual check of the R3c features in Zed and VS Code (sign-off checklist in `ROADMAP.md`);
-  until then they are covered by protocol tests only.
+- Manual verification in Zed and VS Code beyond automated protocol tests.
 - No download or auto-update of the server: both extensions look for `crux` on PATH (VS Code:
   setting `crux.server.path`), warn once when it is missing or exits, and keep syntax
   features working.

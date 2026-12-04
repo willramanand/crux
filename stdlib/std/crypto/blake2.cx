@@ -65,11 +65,7 @@ pub fn Blake2b256.new(): Self {
 /// Feeds `bytes` into the hash state.
 pub fn Blake2b256.update(self: &mut Self, bytes: Slice<u8>) {
     unsafe {
-        sys::BLAKE2B256_Update(
-            &raw mut self.ctx,
-            data_ptr(bytes),
-            bytes.len() as c_size
-        );
+        sys::BLAKE2B256_Update(&raw mut self.ctx, data_ptr(bytes), bytes.len());
     }
 }
 
@@ -100,7 +96,7 @@ pub fn blake2b_256(bytes: Slice<u8>): u8[32] {
         sys::CRYPTO_library_init();
         sys::BLAKE2B256(
             data_u8_ptr(bytes),
-            bytes.len() as c_size,
+            bytes.len(),
             (&raw mut out[0]).cast<c_uchar>()
         );
     }

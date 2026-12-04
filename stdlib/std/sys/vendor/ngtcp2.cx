@@ -459,19 +459,39 @@ pub c struct ngtcp2_version_cid {
 
 /// Binding of the C function `ngtcp2_pkt_decode_version_cid`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_pkt_decode_version_cid")
-pub extern C fn ngtcp2_pkt_decode_version_cid(dest: ngtcp2_version_cid*?, data: (const u8*)?, datalen: c_size, short_dcidlen: c_size): c_int;
+pub extern C fn ngtcp2_pkt_decode_version_cid(
+    dest: ngtcp2_version_cid*?,
+    data: (const u8*)?,
+    datalen: c_size,
+    short_dcidlen: c_size
+): c_int;
 
 /// Binding of the C function `ngtcp2_pkt_decode_hd_long`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_pkt_decode_hd_long")
-pub extern C fn ngtcp2_pkt_decode_hd_long(dest: ngtcp2_pkt_hd*?, pkt: (const u8*)?, pktlen: c_size): ngtcp2_ssize;
+pub extern C fn ngtcp2_pkt_decode_hd_long(
+    dest: ngtcp2_pkt_hd*?,
+    pkt: (const u8*)?,
+    pktlen: c_size
+): ngtcp2_ssize;
 
 /// Binding of the C function `ngtcp2_pkt_decode_hd_short`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_pkt_decode_hd_short")
-pub extern C fn ngtcp2_pkt_decode_hd_short(dest: ngtcp2_pkt_hd*?, pkt: (const u8*)?, pktlen: c_size, dcidlen: c_size): ngtcp2_ssize;
+pub extern C fn ngtcp2_pkt_decode_hd_short(
+    dest: ngtcp2_pkt_hd*?,
+    pkt: (const u8*)?,
+    pktlen: c_size,
+    dcidlen: c_size
+): ngtcp2_ssize;
 
 /// Binding of the C function `ngtcp2_pkt_write_stateless_reset2`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_pkt_write_stateless_reset2")
-pub extern C fn ngtcp2_pkt_write_stateless_reset2(dest: u8*?, destlen: c_size, token: (const ngtcp2_stateless_reset_token*)?, rand: (const u8*)?, randlen: c_size): ngtcp2_ssize;
+pub extern C fn ngtcp2_pkt_write_stateless_reset2(
+    dest: u8*?,
+    destlen: c_size,
+    token: (const ngtcp2_stateless_reset_token*)?,
+    rand: (const u8*)?,
+    randlen: c_size
+): ngtcp2_ssize;
 
 /// Binding of the C type `ngtcp2_conn`.
 pub c opaque ngtcp2_conn;
@@ -480,7 +500,11 @@ pub c opaque ngtcp2_conn;
 pub type ngtcp2_client_initial = extern C fn(ngtcp2_conn*?, void*?): c_int;
 
 /// Binding of the C type `ngtcp2_recv_client_initial`.
-pub type ngtcp2_recv_client_initial = extern C fn(ngtcp2_conn*?, (const ngtcp2_cid*)?, void*?): c_int;
+pub type ngtcp2_recv_client_initial = extern C fn(
+    ngtcp2_conn*?,
+    (const ngtcp2_cid*)?,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_encryption_level`.
 pub c enum ngtcp2_encryption_level: c_uint {
@@ -491,7 +515,14 @@ pub c enum ngtcp2_encryption_level: c_uint {
 }
 
 /// Binding of the C type `ngtcp2_recv_crypto_data`.
-pub type ngtcp2_recv_crypto_data = extern C fn(ngtcp2_conn*?, ngtcp2_encryption_level, u64, (const u8*)?, c_size, void*?): c_int;
+pub type ngtcp2_recv_crypto_data = extern C fn(
+    ngtcp2_conn*?,
+    ngtcp2_encryption_level,
+    u64,
+    (const u8*)?,
+    c_size,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_handshake_completed`.
 pub type ngtcp2_handshake_completed = extern C fn(ngtcp2_conn*?, void*?): c_int;
@@ -500,22 +531,62 @@ pub type ngtcp2_handshake_completed = extern C fn(ngtcp2_conn*?, void*?): c_int;
 pub type ngtcp2_handshake_confirmed = extern C fn(ngtcp2_conn*?, void*?): c_int;
 
 /// Binding of the C type `ngtcp2_recv_version_negotiation`.
-pub type ngtcp2_recv_version_negotiation = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_hd*)?, (const u32*)?, c_size, void*?): c_int;
+pub type ngtcp2_recv_version_negotiation = extern C fn(
+    ngtcp2_conn*?,
+    (const ngtcp2_pkt_hd*)?,
+    (const u32*)?,
+    c_size,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_recv_retry`.
 pub type ngtcp2_recv_retry = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_hd*)?, void*?): c_int;
 
 /// Binding of the C type `ngtcp2_encrypt`.
-pub type ngtcp2_encrypt = extern C fn(u8*?, (const ngtcp2_crypto_aead*)?, (const ngtcp2_crypto_aead_ctx*)?, (const u8*)?, c_size, (const u8*)?, c_size, (const u8*)?, c_size): c_int;
+pub type ngtcp2_encrypt = extern C fn(
+    u8*?,
+    (const ngtcp2_crypto_aead*)?,
+    (const ngtcp2_crypto_aead_ctx*)?,
+    (const u8*)?,
+    c_size,
+    (const u8*)?,
+    c_size,
+    (const u8*)?,
+    c_size
+): c_int;
 
 /// Binding of the C type `ngtcp2_decrypt`.
-pub type ngtcp2_decrypt = extern C fn(u8*?, (const ngtcp2_crypto_aead*)?, (const ngtcp2_crypto_aead_ctx*)?, (const u8*)?, c_size, (const u8*)?, c_size, (const u8*)?, c_size): c_int;
+pub type ngtcp2_decrypt = extern C fn(
+    u8*?,
+    (const ngtcp2_crypto_aead*)?,
+    (const ngtcp2_crypto_aead_ctx*)?,
+    (const u8*)?,
+    c_size,
+    (const u8*)?,
+    c_size,
+    (const u8*)?,
+    c_size
+): c_int;
 
 /// Binding of the C type `ngtcp2_hp_mask`.
-pub type ngtcp2_hp_mask = extern C fn(u8*?, (const ngtcp2_crypto_cipher*)?, (const ngtcp2_crypto_cipher_ctx*)?, (const u8*)?): c_int;
+pub type ngtcp2_hp_mask = extern C fn(
+    u8*?,
+    (const ngtcp2_crypto_cipher*)?,
+    (const ngtcp2_crypto_cipher_ctx*)?,
+    (const u8*)?
+): c_int;
 
 /// Binding of the C type `ngtcp2_recv_stream_data`.
-pub type ngtcp2_recv_stream_data = extern C fn(ngtcp2_conn*?, u32, i64, u64, (const u8*)?, c_size, void*?, void*?): c_int;
+pub type ngtcp2_recv_stream_data = extern C fn(
+    ngtcp2_conn*?,
+    u32,
+    i64,
+    u64,
+    (const u8*)?,
+    c_size,
+    void*?,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_stream_open`.
 pub type ngtcp2_stream_open = extern C fn(ngtcp2_conn*?, i64, void*?): c_int;
@@ -527,37 +598,94 @@ pub type ngtcp2_stream_close = extern C fn(ngtcp2_conn*?, u32, i64, u64, void*?,
 pub type ngtcp2_stream_reset = extern C fn(ngtcp2_conn*?, i64, u64, u64, void*?, void*?): c_int;
 
 /// Binding of the C type `ngtcp2_acked_stream_data_offset`.
-pub type ngtcp2_acked_stream_data_offset = extern C fn(ngtcp2_conn*?, i64, u64, u64, void*?, void*?): c_int;
+pub type ngtcp2_acked_stream_data_offset = extern C fn(
+    ngtcp2_conn*?,
+    i64,
+    u64,
+    u64,
+    void*?,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_recv_stateless_reset`.
-pub type ngtcp2_recv_stateless_reset = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_stateless_reset*)?, void*?): c_int;
+pub type ngtcp2_recv_stateless_reset = extern C fn(
+    ngtcp2_conn*?,
+    (const ngtcp2_pkt_stateless_reset*)?,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_extend_max_streams`.
 pub type ngtcp2_extend_max_streams = extern C fn(ngtcp2_conn*?, u64, void*?): c_int;
 
 /// Binding of the C type `ngtcp2_extend_max_stream_data`.
-pub type ngtcp2_extend_max_stream_data = extern C fn(ngtcp2_conn*?, i64, u64, void*?, void*?): c_int;
+pub type ngtcp2_extend_max_stream_data = extern C fn(
+    ngtcp2_conn*?,
+    i64,
+    u64,
+    void*?,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_rand`.
 pub type ngtcp2_rand = extern C fn(u8*?, c_size, (const ngtcp2_rand_ctx*)?);
 
 /// Binding of the C type `ngtcp2_get_new_connection_id`.
-pub type ngtcp2_get_new_connection_id = extern C fn(ngtcp2_conn*?, ngtcp2_cid*?, u8*?, c_size, void*?): c_int;
+pub type ngtcp2_get_new_connection_id = extern C fn(
+    ngtcp2_conn*?,
+    ngtcp2_cid*?,
+    u8*?,
+    c_size,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_remove_connection_id`.
-pub type ngtcp2_remove_connection_id = extern C fn(ngtcp2_conn*?, (const ngtcp2_cid*)?, void*?): c_int;
+pub type ngtcp2_remove_connection_id = extern C fn(
+    ngtcp2_conn*?,
+    (const ngtcp2_cid*)?,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_update_key`.
-pub type ngtcp2_update_key = extern C fn(ngtcp2_conn*?, u8*?, u8*?, ngtcp2_crypto_aead_ctx*?, u8*?, ngtcp2_crypto_aead_ctx*?, u8*?, (const u8*)?, (const u8*)?, c_size, void*?): c_int;
+pub type ngtcp2_update_key = extern C fn(
+    ngtcp2_conn*?,
+    u8*?,
+    u8*?,
+    ngtcp2_crypto_aead_ctx*?,
+    u8*?,
+    ngtcp2_crypto_aead_ctx*?,
+    u8*?,
+    (const u8*)?,
+    (const u8*)?,
+    c_size,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_begin_path_validation`.
-pub type ngtcp2_begin_path_validation = extern C fn(ngtcp2_conn*?, u32, (const ngtcp2_path*)?, (const ngtcp2_path*)?, void*?): c_int;
+pub type ngtcp2_begin_path_validation = extern C fn(
+    ngtcp2_conn*?,
+    u32,
+    (const ngtcp2_path*)?,
+    (const ngtcp2_path*)?,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_path_validation`.
-pub type ngtcp2_path_validation = extern C fn(ngtcp2_conn*?, u32, (const ngtcp2_path*)?, (const ngtcp2_path*)?, ngtcp2_path_validation_result, void*?): c_int;
+pub type ngtcp2_path_validation = extern C fn(
+    ngtcp2_conn*?,
+    u32,
+    (const ngtcp2_path*)?,
+    (const ngtcp2_path*)?,
+    ngtcp2_path_validation_result,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_select_preferred_addr`.
-pub type ngtcp2_select_preferred_addr = extern C fn(ngtcp2_conn*?, ngtcp2_path*?, (const ngtcp2_preferred_addr*)?, void*?): c_int;
+pub type ngtcp2_select_preferred_addr = extern C fn(
+    ngtcp2_conn*?,
+    ngtcp2_path*?,
+    (const ngtcp2_preferred_addr*)?,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_connection_id_status_type`.
 pub c enum ngtcp2_connection_id_status_type: c_uint {
@@ -566,19 +694,45 @@ pub c enum ngtcp2_connection_id_status_type: c_uint {
 }
 
 /// Binding of the C type `ngtcp2_connection_id_status`.
-pub type ngtcp2_connection_id_status = extern C fn(ngtcp2_conn*?, ngtcp2_connection_id_status_type, u64, (const ngtcp2_cid*)?, (const u8*)?, void*?): c_int;
+pub type ngtcp2_connection_id_status = extern C fn(
+    ngtcp2_conn*?,
+    ngtcp2_connection_id_status_type,
+    u64,
+    (const ngtcp2_cid*)?,
+    (const u8*)?,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_recv_new_token`.
-pub type ngtcp2_recv_new_token = extern C fn(ngtcp2_conn*?, (const u8*)?, c_size, void*?): c_int;
+pub type ngtcp2_recv_new_token = extern C fn(
+    ngtcp2_conn*?,
+    (const u8*)?,
+    c_size,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_delete_crypto_aead_ctx`.
-pub type ngtcp2_delete_crypto_aead_ctx = extern C fn(ngtcp2_conn*?, ngtcp2_crypto_aead_ctx*?, void*?);
+pub type ngtcp2_delete_crypto_aead_ctx = extern C fn(
+    ngtcp2_conn*?,
+    ngtcp2_crypto_aead_ctx*?,
+    void*?
+);
 
 /// Binding of the C type `ngtcp2_delete_crypto_cipher_ctx`.
-pub type ngtcp2_delete_crypto_cipher_ctx = extern C fn(ngtcp2_conn*?, ngtcp2_crypto_cipher_ctx*?, void*?);
+pub type ngtcp2_delete_crypto_cipher_ctx = extern C fn(
+    ngtcp2_conn*?,
+    ngtcp2_crypto_cipher_ctx*?,
+    void*?
+);
 
 /// Binding of the C type `ngtcp2_recv_datagram`.
-pub type ngtcp2_recv_datagram = extern C fn(ngtcp2_conn*?, u32, (const u8*)?, c_size, void*?): c_int;
+pub type ngtcp2_recv_datagram = extern C fn(
+    ngtcp2_conn*?,
+    u32,
+    (const u8*)?,
+    c_size,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_ack_datagram`.
 pub type ngtcp2_ack_datagram = extern C fn(ngtcp2_conn*?, u64, void*?): c_int;
@@ -590,13 +744,24 @@ pub type ngtcp2_lost_datagram = extern C fn(ngtcp2_conn*?, u64, void*?): c_int;
 pub type ngtcp2_get_path_challenge_data = extern C fn(ngtcp2_conn*?, u8*?, void*?): c_int;
 
 /// Binding of the C type `ngtcp2_stream_stop_sending`.
-pub type ngtcp2_stream_stop_sending = extern C fn(ngtcp2_conn*?, i64, u64, void*?, void*?): c_int;
+pub type ngtcp2_stream_stop_sending = extern C fn(
+    ngtcp2_conn*?,
+    i64,
+    u64,
+    void*?,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_recv_stop_sending`.
 pub type ngtcp2_recv_stop_sending = extern C fn(ngtcp2_conn*?, i64, u64, void*?, void*?): c_int;
 
 /// Binding of the C type `ngtcp2_version_negotiation`.
-pub type ngtcp2_version_negotiation = extern C fn(ngtcp2_conn*?, u32, (const ngtcp2_cid*)?, void*?): c_int;
+pub type ngtcp2_version_negotiation = extern C fn(
+    ngtcp2_conn*?,
+    u32,
+    (const ngtcp2_cid*)?,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_recv_key`.
 pub type ngtcp2_recv_key = extern C fn(ngtcp2_conn*?, ngtcp2_encryption_level, void*?): c_int;
@@ -605,13 +770,30 @@ pub type ngtcp2_recv_key = extern C fn(ngtcp2_conn*?, ngtcp2_encryption_level, v
 pub type ngtcp2_tls_early_data_rejected = extern C fn(ngtcp2_conn*?, void*?): c_int;
 
 /// Binding of the C type `ngtcp2_recv_stateless_reset2`.
-pub type ngtcp2_recv_stateless_reset2 = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_stateless_reset2*)?, void*?): c_int;
+pub type ngtcp2_recv_stateless_reset2 = extern C fn(
+    ngtcp2_conn*?,
+    (const ngtcp2_pkt_stateless_reset2*)?,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_get_new_connection_id2`.
-pub type ngtcp2_get_new_connection_id2 = extern C fn(ngtcp2_conn*?, ngtcp2_cid*?, ngtcp2_stateless_reset_token*?, c_size, void*?): c_int;
+pub type ngtcp2_get_new_connection_id2 = extern C fn(
+    ngtcp2_conn*?,
+    ngtcp2_cid*?,
+    ngtcp2_stateless_reset_token*?,
+    c_size,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_connection_id_status2`.
-pub type ngtcp2_connection_id_status2 = extern C fn(ngtcp2_conn*?, ngtcp2_connection_id_status_type, u64, (const ngtcp2_cid*)?, (const ngtcp2_stateless_reset_token*)?, void*?): c_int;
+pub type ngtcp2_connection_id_status2 = extern C fn(
+    ngtcp2_conn*?,
+    ngtcp2_connection_id_status_type,
+    u64,
+    (const ngtcp2_cid*)?,
+    (const ngtcp2_stateless_reset_token*)?,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_path_challenge_data`.
 pub c struct ngtcp2_path_challenge_data {
@@ -620,10 +802,22 @@ pub c struct ngtcp2_path_challenge_data {
 }
 
 /// Binding of the C type `ngtcp2_get_path_challenge_data2`.
-pub type ngtcp2_get_path_challenge_data2 = extern C fn(ngtcp2_conn*?, ngtcp2_path_challenge_data*?, void*?): c_int;
+pub type ngtcp2_get_path_challenge_data2 = extern C fn(
+    ngtcp2_conn*?,
+    ngtcp2_path_challenge_data*?,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_stream_close2`.
-pub type ngtcp2_stream_close2 = extern C fn(ngtcp2_conn*?, u32, i64, u64, u64, void*?, void*?): c_int;
+pub type ngtcp2_stream_close2 = extern C fn(
+    ngtcp2_conn*?,
+    u32,
+    i64,
+    u64,
+    u64,
+    void*?,
+    void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_extend_max_data`.
 pub type ngtcp2_extend_max_data = extern C fn(ngtcp2_conn*?, u64, void*?): c_int;
@@ -734,11 +928,39 @@ pub extern C fn ngtcp2_accept(dest: ngtcp2_pkt_hd*?, pkt: (const u8*)?, pktlen: 
 
 /// Binding of the C function `ngtcp2_conn_client_new_versioned`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_client_new_versioned")
-pub extern C fn ngtcp2_conn_client_new_versioned(pconn: ngtcp2_conn**?, dcid: (const ngtcp2_cid*)?, scid: (const ngtcp2_cid*)?, path: (const ngtcp2_path*)?, client_chosen_version: u32, callbacks_version: c_int, callbacks: (const ngtcp2_callbacks*)?, settings_version: c_int, settings: (const ngtcp2_settings*)?, transport_params_version: c_int, params: (const ngtcp2_transport_params*)?, mem: (const ngtcp2_mem*)?, user_data: void*?): c_int;
+pub extern C fn ngtcp2_conn_client_new_versioned(
+    pconn: ngtcp2_conn**?,
+    dcid: (const ngtcp2_cid*)?,
+    scid: (const ngtcp2_cid*)?,
+    path: (const ngtcp2_path*)?,
+    client_chosen_version: u32,
+    callbacks_version: c_int,
+    callbacks: (const ngtcp2_callbacks*)?,
+    settings_version: c_int,
+    settings: (const ngtcp2_settings*)?,
+    transport_params_version: c_int,
+    params: (const ngtcp2_transport_params*)?,
+    mem: (const ngtcp2_mem*)?,
+    user_data: void*?
+): c_int;
 
 /// Binding of the C function `ngtcp2_conn_server_new_versioned`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_server_new_versioned")
-pub extern C fn ngtcp2_conn_server_new_versioned(pconn: ngtcp2_conn**?, dcid: (const ngtcp2_cid*)?, scid: (const ngtcp2_cid*)?, path: (const ngtcp2_path*)?, client_chosen_version: u32, callbacks_version: c_int, callbacks: (const ngtcp2_callbacks*)?, settings_version: c_int, settings: (const ngtcp2_settings*)?, transport_params_version: c_int, params: (const ngtcp2_transport_params*)?, mem: (const ngtcp2_mem*)?, user_data: void*?): c_int;
+pub extern C fn ngtcp2_conn_server_new_versioned(
+    pconn: ngtcp2_conn**?,
+    dcid: (const ngtcp2_cid*)?,
+    scid: (const ngtcp2_cid*)?,
+    path: (const ngtcp2_path*)?,
+    client_chosen_version: u32,
+    callbacks_version: c_int,
+    callbacks: (const ngtcp2_callbacks*)?,
+    settings_version: c_int,
+    settings: (const ngtcp2_settings*)?,
+    transport_params_version: c_int,
+    params: (const ngtcp2_transport_params*)?,
+    mem: (const ngtcp2_mem*)?,
+    user_data: void*?
+): c_int;
 
 /// Binding of the C function `ngtcp2_conn_del`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_del")
@@ -746,11 +968,27 @@ pub extern C fn ngtcp2_conn_del(conn: ngtcp2_conn*?);
 
 /// Binding of the C function `ngtcp2_conn_read_pkt_versioned`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_read_pkt_versioned")
-pub extern C fn ngtcp2_conn_read_pkt_versioned(conn: ngtcp2_conn*?, path: (const ngtcp2_path*)?, pkt_info_version: c_int, pi: (const ngtcp2_pkt_info*)?, pkt: (const u8*)?, pktlen: c_size, ts: ngtcp2_tstamp): c_int;
+pub extern C fn ngtcp2_conn_read_pkt_versioned(
+    conn: ngtcp2_conn*?,
+    path: (const ngtcp2_path*)?,
+    pkt_info_version: c_int,
+    pi: (const ngtcp2_pkt_info*)?,
+    pkt: (const u8*)?,
+    pktlen: c_size,
+    ts: ngtcp2_tstamp
+): c_int;
 
 /// Binding of the C function `ngtcp2_conn_write_pkt_versioned`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_write_pkt_versioned")
-pub extern C fn ngtcp2_conn_write_pkt_versioned(conn: ngtcp2_conn*?, path: ngtcp2_path*?, pkt_info_version: c_int, pi: ngtcp2_pkt_info*?, dest: u8*?, destlen: c_size, ts: ngtcp2_tstamp): ngtcp2_ssize;
+pub extern C fn ngtcp2_conn_write_pkt_versioned(
+    conn: ngtcp2_conn*?,
+    path: ngtcp2_path*?,
+    pkt_info_version: c_int,
+    pi: ngtcp2_pkt_info*?,
+    dest: u8*?,
+    destlen: c_size,
+    ts: ngtcp2_tstamp
+): ngtcp2_ssize;
 
 /// Binding of the C function `ngtcp2_conn_get_expiry`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_get_expiry")
@@ -762,31 +1000,80 @@ pub extern C fn ngtcp2_conn_handle_expiry(conn: ngtcp2_conn*?, ts: ngtcp2_tstamp
 
 /// Binding of the C function `ngtcp2_conn_open_bidi_stream`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_open_bidi_stream")
-pub extern C fn ngtcp2_conn_open_bidi_stream(conn: ngtcp2_conn*?, pstream_id: i64*?, stream_user_data: void*?): c_int;
+pub extern C fn ngtcp2_conn_open_bidi_stream(
+    conn: ngtcp2_conn*?,
+    pstream_id: i64*?,
+    stream_user_data: void*?
+): c_int;
 
 /// Binding of the C function `ngtcp2_conn_open_uni_stream`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_open_uni_stream")
-pub extern C fn ngtcp2_conn_open_uni_stream(conn: ngtcp2_conn*?, pstream_id: i64*?, stream_user_data: void*?): c_int;
+pub extern C fn ngtcp2_conn_open_uni_stream(
+    conn: ngtcp2_conn*?,
+    pstream_id: i64*?,
+    stream_user_data: void*?
+): c_int;
 
 /// Binding of the C function `ngtcp2_conn_shutdown_stream`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_shutdown_stream")
-pub extern C fn ngtcp2_conn_shutdown_stream(conn: ngtcp2_conn*?, flags: u32, stream_id: i64, app_error_code: u64): c_int;
+pub extern C fn ngtcp2_conn_shutdown_stream(
+    conn: ngtcp2_conn*?,
+    flags: u32,
+    stream_id: i64,
+    app_error_code: u64
+): c_int;
 
 /// Binding of the C function `ngtcp2_conn_shutdown_stream_write`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_shutdown_stream_write")
-pub extern C fn ngtcp2_conn_shutdown_stream_write(conn: ngtcp2_conn*?, flags: u32, stream_id: i64, app_error_code: u64): c_int;
+pub extern C fn ngtcp2_conn_shutdown_stream_write(
+    conn: ngtcp2_conn*?,
+    flags: u32,
+    stream_id: i64,
+    app_error_code: u64
+): c_int;
 
 /// Binding of the C function `ngtcp2_conn_shutdown_stream_read`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_shutdown_stream_read")
-pub extern C fn ngtcp2_conn_shutdown_stream_read(conn: ngtcp2_conn*?, flags: u32, stream_id: i64, app_error_code: u64): c_int;
+pub extern C fn ngtcp2_conn_shutdown_stream_read(
+    conn: ngtcp2_conn*?,
+    flags: u32,
+    stream_id: i64,
+    app_error_code: u64
+): c_int;
 
 /// Binding of the C function `ngtcp2_conn_writev_stream_versioned`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_writev_stream_versioned")
-pub extern C fn ngtcp2_conn_writev_stream_versioned(conn: ngtcp2_conn*?, path: ngtcp2_path*?, pkt_info_version: c_int, pi: ngtcp2_pkt_info*?, dest: u8*?, destlen: c_size, pdatalen: ngtcp2_ssize*?, flags: u32, stream_id: i64, datav: (const ngtcp2_vec*)?, datavcnt: c_size, ts: ngtcp2_tstamp): ngtcp2_ssize;
+pub extern C fn ngtcp2_conn_writev_stream_versioned(
+    conn: ngtcp2_conn*?,
+    path: ngtcp2_path*?,
+    pkt_info_version: c_int,
+    pi: ngtcp2_pkt_info*?,
+    dest: u8*?,
+    destlen: c_size,
+    pdatalen: ngtcp2_ssize*?,
+    flags: u32,
+    stream_id: i64,
+    datav: (const ngtcp2_vec*)?,
+    datavcnt: c_size,
+    ts: ngtcp2_tstamp
+): ngtcp2_ssize;
 
 /// Binding of the C function `ngtcp2_conn_write_datagram_versioned`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_write_datagram_versioned")
-pub extern C fn ngtcp2_conn_write_datagram_versioned(conn: ngtcp2_conn*?, path: ngtcp2_path*?, pkt_info_version: c_int, pi: ngtcp2_pkt_info*?, dest: u8*?, destlen: c_size, paccepted: c_int*?, flags: u32, dgram_id: u64, data: (const u8*)?, datalen: c_size, ts: ngtcp2_tstamp): ngtcp2_ssize;
+pub extern C fn ngtcp2_conn_write_datagram_versioned(
+    conn: ngtcp2_conn*?,
+    path: ngtcp2_path*?,
+    pkt_info_version: c_int,
+    pi: ngtcp2_pkt_info*?,
+    dest: u8*?,
+    destlen: c_size,
+    paccepted: c_int*?,
+    flags: u32,
+    dgram_id: u64,
+    data: (const u8*)?,
+    datalen: c_size,
+    ts: ngtcp2_tstamp
+): ngtcp2_ssize;
 
 /// Binding of the C function `ngtcp2_conn_in_closing_period2`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_in_closing_period2")
@@ -798,7 +1085,11 @@ pub extern C fn ngtcp2_conn_in_draining_period2(conn: (const ngtcp2_conn*)?): c_
 
 /// Binding of the C function `ngtcp2_conn_extend_max_stream_offset`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_extend_max_stream_offset")
-pub extern C fn ngtcp2_conn_extend_max_stream_offset(conn: ngtcp2_conn*?, stream_id: i64, datalen: u64): c_int;
+pub extern C fn ngtcp2_conn_extend_max_stream_offset(
+    conn: ngtcp2_conn*?,
+    stream_id: i64,
+    datalen: u64
+): c_int;
 
 /// Binding of the C function `ngtcp2_conn_extend_max_offset`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_extend_max_offset")
@@ -822,11 +1113,18 @@ pub extern C fn ngtcp2_conn_get_scid2(conn: (const ngtcp2_conn*)?, dest: ngtcp2_
 
 /// Binding of the C function `ngtcp2_conn_get_conn_info2_versioned`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_get_conn_info2_versioned")
-pub extern C fn ngtcp2_conn_get_conn_info2_versioned(conn: (const ngtcp2_conn*)?, conn_info_version: c_int, cinfo: ngtcp2_conn_info*?);
+pub extern C fn ngtcp2_conn_get_conn_info2_versioned(
+    conn: (const ngtcp2_conn*)?,
+    conn_info_version: c_int,
+    cinfo: ngtcp2_conn_info*?
+);
 
 /// Binding of the C function `ngtcp2_conn_set_local_addr`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_set_local_addr")
-pub extern C fn ngtcp2_conn_set_local_addr(conn: ngtcp2_conn*?, addr: (const ngtcp2_addr*)?);
+pub extern C fn ngtcp2_conn_set_local_addr(
+    conn: ngtcp2_conn*?,
+    addr: (const ngtcp2_addr*)?
+);
 
 /// Binding of the C function `ngtcp2_conn_set_path_user_data`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_set_path_user_data")
@@ -838,11 +1136,19 @@ pub extern C fn ngtcp2_conn_get_path2(conn: (const ngtcp2_conn*)?): (const ngtcp
 
 /// Binding of the C function `ngtcp2_conn_initiate_immediate_migration`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_initiate_immediate_migration")
-pub extern C fn ngtcp2_conn_initiate_immediate_migration(conn: ngtcp2_conn*?, path: (const ngtcp2_path*)?, ts: ngtcp2_tstamp): c_int;
+pub extern C fn ngtcp2_conn_initiate_immediate_migration(
+    conn: ngtcp2_conn*?,
+    path: (const ngtcp2_path*)?,
+    ts: ngtcp2_tstamp
+): c_int;
 
 /// Binding of the C function `ngtcp2_conn_initiate_migration`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_initiate_migration")
-pub extern C fn ngtcp2_conn_initiate_migration(conn: ngtcp2_conn*?, path: (const ngtcp2_path*)?, ts: ngtcp2_tstamp): c_int;
+pub extern C fn ngtcp2_conn_initiate_migration(
+    conn: ngtcp2_conn*?,
+    path: (const ngtcp2_path*)?,
+    ts: ngtcp2_tstamp
+): c_int;
 
 /// Binding of the C function `ngtcp2_conn_get_max_data_left2`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_get_max_data_left2")
@@ -850,7 +1156,10 @@ pub extern C fn ngtcp2_conn_get_max_data_left2(conn: (const ngtcp2_conn*)?): u64
 
 /// Binding of the C function `ngtcp2_conn_get_max_stream_data_left2`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_get_max_stream_data_left2")
-pub extern C fn ngtcp2_conn_get_max_stream_data_left2(conn: (const ngtcp2_conn*)?, stream_id: i64): u64;
+pub extern C fn ngtcp2_conn_get_max_stream_data_left2(
+    conn: (const ngtcp2_conn*)?,
+    stream_id: i64
+): u64;
 
 /// Binding of the C function `ngtcp2_conn_get_streams_bidi_left2`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_get_streams_bidi_left2")
@@ -866,7 +1175,10 @@ pub extern C fn ngtcp2_conn_get_tls_native_handle2(conn: (const ngtcp2_conn*)?):
 
 /// Binding of the C function `ngtcp2_conn_set_tls_native_handle`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_set_tls_native_handle")
-pub extern C fn ngtcp2_conn_set_tls_native_handle(conn: ngtcp2_conn*?, tls_native_handle: void*?);
+pub extern C fn ngtcp2_conn_set_tls_native_handle(
+    conn: ngtcp2_conn*?,
+    tls_native_handle: void*?
+);
 
 /// Binding of the C type `ngtcp2_ccerr_type`.
 pub c enum ngtcp2_ccerr_type: c_uint {
@@ -894,7 +1206,16 @@ pub c struct ngtcp2_ccerr {
 
 /// Binding of the C function `ngtcp2_conn_write_connection_close_versioned`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_write_connection_close_versioned")
-pub extern C fn ngtcp2_conn_write_connection_close_versioned(conn: ngtcp2_conn*?, path: ngtcp2_path*?, pkt_info_version: c_int, pi: ngtcp2_pkt_info*?, dest: u8*?, destlen: c_size, ccerr: (const ngtcp2_ccerr*)?, ts: ngtcp2_tstamp): ngtcp2_ssize;
+pub extern C fn ngtcp2_conn_write_connection_close_versioned(
+    conn: ngtcp2_conn*?,
+    path: ngtcp2_path*?,
+    pkt_info_version: c_int,
+    pi: ngtcp2_pkt_info*?,
+    dest: u8*?,
+    destlen: c_size,
+    ccerr: (const ngtcp2_ccerr*)?,
+    ts: ngtcp2_tstamp
+): ngtcp2_ssize;
 
 /// Binding of the C function `ngtcp2_conn_get_ccerr2`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_conn_get_ccerr2")
@@ -910,15 +1231,25 @@ pub extern C fn ngtcp2_strerror(liberr: c_int): (const c_char*)?;
 
 /// Binding of the C function `ngtcp2_addr_init`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_addr_init")
-pub extern C fn ngtcp2_addr_init(dest: ngtcp2_addr*?, addr: (const ngtcp2_sockaddr*)?, addrlen: ngtcp2_socklen): ngtcp2_addr*?;
+pub extern C fn ngtcp2_addr_init(
+    dest: ngtcp2_addr*?,
+    addr: (const ngtcp2_sockaddr*)?,
+    addrlen: ngtcp2_socklen
+): ngtcp2_addr*?;
 
 /// Binding of the C function `ngtcp2_settings_default_versioned`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_settings_default_versioned")
-pub extern C fn ngtcp2_settings_default_versioned(settings_version: c_int, settings: ngtcp2_settings*?);
+pub extern C fn ngtcp2_settings_default_versioned(
+    settings_version: c_int,
+    settings: ngtcp2_settings*?
+);
 
 /// Binding of the C function `ngtcp2_transport_params_default_versioned`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_transport_params_default_versioned")
-pub extern C fn ngtcp2_transport_params_default_versioned(transport_params_version: c_int, params: ngtcp2_transport_params*?);
+pub extern C fn ngtcp2_transport_params_default_versioned(
+    transport_params_version: c_int,
+    params: ngtcp2_transport_params*?
+);
 
 /// Binding of the C type `ngtcp2_info`.
 pub c struct ngtcp2_info {
@@ -936,19 +1267,56 @@ pub extern C fn ngtcp2_version(least_version: c_int): (const ngtcp2_info*)?;
 
 /// Binding of the C function `ngtcp2_crypto_encrypt_cb`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_crypto_encrypt_cb")
-pub extern C fn ngtcp2_crypto_encrypt_cb(dest: u8*?, aead: (const ngtcp2_crypto_aead*)?, aead_ctx: (const ngtcp2_crypto_aead_ctx*)?, plaintext: (const u8*)?, plaintextlen: c_size, nonce: (const u8*)?, noncelen: c_size, aad: (const u8*)?, aadlen: c_size): c_int;
+pub extern C fn ngtcp2_crypto_encrypt_cb(
+    dest: u8*?,
+    aead: (const ngtcp2_crypto_aead*)?,
+    aead_ctx: (const ngtcp2_crypto_aead_ctx*)?,
+    plaintext: (const u8*)?,
+    plaintextlen: c_size,
+    nonce: (const u8*)?,
+    noncelen: c_size,
+    aad: (const u8*)?,
+    aadlen: c_size
+): c_int;
 
 /// Binding of the C function `ngtcp2_crypto_decrypt_cb`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_crypto_decrypt_cb")
-pub extern C fn ngtcp2_crypto_decrypt_cb(dest: u8*?, aead: (const ngtcp2_crypto_aead*)?, aead_ctx: (const ngtcp2_crypto_aead_ctx*)?, ciphertext: (const u8*)?, ciphertextlen: c_size, nonce: (const u8*)?, noncelen: c_size, aad: (const u8*)?, aadlen: c_size): c_int;
+pub extern C fn ngtcp2_crypto_decrypt_cb(
+    dest: u8*?,
+    aead: (const ngtcp2_crypto_aead*)?,
+    aead_ctx: (const ngtcp2_crypto_aead_ctx*)?,
+    ciphertext: (const u8*)?,
+    ciphertextlen: c_size,
+    nonce: (const u8*)?,
+    noncelen: c_size,
+    aad: (const u8*)?,
+    aadlen: c_size
+): c_int;
 
 /// Binding of the C function `ngtcp2_crypto_hp_mask_cb`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_crypto_hp_mask_cb")
-pub extern C fn ngtcp2_crypto_hp_mask_cb(dest: u8*?, hp: (const ngtcp2_crypto_cipher*)?, hp_ctx: (const ngtcp2_crypto_cipher_ctx*)?, sample: (const u8*)?): c_int;
+pub extern C fn ngtcp2_crypto_hp_mask_cb(
+    dest: u8*?,
+    hp: (const ngtcp2_crypto_cipher*)?,
+    hp_ctx: (const ngtcp2_crypto_cipher_ctx*)?,
+    sample: (const u8*)?
+): c_int;
 
 /// Binding of the C function `ngtcp2_crypto_update_key_cb`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_crypto_update_key_cb")
-pub extern C fn ngtcp2_crypto_update_key_cb(conn: ngtcp2_conn*?, rx_secret: u8*?, tx_secret: u8*?, rx_aead_ctx: ngtcp2_crypto_aead_ctx*?, rx_iv: u8*?, tx_aead_ctx: ngtcp2_crypto_aead_ctx*?, tx_iv: u8*?, current_rx_secret: (const u8*)?, current_tx_secret: (const u8*)?, secretlen: c_size, user_data: void*?): c_int;
+pub extern C fn ngtcp2_crypto_update_key_cb(
+    conn: ngtcp2_conn*?,
+    rx_secret: u8*?,
+    tx_secret: u8*?,
+    rx_aead_ctx: ngtcp2_crypto_aead_ctx*?,
+    rx_iv: u8*?,
+    tx_aead_ctx: ngtcp2_crypto_aead_ctx*?,
+    tx_iv: u8*?,
+    current_rx_secret: (const u8*)?,
+    current_tx_secret: (const u8*)?,
+    secretlen: c_size,
+    user_data: void*?
+): c_int;
 
 /// Binding of the C function `ngtcp2_crypto_client_initial_cb`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_crypto_client_initial_cb")
@@ -956,55 +1324,143 @@ pub extern C fn ngtcp2_crypto_client_initial_cb(conn: ngtcp2_conn*?, user_data: 
 
 /// Binding of the C function `ngtcp2_crypto_recv_retry_cb`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_crypto_recv_retry_cb")
-pub extern C fn ngtcp2_crypto_recv_retry_cb(conn: ngtcp2_conn*?, hd: (const ngtcp2_pkt_hd*)?, user_data: void*?): c_int;
+pub extern C fn ngtcp2_crypto_recv_retry_cb(
+    conn: ngtcp2_conn*?,
+    hd: (const ngtcp2_pkt_hd*)?,
+    user_data: void*?
+): c_int;
 
 /// Binding of the C function `ngtcp2_crypto_recv_client_initial_cb`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_crypto_recv_client_initial_cb")
-pub extern C fn ngtcp2_crypto_recv_client_initial_cb(conn: ngtcp2_conn*?, dcid: (const ngtcp2_cid*)?, user_data: void*?): c_int;
+pub extern C fn ngtcp2_crypto_recv_client_initial_cb(
+    conn: ngtcp2_conn*?,
+    dcid: (const ngtcp2_cid*)?,
+    user_data: void*?
+): c_int;
 
 /// Binding of the C function `ngtcp2_crypto_recv_crypto_data_cb`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_crypto_recv_crypto_data_cb")
-pub extern C fn ngtcp2_crypto_recv_crypto_data_cb(conn: ngtcp2_conn*?, encryption_level: ngtcp2_encryption_level, offset: u64, data: (const u8*)?, datalen: c_size, user_data: void*?): c_int;
+pub extern C fn ngtcp2_crypto_recv_crypto_data_cb(
+    conn: ngtcp2_conn*?,
+    encryption_level: ngtcp2_encryption_level,
+    offset: u64,
+    data: (const u8*)?,
+    datalen: c_size,
+    user_data: void*?
+): c_int;
 
 /// Binding of the C function `ngtcp2_crypto_generate_stateless_reset_token`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_crypto_generate_stateless_reset_token")
-pub extern C fn ngtcp2_crypto_generate_stateless_reset_token(token: u8*?, secret: (const u8*)?, secretlen: c_size, cid: (const ngtcp2_cid*)?): c_int;
+pub extern C fn ngtcp2_crypto_generate_stateless_reset_token(
+    token: u8*?,
+    secret: (const u8*)?,
+    secretlen: c_size,
+    cid: (const ngtcp2_cid*)?
+): c_int;
 
 /// Binding of the C function `ngtcp2_crypto_generate_retry_token2`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_crypto_generate_retry_token2")
-pub extern C fn ngtcp2_crypto_generate_retry_token2(token: u8*?, secret: (const u8*)?, secretlen: c_size, version: u32, remote_addr: (const ngtcp2_sockaddr*)?, remote_addrlen: ngtcp2_socklen, retry_scid: (const ngtcp2_cid*)?, odcid: (const ngtcp2_cid*)?, ts: ngtcp2_tstamp): ngtcp2_ssize;
+pub extern C fn ngtcp2_crypto_generate_retry_token2(
+    token: u8*?,
+    secret: (const u8*)?,
+    secretlen: c_size,
+    version: u32,
+    remote_addr: (const ngtcp2_sockaddr*)?,
+    remote_addrlen: ngtcp2_socklen,
+    retry_scid: (const ngtcp2_cid*)?,
+    odcid: (const ngtcp2_cid*)?,
+    ts: ngtcp2_tstamp
+): ngtcp2_ssize;
 
 /// Binding of the C function `ngtcp2_crypto_verify_retry_token2`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_crypto_verify_retry_token2")
-pub extern C fn ngtcp2_crypto_verify_retry_token2(odcid: ngtcp2_cid*?, token: (const u8*)?, tokenlen: c_size, secret: (const u8*)?, secretlen: c_size, version: u32, remote_addr: (const ngtcp2_sockaddr*)?, remote_addrlen: ngtcp2_socklen, dcid: (const ngtcp2_cid*)?, timeout: ngtcp2_duration, ts: ngtcp2_tstamp): c_int;
+pub extern C fn ngtcp2_crypto_verify_retry_token2(
+    odcid: ngtcp2_cid*?,
+    token: (const u8*)?,
+    tokenlen: c_size,
+    secret: (const u8*)?,
+    secretlen: c_size,
+    version: u32,
+    remote_addr: (const ngtcp2_sockaddr*)?,
+    remote_addrlen: ngtcp2_socklen,
+    dcid: (const ngtcp2_cid*)?,
+    timeout: ngtcp2_duration,
+    ts: ngtcp2_tstamp
+): c_int;
 
 /// Binding of the C function `ngtcp2_crypto_generate_regular_token2`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_crypto_generate_regular_token2")
-pub extern C fn ngtcp2_crypto_generate_regular_token2(token: u8*?, secret: (const u8*)?, secretlen: c_size, remote_addr: (const ngtcp2_sockaddr*)?, remote_addrlen: ngtcp2_socklen, data: (const void*)?, datalen: c_size, ts: ngtcp2_tstamp): ngtcp2_ssize;
+pub extern C fn ngtcp2_crypto_generate_regular_token2(
+    token: u8*?,
+    secret: (const u8*)?,
+    secretlen: c_size,
+    remote_addr: (const ngtcp2_sockaddr*)?,
+    remote_addrlen: ngtcp2_socklen,
+    data: (const void*)?,
+    datalen: c_size,
+    ts: ngtcp2_tstamp
+): ngtcp2_ssize;
 
 /// Binding of the C function `ngtcp2_crypto_verify_regular_token2`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_crypto_verify_regular_token2")
-pub extern C fn ngtcp2_crypto_verify_regular_token2(data: void*?, max_datalen: c_size, token: (const u8*)?, tokenlen: c_size, secret: (const u8*)?, secretlen: c_size, remote_addr: (const ngtcp2_sockaddr*)?, remote_addrlen: ngtcp2_socklen, timeout: ngtcp2_duration, ts: ngtcp2_tstamp): ngtcp2_ssize;
+pub extern C fn ngtcp2_crypto_verify_regular_token2(
+    data: void*?,
+    max_datalen: c_size,
+    token: (const u8*)?,
+    tokenlen: c_size,
+    secret: (const u8*)?,
+    secretlen: c_size,
+    remote_addr: (const ngtcp2_sockaddr*)?,
+    remote_addrlen: ngtcp2_socklen,
+    timeout: ngtcp2_duration,
+    ts: ngtcp2_tstamp
+): ngtcp2_ssize;
 
 /// Binding of the C function `ngtcp2_crypto_write_retry`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_crypto_write_retry")
-pub extern C fn ngtcp2_crypto_write_retry(dest: u8*?, destlen: c_size, version: u32, dcid: (const ngtcp2_cid*)?, scid: (const ngtcp2_cid*)?, odcid: (const ngtcp2_cid*)?, token: (const u8*)?, tokenlen: c_size): ngtcp2_ssize;
+pub extern C fn ngtcp2_crypto_write_retry(
+    dest: u8*?,
+    destlen: c_size,
+    version: u32,
+    dcid: (const ngtcp2_cid*)?,
+    scid: (const ngtcp2_cid*)?,
+    odcid: (const ngtcp2_cid*)?,
+    token: (const u8*)?,
+    tokenlen: c_size
+): ngtcp2_ssize;
 
 /// Binding of the C function `ngtcp2_crypto_delete_crypto_aead_ctx_cb`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_crypto_delete_crypto_aead_ctx_cb")
-pub extern C fn ngtcp2_crypto_delete_crypto_aead_ctx_cb(conn: ngtcp2_conn*?, aead_ctx: ngtcp2_crypto_aead_ctx*?, user_data: void*?);
+pub extern C fn ngtcp2_crypto_delete_crypto_aead_ctx_cb(
+    conn: ngtcp2_conn*?,
+    aead_ctx: ngtcp2_crypto_aead_ctx*?,
+    user_data: void*?
+);
 
 /// Binding of the C function `ngtcp2_crypto_delete_crypto_cipher_ctx_cb`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_crypto_delete_crypto_cipher_ctx_cb")
-pub extern C fn ngtcp2_crypto_delete_crypto_cipher_ctx_cb(conn: ngtcp2_conn*?, cipher_ctx: ngtcp2_crypto_cipher_ctx*?, user_data: void*?);
+pub extern C fn ngtcp2_crypto_delete_crypto_cipher_ctx_cb(
+    conn: ngtcp2_conn*?,
+    cipher_ctx: ngtcp2_crypto_cipher_ctx*?,
+    user_data: void*?
+);
 
 /// Binding of the C function `ngtcp2_crypto_get_path_challenge_data2_cb`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_crypto_get_path_challenge_data2_cb")
-pub extern C fn ngtcp2_crypto_get_path_challenge_data2_cb(conn: ngtcp2_conn*?, data: ngtcp2_path_challenge_data*?, user_data: void*?): c_int;
+pub extern C fn ngtcp2_crypto_get_path_challenge_data2_cb(
+    conn: ngtcp2_conn*?,
+    data: ngtcp2_path_challenge_data*?,
+    user_data: void*?
+): c_int;
 
 /// Binding of the C function `ngtcp2_crypto_version_negotiation_cb`.
 @link::name("crux_ngtcp2_1_26_ngtcp2_crypto_version_negotiation_cb")
-pub extern C fn ngtcp2_crypto_version_negotiation_cb(conn: ngtcp2_conn*?, version: u32, client_dcid: (const ngtcp2_cid*)?, user_data: void*?): c_int;
+pub extern C fn ngtcp2_crypto_version_negotiation_cb(
+    conn: ngtcp2_conn*?,
+    version: u32,
+    client_dcid: (const ngtcp2_cid*)?,
+    user_data: void*?
+): c_int;
 
 /// Binding of the C type `ngtcp2_crypto_conn_ref`.
 pub c struct ngtcp2_crypto_conn_ref {

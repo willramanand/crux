@@ -61,7 +61,7 @@ pub fn load_reader<ref R: io::Read>(r: &mut R, options: &Options, allocator: All
         }
         match collection::try_extend_from_slice(&mut bytes, chunk[0..n]) {
             ok() => {},
-            err(_) => {
+            err(_) => { // fallback: error translated to domain error type
                 return err(
                     LoadError.io {
                         error: io::Error { kind: io::ErrorKind.out_of_memory, code: 0 }

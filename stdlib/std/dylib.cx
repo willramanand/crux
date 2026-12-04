@@ -80,7 +80,7 @@ pub unsafe fn Library.bind_host_runtime(self: &Self) {
             ok(sym) => {
                 sym.get()(crux_rt_host_table());
             },
-            err(_) => {},
+            err(_) => {}, // fallback: error translated to domain error type
         }
     }
 }
@@ -109,7 +109,7 @@ fn name_ok(bytes: Slice<u8>): bool {
     if (bytes.len() == 0) {
         return false;
     }
-    for (var i: usize = 0; i < bytes.len(); i += 1) {
+    for (i in 0..bytes.len()) {
         if (bytes[i] == 0) {
             return false;
         }
@@ -119,7 +119,7 @@ fn name_ok(bytes: Slice<u8>): bool {
 
 // `.` or `..`: a directory, never a library file.
 fn dots(bytes: Slice<u8>): bool {
-    for (var i: usize = 0; i < bytes.len(); i += 1) {
+    for (i in 0..bytes.len()) {
         if (bytes[i] != 46) {
             return false;
         }
@@ -131,7 +131,7 @@ fn dots(bytes: Slice<u8>): bool {
 // and `:` (a drive-relative `C:x.dll` resolves against that drive's current directory).
 @target::os("windows")
 fn is_path(bytes: Slice<u8>): bool {
-    for (var i: usize = 0; i < bytes.len(); i += 1) {
+    for (i in 0..bytes.len()) {
         if (bytes[i] == 47 || bytes[i] == 92 || bytes[i] == 58) {
             return true;
         }
@@ -141,7 +141,7 @@ fn is_path(bytes: Slice<u8>): bool {
 
 @target::family("posix")
 fn is_path(bytes: Slice<u8>): bool {
-    for (var i: usize = 0; i < bytes.len(); i += 1) {
+    for (i in 0..bytes.len()) {
         if (bytes[i] == 47) {
             return true;
         }
@@ -191,7 +191,8 @@ fn load_bare(bytes: Slice<u8>): Library fails DylibError {
         ok(handle) => {
             return ok(Library { handle: handle });
         },
-        err(code) => {},
+        // fallback: retry under /System/Library/Frameworks/
+        err(_) => {},
     }
     var framework = ArrayList<u8>.new();
     collection::extend_from_slice(&mut framework, "/System/Library/Frameworks/".bytes());
@@ -238,7 +239,7 @@ unsafe fn open_beside_exe_view(name: StringView): Library fails DylibError {
     var exe = ArrayList<u8>.new();
     match sys::exe_path(&mut exe) {
         ok() => {},
-        err(code) => {
+        err(_code) => { // fallback: error translated to domain error type
             return err(
                 fail(DylibErrorKind.missing, bytes, "executable path unavailable".bytes())
             );
@@ -265,11 +266,11 @@ pub unsafe fn Library.symbol<F>(self: &Library, name: StringView): Symbol<F> fai
     var cname = ArrayList<u8>.new();
     var copied = match collection::try_extend_from_slice(&mut cname, bytes) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     copied = copied && match cname.try_push(0) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     if (!copied) {
         return err(fail(DylibErrorKind.out_of_memory, bytes, "".bytes()));

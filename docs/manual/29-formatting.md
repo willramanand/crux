@@ -3,7 +3,7 @@
 An interpolated literal `$"..{expr}.."` formats straight into a target: `io::println($"..")` writes to
 standard output, `buf.try_write($"..")` into a `std::fmt::Buffer` over caller storage. Nothing is
 allocated and no intermediate string is built: the compiler lowers each literal piece and each hole to
-one call on the target, left to right (design: `docs/architecture/string-format.md`).
+one call on the target, left to right (spec: `docs/Crux_Language_Spec.md`).
 
 ## Holes
 

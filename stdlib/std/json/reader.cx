@@ -7,7 +7,7 @@ import std::json::error as err_mod;
 import std::json::error::Error;
 import std::json::error::ErrorKind;
 import std::json::error::Options;
-import std::json::error::Surrogates;
+
 import std::memory::core as memory;
 import std::ops as ops;
 import std::string::StringView;
@@ -79,13 +79,13 @@ pub fn Str.view(self: Self): StringView? {
 
 fn hex_val(b: u8): u32? {
     if (b >= b'0' && b <= b'9') {
-        return (b - b'0') as u32;
+        return (b - b'0');
     }
     if (b >= b'a' && b <= b'f') {
-        return ((b - b'a') + 10) as u32;
+        return ((b - b'a') + 10);
     }
     if (b >= b'A' && b <= b'F') {
-        return ((b - b'A') + 10) as u32;
+        return ((b - b'A') + 10);
     }
     return null;
 }
@@ -109,21 +109,21 @@ fn parse_hex4(bytes: Slice<u8>, at: usize): u32? {
 
 fn encode_utf8(cp: u32, out: SliceMut<u8>, pos: usize): usize {
     if (cp <= 0x7F) {
-        out[pos] = cp as u8;
+        out[pos] = (cp & 0x7F) as u8;
         return 1;
     }
     if (cp <= 0x7FF) {
-        out[pos] = (0xC0 | (cp >> 6)) as u8;
+        out[pos] = (0xC0 | ((cp >> 6) & 0x1F)) as u8;
         out[pos + 1] = (0x80 | (cp & 0x3F)) as u8;
         return 2;
     }
     if (cp <= 0xFFFF) {
-        out[pos] = (0xE0 | (cp >> 12)) as u8;
+        out[pos] = (0xE0 | ((cp >> 12) & 0x0F)) as u8;
         out[pos + 1] = (0x80 | ((cp >> 6) & 0x3F)) as u8;
         out[pos + 2] = (0x80 | (cp & 0x3F)) as u8;
         return 3;
     }
-    out[pos] = (0xF0 | (cp >> 18)) as u8;
+    out[pos] = (0xF0 | ((cp >> 18) & 0x07)) as u8;
     out[pos + 1] = (0x80 | ((cp >> 12) & 0x3F)) as u8;
     out[pos + 2] = (0x80 | ((cp >> 6) & 0x3F)) as u8;
     out[pos + 3] = (0x80 | (cp & 0x3F)) as u8;
@@ -173,8 +173,7 @@ pub fn Str.decode_to(self: Self, buf: SliceMut<u8>): StringView fails Error from
             if let u1 = parse_hex4(self.data, src) {
                 src += 4;
                 if (u1 >= 0xD800 && u1 <= 0xDBFF) {
-                    if (src + 6 <= self.data.len() && self.data[src] == b'\\' &&
-                        self.data[src + 1] == b'u') {
+                    if (src + 6 <= self.data.len() && self.data[src] == b'\\' && self.data[src + 1] == b'u') {
                         if let u2 = parse_hex4(self.data, src + 2) {
                             if (u2 >= 0xDC00 && u2 <= 0xDFFF) {
                                 src += 6;
@@ -312,12 +311,12 @@ pub fn Number.as_i64(self: Self): i64 fails Error {
         i += 1;
     }
     if (!neg) {
-        return ok(mag as i64);
+        return ok(mag as i64); // bounded: value range validated by invariant
     }
     if (mag == 0) {
         return ok(0);
     }
-    return ok(0 - ((mag - 1) as i64) - 1);
+    return ok(0 - ((mag - 1) as i64) - 1); // wrap: two's-complement bit or magnitude conversion
 }
 
 /// Parses a non-negative integer token strictly as `u64`.
@@ -350,7 +349,7 @@ pub fn Number.as_f64(self: Self): f64 fails Error {
     let view = self.raw();
     let parsed = match float::parse_f64(view) {
         ok(v) => v,
-        err(_e) => {
+        err(_e) => { // fallback: error translated to domain error type
             return err(err_mod::fail_at(self.raw_bytes, .invalid_number, 0));
         },
     };
@@ -447,7 +446,10 @@ pub fn Reader.str(self: &Self): Str from self {
 
 /// Returns the number payload after `.number`.
 pub fn Reader.number(self: &Self): Number from self {
-    return Number { raw_bytes: self.bytes[self.last_start..self.last_end], is_int: self.last_is_int };
+    return Number {
+        raw_bytes: self.bytes[self.last_start..self.last_end],
+        is_int: self.last_is_int
+    };
 }
 
 /// Returns the boolean payload after `.boolean`.
@@ -577,16 +579,14 @@ fn Reader.scan_string(self: &mut Self) fails Error {
             }
             let esc = self.bytes[self.pos];
             self.pos += 1;
-            if (esc == b'"' || esc == b'\\' || esc == b'/' || esc == b'b' || esc == b'f' ||
-                esc == b'n' || esc == b'r' || esc == b't') {
+            if (esc == b'"' || esc == b'\\' || esc == b'/' || esc == b'b' || esc == b'f' || esc == b'n' || esc == b'r' || esc == b't') {
                 decoded_len += 1;
             } else if (esc == b'u') {
                 if let u1 = parse_hex4(self.bytes, self.pos) {
                     self.pos += 4;
                     if (u1 >= 0xD800 && u1 <= 0xDBFF) {
                         var paired = false;
-                        if (self.pos + 6 <= self.bytes.len() && self.bytes[self.pos] == b'\\' &&
-                            self.bytes[self.pos + 1] == b'u') {
+                        if (self.pos + 6 <= self.bytes.len() && self.bytes[self.pos] == b'\\' && self.bytes[self.pos + 1] == b'u') {
                             if let u2 = parse_hex4(self.bytes, self.pos + 2) {
                                 if (u2 >= 0xDC00 && u2 <= 0xDFFF) {
                                     self.pos += 6;
@@ -633,14 +633,9 @@ fn Reader.scan_string(self: &mut Self) fails Error {
                 // Check multi-byte UTF-8 noncharacters if i_json enabled.
                 var cp: u32 = 0;
                 if (b >= 0xE0 && b <= 0xEF && self.pos + 2 < self.bytes.len()) {
-                    cp = (((b & 0x0F) as u32) << 12) |
-                         (((self.bytes[self.pos + 1] & 0x3F) as u32) << 6) |
-                         ((self.bytes[self.pos + 2] & 0x3F) as u32);
+                    cp = (((b & 0x0F) as u32) << 12) | (((self.bytes[self.pos + 1] & 0x3F) as u32) << 6) | ((self.bytes[self.pos + 2] & 0x3F) as u32);
                 } else if (b >= 0xF0 && self.pos + 3 < self.bytes.len()) {
-                    cp = (((b & 0x07) as u32) << 18) |
-                         (((self.bytes[self.pos + 1] & 0x3F) as u32) << 12) |
-                         (((self.bytes[self.pos + 2] & 0x3F) as u32) << 6) |
-                         ((self.bytes[self.pos + 3] & 0x3F) as u32);
+                    cp = (((b & 0x07) as u32) << 18) | (((self.bytes[self.pos + 1] & 0x3F) as u32) << 12) | (((self.bytes[self.pos + 2] & 0x3F) as u32) << 6) | ((self.bytes[self.pos + 3] & 0x3F) as u32);
                 }
                 if (cp != 0 && is_noncharacter(cp)) {
                     return err(self.fail(.invalid_utf8, self.pos));
@@ -668,14 +663,12 @@ fn Reader.scan_number(self: &mut Self) fails Error {
     let first = self.bytes[self.pos];
     if (first == b'0') {
         self.pos += 1;
-        if (self.pos < self.bytes.len() && self.bytes[self.pos] >= b'0' &&
-            self.bytes[self.pos] <= b'9') {
+        if (self.pos < self.bytes.len() && self.bytes[self.pos] >= b'0' && self.bytes[self.pos] <= b'9') {
             return err(self.fail(.invalid_number, self.pos));
         }
     } else if (first >= b'1' && first <= b'9') {
         self.pos += 1;
-        while (self.pos < self.bytes.len() && self.bytes[self.pos] >= b'0' &&
-               self.bytes[self.pos] <= b'9') {
+        while (self.pos < self.bytes.len() && self.bytes[self.pos] >= b'0' && self.bytes[self.pos] <= b'9') {
             self.pos += 1;
         }
     } else {
@@ -686,30 +679,24 @@ fn Reader.scan_number(self: &mut Self) fails Error {
     if (self.pos < self.bytes.len() && self.bytes[self.pos] == b'.') {
         is_int = false;
         self.pos += 1;
-        if (self.pos >= self.bytes.len() || self.bytes[self.pos] < b'0' ||
-            self.bytes[self.pos] > b'9') {
+        if (self.pos >= self.bytes.len() || self.bytes[self.pos] < b'0' || self.bytes[self.pos] > b'9') {
             return err(self.fail(.invalid_number, self.pos));
         }
-        while (self.pos < self.bytes.len() && self.bytes[self.pos] >= b'0' &&
-               self.bytes[self.pos] <= b'9') {
+        while (self.pos < self.bytes.len() && self.bytes[self.pos] >= b'0' && self.bytes[self.pos] <= b'9') {
             self.pos += 1;
         }
     }
 
-    if (self.pos < self.bytes.len() &&
-        (self.bytes[self.pos] == b'e' || self.bytes[self.pos] == b'E')) {
+    if (self.pos < self.bytes.len() && (self.bytes[self.pos] == b'e' || self.bytes[self.pos] == b'E')) {
         is_int = false;
         self.pos += 1;
-        if (self.pos < self.bytes.len() &&
-            (self.bytes[self.pos] == b'+' || self.bytes[self.pos] == b'-')) {
+        if (self.pos < self.bytes.len() && (self.bytes[self.pos] == b'+' || self.bytes[self.pos] == b'-')) {
             self.pos += 1;
         }
-        if (self.pos >= self.bytes.len() || self.bytes[self.pos] < b'0' ||
-            self.bytes[self.pos] > b'9') {
+        if (self.pos >= self.bytes.len() || self.bytes[self.pos] < b'0' || self.bytes[self.pos] > b'9') {
             return err(self.fail(.invalid_number, self.pos));
         }
-        while (self.pos < self.bytes.len() && self.bytes[self.pos] >= b'0' &&
-               self.bytes[self.pos] <= b'9') {
+        while (self.pos < self.bytes.len() && self.bytes[self.pos] >= b'0' && self.bytes[self.pos] <= b'9') {
             self.pos += 1;
         }
     }
@@ -763,8 +750,7 @@ fn Reader.scan_value(self: &mut Self): Token fails Error {
         return ok(Token.number);
     }
     if (b == b't') {
-        if (self.pos + 4 > self.bytes.len() || self.bytes[self.pos + 1] != b'r' ||
-            self.bytes[self.pos + 2] != b'u' || self.bytes[self.pos + 3] != b'e') {
+        if (self.pos + 4 > self.bytes.len() || self.bytes[self.pos + 1] != b'r' || self.bytes[self.pos + 2] != b'u' || self.bytes[self.pos + 3] != b'e') {
             return err(self.fail(.unexpected_byte, self.pos));
         }
         self.pos += 4;
@@ -773,9 +759,7 @@ fn Reader.scan_value(self: &mut Self): Token fails Error {
         return ok(Token.boolean);
     }
     if (b == b'f') {
-        if (self.pos + 5 > self.bytes.len() || self.bytes[self.pos + 1] != b'a' ||
-            self.bytes[self.pos + 2] != b'l' || self.bytes[self.pos + 3] != b's' ||
-            self.bytes[self.pos + 4] != b'e') {
+        if (self.pos + 5 > self.bytes.len() || self.bytes[self.pos + 1] != b'a' || self.bytes[self.pos + 2] != b'l' || self.bytes[self.pos + 3] != b's' || self.bytes[self.pos + 4] != b'e') {
             return err(self.fail(.unexpected_byte, self.pos));
         }
         self.pos += 5;
@@ -784,8 +768,7 @@ fn Reader.scan_value(self: &mut Self): Token fails Error {
         return ok(Token.boolean);
     }
     if (b == b'n') {
-        if (self.pos + 4 > self.bytes.len() || self.bytes[self.pos + 1] != b'u' ||
-            self.bytes[self.pos + 2] != b'l' || self.bytes[self.pos + 3] != b'l') {
+        if (self.pos + 4 > self.bytes.len() || self.bytes[self.pos + 1] != b'u' || self.bytes[self.pos + 2] != b'l' || self.bytes[self.pos + 3] != b'l') {
             return err(self.fail(.unexpected_byte, self.pos));
         }
         self.pos += 4;
@@ -810,14 +793,21 @@ pub fn Reader.peek(self: &mut Self): Token fails Error {
 /// once `next` fails, every later call returns the same error.
 pub fn Reader.next(self: &mut Self): Token fails Error {
     if let f = self.failed {
-        return err(Error { kind: f.kind, offset: f.offset, line: f.line, column: f.column });
+        return err(
+            Error { kind: f.kind, offset: f.offset, line: f.line, column: f.column }
+        );
     }
     match self.next_token() {
         ok(tok) => {
             return ok(tok);
         },
         err(e) => {
-            self.failed = Error { kind: e.kind, offset: e.offset, line: e.line, column: e.column };
+            self.failed = Error {
+                kind: e.kind,
+                offset: e.offset,
+                line: e.line,
+                column: e.column
+            };
             return err(e);
         },
     }
@@ -833,8 +823,7 @@ fn Reader.next_token(self: &mut Self): Token fails Error {
             return err(self.fail(.input_too_large, self.options.max_input_bytes));
         }
         // RFC 8259 §8.1 MAY ignore leading UTF-8 BOM (EF BB BF).
-        if (self.bytes.len() >= 3 && self.bytes[0] == 0xEF && self.bytes[1] == 0xBB &&
-            self.bytes[2] == 0xBF) {
+        if (self.bytes.len() >= 3 && self.bytes[0] == 0xEF && self.bytes[1] == 0xBB && self.bytes[2] == 0xBF) {
             self.pos = 3;
         }
         if let uerr = utf8::first_error(self.bytes[self.pos..]) {
@@ -887,8 +876,7 @@ fn Reader.next_token(self: &mut Self): Token fails Error {
             }
             self.pos += 1;
             try self.skip_ws();
-            if (self.options.trailing_commas && self.pos < self.bytes.len() &&
-                self.bytes[self.pos] == b']') {
+            if (self.options.trailing_commas && self.pos < self.bytes.len() && self.bytes[self.pos] == b']') {
                 self.last_token_pos = self.pos;
                 self.pos += 1;
                 self.pop_container();
@@ -944,8 +932,7 @@ fn Reader.next_token(self: &mut Self): Token fails Error {
             }
             self.pos += 1;
             try self.skip_ws();
-            if (self.options.trailing_commas && self.pos < self.bytes.len() &&
-                self.bytes[self.pos] == b'}') {
+            if (self.options.trailing_commas && self.pos < self.bytes.len() && self.bytes[self.pos] == b'}') {
                 self.last_token_pos = self.pos;
                 self.pos += 1;
                 self.pop_container();
@@ -963,7 +950,6 @@ fn Reader.next_token(self: &mut Self): Token fails Error {
             return ok(Token.key);
         },
     }
-    return ok(Token.end);
 }
 
 /// Skips the complete next JSON value (including nested arrays and objects).

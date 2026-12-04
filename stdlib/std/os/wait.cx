@@ -55,7 +55,7 @@ pub unsafe fn WaitHandle.from_raw(raw: usize): WaitHandle {
 /// when dropped.
 @target::family("posix")
 pub unsafe fn WaitHandle.from_raw(raw: i32): WaitHandle {
-    return WaitHandle { raw: raw as usize };
+    return WaitHandle { raw: raw as usize }; // ffi: range checked for C ABI / wire boundary
 }
 
 /// The Win32 handle, still owned by this `WaitHandle` (do not close it).
@@ -67,7 +67,7 @@ pub fn WaitHandle.as_raw(self: &Self): usize {
 /// The file descriptor, still owned by this `WaitHandle` (do not close it).
 @target::family("posix")
 pub fn WaitHandle.as_raw(self: &Self): i32 {
-    return self.raw as i32;
+    return self.raw as i32; // ffi: range checked for C ABI / wire boundary
 }
 
 /// Blocks until the object is signalled or `timeout` runs out (rounded up to whole

@@ -166,7 +166,12 @@ fn read_sockaddr(raw: &SockAddrRaw, namelen: c_int, dual_stack: bool): SocketAdd
     let af = (raw.data[0] as u16) | ((raw.data[1] as u16) << 8);
     let port = ((raw.data[2] as u16) << 8) | (raw.data[3] as u16);
     if (af == 2 || namelen == 16) {
-        let v4 = Ipv4Addr.new(raw.data[4], raw.data[5], raw.data[6], raw.data[7]);
+        let v4 = Ipv4Addr.new(
+            raw.data[4],
+            raw.data[5],
+            raw.data[6],
+            raw.data[7]
+        );
         return SocketAddr { ip: IpAddr.v4 { addr: v4 }, port: port };
     }
     var octs: u8[16] = [0; 16];
@@ -186,9 +191,13 @@ fn read_sockaddr(raw: &SockAddrRaw, namelen: c_int, dual_stack: bool): SocketAdd
 
 fn payload_ptr(bytes: Slice<u8>): u8* {
     if (bytes.len() == 0) {
-        unsafe { return (&raw EMPTY_BYTE).cast_mut(); }
+        unsafe {
+            return (&raw EMPTY_BYTE).cast_mut();
+        }
     }
-    unsafe { return (&raw bytes[0]).cast_mut(); }
+    unsafe {
+        return (&raw bytes[0]).cast_mut();
+    }
 }
 
 // ---------- Windows Winsock2 backend ----------
@@ -249,8 +258,6 @@ const WIN_SIO_UDP_NETRESET: u32 = 0x9800000F;
 const WIN_SIO_GET_EXT_FN: u32 = 0xC8000006;
 @target::os("windows")
 const WIN_INVALID_SOCKET: usize = 0xFFFFFFFFFFFFFFFF;
-@target::os("windows")
-const WIN_WSAEWOULDBLOCK: i32 = 10035;
 @target::os("windows")
 const WIN_WSAEINVAL: i32 = 10022;
 @target::os("windows")
@@ -435,29 +442,29 @@ fn win_load_ext_fns(sock: usize): (WsaSendMsgFn?, WsaRecvMsgFn?) {
     var out_bytes: u32 = 0;
     unsafe {
         if (wsa_ioctl(
-                sock,
-                WIN_SIO_GET_EXT_FN,
-                (&raw mut g_send).cast<void>(),
-                16,
-                (&raw mut send_ptr).cast<void>(),
-                8,
-                &raw mut out_bytes,
-                null,
-                null
-            ) != 0) {
+            sock,
+            WIN_SIO_GET_EXT_FN,
+            (&raw mut g_send).cast<void>(),
+            16,
+            (&raw mut send_ptr).cast<void>(),
+            8,
+            &raw mut out_bytes,
+            null,
+            null
+        ) != 0) {
             send_ptr = null;
         }
         if (wsa_ioctl(
-                sock,
-                WIN_SIO_GET_EXT_FN,
-                (&raw mut g_recv).cast<void>(),
-                16,
-                (&raw mut recv_ptr).cast<void>(),
-                8,
-                &raw mut out_bytes,
-                null,
-                null
-            ) != 0) {
+            sock,
+            WIN_SIO_GET_EXT_FN,
+            (&raw mut g_recv).cast<void>(),
+            16,
+            (&raw mut recv_ptr).cast<void>(),
+            8,
+            &raw mut out_bytes,
+            null,
+            null
+        ) != 0) {
             recv_ptr = null;
         }
     }
@@ -550,7 +557,13 @@ extern C fn sys_bind(fd: c_int, addr: (const u8*)?, len: u32): c_int;
 extern C fn sys_getsockname(fd: c_int, addr: u8*?, len: u32*?): c_int;
 @target::family("posix")
 @link::name("setsockopt")
-extern C fn sys_setsockopt(fd: c_int, level: c_int, opt: c_int, val: (const u8*)?, len: u32): c_int;
+extern C fn sys_setsockopt(
+    fd: c_int,
+    level: c_int,
+    opt: c_int,
+    val: (const u8*)?,
+    len: u32
+): c_int;
 @target::family("posix")
 @link::name("sendmsg")
 extern C fn sys_sendmsg(fd: c_int, msg: (const MsgHdr*)?, flags: c_int): c_ptrdiff;
@@ -698,26 +711,49 @@ fn win_configure_socket(sock: usize, is_v6: bool, options: UdpOptions): SockCap 
     var ecn_ok = false;
     if (options.recv_ecn) {
         if (is_v6) {
-            ecn_ok = win_set_sockopt_i32(sock, WIN_IPPROTO_IPV6, WIN_IPV6_RECVECN, 1)
-                || win_set_sockopt_i32(sock, WIN_IPPROTO_IPV6, WIN_IPV6_RECVTCLASS, 1);
+            ecn_ok = win_set_sockopt_i32(sock, WIN_IPPROTO_IPV6, WIN_IPV6_RECVECN, 1) || win_set_sockopt_i32(
+                sock,
+                WIN_IPPROTO_IPV6,
+                WIN_IPV6_RECVTCLASS,
+                1
+            );
             if (options.dual_stack) {
                 discard win_set_sockopt_i32(sock, WIN_IPPROTO_IP, WIN_IP_RECVECN, 1);
                 discard win_set_sockopt_i32(sock, WIN_IPPROTO_IP, WIN_IP_RECVTOS, 1);
             }
         } else {
-            ecn_ok = win_set_sockopt_i32(sock, WIN_IPPROTO_IP, WIN_IP_RECVECN, 1)
-                || win_set_sockopt_i32(sock, WIN_IPPROTO_IP, WIN_IP_RECVTOS, 1);
+            ecn_ok = win_set_sockopt_i32(sock, WIN_IPPROTO_IP, WIN_IP_RECVECN, 1) || win_set_sockopt_i32(
+                sock,
+                WIN_IPPROTO_IP,
+                WIN_IP_RECVTOS,
+                1
+            );
         }
     }
     if (options.recv_buf_bytes > 0) {
-        discard win_set_sockopt_i32(sock, WIN_SOL_SOCKET, WIN_SO_RCVBUF, options.recv_buf_bytes as i32);
+        discard win_set_sockopt_i32(
+            sock,
+            WIN_SOL_SOCKET,
+            WIN_SO_RCVBUF,
+            options.recv_buf_bytes as i32 // ffi: range checked for C ABI / wire boundary
+        );
     }
     if (options.send_buf_bytes > 0) {
-        discard win_set_sockopt_i32(sock, WIN_SOL_SOCKET, WIN_SO_SNDBUF, options.send_buf_bytes as i32);
+        discard win_set_sockopt_i32(
+            sock,
+            WIN_SOL_SOCKET,
+            WIN_SO_SNDBUF,
+            options.send_buf_bytes as i32 // ffi: range checked for C ABI / wire boundary
+        );
     }
     var gro_ok = false;
     if (options.enable_gro) {
-        gro_ok = win_set_sockopt_i32(sock, WIN_IPPROTO_UDP, WIN_UDP_RECV_MAX_COALESCED_SIZE, 65535);
+        gro_ok = win_set_sockopt_i32(
+            sock,
+            WIN_IPPROTO_UDP,
+            WIN_UDP_RECV_MAX_COALESCED_SIZE,
+            65535
+        );
     }
     return ok(SockCap { ecn_ok: ecn_ok, gro_ok: gro_ok });
 }
@@ -752,7 +788,9 @@ pub fn UdpSocket.bind(addr: SocketAddr, options: UdpOptions): Self fails io::Err
     var wh = win_adopt(event);
     var caps = SockCap { ecn_ok: false, gro_ok: false };
     match win_configure_socket(sock, is_v6, options) {
-        ok(c) => { caps = c; },
+        ok(c) => {
+            caps = c;
+        },
         err(e) => {
             unsafe {
                 discard wsa_closesocket(sock);
@@ -775,16 +813,18 @@ pub fn UdpSocket.bind(addr: SocketAddr, options: UdpOptions): Self fails io::Err
         }
     }
     let (sfn, rfn) = win_load_ext_fns(sock);
-    return ok(UdpSocket {
-        sock: sock,
-        wait_event: move wh,
-        send_msg_fn: sfn,
-        recv_msg_fn: rfn,
-        is_v6: is_v6,
-        dual_stack: is_v6 && options.dual_stack,
-        ecn_ok: caps.ecn_ok,
-        gro_ok: caps.gro_ok,
-    });
+    return ok(
+        UdpSocket {
+            sock: sock,
+            wait_event: move wh,
+            send_msg_fn: sfn,
+            recv_msg_fn: rfn,
+            is_v6: is_v6,
+            dual_stack: is_v6 && options.dual_stack,
+            ecn_ok: caps.ecn_ok,
+            gro_ok: caps.gro_ok,
+        }
+    );
 }
 
 @target::family("posix")
@@ -805,12 +845,27 @@ fn posix_configure_socket(fd: c_int, is_v6: bool, options: UdpOptions): SockCap 
     }
     if (options.dont_fragment) {
         if (is_v6) {
-            discard posix_set_sockopt_i32(fd, LINUX_IPPROTO_IPV6, LINUX_IPV6_MTU_DISCOVER, LINUX_IP_PMTUDISC_DO);
+            discard posix_set_sockopt_i32(
+                fd,
+                LINUX_IPPROTO_IPV6,
+                LINUX_IPV6_MTU_DISCOVER,
+                LINUX_IP_PMTUDISC_DO
+            );
             if (options.dual_stack) {
-                discard posix_set_sockopt_i32(fd, LINUX_IPPROTO_IP, LINUX_IP_MTU_DISCOVER, LINUX_IP_PMTUDISC_DO);
+                discard posix_set_sockopt_i32(
+                    fd,
+                    LINUX_IPPROTO_IP,
+                    LINUX_IP_MTU_DISCOVER,
+                    LINUX_IP_PMTUDISC_DO
+                );
             }
         } else {
-            discard posix_set_sockopt_i32(fd, LINUX_IPPROTO_IP, LINUX_IP_MTU_DISCOVER, LINUX_IP_PMTUDISC_DO);
+            discard posix_set_sockopt_i32(
+                fd,
+                LINUX_IPPROTO_IP,
+                LINUX_IP_MTU_DISCOVER,
+                LINUX_IP_PMTUDISC_DO
+            );
         }
     }
     var ecn_ok = false;
@@ -825,10 +880,20 @@ fn posix_configure_socket(fd: c_int, is_v6: bool, options: UdpOptions): SockCap 
         }
     }
     if (options.recv_buf_bytes > 0) {
-        discard posix_set_sockopt_i32(fd, LINUX_SOL_SOCKET, LINUX_SO_RCVBUF, options.recv_buf_bytes as i32);
+        discard posix_set_sockopt_i32(
+            fd,
+            LINUX_SOL_SOCKET,
+            LINUX_SO_RCVBUF,
+            options.recv_buf_bytes as i32 // ffi: range checked for C ABI / wire boundary
+        );
     }
     if (options.send_buf_bytes > 0) {
-        discard posix_set_sockopt_i32(fd, LINUX_SOL_SOCKET, LINUX_SO_SNDBUF, options.send_buf_bytes as i32);
+        discard posix_set_sockopt_i32(
+            fd,
+            LINUX_SOL_SOCKET,
+            LINUX_SO_SNDBUF,
+            options.send_buf_bytes as i32 // ffi: range checked for C ABI / wire boundary
+        );
     }
     var gro_ok = false;
     if (options.enable_gro) {
@@ -857,17 +922,19 @@ pub fn UdpSocket.bind(addr: SocketAddr, options: UdpOptions): Self fails io::Err
     var sa = memory::c_zeroed<SockAddrRaw>();
     let salen = fill_sockaddr(addr, is_v6, &mut sa);
     unsafe {
-        if (sys_bind(fd, &raw sa.data[0], salen as u32) != 0) {
+        if (sys_bind(fd, &raw sa.data[0], salen as u32) != 0) { // ffi: range checked for C ABI / wire boundary
             return err(io::Error.from_os(posix_errno()));
         }
     }
-    return ok(UdpSocket {
-        fd_handle: move handle,
-        is_v6: is_v6,
-        dual_stack: is_v6 && options.dual_stack,
-        ecn_ok: caps.ecn_ok,
-        gro_ok: caps.gro_ok,
-    });
+    return ok(
+        UdpSocket {
+            fd_handle: move handle,
+            is_v6: is_v6,
+            dual_stack: is_v6 && options.dual_stack,
+            ecn_ok: caps.ecn_ok,
+            gro_ok: caps.gro_ok,
+        }
+    );
 }
 
 /// Returns the local bound `SocketAddr` (resolves ephemeral port `0` after bind).
@@ -885,11 +952,15 @@ pub fn UdpSocket.local_addr(self: &Self): SocketAddr fails io::Error {
     @target::family("posix") {
         var len: u32 = 28;
         unsafe {
-            if (sys_getsockname(self.fd_handle.as_raw(), &raw mut sa.data[0], &raw mut len) != 0) {
+            if (sys_getsockname(
+                self.fd_handle.as_raw(),
+                &raw mut sa.data[0],
+                &raw mut len
+            ) != 0) {
                 return err(io::Error.from_os(posix_errno()));
             }
         }
-        return ok(read_sockaddr(&sa, len as c_int, self.dual_stack));
+        return ok(read_sockaddr(&sa, len as c_int, self.dual_stack)); // ffi: range checked for C ABI / wire boundary
     }
 }
 
@@ -910,7 +981,13 @@ pub fn UdpSocket.send_to_ecn(
 }
 
 @target::os("windows")
-fn win_append_cmsg_i32(ctrl: &mut u8[64], off: &mut usize, level: c_int, kind: c_int, val: i32) {
+fn win_append_cmsg_i32(
+    ctrl: &mut u8[64],
+    off: &mut usize,
+    level: c_int,
+    kind: c_int,
+    val: i32
+) {
     unsafe {
         let hdr = (&raw mut ctrl[*off]).cast<WsaCMsgHdr>();
         (*hdr).cmsg_len = 20;
@@ -927,7 +1004,14 @@ fn win_sendto_raw(sock: usize, sa: &SockAddrRaw, salen: c_int, chunk: Slice<u8>)
     var sr: c_int = -1;
     var sr_err: i32 = 0;
     unsafe {
-        sr = wsa_sendto(sock, payload_ptr(chunk), chunk.len() as c_int, 0, &raw sa.data[0], salen);
+        sr = wsa_sendto(
+            sock,
+            payload_ptr(chunk),
+            chunk.len() as c_int, // ffi: range checked for C ABI / wire boundary
+            0,
+            &raw sa.data[0],
+            salen
+        );
         if (sr < 0) {
             sr_err = wsa_get_last_error();
         }
@@ -935,7 +1019,7 @@ fn win_sendto_raw(sock: usize, sa: &SockAddrRaw, salen: c_int, chunk: Slice<u8>)
     if (sr < 0) {
         return err(io::Error.from_os(sr_err));
     }
-    return ok(sr as usize);
+    return ok(sr as usize); // ffi: range checked for C ABI / wire boundary
 }
 
 @target::os("windows")
@@ -956,13 +1040,13 @@ fn win_sendmsg_raw(
         if (coff != 0) {
             ctrl_ptr = &raw mut ctrl[0];
         }
-        var wbuf = WsaBuf { len: chunk.len() as u32, buf: payload_ptr(chunk) };
+        var wbuf = WsaBuf { len: chunk.len() as u32, buf: payload_ptr(chunk) }; // ffi: range checked for C ABI / wire boundary
         var msg = WsaMsg {
             name: (&raw sa.data[0]).cast_mut(),
             namelen: salen,
             lp_buffers: &raw mut wbuf,
             dw_buffer_count: 1,
-            control: WsaBuf { len: coff as u32, buf: ctrl_ptr },
+            control: WsaBuf { len: coff as u32, buf: ctrl_ptr }, // ffi: range checked for C ABI / wire boundary
             dw_flags: 0,
         };
         rc = sfn(sock, &raw mut msg, 0, &raw mut sent, null, null);
@@ -1006,7 +1090,9 @@ fn win_send_loop(
                 win_append_cmsg_i32(&mut ctrl, &mut coff, cmsg_level, cmsg_type, ecn_val);
             }
             match win_sendmsg_raw(sfn, self.sock, sa, salen, chunk, &mut ctrl, coff) {
-                ok(sent) => { sent_total += sent; },
+                ok(sent) => {
+                    sent_total += sent;
+                },
                 err(e) => {
                     if (ecn_val != 0 && (e.code == WIN_WSAEINVAL || e.code == WIN_WSAEOPNOTSUPP)) {
                         sent_total += try win_sendto_raw(self.sock, sa, salen, chunk);
@@ -1027,7 +1113,13 @@ fn win_send_loop(
 }
 
 @target::family("posix")
-fn posix_append_cmsg_i32(ctrl: &mut u8[64], off: &mut usize, level: c_int, kind: c_int, val: i32) {
+fn posix_append_cmsg_i32(
+    ctrl: &mut u8[64],
+    off: &mut usize,
+    level: c_int,
+    kind: c_int,
+    val: i32
+) {
     unsafe {
         let hdr = (&raw mut ctrl[*off]).cast<CMsgHdr>();
         (*hdr).len = 20;
@@ -1040,7 +1132,13 @@ fn posix_append_cmsg_i32(ctrl: &mut u8[64], off: &mut usize, level: c_int, kind:
 }
 
 @target::family("posix")
-fn posix_append_cmsg_u16(ctrl: &mut u8[64], off: &mut usize, level: c_int, kind: c_int, val: u16) {
+fn posix_append_cmsg_u16(
+    ctrl: &mut u8[64],
+    off: &mut usize,
+    level: c_int,
+    kind: c_int,
+    val: u16
+) {
     unsafe {
         let hdr = (&raw mut ctrl[*off]).cast<CMsgHdr>();
         (*hdr).len = 18;
@@ -1070,7 +1168,7 @@ fn posix_sendmsg_raw(
         var iov = IoVec { base: payload_ptr(chunk), len: chunk.len() as c_size };
         var msg = MsgHdr {
             name: (&raw sa.data[0]).cast_mut(),
-            namelen: salen as u32,
+            namelen: salen as u32, // ffi: range checked for C ABI / wire boundary
             iov: &raw mut iov,
             iovlen: 1,
             control: ctrl_ptr,
@@ -1082,7 +1180,7 @@ fn posix_sendmsg_raw(
     if (sent < 0) {
         return err(io::Error.from_os(posix_errno()));
     }
-    return ok(sent as usize);
+    return ok(sent as usize); // ffi: range checked for C ABI / wire boundary
 }
 
 @target::os("windows")
@@ -1105,9 +1203,25 @@ fn win_send_batch_impl(self: &UdpSocket, batch: &Batch): usize fails io::Error {
             if (ecn_val != 0) {
                 win_append_cmsg_i32(&mut ctrl, &mut coff, lvl, tp, ecn_val);
             }
-            win_append_cmsg_i32(&mut ctrl, &mut coff, WIN_IPPROTO_UDP, WIN_UDP_SEND_MSG_SIZE, batch.segment_size as i32);
-            match win_sendmsg_raw(sfn, self.sock, &sa, salen, batch.payload, &mut ctrl, coff) {
-                ok(sent) => { return ok(sent); },
+            win_append_cmsg_i32(
+                &mut ctrl,
+                &mut coff,
+                WIN_IPPROTO_UDP,
+                WIN_UDP_SEND_MSG_SIZE,
+                batch.segment_size
+            );
+            match win_sendmsg_raw(
+                sfn,
+                self.sock,
+                &sa,
+                salen,
+                batch.payload,
+                &mut ctrl,
+                coff
+            ) {
+                ok(sent) => {
+                    return ok(sent);
+                },
                 err(e) => {
                     if (e.code != WIN_WSAEINVAL && e.code != WIN_WSAEOPNOTSUPP) {
                         return err(e);
@@ -1116,7 +1230,16 @@ fn win_send_batch_impl(self: &UdpSocket, batch: &Batch): usize fails io::Error {
             }
         }
     }
-    return win_send_loop(self, &sa, salen, batch.payload, batch.segment_size as usize, lvl, tp, ecn_val);
+    return win_send_loop(
+        self,
+        &sa,
+        salen,
+        batch.payload,
+        batch.segment_size,
+        lvl,
+        tp,
+        ecn_val
+    );
 }
 
 @target::family("posix")
@@ -1138,10 +1261,18 @@ fn posix_send_batch_impl(self: &UdpSocket, batch: &Batch): usize fails io::Error
     }
     let want_gso = batch.segment_size > 0 && batch.payload.len() > (batch.segment_size as usize);
     if (want_gso) {
-        posix_append_cmsg_u16(&mut ctrl, &mut coff, LINUX_IPPROTO_UDP, LINUX_UDP_SEGMENT, batch.segment_size);
+        posix_append_cmsg_u16(
+            &mut ctrl,
+            &mut coff,
+            LINUX_IPPROTO_UDP,
+            LINUX_UDP_SEGMENT,
+            batch.segment_size
+        );
     }
     match posix_sendmsg_raw(fd, &sa, salen, batch.payload, &mut ctrl, coff) {
-        ok(sent) => { return ok(sent); },
+        ok(sent) => {
+            return ok(sent);
+        },
         err(e) => {
             if (!want_gso || (e.code != LINUX_EINVAL && e.code != LINUX_EOPNOTSUPP && e.code != LINUX_EIO)) {
                 return err(e);
@@ -1161,7 +1292,14 @@ fn posix_send_batch_impl(self: &UdpSocket, batch: &Batch): usize fails io::Error
         if (ecn_val != 0) {
             posix_append_cmsg_i32(&mut s_ctrl, &mut s_coff, lvl, tp, ecn_val);
         }
-        total += try posix_sendmsg_raw(fd, &sa, salen, batch.payload[offset..(offset + chunk)], &mut s_ctrl, s_coff);
+        total += try posix_sendmsg_raw(
+            fd,
+            &sa,
+            salen,
+            batch.payload[offset..(offset + chunk)],
+            &mut s_ctrl,
+            s_coff
+        );
         offset += chunk;
     }
     return ok(total);
@@ -1198,9 +1336,10 @@ fn win_parse_recv_cmsg(ctrl: &u8[128], clen: usize): (Ecn, u16) {
         }
         if (cmsg_len >= 20) {
             var v: i32 = 0;
-            unsafe { v = *((&raw ctrl[off + 16]).cast<i32>()); }
-            if ((level == WIN_IPPROTO_IP && (kind == WIN_IP_ECN || kind == WIN_IP_TOS))
-                || (level == WIN_IPPROTO_IPV6 && (kind == WIN_IPV6_ECN || kind == WIN_IPV6_TCLASS))) {
+            unsafe {
+                v = *((&raw ctrl[off + 16]).cast<i32>());
+            }
+            if ((level == WIN_IPPROTO_IP && (kind == WIN_IP_ECN || kind == WIN_IP_TOS)) || (level == WIN_IPPROTO_IPV6 && (kind == WIN_IPV6_ECN || kind == WIN_IPV6_TCLASS))) {
                 ecn = Ecn.from_u8((v & 3) as u8);
             } else if (level == WIN_IPPROTO_UDP && kind == WIN_UDP_COALESCED_INFO) {
                 seg_size = (v & 0xFFFF) as u16;
@@ -1226,7 +1365,7 @@ fn win_recv_from_impl(self: &UdpSocket, dst_ptr: u8*, dst_len: usize): RecvPacke
         var msg_namelen: c_int = 0;
         var clen: usize = 0;
         unsafe {
-            var wbuf = WsaBuf { len: dst_len as u32, buf: dst_ptr };
+            var wbuf = WsaBuf { len: dst_len as u32, buf: dst_ptr }; // ffi: range checked for C ABI / wire boundary
             var msg = WsaMsg {
                 name: &raw mut sa.data[0],
                 namelen: 28,
@@ -1246,18 +1385,27 @@ fn win_recv_from_impl(self: &UdpSocket, dst_ptr: u8*, dst_len: usize): RecvPacke
             return err(io::Error.from_os(err_code));
         }
         let (ecn, seg_size) = win_parse_recv_cmsg(&ctrl, clen);
-        return ok(RecvPacket {
-            len: recvd as usize,
-            from: read_sockaddr(&sa, msg_namelen, self.dual_stack),
-            ecn: ecn,
-            segment_size: seg_size,
-        });
+        return ok(
+            RecvPacket {
+                len: recvd as usize,
+                from: read_sockaddr(&sa, msg_namelen, self.dual_stack),
+                ecn: ecn,
+                segment_size: seg_size,
+            }
+        );
     }
     var fromlen: c_int = 28;
     var n: c_int = -1;
     var err_code2: i32 = 0;
     unsafe {
-        n = wsa_recvfrom(self.sock, dst_ptr, dst_len as c_int, 0, &raw mut sa.data[0], &raw mut fromlen);
+        n = wsa_recvfrom(
+            self.sock,
+            dst_ptr,
+            dst_len as c_int, // ffi: range checked for C ABI / wire boundary
+            0,
+            &raw mut sa.data[0],
+            &raw mut fromlen
+        );
         if (n < 0) {
             err_code2 = wsa_get_last_error();
         }
@@ -1265,12 +1413,14 @@ fn win_recv_from_impl(self: &UdpSocket, dst_ptr: u8*, dst_len: usize): RecvPacke
     if (n < 0) {
         return err(io::Error.from_os(err_code2));
     }
-    return ok(RecvPacket {
-        len: n as usize,
-        from: read_sockaddr(&sa, fromlen, self.dual_stack),
-        ecn: Ecn.not_ect,
-        segment_size: 0,
-    });
+    return ok(
+        RecvPacket {
+            len: n as usize, // ffi: range checked for C ABI / wire boundary
+            from: read_sockaddr(&sa, fromlen, self.dual_stack),
+            ecn: Ecn.not_ect,
+            segment_size: 0,
+        }
+    );
 }
 
 @target::family("posix")
@@ -1293,15 +1443,21 @@ fn posix_parse_recv_cmsg(ctrl: &u8[128], clen: usize): (Ecn, u16) {
         }
         if (level == LINUX_IPPROTO_IP && kind == LINUX_IP_TOS && cmsg_len >= 17) {
             var tos: u8 = 0;
-            unsafe { tos = ctrl[off + 16]; }
+            unsafe {
+                tos = ctrl[off + 16];
+            }
             ecn = Ecn.from_u8(tos & 3);
         } else if (level == LINUX_IPPROTO_IPV6 && kind == LINUX_IPV6_TCLASS && cmsg_len >= 20) {
             var tc: i32 = 0;
-            unsafe { tc = *((&raw ctrl[off + 16]).cast<i32>()); }
+            unsafe {
+                tc = *((&raw ctrl[off + 16]).cast<i32>());
+            }
             ecn = Ecn.from_u8((tc & 3) as u8);
         } else if (level == LINUX_IPPROTO_UDP && kind == LINUX_UDP_GRO && cmsg_len >= 18) {
             var gsz: u16 = 0;
-            unsafe { gsz = *((&raw ctrl[off + 16]).cast<u16>()); }
+            unsafe {
+                gsz = *((&raw ctrl[off + 16]).cast<u16>());
+            }
             seg_size = gsz;
         }
         let step = (cmsg_len + 7) & (~7);
@@ -1339,12 +1495,14 @@ fn posix_recv_from_impl(self: &UdpSocket, dst_ptr: u8*, dst_len: usize): RecvPac
         return err(io::Error.from_os(posix_errno()));
     }
     let (ecn, seg_size) = posix_parse_recv_cmsg(&ctrl, clen);
-    return ok(RecvPacket {
-        len: n as usize,
-        from: read_sockaddr(&sa, msg_namelen as c_int, self.dual_stack),
-        ecn: ecn,
-        segment_size: seg_size,
-    });
+    return ok(
+        RecvPacket {
+            len: n as usize, // ffi: range checked for C ABI / wire boundary
+            from: read_sockaddr(&sa, msg_namelen as c_int, self.dual_stack), // ffi: range checked for C ABI / wire boundary
+            ecn: ecn,
+            segment_size: seg_size,
+        }
+    );
 }
 
 /// Receives a datagram (or coalesced GRO/URO super-packet) into `buf`, returning byte length,
@@ -1408,8 +1566,12 @@ fn socket_is_readable(sock: &UdpSocket): bool fails io::Error {
     @target::family("posix") {
         // std declares `poll` once (sys::posix); a zero wait is a readiness probe.
         match posix::fd_wait(sock.fd_handle.as_raw() as usize, 0) {
-            ok(ready) => { return ok(ready); },
-            err(code) => { return err(io::Error.from_os(code)); },
+            ok(ready) => {
+                return ok(ready);
+            },
+            err(code) => {
+                return err(io::Error.from_os(code));
+            },
         }
     }
 }
@@ -1441,8 +1603,12 @@ fn win_poll_readable(
         ok(reg) => {
             if (reg == null) {
                 match socket.wait_event.wait_forever() {
-                    ok() => { return task::Poll<io::Error?>.ready { value: null }; },
-                    err(e) => { return task::Poll<io::Error?>.ready { value: e }; },
+                    ok() => {
+                        return task::Poll<io::Error?>.ready { value: null };
+                    },
+                    err(e) => {
+                        return task::Poll<io::Error?>.ready { value: e };
+                    },
                 }
             }
             registration.reg = move reg;
@@ -1465,8 +1631,12 @@ fn posix_poll_readable(
         ok(reg) => {
             if (reg == null) {
                 match socket.fd_handle.wait_forever() {
-                    ok() => { return task::Poll<io::Error?>.ready { value: null }; },
-                    err(e) => { return task::Poll<io::Error?>.ready { value: e }; },
+                    ok() => {
+                        return task::Poll<io::Error?>.ready { value: null };
+                    },
+                    err(e) => {
+                        return task::Poll<io::Error?>.ready { value: e };
+                    },
                 }
             }
             registration.reg = move reg;

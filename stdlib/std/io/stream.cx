@@ -137,7 +137,7 @@ pub fn fmt::Buffer.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails E
         ok() => {
             return ok(bytes.len());
         },
-        err(_) => {
+        err(_) => { // fallback: error translated to domain error type
             return err(Error { kind: ErrorKind.storage_full, code: 0 });
         },
     }

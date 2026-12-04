@@ -6,7 +6,7 @@ module std::sql::pool;
 
 import std::collection::ArrayList;
 import std::memory::core as memory;
-import std::meta;
+
 import std::sql::conn::Connection;
 import std::sql::conn::SqlExecutor;
 import std::sql::error::SqlError;

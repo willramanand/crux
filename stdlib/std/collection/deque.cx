@@ -11,7 +11,7 @@ import std::iter;
 import std::memory;
 import std::memory::Layout;
 import std::memory::AllocError;
-import std::memory::Allocator;
+
 import std::memory::AllocRef;
 import std::ops;
 import std::slice;
@@ -190,7 +190,7 @@ pub fn Deque.try_reserve(self: &mut Self, additional: usize) fails AllocError {
                     self.alloc.free(memory::transmute<BytePtr>(self.ptr), old_lay);
                 }
             },
-            err(e) => {},
+            err(_e) => {}, // fallback: error translated to domain error type
         }
     }
     self.ptr = new_ptr;
@@ -203,7 +203,7 @@ pub fn Deque.try_reserve(self: &mut Self, additional: usize) fails AllocError {
 pub fn Deque.reserve(self: &mut Self, additional: usize) {
     let grown = match self.try_reserve(additional) {
         ok() => true,
-        err(e) => false,
+        err(_e) => false, // fallback: error translated to domain error type
     };
     assert(grown, "Deque: allocation failed");
 }
@@ -389,7 +389,7 @@ pub fn Deque.truncate(self: &mut Self, n: usize) {
     var i = n;
     while (i < orig) {
         unsafe {
-            let gone = self.ptr.add(self.phys(i)).read();
+            let _gone = self.ptr.add(self.phys(i)).read();
         }
         i += 1;
     }
@@ -426,7 +426,7 @@ pub fn Deque.retain<F: Fn(&T): bool>(self: &mut Self, keep: F) {
             write += 1;
         } else {
             unsafe {
-                let gone = self.ptr.add(src).read();
+                let _gone = self.ptr.add(src).read();
             }
         }
         read += 1;
@@ -604,7 +604,7 @@ pub fn Deque.shrink_to_fit(self: &mut Self) {
     }
     match self.shrink_block() {
         ok() => {},
-        err(e) => {},
+        err(_e) => {}, // fallback: error translated to domain error type
     }
 }
 
@@ -639,7 +639,7 @@ fn Deque.shrink_block(self: &mut Self) fails AllocError {
                 self.alloc.free(memory::transmute<BytePtr>(self.ptr), old_lay);
             }
         },
-        err(e) => {},
+        err(_e) => {}, // fallback: error translated to domain error type
     }
     self.ptr = new_ptr;
     self.head = 0;
@@ -757,7 +757,7 @@ drop fn Deque(self: &mut Self) {
     var i: usize = 0;
     while (i < self.count) {
         unsafe {
-            let gone = self.ptr.add(self.phys(i)).read();
+            let _gone = self.ptr.add(self.phys(i)).read();
         }
         i += 1;
     }
@@ -770,6 +770,6 @@ drop fn Deque(self: &mut Self) {
                 self.alloc.free(memory::transmute<BytePtr>(self.ptr), lay);
             }
         },
-        err(e) => {},
+        err(_e) => {}, // fallback: error translated to domain error type
     }
 }

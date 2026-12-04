@@ -60,17 +60,28 @@ fn release<T>(block: Block<T>*) {
     // (`transmute<u8*>`) yet, hence the aliases (hardening-debt row).
     unsafe {
         let bytes = memory::transmute<BytePtr>(block);
-        memory::free(bytes, memory::size_of<Block<T>>(), memory::align_of<Block<T>>());
+        memory::free(
+            bytes,
+            memory::size_of<Block<T>>(),
+            memory::align_of<Block<T>>()
+        );
     }
 }
 
 /// Moves `value` into a new block with strong 1.
 pub fn Shared.new(value: T): Self {
-    let found = memory::alloc(memory::size_of<Block<T>>(), memory::align_of<Block<T>>());
+    let found = memory::alloc(
+        memory::size_of<Block<T>>(),
+        memory::align_of<Block<T>>()
+    );
     assert(found != null, "allocation failed");
     unsafe {
-        let block = memory::transmute<BlockPtr<T>>(found ?? memory::without_provenance<u8>(0));
-        block.write(Block<T> { strong: Cell.new(1), weak: Cell.new(1), value: move value });
+        let block = memory::transmute<BlockPtr<T>>(
+            found ?? memory::without_provenance<u8>(0)
+        );
+        block.write(
+            Block<T> { strong: Cell.new(1), weak: Cell.new(1), value: move value }
+        );
         return Shared<T> { block: block };
     }
 }
