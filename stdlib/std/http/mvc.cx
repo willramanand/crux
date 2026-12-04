@@ -1,0 +1,849 @@
+/// ASP.NET-inspired MVC controller layer for `std::http` (Design A): compile-time attribute
+/// metadata (`@Controller`, `@Route`, `@RequireRole`, `@RequirePermission`, `@AuditEvent`,
+/// `@Path`, `@Query`, `@Header`, `@Body`), pre-listen binding checks, fixed 5-stage pipeline,
+/// `IntoResponse`, and `IntoHttpError`.
+///
+/// Layer: os.
+module std::http::mvc;
+
+import std::collection::ArrayList;
+import std::fmt;
+import std::http::message;
+import std::http::message::Request;
+import std::http::message::Response;
+import std::http::router::App;
+import std::http::router::ConfigError;
+import std::http::router::ConfigErrorKind;
+import std::http::router::PipelineOutcome;
+import std::http::router::RequestContext;
+import std::http::router::RouteMeta;
+import std::http::router::RouteTemplate;
+import std::http::types::Method;
+import std::http::types::eq_sv;
+import std::json::error::Options as JsonOptions;
+import std::json::typed::Decode;
+import std::json::typed::Encode;
+import std::json::typed::decode_bytes;
+import std::meta;
+import std::string;
+import std::string::String;
+import std::string::StringView;
+import std::sync::AtomicShared;
+import std::validate as val_mod;
+import std::validate::Validate;
+import std::validate::ValidationErrors;
+import std::validate::validate;
+import std::validate::validate_fields;
+
+// --- Annotations ---
+
+/// Marks a struct as an HTTP controller with a shared route `prefix`.
+@meta::annotation("struct")
+pub ref struct Controller {
+    /// Route prefix prepended to each endpoint's `@Route` path (for example `"/worlds/{world_id}/players"`).
+    pub prefix: StringView;
+}
+
+/// Requires every endpoint mounted from the annotated controller to verify `role` at Stage 1 (`PreAuth`).
+@meta::annotation("struct")
+pub ref struct RequireRole {
+    /// Role inherited by all endpoints on this controller.
+    pub role: StringView;
+}
+
+/// Requires every endpoint mounted from the annotated controller to explicitly declare `@RequirePermission`.
+@meta::annotation("struct")
+pub struct RequireEndpointPermission {}
+
+/// Declares an endpoint HTTP `method` (`"GET"`, `"POST"`, ...) and sub-`path` relative to `@Controller.prefix`.
+@meta::annotation("fn")
+pub ref struct Route {
+    /// HTTP method token (uppercase, e.g. `"GET"`, `"POST"`).
+    pub method: StringView;
+    /// Endpoint sub-path (e.g. `"/"` or `"/{player_id}"`).
+    pub path: StringView;
+}
+
+/// Requires caller principal permission `perm` at Stage 1 (`PreAuth`) before reading any request body.
+@meta::annotation("fn")
+pub ref struct RequirePermission {
+    /// Required permission name.
+    pub perm: StringView;
+}
+
+/// Attaches a structured audit event name observed by Stage 5 after-hooks regardless of request outcome.
+@meta::annotation("fn")
+pub ref struct AuditEvent {
+    /// Audit event identifier (e.g. `"player.promoted"`).
+    pub name: StringView;
+}
+
+/// Binds an input struct field from the URL route parameter matching the field's name.
+@meta::annotation("field")
+pub struct Path {}
+
+/// Binds an input struct field from an explicitly named URL route parameter `{name}`.
+@meta::annotation("field")
+pub ref struct PathAs {
+    /// Explicit route parameter name.
+    pub name: StringView;
+}
+
+/// Binds an input struct field from a query string parameter matching the field's name.
+@meta::annotation("field")
+pub struct Query {}
+
+/// Binds an input struct field from an explicitly named query string parameter `name`.
+@meta::annotation("field")
+pub ref struct QueryAs {
+    /// Explicit query parameter key.
+    pub name: StringView;
+}
+
+/// Binds an input struct field (`String` or `String?`) from an HTTP request header `name` (case-insensitive).
+@meta::annotation("field")
+pub ref struct Header {
+    /// HTTP header name.
+    pub name: StringView;
+}
+
+/// Marks an input struct field as an explicit request body placeholder (at most one permitted per input struct).
+@meta::annotation("field")
+pub struct Body {}
+
+// --- Input, Response & Error Abstractions ---
+
+/// Provides initial/default field values for an MVC endpoint input struct before request binding.
+pub interface Bindable {
+    /// Returns the baseline `Input` value whose defaults apply when optional `@Query` params are absent.
+    fn default_input(): Self;
+}
+
+/// Empty input struct for endpoints that take no bound path, query, or header parameters.
+pub struct EmptyInput impl Bindable {}
+
+/// Returns an `EmptyInput` value.
+pub fn EmptyInput.default_input(): Self {
+    return EmptyInput {};
+}
+
+/// Converts a controller method return value into an HTTP `Response`.
+pub interface IntoResponse {
+    /// Converts `self` into an HTTP `Response`.
+    fn into_response(self: Self): Response;
+}
+
+message::Response impl IntoResponse;
+
+/// Returns `self` unchanged.
+pub fn message::Response.into_response(self: Self): Response {
+    return move self;
+}
+
+/// `204 No Content` response marker type.
+pub struct NoContent impl IntoResponse {}
+
+/// Converts `NoContent` into an empty `204 No Content` response.
+pub fn NoContent.into_response(self: Self): Response {
+    discard self;
+    return Response.no_content();
+}
+
+/// JSON response wrapper with explicit HTTP status code (defaults to `200 OK` via `Json.ok`).
+pub struct Json<T: Encode> impl IntoResponse {
+    /// HTTP status code (`200`, `201`, ...).
+    pub status: u16;
+    /// Payload value serialized with `std::json::typed::encode`.
+    pub value: T;
+}
+
+/// Creates a `200 OK` JSON response wrapper.
+pub fn Json.ok(value: T): Self {
+    return Json<T> { status: 200, value: move value };
+}
+
+/// Creates a JSON response wrapper with an explicit `status` code.
+pub fn Json.with_status(status: u16, value: T): Self {
+    return Json<T> { status: status, value: move value };
+}
+
+/// Serializes `self.value` as an `application/json` response.
+pub fn Json.into_response(self: Self): Response {
+    return Response.json<T>(self.status, &self.value);
+}
+
+/// `201 Created` JSON response wrapper setting the `Location` header.
+pub struct Created<T: Encode> impl IntoResponse {
+    /// Safe relative or absolute resource URI for the `Location` header.
+    pub location: String;
+    /// Newly created representation serialized as JSON.
+    pub value: T;
+}
+
+/// Creates a `201 Created` JSON response with `location`.
+pub fn Created.new(location: StringView, value: T): Self {
+    return Created<T> { location: String.from(location), value: move value };
+}
+
+/// Serializes `self.value` as a `201 Created` `application/json` response with `Location`.
+pub fn Created.into_response(self: Self): Response {
+    return Response.created_json<T>(self.location.view(), &self.value);
+}
+
+/// Structured RFC 7807 HTTP problem error value returned from domain or service layers.
+pub struct HttpProblem impl fmt::Describe, IntoHttpError {
+    /// HTTP error status code (for example `404`, `409`, `422`, `500`).
+    pub status: u16;
+    /// Short human-readable summary.
+    pub title: String;
+    /// Contextual explanation (redacted for `5xx` via `internal_redacted`).
+    pub detail: String;
+    raw_problem_json: String?;
+}
+
+/// Constructs an `HttpProblem` with `(status, title)` and empty detail.
+pub fn HttpProblem.of(status: u16, title: StringView): Self {
+    return HttpProblem {
+        status: status,
+        title: String.from(title),
+        detail: String.new(),
+        raw_problem_json: null,
+    };
+}
+
+/// Constructs an `HttpProblem` with `(status, title, detail)`.
+pub fn HttpProblem.with_detail(status: u16, title: StringView, detail: StringView): Self {
+    return HttpProblem {
+        status: status,
+        title: String.from(title),
+        detail: String.from(detail),
+        raw_problem_json: null,
+    };
+}
+
+/// Constructs a redacted `500 Internal Server Error` problem avoiding internal detail leakage.
+pub fn HttpProblem.internal_redacted(): Self {
+    return HttpProblem.with_detail(
+        500,
+        "Internal Server Error",
+        "An unexpected internal error occurred"
+    );
+}
+
+/// Converts `self` into an `application/problem+json` HTTP response.
+pub fn HttpProblem.to_response(self: &Self): Response {
+    if let raw = &self.raw_problem_json {
+        return Response.problem_json(self.status, String.from((*raw).view()));
+    }
+    return Response.problem(self.status, self.title.view(), self.detail.view());
+}
+
+/// Human-readable description for `fmt::Describe`.
+pub fn HttpProblem.description(self: &Self): StringView {
+    if (!self.detail.is_empty()) {
+        return self.detail.view();
+    }
+    return self.title.view();
+}
+
+/// Identity conversion for `IntoHttpError`.
+pub fn HttpProblem.into_http_problem(self: Self): HttpProblem {
+    return move self;
+}
+
+/// Trait implemented by domain/application error types convertible into RFC 7807 `HttpProblem`.
+pub interface IntoHttpError {
+    /// Converts `self` into an `HttpProblem` for HTTP serialization.
+    fn into_http_problem(self: Self): HttpProblem;
+}
+
+val_mod::ValidationErrors impl IntoHttpError;
+
+/// Converts standalone `ValidationErrors` into an RFC 7807 `400 Bad Request` problem response.
+pub fn val_mod::ValidationErrors.into_http_problem(self: Self): HttpProblem {
+    let payload = self.to_problem_json();
+    return HttpProblem {
+        status: 400,
+        title: String.from("Validation failed"),
+        detail: String.from("One or more input fields failed validation"),
+        raw_problem_json: move payload,
+    };
+}
+
+/// Converts `Result<T, E>` from a handler or service into a concrete `Response`.
+pub fn result_to_response<T: IntoResponse, E: IntoHttpError>(res: Result<T, E>): Response {
+    return match move res {
+        ok(v) => (move v).into_response(),
+        err(e) => {
+            let prob = (move e).into_http_problem();
+            return prob.to_response();
+        },
+    };
+}
+
+// --- Endpoint Registration Descriptor ---
+
+/// Metadata descriptor extracted from controller method annotations using `meta::annotation<...>(Ctrl.fn)`.
+pub struct EndpointSpec {
+    /// Parsed HTTP method declared by `@mvc::Route`.
+    pub method: Method;
+    /// Endpoint sub-path declared by `@mvc::Route`.
+    pub path: String;
+    /// Pipeline metadata (`required_role`, `required_perm`, `audit_event`, policies, after-hooks).
+    pub meta: RouteMeta;
+}
+
+/// Extracts `@mvc::Route` metadata into an `EndpointSpec`.
+///
+/// @fails Returns `ConfigError` if `route` is `null` or specifies an invalid HTTP method.
+pub fn EndpointSpec.of(route: Route?): Self fails ConfigError {
+    if let r = route {
+        let m = Method.parse(r.method);
+        if (m == Method.other && !eq_sv(r.method, "OTHER")) {
+            return err(
+                ConfigError.of(.invalid_route, r.path, "invalid HTTP method in @mvc::Route")
+            );
+        }
+        return ok(
+            EndpointSpec {
+                method: m,
+                path: String.from(r.path),
+                meta: RouteMeta.new(),
+            }
+        );
+    }
+    return err(
+        ConfigError.of(.invalid_route, "", "endpoint is missing @mvc::Route annotation")
+    );
+}
+
+/// Attaches `@mvc::RequirePermission` extracted via `meta::annotation<mvc::RequirePermission>(Ctrl.fn)`.
+pub fn EndpointSpec.with_permission(self: Self, perm: RequirePermission?): Self {
+    var next = move self;
+    if let p = perm {
+        next.meta.required_perm = String.from(p.perm);
+    }
+    return move next;
+}
+
+/// Attaches `@mvc::AuditEvent` extracted via `meta::annotation<mvc::AuditEvent>(Ctrl.fn)`.
+pub fn EndpointSpec.with_audit(self: Self, audit: AuditEvent?): Self {
+    var next = move self;
+    if let a = audit {
+        next.meta.audit_event = String.from(a.name);
+    }
+    return move next;
+}
+
+/// Attaches an additional Stage 1 `PreAuth` policy hook to this endpoint.
+pub fn EndpointSpec.with_policy<F: Fn(&mut RequestContext): Response? + Share + Transfer>(
+    self: Self,
+    policy: F
+): Self {
+    var next = move self;
+    next.meta.add_policy(move policy);
+    return move next;
+}
+
+/// Attaches a route-specific Stage 5 after-hook to this endpoint.
+pub fn EndpointSpec.with_after_hook<F: Fn(&RequestContext, &PipelineOutcome, &Response): void + Share + Transfer>(
+    self: Self,
+    hook: F
+): Self {
+    var next = move self;
+    next.meta.add_after_hook(move hook);
+    return move next;
+}
+
+// --- Compile-Time Schema Validation & Runtime Binding ---
+
+fn list_contains_sv(items: &ArrayList<String>, needle: StringView): bool {
+    var i: usize = 0;
+    while (i < items.len()) {
+        if (eq_sv(items[i].view(), needle)) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Validates at mount time that `Input` field bindings (`@Path`, `@PathAs`, `@Body`) match `template`.
+///
+/// Catches path typos such as `{player_id}` vs `playerId` (`unknown_path_param` /
+/// `missing_path_binding`) and multiple `@Body` binders before the server starts listening.
+///
+/// @fails Returns `ConfigError` when `Input` mismatches `template`.
+pub fn validate_input_bindings<Input: meta::Record>(
+    template: &RouteTemplate,
+    route_str: StringView
+) fails ConfigError {
+    var body_count: usize = 0;
+    var bound_paths = ArrayList<String>.new();
+    var unknown_name = String.new();
+    var has_unknown = false;
+
+    const for <F>(f in meta::fields<Input>()) {
+        if (f.has<Body>()) {
+            body_count += 1;
+        }
+        if (f.has<Path>()) {
+            let pname = f.name();
+            if (!template.has_param(pname)) {
+                if (!has_unknown) {
+                    has_unknown = true;
+                    unknown_name = String.from(pname);
+                }
+            } else if (!list_contains_sv(&bound_paths, pname)) {
+                bound_paths.push(String.from(pname));
+            }
+        }
+        if let pa = f.annotation<PathAs>() {
+            let pname = pa.name;
+            if (!template.has_param(pname)) {
+                if (!has_unknown) {
+                    has_unknown = true;
+                    unknown_name = String.from(pname);
+                }
+            } else if (!list_contains_sv(&bound_paths, pname)) {
+                bound_paths.push(String.from(pname));
+            }
+        }
+    }
+
+    if (body_count > 1) {
+        return err(
+            ConfigError.of(
+                .multiple_body_binders,
+                route_str,
+                "input struct cannot declare multiple @mvc::Body fields"
+            )
+        );
+    }
+    if (has_unknown) {
+        return err(ConfigError.of(.unknown_path_param, route_str, unknown_name.view()));
+    }
+    let expected = template.param_names();
+    var i: usize = 0;
+    while (i < expected.len()) {
+        if (!list_contains_sv(&bound_paths, expected[i].view())) {
+            return err(
+                ConfigError.of(.missing_path_binding, route_str, expected[i].view())
+            );
+        }
+        i += 1;
+    }
+    return ok();
+}
+
+fn parse_bool_str(sv: StringView): bool? {
+    if (eq_sv(sv, "true") || eq_sv(sv, "1") || eq_sv(sv, "TRUE")) {
+        return true;
+    }
+    if (eq_sv(sv, "false") || eq_sv(sv, "0") || eq_sv(sv, "FALSE")) {
+        return false;
+    }
+    return null;
+}
+
+fn bad_binding_response(source_kind: StringView, field_name: StringView, msg: StringView): Response {
+    var detail = String.from(source_kind);
+    detail.push_str(" parameter '");
+    detail.push_str(field_name);
+    detail.push_str("' ");
+    detail.push_str(msg);
+    return Response.problem(400, "Invalid request parameter", detail.view());
+}
+
+fn set_i64(dst: &mut i64, src_kind: StringView, wire: StringView, text: StringView): Response? {
+    match text.parse<i64>() {
+        ok(v) => {
+            *dst = v;
+            return null;
+        },
+        err(_) => {
+            return bad_binding_response(src_kind, wire, "must be a valid 64-bit integer");
+        },
+    }
+}
+
+fn set_opt_i64(
+    dst: &mut (i64?),
+    src_kind: StringView,
+    wire: StringView,
+    text: StringView
+): Response? {
+    match text.parse<i64>() {
+        ok(v) => {
+            *dst = v;
+            return null;
+        },
+        err(_) => {
+            return bad_binding_response(src_kind, wire, "must be a valid 64-bit integer");
+        },
+    }
+}
+
+fn set_i32(dst: &mut i32, src_kind: StringView, wire: StringView, text: StringView): Response? {
+    match text.parse<i32>() {
+        ok(v) => {
+            *dst = v;
+            return null;
+        },
+        err(_) => {
+            return bad_binding_response(src_kind, wire, "must be a valid 32-bit integer");
+        },
+    }
+}
+
+fn set_opt_i32(
+    dst: &mut (i32?),
+    src_kind: StringView,
+    wire: StringView,
+    text: StringView
+): Response? {
+    match text.parse<i32>() {
+        ok(v) => {
+            *dst = v;
+            return null;
+        },
+        err(_) => {
+            return bad_binding_response(src_kind, wire, "must be a valid 32-bit integer");
+        },
+    }
+}
+
+fn set_u64(dst: &mut u64, src_kind: StringView, wire: StringView, text: StringView): Response? {
+    match text.parse<u64>() {
+        ok(v) => {
+            *dst = v;
+            return null;
+        },
+        err(_) => {
+            return bad_binding_response(
+                src_kind,
+                wire,
+                "must be a valid unsigned 64-bit integer"
+            );
+        },
+    }
+}
+
+fn set_u32(dst: &mut u32, src_kind: StringView, wire: StringView, text: StringView): Response? {
+    match text.parse<u32>() {
+        ok(v) => {
+            *dst = v;
+            return null;
+        },
+        err(_) => {
+            return bad_binding_response(
+                src_kind,
+                wire,
+                "must be a valid unsigned 32-bit integer"
+            );
+        },
+    }
+}
+
+fn set_bool(dst: &mut bool, src_kind: StringView, wire: StringView, text: StringView): Response? {
+    if let b = parse_bool_str(text) {
+        *dst = b;
+        return null;
+    }
+    return bad_binding_response(src_kind, wire, "must be 'true' or 'false'");
+}
+
+fn set_opt_bool(
+    dst: &mut (bool?),
+    src_kind: StringView,
+    wire: StringView,
+    text: StringView
+): Response? {
+    if let b = parse_bool_str(text) {
+        *dst = b;
+        return null;
+    }
+    return bad_binding_response(src_kind, wire, "must be 'true' or 'false'");
+}
+
+/// Binds `@Path`, `@PathAs`, `@Query`, `@QueryAs`, and `@Header` fields of `Input` from `ctx.req`,
+/// preserving defaults from `Input.default_input()` for absent optional `@Query` params and
+/// validating `@validate::*` constraints on non-body fields.
+///
+/// @fails Returns a `400 Bad Request` `Response` if a required parameter is missing or malformed.
+pub fn bind_input<Input: meta::Record + Bindable>(ctx: &RequestContext): Input fails Response {
+    var input = Input.default_input();
+    var failure: Response? = null;
+
+    const for <F>(f in meta::fields<Input>()) {
+        if (failure == null) {
+            var src_kind: StringView = "";
+            var wire: StringView = "";
+            var raw_opt: StringView? = null;
+            var handled = false;
+
+            if (f.has<Path>()) {
+                src_kind = "path";
+                wire = f.name();
+                raw_opt = ctx.req.path_param(wire);
+                if (raw_opt == null) {
+                    failure = bad_binding_response(src_kind, wire, "is missing");
+                    handled = true;
+                }
+            } else if let pa = f.annotation<PathAs>() {
+                src_kind = "path";
+                wire = pa.name;
+                raw_opt = ctx.req.path_param(wire);
+                if (raw_opt == null) {
+                    failure = bad_binding_response(src_kind, wire, "is missing");
+                    handled = true;
+                }
+            } else if (f.has<Query>()) {
+                src_kind = "query";
+                wire = f.name();
+                if let list_ptr = f.get_mut_if<ArrayList<String>>(&mut input) {
+                    *list_ptr = ctx.req.query_params_all(wire);
+                    handled = true;
+                } else {
+                    raw_opt = ctx.req.query_param(wire);
+                    if (raw_opt == null) {
+                        handled = true;
+                    }
+                }
+            } else if let qa = f.annotation<QueryAs>() {
+                src_kind = "query";
+                wire = qa.name;
+                if let list_ptr = f.get_mut_if<ArrayList<String>>(&mut input) {
+                    *list_ptr = ctx.req.query_params_all(wire);
+                    handled = true;
+                } else {
+                    raw_opt = ctx.req.query_param(wire);
+                    if (raw_opt == null) {
+                        handled = true;
+                    }
+                }
+            } else if let ha = f.annotation<Header>() {
+                src_kind = "header";
+                wire = ha.name;
+                raw_opt = ctx.req.header(wire);
+                if (raw_opt == null) {
+                    if (f.is<String>()) {
+                        failure = bad_binding_response(src_kind, wire, "is required");
+                    }
+                    handled = true;
+                }
+            } else {
+                handled = true;
+            }
+
+            if (!handled) {
+                if let text = raw_opt {
+                    if let p = f.get_mut_if<i64>(&mut input) {
+                        failure = set_i64(p, src_kind, wire, text);
+                    } else if let p = f.get_mut_if<i64?>(&mut input) {
+                        failure = set_opt_i64(p, src_kind, wire, text);
+                    } else if let p = f.get_mut_if<i32>(&mut input) {
+                        failure = set_i32(p, src_kind, wire, text);
+                    } else if let p = f.get_mut_if<i32?>(&mut input) {
+                        failure = set_opt_i32(p, src_kind, wire, text);
+                    } else if let p = f.get_mut_if<u64>(&mut input) {
+                        failure = set_u64(p, src_kind, wire, text);
+                    } else if let p = f.get_mut_if<u32>(&mut input) {
+                        failure = set_u32(p, src_kind, wire, text);
+                    } else if let p = f.get_mut_if<bool>(&mut input) {
+                        failure = set_bool(p, src_kind, wire, text);
+                    } else if let p = f.get_mut_if<bool?>(&mut input) {
+                        failure = set_opt_bool(p, src_kind, wire, text);
+                    } else if let p = f.get_mut_if<String>(&mut input) {
+                        *p = String.from(text);
+                    } else if let p = f.get_mut_if<String?>(&mut input) {
+                        *p = String.from(text);
+                    }
+                }
+            }
+        }
+    }
+
+    if let fail_resp = move failure {
+        return err(move fail_resp);
+    }
+    let errs = validate_fields<Input>(&input);
+    if (!errs.is_empty()) {
+        return err(Response.problem_json(400, errs.to_problem_json()));
+    }
+    return ok(move input);
+}
+
+fn prepare_controller_route<C: meta::Record, Input: meta::Record>(
+    sub_path: StringView,
+    meta_out: &mut RouteMeta
+): RouteTemplate fails ConfigError {
+    let prefix = if let c_ann = meta::of<C>().annotation<Controller>() {
+        c_ann.prefix
+    } else {
+        return err(
+            ConfigError.of(
+                .invalid_route,
+                sub_path,
+                "controller struct missing @mvc::Controller"
+            )
+        );
+    };
+    if let role_ann = meta::of<C>().annotation<RequireRole>() {
+        if (meta_out.required_role.is_empty()) {
+            meta_out.required_role = String.from(role_ann.role);
+        }
+    }
+    if (meta::of<C>().has<RequireEndpointPermission>() && meta_out.required_perm.is_empty()) {
+        let candidate = RouteTemplate.join(prefix, sub_path);
+        return err(
+            ConfigError.of(
+                .missing_endpoint_permission,
+                candidate.view(),
+                "controller has @RequireEndpointPermission but endpoint lacks @RequirePermission"
+            )
+        );
+    }
+    let full = RouteTemplate.join(prefix, sub_path);
+    let tmpl = try RouteTemplate.parse(full.view());
+    try validate_input_bindings<Input>(&tmpl, tmpl.pattern());
+    return ok(move tmpl);
+}
+
+/// Mounts an MVC endpoint without a JSON body using the fixed 5-stage pipeline:
+/// `PreAuth -> Bind (Input) -> Handler -> AfterHook`.
+///
+/// @fails Returns `ConfigError` on missing `@Controller`, `@RequireEndpointPermission` violation,
+/// duplicate route, or `@Path` mismatch with the URL template.
+pub fn mount_controller<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, R: IntoResponse, F: Fn(
+    &C,
+    &mut RequestContext,
+    Input
+): R + Share + Transfer>(
+    app: &mut App,
+    ctrl: &AtomicShared<C>,
+    spec: EndpointSpec,
+    handler: F
+) fails ConfigError {
+    let method = spec.method;
+    let sub_path = String.from(spec.path.view());
+    var route_meta = move spec.meta;
+    let tmpl = try prepare_controller_route<C, Input>(sub_path.view(), &mut route_meta);
+    let shared_ctrl = ctrl.clone();
+
+    let wrapped = fn [move shared_ctrl, move handler](ctx: &mut RequestContext): Response {
+        ctx.last_stage = .bind;
+        var input = match bind_input<Input>(&*ctx) {
+            ok(v) => move v,
+            err(r) => {
+                return move r;
+            },
+        };
+        ctx.last_stage = .handler;
+        ctx.handler_ran = true;
+        let result = handler(shared_ctrl.get(), ctx, move input);
+        return (move result).into_response();
+    };
+
+    return app.route_with_meta(method, tmpl.pattern(), move route_meta, move wrapped);
+}
+
+fn decode_and_validate_json<B: meta::Record + Decode + Validate>(ctx: &mut RequestContext): B fails Response {
+    if (!ctx.req.is_json_content_type()) {
+        return err(
+            Response.problem(
+                415,
+                "Unsupported Media Type",
+                "Request Content-Type must be application/json"
+            )
+        );
+    }
+    var decoded: B? = null;
+    var failure: Response? = null;
+    {
+        match ctx.read_body() {
+            ok(raw_bytes) => {
+                let opts = JsonOptions.new();
+                match decode_bytes<B>(raw_bytes, &opts) {
+                    ok(v) => {
+                        decoded = move v;
+                    },
+                    err(je) => {
+                        failure = Response.problem(
+                            400,
+                            "Invalid JSON request body",
+                            je.description()
+                        );
+                    },
+                }
+            },
+            err(he) => {
+                failure = match he.kind {
+                    .body_too_large => Response.problem(
+                        413,
+                        "Payload Too Large",
+                        he.description()
+                    ),
+                    _ => Response.problem(400, "Bad Request", he.description()),
+                };
+            },
+        }
+    }
+    if let fail_resp = move failure {
+        return err(move fail_resp);
+    }
+    if let body = move decoded {
+        ctx.last_stage = .validate;
+        let errs = validate<B>(&body);
+        if (!errs.is_empty()) {
+            return err(Response.problem_json(400, errs.to_problem_json()));
+        }
+        return ok(move body);
+    }
+    return err(Response.problem(400, "Bad Request", "Missing JSON body"));
+}
+
+/// Mounts an MVC endpoint with a typed JSON body `B: Decode + Validate` using the fixed 5-stage pipeline:
+/// `PreAuth -> Bind (Input, 415 Content-Type check before body read, read_body, JSON Decode) -> Validate -> Handler -> AfterHook`.
+///
+/// @fails Returns `ConfigError` on missing `@Controller`, `@RequireEndpointPermission` violation,
+/// duplicate route, or `@Path` mismatch with the URL template.
+pub fn mount_json<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, B: meta::Record + Decode + Validate, R: IntoResponse, F: Fn(
+    &C,
+    &mut RequestContext,
+    Input,
+    B
+): R + Share + Transfer>(
+    app: &mut App,
+    ctrl: &AtomicShared<C>,
+    spec: EndpointSpec,
+    handler: F
+) fails ConfigError {
+    let method = spec.method;
+    let sub_path = String.from(spec.path.view());
+    var route_meta = move spec.meta;
+    let tmpl = try prepare_controller_route<C, Input>(sub_path.view(), &mut route_meta);
+    let shared_ctrl = ctrl.clone();
+
+    let wrapped = fn [move shared_ctrl, move handler](ctx: &mut RequestContext): Response {
+        ctx.last_stage = .bind;
+        var input = match bind_input<Input>(&*ctx) {
+            ok(v) => move v,
+            err(r) => {
+                return move r;
+            },
+        };
+        var body = match decode_and_validate_json<B>(ctx) {
+            ok(b) => move b,
+            err(r) => {
+                return move r;
+            },
+        };
+        ctx.last_stage = .handler;
+        ctx.handler_ran = true;
+        let result = handler(shared_ctrl.get(), ctx, move input, move body);
+        return (move result).into_response();
+    };
+
+    return app.route_with_meta(method, tmpl.pattern(), move route_meta, move wrapped);
+}

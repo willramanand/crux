@@ -1,0 +1,719 @@
+/// Strict HTTP/1.1 streaming parser backed by vendored `llhttp` (`std::sys::vendor::llhttp`).
+///
+/// Enforces RFC 9112 framing (rejects obs-fold, bare LF, and ambiguous `Content-Length` +
+/// `Transfer-Encoding`), supports head-first parsing with lazy body decoding so early `403`/`415`
+/// rejections never drain untrusted payloads, and preserves unread pipelined bytes across keep-alive
+/// requests.
+///
+/// Layer: os.
+module std::http::parser;
+
+import std::collection::ArrayList;
+import std::http::message::Request;
+import std::http::types::Headers;
+import std::http::types::HttpError;
+import std::http::types::HttpErrorKind;
+import std::http::types::Method;
+import std::http::types::QueryParam;
+import std::http::types::ServerLimits;
+import std::http::types::Uri;
+import std::http::types::is_valid_header_name;
+import std::http::types::is_valid_header_value;
+import std::io;
+import std::io::error::Error as IoError;
+import std::memory::core as memory;
+import std::string::String;
+import std::string::StringView;
+import std::sys::vendor::llhttp;
+
+const READ_CHUNK_BYTES: usize = 8192;
+const EMPTY_SENTINEL: u8 = 0;
+
+struct ParseState {
+    max_header_bytes: usize;
+    max_header_count: usize;
+    max_body_bytes: usize;
+    header_bytes: usize;
+    header_count: usize;
+    in_header_value: bool;
+    headers_complete: bool;
+    message_complete: bool;
+    error_kind: HttpErrorKind?;
+    error_detail: String;
+    url_buf: ArrayList<u8>;
+    field_buf: ArrayList<u8>;
+    val_buf: ArrayList<u8>;
+    headers: Headers;
+    body_buf: ArrayList<u8>;
+}
+
+fn ParseState.new(limits: ServerLimits): Self {
+    return ParseState {
+        max_header_bytes: limits.max_header_bytes,
+        max_header_count: limits.max_header_count,
+        max_body_bytes: limits.max_body_bytes,
+        header_bytes: 0,
+        header_count: 0,
+        in_header_value: false,
+        headers_complete: false,
+        message_complete: false,
+        error_kind: null,
+        error_detail: String.new(),
+        url_buf: ArrayList<u8>.new(),
+        field_buf: ArrayList<u8>.new(),
+        val_buf: ArrayList<u8>.new(),
+        headers: Headers.new(),
+        body_buf: ArrayList<u8>.new(),
+    };
+}
+
+fn ParseState.reset_for_next(self: &mut Self, limits: ServerLimits) {
+    self.max_header_bytes = limits.max_header_bytes;
+    self.max_header_count = limits.max_header_count;
+    self.max_body_bytes = limits.max_body_bytes;
+    self.header_bytes = 0;
+    self.header_count = 0;
+    self.in_header_value = false;
+    self.headers_complete = false;
+    self.message_complete = false;
+    self.error_kind = null;
+    self.error_detail.clear();
+    self.url_buf.clear();
+    self.field_buf.clear();
+    self.val_buf.clear();
+    self.headers = Headers.new();
+    self.body_buf.clear();
+}
+
+unsafe fn append_c_bytes(dst: &mut ArrayList<u8>, at: (const c_char*)?, len: usize) {
+    if (len == 0) {
+        return;
+    }
+    if let p = at {
+        unsafe {
+            let up = memory::transmute<const u8*>(p);
+            var i: usize = 0;
+            while (i < len) {
+                dst.push(*up.add(i));
+                i += 1;
+            }
+        }
+    }
+}
+
+fn state_from_parser(p: llhttp::llhttp__internal_s*?): ParseState*? {
+    if let parser = p {
+        unsafe {
+            if let dp = (*parser).data {
+                return memory::transmute<ParseState*>(dp);
+            }
+        }
+    }
+    return null;
+}
+
+fn flush_current_header(st: &mut ParseState): bool {
+    if (st.field_buf.is_empty()) {
+        return true;
+    }
+    var f_bytes = ArrayList<u8>.new();
+    f_bytes.reserve(st.field_buf.len());
+    var i: usize = 0;
+    while (i < st.field_buf.len()) {
+        f_bytes.push(st.field_buf[i]);
+        i += 1;
+    }
+    var v_bytes = ArrayList<u8>.new();
+    v_bytes.reserve(st.val_buf.len());
+    i = 0;
+    while (i < st.val_buf.len()) {
+        v_bytes.push(st.val_buf[i]);
+        i += 1;
+    }
+    st.field_buf.clear();
+    st.val_buf.clear();
+    st.in_header_value = false;
+
+    var name_str = String.new();
+    match String.from_utf8(move f_bytes) {
+        ok(s) => {
+            name_str = move s;
+        },
+        err(_) => {
+            st.error_kind = .invalid_header;
+            st.error_detail = String.from("non-UTF-8 HTTP header name");
+            return false;
+        },
+    }
+    var val_str = String.new();
+    match String.from_utf8(move v_bytes) {
+        ok(s) => {
+            val_str = move s;
+        },
+        err(_) => {
+            st.error_kind = .invalid_header;
+            st.error_detail = String.from("non-UTF-8 HTTP header value");
+            return false;
+        },
+    }
+    if (!is_valid_header_name(name_str.view()) || !is_valid_header_value(val_str.view())) {
+        st.error_kind = .invalid_header;
+        st.error_detail = String.from("invalid bytes in HTTP header");
+        return false;
+    }
+    match st.headers.append(name_str.view(), val_str.view()) {
+        ok() => {
+            return true;
+        },
+        err(_) => {
+            st.error_kind = .invalid_header;
+            st.error_detail = String.from("rejected HTTP header");
+            return false;
+        },
+    }
+}
+
+extern C fn cb_on_url(
+    p: llhttp::llhttp__internal_s*?,
+    at: (const c_char*)?,
+    len: c_ulong
+): c_int {
+    if let sp = state_from_parser(p) {
+        unsafe {
+            let st = &mut *sp;
+            let n = len as usize;
+            if (st.header_bytes + st.url_buf.len() + n > st.max_header_bytes) {
+                st.error_kind = .header_too_large;
+                st.error_detail = String.from("request line exceeds max_header_bytes");
+                return -1;
+            }
+            append_c_bytes(&mut st.url_buf, at, n);
+            st.header_bytes += n;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+extern C fn cb_on_header_field(
+    p: llhttp::llhttp__internal_s*?,
+    at: (const c_char*)?,
+    len: c_ulong
+): c_int {
+    if let sp = state_from_parser(p) {
+        unsafe {
+            let st = &mut *sp;
+            if (st.in_header_value) {
+                if (!flush_current_header(st)) {
+                    return -1;
+                }
+            }
+            let n = len as usize;
+            if (st.header_bytes + n > st.max_header_bytes) {
+                st.error_kind = .header_too_large;
+                st.error_detail = String.from("HTTP headers exceed max_header_bytes");
+                return -1;
+            }
+            if (st.field_buf.is_empty()) {
+                st.header_count += 1;
+                if (st.header_count > st.max_header_count) {
+                    st.error_kind = .header_too_large;
+                    st.error_detail = String.from("HTTP header count exceeds max_header_count");
+                    return -1;
+                }
+            }
+            append_c_bytes(&mut st.field_buf, at, n);
+            st.header_bytes += n;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+extern C fn cb_on_header_value(
+    p: llhttp::llhttp__internal_s*?,
+    at: (const c_char*)?,
+    len: c_ulong
+): c_int {
+    if let sp = state_from_parser(p) {
+        unsafe {
+            let st = &mut *sp;
+            st.in_header_value = true;
+            let n = len as usize;
+            if (st.header_bytes + n > st.max_header_bytes) {
+                st.error_kind = .header_too_large;
+                st.error_detail = String.from("HTTP header value exceeds max_header_bytes");
+                return -1;
+            }
+            append_c_bytes(&mut st.val_buf, at, n);
+            st.header_bytes += n;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+extern C fn cb_on_header_value_complete(p: llhttp::llhttp__internal_s*?): c_int {
+    if let sp = state_from_parser(p) {
+        unsafe {
+            let st = &mut *sp;
+            if (!flush_current_header(st)) {
+                return -1;
+            }
+            return 0;
+        }
+    }
+    return -1;
+}
+
+extern C fn cb_on_headers_complete(p: llhttp::llhttp__internal_s*?): c_int {
+    if let sp = state_from_parser(p) {
+        unsafe {
+            let st = &mut *sp;
+            if (!flush_current_header(st)) {
+                return -1;
+            }
+            st.headers_complete = true;
+            return llhttp::llhttp_errno.HPE_PAUSED.raw() as c_int;
+        }
+    }
+    return -1;
+}
+
+extern C fn cb_on_body(
+    p: llhttp::llhttp__internal_s*?,
+    at: (const c_char*)?,
+    len: c_ulong
+): c_int {
+    if let sp = state_from_parser(p) {
+        unsafe {
+            let st = &mut *sp;
+            let n = len as usize;
+            if (st.body_buf.len() + n > st.max_body_bytes) {
+                st.error_kind = .body_too_large;
+                st.error_detail = String.from("HTTP request body exceeds max_body_bytes");
+                return -1;
+            }
+            append_c_bytes(&mut st.body_buf, at, n);
+            return 0;
+        }
+    }
+    return -1;
+}
+
+extern C fn cb_on_message_complete(p: llhttp::llhttp__internal_s*?): c_int {
+    if let sp = state_from_parser(p) {
+        unsafe {
+            let st = &mut *sp;
+            st.message_complete = true;
+            return llhttp::llhttp_errno.HPE_PAUSED.raw() as c_int;
+        }
+    }
+    return -1;
+}
+
+unsafe fn method_from_parser(parser: llhttp::llhttp_t*?): Method {
+    var code: c_uint = 0;
+    unsafe {
+        if let p = parser {
+            code = (*p).method as c_uint;
+        }
+    }
+    if (code == llhttp::llhttp_method.HTTP_DELETE.raw()) {
+        return .delete;
+    }
+    if (code == llhttp::llhttp_method.HTTP_GET.raw()) {
+        return .get;
+    }
+    if (code == llhttp::llhttp_method.HTTP_HEAD.raw()) {
+        return .head;
+    }
+    if (code == llhttp::llhttp_method.HTTP_POST.raw()) {
+        return .post;
+    }
+    if (code == llhttp::llhttp_method.HTTP_PUT.raw()) {
+        return .put;
+    }
+    if (code == llhttp::llhttp_method.HTTP_PATCH.raw()) {
+        return .patch;
+    }
+    if (code == llhttp::llhttp_method.HTTP_OPTIONS.raw()) {
+        return .options;
+    }
+    return .other;
+}
+
+unsafe fn raw_method_from_parser(parser: llhttp::llhttp_t*?): String {
+    unsafe {
+        if let p = parser {
+            let m = (*p).method as c_uint;
+            if let cp = llhttp::llhttp_method_name(
+                memory::transmute<llhttp::llhttp_method_t>(m)
+            ) {
+                let up = memory::transmute<const u8*>(cp);
+                var bytes = ArrayList<u8>.new();
+                var i: usize = 0;
+                while (i < 32) {
+                    let b = *up.add(i);
+                    if (b == 0) {
+                        break;
+                    }
+                    bytes.push(b);
+                    i += 1;
+                }
+                match String.from_utf8(move bytes) {
+                    ok(s) => {
+                        return move s;
+                    },
+                    err(_) => {},
+                }
+            }
+        }
+    }
+    return String.from("OTHER");
+}
+
+fn c_error_to_http(st: &ParseState, parser: &llhttp::llhttp_t): HttpError {
+    if let k = st.error_kind {
+        return HttpError.with_detail(k, st.error_detail.view());
+    }
+    unsafe {
+        if let rp = llhttp::llhttp_get_error_reason(&raw *parser) {
+            let up = memory::transmute<const u8*>(rp);
+            var bytes = ArrayList<u8>.new();
+            var i: usize = 0;
+            while (i < 256) {
+                let b = *up.add(i);
+                if (b == 0) {
+                    break;
+                }
+                bytes.push(b);
+                i += 1;
+            }
+            match String.from_utf8(move bytes) {
+                ok(s) => {
+                    return HttpError.with_detail(.invalid_request, s.view());
+                },
+                err(_) => {},
+            }
+        }
+    }
+    return HttpError.of(.invalid_request);
+}
+
+/// Parsed HTTP/1.1 request head returned before reading any message body bytes.
+pub struct ParsedHead {
+    /// Parsed HTTP request metadata (`body_loaded == false` when `has_body == true`).
+    pub request: Request;
+    /// True if HTTP connection persistence applies after this exchange completes.
+    pub keep_alive: bool;
+    /// True if a request body remains to be decoded via `HttpReader.read_body`.
+    pub has_body: bool;
+}
+
+/// Reusable incremental HTTP/1.1 connection reader supporting keep-alive pipelining and lazy bodies.
+pub struct HttpReader {
+    parser: llhttp::llhttp_t;
+    settings: llhttp::llhttp_settings_t;
+    state: ParseState;
+    buf: ArrayList<u8>;
+    buf_pos: usize;
+}
+
+/// Creates a fresh strict HTTP/1.1 `HttpReader` configured with `limits`.
+pub fn HttpReader.new(limits: ServerLimits): Self {
+    var settings = memory::c_zeroed<llhttp::llhttp_settings_t>();
+    var parser = memory::c_zeroed<llhttp::llhttp_t>();
+    unsafe {
+        llhttp::llhttp_settings_init(&raw mut settings);
+        settings.on_url = cb_on_url;
+        settings.on_header_field = cb_on_header_field;
+        settings.on_header_value = cb_on_header_value;
+        settings.on_header_value_complete = cb_on_header_value_complete;
+        settings.on_headers_complete = cb_on_headers_complete;
+        settings.on_body = cb_on_body;
+        settings.on_message_complete = cb_on_message_complete;
+        llhttp::llhttp_init(&raw mut parser, .HTTP_REQUEST, &raw settings);
+    }
+    return HttpReader {
+        parser: parser,
+        settings: settings,
+        state: ParseState.new(limits),
+        buf: ArrayList<u8>.new(),
+        buf_pos: 0,
+    };
+}
+
+fn HttpReader.compact_buffer(self: &mut Self) {
+    if (self.buf_pos == 0) {
+        return;
+    }
+    if (self.buf_pos >= self.buf.len()) {
+        self.buf.clear();
+        self.buf_pos = 0;
+        return;
+    }
+    let rem = self.buf.len() - self.buf_pos;
+    var next = ArrayList<u8>.new();
+    next.reserve(rem);
+    var i: usize = 0;
+    while (i < rem) {
+        next.push(self.buf[self.buf_pos + i]);
+        i += 1;
+    }
+    self.buf = move next;
+    self.buf_pos = 0;
+}
+
+fn HttpReader.sync_parser_ptrs(self: &mut Self) {
+    self.parser.settings = (&raw mut self.settings).cast<void>();
+    self.parser.data = (&raw mut self.state).cast<void>();
+}
+
+fn HttpReader.exec_slice(self: &mut Self, start: usize, len: usize): (llhttp::llhttp_errno_t, usize) {
+    self.sync_parser_ptrs();
+    if (len == 0) {
+        unsafe {
+            let dp = (&raw EMPTY_SENTINEL).cast<c_char>();
+            let rc = llhttp::llhttp_execute(&raw mut self.parser, dp, 0);
+            return (rc, 0);
+        }
+    }
+    unsafe {
+        let base = self.buf.as_slice();
+        let dp = (&raw base[start]).cast<c_char>();
+        let rc = llhttp::llhttp_execute(&raw mut self.parser, dp, len as c_size);
+        let rc_u = rc.raw();
+        if (rc_u == llhttp::llhttp_errno.HPE_OK.raw()) {
+            return (rc, len);
+        }
+        var consumed = len;
+        if let ep = llhttp::llhttp_get_error_pos(&raw self.parser) {
+            let base_addr = memory::transmute<usize>(dp);
+            let err_addr = memory::transmute<usize>(ep);
+            if (err_addr >= base_addr && err_addr <= base_addr + len) {
+                consumed = err_addr - base_addr;
+            }
+        }
+        return (rc, consumed);
+    }
+}
+
+fn HttpReader.fill_buffer<ref S: io::Read>(self: &mut Self, stream: &mut S): usize fails HttpError {
+    if (self.buf_pos > 0 && self.buf_pos >= self.buf.len()) {
+        self.buf.clear();
+        self.buf_pos = 0;
+    }
+    var tmp: u8[READ_CHUNK_BYTES] = [0; READ_CHUNK_BYTES];
+    match stream.read(&mut tmp[0..READ_CHUNK_BYTES]) {
+        ok(n) => {
+            var i: usize = 0;
+            while (i < n) {
+                self.buf.push(tmp[i]);
+                i += 1;
+            }
+            return ok(n);
+        },
+        err(e) => {
+            return err(HttpError.from_io(e));
+        },
+    }
+}
+
+/// Reads and parses only the HTTP/1.1 request line and headers from `stream`, stopping right after
+/// `\r\n\r\n` so policy/content-type checks execute before reading any body bytes. Returns `null`
+/// on clean EOF before a request starts.
+///
+/// @fails Returns `HttpError` if headers exceed `limits`, violate RFC 9112 framing, or transport fails.
+pub fn HttpReader.read_head<ref S: io::Read>(
+    self: &mut Self,
+    stream: &mut S,
+    limits: ServerLimits,
+    remote_addr: StringView
+): ParsedHead? fails HttpError {
+    self.compact_buffer();
+    self.state.reset_for_next(limits);
+    self.sync_parser_ptrs();
+    unsafe {
+        llhttp::llhttp_reset(&raw mut self.parser);
+    }
+
+    var saw_any_byte = self.buf.len() > self.buf_pos;
+    while (!self.state.headers_complete) {
+        if (self.buf_pos < self.buf.len()) {
+            let start = self.buf_pos;
+            let avail = self.buf.len() - start;
+            let step = self.exec_slice(start, avail);
+            let rc_u = step.0.raw();
+            self.buf_pos += step.1;
+            if (rc_u == llhttp::llhttp_errno.HPE_PAUSED.raw() && self.state.headers_complete) {
+                break;
+            }
+            if (rc_u != llhttp::llhttp_errno.HPE_OK.raw()) {
+                return err(c_error_to_http(&self.state, &self.parser));
+            }
+            if (self.state.error_kind != null) {
+                return err(c_error_to_http(&self.state, &self.parser));
+            }
+            continue;
+        }
+        let n = try self.fill_buffer(stream);
+        if (n == 0) {
+            if (!saw_any_byte) {
+                return ok(null);
+            }
+            return err(
+                HttpError.with_detail(
+                    .invalid_request,
+                    "unexpected EOF while reading request headers"
+                )
+            );
+        }
+        saw_any_byte = true;
+    }
+
+    // Resume with 0 bytes so llhttp runs `after_headers_complete`: validates Transfer-Encoding and
+    // marks bodyless requests (`on_message_complete`) without touching body bytes yet.
+    self.sync_parser_ptrs();
+    unsafe {
+        llhttp::llhttp_resume(&raw mut self.parser);
+    }
+    let after_step = self.exec_slice(0, 0);
+    let after_rc_u = after_step.0.raw();
+    if (after_rc_u != llhttp::llhttp_errno.HPE_OK.raw() && !(after_rc_u == llhttp::llhttp_errno.HPE_PAUSED.raw() && self.state.message_complete)) {
+        return err(c_error_to_http(&self.state, &self.parser));
+    }
+
+    var raw_url_bytes = ArrayList<u8>.new();
+    raw_url_bytes.reserve(self.state.url_buf.len());
+    var i: usize = 0;
+    while (i < self.state.url_buf.len()) {
+        raw_url_bytes.push(self.state.url_buf[i]);
+        i += 1;
+    }
+    var url_str = String.new();
+    match String.from_utf8(move raw_url_bytes) {
+        ok(s) => {
+            url_str = move s;
+        },
+        err(_) => {
+            return err(HttpError.with_detail(.invalid_uri, "non-UTF-8 request target"));
+        },
+    }
+    let uri = try Uri.parse(url_str.view());
+
+    var method = Method.other;
+    var raw_method = String.new();
+    var keep_alive = false;
+    unsafe {
+        method = method_from_parser(&raw mut self.parser);
+        raw_method = raw_method_from_parser(&raw mut self.parser);
+        keep_alive = llhttp::llhttp_should_keep_alive(&raw self.parser) != 0;
+    }
+    let v_major = self.parser.http_major;
+    let v_minor = self.parser.http_minor;
+    let has_body = !self.state.message_complete;
+
+    // Require HTTP/1.x (reject unsupported versions cleanly).
+    if (v_major != 1) {
+        return err(HttpError.with_detail(.protocol, "unsupported HTTP version"));
+    }
+
+    var headers_out = Headers.new();
+    let h_slice = self.state.headers.as_slice();
+    i = 0;
+    while (i < h_slice.len()) {
+        try headers_out.append(h_slice[i].name.view(), h_slice[i].value.view());
+        i += 1;
+    }
+
+    // RFC 9112 section 3.2: HTTP/1.1 requests MUST include a single Host header field.
+    if (v_minor == 1 && headers_out.get_all("host").len() != 1) {
+        return err(
+            HttpError.with_detail(
+                .invalid_request,
+                "HTTP/1.1 request must contain exactly one Host header"
+            )
+        );
+    }
+
+    let req = Request {
+        method: method,
+        raw_method: move raw_method,
+        uri: move uri,
+        version_major: v_major,
+        version_minor: v_minor,
+        headers: move headers_out,
+        path_params: ArrayList<QueryParam>.new(),
+        remote_addr: String.from(remote_addr),
+        body_buf: ArrayList<u8>.new(),
+        body_loaded: !has_body,
+    };
+
+    return ok(ParsedHead { request: move req, keep_alive: keep_alive, has_body: has_body, });
+}
+
+/// Decodes the remaining request body (content-length or chunked) into `dst`, enforcing
+/// `max_body_bytes` and preserving any trailing pipelined bytes for subsequent keep-alive requests.
+///
+/// @fails Returns `HttpError` (`.body_too_large` -> 413, framing error -> 400, or `.io`).
+pub fn HttpReader.read_body<ref S: io::Read>(
+    self: &mut Self,
+    stream: &mut S,
+    dst: &mut ArrayList<u8>,
+    max_body_bytes: usize
+) fails HttpError {
+    dst.clear();
+    self.state.max_body_bytes = max_body_bytes;
+    self.state.body_buf.clear();
+    if (self.state.message_complete) {
+        return ok();
+    }
+
+    while (!self.state.message_complete) {
+        if (self.buf_pos < self.buf.len()) {
+            let start = self.buf_pos;
+            let avail = self.buf.len() - start;
+            let step = self.exec_slice(start, avail);
+            let rc_u = step.0.raw();
+            self.buf_pos += step.1;
+            if (rc_u == llhttp::llhttp_errno.HPE_PAUSED.raw() && self.state.message_complete) {
+                break;
+            }
+            if (rc_u != llhttp::llhttp_errno.HPE_OK.raw()) {
+                return err(c_error_to_http(&self.state, &self.parser));
+            }
+            if (self.state.error_kind != null) {
+                return err(c_error_to_http(&self.state, &self.parser));
+            }
+            continue;
+        }
+        let n = try self.fill_buffer(stream);
+        if (n == 0) {
+            self.sync_parser_ptrs();
+            var fin = llhttp::llhttp_errno.HPE_OK;
+            unsafe {
+                fin = llhttp::llhttp_finish(&raw mut self.parser);
+            }
+            let fin_u = fin.raw();
+            if ((fin_u == llhttp::llhttp_errno.HPE_OK.raw() || fin_u == llhttp::llhttp_errno.HPE_PAUSED.raw()) && self.state.message_complete) {
+                break;
+            }
+            return err(
+                HttpError.with_detail(
+                    .invalid_request,
+                    "unexpected EOF while reading request body"
+                )
+            );
+        }
+    }
+
+    dst.reserve(self.state.body_buf.len());
+    var i: usize = 0;
+    while (i < self.state.body_buf.len()) {
+        dst.push(self.state.body_buf[i]);
+        i += 1;
+    }
+    self.state.body_buf.clear();
+    return ok();
+}

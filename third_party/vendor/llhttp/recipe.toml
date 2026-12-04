@@ -1,0 +1,12 @@
+# llhttp 9.5.0 portable C11 recipe (Node.js HTTP/1.1 parser).
+std = "c11"
+extract_paths = ["LICENSE", "include/llhttp.h", "src/llhttp.c", "src/http.c", "src/api.c"]
+sources = ["src/llhttp.c", "src/http.c", "src/api.c"]
+include_dirs = ["include"]
+public_root = "include"
+public_headers = ["include/llhttp.h"]
+
+[[generate]]
+input = "include/llhttp.h"
+output = "include/llhttp.h"
+replace = { "#define LLHTTP_EXPORT __declspec(dllexport)" = "#define LLHTTP_EXPORT" }

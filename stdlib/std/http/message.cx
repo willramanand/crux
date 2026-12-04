@@ -1,0 +1,493 @@
+/// HTTP request and response message representations (`Request`, `Response`, `ResponseBody`)
+/// including streaming file responses over `std::fs::File` and `std::io::Write`.
+///
+/// Layer: os.
+module std::http::message;
+
+import std::collection::ArrayList;
+import std::fs::File;
+import std::http::types::Header;
+import std::http::types::Headers;
+import std::http::types::HttpError;
+import std::http::types::HttpErrorKind;
+import std::http::types::Method;
+import std::http::types::QueryParam;
+import std::http::types::Status;
+import std::http::types::Uri;
+import std::http::types::eq_ascii_icase;
+import std::http::types::eq_sv;
+import std::http::types::is_valid_header_name;
+import std::http::types::is_valid_header_value;
+import std::io;
+import std::io::buffered::ByteWriter;
+import std::io::error::Error as IoError;
+import std::json::typed::Encode;
+import std::json::typed::encode;
+import std::json::writer::Format;
+import std::json::writer::WriteError;
+import std::json::writer::Writer;
+import std::string::String;
+import std::string::StringView;
+
+const STREAM_CHUNK_BYTES: usize = 65536;
+
+fn append_bytes(dst: &mut ArrayList<u8>, src: Slice<u8>) {
+    var i: usize = 0;
+    while (i < src.len()) {
+        dst.push(src[i]);
+        i += 1;
+    }
+}
+
+fn push_u64_dec(dst: &mut ArrayList<u8>, value: u64) {
+    var digits: u8[24] = [0; 24];
+    var count: usize = 0;
+    var v = value;
+    if (v == 0) {
+        dst.push(48);
+        return;
+    }
+    while (v > 0) {
+        digits[count] = (48 + (v % 10)) as u8;
+        v = v / 10;
+        count += 1;
+    }
+    while (count > 0) {
+        count -= 1;
+        dst.push(digits[count]);
+    }
+}
+
+/// Incoming HTTP/1.1 request message (head, URI, headers, path params, remote peer, and body buffer).
+pub struct Request {
+    /// Parsed HTTP method enum.
+    pub method: Method;
+    /// Original uppercase HTTP method string (useful for `Method.other`).
+    pub raw_method: String;
+    /// Parsed request URI and decoded query parameters.
+    pub uri: Uri;
+    /// HTTP major version (for example `1`).
+    pub version_major: u8;
+    /// HTTP minor version (for example `1` for HTTP/1.1).
+    pub version_minor: u8;
+    /// Request headers.
+    pub headers: Headers;
+    /// Route path parameters populated by `Router`.
+    pub path_params: ArrayList<QueryParam>;
+    /// Remote peer address text (empty for synthetic in-process dispatch requests).
+    pub remote_addr: String;
+    /// Decoded request body bytes when loaded.
+    pub body_buf: ArrayList<u8>;
+    /// True once the request body has been loaded or initialized synthetically.
+    pub body_loaded: bool;
+}
+
+/// Constructs an HTTP/1.1 `Request` targeting `target` (for tests and `app.dispatch`).
+///
+/// @fails Returns `HttpError` if `target` is an invalid URI.
+pub fn Request.new(method: Method, target: StringView): Self fails HttpError {
+    let parsed_uri = try Uri.parse(target);
+    return ok(
+        Request {
+            method: method,
+            raw_method: String.from(method.as_str()),
+            uri: move parsed_uri,
+            version_major: 1,
+            version_minor: 1,
+            headers: Headers.new(),
+            path_params: ArrayList<QueryParam>.new(),
+            remote_addr: String.new(),
+            body_buf: ArrayList<u8>.new(),
+            body_loaded: true,
+        }
+    );
+}
+
+/// Appends header `(name, value)` to the request builder.
+///
+/// @fails Returns `HttpError` if `name` or `value` is invalid.
+pub fn Request.with_header(self: Self, name: StringView, value: StringView): Self fails HttpError {
+    var next = move self;
+    try next.headers.append(name, value);
+    return ok(move next);
+}
+
+/// Attaches raw bytes as the request body (marks `body_loaded = true`).
+pub fn Request.with_bytes_body(self: Self, data: Slice<u8>): Self {
+    var next = move self;
+    next.body_buf.clear();
+    append_bytes(&mut next.body_buf, data);
+    next.body_loaded = true;
+    return move next;
+}
+
+/// Attaches a UTF-8 JSON body and sets `Content-Type: application/json` if unset.
+///
+/// @fails Returns `HttpError` if setting the header fails.
+pub fn Request.with_json_body(self: Self, json_text: StringView): Self fails HttpError {
+    var next = move self;
+    next.body_buf.clear();
+    append_bytes(&mut next.body_buf, json_text.bytes());
+    next.body_loaded = true;
+    if (!next.headers.contains("content-type")) {
+        try next.headers.set("Content-Type", "application/json; charset=utf-8");
+    }
+    return ok(move next);
+}
+
+/// Returns the matched route path parameter `name`, or `null`.
+pub fn Request.path_param(self: &Self, name: StringView): StringView? from self {
+    var i: usize = 0;
+    while (i < self.path_params.len()) {
+        if (eq_sv(self.path_params[i].key.view(), name)) {
+            return self.path_params[i].value.view();
+        }
+        i += 1;
+    }
+    return null;
+}
+
+/// Returns the first decoded query parameter value for `key`, or `null`.
+pub fn Request.query_param(self: &Self, key: StringView): StringView? from self {
+    return self.uri.query_get(key);
+}
+
+/// Returns all decoded query parameter values matching `key`.
+pub fn Request.query_params_all(self: &Self, key: StringView): ArrayList<String> {
+    return self.uri.query_all(key);
+}
+
+/// Returns the first request header value matching `name` (case-insensitive), or `null`.
+pub fn Request.header(self: &Self, name: StringView): StringView? from self {
+    return self.headers.get(name);
+}
+
+/// Returns the `Content-Type` header value, or `null`.
+pub fn Request.content_type(self: &Self): StringView? from self {
+    return self.headers.get("content-type");
+}
+
+fn eq_bytes_ascii_icase(a: Slice<u8>, b: StringView): bool {
+    let bb = b.bytes();
+    if (a.len() != bb.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        var ca = a[i];
+        var cb = bb[i];
+        if (ca >= 65 && ca <= 90) {
+            ca = ca + 32;
+        }
+        if (cb >= 65 && cb <= 90) {
+            cb = cb + 32;
+        }
+        if (ca != cb) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Returns `true` when `Content-Type` is `application/json` or `application/*+json` (ignoring `; ...` parameters).
+pub fn Request.is_json_content_type(self: &Self): bool {
+    if let ct = self.content_type() {
+        let raw = ct.bytes();
+        var start: usize = 0;
+        while (start < raw.len() && (raw[start] == 32 || raw[start] == 9)) {
+            start += 1;
+        }
+        var semi = raw.len();
+        var i = start;
+        while (i < raw.len()) {
+            if (raw[i] == 59) {
+                semi = i;
+                break;
+            }
+            i += 1;
+        }
+        while (semi > start && (raw[semi - 1] == 32 || raw[semi - 1] == 9)) {
+            semi -= 1;
+        }
+        let media = raw[start..semi];
+        if (eq_bytes_ascii_icase(media, "application/json")) {
+            return true;
+        }
+        if (media.len() > 17) {
+            return eq_bytes_ascii_icase(media[0..12], "application/") && eq_bytes_ascii_icase(
+                media[(media.len() - 5)..media.len()],
+                "+json"
+            );
+        }
+        return false;
+    }
+    return false;
+}
+
+/// Outgoing HTTP response body representation (empty, buffered bytes, or streamed file).
+pub enum ResponseBody {
+    /// No body bytes.
+    empty,
+    /// In-memory byte buffer.
+    bytes {
+        /// Response payload bytes.
+        pub data: ArrayList<u8>
+    },
+    /// Streamed open file with explicit `Content-Length` (copied in 64 KiB chunks without full buffering).
+    file {
+        /// Readable open file handle.
+        pub file: File,
+        /// Exact byte length remaining to stream.
+        pub content_len: u64
+    },
+}
+
+/// HTTP response value written to an `io::Write` transport stream or inspected in tests.
+pub struct Response {
+    /// HTTP status code.
+    pub status: Status;
+    /// Response headers.
+    pub headers: Headers;
+    /// Response payload or streaming source.
+    pub body: ResponseBody;
+}
+
+/// Creates an empty response with `status`.
+pub fn Response.new(status: Status): Self {
+    return Response { status: status, headers: Headers.new(), body: .empty, };
+}
+
+/// Creates a `text/plain; charset=utf-8` response.
+pub fn Response.text(code: u16, body: StringView): Self {
+    var resp = Response.new(Status.from_code(code));
+    discard resp.headers.set("Content-Type", "text/plain; charset=utf-8");
+    var data = ArrayList<u8>.new();
+    append_bytes(&mut data, body.bytes());
+    resp.body = ResponseBody.bytes { data: move data };
+    return move resp;
+}
+
+/// Creates a binary response with an explicit `Content-Type`.
+pub fn Response.bytes(code: u16, content_type: StringView, data: ArrayList<u8>): Self {
+    var resp = Response.new(Status.from_code(code));
+    if (is_valid_header_value(content_type)) {
+        discard resp.headers.set("Content-Type", content_type);
+    } else {
+        discard resp.headers.set("Content-Type", "application/octet-stream");
+    }
+    resp.body = ResponseBody.bytes { data: move data };
+    return move resp;
+}
+
+/// Creates an `application/json` response from raw JSON text.
+pub fn Response.json_raw(code: u16, json_text: StringView): Self {
+    var resp = Response.new(Status.from_code(code));
+    discard resp.headers.set("Content-Type", "application/json; charset=utf-8");
+    var data = ArrayList<u8>.new();
+    append_bytes(&mut data, json_text.bytes());
+    resp.body = ResponseBody.bytes { data: move data };
+    return move resp;
+}
+
+/// Encodes `value` using `std::json::typed::encode` into an `application/json` response.
+pub fn Response.json<T: Encode>(code: u16, value: &T): Self {
+    let encoded = encode<T>(value, Format.compact());
+    return Response.json_raw(code, encoded.view());
+}
+
+/// Creates a `201 Created` JSON response with a safe `Location` header.
+pub fn Response.created_json<T: Encode>(location: StringView, value: &T): Self {
+    var resp = Response.json<T>(201, value);
+    if (is_valid_header_value(location)) {
+        discard resp.headers.set("Location", location);
+    }
+    return move resp;
+}
+
+/// Creates an empty `204 No Content` response.
+pub fn Response.no_content(): Self {
+    return Response.new(Status.no_content());
+}
+
+/// Creates an RFC 7807 `application/problem+json` response from `(code, title, detail)`.
+pub fn Response.problem(code: u16, title: StringView, detail: StringView): Self {
+    var sink = ByteWriter.new();
+    var ok_json = true;
+    {
+        var w = Writer.new(&mut sink, Format.compact());
+        let res: Result<void, WriteError<IoError>> = write_simple_problem(
+            &mut w,
+            code,
+            title,
+            detail
+        );
+        match res {
+            ok() => {},
+            err(_) => {
+                ok_json = false;
+            },
+        }
+    }
+    var json_str = String.from("{\"type\":\"about:blank\",\"status\":500,\"title\":\"Error\"}");
+    if (ok_json) {
+        match String.from_utf8((move sink).into_bytes()) {
+            ok(s) => {
+                json_str = move s;
+            },
+            err(_) => {},
+        }
+    }
+    return Response.problem_json(code, move json_str);
+}
+
+fn write_simple_problem(w: &mut Writer, code: u16, title: StringView, detail: StringView) fails WriteError<IoError> {
+    try w.begin_object();
+    try w.key_view("type");
+    try w.string_view("about:blank");
+    try w.key_view("title");
+    try w.string_view(title);
+    try w.key_view("status");
+    try w.int(code as i64);
+    if (detail.byte_len() > 0) {
+        try w.key_view("detail");
+        try w.string_view(detail);
+    }
+    try w.end_object();
+    return w.finish();
+}
+
+/// Creates an `application/problem+json` response from pre-serialized JSON.
+pub fn Response.problem_json(code: u16, raw_problem_json: String): Self {
+    var resp = Response.new(Status.from_code(code));
+    discard resp.headers.set("Content-Type", "application/problem+json; charset=utf-8");
+    var data = ArrayList<u8>.new();
+    append_bytes(&mut data, raw_problem_json.view().bytes());
+    resp.body = ResponseBody.bytes { data: move data };
+    return move resp;
+}
+
+/// Creates a streaming response reading `content_len` bytes directly from `file` in 64 KiB chunks.
+pub fn Response.file(code: u16, content_type: StringView, file: File, content_len: u64): Self {
+    var resp = Response.new(Status.from_code(code));
+    if (is_valid_header_value(content_type)) {
+        discard resp.headers.set("Content-Type", content_type);
+    } else {
+        discard resp.headers.set("Content-Type", "application/octet-stream");
+    }
+    resp.body = ResponseBody.file { file: move file, content_len: content_len };
+    return move resp;
+}
+
+/// Sets or replaces response header `(name, value)`.
+///
+/// @fails Returns `HttpError` if `name` or `value` is unsafe/invalid.
+pub fn Response.with_header(self: Self, name: StringView, value: StringView): Self fails HttpError {
+    var next = move self;
+    try next.headers.set(name, value);
+    return ok(move next);
+}
+
+/// Returns in-memory response body bytes (empty slice for `.empty` or streamed `.file`).
+pub fn Response.body_bytes(self: &Self): Slice<u8> from self {
+    match &self.body {
+        .bytes { data } => {
+            return (*data).as_slice();
+        },
+        _ => {
+            unsafe {
+                return Slice.from_raw_parts(self, (&raw self.status).cast<u8>(), 0);
+            }
+        },
+    }
+}
+
+/// Returns the content byte length declared by `self.body`.
+pub fn Response.content_length(self: &Self): u64 {
+    return match &self.body {
+        .empty => 0,
+        .bytes { data } => (*data).len() as u64,
+        .file { file: _, content_len } => *content_len,
+    };
+}
+
+/// Serializes the HTTP/1.1 status line, sanitized headers, and response body (or headers-only for
+/// `HEAD`) to `w`. Streams `.file` payloads using a 64 KiB stack buffer without whole-file buffering.
+///
+/// @fails Returns `io::Error` if writing to `w` or reading the underlying `.file` fails.
+pub fn Response.write_to<ref W: io::Write>(
+    self: &mut Self,
+    w: &mut W,
+    keep_alive: bool,
+    is_head: bool
+) fails IoError {
+    var head = ArrayList<u8>.new();
+    append_bytes(&mut head, "HTTP/1.1 ".bytes());
+    push_u64_dec(&mut head, self.status.code as u64);
+    head.push(32);
+    append_bytes(&mut head, self.status.reason().bytes());
+    append_bytes(&mut head, "\r\n".bytes());
+
+    let hdrs = self.headers.as_slice();
+    var i: usize = 0;
+    while (i < hdrs.len()) {
+        let nm = hdrs[i].name.view();
+        let vl = hdrs[i].value.view();
+        if (!eq_ascii_icase(nm, "content-length") && !eq_ascii_icase(nm, "transfer-encoding") && !eq_ascii_icase(
+            nm,
+            "connection"
+        ) && is_valid_header_name(nm) && is_valid_header_value(vl)) {
+            append_bytes(&mut head, nm.bytes());
+            append_bytes(&mut head, ": ".bytes());
+            append_bytes(&mut head, vl.bytes());
+            append_bytes(&mut head, "\r\n".bytes());
+        }
+        i += 1;
+    }
+
+    let no_body_status = self.status.code == 204 || self.status.code == 304 || (self.status.code >= 100 && self.status.code < 200);
+    let clen = self.content_length();
+    if (!no_body_status) {
+        append_bytes(&mut head, "Content-Length: ".bytes());
+        push_u64_dec(&mut head, clen);
+        append_bytes(&mut head, "\r\n".bytes());
+    }
+    if (keep_alive) {
+        append_bytes(&mut head, "Connection: keep-alive\r\n\r\n".bytes());
+    } else {
+        append_bytes(&mut head, "Connection: close\r\n\r\n".bytes());
+    }
+
+    try io::write_all(w, head.as_slice());
+    if (is_head || no_body_status) {
+        return ok();
+    }
+    match &mut self.body {
+        .empty => {
+            return ok();
+        },
+        .bytes { data } => {
+            if ((*data).len() > 0) {
+                try io::write_all(w, (*data).as_slice());
+            }
+            return ok();
+        },
+        .file { file, content_len } => {
+            var remaining = *content_len;
+            var chunk: u8[STREAM_CHUNK_BYTES] = [0; STREAM_CHUNK_BYTES];
+            while (remaining > 0) {
+                var want = STREAM_CHUNK_BYTES;
+                if (remaining < (want as u64)) {
+                    want = remaining as usize;
+                }
+                let got = try (*file).read(&mut chunk[0..want]);
+                if (got == 0) {
+                    return err(IoError { kind: .unexpected_eof, code: 0 });
+                }
+                try io::write_all(w, &chunk[0..got]);
+                remaining -= got as u64;
+            }
+            return ok();
+        },
+    }
+}

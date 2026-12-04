@@ -1,0 +1,717 @@
+/// Core HTTP types (`Method`, `Status`, `Header`, `Headers`, `Uri`, `QueryParam`, `HttpError`, `ServerLimits`).
+///
+/// Layer: coll.
+module std::http::types;
+
+import std::collection::ArrayList;
+import std::fmt;
+import std::io;
+import std::ops::Eq;
+import std::string::String;
+import std::string::StringView;
+import std::time::Duration;
+
+/// ASCII equality ignoring ASCII case (`A..Z` vs `a..z`).
+pub(std) fn eq_ascii_icase(a: StringView, b: StringView): bool {
+    let ab = a.bytes();
+    let bb = b.bytes();
+    if (ab.len() != bb.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < ab.len()) {
+        var ca = ab[i];
+        var cb = bb[i];
+        if (ca >= 65 && ca <= 90) {
+            ca = ca + 32;
+        }
+        if (cb >= 65 && cb <= 90) {
+            cb = cb + 32;
+        }
+        if (ca != cb) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Exact byte equality for two `StringView` values.
+pub(std) fn eq_sv(a: StringView, b: StringView): bool {
+    return a.byte_len() == b.byte_len() && a.starts_with(b);
+}
+
+/// HTTP request methods defined by RFC 9110.
+pub enum Method impl Eq, fmt::Describe {
+    get,
+    head,
+    post,
+    put,
+    delete,
+    patch,
+    options,
+    other,
+}
+
+fn method_tag(m: Method): u8 {
+    return match m {
+        .get => 0,
+        .head => 1,
+        .post => 2,
+        .put => 3,
+        .delete => 4,
+        .patch => 5,
+        .options => 6,
+        .other => 7,
+    };
+}
+
+/// Equality check for `Method`.
+pub fn Method.eq(self: &Self, other: &Self): bool {
+    return method_tag(*self) == method_tag(*other);
+}
+
+/// Parses an HTTP method token (case-sensitive per RFC 9110, fallback `.other`).
+pub fn Method.parse(name: StringView): Self {
+    if (eq_sv(name, "GET")) {
+        return .get;
+    }
+    if (eq_sv(name, "HEAD")) {
+        return .head;
+    }
+    if (eq_sv(name, "POST")) {
+        return .post;
+    }
+    if (eq_sv(name, "PUT")) {
+        return .put;
+    }
+    if (eq_sv(name, "DELETE")) {
+        return .delete;
+    }
+    if (eq_sv(name, "PATCH")) {
+        return .patch;
+    }
+    if (eq_sv(name, "OPTIONS")) {
+        return .options;
+    }
+    return .other;
+}
+
+/// Canonical uppercase method name.
+pub fn Method.as_str(self: &Self): StringView {
+    return match *self {
+        .get => "GET",
+        .head => "HEAD",
+        .post => "POST",
+        .put => "PUT",
+        .delete => "DELETE",
+        .patch => "PATCH",
+        .options => "OPTIONS",
+        .other => "OTHER",
+    };
+}
+
+/// Human-readable description for `Method`.
+pub fn Method.description(self: &Self): StringView {
+    return self.as_str();
+}
+
+/// HTTP response status code with canonical reason phrases.
+pub struct Status impl Eq, fmt::Describe {
+    /// Numeric HTTP status code (`100..=599`).
+    pub code: u16;
+}
+
+/// Equality check for `Status`.
+pub fn Status.eq(self: &Self, other: &Self): bool {
+    return self.code == other.code;
+}
+
+/// Constructs a `Status` from a raw numeric status code.
+pub fn Status.from_code(code: u16): Self {
+    return Status { code: code };
+}
+
+/// `200 OK`
+pub fn Status.ok(): Self {
+    return Status { code: 200 };
+}
+/// `201 Created`
+pub fn Status.created(): Self {
+    return Status { code: 201 };
+}
+/// `204 No Content`
+pub fn Status.no_content(): Self {
+    return Status { code: 204 };
+}
+/// `400 Bad Request`
+pub fn Status.bad_request(): Self {
+    return Status { code: 400 };
+}
+/// `401 Unauthorized`
+pub fn Status.unauthorized(): Self {
+    return Status { code: 401 };
+}
+/// `403 Forbidden`
+pub fn Status.forbidden(): Self {
+    return Status { code: 403 };
+}
+/// `404 Not Found`
+pub fn Status.not_found(): Self {
+    return Status { code: 404 };
+}
+/// `405 Method Not Allowed`
+pub fn Status.method_not_allowed(): Self {
+    return Status { code: 405 };
+}
+/// `409 Conflict`
+pub fn Status.conflict(): Self {
+    return Status { code: 409 };
+}
+/// `413 Payload Too Large`
+pub fn Status.payload_too_large(): Self {
+    return Status { code: 413 };
+}
+/// `415 Unsupported Media Type`
+pub fn Status.unsupported_media_type(): Self {
+    return Status { code: 415 };
+}
+/// `422 Unprocessable Content`
+pub fn Status.unprocessable_entity(): Self {
+    return Status { code: 422 };
+}
+/// `500 Internal Server Error`
+pub fn Status.internal_server_error(): Self {
+    return Status { code: 500 };
+}
+
+/// Standard HTTP reason phrase for `self.code`.
+pub fn Status.reason(self: &Self): StringView {
+    return match self.code {
+        100 => "Continue",
+        101 => "Switching Protocols",
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        304 => "Not Modified",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        409 => "Conflict",
+        411 => "Length Required",
+        413 => "Payload Too Large",
+        414 => "URI Too Long",
+        415 => "Unsupported Media Type",
+        422 => "Unprocessable Content",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        505 => "HTTP Version Not Supported",
+        _ => "Unknown",
+    };
+}
+
+/// Human-readable reason phrase for `fmt::Describe`.
+pub fn Status.description(self: &Self): StringView {
+    return self.reason();
+}
+
+/// Portable HTTP error categories.
+pub enum HttpErrorKind impl Eq {
+    invalid_request,
+    invalid_uri,
+    invalid_header,
+    header_too_large,
+    body_too_large,
+    unsupported_media_type,
+    protocol,
+    io,
+}
+
+fn err_kind_tag(k: HttpErrorKind): u8 {
+    return match k {
+        .invalid_request => 0,
+        .invalid_uri => 1,
+        .invalid_header => 2,
+        .header_too_large => 3,
+        .body_too_large => 4,
+        .unsupported_media_type => 5,
+        .protocol => 6,
+        .io => 7,
+    };
+}
+
+/// Equality check for `HttpErrorKind`.
+pub fn HttpErrorKind.eq(self: &Self, other: &Self): bool {
+    return err_kind_tag(*self) == err_kind_tag(*other);
+}
+
+fn err_kind_summary(k: HttpErrorKind): StringView {
+    return match k {
+        .invalid_request => "malformed HTTP request",
+        .invalid_uri => "invalid request URI",
+        .invalid_header => "invalid HTTP header name or value",
+        .header_too_large => "HTTP headers exceeded configured limit",
+        .body_too_large => "HTTP request body exceeded configured limit",
+        .unsupported_media_type => "unsupported Content-Type",
+        .protocol => "HTTP protocol error",
+        .io => "underlying transport I/O error",
+    };
+}
+
+/// HTTP parsing, framing, or transport error.
+pub struct HttpError impl fmt::Describe {
+    /// Portable error category.
+    pub kind: HttpErrorKind;
+    /// Detailed error context.
+    pub detail: String;
+}
+
+/// Constructs an `HttpError` with default text for `kind`.
+pub fn HttpError.of(kind: HttpErrorKind): Self {
+    return HttpError { kind: kind, detail: String.from(err_kind_summary(kind)) };
+}
+
+/// Constructs an `HttpError` with a custom diagnostic `detail`.
+pub fn HttpError.with_detail(kind: HttpErrorKind, detail: StringView): Self {
+    return HttpError { kind: kind, detail: String.from(detail) };
+}
+
+/// Converts a transport `std::io::Error` into an `HttpError`.
+pub fn HttpError.from_io(err_val: io::Error): Self {
+    return HttpError { kind: .io, detail: String.from(err_val.description()) };
+}
+
+/// Human-readable description for `fmt::Describe`.
+pub fn HttpError.description(self: &Self): StringView {
+    if (!self.detail.is_empty()) {
+        return self.detail.view();
+    }
+    return err_kind_summary(self.kind);
+}
+
+fn is_token_char(b: u8): bool {
+    if ((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)) {
+        return true;
+    }
+    return b == 33 || b == 35 || b == 36 || b == 37 || b == 38 || b == 39 || b == 42 || b == 43 || b == 45 || b == 46 || b == 94 || b == 95 || b == 96 || b == 124 || b == 126;
+}
+
+/// Returns `true` if `name` is a valid non-empty RFC 9110 header token.
+pub(std) fn is_valid_header_name(name: StringView): bool {
+    let raw = name.bytes();
+    if (raw.len() == 0) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < raw.len()) {
+        if (!is_token_char(raw[i])) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Returns `true` if `val` contains no NUL, CR, LF, or disallowed control bytes.
+pub(std) fn is_valid_header_value(val: StringView): bool {
+    let raw = val.bytes();
+    var i: usize = 0;
+    while (i < raw.len()) {
+        let b = raw[i];
+        if (b == 0 || b == 10 || b == 13 || (b < 32 && b != 9) || b == 127) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// A validated HTTP header name/value pair.
+pub struct Header {
+    /// Header field name.
+    pub name: String;
+    /// Header field value.
+    pub value: String;
+}
+
+/// Case-preserving, ASCII case-insensitive HTTP header collection.
+pub struct Headers {
+    items: ArrayList<Header>;
+}
+
+/// Creates an empty `Headers` collection.
+pub fn Headers.new(): Self {
+    return Headers { items: ArrayList<Header>.new() };
+}
+
+/// Returns the number of header entries.
+pub fn Headers.len(self: &Self): usize {
+    return self.items.len();
+}
+
+/// Returns `true` when there are no headers.
+pub fn Headers.is_empty(self: &Self): bool {
+    return self.items.is_empty();
+}
+
+/// Returns a slice of all headers in insertion order.
+pub fn Headers.as_slice(self: &Self): Slice<Header> from self {
+    return self.items.as_slice();
+}
+
+/// Appends `(name, value)` without replacing existing headers with the same name.
+///
+/// @fails Returns `HttpError` if `name` or `value` contains CR/LF/NUL or invalid token bytes.
+pub fn Headers.append(self: &mut Self, name: StringView, value: StringView) fails HttpError {
+    if (!is_valid_header_name(name)) {
+        return err(HttpError.with_detail(.invalid_header, "invalid HTTP header name"));
+    }
+    if (!is_valid_header_value(value)) {
+        return err(HttpError.with_detail(.invalid_header, "invalid HTTP header value"));
+    }
+    self.items.push(Header { name: String.from(name), value: String.from(value) });
+    return ok();
+}
+
+/// Removes all existing headers matching `name` (case-insensitive) and appends `(name, value)`.
+///
+/// @fails Returns `HttpError` if `name` or `value` contains CR/LF/NUL or invalid token bytes.
+pub fn Headers.set(self: &mut Self, name: StringView, value: StringView) fails HttpError {
+    if (!is_valid_header_name(name)) {
+        return err(HttpError.with_detail(.invalid_header, "invalid HTTP header name"));
+    }
+    if (!is_valid_header_value(value)) {
+        return err(HttpError.with_detail(.invalid_header, "invalid HTTP header value"));
+    }
+    self.remove(name);
+    self.items.push(Header { name: String.from(name), value: String.from(value) });
+    return ok();
+}
+
+/// Returns the first value matching `name` (ASCII case-insensitive), or `null`.
+pub fn Headers.get(self: &Self, name: StringView): StringView? from self {
+    var i: usize = 0;
+    while (i < self.items.len()) {
+        if (eq_ascii_icase(self.items[i].name.view(), name)) {
+            return self.items[i].value.view();
+        }
+        i += 1;
+    }
+    return null;
+}
+
+/// Returns all values matching `name` (ASCII case-insensitive) in order.
+pub fn Headers.get_all(self: &Self, name: StringView): ArrayList<String> {
+    var out = ArrayList<String>.new();
+    var i: usize = 0;
+    while (i < self.items.len()) {
+        if (eq_ascii_icase(self.items[i].name.view(), name)) {
+            out.push(String.from(self.items[i].value.view()));
+        }
+        i += 1;
+    }
+    return move out;
+}
+
+/// Returns `true` if at least one header matches `name` (ASCII case-insensitive).
+pub fn Headers.contains(self: &Self, name: StringView): bool {
+    var i: usize = 0;
+    while (i < self.items.len()) {
+        if (eq_ascii_icase(self.items[i].name.view(), name)) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Removes all headers matching `name` (ASCII case-insensitive).
+pub fn Headers.remove(self: &mut Self, name: StringView) {
+    var i: usize = 0;
+    while (i < self.items.len()) {
+        if (eq_ascii_icase(self.items[i].name.view(), name)) {
+            discard self.items.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+/// A decoded key/value pair (used for query parameters and matched route path parameters).
+pub struct QueryParam {
+    /// Decoded parameter key.
+    pub key: String;
+    /// Decoded parameter value.
+    pub value: String;
+}
+
+fn hex_val(b: u8): u8? {
+    if (b >= 48 && b <= 57) {
+        return b - 48;
+    }
+    if (b >= 65 && b <= 70) {
+        return b - 55;
+    }
+    if (b >= 97 && b <= 102) {
+        return b - 87;
+    }
+    return null;
+}
+
+/// Percent-decodes `raw` (treating `+` as space when `plus_as_space == true`), failing on invalid `%XX` or NUL.
+pub fn percent_decode(raw: Slice<u8>, plus_as_space: bool): String fails HttpError {
+    var out = ArrayList<u8>.new();
+    out.reserve(raw.len());
+    var i: usize = 0;
+    while (i < raw.len()) {
+        let b = raw[i];
+        if (b == 0) {
+            return err(HttpError.with_detail(.invalid_uri, "NUL byte in URI component"));
+        }
+        if (plus_as_space && b == 43) {
+            out.push(32);
+            i += 1;
+        } else if (b == 37) {
+            if (i + 2 >= raw.len()) {
+                return err(HttpError.with_detail(.invalid_uri, "truncated percent escape"));
+            }
+            let hi = hex_val(raw[i + 1]);
+            let lo = hex_val(raw[i + 2]);
+            if (hi == null || lo == null) {
+                return err(HttpError.with_detail(.invalid_uri, "invalid hex escape in URI"));
+            }
+            var decoded: u8 = 0;
+            if let h = hi {
+                if let l = lo {
+                    decoded = (h << 4) | l;
+                }
+            }
+            if (decoded == 0) {
+                return err(HttpError.with_detail(.invalid_uri, "encoded NUL byte in URI"));
+            }
+            out.push(decoded);
+            i += 3;
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    match String.from_utf8(move out) {
+        ok(s) => {
+            return ok(move s);
+        },
+        err(_) => {
+            return err(HttpError.with_detail(.invalid_uri, "non-UTF-8 bytes in URI"));
+        },
+    }
+}
+
+/// Parsed request target containing normalized path and decoded query parameters.
+pub struct Uri {
+    /// Original raw request target string.
+    pub raw: String;
+    /// Decoded request path (leading `/` or `*`).
+    pub path: String;
+    /// Raw query string excluding `?`, if present.
+    pub raw_query: String?;
+    /// Ordered decoded query parameters (preserving repeated keys).
+    pub query: ArrayList<QueryParam>;
+}
+
+/// Parses an HTTP request-target (`origin-form` `/a/b?x=1`, `*`, or `http(s)://host/path?x=1`).
+///
+/// @fails Returns `HttpError` if the URI is empty, contains disallowed control chars/spaces, or has invalid `%XX`.
+pub fn Uri.parse(target: StringView): Self fails HttpError {
+    let bytes = target.bytes();
+    if (bytes.len() == 0) {
+        return err(HttpError.with_detail(.invalid_uri, "empty request target"));
+    }
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        let b = bytes[i];
+        if (b <= 32 || b == 127) {
+            return err(
+                HttpError.with_detail(.invalid_uri, "control byte or whitespace in URI")
+            );
+        }
+        i += 1;
+    }
+    // Strip optional origin prefix if absolute-form request-target was sent.
+    var path_start: usize = 0;
+    if (target.starts_with("http://") || target.starts_with("https://")) {
+        var slash_at: usize = 7;
+        if (target.starts_with("https://")) {
+            slash_at = 8;
+        }
+        var found = false;
+        while (slash_at < bytes.len()) {
+            if (bytes[slash_at] == 47 || bytes[slash_at] == 63) {
+                found = true;
+                break;
+            }
+            slash_at += 1;
+        }
+        if (found) {
+            path_start = slash_at;
+        } else {
+            return ok(
+                Uri {
+                    raw: String.from(target),
+                    path: String.from("/"),
+                    raw_query: null,
+                    query: ArrayList<QueryParam>.new(),
+                }
+            );
+        }
+    }
+    var q_idx: usize = bytes.len();
+    i = path_start;
+    while (i < bytes.len()) {
+        if (bytes[i] == 63) {
+            q_idx = i;
+            break;
+        }
+        if (bytes[i] == 35) {
+            // Stop before fragment if any caller passed a local test URI with #frag.
+            break;
+        }
+        i += 1;
+    }
+    let path_slice = bytes[path_start..q_idx];
+    var decoded_path = String.new();
+    if (path_slice.len() == 0) {
+        decoded_path = String.from("/");
+    } else {
+        if (path_slice[0] != 47 && !(path_slice.len() == 1 && path_slice[0] == 42)) {
+            return err(
+                HttpError.with_detail(.invalid_uri, "request path must start with '/'")
+            );
+        }
+        decoded_path = try percent_decode(path_slice, false);
+    }
+    var raw_q: String? = null;
+    var q_params = ArrayList<QueryParam>.new();
+    if (q_idx < bytes.len() && bytes[q_idx] == 63) {
+        var end_q = bytes.len();
+        var f_i = q_idx + 1;
+        while (f_i < bytes.len()) {
+            if (bytes[f_i] == 35) {
+                end_q = f_i;
+                break;
+            }
+            f_i += 1;
+        }
+        let q_bytes = bytes[(q_idx + 1)..end_q];
+        var rq_buf = ArrayList<u8>.new();
+        rq_buf.reserve(q_bytes.len());
+        var qi: usize = 0;
+        while (qi < q_bytes.len()) {
+            rq_buf.push(q_bytes[qi]);
+            qi += 1;
+        }
+        match String.from_utf8(move rq_buf) {
+            ok(s) => {
+                raw_q = move s;
+            },
+            err(_) => {
+                return err(HttpError.with_detail(.invalid_uri, "non-UTF-8 query string"));
+            },
+        }
+        var seg_start: usize = 0;
+        var pos: usize = 0;
+        while (pos <= q_bytes.len()) {
+            if (pos == q_bytes.len() || q_bytes[pos] == 38) {
+                if (pos > seg_start) {
+                    let pair = q_bytes[seg_start..pos];
+                    var eq_at = pair.len();
+                    var pi: usize = 0;
+                    while (pi < pair.len()) {
+                        if (pair[pi] == 61) {
+                            eq_at = pi;
+                            break;
+                        }
+                        pi += 1;
+                    }
+                    let k = try percent_decode(pair[0..eq_at], true);
+                    var v = String.new();
+                    if (eq_at < pair.len()) {
+                        v = try percent_decode(pair[(eq_at + 1)..pair.len()], true);
+                    }
+                    q_params.push(QueryParam { key: move k, value: move v });
+                }
+                seg_start = pos + 1;
+            }
+            pos += 1;
+        }
+    }
+    return ok(
+        Uri {
+            raw: String.from(target),
+            path: move decoded_path,
+            raw_query: move raw_q,
+            query: move q_params,
+        }
+    );
+}
+
+/// Returns the first query parameter value for `key`, or `null` if absent.
+pub fn Uri.query_get(self: &Self, key: StringView): StringView? from self {
+    var i: usize = 0;
+    while (i < self.query.len()) {
+        if (eq_sv(self.query[i].key.view(), key)) {
+            return self.query[i].value.view();
+        }
+        i += 1;
+    }
+    return null;
+}
+
+/// Returns all query parameter values matching `key` in request order.
+pub fn Uri.query_all(self: &Self, key: StringView): ArrayList<String> {
+    var out = ArrayList<String>.new();
+    var i: usize = 0;
+    while (i < self.query.len()) {
+        if (eq_sv(self.query[i].key.view(), key)) {
+            out.push(String.from(self.query[i].value.view()));
+        }
+        i += 1;
+    }
+    return move out;
+}
+
+/// Resource limits protecting the HTTP/1.1 server against slow/oversized inputs.
+pub struct ServerLimits {
+    /// Maximum total bytes accepted for request line + headers (default 16 KiB).
+    pub max_header_bytes: usize;
+    /// Maximum number of request headers accepted per request (default 100).
+    pub max_header_count: usize;
+    /// Maximum decoded request body size accepted in memory (default 1 MiB).
+    pub max_body_bytes: usize;
+    /// Read timeout enforced on client sockets waiting for a request or body (default 15s).
+    pub read_timeout: Duration;
+    /// Maximum pipelined/keep-alive requests served on a single connection (default 100).
+    pub max_requests_per_conn: usize;
+}
+
+/// Default hardened `ServerLimits` (`16 KiB` headers, `100` header fields, `1 MiB` body, `15s` timeout, `100` keep-alive requests).
+pub fn ServerLimits.default(): Self {
+    return ServerLimits {
+        max_header_bytes: 16384,
+        max_header_count: 100,
+        max_body_bytes: 1048576,
+        read_timeout: Duration.from_secs(15),
+        max_requests_per_conn: 100,
+    };
+}

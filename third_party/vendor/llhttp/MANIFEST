@@ -1,0 +1,10 @@
+# Pinned llhttp 9.5.0 (Node.js HTTP/1.1 C parser, MIT license).
+name = llhttp
+version = 9.5.0
+url = https://github.com/nodejs/llhttp/archive/refs/tags/release/v9.5.0.tar.gz
+sha256 = 956d68fbe263eecd774aadc4e8880fdb380526f712745ab4ee1402d251a3b362
+max_bytes = 262144
+archive_root = llhttp-release-v9.5.0
+license = MIT
+license_file = LICENSE
+license_sha256 = 628168d68bb5a8a17e0bbefb3bd74e326e1edc20583d76f52f457c82c921867d

@@ -1,0 +1,44 @@
+# Allow-list for `scripts/gen_vendor_bindings.py` (`std::sys::vendor::llhttp`).
+module = "std::sys::vendor::llhttp"
+out = "stdlib/std/sys/vendor/llhttp.cx"
+headers = ["llhttp.h"]
+
+types = [
+  "llhttp__internal_s",
+  "llhttp__internal_t",
+  "llhttp_t",
+  "llhttp_settings_s",
+  "llhttp_settings_t",
+  "llhttp_data_cb",
+  "llhttp_cb",
+  "llhttp_errno",
+  "llhttp_errno_t",
+  "llhttp_type",
+  "llhttp_type_t",
+  "llhttp_method",
+  "llhttp_method_t",
+]
+
+functions = [
+  "llhttp_init",
+  "llhttp_settings_init",
+  "llhttp_reset",
+  "llhttp_execute",
+  "llhttp_finish",
+  "llhttp_message_needs_eof",
+  "llhttp_should_keep_alive",
+  "llhttp_pause",
+  "llhttp_resume",
+  "llhttp_get_type",
+  "llhttp_get_http_major",
+  "llhttp_get_http_minor",
+  "llhttp_get_method",
+  "llhttp_get_status_code",
+  "llhttp_get_upgrade",
+  "llhttp_get_errno",
+  "llhttp_get_error_reason",
+  "llhttp_set_error_reason",
+  "llhttp_get_error_pos",
+  "llhttp_errno_name",
+  "llhttp_method_name",
+]

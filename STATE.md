@@ -3,6 +3,8 @@
 Roadmap: `ROADMAP.md`. Spec: `docs/Crux_Language_Spec.md`. Std bar: `docs/architecture/std-standards.md`.
 
 ## Current
+- **`std::validate`, `std::http` & `std::http::mvc` Complete (Design A, 2026-12-04):**
+  - Vendored `llhttp` 9.5.0 (`third_party/vendor/llhttp`, prefixed `crux_llhttp_9_5_*`, `std::sys::vendor::llhttp`), standalone `std::validate` (`@Length`, `@NonBlank`, `@Range`, `@FloatRange`, `Validate`, `ValidationErrors.to_problem_json`), strict HTTP/1.1 `std::http` (`Method`, `Status`, `Headers`, `Uri`, `Request`, `Response` w/ 64 KiB streamed `Response.file`, head-first `HttpReader` w/ lazy body & anti-smuggling framing, `App`, `RequestContext`, `RouteTemplate`, `serve_conn`/`serve_one`/`serve_one_tls`), and `std::http::mvc` (`@Controller`, `@Route`, `@RequireRole`, `@RequirePermission`, `@RequireEndpointPermission`, `@AuditEvent`, `@Path`, `@Query`, `@Header`, `@Body`, pre-listen binding checks, fixed 5-stage `PreAuth -> Bind -> Validate -> Handler -> AfterHook` pipeline).
 - **`std::net::tcp` & `std::net::tls` Complete (2026-12-04):**
   - Cross-platform `std::net::tcp` (`TcpListener`, `TcpStream`, `TcpOptions`, `Shutdown`, `resolve_host`, timeouts, non-blocking + `OsReactor` readiness) and standalone TLS 1.2/1.3 `std::net::tls` (`Identity`, `Trust.{system, from_ca_pem, pinned_one, pinned_many}`, `ServerContext`, `ClientContext`, `TlsStream<S: io::Read + io::Write>`, OS trust store via Win32 `crypt32` / POSIX verify paths, SNI + hostname/IP SAN verification, ALPN) over vendored `AWS-LC` 5.12.0 (`libssl` + `libcrypto`).
 - **`std::sql` & `std::sql::table` Complete (Design A, 2026-12-04):**
