@@ -167,6 +167,14 @@ pub extern C fn sqlite3_finalize(pStmt: sqlite3_stmt*?): c_int;
 @link::name("crux_sqlite_3_54_sqlite3_reset")
 pub extern C fn sqlite3_reset(pStmt: sqlite3_stmt*?): c_int;
 
+/// Binding of the C function `sqlite3_stmt_status`.
+@link::name("crux_sqlite_3_54_sqlite3_stmt_status")
+pub extern C fn sqlite3_stmt_status(arg0: sqlite3_stmt*?, op: c_int, resetFlg: c_int): c_int;
+
+/// Binding of the C function `sqlite3_stmt_busy`.
+@link::name("crux_sqlite_3_54_sqlite3_stmt_busy")
+pub extern C fn sqlite3_stmt_busy(arg0: sqlite3_stmt*?): c_int;
+
 /// Binding of the C type `sqlite3_destructor_type`.
 pub type sqlite3_destructor_type = extern C fn(void*?);
 
@@ -224,3 +232,6 @@ pub const SQLITE_NULL: c_int = 5;
 
 /// Binding of the C constant `SQLITE_TEXT`.
 pub const SQLITE_TEXT: c_int = 3;
+
+/// Binding of the C constant `SQLITE_STMTSTATUS_REPREPARE`.
+pub const SQLITE_STMTSTATUS_REPREPARE: c_int = 5;

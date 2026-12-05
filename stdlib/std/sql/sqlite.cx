@@ -11,6 +11,7 @@ import std::sql::error;
 import std::sql::error::SqlError;
 
 import std::sql::value::Row;
+import std::sql::value::RowHeader;
 import std::sql::value::SqlParam;
 import std::sql::value::SqlValue;
 import std::string;
@@ -25,13 +26,59 @@ const EMPTY_BYTE: u8 = 0;
 const MAX_STMT_CACHE: usize = 32;
 const SQLITE_SCHEMA_ERR: i32 = 17;
 
+/// Per-statement result metadata: the column-name header shared by every row of every
+/// execution, rebuilt only when SQLite re-prepared the statement (a schema change can rename or
+/// add result columns; `SQLITE_STMTSTATUS_REPREPARE` counts those re-prepares).
+struct StmtMeta {
+    header: RowHeader?;
+    /// Re-prepare count `header` was built at.
+    reprepare: c_int;
+}
+
+fn StmtMeta.new(): StmtMeta {
+    return StmtMeta { header: null, reprepare: -1 };
+}
+
+/// Makes `header` match `stmt`'s current result columns. Call after a step returned
+/// `SQLITE_ROW` (any re-prepare of this execution has happened by then).
+fn StmtMeta.refresh(self: &mut Self, stmt: sys::sqlite3_stmt*?) {
+    var rp: c_int = 0;
+    unsafe {
+        rp = sys::sqlite3_stmt_status(stmt, sys::SQLITE_STMTSTATUS_REPREPARE, 0);
+    }
+    if (self.header == null || rp != self.reprepare) {
+        self.header = build_header(stmt);
+        self.reprepare = rp;
+    }
+}
+
+fn header_missing(): SqlError {
+    return SqlError.with_detail(.sqlite_error, 0, "result header unavailable");
+}
+
+/// Column names of `stmt`'s result set (`sqlite3_column_name`, lossy UTF-8), exact capacity.
+fn build_header(stmt: sys::sqlite3_stmt*?): RowHeader {
+    unsafe {
+        let n = sys::sqlite3_column_count(stmt);
+        var names = ArrayList<String>.with_capacity(if (n > 0) { n as usize } else { 0 }); // ffi: range checked for C ABI / wire boundary
+        var c: c_int = 0;
+        while (c < n) {
+            names.push(cstr_to_string(sys::sqlite3_column_name(stmt, c), 4096, "col"));
+            c += 1;
+        }
+        return RowHeader.new(move names);
+    }
+}
+
 struct CachedSqliteStmt {
     sql: String;
     stmt: sys::sqlite3_stmt*?;
+    meta: StmtMeta;
 }
 
 ref struct StmtGuard {
     stmt: sys::sqlite3_stmt*?;
+    meta: StmtMeta;
 }
 
 drop fn StmtGuard(self: &mut StmtGuard) {
@@ -80,17 +127,11 @@ unsafe fn cstr_to_string(ptr: (const c_char*)?, max_len: usize, fallback: String
     if let p = ptr {
         unsafe {
             let up = memory::transmute<const u8*>(p);
-            var bytes = ArrayList<u8>.new();
             var n: usize = 0;
-            while (n < max_len) {
-                let b = *up.add(n);
-                if (b == 0) {
-                    break;
-                }
-                bytes.push(b);
+            while (n < max_len && *up.add(n) != 0) {
                 n += 1;
             }
-            return String.from_utf8_lossy(bytes.as_slice());
+            return String.from_utf8_lossy(Slice.from_raw_parts(&fallback, up, n));
         }
     }
     return String.from(fallback);
@@ -243,7 +284,7 @@ fn prepare_stmt(db: sys::sqlite3*?, sql: StringView): StmtGuard fails SqlError {
             );
         }
     }
-    return ok(StmtGuard { stmt: raw_stmt });
+    return ok(StmtGuard { stmt: raw_stmt, meta: StmtMeta.new() });
 }
 
 fn bind_params(
@@ -351,43 +392,43 @@ fn exec_prepared_raw(
     }
 }
 
-fn read_current_row(db: sys::sqlite3*?, stmt: sys::sqlite3_stmt*?): Row fails SqlError {
-    var row = Row.new();
+/// One exact-size copy of the `n` bytes at `p` (a single allocation + `memcpy`).
+unsafe fn copy_col_bytes(anchor: &RowHeader, p: const u8*, n: usize): ArrayList<u8> {
+    var bytes = ArrayList<u8>.with_capacity(n);
+    unsafe {
+        bytes.extend_from_slice(Slice.from_raw_parts(anchor, p, n));
+    }
+    return move bytes;
+}
+
+/// Reads the current result row of `stmt`; names come from the shared `header` (no per-cell
+/// name copy), TEXT / BLOB are one exact allocation each.
+fn read_current_row(stmt: sys::sqlite3_stmt*?, header: &RowHeader): Row fails SqlError {
+    var row = Row.with_header(header);
     unsafe {
         let col_count = sys::sqlite3_column_count(stmt);
         var c: c_int = 0;
         while (c < col_count) {
-            let cname_ptr = sys::sqlite3_column_name(stmt, c);
-            let col_name = cstr_to_string(cname_ptr, 4096, "col");
             let ty = sys::sqlite3_column_type(stmt, c);
             if (ty == sys::SQLITE_NULL) {
-                row.push(col_name.view(), SqlValue.null_val);
+                row.push_value(SqlValue.null_val);
             } else if (ty == sys::SQLITE_INTEGER) {
-                let iv = sys::sqlite3_column_int64(stmt, c) as i64;
-                row.push(col_name.view(), SqlValue.i64_val { v: iv });
+                row.push_value(SqlValue.i64_val { v: sys::sqlite3_column_int64(stmt, c) as i64 });
             } else if (ty == sys::SQLITE_FLOAT) {
-                let fv = sys::sqlite3_column_double(stmt, c);
-                row.push(col_name.view(), SqlValue.f64_val { v: fv });
+                row.push_value(SqlValue.f64_val { v: sys::sqlite3_column_double(stmt, c) });
             } else if (ty == sys::SQLITE_TEXT) {
                 let tptr = sys::sqlite3_column_text(stmt, c);
                 let tlen = sys::sqlite3_column_bytes(stmt, c);
                 if (tptr == null || tlen <= 0) {
-                    row.push(col_name.view(), SqlValue.text_val { v: String.new() });
+                    row.push_value(SqlValue.text_val { v: String.new() });
                 } else {
-                    var bytes = ArrayList<u8>.new();
-                    var k: usize = 0;
-                    let up = memory::transmute<const u8*>(tptr);
                     let n = tlen as usize; // ffi: range checked for C ABI / wire boundary
-                    while (k < n) {
-                        bytes.push(*up.add(k));
-                        k += 1;
-                    }
+                    let bytes = copy_col_bytes(header, memory::transmute<const u8*>(tptr), n);
                     match String.from_utf8(move bytes) {
                         ok(s) => {
-                            row.push(col_name.view(), SqlValue.text_val { v: move s });
+                            row.push_value(SqlValue.text_val { v: move s });
                         },
                         err(_) => { // fallback: error translated to domain error type
-                            discard db;
                             return err(
                                 SqlError.with_detail(
                                     .sqlite_error,
@@ -401,17 +442,13 @@ fn read_current_row(db: sys::sqlite3*?, stmt: sys::sqlite3_stmt*?): Row fails Sq
             } else {
                 let bptr = sys::sqlite3_column_blob(stmt, c);
                 let blen = sys::sqlite3_column_bytes(stmt, c);
-                var bytes = ArrayList<u8>.new();
                 if (bptr != null && blen > 0) {
-                    let up = memory::transmute<const u8*>(bptr);
                     let n = blen as usize; // ffi: range checked for C ABI / wire boundary
-                    var k: usize = 0;
-                    while (k < n) {
-                        bytes.push(*up.add(k));
-                        k += 1;
-                    }
+                    let bytes = copy_col_bytes(header, memory::transmute<const u8*>(bptr), n);
+                    row.push_value(SqlValue.bytes_val { v: move bytes });
+                } else {
+                    row.push_value(SqlValue.bytes_val { v: ArrayList<u8>.new() });
                 }
-                row.push(col_name.view(), SqlValue.bytes_val { v: move bytes });
             }
             c += 1;
         }
@@ -422,6 +459,7 @@ fn read_current_row(db: sys::sqlite3*?, stmt: sys::sqlite3_stmt*?): Row fails Sq
 fn query_rows_prepared_raw(
     db: sys::sqlite3*?,
     stmt: sys::sqlite3_stmt*?,
+    meta: &mut StmtMeta,
     params: Slice<SqlParam>
 ): ArrayList<Row> fails SqlError {
     unsafe {
@@ -430,6 +468,7 @@ fn query_rows_prepared_raw(
     }
     try bind_params(db, stmt, params);
     var rows = ArrayList<Row>.new();
+    var header_ready = false;
     unsafe {
         while (true) {
             let rc = sys::sqlite3_step(stmt);
@@ -440,8 +479,24 @@ fn query_rows_prepared_raw(
                 discard sys::sqlite3_reset(stmt);
                 return err(sqlite_errmsg(db, rc));
             }
-            let row = try read_current_row(db, stmt);
-            rows.push(move row);
+            if (!header_ready) {
+                meta.refresh(stmt);
+                header_ready = true;
+            }
+            let read = if let h = &meta.header {
+                read_current_row(stmt, h)
+            } else {
+                err(header_missing())
+            };
+            match move read {
+                ok(r) => {
+                    rows.push(move r);
+                },
+                err(e) => {
+                    discard sys::sqlite3_reset(stmt);
+                    return err(move e);
+                },
+            }
         }
         discard sys::sqlite3_reset(stmt);
     }
@@ -532,7 +587,7 @@ fn SqliteConn.take_stmt_for(self: &mut Self, sql: StringView): StmtGuard fails S
         i -= 1;
         if (self.stmt_cache[i].sql == sql) {
             let entry = self.stmt_cache.remove(i);
-            return ok(StmtGuard { stmt: entry.stmt });
+            return ok(StmtGuard { stmt: entry.stmt, meta: move entry.meta });
         }
     }
     return prepare_stmt(self.db, sql);
@@ -552,7 +607,8 @@ fn SqliteConn.store_stmt_for(self: &mut Self, sql: StringView, guard: &mut StmtG
             }
         }
     }
-    self.stmt_cache.push(CachedSqliteStmt { sql: String.from(sql), stmt: raw });
+    let meta = memory::replace(&mut (*guard).meta, StmtMeta.new());
+    self.stmt_cache.push(CachedSqliteStmt { sql: String.from(sql), stmt: raw, meta: move meta });
 }
 
 /// Executes a parameterized SQLite statement and returns affected row count (`sqlite3_changes64`).
@@ -588,10 +644,10 @@ pub fn SqliteConn.query_rows(self: &mut Self, sql: StringView, params: Slice<Sql
     if (is_cache_invalidating_sql(sql)) {
         self.clear_stmt_cache();
         var guard = try prepare_stmt(self.db, sql);
-        return query_rows_prepared_raw(self.db, guard.stmt, params);
+        return query_rows_prepared_raw(self.db, guard.stmt, &mut guard.meta, params);
     }
     var guard = try self.take_stmt_for(sql);
-    match query_rows_prepared_raw(self.db, guard.stmt, params) {
+    match query_rows_prepared_raw(self.db, guard.stmt, &mut guard.meta, params) {
         ok(rows) => {
             self.store_stmt_for(sql, &mut guard);
             return ok(move rows);
@@ -600,7 +656,7 @@ pub fn SqliteConn.query_rows(self: &mut Self, sql: StringView, params: Slice<Sql
             if (e.code == SQLITE_SCHEMA_ERR) {
                 self.clear_stmt_cache();
                 guard = try prepare_stmt(self.db, sql);
-                let rows = try query_rows_prepared_raw(self.db, guard.stmt, params);
+                let rows = try query_rows_prepared_raw(self.db, guard.stmt, &mut guard.meta, params);
                 self.store_stmt_for(sql, &mut guard);
                 return ok(move rows);
             }
@@ -613,6 +669,7 @@ pub fn SqliteConn.query_rows(self: &mut Self, sql: StringView, params: Slice<Sql
 pub ref struct SqliteStmt {
     conn: &mut SqliteConn;
     stmt: sys::sqlite3_stmt*?;
+    meta: StmtMeta;
 }
 
 drop fn SqliteStmt(self: &mut SqliteStmt) {
@@ -629,6 +686,9 @@ pub ref struct SqliteRows {
     db: sys::sqlite3*?;
     stmt: sys::sqlite3_stmt*?;
     done: bool;
+    /// False until the first row of this execution refreshed `meta`'s header.
+    header_ready: bool;
+    meta: &mut StmtMeta;
 }
 
 drop fn SqliteRows(self: &mut SqliteRows) {
@@ -645,7 +705,7 @@ pub fn SqliteConn.prepare(self: &mut Self, sql: StringView): SqliteStmt fails Sq
     var guard = try prepare_stmt(self.db, sql);
     let raw = guard.stmt;
     guard.stmt = null;
-    return ok(SqliteStmt { conn: move self, stmt: raw });
+    return ok(SqliteStmt { conn: move self, stmt: raw, meta: StmtMeta.new() });
 }
 
 /// Executes this prepared SQLite statement with `params` and returns affected row count.
@@ -657,7 +717,7 @@ pub fn SqliteStmt.exec(self: &mut Self, params: Slice<SqlParam>): u64 fails SqlE
 /// Executes this prepared SQLite statement and materializes all returned rows.
 /// @fails SqlError when binding, stepping, or UTF-8 decoding fails.
 pub fn SqliteStmt.query_rows(self: &mut Self, params: Slice<SqlParam>): ArrayList<Row> fails SqlError {
-    return query_rows_prepared_raw((*self.conn).db, self.stmt, params);
+    return query_rows_prepared_raw((*self.conn).db, self.stmt, &mut self.meta, params);
 }
 
 /// Binds `params` and opens a streaming row cursor borrowing `self`.
@@ -669,7 +729,7 @@ pub fn SqliteStmt.cursor(self: &mut Self, params: Slice<SqlParam>): SqliteRows f
     }
     let db = (*self.conn).db;
     try bind_params(db, self.stmt, params);
-    return ok(SqliteRows { db: db, stmt: self.stmt, done: false });
+    return ok(SqliteRows { db: db, stmt: self.stmt, done: false, header_ready: false, meta: &mut self.meta });
 }
 
 /// Advances the SQLite cursor to the next row, returning `null` after the last row.
@@ -693,8 +753,15 @@ pub fn SqliteRows.next(self: &mut Self): Row? fails SqlError {
             return err(sqlite_errmsg(db, rc));
         }
     }
-    let row = try read_current_row(db, st);
-    return ok(move row);
+    if (!self.header_ready) {
+        (*self.meta).refresh(st);
+        self.header_ready = true;
+    }
+    if let h = &(*self.meta).header {
+        let row = try read_current_row(st, h);
+        return ok(move row);
+    }
+    return err(header_missing());
 }
 
 /// Executes an unparameterized SQLite control command (`BEGIN IMMEDIATE`, `COMMIT`, `ROLLBACK`).

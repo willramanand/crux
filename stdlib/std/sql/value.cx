@@ -15,6 +15,7 @@ import std::string::String;
 import std::string::float;
 import std::string::StringView;
 import std::string::view::Text;
+import std::sync::arc::AtomicShared;
 
 /// Target SQL dialect controlling identifier quoting and pagination SQL generation.
 pub enum Dialect: u8 {
@@ -213,39 +214,112 @@ pub struct NamedCell {
     pub val: SqlValue;
 }
 
+/// Column names of one result set, built once per query and shared by every `Row` it yields
+/// (one atomic increment per row instead of one name copy per cell).
+pub(std) struct RowHeader {
+    names: AtomicShared<ArrayList<String>>;
+}
+
+/// Wraps the column names of a result set.
+pub(std) fn RowHeader.new(names: ArrayList<String>): RowHeader {
+    return RowHeader { names: AtomicShared<ArrayList<String>>.new(move names) };
+}
+
+/// Number of columns.
+pub(std) fn RowHeader.len(self: &Self): usize {
+    return self.names.get().len();
+}
+
+/// Column names of a `Row`: the result-set header it came from, or its own list once a caller
+/// pushes onto the row (copy on write).
+enum RowNames {
+    shared { h: AtomicShared<ArrayList<String>> },
+    owned { v: ArrayList<String> },
+}
+
 /// A single database result row holding column names and normalized `SqlValue` cells.
 pub struct Row {
-    cells: ArrayList<NamedCell>;
+    names: RowNames;
+    vals: ArrayList<SqlValue>;
 }
 
 /// Creates an empty `Row`.
 pub fn Row.new(): Row {
-    return Row { cells: ArrayList<NamedCell>.new() };
+    return Row { names: RowNames.owned { v: ArrayList<String>.new() }, vals: ArrayList<SqlValue>.new() };
+}
+
+/// An empty row sharing `header`'s names, with room for every column's value.
+pub(std) fn Row.with_header(header: &RowHeader): Row {
+    return Row {
+        names: RowNames.shared { h: header.names.clone() },
+        vals: ArrayList<SqlValue>.with_capacity(header.len()),
+    };
+}
+
+/// Appends the value of the next header column (rows built by `with_header`).
+pub(std) fn Row.push_value(self: &mut Self, val: SqlValue) {
+    self.vals.push(move val);
+}
+
+fn Row.names_list(self: &Self): &ArrayList<String> from self {
+    match &self.names {
+        .shared { h } => {
+            return h.get();
+        },
+        .owned { v } => {
+            return v;
+        },
+    }
 }
 
 /// Appends a column cell to `self`.
 pub fn Row.push<ref T: Text>(self: &mut Self, name: T, val: SqlValue) {
-    self.cells.push(NamedCell { name: String.from(name.view()), val: move val });
+    var shared_copy: ArrayList<String>? = null;
+    match &self.names {
+        .shared { h } => {
+            // Copy on write: keep the names of the cells already present, then own the list.
+            let src = h.get();
+            var copied = ArrayList<String>.with_capacity(self.vals.len() + 1);
+            var i: usize = 0;
+            while (i < self.vals.len() && i < src.len()) {
+                copied.push(String.from(src[i].view()));
+                i += 1;
+            }
+            shared_copy = move copied;
+        },
+        .owned { v: _ } => {},
+    }
+    if let names = move shared_copy {
+        self.names = RowNames.owned { v: move names };
+    }
+    match &mut self.names {
+        .owned { v } => {
+            v.push(String.from(name.view()));
+        },
+        .shared { h: _ } => {},
+    }
+    self.vals.push(move val);
 }
 
 /// Number of columns in `self`.
 pub fn Row.len(self: &Self): usize {
-    return self.cells.len();
+    return self.vals.len();
 }
 
 /// True when the row has zero columns.
 pub fn Row.is_empty(self: &Self): bool {
-    return self.cells.is_empty();
+    return self.vals.is_empty();
 }
 
 /// Returns the column name at 0-based `index`.
 pub fn Row.col_name(self: &Self, index: usize): StringView from self {
-    return self.cells[index].name.view();
+    assert(index < self.vals.len(), "Row.col_name: index out of bounds");
+    return self.names_list()[index].view();
 }
 
 /// Returns a reference to the cell value at 0-based `index`.
 pub fn Row.get_at(self: &Self, index: usize): &SqlValue from self {
-    return &self.cells[index].val;
+    return &self.vals[index];
 }
 
 fn same_sv(a: StringView, b: StringView): bool {
@@ -254,10 +328,11 @@ fn same_sv(a: StringView, b: StringView): bool {
 
 /// Finds the first cell matching `col` (case-sensitive UTF-8 exact match), or `null`.
 pub fn Row.find_col(self: &Self, col: StringView): &SqlValue? from self {
+    let names = self.names_list();
     var i: usize = 0;
-    while (i < self.cells.len()) {
-        if (same_sv(self.cells[i].name.view(), col)) {
-            return &self.cells[i].val;
+    while (i < self.vals.len()) {
+        if (same_sv(names[i].view(), col)) {
+            return &self.vals[i];
         }
         i += 1;
     }

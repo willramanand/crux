@@ -8,6 +8,11 @@ Line refs = `fix/sql-correctness` @ `8d3393125` (tx guards + pool reset; builder
 uncommitted `table.cx` dialect edits, ODBC W APIs / stmt cache = review R6 pending). Design sits on top:
 no tx / dialect / ODBC-handle redesign here. ODBC row changes wait for R6 merge.
 
+Re-check vs main `937023703` (fix/sql-correctness merged, R1-R8): cost model 2.1-2.9 unchanged (read /
+bind / cache / pool code untouched by the merge); line refs drift by tens of lines -> treat as
+approximate; `SqlEncode.to_sql_param` now `fails SqlError` (R8) -> 4.5 sketch updated; ODBC R6 merged
+-> S10 unblocked.
+
 ## 1. Problem
 
 Bench exists, numbers don't (host noisy). Only data point = reverted run `635891544` (host 5% -> 79% CPU,
@@ -262,7 +267,7 @@ capacity kept) -> amortized 0 allocs for non-text cells.
   `SqlEncode` default method:
   ```crux
   pub interface SqlEncode {
-      fn to_sql_param(self: &Self): SqlParam;
+      fn to_sql_param(self: &Self): SqlParam fails SqlError;   // fails since fix/sql-correctness R8
       /// Binds without an owned copy. Default: owned `to_sql_param` (TRANSIENT).
       fn bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
           return sink.param(self.to_sql_param());
@@ -458,4 +463,23 @@ On host: `wpr.exe` (System32), `xperf.exe` + `wpa.exe` (Windows Kits 10 WPT), `c
 
 ## 10. Findings log (filled by S0 / later steps)
 
-- (empty)
+- S0 (2026-12-05): `run.py --crux-variant NAME=CRUXC` builds extra Crux variants (own exe + cache) and
+  runs them interleaved with every other impl per round; JSON `paired` + md table = median / min / max of
+  per-round ratios vs `crux`; per-round Windows CPU load recorded. Baseline = main `937023703` cruxc
+  (`C:\repos\tmp\sqlperf\bb`, stdlib of a main worktree); branch cruxc reads the worktree stdlib.
+- Host never quiet: another agent's builds / HTTP bench kept Windows CPU at 36-100% per round through a
+  20 min quiet wait -> every cell NOISY (spread 40-700%). A/A band (`crux_a` = same baseline binary,
+  9 rounds): paired medians 0.81x-1.44x (select_pk 0.83, scan_decode 0.81, pool_read 1.44, rest
+  0.92-1.05). Rule used below: a step counts as a win only when its paired median sits outside the A/A
+  median for that workload by > 10 points and min-max moves with it; else "inconclusive (noise)".
+- Profiling: `wpr.exe` / xperf present but the session is not elevated (kernel CPU + heap providers
+  need admin) -> no WPR traces; alloc counts below are from code reading (2.1), checked against the A/B
+  ratios. Re-profile on an elevated quiet host at S12.
+- Results: `benchmarks/sql/results/2026-12-05-windows-s0-baseline.{json,md}`.
+
+### Results (paired median ratio vs baseline `crux`; < 1 = faster; host load per run)
+
+| step | insert_bulk | insert_autocommit | select_pk | scan_raw | scan_decode | aggregate | pool_read | mem_insert_bulk | mem_select_pk | load |
+|---|---|---|---|---|---|---|---|---|---|---|
+| A/A (S0) | 1.00 | 1.01 | 0.83 | 0.92 | 0.81 | 1.05 | 1.44 | 0.97 | 1.04 | 36-100% NOISY |
+| S1 | 0.74 | 1.01 | 0.67 | **0.41** | **0.48** | 0.96 | 1.24 | 0.93 | **0.50** | 36-100% NOISY |
