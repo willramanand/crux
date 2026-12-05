@@ -55487,6 +55487,10 @@ fn main(): i32 {
         """h1 shards: slow handler handoff, pipelining, buffered + chunked bodies, idle timeout (http-perf S5)."""
         self.run_std_os_http_program("h1_shards.cx")
 
+    def test_http3_shards(self):
+        """h3 shards: slow handler handoff on one connection, one max_connections budget across shards, drain (http-perf S13)."""
+        self.run_std_os_http_program("h3_shards.cx")
+
     def test_http3_truncated_frame_rejected(self):
         """h3: a request stream ending inside a frame is H3_FRAME_ERROR, never dispatched (RFC 9114 7.1)."""
         self.run_std_os_http_program("h3_truncated.cx")
