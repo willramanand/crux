@@ -441,6 +441,80 @@ fn case_insert_ids(ctx: &Ctx): i32 fails sql::SqlError {
     return ok(0);
 }
 
+@sql::Table { name: "crux_conf_many" }
+struct ManyRow {
+    @sql::PrimaryKey
+    @sql::AutoIncrement
+    pub id: i64;
+    pub name: String;
+    pub score: i64;
+}
+
+fn many_rows(first: i64, n: i64): ArrayList<ManyRow> {
+    var rows = ArrayList<ManyRow>.new();
+    var k = first;
+    while (k < first + n) {
+        rows.push(ManyRow { id: k, name: with_i64("n", k, ""), score: k * 3 });
+        k += 1;
+    }
+    return move rows;
+}
+
+fn case_batch_insert(ctx: &Ctx): i32 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    var c = try connect(ctx);
+    var cols = String.from(match ctx.dialect {
+        .sqlite => "id INTEGER PRIMARY KEY",
+        .mssql => "id BIGINT IDENTITY(1,1) PRIMARY KEY",
+        .postgres => "id BIGSERIAL PRIMARY KEY",
+        .mysql => "id BIGINT AUTO_INCREMENT PRIMARY KEY",
+    });
+    cols.push_str(", name ");
+    cols.push_str(ty_short_text(ctx));
+    cols.push_str(" NOT NULL, score ");
+    cols.push_str(ty_i64(ctx));
+    cols.push_str(" NOT NULL");
+    try create(&mut c, "crux_conf_many", cols.view());
+    let none = ArrayList<ManyRow>.new();
+    if ((try c.insert_many_auto(none.as_slice())) != 0) { return ok(1); }
+    // 2503 rows: several full chunks (SQL Server: 1000 / 2 params -> 1000 rows; 3 -> 666) + a remainder.
+    let rows = many_rows(1, 2503);
+    {
+        var tx = try c.begin();
+        if ((try tx.insert_many_auto(rows.as_slice())) != 2503) { return ok(2); }
+        try tx.commit();
+    }
+    if ((try c.scalar<i64>("SELECT COUNT(*) FROM crux_conf_many", &empty)) != 2503) { return ok(3); }
+    if ((try c.scalar<i64>("SELECT SUM(score) FROM crux_conf_many", &empty)) != 3 * 2503 * 2504 / 2) { return ok(4); }
+    let last = try c.scalar<String>("SELECT name FROM crux_conf_many WHERE score = 7509", &empty);
+    if (last.view() != "n2503") { return ok(5); }
+    // Explicit keys (all fields) on a plain-key table.
+    try drop_table(&mut c, "crux_conf_many");
+    var plain = String.from("id ");
+    plain.push_str(ty_i64(ctx));
+    plain.push_str(" PRIMARY KEY, name ");
+    plain.push_str(ty_short_text(ctx));
+    plain.push_str(" NOT NULL, score ");
+    plain.push_str(ty_i64(ctx));
+    plain.push_str(" NOT NULL");
+    try create(&mut c, "crux_conf_many", plain.view());
+    let keyed = many_rows(10, 1001);
+    if ((try c.insert_many(keyed.as_slice())) != 1001) { return ok(6); }
+    if ((try c.scalar<i64>("SELECT MAX(id) FROM crux_conf_many", &empty)) != 1010) { return ok(7); }
+    // A duplicate key fails the statement; inside a Tx nothing from the batch stays.
+    let dup = many_rows(1010, 5);
+    {
+        var tx = try c.begin();
+        if let e = err_of(tx.insert_many(dup.as_slice())) {
+            if (e.cause != .unique_violation) { return ok(fail_with(8, &e)); }
+        } else { return ok(9); }
+        try tx.rollback();
+    }
+    if ((try c.scalar<i64>("SELECT COUNT(*) FROM crux_conf_many", &empty)) != 1001) { return ok(10); }
+    try drop_table(&mut c, "crux_conf_many");
+    return ok(0);
+}
+
 fn big_text(units_target: usize): String {
     // "a" + CJK + emoji (surrogate pair) = 4 UTF-16 units per round: 4095-unit chunks end inside a pair.
     var s = String.new();
@@ -1152,6 +1226,7 @@ fn main(): i32 {
         report(&mut failures, "bad_sql_and_params", case_bad_sql_and_params(&ctx));
     }
     if (want(&only, "lock_timeout")) { report(&mut failures, "lock_timeout", case_lock_timeout(&ctx)); }
+    if (want(&only, "batch_insert")) { report(&mut failures, "batch_insert", case_batch_insert(&ctx)); }
     if (want(&only, "tx_options")) { report(&mut failures, "tx_options", case_tx_options(&ctx)); }
     if (want(&only, "timeout_cancel")) { report(&mut failures, "timeout_cancel", case_timeout_cancel(&ctx)); }
     if (want(&only, "deadlock")) { report(&mut failures, "deadlock", case_deadlock(&ctx)); }

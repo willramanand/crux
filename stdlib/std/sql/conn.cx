@@ -19,6 +19,7 @@ import std::sql::sqlite::SqliteOptions;
 import std::sql::sqlite::SqliteRowRef;
 import std::sql::sqlite::SqliteRows;
 import std::sql::sqlite::SqliteStmt;
+import std::sql::value::AutoIncrement;
 import std::sql::value::Column;
 import std::sql::value::Dialect;
 import std::sql::value::PrimaryKey;
@@ -723,6 +724,15 @@ pub fn Tx.exec_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u6
     return (*self.conn).exec_sv(sql, params);
 }
 
+/// The connection behind an open transaction.
+/// @fails SqlError `transaction_closed` after commit / rollback.
+pub(std) fn Tx.live_conn(self: &mut Self): &mut Connection fails SqlError from self {
+    if (!self.active) {
+        return err(SqlError.of(.transaction_closed));
+    }
+    return ok(&mut *self.conn);
+}
+
 /// Queries raw rows inside this transaction (`SqlExecutor` conformance).
 /// @fails SqlError if the transaction is closed or query fails.
 pub fn Tx.query_rows_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError {
@@ -831,6 +841,194 @@ pub fn Tx.insert_returning_id(
         return err(SqlError.of(.transaction_closed));
     }
     return insert_returning_id(&mut *self.conn, sql, params, id_column);
+}
+
+/// Rows per multi-row `INSERT` for `ncols` parameters per row: SQL Server allows 1000 rows per
+/// `VALUES` list and 2100 parameters per statement; SQLite's default variable limit is 32766;
+/// PostgreSQL and MySQL take 65535. Never 0.
+fn batch_rows(dialect: Dialect, ncols: usize): usize {
+    let max_params: usize = match dialect {
+        .mssql => 2000,
+        .sqlite => 32766,
+        .postgres => 65535,
+        .mysql => 65535,
+    };
+    var n = max_params / ncols;
+    if (n > 1000) {
+        n = 1000;
+    }
+    if (n == 0) {
+        n = 1;
+    }
+    return n;
+}
+
+/// `INSERT INTO <table> (<cols>) VALUES ` and the column count of `T` (auto-increment fields
+/// left out when `skip_auto_inc`).
+struct InsertHead {
+    prefix: String;
+    ncols: usize;
+}
+
+fn insert_head<T: meta::Record>(dialect: Dialect, skip_auto_inc: bool): InsertHead fails SqlError {
+    var tbl: StringView = "";
+    if let ta = meta::of<T>().annotation<Table>() {
+        tbl = ta.name;
+    } else {
+        return err(SqlError.of(.missing_table_metadata));
+    }
+    var sql = String.from("INSERT INTO ");
+    sql.push_str(dialect.quote_ident(tbl).view());
+    sql.push_str(" (");
+    var count: usize = 0;
+    const for <F: SqlEncode>(f in meta::fields<T>()) {
+        if (!skip_auto_inc || !f.has<AutoIncrement>()) {
+            var cname = f.name();
+            if let ca = f.annotation<Column>() {
+                cname = ca.name;
+            }
+            if (count > 0) {
+                sql.push_str(", ");
+            }
+            sql.push_str(dialect.quote_ident(cname).view());
+            count += 1;
+        }
+    }
+    if (count == 0) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "record has no insertable fields")
+        );
+    }
+    sql.push_str(") VALUES ");
+    return ok(InsertHead { prefix: move sql, ncols: count });
+}
+
+fn push_insert_params<T: meta::Record>(
+    value: &T,
+    skip_auto_inc: bool,
+    params: &mut ArrayList<SqlParam>
+) fails SqlError {
+    const for <F: SqlEncode>(f in meta::fields<T>()) {
+        if (!skip_auto_inc || !f.has<AutoIncrement>()) {
+            params.push(try f.get(value).to_sql_param());
+        }
+    }
+    return ok();
+}
+
+/// Chunked multi-row `INSERT` state: the SQL for the current chunk size and its parameters.
+struct InsertBatch {
+    head: InsertHead;
+    row_sql: String;
+    per: usize;
+    skip_auto_inc: bool;
+    sql: String;
+    sql_rows: usize;
+    params: ArrayList<SqlParam>;
+}
+
+fn InsertBatch.new<T: meta::Record>(dialect: Dialect, skip_auto_inc: bool): InsertBatch fails SqlError {
+    if (meta::has_hidden<T>()) {
+        return err(SqlError.of(.missing_table_metadata));
+    }
+    let head = try insert_head<T>(dialect, skip_auto_inc);
+    let per = batch_rows(dialect, head.ncols);
+    var row_sql = String.from("(");
+    var c: usize = 0;
+    while (c < head.ncols) {
+        if (c > 0) {
+            row_sql.push_str(", ");
+        }
+        row_sql.push_str("?");
+        c += 1;
+    }
+    row_sql.push_str(")");
+    return ok(
+        InsertBatch {
+            head: move head,
+            row_sql: move row_sql,
+            per: per,
+            skip_auto_inc: skip_auto_inc,
+            sql: String.new(),
+            sql_rows: 0,
+            params: ArrayList<SqlParam>.new(),
+        }
+    );
+}
+
+/// Starts a chunk of at most `left` rows; returns its row count.
+fn InsertBatch.begin_chunk(self: &mut Self, left: usize): usize {
+    let n = if (left < self.per) { left } else { self.per };
+    // Full chunks share one SQL text, so backends reuse the prepared statement.
+    if (n != self.sql_rows) {
+        self.sql = String.from(self.head.prefix.view());
+        var r: usize = 0;
+        while (r < n) {
+            if (r > 0) {
+                self.sql.push_str(", ");
+            }
+            self.sql.push_str(self.row_sql.view());
+            r += 1;
+        }
+        self.sql_rows = n;
+    }
+    self.params.clear();
+    return n;
+}
+
+fn InsertBatch.push_row<T: meta::Record>(self: &mut Self, value: &T) fails SqlError {
+    return push_insert_params<T>(value, self.skip_auto_inc, &mut self.params);
+}
+
+/// Runs `values` as chunked multi-row `INSERT`s on `conn`.
+fn insert_many_on<T: meta::Record>(
+    conn: &mut Connection,
+    values: Slice<T>,
+    skip_auto_inc: bool
+): u64 fails SqlError {
+    var b = try InsertBatch.new<T>(conn.dialect(), skip_auto_inc);
+    var total: u64 = 0;
+    var start: usize = 0;
+    while (start < values.len()) {
+        let n = b.begin_chunk(values.len() - start);
+        var i = start;
+        while (i < start + n) {
+            try b.push_row<T>(&values[i]);
+            i += 1;
+        }
+        total += try conn.exec_sv(b.sql.view(), b.params.as_slice());
+        start += n;
+    }
+    return ok(total);
+}
+
+/// Inserts every record of `values` into their `@sql::Table` with multi-row `INSERT`s (up to
+/// 1000 rows per statement, fewer where the dialect's parameter limit needs it; full chunks
+/// reuse one prepared statement) and returns the affected row count:
+/// `db.insert_many(rows.as_slice())`. Not atomic by itself: use `Tx.insert_many` for
+/// all-or-nothing.
+/// @fails SqlError on missing metadata, invalid record, or backend execution failure (rows of
+/// earlier statements stay inserted outside a transaction).
+pub fn Connection.insert_many<T: meta::Record>(self: &mut Self, values: Slice<T>): u64 fails SqlError {
+    return insert_many_on<T>(self, values, false);
+}
+
+/// `insert_many` that skips `@sql::AutoIncrement` fields so the database assigns keys.
+/// @fails SqlError as `insert_many`.
+pub fn Connection.insert_many_auto<T: meta::Record>(self: &mut Self, values: Slice<T>): u64 fails SqlError {
+    return insert_many_on<T>(self, values, true);
+}
+
+/// `Connection.insert_many` inside this transaction.
+/// @fails SqlError if the transaction is closed, or as `Connection.insert_many`.
+pub fn Tx.insert_many<T: meta::Record>(self: &mut Self, values: Slice<T>): u64 fails SqlError {
+    return insert_many_on<T>(try self.live_conn(), values, false);
+}
+
+/// `Connection.insert_many_auto` inside this transaction.
+/// @fails SqlError if the transaction is closed, or as `Connection.insert_many`.
+pub fn Tx.insert_many_auto<T: meta::Record>(self: &mut Self, values: Slice<T>): u64 fails SqlError {
+    return insert_many_on<T>(try self.live_conn(), values, true);
 }
 
 ref enum StmtBackend {
