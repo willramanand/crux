@@ -918,6 +918,12 @@ fn error_response_for_h2(status: u16, detail: StringView): Response {
 // always-ready producer meets a huge peer flow-control window.
 const H2_FLUSH_CAP: usize = 262144;
 
+// Receive windows advertised to clients (hyper / Go class; RFC 9113 default 65535 costs a
+// WINDOW_UPDATE round trip per 64 KiB uploaded). Memory stays bounded by `max_body_bytes` per
+// stream (413 past it) times the concurrent-stream limit, not by these windows.
+const H2_STREAM_WINDOW: u32 = 1048576;
+const H2_CONN_WINDOW: i32 = 2097152;
+
 enum H2Flush {
     failed,
     drained,
@@ -1154,7 +1160,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
     if (limits.max_header_bytes > 0 && limits.max_header_bytes < 4294967295) {
         max_hdr_list = limits.max_header_bytes as u32; // ffi: range checked for C ABI / wire boundary
     }
-    var settings: nghttp2::nghttp2_settings_entry[2] = [
+    var settings: nghttp2::nghttp2_settings_entry[3] = [
         nghttp2::nghttp2_settings_entry {
             settings_id: nghttp2::nghttp2_settings_id.NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS.raw() as i32, // ffi: range checked for C ABI / wire boundary
             value: max_conc,
@@ -1162,6 +1168,10 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
         nghttp2::nghttp2_settings_entry {
             settings_id: nghttp2::nghttp2_settings_id.NGHTTP2_SETTINGS_MAX_HEADER_LIST_SIZE.raw() as i32, // ffi: range checked for C ABI / wire boundary
             value: max_hdr_list,
+        },
+        nghttp2::nghttp2_settings_entry {
+            settings_id: nghttp2::nghttp2_settings_id.NGHTTP2_SETTINGS_INITIAL_WINDOW_SIZE.raw() as i32, // ffi: range checked for C ABI / wire boundary
+            value: H2_STREAM_WINDOW,
         }
     ];
     unsafe {
@@ -1169,7 +1179,14 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
             session,
             nghttp2::nghttp2_flag.NGHTTP2_FLAG_NONE.raw() as u8, // ffi: range checked for C ABI / wire boundary
             &raw settings[0],
-            2 as c_size
+            3 as c_size
+        );
+        // Connection window: one WINDOW_UPDATE on stream 0 after the SETTINGS frame.
+        discard nghttp2::nghttp2_session_set_local_window_size(
+            session,
+            nghttp2::nghttp2_flag.NGHTTP2_FLAG_NONE.raw() as u8, // ffi: range checked for C ABI / wire boundary
+            0,
+            H2_CONN_WINDOW
         );
     }
 

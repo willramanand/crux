@@ -4,12 +4,17 @@
 //!       writes <dir>/cert.pem + <dir>/key.pem (self-signed P-256, SAN localhost + 127.0.0.1)
 //!   http_loadgen run --proto h1|h2|h3 --port P [--method GET|POST] [--path /plaintext]
 //!       [--body BYTES] [--expect-len BYTES] [--conns N] [--streams M] [--threads T]
-//!       [--warmup SECS] [--duration SECS]
+//!       [--warmup SECS] [--duration SECS] [--pipeline D] [--idle-conns K]
 //!
 //! `run` opens N connections; each carries M concurrent request loops (h1: M must be 1, no
 //! pipelining). Every loop sends one request, reads the whole response, checks status 200 and
 //! body length, records latency, repeats. Prints `MEASURE_START` / `MEASURE_END` lines (run.py
 //! samples server CPU between them) and then one `RESULT k=v ...` line.
+//! `--pipeline D` (h1, GET only): each connection writes D requests back to back, then reads the D
+//! responses (raw HTTP/1.1, Content-Length framing); each request's latency = batch send to its
+//! response. `--idle-conns K` (h1): before the load starts, opens K extra connections, completes
+//! one request on each and keeps them open and silent until the end (idle keep-alive cost; run.py
+//! reads the server's peak RSS). Prints `IDLE_READY ok=N` once they are up.
 //! TLS certificate verification is disabled: loopback benchmark only.
 
 use std::io::Write;
@@ -43,6 +48,8 @@ struct Cfg {
     threads: usize,
     warmup: f64,
     duration: f64,
+    pipeline: usize,
+    idle_conns: usize,
 }
 
 struct Shared {
@@ -213,6 +220,133 @@ async fn h1_conn(cfg: Arc<Cfg>, sh: Arc<Shared>) {
     finish_loop(&sh, lats);
 }
 
+// ---------------------------------------------------------------- HTTP/1.1 raw (pipelined, idle)
+
+/// Parses one `HTTP/1.1` response head + Content-Length body at the front of `buf`.
+/// Returns (status, body len, total bytes) or None when more bytes are needed.
+fn parse_h1_response(buf: &[u8]) -> Result<Option<(u16, usize, usize)>, BoxErr> {
+    let end = match buf.windows(4).position(|w| w == b"\r\n\r\n") {
+        Some(e) => e,
+        None => return Ok(None),
+    };
+    let head = std::str::from_utf8(&buf[..end])?;
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().ok_or("empty response")?;
+    let status: u16 = status_line.split(' ').nth(1).ok_or("bad status line")?.parse()?;
+    let mut clen: Option<usize> = None;
+    for l in lines {
+        if let Some((k, v)) = l.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                clen = Some(v.trim().parse()?);
+            } else if k.trim().eq_ignore_ascii_case("transfer-encoding") {
+                return Err("pipelined row needs Content-Length responses".into());
+            }
+        }
+    }
+    let clen = clen.ok_or("response without Content-Length")?;
+    let total = end + 4 + clen;
+    if buf.len() < total {
+        return Ok(None);
+    }
+    Ok(Some((status, clen, total)))
+}
+
+fn raw_request(cfg: &Cfg) -> Vec<u8> {
+    format!(
+        "{} {} HTTP/1.1\r\nhost: 127.0.0.1:{}\r\n\r\n",
+        cfg.method, cfg.path, cfg.port
+    )
+    .into_bytes()
+}
+
+async fn h1_pipe_conn(cfg: Arc<Cfg>, sh: Arc<Shared>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let addr = SocketAddr::from(([127, 0, 0, 1], cfg.port));
+    let one = raw_request(&cfg);
+    let batch: Vec<u8> = one.iter().copied().cycle().take(one.len() * cfg.pipeline).collect();
+    let mut lats = Vec::with_capacity(1 << 16);
+    let mut first = true;
+    let mut buf: Vec<u8> = Vec::with_capacity(64 * 1024);
+    let mut rd = vec![0u8; 64 * 1024];
+    'outer: while !stopped(&sh) {
+        if !first {
+            sh.reconnects.fetch_add(1, Ordering::Relaxed);
+        }
+        first = false;
+        let mut stream = match tokio::net::TcpStream::connect(addr).await {
+            Ok(s) => s,
+            Err(_) => {
+                note_error(&sh);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                continue;
+            }
+        };
+        let _ = stream.set_nodelay(true);
+        buf.clear();
+        loop {
+            if stopped(&sh) {
+                break 'outer;
+            }
+            let start = Instant::now();
+            if stream.write_all(&batch).await.is_err() {
+                note_error(&sh);
+                continue 'outer;
+            }
+            let mut done = 0usize;
+            while done < cfg.pipeline {
+                match parse_h1_response(&buf) {
+                    Ok(Some((status, len, total))) => {
+                        buf.drain(..total);
+                        done += 1;
+                        if !record(&sh, &mut lats, start, status, len, &cfg) {
+                            break 'outer;
+                        }
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        note_error(&sh);
+                        continue 'outer;
+                    }
+                }
+                match stream.read(&mut rd).await {
+                    Ok(0) | Err(_) => {
+                        note_error(&sh);
+                        continue 'outer;
+                    }
+                    Ok(n) => buf.extend_from_slice(&rd[..n]),
+                }
+            }
+        }
+    }
+    finish_loop(&sh, lats);
+}
+
+/// Opens one connection, completes one GET, returns the open (now idle) stream.
+async fn idle_conn(cfg: Arc<Cfg>) -> Result<tokio::net::TcpStream, BoxErr> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let addr = SocketAddr::from(([127, 0, 0, 1], cfg.port));
+    let mut stream = tokio::net::TcpStream::connect(addr).await?;
+    stream.set_nodelay(true)?;
+    let req = format!("GET /plaintext HTTP/1.1\r\nhost: 127.0.0.1:{}\r\n\r\n", cfg.port);
+    stream.write_all(req.as_bytes()).await?;
+    let mut buf = Vec::new();
+    let mut rd = [0u8; 4096];
+    loop {
+        if let Some((status, _, _)) = parse_h1_response(&buf)? {
+            if status != 200 {
+                return Err(format!("idle conn status {status}").into());
+            }
+            return Ok(stream);
+        }
+        let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut rd)).await??;
+        if n == 0 {
+            return Err("idle conn closed".into());
+        }
+        buf.extend_from_slice(&rd[..n]);
+    }
+}
+
 // ---------------------------------------------------------------- HTTP/2
 
 async fn h2_stream_loop(
@@ -370,13 +504,36 @@ async fn run(cfg: Cfg) -> Result<(), BoxErr> {
         lats: Mutex::new(Vec::new()),
     });
     let mut tasks = Vec::new();
+    // Idle keep-alive connections first (opened in waves of 256 so the server's accept backlog keeps up).
+    let mut idle: Vec<tokio::net::TcpStream> = Vec::new();
+    if cfg.idle_conns > 0 {
+        if cfg.proto != "h1" {
+            return Err("--idle-conns is h1 only".into());
+        }
+        let mut left = cfg.idle_conns;
+        while left > 0 {
+            let wave = left.min(256);
+            left -= wave;
+            let hs: Vec<_> = (0..wave).map(|_| tokio::spawn(idle_conn(cfg.clone()))).collect();
+            for h in hs {
+                if let Ok(Ok(s)) = h.await {
+                    idle.push(s);
+                }
+            }
+        }
+        say(&format!("IDLE_READY ok={}", idle.len()));
+    }
     match cfg.proto.as_str() {
         "h1" => {
             if cfg.streams != 1 {
                 return Err("h1 has no multiplexing: use --streams 1 (scale --conns instead)".into());
             }
             for _ in 0..cfg.conns {
-                tasks.push(tokio::spawn(h1_conn(cfg.clone(), sh.clone())));
+                if cfg.pipeline > 1 {
+                    tasks.push(tokio::spawn(h1_pipe_conn(cfg.clone(), sh.clone())));
+                } else {
+                    tasks.push(tokio::spawn(h1_conn(cfg.clone(), sh.clone())));
+                }
             }
         }
         "h2" => {
@@ -414,7 +571,7 @@ async fn run(cfg: Cfg) -> Result<(), BoxErr> {
     let reqs = all.len() as u64;
     let secs = wall.as_secs_f64();
     say(&format!(
-        "RESULT reqs={} errors={} reconnects={} rps={:.1} p50_us={:.1} p99_us={:.1} p999_us={:.1} max_us={:.1} mib_s={:.2} wall_s={:.3} drained={}",
+        "RESULT reqs={} errors={} reconnects={} rps={:.1} p50_us={:.1} p99_us={:.1} p999_us={:.1} max_us={:.1} mib_s={:.2} wall_s={:.3} drained={} idle_ok={}",
         reqs,
         sh.errors.load(Ordering::Relaxed),
         sh.reconnects.load(Ordering::Relaxed),
@@ -426,7 +583,9 @@ async fn run(cfg: Cfg) -> Result<(), BoxErr> {
         sh.bytes.load(Ordering::Relaxed) as f64 / 1048576.0 / secs,
         secs,
         drained as u8,
+        idle.len(),
     ));
+    drop(idle);
     Ok(())
 }
 
@@ -453,6 +612,8 @@ fn parse_args(args: &[String]) -> Result<Cfg, BoxErr> {
         threads: 4,
         warmup: 1.0,
         duration: 10.0,
+        pipeline: 1,
+        idle_conns: 0,
     };
     let mut i = 0;
     while i < args.len() {
@@ -472,12 +633,17 @@ fn parse_args(args: &[String]) -> Result<Cfg, BoxErr> {
             "--threads" => cfg.threads = v.parse()?,
             "--warmup" => cfg.warmup = v.parse()?,
             "--duration" => cfg.duration = v.parse()?,
+            "--pipeline" => cfg.pipeline = v.parse::<usize>()?.max(1),
+            "--idle-conns" => cfg.idle_conns = v.parse()?,
             other => return Err(format!("unknown flag {other}").into()),
         }
         i += 2;
     }
     if cfg.port == 0 {
         return Err("--port required".into());
+    }
+    if cfg.pipeline > 1 && (cfg.proto != "h1" || !cfg.body.is_empty()) {
+        return Err("--pipeline is h1 GET only".into());
     }
     Ok(cfg)
 }

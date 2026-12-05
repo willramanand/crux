@@ -78,6 +78,7 @@ functions = [
   "nghttp2_submit_goaway",
   "nghttp2_session_terminate_session",
   "nghttp2_session_get_last_proc_stream_id",
+  "nghttp2_session_set_local_window_size",
 ]
 
 constants = [

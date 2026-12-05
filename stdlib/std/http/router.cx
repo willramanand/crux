@@ -14,6 +14,7 @@ import std::http::h2;
 import std::http::message::Request;
 import std::http::message::Response;
 import std::http::parser::HttpReader;
+import std::http::parser::ParsedHead;
 import std::http::types::HttpError;
 
 import std::http::types::Method;
@@ -33,6 +34,7 @@ import std::string::StringView;
 import std::sync::AtomicShared;
 import std::sync::Condvar;
 import std::sync::Mutex;
+import std::task::poll;
 import std::thread;
 import std::time::Duration;
 import std::time::Instant;
@@ -1284,6 +1286,7 @@ fn error_response_for_http(e: &HttpError): Response {
             e.description()
         ),
         .body_too_large => Response.problem(413, "Payload Too Large", e.description()),
+        .timeout => Response.problem(408, "Request Timeout", e.description()),
         .unsupported_media_type => Response.problem(
             415,
             "Unsupported Media Type",
@@ -1836,6 +1839,920 @@ fn enqueue_conn_task(
     }
 }
 
+// ---------------------------------------------------------------- h1 shards (http-perf S5)
+//
+// Plain h1 runs on one event loop ("shard") per CPU instead of a thread per connection. A shard
+// core owns a poller and its connections; handlers run inline on the runner thread holding the
+// core. Around each connection step the runner parks the core in `ShardShared.slot` and takes it
+// back after. A step running past SHARD_HANDOFF_US (slow handler, chunked body read, streamed
+// response) lets the monitor thread take the parked core and give it to a spare runner, so the
+// shard's other connections keep going; the slow runner sends its connection back through
+// `done` and turns spare (Go's P handoff). Deadlines (idle, head, body, write) are swept every
+// SHARD_SWEEP_MS.
+
+const SHARD_HANDOFF_US: u64 = 2000;
+const SHARD_SWEEP_MS: u64 = 100;
+const SHARD_READS_PER_STEP: usize = 8;
+const SHARD_READ_CHUNK: usize = 8192;
+const SHARD_SPARE_IDLE_MS: u64 = 10000;
+const SHARD_NO_REG: usize = 18446744073709551615;
+const USIZE_MAX: usize = 18446744073709551615;
+// Out buffers above this capacity are released once flushed (keeps idle conns small).
+const SHARD_OUT_KEEP: usize = 65536;
+// Pipelined requests wait while this much response output is unsent (bounds memory per conn
+// when a client pipelines many requests but reads slowly).
+const SHARD_OUT_HIGH: usize = 262144;
+
+// In-memory response sink.
+struct OutBuf impl io::Write {
+    bytes: ArrayList<u8>;
+}
+
+fn OutBuf.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    self.bytes.extend_from_slice(bytes);
+    return ok(bytes.len());
+}
+
+// Body source once a request's bytes are all buffered: never more bytes.
+struct NoMoreBytes impl io::Read {
+    unused: u8;
+}
+
+fn NoMoreBytes.read(self: &mut Self, buf: SliceMut<u8>): usize fails IoError {
+    discard move buf;
+    return err(IoError { kind: .would_block, code: 0 });
+}
+
+fn io_is_wait(e: &IoError): bool {
+    return match e.kind {
+        .timed_out => true,
+        .would_block => true,
+        .interrupted => true,
+        _ => false,
+    };
+}
+
+fn response_is_unbounded(resp: &Response): bool {
+    return match &resp.body {
+        .stream { produce: _ } => true,
+        .file { file: _, content_len: _ } => true,
+        _ => false,
+    };
+}
+
+// Runs the pipeline for `head`; `body_src` feeds `ctx.read_body()` past the reader's buffered
+// bytes. Returns the response and whether a request body was left unread.
+fn App.run_parsed<ref S: io::Read>(
+    self: &Self,
+    reader: &mut HttpReader,
+    body_src: &mut S,
+    head: ParsedHead
+): (Response, bool) {
+    let has_body = head.has_body;
+    var s_data: u8*? = null;
+    var s_table: usize*? = null;
+    unsafe {
+        let dyn_r: DynIoRead = &mut *body_src;
+        let parts = memory::transmute<RawIfaceParts>(move dyn_r);
+        s_data = parts.data;
+        s_table = parts.table;
+    }
+    var ctx = RequestContext {
+        req: move head.request,
+        body_was_read: false,
+        handler_ran: false,
+        cancelled: false,
+        last_stage: .handler,
+        route_pattern: String.new(),
+        route_tags: ArrayList<QueryParam>.new(),
+        items: ArrayList<QueryParam>.new(),
+        body_reader: &raw mut *reader,
+        body_stream_data: s_data,
+        body_stream_table: s_table,
+        max_body_bytes: self.server_limits.max_body_bytes,
+    };
+    var resp = self.dispatch_ctx(&mut ctx);
+    ctx.body_reader = null;
+    ctx.body_stream_data = null;
+    ctx.body_stream_table = null;
+    return (move resp, has_body && !ctx.body_was_read);
+}
+
+/// One plain h1 connection on a shard.
+/// Invariant (unsafe Transfer): `reader` holds llhttp state whose self pointers are re-synced
+/// before every parse; a connection is owned by exactly one runner thread at a time (in a core,
+/// checked out for a step, or queued in `done`).
+struct H1Conn impl unsafe Transfer {
+    stream: TcpStream;
+    reader: HttpReader;
+    out: OutBuf;
+    out_pos: usize;
+    peer: String;
+    reg: usize;
+    slot: ConnSlotGuard;
+    req_count: usize;
+    // Parsed head waiting for its Content-Length body to be buffered.
+    head: ParsedHead?;
+    body_need: usize;
+    scan_from: usize;
+    head_started: Instant?;
+    last_io: Instant;
+    closing: bool;
+    interest: u32;
+}
+
+fn H1Conn.has_out(self: &Self): bool {
+    return self.out_pos < self.out.bytes.len();
+}
+
+// Writes buffered output without blocking; false on a hard error.
+fn H1Conn.flush(self: &mut Self): bool {
+    while (self.out_pos < self.out.bytes.len()) {
+        let all = self.out.bytes.as_slice();
+        match self.stream.write(all[self.out_pos..all.len()]) {
+            ok(n) => {
+                if (n == 0) {
+                    return false;
+                }
+                self.out_pos += n;
+                self.last_io = Instant.now();
+            },
+            err(e) => {
+                return io_is_wait(&e);
+            },
+        }
+    }
+    if (self.out.bytes.capacity() > SHARD_OUT_KEEP) {
+        self.out.bytes = ArrayList<u8>.new();
+    } else {
+        self.out.bytes.clear();
+    }
+    self.out_pos = 0;
+    return true;
+}
+
+// Blocking write of everything buffered plus an unbounded response (stream / file body).
+fn H1Conn.write_unbounded(self: &mut Self, resp: &mut Response, keep_alive: bool, is_head: bool, limits: ServerLimits): bool {
+    discard self.stream.set_nonblocking(false);
+    discard self.stream.set_write_timeout(limits.read_timeout);
+    var good = true;
+    if (self.out_pos < self.out.bytes.len()) {
+        let all = self.out.bytes.as_slice();
+        match io::write_all(&mut self.stream, all[self.out_pos..all.len()]) {
+            ok() => {},
+            err(_) => {
+                good = false;
+            },
+        }
+        self.out.bytes.clear();
+        self.out_pos = 0;
+    }
+    if (good) {
+        match resp.write_to(&mut self.stream, keep_alive, is_head) {
+            ok() => {},
+            err(_) => {
+                good = false;
+            },
+        }
+    }
+    discard self.stream.set_nonblocking(true);
+    self.last_io = Instant.now();
+    return good;
+}
+
+fn H1Conn.finish(
+    self: &mut Self,
+    resp_in: Response,
+    unread_body: bool,
+    head_keep_alive: bool,
+    is_head: bool,
+    shutdown: &ShutdownToken,
+    limits: ServerLimits
+) {
+    var resp = move resp_in;
+    // Never reuse a connection with skipped body bytes (403 / 415 before read_body), or after
+    // shutdown was signaled.
+    let keep_alive = head_keep_alive && !unread_body && !shutdown.is_shutdown() && self.req_count < limits.max_requests_per_conn;
+    if (response_is_unbounded(&resp)) {
+        if (!self.write_unbounded(&mut resp, keep_alive, is_head, limits)) {
+            self.closing = true;
+        }
+    } else {
+        match resp.write_to(&mut self.out, keep_alive, is_head) {
+            ok() => {},
+            err(_) => {
+                self.closing = true;
+            },
+        }
+    }
+    if (!keep_alive) {
+        self.closing = true;
+    }
+}
+
+// Body fully buffered: run the handler inline.
+fn H1Conn.dispatch(self: &mut Self, app: &App, shutdown: &ShutdownToken, limits: ServerLimits, head: ParsedHead) {
+    let is_head = head.request.method == Method.head;
+    let ka = head.keep_alive;
+    var nb = NoMoreBytes { unused: 0 };
+    let (resp, unread) = app.run_parsed(&mut self.reader, &mut nb, move head);
+    self.finish(move resp, unread, ka, is_head, shutdown, limits);
+}
+
+// Chunked body: read it with blocking socket reads (the step may hand the shard off).
+fn H1Conn.dispatch_blocking(self: &mut Self, app: &App, shutdown: &ShutdownToken, limits: ServerLimits, head: ParsedHead) {
+    let is_head = head.request.method == Method.head;
+    let ka = head.keep_alive;
+    discard self.stream.set_nonblocking(false);
+    discard self.stream.set_read_timeout(limits.read_timeout);
+    let (resp, unread) = app.run_parsed(&mut self.reader, &mut self.stream, move head);
+    discard self.stream.set_nonblocking(true);
+    self.last_io = Instant.now();
+    self.finish(move resp, unread, ka, is_head, shutdown, limits);
+}
+
+// Parses and serves every complete request in the buffer (pipelining: responses batch in `out`).
+fn H1Conn.run_ready(self: &mut Self, app: &App, shutdown: &ShutdownToken, limits: ServerLimits) {
+    while (!self.closing && self.out.bytes.len() - self.out_pos < SHARD_OUT_HIGH) {
+        let waiting: ParsedHead? = memory::replace(&mut self.head, null);
+        if let h = move waiting {
+            if (self.reader.buffered() < self.body_need) {
+                self.head = move h;
+                return;
+            }
+            self.dispatch(app, shutdown, limits, move h);
+            continue;
+        }
+        if (self.reader.buffered() == 0) {
+            return;
+        }
+        if let _s = self.head_started {
+        } else {
+            self.head_started = Instant.now();
+        }
+        if (!self.reader.head_ready(&mut self.scan_from)) {
+            if (self.reader.buffered() <= limits.max_header_bytes + 4) {
+                return;
+            }
+            // Oversized head: let the parser report it.
+        }
+        var nb = NoMoreBytes { unused: 0 };
+        match self.reader.read_head(&mut nb, limits, self.peer.view()) {
+            ok(head_opt) => {
+                self.scan_from = 0;
+                self.head_started = null;
+                if let h = move head_opt {
+                    self.req_count += 1;
+                    if (h.has_body) {
+                        if let cl = self.reader.fixed_body_len() {
+                            // Buffer at most max_body_bytes + 1: enough for read_body to see 413.
+                            var need = limits.max_body_bytes;
+                            if (need < USIZE_MAX) {
+                                need += 1;
+                            }
+                            if (cl < need as u64) {
+                                need = cl as usize;
+                            }
+                            self.body_need = need;
+                            self.last_io = Instant.now();
+                            self.head = move h;
+                            continue;
+                        }
+                        self.dispatch_blocking(app, shutdown, limits, move h);
+                        continue;
+                    }
+                    self.body_need = 0;
+                    self.dispatch(app, shutdown, limits, move h);
+                } else {
+                    return;
+                }
+            },
+            err(e) => {
+                var resp = error_response_for_http(&e);
+                discard resp.write_to(&mut self.out, false, false);
+                self.closing = true;
+                return;
+            },
+        }
+    }
+}
+
+// One readiness step: flush, read, serve. False = close the connection.
+fn H1Conn.step(self: &mut Self, app: &App, shutdown: &ShutdownToken, limits: ServerLimits): bool {
+    if (!self.flush()) {
+        return false;
+    }
+    if (self.has_out()) {
+        return true;
+    }
+    var eof = false;
+    var reads: usize = 0;
+    while (!self.closing && reads < SHARD_READS_PER_STEP) {
+        reads += 1;
+        match self.reader.read_more(&mut self.stream) {
+            ok(n) => {
+                if (n == 0) {
+                    eof = true;
+                    break;
+                }
+                self.last_io = Instant.now();
+                if (n < SHARD_READ_CHUNK) {
+                    break;
+                }
+            },
+            err(e) => {
+                if (io_is_wait(&e)) {
+                    break;
+                }
+                return false;
+            },
+        }
+    }
+    // Serve, flush, repeat while requests progress (SHARD_OUT_HIGH may pause a pipelined batch).
+    while (true) {
+        let served = self.req_count;
+        self.run_ready(app, shutdown, limits);
+        if (!self.flush()) {
+            return false;
+        }
+        if (self.has_out()) {
+            return true;
+        }
+        if (self.closing || self.req_count == served) {
+            break;
+        }
+    }
+    return !self.closing && !eof;
+}
+
+// Deadline check; false = close now.
+fn H1Conn.check_deadlines(self: &mut Self, limits: ServerLimits): bool {
+    if (self.has_out()) {
+        return self.last_io.elapsed() < limits.read_timeout;
+    }
+    if let started = self.head_started {
+        if (started.elapsed() >= limits.header_timeout) {
+            var resp = error_response_for_http(&HttpError.with_detail(.timeout, "request head not complete within header_timeout"));
+            discard resp.write_to(&mut self.out, false, false);
+            discard self.flush();
+            return false;
+        }
+        return true;
+    }
+    return self.last_io.elapsed() < limits.read_timeout;
+}
+
+fn H1Conn.is_idle(self: &Self): bool {
+    if let _h = &self.head {
+        return false;
+    }
+    return !self.has_out() && self.reader.buffered() == 0;
+}
+
+struct NewConn {
+    stream: TcpStream;
+    peer: String;
+    slot: ConnSlotGuard;
+}
+
+struct DoneConn {
+    idx: usize;
+    conn: own H1Conn;
+    keep: bool;
+}
+
+/// A shard's loop state, owned by one runner at a time.
+/// Invariant (unsafe Transfer): moved whole between runner threads (slot / spare queue); the
+/// poller and connections are only touched by the current owner.
+struct ShardCore impl unsafe Transfer {
+    poller: poll::Poller;
+    conns: ArrayList<(own H1Conn)?>;
+    regs: ArrayList<usize>;
+    muted: ArrayList<bool>;
+    free: ArrayList<usize>;
+    live: usize;
+    events: ArrayList<poll::PollEvent>;
+    last_sweep: Instant;
+}
+
+struct SpareQueue {
+    cores: ArrayList<own ShardCore>;
+    idle: usize;
+}
+
+// Lets the monitor sleep while no core is parked for a step (else it ticks every 1 ms forever).
+struct MonitorPark {
+    sleeping: Atomic<bool>;
+    woken: Mutex<bool>;
+    cv: Condvar;
+}
+
+fn MonitorPark.wake(self: &Self) {
+    if (self.sleeping.load()) {
+        {
+            var g = self.woken.lock();
+            *g.get_mut() = true;
+        }
+        self.cv.notify_one();
+    }
+}
+
+struct ShardShared {
+    slot: Mutex<(own ShardCore)?>;
+    park: AtomicShared<MonitorPark>;
+    // Microseconds since `epoch` + 1 when the core was parked for a step, 0 when not parked.
+    busy_since: Atomic<u64>;
+    epoch: Instant;
+    inbox: Mutex<ArrayList<NewConn>>;
+    done: Mutex<ArrayList<DoneConn>>;
+    spares: Mutex<SpareQueue>;
+    spare_ready: Condvar;
+    waker: poll::PollWaker;
+    app: AtomicShared<App>;
+    shutdown: ShutdownToken;
+    finished: Atomic<bool>;
+}
+
+fn ShardCore.close_at(self: &mut Self, idx: usize) {
+    if let c = memory::replace(&mut self.conns[idx], null) {
+        self.poller.deregister(c.reg);
+        discard move c;
+    }
+    self.regs[idx] = SHARD_NO_REG;
+    self.muted[idx] = false;
+    self.free.push(idx);
+    self.live -= 1;
+}
+
+fn ShardCore.add(self: &mut Self, nc: NewConn, limits: ServerLimits) {
+    let NewConn { stream: st, peer: p, slot: sl } = move nc;
+    discard st.set_nonblocking(true);
+    discard st.set_nodelay(true);
+    var idx = self.conns.len();
+    if let f = self.free.pop() {
+        idx = f;
+    } else {
+        self.conns.push(null);
+        self.regs.push(SHARD_NO_REG);
+        self.muted.push(false);
+    }
+    let reg = match self.poller.register(st.raw_socket(), idx as u64, poll::READABLE) {
+        ok(r) => r,
+        err(_) => {
+            self.free.push(idx);
+            return;
+        },
+    };
+    self.regs[idx] = reg;
+    self.conns[idx] = new H1Conn {
+        stream: move st,
+        reader: HttpReader.new(limits),
+        out: OutBuf { bytes: ArrayList<u8>.new() },
+        out_pos: 0,
+        peer: move p,
+        reg: reg,
+        slot: move sl,
+        req_count: 0,
+        head: null,
+        body_need: 0,
+        scan_from: 0,
+        head_started: null,
+        last_io: Instant.now(),
+        closing: false,
+        interest: poll::READABLE,
+    };
+    self.live += 1;
+}
+
+fn ShardCore.put_back(self: &mut Self, idx: usize, conn: own H1Conn, keep: bool) {
+    var c = move conn;
+    if (!keep) {
+        self.poller.deregister(c.reg);
+        discard move c;
+        self.regs[idx] = SHARD_NO_REG;
+        self.muted[idx] = false;
+        self.free.push(idx);
+        self.live -= 1;
+        return;
+    }
+    var want = poll::READABLE;
+    if (c.has_out()) {
+        want = poll::WRITABLE;
+    }
+    if (want != c.interest || self.muted[idx]) {
+        self.poller.modify(c.reg, want);
+        c.interest = want;
+        self.muted[idx] = false;
+    }
+    self.conns[idx] = move c;
+}
+
+// Takes new connections from the acceptor and connections back from handed-off runners.
+fn ShardCore.adopt(self: &mut Self, s: &ShardShared, limits: ServerLimits) {
+    var fresh = ArrayList<NewConn>.new();
+    {
+        var g = s.inbox.lock();
+        fresh = memory::replace(g.get_mut(), ArrayList<NewConn>.new());
+    }
+    while (true) {
+        if let nc = fresh.pop() {
+            self.add(move nc, limits);
+        } else {
+            break;
+        }
+    }
+    var back = ArrayList<DoneConn>.new();
+    {
+        var g = s.done.lock();
+        back = memory::replace(g.get_mut(), ArrayList<DoneConn>.new());
+    }
+    while (true) {
+        if let d = back.pop() {
+            let DoneConn { idx: i, conn: c, keep: k } = move d;
+            self.put_back(i, move c, k);
+        } else {
+            break;
+        }
+    }
+}
+
+fn ShardCore.sweep(self: &mut Self, limits: ServerLimits, shutting_down: bool) {
+    var i: usize = 0;
+    while (i < self.conns.len()) {
+        var close = false;
+        if let c = &mut self.conns[i] {
+            close = !c.check_deadlines(limits) || (shutting_down && c.is_idle());
+        }
+        if (close) {
+            self.close_at(i);
+        }
+        i += 1;
+    }
+    self.last_sweep = Instant.now();
+}
+
+// Marks the shard finished if its inbox is empty, under the inbox lock: the acceptor checks
+// `finished` under the same lock, so a connection is either adopted or refused, never stranded.
+fn shard_try_finish(s: &ShardShared): bool {
+    let g = s.inbox.lock();
+    if (!g.get().is_empty()) {
+        return false;
+    }
+    s.finished.store_explicit(true, .release);
+    return true;
+}
+
+// Runs the shard while this thread owns `core`. Returns true if the core was handed to a spare
+// (this thread becomes a spare), false once the shard finished (shutdown, no connections).
+fn shard_drive(s: &ShardShared, core_in: own ShardCore): bool {
+    var core = move core_in;
+    let app = s.app.get();
+    let limits = app.server_limits;
+    var ready = ArrayList<usize>.new();
+    while (true) {
+        let stopping = s.shutdown.is_shutdown();
+        core.adopt(s, limits);
+        if (stopping || core.last_sweep.elapsed() >= Duration.from_millis(SHARD_SWEEP_MS)) {
+            core.sweep(limits, stopping);
+        }
+        if (stopping && core.live == 0 && shard_try_finish(s)) {
+            s.park.get().wake();
+            {
+                var g = s.spares.lock();
+                discard g.get();
+            }
+            s.spare_ready.notify_all();
+            return false;
+        }
+        var wait = Duration.from_millis(SHARD_SWEEP_MS);
+        if (stopping) {
+            wait = Duration.from_millis(10);
+        }
+        match core.poller.wait(&mut core.events, wait) {
+            ok(_) => {},
+            err(_) => {
+                thread::sleep(Duration.from_millis(1));
+            },
+        }
+        ready.clear();
+        var e: usize = 0;
+        while (e < core.events.len()) {
+            ready.push(core.events[e].token as usize);
+            e += 1;
+        }
+        var k: usize = 0;
+        while (k < ready.len()) {
+            let idx = ready[k];
+            k += 1;
+            if (idx >= core.conns.len()) {
+                continue;
+            }
+            let taken = memory::replace(&mut core.conns[idx], null);
+            if let conn = move taken {
+                var c = move conn;
+                // Park the core so the monitor can hand it off if this step runs long.
+                {
+                    var g = s.slot.lock();
+                    s.busy_since.store(s.epoch.elapsed().as_micros() + 1);
+                    *g.get_mut() = move core;
+                }
+                s.park.get().wake();
+                let keep = c.step(app, &s.shutdown, limits);
+                var back: (own ShardCore)? = null;
+                {
+                    var g = s.slot.lock();
+                    back = memory::replace(g.get_mut(), null);
+                    s.busy_since.store_explicit(0, .release);
+                }
+                if let b = move back {
+                    core = move b;
+                    core.put_back(idx, move c, keep);
+                } else {
+                    // Handed off: the new owner takes the connection back.
+                    {
+                        var g = s.done.lock();
+                        g.get_mut().push(DoneConn { idx: idx, conn: move c, keep: keep });
+                    }
+                    s.waker.wake();
+                    return true;
+                }
+            } else if (core.regs[idx] != SHARD_NO_REG && !core.muted[idx]) {
+                // Checked out by a slow runner: stop level-triggered reports until it is back.
+                core.poller.modify(core.regs[idx], 0);
+                core.muted[idx] = true;
+            }
+        }
+    }
+    return false;
+}
+
+// Spare runner: waits for a handed-off core; null once the shard finished or after idling.
+fn shard_wait_spare(s: &ShardShared): (own ShardCore)? {
+    let started = Instant.now();
+    var g = s.spares.lock();
+    g.get_mut().idle += 1;
+    while (true) {
+        let q = g.get_mut();
+        if let core = q.cores.pop() {
+            q.idle -= 1;
+            return move core;
+        }
+        if (s.finished.load_explicit(.acquire) || started.elapsed() >= Duration.from_millis(SHARD_SPARE_IDLE_MS)) {
+            q.idle -= 1;
+            return null;
+        }
+        discard s.spare_ready.wait_timeout(&mut g, Duration.from_millis(500));
+    }
+    return null;
+}
+
+fn shard_runner(sh: AtomicShared<ShardShared>, first: (own ShardCore)?): i32 {
+    let s = sh.get();
+    var next = move first;
+    while (true) {
+        let cur = memory::replace(&mut next, null);
+        if let core = move cur {
+            if (!shard_drive(s, move core)) {
+                return 0;
+            }
+        }
+        next = shard_wait_spare(s);
+        if let _c = &next {
+        } else {
+            return 0;
+        }
+    }
+    return 0;
+}
+
+// Monitor: hands a core parked longer than SHARD_HANDOFF_US to a spare runner.
+fn shard_monitor(shards: ArrayList<AtomicShared<ShardShared>>, park_sh: AtomicShared<MonitorPark>): i32 {
+    let park = park_sh.get();
+    while (true) {
+        var all_done = true;
+        var any_busy = false;
+        var i: usize = 0;
+        while (i < shards.len()) {
+            let s = shards[i].get();
+            i += 1;
+            if (!s.finished.load_explicit(.acquire)) {
+                all_done = false;
+            }
+            let since = s.busy_since.load_explicit(.acquire);
+            if (since != 0) {
+                any_busy = true;
+            }
+            if (since == 0 || s.epoch.elapsed().as_micros() + 1 < since + SHARD_HANDOFF_US) {
+                continue;
+            }
+            var stolen: (own ShardCore)? = null;
+            {
+                var g = s.slot.lock();
+                if (s.busy_since.load_explicit(.acquire) == since) {
+                    stolen = memory::replace(g.get_mut(), null);
+                    s.busy_since.store_explicit(0, .release);
+                }
+            }
+            if let core = move stolen {
+                var need_spawn = false;
+                {
+                    var g = s.spares.lock();
+                    let q = g.get_mut();
+                    q.cores.push(move core);
+                    need_spawn = q.idle == 0;
+                }
+                if (need_spawn) {
+                    let sc = shards[i - 1].clone();
+                    discard thread::start(fn [move sc](): i32 {
+                        return shard_runner(move sc, null);
+                    });
+                } else {
+                    s.spare_ready.notify_one();
+                }
+            }
+        }
+        if (all_done) {
+            return 0;
+        }
+        if (!any_busy) {
+            // Sleep until a runner parks a core (or a shard finishes). `sleeping` is stored
+            // before re-reading `busy_since` and runners store `busy_since` before reading
+            // `sleeping` (both seq_cst), so one side always sees the other.
+            park.sleeping.store(true);
+            var busy_now = false;
+            for (j in 0..shards.len()) {
+                if (shards[j].get().busy_since.load() != 0) {
+                    busy_now = true;
+                }
+            }
+            if (!busy_now) {
+                var g = park.woken.lock();
+                if (!*g.get()) {
+                    discard park.cv.wait_timeout(&mut g, Duration.from_millis(1000));
+                }
+                *g.get_mut() = false;
+            }
+            park.sleeping.store(false);
+            continue;
+        }
+        thread::sleep(Duration.from_millis(1));
+    }
+    return 0;
+}
+
+// Plain h1 accept loop over per-CPU shards; null if the shards could not start (caller falls
+// back to the thread pool).
+fn serve_h1_sharded(
+    app: &AtomicShared<App>,
+    listener: &TcpListener,
+    shutdown: &ShutdownToken,
+    drain_timeout: Duration
+): bool? {
+    let limits_init = (*app).get().server_limits;
+    var n = limits_init.workers;
+    if (n == 0) {
+        n = thread::available_parallelism();
+    }
+    if (n == 0) {
+        n = 1;
+    }
+    var shards = ArrayList<AtomicShared<ShardShared>>.new();
+    var cores = ArrayList<own ShardCore>.new();
+    let park = AtomicShared.new(MonitorPark {
+        sleeping: Atomic<bool>.new(false),
+        woken: Mutex.new(false),
+        cv: Condvar.new(),
+    });
+    var i: usize = 0;
+    while (i < n) {
+        i += 1;
+        let poller = match poll::Poller.new() {
+            ok(p) => move p,
+            err(_) => {
+                return null;
+            },
+        };
+        let waker = poller.waker();
+        cores.push(new ShardCore {
+            poller: move poller,
+            conns: ArrayList<(own H1Conn)?>.new(),
+            regs: ArrayList<usize>.new(),
+            muted: ArrayList<bool>.new(),
+            free: ArrayList<usize>.new(),
+            live: 0,
+            events: ArrayList<poll::PollEvent>.new(),
+            last_sweep: Instant.now(),
+        });
+        shards.push(AtomicShared.new(ShardShared {
+            slot: Mutex.new(null),
+            park: park.clone(),
+            busy_since: Atomic<u64>.new(0),
+            epoch: Instant.now(),
+            inbox: Mutex.new(ArrayList<NewConn>.new()),
+            done: Mutex.new(ArrayList<DoneConn>.new()),
+            spares: Mutex.new(SpareQueue { cores: ArrayList<own ShardCore>.new(), idle: 0 }),
+            spare_ready: Condvar.new(),
+            waker: move waker,
+            app: (*app).clone(),
+            shutdown: (*shutdown).clone(),
+            finished: Atomic<bool>.new(false),
+        }));
+    }
+    discard limits_init;
+    poll::request_fine_timer();
+    var runners = ArrayList<thread::JoinHandle<i32>>.new();
+    i = 0;
+    while (i < n) {
+        let sc = shards[i].clone();
+        i += 1;
+        if let core = cores.pop() {
+            runners.push(thread::start(fn [move sc, move core](): i32 {
+                return shard_runner(move sc, move core);
+            }));
+        }
+    }
+    var mon_list = ArrayList<AtomicShared<ShardShared>>.new();
+    i = 0;
+    while (i < n) {
+        mon_list.push(shards[i].clone());
+        i += 1;
+    }
+    let mon_park = park.clone();
+    let monitor = thread::start(fn [move mon_list, move mon_park](): i32 {
+        return shard_monitor(move mon_list, move mon_park);
+    });
+
+    discard (*listener).set_nonblocking(true);
+    var rr: usize = 0;
+    while (!(*shutdown).is_shutdown()) {
+        match (*listener).accept() {
+            ok((raw_stream, peer)) => {
+                var conn_stream = move raw_stream;
+                let limits = (*app).get().server_limits;
+                if let slot = (*shutdown).try_acquire_slot(limits.max_connections) {
+                    let s = shards[rr % n].get();
+                    rr += 1;
+                    var wake = false;
+                    var late: TcpStream? = null;
+                    {
+                        var g = s.inbox.lock();
+                        if (s.finished.load_explicit(.acquire)) {
+                            // Shut down after this accept: the shard will not adopt it.
+                            late = move conn_stream;
+                        } else {
+                            let q = g.get_mut();
+                            wake = q.is_empty();
+                            q.push(NewConn { stream: move conn_stream, peer: peer.to_string(), slot: move slot });
+                        }
+                    }
+                    if (wake) {
+                        s.waker.wake();
+                    }
+                    if let st = move late {
+                        var ls = move st;
+                        discard ls.set_nonblocking(false);
+                        discard ls.set_write_timeout(limits.read_timeout);
+                        var gone = Response.problem(503, "Service Unavailable", "Server is shutting down");
+                        discard gone.write_to(&mut ls, false, false);
+                    }
+                } else {
+                    discard conn_stream.set_nonblocking(false);
+                    discard conn_stream.set_write_timeout(limits.read_timeout);
+                    var busy = Response.problem(503, "Service Unavailable", "Server connection limit reached");
+                    discard busy.write_to(&mut conn_stream, false, false);
+                }
+            },
+            err(e) => {
+                let again = match e.kind {
+                    .would_block => true,
+                    _ => false,
+                };
+                if (again) {
+                    discard (*listener).wait_readable(Duration.from_millis(50));
+                } else {
+                    break;
+                }
+            },
+        }
+    }
+    discard (*listener).set_nonblocking(false);
+    i = 0;
+    while (i < n) {
+        shards[i].get().waker.wake();
+        i += 1;
+    }
+    let drained = (*shutdown).wait_drained(drain_timeout);
+    if (drained && (*shutdown).is_shutdown()) {
+        while (!runners.is_empty()) {
+            if let h = runners.pop() {
+                discard (move h).join();
+            }
+        }
+        discard (move monitor).join();
+    }
+    return drained;
+}
+
 fn serve_accept_loop(
     app: &AtomicShared<App>,
     listener: &TcpListener,
@@ -1844,6 +2761,12 @@ fn serve_accept_loop(
     drain_timeout: Duration
 ): bool {
     let tls_opt = move tls_ctx;
+    if let _tc = &tls_opt {
+    } else {
+        if let drained = serve_h1_sharded(app, listener, shutdown, drain_timeout) {
+            return drained;
+        }
+    }
     let limits_init = (*app).get().server_limits;
     let pool_shared = AtomicShared.new(
         ConnWorkerPoolShared {

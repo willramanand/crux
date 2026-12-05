@@ -1807,7 +1807,9 @@ std::vector<std::string_view> module_system_links(std::string_view module, bool 
     // Bare names, resolved by the linker's own SDK search (link_library_argument). No bcrypt
     // row (VG5): the OS random source is the runtime's lazy builtins.a member os_random.o,
     // whose own directive names bcrypt, so only programs that reach it link the library.
-    static constexpr std::array<Row, 10> table{{
+    static constexpr std::array<Row, 12> table{{
+        {"std.task.poll", "windows", "ntdll"},
+        {"std.task.poll", "windows", "ws2_32"},
         {"std.os.windows.ole", "windows", "ole32"},
         {"std.os.windows.bstr", "windows", "oleaut32"},
         {"std.net.udp", "windows", "ws2_32"},

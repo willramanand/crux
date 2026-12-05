@@ -938,6 +938,17 @@ pub fn UdpSocket.bind(addr: SocketAddr, options: UdpOptions): Self fails io::Err
     );
 }
 
+/// The OS socket (Windows `SOCKET` / POSIX fd), e.g. for `std::task::poll::Poller.register`.
+/// Valid while `self` lives; do not close it.
+pub fn UdpSocket.raw_socket(self: &Self): usize {
+    @target::os("windows") {
+        return self.sock;
+    }
+    @target::family("posix") {
+        return self.fd_handle.as_raw() as usize; // ffi: range checked for C ABI / wire boundary
+    }
+}
+
 /// Returns the local bound `SocketAddr` (resolves ephemeral port `0` after bind).
 pub fn UdpSocket.local_addr(self: &Self): SocketAddr fails io::Error {
     var sa = memory::c_zeroed<SockAddrRaw>();

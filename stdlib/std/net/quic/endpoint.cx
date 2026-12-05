@@ -15,6 +15,7 @@ import std::net::quic::tls::ClientConfig;
 import std::net::quic::tls::ServerConfig;
 import std::net::udp as udp;
 import std::task;
+import std::task::poll;
 import std::task::timer;
 import std::time::Duration;
 import std::time::Instant;
@@ -240,6 +241,53 @@ pub fn Endpoint.pump_once(self: &mut Self, max_wait: Duration): bool fails Error
     }
     if (wait_dur > Duration.from_millis(0)) {
         match self.sock.wait_readable(wait_dur) {
+            ok(_) => {},
+            // non-fatal: transient poll failure falls through to TX/RX retry
+            err(_) => {},
+        }
+    }
+    let t3 = try flush_tx(&self.sock, &mut self.eng, &mut self.tx);
+    let r2 = try drain_rx(&self.sock, &mut self.eng, &mut self.rx_buf);
+    let t4 = try flush_tx(&self.sock, &mut self.eng, &mut self.tx);
+    return ok(t3 || r2 || t4);
+}
+
+/// The UDP socket (raw OS handle) for registering with a `std::task::poll::Poller`, as
+/// `pump_with` expects. Valid while `self` lives.
+pub fn Endpoint.raw_socket(self: &Self): usize {
+    return self.sock.raw_socket();
+}
+
+/// Like `pump_once`, but sleeps in `poller.wait` (where `raw_socket` is registered READABLE),
+/// so a `PollWaker` (e.g. a worker finishing a request) ends the wait at once instead of the
+/// loop waiting out its timeout. Poller events other than the socket's are left in `events`.
+pub fn Endpoint.pump_with(
+    self: &mut Self,
+    poller: &mut poll::Poller,
+    events: &mut ArrayList<poll::PollEvent>,
+    max_wait: Duration
+): bool fails Error {
+    events.clear();
+    let t1 = try flush_tx(&self.sock, &mut self.eng, &mut self.tx);
+    let r1 = try drain_rx(&self.sock, &mut self.eng, &mut self.rx_buf);
+    let t2 = try flush_tx(&self.sock, &mut self.eng, &mut self.tx);
+    if (t1 || r1 || t2) {
+        return ok(true);
+    }
+    var wait_dur = max_wait;
+    if let dl = self.eng.next_timeout() {
+        let now = Instant.now();
+        if (dl.compare(&now) != .greater) {
+            wait_dur = Duration.from_millis(0);
+        } else {
+            let t_wait = dl.duration_since(now);
+            if (t_wait < wait_dur) {
+                wait_dur = t_wait;
+            }
+        }
+    }
+    if (wait_dur > Duration.from_millis(0)) {
+        match poller.wait(events, wait_dur) {
             ok(_) => {},
             // non-fatal: transient poll failure falls through to TX/RX retry
             err(_) => {},

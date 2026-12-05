@@ -1563,6 +1563,69 @@ pub(std) fn epoll_wait_tokens(epoll: usize, tokens: SliceMut<u64>, millis: u64):
     return ok(n);
 }
 
+/// epoll_ctl `op` (1 add, 3 modify) for `fd`, level-triggered, with std::task::poll interest
+/// bits (1 readable, 2 writable; hang-up / error always reported) and `token`.
+pub(std) fn epoll_ctl_events(epoll: usize, op: c_int, fd: usize, interest: u32, token: u64) fails i32 {
+    // EPOLLRDHUP: peer half-close reported without a read.
+    var events: u32 = 8192;
+    if ((interest & 1) != 0) {
+        events = events | EPOLLIN;
+    }
+    if ((interest & 2) != 0) {
+        events = events | 4;
+    }
+    var event: u32[3] = [events, token as u32, (token >> 32) as u32]; // ffi: range checked for C ABI / wire boundary
+    var status: c_int = -1;
+    @target::os("linux") {
+        // SAFETY: `event` is a live epoll_event (x86_64 layout) for the call.
+        unsafe {
+            status = epoll_ctl(epoll as c_int, op, fd as c_int, &raw mut event[0]); // ffi: range checked for C ABI / wire boundary
+        }
+    }
+    if (status < 0) {
+        return err(errno());
+    }
+    return ok();
+}
+
+/// Like `epoll_wait_tokens`, also giving each event's flags; at most `min(tokens, flags, 256)`.
+pub(std) fn epoll_wait_events(epoll: usize, tokens: SliceMut<u64>, flags: SliceMut<u32>, millis: u64): usize fails i32 {
+    var limit: c_int = -1;
+    if (millis < MAX_POLL_MILLIS) {
+        limit = millis as c_int; // ffi: range checked for C ABI / wire boundary
+    }
+    var events: u32[768] = [0; 768];
+    var max = tokens.len();
+    if (flags.len() < max) {
+        max = flags.len();
+    }
+    if (max > 256) {
+        max = 256;
+    }
+    var ready: c_int = -1;
+    @target::os("linux") {
+        // SAFETY: `events` holds 256 x86_64 epoll_events, at least `max`.
+        unsafe {
+            ready = epoll_wait(epoll as c_int, &raw mut events[0], max as c_int, limit); // ffi: range checked for C ABI / wire boundary
+        }
+    }
+    if (ready < 0) {
+        let code = errno();
+        if (code == EINTR) {
+            return ok(0);
+        }
+        return err(code);
+    }
+    let n = ready as usize; // ffi: range checked for C ABI / wire boundary
+    for (i in 0..n) {
+        flags[i] = events[i * 3];
+        let low = events[i * 3 + 1] as u64;
+        let high = events[i * 3 + 2] as u64;
+        tokens[i] = low | (high << 32);
+    }
+    return ok(n);
+}
+
 /// A new nonblocking eventfd (the reactor's cross-thread wake).
 pub(std) fn eventfd_new(): usize fails i32 {
     var fd: c_int = -1;

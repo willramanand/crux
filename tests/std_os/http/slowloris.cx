@@ -1,0 +1,141 @@
+// h1 slowloris bound (http-perf S4): a client that trickles its request head one byte at a time,
+// each byte well inside `read_timeout`, must get 408 and be closed once `header_timeout` has
+// passed since the head's first byte. Old code kept reading for as long as bytes kept coming.
+// Also checks a normal request on a fresh connection still works. Exit = bitmask.
+module test_slowloris;
+
+import std::collection::ArrayList;
+import std::http;
+import std::io;
+import std::net::addr as addr;
+import std::net::tcp;
+import std::string::StringView;
+import std::sync;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+fn starts_with(hay: &ArrayList<u8>, prefix: StringView): bool {
+    let p = prefix.bytes();
+    if (hay.len() < p.len()) {
+        return false;
+    }
+    for (i in 0..p.len()) {
+        if (hay[i] != p[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Reads until EOF / error / 8 s; returns what arrived.
+fn read_all(s: &mut tcp::TcpStream): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    var buf: u8[512] = [0; 512];
+    let t0 = Instant.now();
+    while (t0.elapsed().as_millis() < 8000) {
+        match s.read((&mut buf)[0..512]) {
+            ok(n) => {
+                if (n == 0) {
+                    break;
+                }
+                for (i in 0..n) {
+                    out.push(buf[i]);
+                }
+            },
+            err(_) => { break; },
+        }
+    }
+    return move out;
+}
+
+fn main(): i32 {
+    var limits = http::ServerLimits.default();
+    limits.read_timeout = Duration.from_secs(2);
+    limits.header_timeout = Duration.from_secs(1);
+    var app = http::App.new().with_limits(limits);
+    app.get("/ok", fn (ctx: &mut http::RequestContext): http::Response {
+        discard move ctx;
+        return http::Response.text(200, "ok");
+    });
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => { return 100; },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return 101; },
+    };
+    let shared_app = sync::AtomicShared.new(move app);
+    let shutdown = http::ShutdownToken.new();
+    let sa = shared_app.clone();
+    let stok = shutdown.clone();
+    let h_srv = thread::start(fn [move sa, move listener, move stok](): bool {
+        return http::App.serve_with_drain(&sa, &listener, &stok, Duration.from_secs(2));
+    });
+    var bad: i32 = 0;
+
+    // Case 1: trickle (one byte / 150 ms, never finishing the head) for up to 6 s.
+    var slow = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+        ok(c) => move c,
+        err(_) => { return 102; },
+    };
+    // Short reads double as the trickle clock: write one byte, wait up to 150 ms for a reply.
+    discard slow.set_read_timeout(Duration.from_millis(150));
+    let t0 = Instant.now();
+    let head = "GET /ok HTTP/1.1\r\nHost: x\r\nX-Slow: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let hb = head.bytes();
+    var got = ArrayList<u8>.new();
+    var sent: usize = 0;
+    var eof = false;
+    var buf: u8[512] = [0; 512];
+    while (!eof && t0.elapsed().as_millis() < 6000) {
+        if (sent < hb.len() && got.is_empty()) {
+            match io::write_all(&mut slow, (&hb)[sent..(sent + 1)]) {
+                ok() => {},
+                err(_) => {},
+            }
+            sent += 1;
+        }
+        match slow.read((&mut buf)[0..512]) {
+            ok(n) => {
+                if (n == 0) {
+                    eof = true;
+                }
+                for (i in 0..n) {
+                    got.push(buf[i]);
+                }
+            },
+            err(e) => {
+                let wait = match e.kind {
+                    .timed_out => true,
+                    .would_block => true,
+                    _ => false,
+                };
+                eof = !wait;
+            },
+        }
+    }
+    let ms = t0.elapsed().as_millis();
+    if (!starts_with(&got, "HTTP/1.1 408") || !eof || ms > 4000) {
+        bad = bad | 1;
+    }
+    discard move slow;
+
+    // Case 2: a whole request on a new connection is still served.
+    var fast = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+        ok(c) => move c,
+        err(_) => { return 104; },
+    };
+    discard fast.set_read_timeout(Duration.from_secs(8));
+    discard io::write_all(&mut fast, "GET /ok HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".bytes());
+    let resp = read_all(&mut fast);
+    if (!starts_with(&resp, "HTTP/1.1 200")) {
+        bad = bad | 2;
+    }
+    discard move fast;
+
+    shutdown.shutdown();
+    discard (move h_srv).join();
+    return bad;
+}

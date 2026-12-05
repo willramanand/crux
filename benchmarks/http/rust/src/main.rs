@@ -26,7 +26,9 @@ struct Message {
 /// One routing table for every protocol: (status, content type, body).
 fn route(method: &Method, path: &str, body: Bytes) -> (StatusCode, &'static str, Bytes) {
     match (method, path) {
-        (&Method::GET, "/plaintext") => (StatusCode::OK, "text/plain; charset=utf-8", Bytes::from_static(b"Hello, World!")),
+        (&Method::GET, "/plaintext") | (&Method::GET, "/slow") => {
+            (StatusCode::OK, "text/plain; charset=utf-8", Bytes::from_static(b"Hello, World!"))
+        }
         (&Method::GET, "/json") => {
             let v = serde_json::to_vec(&Message { message: "Hello, World!" }).unwrap();
             (StatusCode::OK, "application/json; charset=utf-8", Bytes::from(v))
@@ -36,12 +38,20 @@ fn route(method: &Method, path: &str, body: Bytes) -> (StatusCode, &'static str,
     }
 }
 
+/// `GET /slow`: waits 50 ms before answering (blocking-handler row, run.py `slow50ms`).
+async fn slow_wait(path: &str) {
+    if path == "/slow" {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
 async fn hyper_handle(req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
     let (parts, body) = req.into_parts();
     let body = match body.collect().await {
         Ok(c) => c.to_bytes(),
         Err(_) => Bytes::new(),
     };
+    slow_wait(parts.uri.path()).await;
     let (status, ctype, out) = route(&parts.method, parts.uri.path(), body);
     let resp = Response::builder()
         .status(status)
@@ -106,11 +116,11 @@ async fn serve_h2(cert: String, key: String) {
         let acceptor = acceptor.clone();
         tokio::spawn(async move {
             let Ok(tls) = acceptor.accept(stream).await else { return };
-            // Receive windows pinned to the RFC 9113 default (65535), the value nghttp2 uses in
-            // the Crux server (not configurable there) and Go is set to as well; see README.
+            // Receive windows pinned to 1 MiB per stream / 2 MiB per connection, the values the
+            // Crux server (std::http::h2) and Go use as well; see README.
             let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
-                .initial_stream_window_size(65535)
-                .initial_connection_window_size(65535)
+                .initial_stream_window_size(1048576)
+                .initial_connection_window_size(2097152)
                 .serve_connection(TokioIo::new(tls), service_fn(hyper_handle))
                 .await;
         });
@@ -136,6 +146,7 @@ where
             Err(_) => return,
         }
     }
+    slow_wait(req.uri().path()).await;
     let (status, ctype, out) = route(req.method(), req.uri().path(), body.freeze());
     let resp = Response::builder()
         .status(status)

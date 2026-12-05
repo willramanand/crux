@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -29,6 +30,11 @@ var helloBody = []byte("Hello, World!")
 func handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /plaintext", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Write(helloBody)
+	})
+	mux.HandleFunc("GET /slow", func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(50 * time.Millisecond)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Write(helloBody)
 	})
@@ -87,9 +93,9 @@ func main() {
 		srv := &http.Server{
 			Handler:   h,
 			TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"h2"}},
-			// Receive windows pinned to the RFC 9113 default (65535): same as hyper (set
-			// explicitly) and nghttp2 in the Crux server (not configurable); see README.
-			HTTP2: &http.HTTP2Config{MaxReceiveBufferPerStream: 65535, MaxReceiveBufferPerConnection: 65535},
+			// Receive windows pinned to 1 MiB per stream / 2 MiB per connection: same as hyper (set
+			// explicitly) and std::http::h2 in the Crux server; see README.
+			HTTP2: &http.HTTP2Config{MaxReceiveBufferPerStream: 1048576, MaxReceiveBufferPerConnection: 2097152},
 		}
 		fail(21, srv.ServeTLS(ln, "", ""))
 	case "h3":

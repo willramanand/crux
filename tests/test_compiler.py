@@ -52184,8 +52184,10 @@ fn main(): i32 {
             "        max_header_count: 64,\n"
             "        max_body_bytes: 256,\n"
             "        read_timeout: Duration.from_secs(5),\n"
+            "        header_timeout: Duration.from_secs(5),\n"
             "        max_requests_per_conn: 10,\n"
             "        max_connections: 64,\n"
+            "        workers: 0,\n"
             "    };\n"
             "    var app = http::App.new().with_limits(limits);\n"
             "    let audits = sync::AtomicShared.new(sync::Mutex.new(ArrayList<AuditEntry>.new()));\n"
@@ -54279,8 +54281,10 @@ fn main(): i32 {
             "        max_header_count: base_limits.max_header_count,\n"
             "        max_body_bytes: 1024,\n"
             "        read_timeout: base_limits.read_timeout,\n"
+            "        header_timeout: base_limits.header_timeout,\n"
             "        max_requests_per_conn: base_limits.max_requests_per_conn,\n"
             "        max_connections: base_limits.max_connections,\n"
+            "        workers: base_limits.workers,\n"
             "    };\n"
             "    var app = http::App.new().with_limits(custom_limits);\n"
             "    let ctrl_arc = sync::AtomicShared.new(H3ItemCtrl { tag_prefix: String.from(\"h3\") });\n"
@@ -54521,6 +54525,22 @@ fn main(): i32 {
     def test_http3_trailers_not_merged(self):
         """h3: request trailer fields are validated but never merged into the request headers (M9)."""
         self.run_std_os_http_program("h3_trailers.cx")
+
+    def test_http_poller_readiness_and_waker(self):
+        """std::task::poll: accept / read (level) / write readiness, deregister, peer close, cross-thread waker, UDP (http-perf S2)."""
+        self.run_std_os_http_program("poller.cx")
+
+    def test_http_slowloris_header_timeout(self):
+        """h1: a request head trickled byte by byte gets 408 + close after header_timeout (http-perf S4)."""
+        self.run_std_os_http_program("slowloris.cx")
+
+    def test_http_tls_slowloris_header_timeout(self):
+        """h1 over TLS (thread-pool read_head path): a trickled head gets 408 + close after header_timeout."""
+        self.run_std_os_http_program("tls_slowloris.cx")
+
+    def test_http_h1_shards(self):
+        """h1 shards: slow handler handoff, pipelining, buffered + chunked bodies, idle timeout (http-perf S5)."""
+        self.run_std_os_http_program("h1_shards.cx")
 
     def test_http3_truncated_frame_rejected(self):
         """h3: a request stream ending inside a frame is H3_FRAME_ERROR, never dispatched (RFC 9114 7.1)."""

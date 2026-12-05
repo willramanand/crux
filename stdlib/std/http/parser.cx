@@ -22,9 +22,11 @@ import std::http::types::is_valid_header_value;
 import std::io;
 
 import std::memory::core as memory;
+import std::slice;
 import std::string::String;
 import std::string::StringView;
 import std::sys::vendor::llhttp;
+import std::time::Instant;
 
 const READ_CHUNK_BYTES: usize = 8192;
 const EMPTY_SENTINEL: u8 = 0;
@@ -92,11 +94,9 @@ unsafe fn append_c_bytes(dst: &mut ArrayList<u8>, at: (const c_char*)?, len: usi
     if let p = at {
         unsafe {
             let up = memory::transmute<const u8*>(p);
-            var i: usize = 0;
-            while (i < len) {
-                dst.push(*up.add(i));
-                i += 1;
-            }
+            let anchor: u8 = 0;
+            // llhttp hands (at, len) inside the buffer given to llhttp_execute.
+            dst.extend_from_slice(Slice.from_raw_parts(&anchor, up, len));
         }
     }
 }
@@ -117,19 +117,9 @@ fn flush_current_header(st: &mut ParseState): bool {
         return true;
     }
     var f_bytes = ArrayList<u8>.new();
-    f_bytes.reserve(st.field_buf.len());
-    var i: usize = 0;
-    while (i < st.field_buf.len()) {
-        f_bytes.push(st.field_buf[i]);
-        i += 1;
-    }
+    f_bytes.extend_from_slice(st.field_buf.as_slice());
     var v_bytes = ArrayList<u8>.new();
-    v_bytes.reserve(st.val_buf.len());
-    i = 0;
-    while (i < st.val_buf.len()) {
-        v_bytes.push(st.val_buf[i]);
-        i += 1;
-    }
+    v_bytes.extend_from_slice(st.val_buf.as_slice());
     st.field_buf.clear();
     st.val_buf.clear();
     st.in_header_value = false;
@@ -425,6 +415,71 @@ pub(std) fn HttpReader.has_pending_bytes(self: &Self): bool {
     return self.buf_pos < self.buf.len();
 }
 
+/// Count of unparsed buffered bytes.
+pub(std) fn HttpReader.buffered(self: &Self): usize {
+    return self.buf.len() - self.buf_pos;
+}
+
+/// True once the buffered bytes hold a whole request head (a blank line ends it). `scan_from`
+/// keeps the scan position (relative to the unparsed bytes) between calls; reset it to 0
+/// after each `read_head`.
+pub(std) fn HttpReader.head_ready(self: &Self, scan_from: &mut usize): bool {
+    let end = self.buf.len();
+    var i = self.buf_pos + *scan_from;
+    if (*scan_from == 0) {
+        // llhttp skips empty lines before the request line (RFC 9112 section 2.2): a stray
+        // CRLF is not a head end. Wait for a byte that starts the request line.
+        while (i < end && (self.buf[i] == 13 || self.buf[i] == 10)) {
+            i += 1;
+        }
+        if (i == end) {
+            return false;
+        }
+        *scan_from = i - self.buf_pos;
+    }
+    while (i < end) {
+        if (self.buf[i] == 10) {
+            // LF LF or LF CR LF ends the head.
+            if (i + 1 < end && self.buf[i + 1] == 10) {
+                return true;
+            }
+            if (i + 2 < end && self.buf[i + 1] == 13 && self.buf[i + 2] == 10) {
+                return true;
+            }
+            if (i + 2 >= end) {
+                // Too few bytes after this LF to decide: look again from here.
+                *scan_from = i - self.buf_pos;
+                return false;
+            }
+        }
+        i += 1;
+    }
+    *scan_from = end - self.buf_pos;
+    return false;
+}
+
+/// After `read_head`: the body length still to come when the request has a `Content-Length`
+/// body, null for chunked or no body.
+pub(std) fn HttpReader.fixed_body_len(self: &Self): u64? {
+    // llhttp flags: F_CHUNKED = 0x8, F_CONTENT_LENGTH = 0x20.
+    if ((self.parser.flags & 8) != 0 || (self.parser.flags & 32) == 0) {
+        return null;
+    }
+    return self.parser.content_length;
+}
+
+/// Reads once from `stream` into the buffer (a non-blocking stream surfaces `would_block`).
+pub(std) fn HttpReader.read_more<ref S: io::Read>(self: &mut Self, stream: &mut S): usize fails io::Error {
+    if (self.buf_pos > 0 && self.buf_pos >= self.buf.len()) {
+        self.buf.clear();
+        self.buf_pos = 0;
+    }
+    var tmp: u8[READ_CHUNK_BYTES] = [0; READ_CHUNK_BYTES];
+    let n = try stream.read(&mut tmp[0..READ_CHUNK_BYTES]);
+    self.buf.extend_from_slice((&tmp)[0..n]);
+    return ok(n);
+}
+
 /// Creates a fresh strict HTTP/1.1 `HttpReader` configured with `limits`.
 pub fn HttpReader.new(limits: ServerLimits): Self {
     var settings = memory::c_zeroed<llhttp::llhttp_settings_t>();
@@ -459,14 +514,9 @@ fn HttpReader.compact_buffer(self: &mut Self) {
         return;
     }
     let rem = self.buf.len() - self.buf_pos;
-    var next = ArrayList<u8>.new();
-    next.reserve(rem);
-    var i: usize = 0;
-    while (i < rem) {
-        next.push(self.buf[self.buf_pos + i]);
-        i += 1;
-    }
-    self.buf = move next;
+    let len = self.buf.len();
+    slice::copy_within(self.buf.as_mut_slice(), self.buf_pos, len, 0);
+    self.buf.truncate(rem);
     self.buf_pos = 0;
 }
 
@@ -512,11 +562,7 @@ fn HttpReader.fill_buffer<ref S: io::Read>(self: &mut Self, stream: &mut S): usi
     var tmp: u8[READ_CHUNK_BYTES] = [0; READ_CHUNK_BYTES];
     match stream.read(&mut tmp[0..READ_CHUNK_BYTES]) {
         ok(n) => {
-            var i: usize = 0;
-            while (i < n) {
-                self.buf.push(tmp[i]);
-                i += 1;
-            }
+            self.buf.extend_from_slice((&tmp)[0..n]);
             return ok(n);
         },
         err(e) => {
@@ -544,6 +590,11 @@ pub fn HttpReader.read_head<ref S: io::Read>(
     }
 
     var saw_any_byte = self.buf.len() > self.buf_pos;
+    // Slowloris bound: the head must be complete within `header_timeout` of its first byte.
+    var head_started: Instant? = null;
+    if (saw_any_byte) {
+        head_started = Instant.now();
+    }
     while (!self.state.headers_complete) {
         if (self.buf_pos < self.buf.len()) {
             let start = self.buf_pos;
@@ -575,6 +626,13 @@ pub fn HttpReader.read_head<ref S: io::Read>(
             );
         }
         saw_any_byte = true;
+        if let started = head_started {
+            if (started.elapsed() >= limits.header_timeout) {
+                return err(HttpError.with_detail(.timeout, "request head not complete within header_timeout"));
+            }
+        } else {
+            head_started = Instant.now();
+        }
     }
 
     // Resume with 0 bytes so llhttp runs `after_headers_complete`: validates Transfer-Encoding and
@@ -590,12 +648,8 @@ pub fn HttpReader.read_head<ref S: io::Read>(
     }
 
     var raw_url_bytes = ArrayList<u8>.new();
-    raw_url_bytes.reserve(self.state.url_buf.len());
+    raw_url_bytes.extend_from_slice(self.state.url_buf.as_slice());
     var i: usize = 0;
-    while (i < self.state.url_buf.len()) {
-        raw_url_bytes.push(self.state.url_buf[i]);
-        i += 1;
-    }
     var url_str = String.new();
     match String.from_utf8(move raw_url_bytes) {
         ok(s) => {
@@ -713,12 +767,7 @@ pub fn HttpReader.read_body<ref S: io::Read>(
         }
     }
 
-    dst.reserve(self.state.body_buf.len());
-    var i: usize = 0;
-    while (i < self.state.body_buf.len()) {
-        dst.push(self.state.body_buf[i]);
-        i += 1;
-    }
+    memory::swap(dst, &mut self.state.body_buf);
     self.state.body_buf.clear();
     return ok();
 }
