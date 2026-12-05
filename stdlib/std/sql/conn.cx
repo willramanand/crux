@@ -22,6 +22,7 @@ import std::sql::value::Dialect;
 import std::sql::value::PrimaryKey;
 import std::sql::value::Row;
 import std::sql::value::SqlDecode;
+import std::sql::value::SqlEncode;
 import std::sql::value::SqlParam;
 import std::sql::value::SqlValue;
 import std::sql::value::SqlStatement;
@@ -198,6 +199,33 @@ pub fn Connection.query_rows_sv(self: &mut Self, sql: StringView, params: Slice<
 /// @fails SqlError when prepare, bind, or execution fails.
 pub fn Connection.exec<ref S: Text>(self: &mut Self, sql: S, params: Slice<SqlParam>): u64 fails SqlError {
     return self.exec_sv(sql.view(), params);
+}
+
+/// Owned `SqlParam`s of `args` (backends without in-place binding).
+fn args_to_params(args: Slice<&SqlEncode>): ArrayList<SqlParam> fails SqlError {
+    var out = ArrayList<SqlParam>.with_capacity(args.len());
+    var i: usize = 0;
+    while (i < args.len()) {
+        out.push(try args[i].to_sql_param());
+        i += 1;
+    }
+    return ok(move out);
+}
+
+/// Executes `sql` with typed arguments, no parameter array: `db.exec_args(sql, &id, &name)`.
+/// On SQLite each argument binds in place (`SqlEncode.bind_to`: numbers direct, `String` /
+/// `StringView` / `SqlBytes` borrowed without a copy). Returns affected rows.
+/// @fails SqlError when prepare, bind, or execution fails.
+pub fn Connection.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): u64 fails SqlError {
+    match &mut self.backend {
+        .sqlite { conn } => {
+            return conn.exec_args(sql, args);
+        },
+        .odbc { conn } => {
+            let p = try args_to_params(args);
+            return conn.exec(sql, p.as_slice());
+        },
+    }
 }
 
 /// Executes an inspectable `SqlStatement` and returns affected rows.
@@ -552,6 +580,15 @@ pub fn Tx.exec<ref S: Text>(self: &mut Self, sql: S, params: Slice<SqlParam>): u
     return self.exec_sv(sql.view(), params);
 }
 
+/// `Connection.exec_args` inside this transaction.
+/// @fails SqlError if the transaction is closed or execution fails.
+pub fn Tx.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): u64 fails SqlError {
+    if (!self.active) {
+        return err(SqlError.of(.transaction_closed));
+    }
+    return (*self.conn).exec_args(sql, args);
+}
+
 /// Executes an inspectable `SqlStatement` inside this transaction.
 /// @fails SqlError if the transaction is closed or execution fails.
 pub fn Tx.exec_stmt(self: &mut Self, stmt: &SqlStatement): u64 fails SqlError {
@@ -696,6 +733,21 @@ pub fn Statement.exec(self: &mut Self, params: Slice<SqlParam>): u64 fails SqlEr
         },
         .odbc { stmt: st } => {
             return st.exec(params);
+        },
+    }
+}
+
+/// Executes this prepared statement with typed arguments, no parameter array:
+/// `st.exec_args(&id, &name, &score)` (see `Connection.exec_args`). Returns affected rows.
+/// @fails SqlError on parameter mismatch or backend execution error.
+pub fn Statement.exec_args(self: &mut Self, params args: Slice<&SqlEncode>): u64 fails SqlError {
+    match &mut self.backend {
+        .sqlite { stmt: st } => {
+            return st.exec_args(args);
+        },
+        .odbc { stmt: st } => {
+            let p = try args_to_params(args);
+            return st.exec(p.as_slice());
         },
     }
 }
@@ -1160,6 +1212,15 @@ pub fn Savepoint.prepare(self: &mut Self, sql: StringView): Statement fails SqlE
 /// @fails SqlError if closed or execution fails.
 pub fn Savepoint.exec<ref S: Text>(self: &mut Self, sql: S, params: Slice<SqlParam>): u64 fails SqlError {
     return self.exec_sv(sql.view(), params);
+}
+
+/// `Connection.exec_args` inside this savepoint.
+/// @fails SqlError if the savepoint is closed or execution fails.
+pub fn Savepoint.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): u64 fails SqlError {
+    if (!self.active) {
+        return err(SqlError.of(.transaction_closed));
+    }
+    return (*self.conn).exec_args(sql, args);
 }
 
 /// Executes an inspectable `SqlStatement` inside this savepoint.

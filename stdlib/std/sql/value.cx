@@ -14,6 +14,7 @@ import std::string;
 import std::string::String;
 import std::string::float;
 import std::string::StringView;
+import std::string::view as sv;
 import std::string::view::Text;
 import std::sync::arc::AtomicShared;
 
@@ -120,7 +121,7 @@ pub enum SqlValue {
 }
 
 /// Owned parameter value bound cleanly to `?` placeholders across SQLite and ODBC.
-pub enum SqlParam {
+pub enum SqlParam impl SqlEncode {
     /// Bind SQL `NULL`.
     null_val,
     /// Bind boolean.
@@ -600,7 +601,36 @@ pub interface SqlEncode {
     /// Converts `&self` into an owned `SqlParam`, or fails when the value has no lossless SQL
     /// representation (e.g. a `u64` above `i64::MAX`).
     fn to_sql_param(self: &Self): SqlParam fails SqlError;
+    /// Binds `self` as the next statement parameter (`exec_args`). The default binds the owned
+    /// `to_sql_param` value (copied); std types bind in place (numbers direct, text / bytes
+    /// borrowed without a copy). Binds exactly one value.
+    /// @fails SqlError when `self` has no SQL representation.
+    fn bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+        let p = try self.to_sql_param();
+        sink.param_copied(&p);
+        return ok();
+    }
 }
+
+/// Bind target handed to `SqlEncode.bind_to`: binds one value to the next statement parameter.
+/// Kept as an interface so this module never imports a vendored backend. Only std implements it,
+/// and only on call-scoped paths (bind -> step -> reset inside the one call that borrows the
+/// arguments), which is what makes the borrowed `text` / `blob` binds sound.
+pub(std) interface ParamSink {
+    /// Binds SQL NULL.
+    fn null_value(self: &mut Self);
+    /// Binds an INTEGER.
+    fn int64(self: &mut Self, v: i64);
+    /// Binds a REAL.
+    fn double(self: &mut Self, v: f64);
+    /// Binds TEXT without a copy (`v` outlives the step: it is borrowed from a call argument).
+    fn text(self: &mut Self, v: StringView);
+    /// Binds a BLOB without a copy (as `text`).
+    fn blob(self: &mut Self, v: Slice<u8>);
+    /// Binds an owned value that dies before the step (TEXT / BLOB copied).
+    fn param_copied(self: &mut Self, p: &SqlParam);
+}
+
 
 fn decode_signed_range(val: &SqlValue, min: i64, max: i64): i64 fails SqlError {
     match val {
@@ -767,6 +797,13 @@ fn from_col_value<T: SqlDecode>(col: &SqlCol): T fails SqlError {
     return T.from_sql(&owned);
 }
 
+/// Binds in place (no `SqlParam`).
+/// @fails never.
+pub fn i64.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+    sink.int64(*self);
+    return ok();
+}
+
 /// Encodes `i64` as `SqlParam.i64_val`.
 pub fn i64.to_sql_param(self: &Self): SqlParam fails SqlError {
     return ok(SqlParam.i64_val { v: *self });
@@ -861,6 +898,13 @@ fn decode_numeric_text(text: StringView): f64 fails SqlError {
         err(_) => { return err(SqlError.of(.type_mismatch)); },
     }
 }
+/// Binds in place (no `SqlParam`).
+/// @fails never.
+pub fn f64.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+    sink.double(*self);
+    return ok();
+}
+
 /// Encodes `f64` as `SqlParam.f64_val`.
 pub fn f64.to_sql_param(self: &Self): SqlParam fails SqlError {
     return ok(SqlParam.f64_val { v: *self });
@@ -902,6 +946,13 @@ pub fn std::string::String.from_col(col: &SqlCol): std::string::String fails Sql
     }
     return from_col_value<String>(col);
 }
+/// Binds the text in place without a copy (borrowed for the call).
+/// @fails never.
+pub fn std::string::String.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+    sink.text(self.view());
+    return ok();
+}
+
 /// Encodes `String` as `SqlParam.text_val`.
 pub fn std::string::String.to_sql_param(self: &Self): SqlParam fails SqlError {
     return ok(SqlParam.text_val { v: String.from(self.view()) });
@@ -954,6 +1005,13 @@ pub fn SqlBytes.from_col(col: &SqlCol): SqlBytes fails SqlError {
     return from_col_value<SqlBytes>(col);
 }
 
+/// Binds the bytes in place without a copy (borrowed for the call).
+/// @fails never.
+pub fn SqlBytes.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+    sink.blob(self.data.as_slice());
+    return ok();
+}
+
 /// Encodes `SqlBytes` as `SqlParam.bytes_val`.
 pub fn SqlBytes.to_sql_param(self: &Self): SqlParam fails SqlError {
     return ok(SqlParam.of_bytes(self.data.as_slice()));
@@ -987,6 +1045,52 @@ pub fn Option<T: SqlDecode>.from_col(col: &SqlCol): Self fails SqlError {
     }
     let inner = try T.from_col(col);
     return ok(move inner);
+}
+
+sv::StringView impl SqlEncode;
+/// Encodes a text view as `SqlParam.text_val` (copied).
+/// @fails never.
+pub fn sv::StringView.to_sql_param(self: &Self): SqlParam fails SqlError {
+    return ok(SqlParam.text_val { v: String.from(*self) });
+}
+
+/// Binds the text in place without a copy (borrowed for the call).
+/// @fails never.
+pub fn sv::StringView.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+    sink.text(*self);
+    return ok();
+}
+
+/// A copy of this parameter.
+/// @fails never.
+pub fn SqlParam.to_sql_param(self: &Self): SqlParam fails SqlError {
+    return ok(self.clone_param());
+}
+
+/// Binds the parameter's payload in place (text / bytes borrowed for the call).
+/// @fails never.
+pub fn SqlParam.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+    match self {
+        .null_val => {
+            sink.null_value();
+        },
+        .bool_val { v } => {
+            sink.int64(if (*v) { 1 } else { 0 });
+        },
+        .i64_val { v } => {
+            sink.int64(*v);
+        },
+        .f64_val { v } => {
+            sink.double(*v);
+        },
+        .text_val { v } => {
+            sink.text(v.view());
+        },
+        .bytes_val { v } => {
+            sink.blob(v.as_slice());
+        },
+    }
+    return ok();
 }
 
 Option<T: SqlEncode> impl SqlEncode;

@@ -18,7 +18,9 @@ import std::sql::value::Row;
 import std::sql::value::RowHeader;
 import std::sql::value::ColReader;
 import std::sql::value::SqlCol;
+import std::sql::value::ParamSink;
 import std::sql::value::SqlDecode;
+import std::sql::value::SqlEncode;
 import std::sql::value::SqlParam;
 import std::sql::value::SqlValue;
 import std::string;
@@ -443,6 +445,156 @@ fn exec_prepared_raw(
 ): u64 fails SqlError {
     ready_for_bind(stmt);
     try bind_params(db, stmt, params, true);
+    return step_to_done(db, stmt);
+}
+
+/// Binds `args` in place through `SqlEncode.bind_to` (numbers direct, std text / bytes borrowed:
+/// `SQLITE_STATIC`, sound under the `bind_params(.., true)` invariant: the caller borrows `args`
+/// for its whole bind -> step -> reset sequence). Each argument must bind exactly one value.
+fn bind_args(db: sys::sqlite3*?, stmt: sys::sqlite3_stmt*?, args: Slice<&SqlEncode>) fails SqlError {
+    var expected: usize = 0;
+    unsafe {
+        expected = sys::sqlite3_bind_parameter_count(stmt) as usize; // ffi: count >= 0
+    }
+    if (args.len() != expected) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "bound parameter count mismatch"));
+    }
+    // Call-scoped: every caller steps and resets `stmt` before returning (invariant above).
+    var sink = StmtSink { stmt: stmt, next: 1, rc: sys::SQLITE_OK };
+    var i: usize = 0;
+    while (i < args.len()) {
+        match args[i].bind_to(&mut sink) {
+            ok() => {},
+            err(e) => {
+                clear_bindings(stmt);
+                return err(move e);
+            },
+        }
+        if (sink.rc != sys::SQLITE_OK) {
+            let e = sqlite_errmsg(db, sink.rc);
+            clear_bindings(stmt);
+            return err(move e);
+        }
+        if (sink.next as usize != i + 2) { // ffi: next >= 1
+            clear_bindings(stmt);
+            return err(SqlError.with_detail(.invalid_argument, 0, "SqlEncode.bind_to must bind exactly one value"));
+        }
+        i += 1;
+    }
+    return ok();
+}
+
+/// `ParamSink` over a statement: binds slot `next` (1-based) and moves on. Built only by
+/// `bind_args`, whose callers step and reset before the borrowed arguments go away, which is what
+/// makes the `SQLITE_STATIC` text / blob binds sound (`bind_params` invariant).
+struct StmtSink impl ParamSink {
+    stmt: sys::sqlite3_stmt*?;
+    next: c_int;
+    /// First non-OK bind result.
+    rc: c_int;
+}
+
+fn StmtSink.done_one(self: &mut Self, rc: c_int) {
+    if (rc != sys::SQLITE_OK && self.rc == sys::SQLITE_OK) {
+        self.rc = rc;
+    }
+    self.next += 1;
+}
+
+fn StmtSink.null_value(self: &mut Self) {
+    var rc: c_int = 0;
+    unsafe {
+        rc = sys::sqlite3_bind_null(self.stmt, self.next);
+    }
+    self.done_one(rc);
+}
+
+fn StmtSink.int64(self: &mut Self, v: i64) {
+    var rc: c_int = 0;
+    unsafe {
+        rc = sys::sqlite3_bind_int64(self.stmt, self.next, v);
+    }
+    self.done_one(rc);
+}
+
+fn StmtSink.double(self: &mut Self, v: f64) {
+    var rc: c_int = 0;
+    unsafe {
+        rc = sys::sqlite3_bind_double(self.stmt, self.next, v);
+    }
+    self.done_one(rc);
+}
+
+fn StmtSink.text(self: &mut Self, v: StringView) {
+    self.text_with(v, 0);
+}
+
+fn StmtSink.text_with(self: &mut Self, v: StringView, destructor_bits: isize) {
+    let bytes = v.bytes();
+    var rc: c_int = 0;
+    unsafe {
+        // SAFETY: STATIC (bits 0) only for call-scoped borrowed arguments (type comment).
+        let destructor = memory::transmute<(extern C fn(void*?))?>(destructor_bits);
+        let ptr: (const c_char*)? = if (bytes.len() == 0) {
+            memory::transmute<(const c_char*)?>(&raw EMPTY_BYTE)
+        } else {
+            memory::transmute<(const c_char*)?>(bytes.as_ptr())
+        };
+        rc = sys::sqlite3_bind_text64(self.stmt, self.next, ptr, bytes.len() as sys::sqlite3_uint64, destructor, SQLITE_UTF8);
+    }
+    self.done_one(rc);
+}
+
+fn StmtSink.blob(self: &mut Self, v: Slice<u8>) {
+    self.blob_with(v, 0);
+}
+
+fn StmtSink.blob_with(self: &mut Self, v: Slice<u8>, destructor_bits: isize) {
+    var rc: c_int = 0;
+    unsafe {
+        // SAFETY: as `text_with`.
+        let destructor = memory::transmute<(extern C fn(void*?))?>(destructor_bits);
+        let ptr: (const void*)? = if (v.len() == 0) {
+            memory::transmute<(const void*)?>(&raw EMPTY_BYTE)
+        } else {
+            memory::transmute<(const void*)?>(v.as_ptr())
+        };
+        rc = sys::sqlite3_bind_blob64(self.stmt, self.next, ptr, v.len() as sys::sqlite3_uint64, destructor);
+    }
+    self.done_one(rc);
+}
+
+fn StmtSink.param_copied(self: &mut Self, p: &SqlParam) {
+    match p {
+        .null_val => {
+            self.null_value();
+        },
+        .bool_val { v } => {
+            self.int64(if (*v) { 1 } else { 0 });
+        },
+        .i64_val { v } => {
+            self.int64(*v);
+        },
+        .f64_val { v } => {
+            self.double(*v);
+        },
+        .text_val { v } => {
+            self.text_with(v.view(), -1); // SQLITE_TRANSIENT: SQLite copies
+        },
+        .bytes_val { v } => {
+            self.blob_with(v.as_slice(), -1);
+        },
+    }
+}
+
+fn clear_bindings(stmt: sys::sqlite3_stmt*?) {
+    unsafe {
+        discard sys::sqlite3_clear_bindings(stmt);
+    }
+}
+
+/// Steps a bound statement to completion, resets it, and returns `sqlite3_changes64`.
+fn step_to_done(db: sys::sqlite3*?, stmt: sys::sqlite3_stmt*?): u64 fails SqlError {
     unsafe {
         while (true) {
             let rc = sys::sqlite3_step(stmt);
@@ -847,6 +999,37 @@ pub fn SqliteConn.prepare(self: &mut Self, sql: StringView): SqliteStmt fails Sq
 /// @fails SqlError when binding or stepping fails.
 pub fn SqliteStmt.exec(self: &mut Self, params: Slice<SqlParam>): u64 fails SqlError {
     return exec_prepared_raw((*self.conn).db, self.stmt, params);
+}
+
+/// Executes this statement with typed arguments bound in place (`SqlEncode.bind_to`: no
+/// `SqlParam` built, std text / bytes not copied) and returns the affected row count.
+/// @fails SqlError when binding or stepping fails.
+pub fn SqliteStmt.exec_args(self: &mut Self, args: Slice<&SqlEncode>): u64 fails SqlError {
+    let db = (*self.conn).db;
+    ready_for_bind(self.stmt);
+    try bind_args(db, self.stmt, args);
+    return step_to_done(db, self.stmt);
+}
+
+/// `SqliteStmt.exec_args` on the cached statement for `sql` (one `SQLITE_SCHEMA` retry).
+/// @fails SqlError when prepare, bind, or execution fails.
+pub fn SqliteConn.exec_args(self: &mut Self, sql: StringView, args: Slice<&SqlEncode>): u64 fails SqlError {
+    {
+        var st = try self.prepare(sql);
+        match st.exec_args(args) {
+            ok(n) => {
+                return ok(n);
+            },
+            err(e) => {
+                if (e.code != SQLITE_SCHEMA_ERR) {
+                    return err(move e);
+                }
+            },
+        }
+    }
+    self.clear_stmt_cache();
+    var st = try self.prepare(sql);
+    return st.exec_args(args);
 }
 
 /// Executes this prepared SQLite statement and materializes all returned rows.

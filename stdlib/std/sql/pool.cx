@@ -13,6 +13,7 @@ import std::sql::error::SqlError;
 import std::sql::error::SqlErrorKind;
 import std::sql::value::Dialect;
 import std::sql::value::Row;
+import std::sql::value::SqlEncode;
 import std::sql::value::SqlParam;
 import std::string::String;
 import std::string::StringView;
@@ -340,6 +341,12 @@ pub fn PooledConn.dialect(self: &Self): Dialect {
 /// @fails SqlError on SQL execution failure.
 pub fn PooledConn.exec_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError {
     return self.conn().exec_sv(sql, params);
+}
+
+/// `Connection.exec_args` on the checked-out connection.
+/// @fails SqlError on SQL execution failure.
+pub fn PooledConn.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): u64 fails SqlError {
+    return self.conn().exec_args(sql, args);
 }
 
 /// Queries raw `Row` objects on the checked-out connection.
