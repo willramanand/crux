@@ -1057,6 +1057,14 @@ pub fn OdbcConn.cached_stmt_count(self: &Self): usize {
 /// DML reuses a cached prepared handle per SQL text; a handle whose execution failed is freed.
 /// @fails SqlError on invalid SQL/parameters or ODBC execution failure.
 pub fn OdbcConn.exec(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError {
+    let r = self.exec_impl(sql, params);
+    match move r {
+        ok(n) => { return ok(n); },
+        err(e) => { return err(self.note_error(move e)); },
+    }
+}
+
+fn OdbcConn.exec_impl(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError {
     if (self.broken) {
         return err(broken_error());
     }
@@ -1365,6 +1373,14 @@ fn query_rows_prepared_odbc_raw(api: &OdbcApi, handle: void*?, params: Slice<Sql
 /// Queries reuse a cached prepared handle per SQL text; a handle whose execution failed is freed.
 /// @fails SqlError on invalid SQL/parameters, ODBC failure, or invalid UTF-16 text column.
 pub fn OdbcConn.query_rows(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError {
+    let r = self.query_rows_impl(sql, params);
+    match move r {
+        ok(rows) => { return ok(move rows); },
+        err(e) => { return err(self.note_error(move e)); },
+    }
+}
+
+fn OdbcConn.query_rows_impl(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError {
     if (self.broken) {
         return err(broken_error());
     }
@@ -1436,27 +1452,52 @@ pub fn OdbcConn.prepare(self: &mut Self, sql: StringView): OdbcStmt fails SqlErr
 /// Executes this prepared ODBC statement and returns affected row count.
 /// @fails SqlError on binding, execution, or `SQLRowCount` failure.
 pub fn OdbcStmt.exec(self: &mut Self, params: Slice<SqlParam>): u64 fails SqlError {
-    return exec_prepared_odbc_raw(&(*self.conn).api, self.handle, params);
+    if ((*self.conn).broken) {
+        return err(broken_error());
+    }
+    let r = exec_prepared_odbc_raw(&(*self.conn).api, self.handle, params);
+    match move r {
+        ok(n) => { return ok(n); },
+        err(e) => { return err((*self.conn).note_error(move e)); },
+    }
 }
 
 /// Executes this prepared ODBC statement and materializes all returned rows.
 /// @fails SqlError on binding, execution, or row fetch failure.
 pub fn OdbcStmt.query_rows(self: &mut Self, params: Slice<SqlParam>): ArrayList<Row> fails SqlError {
-    return query_rows_prepared_odbc_raw(&(*self.conn).api, self.handle, params);
+    if ((*self.conn).broken) {
+        return err(broken_error());
+    }
+    let r = query_rows_prepared_odbc_raw(&(*self.conn).api, self.handle, params);
+    match move r {
+        ok(rows) => { return ok(move rows); },
+        err(e) => { return err((*self.conn).note_error(move e)); },
+    }
 }
 
 /// Executes this prepared ODBC statement with `params` and returns a streaming row cursor.
 /// @fails SqlError on binding, execution, or result column inspection failure.
 pub fn OdbcStmt.cursor(self: &mut Self, params: Slice<SqlParam>): OdbcRows fails SqlError from self {
-    try execute_prepared_handle(&(*self.conn).api, self.handle, params);
+    if ((*self.conn).broken) {
+        return err(broken_error());
+    }
+    let r = execute_prepared_handle(&(*self.conn).api, self.handle, params);
+    match move r {
+        ok() => {},
+        err(e) => { return err((*self.conn).note_error(move e)); },
+    }
     var col_names = ArrayList<String>.new();
     var col_types = ArrayList<c_short>.new();
-    try describe_result_cols(
+    let dr = describe_result_cols(
         &(*self.conn).api,
         self.handle,
         &mut col_names,
         &mut col_types
     );
+    match move dr {
+        ok() => {},
+        err(e) => { return err((*self.conn).note_error(move e)); },
+    }
     return ok(
         OdbcRows {
             conn: &mut *self.conn,
@@ -1510,7 +1551,7 @@ fn OdbcRows.fetch_into(self: &mut Self, row: &mut Row): bool fails SqlError {
         },
         err(e) => {
             self.done = true;
-            return err(move e);
+            return err((*self.conn).note_error(move e));
         },
     }
 }
@@ -1529,6 +1570,15 @@ pub fn OdbcConn.is_broken(self: &Self): bool {
 fn OdbcConn.mark_broken(self: &mut Self) {
     self.broken = true;
     self.clear_stmt_cache();
+}
+
+/// Passes `e` through; a lost connection (SQLSTATE class 08, server-side session kill) marks
+/// the connection broken so later calls fail fast and a pool discards it on release.
+fn OdbcConn.note_error(self: &mut Self, e: SqlError): SqlError {
+    if (e.cause == .connection_lost) {
+        self.mark_broken();
+    }
+    return move e;
 }
 
 fn broken_error(): SqlError {
@@ -1560,7 +1610,8 @@ pub fn OdbcConn.begin_tx(self: &mut Self) fails SqlError {
         return err(broken_error());
     }
     if (!self.set_autocommit(false)) {
-        return err(diag_error(&self.api, SQL_HANDLE_DBC, self.dbc));
+        let e = diag_error(&self.api, SQL_HANDLE_DBC, self.dbc);
+        return err(self.note_error(move e));
     }
     self.in_tx = true;
     return ok();
@@ -1577,7 +1628,8 @@ pub fn OdbcConn.commit_tx(self: &mut Self) fails SqlError {
     unsafe {
         let rc = (self.api.end_tran)(SQL_HANDLE_DBC, self.dbc, SQL_COMMIT);
         if (!odbc_ok(rc)) {
-            return err(diag_error(&self.api, SQL_HANDLE_DBC, self.dbc));
+            let e = diag_error(&self.api, SQL_HANDLE_DBC, self.dbc);
+            return err(self.note_error(move e));
         }
     }
     if (self.cache_dies_at_tx_end) {

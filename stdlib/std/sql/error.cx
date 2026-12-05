@@ -181,9 +181,15 @@ pub fn odbc_cause(sqlstate: StringView, native: i32): SqlCause {
         return .serialization_failure;
     }
     if (sqlstate == "HYT00" || sqlstate == "HYT01") { return .timeout; }
+    // PostgreSQL: lock_not_available (lock_timeout / NOWAIT), query_canceled (statement_timeout).
+    if (sqlstate == "55P03" || sqlstate == "57014") { return .timeout; }
     if (s[0] == 0x30 && s[1] == 0x38) { // class 08: connection exception
         return .connection_lost;
     }
+    // PostgreSQL: admin_shutdown (pg_terminate_backend), crash_shutdown, cannot_connect_now.
+    if (sqlstate == "57P01" || sqlstate == "57P02" || sqlstate == "57P03") { return .connection_lost; }
+    // MySQL client errors: server has gone away, lost connection during query.
+    if ((native == 2006 || native == 2013) && sqlstate == "HY000") { return .connection_lost; }
     if (s[0] == 0x32 && s[1] == 0x33) { // class 23: integrity constraint violation
         if (native == 2627 || native == 2601 || native == 1062) { return .unique_violation; }
         if (native == 1451 || native == 1452) { return .foreign_key_violation; }
