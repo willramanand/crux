@@ -214,6 +214,43 @@ func wScan(path string, rows uint64) error {
 	return nil
 }
 
+// wScanRef scans through sql.RawBytes (driver memory, valid until the next Next): no per-row
+// string / []byte allocation for the TEXT and BLOB columns.
+func wScanRef(path string, rows uint64) error {
+	d := makeData()
+	db, err := openDB(path, 1)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err := insertRows(db, &d, rows); err != nil {
+		return err
+	}
+	t0 := time.Now()
+	q, err := db.Query("SELECT id, i, s, r, b FROM t")
+	if err != nil {
+		return err
+	}
+	var check, n uint64
+	var id, i int64
+	var r float64
+	var s, b sql.RawBytes
+	for q.Next() {
+		if err := q.Scan(&id, &i, &s, &r, &b); err != nil {
+			return err
+		}
+		check += uint64(id) + uint64(i) + uint64(len(s)) + uint64(r) + uint64(len(b))
+		n++
+	}
+	if err := q.Err(); err != nil {
+		return err
+	}
+	q.Close()
+	ns := time.Since(t0).Nanoseconds()
+	report("scan_ref", n, ns, check)
+	return nil
+}
+
 func wAggregate(path string, n, rows uint64) error {
 	d := makeData()
 	db, err := openDB(path, 1)
@@ -367,6 +404,8 @@ func run(args []string) (int, error) {
 		err = wSelectPK("mem_select_pk", ":memory:", n, rows)
 	case "scan_raw":
 		err = wScan(path, rows)
+	case "scan_ref":
+		err = wScanRef(path, rows)
 	case "aggregate":
 		err = wAggregate(path, n, rows)
 	case "pool_read":

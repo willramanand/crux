@@ -50913,6 +50913,116 @@ fn main(): i32 {
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
 
+    def test_std_sql_row_ref_borrowed_reads(self):
+        # sql-perf S8: Rows.next_ref() yields a RowRef borrowing the current SQLite row; text() /
+        # bytes() return views into SQLite's column buffer (no copy). Typed errors match the owned
+        # path, to_row() / decode() / get<String> are the owned escape hatches, and holding a view
+        # across the next next_ref() call is a borrow error (E0202), so a view never outlives the row.
+        bad = (
+            "module main;\n"
+            "import std::sql;\n"
+            "\n"
+            "fn hold_across_next(db: &mut sql::Connection): usize fails sql::SqlError {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            '    var st = try db.prepare("SELECT \'a\' UNION ALL SELECT \'b\'");\n'
+            "    var cur = try st.cursor(&empty);\n"
+            "    if let first = try cur.next_ref() {\n"
+            "        let v = try first.text(0);\n"
+            "        discard try cur.next_ref();\n"
+            "        return ok(v.byte_len());\n"
+            "    }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main() {}\n"
+        )
+        self.reject(bad, "E0202")
+        EXE = ".exe" if os.name == "nt" else ""
+        good = (
+            "module t::sql_rowref;\n"
+            "import std::sql;\n"
+            "import std::string::String;\n"
+            "\n"
+            "struct Item {\n"
+            "    pub id: i64;\n"
+            "    pub name: String;\n"
+            "}\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var db = try sql::Connection.open_sqlite_memory();\n"
+            '    discard try db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, data BLOB, r REAL, note TEXT)", &empty);\n'
+            '    discard try db.exec("INSERT INTO t VALUES (1, \'alpha\', x\'0102\', 1.5, NULL), (2, \'beta\', x\'\', 2.5, \'n\'), (3, \'gamma\', x\'ff\', 3.5, NULL)", &empty);\n'
+            '    var st = try db.prepare("SELECT id, name, data, r, note FROM t ORDER BY id");\n'
+            "    var cur = try st.cursor(&empty);\n"
+            "    var ids: i64 = 0;\n"
+            "    var text_len: usize = 0;\n"
+            "    var blob_len: usize = 0;\n"
+            "    var nulls: i64 = 0;\n"
+            "    var n: i64 = 0;\n"
+            "    while (true) {\n"
+            "        if let row = try cur.next_ref() {\n"
+            '            if (row.len() != 5 || row.name(1) != "name") { return ok(1); }\n'
+            "            ids += try row.get<i64>(0);\n"
+            "            let name = try row.text(1);\n"
+            "            text_len += name.byte_len();\n"
+            "            let data = try row.bytes(2);\n"
+            "            blob_len += data.len();\n"
+            "            if ((try row.get<f64>(3)) < 1.0) { return ok(2); }\n"
+            "            if (row.is_null(4)) { nulls += 1; }\n"
+            "            // Errors: wrong type, NULL, out of range.\n"
+            "            match row.text(0) {\n"
+            "                ok(_) => { return ok(3); },\n"
+            "                err(e) => { if (e.kind != .type_mismatch) { return ok(4); } },\n"
+            "            }\n"
+            "            match row.bytes(1) {\n"
+            "                ok(_) => { return ok(5); },\n"
+            "                err(e) => { if (e.kind != .type_mismatch) { return ok(6); } },\n"
+            "            }\n"
+            "            if (row.is_null(4)) {\n"
+            "                match row.text(4) {\n"
+            "                    ok(_) => { return ok(7); },\n"
+            "                    err(e) => { if (e.kind != .unexpected_null) { return ok(8); } },\n"
+            "                }\n"
+            "            }\n"
+            "            match row.get<i64>(9) {\n"
+            "                ok(_) => { return ok(9); },\n"
+            "                err(e) => { if (e.kind != .invalid_argument) { return ok(10); } },\n"
+            "            }\n"
+            "            // Owned escape hatches agree with the borrowed reads.\n"
+            "            let owned = try row.to_row();\n"
+            "            match owned.get_at(1) {\n"
+            "                .text_val { v } => { if (v.view() != name) { return ok(11); } },\n"
+            "                _ => { return ok(12); },\n"
+            "            }\n"
+            "            let it = try row.decode<Item>();\n"
+            "            if (it.name.view() != name) { return ok(13); }\n"
+            "            let s = try row.get<String>(1);\n"
+            "            if (s.view() != name) { return ok(14); }\n"
+            "            n += 1;\n"
+            "        } else {\n"
+            "            break;\n"
+            "        }\n"
+            "    }\n"
+            "    if (n != 3 || ids != 6 || text_len != 14 || blob_len != 3 || nulls != 2) { return ok(15); }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(good)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_rowref_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
     def test_std_sql_connection_not_share(self):
         # sql-perf S6: SQLite handles are opened SQLITE_OPEN_NOMUTEX, sound only while one thread at
         # a time uses a connection. The type system is the proof: Connection / SqliteConn are

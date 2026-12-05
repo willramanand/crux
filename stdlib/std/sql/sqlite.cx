@@ -836,8 +836,20 @@ pub fn SqliteStmt.cursor(self: &mut Self, params: Slice<SqlParam>): SqliteRows f
 /// Advances the SQLite cursor to the next row, returning `null` after the last row.
 /// @fails SqlError when stepping or decoding fails.
 pub fn SqliteRows.next(self: &mut Self): Row? fails SqlError {
-    if (self.done) {
+    if (!(try self.advance())) {
         return ok(null);
+    }
+    if let h = &(*self.meta).header {
+        let row = try read_current_row(self.stmt, h);
+        return ok(move row);
+    }
+    return err(header_missing());
+}
+
+/// Steps to the next row: `true` on a row (header ready), `false` once exhausted.
+fn SqliteRows.advance(self: &mut Self): bool fails SqlError {
+    if (self.done) {
+        return ok(false);
     }
     let db = self.db;
     let st = self.stmt;
@@ -846,7 +858,7 @@ pub fn SqliteRows.next(self: &mut Self): Row? fails SqlError {
         if (rc == sys::SQLITE_DONE) {
             self.done = true;
             discard sys::sqlite3_reset(st);
-            return ok(null);
+            return ok(false);
         }
         if (rc != sys::SQLITE_ROW) {
             self.done = true;
@@ -858,11 +870,140 @@ pub fn SqliteRows.next(self: &mut Self): Row? fails SqlError {
         (*self.meta).refresh(st);
         self.header_ready = true;
     }
+    return ok(true);
+}
+
+/// Steps to the next row and returns a borrowed view of it (`null` once exhausted). Nothing is
+/// copied: cells are read from SQLite's row buffer on demand.
+/// @fails SqlError when stepping fails.
+pub fn SqliteRows.next_ref(self: &mut Self): SqliteRowRef? fails SqlError from self {
+    if (!(try self.advance())) {
+        return ok(null);
+    }
     if let h = &(*self.meta).header {
-        let row = try read_current_row(st, h);
-        return ok(move row);
+        return ok(SqliteRowRef { stmt: self.stmt, header: h });
     }
     return err(header_missing());
+}
+
+/// Borrowed view of the current row of a `SqliteRows` cursor.
+///
+/// SAFETY: it borrows the cursor (`from self` on `next_ref`), so the statement cannot step, reset
+/// or finalize while the view or any `text` / `bytes` slice taken from it lives: those pointers
+/// stay valid (sqlite3_column_text docs). The accessors never convert a cell's storage: `text`
+/// reads TEXT cells only and `bytes` BLOB cells only (a BLOB -> TEXT read may reallocate to add a
+/// terminator and invalidate an earlier `bytes` slice), numeric reads leave TEXT / BLOB intact.
+pub ref struct SqliteRowRef {
+    stmt: sys::sqlite3_stmt*?;
+    header: &RowHeader;
+}
+
+/// Number of columns.
+pub fn SqliteRowRef.len(self: &Self): usize {
+    return self.header.len();
+}
+
+/// Name of column `idx` (panics when out of range).
+pub fn SqliteRowRef.name(self: &Self, idx: usize): StringView from self {
+    return self.header.name(idx);
+}
+
+fn SqliteRowRef.col(self: &Self, idx: usize): c_int fails SqlError {
+    if (idx >= self.header.len()) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "column index out of range"));
+    }
+    return ok(idx as c_int); // ffi: idx < column count (c_int)
+}
+
+/// True when column `idx` is SQL NULL (or out of range).
+pub fn SqliteRowRef.is_null(self: &Self, idx: usize): bool {
+    if (idx >= self.header.len()) {
+        return true;
+    }
+    unsafe {
+        return sys::sqlite3_column_type(self.stmt, idx as c_int) == sys::SQLITE_NULL; // ffi: idx < column count
+    }
+}
+
+/// UTF-8 text of TEXT column `idx`, no copy; NULL -> `unexpected_null`, other types ->
+/// `type_mismatch`, invalid UTF-8 -> `sqlite_error` (same as the owned-row read).
+pub fn SqliteRowRef.text(self: &Self, idx: usize): StringView fails SqlError from self {
+    let c = try self.col(idx);
+    unsafe {
+        let ty = sys::sqlite3_column_type(self.stmt, c);
+        if (ty != sys::SQLITE_TEXT) {
+            return err(SqlError.of(if (ty == sys::SQLITE_NULL) { .unexpected_null } else { .type_mismatch }));
+        }
+        let p = sys::sqlite3_column_text(self.stmt, c);
+        let n = sys::sqlite3_column_bytes(self.stmt, c);
+        if (p == null || n <= 0) {
+            return ok("");
+        }
+        let bytes = Slice.from_raw_parts(self, memory::transmute<const u8*>(p), n as usize); // ffi: n > 0
+        match utf8::view(bytes) {
+            ok(v) => {
+                return ok(v);
+            },
+            err(_) => { // fallback: error translated to domain error type
+                return err(
+                    SqlError.with_detail(.sqlite_error, 0, "invalid UTF-8 returned from SQLite TEXT column")
+                );
+            },
+        }
+    }
+}
+
+/// Bytes of BLOB column `idx`, no copy; NULL -> `unexpected_null`, other types -> `type_mismatch`.
+pub fn SqliteRowRef.bytes(self: &Self, idx: usize): Slice<u8> fails SqlError from self {
+    let c = try self.col(idx);
+    unsafe {
+        let ty = sys::sqlite3_column_type(self.stmt, c);
+        if (ty != sys::SQLITE_BLOB) {
+            return err(SqlError.of(if (ty == sys::SQLITE_NULL) { .unexpected_null } else { .type_mismatch }));
+        }
+        let p = sys::sqlite3_column_blob(self.stmt, c);
+        let n = sys::sqlite3_column_bytes(self.stmt, c);
+        if (p == null || n <= 0) {
+            return ok(Slice.from_raw_parts(self, &raw EMPTY_BYTE, 0));
+        }
+        return ok(Slice.from_raw_parts(self, memory::transmute<const u8*>(p), n as usize)); // ffi: n > 0
+    }
+}
+
+/// Owned value of column `idx` (TEXT / BLOB copied once; numbers read in place).
+pub fn SqliteRowRef.value(self: &Self, idx: usize): SqlValue fails SqlError {
+    let c = try self.col(idx);
+    unsafe {
+        let ty = sys::sqlite3_column_type(self.stmt, c);
+        if (ty == sys::SQLITE_NULL) {
+            return ok(SqlValue.null_val);
+        }
+        if (ty == sys::SQLITE_INTEGER) {
+            return ok(SqlValue.i64_val { v: sys::sqlite3_column_int64(self.stmt, c) as i64 });
+        }
+        if (ty == sys::SQLITE_FLOAT) {
+            return ok(SqlValue.f64_val { v: sys::sqlite3_column_double(self.stmt, c) });
+        }
+    }
+    if (self.is_text(c)) {
+        let t = try self.text(idx);
+        return ok(SqlValue.text_val { v: String.from(t) });
+    }
+    let b = try self.bytes(idx);
+    var out = ArrayList<u8>.with_capacity(b.len());
+    out.extend_from_slice(b);
+    return ok(SqlValue.bytes_val { v: move out });
+}
+
+fn SqliteRowRef.is_text(self: &Self, c: c_int): bool {
+    unsafe {
+        return sys::sqlite3_column_type(self.stmt, c) == sys::SQLITE_TEXT;
+    }
+}
+
+/// Copies the whole row into an owned `Row` (same cells as `SqliteRows.next`).
+pub fn SqliteRowRef.to_row(self: &Self): Row fails SqlError {
+    return read_current_row(self.stmt, self.header);
 }
 
 /// Executes an unparameterized SQLite control command (`BEGIN IMMEDIATE`, `COMMIT`, `ROLLBACK`).

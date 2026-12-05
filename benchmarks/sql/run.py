@@ -35,6 +35,7 @@ WORKLOADS = {
     "select_pk": "n point SELECTs by INTEGER PRIMARY KEY on a rows-row table, prepared once; file DB",
     "scan_raw": "full scan of rows rows decoded into a Vec/ArrayList of structs via typed column getters",
     "scan_decode": "full scan decoded via Crux reflection (Rows.next_as<T> / decode_row)",
+    "scan_ref": "full scan through borrowed row views, no per-row copies (Crux next_ref, Rust get_ref, Go RawBytes)",
     "aggregate": "n runs of a GROUP BY (100 groups) COUNT/SUM/AVG/MAX query over rows rows",
     "pool_read": "n point SELECTs split over T threads through a connection pool, rows-row file DB",
     "mem_insert_bulk": "insert_bulk on :memory:",
@@ -215,6 +216,7 @@ def workload_args(w: str, a) -> tuple[int, int]:
         "mem_select_pk": (a.select_ops, a.select_rows),
         "scan_raw": (0, a.scan_rows),
         "scan_decode": (0, a.scan_rows),
+        "scan_ref": (0, a.scan_rows),
         "aggregate": (a.agg_queries, a.scan_rows),
         "pool_read": (a.pool_ops, a.select_rows),
     }[w]

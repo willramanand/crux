@@ -39,6 +39,7 @@ process on a fresh DB file in the scratch dir, after `PRAGMA journal_mode=WAL` a
 | `select_pk` | 1M `SELECT i, s, r, b FROM t WHERE id = ?` (prepared once) on 100k rows, all 4 columns decoded |
 | `scan_raw` | full scan of 1M rows into a list of structs via typed column getters (Crux: `Rows.next` + `T.from_sql(row.get_at(i))`; Rust: `query_map` + `row.get`; Go: `rows.Scan`) |
 | `scan_decode` | same scan via Crux reflection (`Rows.next_as<Rec>` = `decode_row`); Crux only |
+| `scan_ref` | same scan through borrowed values, checksum only, no per-row allocation (Crux: `Rows.next_ref` + `RowRef.text` / `bytes`; Rust: `query` + `row.get_ref`; Go: `rows.Scan` into `sql.RawBytes`) |
 | `aggregate` | 10 runs of a 100-group `GROUP BY` COUNT/SUM/AVG/MAX over 1M rows |
 | `pool_read` | 1M point SELECTs split over 4 threads on 100k rows (Crux: `Pool` + `acquire` per lookup, conn statement cache; Rust: one connection per thread + `prepare_cached`; Go: shared `sql.DB` + pool-aware prepared `Stmt`) |
 | `mem_insert_bulk`, `mem_select_pk` | `insert_bulk` / `select_pk` on `:memory:` |

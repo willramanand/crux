@@ -230,6 +230,13 @@ pub(std) fn RowHeader.len(self: &Self): usize {
     return self.names.get().len();
 }
 
+/// Name of column `index` (panics when out of range, like `Row.col_name`).
+pub(std) fn RowHeader.name(self: &Self, index: usize): StringView from self {
+    let names = self.names.get();
+    assert(index < names.len(), "RowRef.name: index out of bounds");
+    return names[index].view();
+}
+
 /// Column names of a `Row`: the result-set header it came from, or its own list once a caller
 /// pushes onto the row (copy on write).
 enum RowNames {
@@ -259,6 +266,56 @@ pub(std) fn Row.with_header(header: &RowHeader): Row {
 /// Appends the value of the next header column (rows built by `with_header`).
 pub(std) fn Row.push_value(self: &mut Self, val: SqlValue) {
     self.vals.push(move val);
+}
+
+/// Deep copy of `val`.
+pub(std) fn SqlValue.copy(self: &Self): SqlValue {
+    match self {
+        .null_val => {
+            return SqlValue.null_val;
+        },
+        .bool_val { v } => {
+            return SqlValue.bool_val { v: *v };
+        },
+        .i64_val { v } => {
+            return SqlValue.i64_val { v: *v };
+        },
+        .f64_val { v } => {
+            return SqlValue.f64_val { v: *v };
+        },
+        .text_val { v } => {
+            return SqlValue.text_val { v: String.from(v.view()) };
+        },
+        .bytes_val { v } => {
+            var out = ArrayList<u8>.with_capacity(v.len());
+            out.extend_from_slice(v.as_slice());
+            return SqlValue.bytes_val { v: move out };
+        },
+    }
+}
+
+/// Deep copy of the row (shares the header when the row has one).
+pub(std) fn Row.copy(self: &Self): Row {
+    var vals = ArrayList<SqlValue>.with_capacity(self.vals.len());
+    var i: usize = 0;
+    while (i < self.vals.len()) {
+        vals.push(self.vals[i].copy());
+        i += 1;
+    }
+    match &self.names {
+        .shared { h } => {
+            return Row { names: RowNames.shared { h: h.clone() }, vals: move vals };
+        },
+        .owned { v } => {
+            var names = ArrayList<String>.with_capacity(v.len());
+            var j: usize = 0;
+            while (j < v.len()) {
+                names.push(String.from(v[j].view()));
+                j += 1;
+            }
+            return Row { names: RowNames.owned { v: move names }, vals: move vals };
+        },
+    }
 }
 
 fn Row.names_list(self: &Self): &ArrayList<String> from self {

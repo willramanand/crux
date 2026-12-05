@@ -536,3 +536,21 @@ On host: `wpr.exe` (System32), `xperf.exe` + `wpa.exe` (Windows Kits 10 WPT), `c
   1.14 / 1.00, select_pk 1.11 / 1.08 across two runs -> rule "no target gain -> revert". Re-test on a
   quiet host in S12 (MEMSTATUS=0 removes the per-malloc stats mutex, a win only visible without
   host contention); landing it also needs every toolchain's `vendor-stage/sqlite` restaged.
+
+| step | scan_raw | scan_decode | select_pk | load |
+|---|---|---|---|---|
+| S8 vs S6 (9 rounds, regression check of the `advance()` split) | 1.08 [0.34-3.19] | 0.92 | 0.91 | 100% every round NOISY |
+
+| S8 scan_ref (300k rows, 9 rounds) | Crux | Rust rusqlite `get_ref` | Go `sql.RawBytes` | load |
+|---|---|---|---|---|
+| ns/row (median) | 284 | 252 (0.89x Crux) | 1460 (5.14x) | 100% NOISY |
+| same run, scan_raw (owned) | 737 | 423 (0.57x) | 1440 (1.95x) | |
+
+- S8 as built: `Rows.next_ref()` -> `RowRef` (`ref struct`, borrows the cursor `from self`):
+  `len` / `name` / `is_null` / `text` / `bytes` (views into SQLite's buffer, no copy) / `get<T>` /
+  `to_row` / `decode<T>`; SQLite backend reads cells on demand (`SqliteRowRef`), ODBC backend lends
+  a reused owned `Row` buffer. Same error kinds as the owned path. Guard
+  `test_std_sql_row_ref_borrowed_reads`: holding `text()` across `next_ref()` = E0202; reads, errors
+  and escape hatches agree on cxx + clynx. `scan_ref` twins: Rust `get_ref` + `as_str` / `as_blob`,
+  Go `sql.RawBytes`. Crux scan_ref = 2.6x its own scan_raw, within noise of rusqlite (0.89x).
+  `SqlValueRef` (enum view) not added: `text` / `bytes` / `get<T>` / `is_null` cover the cases.
