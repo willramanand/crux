@@ -41,7 +41,9 @@ read-only, batch insert, and no perf comparison. Background: `sql-design-review.
      PostgreSQL / MySQL 65535 params).
 4. **Bench.** `benchmarks/sql_odbc/` twins (Crux, Rust odbc-api, Go go-mssqldb) + `run.py`
    (paired, interleaved, NOISY flags). It found that explicit `prepare` bypassed the ODBC
-   statement cache (fixed, below).
+   statement cache (fixed, below). After the fix (paired medians vs Crux, noisy shared host):
+   insert / select_pk / pool_read at parity with odbc-api and go-mssqldb; row-wise `scan` ~25%
+   behind odbc-api (next target: per-column `SQLGetData` cost, column-wise fetch).
 
 ## File map
 
