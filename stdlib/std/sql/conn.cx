@@ -455,6 +455,89 @@ pub fn Connection.scalar_opt<T: SqlDecode>(
     }
 }
 
+/// Runs one `INSERT` (no trailing `;`, no `RETURNING` / `OUTPUT`) and returns the key the
+/// database generated for it, per dialect: SQLite `last_insert_rowid()`, PostgreSQL
+/// `RETURNING <id_column>`, SQL Server `SCOPE_IDENTITY()` in the same batch (so triggers'
+/// inserts do not leak in), MySQL `LAST_INSERT_ID()`. `id_column` names the key column
+/// (used by PostgreSQL only; a plain identifier).
+/// @fails SqlError `invalid_argument` for an `id_column` that is not a plain identifier,
+/// `unexpected_null` when the table has no generated key, or the statement's own error.
+pub fn Connection.insert_returning_id(
+    self: &mut Self,
+    sql: StringView,
+    params: Slice<SqlParam>,
+    id_column: StringView,
+): i64 fails SqlError {
+    return insert_returning_id(self, sql, params, id_column);
+}
+
+fn is_plain_identifier(name: StringView): bool {
+    let b = name.bytes();
+    if (b.is_empty() || b.len() > 128 || (b[0] >= b'0' && b[0] <= b'9')) {
+        return false;
+    }
+    for (var i: usize = 0; i < b.len(); i += 1) {
+        let ch = b[i];
+        let ok_ch = (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || (ch >= b'0' && ch <= b'9') || ch == b'_';
+        if (!ok_ch) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// `sql` without trailing whitespace / `;` (it gets a clause or statement appended); the cut is
+/// ASCII only, so the copy stays valid UTF-8.
+fn trim_statement_end(sql: StringView): String {
+    let b = sql.bytes();
+    var end = b.len();
+    while (end > 0 && (b[end - 1] == b';' || b[end - 1] == b' ' || b[end - 1] == b'\t' || b[end - 1] == b'\r' || b[end - 1] == b'\n')) {
+        end -= 1;
+    }
+    return String.from_utf8_lossy(b[0..end]);
+}
+
+/// `Connection.insert_returning_id` over any executor (`Connection`, `Tx`, `Savepoint`).
+/// @fails SqlError as `Connection.insert_returning_id`.
+pub fn insert_returning_id<ref E: SqlExecutor>(
+    conn: &mut E,
+    sql: StringView,
+    params: Slice<SqlParam>,
+    id_column: StringView,
+): i64 fails SqlError {
+    if (!is_plain_identifier(id_column)) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "id_column must be a plain identifier"));
+    }
+    let empty: SqlParam[0] = [];
+    match conn.dialect() {
+        .sqlite => {
+            discard try conn.exec_sv(sql, params);
+            let rows = try conn.query_rows_sv("SELECT last_insert_rowid()", &empty);
+            return scalar_from_rows<i64>(&rows);
+        },
+        .mysql => {
+            discard try conn.exec_sv(sql, params);
+            let rows = try conn.query_rows_sv("SELECT CAST(LAST_INSERT_ID() AS SIGNED)", &empty);
+            return scalar_from_rows<i64>(&rows);
+        },
+        .postgres => {
+            var q = trim_statement_end(sql);
+            q.push_str(" RETURNING ");
+            q.push_str(id_column);
+            let rows = try conn.query_rows_sv(q.view(), params);
+            return scalar_from_rows<i64>(&rows);
+        },
+        .mssql => {
+            // One batch: SCOPE_IDENTITY() sees this INSERT only. The INSERT's row count comes
+            // back first; the ODBC reader skips to the SELECT's result set.
+            var q = trim_statement_end(sql);
+            q.push_str("; SELECT CAST(SCOPE_IDENTITY() AS BIGINT)");
+            let rows = try conn.query_rows_sv(q.view(), params);
+            return scalar_from_rows<i64>(&rows);
+        },
+    }
+}
+
 fn backend_begin(conn: &mut Connection) fails SqlError {
     match &mut conn.backend {
         .sqlite { conn: sc } => {
@@ -676,6 +759,20 @@ pub fn Tx.scalar_opt<T: SqlDecode>(
         return err(SqlError.of(.transaction_closed));
     }
     return (*self.conn).scalar_opt<T>(sql, params);
+}
+
+/// `insert_returning_id` inside this transaction.
+/// @fails SqlError if the transaction is closed, or as `insert_returning_id`.
+pub fn Tx.insert_returning_id(
+    self: &mut Self,
+    sql: StringView,
+    params: Slice<SqlParam>,
+    id_column: StringView,
+): i64 fails SqlError {
+    if (!self.active) {
+        return err(SqlError.of(.transaction_closed));
+    }
+    return insert_returning_id(&mut *self.conn, sql, params, id_column);
 }
 
 ref enum StmtBackend {

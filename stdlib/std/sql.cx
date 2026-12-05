@@ -39,6 +39,7 @@ pub import std::sql::conn::Connection;
 pub import std::sql::conn::Rows;
 pub import std::sql::conn::Savepoint;
 pub import std::sql::conn::SqlExecutor;
+pub import std::sql::conn::insert_returning_id;
 pub import std::sql::conn::Statement;
 pub import std::sql::conn::Tx;
 pub import std::sql::pool::Pool;

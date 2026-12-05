@@ -93,6 +93,8 @@ fn push_u16(out: &mut ArrayList<u8>, v: u16) {
 
 /// Prepared statement handles kept per connection for `exec` / `query_rows` reuse.
 const MAX_STMT_CACHE: usize = 32;
+/// Row-count results skipped before a batch's first result set (server-controlled count).
+const MAX_SKIPPED_RESULTS: usize = 4096;
 /// Longest text / binary parameter bound as `NVARCHAR(n)` / `VARBINARY(n)`; longer values bind as
 /// the LONG types (SQL Server rejects a larger column size for the short types: HY104).
 const MAX_SHORT_WIDE_UNITS: usize = 4000;
@@ -132,6 +134,7 @@ type SqlBindParameterFn = extern C fn(
 ): c_short;
 type SqlExecuteFn = extern C fn(void*?): c_short;
 type SqlNumResultColsFn = extern C fn(void*?, c_short*?): c_short;
+type SqlMoreResultsFn = extern C fn(void*?): c_short;
 type SqlDescribeColWFn = extern C fn(
     void*?,
     c_ushort,
@@ -263,6 +266,7 @@ struct OdbcApi {
     bind_parameter: SqlBindParameterFn;
     execute: SqlExecuteFn;
     num_result_cols: SqlNumResultColsFn;
+    more_results: SqlMoreResultsFn;
     describe_col: SqlDescribeColWFn;
     fetch: SqlFetchFn;
     get_data: SqlGetDataFn;
@@ -289,6 +293,7 @@ fn load_api(lib: &Library): OdbcApi fails SqlError {
             bind_parameter: try load_sym<SqlBindParameterFn>(lib, "SQLBindParameter"),
             execute: try load_sym<SqlExecuteFn>(lib, "SQLExecute"),
             num_result_cols: try load_sym<SqlNumResultColsFn>(lib, "SQLNumResultCols"),
+            more_results: try load_sym<SqlMoreResultsFn>(lib, "SQLMoreResults"),
             describe_col: try load_sym<SqlDescribeColWFn>(lib, "SQLDescribeColW"),
             fetch: try load_sym<SqlFetchFn>(lib, "SQLFetch"),
             get_data: try load_sym<SqlGetDataFn>(lib, "SQLGetData"),
@@ -1276,10 +1281,34 @@ fn describe_result_cols(
     col_types: &mut ArrayList<c_short>
 ) fails SqlError {
     var col_count: c_short = 0;
-    unsafe {
-        if (!odbc_ok((api.num_result_cols)(handle, &raw mut col_count))) {
+    // A batch's leading row-count results (`INSERT ...; SELECT ...` on SQL Server) carry no
+    // columns: step past them to the first result set. The server picks the result count, so the
+    // walk is capped.
+    var skipped: usize = 0;
+    while (true) {
+        unsafe {
+            if (!odbc_ok((api.num_result_cols)(handle, &raw mut col_count))) {
+                return err(diag_error(api, SQL_HANDLE_STMT, handle));
+            }
+        }
+        if (col_count > 0) {
+            break;
+        }
+        if (skipped >= MAX_SKIPPED_RESULTS) {
+            return err(SqlError.with_detail(.odbc_error, 0, "too many row-count results before the result set"));
+        }
+        var mrc: c_short = SQL_SUCCESS;
+        unsafe {
+            mrc = (api.more_results)(handle);
+        }
+        if (mrc == SQL_NO_DATA) {
+            col_count = 0;
+            break;
+        }
+        if (!odbc_ok(mrc)) {
             return err(diag_error(api, SQL_HANDLE_STMT, handle));
         }
+        skipped += 1;
     }
     var c: c_short = 1;
     while (c <= col_count) {
@@ -1342,6 +1371,10 @@ fn fetch_row_into(
     col_types: &ArrayList<c_short>,
     row: &mut Row
 ): bool fails SqlError {
+    if (col_types.is_empty()) {
+        // No result set (a statement without SELECT): no rows, nothing to fetch.
+        return ok(false);
+    }
     var frc: c_short = SQL_SUCCESS;
     unsafe {
         frc = (api.fetch)(handle);

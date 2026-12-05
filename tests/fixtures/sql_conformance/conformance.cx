@@ -402,6 +402,43 @@ fn case_rich_types(ctx: &Ctx): i32 fails sql::SqlError {
     return ok(0);
 }
 
+fn case_insert_ids(ctx: &Ctx): i32 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    var c = try connect(ctx);
+    var cols = String.from(match ctx.dialect {
+        .sqlite => "id INTEGER PRIMARY KEY",
+        .mssql => "id BIGINT IDENTITY(1,1) PRIMARY KEY",
+        .postgres => "id BIGSERIAL PRIMARY KEY",
+        .mysql => "id BIGINT AUTO_INCREMENT PRIMARY KEY",
+    });
+    cols.push_str(", name ");
+    cols.push_str(ty_short_text(ctx));
+    cols.push_str(" NOT NULL");
+    try create(&mut c, "crux_conf_ids", cols.view());
+    let ins = "INSERT INTO crux_conf_ids (name) VALUES (?)";
+    if ((try c.insert_returning_id(ins, &pt("a"), "id")) != 1) { return ok(1); }
+    if ((try c.insert_returning_id("INSERT INTO crux_conf_ids (name) VALUES (?);  \n", &pt("b"), "id")) != 2) {
+        return ok(2);
+    }
+    {
+        var tx = try c.begin();
+        if ((try tx.insert_returning_id(ins, &pt("c"), "id")) != 3) { return ok(3); }
+        try tx.commit();
+    }
+    // Plain exec keeps reporting row counts after the batch form ran.
+    if ((try c.exec("UPDATE crux_conf_ids SET name = name", &empty)) != 3) { return ok(4); }
+    if let e = err_of(c.insert_returning_id(ins, &pt("d"), "id; DROP TABLE x")) {
+        if (e.kind != .invalid_argument) { return ok(5); }
+    } else { return ok(6); }
+    if ((try c.scalar<i64>("SELECT COUNT(*) FROM crux_conf_ids", &empty)) != 3) { return ok(7); }
+    // A failing INSERT reports its own error, not a missing id.
+    if let e = err_of(c.insert_returning_id("INSERT INTO crux_conf_ids (name) VALUES (NULL)", &empty, "id")) {
+        if (!e.is_constraint_violation() && e.cause != .not_null_violation) { return ok(8); }
+    } else { return ok(9); }
+    try drop_table(&mut c, "crux_conf_ids");
+    return ok(0);
+}
+
 fn big_text(units_target: usize): String {
     // "a" + CJK + emoji (surrogate pair) = 4 UTF-16 units per round: 4095-unit chunks end inside a pair.
     var s = String.new();
@@ -942,6 +979,7 @@ fn main(): i32 {
     if (want(&only, "connect")) { report(&mut failures, "connect", case_connect(&ctx)); }
     if (want(&only, "types")) { report(&mut failures, "types", case_types(&ctx)); }
     if (want(&only, "rich_types")) { report(&mut failures, "rich_types", case_rich_types(&ctx)); }
+    if (want(&only, "insert_ids")) { report(&mut failures, "insert_ids", case_insert_ids(&ctx)); }
     if (want(&only, "large_values")) { report(&mut failures, "large_values", case_large_values(&ctx)); }
     if (want(&only, "transactions")) { report(&mut failures, "transactions", case_transactions(&ctx)); }
     if (want(&only, "constraint_errors")) {
