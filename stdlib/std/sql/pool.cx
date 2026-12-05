@@ -13,6 +13,8 @@ import std::sql::error::SqlError;
 import std::sql::error::SqlErrorKind;
 import std::sql::value::Dialect;
 import std::sql::value::Row;
+import std::sql::sqlite::SqliteOptions;
+import std::sql::value::SqlEncode;
 import std::sql::value::SqlParam;
 import std::string::String;
 import std::string::StringView;
@@ -116,25 +118,27 @@ drop fn PooledConn(self: &mut PooledConn) {
     }
 }
 
+/// SQLite open options of a pool connection: defaults plus the pool's busy timeout (`<= 0` keeps
+/// the default) and WAL setting, applied in the open itself.
+fn pool_sqlite_options(cfg: &PoolConfig): SqliteOptions {
+    var opts = SqliteOptions.default();
+    if (cfg.sqlite_busy_timeout_ms > 0) {
+        opts.busy_timeout_ms = cfg.sqlite_busy_timeout_ms;
+    }
+    opts.wal = cfg.sqlite_wal;
+    return move opts;
+}
+
 fn open_pool_conn(backend: &PoolBackend, cfg: &PoolConfig): Connection fails SqlError {
     match backend {
         .sqlite_file { path } => {
-            var c = try Connection.open_sqlite(path.view());
-            if (cfg.sqlite_busy_timeout_ms > 0) {
-                try c.set_busy_timeout_ms(cfg.sqlite_busy_timeout_ms);
-            }
-            if (cfg.sqlite_wal) {
-                let empty: SqlParam[0] = [];
-                discard try c.exec_sv("PRAGMA journal_mode=WAL;", &empty);
-            }
-            return ok(move c);
+            let opts = pool_sqlite_options(cfg);
+            return Connection.open_sqlite_with(path.view(), &opts);
         },
         .sqlite_memory => {
-            var c = try Connection.open_sqlite_memory();
-            if (cfg.sqlite_busy_timeout_ms > 0) {
-                try c.set_busy_timeout_ms(cfg.sqlite_busy_timeout_ms);
-            }
-            return ok(move c);
+            var opts = pool_sqlite_options(cfg);
+            opts.wal = false;
+            return Connection.open_sqlite_memory_with(&opts);
         },
         .odbc { conn_str, dialect } => {
             if let d = *dialect {
@@ -340,6 +344,12 @@ pub fn PooledConn.dialect(self: &Self): Dialect {
 /// @fails SqlError on SQL execution failure.
 pub fn PooledConn.exec_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError {
     return self.conn().exec_sv(sql, params);
+}
+
+/// `Connection.exec_args` on the checked-out connection.
+/// @fails SqlError on SQL execution failure.
+pub fn PooledConn.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): u64 fails SqlError {
+    return self.conn().exec_args(sql, args);
 }
 
 /// Queries raw `Row` objects on the checked-out connection.

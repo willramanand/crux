@@ -602,3 +602,60 @@ stdlib, prebuilt; it has no `scan_ref`, hence that skip and run.py rc 1).
   owned `Row` / `SqlParam` building that the deferred work targets (S4 `from_col` + ColumnMap +
   streaming `query*`, S5 `ParamSink` / `bind_to`). Re-run on a quiet host (and S7 flags) before
   trusting the absolute ratios.
+
+### sql2: deferred gap closers (branch `perf/sql2`)
+
+As built:
+- Direct typed decode (`5316f889d`): `SqlDecode.from_col(&SqlCol)` (default = materialize once +
+  `from_sql`, so user impls are unchanged; std overrides for `i64` / `f64` / `String` / `SqlBytes` /
+  `Option` read SQLite's buffer in place, UTF-8 still validated). `SqlCol` reads through the
+  std-internal `ColReader` interface implemented in sqlite.cx (`StmtCells`): value.cx must not
+  import `std::sys::vendor::sqlite`, since vendored libs link per used module (main.cpp
+  `module_vendor_links`) and ODBC-only programs would then link SQLite (`test_std_sql_odbc_smoke`
+  caught it). Per-statement field -> column map cached by `TypeId` in `StmtMeta`, dropped when the
+  header is rebuilt (re-prepare / ALTER). `query` / `query_one` / `scalar` / `scalar_opt` /
+  `next_as` / `RowRef.get|decode` stream-decode on SQLite; ODBC keeps the `Row` path.
+- `exec_args(sql, &a, &b, ..)` (`920a14edf`): variadic `params Slice<&SqlEncode>`, bound through
+  `SqlEncode.bind_to(&mut ParamSink)` (also a std-internal interface, `StmtSink` in sqlite.cx):
+  numbers direct, `String` / `StringView` / `SqlBytes` / `SqlParam` text + bytes `SQLITE_STATIC`
+  under the existing call-scoped bind invariant, user types via default (`to_sql_param`, copied).
+  Count check, exactly-one-bind check, `clear_bindings` on any failure. Gap: `Option<T>` does not
+  coerce to `&SqlEncode` (generic conformance -> interface reference, both frontends) -> pass
+  `SqlParam.null_val`; compiler follow-up.
+- `SqliteOptions` (`623be0d7d`): read_only, busy timeout, foreign_keys, wal, synchronous,
+  cache_size_kib, mmap_size, stmt_cache_size; one PRAGMA batch inside the open. Default open runs
+  no SQL (foreign keys already on via `SQLITE_DEFAULT_FOREIGN_KEYS=1`). Pool opens through it.
+- Pool lease: not built. Profile of pool_read (4 threads, all-thread sampler): ~93% of samples in
+  SQLite file I/O + locking syscalls (`NtReadFile`, `NtLockFile` / `NtUnlockFile`,
+  `NtQueryInformationFile`, waits); `AtomicShared` clone/drop + `PooledConn` drop < 0.2% -> far
+  under the 5% bar of sec 4.9. pool_read is at rusqlite parity.
+- S11 PGO: not built. `scripts/vendor_c.py` has no profile-generate / profile-use support and the
+  toolchain has no pinned `.profdata` flow; adding one is a build-system step (recipe key, pinned
+  profile hash, reproducibility), not a clean flag. Stays deferred.
+
+A/B per step (paired, NOISY host): decode step scan_raw 1.39x, scan_decode 1.23x, mem_select_pk
+1.14x; exec_args step mem_insert_bulk 1.84x, insert_bulk 1.08x.
+
+Final: tip vs main `88437313a` (`benchmarks/sql/results/2026-12-05-windows-sql2.{json,md}`, 7
+rounds, host load 5-96% -> NOISY; `crux_base` = main's bench + stdlib):
+
+| workload | main / tip (paired median [min-max]) | tip / rusqlite (was) |
+|---|---|---|
+| insert_bulk | 1.10x [1.01-1.52] | 0.92 (0.97) |
+| select_pk | 0.99x [0.43-1.65] | 1.02 (0.99) noise |
+| mem_select_pk | 1.15x [0.58-1.25] | 1.34 (1.60) |
+| scan_raw | 1.43x [1.33-1.54] | 1.07 (1.65) |
+| scan_decode | 1.25x [0.31-1.32] | 1.01 of rusqlite scan_raw |
+| scan_ref | 1.04x [0.45-7.74] | 0.98 (1.07) |
+| aggregate | 0.94x [0.53-2.37] | 0.90 (0.94) noise |
+| pool_read | 1.12x [0.56-4.82] | 1.00 (0.83 noisy) |
+| mem_insert_bulk | 1.82x [0.95-1.96] | 0.85 (1.47) |
+
+- Beats rusqlite on both insert paths now; scans within ~7% (scan_raw: one `String` + one
+  `SqlBytes` alloc per row like rusqlite, rest is per-cell dyn `ColReader` calls + `from_col`
+  checks). Remaining gap: mem_select_pk (1.34): per-call prepare-cache lookup + cursor setup +
+  `first_row` on a 1-row result; next lever = a `Statement`-held typed `query_one` fast path, or
+  profile on a quiet host first.
+- Behaviour changes: typed decode errors carry the column name (incl. invalid UTF-8); undecoded
+  extra columns are no longer UTF-8 validated (never read); streaming queries report a decode error
+  of row k without reading rows > k.

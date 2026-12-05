@@ -24,6 +24,8 @@ pub import std::sql::value::Table;
 pub import std::sql::value::decode_enum;
 pub import std::sql::value::decode_row;
 pub import std::sql::sqlite::SqliteConn;
+pub import std::sql::sqlite::SqliteOptions;
+pub import std::sql::sqlite::SqliteSync;
 pub import std::sql::sqlite::sqlite_version;
 pub import std::sql::odbc::OdbcConn;
 pub import std::sql::odbc::dialect_from_dbms_name;

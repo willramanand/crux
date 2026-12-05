@@ -14,6 +14,7 @@ import std::string;
 import std::string::String;
 import std::string::float;
 import std::string::StringView;
+import std::string::view as sv;
 import std::string::view::Text;
 import std::sync::arc::AtomicShared;
 
@@ -120,7 +121,7 @@ pub enum SqlValue {
 }
 
 /// Owned parameter value bound cleanly to `?` placeholders across SQLite and ODBC.
-pub enum SqlParam {
+pub enum SqlParam impl SqlEncode {
     /// Bind SQL `NULL`.
     null_val,
     /// Bind boolean.
@@ -477,6 +478,122 @@ fn Row.take_bytes(self: &mut Self, idx: usize): SqlBytes fails SqlError {
 pub interface SqlDecode {
     /// Converts `val` into `Self` or fails with `SqlError`.
     fn from_sql(val: &SqlValue): Self fails SqlError;
+
+    /// Decodes straight from a result cell (`Rows.next_as`, `RowRef.get`, `query`, `scalar`).
+    /// The default materializes the cell once (no copy when it already is a `SqlValue`) and calls
+    /// `from_sql`, so a type only needs `from_sql`; std overrides it for `String`, `SqlBytes`,
+    /// numbers and `Option` to read the backend's buffer directly (one copy for text / bytes).
+    /// Overrides must accept and reject exactly what `from_sql` does on `col.to_value()`.
+    fn from_col(col: &SqlCol): Self fails SqlError {
+        if let v = col.as_value() {
+            return Self.from_sql(v);
+        }
+        let owned = try col.to_value();
+        return Self.from_sql(&owned);
+    }
+}
+
+/// Storage class of a backend cell (`ColReader.col_type`), SQLite's codes.
+pub(std) const COL_INTEGER: i32 = 1;
+pub(std) const COL_FLOAT: i32 = 2;
+pub(std) const COL_TEXT: i32 = 3;
+pub(std) const COL_BLOB: i32 = 4;
+pub(std) const COL_NULL: i32 = 5;
+
+/// A backend result row read in place (SQLite statement on a row). Kept as an interface so this
+/// module never imports a vendored backend: an ODBC-only program links no SQLite.
+/// Implementations guarantee every `idx` below the column count is readable while they live.
+pub(std) interface ColReader {
+    /// Storage class of column `idx` (`COL_*`).
+    fn col_type(self: &Self, idx: usize): i32;
+    /// Column `idx` as `i64` (caller checked `COL_INTEGER`).
+    fn col_int64(self: &Self, idx: usize): i64;
+    /// Column `idx` as `f64` (caller checked `COL_FLOAT`).
+    fn col_double(self: &Self, idx: usize): f64;
+    /// Validated text of column `idx` (caller checked `COL_TEXT`), no copy.
+    /// @fails SqlError `sqlite_error` when the text is not valid UTF-8.
+    fn col_text(self: &Self, idx: usize): StringView fails SqlError from self;
+    /// Bytes of column `idx` (caller checked `COL_BLOB`), no copy.
+    fn col_blob(self: &Self, idx: usize): Slice<u8> from self;
+}
+
+/// Borrowed handle to one cell of the current result row, handed to `SqlDecode.from_col` (valid
+/// only during that call). Either an owned `SqlValue` (ODBC rows, `Row` decoding) or a column of
+/// a backend row read in place (nothing copied until decoded).
+pub ref struct SqlCol {
+    /// Row reader (null for value cells).
+    src: &ColReader?;
+    /// Column index in `src`.
+    idx: usize;
+    /// The cell, when it is already a `SqlValue`.
+    val: &SqlValue?;
+}
+
+/// A cell backed by an existing `SqlValue`.
+pub fn SqlCol.of_value(v: &SqlValue): SqlCol from v {
+    return SqlCol { src: null, idx: 0, val: v };
+}
+
+/// Column `idx` of a backend row (`idx` below the reader's column count).
+pub(std) fn SqlCol.of_reader(src: &ColReader, idx: usize): SqlCol from src {
+    return SqlCol { src: src, idx: idx, val: null };
+}
+
+/// The cell as a `SqlValue` when it already is one (no copy), else `null`.
+pub fn SqlCol.as_value(self: &Self): &SqlValue? from self {
+    return self.val;
+}
+
+/// Storage class of a reader cell (`COL_NULL` for value cells).
+fn SqlCol.col_type(self: &Self): i32 {
+    if let r = self.src {
+        return r.col_type(self.idx);
+    }
+    return COL_NULL;
+}
+
+/// True when the cell is SQL NULL.
+pub fn SqlCol.is_null(self: &Self): bool {
+    if let v = self.val {
+        match v {
+            .null_val => {
+                return true;
+            },
+            _ => {
+                return false;
+            },
+        }
+    }
+    return self.col_type() == COL_NULL;
+}
+
+/// Owned copy of the cell (TEXT validated and copied once, BLOB copied once, numbers in place);
+/// the same value an owned `Row` holds for it.
+/// @fails SqlError `sqlite_error` when a TEXT cell is not valid UTF-8.
+pub fn SqlCol.to_value(self: &Self): SqlValue fails SqlError {
+    if let v = self.val {
+        return ok(v.copy());
+    }
+    if let r = self.src {
+        let ty = r.col_type(self.idx);
+        if (ty == COL_INTEGER) {
+            return ok(SqlValue.i64_val { v: r.col_int64(self.idx) });
+        }
+        if (ty == COL_FLOAT) {
+            return ok(SqlValue.f64_val { v: r.col_double(self.idx) });
+        }
+        if (ty == COL_TEXT) {
+            let t = try r.col_text(self.idx);
+            return ok(SqlValue.text_val { v: String.from(t) });
+        }
+        if (ty == COL_BLOB) {
+            let b = r.col_blob(self.idx);
+            var out = ArrayList<u8>.with_capacity(b.len());
+            out.extend_from_slice(b);
+            return ok(SqlValue.bytes_val { v: move out });
+        }
+    }
+    return ok(SqlValue.null_val);
 }
 
 /// Encodes a Clynx value into an owned `SqlParam`.
@@ -484,7 +601,36 @@ pub interface SqlEncode {
     /// Converts `&self` into an owned `SqlParam`, or fails when the value has no lossless SQL
     /// representation (e.g. a `u64` above `i64::MAX`).
     fn to_sql_param(self: &Self): SqlParam fails SqlError;
+    /// Binds `self` as the next statement parameter (`exec_args`). The default binds the owned
+    /// `to_sql_param` value (copied); std types bind in place (numbers direct, text / bytes
+    /// borrowed without a copy). Binds exactly one value.
+    /// @fails SqlError when `self` has no SQL representation.
+    fn bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+        let p = try self.to_sql_param();
+        sink.param_copied(&p);
+        return ok();
+    }
 }
+
+/// Bind target handed to `SqlEncode.bind_to`: binds one value to the next statement parameter.
+/// Kept as an interface so this module never imports a vendored backend. Only std implements it,
+/// and only on call-scoped paths (bind -> step -> reset inside the one call that borrows the
+/// arguments), which is what makes the borrowed `text` / `blob` binds sound.
+pub(std) interface ParamSink {
+    /// Binds SQL NULL.
+    fn null_value(self: &mut Self);
+    /// Binds an INTEGER.
+    fn int64(self: &mut Self, v: i64);
+    /// Binds a REAL.
+    fn double(self: &mut Self, v: f64);
+    /// Binds TEXT without a copy (`v` outlives the step: it is borrowed from a call argument).
+    fn text(self: &mut Self, v: StringView);
+    /// Binds a BLOB without a copy (as `text`).
+    fn blob(self: &mut Self, v: Slice<u8>);
+    /// Binds an owned value that dies before the step (TEXT / BLOB copied).
+    fn param_copied(self: &mut Self, p: &SqlParam);
+}
+
 
 fn decode_signed_range(val: &SqlValue, min: i64, max: i64): i64 fails SqlError {
     match val {
@@ -631,6 +777,33 @@ pub fn i64.from_sql(val: &SqlValue): i64 fails SqlError {
         .bytes_val { v: _ } => err(SqlError.of(.type_mismatch)),
     };
 }
+/// Decodes an INTEGER cell in place; other cells as `from_sql`.
+/// @fails SqlError like `from_sql`.
+pub fn i64.from_col(col: &SqlCol): i64 fails SqlError {
+    if let r = col.src {
+        if (r.col_type(col.idx) == COL_INTEGER) {
+            return ok(r.col_int64(col.idx));
+        }
+    }
+    return from_col_value<i64>(col);
+}
+
+/// The default `from_col` path: decode the materialized cell with `from_sql`.
+fn from_col_value<T: SqlDecode>(col: &SqlCol): T fails SqlError {
+    if let v = col.val {
+        return T.from_sql(v);
+    }
+    let owned = try col.to_value();
+    return T.from_sql(&owned);
+}
+
+/// Binds in place (no `SqlParam`).
+/// @fails never.
+pub fn i64.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+    sink.int64(*self);
+    return ok();
+}
+
 /// Encodes `i64` as `SqlParam.i64_val`.
 pub fn i64.to_sql_param(self: &Self): SqlParam fails SqlError {
     return ok(SqlParam.i64_val { v: *self });
@@ -702,6 +875,21 @@ pub fn f64.from_sql(val: &SqlValue): f64 fails SqlError {
     };
 }
 
+/// Decodes a REAL / INTEGER cell in place; other cells as `from_sql`.
+/// @fails SqlError like `from_sql`.
+pub fn f64.from_col(col: &SqlCol): f64 fails SqlError {
+    if let r = col.src {
+        let ty = r.col_type(col.idx);
+        if (ty == COL_FLOAT) {
+            return ok(r.col_double(col.idx));
+        }
+        if (ty == COL_INTEGER) {
+            return ok(r.col_int64(col.idx) as f64);
+        }
+    }
+    return from_col_value<f64>(col);
+}
+
 /// DECIMAL / NUMERIC / MONEY values reach Clynx as text through ODBC (and SQLite NUMERIC affinity
 /// can keep text); decode them as `f64` when the whole text is a number.
 fn decode_numeric_text(text: StringView): f64 fails SqlError {
@@ -710,6 +898,13 @@ fn decode_numeric_text(text: StringView): f64 fails SqlError {
         err(_) => { return err(SqlError.of(.type_mismatch)); },
     }
 }
+/// Binds in place (no `SqlParam`).
+/// @fails never.
+pub fn f64.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+    sink.double(*self);
+    return ok();
+}
+
 /// Encodes `f64` as `SqlParam.f64_val`.
 pub fn f64.to_sql_param(self: &Self): SqlParam fails SqlError {
     return ok(SqlParam.f64_val { v: *self });
@@ -740,6 +935,24 @@ pub fn std::string::String.from_sql(val: &SqlValue): std::string::String fails S
         .bytes_val { v: _ } => err(SqlError.of(.type_mismatch)),
     };
 }
+/// Decodes a TEXT cell with one exact copy (validated in place, no intermediate `SqlValue`).
+/// @fails SqlError like `from_sql`.
+pub fn std::string::String.from_col(col: &SqlCol): std::string::String fails SqlError {
+    if let r = col.src {
+        if (r.col_type(col.idx) == COL_TEXT) {
+            let t = try r.col_text(col.idx);
+            return ok(String.from(t));
+        }
+    }
+    return from_col_value<String>(col);
+}
+/// Binds the text in place without a copy (borrowed for the call).
+/// @fails never.
+pub fn std::string::String.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+    sink.text(self.view());
+    return ok();
+}
+
 /// Encodes `String` as `SqlParam.text_val`.
 pub fn std::string::String.to_sql_param(self: &Self): SqlParam fails SqlError {
     return ok(SqlParam.text_val { v: String.from(self.view()) });
@@ -778,6 +991,27 @@ pub fn SqlBytes.from_sql(val: &SqlValue): SqlBytes fails SqlError {
     }
 }
 
+/// Decodes a BLOB cell with one exact copy (no intermediate `SqlValue`).
+/// @fails SqlError like `from_sql`.
+pub fn SqlBytes.from_col(col: &SqlCol): SqlBytes fails SqlError {
+    if let r = col.src {
+        if (r.col_type(col.idx) == COL_BLOB) {
+            let b = r.col_blob(col.idx);
+            var copy = ArrayList<u8>.with_capacity(b.len());
+            copy.extend_from_slice(b);
+            return ok(SqlBytes { data: move copy });
+        }
+    }
+    return from_col_value<SqlBytes>(col);
+}
+
+/// Binds the bytes in place without a copy (borrowed for the call).
+/// @fails never.
+pub fn SqlBytes.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+    sink.blob(self.data.as_slice());
+    return ok();
+}
+
 /// Encodes `SqlBytes` as `SqlParam.bytes_val`.
 pub fn SqlBytes.to_sql_param(self: &Self): SqlParam fails SqlError {
     return ok(SqlParam.of_bytes(self.data.as_slice()));
@@ -801,6 +1035,62 @@ pub fn Option<T: SqlDecode>.from_sql(val: &SqlValue): Self fails SqlError {
             return ok(move inner);
         },
     }
+}
+
+/// NULL cell -> `null`, others via `T.from_col`.
+/// @fails SqlError like `from_sql`.
+pub fn Option<T: SqlDecode>.from_col(col: &SqlCol): Self fails SqlError {
+    if (col.is_null()) {
+        return ok(null);
+    }
+    let inner = try T.from_col(col);
+    return ok(move inner);
+}
+
+sv::StringView impl SqlEncode;
+/// Encodes a text view as `SqlParam.text_val` (copied).
+/// @fails never.
+pub fn sv::StringView.to_sql_param(self: &Self): SqlParam fails SqlError {
+    return ok(SqlParam.text_val { v: String.from(*self) });
+}
+
+/// Binds the text in place without a copy (borrowed for the call).
+/// @fails never.
+pub fn sv::StringView.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+    sink.text(*self);
+    return ok();
+}
+
+/// A copy of this parameter.
+/// @fails never.
+pub fn SqlParam.to_sql_param(self: &Self): SqlParam fails SqlError {
+    return ok(self.clone_param());
+}
+
+/// Binds the parameter's payload in place (text / bytes borrowed for the call).
+/// @fails never.
+pub fn SqlParam.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+    match self {
+        .null_val => {
+            sink.null_value();
+        },
+        .bool_val { v } => {
+            sink.int64(if (*v) { 1 } else { 0 });
+        },
+        .i64_val { v } => {
+            sink.int64(*v);
+        },
+        .f64_val { v } => {
+            sink.double(*v);
+        },
+        .text_val { v } => {
+            sink.text(v.view());
+        },
+        .bytes_val { v } => {
+            sink.blob(v.as_slice());
+        },
+    }
+    return ok();
 }
 
 Option<T: SqlEncode> impl SqlEncode;
@@ -964,6 +1254,109 @@ pub(std) fn decode_row_take<T: meta::Record>(row: &mut Row): T fails SqlError {
                 match F.from_sql(&row.vals[idx]) {
                     ok(v) => {
                         unsafe {
+                            let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
+                            let fp = memory::transmute<FieldPtr<F>>(base.add(f.offset()));
+                            fp.write(move v);
+                        }
+                        init_count += 1;
+                    },
+                    err(e) => {
+                        failed = with_column(move e, col_name);
+                    },
+                }
+            }
+        }
+    }
+    if let err_val = move failed {
+        drop_decoded_prefix<T>(&mut slot, init_count);
+        return err(move err_val);
+    }
+    unsafe {
+        return ok(slot.assume_init());
+    }
+}
+
+/// Column index of each field of `T` in a result with column names `header` (`NO_COL` when absent),
+/// written to `out` in field order. The map depends only on `T` and the header, so a statement
+/// caches it across rows and executions. Fails only with `extra_column` (`@sql::DenyExtraColumns`)
+/// or `missing_column` for hidden fields, the checks `decode_row` makes before any field.
+/// @fails SqlError on a hidden field or a denied extra column.
+pub(std) fn build_col_map<T: meta::Record>(header: &RowHeader, out: &mut ArrayList<usize>) fails SqlError {
+    out.clear();
+    if (meta::has_hidden<T>()) {
+        return err(SqlError.of(.missing_column));
+    }
+    let n = header.len();
+    if (meta::of<T>().has<DenyExtraColumns>()) {
+        var i: usize = 0;
+        while (i < n) {
+            let cname = header.name(i);
+            var matched = false;
+            const for <F>(f in meta::fields<T>()) {
+                if (!matched) {
+                    var target = f.name();
+                    if let ca = f.annotation<Column>() {
+                        target = ca.name;
+                    }
+                    if (same_sv(target, cname)) {
+                        matched = true;
+                    }
+                }
+            }
+            if (!matched) {
+                return err(SqlError.for_column(.extra_column, cname));
+            }
+            i += 1;
+        }
+    }
+    const for <F>(f in meta::fields<T>()) {
+        var col_name = f.name();
+        if let ca = f.annotation<Column>() {
+            col_name = ca.name;
+        }
+        var idx = NO_COL;
+        let hint = f.index();
+        if (hint < n && same_sv(header.name(hint), col_name)) {
+            idx = hint;
+        } else {
+            var i: usize = 0;
+            while (i < n) {
+                if (same_sv(header.name(i), col_name)) {
+                    idx = i;
+                    break;
+                }
+                i += 1;
+            }
+        }
+        out.push(idx);
+    }
+    return ok();
+}
+
+/// Decodes the row `rd` reads into `T` straight from the backend's row buffer: each field via
+/// `F.from_col` on the column `map` names (`build_col_map<T>` against this row's header), no
+/// intermediate `Row`. Same errors as `decode_row` on the copied row, in field order; a partial
+/// prefix is dropped on failure. Every `map` entry is `NO_COL` or below `rd`'s column count.
+/// @fails SqlError on a missing / mistyped / NULL column.
+pub(std) fn decode_reader_row<T: meta::Record>(rd: &ColReader, map: Slice<usize>): T fails SqlError {
+    var slot = memory::Uninit<T>.new();
+    var init_count: usize = 0;
+    var failed: SqlError? = null;
+    const for <F: SqlDecode>(f in meta::fields<T>()) {
+        if (failed == null) {
+            var col_name = f.name();
+            if let ca = f.annotation<Column>() {
+                col_name = ca.name;
+            }
+            let idx = if (f.index() < map.len()) { map[f.index()] } else { NO_COL };
+            if (idx == NO_COL) {
+                failed = SqlError.for_column(.missing_column, col_name);
+            } else {
+                let col = SqlCol.of_reader(rd, idx);
+                match F.from_col(&col) {
+                    ok(v) => {
+                        unsafe {
+                            // SAFETY: field `f` of the uninitialized slot, written once in order.
                             let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
                             let fp = memory::transmute<FieldPtr<F>>(base.add(f.offset()));
                             fp.write(move v);

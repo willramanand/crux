@@ -34,11 +34,13 @@ process on a fresh DB file in the scratch dir, after `PRAGMA journal_mode=WAL` a
 
 | workload | timed part (defaults) |
 |---|---|
-| `insert_bulk` | 1M INSERTs in one tx through one prepared statement |
+| `insert_bulk` | 1M INSERTs in one tx through one prepared statement (Crux: `Statement.exec_args(&k, &i, &s, &r, &b)`; Rust: `execute(params![..])`) |
 | `insert_autocommit` | 10k INSERTs, each its own implicit tx |
-| `select_pk` | 1M `SELECT i, s, r, b FROM t WHERE id = ?` (prepared once) on 100k rows, all 4 columns decoded |
-| `scan_raw` | full scan of 1M rows into a list of structs via typed column getters (Crux: `Rows.next` + `T.from_sql(row.get_at(i))`; Rust: `query_map` + `row.get`; Go: `rows.Scan`) |
-| `scan_decode` | same scan via Crux reflection (`Rows.next_as<Rec>` = `decode_row`); Crux only |
+| `select_pk` | 1M `SELECT i, s, r, b FROM t WHERE id = ?` (prepared once) on 100k rows, all 4 columns decoded (Crux: `Rows.next_ref` + `RowRef.get<T>`; Rust: `query` + `row.get`) |
+| `select_pk_row` | `select_pk` through Crux's owned `Row` (`Rows.next` + `T.from_sql(row.get_at(i))`); Crux only |
+| `scan_raw` | full scan of 1M rows into a list of structs via typed column getters (Crux: `Rows.next_ref` + `RowRef.get<T>`; Rust: `query_map` + `row.get`; Go: `rows.Scan`) |
+| `scan_decode` | same scan via Crux reflection (`Rows.next_as<Rec>`, decoded straight from the statement); Crux only |
+| `scan_row` | same scan through Crux's owned `Row` (`Rows.next` + `T.from_sql(row.get_at(i))`); Crux only |
 | `scan_ref` | same scan through borrowed values, checksum only, no per-row allocation (Crux: `Rows.next_ref` + `RowRef.text` / `bytes`; Rust: `query` + `row.get_ref`; Go: `rows.Scan` into `sql.RawBytes`) |
 | `aggregate` | 10 runs of a 100-group `GROUP BY` COUNT/SUM/AVG/MAX over 1M rows |
 | `pool_read` | 1M point SELECTs split over 4 threads on 100k rows (Crux: `Pool` + `acquire` per lookup, conn statement cache; Rust: one connection per thread + `prepare_cached`; Go: shared `sql.DB` + pool-aware prepared `Stmt`) |
