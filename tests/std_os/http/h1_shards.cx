@@ -2,7 +2,8 @@
 // Checks: a slow handler does not stall another connection on the same shard (handoff);
 // 16 pipelined requests in one write get 16 responses; a Content-Length body split across
 // writes and a chunked body are both echoed; an idle keep-alive connection is closed after
-// read_timeout; 40 pipelined 16 KiB responses all arrive. Exit = bitmask.
+// read_timeout; 40 pipelined 16 KiB responses all arrive; blank lines before a request are
+// skipped. Exit = bitmask.
 module test_h1_shards;
 
 import std::collection::ArrayList;
@@ -247,6 +248,22 @@ fn main(): i32 {
     let r6 = read_until(&mut conns[c6_i], "HTTP/1.1 200", 40, 4000);
     if (count_of(&r6, "HTTP/1.1 200") != 40) {
         bad = bad | 64;
+    }
+
+    // Case 7: blank lines before a request (RFC 9112 2.2) arrive alone; the request that follows
+    // is still served (was: parsed as an empty head, error + close).
+    if let c = connect(port) {
+        conns.push(move c);
+    } else {
+        return 107;
+    }
+    let c7_i = conns.len() - 1;
+    discard send(&mut conns[c7_i], "\r\n\r\n");
+    thread::sleep(Duration.from_millis(150));
+    discard send(&mut conns[c7_i], "GET /fast HTTP/1.1\r\nHost: x\r\n\r\n");
+    let r7 = read_until(&mut conns[c7_i], "HTTP/1.1 200", 1, 2000);
+    if (count_of(&r7, "HTTP/1.1 200") != 1) {
+        bad = bad | 128;
     }
 
     discard move conns;

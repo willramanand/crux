@@ -1856,6 +1856,7 @@ const SHARD_READS_PER_STEP: usize = 8;
 const SHARD_READ_CHUNK: usize = 8192;
 const SHARD_SPARE_IDLE_MS: u64 = 10000;
 const SHARD_NO_REG: usize = 18446744073709551615;
+const USIZE_MAX: usize = 18446744073709551615;
 // Out buffers above this capacity are released once flushed (keeps idle conns small).
 const SHARD_OUT_KEEP: usize = 65536;
 // Pipelined requests wait while this much response output is unsent (bounds memory per conn
@@ -2106,7 +2107,7 @@ fn H1Conn.run_ready(self: &mut Self, app: &App, shutdown: &ShutdownToken, limits
                         if let cl = self.reader.fixed_body_len() {
                             // Buffer at most max_body_bytes + 1: enough for read_body to see 413.
                             var need = limits.max_body_bytes;
-                            if (need < SHARD_NO_REG) {
+                            if (need < USIZE_MAX) {
                                 need += 1;
                             }
                             if (cl < need as u64) {
@@ -2239,8 +2240,26 @@ struct SpareQueue {
     idle: usize;
 }
 
+// Lets the monitor sleep while no core is parked for a step (else it ticks every 1 ms forever).
+struct MonitorPark {
+    sleeping: Atomic<bool>;
+    woken: Mutex<bool>;
+    cv: Condvar;
+}
+
+fn MonitorPark.wake(self: &Self) {
+    if (self.sleeping.load()) {
+        {
+            var g = self.woken.lock();
+            *g.get_mut() = true;
+        }
+        self.cv.notify_one();
+    }
+}
+
 struct ShardShared {
     slot: Mutex<(own ShardCore)?>;
+    park: AtomicShared<MonitorPark>;
     // Microseconds since `epoch` + 1 when the core was parked for a step, 0 when not parked.
     busy_since: Atomic<u64>;
     epoch: Instant;
@@ -2372,9 +2391,15 @@ fn ShardCore.sweep(self: &mut Self, limits: ServerLimits, shutting_down: bool) {
     self.last_sweep = Instant.now();
 }
 
-fn shard_inbox_empty(s: &ShardShared): bool {
+// Marks the shard finished if its inbox is empty, under the inbox lock: the acceptor checks
+// `finished` under the same lock, so a connection is either adopted or refused, never stranded.
+fn shard_try_finish(s: &ShardShared): bool {
     let g = s.inbox.lock();
-    return g.get().is_empty();
+    if (!g.get().is_empty()) {
+        return false;
+    }
+    s.finished.store_explicit(true, .release);
+    return true;
 }
 
 // Runs the shard while this thread owns `core`. Returns true if the core was handed to a spare
@@ -2390,8 +2415,8 @@ fn shard_drive(s: &ShardShared, core_in: own ShardCore): bool {
         if (stopping || core.last_sweep.elapsed() >= Duration.from_millis(SHARD_SWEEP_MS)) {
             core.sweep(limits, stopping);
         }
-        if (stopping && core.live == 0 && shard_inbox_empty(s)) {
-            s.finished.store_explicit(true, .release);
+        if (stopping && core.live == 0 && shard_try_finish(s)) {
+            s.park.get().wake();
             {
                 var g = s.spares.lock();
                 discard g.get();
@@ -2428,9 +2453,10 @@ fn shard_drive(s: &ShardShared, core_in: own ShardCore): bool {
                 // Park the core so the monitor can hand it off if this step runs long.
                 {
                     var g = s.slot.lock();
-                    s.busy_since.store_explicit(s.epoch.elapsed().as_micros() + 1, .release);
+                    s.busy_since.store(s.epoch.elapsed().as_micros() + 1);
                     *g.get_mut() = move core;
                 }
+                s.park.get().wake();
                 let keep = c.step(app, &s.shutdown, limits);
                 var back: (own ShardCore)? = null;
                 {
@@ -2500,9 +2526,11 @@ fn shard_runner(sh: AtomicShared<ShardShared>, first: (own ShardCore)?): i32 {
 }
 
 // Monitor: hands a core parked longer than SHARD_HANDOFF_US to a spare runner.
-fn shard_monitor(shards: ArrayList<AtomicShared<ShardShared>>): i32 {
+fn shard_monitor(shards: ArrayList<AtomicShared<ShardShared>>, park_sh: AtomicShared<MonitorPark>): i32 {
+    let park = park_sh.get();
     while (true) {
         var all_done = true;
+        var any_busy = false;
         var i: usize = 0;
         while (i < shards.len()) {
             let s = shards[i].get();
@@ -2511,6 +2539,9 @@ fn shard_monitor(shards: ArrayList<AtomicShared<ShardShared>>): i32 {
                 all_done = false;
             }
             let since = s.busy_since.load_explicit(.acquire);
+            if (since != 0) {
+                any_busy = true;
+            }
             if (since == 0 || s.epoch.elapsed().as_micros() + 1 < since + SHARD_HANDOFF_US) {
                 continue;
             }
@@ -2543,6 +2574,27 @@ fn shard_monitor(shards: ArrayList<AtomicShared<ShardShared>>): i32 {
         if (all_done) {
             return 0;
         }
+        if (!any_busy) {
+            // Sleep until a runner parks a core (or a shard finishes). `sleeping` is stored
+            // before re-reading `busy_since` and runners store `busy_since` before reading
+            // `sleeping` (both seq_cst), so one side always sees the other.
+            park.sleeping.store(true);
+            var busy_now = false;
+            for (j in 0..shards.len()) {
+                if (shards[j].get().busy_since.load() != 0) {
+                    busy_now = true;
+                }
+            }
+            if (!busy_now) {
+                var g = park.woken.lock();
+                if (!*g.get()) {
+                    discard park.cv.wait_timeout(&mut g, Duration.from_millis(1000));
+                }
+                *g.get_mut() = false;
+            }
+            park.sleeping.store(false);
+            continue;
+        }
         thread::sleep(Duration.from_millis(1));
     }
     return 0;
@@ -2566,6 +2618,11 @@ fn serve_h1_sharded(
     }
     var shards = ArrayList<AtomicShared<ShardShared>>.new();
     var cores = ArrayList<own ShardCore>.new();
+    let park = AtomicShared.new(MonitorPark {
+        sleeping: Atomic<bool>.new(false),
+        woken: Mutex.new(false),
+        cv: Condvar.new(),
+    });
     var i: usize = 0;
     while (i < n) {
         i += 1;
@@ -2588,6 +2645,7 @@ fn serve_h1_sharded(
         });
         shards.push(AtomicShared.new(ShardShared {
             slot: Mutex.new(null),
+            park: park.clone(),
             busy_since: Atomic<u64>.new(0),
             epoch: Instant.now(),
             inbox: Mutex.new(ArrayList<NewConn>.new()),
@@ -2619,8 +2677,9 @@ fn serve_h1_sharded(
         mon_list.push(shards[i].clone());
         i += 1;
     }
-    let monitor = thread::start(fn [move mon_list](): i32 {
-        return shard_monitor(move mon_list);
+    let mon_park = park.clone();
+    let monitor = thread::start(fn [move mon_list, move mon_park](): i32 {
+        return shard_monitor(move mon_list, move mon_park);
     });
 
     discard (*listener).set_nonblocking(true);
@@ -2634,14 +2693,27 @@ fn serve_h1_sharded(
                     let s = shards[rr % n].get();
                     rr += 1;
                     var wake = false;
+                    var late: TcpStream? = null;
                     {
                         var g = s.inbox.lock();
-                        let q = g.get_mut();
-                        wake = q.is_empty();
-                        q.push(NewConn { stream: move conn_stream, peer: peer.to_string(), slot: move slot });
+                        if (s.finished.load_explicit(.acquire)) {
+                            // Shut down after this accept: the shard will not adopt it.
+                            late = move conn_stream;
+                        } else {
+                            let q = g.get_mut();
+                            wake = q.is_empty();
+                            q.push(NewConn { stream: move conn_stream, peer: peer.to_string(), slot: move slot });
+                        }
                     }
                     if (wake) {
                         s.waker.wake();
+                    }
+                    if let st = move late {
+                        var ls = move st;
+                        discard ls.set_nonblocking(false);
+                        discard ls.set_write_timeout(limits.read_timeout);
+                        var gone = Response.problem(503, "Service Unavailable", "Server is shutting down");
+                        discard gone.write_to(&mut ls, false, false);
                     }
                 } else {
                     discard conn_stream.set_nonblocking(false);

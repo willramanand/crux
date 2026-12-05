@@ -426,6 +426,17 @@ pub(std) fn HttpReader.buffered(self: &Self): usize {
 pub(std) fn HttpReader.head_ready(self: &Self, scan_from: &mut usize): bool {
     let end = self.buf.len();
     var i = self.buf_pos + *scan_from;
+    if (*scan_from == 0) {
+        // llhttp skips empty lines before the request line (RFC 9112 section 2.2): a stray
+        // CRLF is not a head end. Wait for a byte that starts the request line.
+        while (i < end && (self.buf[i] == 13 || self.buf[i] == 10)) {
+            i += 1;
+        }
+        if (i == end) {
+            return false;
+        }
+        *scan_from = i - self.buf_pos;
+    }
     while (i < end) {
         if (self.buf[i] == 10) {
             // LF LF or LF CR LF ends the head.
