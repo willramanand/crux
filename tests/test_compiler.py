@@ -49491,8 +49491,8 @@ fn main(): i32 {
             "    return sql::decode_enum<Role, u8, fn(u8): Role?>(val, fn (r: u8): Role? { return Role.from_raw(r); });\n"
             "}\n"
             "\n"
-            "fn Role.to_sql_param(self: &Self): sql::SqlParam {\n"
-            "    return sql::SqlParam.of_i64(self.raw() as i64);\n"
+            "fn Role.to_sql_param(self: &Self): sql::SqlParam fails sql::SqlError {\n"
+            "    return ok(sql::SqlParam.of_i64(self.raw() as i64));\n"
             "}\n"
             "\n"
             "@sql::Table { name: \"accounts\" }\n"
@@ -50467,6 +50467,74 @@ fn main(): i32 {
             r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
             self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
+    def test_std_sql_encode_decode_ranges(self):
+        # R8 (sql-design-review M8, M9 part): u64 above i64::MAX is refused instead of stored
+        # negative; numeric text (ODBC DECIMAL / NUMERIC) decodes as f64.
+        EXE = ".exe" if os.name == "nt" else ""
+        code = (
+            "module t::sql_ranges;\n"
+            "import std::sql;\n"
+            "import std::sql::table;\n"
+            "import std::string::String;\n"
+            "\n"
+            "@sql::Table { name: \"counters\" }\n"
+            "struct Counter {\n"
+            "    @sql::PrimaryKey\n"
+            "    pub id: i64;\n"
+            "    pub hits: u64;\n"
+            "}\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    let big: u64 = 9223372036854775808;\n"
+            "    match big.to_sql_param() {\n"
+            "        ok(_) => { return ok(1); },\n"
+            "        err(e) => { if (e.kind != .narrowing_overflow) { return ok(2); } },\n"
+            "    }\n"
+            "    let opt: u64? = big;\n"
+            "    match opt.to_sql_param() {\n"
+            "        ok(_) => { return ok(3); },\n"
+            "        err(e) => { if (e.kind != .narrowing_overflow) { return ok(4); } },\n"
+            "    }\n"
+            "    var db = try sql::Connection.open_sqlite_memory();\n"
+            "    discard try db.exec(\"CREATE TABLE counters (id INTEGER PRIMARY KEY, hits INTEGER NOT NULL)\", &empty);\n"
+            "    let max_ok: u64 = 9223372036854775807;\n"
+            "    let p: sql::SqlParam[2] = [sql::SqlParam.of_i64(1), try max_ok.to_sql_param()];\n"
+            "    discard try db.exec(\"INSERT INTO counters (id, hits) VALUES (?, ?)\", &p);\n"
+            "    if ((try db.scalar<u64>(\"SELECT hits FROM counters WHERE id = 1\", &empty)) != max_ok) { return ok(5); }\n"
+            "    // Table insert goes through SqlEncode too: refused, nothing written.\n"
+            "    let row = Counter { id: 2, hits: big };\n"
+            "    match table::insert(&mut db, &row) {\n"
+            "        ok(_) => { return ok(6); },\n"
+            "        err(e) => { if (e.kind != .narrowing_overflow) { return ok(7); } },\n"
+            "    }\n"
+            "    if ((try db.scalar<i64>(\"SELECT COUNT(*) FROM counters\", &empty)) != 1) { return ok(8); }\n"
+            "\n"
+            "    // Numeric text decodes as f64; other text stays a type mismatch.\n"
+            "    if ((try db.scalar<f64>(\"SELECT '12.50'\", &empty)) != 12.5) { return ok(9); }\n"
+            "    if ((try db.scalar<f64>(\"SELECT '-0.125'\", &empty)) != -0.125) { return ok(10); }\n"
+            "    match db.scalar<f64>(\"SELECT 'abc'\", &empty) {\n"
+            "        ok(_) => { return ok(11); },\n"
+            "        err(e) => { if (e.kind != .type_mismatch) { return ok(12); } },\n"
+            "    }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_ranges_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
 
     def test_std_sql_dialect_golden(self):

@@ -821,7 +821,7 @@ pub fn insert_sql<T: meta::Record>(dialect: Dialect, value: &T, skip_auto_inc: b
             }
             cols.push_str(dialect.quote_ident(cname).view());
             placeholders.push_str("?");
-            params.push(f.get(value).to_sql_param());
+            params.push(try f.get(value).to_sql_param());
             count += 1;
         }
     }

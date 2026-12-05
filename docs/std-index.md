@@ -4361,35 +4361,35 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SqlDecode` | interface | `pub interface SqlDecode` | Decodes a single `SqlValue` into a strongly typed Clynx value. |
 | `SqlEncode` | interface | `pub interface SqlEncode` | Encodes a Clynx value into an owned `SqlParam`. |
 | `bool.from_sql` | fn | `pub fn bool.from_sql(val: &SqlValue): bool fails SqlError` | Decodes SQL `bool` or `0`/`1` integer into `bool`. |
-| `bool.to_sql_param` | fn | `pub fn bool.to_sql_param(self: &Self): SqlParam` | Encodes `bool` as `SqlParam.bool_val`. |
+| `bool.to_sql_param` | fn | `pub fn bool.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `bool` as `SqlParam.bool_val`. |
 | `i8.from_sql` | fn | `pub fn i8.from_sql(val: &SqlValue): i8 fails SqlError` | Decodes `SqlValue` into `i8`. |
-| `i8.to_sql_param` | fn | `pub fn i8.to_sql_param(self: &Self): SqlParam` | Encodes `i8` as `SqlParam.i64_val`. |
+| `i8.to_sql_param` | fn | `pub fn i8.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `i8` as `SqlParam.i64_val`. |
 | `i16.from_sql` | fn | `pub fn i16.from_sql(val: &SqlValue): i16 fails SqlError` | Decodes `SqlValue` into `i16`. |
-| `i16.to_sql_param` | fn | `pub fn i16.to_sql_param(self: &Self): SqlParam` | Encodes `i16` as `SqlParam.i64_val`. |
+| `i16.to_sql_param` | fn | `pub fn i16.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `i16` as `SqlParam.i64_val`. |
 | `i32.from_sql` | fn | `pub fn i32.from_sql(val: &SqlValue): i32 fails SqlError` | Decodes `SqlValue` into `i32`. |
-| `i32.to_sql_param` | fn | `pub fn i32.to_sql_param(self: &Self): SqlParam` | Encodes `i32` as `SqlParam.i64_val`. |
+| `i32.to_sql_param` | fn | `pub fn i32.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `i32` as `SqlParam.i64_val`. |
 | `i64.from_sql` | fn | `pub fn i64.from_sql(val: &SqlValue): i64 fails SqlError` | Decodes `SqlValue` into `i64`. |
-| `i64.to_sql_param` | fn | `pub fn i64.to_sql_param(self: &Self): SqlParam` | Encodes `i64` as `SqlParam.i64_val`. |
+| `i64.to_sql_param` | fn | `pub fn i64.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `i64` as `SqlParam.i64_val`. |
 | `u8.from_sql` | fn | `pub fn u8.from_sql(val: &SqlValue): u8 fails SqlError` | Decodes `SqlValue` into `u8`. |
-| `u8.to_sql_param` | fn | `pub fn u8.to_sql_param(self: &Self): SqlParam` | Encodes `u8` as `SqlParam.i64_val`. |
+| `u8.to_sql_param` | fn | `pub fn u8.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `u8` as `SqlParam.i64_val`. |
 | `u16.from_sql` | fn | `pub fn u16.from_sql(val: &SqlValue): u16 fails SqlError` | Decodes `SqlValue` into `u16`. |
-| `u16.to_sql_param` | fn | `pub fn u16.to_sql_param(self: &Self): SqlParam` | Encodes `u16` as `SqlParam.i64_val`. |
+| `u16.to_sql_param` | fn | `pub fn u16.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `u16` as `SqlParam.i64_val`. |
 | `u32.from_sql` | fn | `pub fn u32.from_sql(val: &SqlValue): u32 fails SqlError` | Decodes `SqlValue` into `u32`. |
-| `u32.to_sql_param` | fn | `pub fn u32.to_sql_param(self: &Self): SqlParam` | Encodes `u32` as `SqlParam.i64_val`. |
+| `u32.to_sql_param` | fn | `pub fn u32.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `u32` as `SqlParam.i64_val`. |
 | `u64.from_sql` | fn | `pub fn u64.from_sql(val: &SqlValue): u64 fails SqlError` | Decodes non-negative `i64` SQL value into `u64`. |
-| `u64.to_sql_param` | fn | `pub fn u64.to_sql_param(self: &Self): SqlParam` | Encodes `u64` as signed `SqlParam.i64_val` (values above `i64::MAX` clamp on SQLite signed int64). |
+| `u64.to_sql_param` | fn | `pub fn u64.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `u64` as signed `SqlParam.i64_val`. |
 | `f64.from_sql` | fn | `pub fn f64.from_sql(val: &SqlValue): f64 fails SqlError` | Decodes `SqlValue` numeric value into `f64`. |
-| `f64.to_sql_param` | fn | `pub fn f64.to_sql_param(self: &Self): SqlParam` | Encodes `f64` as `SqlParam.f64_val`. |
+| `f64.to_sql_param` | fn | `pub fn f64.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `f64` as `SqlParam.f64_val`. |
 | `f32.from_sql` | fn | `pub fn f32.from_sql(val: &SqlValue): f32 fails SqlError` | Decodes numeric `SqlValue` into `f32`. |
-| `f32.to_sql_param` | fn | `pub fn f32.to_sql_param(self: &Self): SqlParam` | Encodes `f32` as `SqlParam.f64_val`. |
+| `f32.to_sql_param` | fn | `pub fn f32.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `f32` as `SqlParam.f64_val`. |
 | `std::string::String.from_sql` | fn | `pub fn std::string::String.from_sql(val: &SqlValue): std::string::String fails SqlError` | Decodes UTF-8 `SqlValue.text_val` into `String`. |
-| `std::string::String.to_sql_param` | fn | `pub fn std::string::String.to_sql_param(self: &Self): SqlParam` | Encodes `String` as `SqlParam.text_val`. |
+| `std::string::String.to_sql_param` | fn | `pub fn std::string::String.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `String` as `SqlParam.text_val`. |
 | `SqlBytes` | struct | `pub struct SqlBytes impl SqlDecode, SqlEncode, Eq` | Owned SQL byte buffer wrapper implementing `SqlDecode` and `SqlEncode` cleanly on every frontend. |
 | `SqlBytes.from_sql` | fn | `pub fn SqlBytes.from_sql(val: &SqlValue): SqlBytes fails SqlError` | Decodes `SqlValue.bytes_val` into `SqlBytes`. |
-| `SqlBytes.to_sql_param` | fn | `pub fn SqlBytes.to_sql_param(self: &Self): SqlParam` | Encodes `SqlBytes` as `SqlParam.bytes_val`. |
+| `SqlBytes.to_sql_param` | fn | `pub fn SqlBytes.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `SqlBytes` as `SqlParam.bytes_val`. |
 | `SqlBytes.eq` | fn | `pub fn SqlBytes.eq(self: &Self, other: &Self): bool` | Equality check for `SqlBytes`. |
 | `Option.from_sql` | fn | `pub fn Option<T: SqlDecode>.from_sql(val: &SqlValue): Self fails SqlError` | Decodes SQL `NULL` as `null` and non-null cells via `T.from_sql`. |
-| `Option.to_sql_param` | fn | `pub fn Option<T: SqlEncode>.to_sql_param(self: &Self): SqlParam` | Encodes `null` as `SqlParam.null_val` or delegates to inner `SqlEncode`. |
+| `Option.to_sql_param` | fn | `pub fn Option<T: SqlEncode>.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `null` as `SqlParam.null_val` or delegates to inner `SqlEncode`. |
 | `decode_row` | fn | `pub fn decode_row<T: meta::Record>(row: &Row): T fails SqlError` | Maps columns of `row` directly into struct `T` by field name (or `@sql::Column` override). |
 
 ## `std::string`
