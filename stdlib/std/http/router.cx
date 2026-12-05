@@ -445,8 +445,30 @@ fn hash_static_incoming(segs: Slice<String>): u64 {
     return st.finish();
 }
 
+// Appends decoded segment `seg` to a wildcard tail, escaping `%` as `%25` and `/` as `%2F`.
+fn push_tail_segment(tail: &mut String, seg: StringView) {
+    let b = seg.bytes();
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (b[i] == 47 || b[i] == 37) {
+            tail.push_str(String.from_utf8_lossy(b[start..i]).view());
+            tail.push_str(if (b[i] == 47) { "%2F" } else { "%25" });
+            start = i + 1;
+        }
+        i += 1;
+    }
+    tail.push_str(String.from_utf8_lossy(b[start..b.len()]).view());
+}
+
 /// Matches pre-split normalized path segments against this template, returning captured
 /// `{param}` / `{*wildcard}` values or `null`.
+///
+/// Capture semantics: a `{param}` value is one fully decoded segment (it may contain `/`). A
+/// `{*wildcard}` value is the remaining segments joined with `/`, each decoded except that `/`
+/// and `%` inside a segment are re-escaped as `%2F` / `%25`; since the path was dot-normalized,
+/// splitting the tail on `/` never yields a `.` or `..` component; a segment-wise decode of
+/// the tail gives back the original segments.
 fn RouteTemplate.matches_segments(self: &Self, incoming: Slice<String>): ArrayList<QueryParam>? {
     let has_wild = self.is_wildcard_route();
     var captured = ArrayList<QueryParam>.new();
@@ -494,13 +516,15 @@ fn RouteTemplate.matches_segments(self: &Self, incoming: Slice<String>): ArrayLi
         }
         i += 1;
     }
+    // Segments are joined with `/`; a `/` or `%` decoded inside a segment is re-escaped (`%2F` /
+    // `%25`), so the tail's `/` are always real separators and no component is ever `.` or `..`.
     var tail = String.new();
     var k = prefix_len;
     while (k < incoming.len()) {
         if (k > prefix_len) {
             tail.push_str("/");
         }
-        tail.push_str(incoming[k].view());
+        push_tail_segment(&mut tail, incoming[k].view());
         k += 1;
     }
     captured.push(

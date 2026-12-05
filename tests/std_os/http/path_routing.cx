@@ -57,6 +57,13 @@ fn main(): i32 {
         discard move ctx;
         return http::Response.text(200, "two");
     });
+    app.get("/static/{*rest}", fn (ctx: &mut http::RequestContext): http::Response {
+        var out = String.from("rest:");
+        if let r = ctx.req.path_param("rest") {
+            out.push_str(r);
+        }
+        return http::Response.text(200, out.view());
+    });
     app.get("/public/x", fn (ctx: &mut http::RequestContext): http::Response {
         discard move ctx;
         return http::Response.text(200, "public");
@@ -93,6 +100,14 @@ fn main(): i32 {
     // 5. Ordinary decoding still applies.
     if (!sv_eq(body_of(&app, "/files/caf%C3%A9").view(), "one:café") || !sv_eq(path_of("*").view(), "*")) {
         bad = bad | 64;
+    }
+    // 6. Wildcard tail: an encoded `/` (or `%`) inside a segment stays escaped, so the tail can
+    //    never gain a separator or a `..` component (old: "../../etc/passwd").
+    //    (Exit codes are 8-bit on POSIX: bit 128 is the last one.)
+    if (!sv_eq(body_of(&app, "/static/..%2F..%2Fetc%2Fpasswd").view(), "rest:..%2F..%2Fetc%2Fpasswd")
+        || !sv_eq(body_of(&app, "/static/a/b%25c/d").view(), "rest:a/b%25c/d")
+        || !sv_eq(body_of(&app, "/static/a/../b").view(), "rest:b")) {
+        bad = bad | 128;
     }
     return bad;
 }
