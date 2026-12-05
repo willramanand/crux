@@ -867,9 +867,11 @@ fn case_timeout_cancel(ctx: &Ctx): i32 fails sql::SqlError {
     done.get().store(1);
     discard (move th).join();
     if let e = err_of(move r) {
-        // psqlODBC / MySQL report a server-side cancel like a statement timeout.
-        let fine = e.cause == .cancelled || (!ctx.is_sqlite() && ctx.dialect != .mssql && e.cause == .timeout);
-        if (!fine) { return ok(fail_with(6, &e)); }
+        // psqlODBC reports a server-side cancel as 57014 (also its timeout state): still a
+        // cancel, and never retryable (a retry loop would re-run the cancelled statement).
+        if (e.cause != .cancelled || e.is_retryable()) {
+            return ok(fail_with(6, &e));
+        }
     } else { return ok(7); }
     if (t1.elapsed().as_millis() > 10000) { return ok(8); }
     if ((try c.scalar<i64>("SELECT 3", &empty)) != 3) { return ok(9); }

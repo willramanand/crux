@@ -49,6 +49,9 @@ pub(std) struct QueryControl {
     deadline_ns: Atomic<u64>;
     /// SQLite: 1 when the last interrupt came from the deadline (not from `cancel`).
     timed_out: Atomic<u32>;
+    /// ODBC: 1 once `cancel` reached the call in flight (cleared when the next call starts), so a
+    /// server that reports the cancel like a timeout (PostgreSQL 57014) still reads as cancelled.
+    cancel_sent: Atomic<u32>;
     base: Instant;
 }
 
@@ -75,6 +78,7 @@ pub(std) fn QueryControl.new(): AtomicShared<QueryControl> {
             timeout_ns: Atomic<u64>.new(0),
             deadline_ns: Atomic<u64>.new(0),
             timed_out: Atomic<u32>.new(0),
+            cancel_sent: Atomic<u32>.new(0),
             base: Instant.now(),
         }
     );
@@ -150,10 +154,16 @@ pub(std) fn QueryControl.begin_odbc_call(
     cancel_fn: OdbcCancelFn
 ) {
     var g = self.target.lock();
+    self.cancel_sent.store(0);
     unsafe {
         g.get_mut().odbc_stmt = memory::transmute<usize>(stmt);
         g.get_mut().odbc_cancel = memory::transmute<usize>(cancel_fn);
     }
+}
+
+/// ODBC: true when `cancel` reached the most recent call.
+pub(std) fn QueryControl.cancel_was_sent(self: &Self): bool {
+    return self.cancel_sent.load() == 1;
 }
 
 pub(std) fn QueryControl.end_odbc_call(self: &Self) {
@@ -176,6 +186,7 @@ pub(std) fn QueryControl.cancel(self: &Self) {
             f(memory::transmute<void*?>(t.sqlite_db));
         }
         if (t.odbc_stmt != 0 && t.odbc_cancel != 0) {
+            self.cancel_sent.store(1);
             let f = memory::transmute<OdbcCancelFn>(t.odbc_cancel);
             discard f(memory::transmute<void*?>(t.odbc_stmt));
         }

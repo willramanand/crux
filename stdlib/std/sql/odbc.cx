@@ -2005,6 +2005,15 @@ fn OdbcConn.note_error(self: &mut Self, e: SqlError): SqlError {
     if (out.cause != .connection_lost && out.sqlstate != null && self.connection_dead()) {
         out.cause = .connection_lost;
     }
+    // PostgreSQL reports a user cancel and a statement timeout alike (57014); a cancel must not
+    // read as a retryable timeout.
+    if (out.cause == .timeout) {
+        if let c = &self.ctl {
+            if (c.get().cancel_was_sent()) {
+                out.cause = .cancelled;
+            }
+        }
+    }
     if (out.cause == .connection_lost) {
         self.mark_broken();
     }
