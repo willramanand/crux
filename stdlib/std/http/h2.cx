@@ -1142,6 +1142,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
     }
 
     var goaway_sent = false;
+    var goaway_at = Instant.now();
     var rbuf: u8[8192] = [0; 8192];
     var last_activity = Instant.now();
 
@@ -1222,6 +1223,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
                     if (is_shutdown() || goaway_sent) {
                         if (!goaway_sent) {
                             goaway_sent = true;
+                            goaway_at = Instant.now();
                             unsafe {
                                 let last_id = nghttp2::nghttp2_session_get_last_proc_stream_id(
                                     session
@@ -1249,10 +1251,16 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
                         if ((*state).outbound_bodies.is_empty() && pending_w == 0) {
                             break;
                         }
+                        // Drain deadline: a peer that keeps sending (PING, WINDOW_UPDATE) cannot
+                        // hold the connection open past one read timeout after GOAWAY.
+                        if (goaway_at.elapsed() >= limits.read_timeout) {
+                            break;
+                        }
                     }
                     // A connection waiting on the app's own producer is not idle; one stalled on
-                    // peer flow control still times out.
-                    if (!has_deferred_body(&*state) && last_activity.elapsed() >= limits.read_timeout) {
+                    // peer flow control still times out. During shutdown the idle bound applies
+                    // to deferred bodies too, or an endless producer (SSE) would pin the thread.
+                    if ((goaway_sent || !has_deferred_body(&*state)) && last_activity.elapsed() >= limits.read_timeout) {
                         break;
                     }
                 } else {
