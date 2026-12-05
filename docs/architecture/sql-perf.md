@@ -490,3 +490,13 @@ On host: `wpr.exe` (System32), `xperf.exe` + `wpa.exe` (Windows Kits 10 WPT), `c
   step). S2+S3: no regression outside noise; select_pk / mem_select_pk use one prepared stmt so expected
   gain is small; pool_read (main target) inconclusive under load. Step A/Bs use reduced sizes (200k ops,
   300k scan rows, `C:\repos\tmp\sqlperf\ab.sh`), prebuilt exes via `run.py --crux-exe`.
+
+| step | scan_decode | scan_raw | select_pk | load |
+|---|---|---|---|---|
+| S4 vs S2+S3 (9 rounds) | **0.65** [0.25-1.07] | 1.01 | 1.18 [0.23-1.83] (path untouched -> noise) | 60-100% NOISY |
+
+- S4 as built: owned-row decode (`decode_row_take`) moves TEXT / BLOB buffers into `String` /
+  `SqlBytes` fields and finds columns by field position first (`Row.col_index` hint); used by
+  `query` / `query_one` / `next_as` / table finds. Deferred: `from_col` straight off the statement,
+  ColumnMap cache and streaming `query*` (no materialized `ArrayList<Row>`) -> after S8 (`RowRef`
+  gives the borrowed column view they need).

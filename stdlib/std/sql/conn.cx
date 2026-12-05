@@ -24,7 +24,7 @@ import std::sql::value::SqlDecode;
 import std::sql::value::SqlParam;
 import std::sql::value::SqlStatement;
 import std::sql::value::Table;
-import std::sql::value::decode_row;
+import std::sql::value::decode_row_take;
 import std::string::String;
 import std::string::StringView;
 import std::string::view::Text;
@@ -219,11 +219,11 @@ pub fn Connection.query<T: meta::Record>(
     sql: StringView,
     params: Slice<SqlParam>,
 ): ArrayList<T> fails SqlError {
-    let rows = try self.query_rows_sv(sql, params);
+    var rows = try self.query_rows_sv(sql, params);
     var out = ArrayList<T>.new();
     var i: usize = 0;
     while (i < rows.len()) {
-        let item = try decode_row<T>(&rows[i]);
+        let item = try decode_row_take<T>(&mut rows[i]);
         out.push(move item);
         i += 1;
     }
@@ -304,14 +304,14 @@ pub fn Connection.query_one<T: meta::Record>(
     sql: StringView,
     params: Slice<SqlParam>,
 ): T? fails SqlError {
-    let rows = try self.query_rows_sv(sql, params);
+    var rows = try self.query_rows_sv(sql, params);
     if (rows.is_empty()) {
         return ok(null);
     }
     if (rows.len() > 1) {
         return err(SqlError.of(.multiple_rows));
     }
-    let item = try decode_row<T>(&rows[0]);
+    let item = try decode_row_take<T>(&mut rows[0]);
     return ok(move item);
 }
 
@@ -513,11 +513,11 @@ pub fn Tx.query<T: meta::Record>(
     sql: StringView,
     params: Slice<SqlParam>,
 ): ArrayList<T> fails SqlError {
-    let rows = try self.query_rows_sv(sql, params);
+    var rows = try self.query_rows_sv(sql, params);
     var out = ArrayList<T>.new();
     var i: usize = 0;
     while (i < rows.len()) {
-        let item = try decode_row<T>(&rows[i]);
+        let item = try decode_row_take<T>(&mut rows[i]);
         out.push(move item);
         i += 1;
     }
@@ -545,14 +545,14 @@ pub fn Tx.query_one<T: meta::Record>(
     sql: StringView,
     params: Slice<SqlParam>,
 ): T? fails SqlError {
-    let rows = try self.query_rows_sv(sql, params);
+    var rows = try self.query_rows_sv(sql, params);
     if (rows.is_empty()) {
         return ok(null);
     }
     if (rows.len() > 1) {
         return err(SqlError.of(.multiple_rows));
     }
-    let item = try decode_row<T>(&rows[0]);
+    let item = try decode_row_take<T>(&mut rows[0]);
     return ok(move item);
 }
 
@@ -675,11 +675,11 @@ pub fn Statement.query_rows(self: &mut Self, params: Slice<SqlParam>): ArrayList
 /// Executes this prepared statement and maps all returned rows into `T`.
 /// @fails SqlError on execution or row-mapping error.
 pub fn Statement.query<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>): ArrayList<T> fails SqlError {
-    let rows = try self.query_rows(params);
+    var rows = try self.query_rows(params);
     var out = ArrayList<T>.new();
     var i: usize = 0;
     while (i < rows.len()) {
-        let item = try decode_row<T>(&rows[i]);
+        let item = try decode_row_take<T>(&mut rows[i]);
         out.push(move item);
         i += 1;
     }
@@ -689,14 +689,14 @@ pub fn Statement.query<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>
 /// Executes this prepared statement expecting 0 or 1 row (`null` on 0, `multiple_rows` on >1).
 /// @fails SqlError on execution, >1 rows, or row-mapping error.
 pub fn Statement.query_one<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>): T? fails SqlError {
-    let rows = try self.query_rows(params);
+    var rows = try self.query_rows(params);
     if (rows.is_empty()) {
         return ok(null);
     }
     if (rows.len() > 1) {
         return err(SqlError.of(.multiple_rows));
     }
-    let item = try decode_row<T>(&rows[0]);
+    let item = try decode_row_take<T>(&mut rows[0]);
     return ok(move item);
 }
 
@@ -767,7 +767,8 @@ pub fn Rows.next(self: &mut Self): Row? fails SqlError {
 /// @fails SqlError on backend fetch failure or `decode_row<T>` mismatch.
 pub fn Rows.next_as<T: meta::Record>(self: &mut Self): T? fails SqlError {
     if let r = try self.next() {
-        let item = try decode_row<T>(&r);
+        var row = move r;
+        let item = try decode_row_take<T>(&mut row);
         return ok(move item);
     }
     return ok(null);
@@ -949,11 +950,11 @@ pub fn Savepoint.query<T: meta::Record>(
     sql: StringView,
     params: Slice<SqlParam>
 ): ArrayList<T> fails SqlError {
-    let rows = try self.query_rows_sv(sql, params);
+    var rows = try self.query_rows_sv(sql, params);
     var out = ArrayList<T>.new();
     var i: usize = 0;
     while (i < rows.len()) {
-        let item = try decode_row<T>(&rows[i]);
+        let item = try decode_row_take<T>(&mut rows[i]);
         out.push(move item);
         i += 1;
     }
@@ -967,14 +968,14 @@ pub fn Savepoint.query_one<T: meta::Record>(
     sql: StringView,
     params: Slice<SqlParam>
 ): T? fails SqlError {
-    let rows = try self.query_rows_sv(sql, params);
+    var rows = try self.query_rows_sv(sql, params);
     if (rows.is_empty()) {
         return ok(null);
     }
     if (rows.len() > 1) {
         return err(SqlError.of(.multiple_rows));
     }
-    let item = try decode_row<T>(&rows[0]);
+    let item = try decode_row_take<T>(&mut rows[0]);
     return ok(move item);
 }
 

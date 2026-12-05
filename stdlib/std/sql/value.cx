@@ -339,6 +339,77 @@ pub fn Row.find_col(self: &Self, col: StringView): &SqlValue? from self {
     return null;
 }
 
+/// Index of the column named `col`, trying `hint` first (struct field order usually matches the
+/// SELECT list, so decode finds each column with one compare instead of a scan); `NO_COL` if absent.
+fn Row.col_index(self: &Self, col: StringView, hint: usize): usize {
+    let names = self.names_list();
+    let n = self.vals.len();
+    if (hint < n && hint < names.len() && same_sv(names[hint].view(), col)) {
+        return hint;
+    }
+    var i: usize = 0;
+    while (i < n && i < names.len()) {
+        if (same_sv(names[i].view(), col)) {
+            return i;
+        }
+        i += 1;
+    }
+    return NO_COL;
+}
+
+const NO_COL: usize = 18446744073709551615;
+
+/// Error for a non-matching cell, same kinds as `String.from_sql` / `SqlBytes.from_sql`.
+fn cell_mismatch(val: &SqlValue): SqlError {
+    match val {
+        .null_val => {
+            return SqlError.of(.unexpected_null);
+        },
+        _ => {
+            return SqlError.of(.type_mismatch);
+        },
+    }
+}
+
+/// Moves a TEXT cell's `String` out (cell becomes NULL); other cells fail like `String.from_sql`.
+fn Row.take_text(self: &mut Self, idx: usize): String fails SqlError {
+    match &self.vals[idx] {
+        .text_val { v: _ } => {},
+        _ => {
+            return err(cell_mismatch(&self.vals[idx]));
+        },
+    }
+    let cell = memory::replace(&mut self.vals[idx], SqlValue.null_val);
+    match move cell {
+        .text_val { v } => {
+            return ok(move v);
+        },
+        _ => {
+            return err(SqlError.of(.type_mismatch));
+        },
+    }
+}
+
+/// Moves a BLOB cell's bytes out as `SqlBytes` (cell becomes NULL); other cells fail like
+/// `SqlBytes.from_sql`.
+fn Row.take_bytes(self: &mut Self, idx: usize): SqlBytes fails SqlError {
+    match &self.vals[idx] {
+        .bytes_val { v: _ } => {},
+        _ => {
+            return err(cell_mismatch(&self.vals[idx]));
+        },
+    }
+    let cell = memory::replace(&mut self.vals[idx], SqlValue.null_val);
+    match move cell {
+        .bytes_val { v } => {
+            return ok(SqlBytes { data: move v });
+        },
+        _ => {
+            return err(SqlError.of(.type_mismatch));
+        },
+    }
+}
+
 /// Decodes a single `SqlValue` into a strongly typed Clynx value.
 pub interface SqlDecode {
     /// Converts `val` into `Self` or fails with `SqlError`.
@@ -681,14 +752,7 @@ pub fn Option<T: SqlEncode>.to_sql_param(self: &Self): SqlParam fails SqlError {
 type BytePtr = u8*;
 type FieldPtr<T> = T*;
 
-/// Maps columns of `row` directly into struct `T` by field name (or `@sql::Column` override).
-/// Fails with `missing_column`, `unexpected_null`, `narrowing_overflow`, `type_mismatch`, or
-/// `extra_column` (when `T` carries `@sql::DenyExtraColumns`) and safely drops any partial prefix.
-/// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
-pub fn decode_row<T: meta::Record>(row: &Row): T fails SqlError {
-    if (meta::has_hidden<T>()) {
-        return err(SqlError.of(.missing_column));
-    }
+fn check_extra_columns<T: meta::Record>(row: &Row): SqlError? {
     if (meta::of<T>().has<DenyExtraColumns>()) {
         var i: usize = 0;
         while (i < row.len()) {
@@ -706,12 +770,46 @@ pub fn decode_row<T: meta::Record>(row: &Row): T fails SqlError {
                 }
             }
             if (!matched) {
-                return err(SqlError.for_column(.extra_column, cname));
+                return SqlError.for_column(.extra_column, cname);
             }
             i += 1;
         }
     }
+    return null;
+}
 
+/// Drops the first `init_count` fields written into `slot` (decode failed part way).
+fn drop_decoded_prefix<T: meta::Record>(slot: &mut memory::Uninit<T>, init_count: usize) {
+    const for <F>(f in meta::fields<T>()) {
+        if (f.index() < init_count) {
+            unsafe {
+                let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
+                let fp = memory::transmute<FieldPtr<F>>(base.add(f.offset()));
+                discard fp.read();
+            }
+        }
+    }
+}
+
+fn with_column(e: SqlError, col_name: StringView): SqlError {
+    var fe = move e;
+    if (fe.column.is_empty()) {
+        fe.column = String.from(col_name);
+    }
+    return move fe;
+}
+
+/// Maps columns of `row` directly into struct `T` by field name (or `@sql::Column` override).
+/// Fails with `missing_column`, `unexpected_null`, `narrowing_overflow`, `type_mismatch`, or
+/// `extra_column` (when `T` carries `@sql::DenyExtraColumns`) and safely drops any partial prefix.
+/// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
+pub fn decode_row<T: meta::Record>(row: &Row): T fails SqlError {
+    if (meta::has_hidden<T>()) {
+        return err(SqlError.of(.missing_column));
+    }
+    if let e = check_extra_columns<T>(row) {
+        return err(move e);
+    }
     var slot = memory::Uninit<T>.new();
     var init_count: usize = 0;
     var failed: SqlError? = null;
@@ -721,8 +819,11 @@ pub fn decode_row<T: meta::Record>(row: &Row): T fails SqlError {
             if let ca = f.annotation<Column>() {
                 col_name = ca.name;
             }
-            if let cell = row.find_col(col_name) {
-                match F.from_sql(cell) {
+            let idx = row.col_index(col_name, f.index());
+            if (idx == NO_COL) {
+                failed = SqlError.for_column(.missing_column, col_name);
+            } else {
+                match F.from_sql(&row.vals[idx]) {
                     ok(v) => {
                         unsafe {
                             let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
@@ -732,28 +833,89 @@ pub fn decode_row<T: meta::Record>(row: &Row): T fails SqlError {
                         init_count += 1;
                     },
                     err(e) => {
-                        var fe = move e;
-                        if (fe.column.is_empty()) {
-                            fe.column = String.from(col_name);
-                        }
-                        failed = move fe;
+                        failed = with_column(move e, col_name);
                     },
                 }
-            } else {
-                failed = SqlError.for_column(.missing_column, col_name);
             }
         }
     }
     if let err_val = move failed {
-        const for <F>(f in meta::fields<T>()) {
-            if (f.index() < init_count) {
-                unsafe {
-                    let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
-                    let fp = memory::transmute<FieldPtr<F>>(base.add(f.offset()));
-                    discard fp.read();
+        drop_decoded_prefix<T>(&mut slot, init_count);
+        return err(move err_val);
+    }
+    unsafe {
+        return ok(slot.assume_init());
+    }
+}
+
+/// `decode_row` for a row the caller discards afterwards: `String` and `SqlBytes` fields take the
+/// cell's buffer instead of copying it (decoded cells are left NULL). Same errors as `decode_row`.
+pub(std) fn decode_row_take<T: meta::Record>(row: &mut Row): T fails SqlError {
+    if (meta::has_hidden<T>()) {
+        return err(SqlError.of(.missing_column));
+    }
+    if let e = check_extra_columns<T>(&*row) {
+        return err(move e);
+    }
+    var slot = memory::Uninit<T>.new();
+    var init_count: usize = 0;
+    var failed: SqlError? = null;
+    const for <F: SqlDecode>(f in meta::fields<T>()) {
+        if (failed == null) {
+            var col_name = f.name();
+            if let ca = f.annotation<Column>() {
+                col_name = ca.name;
+            }
+            let idx = row.col_index(col_name, f.index());
+            if (idx == NO_COL) {
+                failed = SqlError.for_column(.missing_column, col_name);
+            } else if (f.is<String>()) {
+                match row.take_text(idx) {
+                    ok(v) => {
+                        unsafe {
+                            let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
+                            let fp = memory::transmute<FieldPtr<String>>(base.add(f.offset()));
+                            fp.write(move v);
+                        }
+                        init_count += 1;
+                    },
+                    err(e) => {
+                        failed = with_column(move e, col_name);
+                    },
+                }
+            } else if (f.is<SqlBytes>()) {
+                match row.take_bytes(idx) {
+                    ok(v) => {
+                        unsafe {
+                            let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
+                            let fp = memory::transmute<FieldPtr<SqlBytes>>(base.add(f.offset()));
+                            fp.write(move v);
+                        }
+                        init_count += 1;
+                    },
+                    err(e) => {
+                        failed = with_column(move e, col_name);
+                    },
+                }
+            } else {
+                match F.from_sql(&row.vals[idx]) {
+                    ok(v) => {
+                        unsafe {
+                            let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
+                            let fp = memory::transmute<FieldPtr<F>>(base.add(f.offset()));
+                            fp.write(move v);
+                        }
+                        init_count += 1;
+                    },
+                    err(e) => {
+                        failed = with_column(move e, col_name);
+                    },
                 }
             }
         }
+    }
+    if let err_val = move failed {
+        drop_decoded_prefix<T>(&mut slot, init_count);
         return err(move err_val);
     }
     unsafe {
