@@ -654,6 +654,11 @@ type NextEvent.Output = NextOutcome;
 
 /// Polls socket readability and engine timers until a QUIC `Event` or `Error` is ready.
 pub fn NextEvent.poll(self: &mut Self, cx: &mut task::Context): task::Poll<NextOutcome> {
+    // A split endpoint has no reactor path: a shard's packets come from its inbox and the
+    // demux's go to the shards, so waiting on the socket here would never wake.
+    if (self.ep.inbox != null || !self.ep.outs.is_empty()) {
+        return task::Poll<NextOutcome>.ready { value: .error { error: Error.new(.invalid_input) } };
+    }
     var iter: usize = 0;
     while (iter < 16) {
         iter += 1;
@@ -748,7 +753,8 @@ pub fn NextEvent.poll(self: &mut Self, cx: &mut task::Context): task::Poll<NextO
     return task::Poll<NextOutcome>.pending;
 }
 
-/// Returns a `NextEvent` operation awaiting the next QUIC connection or stream `Event`.
+/// Returns a `NextEvent` operation awaiting the next QUIC connection or stream `Event`. On a
+/// split endpoint (demux or shard) it completes at once with an `invalid_input` error.
 pub fn Endpoint.next(self: &mut Self): NextEvent from self {
     return NextEvent { ep: move self, sock_reg: udp::WakeSlot.new(), timer: null, };
 }

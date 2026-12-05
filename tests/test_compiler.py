@@ -41748,6 +41748,9 @@ fn run(): i32 fails quic::Error {
     var probe = try client(pin, 50009);
     match probe.split(2) { ok(_) => { return ok(3); }, err(_) => {} }
     match tmpl.split(0) { ok(_) => { return ok(4); }, err(_) => {} }
+    // Splitting again (template or shard) would re-key CIDs already tagged for this split.
+    match tmpl.split(2) { ok(_) => { return ok(50); }, err(_) => {} }
+    match shards[0].split(2) { ok(_) => { return ok(51); }, err(_) => {} }
 
     let t0 = Instant.now();
     let a1 = net::SocketAddr.v4(127, 0, 0, 1, 50000);
@@ -41844,6 +41847,7 @@ import std::net::quic;
 import std::net::udp as udp;
 import std::slice;
 import std::string::StringView;
+import std::task::reactor::OsReactor;
 import std::time::Duration;
 import std::time::Instant;
 
@@ -41887,6 +41891,16 @@ fn run(): i32 fails quic::Error {
     match srv.split(3, 4) { ok(_) => { return ok(4); }, err(_) => {} }
     match shards[0].split(2, 4) { ok(_) => { return ok(5); }, err(_) => {} }
     match shards[0].demux(Duration.from_millis(0)) { ok(_) => { return ok(6); }, err(_) => {} }
+    // `next` has no reactor path on a split endpoint: it fails at once instead of never waking.
+    var rx = match OsReactor.new() { ok(r) => move r, err(_) => { return ok(13); } };
+    match rx.block_on(shards[0].next()) {
+        ok(out) => { if let .event { event: _ } = out { return ok(14); } },
+        err(_) => {},
+    }
+    match rx.block_on(srv.next()) {
+        ok(out) => { if let .event { event: _ } = out { return ok(15); } },
+        err(_) => {},
+    }
 
     // Echo over a real connection: client -> demux -> owning shard -> socket -> client.
     let ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
