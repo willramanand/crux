@@ -522,3 +522,17 @@ On host: `wpr.exe` (System32), `xperf.exe` + `wpa.exe` (Windows Kits 10 WPT), `c
   pool stress + moved connection). Open-options struct (m16) not done (API addition, no perf effect at
   the current defaults) -> backlog. Rust twin now `OpenFlags::default()` (NO_MUTEX | URI); Rust / Go
   numbers before S6 used FULL_MUTEX on both sides.
+
+| step | pool_read | aggregate | select_pk | scan_raw | insert_bulk | mem_insert_bulk | load |
+|---|---|---|---|---|---|---|---|
+| S7 vs S6 (9 rounds) | 1.14 [0.92-2.77] | 1.10 [0.88-4.13] | 1.11 [0.28-2.98] | 0.89 | 0.99 | 1.00 | 1-100% NOISY |
+| S7 vs S6 rerun (13 rounds) | 1.00 [0.40-3.84] | 0.96 [0.18-2.93] | 1.08 [0.63-2.61] | 1.01 | - | - | 100% every round NOISY |
+
+- S7 tried + **reverted** (not committed): recipe defines `+SQLITE_DEFAULT_MEMSTATUS=0`,
+  `+SQLITE_OMIT_SHARED_CACHE`, `+SQLITE_USE_ALLOCA`, `-SQLITE_ENABLE_COLUMN_METADATA=1`
+  (`LIKE_DOESNT_MATCH_BLOBS` left out on purpose: changes LIKE on BLOBs). Behaviour guard was ready
+  (compile_options, blob LIKE / GLOB, foreign_keys, DQS=0 error, sort round-trip; 18 sql tests OK) and
+  the archive shrank 2136250 -> 2117866 B (bench exe -6 KB). But the target never moved: pool_read
+  1.14 / 1.00, select_pk 1.11 / 1.08 across two runs -> rule "no target gain -> revert". Re-test on a
+  quiet host in S12 (MEMSTATUS=0 removes the per-malloc stats mutex, a win only visible without
+  host contention); landing it also needs every toolchain's `vendor-stage/sqlite` restaged.
