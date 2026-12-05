@@ -1,0 +1,84 @@
+select.plain sqlite: SELECT "id", "world_id", "display name", "a]b`c""d", "bio" FROM "players" | []
+select.preds sqlite: SELECT "id", "world_id", "display name", "a]b`c""d", "bio" FROM "players" WHERE "world_id" = ? AND "display name" <> ? AND "a]b`c""d" < ? AND "a]b`c""d" <= ? AND "id" > ? AND "id" >= ? AND "bio" IS NULL AND "display name" IS NOT NULL | [7, 'x', 1, 2, 3, 4]
+select.order sqlite: SELECT "id", "world_id", "display name", "a]b`c""d", "bio" FROM "players" ORDER BY "display name" ASC, "id" DESC | []
+select.limit sqlite: SELECT "id", "world_id", "display name", "a]b`c""d", "bio" FROM "players" LIMIT ? | [10]
+select.offset sqlite: SELECT "id", "world_id", "display name", "a]b`c""d", "bio" FROM "players" LIMIT -1 OFFSET ? | [20]
+select.order_offset sqlite: SELECT "id", "world_id", "display name", "a]b`c""d", "bio" FROM "players" ORDER BY "id" ASC LIMIT -1 OFFSET ? | [20]
+select.order_limit sqlite: SELECT "id", "world_id", "display name", "a]b`c""d", "bio" FROM "players" ORDER BY "id" ASC LIMIT ? | [10]
+select.page sqlite: SELECT "id", "world_id", "display name", "a]b`c""d", "bio" FROM "players" WHERE "world_id" = ? ORDER BY "id" ASC LIMIT ? OFFSET ? | [7, 10, 20]
+select.limit_overflow sqlite: ERR unsupported SQL dialect operation
+select.offset_overflow sqlite: ERR unsupported SQL dialect operation
+update.where sqlite: UPDATE "players" SET "display name" = ?, "bio" = ? WHERE "id" = ? AND "bio" IS NULL | ['Aria', null, 1]
+update.unfiltered sqlite: ERR refused unfiltered UPDATE (use exec_update_all for full-table update)
+update.all sqlite: UPDATE "players" SET "a]b`c""d" = ? | [0]
+update.no_set sqlite: ERR UPDATE requires at least one set() assignment
+delete.where sqlite: DELETE FROM "players" WHERE "world_id" < ? AND "bio" IS NOT NULL | [3]
+delete.unfiltered sqlite: ERR refused unfiltered DELETE (use exec_delete_all for full-table delete)
+delete.all sqlite: DELETE FROM "players" | []
+insert.all sqlite: INSERT INTO "players" ("id", "world_id", "display name", "a]b`c""d", "bio") VALUES (?, ?, ?, ?, ?) | [5, 7, 'Bram', -1, null]
+insert.auto sqlite: INSERT INTO "players" ("world_id", "display name", "a]b`c""d", "bio") VALUES (?, ?, ?, ?) | [7, 'Bram', -1, null]
+select.plain postgres: SELECT "id", "world_id", "display name", "a]b`c""d", "bio" FROM "players" | []
+select.preds postgres: SELECT "id", "world_id", "display name", "a]b`c""d", "bio" FROM "players" WHERE "world_id" = ? AND "display name" <> ? AND "a]b`c""d" < ? AND "a]b`c""d" <= ? AND "id" > ? AND "id" >= ? AND "bio" IS NULL AND "display name" IS NOT NULL | [7, 'x', 1, 2, 3, 4]
+select.order postgres: SELECT "id", "world_id", "display name", "a]b`c""d", "bio" FROM "players" ORDER BY "display name" ASC, "id" DESC | []
+select.limit postgres: SELECT "id", "world_id", "display name", "a]b`c""d", "bio" FROM "players" LIMIT ? | [10]
+select.offset postgres: SELECT "id", "world_id", "display name", "a]b`c""d", "bio" FROM "players" OFFSET ? | [20]
+select.order_offset postgres: SELECT "id", "world_id", "display name", "a]b`c""d", "bio" FROM "players" ORDER BY "id" ASC OFFSET ? | [20]
+select.order_limit postgres: SELECT "id", "world_id", "display name", "a]b`c""d", "bio" FROM "players" ORDER BY "id" ASC LIMIT ? | [10]
+select.page postgres: SELECT "id", "world_id", "display name", "a]b`c""d", "bio" FROM "players" WHERE "world_id" = ? ORDER BY "id" ASC LIMIT ? OFFSET ? | [7, 10, 20]
+select.limit_overflow postgres: ERR unsupported SQL dialect operation
+select.offset_overflow postgres: ERR unsupported SQL dialect operation
+update.where postgres: UPDATE "players" SET "display name" = ?, "bio" = ? WHERE "id" = ? AND "bio" IS NULL | ['Aria', null, 1]
+update.unfiltered postgres: ERR refused unfiltered UPDATE (use exec_update_all for full-table update)
+update.all postgres: UPDATE "players" SET "a]b`c""d" = ? | [0]
+update.no_set postgres: ERR UPDATE requires at least one set() assignment
+delete.where postgres: DELETE FROM "players" WHERE "world_id" < ? AND "bio" IS NOT NULL | [3]
+delete.unfiltered postgres: ERR refused unfiltered DELETE (use exec_delete_all for full-table delete)
+delete.all postgres: DELETE FROM "players" | []
+insert.all postgres: INSERT INTO "players" ("id", "world_id", "display name", "a]b`c""d", "bio") VALUES (?, ?, ?, ?, ?) | [5, 7, 'Bram', -1, null]
+insert.auto postgres: INSERT INTO "players" ("world_id", "display name", "a]b`c""d", "bio") VALUES (?, ?, ?, ?) | [7, 'Bram', -1, null]
+select.plain mysql: SELECT `id`, `world_id`, `display name`, `a]b``c"d`, `bio` FROM `players` | []
+select.preds mysql: SELECT `id`, `world_id`, `display name`, `a]b``c"d`, `bio` FROM `players` WHERE `world_id` = ? AND `display name` <> ? AND `a]b``c"d` < ? AND `a]b``c"d` <= ? AND `id` > ? AND `id` >= ? AND `bio` IS NULL AND `display name` IS NOT NULL | [7, 'x', 1, 2, 3, 4]
+select.order mysql: SELECT `id`, `world_id`, `display name`, `a]b``c"d`, `bio` FROM `players` ORDER BY `display name` ASC, `id` DESC | []
+select.limit mysql: SELECT `id`, `world_id`, `display name`, `a]b``c"d`, `bio` FROM `players` LIMIT ? | [10]
+select.offset mysql: SELECT `id`, `world_id`, `display name`, `a]b``c"d`, `bio` FROM `players` LIMIT 18446744073709551615 OFFSET ? | [20]
+select.order_offset mysql: SELECT `id`, `world_id`, `display name`, `a]b``c"d`, `bio` FROM `players` ORDER BY `id` ASC LIMIT 18446744073709551615 OFFSET ? | [20]
+select.order_limit mysql: SELECT `id`, `world_id`, `display name`, `a]b``c"d`, `bio` FROM `players` ORDER BY `id` ASC LIMIT ? | [10]
+select.page mysql: SELECT `id`, `world_id`, `display name`, `a]b``c"d`, `bio` FROM `players` WHERE `world_id` = ? ORDER BY `id` ASC LIMIT ? OFFSET ? | [7, 10, 20]
+select.limit_overflow mysql: ERR unsupported SQL dialect operation
+select.offset_overflow mysql: ERR unsupported SQL dialect operation
+update.where mysql: UPDATE `players` SET `display name` = ?, `bio` = ? WHERE `id` = ? AND `bio` IS NULL | ['Aria', null, 1]
+update.unfiltered mysql: ERR refused unfiltered UPDATE (use exec_update_all for full-table update)
+update.all mysql: UPDATE `players` SET `a]b``c"d` = ? | [0]
+update.no_set mysql: ERR UPDATE requires at least one set() assignment
+delete.where mysql: DELETE FROM `players` WHERE `world_id` < ? AND `bio` IS NOT NULL | [3]
+delete.unfiltered mysql: ERR refused unfiltered DELETE (use exec_delete_all for full-table delete)
+delete.all mysql: DELETE FROM `players` | []
+insert.all mysql: INSERT INTO `players` (`id`, `world_id`, `display name`, `a]b``c"d`, `bio`) VALUES (?, ?, ?, ?, ?) | [5, 7, 'Bram', -1, null]
+insert.auto mysql: INSERT INTO `players` (`world_id`, `display name`, `a]b``c"d`, `bio`) VALUES (?, ?, ?, ?) | [7, 'Bram', -1, null]
+select.plain mssql: SELECT [id], [world_id], [display name], [a]]b`c"d], [bio] FROM [players] | []
+select.preds mssql: SELECT [id], [world_id], [display name], [a]]b`c"d], [bio] FROM [players] WHERE [world_id] = ? AND [display name] <> ? AND [a]]b`c"d] < ? AND [a]]b`c"d] <= ? AND [id] > ? AND [id] >= ? AND [bio] IS NULL AND [display name] IS NOT NULL | [7, 'x', 1, 2, 3, 4]
+select.order mssql: SELECT [id], [world_id], [display name], [a]]b`c"d], [bio] FROM [players] ORDER BY [display name] ASC, [id] DESC | []
+select.limit mssql: SELECT TOP 10 [id], [world_id], [display name], [a]]b`c"d], [bio] FROM [players] | []
+select.offset mssql: ERR SQL Server OFFSET requires ORDER BY
+select.order_offset mssql: SELECT [id], [world_id], [display name], [a]]b`c"d], [bio] FROM [players] ORDER BY [id] ASC OFFSET ? ROWS | [20]
+select.order_limit mssql: SELECT TOP 10 [id], [world_id], [display name], [a]]b`c"d], [bio] FROM [players] ORDER BY [id] ASC | []
+select.page mssql: SELECT [id], [world_id], [display name], [a]]b`c"d], [bio] FROM [players] WHERE [world_id] = ? ORDER BY [id] ASC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY | [7, 20, 10]
+select.limit_overflow mssql: ERR unsupported SQL dialect operation
+select.offset_overflow mssql: ERR unsupported SQL dialect operation
+update.where mssql: UPDATE [players] SET [display name] = ?, [bio] = ? WHERE [id] = ? AND [bio] IS NULL | ['Aria', null, 1]
+update.unfiltered mssql: ERR refused unfiltered UPDATE (use exec_update_all for full-table update)
+update.all mssql: UPDATE [players] SET [a]]b`c"d] = ? | [0]
+update.no_set mssql: ERR UPDATE requires at least one set() assignment
+delete.where mssql: DELETE FROM [players] WHERE [world_id] < ? AND [bio] IS NOT NULL | [3]
+delete.unfiltered mssql: ERR refused unfiltered DELETE (use exec_delete_all for full-table delete)
+delete.all mssql: DELETE FROM [players] | []
+insert.all mssql: INSERT INTO [players] ([id], [world_id], [display name], [a]]b`c"d], [bio]) VALUES (?, ?, ?, ?, ?) | [5, 7, 'Bram', -1, null]
+insert.auto mssql: INSERT INTO [players] ([world_id], [display name], [a]]b`c"d], [bio]) VALUES (?, ?, ?, ?) | [7, 'Bram', -1, null]
+dbms 'Microsoft SQL Server': mssql
+dbms 'PostgreSQL': postgres
+dbms 'MySQL': mysql
+dbms 'MariaDB': mysql
+dbms 'SQLite': sqlite
+dbms 'sql server express': mssql
+dbms 'Oracle': null
+dbms '': null

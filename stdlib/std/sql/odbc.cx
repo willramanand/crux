@@ -15,6 +15,7 @@ import std::sql::value::Row;
 import std::sql::value::SqlParam;
 import std::sql::value::SqlValue;
 import std::string;
+import std::string::ascii;
 import std::string::String;
 import std::string::StringView;
 import std::string::view::Text;
@@ -40,6 +41,7 @@ const SQL_CLOSE: c_ushort = 0;
 const SQL_RESET_PARAMS: c_ushort = 3;
 
 const SQL_DRIVER_NOPROMPT: c_ushort = 0;
+const SQL_DBMS_NAME: c_ushort = 17;
 const SQL_PARAM_INPUT: c_short = 1;
 const SQL_NULL_DATA: isize = -1;
 const SQL_NTS: c_int = -3;
@@ -114,6 +116,7 @@ type SqlGetDataFn = extern C fn(void*?, c_ushort, c_short, void*?, isize, isize*
 type SqlRowCountFn = extern C fn(void*?, isize*?): c_short;
 type SqlEndTranFn = extern C fn(c_short, void*?, c_short): c_short;
 type SqlFreeStmtFn = extern C fn(void*?, c_ushort): c_short;
+type SqlGetInfoAFn = extern C fn(void*?, c_ushort, void*?, c_short, c_short*?): c_short;
 type SqlGetDiagRecAFn = extern C fn(
     c_short,
     void*?,
@@ -231,6 +234,7 @@ struct OdbcApi {
     end_tran: SqlEndTranFn;
     free_stmt: SqlFreeStmtFn;
     get_diag_rec: SqlGetDiagRecAFn;
+    get_info: SqlGetInfoAFn;
 }
 
 fn load_api(lib: &Library): OdbcApi fails SqlError {
@@ -253,6 +257,7 @@ fn load_api(lib: &Library): OdbcApi fails SqlError {
             end_tran: try load_sym<SqlEndTranFn>(lib, "SQLEndTran"),
             free_stmt: try load_sym<SqlFreeStmtFn>(lib, "SQLFreeStmt"),
             get_diag_rec: try load_sym<SqlGetDiagRecAFn>(lib, "SQLGetDiagRecA"),
+            get_info: try load_sym<SqlGetInfoAFn>(lib, "SQLGetInfoA"),
         }
     );
 }
@@ -420,6 +425,90 @@ pub fn OdbcConn.connect<ref S: Text>(conn_str: S, dialect: Dialect): OdbcConn fa
 /// Returns the configured SQL dialect of this ODBC connection.
 pub fn OdbcConn.dialect(self: &Self): Dialect {
     return self.dialect_val;
+}
+
+fn contains_ascii_ci(hay: StringView, needle_lower: StringView): bool {
+    let h = hay.bytes();
+    let n = needle_lower.bytes();
+    if (n.len() == 0) {
+        return true;
+    }
+    if (n.len() > h.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i + n.len() <= h.len()) {
+        var j: usize = 0;
+        while (j < n.len() && h[i + j].to_ascii_lowercase() == n[j]) {
+            j += 1;
+        }
+        if (j == n.len()) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Maps an ODBC `SQL_DBMS_NAME` (e.g. `"Microsoft SQL Server"`, `"PostgreSQL"`, `"MySQL"`,
+/// `"MariaDB"`, `"SQLite"`) to its `Dialect`, ignoring ASCII case; `null` for unknown products.
+pub fn dialect_from_dbms_name(name: StringView): Dialect? {
+    if (contains_ascii_ci(name, "sql server")) {
+        return Dialect.mssql;
+    }
+    if (contains_ascii_ci(name, "postgres")) {
+        return Dialect.postgres;
+    }
+    if (contains_ascii_ci(name, "mysql") || contains_ascii_ci(name, "mariadb")) {
+        return Dialect.mysql;
+    }
+    if (contains_ascii_ci(name, "sqlite")) {
+        return Dialect.sqlite;
+    }
+    return null;
+}
+
+/// Returns the server product name reported by the driver (`SQLGetInfo(SQL_DBMS_NAME)`).
+/// @fails SqlError with `odbc_error` when the driver cannot report it.
+pub fn OdbcConn.dbms_name(self: &Self): String fails SqlError {
+    var buf: u8[256] = [0; 256];
+    var out_len: c_short = 0;
+    unsafe {
+        let rc = (self.api.get_info)(
+            self.dbc,
+            SQL_DBMS_NAME,
+            memory::transmute<void*?>(&raw mut buf[0]),
+            256,
+            &raw mut out_len,
+        );
+        if (!odbc_ok(rc)) {
+            return err(diag_error(&self.api, SQL_HANDLE_DBC, self.dbc));
+        }
+    }
+    // The driver truncates to the buffer (NUL included); never trust out_len past it.
+    let n: usize = if (out_len > 0 && (out_len as usize) < 256) { // ffi: range checked for C ABI / wire boundary
+        out_len as usize // ffi: range checked for C ABI / wire boundary
+    } else if (out_len >= 256) {
+        255
+    } else {
+        0
+    };
+    return ok(String.from_utf8_lossy((&buf)[0..n]));
+}
+
+/// Connects like `OdbcConn.connect` and picks the dialect from the server's `SQL_DBMS_NAME`.
+/// @fails SqlError on connect failure, or `unsupported_dialect_feature` when the product is unknown
+/// (use `OdbcConn.connect` with an explicit dialect then).
+pub fn OdbcConn.connect_auto<ref S: Text>(conn_str: S): OdbcConn fails SqlError {
+    var c = try OdbcConn.connect(move conn_str, Dialect.sqlite);
+    let name = try c.dbms_name();
+    if let d = dialect_from_dbms_name(name.view()) {
+        c.dialect_val = d;
+        return ok(move c);
+    }
+    var detail = String.from("unknown ODBC DBMS: ");
+    detail.push_str(name.view());
+    return err(SqlError.with_detail(.unsupported_dialect_feature, 0, detail.view()));
 }
 
 struct OdbcBindSlot {

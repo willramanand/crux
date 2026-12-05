@@ -1,0 +1,280 @@
+module t::sql_dialect_golden;
+
+// Prints the SQL text + bound parameters of every std::sql::table builder for every dialect.
+// tests/test_compiler.py (test_std_sql_dialect_golden) diffs stdout against expected.txt.
+
+import std::fmt;
+import std::io;
+import std::sql;
+import std::sql::table;
+import std::string::String;
+import std::string::StringView;
+
+@sql::Table { name: "players" }
+struct Player {
+    @sql::PrimaryKey
+    @sql::AutoIncrement
+    pub id: i64;
+    pub world_id: i64;
+    @sql::Column { name: "display name" }
+    pub name: String;
+    @sql::Column { name: "a]b`c\"d" }
+    pub odd: i32;
+    pub bio: String?;
+}
+
+fn dname(d: sql::Dialect): StringView {
+    return match d {
+        .sqlite => "sqlite",
+        .mssql => "mssql",
+        .postgres => "postgres",
+        .mysql => "mysql",
+    };
+}
+
+fn param_text(p: &sql::SqlParam): String {
+    var out = String.new();
+    match p {
+        .null_val => { out.push_str("null"); },
+        .bool_val { v } => { out.push_str(if (*v) { "true" } else { "false" }); },
+        .i64_val { v } => {
+            let n = *v;
+            var storage: u8[32] = [0; 32];
+            var buf = fmt::Buffer.over(&mut storage);
+            discard buf.try_write($"{n}");
+            out.push_str(String.from_utf8_lossy(buf.as_bytes()).view());
+        },
+        .f64_val { v: _ } => { out.push_str("f64"); },
+        .text_val { v } => {
+            out.push_str("'");
+            out.push_str(v.view());
+            out.push_str("'");
+        },
+        .bytes_val { v: _ } => { out.push_str("bytes"); },
+    }
+    return move out;
+}
+
+fn emit(label: StringView, d: sql::Dialect, s: &sql::SqlStatement) fails io::Error {
+    var params = String.new();
+    for (var i: usize = 0; i < s.params.len(); i += 1) {
+        if (i > 0) {
+            params.push_str(", ");
+        }
+        params.push_str(param_text(&s.params[i]).view());
+    }
+    let dn = dname(d);
+    let sv = s.sql.view();
+    let pv = params.view();
+    return io::println($"{label} {dn}: {sv} | [{pv}]");
+}
+
+fn emit_err(label: StringView, d: sql::Dialect, e: &sql::SqlError) fails io::Error {
+    let dn = dname(d);
+    let sv = e.description();
+    return io::println($"{label} {dn}: ERR {sv}");
+}
+
+fn run_dialect(d: sql::Dialect): i32 fails sql::SqlError {
+    // select: no clauses
+    {
+        let q = try table::select<Player>();
+        match q.to_sql(d) {
+            ok(s) => { discard emit("select.plain", d, &s); },
+            err(e) => { discard emit_err("select.plain", d, &e); },
+        }
+    }
+    // select: every predicate, field names and renamed columns
+    {
+        var q = try table::select<Player>();
+        try q.where_eq("world_id", sql::SqlParam.of_i64(7));
+        try q.where_ne("name", sql::SqlParam.of_text("x"));
+        try q.where_lt("odd", sql::SqlParam.of_i64(1));
+        try q.where_lte("a]b`c\"d", sql::SqlParam.of_i64(2));
+        try q.where_gt("id", sql::SqlParam.of_i64(3));
+        try q.where_gte("id", sql::SqlParam.of_i64(4));
+        try q.where_is_null("bio");
+        try q.where_not_null("display name");
+        match q.to_sql(d) {
+            ok(s) => { discard emit("select.preds", d, &s); },
+            err(e) => { discard emit_err("select.preds", d, &e); },
+        }
+    }
+    // select: order by
+    {
+        var q = try table::select<Player>();
+        try q.order_by("name", .asc);
+        try q.order_by("id", .desc);
+        match q.to_sql(d) {
+            ok(s) => { discard emit("select.order", d, &s); },
+            err(e) => { discard emit_err("select.order", d, &e); },
+        }
+    }
+    // select: limit only
+    {
+        var q = try table::select<Player>();
+        q.limit(10);
+        match q.to_sql(d) {
+            ok(s) => { discard emit("select.limit", d, &s); },
+            err(e) => { discard emit_err("select.limit", d, &e); },
+        }
+    }
+    // select: offset only, no order
+    {
+        var q = try table::select<Player>();
+        q.offset(20);
+        match q.to_sql(d) {
+            ok(s) => { discard emit("select.offset", d, &s); },
+            err(e) => { discard emit_err("select.offset", d, &e); },
+        }
+    }
+    // select: offset only, ordered
+    {
+        var q = try table::select<Player>();
+        try q.order_by("id", .asc);
+        q.offset(20);
+        match q.to_sql(d) {
+            ok(s) => { discard emit("select.order_offset", d, &s); },
+            err(e) => { discard emit_err("select.order_offset", d, &e); },
+        }
+    }
+    // select: limit, ordered
+    {
+        var q = try table::select<Player>();
+        try q.order_by("id", .asc);
+        q.limit(10);
+        match q.to_sql(d) {
+            ok(s) => { discard emit("select.order_limit", d, &s); },
+            err(e) => { discard emit_err("select.order_limit", d, &e); },
+        }
+    }
+    // select: limit + offset, filtered + ordered
+    {
+        var q = try table::select<Player>();
+        try q.where_eq("world_id", sql::SqlParam.of_i64(7));
+        try q.order_by("id", .asc);
+        q.limit(10);
+        q.offset(20);
+        match q.to_sql(d) {
+            ok(s) => { discard emit("select.page", d, &s); },
+            err(e) => { discard emit_err("select.page", d, &e); },
+        }
+    }
+    // select: limit above i64::MAX
+    {
+        var q = try table::select<Player>();
+        try q.order_by("id", .asc);
+        q.limit(9223372036854775808);
+        match q.to_sql(d) {
+            ok(s) => { discard emit("select.limit_overflow", d, &s); },
+            err(e) => { discard emit_err("select.limit_overflow", d, &e); },
+        }
+    }
+    // select: offset above i64::MAX
+    {
+        var q = try table::select<Player>();
+        try q.order_by("id", .asc);
+        q.offset(9223372036854775808);
+        match q.to_sql(d) {
+            ok(s) => { discard emit("select.offset_overflow", d, &s); },
+            err(e) => { discard emit_err("select.offset_overflow", d, &e); },
+        }
+    }
+    // update: filtered
+    {
+        var q = try table::update<Player>();
+        try q.set("name", sql::SqlParam.of_text("Aria"));
+        try q.set("bio", sql::SqlParam.null_param());
+        try q.where_eq("id", sql::SqlParam.of_i64(1));
+        try q.where_is_null("bio");
+        match q.to_sql(d, false) {
+            ok(s) => { discard emit("update.where", d, &s); },
+            err(e) => { discard emit_err("update.where", d, &e); },
+        }
+    }
+    // update: unfiltered refused, then allowed
+    {
+        var q = try table::update<Player>();
+        try q.set("odd", sql::SqlParam.of_i64(0));
+        match q.to_sql(d, false) {
+            ok(s) => { discard emit("update.unfiltered", d, &s); },
+            err(e) => { discard emit_err("update.unfiltered", d, &e); },
+        }
+        match q.to_sql(d, true) {
+            ok(s) => { discard emit("update.all", d, &s); },
+            err(e) => { discard emit_err("update.all", d, &e); },
+        }
+    }
+    // update: no assignments
+    {
+        var q = try table::update<Player>();
+        try q.where_eq("id", sql::SqlParam.of_i64(1));
+        match q.to_sql(d, false) {
+            ok(s) => { discard emit("update.no_set", d, &s); },
+            err(e) => { discard emit_err("update.no_set", d, &e); },
+        }
+    }
+    // delete: filtered, unfiltered refused, allowed
+    {
+        var q = try table::delete_from<Player>();
+        try q.where_lt("world_id", sql::SqlParam.of_i64(3));
+        try q.where_not_null("bio");
+        match q.to_sql(d, false) {
+            ok(s) => { discard emit("delete.where", d, &s); },
+            err(e) => { discard emit_err("delete.where", d, &e); },
+        }
+        let all = try table::delete_from<Player>();
+        match all.to_sql(d, false) {
+            ok(s) => { discard emit("delete.unfiltered", d, &s); },
+            err(e) => { discard emit_err("delete.unfiltered", d, &e); },
+        }
+        match all.to_sql(d, true) {
+            ok(s) => { discard emit("delete.all", d, &s); },
+            err(e) => { discard emit_err("delete.all", d, &e); },
+        }
+    }
+    // insert: all columns, then skipping @AutoIncrement
+    {
+        let p = Player {
+            id: 5,
+            world_id: 7,
+            name: String.from("Bram"),
+            odd: -1,
+            bio: null,
+        };
+        match table::insert_sql<Player>(d, &p, false) {
+            ok(s) => { discard emit("insert.all", d, &s); },
+            err(e) => { discard emit_err("insert.all", d, &e); },
+        }
+        match table::insert_sql<Player>(d, &p, true) {
+            ok(s) => { discard emit("insert.auto", d, &s); },
+            err(e) => { discard emit_err("insert.auto", d, &e); },
+        }
+    }
+    return ok(0);
+}
+
+fn emit_dbms(name: StringView) {
+    let dn = if let d = sql::dialect_from_dbms_name(name) { dname(d) } else { "null" };
+    discard io::println($"dbms '{name}': {dn}");
+}
+
+fn main(): i32 {
+    let ds: sql::Dialect[4] = [.sqlite, .postgres, .mysql, .mssql];
+    for (var i: usize = 0; i < 4; i += 1) {
+        match run_dialect(ds[i]) {
+            ok(_) => {},
+            err(_) => { return 1; },
+        }
+    }
+    // SQL_DBMS_NAME values reported by common ODBC drivers.
+    emit_dbms("Microsoft SQL Server");
+    emit_dbms("PostgreSQL");
+    emit_dbms("MySQL");
+    emit_dbms("MariaDB");
+    emit_dbms("SQLite");
+    emit_dbms("sql server express");
+    emit_dbms("Oracle");
+    emit_dbms("");
+    return 0;
+}

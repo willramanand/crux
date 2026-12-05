@@ -81,6 +81,13 @@ pub fn Connection.connect_odbc<ref S: Text>(conn_str: S, dialect: Dialect): Conn
     return ok(Connection { backend: Backend.odbc { conn: move c } });
 }
 
+/// Connects like `connect_odbc` and detects the dialect from the server's `SQL_DBMS_NAME`.
+/// @fails SqlError on connection failure, or `unsupported_dialect_feature` for an unknown DBMS.
+pub fn Connection.connect_odbc_auto<ref S: Text>(conn_str: S): Connection fails SqlError {
+    let c = try OdbcConn.connect_auto(move conn_str);
+    return ok(Connection { backend: Backend.odbc { conn: move c } });
+}
+
 /// Returns the active SQL dialect (`sqlite`, `mssql`, `postgres`, or `mysql`).
 pub fn Connection.dialect(self: &Self): Dialect {
     match &self.backend {

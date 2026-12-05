@@ -49965,6 +49965,14 @@ fn main(): i32 {
             "    let empty: sql::SqlParam[0] = [];\n"
             "    var admin = try sql::Connection.connect_odbc(cs, .mssql);\n"
             "    var a = try sql::Connection.connect_odbc(cs, .mssql);\n"
+            "    // Dialect auto-detect (SQL_DBMS_NAME) for single connections and pools.\n"
+            "    {\n"
+            "        var auto_c = try sql::Connection.connect_odbc_auto(cs);\n"
+            "        if (auto_c.dialect() != .mssql) { return ok(20); }\n"
+            "        let auto_pool = try sql::Pool.odbc_auto(cs, sql::PoolConfig.default());\n"
+            "        var apc = try auto_pool.acquire();\n"
+            "        if (apc.dialect() != .mssql) { return ok(21); }\n"
+            "    }\n"
             "    // Global temp table: a #local one created through sp_executesql dies with that batch.\n"
             "    discard try a.exec(\"IF OBJECT_ID('tempdb..##crux_r1_t') IS NOT NULL DROP TABLE ##crux_r1_t\", &empty);\n"
             "    discard try a.exec(\"CREATE TABLE ##crux_r1_t (v BIGINT NOT NULL)\", &empty);\n"
@@ -50038,6 +50046,22 @@ fn main(): i32 {
             self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
             self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
+    def test_std_sql_dialect_golden(self):
+        # R3 (sql-design-review M1, m11): SQL text + binds of every std::sql::table builder for every
+        # dialect, plus SQL_DBMS_NAME -> Dialect mapping, diffed against a checked-in golden file.
+        # Intentional SQL changes: rerun the fixture and update expected.txt in the same commit.
+        EXE = ".exe" if os.name == "nt" else ""
+        fixture_dir = ROOT / "tests/fixtures/sql_dialect"
+        expected = (fixture_dir / "expected.txt").read_text(encoding="utf-8").replace("\r\n", "\n")
+        fixture = self.fixture((fixture_dir / "main.cx").read_text(encoding="utf-8"))
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_dialect_golden_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.stderr))
+            self.assertEqual(run.stdout.replace("\r\n", "\n"), expected, fe)
 
     def test_std_net_tcp(self):
         EXE = ".exe" if os.name == "nt" else ""

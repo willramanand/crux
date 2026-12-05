@@ -282,6 +282,9 @@ pub fn SelectQuery.offset(self: &mut Self, n: u64) {
 }
 
 /// Renders the parameterized SQL statement for `dialect` without executing any query.
+/// Pagination: SQLite/PostgreSQL/MySQL `LIMIT ? OFFSET ?`; an offset without a limit renders as
+/// `LIMIT -1 OFFSET ?` (SQLite), `OFFSET ?` (PostgreSQL) or `LIMIT 18446744073709551615 OFFSET ?`
+/// (MySQL); SQL Server uses `TOP n` or `ORDER BY ... OFFSET ? ROWS [FETCH NEXT ? ROWS ONLY]`.
 /// @fails SqlError with `unsupported_dialect_feature` for invalid SQL Server pagination (`OFFSET` without `ORDER BY`, or values > `i64::MAX`).
 pub fn SelectQuery.to_sql(self: &Self, dialect: Dialect): SqlStatement fails SqlError {
     var sql = String.from("SELECT ");
@@ -375,7 +378,18 @@ pub fn SelectQuery.to_sql(self: &Self, dialect: Dialect): SqlStatement fails Sql
                 return err(SqlError.of(.unsupported_dialect_feature));
             }
             if (self.limit_val == null) {
-                sql.push_str(" LIMIT -1");
+                // OFFSET without LIMIT: SQLite and MySQL require a LIMIT before OFFSET and spell
+                // "no limit" differently; PostgreSQL accepts a bare OFFSET and rejects a negative LIMIT.
+                match dialect {
+                    .sqlite => {
+                        sql.push_str(" LIMIT -1");
+                    },
+                    .mysql => {
+                        sql.push_str(" LIMIT 18446744073709551615");
+                    },
+                    .postgres => {},
+                    .mssql => {},
+                }
             }
             sql.push_str(" OFFSET ?");
             binds.push(SqlParam.of_i64(off as i64)); // ffi: range checked for C ABI / wire boundary

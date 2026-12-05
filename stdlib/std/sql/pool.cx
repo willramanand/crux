@@ -48,7 +48,8 @@ pub fn PoolConfig.default(): PoolConfig {
 enum PoolBackend {
     sqlite_file { path: String },
     sqlite_memory,
-    odbc { conn_str: String, dialect: Dialect },
+    /// `dialect == null`: detect per connection from `SQL_DBMS_NAME`.
+    odbc { conn_str: String, dialect: Dialect? },
 }
 
 struct PoolState {
@@ -131,7 +132,10 @@ fn open_pool_conn(backend: &PoolBackend, cfg: &PoolConfig): Connection fails Sql
             return ok(move c);
         },
         .odbc { conn_str, dialect } => {
-            return Connection.connect_odbc(conn_str.view(), *dialect);
+            if let d = *dialect {
+                return Connection.connect_odbc(conn_str.view(), d);
+            }
+            return Connection.connect_odbc_auto(conn_str.view());
         },
     }
 }
@@ -175,7 +179,17 @@ pub fn Pool.sqlite_memory(cfg: PoolConfig): Pool fails SqlError {
 /// @fails SqlError if the ODBC driver is unavailable or initial connection fails.
 pub fn Pool.odbc(conn_str: StringView, dialect: Dialect, cfg: PoolConfig): Pool fails SqlError {
     let max_conns: usize = if (cfg.max_size == 0) { 1 as usize } else { cfg.max_size };
-    let backend = PoolBackend.odbc { conn_str: String.from(conn_str), dialect: dialect };
+    let d: Dialect? = dialect;
+    let backend = PoolBackend.odbc { conn_str: String.from(conn_str), dialect: d };
+    return build_pool(move backend, cfg, max_conns);
+}
+
+/// Opens an ODBC connection pool for `conn_str` whose dialect is detected from the server's
+/// `SQL_DBMS_NAME` (see `Connection.connect_odbc_auto`).
+/// @fails SqlError if the driver is unavailable, connecting fails, or the DBMS is not recognized.
+pub fn Pool.odbc_auto(conn_str: StringView, cfg: PoolConfig): Pool fails SqlError {
+    let max_conns: usize = if (cfg.max_size == 0) { 1 as usize } else { cfg.max_size };
+    let backend = PoolBackend.odbc { conn_str: String.from(conn_str), dialect: null };
     return build_pool(move backend, cfg, max_conns);
 }
 
