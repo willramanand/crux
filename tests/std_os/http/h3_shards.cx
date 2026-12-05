@@ -2,7 +2,7 @@
 // Checks: a slow handler does not stall another request on the same connection (so the same
 // shard: the monitor hands the shard to a spare runner); `max_connections` is one budget across
 // all shards (the third of three connections is refused, wherever it lands); shutdown still
-// drains. Exit = bitmask.
+// drains, and the endpoint was really split (64 also covers the pooled fallback). Exit = bitmask.
 module test_h3_shards;
 
 import std::http;
@@ -72,10 +72,17 @@ fn main(): i32 {
     let stok = shutdown.clone();
     let h_srv = thread::start(fn [move sa, move ep, move stok](): bool {
         var srv_ep = move ep;
-        return match h3::serve_endpoint_with_drain(&sa, &mut srv_ep, &stok, Duration.from_secs(5)) {
+        let drained = match h3::serve_endpoint_with_drain(&sa, &mut srv_ep, &stok, Duration.from_secs(5)) {
             ok(d) => d,
             err(_) => false,
         };
+        // The shard path ran (not the pooled fallback): the endpoint stays split, so it refuses
+        // a second split.
+        let was_split = match srv_ep.split(2, 4) {
+            ok(_) => false,
+            err(_) => true,
+        };
+        return drained && was_split;
     });
     let srv = addr::SocketAddr.v4(127, 0, 0, 1, port);
     var bad: i32 = 0;
