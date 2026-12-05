@@ -1358,8 +1358,11 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
                 }
                 // Before GOAWAY only: idle cut. A shutdown seen now sends GOAWAY at the loop top
                 // instead. A connection waiting on the app's own producer is not idle; one
-                // stalled on peer flow control is.
-                if (!goaway_sent && !is_shutdown() && !has_deferred_body(&*state)
+                // stalled on peer flow control is. Nor is one with output still pending: the probe
+                // may report a partial TLS record (or a non-data record such as KeyUpdate) as
+                // input, so the read waits a slice for nothing; write timeouts bound a peer that
+                // stops reading.
+                if (!goaway_sent && !is_shutdown() && !more_out && !has_deferred_body(&*state)
                     && last_activity.elapsed() >= limits.read_timeout) {
                     break;
                 }

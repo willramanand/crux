@@ -55109,6 +55109,10 @@ fn main(): i32 {
         """h1 over TLS (thread-pool read_head path): a trickled head gets 408 + close after header_timeout."""
         self.run_std_os_http_program("tls_slowloris.cx")
 
+    def test_http_tls_input_ready_probe(self):
+        """TlsStream.has_buffered_input: true for the rest of a partly read record, false once drained (h2 bulk-send probe)."""
+        self.run_std_os_http_program("tls_input_ready.cx")
+
     def test_http_h1_shards(self):
         """h1 shards: slow handler handoff, pipelining, buffered + chunked bodies, idle timeout (http-perf S5)."""
         self.run_std_os_http_program("h1_shards.cx")

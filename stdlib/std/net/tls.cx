@@ -1812,7 +1812,9 @@ fn TlsStream.do_handshake(self: &mut TlsStream<S>, is_client: bool, expect_alpn:
 
 /// Returns whether input is already buffered inside the TLS layer (decrypted plaintext or
 /// received ciphertext not yet decrypted), so a `read` can progress without new transport bytes.
-/// Pair it with the transport's own readiness (e.g. `TcpStream.read_ready`).
+/// Pair it with the transport's own readiness (e.g. `TcpStream.read_ready`). A `true` is a hint,
+/// not a promise: a partial record or a record with no application data (e.g. KeyUpdate) also
+/// counts, and the `read` then waits for more transport bytes up to its own timeout.
 pub fn TlsStream.has_buffered_input(self: &Self): bool {
     var n: c_int = 0;
     var raw: c_size = 0 as c_size;

@@ -1580,6 +1580,10 @@ pub fn App.serve_conn<ref S: io::Read + io::Write>(
 }
 
 /// Serves multiplexed HTTP/2 (`h2`) requests over `stream` with cooperative `GOAWAY` shutdown.
+///
+/// A generic `S` has no readiness probe, so during a bulk send peer frames (RST_STREAM,
+/// WINDOW_UPDATE) are read only once the send stalls; the built-in TCP / TLS servers probe the
+/// socket and read them between bounded flushes.
 pub fn App.serve_h2_conn_with_shutdown<S: io::Read + io::Write>(
     self: &Self,
     stream: &mut S,
