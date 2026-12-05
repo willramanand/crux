@@ -76,7 +76,8 @@ struct H2ReadyRequest {
     is_head: bool;
     err_status: u16;
     err_detail: String;
-    req: Request;
+    // Null for streams answered with `err_status` (no handler runs).
+    req: Request?;
 }
 
 struct H2OutboundBody {
@@ -99,30 +100,6 @@ struct H2ConnState {
     outbound_bodies: ArrayList<own H2OutboundBody>;
     // Batches left to fan out across std::jobs before inline dispatch is tried again.
     fanout_left: u32;
-}
-
-fn placeholder_request(): Request {
-    let fallback_uri = match Uri.parse("/") {
-        ok(u) => move u,
-        err(_) => Uri { // fallback: error mapped to sentinel return status
-            raw: String.from("/"),
-            path: String.from("/"),
-            raw_query: null,
-            query: ArrayList<QueryParam>.new(),
-        },
-    };
-    return Request {
-        method: .get,
-        raw_method: String.from("GET"),
-        uri: move fallback_uri,
-        version_major: 2,
-        version_minor: 0,
-        headers: Headers.new(),
-        path_params: ArrayList<QueryParam>.new(),
-        remote_addr: String.new(),
-        body_buf: ArrayList<u8>.new(),
-        body_loaded: true,
-    };
 }
 
 unsafe fn string_from_c_slice(ptr: (const u8*)?, len: usize): String? {
@@ -240,7 +217,7 @@ fn finalize_stream(state: &mut H2ConnState, idx: usize) {
                 is_head: false,
                 err_status: st.err_status,
                 err_detail: move st.err_detail,
-                req: placeholder_request(),
+                req: null,
             }
         );
         return;
@@ -252,7 +229,7 @@ fn finalize_stream(state: &mut H2ConnState, idx: usize) {
                 is_head: false,
                 err_status: 400,
                 err_detail: String.from("Missing required HTTP/2 pseudo-header"),
-                req: placeholder_request(),
+                req: null,
             }
         );
         return;
@@ -266,7 +243,7 @@ fn finalize_stream(state: &mut H2ConnState, idx: usize) {
                     is_head: false,
                     err_status: 400,
                     err_detail: String.from(e.description()),
-                    req: placeholder_request(),
+                    req: null,
                 }
             );
             return;
@@ -1023,8 +1000,9 @@ fn dispatch_h2_batch_seq<F: Fn(Request): Response>(
         if (item.err_status != 0) {
             resp = error_response_for_h2(item.err_status, item.err_detail.view());
         } else {
-            let req = memory::replace(&mut item.req, placeholder_request());
-            resp = (*dispatch)(move req);
+            if let req = memory::replace(&mut item.req, null) {
+                resp = (*dispatch)(move req);
+            }
         }
         submit_h2_response(session, &mut *state, sid, move resp, is_h);
         qi += 1;
@@ -1063,8 +1041,9 @@ fn dispatch_h2_batch_shared<F: Fn(Request): Response + Share + Transfer>(
             if (item.err_status != 0) {
                 resp = error_response_for_h2(item.err_status, item.err_detail.view());
             } else {
-                let req = memory::replace(&mut item.req, placeholder_request());
-                resp = (*dispatch)(move req);
+                if let req = memory::replace(&mut item.req, null) {
+                    resp = (*dispatch)(move req);
+                }
             }
             submit_h2_response(session, &mut *state, sid, move resp, is_h);
             start += 1;
@@ -1095,7 +1074,7 @@ fn dispatch_h2_batch_shared<F: Fn(Request): Response + Share + Transfer>(
             )
         );
         if (item.err_status == 0) {
-            reqs.push(memory::replace(&mut item.req, placeholder_request()));
+            reqs.push(memory::replace(&mut item.req, null));
         } else {
             reqs.push(null);
         }
