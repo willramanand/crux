@@ -1545,7 +1545,8 @@ fn describe_result_cols(
         }
         var mrc: c_short = SQL_SUCCESS;
         unsafe {
-            mrc = (api.more_results)(handle);
+            // Registered for SqlCancel: SQLMoreResults runs the batch's later statements.
+            mrc = odbc_call(api, handle, api.more_results);
         }
         if (mrc == SQL_NO_DATA) {
             col_count = 0;

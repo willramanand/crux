@@ -884,6 +884,38 @@ fn case_timeout_cancel(ctx: &Ctx): i32 fails sql::SqlError {
     } else { return ok(7); }
     if (t1.elapsed().as_millis() > 10000) { return ok(8); }
     if ((try c.scalar<i64>("SELECT 3", &empty)) != 3) { return ok(9); }
+    if (ctx.dialect == .mssql) {
+        // A cancel reaches a later statement of a batch (run by SQLMoreResults). RAISERROR ...
+        // WITH NOWAIT flushes the server's output, so SQLExecDirect returns before the WAITFOR.
+        let done2 = AtomicShared<Atomic<u32>>.new(Atomic<u32>.new(0));
+        let h2 = c.cancel_handle();
+        let d3 = done2.clone();
+        let th2 = thread::start(
+            fn [move h2, move d3](): i32 {
+                return cancel_until(move h2, move d3);
+            }
+        );
+        let t2 = time::Instant.now();
+        let r2 = c.query_rows(
+            "SELECT 1 AS a INTO #crux_conf_mr; RAISERROR('crux', 0, 1) WITH NOWAIT; WAITFOR DELAY '00:00:20'; SELECT 2 AS b",
+            &empty
+        );
+        done2.get().store(1);
+        discard (move th2).join();
+        if let e = err_of(move r2) {
+            if (e.cause != .cancelled) {
+                return ok(fail_with(10, &e));
+            }
+        } else {
+            return ok(11);
+        }
+        if (t2.elapsed().as_millis() > 10000) {
+            return ok(12);
+        }
+        if ((try c.scalar<i64>("SELECT 4", &empty)) != 4) {
+            return ok(13);
+        }
+    }
     if (ctx.is_sqlite()) {
         let r = try sqlite_deadline_checks(&mut c);
         if (r != 0) {
