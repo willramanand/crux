@@ -27,6 +27,7 @@ import ctest_shard
 from ctest_shard import load_tests  # noqa: F401  (CRUX_TEST_SHARD=i/n: ctest shards, T2 D-T2.2)
 from host_timing import SCALE  # hang guards x shared-host load (D337)
 from schema_check import validate
+import sql_backends
 from legacy_syntax import canonical_source
 from work_dir import work_dir
 
@@ -90,37 +91,11 @@ def function_body(ir, function):
     return body[:body.index("\n}\n")]
 
 
-_LOCALDB_CONN_STR = []
-
-
 def localdb_odbc_conn_str():
     """ODBC connection string for the local SQL Server LocalDB default instance, or None when this host
     lacks Windows, LocalDB, or a registered "ODBC Driver 18/17 for SQL Server" (std::sql live tests skip).
-    Starts the instance once (no install)."""
-    if _LOCALDB_CONN_STR:
-        return _LOCALDB_CONN_STR[0]
-    found = None
-    if os.name == "nt" and shutil.which("sqllocaldb"):
-        import winreg
-        driver = None
-        for name in ("ODBC Driver 18 for SQL Server", "ODBC Driver 17 for SQL Server"):
-            try:
-                winreg.CloseKey(winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\ODBC\ODBCINST.INI\{name}"))
-                driver = name
-                break
-            except OSError:
-                continue
-        if driver:
-            try:
-                started = subprocess.run(["sqllocaldb", "start", "MSSQLLocalDB"], capture_output=True, text=True,
-                                         timeout=120, check=False)
-                if started.returncode == 0:
-                    found = (f"Driver={{{driver}}};Server=(localdb)\\MSSQLLocalDB;Trusted_Connection=yes;"
-                             "TrustServerCertificate=yes;")
-            except (OSError, subprocess.TimeoutExpired):
-                found = None
-    _LOCALDB_CONN_STR.append(found)
-    return found
+    Starts the instance once (no install). See tests/sql_backends.py for the container backends."""
+    return sql_backends.localdb_conn_str()
 
 
 def children_cpu_seconds():
