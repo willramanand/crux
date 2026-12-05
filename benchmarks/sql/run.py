@@ -372,6 +372,14 @@ def main() -> int:
         help="extra Crux build to A/B against `crux` (e.g. crux_b=C:/b/cruxc.exe); add NAME to --impls "
         "or it is appended; runs interleaved with the others, paired ratios in the report",
     )
+    ap.add_argument(
+        "--crux-exe",
+        action="append",
+        default=[],
+        metavar="NAME=EXE",
+        help="prebuilt Crux bench exe for `crux` or a crux_<name> variant (no build; keeps a "
+        "step's binary for later A/B when its cruxc reads a live stdlib tree)",
+    )
     ap.add_argument("--scratch", type=Path, default=None, help="work dir for builds + DB file (local disk)")
     ap.add_argument("--host", default=platform.system().lower())
     ap.add_argument("--out", type=Path, default=None)
@@ -391,7 +399,15 @@ def main() -> int:
         if not name.startswith("crux_") or not path:
             ap.error(f"--crux-variant wants crux_<name>=<cruxc path>, got {spec!r}")
         variants[name] = Path(path)
-    impls = [i for i in a.impls.split(",") if i in IMPLS or i in variants]
+    prebuilt: dict[str, Path] = {}
+    for spec in a.crux_exe:
+        name, _, path = spec.partition("=")
+        if not (name == "crux" or name.startswith("crux_")) or not path or not Path(path).is_file():
+            ap.error(f"--crux-exe wants crux or crux_<name>=<existing exe>, got {spec!r}")
+        prebuilt[name] = Path(path)
+        if name != "crux":
+            variants.setdefault(name, Path(path))
+    impls =[i for i in a.impls.split(",") if i in IMPLS or i in variants]
     impls += [v for v in variants if v not in impls]
     workloads = [w for w in a.workloads.split(",") if w in WORKLOADS]
     load = windows_cpu_load()
@@ -417,6 +433,14 @@ def main() -> int:
         }
         for v, path in variants.items():
             builders[v] = lambda v=v, path=path: build_crux(path, scratch, a.build_timeout, v)
+        for v, exe in prebuilt.items():
+            builders[v] = lambda exe=exe: {
+                "exe": str(exe),
+                "clean_build_s": 0.0,
+                "incr_build_s": 0.0,
+                "toolchain": "prebuilt",
+                "cruxc": "prebuilt " + str(exe),
+            }
         for i in impls:
             print(f"build {i} ...", file=sys.stderr)
             try:
