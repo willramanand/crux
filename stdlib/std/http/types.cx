@@ -800,9 +800,12 @@ pub struct ServerLimits {
     pub max_requests_per_conn: usize;
     /// Maximum simultaneous connections accepted by concurrent `App.serve*` loops (default 256; 0 = unlimited).
     pub max_connections: usize;
+    /// Event-loop threads serving plain HTTP/1.1 (default 0 = one per logical CPU). Set it to
+    /// the CPUs the process may use when its affinity is narrower than the machine.
+    pub workers: usize;
 }
 
-/// Default hardened `ServerLimits` (`16 KiB` headers, `100` header fields, `1 MiB` body, `15s` read / `10s` header timeout, `100` keep-alive requests, `256` max concurrent connections).
+/// Default hardened `ServerLimits` (`16 KiB` headers, `100` header fields, `1 MiB` body, `15s` read / `10s` header timeout, `100` keep-alive requests, `256` max concurrent connections, one h1 worker per CPU).
 pub fn ServerLimits.default(): Self {
     return ServerLimits {
         max_header_bytes: 16384,
@@ -812,5 +815,6 @@ pub fn ServerLimits.default(): Self {
         header_timeout: Duration.from_secs(10),
         max_requests_per_conn: 100,
         max_connections: 256,
+        workers: 0,
     };
 }

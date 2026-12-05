@@ -389,6 +389,7 @@ fn check_shutdown_ends_pending_stream(): bool {
         max_body_bytes: base.max_body_bytes,
         read_timeout: Duration.from_millis(500),
         header_timeout: base.header_timeout,
+        workers: base.workers,
         max_requests_per_conn: base.max_requests_per_conn,
         max_connections: base.max_connections,
     };
@@ -438,6 +439,7 @@ fn fast_limits(): http::ServerLimits {
         max_body_bytes: base.max_body_bytes,
         read_timeout: Duration.from_millis(500),
         header_timeout: base.header_timeout,
+        workers: base.workers,
         max_requests_per_conn: base.max_requests_per_conn,
         max_connections: base.max_connections,
     };

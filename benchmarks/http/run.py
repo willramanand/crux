@@ -363,7 +363,7 @@ def run_cell(args, bins, impl: str, proto: str, ep: str, cert_dir: Path, log_dir
     spec = ENDPOINTS[ep]
     env = dict(os.environ)
     cmd = [str(bins[impl]), proto, str(cert_dir / "cert.pem"), str(cert_dir / "key.pem")]
-    if base_impl(impl) == "rust":
+    if base_impl(impl) in ("rust", "crux"):
         cmd.append(str(args.server_threads))
     if base_impl(impl) == "go":
         env["GOMAXPROCS"] = str(args.server_threads)

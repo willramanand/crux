@@ -1,0 +1,258 @@
+// h1 shard core (http-perf S5): plain h1 runs on per-CPU event loops with inline handlers.
+// Checks: a slow handler does not stall another connection on the same shard (handoff);
+// 16 pipelined requests in one write get 16 responses; a Content-Length body split across
+// writes and a chunked body are both echoed; an idle keep-alive connection is closed after
+// read_timeout; 40 pipelined 16 KiB responses all arrive. Exit = bitmask.
+module test_h1_shards;
+
+import std::collection::ArrayList;
+import std::http;
+import std::io;
+import std::net::addr as addr;
+import std::net::tcp;
+import std::string::String;
+import std::string::StringView;
+import std::sync;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+fn count_of(hay: &ArrayList<u8>, needle: StringView): usize {
+    let n = needle.bytes();
+    var c: usize = 0;
+    var i: usize = 0;
+    while (i + n.len() <= hay.len()) {
+        var hit = true;
+        var j: usize = 0;
+        while (j < n.len()) {
+            if (hay[i + j] != n[j]) {
+                hit = false;
+                break;
+            }
+            j += 1;
+        }
+        if (hit) {
+            c += 1;
+            i += n.len();
+        } else {
+            i += 1;
+        }
+    }
+    return c;
+}
+
+// Reads until `want` occurrences of `needle` arrived, EOF, error or `limit_ms`.
+fn read_until(s: &mut tcp::TcpStream, needle: StringView, want: usize, limit_ms: u64): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    var buf: u8[4096] = [0; 4096];
+    let t0 = Instant.now();
+    discard s.set_read_timeout(Duration.from_millis(100));
+    while (t0.elapsed().as_millis() < limit_ms && count_of(&out, needle) < want) {
+        match s.read((&mut buf)[0..4096]) {
+            ok(n) => {
+                if (n == 0) {
+                    break;
+                }
+                for (i in 0..n) {
+                    out.push(buf[i]);
+                }
+            },
+            err(e) => {
+                let wait = match e.kind {
+                    .timed_out => true,
+                    .would_block => true,
+                    _ => false,
+                };
+                if (!wait) {
+                    break;
+                }
+            },
+        }
+    }
+    return move out;
+}
+
+fn connect(port: u16): tcp::TcpStream? {
+    return match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+        ok(c) => move c,
+        err(_) => null,
+    };
+}
+
+fn send(s: &mut tcp::TcpStream, text: StringView): bool {
+    return match io::write_all(s, text.bytes()) {
+        ok() => true,
+        err(_) => false,
+    };
+}
+
+fn main(): i32 {
+    var limits = http::ServerLimits.default();
+    limits.read_timeout = Duration.from_secs(1);
+    // Two shards (ServerLimits.workers), so conns 0 and 2 share one.
+    limits.workers = 2;
+    var app = http::App.new().with_limits(limits);
+    app.get("/fast", fn (ctx: &mut http::RequestContext): http::Response {
+        discard move ctx;
+        return http::Response.text(200, "fast");
+    });
+    app.get("/slow", fn (ctx: &mut http::RequestContext): http::Response {
+        discard move ctx;
+        thread::sleep(Duration.from_millis(600));
+        return http::Response.text(200, "slow");
+    });
+    app.get("/big", fn (ctx: &mut http::RequestContext): http::Response {
+        discard move ctx;
+        var big = String.new();
+        for (i in 0..16384) {
+            discard i;
+            big.push_str("z");
+        }
+        return http::Response.text(200, big.view());
+    });
+    app.post("/echo", fn (ctx: &mut http::RequestContext): http::Response {
+        return match ctx.read_body() {
+            ok(b) => http::Response.text(200, String.from_utf8_lossy(b).view()),
+            err(_) => http::Response.text(500, "read failed"),
+        };
+    });
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => { return 100; },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return 101; },
+    };
+    let shared_app = sync::AtomicShared.new(move app);
+    let shutdown = http::ShutdownToken.new();
+    let sa = shared_app.clone();
+    let stok = shutdown.clone();
+    let h_srv = thread::start(fn [move sa, move listener, move stok](): bool {
+        return http::App.serve_with_drain(&sa, &listener, &stok, Duration.from_secs(3));
+    });
+    var bad: i32 = 0;
+
+    // Case 1: conns 0 and n land on the same shard (round-robin accept); /slow on 0 must not
+    // delay /fast on n.
+    let shards: usize = 2;
+    var conns = ArrayList<tcp::TcpStream>.new();
+    for (i in 0..(shards + 1)) {
+        discard i;
+        if let c = connect(port) {
+            conns.push(move c);
+        } else {
+            return 102;
+        }
+        // Let the acceptor take them in order.
+        thread::sleep(Duration.from_millis(5));
+    }
+    if (!send(&mut conns[0], "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")) {
+        bad = bad | 1;
+    }
+    thread::sleep(Duration.from_millis(50));
+    let t_fast = Instant.now();
+    if (!send(&mut conns[shards], "GET /fast HTTP/1.1\r\nHost: x\r\n\r\n")) {
+        bad = bad | 1;
+    }
+    let fast = read_until(&mut conns[shards], "fast", 1, 3000);
+    let fast_ms = t_fast.elapsed().as_millis();
+    if (count_of(&fast, "HTTP/1.1 200") != 1 || fast_ms > 300) {
+        bad = bad | 1;
+    }
+    let slow = read_until(&mut conns[0], "slow", 1, 3000);
+    if (count_of(&slow, "HTTP/1.1 200") != 1) {
+        bad = bad | 1;
+    }
+
+    // Case 2: 16 pipelined requests in one write.
+    var pipe = String.new();
+    for (i in 0..16) {
+        discard i;
+        pipe.push_str("GET /fast HTTP/1.1\r\nHost: x\r\n\r\n");
+    }
+    if (!send(&mut conns[1 % (shards + 1)], pipe.view())) {
+        bad = bad | 2;
+    }
+    let piped = read_until(&mut conns[1 % (shards + 1)], "HTTP/1.1 200", 16, 3000);
+    if (count_of(&piped, "HTTP/1.1 200") != 16) {
+        bad = bad | 2;
+    }
+
+    // Case 3: Content-Length body split across writes (buffered before dispatch).
+    var body = String.new();
+    for (i in 0..20000) {
+        discard i;
+        body.push_str("b");
+    }
+    if let c = connect(port) {
+        conns.push(move c);
+    } else {
+        return 103;
+    }
+    let c3_i = conns.len() - 1;
+    discard send(&mut conns[c3_i], "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 20000\r\n\r\n");
+    discard send(&mut conns[c3_i], body.view()[0..7000]);
+    thread::sleep(Duration.from_millis(50));
+    discard send(&mut conns[c3_i], body.view()[7000..20000]);
+    let r3 = read_until(&mut conns[c3_i], "bbbbbbbbbb", 2000, 3000);
+    if (count_of(&r3, "HTTP/1.1 200") != 1 || count_of(&r3, "bbbbbbbbbb") != 2000) {
+        bad = bad | 4;
+    }
+
+    // Case 4: chunked body (blocking path), second chunk late.
+    if let c = connect(port) {
+        conns.push(move c);
+    } else {
+        return 104;
+    }
+    let c4_i = conns.len() - 1;
+    discard send(&mut conns[c4_i], "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n");
+    thread::sleep(Duration.from_millis(50));
+    discard send(&mut conns[c4_i], "6\r\n world\r\n0\r\n\r\n");
+    let r4 = read_until(&mut conns[c4_i], "hello world", 1, 3000);
+    if (count_of(&r4, "HTTP/1.1 200") != 1 || count_of(&r4, "hello world") != 1) {
+        bad = bad | 8;
+    }
+
+    // Case 5: an idle keep-alive connection is closed after read_timeout (1 s).
+    if let c = connect(port) {
+        conns.push(move c);
+    } else {
+        return 105;
+    }
+    let c5_i = conns.len() - 1;
+    discard send(&mut conns[c5_i], "GET /fast HTTP/1.1\r\nHost: x\r\n\r\n");
+    let t5 = Instant.now();
+    let r5 = read_until(&mut conns[c5_i], "never-there", 1, 4000);
+    let ms5 = t5.elapsed().as_millis();
+    if (count_of(&r5, "HTTP/1.1 200") != 1 || ms5 < 800 || ms5 > 2500) {
+        bad = bad | 16;
+    }
+
+    // Case 6: 40 pipelined 16 KiB responses (past the 256 KiB unsent-output cap) all arrive.
+    if let c = connect(port) {
+        conns.push(move c);
+    } else {
+        return 106;
+    }
+    let c6_i = conns.len() - 1;
+    var pipe6 = String.new();
+    for (i in 0..40) {
+        discard i;
+        pipe6.push_str("GET /big HTTP/1.1\r\nHost: x\r\n\r\n");
+    }
+    discard send(&mut conns[c6_i], pipe6.view());
+    thread::sleep(Duration.from_millis(200));
+    let r6 = read_until(&mut conns[c6_i], "HTTP/1.1 200", 40, 4000);
+    if (count_of(&r6, "HTTP/1.1 200") != 40) {
+        bad = bad | 64;
+    }
+
+    discard move conns;
+    shutdown.shutdown();
+    if (!(move h_srv).join()) {
+        bad = bad | 32;
+    }
+    return bad;
+}

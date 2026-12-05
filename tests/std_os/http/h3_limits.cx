@@ -166,6 +166,7 @@ fn main(): i32 {
         max_body_bytes: 1024,
         read_timeout: base.read_timeout,
         header_timeout: base.header_timeout,
+        workers: base.workers,
         max_requests_per_conn: base.max_requests_per_conn,
         max_connections: base.max_connections,
     };

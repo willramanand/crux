@@ -656,6 +656,25 @@ Rules: instrumentation behind a debug counter struct, removed or compiled out af
   `tests/std_os/http/slowloris.cx` trickles 1 byte / 150 ms: 408 in ~1 s with the fix, old code
   still reading at 6 s (exit 1). Wheel + idle / body-rate / write deadlines move to S5 (shards
   own the timers); 10k-client slowloris flood test with them.
+- **S5 shape (deviations).** Plain h1 (`App.serve*` without TLS) runs on `ServerLimits.workers`
+  (0 = `available_parallelism()`) shards (`router.cx`, "h1 shards"): acceptor round-robins sockets into a shard inbox + waker;
+  each shard core = poller + conn table, handlers inline. S6's handoff came in with S5 (inline
+  handlers without it stall the shard on `slow50ms`): the runner parks the core in a mutex slot
+  around every connection step; a monitor thread (1 ms tick) takes a core parked > 2 ms and gives
+  it to a spare runner, the slow runner returns its conn through `done` and turns spare (Go P
+  handoff, no stack switching). Conns of a slow runner get interest 0 on the new owner until
+  back. Bodies: Content-Length bodies are buffered up to `max_body_bytes + 1` before dispatch
+  (`read_body` from memory, 413 unchanged); chunked bodies and stream / file responses use
+  blocking socket I/O inside the step (handoff covers the stall). Deadlines: a 100 ms sweep per
+  shard (idle keep-alive, head = `header_timeout`, body / write = `read_timeout`), no wheel yet:
+  O(conns / 100 ms) is cheap at 10k conns; wheel only if profiling says so. TLS h1 / h2 stay on
+  the thread pool until S11 / S12.
+- **S5 echo64k tail = oversubscription, not handoff.** First A/B: echo64k p99 47 ms vs 12.8 ms
+  base. Counters (steps, partial writes, handoffs, slow steps): 0 partial writes, 1383 handoffs,
+  0.7% of steps > 2 ms, max step 1 s. Cause: `run.py` pins the server to 4 CPUs after start, but
+  the server made one shard per logical CPU → many shard threads time-sliced on 4 cores, a
+  preempted shard holds its conns for whole quanta. Fix: `ServerLimits.workers` (bench passes
+  `--server-threads`, same as tokio workers / GOMAXPROCS) → p99 8.9 ms.
 
 ### Results (paired A/B, `run.py` median of per-repeat ratios [min-max])
 
@@ -675,3 +694,11 @@ cell); ratios are paired per repeat, so they hold better than absolute numbers.
 | S4 header deadline vs S2 | h1 plaintext | 1.01x [0.96-1.02] | 0.98x | 1.00x | neutral (inverted from base-vs-crux) |
 | | h1 pipe16 | 1.00x [0.94-1.02] | 0.93x | 1.02x | |
 | | h1 echo1k | 0.98x [0.86-1.10] | 1.06x | 1.00x | NOISY |
+| S5 shards vs S4 (3 rep, host 10-29% busy) | h1 plaintext | 1.20x [1.13-1.59] | 0.64x | 0.59x | 133k rps |
+| | h1 json | 1.26x [1.17-1.27] | 0.60x | 0.62x | |
+| | h1 echo1k | 1.23x [1.15-1.24] | 0.65x | 0.61x | |
+| | h1 echo64k | 1.21x [1.20-1.22] | 0.43x | 0.80x | p99 22.5 → 8.9 ms |
+| | h1 pipe16 | 5.85x [5.72-6.22] | 0.08x | 0.17x | 166k → 977k rps |
+| | h1 c1024 | 1.16x [1.13-1.17] | 0.85x | 0.54x | RSS 92.7 → 10.0 MiB |
+| | h1 idle1k | 1.13x [0.99-1.21] | 0.76x | 0.60x | RSS 95.4 → 9.7 MiB |
+| | h1 slow50ms | 1.00x [0.94-1.08] | 1.08x [0.91-1.18] | 0.60x | flat (within spread) |

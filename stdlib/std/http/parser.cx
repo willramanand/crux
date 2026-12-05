@@ -426,6 +426,60 @@ pub(std) fn HttpReader.has_pending_bytes(self: &Self): bool {
     return self.buf_pos < self.buf.len();
 }
 
+/// Count of unparsed buffered bytes.
+pub(std) fn HttpReader.buffered(self: &Self): usize {
+    return self.buf.len() - self.buf_pos;
+}
+
+/// True once the buffered bytes hold a whole request head (a blank line ends it). `scan_from`
+/// keeps the scan position (relative to the unparsed bytes) between calls; reset it to 0
+/// after each `read_head`.
+pub(std) fn HttpReader.head_ready(self: &Self, scan_from: &mut usize): bool {
+    let end = self.buf.len();
+    var i = self.buf_pos + *scan_from;
+    while (i < end) {
+        if (self.buf[i] == 10) {
+            // LF LF or LF CR LF ends the head.
+            if (i + 1 < end && self.buf[i + 1] == 10) {
+                return true;
+            }
+            if (i + 2 < end && self.buf[i + 1] == 13 && self.buf[i + 2] == 10) {
+                return true;
+            }
+            if (i + 2 >= end) {
+                // Too few bytes after this LF to decide: look again from here.
+                *scan_from = i - self.buf_pos;
+                return false;
+            }
+        }
+        i += 1;
+    }
+    *scan_from = end - self.buf_pos;
+    return false;
+}
+
+/// After `read_head`: the body length still to come when the request has a `Content-Length`
+/// body, null for chunked or no body.
+pub(std) fn HttpReader.fixed_body_len(self: &Self): u64? {
+    // llhttp flags: F_CHUNKED = 0x8, F_CONTENT_LENGTH = 0x20.
+    if ((self.parser.flags & 8) != 0 || (self.parser.flags & 32) == 0) {
+        return null;
+    }
+    return self.parser.content_length;
+}
+
+/// Reads once from `stream` into the buffer (a non-blocking stream surfaces `would_block`).
+pub(std) fn HttpReader.read_more<ref S: io::Read>(self: &mut Self, stream: &mut S): usize fails io::Error {
+    if (self.buf_pos > 0 && self.buf_pos >= self.buf.len()) {
+        self.buf.clear();
+        self.buf_pos = 0;
+    }
+    var tmp: u8[READ_CHUNK_BYTES] = [0; READ_CHUNK_BYTES];
+    let n = try stream.read(&mut tmp[0..READ_CHUNK_BYTES]);
+    self.buf.extend_from_slice((&tmp)[0..n]);
+    return ok(n);
+}
+
 /// Creates a fresh strict HTTP/1.1 `HttpReader` configured with `limits`.
 pub fn HttpReader.new(limits: ServerLimits): Self {
     var settings = memory::c_zeroed<llhttp::llhttp_settings_t>();
