@@ -50239,6 +50239,228 @@ fn main(): i32 {
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
             self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
 
+    def test_std_sql_error_model(self):
+        # R4 (sql-design-review M4): SQLite extended codes + portable causes, ODBC SQLSTATE
+        # classifier, retryable busy errors, column kept apart from detail.
+        EXE = ".exe" if os.name == "nt" else ""
+        db_path = RUN / "sql_errmodel.sqlite3"
+        db_str = db_path.as_posix().replace("\\", "\\\\").replace('"', '\\"')
+        code = (
+            "module t::sql_errmodel;\n"
+            "import std::sql;\n"
+            "import std::sql::error;\n"
+            "import std::string::String;\n"
+            "import std::string::StringView;\n"
+            "\n"
+            "struct Named { pub id: i64; pub name: String; }\n"
+            "struct Small { pub n: i8; }\n"
+            "\n"
+            "fn exec_err(db: &mut sql::Connection, q: StringView): sql::SqlError? {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    match db.exec(q, &empty) {\n"
+            "        ok(_) => { return null; },\n"
+            "        err(e) => { return move e; },\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "fn check_constraint(db: &mut sql::Connection, q: StringView, ext: i32, cause: sql::SqlCause): bool {\n"
+            "    if let e = exec_err(db, q) {\n"
+            "        if (e.kind != .sqlite_error || e.code != 19 || e.extended_code != ext || e.cause != cause) { return false; }\n"
+            "        if (!e.is_constraint_violation() || e.is_retryable()) { return false; }\n"
+            "        if (e.sqlstate != null) { return false; }\n"
+            "        return true;\n"
+            "    }\n"
+            "    return false;\n"
+            "}\n"
+            "\n"
+            "fn classifiers(): i32 {\n"
+            "    if (error::odbc_cause(\"23505\", 0) != .unique_violation) { return 40; }\n"
+            "    if (error::odbc_cause(\"23503\", 0) != .foreign_key_violation) { return 41; }\n"
+            "    if (error::odbc_cause(\"23502\", 0) != .not_null_violation) { return 42; }\n"
+            "    if (error::odbc_cause(\"23514\", 0) != .check_violation) { return 43; }\n"
+            "    if (error::odbc_cause(\"23P01\", 0) != .constraint_violation) { return 44; }\n"
+            "    if (error::odbc_cause(\"23000\", 2627) != .unique_violation) { return 45; }\n"
+            "    if (error::odbc_cause(\"23000\", 2601) != .unique_violation) { return 46; }\n"
+            "    if (error::odbc_cause(\"23000\", 1062) != .unique_violation) { return 47; }\n"
+            "    if (error::odbc_cause(\"23000\", 1452) != .foreign_key_violation) { return 48; }\n"
+            "    if (error::odbc_cause(\"23000\", 515) != .not_null_violation) { return 49; }\n"
+            "    if (error::odbc_cause(\"23000\", 547) != .constraint_violation) { return 50; }\n"
+            "    if (error::odbc_cause(\"40001\", 1205) != .deadlock) { return 51; }\n"
+            "    if (error::odbc_cause(\"40001\", 1213) != .deadlock) { return 52; }\n"
+            "    if (error::odbc_cause(\"40001\", 0) != .serialization_failure) { return 53; }\n"
+            "    if (error::odbc_cause(\"40P01\", 0) != .deadlock) { return 54; }\n"
+            "    if (error::odbc_cause(\"08S01\", 0) != .connection_lost) { return 55; }\n"
+            "    if (error::odbc_cause(\"08003\", 0) != .connection_lost) { return 56; }\n"
+            "    if (error::odbc_cause(\"HYT00\", 0) != .timeout) { return 57; }\n"
+            "    if (error::odbc_cause(\"HY000\", 1205) != .timeout) { return 58; }\n"
+            "    if (error::odbc_cause(\"42S02\", 208) != .other) { return 59; }\n"
+            "    if (error::odbc_cause(\"2350\", 0) != .other) { return 60; }\n"
+            "    if (error::sqlite_cause(517) != .busy) { return 61; }\n"
+            "    if (error::sqlite_cause(262) != .locked) { return 62; }\n"
+            "    if (error::sqlite_cause(19) != .other) { return 63; }\n"
+            "    if (error::sqlite_cause(1) != .other) { return 64; }\n"
+            "    let a = sql::SqlError.of(.not_found);\n"
+            "    var b = sql::SqlError.of(.not_found);\n"
+            "    if (!a.eq(&b)) { return 65; }\n"
+            "    let st: u8[5] = [0x34, 0x30, 0x30, 0x30, 0x31];\n"
+            "    b.sqlstate = st;\n"
+            "    if (a.eq(&b) || !b.sqlstate_is(\"40001\") || b.sqlstate_is(\"40002\") || a.sqlstate_is(\"40001\")) { return 66; }\n"
+            "    b.cause = .serialization_failure;\n"
+            "    if (!b.is_retryable() || b.is_connection_lost()) { return 67; }\n"
+            "    return 0;\n"
+            "}\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            f"    let path = \"{db_str}\";\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    let rc = classifiers();\n"
+            "    if (rc != 0) { return ok(rc); }\n"
+            "    var db = try sql::Connection.open_sqlite(path);\n"
+            "    var other = try sql::Connection.open_sqlite(path);\n"
+            "    try db.set_busy_timeout_ms(0);\n"
+            "    try other.set_busy_timeout_ms(0);\n"
+            "    discard try db.exec(\"PRAGMA foreign_keys = ON\", &empty);\n"
+            "    discard try db.exec(\"CREATE TABLE p (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, n INTEGER CHECK (n >= 0))\", &empty);\n"
+            "    discard try db.exec(\"CREATE TABLE c (pid INTEGER NOT NULL REFERENCES p(id))\", &empty);\n"
+            "    discard try db.exec(\"INSERT INTO p (id, name, n) VALUES (1, 'a', 1)\", &empty);\n"
+            "\n"
+            "    // 1. Constraint violations carry the extended code and a portable cause.\n"
+            "    if (!check_constraint(&mut db, \"INSERT INTO p (id, name, n) VALUES (2, 'a', 1)\", 2067, .unique_violation)) { return ok(1); }\n"
+            "    if (!check_constraint(&mut db, \"INSERT INTO p (id, name, n) VALUES (1, 'b', 1)\", 1555, .unique_violation)) { return ok(2); }\n"
+            "    if (!check_constraint(&mut db, \"INSERT INTO p (id, name, n) VALUES (3, NULL, 1)\", 1299, .not_null_violation)) { return ok(3); }\n"
+            "    if (!check_constraint(&mut db, \"INSERT INTO p (id, name, n) VALUES (4, 'd', -1)\", 275, .check_violation)) { return ok(4); }\n"
+            "    if (!check_constraint(&mut db, \"INSERT INTO c (pid) VALUES (42)\", 787, .foreign_key_violation)) { return ok(5); }\n"
+            "    if let e = exec_err(&mut db, \"SELEC 1\") {\n"
+            "        if (e.cause != .other || e.is_retryable() || e.is_constraint_violation() || e.code != 1) { return ok(6); }\n"
+            "    } else { return ok(7); }\n"
+            "\n"
+            "    // 2. Lock contention is SQLITE_BUSY -> busy, retryable.\n"
+            "    {\n"
+            "        var tx = try other.begin();\n"
+            "        discard try tx.exec(\"INSERT INTO p (id, name, n) VALUES (9, 'z', 1)\", &empty);\n"
+            "        if let e = exec_err(&mut db, \"INSERT INTO p (id, name, n) VALUES (5, 'e', 1)\") {\n"
+            "            if (e.code != 5 || e.cause != .busy || !e.is_retryable() || e.is_constraint_violation()) { return ok(8); }\n"
+            "        } else { return ok(9); }\n"
+            "        try tx.rollback();\n"
+            "    }\n"
+            "    if (exec_err(&mut db, \"INSERT INTO p (id, name, n) VALUES (5, 'e', 1)\") != null) { return ok(10); }\n"
+            "\n"
+            "    // 3. Decode errors name the column in `column`; the decode detail survives.\n"
+            "    match db.query<Named>(\"SELECT id FROM p\", &empty) {\n"
+            "        ok(_) => { return ok(11); },\n"
+            "        err(e) => { if (e.kind != .missing_column || e.column != \"name\" || e.description() != \"missing result column: name\") { return ok(12); } },\n"
+            "    }\n"
+            "    match db.query<Small>(\"SELECT 1000 AS n\", &empty) {\n"
+            "        ok(_) => { return ok(13); },\n"
+            "        err(e) => { if (e.kind != .narrowing_overflow || e.column != \"n\" || e.detail.is_empty()) { return ok(14); } },\n"
+            "    }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        try:
+            for fe in ("cxx", "clynx"):
+                for suffix in ("", "-journal"):
+                    p = Path(str(db_path) + suffix)
+                    if p.exists():
+                        p.unlink()
+                exe = RUN / f"sql_errmodel_{fe}{EXE}"
+                r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+                self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+                self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        finally:
+            for suffix in ("", "-journal"):
+                p = Path(str(db_path) + suffix)
+                if p.exists():
+                    p.unlink()
+
+    def test_std_sql_odbc_localdb_error_model(self):
+        # R4 (sql-design-review M4): live LocalDB. SQLSTATE recorded, SQL Server native numbers
+        # classified, a killed session reports connection_lost.
+        conn_str = localdb_odbc_conn_str()
+        if conn_str is None:
+            self.skipTest("needs Windows + SQL Server LocalDB + an ODBC Driver 17/18 for SQL Server")
+        EXE = ".exe" if os.name == "nt" else ""
+        cs = conn_str.replace("\\", "\\\\").replace('"', '\\"')
+        code = (
+            "module t::sql_localdb_errmodel;\n"
+            "import std::fmt;\n"
+            "import std::sql;\n"
+            "import std::string::String;\n"
+            "import std::string::StringView;\n"
+            "\n"
+            "fn exec_err(c: &mut sql::Connection, q: StringView): sql::SqlError? {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    match c.exec(q, &empty) {\n"
+            "        ok(_) => { return null; },\n"
+            "        err(e) => { return move e; },\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "fn check(c: &mut sql::Connection, q: StringView, state: StringView, native: i32, cause: sql::SqlCause): bool {\n"
+            "    if let e = exec_err(c, q) {\n"
+            "        return e.kind == .odbc_error && e.sqlstate_is(state) && e.code == native && e.cause == cause;\n"
+            "    }\n"
+            "    return false;\n"
+            "}\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            f"    let cs = \"{cs}\";\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var admin = try sql::Connection.connect_odbc(cs, .mssql);\n"
+            "    var a = try sql::Connection.connect_odbc(cs, .mssql);\n"
+            "    discard try a.exec(\"IF OBJECT_ID('tempdb..##crux_r4_e') IS NOT NULL DROP TABLE ##crux_r4_e\", &empty);\n"
+            "    discard try a.exec(\"CREATE TABLE ##crux_r4_e (id INT PRIMARY KEY, k NVARCHAR(10) NOT NULL UNIQUE, n INT CHECK (n >= 0))\", &empty);\n"
+            "    discard try a.exec(\"INSERT INTO ##crux_r4_e (id, k, n) VALUES (1, N'a', 1)\", &empty);\n"
+            "    if (!check(&mut a, \"INSERT INTO ##crux_r4_e (id, k, n) VALUES (1, N'b', 1)\", \"23000\", 2627, .unique_violation)) { return ok(1); }\n"
+            "    if (!check(&mut a, \"INSERT INTO ##crux_r4_e (id, k, n) VALUES (2, NULL, 1)\", \"23000\", 515, .not_null_violation)) { return ok(2); }\n"
+            "    if (!check(&mut a, \"INSERT INTO ##crux_r4_e (id, k, n) VALUES (3, N'c', -1)\", \"23000\", 547, .constraint_violation)) { return ok(3); }\n"
+            "    if let e = exec_err(&mut a, \"SELEC 1\") {\n"
+            "        if (e.cause != .other || !e.sqlstate_is(\"42000\") || e.is_retryable()) { return ok(4); }\n"
+            "    } else { return ok(5); }\n"
+            "    discard try a.exec(\"DROP TABLE ##crux_r4_e\", &empty);\n"
+            "\n"
+            "    // Killed session -> SQLSTATE class 08 -> connection_lost.\n"
+            "    let spid = try a.scalar<i64>(\"SELECT CAST(@@SPID AS BIGINT)\", &empty);\n"
+            "    var storage: u8[64] = [0; 64];\n"
+            "    var buf = fmt::Buffer.over(&mut storage);\n"
+            "    discard buf.try_write($\"KILL {spid}\");\n"
+            "    let kill_sql = String.from_utf8_lossy(buf.as_bytes());\n"
+            "    discard try admin.exec(kill_sql.view(), &empty);\n"
+            "    var lost = false;\n"
+            "    for (var i: usize = 0; i < 2 && !lost; i += 1) {\n"
+            "        if let e = exec_err(&mut a, \"SELECT 1\") {\n"
+            "            lost = e.is_connection_lost();\n"
+            "            if (!lost) { if let s = e.sqlstate { if (s[0] == 0x30 && s[1] == 0x38) { return ok(6); } } }\n"
+            "        }\n"
+            "    }\n"
+            "    if (!lost) { return ok(7); }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_localdb_errmodel_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
     def test_std_sql_dialect_golden(self):
         # R3 (sql-design-review M1, m11): SQL text + binds of every std::sql::table builder for every
         # dialect, plus SQL_DBMS_NAME -> Dialect mapping, diffed against a checked-in golden file.

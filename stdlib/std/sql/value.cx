@@ -615,7 +615,7 @@ pub fn decode_row<T: meta::Record>(row: &Row): T fails SqlError {
                 }
             }
             if (!matched) {
-                return err(SqlError.with_detail(.extra_column, 0, cname));
+                return err(SqlError.for_column(.extra_column, cname));
             }
             i += 1;
         }
@@ -641,15 +641,15 @@ pub fn decode_row<T: meta::Record>(row: &Row): T fails SqlError {
                         init_count += 1;
                     },
                     err(e) => {
-                        if (e.detail.is_empty() || e.code == 0) {
-                            failed = SqlError.with_detail(e.kind, e.code, col_name);
-                        } else {
-                            failed = move e;
+                        var fe = move e;
+                        if (fe.column.is_empty()) {
+                            fe.column = String.from(col_name);
                         }
+                        failed = move fe;
                     },
                 }
             } else {
-                failed = SqlError.with_detail(.missing_column, 0, col_name);
+                failed = SqlError.for_column(.missing_column, col_name);
             }
         }
     }

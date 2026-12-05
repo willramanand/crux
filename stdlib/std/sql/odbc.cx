@@ -7,6 +7,7 @@ module std::sql::odbc;
 import std::collection::ArrayList;
 import std::dylib::Library;
 import std::memory::core as memory;
+import std::sql::error;
 import std::sql::error::SqlError;
 
 import std::sql::value::Dialect;
@@ -413,7 +414,24 @@ fn diag_error(api: &OdbcApi, htype: c_short, handle: void*?): SqlError {
                 0
             };
             detail.push_str(decode_wide_lossy((&msg)[0..msg_n]).view());
-            return SqlError.with_detail(.odbc_error, native_err as i32, detail.view());
+            var e = SqlError.with_detail(.odbc_error, native_err as i32, detail.view());
+            // SQLSTATE is five ASCII characters; anything else from a broken driver is dropped.
+            var code: u8[5] = [0; 5];
+            var ascii = true;
+            for (var i: usize = 0; i < 5; i += 1) {
+                let u = state[i];
+                if (u < 0x20 || u > 0x7e) {
+                    ascii = false;
+                    break;
+                }
+                code[i] = u as u8; // ffi: range checked for C ABI / wire boundary
+            }
+            if (ascii) {
+                e.sqlstate = code;
+                let sv = String.from_utf8_lossy(&code);
+                e.cause = error::odbc_cause(sv.view(), e.code);
+            }
+            return move e;
         }
     }
     return SqlError.of(.odbc_error);

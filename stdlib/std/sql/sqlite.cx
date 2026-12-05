@@ -7,6 +7,7 @@ import std::collection::ArrayList;
 import std::ffi::CString;
 import std::memory::core as memory;
 import std::path::PathLike;
+import std::sql::error;
 import std::sql::error::SqlError;
 
 import std::sql::value::Row;
@@ -102,7 +103,15 @@ fn sqlite_errmsg(db: sys::sqlite3*?, code: c_int): SqlError {
     unsafe {
         let msg_ptr = sys::sqlite3_errmsg(db);
         let msg = cstr_to_string(msg_ptr, 4096, "sqlite3 error");
-        return SqlError.with_detail(.sqlite_error, code as i32, msg.view());
+        var e = SqlError.with_detail(.sqlite_error, code as i32, msg.view());
+        // The connection has no SQLITE_OPEN_EXRESCODE, so API calls return primary codes; the
+        // extended code of the same failure is still recorded on the handle.
+        let ext = sys::sqlite3_extended_errcode(db) as i32;
+        if ((ext & 0xff) == ((code as i32) & 0xff)) {
+            e.extended_code = ext;
+        }
+        e.cause = error::sqlite_cause(e.extended_code);
+        return move e;
     }
 }
 

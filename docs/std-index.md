@@ -124,9 +124,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::slice` (91 items, `stdlib/std/slice.cx`)
 - `std::slice::sort` (9 items, `stdlib/std/slice/sort.cx`)
 - `std::source` (10 items, `stdlib/std/source.cx`)
-- `std::sql` (50 items, `stdlib/std/sql.cx`)
+- `std::sql` (51 items, `stdlib/std/sql.cx`)
 - `std::sql::conn` (70 items, `stdlib/std/sql/conn.cx`)
-- `std::sql::error` (7 items, `stdlib/std/sql/error.cx`)
+- `std::sql::error` (16 items, `stdlib/std/sql/error.cx`)
 - `std::sql::odbc` (24 items, `stdlib/std/sql/odbc.cx`)
 - `std::sql::pool` (18 items, `stdlib/std/sql/pool.cx`)
 - `std::sql::sqlite` (22 items, `stdlib/std/sql/sqlite.cx`)
@@ -4035,6 +4035,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 |---|---|---|---|
 | `SqlError` | re-export | `pub import std::sql::error::SqlError` |  |
 | `SqlErrorKind` | re-export | `pub import std::sql::error::SqlErrorKind` |  |
+| `SqlCause` | re-export | `pub import std::sql::error::SqlCause` |  |
 | `AutoIncrement` | re-export | `pub import std::sql::value::AutoIncrement` |  |
 | `Column` | re-export | `pub import std::sql::value::Column` |  |
 | `DenyExtraColumns` | re-export | `pub import std::sql::value::DenyExtraColumns` |  |
@@ -4165,10 +4166,19 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 |---|---|---|---|
 | `SqlErrorKind:` | enum | `pub enum SqlErrorKind: u8` | Portable SQL failure category; driver-specific details remain on `SqlError`. |
 | `SqlErrorKind.summary` | fn | `pub fn SqlErrorKind.summary(self: &Self): StringView` | Returns a stable human-readable summary for `kind`. |
+| `SqlCause:` | enum | `pub enum SqlCause: u8` | Portable cause behind an engine error, classified from SQLite extended result codes or ODBC SQLSTATE + native error numbers. |
 | `SqlError` | struct | `pub struct SqlError impl Eq, fmt::Describe` | Rich SQL failure carrying portable `kind`, engine error `code`, and optional `detail`. |
 | `SqlError.of` | fn | `pub fn SqlError.of(kind: SqlErrorKind): Self` | Constructs a `SqlError` with no driver code and the default kind message. |
 | `SqlError.with_detail` | fn | `pub fn SqlError.with_detail<ref T: Text>(kind: SqlErrorKind, code: i32, detail: T): Self` | Constructs a `SqlError` with a native engine code and diagnostic detail. |
+| `SqlError.for_column` | fn | `pub fn SqlError.for_column<ref T: Text>(kind: SqlErrorKind, column: T): Self` | Constructs a column-scoped `SqlError` (`missing_column`, decode failures) naming `column`. |
+| `sqlite_cause` | fn | `pub fn sqlite_cause(extended_code: i32): SqlCause` | Classifies a SQLite extended result code (`sqlite3_extended_errcode`). |
+| `odbc_cause` | fn | `pub fn odbc_cause(sqlstate: StringView, native: i32): SqlCause` | Classifies an ODBC SQLSTATE plus driver native error number. |
 | `SqlError.description` | fn | `pub fn SqlError.description(self: &Self): StringView` | Human-readable description for `$"{e}"` interpolation and `main fails SqlError`. |
+| `SqlError.sqlstate_is` | fn | `pub fn SqlError.sqlstate_is(self: &Self, state: StringView): bool` | True when the SQLSTATE equals `state` (always false when no SQLSTATE was reported). |
+| `SqlError.is_unique_violation` | fn | `pub fn SqlError.is_unique_violation(self: &Self): bool` | True for UNIQUE / PRIMARY KEY violations. |
+| `SqlError.is_constraint_violation` | fn | `pub fn SqlError.is_constraint_violation(self: &Self): bool` | True for any integrity constraint violation (unique, foreign key, not null, check, other). |
+| `SqlError.is_retryable` | fn | `pub fn SqlError.is_retryable(self: &Self): bool` | True when the same work may succeed if retried from the start of the transaction: lock contention (`busy`, `locked`), deadlock victims, serialization failures and lock timeouts. |
+| `SqlError.is_connection_lost` | fn | `pub fn SqlError.is_connection_lost(self: &Self): bool` | True when the connection that produced this error is no longer usable. |
 | `SqlError.eq` | fn | `pub fn SqlError.eq(self: &Self, other: &Self): bool` | Structural equality on `SqlError`. |
 
 ## `std::sql::odbc`

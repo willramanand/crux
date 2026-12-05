@@ -6,6 +6,7 @@ module std::sql;
 
 pub import std::sql::error::SqlError;
 pub import std::sql::error::SqlErrorKind;
+pub import std::sql::error::SqlCause;
 pub import std::sql::value::AutoIncrement;
 pub import std::sql::value::Column;
 pub import std::sql::value::DenyExtraColumns;
