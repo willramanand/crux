@@ -26,6 +26,8 @@ import std::json::typed::encode;
 import std::json::writer::Format;
 import std::json::writer::WriteError;
 import std::json::writer::Writer;
+import std::thread;
+import std::time::Duration;
 import std::string::String;
 import std::string::StringView;
 
@@ -249,9 +251,21 @@ pub fn Request.is_json_content_type(self: &Self): bool {
     return false;
 }
 
+/// Outcome of one `ChunkProducer` call.
+pub enum ChunkPoll: u8 {
+    /// Bytes were appended to the buffer (an empty append counts as `pending`); call again.
+    ready = 0,
+    /// No bytes are available yet. The transport retries later without blocking its other
+    /// streams (HTTP/2 defers the DATA frame, HTTP/3 moves on to the next stream).
+    pending,
+    /// The stream is finished; bytes appended in this call are still sent.
+    done,
+}
+
 /// Stateful chunk producer callback for `Response.chunked`.
-/// Append chunk bytes into the provided buffer and return `true` to continue, or `false` to finish.
-pub type ChunkProducer = own FnMut(&mut ArrayList<u8>): bool;
+/// Append chunk bytes into the provided buffer and return `.ready`, `.pending` (nothing yet), or
+/// `.done` to finish.
+pub type ChunkProducer = own FnMut(&mut ArrayList<u8>): ChunkPoll;
 
 /// Outgoing HTTP response body representation (empty, buffered bytes, streamed file, or chunked callback).
 ///
@@ -418,8 +432,9 @@ pub fn Response.file(code: u16, content_type: StringView, file: File, content_le
 }
 
 /// Creates a streaming response driven by `produce`.
-/// Construct `produce` with `new fn [move ...](buf: &mut ArrayList<u8>): bool { ... }`.
-/// Each invocation appends chunk bytes into `buf` and returns `true` to continue or `false` to terminate the stream.
+/// Construct `produce` with `new fn [move ...](buf: &mut ArrayList<u8>): ChunkPoll { ... }`.
+/// Each invocation appends chunk bytes into `buf` and returns `.ready` to continue, `.pending` when
+/// no bytes are available yet (the transport polls again later), or `.done` to terminate the stream.
 /// When returned from concurrent HTTP/1.1, HTTP/2, or HTTP/3 handlers, `produce` must capture only thread-transferable state.
 pub fn Response.chunked(code: u16, content_type: StringView, produce: ChunkProducer): Self {
     var resp = Response.new(Status.from_code(code));
@@ -465,9 +480,12 @@ pub fn Response.content_length(self: &Self): u64 {
     };
 }
 
-fn next_stream_chunk(produce: &mut ChunkProducer, buf: &mut ArrayList<u8>): bool {
+fn next_stream_chunk(produce: &mut ChunkProducer, buf: &mut ArrayList<u8>): ChunkPoll {
     return (*produce)(buf);
 }
+
+// Pause between polls of a `.pending` producer on the blocking HTTP/1.1 writer.
+const H1_PENDING_POLL_MS: u64 = 1;
 
 /// Serializes the HTTP/1.1 status line, sanitized headers, and response body (or headers-only for
 /// `HEAD`) to `w`. Streams `.file` payloads using a 64 KiB stack buffer and `.stream` payloads using HTTP/1.1 chunked transfer encoding.
@@ -557,7 +575,11 @@ pub fn Response.write_to<ref W: io::Write>(
         },
         .stream { produce } => {
             var chunk_buf = ArrayList<u8>.new();
-            while (next_stream_chunk(produce, &mut chunk_buf)) {
+            while (true) {
+                let poll = next_stream_chunk(produce, &mut chunk_buf);
+                if (poll == ChunkPoll.done) {
+                    break;
+                }
                 if (!chunk_buf.is_empty()) {
                     var chunk_head = ArrayList<u8>.new();
                     push_usize_hex(&mut chunk_head, chunk_buf.len());
@@ -566,6 +588,10 @@ pub fn Response.write_to<ref W: io::Write>(
                     try io::write_all(w, chunk_buf.as_slice());
                     try io::write_all(w, "\r\n".bytes());
                     chunk_buf.clear();
+                } else {
+                    // Nothing ready: poll again without burning a core (h1 runs one blocking
+                    // writer per connection).
+                    thread::sleep(Duration.from_millis(H1_PENDING_POLL_MS));
                 }
             }
             if (!chunk_buf.is_empty()) {

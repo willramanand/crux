@@ -1,0 +1,404 @@
+// Streaming response bodies whose producer is not ready yet (design review B2). The producer
+// reports `.pending` for a while, then sends "hello-", is pending once more, then sends "world".
+// h1 must deliver the whole body, h2 must defer the DATA stream instead of ending it after a few
+// empty polls, and h3 must keep serving instead of spinning on the stream. Exit code = bitmask.
+module test_stream_pending;
+
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::http;
+import std::http::h2;
+import std::http::h3;
+import std::io;
+import std::net::addr as addr;
+import std::net::quic;
+import std::net::tcp;
+import std::string::String;
+import std::string::StringView;
+import std::sync;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+fn sv_eq(a: StringView, b: StringView): bool {
+    let x = a.bytes();
+    let y = b.bytes();
+    if (x.len() != y.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < x.len()) {
+        if (x[i] != y[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn contains(hay: StringView, needle: StringView): bool {
+    let h = hay.bytes();
+    let n = needle.bytes();
+    if (n.len() > h.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i + n.len() <= h.len()) {
+        var j: usize = 0;
+        while (j < n.len() && h[i + j] == n[j]) {
+            j += 1;
+        }
+        if (j == n.len()) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn push_str(dst: &mut ArrayList<u8>, s: StringView) {
+    dst.extend_from_slice(s.bytes());
+}
+
+// Pending for the first 150 ms (far more than 64 polls on every transport), then two chunks with
+// one more pending poll in between.
+fn slow_response(): http::Response {
+    let t0 = Instant.now();
+    var step: u32 = 0;
+    return http::Response.chunked(200, "text/plain", new fn [move t0, move step](buf: &mut ArrayList<u8>): http::ChunkPoll {
+        if (t0.elapsed() < Duration.from_millis(150)) {
+            return http::ChunkPoll.pending;
+        }
+        step += 1;
+        if (step == 1) {
+            push_str(buf, "hello-");
+            return http::ChunkPoll.ready;
+        }
+        if (step == 2) {
+            return http::ChunkPoll.pending;
+        }
+        push_str(buf, "world");
+        return http::ChunkPoll.done;
+    });
+}
+
+// Set by the h3 `/release` route; the h3 `/held` producer stays pending until then, like a
+// long-poll waiting on another request handled by the same server loop.
+static RELEASED: Atomic<u32> = Atomic.new(0);
+
+fn held_response(): http::Response {
+    let t0 = Instant.now();
+    return http::Response.chunked(200, "text/plain", new fn [move t0](buf: &mut ArrayList<u8>): http::ChunkPoll {
+        if (RELEASED.load_explicit(.acquire) == 1) {
+            push_str(buf, "released");
+            return http::ChunkPoll.done;
+        }
+        if (t0.elapsed() > Duration.from_secs(3)) {
+            push_str(buf, "timed-out");
+            return http::ChunkPoll.done;
+        }
+        return http::ChunkPoll.pending;
+    });
+}
+
+fn loopback(port: u16): addr::SocketAddr {
+    return addr::SocketAddr.v4(127, 0, 0, 1, port);
+}
+
+// HTTP/1.1: chunked body with both pieces and the terminating chunk.
+fn check_h1(): bool {
+    var app = http::App.new();
+    app.get("/slow", fn (ctx: &mut http::RequestContext): http::Response {
+        discard move ctx;
+        return slow_response();
+    });
+    let listener = match tcp::TcpListener.bind(loopback(0)) {
+        ok(l) => move l,
+        err(_) => { return false; },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return false; },
+    };
+    let h_srv = thread::start(fn [move app, move listener](): bool {
+        return match app.serve_one(&listener) {
+            ok() => true,
+            err(_) => false,
+        };
+    });
+    var s = match tcp::TcpStream.connect(loopback(port)) {
+        ok(c) => move c,
+        err(_) => { return false; },
+    };
+    discard s.set_read_timeout(Duration.from_secs(5));
+    match io::write_all(&mut s, "GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".bytes()) {
+        ok() => {},
+        err(_) => { return false; },
+    }
+    var out = ArrayList<u8>.new();
+    var buf: u8[2048] = [0; 2048];
+    while (true) {
+        match s.read(&mut buf[..]) {
+            ok(n) => {
+                if (n == 0) {
+                    break;
+                }
+                out.extend_from_slice((&buf)[0..n]);
+            },
+            err(_) => { break; },
+        }
+    }
+    discard (move h_srv).join();
+    let text = String.from_utf8_lossy(out.as_slice());
+    return contains(text.view(), "6\r\nhello-\r\n5\r\nworld\r\n0\r\n\r\n");
+}
+
+fn h2_frame(dst: &mut ArrayList<u8>, ftype: u8, flags: u8, sid: u32, payload: Slice<u8>) {
+    let n = payload.len();
+    dst.push(((n >> 16) & 255) as u8);
+    dst.push(((n >> 8) & 255) as u8);
+    dst.push((n & 255) as u8);
+    dst.push(ftype);
+    dst.push(flags);
+    dst.push(((sid >> 24) & 127) as u8);
+    dst.push(((sid >> 16) & 255) as u8);
+    dst.push(((sid >> 8) & 255) as u8);
+    dst.push((sid & 255) as u8);
+    dst.extend_from_slice(payload);
+}
+
+fn read_exact(s: &mut tcp::TcpStream, dst: &mut ArrayList<u8>, n: usize): bool {
+    var buf: u8[4096] = [0; 4096];
+    var got: usize = 0;
+    while (got < n) {
+        var want = n - got;
+        if (want > 4096) {
+            want = 4096;
+        }
+        match s.read(&mut buf[0..want]) {
+            ok(k) => {
+                if (k == 0) {
+                    return false;
+                }
+                dst.extend_from_slice((&buf)[0..k]);
+                got += k;
+            },
+            err(_) => { return false; },
+        }
+    }
+    return true;
+}
+
+// HTTP/2 (prior knowledge, plain TCP) driven with hand-built frames: the DATA for stream 1 must
+// carry the whole body before END_STREAM; no RST_STREAM or GOAWAY.
+fn check_h2(): bool {
+    let listener = match tcp::TcpListener.bind(loopback(0)) {
+        ok(l) => move l,
+        err(_) => { return false; },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return false; },
+    };
+    let h_srv = thread::start(fn [move listener](): bool {
+        let accepted = match listener.accept() {
+            ok(p) => move p,
+            err(_) => { return false; },
+        };
+        var st = move accepted.0;
+        discard st.set_read_timeout(Duration.from_millis(20));
+        h2::serve_h2_conn(
+            &mut st,
+            http::ServerLimits.default(),
+            "peer",
+            fn (): bool {
+                return false;
+            },
+            fn (req: http::Request): http::Response {
+                discard move req;
+                return slow_response();
+            }
+        );
+        return true;
+    });
+    var s = match tcp::TcpStream.connect(loopback(port)) {
+        ok(c) => move c,
+        err(_) => { return false; },
+    };
+    discard s.set_read_timeout(Duration.from_secs(5));
+    var wire = ArrayList<u8>.new();
+    push_str(&mut wire, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+    var none = ArrayList<u8>.new();
+    h2_frame(&mut wire, 4, 0, 0, none.as_slice());
+    // HPACK: :method GET (2), :scheme http (6), :path literal (name 4), :authority literal (name 1).
+    var hb = ArrayList<u8>.new();
+    hb.push(0x82);
+    hb.push(0x86);
+    hb.push(0x04);
+    hb.push(5);
+    push_str(&mut hb, "/slow");
+    hb.push(0x01);
+    hb.push(1);
+    push_str(&mut hb, "x");
+    h2_frame(&mut wire, 1, 0x05, 1, hb.as_slice());
+    match io::write_all(&mut s, wire.as_slice()) {
+        ok() => {},
+        err(_) => { return false; },
+    }
+    var body = ArrayList<u8>.new();
+    var ok_end = false;
+    let started = Instant.now();
+    while (started.elapsed() < Duration.from_secs(5)) {
+        var hd = ArrayList<u8>.new();
+        if (!read_exact(&mut s, &mut hd, 9)) {
+            break;
+        }
+        let len = ((hd[0] as usize) << 16) | ((hd[1] as usize) << 8) | (hd[2] as usize);
+        let ftype = hd[3];
+        let flags = hd[4];
+        let sid = (((hd[5] & 127) as u32) << 24) | ((hd[6] as u32) << 16) | ((hd[7] as u32) << 8) | (hd[8] as u32);
+        var pl = ArrayList<u8>.new();
+        if (len > 0 && !read_exact(&mut s, &mut pl, len)) {
+            break;
+        }
+        if (ftype == 4 && (flags & 1) == 0) {
+            var ack = ArrayList<u8>.new();
+            h2_frame(&mut ack, 4, 1, 0, none.as_slice());
+            discard io::write_all(&mut s, ack.as_slice());
+        } else if (ftype == 0 && sid == 1) {
+            body.extend_from_slice(pl.as_slice());
+            if ((flags & 1) != 0) {
+                ok_end = true;
+                break;
+            }
+        } else if (ftype == 3 || ftype == 7) {
+            break;
+        }
+    }
+    discard move s;
+    discard (move h_srv).join();
+    let text = String.from_utf8_lossy(body.as_slice());
+    return ok_end && sv_eq(text.view(), "hello-world");
+}
+
+// HTTP/3: while `/held` is pending, `/release` on the same connection must still be served (the
+// old pump spun on the pending stream and never returned to the event loop), which then lets
+// `/held` finish. `/slow` covers the time-based pending producer.
+fn check_h3(bad: &mut i32): bool {
+    var app = http::App.new();
+    app.get("/slow", fn (ctx: &mut http::RequestContext): http::Response {
+        discard move ctx;
+        return slow_response();
+    });
+    app.get("/held", fn (ctx: &mut http::RequestContext): http::Response {
+        discard move ctx;
+        return held_response();
+    });
+    app.get("/release", fn (ctx: &mut http::RequestContext): http::Response {
+        discard move ctx;
+        RELEASED.store_explicit(1, .release);
+        return http::Response.text(200, "ok");
+    });
+    let hosts: StringView[1] = ["localhost"];
+    let ident = match quic::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => { return false; },
+    };
+    let pin = ident.cert_hash();
+    let scfg = match h3::server_config(move ident) {
+        ok(c) => move c,
+        err(_) => { return false; },
+    };
+    var ep = match quic::Endpoint.server(addr::SocketAddr.v4(127, 0, 0, 1, 0), move scfg) {
+        ok(e) => move e,
+        err(_) => { return false; },
+    };
+    let port = match ep.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return false; },
+    };
+    let shared_app = sync::AtomicShared.new(move app);
+    let shutdown = http::ShutdownToken.new();
+    let sa = shared_app.clone();
+    let stok = shutdown.clone();
+    let h_srv = thread::start(fn [move sa, move ep, move stok](): bool {
+        var srv_ep = move ep;
+        return match h3::serve_endpoint_with_drain(&sa, &mut srv_ep, &stok, Duration.from_secs(3)) {
+            ok(d) => d,
+            err(_) => false,
+        };
+    });
+    var client = match h3::H3Client.connect(addr::SocketAddr.v4(127, 0, 0, 1, port), "localhost", quic::Trust.pinned_one(pin)) {
+        ok(c) => move c,
+        err(_) => { return false; },
+    };
+    let r_held = match http::Request.new(.get, "/held") {
+        ok(r) => move r,
+        err(_) => { return false; },
+    };
+    let s_held = match client.start_request(&r_held) {
+        ok(s) => s,
+        err(_) => { return false; },
+    };
+    // Pump the client (start_request only queues) so `/held` reaches the server and its body is
+    // pending before `/release` is sent; it must not complete yet.
+    let early = match client.await_response(s_held, Duration.from_millis(300)) {
+        ok(_) => true,
+        err(_) => false,
+    };
+    if (early) {
+        *bad = *bad | 32;
+        return false;
+    }
+    let r_ok = match http::Request.new(.get, "/release") {
+        ok(r) => move r,
+        err(_) => { return false; },
+    };
+    let s_ok = match client.start_request(&r_ok) {
+        ok(s) => s,
+        err(_) => { return false; },
+    };
+    let fast = match client.await_response(s_ok, Duration.from_secs(3)) {
+        ok(r) => r.status.code == 200,
+        err(_) => false,
+    };
+    if (!fast) {
+        *bad = *bad | 8;
+    }
+    let held = match client.await_response(s_held, Duration.from_secs(5)) {
+        ok(r) => r.status.code == 200 && sv_eq(String.from_utf8_lossy(r.body_bytes()).view(), "released"),
+        err(_) => false,
+    };
+    if (!held) {
+        *bad = *bad | 16;
+    }
+    let r_slow = match http::Request.new(.get, "/slow") {
+        ok(r) => move r,
+        err(_) => { return false; },
+    };
+    let slow = match client.send(&r_slow, Duration.from_secs(3)) {
+        ok(r) => r.status.code == 200 && sv_eq(String.from_utf8_lossy(r.body_bytes()).view(), "hello-world"),
+        err(_) => false,
+    };
+    if (!fast || !held || !slow) {
+        return false;
+    }
+    client.close();
+    shutdown.shutdown();
+    discard (move h_srv).join();
+    return true;
+}
+
+fn main(): i32 {
+    var bad: i32 = 0;
+    if (!check_h1()) {
+        bad = bad | 1;
+    }
+    if (!check_h2()) {
+        bad = bad | 2;
+    }
+    if (!check_h3(&mut bad)) {
+        bad = bad | 4;
+    }
+    return bad;
+}

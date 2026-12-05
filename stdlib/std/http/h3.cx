@@ -7,6 +7,7 @@ module std::http::h3;
 import std::collection::ArrayList;
 import std::collection::Map;
 import std::fs::File;
+import std::http::message::ChunkPoll;
 import std::http::message::ChunkProducer;
 import std::http::message::Request;
 import std::http::message::Response;
@@ -881,7 +882,7 @@ fn process_control_stream(sc: &mut H3ServerConn): u64? {
     return null;
 }
 
-fn next_stream_chunk(produce: &mut ChunkProducer, buf: &mut ArrayList<u8>): bool {
+fn next_stream_chunk(produce: &mut ChunkProducer, buf: &mut ArrayList<u8>): ChunkPoll {
     return (*produce)(buf);
 }
 
@@ -1009,9 +1010,13 @@ fn pump_outbound_streams(eng: &mut quic::Engine, sc: &mut H3ServerConn) {
                 },
                 .stream { produce } => {
                     var chunk_buf = ArrayList<u8>.new();
-                    let more = next_stream_chunk(produce, &mut chunk_buf);
-                    if (more) {
-                        if (!chunk_buf.is_empty()) {
+                    let poll = next_stream_chunk(produce, &mut chunk_buf);
+                    if (poll != ChunkPoll.done) {
+                        if (chunk_buf.is_empty()) {
+                            // Pending (design review B2): leave this stream for the next pump
+                            // pass instead of spinning on it and starving the connection loop.
+                            stop = true;
+                        } else {
                             var df_head = ArrayList<u8>.new();
                             write_data_frame_header(&mut df_head, chunk_buf.len() as u64);
                             var w_ok = true;

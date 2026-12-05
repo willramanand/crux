@@ -9,6 +9,7 @@
 module std::http::h2;
 
 import std::collection::ArrayList;
+import std::http::message::ChunkPoll;
 import std::http::message::ChunkProducer;
 import std::http::message::Request;
 import std::http::message::Response;
@@ -85,6 +86,8 @@ struct H2OutboundBody {
     pending: ArrayList<u8>;
     pending_off: usize;
     stream_eof: bool;
+    /// Set when the read callback returned `NGHTTP2_ERR_DEFERRED`; the serve loop resumes it.
+    deferred: bool;
 }
 
 struct H2ConnState {
@@ -187,6 +190,35 @@ fn remove_outbound_body(state: &mut H2ConnState, stream_id: i32) {
         }
         i += 1;
     }
+}
+
+// Re-arms every deferred streaming body so the next send polls its producer again. The serve
+// loop wakes at least once per transport read timeout, which bounds the poll latency.
+fn resume_deferred_bodies(session: nghttp2::nghttp2_session*?, state: &mut H2ConnState) {
+    var i: usize = 0;
+    while (i < state.outbound_bodies.len()) {
+        if ((*state.outbound_bodies[i]).deferred) {
+            let sid = (*state.outbound_bodies[i]).stream_id;
+            unsafe {
+                // Same raw-pointer access the nghttp2 read callback uses for this body.
+                let bp = &raw *state.outbound_bodies[i];
+                (*bp.cast_mut()).deferred = false;
+                discard nghttp2::nghttp2_session_resume_data(session, sid);
+            }
+        }
+        i += 1;
+    }
+}
+
+fn has_deferred_body(state: &H2ConnState): bool {
+    var i: usize = 0;
+    while (i < (*state).outbound_bodies.len()) {
+        if ((*(*state).outbound_bodies[i]).deferred) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
 }
 
 fn fail_stream(st: &mut H2InboundStream, status: u16, detail: StringView) {
@@ -505,7 +537,7 @@ extern C fn h2_on_stream_close(
     return 0;
 }
 
-fn next_stream_chunk(produce: &mut ChunkProducer, buf: &mut ArrayList<u8>): bool {
+fn next_stream_chunk(produce: &mut ChunkProducer, buf: &mut ArrayList<u8>): ChunkPoll {
     return (*produce)(buf);
 }
 
@@ -594,21 +626,17 @@ unsafe fn read_outbound_body(
                 }
             },
             .stream { produce } => {
-                var empty_spins: usize = 0;
-                while (b.pending_off >= b.pending.len() && !b.stream_eof) {
+                if (b.pending_off >= b.pending.len() && !b.stream_eof) {
                     b.pending.clear();
                     b.pending_off = 0;
-                    let more = next_stream_chunk(produce, &mut b.pending);
-                    if (!more) {
+                    let poll = next_stream_chunk(produce, &mut b.pending);
+                    if (poll == ChunkPoll.done) {
                         b.stream_eof = true;
-                        break;
-                    }
-                    if (b.pending.is_empty()) {
-                        empty_spins += 1;
-                        if (empty_spins >= 64) {
-                            b.stream_eof = true;
-                            break;
-                        }
+                    } else if (b.pending.is_empty()) {
+                        // Nothing ready (design review B2): defer this DATA stream instead of
+                        // ending it; the serve loop calls nghttp2_session_resume_data.
+                        b.deferred = true;
+                        return nghttp2::nghttp2_error.NGHTTP2_ERR_DEFERRED.raw();
                     }
                 }
                 var avail: usize = 0;
@@ -840,6 +868,7 @@ fn submit_h2_response(
         pending: ArrayList<u8>.new(),
         pending_off: 0,
         stream_eof: false,
+        deferred: false,
     };
     var raw_ptr: void*? = null;
     unsafe {
@@ -1122,6 +1151,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
             }
         }
 
+        resume_deferred_bodies(session, &mut *state);
         if (!flush_h2_send(session, stream)) {
             break;
         }
@@ -1199,7 +1229,9 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
                         discard flush_h2_send(session, stream);
                         break;
                     }
-                    if (last_activity.elapsed() >= limits.read_timeout) {
+                    // A connection waiting on the app's own producer is not idle; one stalled on
+                    // peer flow control still times out.
+                    if (!has_deferred_body(&*state) && last_activity.elapsed() >= limits.read_timeout) {
                         break;
                     }
                 } else {

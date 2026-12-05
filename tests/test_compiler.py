@@ -51037,7 +51037,7 @@ fn main(): i32 {
             "    });\n"
             "    app.get(\"/stream\", fn (ctx: &mut http::RequestContext): http::Response {\n"
             "        var step: i32 = 0;\n"
-            "        return http::Response.chunked(200, \"text/plain\", new fn [move step](buf: &mut ArrayList<u8>): bool {\n"
+            "        return http::Response.chunked(200, \"text/plain\", new fn [move step](buf: &mut ArrayList<u8>): http::ChunkPoll {\n"
             "            step += 1;\n"
             "            let piece = if (step == 1) {\n"
             "                \"part1-\"\n"
@@ -51052,9 +51052,9 @@ fn main(): i32 {
             "                let pb = piece.bytes();\n"
             "                var i: usize = 0;\n"
             "                while (i < pb.len()) { buf.push(pb[i]); i += 1; }\n"
-            "                return true;\n"
+            "                return http::ChunkPoll.ready;\n"
             "            }\n"
-            "            return false;\n"
+            "            return http::ChunkPoll.done;\n"
             "        });\n"
             "    });\n"
             "\n"
@@ -52206,7 +52206,7 @@ fn main(): i32 {
             "    app.get(\"/stream\", fn (ctx: &mut http::RequestContext): http::Response {\n"
             "        discard move ctx;\n"
             "        var step: i32 = 0;\n"
-            "        return http::Response.chunked(200, \"text/plain\", new fn [move step](buf: &mut ArrayList<u8>): bool {\n"
+            "        return http::Response.chunked(200, \"text/plain\", new fn [move step](buf: &mut ArrayList<u8>): http::ChunkPoll {\n"
             "            step += 1;\n"
             "            let piece = if (step == 1) {\n"
             "                \"part1-\"\n"
@@ -52221,9 +52221,9 @@ fn main(): i32 {
             "                let pb = piece.bytes();\n"
             "                var i: usize = 0;\n"
             "                while (i < pb.len()) { buf.push(pb[i]); i += 1; }\n"
-            "                return true;\n"
+            "                return http::ChunkPoll.ready;\n"
             "            }\n"
-            "            return false;\n"
+            "            return http::ChunkPoll.done;\n"
             "        });\n"
             "    });\n"
             "\n"
@@ -52664,7 +52664,7 @@ fn main(): i32 {
             "    app.get(\"/stream\", fn (ctx: &mut http::RequestContext): http::Response {\n"
             "        discard move ctx;\n"
             "        var step: i32 = 0;\n"
-            "        return http::Response.chunked(200, \"text/plain\", new fn [move step](buf: &mut ArrayList<u8>): bool {\n"
+            "        return http::Response.chunked(200, \"text/plain\", new fn [move step](buf: &mut ArrayList<u8>): http::ChunkPoll {\n"
             "            step += 1;\n"
             "            let piece = if (step == 1) {\n"
             "                \"part1-\"\n"
@@ -52679,9 +52679,9 @@ fn main(): i32 {
             "                let pb = piece.bytes();\n"
             "                var i: usize = 0;\n"
             "                while (i < pb.len()) { buf.push(pb[i]); i += 1; }\n"
-            "                return true;\n"
+            "                return http::ChunkPoll.ready;\n"
             "            }\n"
-            "            return false;\n"
+            "            return http::ChunkPoll.done;\n"
             "        });\n"
             "    });\n"
             "    let dl_route_path = String.from(dl_path.view());\n"
@@ -52874,6 +52874,10 @@ fn main(): i32 {
     def test_http3_frame_limits(self):
         """RFC 9114 frame limits checked from frame headers before buffering (design review B1)."""
         self.run_std_os_http_program("h3_limits.cx")
+
+    def test_http_stream_pending_producer(self):
+        """Pending ChunkProducer bodies on h1/h2/h3: h2 defers DATA, h3 keeps serving (design review B2)."""
+        self.run_std_os_http_program("stream_pending.cx")
 
     def test_string_hash_eq_borrowed_map_and_struct_destructure(self):
         source_text = """\
