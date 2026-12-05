@@ -405,13 +405,16 @@ pub fn Poller.register(self: &mut Self, sock: usize, token: u64, interest: u32):
             self.interests.push(interest);
             self.tokens.push(token);
         }
-        match sys::epoll_ctl_events(self.afd, 1, sock, interest, slot as u64) {
-            ok() => {},
-            err(code) => {
-                self.fds[slot] = 0;
-                self.free.push(slot);
-                return err(io::Error.from_os(code));
-            },
+        // Interest 0 = not in the epoll set (see `modify`); the first nonzero `modify` adds it.
+        if (interest != 0) {
+            match sys::epoll_ctl_events(self.afd, 1, sock, interest, slot as u64) {
+                ok() => {},
+                err(code) => {
+                    self.fds[slot] = 0;
+                    self.free.push(slot);
+                    return err(io::Error.from_os(code));
+                },
+            }
         }
         self.live += 1;
         return ok(slot);
@@ -443,11 +446,20 @@ pub fn Poller.modify(self: &mut Self, id: usize, interest: u32) {
         return;
     }
     @target::family("posix") {
-        if (self.interests[id] == interest) {
+        let old = self.interests[id];
+        if (old == interest) {
             return;
         }
         self.interests[id] = interest;
-        discard sys::epoll_ctl_events(self.afd, 3, self.fds[id], interest, id as u64);
+        // epoll reports EPOLLHUP / EPOLLERR even for an empty event set, so "wait for nothing"
+        // is a removal (else a peer close spins the loop); the next nonzero interest re-adds.
+        var op: c_int = 3;
+        if (interest == 0) {
+            op = 2;
+        } else if (old == 0) {
+            op = 1;
+        }
+        discard sys::epoll_ctl_events(self.afd, op, self.fds[id], interest, id as u64);
     }
 }
 
@@ -509,7 +521,11 @@ pub fn Poller.wait(self: &mut Self, out: &mut ArrayList<PollEvent>, timeout: Dur
         }
     }
     @target::os("windows") {
-        try self.submit_rearms();
+        self.submit_rearms(out);
+        if (!out.is_empty()) {
+            // A registration whose poll could not be submitted is reported now; don't block.
+            millis = 0;
+        }
         var entries: OverlappedEntry[BATCH] = [OverlappedEntry { key: 0, overlapped: 0, internal: 0, bytes: 0, pad: 0 }; BATCH];
         var removed: u32 = 0;
         var okw: i32 = 0;
@@ -527,7 +543,7 @@ pub fn Poller.wait(self: &mut Self, out: &mut ArrayList<PollEvent>, timeout: Dur
         if (okw == 0) {
             let code = last_error();
             if (code == WAIT_TIMEOUT as i32) {
-                return ok(0);
+                return ok(out.len());
             }
             return err(io::Error.from_os(code));
         }
@@ -692,9 +708,11 @@ fn afd_mask(interest: u32): u32 {
     return m;
 }
 
-// Submits one AFD poll per queued registration that wants events and has none pending.
+// Submits one AFD poll per queued registration that wants events and has none pending. A
+// registration whose submit fails is reported closed (its owner reads, sees the error and
+// deregisters) and stops waiting until its next `modify`; the others are still submitted.
 @target::os("windows")
-fn Poller.submit_rearms(self: &mut Self) fails io::Error {
+fn Poller.submit_rearms(self: &mut Self, out: &mut ArrayList<PollEvent>) {
     var i: usize = 0;
     while (i < self.rearm.len()) {
         let id = self.rearm[i];
@@ -735,8 +753,8 @@ fn Poller.submit_rearms(self: &mut Self) fails io::Error {
                     reg.pending = true;
                     reg.stale = false;
                 } else {
-                    self.rearm.clear();
-                    return err(io::Error.from_os(status));
+                    reg.interest = 0;
+                    out.push(PollEvent { token: reg.token, readable: true, writable: true, closed: true });
                 }
             }
         }
@@ -746,7 +764,6 @@ fn Poller.submit_rearms(self: &mut Self) fails io::Error {
         }
     }
     self.rearm.clear();
-    return ok();
 }
 
 @target::os("windows")
