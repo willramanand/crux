@@ -51129,6 +51129,66 @@ fn main(): i32 {
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
             self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
 
+    def test_std_sql_pool_waiter_wakes(self):
+        # sql-perf S9: a release only wakes the pool condvar when a thread is waiting (waiter
+        # count under the pool lock). Guard against a lost wake-up: with max_size 1 a helper blocks
+        # in acquire() while main holds the lease; dropping it must wake the helper well before the
+        # 5 s acquire_timeout, 20 rounds.
+        EXE = ".exe" if os.name == "nt" else ""
+        good = (
+            "module t::sql_pool_wake;\n"
+            "import std::sql;\n"
+            "import std::thread;\n"
+            "import std::time::Duration;\n"
+            "import std::time::Instant;\n"
+            "\n"
+            "fn hold_then_release(pool: &sql::Pool): i64 {\n"
+            "    // Main holds the only connection; the helper blocks in acquire() until the lease drops.\n"
+            "    let lease = match pool.acquire() {\n"
+            "        ok(l) => move l,\n"
+            "        err(_) => { return -3; },\n"
+            "    };\n"
+            "    let p = pool.clone();\n"
+            "    let h = thread::start(fn [move p](): i64 {\n"
+            "        let t0 = Instant.now();\n"
+            "        return match p.acquire() {\n"
+            "            ok(_) => t0.elapsed().as_millis() as i64,\n"
+            "            err(_) => -1,\n"
+            "        };\n"
+            "    });\n"
+            "    thread::sleep(Duration.from_millis(20));\n"
+            "    if (lease.dialect() != .sqlite) { return -4; }\n"
+            "    discard move lease;\n"
+            "    return (move h).join();\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    var cfg = sql::PoolConfig.default();\n"
+            "    cfg.max_size = 1;\n"
+            "    cfg.acquire_timeout = Duration.from_secs(5);\n"
+            "    let pool = match sql::Pool.sqlite_memory(move cfg) {\n"
+            "        ok(p) => move p,\n"
+            "        err(_) => { return 98; },\n"
+            "    };\n"
+            "    var round = 0;\n"
+            "    while (round < 20) {\n"
+            "        let waited = hold_then_release(&pool);\n"
+            "        // A lost wake-up would leave the helper waiting out the 5 s timeout.\n"
+            "        if (waited < 0 || waited > 2000) { return 1; }\n"
+            "        round += 1;\n"
+            "    }\n"
+            "    if (pool.idle_count() != 1 || pool.active_count() != 0) { return 2; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        fixture = self.fixture(good)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_pool_wake_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
     def test_std_sql_static_binds_sound(self):
         # sql-perf S5: exec / query_rows bind TEXT / BLOB with SQLITE_STATIC (no copy) because they
         # step and reset inside the call that borrows the params; cursors step after cursor()

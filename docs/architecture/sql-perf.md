@@ -554,3 +554,15 @@ On host: `wpr.exe` (System32), `xperf.exe` + `wpa.exe` (Windows Kits 10 WPT), `c
   and escape hatches agree on cxx + clynx. `scan_ref` twins: Rust `get_ref` + `as_str` / `as_blob`,
   Go `sql.RawBytes`. Crux scan_ref = 2.6x its own scan_raw, within noise of rusqlite (0.89x).
   `SqlValueRef` (enum view) not added: `text` / `bytes` / `get<T>` / `is_null` cover the cases.
+
+| step | pool_read | select_pk (control) | load |
+|---|---|---|---|
+| S9 vs S8 (13 rounds) | 0.95 [0.53-1.37] | 1.01 | 82-100% NOISY |
+
+- S9 as built: acquire reads the clock only once it has to wait (lock-acquire time before the first
+  wait no longer counts toward `acquire_timeout`); `PoolState.waiters` (changed under the lock) gates
+  `notify_one` on release / failed open, so an uncontended release does no futex wake. Guard
+  `test_std_sql_pool_waiter_wakes` (max_size 1, helper blocked in acquire must wake on drop, 20
+  rounds) fails (rc 1, 5 s timeout) when the release skips the wake. Result inconclusive (inside the
+  A/A band, direction 0.95); kept: no regression, one syscall less per uncontended release. Pool
+  `lease()` (no refcount) not done: no profile shows refcount cost (no elevated WPR), API addition.
