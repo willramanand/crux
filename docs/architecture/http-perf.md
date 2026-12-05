@@ -1,0 +1,624 @@
+# std::http server perf: match / beat hyper + Go net/http (design, 2026-12-04)
+
+Status: design, not started. Read-only analysis of `main` @ 875b352da + branches `fix/http-security`
+(e74e1cfcc: review doc only; worktree has `tests/std_os/http/h3_limits.cx` in progress) and
+`bench/http-compare` (121e157dc: `benchmarks/http/{crux,rust,go,loadgen,run.py}`). Paths: `http/` =
+`stdlib/std/http/`, `net/` = `stdlib/std/net/`, `task/` = `stdlib/std/task/`. Builds on
+`docs/architecture/http-design-review.md` (B1-B4, M16, R1-R6): this doc = R3 + R5 made concrete.
+
+Re-check vs `main` @ 4e4bf5d93 (fix/http-security + bench/http-compare merged), 2026-12-05: line refs
+below are from 875b352da and have shifted (h2.cx +~150, h3.cx +~300 lines); the findings still hold.
+Deltas: h2 `flush_h2_send` now stops after `H2_FLUSH_CAP` = 256 KiB per call so shutdown checks run
+(still one `write_all` per `mem_send2` chunk), one explicit drain rule (GOAWAY → drain deadline);
+h3 frame buffering bounded (B1 done), request streams ending mid-frame rejected, trailers not merged,
+GOAWAY carries first unprocessed id (M7 done); `ChunkPoll.pending` exists (B2 done) → §4.11 resume
+path can use it; router routes on raw path segments with per-segment decode + dot-segment
+normalisation + `\` rejection (§4.9 trie must keep these rules, tests in `tests/std_os/http/path_routing.cx`).
+`ServerLimits` gained no deadline fields (B3 still open) → S4/S5 add them. h3 server loop waits are
+now at `http/h3.cx:1636-1660` (1 ms while work in flight, else 25 ms) and are the S1 suspect.
+
+Goal: h1 / h2 / h3 server internals ≥ hyper and Go on req/s, p50/p99/p99.9, CPU µs/req, RSS; public API
+(App, routing, controller attributes, RequestContext, Response, ChunkProducer / body) same or nicer.
+
+## 1. Problem
+
+- Thread per connection, 2 MiB stack each, cap 256 → slowloris + idle exhaustion (B3), no scale past
+  hundreds of conns, every request crosses a full OS thread wake.
+- Polling everywhere (25 ms peek, 25 ms h2 read timeout, 50 ms accept, h3 1 ms / 25 ms waits) → latency
+  floors + idle CPU; on Windows a 1 ms wait rounds up to the ~15.6 ms system tick (hypothesis for the h3
+  p99 ≈ 47 ms noted in `benchmarks/http/README.md` "Known gaps"; confirm in P1).
+- Byte-at-a-time copies + 25-40 allocations per h1 request (est.; S0 measures) vs hyper ≈ 1-3, Go ≈ 5-10.
+- h2 handlers inline on the conn loop (B4); h2 writes one TLS record per nghttp2 chunk; no h2 window
+  tuning → 64 KiB echo stalls on WINDOW_UPDATE round trip.
+- h3: one thread for all QUIC crypto + framing, one `sendto` per packet (GSO plumbing exists, unused),
+  O(conns) timer scans per packet.
+
+## 2. Current cost model (evidence)
+
+### 2.1 Threads, accept, waits
+
+| Path | Today | Evidence |
+| --- | --- | --- |
+| accept | nonblocking accept; on `would_block` `wait_readable(50 ms)`; per conn 4 setsockopt (blocking, rd/wr timeout, nodelay) | `http/router.cx:1798-1846`, `1804-1807` |
+| conn → thread | queue under Mutex + Condvar; spawn worker if none idle, up to `max_connections`; workers never retire | `http/router.cx:1662-1765` |
+| stack | 2 MiB default per thread (`thread::start`) | `stdlib/std/thread.cx:29-30,320-322` |
+| cap | `max_connections` 256; over-limit TLS dropped silently | `http/types.cx:670,682`; `http/router.cx:1808,1825` |
+| keep-alive wait | per request: `set_read_timeout(25 ms)` + peek loop + `set_read_timeout(read_timeout)` = ≥ 3 syscalls, 25 ms poll | `http/router.cx:1314-1349`, called `1429-1437` |
+| TLS h1 path | no idle wait at all (blocking read with per-read timeout) | `http/router.cx:1716-1720` |
+| h2 loop | `read` with 25 ms timeout = poll; idle h2 conn = 40 wakeups/s | `http/router.cx:1706-1708`; `http/h2.cx:1139-1208` |
+| h3 loop | `pump_once(1 ms)` while work in flight, else 25 ms; workers never wake loop | `http/h3.cx:1335-1339`, `1351`, `1359-1366` |
+| reactor | `OsReactor`: Windows `WaitForMultipleObjectsEx`, ≤ 63 handles; Linux epoll + linear id search | `task/reactor.cx:1-5,172-180,242-249` |
+| socket readiness | Windows: `WSAEventSelect` event per socket, `WSAPoll` probe | `net/tcp.cx:425-428,2063-2140` |
+
+### 2.2 h1 request path (plaintext, keep-alive)
+
+| Step | Cost | Evidence |
+| --- | --- | --- |
+| read | 8 KiB stack tmp, then byte-push into `buf` | `http/parser.cx:29,507-526` |
+| compact | new ArrayList + byte copy of remainder each request | `http/parser.cx:452-471` |
+| llhttp callbacks | url/field/value byte-pushed into side buffers | `http/parser.cx:88-101,176-231` |
+| header flush | 2 ArrayList copies + 2 `String.from_utf8` + validate + `Headers.append` (2 more Strings) per header | `http/parser.cx:115-174`; `http/types.cx:341-350` |
+| head build | url copied again, `Uri.parse`, `raw_method` String, headers re-validated + re-copied, `remote_addr` String | `http/parser.cx:592-656` |
+| settings | `llhttp_settings_t` stored per reader (per conn) | `http/parser.cx:415-449` |
+| route | `split_normalized_segments`: ArrayList + String per segment; SipHash of path; probe buckets; param capture = 2 Strings each | `http/router.cx:175-197,395-408,412-475,1063-1110` |
+| ctx | `route_pattern` String clone, `route_tags` clone | `http/router.cx:1164-1165` |
+| after hooks | `PipelineOutcome` clones pattern + tags even with zero hooks | `http/router.cx:966-993` |
+| 404 / 405 | JSON writer per response | `http/router.cx:1128-1136`; `http/message.cx:352-380` |
+| response | `Response.text` copies body; `headers.set` = 2 Strings + linear remove | `http/message.cx:300-307`; `http/types.cx:355-365` |
+| serialize | head ArrayList built per response; reason lookup; header names re-validated; no `Date` | `http/message.cx:476-525` |
+| write | head + body = 2 `write_all` = 2 syscalls (2 TLS records under TLS) | `http/message.cx:527-540` |
+| chunked | 3 `write_all` per chunk + ArrayList per chunk head | `http/message.cx:558-580` |
+| file | 64 KiB stack buffer read/write loop, no sendfile / TransmitFile | `http/message.cx:541-557` |
+| header lookup | linear icase scan; `get_all` allocates Strings | `http/types.cx:368-393` |
+
+### 2.3 TLS (aws-lc over memory BIOs)
+
+- Sans-IO friendly already (mem BIO pair, `net/tls.cx:1206-1217`) → good base for event loop.
+- Copies: socket → stack tmp → `BIO_write` (`net/tls.cx:1675-1699`); `BIO_read` → stack tmp → `write_all`
+  per ≤ IO_CHUNK (`net/tls.cx:1642-1673`) → one syscall per chunk, no coalescing across SSL_writes.
+
+### 2.4 h2 (nghttp2 1.66)
+
+| Issue | Evidence |
+| --- | --- |
+| `flush_h2_send`: each `mem_send2` chunk → own `write_all` → own TLS record / syscall (HEADERS, DATA, SETTINGS ACK each separate) | `http/h2.cx:876-907` |
+| handlers inline; shared variant = `jobs::scope` per read batch, joins all (slowest gates batch) | `http/h2.cx:909-1019,1170-1173` |
+| only 2 SETTINGS sent (MAX_CONCURRENT_STREAMS, MAX_HEADER_LIST_SIZE): stream + conn window stay 65 535 → echo64k waits a WINDOW_UPDATE RTT | `http/h2.cx:1078-1103` |
+| linear stream lookup; per-byte copies in header/data callbacks | `http/h2.cx:170-179,122-140,446-451,537-543,576-581` |
+| 8 KiB stack read buf, 25 ms poll read | `http/h2.cx:1106,1139` |
+
+### 2.5 h3 / QUIC (ngtcp2 1.26 sans-IO engine)
+
+| Issue | Evidence |
+| --- | --- |
+| one event-loop thread does all UDP I/O + QUIC crypto + h3 framing; handlers on 2-16 worker threads via Mutex queue, done-queue drained only on next loop turn (no wake) | `http/h3.cx:1260-1306,964-1051,1359-1385` |
+| TX: `poll_transmit` round-robins conns one packet at a time; `send_to_ecn` per packet; `Transmit.segment_size` never set (GSO / USO in `net/udp.cx:97-105,1199-1212` unused by QUIC) | `net/quic/endpoint.cx:92-122`; `net/quic/engine.cx:2051-2096`; `net/quic/error.cx:235-244` |
+| RX: one `recv_from` per datagram, no recvmmsg; GRO / URO splitting only | `net/quic/endpoint.cx:124-182`; `net/udp.cx:640-641,750-759` |
+| timers: `expire_connections` scans every conn on every `poll_transmit`; `next_timeout` scans every conn | `net/quic/engine.cx:1484-1510,2052-2053,2099-2118` |
+| QPACK responses without Huffman | `http/h3.cx:877` |
+| unbounded frame buffering (B1) → `fix/http-security` | `http/h3.cx:233-255,630-654` |
+
+### 2.6 Memory per connection today
+
+Idle h1 plaintext conn ≈ OS thread (2 MiB reserved, committed ≥ 1-2 pages + guard + TLS slots) +
+`HttpReader` (llhttp_t + settings + 4 ArrayLists) + 8 KiB stack tmp in use while blocked in `read`.
+Committed ≈ 12-24 KiB/conn (est., S0 measures with 1k / 10k idle conns). h2 adds nghttp2 session
+(HPACK tables ≥ 2 × 4 KiB) + 8 KiB stack rbuf. Reserve: 2 MiB × conns of address space.
+
+Reference points (to re-measure in S0 on this host, not quoted as fact): Go idle conn = goroutine stack
+(starts 2-8 KiB) + bufio.Reader 4 KiB + bufio.Writer 4 KiB ≈ 10-16 KiB; hyper idle conn = tokio task +
+read buf (8 KiB initial, kept) ≈ 9-12 KiB.
+
+## 3. Targets
+
+| Metric (bench row `proto/endpoint`) | Target |
+| --- | --- |
+| req/s h1/plaintext, h1/json | ≥ 1.0× hyper, ≥ 1.3× Go (same 4 cores) |
+| req/s h2/*, h3/* | ≥ 1.0× hyper / quinn+h3; ≥ Go / quic-go |
+| p99, p99.9 | ≤ hyper at same load; no wait-quantum floors (no p99 ≈ n × 15.6 ms) |
+| CPU µs/req | ≤ hyper |
+| allocations / req, h1/plaintext steady state | ≤ 1 (stretch 0) |
+| idle conn RSS, h1 plaintext | ≤ 2 KiB (no buffers held while idle) |
+| idle conn RSS, h1 TLS / h2 / h3 | ≤ hyper same proto (TLS + nghttp2 / ngtcp2 dominate) |
+| max conns | 100k+ limited by memory budget, not threads |
+| slowloris | 10k slow conns: well-behaved clients' p99 unchanged (deadlines + budgets) |
+
+## 4. I/O model decision
+
+### 4.1 What exists (inventory)
+
+- `std::task`: `Operation` / `Poll` / `Waker` (4-word value, vtable, no alloc), `Context` with optional
+  reactor, busy `block_on` (`stdlib/std/task.cx:14-198`).
+- `async fn` / `await` = compiler state machines; no async closures, no recursion, no `async fn main`,
+  borrows across await limited (E0209) (`docs/manual/26-async.md:51-217`).
+- Executors: `OsReactor.block_on` (one op, one thread, ≤ 63 handles on Windows) and `LocalExecutor`
+  (single thread, fixed table, no alloc) (`task/reactor.cx`, `task/local.cx:1-60`). No multi-thread
+  executor, no work stealing, no spawn / task scopes (spec §12 staged, `docs/Crux_Language_Spec.md:771-808`).
+- Leaves: `TcpReadable`, `TcpListenerReadable`, `udp::Readable`, `quic::NextEvent`, `timer::sleep`
+  (`net/tcp.cx:1274-1354,2052-2140`; `net/udp.cx:1527-1717`; `net/quic/endpoint.cx:260-366`; `task/timer.cx`).
+  No writable leaf, no async read/write ops.
+- Threads (`std::thread`, Builder stack size ≥ 64 KiB), `std::jobs` (one Mutex queue, D-B15),
+  `std::sync` Mutex / Condvar / channel / AtomicShared.
+- Sans-IO protocol cores already: llhttp (h1), nghttp2 (`mem_recv2` / `mem_send2`), aws-lc mem BIOs,
+  ngtcp2 `Engine` (`handle_datagram` / `poll_transmit` / `next_timeout`).
+- Missing OS bits: IOCP / AFD poll, `writev` / `WSASend` gather, `sendfile` / `TransmitFile`, `accept4`,
+  `SO_REUSEPORT`, `recvmmsg` / `sendmmsg`, io_uring.
+
+### 4.2 Options
+
+| Option | Perf | Sync handler API | Rule 11b / pay-for-use | Compiler / std prerequisites | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| (a) per-core event loops, async handlers only | best (tokio-current-thread / glommio class) | breaks: every handler async; a blocking sync handler stalls the core | ok (library) | async closures, boxed `dyn Operation`, async body traits | rejected: API regression + blocking footgun |
+| (b) work-stealing task runtime (tokio-like), conn = async task | very good; stealing balances few-conn loads | sync handlers need `spawn_blocking` → extra hop or footgun | heavy runtime; per-task alloc; everything async-colored | multi-thread executor, task scopes (spec §12 gate), `Transfer` across await, async closures, recursion | rejected now: biggest compiler gate, runtime weight against north star; revisit for async handlers only |
+| (c) reactor threads + handler thread pool (Kestrel ThreadPool mode) | good; +1 cross-thread hop / req (queue + wake ≈ 1-5 µs ≈ 20-50 % of a ~5 µs hyper plaintext req) | kept as is | ok | poller, MPSC queue | rejected as default: fails ≥ 1.0× hyper on plaintext; kept as fallback mode |
+| (d) **shard-per-core sans-IO loops, sync handlers inline, Go-style handoff when a handler blocks** | hyper-class fast path (no hop); blocking handler costs one handoff, not a stalled core | kept exactly; blocking allowed (Go semantics) | ok: lives in `std::http::server`, linked only by `serve` | poller backend, timer wheel, MPSC inbox, spare-thread handoff; async handlers optional later | **chosen** |
+
+Evidence for (d):
+- Go net/http: goroutine per conn but netpoller + sysmon hands a P to a fresh M when an M blocks
+  > ~20 µs in a syscall → blocking code is fine, fast path has no hop. (d) = same idea at shard
+  granularity, without stacks per conn.
+- hyper: per-conn state machine polled inline on the worker that got readiness; handler future runs in
+  the same poll → no hop. (d) keeps that fast path for sync handlers.
+- Kestrel: default dispatches app code to thread pool → measurable cost; it offers inline scheduling
+  for max throughput. (c) stays available as `HandlerMode.pool` for apps that block on every request.
+- Our protocol cores are already sans-IO (§4.1) → state machines need no compiler async features.
+- Rule 11b: nothing here is a language runtime; `std::http::server` is a library that `App.serve`
+  pulls in; programs not serving HTTP link none of it (size gate step S14).
+
+### 4.3 Chosen architecture (d)
+
+```
+            listener (one)                       sysmon (1 thread, adaptive 1-10 ms tick)
+               |  accept batch                    | watches shard.tick / shard.in_handler
+               v                                  v
+   [shard 0] [shard 1] ... [shard N-1]   N = ServeOptions.threads (default available_parallelism)
+   each shard = poller (epoll | AFD/IOCP) + conn slab + timer wheel + buffer pool + inbox (MPSC)
+              + Date cache + ready-request deque (stealable)
+   owned by exactly one OS thread ("runner") at a time; spare runners park in a pool
+```
+
+- **Shard**: owns its conns end to end (accept hand-in, TLS, codec, handler call, write, timers).
+  No locks on the fast path; cross-shard only via inbox (MPSC, intrusive, + poller wake).
+- **Runner**: OS thread that holds a shard. Loop: `poll(timeout = wheel.next)` → handle events →
+  drain inbox → run ready requests → flush writes → advance wheel.
+- **Handler inline**: request ready → runner calls the sync handler directly (no hop). Before call:
+  `shard.in_handler = true; shard.tick += 1`.
+- **Handoff (blocking handler)**: sysmon sees `in_handler` with unchanged `tick` for ≥
+  `ServeOptions.handoff_after` (default 2 ms; Go uses ~20 µs for syscalls, 10 ms preemption) → takes
+  a spare runner (or starts one, ≤ `max_blocking_threads`, default 512) and transfers shard ownership
+  (atomic owner word + wake). The blocked runner, when the handler returns, sees it lost the shard →
+  posts `(conn slot, generation, Response)` to the shard inbox, wakes it, parks as spare (retires after
+  `spare_idle` 10 s). Known blocking std calls (`read_body` on an empty socket, `std::sql`, file reads)
+  call `server::enter_blocking()` → immediate handoff, no sysmon wait (tokio `block_in_place`).
+- **Checked-out conn**: while its handler runs, a conn is `checked_out`: the shard deregisters read
+  interest (h1) / keeps framing but never touches that request's state (h2/h3). Handler owns
+  `RequestContext` + the conn's body reader only. Invariant documented on the unsafe owner swap.
+- **Balance**: accept assigns new conns to least-loaded shard (conn count + EWMA busy). Request-level
+  stealing for multiplexed protocols: idle shard steals ready h2/h3 requests from the busiest shard's
+  deque before parking; response posted back to owner inbox. Fixes "4 h2 conns hash onto 3 shards".
+- **Async handlers (opt-in, later)**: `Poll.pending` parks the request; waker = packed
+  `(shard, slot, gen)` word → push to shard wake list + poller wake (no alloc; `task::Waker.from_raw`).
+  Needs compiler gaps G4-G5 (§7). Sync API never depends on it.
+- **Fallback modes**: `HandlerMode.inline` (default), `.pool` (option c, for apps blocking on every
+  request), `.inline_no_handoff` (benchmarks / freestanding).
+
+### 4.4 Poller backend: `std::task::poll`
+
+- Linux: epoll, edge-triggered, one epoll per shard, token = `(slot, gen)` u64; eventfd wake.
+- Windows: IOCP + AFD poll (`NtDeviceIoControlFile(IOCTL_AFD_POLL)` on `\Device\Afd`, what
+  mio / wepoll / libuv use): readiness semantics like epoll, no 63-handle cap, one IOCP per shard,
+  `PostQueuedCompletionStatus` as wake. Fallback if AFD fails: zero-byte overlapped `WSARecv` per socket
+  as readiness (documented API). Undocumented-ntdll risk → contained in one file + test on every CI OS.
+- macOS / BSD: kqueue (later; same interface).
+- io_uring (Linux, later, A/B gated S16): multishot accept + multishot recv with provided-buffer ring
+  backed by the shard buffer pool; same shard model, completion backend.
+- `OsReactor` re-based on this poller (fixes its 63 cap + linear search; `task/reactor.cx:172-180,242-249`)
+  so `async` leaves (`TcpReadable` etc.) and the server share one mechanism.
+
+### 4.5 Accept path
+
+- One listener, nonblocking, registered in shard 0's poller (or a dedicated accept shard when
+  `threads ≥ 8`). On readiness: accept in a loop until `would_block` (cap 64 per wake), `accept4`
+  (`SOCK_NONBLOCK|SOCK_CLOEXEC`) on Linux, `WSAAccept` + `FIONBIO` on Windows; `TCP_NODELAY` set once.
+- Assign shard (least loaded), hand fd via target inbox; target registers it. No per-conn setsockopt
+  timeouts (deadlines live in the wheel).
+- Over budget (conn count or memory budget, §4.10): stop accept interest → kernel backlog pushes back;
+  optional `reject_over_budget` writes a static pre-serialized 503 (plain) or closes after handshake
+  deadline (TLS). Replaces silent drop (`http/router.cx:1825`).
+- `SO_REUSEPORT` per-shard listeners (Linux) only if accept rate is the bottleneck (A/B, S16).
+- TLS handshake runs on the shard as a state machine (`SSL_do_handshake` → `WANT_READ` / `WANT_WRITE`)
+  under `handshake_timeout`.
+
+### 4.6 Per-connection state + memory budget
+
+Conn slot (slab, index + generation): fd, state enum, protocol enum, timer node (intrusive), parser
+state, `Option<BufId>` read buf, `Option<BufId>` write buf, request counter, peer addr (SocketAddr
+value, not String), TLS ptr / h2 session ptr.
+
+| Conn kind | State target | Buffers | vs Go / hyper |
+| --- | --- | --- | --- |
+| h1 idle | ≤ 384 B (llhttp_t ≈ 80 B + slot; `llhttp_settings_t` one static per process, not per conn as `http/parser.cx:416-417`) | none (returned to pool when empty) | ≪ 10-16 KiB |
+| h1 active | same | 1 read buf (16 KiB class) + write buf (16 KiB, or zero: write straight from Response) | ≈ equal |
+| h1 TLS idle | + aws-lc `SSL` (handshake state freed after; record buffers released when idle — verify aws-lc frees, else `SSL_MODE_RELEASE_BUFFERS`) | none | ≤ hyper + rustls |
+| h2 idle | + nghttp2 session (HPACK 4 KiB × 2 + stream map) | none | ≤ hyper h2 |
+| h3 conn | ngtcp2 conn + crypto + stream state (engine owned) | pooled 64 KiB GSO batch per shard, not per conn | ≤ quinn |
+
+Gate: S0 adds an idle-conns row (1k / 10k idle keep-alive) → RSS / conn reported per impl.
+
+### 4.7 Buffers + zero-copy parse
+
+- **Pool**: per-shard slab of fixed size classes 4 / 16 / 64 KiB, freelist, no locks; global byte
+  budget (`ServeOptions.max_buffer_bytes`, default 25 % RAM cap or 1 GiB). Buffers leave the shard only
+  with a request (moved, returned via inbox when dropped on another thread).
+- **Read**: `recv` straight into the conn's pooled buffer tail (no stack tmp, no byte push;
+  `http/parser.cx:507-526`). Edge-triggered: read until `would_block` or buffer full.
+- **Parse**: llhttp callbacks record spans `(off: u32, len: u32)` into a fixed span array (≤
+  `max_header_count`); never copy (`http/parser.cx:88-101,115-231` go away). Head bytes stay contiguous
+  until `on_headers_complete` (no compaction mid-head; head ≤ `max_header_bytes` ≤ buffer class).
+  Validation (`is_valid_header_name/value`, UTF-8) run once over spans; h1 names lowercased in place.
+- **Detach**: on head complete the buffer region holding the head becomes the request's `HeadBlock`
+  (owned buffer id, or split: pipelined remainder copied into a fresh pooled buffer — small, rare).
+  `Request` holds `HeadBlock` + spans → method, path, query, headers are views; no Strings.
+- **Body**: Content-Length ≤ `max_body_bytes`: reserve exactly CL, `recv` straight into it, llhttp fed
+  the same bytes for framing (on_body = no-op span check). Chunked: decode in place (memmove within
+  buffer). `read_body()` keeps its signature (`Slice<u8>`) — copy-free.
+- **Write**: per conn write queue = small vector of `(BufId | Response body | static)` segments, gathered
+  with `writev` / `WSASend` (≤ 16 iovecs); partial writes keep cursor; `would_block` → register writable.
+- **Pipelining**: responses for all pipelined requests in one read batch gathered into one `writev`.
+
+### 4.8 Header map
+
+Keep the `Headers` API (`append`, `set`, `get`, `get_all`, `contains`, `remove`, `len`); change the
+representation:
+
+```crux
+pub struct Headers {
+    entries: SmallList<HeaderEntry, 12>;  // inline up to 12, then heap
+    arena: ByteArena;                     // owned bytes for values set by the app (Response side)
+    head: HeadBlock?;                     // request side: borrowed bytes of the parsed head
+}
+struct HeaderEntry {
+    name_id: u8;        // index into static table of ~90 well-known names (h2/h3 static tables + common), 0 = custom
+    name: Span;         // custom names only
+    value: Span;        // into head or arena
+    value_static: bool; // value is a 'static literal (no copy)
+}
+```
+
+- Lookup: `get(name)` maps name → `name_id` once (perfect hash over static table, icase), then
+  linear scan comparing 1 byte per entry; custom names compare length first. ≤ 32 entries: linear beats
+  hashing (http crate's HeaderMap switches to robin-hood index beyond small sizes; same rule).
+- `get_all` returns an iterator of `StringView` (no `ArrayList<String>`; `http/types.cx:380-391`).
+- `as_slice(): Slice<Header>` (owned String pair, `http/types.cx:304-311`) → `iter()` yielding
+  `(name: StringView, value: StringView)`; `Header` stays as a builder value type. Project policy: no
+  compat shims (memory: autonomy-refactors); grep call sites in same step.
+- Typed constants: `http::hdr::CONTENT_TYPE` etc. (`name_id` known at compile time → no hash).
+- Response side: `set(hdr::CONTENT_TYPE, "text/plain; charset=utf-8")` with literal → `value_static`,
+  zero alloc. Needs G3 (static-lifetime StringView) or falls back to arena copy (still no per-header
+  heap block).
+- h2 / h3: `name_id` maps 1:1 to HPACK / QPACK static indexes → encoder skips string search.
+
+### 4.9 Router + RequestContext alloc diet
+
+- Route table → segment trie (matchit-style: static children by byte, one param child, one wildcard),
+  built at `validate_routes` / `serve`; match walks path bytes, params = spans into path. Replaces
+  split + SipHash + bucket probe (`http/router.cx:175-197,395-408,1063-1110`). Per-segment percent-decode
+  only when `%` present (matches M6 fix on `fix/http-security`: decode per segment, `%2F` stays inside).
+- `path_params` → small inline array of `(name_id: u16 → template param, value: Span)`;
+  `req.path_param("id")` API unchanged.
+- `route_pattern` / `route_tags` → borrowed from `App` (`&RouteMeta` / route index; App outlives
+  serving) instead of clones (`http/router.cx:1164-1165`); `ctx.route_pattern()` accessor.
+- `PipelineOutcome` built only when hooks exist; borrows (`http/router.cx:972-979`).
+- `items` stays (lazy, no alloc until `set_item`); typed extensions per M11 later.
+- 404 / 405 / 413 / 400 / 503 problem bodies pre-serialized once per App (static bytes).
+- `remote_addr: String` → `SocketAddr` value + `remote_addr_text()` lazily formatted.
+- `raw_method: String` only for `Method.other` (span otherwise).
+
+### 4.10 Response serialization, Date, TLS coalescing
+
+- Status line from static table (`"HTTP/1.1 200 OK\r\n"` per code; unknown codes formatted once).
+- `Date`: per-shard cache of the 29-byte IMF-fixdate, refreshed by the wheel at each second boundary
+  (no syscalls on request path; hyper / Go do same). Fixes M4 for h1/h2/h3 at once (h2/h3 reuse bytes).
+- Framing headers emitted by server (`Content-Length` via digit table, `Connection` only when needed:
+  HTTP/1.1 keep-alive default → omit `Connection: keep-alive`, saves 24 B / resp).
+- Small body (≤ 4 KiB): head + body copied into one write buffer → 1 `send` / 1 TLS record.
+  Large: `writev([head, body])`; TLS: `SSL_write` head+body as one ≤ 16 KiB record train, wbio drained
+  directly into the write buffer (no stack tmp; `net/tls.cx:1642-1673`).
+- Chunked / streaming: chunk header + data + CRLF as 3 iovecs or copied when < 1 KiB; final `0\r\n\r\n`
+  merged with last chunk.
+- File body: `sendfile` (Linux) / `TransmitFile` (Windows) for plain; read into pooled 64 KiB buffer
+  for TLS (kTLS later, out of scope).
+- Response struct itself: no heap for common case (inline headers SmallList, body `ArrayList` move-in;
+  `Response.text(200, "lit")` → `ResponseBody.static_bytes` when G3 lands).
+
+### 4.11 h2
+
+- Session per conn on its shard; `mem_recv2` fed directly from read buffer; `mem_send2` output appended
+  into the conn write buffer until ≥ 16 KiB or session empty → one write / one TLS record batch (fixes
+  `http/h2.cx:876-907`). Large DATA: `NGHTTP2_DATA_FLAG_NO_COPY` + `send_data_callback` → frame header +
+  body slice as iovecs (zero copy).
+- SETTINGS: `INITIAL_WINDOW_SIZE` 1 MiB stream, conn window 2 MiB via WINDOW_UPDATE on start (hyper /
+  Go use ~1 MiB class), `MAX_CONCURRENT_STREAMS` 200 (own limit field, not `max_requests_per_conn`),
+  `ENABLE_CONNECT_PROTOCOL` later. Adaptive BDP window (hyper `adaptive_window`) as later A/B.
+- Request flow: HEADERS(+END_STREAM) → request detached → shard ready deque → handler inline or
+  stolen; conn keeps reading frames (PING / SETTINGS / WINDOW_UPDATE never wait on a handler: B4).
+  Response posted → `submit_response2` (rc checked, M14) → flush.
+- Request bodies: per-stream bounded buffer; `nghttp2_session_consume` only as handler reads →
+  real backpressure (`nghttp2_option_set_no_auto_window_update`).
+- Response bodies: pull body with pending (B2 fix from `fix/http-security`) → `NGHTTP2_ERR_DEFERRED`
+  + `nghttp2_session_resume_data` on waker.
+- Reset streams: closed stream ids drop queued requests before dispatch (M1 on security branch);
+  stolen request whose stream reset → response discarded at post time (generation check).
+- Stream lookup: slab indexed by `stream_id >> 1` window or nghttp2 `stream_user_data` pointer (O(1);
+  replaces `http/h2.cx:170-179`).
+
+### 4.12 h3 / QUIC packet path
+
+- **Sharding**: server-chosen CIDs carry the shard index (first byte after a random nonce; QUIC-LB
+  style, RFC 9000 allows any server CID layout). Linux: N UDP sockets `SO_REUSEPORT` (kernel 4-tuple
+  hash); a packet landing on the wrong shard (migration, NAT rebinding) is forwarded by CID byte via
+  inbox. Windows: one socket, RX on shard 0 with URO batches, demux by CID byte to shard inboxes;
+  every shard sends on the shared socket (send is thread-safe). One `Engine` per shard.
+- **RX batching**: Linux `recvmmsg` (≤ 64 msgs) + GRO (have); Windows `WSARecvMsg` + URO (have).
+  Batch into pooled 64 KiB buffers, `handle_datagram` per segment (`net/quic/endpoint.cx:124-147` keeps).
+- **TX batching**: `poll_transmit` writes a per-conn burst: loop `ngtcp2_conn_writev_stream` up to
+  `ngtcp2_conn_get_send_quantum` / 10-64 packets of equal size into one buffer, set
+  `Transmit.segment_size` → one `sendmsg` with `UDP_SEGMENT` / `WSASendMsg` with `UDP_SEND_MSG_SIZE`
+  (`net/udp.cx:1199-1212`). Expected: syscalls / packet ÷ 10-40 (quinn / quic-go report the same order).
+  Pacing: respect ngtcp2 pacing timestamp (`ngtcp2_conn_update_pkt_tx_time`) via wheel.
+- **Timers**: per-conn expiry in the shard wheel (re-armed after each `handle_datagram` / write);
+  `expire_connections` / `next_timeout` O(conns) scans (`net/quic/engine.cx:1484-1510,2099-2118`) →
+  O(expired). `poll_transmit` stops calling `expire_connections` per packet (`2053`).
+- **Crypto cost**: aws-lc AES-GCM / ChaCha20 with AES-NI / AVX; header protection batch per burst.
+  Per-packet ≈ 1-2 µs for 1.2 KiB; dominant once syscalls batched → profile (P3) before touching.
+  Raise `max_tx_udp_payload_size` to path MTU (PMTUD, ngtcp2 has it) → fewer packets per byte.
+- **h3 framing on shard**: handlers inline (same handoff) instead of worker pool + 1 ms poll
+  (`http/h3.cx:1260-1385`); response post wakes shard poller immediately (fixes the p99 floor).
+- **QPACK**: Huffman-encode response values when shorter (`http/h3.cx:877`); static-table index via
+  `name_id` (§4.8). Dynamic table stays off (review: attack surface).
+- **Backpressure**: B1 bounded decoder (security branch) + read from QUIC only while stream budget allows
+  → credit stalls.
+
+### 4.13 Timers: per-shard hierarchical wheel
+
+- `std::task::wheel` (generic, intrusive node, no alloc per timer): 6 levels × 64 slots, 1 ms tick
+  (tokio layout); insert / cancel O(1); `next_expiry()` feeds poller timeout. Coarse HTTP deadlines and
+  ms-precise QUIC expiries in one structure.
+- Deadlines per conn (one active node per conn; state picks which):
+  `handshake_timeout` (TLS, 10 s), `header_read_timeout` (absolute from first byte of a request head,
+  10 s → slowloris fix), `idle_timeout` (keep-alive, 60 s), `body_min_rate` (240 B/s after 5 s grace,
+  Kestrel defaults), `write_timeout` / `min_response_rate`, `h2_ping_timeout`, `drain_deadline`.
+  Field names follow whatever `fix/http-security` adds to `ServerLimits` (B3 short-term fix) — the
+  wheel just enforces them without threads.
+- Windows timer precision: poller wait uses ms timeouts (`GetQueuedCompletionStatusEx`) → 15.6 ms
+  floor unless high-res; wheel rounds QUIC expiries; if P1 confirms floors, shard uses
+  `CreateWaitableTimerExW(HIGH_RESOLUTION)` (already in `stdlib/std/sys/windows.cx:1118-1247`)
+  associated with the IOCP for sub-tick QUIC deadlines. Never `timeBeginPeriod` globally.
+
+### 4.14 Backpressure + budgets
+
+| Layer | Mechanism |
+| --- | --- |
+| accept | conn budget + buffer budget → drop listener interest; kernel backlog absorbs |
+| h1 read | read only while ≤ 1 request in handler + pipelined bytes ≤ buffer; else read interest off |
+| h1 write | write queue ≥ 64 KiB or `would_block` → streaming bodies paused (pending), handler not re-entered |
+| h2 | windows advanced on consume; `MAX_CONCURRENT_STREAMS`; per-conn ready-request cap (= streams) |
+| h3 | QUIC credit extended on consume (have, `net/quic/engine.cx:2310-2358`) + per-stream buffer cap (B1) |
+| global | buffer pool budget exhausted → shards stop reading (not allocate); 503 for new streams; counters |
+| handoff | `max_blocking_threads` reached → no more handoff; shard waits (bounded, like Go GOMAXPROCS + thread limit) |
+
+### 4.15 Shutdown
+
+`ShutdownToken` kept. Shards get a shutdown inbox message: stop accept, h1: `Connection: close` on next
+response then close idle conns now; h2: two-phase GOAWAY (M8, security branch) then drain; h3: GOAWAY
+with first-unprocessed id (M7). Drain deadline in wheel. Runners joined; spares retired.
+
+### 4.16 Unsafe surface + invariants
+
+- Shard owner word (atomic): only the owning runner touches shard state; handoff = release store by
+  sysmon after setting `handed_off`, acquire by new runner. Old runner may only touch its
+  `RequestContext` + checked-out conn body reader until it posts to the inbox.
+- Slab ids carry generation → stale inbox posts / wakes are no-ops (like `task/local.cx` wakers).
+- Buffers crossing threads (request moved to stealer / blocked runner) return via owner inbox; pool
+  never touched cross-thread.
+- Each invariant gets a TSan test (`--sanitize=thread`, manual 23) + a stress test (handoff storm,
+  steal + reset race).
+
+## 5. API before / after
+
+User code that compiles today keeps compiling (handlers, controllers unchanged); serve entry gets nicer.
+
+Before (`benchmarks/http/crux/server.cx` on `bench/http-compare`; review §2):
+
+```crux
+var app = App.new().with_limits(limits);
+app.get("/plaintext", fn(_ctx: &mut RequestContext): Response {
+    return Response.text(200, "Hello, World!");
+});
+match app.validate_routes() { ok() => {}, err(_) => { return 5; } }
+let shared = AtomicShared.new(move app);
+let tok = ShutdownToken.new();
+App.serve(&shared, &listener, &tok);                 // thread per conn
+App.serve_tls(&shared, &listener, &tls_ctx, &tok);   // separate entry per transport
+```
+
+After (same handlers; serve validates routes = M5; one entry, options value):
+
+```crux
+var app = App.new().with_limits(limits);
+app.get("/plaintext", fn(_ctx: &mut RequestContext): Response {
+    return Response.text(200, "Hello, World!");      // unchanged; zero-alloc once G3 lands
+});
+let tok = ShutdownToken.new();
+try app.serve(listener, ServeOptions.default().shutdown(&tok));           // h1
+try app.serve(listener, ServeOptions.default().tls(move tls_ctx));        // h1 + h2 via ALPN
+try app.serve_h3(endpoint, ServeOptions.default());                       // h3, same shards model
+// ServeOptions: threads, handler_mode (.inline | .pool), handoff_after, max_blocking_threads,
+// max_buffer_bytes; all defaulted. serve(...) fails ConfigError (route errors) | io::Error.
+```
+
+`App.serve(&AtomicShared<App>, ...)` static fns: removed in the step that adds `serve` (no compat
+policy), call sites updated in the same commit; review R8 owns final naming.
+
+Blocking handler — still just works (handoff), no annotation:
+
+```crux
+app.get("/report", fn(ctx: &mut RequestContext): Response {
+    let rows = db.query_all("select ...");           // blocks 30 ms: shard handed off after 2 ms
+    return Response.json(200, &rows);
+});
+```
+
+Headers — same calls, new iterator instead of owned slice:
+
+```crux
+let ct = ctx.req.headers.get("content-type") ?? "";              // unchanged
+let ct2 = ctx.req.headers.get(http::hdr::CONTENT_TYPE) ?? "";    // new: no name hashing
+for ((name, value) in ctx.req.headers.iter()) { ... }            // was: as_slice() + h.name.view()
+```
+
+Streaming — `Response.chunked` keeps working; pending state from `fix/http-security` (B2) maps to
+"park until waker"; new optional `Response.stream(body)` with the pull `Body` interface (review R2).
+
+Async handlers — opt-in later, needs G4-G5:
+
+```crux
+app.get_async("/user/{id}", async fn(ctx: &mut RequestContext): Response {
+    let user = try await users.load(ctx.req.path_param("id") ?? "");
+    return Response.json(200, &user);
+});
+```
+
+Controllers (`@ctrl::Controller`, `@ctrl::Route`, `Bindable`): no change; binder reads params as views.
+
+## 6. File map
+
+| File | Change |
+| --- | --- |
+| `stdlib/std/task/poll.cx` (new) | readiness poller: epoll / IOCP+AFD (+ kqueue later); tokens, wake |
+| `stdlib/std/task/wheel.cx` (new) | hierarchical timer wheel, intrusive nodes |
+| `stdlib/std/task/reactor.cx` | re-base `OsReactor` on `poll.cx` (drop 63 cap, linear search) |
+| `stdlib/std/sync/mpsc.cx` (new or in `sync.cx`) | intrusive MPSC inbox (lock-free push, owner pop) |
+| `stdlib/std/sys/windows.cx`, `posix.cx` | AFD / IOCP, `accept4`, `writev`, `WSASend` gather, `sendfile` / `TransmitFile`, `recvmmsg` / `sendmmsg`, `SO_REUSEPORT` |
+| `stdlib/std/io.cx` | `IoSlice` + `Write.write_vectored` (default = loop) |
+| `stdlib/std/net/tcp.cx` | raw nonblocking `try_read` / `try_write_vectored` (no timeouts), `from_raw` / `into_raw`, accept batch |
+| `stdlib/std/net/udp.cx` | `recv_batch` (recvmmsg) |
+| `stdlib/std/net/tls.cx` | buffer-in / buffer-out TLS conn (`TlsConn`: feed / drain spans, handshake state machine); stream API built on it |
+| `stdlib/std/net/quic/engine.cx` | per-conn GSO bursts, wheel expiry, CID shard byte, no per-packet scans |
+| `stdlib/std/net/quic/endpoint.cx` | batch RX/TX; shard-aware endpoint |
+| `stdlib/std/http/server/serve.cx` (new) | `ServeOptions`, `App.serve`, `serve_h3`, sysmon, runner pool |
+| `stdlib/std/http/server/shard.cx` (new) | shard loop, conn slab, inbox, ready deque, steal |
+| `stdlib/std/http/server/bufpool.cx` (new) | size-class pool + budget |
+| `stdlib/std/http/server/h1conn.cx` (new) | sans-IO h1 conn state machine (from `router.cx:1314-1493`) |
+| `stdlib/std/http/server/h2conn.cx` (new) | sans-IO h2 conn (from `h2.cx:1021-1250`) |
+| `stdlib/std/http/server/h3conn.cx` (new) | h3 conn on shard (from `h3.cx:1260-1526`) |
+| `stdlib/std/http/server/date.cx` (new) | per-shard Date cache |
+| `stdlib/std/http/parser.cx` | span-based llhttp glue, static settings, HeadBlock |
+| `stdlib/std/http/types.cx` | `Headers` repr, `hdr` constants, static name table, `ServerLimits` deadlines |
+| `stdlib/std/http/message.cx` | `Request` views, `ResponseBody.static_bytes`, serializer → write queue |
+| `stdlib/std/http/router.cx` | trie, borrowed meta, pre-serialized problems; transport loops removed (→ `server/`) |
+| `stdlib/std/http/h2.cx`, `h3.cx` | codec glue only; loops move to `server/` |
+| `benchmarks/http/run.py`, `loadgen/` | A/B mode, idle-conns, slow-handler, pipelined, many-conns rows (S0) |
+| `tests/std_os/http/` | moved HTTP tests (with security branch), new perf-invariant tests |
+| `docs/manual/` | HTTP server chapter section on threading model + blocking handlers |
+
+## 7. Gaps to add first (compiler / std)
+
+| # | Gap | Needed by | Kind |
+| --- | --- | --- | --- |
+| G1 | readiness poller w/o 63-handle cap (`std::task::poll`), Windows AFD / IOCP | S2 | std (unsafe FFI) |
+| G2 | vectored write + raw nonblocking socket ops; `recvmmsg`; `sendfile` / `TransmitFile` | S3, S10 | std |
+| G3 | `'static`-like StringView / Slice (literal-backed values stored in structs without copy) | §4.8, §4.10 zero-alloc | compiler (check existing story; else inline arena fallback) |
+| G4 | async closures / `async fn` values as handlers + type-erased `own Operation<Output = T>` | async handlers only | compiler |
+| G5 | multi-thread wake-safe executor pieces (waker from packed word exists; need `Transfer` check of op across shards) | async handlers + stealing async | compiler + std |
+| G6 | process-wide allocation counter (global allocator hook or rt counter) for allocs/req gates; `std::memory::testing::Counting` is per-allocator only | S0 | std / rt |
+| G7 | `SmallList<T, N>` inline vector (if not present) | §4.8, §4.9 | std collections |
+| G8 | lock-free MPSC + Chase-Lev deque with TSan coverage | S4, S12 | std::sync |
+
+G4 / G5 off the critical path: the whole plan ships with sync handlers.
+
+## 8. Steps
+
+Order = dependency + biggest win first. Every step: own branch / worktree, builds alone, velocity
+gates (memory: velocity-mode). Common check for every step:
+- paired A/B: `python benchmarks/http/run.py --impls crux,crux-base ...` (S0 adds `crux-base` = build
+  of the merge-base) on a quiet host (`--max-host-busy 30 --quiet-wait 120`, Windows CPU %, never WSL
+  loadavg — memory: shared-bench-host), `--repeats 5`, report median + spread; win claimed only beyond
+  spread.
+- `pytest tests/test_compiler.py -k "http or quic"` + `tests/std_os/http/*` (after move).
+- any limit / budget / deadline / parser change → security tests (attack client per mitigation,
+  failing-first) + security review note (net protocol + untrusted input; CLAUDE.md).
+
+| Step | Change | Rows that should move | Extra check |
+| --- | --- | --- | --- |
+| S0 | Bench infra: `crux-base` A/B impl, rows `h1/idle1k`, `h1/idle10k` (RSS / conn), `h1/conns1024`, `h1/plaintext-pipe16`, `h1/slow50ms` (one route sleeps 50 ms, measure p99 of `/plaintext` on other conns), allocs/req via G6; record baseline JSON | none (baseline) | numbers committed in `benchmarks/http/results/` |
+| S1 | Profile pass P1-P3 (§9) on baseline; confirm h3 47 ms floor cause + top-5 CPU frames per proto; write findings into §12 | none | profiles kept in scratch, summary in doc |
+| S2 | G1 `std::task::poll` (epoll + AFD/IOCP) + G8 MPSC; `OsReactor` re-based; tests: 10k sockets registered on Windows | none directly (async leaves) | TSan, 10k-handle test, `docs/manual/26-async.md` examples |
+| S3 | G2 socket ops (try_read/try_writev, accept batch, IoSlice) | none | unit tests per OS |
+| S4 | `std::task::wheel` + per-conn deadlines semantics (header / idle / handshake / body rate / write) | none yet | wheel property test (random insert / cancel vs sorted oracle) |
+| S5 | **h1 shard core**: shards + runners + inline handlers (`handler_mode.inline_no_handoff`), accept assign, h1conn state machine with current parser, deadlines via wheel; replace thread-per-conn for plain h1 | h1/* req/s ↑, p99 ↓ (no 25 ms waits), `idle10k` RSS ↓↓, `conns1024` works (was capped 256) | slowloris test (10k 1-byte/10 s clients → well-behaved p99 flat), max_conns budget test |
+| S6 | Sysmon handoff + spare runners + `enter_blocking` in `read_body`; `.pool` mode | `h1/slow50ms` p99 of fast route ↓ to ≈ plain; others flat | handoff storm stress + TSan |
+| S7 | Zero-copy h1 parse: spans, static settings, HeadBlock, in-place lowercase, body recv-into-place | h1/* CPU µs/req ↓, allocs/req ↓, echo64k ↑ | llhttp split-read fuzz (1-byte splits), smuggling tests unchanged, header limits tests |
+| S8 | `Headers` repr + `hdr` consts + `iter()`; call-site sweep | all rows small ↑; allocs/req ↓ | header injection tests, h2/h3 header validation tests |
+| S9 | Router trie + borrowed meta + ctx diet + pre-serialized problems | h1/plaintext, h1/json ↑; 404 path ↑ | route tests incl. `%2F` / dot-segment cases from security branch |
+| S10 | Serializer: status table, Date cache (M4), single write / writev, pipelined batch, sendfile | h1/plaintext ↑, `plaintext-pipe16` ↑↑, syscalls/req ↓ (P2) | Date format test, chunked framing tests, HEAD / 204 / 304 tests |
+| S11 | TLS conn buffers (`TlsConn`), handshake state machine + timeout, record coalescing; h1-TLS on shards | (h2 rows via S12) handshake-heavy test; TLS h1 rows if added | handshake-timeout test, ALPN tests, TLS fuzz seeds |
+| S12 | h2 on shards: batched `mem_send2`, SETTINGS windows, ready deque + inline / steal, consume-based backpressure, NO_COPY DATA | h2/* req/s ↑, h2/echo64k ↑↑ (no WINDOW_UPDATE RTT), p99 ↓ (no batch join) | h2 rapid-reset burst test, slow-handler-one-stream test (other streams progress), h2spec when R4 lands |
+| S13 | h3 on shards: CID shard byte, Linux reuseport / Windows demux, inline handlers + wake on post, GSO TX bursts, recvmmsg, wheel expiry, QPACK Huffman | h3/* req/s ↑↑ (order of magnitude gap in README), p99 floor gone, CPU µs/req ↓ | migration test (packet on wrong shard forwarded), B1 limits tests, quic tests |
+| S14 | Pay-for-what-you-use: `std::http::server` split so hello h1 server links no nghttp2 / ngtcp2 / json; size gate | binary size row (cold metrics) ↓ | size gate ≤ C twin (memory: pay-for-what-you-use) |
+| S15 | Request-level stealing tuning + accept balance EWMA; `threads` / affinity options | h2/* with `--conns 4` ↑ (imbalance), p99.9 ↓ | stealing + reset race stress, TSan |
+| S16 | Optional backends, each A/B gated, kept only if win > spread: io_uring (multishot accept / recv + buf ring), `SO_REUSEPORT` per-shard listeners, h2 adaptive window, high-res waitable timer for QUIC on Windows | per experiment | revert if no win |
+| S17 | Async handlers (`get_async`) after G4 / G5 | new rows only (async DB-like route) | cancellation-on-reset test |
+
+Phase end: full bench (all protos × endpoints × impls), record via `phase_bench.py` (memory:
+fast-builds-goal), update README "Known gaps", status note.
+
+## 9. Profiling plan (host tools only; never install)
+
+Available on host (checked 2026-12-04): Windows `wpr.exe` (System32), `xperf.exe` + `wpa.exe`
+(Windows Kits WPT), `cargo`, `go`; WSL2 kernel 5.15 has `gdb`, `ss` only (no `perf`, `strace`).
+Missing tools → note gap, do not install (memory: host-tools).
+
+| # | Question | Method |
+| --- | --- | --- |
+| P1 | h3 p99 ≈ 47 ms floor cause (timer tick vs no worker wake) | `wpr -start CPU -start GeneralProfile` (context switches + ready thread) during `run.py --protos h3 --endpoints plaintext --impls crux --repeats 1`; WPA: CPU Usage (Precise) wait-time per thread, look for ~15.6 ms waits in `WSAPoll` / `WaitForMultipleObjects` |
+| P2 | syscalls + context switches / req, per proto | WPA CPU Usage (Precise) switch counts ÷ req count; compare crux vs rust vs go cells |
+| P3 | CPU hot frames (parse / alloc / memcpy / crypto / router) | `wpr -start CPU` sampling 1 kHz; WPA flame by module/function; needs PDBs: `cruxc build --release` with debug info (check flag), symbol path to build dir |
+| P4 | allocs / req | G6 counter printed by server at exit ÷ loadgen req count; WPR `Heap` profile only if G6 not ready (`wpr -start Heap` + `HeapTracing` reg key = per-process opt-in; avoid if invasive) |
+| P5 | RSS / conn | `run.py` idle rows (peak working set); Windows `VMMap` not on host → skip; WPR `VirtualAllocation` profile for commit growth |
+| P6 | Linux parity | run `run.py` under WSL2 (ext4 checkout, memory: bench-1m-o0-only / Linux ext4) for epoll + GSO / recvmmsg paths; no `perf` → rely on server CPU time + req/s + allocs; note this limit in results |
+| P7 | lock / handoff contention | WPA "Generic Events" with custom ETW not available → server-side counters (handoffs, steals, inbox depth, wheel lag) printed at exit; TSan builds for correctness |
+
+Rules: instrumentation behind a debug counter struct, removed or compiled out after the step
+(CLAUDE.md measure-before-optimize); A/B paired, same CPU pinning as `run.py`.
+
+## 10. Risks / open questions
+
+- AFD poll = undocumented (stable since Win7, used by tokio / libuv / wepoll). Fallback path coded +
+  tested. Decide in S2.
+- Handoff threshold: 2 ms default trades latency of co-located conns vs spurious handoffs; tune on
+  `h1/slow50ms` + plaintext rows; expose option.
+- Fairness: inline handler monopolises shard for ≤ threshold; a CPU-bound 1.9 ms handler on every request
+  never hands off → co-located p99 suffers. Mitigation: sysmon also hands off when shard ready-queue
+  wait > threshold (load signal), not only stuck tick.
+- `RequestContext` today carries raw pointers to the reader + stream (`http/router.cx:546-549`); in
+  the shard model those become a checked-out conn handle — review the unsafe invariant in S5/S6.
+- G3 may not exist → zero-alloc responses fall back to inline arena (1 copy of ~40 B, no heap).
+- QUIC CID shard byte: must not leak routing info beyond what QUIC-LB allows (byte inside encrypted /
+  random-looking CID: XOR with per-process key).
+- Windows lacks UDP `SO_REUSEPORT` balance → shard 0 RX = ceiling for h3 on Windows; RIO (registered
+  I/O) as S16 experiment if P2 shows RX bound.
+- Bench fairness: Crux gets a real thread-count knob (`ServeOptions.threads` = `--server-threads`),
+  README note "Crux has no thread-count knob" goes away (S5).
+
+## 11. Verification summary
+
+- Each step: paired A/B rows listed in §8 + `-k "http or quic"` tests + security tests for limit changes.
+- Regression guards for perf invariants (cheap, in fast tier): allocs/req h1 plaintext ≤ N (G6),
+  idle conn memory ≤ N bytes (slab size static assert), no syscall-per-chunk (mock writer counts writes).
+- Security: slowloris, rapid reset, h3 64 MiB frame, header/body limits, smuggling corpus — run on the
+  new core before old loops are deleted (S5, S12, S13).
+
+## 12. Findings log (filled by S1 / later steps)
+
+- (empty)
