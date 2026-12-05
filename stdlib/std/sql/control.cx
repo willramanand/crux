@@ -13,7 +13,6 @@ import std::atomic::Atomic;
 import std::memory::core as memory;
 import std::sync::arc::AtomicShared;
 import std::sync::mutex::Mutex;
-import std::sys::vendor::sqlite as sqlite_sys;
 import std::time::Duration;
 import std::time::Instant;
 
@@ -22,12 +21,18 @@ const U64_MAX: u64 = 18446744073709551615;
 /// `SQLCancel`.
 pub(std) type OdbcCancelFn = extern C fn(void*?): c_short;
 
+/// `sqlite3_interrupt`, handed in by the SQLite backend: this module never names SQLite, so an
+/// ODBC-only program does not link it.
+pub(std) type SqliteInterruptFn = extern C fn(void*?);
+
 /// What a cancel reaches, as addresses (0 = none). Guarded by `QueryControl.target`: the owner
 /// clears an entry before the handle behind it is freed, and `cancel` uses entries only under
 /// the lock, so it never touches a freed handle.
 pub(std) struct ControlTarget {
     /// The `sqlite3*` of a SQLite connection (until it closes).
     pub sqlite_db: usize;
+    /// `SqliteInterruptFn` for `sqlite_db`.
+    pub sqlite_interrupt: usize;
     /// The ODBC statement handle inside an `SQLExecute` / `SQLExecDirect` / `SQLFetch` call.
     pub odbc_stmt: usize;
     /// `SQLCancel` of the driver manager that owns `odbc_stmt`.
@@ -57,7 +62,12 @@ pub(std) fn QueryControl.new(): AtomicShared<QueryControl> {
     return AtomicShared<QueryControl>.new(
         QueryControl {
             target: Mutex<ControlTarget>.new(
-                ControlTarget { sqlite_db: 0, odbc_stmt: 0, odbc_cancel: 0 }
+                ControlTarget {
+                    sqlite_db: 0,
+                    sqlite_interrupt: 0,
+                    odbc_stmt: 0,
+                    odbc_cancel: 0
+                }
             ),
             timeout_ns: Atomic<u64>.new(0),
             deadline_ns: Atomic<u64>.new(0),
@@ -87,9 +97,16 @@ pub(std) fn QueryControl.set_timeout_ns(self: &Self, ns: u64) {
 }
 
 /// SQLite: the connection this control cancels (0 when it closes).
-pub(std) fn QueryControl.set_sqlite_db(self: &Self, db: usize) {
+pub(std) fn QueryControl.set_sqlite_db(
+    self: &Self,
+    db: usize,
+    interrupt_fn: SqliteInterruptFn
+) {
     var g = self.target.lock();
     g.get_mut().sqlite_db = db;
+    unsafe {
+        g.get_mut().sqlite_interrupt = memory::transmute<usize>(interrupt_fn);
+    }
 }
 
 /// ODBC: `stmt` is inside a driver call until `end_odbc_call` (`cancel_fn` = `SQLCancel`).
@@ -120,10 +137,9 @@ pub(std) fn QueryControl.cancel(self: &Self) {
     var g = self.target.lock();
     let t = g.get_mut();
     unsafe {
-        if (t.sqlite_db != 0) {
-            sqlite_sys::sqlite3_interrupt(
-                memory::transmute<sqlite_sys::sqlite3*?>(t.sqlite_db)
-            );
+        if (t.sqlite_db != 0 && t.sqlite_interrupt != 0) {
+            let f = memory::transmute<SqliteInterruptFn>(t.sqlite_interrupt);
+            f(memory::transmute<void*?>(t.sqlite_db));
         }
         if (t.odbc_stmt != 0 && t.odbc_cancel != 0) {
             let f = memory::transmute<OdbcCancelFn>(t.odbc_cancel);

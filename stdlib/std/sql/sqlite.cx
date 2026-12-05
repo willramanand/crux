@@ -291,7 +291,7 @@ drop fn SqliteConn(self: &mut SqliteConn) {
     self.clear_stmt_cache();
     if let c = &self.ctl {
         // Outstanding SqlCancel handles must stop reaching the handle before it closes.
-        c.get().set_sqlite_db(0);
+        c.get().set_sqlite_db(0, interrupt_db);
     }
     if (self.db != null) {
         unsafe {
@@ -352,6 +352,13 @@ fn ctl_key(): (const c_char*)? {
     return (&CTL_KEY)[0..9].as_ptr();
 }
 
+/// `sqlite3_interrupt` behind the `QueryControl.cancel` function pointer.
+extern C fn interrupt_db(db: void*?) {
+    unsafe {
+        sys::sqlite3_interrupt(memory::transmute<sys::sqlite3*?>(db));
+    }
+}
+
 /// The connection's timeout / cancel state, made (and registered with the handle) on first use.
 fn SqliteConn.control(self: &mut Self): AtomicShared<QueryControl> {
     if let c = &self.ctl {
@@ -359,7 +366,7 @@ fn SqliteConn.control(self: &mut Self): AtomicShared<QueryControl> {
     }
     let c = QueryControl.new();
     unsafe {
-        c.get().set_sqlite_db(memory::transmute<usize>(self.db));
+        c.get().set_sqlite_db(memory::transmute<usize>(self.db), interrupt_db);
         let ptr = memory::transmute<void*?>(c.get());
         discard sys::sqlite3_set_clientdata(self.db, ctl_key(), ptr, null);
     }
