@@ -38,7 +38,7 @@ Per cell (protocol x endpoint x impl) `run.py` starts a fresh server, waits for 
 line (bounded), pins it, runs loadgen (`warmup` then `duration`), samples server CPU time at the
 loadgen's `MEASURE_START` / `MEASURE_END` lines and peak RSS (Windows peak working set, Linux
 `VmHWM`) afterwards, then kills the server. Repeats are interleaved and the impl order rotates
-per repeat; the report gives the median plus min/max spread. Before each repeat it waits (bounded,
+per repeat; the report gives the median plus min/max spread. Before each cell it waits (bounded,
 `--quiet-wait`) for whole-host CPU busy to drop under `--max-host-busy` and records the value.
 
 Metrics: req/s, p50/p99/p99.9 latency (loadgen, per request, ns resolution), errors, server CPU
@@ -70,8 +70,22 @@ time (source touched), binary size.
   clean = fresh `GOCACHE` with modules in the module cache; Crux = `cruxc build` of the one file
   (std compiled from source, vendored C libraries prebuilt). Rebuild = same command after touching
   the source.
-- **Shared host**: numbers from a busy machine are noisy; check `host_busy_pct_per_repeat` in the
-  JSON and the spread column before reading small differences. Loopback only: no network effects.
+- **Shared host**: numbers from a busy machine are noisy; check `host_busy_pct_per_cell` and
+  `quiet_wait_timeouts` in the JSON and the `NOISY` marks (spread above 25%) before reading small
+  differences; the markdown report opens with a warning when the host was busy. `run.py` exits 1 if
+  any cell errored or had failed repeats. Loopback only: no network effects.
+- **HTTP/2 flow-control windows.** The loadgen client advertises 1 MiB per stream / 4 MiB per
+  connection (`loadgen/src/main.rs`), the same for every server; it governs response (download)
+  bandwidth. The server receive windows (matter for the `/echo` uploads) are all pinned to the
+  RFC 9113 default of 65535 bytes: hyper is set explicitly, Go via `http.HTTP2Config`
+  (`MaxReceiveBufferPerStream` / `PerConnection`), and the Crux server uses nghttp2's default
+  because `std::http::h2` does not expose the setting. Max concurrent streams are left at each
+  library's default (Crux 100, others larger); the loadgen uses `--streams` (16) per connection, so
+  it is never reached. h3 flow control / stream limits use each QUIC library's defaults.
+- **Closed-loop loadgen.** Each request loop waits for its response before sending the next, so a
+  stalled server pauses the offered load and recorded latencies understate tail latency under
+  overload (coordinated omission). Compare impls at the same fixed concurrency; do not read p99 as
+  an open-loop service-time figure.
 
 ## Known gaps (recorded, not fixed here)
 

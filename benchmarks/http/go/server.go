@@ -87,6 +87,9 @@ func main() {
 		srv := &http.Server{
 			Handler:   h,
 			TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"h2"}},
+			// Receive windows pinned to the RFC 9113 default (65535): same as hyper (set
+			// explicitly) and nghttp2 in the Crux server (not configurable); see README.
+			HTTP2: &http.HTTP2Config{MaxReceiveBufferPerStream: 65535, MaxReceiveBufferPerConnection: 65535},
 		}
 		fail(21, srv.ServeTLS(ln, "", ""))
 	case "h3":
