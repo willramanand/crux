@@ -724,7 +724,16 @@ def main() -> int:
     print()
     print(md)
     print(f"wrote {out} (+ .md)")
-    return 0
+    failed = [
+        f"{c['proto']}/{c['endpoint']}/{impl}: {s.get('error') or str(s['failed_runs']) + ' failed runs'}"
+        for c in cells
+        for impl, s in c["impls"].items()
+        if "error" in s or s.get("failed_runs")
+    ]
+    failed += [f"{impl}/{proto}: {why}" for (impl, proto), why in broken.items()]
+    for f in failed:
+        print(f"FAILED {f}", file=sys.stderr)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
