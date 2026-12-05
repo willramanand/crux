@@ -681,6 +681,19 @@ Rules: instrumentation behind a debug counter struct, removed or compiled out af
   buffer, response `append_bytes`) → `extend_from_slice` (memcpy); keep-alive buffer compaction
   = in-place `copy_within` + `truncate` (was: new list per request); decoded body handed to the
   caller by `memory::swap` (was: second byte copy).
+- **P-h3 baseline profile (`perf/http3`, main 50e6a28).** wpr needs admin → own sampler
+  `scripts/win_sample_profile.py` (SuspendThread + GetThreadContext + stack copy, dbghelp
+  StackWalk64, llvm-symbolizer on `--release --debug=full` PDB; idle = wait-leaf frames). h3
+  plaintext, 4 conns x 16 streams, 62.7k rps while sampled; h3 loop thread 7.05 s CPU / 8 s,
+  workers ~0.5 s each → loop thread = whole bottleneck. Loop self time: `memcpy` 21% (all from
+  `qpack::huffman_decode`: PF1.c inlines composite `const` as its literal, so `HUFF_DFA[..]`
+  copied the 16 KiB table into an alloca per decode → compiler fix: index a constant literal's
+  shared global in place); `NtDeviceIoControlFile` 19.5% (sendmsg 13.7% incl. = one syscall per
+  packet, recv 6.1%); `NtAlertThreadByThreadIdEx` 19% (= `Condvar.notify_one` per request into
+  the worker pool, futex wake 20.7% incl.); heap ~15% (RtlAllocate/Free/SizeHeap). Inclusive:
+  `handle_bidi_stream_data` 37%, `process_req_stream_frames` 11%, `start_h3_response` 5.4%,
+  `handle_datagram` 3.9%, `poll_transmit` 3.8%, `Uri.parse` 3.1%. → order: Huffman copy, then
+  shards with inline handlers (kills notify), USO bursts (sendmsg count), O(conns) scans.
 
 ### Results (paired A/B, `run.py` median of per-repeat ratios [min-max])
 
@@ -732,6 +745,8 @@ cell); ratios are paired per repeat, so they hold better than absolute numbers.
 | | h1 plaintext | 1.01x | ≈1.00x | 1.02x | |
 | h2 no placeholder Request vs inline (host 17%) | h2 json | 1.11x | 0.80x (1.83 → 1.47 ms) | 0.80x | NOISY |
 | | h2 plaintext | 1.04x | 0.96x | 0.92x | NOISY |
+| const-array index in place vs main (5 rep, host 66% busy) | h3 plaintext | 1.09x [0.99-1.52] | 0.91x | 0.89x [0.73-0.94] | NOISY; Huffman table no longer copied per decode |
+| | h3 json | 1.08x [0.31-1.17] | 0.93x | 1.00x | NOISY |
 
 **h3 26 ms p99 root cause (2026-12-05):** not the timer. Server stats: lost = 0, no
 would-block, loop idle → the server owed nothing. Engine wrote one packet per stream

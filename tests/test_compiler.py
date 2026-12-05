@@ -10922,6 +10922,35 @@ fn main():i32{
                 self.reject("module main;\n" + body + "\nfn main(): i32 { return 0; }\n", code,
                             "unsupported" if code == "E0901" else "error")
 
+    def test_constant_array_index_reads_shared_global(self):
+        # A runtime index into a composite `const` array reads its shared read-only global in place.
+        # Old code: each use copied the whole literal into an alloca first (memcpy of 16 KiB per
+        # qpack::huffman_decode call: 21% of the h3 event loop).
+        source = self.fixture("module ctab;\nconst TAB: u32[8] = [1, 2, 3, 4, 5, 6, 7, 8];\n"
+                              "const GRID: u32[3][2] = [[1, 2, 3], [4, 5, 6]];\n"
+                              "fn look(i: usize): u32 { return TAB[i]; }\n"
+                              "fn cell(r: usize, c: usize): u32 { return GRID[r][c]; }\n"
+                              "fn main(): i32 {\n    var s: u32 = 0;\n    var i: usize = 0;\n"
+                              "    while (i < 8) { s += look(i); i += 1; }\n"
+                              "    s += cell(1, 2);\n    if (s != 42) { return 1; }\n"
+                              "    return look(i) as i32;\n}\n")
+        executable = source.parent / ("ctab.exe" if os.name == "nt" else "ctab")
+        result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        run = subprocess.run([str(executable)], capture_output=True, text=True)
+        self.assertNotEqual(run.returncode, 0)  # look(8): P0006 out of bounds, not a stray read
+        self.assertIn("P0006", run.stderr)
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(executable)]
+        self.assertTrue(records)
+        ir = slot_ir(records[0].parent)
+        for name in ("look", "cell"):
+            with self.subTest(fn=name):
+                body = function_body(ir, "crux_fn_ctab$" + name)
+                self.assertNotIn("memcpy", body)
+                self.assertNotRegex(body, r"alloca \[")
+                self.assertRegex(body, r"getelementptr inbounds \[[^\n]*@\.array\.\d+")
+
     def test_qualified_composite_constant_member(self):
         # PF1.c debt (h7-rest): `m::C.field` (nested too) on another module's composite constant.
         # Old code: E0100 "unknown constant 'geo::ORIGIN.y'".

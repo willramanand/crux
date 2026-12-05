@@ -448,6 +448,8 @@ class Backend {
     void construct(const Expr& e, const Addr& dest);
     void repeat(const Expr& e, const Addr& dest);
     std::optional<Init> constant_init(const Expr& e);
+    // The shared read-only global of a non-zero constant array literal, else nullopt.
+    std::optional<Addr> array_constant(const Expr& e);
     Addr address(const Expr& e);
     // The referent of reference expression `reference`, typed `type` (the IR erases it).
     Addr referent(const Expr& reference, const Type& type);
