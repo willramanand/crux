@@ -1057,6 +1057,21 @@ fn dispatch_h2_batch_shared<F: Fn(Request): Response + Share + Transfer>(
     }
 }
 
+// Queues the graceful-shutdown GOAWAY (NO_ERROR, last processed stream id).
+fn submit_shutdown_goaway(session: nghttp2::nghttp2_session*?) {
+    unsafe {
+        let last_id = nghttp2::nghttp2_session_get_last_proc_stream_id(session);
+        discard nghttp2::nghttp2_submit_goaway(
+            session,
+            nghttp2::nghttp2_flag.NGHTTP2_FLAG_NONE.raw() as u8, // ffi: range checked for C ABI / wire boundary
+            last_id,
+            nghttp2::nghttp2_error_code.NGHTTP2_NO_ERROR.raw(),
+            null,
+            0 as c_size
+        );
+    }
+}
+
 fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
     nghttp2::nghttp2_session*?,
     &mut H2ConnState
@@ -1141,25 +1156,28 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
         );
     }
 
+    // Graceful-shutdown drain (design review M8). Before GOAWAY the connection ends on EOF, a
+    // protocol error, or an idle read timeout (a stream waiting on the app's own producer is not
+    // idle). Once GOAWAY is sent the only exits are: every stream finished (nghttp2 wants neither
+    // read nor write), the peer closed, or `drain_deadline` (GOAWAY + `read_timeout`) passed.
+    // There is no idle cut after GOAWAY: a silent peer is no reason to cut healthy in-flight
+    // streams. The deadline is checked on every iteration, so a peer that keeps sending (PING,
+    // WINDOW_UPDATE) cannot hold the thread past it.
     var goaway_sent = false;
-    var goaway_at = Instant.now();
+    var drain_deadline: Instant? = null;
     var rbuf: u8[8192] = [0; 8192];
     var last_activity = Instant.now();
 
     while (true) {
         if (!goaway_sent && is_shutdown()) {
             goaway_sent = true;
-            goaway_at = Instant.now();
-            unsafe {
-                let last_id = nghttp2::nghttp2_session_get_last_proc_stream_id(session);
-                discard nghttp2::nghttp2_submit_goaway(
-                    session,
-                    nghttp2::nghttp2_flag.NGHTTP2_FLAG_NONE.raw() as u8, // ffi: range checked for C ABI / wire boundary
-                    last_id,
-                    nghttp2::nghttp2_error_code.NGHTTP2_NO_ERROR.raw(),
-                    null,
-                    0 as c_size
-                );
+            // null only if `read_timeout` overflows the clock; then the drain has no deadline.
+            drain_deadline = Instant.now().checked_add(limits.read_timeout);
+            submit_shutdown_goaway(session);
+        }
+        if let dl = drain_deadline {
+            if (Instant.now() >= dl) {
+                break;
             }
         }
 
@@ -1168,6 +1186,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
             break;
         }
 
+        // After GOAWAY nghttp2 wants neither once no stream is active: the drain is complete.
         var want_r: c_int = 0;
         var want_w: c_int = 0;
         unsafe {
@@ -1178,6 +1197,9 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
             break;
         }
 
+        // Each read waits at most the transport's own read timeout (callers set it to
+        // `read_timeout` or a shorter poll slice), so the deadline check above runs again within
+        // one such wait.
         match (*stream).read(&mut rbuf[..]) {
             ok(n) => {
                 if (n == 0) {
@@ -1220,51 +1242,14 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
                     .timed_out => true,
                     _ => false,
                 };
-                if (is_wait) {
-                    if (is_shutdown() || goaway_sent) {
-                        if (!goaway_sent) {
-                            goaway_sent = true;
-                            goaway_at = Instant.now();
-                            unsafe {
-                                let last_id = nghttp2::nghttp2_session_get_last_proc_stream_id(
-                                    session
-                                );
-                                discard nghttp2::nghttp2_submit_goaway(
-                                    session,
-                                    nghttp2::nghttp2_flag.NGHTTP2_FLAG_NONE.raw() as u8, // ffi: range checked for C ABI / wire boundary
-                                    last_id,
-                                    nghttp2::nghttp2_error_code.NGHTTP2_NO_ERROR.raw(),
-                                    null,
-                                    0 as c_size
-                                );
-                            }
-                        }
-                        if (!flush_h2_send(session, stream)) {
-                            break;
-                        }
-                        // Graceful shutdown (design review M8): keep the connection while
-                        // responses are still being written (e.g. blocked on peer flow
-                        // control); the idle timeout below still bounds a peer that stalls.
-                        var pending_w: c_int = 0;
-                        unsafe {
-                            pending_w = nghttp2::nghttp2_session_want_write(session);
-                        }
-                        if ((*state).outbound_bodies.is_empty() && pending_w == 0) {
-                            break;
-                        }
-                        // Drain deadline: a peer that keeps sending (PING, WINDOW_UPDATE) cannot
-                        // hold the connection open past one read timeout after GOAWAY.
-                        if (goaway_at.elapsed() >= limits.read_timeout) {
-                            break;
-                        }
-                    }
-                    // A connection waiting on the app's own producer is not idle; one stalled on
-                    // peer flow control still times out. During shutdown the idle bound applies
-                    // to deferred bodies too, or an endless producer (SSE) would pin the thread.
-                    if ((goaway_sent || !has_deferred_body(&*state)) && last_activity.elapsed() >= limits.read_timeout) {
-                        break;
-                    }
-                } else {
+                if (!is_wait) {
+                    break;
+                }
+                // Before GOAWAY only: idle cut. A shutdown seen now sends GOAWAY at the loop top
+                // instead. A connection waiting on the app's own producer is not idle; one
+                // stalled on peer flow control is.
+                if (!goaway_sent && !is_shutdown() && !has_deferred_body(&*state)
+                    && last_activity.elapsed() >= limits.read_timeout) {
                     break;
                 }
             },
@@ -1279,6 +1264,11 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
 
 /// Serves multiplexed HTTP/2 (`h2`) streams over an established transport `stream` using
 /// vendored `nghttp2` until EOF, protocol termination, or cooperative shutdown (`GOAWAY`).
+///
+/// Once `is_shutdown` turns true a `GOAWAY` is sent and in-flight streams drain until they all
+/// finish, the peer closes, or `limits.read_timeout` after the `GOAWAY` passes (no idle cut during
+/// the drain). Each wait is bounded by `stream`'s own read timeout, which the caller sets (to
+/// `read_timeout` or a shorter poll slice); the deadline overshoot is at most one such wait.
 pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn(): bool>(
     stream: &mut S,
     limits: ServerLimits,

@@ -389,9 +389,11 @@ shown to fail on the pre-fix code.
   woken. Test: `stream_pending.cx` (`test_http_stream_pending_producer`).
 - **M1 (reset streams dispatched).** `h2_on_stream_close` also drops queued `completed` requests of the
   closed stream. nghttp2's default reset rate limit left as is. Test: `h2_reset_drain.cx` case 1.
-- **M8 (h2 shutdown truncation).** Shutdown keeps the connection while outbound bodies or
-  `nghttp2_session_want_write` remain; the idle read timeout still bounds a stalled peer. Single-phase GOAWAY
-  kept. Test: `h2_reset_drain.cx` case 2 (`test_http2_reset_and_shutdown_drain`).
+- **M8 (h2 shutdown truncation).** One drain rule: GOAWAY sent → `drain_deadline = now + read_timeout`;
+  after it no idle cut, exits only on all streams done (nghttp2 wants neither read nor write), peer close, or
+  deadline, checked every loop iteration (PING floods can't pin the thread). Each wait = transport read
+  timeout set by caller (generic `S` can't be re-timed) → overshoot ≤ one poll slice. Pre-GOAWAY idle rule
+  unchanged. Single-phase GOAWAY kept. Test: `h2_reset_drain.cx` cases 2-6 (`test_http2_reset_and_shutdown_drain`).
 - **M7 (h3 GOAWAY id).** GOAWAY carries last + 4 (0 if none); after GOAWAY only streams ≥ that id are
   rejected; an idle drain waits until the GOAWAY left the send queue (the final close used to discard it).
   Client keeps the id: `H3Client.await_goaway`. Test: `h3_goaway.cx`.

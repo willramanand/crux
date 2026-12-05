@@ -3,9 +3,14 @@
 // 2. Graceful shutdown keeps writing an in-flight response that is blocked on flow control
 //    instead of closing the connection after the first idle read.
 // 3. Graceful shutdown still ends a connection whose only stream is an endless pending producer
-//    (SSE-like) once the idle bound passes, instead of pinning the connection thread forever.
+//    (SSE-like) once the drain deadline (GOAWAY + read timeout) passes, instead of pinning the
+//    connection thread forever.
 // 4. Case 2 on a connection older than the read timeout, with shutdown starting inside the
 //    handler: the drain deadline counts from GOAWAY, not from connection start.
+// 5. A healthy producer body (10 x 100 B over 1 s) to a silent peer, shutdown at 700 ms with a
+//    500 ms read timeout: the whole body arrives (peer silence is no reason to cut after GOAWAY).
+// 6. Case 3 with a peer sending back-to-back PINGs: the connection still ends at the drain
+//    deadline (old code checked it only after an idle read, which the PINGs never let happen).
 // Exit code = bitmask of failed cases.
 module test_h2_reset_drain;
 
@@ -167,6 +172,25 @@ fn handler(req: http::Request): http::Response {
         thread::sleep(Duration.from_millis(200));
         return http::Response.text(200, big_body().view());
     }
+    if (sv_eq(path, "/trickle")) {
+        let t0 = Instant.now();
+        var sent: u64 = 0;
+        return http::Response.chunked(200, "text/plain", new fn [move t0, move sent](buf: &mut ArrayList<u8>): http::ChunkPoll {
+            if (t0.elapsed() < Duration.from_millis(100 * (sent + 1))) {
+                return http::ChunkPoll.pending;
+            }
+            var i: usize = 0;
+            while (i < 100) {
+                buf.push(0x74);
+                i += 1;
+            }
+            sent += 1;
+            if (sent == 10) {
+                return http::ChunkPoll.done;
+            }
+            return http::ChunkPoll.ready;
+        });
+    }
     if (sv_eq(path, "/big")) {
         return http::Response.text(200, big_body().view());
     }
@@ -178,12 +202,17 @@ fn serve_one(listener: tcp::TcpListener): bool {
 }
 
 fn serve_one_with(listener: tcp::TcpListener, limits: http::ServerLimits): bool {
+    return serve_one_sock(move listener, limits, Duration.from_millis(20));
+}
+
+// `sock_timeout` = the transport read timeout (the server's poll slice).
+fn serve_one_sock(listener: tcp::TcpListener, limits: http::ServerLimits, sock_timeout: Duration): bool {
     let accepted = match listener.accept() {
         ok(p) => move p,
         err(_) => { return false; },
     };
     var st = move accepted.0;
-    discard st.set_read_timeout(Duration.from_millis(20));
+    discard st.set_read_timeout(sock_timeout);
     discard st.set_write_timeout(Duration.from_secs(5));
     h2::serve_h2_conn(
         &mut st,
@@ -473,6 +502,155 @@ fn check_aged_conn_drains(): bool {
     return ended && got == BIG_LEN;
 }
 
+// Case 5: /trickle emits 100 B every 100 ms (1000 B over 1 s); the client sends nothing after the
+// request. Shutdown at 700 ms with a 500 ms read timeout: drain deadline ~1200 ms, so the whole
+// body and END_STREAM must arrive (old code: idle cut at the first wait after GOAWAY).
+fn check_silent_peer_trickle_drains(): bool {
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => { return false; },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return false; },
+    };
+    let h_srv = thread::start(fn [move listener](): bool {
+        return serve_one_with(move listener, fast_limits());
+    });
+    var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+        ok(c) => move c,
+        err(_) => { return false; },
+    };
+    discard s.set_read_timeout(Duration.from_millis(20));
+    var wire = ArrayList<u8>.new();
+    preface(&mut wire);
+    get_headers(&mut wire, 1, "/trickle");
+    match io::write_all(&mut s, wire.as_slice()) {
+        ok() => {},
+        err(_) => { return false; },
+    }
+    // Read raw bytes (short timeout so shutdown starts on time) and parse whole frames from them.
+    let t0 = Instant.now();
+    var stopped = false;
+    var acked = false;
+    var inbuf = ArrayList<u8>.new();
+    var got: usize = 0;
+    var ended = false;
+    var closed = false;
+    var rb: u8[4096] = [0; 4096];
+    while (!ended && !closed && t0.elapsed() < Duration.from_secs(4)) {
+        if (!stopped && t0.elapsed() >= Duration.from_millis(700)) {
+            STOP.store_explicit(1, .release);
+            stopped = true;
+        }
+        match s.read(&mut rb[..]) {
+            ok(k) => {
+                if (k == 0) {
+                    closed = true;
+                }
+                inbuf.extend_from_slice((&rb)[0..k]);
+            },
+            err(e) => {
+                let is_wait = match e.kind {
+                    .would_block => true,
+                    .timed_out => true,
+                    _ => false,
+                };
+                if (!is_wait) {
+                    closed = true;
+                }
+            },
+        }
+        var off: usize = 0;
+        while (inbuf.len() - off >= 9) {
+            let len = ((inbuf[off] as usize) << 16) | ((inbuf[off + 1] as usize) << 8) | (inbuf[off + 2] as usize);
+            if (inbuf.len() - off < 9 + len) {
+                break;
+            }
+            let ftype = inbuf[off + 3];
+            let flags = inbuf[off + 4];
+            let sid = (((inbuf[off + 5] & 127) as u32) << 24) | ((inbuf[off + 6] as u32) << 16) | ((inbuf[off + 7] as u32) << 8) | (inbuf[off + 8] as u32);
+            if (ftype == 4 && (flags & 1) == 0 && !acked) {
+                var none = ArrayList<u8>.new();
+                var ack = ArrayList<u8>.new();
+                h2_frame(&mut ack, 4, 1, 0, none.as_slice());
+                discard io::write_all(&mut s, ack.as_slice());
+                acked = true;
+            }
+            if (ftype == 0 && sid == 1) {
+                got += len;
+                ended = (flags & 1) != 0;
+            }
+            off += 9 + len;
+        }
+        var rest = ArrayList<u8>.new();
+        rest.extend_from_slice(inbuf.as_slice()[off..inbuf.len()]);
+        inbuf = move rest;
+    }
+    discard move s;
+    discard (move h_srv).join();
+    STOP.store_explicit(0, .release);
+    return stopped && ended && got == 1000;
+}
+
+// Case 6: /sse never produces data; after shutdown the client sends PINGs back to back (far more
+// often than the server's 100 ms transport read timeout). The connection must still end within
+// the 500 ms drain deadline + slack (old code: the deadline was checked only after a read timed
+// out, so the thread stayed as long as the PINGs kept coming).
+fn check_ping_flood_hits_deadline(): bool {
+    DONE.store_explicit(0, .release);
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => { return false; },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return false; },
+    };
+    let h_srv = thread::start(fn [move listener](): bool {
+        let r = serve_one_sock(move listener, fast_limits(), Duration.from_millis(100));
+        DONE.store_explicit(1, .release);
+        return r;
+    });
+    var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+        ok(c) => move c,
+        err(_) => { return false; },
+    };
+    discard s.set_read_timeout(Duration.from_millis(100));
+    var wire = ArrayList<u8>.new();
+    preface(&mut wire);
+    get_headers(&mut wire, 1, "/sse");
+    match io::write_all(&mut s, wire.as_slice()) {
+        ok() => {},
+        err(_) => { return false; },
+    }
+    var saw_headers = false;
+    let t0 = Instant.now();
+    while (!saw_headers && t0.elapsed() < Duration.from_secs(5)) {
+        if let f = read_frame(&mut s) {
+            ack_settings(&mut s, &f);
+            saw_headers = f.ftype == 1 && f.sid == 1;
+        }
+    }
+    STOP.store_explicit(1, .release);
+    let t1 = Instant.now();
+    var ping = ArrayList<u8>.new();
+    let opaque: u8[8] = [0; 8];
+    h2_frame(&mut ping, 6, 0, 0, (&opaque)[0..8]);
+    // PING ACKs stay unread: 17 B each, far below the socket buffers over 3 s.
+    while (DONE.load_explicit(.acquire) == 0 && t1.elapsed() < Duration.from_secs(3)) {
+        discard io::write_all(&mut s, ping.as_slice());
+        thread::sleep(Duration.from_millis(2));
+    }
+    let took = t1.elapsed();
+    let ended = DONE.load_explicit(.acquire) == 1;
+    discard move s;
+    discard (move h_srv).join();
+    STOP.store_explicit(0, .release);
+    DONE.store_explicit(0, .release);
+    return saw_headers && ended && took < Duration.from_millis(900);
+}
+
 fn main(): i32 {
     var bad: i32 = 0;
     if (!check_reset_not_dispatched()) {
@@ -486,6 +664,12 @@ fn main(): i32 {
     }
     if (!check_aged_conn_drains()) {
         bad = bad | 8;
+    }
+    if (!check_silent_peer_trickle_drains()) {
+        bad = bad | 16;
+    }
+    if (!check_ping_flood_hits_deadline()) {
+        bad = bad | 32;
     }
     return bad;
 }
