@@ -574,3 +574,31 @@ On host: `wpr.exe` (System32), `xperf.exe` + `wpa.exe` (Windows Kits 10 WPT), `c
   `test_std_sql_odbc_localdb_row_ref` (live LocalDB, cxx + clynx): names, per-row values, NULLs,
   decode / to_row through the reused buffer; fails (rc 1) if the refill skips clearing. `from_col`
   via value (R6) not done: waits for the S4-deferred `from_col` / ColumnMap work.
+- S11 (stretch: SQLite PGO / -O3, utf8 word-at-a-time) deferred: host at 100% CPU in every round of
+  every A/B since S7, so a compile-flag change cannot be shown to win (S7 precedent); utf8 scan is a
+  std-wide step with its own bench.
+
+### Final: tip `a131ce4a5` vs main `937023703` (full sizes, 7 rounds, host 100% every round -> NOISY)
+
+Results: `benchmarks/sql/results/2026-12-05-windows-tip.{json,md}` (`crux_base` = main's bench +
+stdlib, prebuilt; it has no `scan_ref`, hence that skip and run.py rc 1).
+
+| workload | main / tip (paired median [min-max]) | tip / rusqlite | tip / Go | target (sec 3) |
+|---|---|---|---|---|
+| insert_bulk | 1.20x [1.11-1.42] | 0.97 | 0.36 | <= 0.9 missed |
+| insert_autocommit | 1.04x [0.99-1.11] | 0.98 | 0.70 | - |
+| select_pk | 1.25x [1.10-2.05] | 0.99 | 0.50 | <= 0.95 missed (noise) |
+| mem_select_pk | 2.59x [2.36-2.81] | 1.60 | 0.32 | <= 0.95 missed |
+| scan_raw | 3.67x [3.32-4.31] | 1.65 | 0.60 | <= 1.0 missed |
+| scan_decode | 4.25x [3.43-4.44] | (rusqlite n/a; 0.84 of tip scan_raw) | - | <= 1.0 vs rusqlite scan_raw missed |
+| scan_ref (new) | - | 1.07 | 0.30 | parity (noise) |
+| aggregate | 1.04x [0.89-1.16] | 0.94 | 0.50 | met |
+| pool_read | 1.13x [0.88-2.69] | 0.83 | 0.38 | met |
+| mem_insert_bulk | 1.23x [1.17-1.26] | 1.47 | 0.36 | <= 0.9 missed |
+
+- Tip beats main on every workload (paired, min > 1 on 6 of 9) and beats Go everywhere; at or under
+  rusqlite on file-DB inserts / select_pk / aggregate / pool_read. Remaining gaps vs rusqlite are the
+  in-memory and owned-scan paths (mem_select_pk 1.60, scan_raw 1.65, mem_insert_bulk 1.47): per-row
+  owned `Row` / `SqlParam` building that the deferred work targets (S4 `from_col` + ColumnMap +
+  streaming `query*`, S5 `ParamSink` / `bind_to`). Re-run on a quiet host (and S7 flags) before
+  trusting the absolute ratios.
