@@ -498,9 +498,14 @@ pub fn Connection.scalar_opt<T: SqlDecode>(
 /// database generated for it, per dialect: SQLite `last_insert_rowid()`, PostgreSQL
 /// `RETURNING <id_column>`, SQL Server `SCOPE_IDENTITY()` in the same batch (so triggers'
 /// inserts do not leak in), MySQL `LAST_INSERT_ID()`. `id_column` names the key column
-/// (used by PostgreSQL only; a plain identifier).
+/// (used by PostgreSQL only; a plain identifier). An `INSERT` that inserts no row (`INSERT OR
+/// IGNORE` of a duplicate, an empty `INSERT ... SELECT`) fails with `unexpected_null` on every
+/// dialect rather than return an earlier insert's key. MySQL: on a table without
+/// `AUTO_INCREMENT`, `LAST_INSERT_ID()` keeps the connection's previous generated value, so the
+/// result is stale there; use it with auto-increment keys only.
 /// @fails SqlError `invalid_argument` for an `id_column` that is not a plain identifier,
-/// `unexpected_null` when the table has no generated key, or the statement's own error.
+/// `unexpected_null` when the table has no generated key or no row was inserted, or the
+/// statement's own error.
 pub fn Connection.insert_returning_id(
     self: &mut Self,
     sql: StringView,
@@ -536,6 +541,14 @@ fn trim_statement_end(sql: StringView): String {
     return String.from_utf8_lossy(b[0..end]);
 }
 
+fn no_row_inserted(): SqlError {
+    return SqlError.with_detail(
+        .unexpected_null,
+        0,
+        "the INSERT inserted no row, so there is no generated id"
+    );
+}
+
 /// `Connection.insert_returning_id` over any executor (`Connection`, `Tx`, `Savepoint`).
 /// @fails SqlError as `Connection.insert_returning_id`.
 pub fn insert_returning_id<ref E: SqlExecutor>(
@@ -552,12 +565,18 @@ pub fn insert_returning_id<ref E: SqlExecutor>(
     let empty: SqlParam[0] = [];
     match conn.dialect() {
         .sqlite => {
-            discard try conn.exec_sv(sql, params);
+            // last_insert_rowid() keeps the previous insert's id when this one inserted nothing.
+            if ((try conn.exec_sv(sql, params)) == 0) {
+                return err(no_row_inserted());
+            }
             let rows = try conn.query_rows_sv("SELECT last_insert_rowid()", &empty);
             return scalar_from_rows<i64>(&rows);
         },
         .mysql => {
-            discard try conn.exec_sv(sql, params);
+            // LAST_INSERT_ID() likewise keeps the previous value after a 0-row INSERT.
+            if ((try conn.exec_sv(sql, params)) == 0) {
+                return err(no_row_inserted());
+            }
             let rows = try conn.query_rows_sv("SELECT CAST(LAST_INSERT_ID() AS SIGNED)", &empty);
             return scalar_from_rows<i64>(&rows);
         },
@@ -566,6 +585,9 @@ pub fn insert_returning_id<ref E: SqlExecutor>(
             q.push_str(" RETURNING ");
             q.push_str(id_column);
             let rows = try conn.query_rows_sv(q.view(), params);
+            if (rows.is_empty()) {
+                return err(no_row_inserted());
+            }
             return scalar_from_rows<i64>(&rows);
         },
         .mssql => {

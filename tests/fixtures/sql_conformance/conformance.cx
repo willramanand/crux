@@ -448,6 +448,15 @@ fn case_insert_ids(ctx: &Ctx): i32 fails sql::SqlError {
     if let e = err_of(c.insert_returning_id("INSERT INTO crux_conf_ids (name) VALUES (NULL)", &empty, "id")) {
         if (!e.is_constraint_violation() && e.cause != .not_null_violation) { return ok(8); }
     } else { return ok(9); }
+    // An INSERT that inserts no row has no id (not the previous insert's id 3).
+    let none = "INSERT INTO crux_conf_ids (name) SELECT name FROM crux_conf_ids WHERE 1 = 0";
+    if let e = err_of(c.insert_returning_id(none, &empty, "id")) {
+        if (e.kind != .unexpected_null) {
+            return ok(fail_with(10, &e));
+        }
+    } else {
+        return ok(11);
+    }
     try drop_table(&mut c, "crux_conf_ids");
     return ok(0);
 }
