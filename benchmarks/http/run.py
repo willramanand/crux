@@ -464,13 +464,40 @@ def fmt_rps(v: float) -> str:
     return f"{v / 1000:.1f}k" if v >= 1000 else f"{v:.0f}"
 
 
+SPREAD_WARN_PCT = 25
+
+
 def markdown(report: dict) -> str:
     impls = report["settings"]["impls"]
-    lines = ["### Throughput (median req/s +- spread %) / p99 latency / server CPU us per request", ""]
+    st = report["settings"]
+    thr = st.get("max_host_busy_pct", 30.0)
+    lines = []
+    busy0 = report.get("host_busy_pct_before")
+    log = report.get("host_busy_pct_per_cell") or []
+    n_busy = sum(1 for b in log if b > thr)
+    if busy0 is not None and busy0 > thr:
+        lines.append(f"> WARNING: host was {busy0:.0f}% busy before the run (limit {thr:.0f}%): results are suspect.")
+    if log and n_busy * 2 > len(log):
+        lines.append(f"> WARNING: host above {thr:.0f}% busy before {n_busy} of {len(log)} cells: results are suspect.")
+    qt = report.get("quiet_wait_timeouts") or []
+    if qt:
+        lines.append(
+            f"> WARNING: quiet-wait timed out ({st.get('quiet_wait_s')} s) before {len(qt)} runs, "
+            f"measured on a busy host: {', '.join(qt[:6])}{' ...' if len(qt) > 6 else ''}."
+        )
+    if lines:
+        lines.append("")
+    lines.append(
+        f"`NOISY` = spread above {SPREAD_WARN_PCT}% (rerun on a quiet host before trusting that value); "
+        "a row marked (NOISY) has at least one such value. Latency and throughput come from a closed-loop "
+        "loadgen (coordinated omission: p99 under overload is understated)."
+    )
+    lines += ["", "### Throughput (median req/s +- spread %) / p99 latency / server CPU us per request", ""]
     hdr = "| proto | endpoint | " + " | ".join(impls) + " |"
     lines += [hdr, "|" + "---|" * (2 + len(impls))]
     for cell in report["cells"]:
         row = [cell["proto"], cell["endpoint"]]
+        row_noisy = False
         for impl in impls:
             s = cell["impls"].get(impl, {})
             if "skipped" in s:
@@ -479,12 +506,17 @@ def markdown(report: dict) -> str:
                 row.append("FAIL")
             elif s:
                 err = f", {s['errors_total']} err" if s["errors_total"] else ""
+                bad = f", {s['failed_runs']} failed runs" if s["failed_runs"] else ""
+                noisy = s["rps_spread_pct"] > SPREAD_WARN_PCT
+                row_noisy = row_noisy or noisy
                 row.append(
-                    f"{fmt_rps(s['rps_median'])} +-{s['rps_spread_pct']:.0f}% / p99 {s['p99_us'] / 1000:.2f} ms"
-                    f" / {s['server_cpu_us_per_req'] or 0:.1f} us{err}"
+                    f"{fmt_rps(s['rps_median'])} +-{s['rps_spread_pct']:.0f}%{' NOISY' if noisy else ''}"
+                    f" / p99 {s['p99_us'] / 1000:.2f} ms / {s['server_cpu_us_per_req'] or 0:.1f} us{err}{bad}"
                 )
             else:
                 row.append("-")
+        if row_noisy:
+            row[1] += " (NOISY)"
         lines.append("| " + " | ".join(row) + " |")
     lines += ["", "### Peak server RSS (MiB, median)", "", hdr, "|" + "---|" * (2 + len(impls))]
     for cell in report["cells"]:
@@ -591,6 +623,7 @@ def main() -> int:
     broken: dict[tuple[str, str], str] = {}  # (impl, proto) -> reason, stops retrying a dead path
     t_start = time.monotonic()
     busy_log: list[float] = []
+    quiet_timeouts: list[str] = []
     for r in range(args.repeats):
         for proto in args.protos:
             for ep in args.endpoints:
@@ -606,13 +639,17 @@ def main() -> int:
                         time.sleep(2.0)
                         waited += 2.5
                         b = host_busy_percent(0.5)
+                    timed_out = b is not None and b > args.max_host_busy
                     if b is not None:
                         busy_log.append(round(b, 1))
-                        if b > args.max_host_busy:
+                        if timed_out:
                             print(f"  host still {b:.1f}% busy after {waited:.0f}s quiet-wait: noisy cell", flush=True)
                     res = run_cell(args, bins, impl, proto, ep, cert_dir, log_dir)
                     if b is not None:
                         res["host_busy_pct_before"] = round(b, 1)
+                    if timed_out:
+                        res["quiet_wait_timed_out"] = True
+                        quiet_timeouts.append(f"{proto}/{ep}/{impl}#{r + 1}")
                     runs.setdefault((proto, ep, impl), []).append(res)
                     if "error" in res:
                         print(f"  [{r + 1}/{args.repeats}] {proto} {ep:9} {impl:4}: FAIL {res['error']}", flush=True)
@@ -653,9 +690,12 @@ def main() -> int:
         "git_rev": git_rev,
         "host_busy_pct_before": None if busy is None else round(busy, 1),
         "host_busy_pct_per_cell": busy_log,
+        "quiet_wait_timeouts": quiet_timeouts,
         "elapsed_s": round(time.monotonic() - t_start, 1),
         "settings": {
             "duration_s": args.duration,
+            "max_host_busy_pct": args.max_host_busy,
+            "quiet_wait_s": args.quiet_wait,
             "warmup_s": args.warmup,
             "repeats": args.repeats,
             "conns": args.conns,
