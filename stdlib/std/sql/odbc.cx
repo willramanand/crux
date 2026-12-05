@@ -494,6 +494,12 @@ drop fn OdbcConn(self: &mut OdbcConn) {
     self.clear_stmt_cache();
     unsafe {
         if (self.connected && self.dbc != null) {
+            // SQLDisconnect refuses (25000) while a transaction is open and the server session
+            // would leak with its locks: one rollback attempt first, even on a broken connection.
+            if (self.in_tx) {
+                discard (self.api.end_tran)(SQL_HANDLE_DBC, self.dbc, SQL_ROLLBACK);
+                self.in_tx = false;
+            }
             discard (self.api.disconnect)(self.dbc);
             self.connected = false;
         }
