@@ -50389,11 +50389,16 @@ fn main(): i32 {
         if conn_str is None:
             self.skipTest("needs Windows + SQL Server LocalDB + an ODBC Driver 17/18 for SQL Server")
         EXE = ".exe" if os.name == "nt" else ""
+        # Driver 17+ idle connection resiliency (ConnectRetryCount default 1) can silently
+        # reconnect a killed idle session; turn it off so the kill is observable.
+        conn_str = conn_str.rstrip(";") + ";ConnectRetryCount=0;"
         cs = conn_str.replace("\\", "\\\\").replace('"', '\\"')
         code = (
             "module t::sql_localdb_errmodel;\n"
             "import std::fmt;\n"
             "import std::sql;\n"
+            "import std::thread;\n"
+            "import std::time;\n"
             "import std::string::String;\n"
             "import std::string::StringView;\n"
             "\n"
@@ -50435,11 +50440,14 @@ fn main(): i32 {
             "    discard buf.try_write($\"KILL {spid}\");\n"
             "    let kill_sql = String.from_utf8_lossy(buf.as_bytes());\n"
             "    discard try admin.exec(kill_sql.view(), &empty);\n"
+            "    // KILL may return before the session is torn down: poll (bounded, ~10 s) until it is gone.\n"
             "    var lost = false;\n"
-            "    for (var i: usize = 0; i < 2 && !lost; i += 1) {\n"
+            "    for (var i: usize = 0; i < 200 && !lost; i += 1) {\n"
             "        if let e = exec_err(&mut a, \"SELECT 1\") {\n"
             "            lost = e.is_connection_lost();\n"
             "            if (!lost) { if let s = e.sqlstate { if (s[0] == 0x30 && s[1] == 0x38) { return ok(6); } } }\n"
+            "        } else {\n"
+            "            thread::sleep(time::Duration.from_millis(50));\n"
             "        }\n"
             "    }\n"
             "    if (!lost) { return ok(7); }\n"
