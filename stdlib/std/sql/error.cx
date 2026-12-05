@@ -105,6 +105,9 @@ pub enum SqlCause: u8 {
     timeout,
     /// Statement cancelled through `SqlCancel` (SQLSTATE `HY008`, `SQLITE_INTERRUPT`).
     cancelled,
+    /// Write attempted in a read-only transaction or database (SQLSTATE `25006`,
+    /// `SQLITE_READONLY`).
+    read_only,
 }
 
 /// Rich SQL failure carrying portable `kind`, engine error `code`, and optional `detail`.
@@ -177,6 +180,9 @@ pub fn sqlite_cause(extended_code: i32): SqlCause {
     if (primary == 9) {
         return .cancelled;
     } // SQLITE_INTERRUPT (the timeout case is told apart by the caller)
+    if (primary == 8) {
+        return .read_only;
+    } // SQLITE_READONLY (+ query_only, read-only file)
     return .other;
 }
 
@@ -215,6 +221,9 @@ pub fn odbc_cause(sqlstate: StringView, native: i32): SqlCause {
     }
     if (sqlstate == "HY008") {
         return .cancelled;
+    }
+    if (sqlstate == "25006") {
+        return .read_only;
     }
     // PostgreSQL: lock_not_available (lock_timeout / NOWAIT), query_canceled (statement_timeout).
     if (sqlstate == "55P03" || sqlstate == "57014") {

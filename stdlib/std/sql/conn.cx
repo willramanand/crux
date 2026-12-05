@@ -29,6 +29,7 @@ import std::sql::value::SqlParam;
 import std::sql::value::SqlValue;
 import std::sql::value::SqlStatement;
 import std::sql::value::Table;
+import std::sql::value::TxOptions;
 import std::sql::value::decode_row;
 import std::sql::value::decode_row_take;
 import std::string::String;
@@ -597,6 +598,17 @@ fn backend_begin_deferred(conn: &mut Connection) fails SqlError {
     }
 }
 
+fn backend_begin_with(conn: &mut Connection, opts: &TxOptions) fails SqlError {
+    match &mut conn.backend {
+        .sqlite { conn: sc } => {
+            return sc.begin_tx_with(opts);
+        },
+        .odbc { conn: oc } => {
+            return oc.begin_tx_with(opts);
+        },
+    }
+}
+
 fn backend_commit(conn: &mut Connection) fails SqlError {
     match &mut conn.backend {
         .sqlite { conn: sc } => {
@@ -646,6 +658,15 @@ pub fn Connection.begin(self: &mut Self): Tx fails SqlError from self {
 /// @fails SqlError when the backend cannot start a transaction.
 pub fn Connection.begin_deferred(self: &mut Self): Tx fails SqlError from self {
     try backend_begin_deferred(self);
+    return ok(Tx { conn: move self, active: true });
+}
+
+/// Begins a transaction with an isolation level and / or read-only mode:
+/// `let tx = try db.begin_with(&TxOptions { isolation: .serializable, read_only: false });`.
+/// Options last only for this transaction. See `TxOptions` for per-backend behaviour.
+/// @fails SqlError when the backend rejects an option or cannot start the transaction.
+pub fn Connection.begin_with(self: &mut Self, opts: &TxOptions): Tx fails SqlError from self {
+    try backend_begin_with(self, opts);
     return ok(Tx { conn: move self, active: true });
 }
 

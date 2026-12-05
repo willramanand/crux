@@ -14,6 +14,8 @@ import std::sql::error;
 import std::sql::error::SqlError;
 
 import std::sql::value::Dialect;
+import std::sql::value::IsolationLevel;
+import std::sql::value::TxOptions;
 import std::sql::value::Row;
 import std::sql::value::RowHeader;
 import std::sql::value::SqlParam;
@@ -113,6 +115,7 @@ type SqlAllocHandleFn = extern C fn(c_short, void*?, void**?): c_short;
 type SqlFreeHandleFn = extern C fn(c_short, void*?): c_short;
 type SqlSetEnvAttrFn = extern C fn(void*?, c_int, void*?, c_int): c_short;
 type SqlSetConnectAttrFn = extern C fn(void*?, c_int, void*?, c_int): c_short;
+type SqlGetConnectAttrFn = extern C fn(void*?, c_int, void*?, c_int, c_int*?): c_short;
 type SqlDriverConnectWFn = extern C fn(
     void*?,
     void*?,
@@ -273,6 +276,7 @@ struct OdbcApi {
     free_handle: SqlFreeHandleFn;
     set_env_attr: SqlSetEnvAttrFn;
     set_connect_attr: SqlSetConnectAttrFn;
+    get_connect_attr: SqlGetConnectAttrFn;
     driver_connect: SqlDriverConnectWFn;
     disconnect: SqlDisconnectFn;
     prepare: SqlPrepareWFn;
@@ -305,6 +309,7 @@ fn load_api(lib: &Library): OdbcApi fails SqlError {
             free_handle: try load_sym<SqlFreeHandleFn>(lib, "SQLFreeHandle"),
             set_env_attr: try load_sym<SqlSetEnvAttrFn>(lib, "SQLSetEnvAttr"),
             set_connect_attr: try load_sym<SqlSetConnectAttrFn>(lib, "SQLSetConnectAttr"),
+            get_connect_attr: try load_sym<SqlGetConnectAttrFn>(lib, "SQLGetConnectAttr"),
             driver_connect: try load_sym<SqlDriverConnectWFn>(lib, "SQLDriverConnectW"),
             disconnect: try load_sym<SqlDisconnectFn>(lib, "SQLDisconnect"),
             prepare: try load_sym<SqlPrepareWFn>(lib, "SQLPrepareW"),
@@ -534,6 +539,10 @@ pub struct OdbcConn impl unsafe Transfer {
     cache_dies_at_tx_end: bool;
     /// `SQL_ATTR_QUERY_TIMEOUT` set on every statement handle (0 = none).
     query_timeout_secs: usize;
+    /// SQL Server: `SQL_ATTR_TXN_ISOLATION` to restore when the transaction ends (0 = none).
+    restore_isolation: usize;
+    /// SQL Server: `SQL_ATTR_ACCESS_MODE` was set read-only for the transaction.
+    restore_access: bool;
     /// Timeout / cancel state, made on first `cancel_handle` (`api.ctl` points at it).
     ctl: AtomicShared<QueryControl>?;
 }
@@ -665,6 +674,8 @@ pub fn OdbcConn.connect<ref S: Text>(conn_str: S, dialect: Dialect): OdbcConn fa
         cache_dies_at_tx_end: true,
         query_timeout_secs: 0,
         ctl: null,
+        restore_isolation: 0,
+        restore_access: false,
     };
     // Keep the statement cache across transactions only when the driver promises to.
     conn.cache_dies_at_tx_end = conn.info_u16(SQL_CURSOR_COMMIT_BEHAVIOR) == SQL_CB_DELETE || conn.info_u16(
@@ -1932,6 +1943,156 @@ pub fn OdbcConn.begin_tx(self: &mut Self) fails SqlError {
     return ok();
 }
 
+const SQL_ATTR_ACCESS_MODE: c_int = 101;
+const SQL_ATTR_TXN_ISOLATION: c_int = 108;
+const SQL_MODE_READ_WRITE: usize = 0;
+const SQL_MODE_READ_ONLY: usize = 1;
+/// msodbcsql `SQL_COPT_SS_TXN_ISOLATION` / `SQL_TXN_SS_SNAPSHOT`.
+const SQL_COPT_SS_TXN_ISOLATION: c_int = 1227;
+const SQL_TXN_SS_SNAPSHOT: usize = 32;
+
+fn txn_isolation_bits(level: IsolationLevel): usize {
+    return match level {
+        .read_uncommitted => 1,
+        .read_committed => 2,
+        .repeatable_read => 4,
+        .serializable => 8,
+        .snapshot => SQL_TXN_SS_SNAPSHOT,
+    };
+}
+
+fn OdbcConn.set_conn_uint(self: &mut Self, attr: c_int, v: usize): bool {
+    unsafe {
+        return odbc_ok(
+            (self.api.set_connect_attr)(
+                self.dbc,
+                attr,
+                memory::transmute<void*?>(v),
+                SQL_IS_UINTEGER
+            )
+        );
+    }
+}
+
+fn OdbcConn.dbc_error(self: &mut Self): SqlError {
+    let e = diag_error(&self.api, SQL_HANDLE_DBC, self.dbc);
+    return self.note_error(move e);
+}
+
+/// Begins a transaction with `opts` (see `TxOptions` for what each dialect does).
+/// @fails SqlError when the driver / server rejects an option, or `unsupported_dialect_feature`
+/// for `snapshot` on MySQL.
+pub fn OdbcConn.begin_tx_with(self: &mut Self, opts: &TxOptions) fails SqlError {
+    if (self.broken) {
+        return err(broken_error());
+    }
+    let d = self.dialect_val;
+    if (d == .mssql) {
+        if let level = opts.isolation {
+            var prev: u64 = 0;
+            unsafe {
+                let pp = memory::transmute<void*?>(&mut prev);
+                if (!odbc_ok(
+                    (self.api.get_connect_attr)(
+                        self.dbc,
+                        SQL_ATTR_TXN_ISOLATION,
+                        pp,
+                        0,
+                        null
+                    )
+                )) {
+                    return err(self.dbc_error());
+                }
+            }
+            let attr = if (level == .snapshot) {
+                SQL_COPT_SS_TXN_ISOLATION
+            } else {
+                SQL_ATTR_TXN_ISOLATION
+            };
+            if (!self.set_conn_uint(attr, txn_isolation_bits(level))) {
+                return err(self.dbc_error());
+            }
+            // SQLUINTEGER: the low 32 bits are the value.
+            self.restore_isolation = (prev & 0xffffffff) as usize;
+        }
+        if (opts.read_only) {
+            if (!self.set_conn_uint(SQL_ATTR_ACCESS_MODE, SQL_MODE_READ_ONLY)) {
+                let e = self.dbc_error();
+                self.restore_tx_attrs();
+                return err(move e);
+            }
+            self.restore_access = true;
+        }
+        match self.begin_tx() {
+            ok() => {
+                return ok();
+            },
+            err(e) => {
+                self.restore_tx_attrs();
+                return err(move e);
+            },
+        }
+    }
+    if (d == .mysql) {
+        if let level = opts.isolation {
+            if (level == .snapshot) {
+                return err(
+                    SqlError.with_detail(
+                        .unsupported_dialect_feature,
+                        0,
+                        "MySQL has no SNAPSHOT isolation level"
+                    )
+                );
+            }
+        }
+    }
+    try self.begin_tx();
+    if (opts.isolation == null && !opts.read_only) {
+        return ok();
+    }
+    // PostgreSQL / MySQL: transaction-scoped, nothing to restore.
+    var sql = String.from("SET TRANSACTION");
+    if let level = opts.isolation {
+        sql.push_str(" ISOLATION LEVEL ");
+        let name = if (level == .snapshot) { "REPEATABLE READ" } else { level.sql_name() };
+        sql.push_str(name);
+        if (opts.read_only) {
+            sql.push_str(",");
+        }
+    }
+    if (opts.read_only) {
+        sql.push_str(" READ ONLY");
+    }
+    match exec_direct_odbc(&*self, sql.view()) {
+        ok(_) => {
+            return ok();
+        },
+        err(e) => {
+            let e2 = self.note_error(move e);
+            discard self.rollback_tx();
+            return err(move e2);
+        },
+    }
+}
+
+/// SQL Server: puts back the isolation / access mode a `begin_tx_with` changed; a failure marks
+/// the connection broken (the next transaction would run with the wrong level).
+fn OdbcConn.restore_tx_attrs(self: &mut Self) {
+    if (self.restore_isolation != 0) {
+        let v = self.restore_isolation;
+        self.restore_isolation = 0;
+        if (!self.set_conn_uint(SQL_ATTR_TXN_ISOLATION, v)) {
+            self.mark_broken();
+        }
+    }
+    if (self.restore_access) {
+        self.restore_access = false;
+        if (!self.set_conn_uint(SQL_ATTR_ACCESS_MODE, SQL_MODE_READ_WRITE)) {
+            self.mark_broken();
+        }
+    }
+}
+
 /// Commits the current ODBC transaction, then re-enables autocommit.
 /// On `SQLEndTran(SQL_COMMIT)` failure the transaction stays open (autocommit stays off) so the
 /// caller's guard can still roll it back; a failed autocommit restore marks the connection broken.
@@ -1956,6 +2117,7 @@ pub fn OdbcConn.commit_tx(self: &mut Self) fails SqlError {
         return err(move e);
     }
     self.in_tx = false;
+    self.restore_tx_attrs();
     return ok();
 }
 
@@ -1985,5 +2147,6 @@ pub fn OdbcConn.rollback_tx(self: &mut Self) fails SqlError {
         return err(move e);
     }
     self.in_tx = false;
+    self.restore_tx_attrs();
     return ok();
 }

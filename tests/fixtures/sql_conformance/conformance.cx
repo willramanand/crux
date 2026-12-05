@@ -776,6 +776,104 @@ fn case_timeout_cancel(ctx: &Ctx): i32 fails sql::SqlError {
     return ok(0);
 }
 
+/// The isolation level the server reports for the open transaction, as `IsolationLevel` order
+/// (0 read_uncommitted .. 4 snapshot); -1 on SQLite (not observable), -2 unknown text.
+fn level_now(ctx: &Ctx, tx: &mut sql::Tx): i64 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    if (ctx.dialect == .mssql) {
+        let v = try tx.scalar<i64>(
+            "SELECT CAST(transaction_isolation_level AS BIGINT) FROM sys.dm_exec_sessions WHERE session_id = @@SPID",
+            &empty
+        );
+        return ok(v - 1);
+    }
+    if (ctx.is_sqlite()) { return ok(-1); }
+    let q = if (ctx.dialect == .postgres) { "SHOW transaction_isolation" } else { "SELECT @@transaction_isolation" };
+    let s = try tx.scalar<String>(q, &empty);
+    // PostgreSQL: "read committed"; MySQL: "READ-COMMITTED".
+    let v = s.view();
+    if (v == "read uncommitted" || v == "READ-UNCOMMITTED") { return ok(0); }
+    if (v == "read committed" || v == "READ-COMMITTED") { return ok(1); }
+    if (v == "repeatable read" || v == "REPEATABLE-READ") { return ok(2); }
+    if (v == "serializable" || v == "SERIALIZABLE") { return ok(3); }
+    return ok(-2);
+}
+
+fn case_tx_options(ctx: &Ctx): i32 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    var c = try connect(ctx);
+    var cols = String.from("id ");
+    cols.push_str(ty_i64(ctx));
+    cols.push_str(" PRIMARY KEY");
+    try create(&mut c, "crux_conf_txo", cols.view());
+    if (ctx.dialect == .mssql) {
+        discard try c.exec("DECLARE @d NVARCHAR(300) = N'ALTER DATABASE ' + QUOTENAME(DB_NAME()) + N' SET ALLOW_SNAPSHOT_ISOLATION ON'; EXEC(@d)", &empty);
+    }
+    let levels: sql::IsolationLevel[5] = [.read_uncommitted, .read_committed, .repeatable_read, .serializable, .snapshot];
+    var i: usize = 0;
+    while (i < 5) {
+        let level = levels[i];
+        let o = sql::TxOptions { isolation: level, read_only: false };
+        if (level == .snapshot && ctx.dialect == .mysql) {
+            match c.begin_with(&o) {
+                ok(_) => { return ok(2); },
+                err(e) => {
+                    if (e.kind != .unsupported_dialect_feature) { return ok(fail_with(1, &e)); }
+                },
+            }
+            i += 1;
+            continue;
+        }
+        {
+            var tx = try c.begin_with(&o);
+            let got = try level_now(ctx, &mut tx);
+            // PostgreSQL runs snapshot as REPEATABLE READ (its snapshot level).
+            let want: i64 = if (level == .snapshot && ctx.dialect == .postgres) { 2 } else { level.raw() as i64 };
+            if (got != -1 && got != want) {
+                discard stdio::println($"  level {i}: server reports {got}");
+                return ok(3);
+            }
+            discard try tx.exec("INSERT INTO crux_conf_txo (id) VALUES (?)", &p1(i as i64));
+            try tx.commit();
+        }
+        // SQL Server: the session level is put back after the transaction.
+        if (ctx.dialect == .mssql) {
+            var tx = try c.begin();
+            if ((try level_now(ctx, &mut tx)) != 1) { return ok(4); }
+            try tx.commit();
+        }
+        i += 1;
+    }
+    let inserted: i64 = if (ctx.dialect == .mysql) { 4 } else { 5 };
+    if ((try count_rows(&mut c, "SELECT COUNT(*) FROM crux_conf_txo")) != inserted) { return ok(5); }
+
+    // Read-only: enforced on SQLite / PostgreSQL / MySQL, a hint on SQL Server.
+    {
+        let o = sql::TxOptions { isolation: .serializable, read_only: true };
+        var tx = try c.begin_with(&o);
+        if ((try tx.scalar<i64>("SELECT COUNT(*) FROM crux_conf_txo", &empty)) != inserted) { return ok(6); }
+        if (ctx.dialect != .mssql) {
+            if let e = err_of(tx.exec("INSERT INTO crux_conf_txo (id) VALUES (100)", &empty)) {
+                if (e.cause != .read_only) { return ok(fail_with(7, &e)); }
+            } else { return ok(8); }
+        }
+        try tx.rollback();
+    }
+    // Writable again afterwards.
+    if ((try c.exec("INSERT INTO crux_conf_txo (id) VALUES (101)", &empty)) != 1) { return ok(9); }
+    {
+        var tx = try c.begin_with(&sql::TxOptions.default());
+        discard try tx.exec("INSERT INTO crux_conf_txo (id) VALUES (102)", &empty);
+        try tx.commit();
+    }
+    if ((try count_rows(&mut c, "SELECT COUNT(*) FROM crux_conf_txo")) != inserted + 2) { return ok(10); }
+    try drop_table(&mut c, "crux_conf_txo");
+    if (ctx.dialect == .mssql) {
+        discard try c.exec("DECLARE @d NVARCHAR(300) = N'ALTER DATABASE ' + QUOTENAME(DB_NAME()) + N' SET ALLOW_SNAPSHOT_ISOLATION OFF'; EXEC(@d)", &empty);
+    }
+    return ok(0);
+}
+
 /// Locks row `first`, waits, then row `second`; returns 0 ok, 1 deadlock victim, 2 other error.
 fn deadlock_side(c: &mut sql::Connection, first: i64, second: i64, pause_ms: u64): i32 {
     var tx = match c.begin() {
@@ -1054,6 +1152,7 @@ fn main(): i32 {
         report(&mut failures, "bad_sql_and_params", case_bad_sql_and_params(&ctx));
     }
     if (want(&only, "lock_timeout")) { report(&mut failures, "lock_timeout", case_lock_timeout(&ctx)); }
+    if (want(&only, "tx_options")) { report(&mut failures, "tx_options", case_tx_options(&ctx)); }
     if (want(&only, "timeout_cancel")) { report(&mut failures, "timeout_cancel", case_timeout_cancel(&ctx)); }
     if (want(&only, "deadlock")) { report(&mut failures, "deadlock", case_deadlock(&ctx)); }
     if (want(&only, "pool_soak")) { report(&mut failures, "pool_soak", case_pool_soak(&ctx)); }

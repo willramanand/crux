@@ -38,6 +38,52 @@ pub enum Dialect: u8 {
     mysql,
 }
 
+/// Transaction isolation level (`TxOptions.isolation`).
+pub enum IsolationLevel: u8 {
+    /// Dirty reads allowed.
+    read_uncommitted = 0,
+    /// Only committed data is read (the server default on SQL Server and PostgreSQL).
+    read_committed,
+    /// Rows once read do not change (the MySQL / InnoDB default).
+    repeatable_read,
+    /// As if transactions ran one after another.
+    serializable,
+    /// Reads see one consistent snapshot: SQL Server `SNAPSHOT` (database needs
+    /// `ALLOW_SNAPSHOT_ISOLATION ON`), PostgreSQL `REPEATABLE READ` (a snapshot there), SQLite
+    /// (always). MySQL: `unsupported_dialect_feature`.
+    snapshot,
+}
+
+/// Options for `Connection.begin_with`: `var o = TxOptions.default(); o.read_only = true;`.
+///
+/// SQLite runs every transaction serializable, so any `isolation` is met; `read_only` uses
+/// `BEGIN DEFERRED` + `PRAGMA query_only` (writes fail with cause `read_only`). ODBC: SQL Server
+/// sets `SQL_ATTR_TXN_ISOLATION` (restored after the transaction) and treats `read_only` as a
+/// driver hint (`SQL_ATTR_ACCESS_MODE`, not enforced by SQL Server); PostgreSQL and MySQL run
+/// `SET TRANSACTION ... [READ ONLY]` as the transaction's first statement (enforced).
+pub struct TxOptions {
+    /// Isolation level (`null`: the connection's current level).
+    pub isolation: IsolationLevel?;
+    /// Reject writes inside the transaction where the backend enforces it.
+    pub read_only: bool;
+}
+
+/// Server-default isolation, read-write.
+pub fn TxOptions.default(): TxOptions {
+    return TxOptions { isolation: null, read_only: false };
+}
+
+/// SQL keywords of `level` for `SET TRANSACTION ISOLATION LEVEL` (snapshot excluded).
+pub(std) fn IsolationLevel.sql_name(self: &Self): StringView {
+    return match *self {
+        .read_uncommitted => "READ UNCOMMITTED",
+        .read_committed => "READ COMMITTED",
+        .repeatable_read => "REPEATABLE READ",
+        .serializable => "SERIALIZABLE",
+        .snapshot => "SNAPSHOT",
+    };
+}
+
 /// Quotes a SQL identifier (`table` or `column`) according to `self`, escaping embedded quotes.
 pub fn Dialect.quote_ident(self: &Self, name: StringView): String {
     let qbyte: u8 = match *self {
@@ -158,12 +204,24 @@ pub enum SqlParam impl SqlEncode {
 /// it and ODBC sends time, decimal and UUID values); `null` for the other variants.
 pub fn SqlParam.typed_text(self: &Self): String? {
     match self {
-        .date_val { v } => { return v.to_text(); },
-        .time_val { v } => { return v.to_text(); },
-        .timestamp_val { v } => { return v.to_text(); },
-        .decimal_val { v } => { return String.from(v.view()); },
-        .uuid_val { v } => { return v.to_text(); },
-        _ => { return null; },
+        .date_val { v } => {
+            return v.to_text();
+        },
+        .time_val { v } => {
+            return v.to_text();
+        },
+        .timestamp_val { v } => {
+            return v.to_text();
+        },
+        .decimal_val { v } => {
+            return String.from(v.view());
+        },
+        .uuid_val { v } => {
+            return v.to_text();
+        },
+        _ => {
+            return null;
+        },
     }
 }
 
@@ -191,7 +249,9 @@ pub fn SqlParam.clone_param(self: &Self): SqlParam {
             return SqlParam.bytes_val { v: move copy };
         },
         .date_val { v } => {
-            return SqlParam.date_val { v: Date { year: v.year, month: v.month, day: v.day } };
+            return SqlParam.date_val {
+                v: Date { year: v.year, month: v.month, day: v.day }
+            };
         },
         .time_val { v } => {
             return SqlParam.time_val { v: copy_time(v) };
@@ -299,7 +359,10 @@ pub struct Row {
 
 /// Creates an empty `Row`.
 pub fn Row.new(): Row {
-    return Row { names: RowNames.owned { v: ArrayList<String>.new() }, vals: ArrayList<SqlValue>.new() };
+    return Row {
+        names: RowNames.owned { v: ArrayList<String>.new() },
+        vals: ArrayList<SqlValue>.new()
+    };
 }
 
 /// An empty row sharing `header`'s names, with room for every column's value.
@@ -677,7 +740,6 @@ pub(std) interface ParamSink {
     fn param_copied(self: &mut Self, p: &SqlParam);
 }
 
-
 fn decode_signed_range(val: &SqlValue, min: i64, max: i64): i64 fails SqlError {
     match val {
         .i64_val { v } => {
@@ -902,7 +964,13 @@ pub fn u64.from_sql(val: &SqlValue): u64 fails SqlError {
 /// the wrapped value would round-trip as a different number).
 pub fn u64.to_sql_param(self: &Self): SqlParam fails SqlError {
     if (*self > 9223372036854775807) {
-        return err(SqlError.with_detail(.narrowing_overflow, 0, "u64 value above i64::MAX has no SQL integer encoding"));
+        return err(
+            SqlError.with_detail(
+                .narrowing_overflow,
+                0,
+                "u64 value above i64::MAX has no SQL integer encoding"
+            )
+        );
     }
     return ok(SqlParam.i64_val { v: *self as i64 }); // ffi: range checked above
 }
@@ -940,8 +1008,12 @@ pub fn f64.from_col(col: &SqlCol): f64 fails SqlError {
 /// can keep text); decode them as `f64` when the whole text is a number.
 fn decode_numeric_text(text: StringView): f64 fails SqlError {
     match float::parse_f64(text) {
-        ok(x) => { return ok(x); },
-        err(_) => { return err(SqlError.of(.type_mismatch)); },
+        ok(x) => {
+            return ok(x);
+        },
+        err(_) => {
+            return err(SqlError.of(.type_mismatch));
+        },
     }
 }
 /// Binds in place (no `SqlParam`).
@@ -1276,7 +1348,9 @@ pub(std) fn decode_row_take<T: meta::Record>(row: &mut Row): T fails SqlError {
                     ok(v) => {
                         unsafe {
                             let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
-                            let fp = memory::transmute<FieldPtr<String>>(base.add(f.offset()));
+                            let fp = memory::transmute<FieldPtr<String>>(
+                                base.add(f.offset())
+                            );
                             fp.write(move v);
                         }
                         init_count += 1;
@@ -1290,7 +1364,9 @@ pub(std) fn decode_row_take<T: meta::Record>(row: &mut Row): T fails SqlError {
                     ok(v) => {
                         unsafe {
                             let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
-                            let fp = memory::transmute<FieldPtr<SqlBytes>>(base.add(f.offset()));
+                            let fp = memory::transmute<FieldPtr<SqlBytes>>(
+                                base.add(f.offset())
+                            );
                             fp.write(move v);
                         }
                         init_count += 1;
@@ -1450,7 +1526,11 @@ pub fn types::Date.from_sql(val: &SqlValue): Date fails SqlError {
 /// Encodes as `SqlParam.date_val`.
 /// @fails never.
 pub fn types::Date.to_sql_param(self: &Self): SqlParam fails SqlError {
-    return ok(SqlParam.date_val { v: Date { year: self.year, month: self.month, day: self.day } });
+    return ok(
+        SqlParam.date_val {
+            v: Date { year: self.year, month: self.month, day: self.day }
+        }
+    );
 }
 
 types::Time impl SqlDecode, SqlEncode;
@@ -1467,7 +1547,12 @@ pub fn types::Time.to_sql_param(self: &Self): SqlParam fails SqlError {
 }
 
 fn copy_time(t: &Time): Time {
-    return Time { hour: t.hour, minute: t.minute, second: t.second, nanosecond: t.nanosecond };
+    return Time {
+        hour: t.hour,
+        minute: t.minute,
+        second: t.second,
+        nanosecond: t.nanosecond
+    };
 }
 
 fn copy_timestamp(t: &Timestamp): Timestamp {

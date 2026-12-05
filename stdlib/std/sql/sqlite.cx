@@ -28,6 +28,7 @@ import std::sql::value::SqlDecode;
 import std::sql::value::SqlEncode;
 import std::sql::value::SqlParam;
 import std::sql::value::SqlValue;
+import std::sql::value::TxOptions;
 import std::string;
 import std::string::String;
 import std::string::StringView;
@@ -162,6 +163,8 @@ pub struct SqliteConn impl unsafe Transfer {
     tick: u32;
     /// Timeout / cancel state, made on first `set_query_timeout` / `cancel_handle`.
     ctl: AtomicShared<QueryControl>?;
+    /// A read-only transaction set `PRAGMA query_only`; cleared at its end.
+    ro_tx: bool;
 }
 
 /// `PRAGMA synchronous` level (`SqliteOptions.synchronous`).
@@ -436,6 +439,7 @@ fn open_with_cpath(cpath: &CString, flags: c_int, opts: &SqliteOptions): SqliteC
             cache_cap: opts.stmt_cache_size,
             tick: 0,
             ctl: null,
+            ro_tx: false,
         }
     );
 }
@@ -1988,11 +1992,41 @@ pub fn SqliteConn.begin_deferred_tx(self: &mut Self) fails SqlError {
     return ok();
 }
 
+/// Begins a transaction with `opts`: read-only -> `BEGIN DEFERRED` + `PRAGMA query_only = 1`
+/// until it ends; otherwise `BEGIN IMMEDIATE`. Any isolation is met (SQLite is serializable).
+/// @fails SqlError when starting the transaction fails.
+pub fn SqliteConn.begin_tx_with(self: &mut Self, opts: &TxOptions) fails SqlError {
+    if (!opts.read_only) {
+        return self.begin_tx();
+    }
+    try self.begin_deferred_tx();
+    let empty = ArrayList<SqlParam>.new();
+    match self.exec("PRAGMA query_only = 1", empty.as_slice()) {
+        ok(_) => {},
+        err(e) => {
+            discard self.exec("ROLLBACK", empty.as_slice());
+            return err(move e);
+        },
+    }
+    self.ro_tx = true;
+    return ok();
+}
+
+/// Lifts the `query_only` of a read-only transaction that ended.
+fn SqliteConn.end_ro_tx(self: &mut Self) {
+    if (self.ro_tx) {
+        self.ro_tx = false;
+        let empty = ArrayList<SqlParam>.new();
+        discard self.exec("PRAGMA query_only = 0", empty.as_slice());
+    }
+}
+
 /// Commits an active SQLite transaction (`COMMIT`).
 /// @fails SqlError when committing fails.
 pub fn SqliteConn.commit_tx(self: &mut Self) fails SqlError {
     let empty = ArrayList<SqlParam>.new();
     discard try self.exec("COMMIT", empty.as_slice());
+    self.end_ro_tx();
     return ok();
 }
 
@@ -2000,7 +2034,9 @@ pub fn SqliteConn.commit_tx(self: &mut Self) fails SqlError {
 /// @fails SqlError when rollback fails.
 pub fn SqliteConn.rollback_tx(self: &mut Self) fails SqlError {
     let empty = ArrayList<SqlParam>.new();
-    discard try self.exec("ROLLBACK", empty.as_slice());
+    let r = self.exec("ROLLBACK", empty.as_slice());
+    self.end_ro_tx();
+    discard try (move r);
     return ok();
 }
 

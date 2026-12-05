@@ -17,6 +17,8 @@ pub import std::sql::value::AutoIncrement;
 pub import std::sql::value::Column;
 pub import std::sql::value::DenyExtraColumns;
 pub import std::sql::value::Dialect;
+pub import std::sql::value::IsolationLevel;
+pub import std::sql::value::TxOptions;
 pub import std::sql::value::NamedCell;
 pub import std::sql::value::PrimaryKey;
 pub import std::sql::value::Row;
