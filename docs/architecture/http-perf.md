@@ -675,6 +675,12 @@ Rules: instrumentation behind a debug counter struct, removed or compiled out af
   the server made one shard per logical CPU → many shard threads time-sliced on 4 cores, a
   preempted shard holds its conns for whole quanta. Fix: `ServerLimits.workers` (bench passes
   `--server-threads`, same as tokio workers / GOMAXPROCS) → p99 8.9 ms.
+- **S7 shape (deviation).** Spans / HeadBlock / in-place lowercase need the S8 `Headers` repr;
+  S7 ships the copy diet first: every per-byte `push` loop on the request path
+  (`append_c_bytes` for llhttp callbacks, header name / value, URL, socket read into the reader
+  buffer, response `append_bytes`) → `extend_from_slice` (memcpy); keep-alive buffer compaction
+  = in-place `copy_within` + `truncate` (was: new list per request); decoded body handed to the
+  caller by `memory::swap` (was: second byte copy).
 
 ### Results (paired A/B, `run.py` median of per-repeat ratios [min-max])
 
@@ -702,3 +708,10 @@ cell); ratios are paired per repeat, so they hold better than absolute numbers.
 | | h1 c1024 | 1.16x [1.13-1.17] | 0.85x | 0.54x | RSS 92.7 → 10.0 MiB |
 | | h1 idle1k | 1.13x [0.99-1.21] | 0.76x | 0.60x | RSS 95.4 → 9.7 MiB |
 | | h1 slow50ms | 1.00x [0.94-1.08] | 1.08x [0.91-1.18] | 0.60x | flat (within spread) |
+| S7 bulk copies vs S5 (3 rep, host 13-29% busy) | h1 plaintext | 0.97x [0.94-1.00] | 1.00x | 0.98x | within spread |
+| | h1 json | 1.06x [0.97-1.13] | 1.00x | 0.96x | |
+| | h1 echo1k | 1.08x [1.07-1.24] | 0.74x | 0.91x | |
+| | h1 echo64k | 1.75x [1.68-1.76] | 0.80x | 0.55x | 24.9k → 43.5k rps |
+| | h1 pipe16 | 1.21x [1.21-1.25] | 0.56x | 0.85x | 1.13M rps |
+| | h2 plaintext | 1.20x [0.97-1.22] | 0.83x | 0.96x | NOISY |
+| | h2 echo64k | 0.98x [0.85-1.39] | 1.06x | 0.98x | NOISY; window-bound (next) |
