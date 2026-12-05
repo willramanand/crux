@@ -89,10 +89,10 @@ time (source touched), binary size.
   any cell errored or had failed repeats. Loopback only: no network effects.
 - **HTTP/2 flow-control windows.** The loadgen client advertises 1 MiB per stream / 4 MiB per
   connection (`loadgen/src/main.rs`), the same for every server; it governs response (download)
-  bandwidth. The server receive windows (matter for the `/echo` uploads) are all pinned to the
-  RFC 9113 default of 65535 bytes: hyper is set explicitly, Go via `http.HTTP2Config`
-  (`MaxReceiveBufferPerStream` / `PerConnection`), and the Crux server uses nghttp2's default
-  because `std::http::h2` does not expose the setting. Max concurrent streams are left at each
+  bandwidth. The server receive windows (matter for the `/echo` uploads) are all pinned to 1 MiB
+  per stream / 2 MiB per connection: hyper is set explicitly, Go via `http.HTTP2Config`
+  (`MaxReceiveBufferPerStream` / `PerConnection`), and `std::http::h2` advertises these values
+  itself (SETTINGS_INITIAL_WINDOW_SIZE + a connection WINDOW_UPDATE). Max concurrent streams are left at each
   library's default (Crux 100, others larger); the loadgen uses `--streams` (16) per connection, so
   it is never reached. h3 flow control / stream limits use each QUIC library's defaults.
 - **Closed-loop loadgen.** Each request loop waits for its response before sending the next, so a

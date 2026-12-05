@@ -116,11 +116,11 @@ async fn serve_h2(cert: String, key: String) {
         let acceptor = acceptor.clone();
         tokio::spawn(async move {
             let Ok(tls) = acceptor.accept(stream).await else { return };
-            // Receive windows pinned to the RFC 9113 default (65535), the value nghttp2 uses in
-            // the Crux server (not configurable there) and Go is set to as well; see README.
+            // Receive windows pinned to 1 MiB per stream / 2 MiB per connection, the values the
+            // Crux server (std::http::h2) and Go use as well; see README.
             let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
-                .initial_stream_window_size(65535)
-                .initial_connection_window_size(65535)
+                .initial_stream_window_size(1048576)
+                .initial_connection_window_size(2097152)
                 .serve_connection(TokioIo::new(tls), service_fn(hyper_handle))
                 .await;
         });

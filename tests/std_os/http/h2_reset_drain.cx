@@ -13,6 +13,8 @@
 //    deadline (old code checked it only after an idle read, which the PINGs never let happen).
 // 7. An always-ready producer, a 2^31-1 peer window and a fast reader: shutdown still sends
 //    GOAWAY and ends the connection by the drain deadline (old code: one flush never returned).
+// 8. Receive windows 1 MiB stream / 2 MiB conn; a body past max_body_bytes inside the window is
+//    refused without running the handler.
 // Exit code = bitmask of failed cases.
 module test_h2_reset_drain;
 
@@ -794,6 +796,104 @@ fn check_firehose_hits_deadline(): bool {
     return stopped && data >= 1048576 && saw_goaway && ended && took < Duration.from_millis(1000);
 }
 
+// Case 8: receive windows + body bound. The server's SETTINGS advertise a 1 MiB stream window
+// and a WINDOW_UPDATE opens the connection window to 2 MiB; a 150 kB POST body (past the
+// 65535 default, inside the new window) to a server with max_body_bytes 1024 is refused (no
+// handler run, HEADERS 413 or RST_STREAM on the stream) and the connection keeps working.
+fn check_windows_and_body_bound(): bool {
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => { return false; },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return false; },
+    };
+    var limits = http::ServerLimits.default();
+    limits.max_body_bytes = 1024;
+    let h_srv = thread::start(fn [move listener, move limits](): bool {
+        return serve_one_with(move listener, limits);
+    });
+    var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+        ok(c) => move c,
+        err(_) => { return false; },
+    };
+    discard s.set_read_timeout(Duration.from_secs(5));
+    let hits0 = HITS.load_explicit(.relaxed);
+    var wire = ArrayList<u8>.new();
+    preface(&mut wire);
+    // HEADERS POST /hit without END_STREAM (0x83 = :method POST).
+    var hb = ArrayList<u8>.new();
+    hb.push(0x83);
+    hb.push(0x86);
+    hb.push(0x04);
+    hb.push(4);
+    push_str(&mut hb, "/hit");
+    hb.push(0x01);
+    hb.push(1);
+    push_str(&mut hb, "x");
+    h2_frame(&mut wire, 1, 0x04, 1, hb.as_slice());
+    var chunk = ArrayList<u8>.new();
+    for (i in 0..15000) {
+        discard i;
+        chunk.push(97);
+    }
+    for (i in 0..10) {
+        var fl: u8 = 0;
+        if (i == 9) {
+            fl = 1;
+        }
+        h2_frame(&mut wire, 0, fl, 1, chunk.as_slice());
+    }
+    get_headers(&mut wire, 3, "/count");
+    match io::write_all(&mut s, wire.as_slice()) {
+        ok() => {},
+        err(_) => { return false; },
+    }
+    var stream_win: u32 = 0;
+    var conn_inc: u32 = 0;
+    var refused = false;
+    var body = ArrayList<u8>.new();
+    var done = false;
+    while (!done) {
+        if let f = read_frame(&mut s) {
+            ack_settings(&mut s, &f);
+            if (f.ftype == 4 && (f.flags & 1) == 0) {
+                var k: usize = 0;
+                while (k + 6 <= f.payload.len()) {
+                    let id = ((f.payload[k] as u32) << 8) | (f.payload[k + 1] as u32);
+                    let v = ((f.payload[k + 2] as u32) << 24) | ((f.payload[k + 3] as u32) << 16) | ((f.payload[k + 4] as u32) << 8) | (f.payload[k + 5] as u32);
+                    if (id == 4) {
+                        stream_win = v;
+                    }
+                    k += 6;
+                }
+            }
+            if (f.ftype == 8 && f.sid == 0 && f.payload.len() == 4 && conn_inc == 0) {
+                conn_inc = ((f.payload[0] as u32) << 24) | ((f.payload[1] as u32) << 16) | ((f.payload[2] as u32) << 8) | (f.payload[3] as u32);
+            }
+            if (f.sid == 1 && (f.ftype == 1 || f.ftype == 3)) {
+                refused = true;
+            }
+            if (f.ftype == 0 && f.sid == 3) {
+                body.extend_from_slice(f.payload.as_slice());
+                done = (f.flags & 1) != 0;
+            }
+            if (f.ftype == 7) {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    STOP.store_explicit(1, .release);
+    discard move s;
+    discard (move h_srv).join();
+    STOP.store_explicit(0, .release);
+    return stream_win == 1048576 && conn_inc == 2097152 - 65535 && refused && done
+        && body.len() > 0 && HITS.load_explicit(.relaxed) == hits0;
+}
+
 fn main(): i32 {
     var bad: i32 = 0;
     if (!check_reset_not_dispatched()) {
@@ -816,6 +916,9 @@ fn main(): i32 {
     }
     if (!check_firehose_hits_deadline()) {
         bad = bad | 64;
+    }
+    if (!check_windows_and_body_bound()) {
+        bad = bad | 128;
     }
     return bad;
 }
