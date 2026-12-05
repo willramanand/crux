@@ -106,7 +106,8 @@ fn main(): i32 {
     //    (Exit codes are 8-bit on POSIX: bit 128 is the last one.)
     if (!sv_eq(body_of(&app, "/static/..%2F..%2Fetc%2Fpasswd").view(), "rest:..%2F..%2Fetc%2Fpasswd")
         || !sv_eq(body_of(&app, "/static/a/b%25c/d").view(), "rest:a/b%25c/d")
-        || !sv_eq(body_of(&app, "/static/a/../b").view(), "rest:b")) {
+        || !sv_eq(body_of(&app, "/static/a/../b").view(), "rest:b")
+        || !sv_eq(body_of(&app, "/static/..%5C..%5Cetc").view(), "rest:..%5C..%5Cetc")) {
         bad = bad | 128;
     }
     return bad;
