@@ -252,6 +252,38 @@ pub fn odbc_cause(sqlstate: StringView, native: i32): SqlCause {
         }
         return .constraint_violation;
     }
+    // MySQL Connector/ODBC 9.x reports server errors as HY000; only the native number tells them
+    // apart: 1062 duplicate key, 1451 / 1452 foreign key, 1048 NULL into NOT NULL, 3819 CHECK,
+    // 1213 deadlock, 3024 / 1792 below.
+    if (sqlstate == "HY000") {
+        if (native == 1062) {
+            return .unique_violation;
+        }
+        if (native == 1451 || native == 1452) {
+            return .foreign_key_violation;
+        }
+        if (native == 1048) {
+            return .not_null_violation;
+        }
+        if (native == 3819) {
+            return .check_violation;
+        }
+        if (native == 1213) {
+            return .deadlock;
+        }
+        // max_execution_time (how the driver implements SQL_ATTR_QUERY_TIMEOUT for SELECT).
+        if (native == 3024) {
+            return .timeout;
+        }
+        // 1792 ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION.
+        if (native == 1792) {
+            return .read_only;
+        }
+    }
+    // MySQL 1317 ER_QUERY_INTERRUPTED (SQLCancel -> KILL QUERY).
+    if (native == 1317 && (sqlstate == "70100" || sqlstate == "HY000")) {
+        return .cancelled;
+    }
     // Lock wait timeouts: SQL Server 1222 (HY000 / 42000-ish states), MySQL 1205 (HY000).
     if (native == 1222 || (native == 1205 && sqlstate == "HY000")) {
         return .timeout;
