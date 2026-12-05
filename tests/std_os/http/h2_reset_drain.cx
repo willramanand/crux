@@ -17,6 +17,8 @@
 //    refused without running the handler.
 // 9. Case 7's firehose reset by the client mid-send (RST_STREAM CANCEL): the producer stops and a
 //    new request on the same connection is answered (old code never read during a bulk send).
+// 10. Blocking handlers in one batch on the shared dispatcher: at most the first runs inline, the
+//     rest fan out, and the next batch fans out from the start.
 // Exit code = bitmask of failed cases.
 module test_h2_reset_drain;
 
@@ -214,7 +216,114 @@ fn handler(req: http::Request): http::Response {
     if (sv_eq(path, "/big")) {
         return http::Response.text(200, big_body().view());
     }
+    if (sv_eq(path, "/nap")) {
+        thread::sleep(Duration.from_millis(NAP_MS));
+        return http::Response.text(200, "z");
+    }
     return http::Response.text(404, "nf");
+}
+
+const NAP_MS: u64 = 200;
+
+// Case 10 server: the shared (fan-out) dispatcher.
+fn serve_one_shared(listener: tcp::TcpListener): bool {
+    let accepted = match listener.accept() {
+        ok(p) => move p,
+        err(_) => { return false; },
+    };
+    var st = move accepted.0;
+    discard st.set_read_timeout(Duration.from_millis(20));
+    discard st.set_write_timeout(Duration.from_secs(5));
+    h2::serve_h2_conn_shared(
+        &mut st,
+        http::ServerLimits.default(),
+        "peer",
+        fn (): bool {
+            return STOP.load_explicit(.acquire) == 1;
+        },
+        fn (sk: &mut tcp::TcpStream): bool {
+            return match sk.read_ready() {
+                ok(r) => r,
+                err(_) => true,
+            };
+        },
+        handler
+    );
+    return true;
+}
+
+// Sends 8 GET /nap on streams first, first+2, ... in one write; returns ms until all 8 ended, or
+// null on a transport failure.
+fn nap_round(s: &mut tcp::TcpStream, first: u32): u64? {
+    var wire = ArrayList<u8>.new();
+    var i: u32 = 0;
+    while (i < 8) {
+        get_headers(&mut wire, first + 2 * i, "/nap");
+        i += 1;
+    }
+    let t0 = Instant.now();
+    match io::write_all(s, wire.as_slice()) {
+        ok() => {},
+        err(_) => { return null; },
+    }
+    var ended: u32 = 0;
+    while (ended < 8) {
+        if let f = read_frame(s) {
+            ack_settings(s, &f);
+            if ((f.ftype == 0 || f.ftype == 1) && (f.flags & 1) != 0 && f.sid >= first) {
+                ended += 1;
+            }
+        } else {
+            return null;
+        }
+    }
+    return t0.elapsed().as_millis() as u64;
+}
+
+// Case 10: 8 blocking handlers (200 ms each) arrive in one batch. Inline-first dispatch may run
+// the first on the connection thread, but the rest must fan out (sequential = 1600 ms), and the
+// next batch on that connection must fan out from the start (all 8 in about 200 ms, not 400).
+fn check_blocking_batch_fans_out(): bool {
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => { return false; },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return false; },
+    };
+    let h_srv = thread::start(fn [move listener](): bool {
+        return serve_one_shared(move listener);
+    });
+    var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+        ok(c) => move c,
+        err(_) => { return false; },
+    };
+    discard s.set_read_timeout(Duration.from_secs(5));
+    var wire = ArrayList<u8>.new();
+    preface(&mut wire);
+    var ok_all = true;
+    match io::write_all(&mut s, wire.as_slice()) {
+        ok() => {},
+        err(_) => { ok_all = false; },
+    }
+    var r1: u64 = 0;
+    var r2: u64 = 0;
+    if (ok_all) {
+        if let t = nap_round(&mut s, 1) { r1 = t; } else { ok_all = false; }
+    }
+    if (ok_all) {
+        if let t = nap_round(&mut s, 17) { r2 = t; } else { ok_all = false; }
+    }
+    STOP.store_explicit(1, .release);
+    discard move s;
+    discard (move h_srv).join();
+    STOP.store_explicit(0, .release);
+    if (!ok_all || r1 >= 900 || r2 >= 330) {
+        discard io::eprintln($"case 10: round1 {r1} ms round2 {r2} ms ok {ok_all}");
+        return false;
+    }
+    return true;
 }
 
 fn serve_one(listener: tcp::TcpListener): bool {
@@ -1066,6 +1175,9 @@ fn main(): i32 {
     }
     if (!check_reset_mid_bulk_send()) {
         bad = bad | 256;
+    }
+    if (!check_blocking_batch_fans_out()) {
+        bad = bad | 512;
     }
     return bad;
 }

@@ -30,6 +30,7 @@ import std::string::String;
 import std::string::StringView;
 import std::sys::vendor::nghttp2;
 
+import std::time::Duration;
 import std::time::Instant;
 
 struct H2InboundStream {
@@ -96,6 +97,8 @@ struct H2ConnState {
     streams: ArrayList<H2InboundStream>;
     completed: ArrayList<H2ReadyRequest>;
     outbound_bodies: ArrayList<own H2OutboundBody>;
+    // Batches left to fan out across std::jobs before inline dispatch is tried again.
+    fanout_left: u32;
 }
 
 fn placeholder_request(): Request {
@@ -1029,6 +1032,10 @@ fn dispatch_h2_batch_seq<F: Fn(Request): Response>(
     (*state).completed.clear();
 }
 
+// Inline dispatch time per batch before the rest fans out (see dispatch_h2_batch_shared).
+const H2_INLINE_BUDGET_US: u64 = 500;
+const H2_FANOUT_BATCHES: u32 = 64;
+
 fn dispatch_h2_batch_shared<F: Fn(Request): Response + Share + Transfer>(
     session: nghttp2::nghttp2_session*?,
     state: &mut H2ConnState,
@@ -1039,11 +1046,44 @@ fn dispatch_h2_batch_shared<F: Fn(Request): Response + Share + Transfer>(
         dispatch_h2_batch_seq(session, state, dispatch);
         return;
     }
+    // Inline first: fast handlers run on the connection thread (a job hop costs more than
+    // they do). A batch that passes H2_INLINE_BUDGET_US fans its rest out, and so do the next
+    // H2_FANOUT_BATCHES batches (renewed while fanned-out batches stay slow), so a blocking
+    // handler holds its siblings up at most once.
+    var start: usize = 0;
+    if ((*state).fanout_left > 0) {
+        (*state).fanout_left -= 1;
+    } else {
+        let t_inline = Instant.now();
+        while (start < n) {
+            var item = &mut (*state).completed[start];
+            let sid = item.stream_id;
+            let is_h = item.is_head;
+            var resp = Response.problem(500, "Internal Server Error", "");
+            if (item.err_status != 0) {
+                resp = error_response_for_h2(item.err_status, item.err_detail.view());
+            } else {
+                let req = memory::replace(&mut item.req, placeholder_request());
+                resp = (*dispatch)(move req);
+            }
+            submit_h2_response(session, &mut *state, sid, move resp, is_h);
+            start += 1;
+            if (start < n && t_inline.elapsed() >= Duration.from_micros(H2_INLINE_BUDGET_US)) {
+                (*state).fanout_left = H2_FANOUT_BATCHES;
+                break;
+            }
+        }
+        if (start >= n) {
+            (*state).completed.clear();
+            return;
+        }
+    }
+    let t_fan = Instant.now();
     var metas = ArrayList<(i32, bool, u16, String)>.new();
     var reqs = ArrayList<Request?>.new();
-    metas.reserve(n);
-    reqs.reserve(n);
-    var qi: usize = 0;
+    metas.reserve(n - start);
+    reqs.reserve(n - start);
+    var qi: usize = start;
     while (qi < n) {
         var item = &mut (*state).completed[qi];
         metas.push(
@@ -1099,8 +1139,11 @@ fn dispatch_h2_batch_shared<F: Fn(Request): Response + Share + Transfer>(
         }
     );
 
+    if (t_fan.elapsed() >= Duration.from_micros(H2_INLINE_BUDGET_US)) {
+        (*state).fanout_left = H2_FANOUT_BATCHES;
+    }
     qi = 0;
-    while (qi < n) {
+    while (qi < metas.len()) {
         let sid = metas[qi].0;
         let is_h = metas[qi].1;
         let err_status = metas[qi].2;
@@ -1168,6 +1211,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
         streams: ArrayList<H2InboundStream>.new(),
         completed: ArrayList<H2ReadyRequest>.new(),
         outbound_bodies: ArrayList<own H2OutboundBody>.new(),
+        fanout_left: 0,
     };
     var state_ptr: void*? = null;
     unsafe {
