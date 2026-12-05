@@ -52891,6 +52891,10 @@ fn main(): i32 {
         """Uri.path resolves dot segments and keeps %2F inside its segment; the router matches the same segments (M6)."""
         self.run_std_os_http_program("path_routing.cx")
 
+    def test_http3_trailers_not_merged(self):
+        """h3: request trailer fields are validated but never merged into the request headers (M9)."""
+        self.run_std_os_http_program("h3_trailers.cx")
+
     def test_string_hash_eq_borrowed_map_and_struct_destructure(self):
         source_text = """\
 module main;

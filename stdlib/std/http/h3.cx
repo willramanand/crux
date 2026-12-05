@@ -543,7 +543,12 @@ fn validate_and_apply_headers(
                 set_req_http_err(st, 400, "Connection-specific header forbidden in HTTP/3");
                 return;
             }
-            discard st.headers.append(nm, vl);
+            // Trailer fields are validated but never merged into the request headers: a
+            // handler could not tell them apart from headers (RFC 9110 6.5.1; review M9), and h1 /
+            // h2 drop them too.
+            if (!trailers) {
+                discard st.headers.append(nm, vl);
+            }
         }
         i += 1;
     }
