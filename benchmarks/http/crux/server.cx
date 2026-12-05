@@ -91,11 +91,9 @@ fn build_app(): App {
             ok(b) => b,
             err(_) => { return Response.text(400, "bad body"); },
         };
+        // One memcpy into the response (Rust / Go hand the body buffer straight back).
         var data = ArrayList<u8>.new();
-        data.reserve(body.len());
-        for (var i: usize = 0; i < body.len(); i += 1) {
-            data.push(body[i]);
-        }
+        data.extend_from_slice(body);
         return Response.bytes(200, "application/octet-stream", move data);
     });
     return move app;
