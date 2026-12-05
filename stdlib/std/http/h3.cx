@@ -1489,6 +1489,15 @@ fn handle_bidi_stream_data(
         err(_) => false, // fallback: stale stream counts as not finished
     };
     if (fin) {
+        // RFC 9114 §7.1: a stream that ends inside a frame (partial frame header, HEADERS
+        // payload, DATA or skipped frame) is a connection error H3_FRAME_ERROR; dispatching it
+        // would run the handler on a cut-short body.
+        let rs = &sc.req_streams[r_idx];
+        if (rs.data_rem > 0 || rs.skip_rem > 0 || rs.buf.len() > rs.pos) {
+            discard remove_req_at(sc, r_idx);
+            discard eng.close(Instant.now(), sc.conn, H3_FRAME_ERROR);
+            return;
+        }
         finish_server_req_stream(app, eng, sc, r_idx, worker_st, in_flight);
     }
 }
