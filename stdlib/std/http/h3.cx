@@ -1853,6 +1853,8 @@ fn h3_drive(s: &H3ShardShared, core_in: own H3Core): bool {
                     var g = s.error.lock();
                     *g.get_mut() = e;
                 }
+                // Stop every shard: the demux would keep routing new connections here.
+                s.shutdown.shutdown();
                 h3_shard_finish(s, &mut *core);
                 return false;
             },
@@ -1908,6 +1910,7 @@ fn h3_drive(s: &H3ShardShared, core_in: own H3Core): bool {
                         var g = s.error.lock();
                         *g.get_mut() = e;
                     }
+                    s.shutdown.shutdown();
                     h3_shard_finish(s, &mut *core);
                     return false;
                 },
@@ -2193,8 +2196,10 @@ fn serve_h3_sharded(
 /// Runs the HTTP/3 server loop over an already-bound QUIC server `endpoint` until
 /// `shutdown.shutdown()` is signaled, sending HTTP/3 `GOAWAY` frames and waiting up to
 /// `drain_timeout` for active request streams to finish. Returns `true` if all active streams
-/// drained cleanly before `drain_timeout`. With more than one CPU (or `limits.workers` > 1) the
-/// endpoint is split into per-CPU shards that run handlers inline; afterwards it stays split.
+/// drained cleanly before `drain_timeout`. With 3 or more CPUs (`limits.workers`, else the
+/// available parallelism) the endpoint is split into one shard per CPU but one (that CPU runs the
+/// demultiplexer); shards run handlers inline, and the endpoint stays split afterwards. Fewer
+/// CPUs keep one event loop with a handler pool.
 ///
 /// @fails Returns `quic::Error` on fatal UDP I/O errors.
 pub fn serve_endpoint_with_drain(
