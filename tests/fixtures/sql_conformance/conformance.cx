@@ -190,6 +190,17 @@ fn report(failures: &mut i32, name: StringView, r: Result<i32, sql::SqlError>) {
 
 fn fail_with(code: i32, e: &sql::SqlError): i32 {
     discard stdio::println($"  detail ({code}): {e.description()}");
+    let native = e.code;
+    if let st = e.sqlstate {
+        let s0 = st[0] as u32;
+        let s1 = st[1] as u32;
+        let s2 = st[2] as u32;
+        let s3 = st[3] as u32;
+        let s4 = st[4] as u32;
+        discard stdio::println($"  sqlstate bytes {s0} {s1} {s2} {s3} {s4} native {native}");
+    } else {
+        discard stdio::println($"  native {native}");
+    }
     return code;
 }
 
@@ -546,7 +557,21 @@ fn case_large_values(ctx: &Ctx): i32 fails sql::SqlError {
         discard stdio::println($"  text len {s.len()} != {text.len()}");
         return ok(1);
     }
-    if (s.view() != text.view()) { return ok(2); }
+    if (s.view() != text.view()) {
+        let gb = s.view().bytes();
+        let wb = text.view().bytes();
+        var at: usize = 0;
+        while (at < gb.len() && gb[at] == wb[at]) { at += 1; }
+        discard stdio::println($"  text differs at byte {at}:");
+        var k = if (at >= 6) { at - 6 } else { 0 };
+        while (k < at + 14 && k < gb.len()) {
+            let g0 = gb[k] as u32;
+            let w0 = wb[k] as u32;
+            discard stdio::println($"    [{k}] got {g0} want {w0}");
+            k += 1;
+        }
+        return ok(2);
+    }
     let b = try c.scalar<sql::SqlBytes>("SELECT b FROM crux_conf_large WHERE id = 1", &empty);
     if (b.data.len() != blob.data.len()) {
         discard stdio::println($"  blob len {b.data.len()} != {blob.data.len()}");
@@ -793,7 +818,8 @@ fn slow_sql(ctx: &Ctx): StringView {
         .sqlite => "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 4000000000) SELECT COUNT(*) FROM c",
         .mssql => "WAITFOR DELAY '00:00:20'",
         .postgres => "SELECT pg_sleep(20)",
-        .mysql => "SELECT BENCHMARK(20000000000, SHA1('crux'))",
+        // Not BENCHMARK / SLEEP: MySQL ends those early with a normal result when interrupted.
+        .mysql => "SELECT COUNT(*) FROM information_schema.columns a CROSS JOIN information_schema.columns b CROSS JOIN information_schema.columns c",
     };
 }
 
@@ -862,13 +888,24 @@ fn level_now(ctx: &Ctx, tx: &mut sql::Tx): i64 fails sql::SqlError {
         return ok(v - 1);
     }
     if (ctx.is_sqlite()) { return ok(-1); }
-    let q = if (ctx.dialect == .postgres) { "SHOW transaction_isolation" } else { "SELECT @@transaction_isolation" };
+    // MySQL: `SET TRANSACTION` sets the next transaction only, so @@transaction_isolation keeps
+    // the session value; the open InnoDB transaction (started by a read) reports its own level.
+    if (ctx.dialect == .mysql) {
+        discard try tx.scalar<i64>("SELECT COUNT(*) FROM crux_conf_txo", &empty);
+        // INFORMATION_SCHEMA.INNODB_TRX is a cache refreshed at most every 100 ms.
+        thread::sleep(time::Duration.from_millis(200));
+    }
+    let q = if (ctx.dialect == .postgres) {
+        "SHOW transaction_isolation"
+    } else {
+        "SELECT trx_isolation_level FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = CONNECTION_ID()"
+    };
     let s = try tx.scalar<String>(q, &empty);
-    // PostgreSQL: "read committed"; MySQL: "READ-COMMITTED".
+    // PostgreSQL: "read committed"; MySQL: "READ COMMITTED".
     let v = s.view();
-    if (v == "read uncommitted" || v == "READ-UNCOMMITTED") { return ok(0); }
-    if (v == "read committed" || v == "READ-COMMITTED") { return ok(1); }
-    if (v == "repeatable read" || v == "REPEATABLE-READ") { return ok(2); }
+    if (v == "read uncommitted" || v == "READ UNCOMMITTED") { return ok(0); }
+    if (v == "read committed" || v == "READ COMMITTED") { return ok(1); }
+    if (v == "repeatable read" || v == "REPEATABLE READ") { return ok(2); }
     if (v == "serializable" || v == "SERIALIZABLE") { return ok(3); }
     return ok(-2);
 }

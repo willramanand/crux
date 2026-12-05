@@ -137,9 +137,10 @@ def conn_str(backend):
         # BoolsAsChar=0: BOOLEAN as SQL_BIT; ByteaAsLongVarBinary=1: BYTEA as binary, not text.
         return (f"Driver={{{driver}}};Server=127.0.0.1;Port={PORTS['postgres']};Database=crux;Uid=crux;"
                 "Pwd=crux_test_pw_1;BoolsAsChar=0;ByteaAsLongVarBinary=1;UseServerSidePrepare=1;"), None
-    # MySQL: utf8mb4 so non-BMP text round-trips.
+    # MySQL: utf8mb4 so non-BMP text round-trips; FOUND_ROWS=1 so UPDATE reports matched rows
+    # (the other servers' meaning) instead of changed rows.
     return (f"Driver={{{driver}}};Server=127.0.0.1;Port={PORTS['mysql']};Database=crux;User=crux;"
-            "Password=crux_test_pw_1;CharSet=utf8mb4;"), None
+            "Password=crux_test_pw_1;CharSet=utf8mb4;FOUND_ROWS=1;"), None
 
 
 def admin_conn_str(backend):
