@@ -1132,6 +1132,17 @@ pub fn TcpListener.bind_with(addr: SocketAddr, options: TcpOptions): Self fails 
     }
 }
 
+/// The OS socket (Windows `SOCKET` / POSIX fd), e.g. for `std::task::poll::Poller.register`.
+/// Valid while `self` lives; do not close it.
+pub fn TcpListener.raw_socket(self: &Self): usize {
+    @target::os("windows") {
+        return self.sock;
+    }
+    @target::family("posix") {
+        return self.fd_handle.as_raw() as usize; // ffi: range checked for C ABI / wire boundary
+    }
+}
+
 /// Returns the local bound `SocketAddr` of this listener.
 ///
 /// @fails Returns `io::Error` if querying the socket name fails.
@@ -1752,6 +1763,17 @@ pub fn TcpStream.connect_host(host: StringView, port: u16): Self fails io::Error
         i += 1;
     }
     return err(last_err);
+}
+
+/// The OS socket (Windows `SOCKET` / POSIX fd), e.g. for `std::task::poll::Poller.register`.
+/// Valid while `self` lives; do not close it.
+pub fn TcpStream.raw_socket(self: &Self): usize {
+    @target::os("windows") {
+        return self.sock;
+    }
+    @target::family("posix") {
+        return self.fd_handle.as_raw() as usize; // ffi: range checked for C ABI / wire boundary
+    }
 }
 
 /// Returns the local socket address bound to this connection.

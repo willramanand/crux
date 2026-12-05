@@ -1,0 +1,219 @@
+// std::task::poll (http-perf S2): readiness poller under the http event loops. Covers accept
+// readiness, read readiness (level-triggered: reported again while unread), no event while idle,
+// writable interest via modify, deregister silencing a socket, peer close, a cross-thread waker
+// interrupting an unbounded wait, and UDP readability. Exit = bitmask of failed cases.
+module test_poller;
+
+import std::collection::ArrayList;
+import std::io;
+import std::net::addr as addr;
+import std::net::tcp;
+import std::net::udp;
+import std::task::poll;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+fn has(evs: &ArrayList<poll::PollEvent>, token: u64, readable: bool, writable: bool): bool {
+    for (i in 0..evs.len()) {
+        let e = &evs[i];
+        if (e.token == token && (!readable || e.readable) && (!writable || e.writable)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Waits (bounded) until `token` shows up with the wanted readiness.
+fn wait_for(p: &mut poll::Poller, evs: &mut ArrayList<poll::PollEvent>, token: u64, readable: bool, writable: bool): bool {
+    let t0 = Instant.now();
+    while (t0.elapsed().as_millis() < 3000) {
+        match p.wait(evs, Duration.from_millis(200)) {
+            ok(_) => {},
+            err(_) => { return false; },
+        }
+        if (has(&*evs, token, readable, writable)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Case 1..6 share one TCP pair. Bit 1 accept, 2 idle quiet, 4 read level, 8 writable,
+// 16 deregister quiet, 32 peer close.
+fn check_tcp(): i32 {
+    var bad: i32 = 0;
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => { return 63; },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return 63; },
+    };
+    var p = match poll::Poller.new() {
+        ok(p) => move p,
+        err(_) => { return 63; },
+    };
+    var evs = ArrayList<poll::PollEvent>.new();
+    let lid = match p.register(listener.raw_socket(), 100, poll::READABLE) {
+        ok(id) => id,
+        err(_) => { return 63; },
+    };
+    var client = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+        ok(c) => move c,
+        err(_) => { return 63; },
+    };
+    if (!wait_for(&mut p, &mut evs, 100, true, false)) {
+        bad = bad | 1;
+    }
+    var server = match listener.accept() {
+        ok(pair) => move pair.0,
+        err(_) => { return bad | 62; },
+    };
+    p.deregister(lid);
+    discard server.set_nonblocking(true);
+    let sid = match p.register(server.raw_socket(), 200, poll::READABLE) {
+        ok(id) => id,
+        err(_) => { return bad | 62; },
+    };
+    // Nothing sent yet: a short wait must not report the server socket.
+    match p.wait(&mut evs, Duration.from_millis(50)) {
+        ok(_) => {
+            if (has(&evs, 200, false, false)) {
+                bad = bad | 2;
+            }
+        },
+        err(_) => { bad = bad | 2; },
+    }
+    let ping: u8[4] = [112, 105, 110, 103];
+    discard io::write_all(&mut client, (&ping)[0..4]);
+    // Level-triggered: reported, then (unread) reported again.
+    if (!wait_for(&mut p, &mut evs, 200, true, false) || !wait_for(&mut p, &mut evs, 200, true, false)) {
+        bad = bad | 4;
+    }
+    var buf: u8[16] = [0; 16];
+    match server.read((&mut buf)[0..16]) {
+        ok(n) => {
+            if (n != 4) {
+                bad = bad | 4;
+            }
+        },
+        err(_) => { bad = bad | 4; },
+    }
+    p.modify(sid, poll::READABLE | poll::WRITABLE);
+    if (!wait_for(&mut p, &mut evs, 200, false, true)) {
+        bad = bad | 8;
+    }
+    p.modify(sid, poll::READABLE);
+    // Drain any writable report still queued from before the modify.
+    discard p.wait(&mut evs, Duration.from_millis(20));
+    p.deregister(sid);
+    discard io::write_all(&mut client, (&ping)[0..4]);
+    thread::sleep(Duration.from_millis(30));
+    match p.wait(&mut evs, Duration.from_millis(50)) {
+        ok(_) => {
+            if (has(&evs, 200, false, false)) {
+                bad = bad | 16;
+            }
+        },
+        err(_) => { bad = bad | 16; },
+    }
+    if (p.len() != 0) {
+        bad = bad | 16;
+    }
+    // Re-register (unread "ping" pending), then the peer closes: readable + closed.
+    let sid2 = match p.register(server.raw_socket(), 300, poll::READABLE) {
+        ok(id) => id,
+        err(_) => { return bad | 32; },
+    };
+    discard server.read((&mut buf)[0..16]);
+    discard move client;
+    var closed = false;
+    let t0 = Instant.now();
+    while (!closed && t0.elapsed().as_millis() < 3000) {
+        discard p.wait(&mut evs, Duration.from_millis(200));
+        for (i in 0..evs.len()) {
+            if (evs[i].token == 300 && evs[i].readable) {
+                match server.read((&mut buf)[0..16]) {
+                    ok(n) => {
+                        closed = n == 0;
+                    },
+                    err(_) => {
+                        closed = true;
+                    },
+                }
+            }
+        }
+    }
+    if (!closed) {
+        bad = bad | 32;
+    }
+    p.deregister(sid2);
+    return bad;
+}
+
+// Bit 64: a waker on another thread ends an unbounded wait promptly.
+fn check_waker(): bool {
+    var p = match poll::Poller.new() {
+        ok(p) => move p,
+        err(_) => { return false; },
+    };
+    let w = p.waker();
+    let h = thread::start(fn [move w](): bool {
+        thread::sleep(Duration.from_millis(100));
+        w.wake();
+        return true;
+    });
+    var evs = ArrayList<poll::PollEvent>.new();
+    let t0 = Instant.now();
+    var ok_wait = false;
+    match p.wait(&mut evs, null) {
+        ok(n) => {
+            ok_wait = n == 0;
+        },
+        err(_) => {},
+    }
+    let ms = t0.elapsed().as_millis();
+    discard (move h).join();
+    return ok_wait && ms >= 50 && ms < 2000;
+}
+
+// Bit 128: a UDP datagram makes the socket readable.
+fn check_udp(): bool {
+    let a = match udp::UdpSocket.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0), udp::UdpOptions.default()) {
+        ok(s) => move s,
+        err(_) => { return false; },
+    };
+    let b = match udp::UdpSocket.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0), udp::UdpOptions.default()) {
+        ok(s) => move s,
+        err(_) => { return false; },
+    };
+    let a_addr = match a.local_addr() {
+        ok(x) => x,
+        err(_) => { return false; },
+    };
+    var p = match poll::Poller.new() {
+        ok(p) => move p,
+        err(_) => { return false; },
+    };
+    var evs = ArrayList<poll::PollEvent>.new();
+    match p.register(a.raw_socket(), 7, poll::READABLE) {
+        ok(_) => {},
+        err(_) => { return false; },
+    }
+    let msg: u8[3] = [1, 2, 3];
+    discard b.send_to((&msg)[0..3], a_addr);
+    return wait_for(&mut p, &mut evs, 7, true, false);
+}
+
+fn main(): i32 {
+    var bad = check_tcp();
+    if (!check_waker()) {
+        bad = bad | 64;
+    }
+    if (!check_udp()) {
+        bad = bad | 128;
+    }
+    return bad;
+}

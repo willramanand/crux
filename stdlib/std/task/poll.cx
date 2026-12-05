@@ -1,0 +1,813 @@
+/// Readiness poller for sockets (docs/architecture/http-perf.md section 4.4, G1): one per event
+/// loop thread, no cap on registrations. Windows: IOCP + AFD poll (`IOCTL_AFD_POLL` on
+/// `\Device\Afd`, the mechanism wepoll / mio / libuv use); Linux: epoll. Level-triggered: a
+/// registration whose condition still holds is reported again on the next `wait`. A `PollWaker`
+/// interrupts `wait` from any thread (IOCP packet / eventfd). Opt-in: linked only by importers.
+module std::task::poll;
+
+@target::os("windows")
+import std::sys::windows as sys;
+@target::family("posix")
+import std::sys::posix as sys;
+import std::collection::ArrayList;
+import std::io;
+import std::memory;
+import std::sync::AtomicShared;
+import std::time::Duration;
+
+/// Interest bit: report when the socket can be read (data, an incoming connection, EOF / reset).
+pub const READABLE: u32 = 1;
+/// Interest bit: report when the socket can be written.
+pub const WRITABLE: u32 = 2;
+
+/// One readiness report from `Poller.wait`.
+pub struct PollEvent {
+    /// The token given to `register`.
+    pub token: u64;
+    /// Readable (or EOF / error: a read will not block).
+    pub readable: bool;
+    /// Writable (or error: a write will not block).
+    pub writable: bool;
+    /// The peer closed or reset the connection, or the socket was closed locally.
+    pub closed: bool;
+}
+
+// Most completions / events taken per wait.
+const BATCH: usize = 256;
+// Past every OS cap: wait with no limit.
+const FOREVER_MS: u64 = 4294967295;
+
+// ---------------------------------------------------------------- Windows: IOCP + AFD
+
+c struct IoStatusBlock {
+    pub status: isize;
+    pub information: usize;
+}
+
+c struct AfdPollInfo {
+    pub timeout: i64;
+    pub number_of_handles: u32;
+    pub exclusive: u32;
+    pub handle: usize;
+    pub events: u32;
+    pub status: i32;
+}
+
+c struct UnicodeString {
+    pub length: u16;
+    pub maximum_length: u16;
+    pub pad: u32;
+    pub buffer: const u16*;
+}
+
+c struct ObjectAttributes {
+    pub length: u32;
+    pub pad: u32;
+    pub root_directory: usize;
+    pub object_name: const UnicodeString*;
+    pub attributes: u32;
+    pub pad2: u32;
+    pub security_descriptor: usize;
+    pub security_qos: usize;
+}
+
+c struct OverlappedEntry {
+    pub key: usize;
+    pub overlapped: usize;
+    pub internal: usize;
+    pub bytes: u32;
+    pub pad: u32;
+}
+
+@target::os("windows")
+extern C fn NtCreateFile(
+    handle: usize*,
+    access: u32,
+    attributes: const ObjectAttributes*,
+    iosb: IoStatusBlock*,
+    allocation: usize,
+    file_attributes: u32,
+    share: u32,
+    disposition: u32,
+    options: u32,
+    ea: usize,
+    ea_len: u32
+): i32;
+@target::os("windows")
+extern C fn NtDeviceIoControlFile(
+    handle: usize,
+    event: usize,
+    apc: usize,
+    apc_context: usize,
+    iosb: IoStatusBlock*,
+    code: u32,
+    input: void*,
+    input_len: u32,
+    output: void*,
+    output_len: u32
+): i32;
+@target::os("windows")
+extern C fn NtCancelIoFileEx(handle: usize, request: IoStatusBlock*, iosb: IoStatusBlock*): i32;
+@target::os("windows")
+extern C fn CreateIoCompletionPort(file: usize, existing: usize, key: usize, threads: u32): usize;
+@target::os("windows")
+extern C fn SetFileCompletionNotificationModes(file: usize, flags: u8): i32;
+@target::os("windows")
+extern C fn GetQueuedCompletionStatusEx(
+    port: usize,
+    entries: OverlappedEntry*,
+    count: u32,
+    removed: u32*,
+    millis: u32,
+    alertable: i32
+): i32;
+@target::os("windows")
+extern C fn PostQueuedCompletionStatus(port: usize, bytes: u32, key: usize, overlapped: usize): i32;
+@target::os("windows")
+extern C fn GetLastError(): u32;
+@target::os("windows")
+@link::name("WSAIoctl")
+extern C fn wsa_ioctl(
+    sock: usize,
+    code: u32,
+    in_buf: void*?,
+    in_len: u32,
+    out_buf: void*?,
+    out_len: u32,
+    bytes: u32*?,
+    overlapped: void*?,
+    cb: void*?
+): i32;
+
+const IOCTL_AFD_POLL: u32 = 73764;
+const SIO_BASE_HANDLE: u32 = 1207959586;
+const SIO_BSP_HANDLE_POLL: u32 = 1207959581;
+const AFD_POLL_RECEIVE: u32 = 1;
+const AFD_POLL_SEND: u32 = 4;
+const AFD_POLL_DISCONNECT: u32 = 8;
+const AFD_POLL_ABORT: u32 = 16;
+const AFD_POLL_LOCAL_CLOSE: u32 = 32;
+const AFD_POLL_ACCEPT: u32 = 128;
+const AFD_POLL_CONNECT_FAIL: u32 = 256;
+const STATUS_PENDING: i32 = 259;
+const STATUS_CANCELLED: u32 = 3221225760;
+const WAIT_TIMEOUT: u32 = 258;
+const INVALID_HANDLE: usize = 18446744073709551615;
+// `\Device\Afd\CruxPoll` (any name under \Device\Afd opens the AFD driver).
+const AFD_NAME: u16[20] = [
+    92, 68, 101, 118, 105, 99, 101, 92, 65, 102, 100, 92, 67, 114, 117, 120, 80, 111, 108, 108,
+];
+
+// One registered socket. Boxed: the kernel writes `iosb` / `info` while a poll is pending, so
+// the record never moves; freed only when no poll is pending.
+struct SockReg {
+    iosb: IoStatusBlock;
+    info: AfdPollInfo;
+    base: usize;
+    token: u64;
+    interest: u32;
+    // A poll is submitted and its completion not yet taken.
+    pending: bool;
+    // The pending poll asks for other events than `interest` now wants (cancel sent).
+    stale: bool;
+    // Deregistered: free the slot once the pending poll completes.
+    dead: bool;
+    // In `rearm` (submit before the next wait).
+    queued: bool;
+}
+
+/// The wake source shared by the poller and its wakers: closed when the last holder drops.
+/// Invariant: `handle` is set once at creation and only read until drop; the OS calls made on
+/// it from wakers (PostQueuedCompletionStatus / eventfd write) are thread-safe, so sharing and
+/// moving it across threads is sound.
+struct WakeSource impl unsafe Share, unsafe Transfer {
+    // Windows: the IOCP; Linux: an eventfd.
+    handle: usize;
+}
+
+drop fn WakeSource(self: &mut WakeSource) {
+    if (self.handle != 0) {
+        sys::close_handle(self.handle);
+        self.handle = 0;
+    }
+}
+
+/// Interrupts a `Poller.wait` from any thread (cheap to clone; keeps the wake source alive).
+pub struct PollWaker impl unsafe Share, unsafe Transfer {
+    source: AtomicShared<WakeSource>;
+}
+
+/// Wakes the poller's current or next `wait` (any thread; several wakes may merge into one).
+pub fn PollWaker.wake(self: &Self) {
+    let h = self.source.get().handle;
+    @target::os("windows") {
+        // SAFETY: `h` is the live IOCP (kept open by `source`); a packet with no overlapped.
+        unsafe {
+            discard PostQueuedCompletionStatus(h, 0, 1, 0);
+        }
+    }
+    @target::family("posix") {
+        sys::eventfd_signal(h);
+    }
+}
+
+/// Another waker for the same poller.
+pub fn PollWaker.clone(self: &Self): PollWaker {
+    return PollWaker { source: self.source.clone() };
+}
+
+/// A readiness poller (see module doc). Used by one thread; wakers may be on any thread.
+pub struct Poller impl unsafe Transfer {
+    wake: AtomicShared<WakeSource>;
+    // Windows: the `\Device\Afd` handle polls are issued on (Linux: the epoll fd).
+    afd: usize;
+    // Windows: registrations by slot (null = free).
+    regs: ArrayList<(own SockReg)?>;
+    // Linux: per slot the fd (0 = free), interest and token.
+    fds: ArrayList<usize>;
+    interests: ArrayList<u32>;
+    tokens: ArrayList<u64>;
+    free: ArrayList<usize>;
+    // Windows: slots to (re)submit before the next wait.
+    rearm: ArrayList<usize>;
+    live: usize;
+}
+
+/// A poller with no registrations.
+///
+/// @fails Returns `io::Error` if the OS poller (IOCP + AFD / epoll + eventfd) cannot be created.
+pub fn Poller.new(): Poller fails io::Error {
+    @target::os("windows") {
+        var port: usize = 0;
+        // SAFETY: plain handle-creating call.
+        unsafe {
+            port = CreateIoCompletionPort(INVALID_HANDLE, 0, 0, 1);
+        }
+        if (port == 0) {
+            return err(io::Error.from_os(last_error()));
+        }
+        let wake = AtomicShared.new(WakeSource { handle: port });
+        var afd: usize = 0;
+        let name_buf: u16[20] = AFD_NAME;
+        let name = UnicodeString {
+            length: 40,
+            maximum_length: 40,
+            pad: 0,
+            buffer: &raw name_buf[0],
+        };
+        let attrs = ObjectAttributes {
+            length: 48,
+            pad: 0,
+            root_directory: 0,
+            object_name: &raw name,
+            attributes: 0,
+            pad2: 0,
+            security_descriptor: 0,
+            security_qos: 0,
+        };
+        var iosb = IoStatusBlock { status: 0, information: 0 };
+        var status: i32 = 0;
+        // SAFETY: every pointer is a live local for the call; SYNCHRONIZE access, share r/w,
+        // FILE_OPEN, no options (what wepoll passes).
+        unsafe {
+            status = NtCreateFile(&raw mut afd, 1048576, &raw attrs, &raw mut iosb, 0, 0, 3, 1, 0, 0, 0);
+        }
+        if (status != 0) {
+            return err(io::Error.from_os(status));
+        }
+        var ok_assoc = false;
+        // SAFETY: `afd` and `port` are live handles; FILE_SKIP_SET_EVENT_ON_HANDLE = 2.
+        unsafe {
+            ok_assoc = CreateIoCompletionPort(afd, port, 0, 0) != 0 && SetFileCompletionNotificationModes(afd, 2) != 0;
+        }
+        if (!ok_assoc) {
+            let code = last_error();
+            sys::close_handle(afd);
+            return err(io::Error.from_os(code));
+        }
+        return ok(Poller {
+            wake: move wake,
+            afd: afd,
+            regs: ArrayList<(own SockReg)?>.new(),
+            fds: ArrayList<usize>.new(),
+            interests: ArrayList<u32>.new(),
+            tokens: ArrayList<u64>.new(),
+            free: ArrayList<usize>.new(),
+            rearm: ArrayList<usize>.new(),
+            live: 0,
+        });
+    }
+    @target::family("posix") {
+        let ep = match sys::epoll_new() {
+            ok(fd) => fd,
+            err(code) => { return err(io::Error.from_os(code)); },
+        };
+        let efd = match sys::eventfd_new() {
+            ok(fd) => fd,
+            err(code) => {
+                sys::close_handle(ep);
+                return err(io::Error.from_os(code));
+            },
+        };
+        let wake = AtomicShared.new(WakeSource { handle: efd });
+        match sys::epoll_ctl_events(ep, 1, efd, READABLE, WAKE_TOKEN) {
+            ok() => {},
+            err(code) => {
+                sys::close_handle(ep);
+                return err(io::Error.from_os(code));
+            },
+        }
+        return ok(Poller {
+            wake: move wake,
+            afd: ep,
+            regs: ArrayList<(own SockReg)?>.new(),
+            fds: ArrayList<usize>.new(),
+            interests: ArrayList<u32>.new(),
+            tokens: ArrayList<u64>.new(),
+            free: ArrayList<usize>.new(),
+            rearm: ArrayList<usize>.new(),
+            live: 0,
+        });
+    }
+}
+
+// Linux: the eventfd's epoll token (never a slot: slots are < 2^32).
+const WAKE_TOKEN: u64 = 18446744073709551615;
+
+@target::os("windows")
+extern C fn NtSetTimerResolution(desired: u32, set: u8, current: u32*): i32;
+
+/// Asks the OS for 1 ms timer granularity in this process, so `Poller.wait` timeouts below
+/// the default 15.6 ms Windows tick end on time (a QUIC loop waits on ~1 ms ACK / pacing
+/// timers). Process-wide and kept until exit (costs some idle power, like Go's runtime and
+/// Chromium do while busy); a no-op on Linux, whose epoll timeouts are already fine-grained.
+pub fn request_fine_timer() {
+    @target::os("windows") {
+        var current: u32 = 0;
+        // SAFETY: `current` is a live local; 10000 x 100 ns = 1 ms.
+        unsafe {
+            discard NtSetTimerResolution(10000, 1, &raw mut current);
+        }
+    }
+}
+
+/// A waker for this poller (any thread).
+pub fn Poller.waker(self: &Self): PollWaker {
+    return PollWaker { source: self.wake.clone() };
+}
+
+/// Live registrations.
+pub fn Poller.len(self: &Self): usize {
+    return self.live;
+}
+
+/// Watches socket `sock` (raw SOCKET / fd, nonblocking) for `interest` (`READABLE` |
+/// `WRITABLE`); events carry `token`. Returns the registration id for `modify` / `deregister`.
+/// The socket must stay open until `deregister`.
+///
+/// @fails Returns `io::Error` if the OS refuses the socket.
+pub fn Poller.register(self: &mut Self, sock: usize, token: u64, interest: u32): usize fails io::Error {
+    @target::os("windows") {
+        let base = try base_socket(sock);
+        let reg = new SockReg {
+            iosb: IoStatusBlock { status: 0, information: 0 },
+            info: AfdPollInfo { timeout: 0, number_of_handles: 0, exclusive: 0, handle: 0, events: 0, status: 0 },
+            base: base,
+            token: token,
+            interest: interest,
+            pending: false,
+            stale: false,
+            dead: false,
+            queued: false,
+        };
+        var slot: usize = 0;
+        if let s = self.free.pop() {
+            slot = s;
+            self.regs[slot] = move reg;
+        } else {
+            slot = self.regs.len();
+            self.regs.push(move reg);
+        }
+        self.live += 1;
+        self.queue_rearm(slot);
+        return ok(slot);
+    }
+    @target::family("posix") {
+        var slot: usize = 0;
+        if let s = self.free.pop() {
+            slot = s;
+            self.fds[slot] = sock;
+            self.interests[slot] = interest;
+            self.tokens[slot] = token;
+        } else {
+            slot = self.fds.len();
+            self.fds.push(sock);
+            self.interests.push(interest);
+            self.tokens.push(token);
+        }
+        match sys::epoll_ctl_events(self.afd, 1, sock, interest, slot as u64) {
+            ok() => {},
+            err(code) => {
+                self.fds[slot] = 0;
+                self.free.push(slot);
+                return err(io::Error.from_os(code));
+            },
+        }
+        self.live += 1;
+        return ok(slot);
+    }
+}
+
+/// Changes what registration `id` waits for (`0` = nothing until the next `modify`).
+pub fn Poller.modify(self: &mut Self, id: usize, interest: u32) {
+    @target::os("windows") {
+        var cancel = false;
+        if let reg = &mut self.regs[id] {
+            if (reg.interest == interest) {
+                return;
+            }
+            reg.interest = interest;
+            if (reg.pending) {
+                // The pending poll waits for the old set: cancel it, re-submit on completion.
+                if (!reg.stale) {
+                    reg.stale = true;
+                    cancel = true;
+                }
+            }
+        }
+        if (cancel) {
+            self.cancel_poll(id);
+        } else {
+            self.queue_rearm(id);
+        }
+        return;
+    }
+    @target::family("posix") {
+        if (self.interests[id] == interest) {
+            return;
+        }
+        self.interests[id] = interest;
+        discard sys::epoll_ctl_events(self.afd, 3, self.fds[id], interest, id as u64);
+    }
+}
+
+/// Stops watching registration `id` (call before closing its socket). Its id may be reused.
+pub fn Poller.deregister(self: &mut Self, id: usize) {
+    @target::os("windows") {
+        var free_now = false;
+        var cancel = false;
+        if let reg = &mut self.regs[id] {
+            if (reg.dead) {
+                return;
+            }
+            reg.dead = true;
+            reg.interest = 0;
+            if (reg.pending) {
+                cancel = true;
+            } else {
+                free_now = !reg.queued;
+            }
+        } else {
+            return;
+        }
+        self.live -= 1;
+        if (cancel) {
+            self.cancel_poll(id);
+        } else if (free_now) {
+            self.regs[id] = null;
+            self.free.push(id);
+        }
+        return;
+    }
+    @target::family("posix") {
+        if (self.fds[id] == 0) {
+            return;
+        }
+        sys::epoll_remove(self.afd, self.fds[id]);
+        self.fds[id] = 0;
+        self.interests[id] = 0;
+        self.free.push(id);
+        self.live -= 1;
+    }
+}
+
+/// Waits until a registration is ready, a waker fires, or `timeout` runs out (null: no
+/// limit); appends the ready events to `out` (cleared first). Returns their count (0 on
+/// timeout or wake).
+///
+/// @fails Returns `io::Error` if the OS wait fails.
+pub fn Poller.wait(self: &mut Self, out: &mut ArrayList<PollEvent>, timeout: Duration?): usize fails io::Error {
+    out.clear();
+    var millis = FOREVER_MS;
+    if let limit = timeout {
+        var ms = limit.as_millis();
+        if (limit.subsec_nanos() % 1000000 != 0) {
+            ms += 1;
+        }
+        if (ms < FOREVER_MS) {
+            millis = ms;
+        }
+    }
+    @target::os("windows") {
+        try self.submit_rearms();
+        var entries: OverlappedEntry[BATCH] = [OverlappedEntry { key: 0, overlapped: 0, internal: 0, bytes: 0, pad: 0 }; BATCH];
+        var removed: u32 = 0;
+        var okw: i32 = 0;
+        // SAFETY: `entries` holds BATCH live entries for the call.
+        unsafe {
+            okw = GetQueuedCompletionStatusEx(
+                self.wake.get().handle,
+                &raw mut entries[0],
+                BATCH as u32,
+                &raw mut removed,
+                millis as u32,
+                0
+            );
+        }
+        if (okw == 0) {
+            let code = last_error();
+            if (code == WAIT_TIMEOUT as i32) {
+                return ok(0);
+            }
+            return err(io::Error.from_os(code));
+        }
+        for (i in 0..(removed as usize)) {
+            let ctx = entries[i].overlapped;
+            if (ctx == 0) {
+                continue;
+            }
+            self.complete(ctx - 1, out);
+        }
+        return ok(out.len());
+    }
+    @target::family("posix") {
+        var slots: u64[BATCH] = [0; BATCH];
+        var flags: u32[BATCH] = [0; BATCH];
+        let n = match sys::epoll_wait_events(self.afd, &mut slots, &mut flags, millis) {
+            ok(n) => n,
+            err(code) => { return err(io::Error.from_os(code)); },
+        };
+        for (i in 0..n) {
+            let slot = slots[i];
+            if (slot == WAKE_TOKEN) {
+                sys::counter_drain(self.wake.get().handle);
+                continue;
+            }
+            let s = slot as usize;
+            if (s >= self.fds.len() || self.fds[s] == 0) {
+                continue;
+            }
+            let f = flags[i];
+            // EPOLLIN 1, EPOLLPRI 2, EPOLLOUT 4, EPOLLERR 8, EPOLLHUP 16, EPOLLRDHUP 8192.
+            let closed = (f & (8 | 16 | 8192)) != 0;
+            out.push(PollEvent {
+                token: self.tokens[s],
+                readable: (f & (1 | 2)) != 0 || closed,
+                writable: (f & 4) != 0 || (f & 8) != 0,
+                closed: closed,
+            });
+        }
+        return ok(out.len());
+    }
+}
+
+drop fn Poller(self: &mut Poller) {
+    @target::os("windows") {
+        // Cancel what is pending and drain the cancellations so the kernel stops writing into
+        // the boxed records before they are freed.
+        var pending: usize = 0;
+        for (i in 0..self.regs.len()) {
+            var cancel = false;
+            if let reg = &mut self.regs[i] {
+                reg.dead = true;
+                cancel = reg.pending;
+            }
+            if (cancel) {
+                self.cancel_poll(i);
+                pending += 1;
+            }
+        }
+        var rounds: usize = 0;
+        while (pending > 0 && rounds < 100) {
+            rounds += 1;
+            var entries: OverlappedEntry[BATCH] = [OverlappedEntry { key: 0, overlapped: 0, internal: 0, bytes: 0, pad: 0 }; BATCH];
+            var removed: u32 = 0;
+            var okw: i32 = 0;
+            // SAFETY: as in `wait`.
+            unsafe {
+                okw = GetQueuedCompletionStatusEx(self.wake.get().handle, &raw mut entries[0], BATCH as u32, &raw mut removed, 100, 0);
+            }
+            if (okw == 0) {
+                break;
+            }
+            for (k in 0..(removed as usize)) {
+                let ctx = entries[k].overlapped;
+                if (ctx != 0) {
+                    let s = ctx - 1;
+                    if let reg = &mut self.regs[s] {
+                        if (reg.pending) {
+                            reg.pending = false;
+                            pending -= 1;
+                        }
+                    }
+                }
+            }
+        }
+        if (pending > 0) {
+            // Never free memory the kernel may still write: leak the records (only on a stuck
+            // driver; 100 x 100 ms already waited).
+            while (self.regs.len() > 0) {
+                if let r = self.regs.pop() {
+                    if let reg = move r {
+                        memory_forget(move reg);
+                    }
+                }
+            }
+        }
+        sys::close_handle(self.afd);
+    }
+    @target::family("posix") {
+        sys::close_handle(self.afd);
+    }
+}
+
+@target::os("windows")
+fn memory_forget(reg: own SockReg) {
+    memory::forget(move reg);
+}
+
+@target::os("windows")
+fn last_error(): i32 {
+    var code: u32 = 0;
+    // SAFETY: plain call.
+    unsafe {
+        code = GetLastError();
+    }
+    return code as i32;
+}
+
+// The base provider socket AFD polls (a layered service provider may wrap `sock`).
+@target::os("windows")
+fn base_socket(sock: usize): usize fails io::Error {
+    var base: usize = 0;
+    var bytes: u32 = 0;
+    var rc: i32 = 0;
+    // SAFETY: `base` / `bytes` are live locals for the call.
+    unsafe {
+        rc = wsa_ioctl(sock, SIO_BASE_HANDLE, null, 0, (&raw mut base).cast<void>(), 8, &raw mut bytes, null, null);
+    }
+    if (rc == 0 && base != 0 && base != INVALID_HANDLE) {
+        return ok(base);
+    }
+    // SAFETY: as above.
+    unsafe {
+        rc = wsa_ioctl(sock, SIO_BSP_HANDLE_POLL, null, 0, (&raw mut base).cast<void>(), 8, &raw mut bytes, null, null);
+    }
+    if (rc == 0 && base != 0 && base != INVALID_HANDLE) {
+        return ok(base);
+    }
+    return ok(sock);
+}
+
+@target::os("windows")
+fn Poller.queue_rearm(self: &mut Self, id: usize) {
+    if let reg = &mut self.regs[id] {
+        if (reg.queued) {
+            return;
+        }
+        reg.queued = true;
+    }
+    self.rearm.push(id);
+}
+
+@target::os("windows")
+fn afd_mask(interest: u32): u32 {
+    var m = AFD_POLL_LOCAL_CLOSE;
+    if ((interest & READABLE) != 0) {
+        m = m | AFD_POLL_RECEIVE | AFD_POLL_ACCEPT | AFD_POLL_DISCONNECT | AFD_POLL_ABORT | AFD_POLL_CONNECT_FAIL;
+    }
+    if ((interest & WRITABLE) != 0) {
+        m = m | AFD_POLL_SEND | AFD_POLL_ABORT | AFD_POLL_CONNECT_FAIL;
+    }
+    return m;
+}
+
+// Submits one AFD poll per queued registration that wants events and has none pending.
+@target::os("windows")
+fn Poller.submit_rearms(self: &mut Self) fails io::Error {
+    var i: usize = 0;
+    while (i < self.rearm.len()) {
+        let id = self.rearm[i];
+        i += 1;
+        var free_now = false;
+        if let reg = &mut self.regs[id] {
+            reg.queued = false;
+            if (reg.dead) {
+                free_now = !reg.pending;
+            } else if (!reg.pending && reg.interest != 0) {
+                reg.info.timeout = 9223372036854775807;
+                reg.info.number_of_handles = 1;
+                reg.info.exclusive = 0;
+                reg.info.handle = reg.base;
+                reg.info.events = afd_mask(reg.interest);
+                reg.info.status = 0;
+                reg.iosb.status = STATUS_PENDING as isize;
+                reg.iosb.information = 0;
+                var status: i32 = 0;
+                // SAFETY: `reg` is boxed (stable) and stays allocated until this poll's
+                // completion is taken (`pending`); `info` is both input and output.
+                unsafe {
+                    let info_ptr = (&raw mut reg.info).cast<void>();
+                    status = NtDeviceIoControlFile(
+                        self.afd,
+                        0,
+                        0,
+                        id + 1,
+                        &raw mut reg.iosb,
+                        IOCTL_AFD_POLL,
+                        info_ptr,
+                        32,
+                        info_ptr,
+                        32
+                    );
+                }
+                if (status == 0 || status == STATUS_PENDING) {
+                    reg.pending = true;
+                    reg.stale = false;
+                } else {
+                    self.rearm.clear();
+                    return err(io::Error.from_os(status));
+                }
+            }
+        }
+        if (free_now) {
+            self.regs[id] = null;
+            self.free.push(id);
+        }
+    }
+    self.rearm.clear();
+    return ok();
+}
+
+@target::os("windows")
+fn Poller.cancel_poll(self: &mut Self, id: usize) {
+    if let reg = &mut self.regs[id] {
+        var cancel_iosb = IoStatusBlock { status: 0, information: 0 };
+        // SAFETY: cancels the poll whose iosb is `reg.iosb` (live, boxed); a poll already
+        // completed makes this a no-op (its completion is still queued and taken by `wait`).
+        unsafe {
+            discard NtCancelIoFileEx(self.afd, &raw mut reg.iosb, &raw mut cancel_iosb);
+        }
+    }
+}
+
+// Takes the completion of slot `id`'s poll: reports its events and queues the re-arm.
+@target::os("windows")
+fn Poller.complete(self: &mut Self, id: usize, out: &mut ArrayList<PollEvent>) {
+    if (id >= self.regs.len()) {
+        return;
+    }
+    var free_now = false;
+    var requeue = false;
+    if let reg = &mut self.regs[id] {
+        reg.pending = false;
+        if (reg.dead) {
+            free_now = !reg.queued;
+        } else {
+            // The kernel writes a 32-bit NTSTATUS into the low half of `status`.
+            let st = (reg.iosb.status as u64 & 4294967295) as u32;
+            let cancelled = st == STATUS_CANCELLED;
+            if (!cancelled && (st & 3221225472) == 3221225472) {
+                // The poll failed (socket gone): report it closed + readable so the owner
+                // reads, sees the error and deregisters.
+                out.push(PollEvent { token: reg.token, readable: true, writable: true, closed: true });
+            } else if (!cancelled && reg.info.number_of_handles > 0) {
+                let ev = reg.info.events;
+                let closed = (ev & (AFD_POLL_DISCONNECT | AFD_POLL_ABORT | AFD_POLL_LOCAL_CLOSE | AFD_POLL_CONNECT_FAIL)) != 0;
+                let rd = (ev & (AFD_POLL_RECEIVE | AFD_POLL_ACCEPT | AFD_POLL_DISCONNECT | AFD_POLL_ABORT | AFD_POLL_CONNECT_FAIL)) != 0;
+                let wr = (ev & (AFD_POLL_SEND | AFD_POLL_ABORT | AFD_POLL_CONNECT_FAIL)) != 0;
+                let want_r = (reg.interest & READABLE) != 0;
+                let want_w = (reg.interest & WRITABLE) != 0;
+                if ((rd && want_r) || (wr && want_w) || closed) {
+                    out.push(PollEvent {
+                        token: reg.token,
+                        readable: rd && want_r || closed,
+                        writable: wr && want_w,
+                        closed: closed,
+                    });
+                }
+                if ((ev & AFD_POLL_LOCAL_CLOSE) != 0) {
+                    // The socket is gone: never re-arm it.
+                    reg.interest = 0;
+                }
+            }
+            requeue = reg.interest != 0;
+        }
+    }
+    if (free_now) {
+        self.regs[id] = null;
+        self.free.push(id);
+    } else if (requeue) {
+        self.queue_rearm(id);
+    }
+}

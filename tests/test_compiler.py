@@ -53671,6 +53671,10 @@ fn main(): i32 {
         """h3: request trailer fields are validated but never merged into the request headers (M9)."""
         self.run_std_os_http_program("h3_trailers.cx")
 
+    def test_http_poller_readiness_and_waker(self):
+        """std::task::poll: accept / read (level) / write readiness, deregister, peer close, cross-thread waker, UDP (http-perf S2)."""
+        self.run_std_os_http_program("poller.cx")
+
     def test_http3_truncated_frame_rejected(self):
         """h3: a request stream ending inside a frame is H3_FRAME_ERROR, never dispatched (RFC 9114 7.1)."""
         self.run_std_os_http_program("h3_truncated.cx")

@@ -621,4 +621,41 @@ Rules: instrumentation behind a debug counter struct, removed or compiled out af
 
 ## 12. Findings log (filled by S1 / later steps)
 
-- (empty)
+- **S1 profiling gap.** `wpr -start CPU` fails on this host: "Failed to enable the policy to profile
+  system performance" (shell not elevated; never elevate / install → memory host-tools). P1-P3 done
+  with probes + counters instead: `run.py` server CPU time, a ctypes timer probe, code reading.
+- **S1 h3 p99 floor: confirmed, two causes together.**
+  1. Windows timer tick. `NtQueryTimerResolution`: coarsest 15.625 ms, finest 0.5 ms, current 1 ms
+     (another process raised it), yet `WSAPoll(fd, 1 ms)` on an idle UDP socket sleeps median
+     15.5 ms (40 samples, same for 2 / 5 ms): since Win 10 2004 the raised global resolution no
+     longer applies to processes that did not ask for it. Any "wait 1 ms" in std (h3 loop
+     `pump_once(1ms)`, h1 `wait_tcp_ready_or_shutdown` 25 ms peek, accept `wait_readable(50ms)`)
+     really waits a 15.6 ms tick.
+  2. No wake from workers. `h3.cx` serve loop: a worker's response goes on `done` under the mutex,
+     but the loop only looks at `done` after `pump_once` returns, i.e. after the socket wait. With
+     a request in flight the loop sleeps 1 ms → 15.6 ms; responses wait up to ~3 ticks (request
+     handoff, response pickup, ACK / next packet) → the ~47 ms p99 band.
+  Fix (S2): wake the loop through the poller when `done` goes non-empty (IOCP post / eventfd).
+- **S2 deviation.** S2 ships `std::task::poll` (AFD + IOCP / epoll, level-triggered, cross-thread
+  `PollWaker`) + `raw_socket()` accessors + `Endpoint.pump_with`, and uses it in the h3 loop. Not
+  done in S2: `OsReactor` re-base and G8 MPSC (no consumer yet; the h3 done queue keeps its mutex
+  and wakes only on empty → non-empty). Moved to S5 where the shards need them.
+- **S2 fine timer.** Probe (`Poller.wait(1 ms)` x 40, idle): 15.3 ms avg before,
+  1.4 ms after `NtSetTimerResolution(1 ms)` in-process. `poll::request_fine_timer()` added
+  (Windows only; Linux no-op) and called by the h3 loop; pulled forward from S16.
+
+### Results (paired A/B, `run.py` median of per-repeat ratios [min-max])
+
+Host: shared, other agents' cruxc builds running → most cells NOISY (host 100% busy before each
+cell); ratios are paired per repeat, so they hold better than absolute numbers.
+
+| Step | Rows | rps ratio | p99 ratio | cpu µs/req ratio | Notes |
+| --- | --- | --- | --- | --- | --- |
+| S2 poller + wake vs base | h3 plaintext | 8.83x [1.70-19.4] | 0.67x | 1.69x (noisy) | base 1.4k rps p99 48 ms |
+| | h3 json | 13.8x [9.3-15.8] | 0.66x | 0.77x | |
+| | h3 echo1k | 17.6x [17.3-22.6] | 0.34x | 1.53x | base 1.7k → 33k rps |
+| | h3 echo64k | 1.05x | 0.69x | 0.98x | bandwidth-bound row |
+| S2 fine timer vs S2 | h3 plaintext | 1.75x [0.97-2.23] | 0.79x (abs 31.6 → 2.0 ms) | 0.94x | |
+| | h3 json | 2.89x [1.37-4.65] | 0.07x (32 → 2.1 ms) | 0.93x | |
+| | h3 echo1k | 1.07x | 0.83x | 0.99x | |
+| | h3 echo64k | 1.00x | 0.79x | 1.04x | |
