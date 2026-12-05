@@ -8,6 +8,7 @@ pub import std::net::quic::endpoint::Endpoint;
 pub import std::net::quic::endpoint::NextEvent;
 pub import std::net::quic::endpoint::NextOutcome;
 pub import std::net::quic::engine::Engine;
+pub import std::net::quic::engine::ShardRouter;
 pub import std::net::quic::error::CloseReason;
 pub import std::net::quic::error::ConnId;
 pub import std::net::quic::error::Error;

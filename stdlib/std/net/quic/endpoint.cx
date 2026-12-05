@@ -4,9 +4,12 @@
 /// Layer: os.
 module std::net::quic::endpoint;
 
+import std::atomic::Atomic;
 import std::collection::ArrayList;
+import std::memory;
 import std::net::addr as net;
 import std::net::quic::engine::Engine;
+import std::net::quic::engine::ShardRouter;
 import std::net::quic::error::Error;
 
 import std::net::quic::error::Event;
@@ -14,21 +17,61 @@ import std::net::quic::error::Transmit;
 import std::net::quic::tls::ClientConfig;
 import std::net::quic::tls::ServerConfig;
 import std::net::udp as udp;
+import std::sync::AtomicShared;
+import std::sync::Mutex;
 import std::task;
 import std::task::poll;
 import std::task::timer;
+import std::thread;
 import std::time::Duration;
 import std::time::Instant;
 
 const RX_BUF_CAP: usize = 65536;
 const IO_BATCH_CAP: usize = 128;
+// Bytes queued per shard inbox before the demux drops datagrams for it (with `inbox_cap`, the
+// bound on a shard that stops draining; peers cannot grow it further).
+const SHARD_INBOX_MAX_BYTES: usize = 4194304;
+
+struct InboxMeta {
+    from: net::SocketAddr;
+    ecn: u8;
+    off: usize;
+    len: usize;
+}
+
+// Datagrams queued for one shard: payloads back to back in `bytes`, one `meta` entry each.
+struct InboxBatch {
+    bytes: ArrayList<u8>;
+    meta: ArrayList<InboxMeta>;
+}
+
+fn InboxBatch.new(): Self {
+    return InboxBatch { bytes: ArrayList<u8>.new(), meta: ArrayList<InboxMeta>.new() };
+}
+
+// The demux -> shard hand-off of one `Endpoint.split` shard.
+struct ShardInbox {
+    q: Mutex<InboxBatch>;
+    // Set by `Endpoint.register` on the shard's poller; woken when a datagram lands in an empty
+    // inbox (the shard drains everything queued before it sleeps, so no wake is lost).
+    waker: Mutex<poll::PollWaker?>;
+    cap: usize;
+    dropped: Atomic<u64>;
+}
 
 /// UDP socket + sans-IO QUIC `Engine` bound to a local socket address.
 pub struct Endpoint {
-    sock: udp::UdpSocket;
+    sock: AtomicShared<udp::UdpSocket>;
     eng: Engine;
     rx_buf: ArrayList<u8>;
     tx: Transmit;
+    // Shard endpoint (`split`): datagrams come from the demux through this inbox, never from
+    // the socket, which it only sends on.
+    inbox: AtomicShared<ShardInbox>?;
+    spare: InboxBatch;
+    // Demux endpoint (after `split`): one inbox per shard, indexed by `router.route`.
+    outs: ArrayList<AtomicShared<ShardInbox>>;
+    router: ShardRouter;
 }
 
 /// Binds a non-blocking UDP socket on `addr` and pairs it with `engine`.
@@ -57,12 +100,246 @@ pub fn Endpoint.bind(addr: net::SocketAddr, var engine: Engine): Self fails Erro
     rx_buf.resize_zeroed(RX_BUF_CAP);
     return ok(
         Endpoint {
-            sock: move sock,
+            sock: AtomicShared.new(move sock),
             eng: move engine,
             rx_buf: move rx_buf,
             tx: Transmit.new(),
+            inbox: null,
+            spare: InboxBatch.new(),
+            outs: ArrayList<AtomicShared<ShardInbox>>.new(),
+            router: ShardRouter.single(),
         }
     );
+}
+
+/// Splits a bound server endpoint into `count` shard endpoints that share its socket, so each
+/// can run on its own thread (`Engine.split` routes every connection to one shard). Shards send
+/// on the socket directly but receive only through `self`, which becomes the demultiplexer:
+/// call `demux` in a loop to read the socket and queue each datagram on its shard. Each shard
+/// queues at most `inbox_cap` datagrams (and 4 MiB) the demux has not yet handed it; beyond
+/// that new datagrams for it are dropped and counted (`dropped`), as a full socket buffer
+/// would. A shard endpoint supports `pump`, `pump_once` and `pump_with` (after `register`), not
+/// `next`. Fails with `invalid_input` if `self` is already split or a shard, `inbox_cap` is 0,
+/// or `Engine.split` refuses.
+pub fn Endpoint.split(self: &mut Self, count: usize, inbox_cap: usize): ArrayList<Endpoint> fails Error {
+    if (self.inbox != null || !self.outs.is_empty() || inbox_cap == 0) {
+        return err(Error.new(.invalid_input));
+    }
+    var engines = try self.eng.split(count);
+    var out = ArrayList<Endpoint>.new();
+    out.reserve(count);
+    while (!engines.is_empty()) {
+        let eng = engines.remove(0);
+        let ib = AtomicShared.new(
+            ShardInbox {
+                q: Mutex.new(InboxBatch.new()),
+                waker: Mutex.new(null),
+                cap: inbox_cap,
+                dropped: Atomic<u64>.new(0),
+            }
+        );
+        self.outs.push(ib.clone());
+        out.push(
+            Endpoint {
+                sock: self.sock.clone(),
+                eng: move eng,
+                rx_buf: ArrayList<u8>.new(),
+                tx: Transmit.new(),
+                inbox: move ib,
+                spare: InboxBatch.new(),
+                outs: ArrayList<AtomicShared<ShardInbox>>.new(),
+                router: ShardRouter.single(),
+            }
+        );
+    }
+    self.router = self.eng.router();
+    return ok(move out);
+}
+
+/// Datagrams dropped because a shard inbox was full: this shard's, or all shards' on the demux.
+pub fn Endpoint.dropped(self: &Self): u64 {
+    if let ib = &self.inbox {
+        return ib.get().dropped.load();
+    }
+    var total: u64 = 0;
+    var i: usize = 0;
+    while (i < self.outs.len()) {
+        total += self.outs[i].get().dropped.load();
+        i += 1;
+    }
+    return total;
+}
+
+/// Registers this endpoint's packet source with `poller` for `pump_with`: the socket
+/// (READABLE, token 0) on a plain endpoint, the shard inbox's wake-up on a shard endpoint.
+pub fn Endpoint.register(self: &Self, poller: &mut poll::Poller) fails Error {
+    if let ib = &self.inbox {
+        var g = ib.get().waker.lock();
+        *g.get_mut() = poller.waker();
+        return ok();
+    }
+    match poller.register(self.sock.get().raw_socket(), 0, poll::READABLE) {
+        ok(_) => {
+            return ok();
+        },
+        err(e) => {
+            return err(Error.from_io(e));
+        },
+    }
+}
+
+// Queues one datagram on shard inbox `ib`; drops (and counts) it when the inbox is full.
+fn inbox_push(ib: &ShardInbox, from: net::SocketAddr, ecn: u8, payload: Slice<u8>) {
+    var wake = false;
+    {
+        var g = ib.q.lock();
+        let b = g.get_mut();
+        if (b.meta.len() >= ib.cap || b.bytes.len() + payload.len() > SHARD_INBOX_MAX_BYTES) {
+            discard ib.dropped.fetch_add_wrapping(1);
+            return;
+        }
+        wake = b.meta.is_empty();
+        let off = b.bytes.len();
+        b.bytes.extend_from_slice(payload);
+        b.meta.push(InboxMeta { from: from, ecn: ecn, off: off, len: payload.len() });
+    }
+    if (wake) {
+        let g = ib.waker.lock();
+        if let w = g.get() {
+            w.wake();
+        }
+    }
+}
+
+fn demux_packet(outs: &ArrayList<AtomicShared<ShardInbox>>, router: &ShardRouter, pkt: &udp::RecvPacket, buf: Slice<u8>) {
+    if (pkt.len == 0) {
+        return;
+    }
+    var seg = pkt.segment_size as usize;
+    if (seg == 0 || pkt.len <= seg) {
+        seg = pkt.len;
+    }
+    var off: usize = 0;
+    while (off < pkt.len) {
+        var end = off + seg;
+        if (end > pkt.len) {
+            end = pkt.len;
+        }
+        let d = &buf[off..end];
+        let k = router.route(d);
+        if (k < (*outs).len()) {
+            inbox_push((*outs)[k].get(), pkt.from, pkt.ecn.as_u8(), d);
+        }
+        off = end;
+    }
+}
+
+/// Demultiplexer step of a split endpoint: reads up to a batch of datagrams from the socket and
+/// queues each on the shard owning its connection ID, waking that shard. Waits up to `max_wait`
+/// for the socket to become readable when nothing was pending. Returns `true` if any datagram
+/// was read. Fails with `invalid_input` if `self` was not split, or on a fatal socket error.
+pub fn Endpoint.demux(self: &mut Self, max_wait: Duration): bool fails Error {
+    if (self.outs.is_empty()) {
+        return err(Error.new(.invalid_input));
+    }
+    var did = try demux_rx(self.sock.get(), &self.outs, &self.router, &mut self.rx_buf);
+    if (!did && max_wait > Duration.from_millis(0)) {
+        match self.sock.get().wait_readable(max_wait) {
+            ok(_) => {},
+            // non-fatal: transient poll failure falls through to the retry below
+            err(_) => {},
+        }
+        did = try demux_rx(self.sock.get(), &self.outs, &self.router, &mut self.rx_buf);
+    }
+    return ok(did);
+}
+
+fn demux_rx(
+    sock: &udp::UdpSocket,
+    outs: &ArrayList<AtomicShared<ShardInbox>>,
+    router: &ShardRouter,
+    rx: &mut ArrayList<u8>
+): bool fails Error {
+    var did = false;
+    var n: usize = 0;
+    while (n < IO_BATCH_CAP) {
+        match sock.recv_from(rx.as_mut_slice()) {
+            ok(pkt) => {
+                did = true;
+                n += 1;
+                demux_packet(outs, router, &pkt, rx.as_slice());
+            },
+            err(e) => {
+                match e.kind {
+                    .interrupted => {
+                        continue;
+                    },
+                    .would_block => {
+                        break;
+                    },
+                    .invalid_input => {
+                        return err(Error.from_io(e));
+                    },
+                    // Per-datagram trouble drops that datagram only (as in `drain_rx`).
+                    _ => {
+                        n += 1;
+                    },
+                }
+            },
+        }
+    }
+    return ok(did);
+}
+
+// Feeds a shard everything the demux queued for it (swapping buffers, so the demux never waits
+// on the engine).
+fn drain_inbox(ib: &ShardInbox, eng: &mut Engine, spare: &mut InboxBatch): bool {
+    spare.bytes.clear();
+    spare.meta.clear();
+    {
+        var g = ib.q.lock();
+        memory::swap(g.get_mut(), spare);
+    }
+    if (spare.meta.is_empty()) {
+        return false;
+    }
+    let now = Instant.now();
+    var i: usize = 0;
+    while (i < spare.meta.len()) {
+        let m = spare.meta[i];
+        eng.handle_datagram(now, m.from, &spare.bytes.as_slice()[m.off..m.off + m.len], m.ecn);
+        i += 1;
+    }
+    return true;
+}
+
+// Receives into the engine: from the socket, or from the inbox on a shard endpoint.
+fn Endpoint.drain(self: &mut Self): bool fails Error {
+    if let ib = &self.inbox {
+        return ok(drain_inbox(ib.get(), &mut self.eng, &mut self.spare));
+    }
+    return drain_rx(self.sock.get(), &mut self.eng, &mut self.rx_buf);
+}
+
+fn Endpoint.flush(self: &mut Self): bool fails Error {
+    return flush_tx(self.sock.get(), &mut self.eng, &mut self.tx);
+}
+
+// Sleeps up to `d` for input: socket readiness, or (shard endpoint, no poller) a short nap.
+fn Endpoint.wait_input(self: &Self, d: Duration) {
+    if (self.inbox != null) {
+        var nap = d;
+        if (nap > Duration.from_millis(1)) {
+            nap = Duration.from_millis(1);
+        }
+        thread::sleep(nap);
+        return;
+    }
+    match self.sock.get().wait_readable(d) {
+        ok(_) => {},
+        // non-fatal: readiness poll wakes early on packet or times out to drive timers
+        err(_) => {},
+    }
 }
 
 /// Convenience constructor: creates a server `Engine` from `config` and binds it on `addr`.
@@ -79,7 +356,7 @@ pub fn Endpoint.client(addr: net::SocketAddr, config: ClientConfig): Self fails 
 
 /// Returns the actual bound local UDP socket address.
 pub fn Endpoint.local_addr(self: &Self): net::SocketAddr fails Error {
-    return match self.sock.local_addr() {
+    return match self.sock.get().local_addr() {
         ok(a) => ok(a),
         err(e) => err(Error.from_io(e)),
     };
@@ -189,9 +466,9 @@ pub fn Endpoint.pump(self: &mut Self, budget: Duration) fails Error {
     let start = Instant.now();
     let b_ns = budget.as_nanos() ?? 18446744073709551615;
     while (true) {
-        let t1 = try flush_tx(&self.sock, &mut self.eng, &mut self.tx);
-        let r1 = try drain_rx(&self.sock, &mut self.eng, &mut self.rx_buf);
-        let t2 = try flush_tx(&self.sock, &mut self.eng, &mut self.tx);
+        let t1 = try self.flush();
+        let r1 = try self.drain();
+        let t2 = try self.flush();
         let e_ns = start.elapsed().as_nanos() ?? b_ns;
         if (e_ns >= b_ns) {
             break;
@@ -208,11 +485,7 @@ pub fn Endpoint.pump(self: &mut Self, budget: Duration) fails Error {
                     step = t_wait;
                 }
             }
-            // non-fatal: readiness poll wakes early on packet or times out to drive timers
-            match self.sock.wait_readable(step) {
-                ok(_) => {},
-                err(_) => {},
-            }
+            self.wait_input(step);
         }
     }
     return ok();
@@ -221,9 +494,9 @@ pub fn Endpoint.pump(self: &mut Self, budget: Duration) fails Error {
 /// Pumps queued QUIC TX/RX once, sleeping in OS readiness wait up to `min(max_wait, next_timeout)`
 /// only when no immediate I/O occurred. Returns `true` if any packets were sent or received.
 pub fn Endpoint.pump_once(self: &mut Self, max_wait: Duration): bool fails Error {
-    let t1 = try flush_tx(&self.sock, &mut self.eng, &mut self.tx);
-    let r1 = try drain_rx(&self.sock, &mut self.eng, &mut self.rx_buf);
-    let t2 = try flush_tx(&self.sock, &mut self.eng, &mut self.tx);
+    let t1 = try self.flush();
+    let r1 = try self.drain();
+    let t2 = try self.flush();
     if (t1 || r1 || t2) {
         return ok(true);
     }
@@ -240,22 +513,18 @@ pub fn Endpoint.pump_once(self: &mut Self, max_wait: Duration): bool fails Error
         }
     }
     if (wait_dur > Duration.from_millis(0)) {
-        match self.sock.wait_readable(wait_dur) {
-            ok(_) => {},
-            // non-fatal: transient poll failure falls through to TX/RX retry
-            err(_) => {},
-        }
+        self.wait_input(wait_dur);
     }
-    let t3 = try flush_tx(&self.sock, &mut self.eng, &mut self.tx);
-    let r2 = try drain_rx(&self.sock, &mut self.eng, &mut self.rx_buf);
-    let t4 = try flush_tx(&self.sock, &mut self.eng, &mut self.tx);
+    let t3 = try self.flush();
+    let r2 = try self.drain();
+    let t4 = try self.flush();
     return ok(t3 || r2 || t4);
 }
 
 /// The UDP socket (raw OS handle) for registering with a `std::task::poll::Poller`, as
 /// `pump_with` expects. Valid while `self` lives.
 pub fn Endpoint.raw_socket(self: &Self): usize {
-    return self.sock.raw_socket();
+    return self.sock.get().raw_socket();
 }
 
 /// Like `pump_once`, but sleeps in `poller.wait` (where `raw_socket` is registered READABLE),
@@ -268,9 +537,9 @@ pub fn Endpoint.pump_with(
     max_wait: Duration
 ): bool fails Error {
     events.clear();
-    let t1 = try flush_tx(&self.sock, &mut self.eng, &mut self.tx);
-    let r1 = try drain_rx(&self.sock, &mut self.eng, &mut self.rx_buf);
-    let t2 = try flush_tx(&self.sock, &mut self.eng, &mut self.tx);
+    let t1 = try self.flush();
+    let r1 = try self.drain();
+    let t2 = try self.flush();
     if (t1 || r1 || t2) {
         return ok(true);
     }
@@ -293,9 +562,9 @@ pub fn Endpoint.pump_with(
             err(_) => {},
         }
     }
-    let t3 = try flush_tx(&self.sock, &mut self.eng, &mut self.tx);
-    let r2 = try drain_rx(&self.sock, &mut self.eng, &mut self.rx_buf);
-    let t4 = try flush_tx(&self.sock, &mut self.eng, &mut self.tx);
+    let t3 = try self.flush();
+    let r2 = try self.drain();
+    let t4 = try self.flush();
     return ok(t3 || r2 || t4);
 }
 
@@ -324,14 +593,14 @@ pub fn NextEvent.poll(self: &mut Self, cx: &mut task::Context): task::Poll<NextO
             self.timer = null;
             return task::Poll<NextOutcome>.ready { value: .event { event: move ev } };
         }
-        match flush_tx(&self.ep.sock, &mut self.ep.eng, &mut self.ep.tx) {
+        match self.ep.flush() {
             ok(_) => {},
             err(e) => {
                 return task::Poll<NextOutcome>.ready { value: .error { error: e } };
             },
         }
         var rx_did = false;
-        match drain_rx(&self.ep.sock, &mut self.ep.eng, &mut self.ep.rx_buf) {
+        match self.ep.drain() {
             ok(d) => {
                 rx_did = d;
             },
@@ -339,7 +608,7 @@ pub fn NextEvent.poll(self: &mut Self, cx: &mut task::Context): task::Poll<NextO
                 return task::Poll<NextOutcome>.ready { value: .error { error: e } };
             },
         }
-        match flush_tx(&self.ep.sock, &mut self.ep.eng, &mut self.ep.tx) {
+        match self.ep.flush() {
             ok(d) => {
                 if (d) {
                     rx_did = true;
@@ -392,7 +661,7 @@ pub fn NextEvent.poll(self: &mut Self, cx: &mut task::Context): task::Poll<NextO
         } else {
             self.timer = null;
         }
-        match self.ep.sock.poll_readable(&mut self.sock_reg, cx) {
+        match self.ep.sock.get().poll_readable(&mut self.sock_reg, cx) {
             .ready { value } => {
                 if let se = value {
                     return task::Poll<NextOutcome>.ready {
