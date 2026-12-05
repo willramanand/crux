@@ -85,6 +85,13 @@ fn main(): i32 {
         || !sv_eq(path_of("/static/a%5cb").view(), "/static/a%5Cb")) {
         bad = bad | 2;
     }
+    //    An unencoded `\` is rejected (400), not passed through: RFC 3986 has no raw `\` in a
+    //    path and llhttp lets it through (old: Uri.path "/static/..\..\etc").
+    if (!sv_eq(path_of("/static/..\\..\\etc").view(), "<err>")
+        || !sv_eq(path_of("/a\\b?q=1").view(), "<err>")
+        || !sv_eq(body_of(&app, "/static/..\\..\\etc").view(), "<bad-request>")) {
+        bad = bad | 2;
+    }
     // 2. Dot segments resolved before routing, so a prefix check on Uri.path agrees with the
     //    route that runs (old: path kept "/public/../admin/x" yet routed nowhere consistently).
     if (!sv_eq(path_of("/public/../admin/x").view(), "/admin/x") || !sv_eq(body_of(&app, "/public/../admin/x").view(), "admin")) {

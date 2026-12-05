@@ -492,6 +492,11 @@ fn decode_path_segment(raw: Slice<u8>, out: &mut ArrayList<u8>) fails HttpError 
         if (b == 0) {
             return err(HttpError.with_detail(.invalid_uri, "NUL byte in URI component"));
         }
+        if (b == 92) {
+            // RFC 3986 has no raw `\` in a path, and Windows treats it as a separator: kept, it
+            // would put `..\..\` traversal into Uri.path that the router never resolved.
+            return err(HttpError.with_detail(.invalid_uri, "unencoded backslash in request path"));
+        }
         if (b != 37) {
             out.push(b);
             i += 1;
@@ -547,7 +552,7 @@ fn seg_is(seg: Slice<u8>, lit: StringView): bool {
 /// (RFC 3986 §5.2.4, never above the root; `%2E` counts as `.`). A trailing `/` is kept. The
 /// router and any prefix check on the result therefore see the same segments.
 ///
-/// @fails Returns `HttpError` on an invalid or NUL escape, or non-UTF-8 bytes.
+/// @fails Returns `HttpError` on an invalid or NUL escape, an unencoded `\`, or non-UTF-8 bytes.
 pub fn normalize_path(raw: Slice<u8>): String fails HttpError {
     var segs = ArrayList<ArrayList<u8>>.new();
     var trailing = false;
