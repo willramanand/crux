@@ -6,6 +6,7 @@ module std::sql;
 
 pub import std::sql::error::SqlError;
 pub import std::sql::error::SqlErrorKind;
+pub import std::sql::error::SqlCause;
 pub import std::sql::value::AutoIncrement;
 pub import std::sql::value::Column;
 pub import std::sql::value::DenyExtraColumns;
@@ -25,6 +26,7 @@ pub import std::sql::value::decode_row;
 pub import std::sql::sqlite::SqliteConn;
 pub import std::sql::sqlite::sqlite_version;
 pub import std::sql::odbc::OdbcConn;
+pub import std::sql::odbc::dialect_from_dbms_name;
 pub import std::sql::odbc::is_odbc_available;
 pub import std::sql::conn::Connection;
 pub import std::sql::conn::Rows;

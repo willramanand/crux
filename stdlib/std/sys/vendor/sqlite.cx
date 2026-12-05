@@ -170,6 +170,10 @@ pub extern C fn sqlite3_reset(pStmt: sqlite3_stmt*?): c_int;
 /// Binding of the C type `sqlite3_destructor_type`.
 pub type sqlite3_destructor_type = extern C fn(void*?);
 
+/// Binding of the C function `sqlite3_get_autocommit`.
+@link::name("crux_sqlite_3_54_sqlite3_get_autocommit")
+pub extern C fn sqlite3_get_autocommit(arg0: sqlite3*?): c_int;
+
 /// Binding of the C constant `SQLITE_OK`.
 pub const SQLITE_OK: c_int = 0;
 

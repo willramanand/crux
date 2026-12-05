@@ -81,6 +81,13 @@ pub fn Connection.connect_odbc<ref S: Text>(conn_str: S, dialect: Dialect): Conn
     return ok(Connection { backend: Backend.odbc { conn: move c } });
 }
 
+/// Connects like `connect_odbc` and detects the dialect from the server's `SQL_DBMS_NAME`.
+/// @fails SqlError on connection failure, or `unsupported_dialect_feature` for an unknown DBMS.
+pub fn Connection.connect_odbc_auto<ref S: Text>(conn_str: S): Connection fails SqlError {
+    let c = try OdbcConn.connect_auto(move conn_str);
+    return ok(Connection { backend: Backend.odbc { conn: move c } });
+}
+
 /// Returns the active SQL dialect (`sqlite`, `mssql`, `postgres`, or `mysql`).
 pub fn Connection.dialect(self: &Self): Dialect {
     match &self.backend {
@@ -116,6 +123,45 @@ pub fn Connection.last_insert_rowid(self: &Self): i64? {
             return null;
         },
     }
+}
+
+/// Returns `true` while the connection has an open transaction: SQLite asks the engine
+/// (`sqlite3_get_autocommit`, so raw `BEGIN` counts too); ODBC reports autocommit-off state set by `begin`.
+pub fn Connection.in_transaction(self: &Self): bool {
+    match &self.backend {
+        .sqlite { conn } => {
+            return conn.in_transaction();
+        },
+        .odbc { conn } => {
+            return conn.in_transaction();
+        },
+    }
+}
+
+/// Returns `true` once the connection's transaction state is unknown (ODBC rollback or autocommit
+/// restore failed). A broken connection refuses further statements and must be dropped.
+pub fn Connection.is_broken(self: &Self): bool {
+    match &self.backend {
+        .sqlite { conn: _ } => {
+            return false;
+        },
+        .odbc { conn } => {
+            return conn.is_broken();
+        },
+    }
+}
+
+/// Prepares the connection for reuse by another owner (pool return): rolls back any open
+/// transaction. Returns `false` when the connection must be discarded instead (broken, or the
+/// transaction could not be closed).
+pub fn Connection.reset_for_reuse(self: &mut Self): bool {
+    if (self.is_broken()) {
+        return false;
+    }
+    if (self.in_transaction()) {
+        discard backend_rollback(self);
+    }
+    return !self.is_broken() && !self.in_transaction();
 }
 
 /// Executes raw SQL (`exec_sv` conformance for `SqlExecutor`).
@@ -396,23 +442,33 @@ pub fn Connection.transaction<R>(self: &mut Self, f: fn(&mut Tx): Result<R, SqlE
 }
 
 /// Commits this transaction explicitly.
+/// When the backend `COMMIT` fails (e.g. SQLite `SQLITE_BUSY`) the transaction stays open and this
+/// guard stays armed: retry `commit()`, or drop the `Tx` to roll back.
 /// @fails SqlError if already closed or if the backend `COMMIT` fails.
 pub fn Tx.commit(self: &mut Self) fails SqlError {
     if (!self.active) {
         return err(SqlError.of(.transaction_closed));
     }
+    try backend_commit(&mut *self.conn);
     self.active = false;
-    return backend_commit(&mut *self.conn);
+    return ok();
 }
 
 /// Rolls back this transaction explicitly.
+/// When the backend `ROLLBACK` fails the guard stays armed so drop retries the rollback.
 /// @fails SqlError if already closed or if the backend `ROLLBACK` fails.
 pub fn Tx.rollback(self: &mut Self) fails SqlError {
     if (!self.active) {
         return err(SqlError.of(.transaction_closed));
     }
+    try backend_rollback(&mut *self.conn);
     self.active = false;
-    return backend_rollback(&mut *self.conn);
+    return ok();
+}
+
+/// Returns `true` until this transaction has been committed or rolled back successfully.
+pub fn Tx.is_active(self: &Self): bool {
+    return self.active;
 }
 
 /// Returns the active SQL dialect of the underlying connection.
@@ -814,23 +870,32 @@ pub fn Tx.savepoint(self: &mut Self, name: StringView): Savepoint fails SqlError
 }
 
 /// Commits/releases this savepoint into its parent transaction.
+/// When `RELEASE SAVEPOINT` fails the guard stays armed, so drop rolls back to the savepoint.
 /// @fails SqlError if already closed or if `RELEASE SAVEPOINT` fails.
 pub fn Savepoint.release(self: &mut Self) fails SqlError {
     if (!self.active) {
         return err(SqlError.of(.transaction_closed));
     }
+    try exec_savepoint_release(&mut *self.conn, self.name.view());
     self.active = false;
-    return exec_savepoint_release(&mut *self.conn, self.name.view());
+    return ok();
 }
 
 /// Explicitly rolls back changes made since this savepoint was created.
+/// When the rollback fails the guard stays armed, so drop retries it.
 /// @fails SqlError if already closed or if `ROLLBACK TO SAVEPOINT` fails.
 pub fn Savepoint.rollback(self: &mut Self) fails SqlError {
     if (!self.active) {
         return err(SqlError.of(.transaction_closed));
     }
+    try exec_savepoint_rollback(&mut *self.conn, self.name.view());
     self.active = false;
-    return exec_savepoint_rollback(&mut *self.conn, self.name.view());
+    return ok();
+}
+
+/// Returns `true` until this savepoint has been released or rolled back successfully.
+pub fn Savepoint.is_active(self: &Self): bool {
+    return self.active;
 }
 
 /// Returns the active SQL dialect.

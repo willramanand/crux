@@ -90,6 +90,39 @@ def function_body(ir, function):
     return body[:body.index("\n}\n")]
 
 
+_LOCALDB_CONN_STR = []
+
+
+def localdb_odbc_conn_str():
+    """ODBC connection string for the local SQL Server LocalDB default instance, or None when this host
+    lacks Windows, LocalDB, or a registered "ODBC Driver 18/17 for SQL Server" (std::sql live tests skip).
+    Starts the instance once (no install)."""
+    if _LOCALDB_CONN_STR:
+        return _LOCALDB_CONN_STR[0]
+    found = None
+    if os.name == "nt" and shutil.which("sqllocaldb"):
+        import winreg
+        driver = None
+        for name in ("ODBC Driver 18 for SQL Server", "ODBC Driver 17 for SQL Server"):
+            try:
+                winreg.CloseKey(winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\ODBC\ODBCINST.INI\{name}"))
+                driver = name
+                break
+            except OSError:
+                continue
+        if driver:
+            try:
+                started = subprocess.run(["sqllocaldb", "start", "MSSQLLocalDB"], capture_output=True, text=True,
+                                         timeout=120, check=False)
+                if started.returncode == 0:
+                    found = (f"Driver={{{driver}}};Server=(localdb)\\MSSQLLocalDB;Trusted_Connection=yes;"
+                             "TrustServerCertificate=yes;")
+            except (OSError, subprocess.TimeoutExpired):
+                found = None
+    _LOCALDB_CONN_STR.append(found)
+    return found
+
+
 def children_cpu_seconds():
     """User + system CPU seconds of all reaped POSIX children so far."""
     import resource
@@ -49458,8 +49491,8 @@ fn main(): i32 {
             "    return sql::decode_enum<Role, u8, fn(u8): Role?>(val, fn (r: u8): Role? { return Role.from_raw(r); });\n"
             "}\n"
             "\n"
-            "fn Role.to_sql_param(self: &Self): sql::SqlParam {\n"
-            "    return sql::SqlParam.of_i64(self.raw() as i64);\n"
+            "fn Role.to_sql_param(self: &Self): sql::SqlParam fails sql::SqlError {\n"
+            "    return ok(sql::SqlParam.of_i64(self.raw() as i64));\n"
             "}\n"
             "\n"
             "@sql::Table { name: \"accounts\" }\n"
@@ -49795,6 +49828,749 @@ fn main(): i32 {
                     p = Path(str(base) + suffix)
                     if p.exists():
                         p.unlink()
+
+    def test_std_sql_tx_failure_semantics(self):
+        # R1 (sql-design-review B1 + pool reset): a COMMIT that fails with SQLITE_BUSY keeps the Tx
+        # guard armed (retry commits, drop rolls back) and a pool never hands out a connection
+        # left inside a transaction.
+        EXE = ".exe" if os.name == "nt" else ""
+        db_path = RUN / "sql_txfail.sqlite3"
+        db_str = db_path.as_posix().replace("\\", "\\\\").replace('"', '\\"')
+        code = (
+            "module t::sql_txfail;\n"
+            "import std::sql;\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            f"    let path = \"{db_str}\";\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var a = try sql::Connection.open_sqlite(path);\n"
+            "    var b = try sql::Connection.open_sqlite(path);\n"
+            "    try a.set_busy_timeout_ms(0);\n"
+            "    try b.set_busy_timeout_ms(0);\n"
+            "    discard try a.exec(\"CREATE TABLE t (v INTEGER NOT NULL)\", &empty);\n"
+            "\n"
+            "    // 1. Busy COMMIT: error surfaces, guard stays armed, retry commits.\n"
+            "    {\n"
+            "        var tx = try a.begin();\n"
+            "        discard try tx.exec(\"INSERT INTO t (v) VALUES (1)\", &empty);\n"
+            "        {\n"
+            "            var reader = try b.begin_deferred();\n"
+            "            discard try reader.scalar<i64>(\"SELECT COUNT(*) FROM t\", &empty);\n"
+            "            match tx.commit() {\n"
+            "                ok() => { return ok(1); },\n"
+            "                err(e) => { if (e.kind != .sqlite_error || e.code != 5) { return ok(2); } },\n"
+            "            }\n"
+            "            if (!tx.is_active()) { return ok(3); }\n"
+            "        }\n"
+            "        try tx.commit();\n"
+            "        if (tx.is_active()) { return ok(4); }\n"
+            "    }\n"
+            "    if (a.in_transaction()) { return ok(5); }\n"
+            "    if ((try a.scalar<i64>(\"SELECT COUNT(*) FROM t\", &empty)) != 1) { return ok(6); }\n"
+            "\n"
+            "    // 2. Busy COMMIT then drop: the armed guard rolls back.\n"
+            "    {\n"
+            "        var tx = try a.begin();\n"
+            "        discard try tx.exec(\"INSERT INTO t (v) VALUES (2)\", &empty);\n"
+            "        {\n"
+            "            var reader = try b.begin_deferred();\n"
+            "            discard try reader.scalar<i64>(\"SELECT COUNT(*) FROM t\", &empty);\n"
+            "            match tx.commit() {\n"
+            "                ok() => { return ok(7); },\n"
+            "                err(_) => {},\n"
+            "            }\n"
+            "        }\n"
+            "    }\n"
+            "    if (a.in_transaction()) { return ok(8); }\n"
+            "    if ((try a.scalar<i64>(\"SELECT COUNT(*) FROM t\", &empty)) != 1) { return ok(9); }\n"
+            "\n"
+            "    // 3. Pool return: a raw BEGIN left open is rolled back before the next borrower.\n"
+            "    var cfg = sql::PoolConfig.default();\n"
+            "    cfg.max_size = 1;\n"
+            "    cfg.sqlite_wal = false;\n"
+            "    let pool = try sql::Pool.sqlite(path, cfg);\n"
+            "    {\n"
+            "        var pc = try pool.acquire();\n"
+            "        discard try pc.exec_sv(\"BEGIN\", &empty);\n"
+            "        discard try pc.exec_sv(\"INSERT INTO t (v) VALUES (3)\", &empty);\n"
+            "        if (!pc.conn().in_transaction()) { return ok(10); }\n"
+            "    }\n"
+            "    {\n"
+            "        var pc = try pool.acquire();\n"
+            "        if (pc.conn().in_transaction()) { return ok(11); }\n"
+            "        if ((try pc.conn().scalar<i64>(\"SELECT COUNT(*) FROM t\", &empty)) != 1) { return ok(12); }\n"
+            "    }\n"
+            "    if (pool.idle_count() != 1) { return ok(13); }\n"
+            "    pool.close();\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        try:
+            for fe in ("cxx", "clynx"):
+                for suffix in ("", "-journal"):
+                    p = Path(str(db_path) + suffix)
+                    if p.exists():
+                        p.unlink()
+                exe = RUN / f"sql_txfail_{fe}{EXE}"
+                r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+                self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+                self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        finally:
+            for suffix in ("", "-journal"):
+                p = Path(str(db_path) + suffix)
+                if p.exists():
+                    p.unlink()
+
+    def test_std_sql_odbc_localdb_tx(self):
+        # R1 (sql-design-review B2): live SQL Server LocalDB over ODBC. Commit / drop-rollback work;
+        # a rollback that fails (session killed server-side) marks the connection broken instead of
+        # re-enabling autocommit (which would commit), and a pool discards the broken connection.
+        conn_str = localdb_odbc_conn_str()
+        if conn_str is None:
+            self.skipTest("needs Windows + SQL Server LocalDB + an ODBC Driver 17/18 for SQL Server")
+        EXE = ".exe" if os.name == "nt" else ""
+        cs = conn_str.replace("\\", "\\\\").replace('"', '\\"')
+        code = (
+            "module t::sql_localdb_tx;\n"
+            "import std::fmt;\n"
+            "import std::sql;\n"
+            "import std::string::String;\n"
+            "\n"
+            "fn spid_of(c: &mut sql::Connection): i64 fails sql::SqlError {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    return c.scalar<i64>(\"SELECT CAST(@@SPID AS BIGINT)\", &empty);\n"
+            "}\n"
+            "\n"
+            "fn kill_session(admin: &mut sql::Connection, spid: i64): i32 fails sql::SqlError {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var storage: u8[64] = [0; 64];\n"
+            "    var buf = fmt::Buffer.over(&mut storage);\n"
+            "    discard buf.try_write($\"KILL {spid}\");\n"
+            "    let kill_sql = String.from_utf8_lossy(buf.as_bytes());\n"
+            "    discard try admin.exec(kill_sql.view(), &empty);\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            f"    let cs = \"{cs}\";\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var admin = try sql::Connection.connect_odbc(cs, .mssql);\n"
+            "    var a = try sql::Connection.connect_odbc(cs, .mssql);\n"
+            "    // Dialect auto-detect (SQL_DBMS_NAME) for single connections and pools.\n"
+            "    {\n"
+            "        var auto_c = try sql::Connection.connect_odbc_auto(cs);\n"
+            "        if (auto_c.dialect() != .mssql) { return ok(20); }\n"
+            "        let auto_pool = try sql::Pool.odbc_auto(cs, sql::PoolConfig.default());\n"
+            "        var apc = try auto_pool.acquire();\n"
+            "        if (apc.dialect() != .mssql) { return ok(21); }\n"
+            "    }\n"
+            "    // Global temp table: a #local one created through sp_executesql dies with that batch.\n"
+            "    discard try a.exec(\"IF OBJECT_ID('tempdb..##crux_r1_t') IS NOT NULL DROP TABLE ##crux_r1_t\", &empty);\n"
+            "    discard try a.exec(\"CREATE TABLE ##crux_r1_t (v BIGINT NOT NULL)\", &empty);\n"
+            "\n"
+            "    // 1. Commit and drop-rollback.\n"
+            "    {\n"
+            "        var tx = try a.begin();\n"
+            "        discard try tx.exec(\"INSERT INTO ##crux_r1_t (v) VALUES (1)\", &empty);\n"
+            "        try tx.commit();\n"
+            "    }\n"
+            "    {\n"
+            "        var tx = try a.begin();\n"
+            "        discard try tx.exec(\"INSERT INTO ##crux_r1_t (v) VALUES (2)\", &empty);\n"
+            "    }\n"
+            "    if (a.in_transaction() || a.is_broken()) { return ok(1); }\n"
+            "    if ((try a.scalar<i64>(\"SELECT COUNT(*) FROM ##crux_r1_t\", &empty)) != 1) { return ok(2); }\n"
+            "\n"
+            "    // 2. Rollback after the session was killed mid-tx: error, broken, every later call refused.\n"
+            "    let spid_a = try spid_of(&mut a);\n"
+            "    {\n"
+            "        var tx = try a.begin();\n"
+            "        discard try tx.exec(\"INSERT INTO ##crux_r1_t (v) VALUES (3)\", &empty);\n"
+            "        discard try kill_session(&mut admin, spid_a);\n"
+            "        match tx.rollback() {\n"
+            "            ok() => { return ok(3); },\n"
+            "            err(_) => {},\n"
+            "        }\n"
+            "        if (!tx.is_active()) { return ok(4); }\n"
+            "    }\n"
+            "    if (!a.is_broken()) { return ok(6); }\n"
+            "    match a.exec(\"SELECT 1\", &empty) {\n"
+            "        ok(_) => { return ok(7); },\n"
+            "        err(_) => {},\n"
+            "    }\n"
+            "\n"
+            "    // 3. Pool discards a connection broken by a failed rollback.\n"
+            "    var cfg = sql::PoolConfig.default();\n"
+            "    cfg.max_size = 1;\n"
+            "    let pool = try sql::Pool.odbc(cs, .mssql, cfg);\n"
+            "    {\n"
+            "        var pc = try pool.acquire();\n"
+            "        let spid_p = try spid_of(pc.conn());\n"
+            "        {\n"
+            "            var tx = try pc.conn().begin();\n"
+            "            discard try kill_session(&mut admin, spid_p);\n"
+            "            discard tx.rollback();\n"
+            "        }\n"
+            "        if (!pc.conn().is_broken()) { return ok(8); }\n"
+            "    }\n"
+            "    if (pool.idle_count() != 0) { return ok(9); }\n"
+            "    {\n"
+            "        var pc = try pool.acquire();\n"
+            "        if ((try pc.conn().scalar<i64>(\"SELECT CAST(1 AS BIGINT)\", &empty)) != 1) { return ok(10); }\n"
+            "    }\n"
+            "    if (pool.idle_count() != 1) { return ok(11); }\n"
+            "    pool.close();\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_localdb_tx_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
+    def test_std_sql_odbc_wide_text(self):
+        # R6 (sql-design-review M2): UTF-8 <-> UTF-16 helpers behind the ODBC *W calls. Pure; no
+        # driver needed.
+        EXE = ".exe" if os.name == "nt" else ""
+        code = (
+            "module t::sql_odbc_wide;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::sql::odbc;\n"
+            "import std::string::String;\n"
+            "import std::string::StringView;\n"
+            "\n"
+            "fn units_of(s: StringView): ArrayList<u16> {\n"
+            "    match odbc::encode_wide(s) {\n"
+            "        ok(w) => { return move w; },\n"
+            "        err(_) => { return ArrayList<u16>.new(); },\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "fn round_trip(s: StringView, want_units: usize): bool {\n"
+            "    match odbc::encode_wide(s) {\n"
+            "        ok(w) => {\n"
+            "            if (w.len() != want_units) { return false; }\n"
+            "            match odbc::decode_wide(w.as_slice()) {\n"
+            "                ok(back) => { return back.view() == s; },\n"
+            "                err(_) => { return false; },\n"
+            "            }\n"
+            "        },\n"
+            "        err(_) => { return false; },\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    if (!round_trip(\"\", 0)) { return 1; }\n"
+            "    if (!round_trip(\"plain ascii\", 11)) { return 2; }\n"
+            "    if (!round_trip(\"h\\u{e9}llo\", 5)) { return 3; }\n"
+            "    if (!round_trip(\"\\u{65e5}\\u{672c}\", 2)) { return 4; }\n"
+            "    if (!round_trip(\"a\\u{1f600}b\", 4)) { return 5; }\n"
+            "    // Statement cache gate: SQL_CB_DELETE drivers only cache inside an explicit tx.\n"
+            "    if (!odbc::stmt_cache_allowed(false, false) || !odbc::stmt_cache_allowed(false, true)) { return 13; }\n"
+            "    if (odbc::stmt_cache_allowed(true, false) || !odbc::stmt_cache_allowed(true, true)) { return 14; }\n"
+            "    // Units of U+1F600 are the surrogate pair D83D DE00.\n"
+            "    let smile = units_of(\"\\u{1f600}\");\n"
+            "    if (smile.len() != 2) { return 6; }\n"
+            "    if (smile[0] != 0xD83D || smile[1] != 0xDE00) { return 7; }\n"
+            "    // Interior NUL is refused (the driver would cut the text there).\n"
+            "    match odbc::encode_wide(\"a\\u{0}b\") {\n"
+            "        ok(_) => { return 8; },\n"
+            "        err(e) => { if (e.kind != .invalid_argument) { return 9; } },\n"
+            "    }\n"
+            "    // An unpaired surrogate from the driver is not valid text.\n"
+            "    let lone: u16[3] = [0x61, 0xD800, 0x62];\n"
+            "    match odbc::decode_wide(&lone) {\n"
+            "        ok(_) => { return 10; },\n"
+            "        err(e) => { if (e.kind != .odbc_error) { return 11; } },\n"
+            "    }\n"
+            "    let swapped: u16[2] = [0xDE00, 0xD83D];\n"
+            "    match odbc::decode_wide(&swapped) {\n"
+            "        ok(_) => { return 12; },\n"
+            "        err(_) => {},\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_odbc_wide_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stderr))
+
+    def test_std_sql_odbc_localdb_unicode_cache(self):
+        # R6 (sql-design-review M2, M3): live LocalDB. Non-ASCII text survives params, SQL text,
+        # column names and chunked reads (a surrogate pair split across the 4095-unit read
+        # chunk); NVARCHAR equality binds as NVARCHAR; prepared handles are cached and reused.
+        conn_str = localdb_odbc_conn_str()
+        if conn_str is None:
+            self.skipTest("needs Windows + SQL Server LocalDB + an ODBC Driver 17/18 for SQL Server")
+        EXE = ".exe" if os.name == "nt" else ""
+        cs = conn_str.replace("\\", "\\\\").replace('"', '\\"')
+        code = (
+            "module t::sql_localdb_unicode;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::sql;\n"
+            "import std::string::String;\n"
+            "\n"
+            "fn text_at(rows: &ArrayList<sql::Row>, r: usize, c: usize): String {\n"
+            "    match rows[r].get_at(c) {\n"
+            "        .text_val { v } => { return String.from(v.view()); },\n"
+            "        _ => { return String.from(\"<not text>\"); },\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            f"    let cs = \"{cs}\";\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var c = try sql::OdbcConn.connect(cs, .mssql);\n"
+            "    discard try c.exec(\"IF OBJECT_ID('tempdb..##crux_r6_u') IS NOT NULL DROP TABLE ##crux_r6_u\", &empty);\n"
+            "    discard try c.exec(\"CREATE TABLE ##crux_r6_u (id INT NOT NULL, k NVARCHAR(50) NOT NULL, s NVARCHAR(MAX) NULL)\", &empty);\n"
+            "\n"
+            "    // 1. Parameter round trip (BMP, CJK, astral).\n"
+            "    let word = \"h\\u{e9}llo \\u{65e5}\\u{672c} \\u{1f600}\";\n"
+            "    let p1: sql::SqlParam[3] = [sql::SqlParam.of_i64(1), sql::SqlParam.of_text(word), sql::SqlParam.of_text(word)];\n"
+            "    discard try c.exec(\"INSERT INTO ##crux_r6_u (id, k, s) VALUES (?, ?, ?)\", &p1);\n"
+            "    let got = try c.query_rows(\"SELECT k, s FROM ##crux_r6_u WHERE id = 1\", &empty);\n"
+            "    if (got.len() != 1) { return ok(1); }\n"
+            "    let got_k = text_at(&got, 0, 0);\n"
+            "    let got_s = text_at(&got, 0, 1);\n"
+            "    if (got_k.view() != word || got_s.view() != word) { return ok(1); }\n"
+            "    // LEN counts UTF-16 units under a non-SC collation: 5 + 1 + 2 + 1 + 2 (surrogate pair).\n"
+            "    let lens = try c.query_rows(\"SELECT CAST(LEN(k) AS BIGINT) FROM ##crux_r6_u WHERE id = 1\", &empty);\n"
+            "    match lens[0].get_at(0) {\n"
+            "        .i64_val { v } => { if (*v != 11) { return ok(2); } },\n"
+            "        _ => { return ok(3); },\n"
+            "    }\n"
+            "\n"
+            "    // 2. Equality on an NVARCHAR column with a text param.\n"
+            "    let pk: sql::SqlParam[1] = [sql::SqlParam.of_text(word)];\n"
+            "    let hit = try c.query_rows(\"SELECT id FROM ##crux_r6_u WHERE k = ?\", &pk);\n"
+            "    if (hit.len() != 1) { return ok(4); }\n"
+            "\n"
+            "    // 3. Non-ASCII in the SQL text itself and in a column alias.\n"
+            "    let lit = try c.query_rows(\"SELECT N'\\u{3a9}mega \\u{1f600}' AS [Gr\\u{f6}\\u{df}e]\", &empty);\n"
+            "    let lit_v = text_at(&lit, 0, 0);\n"
+            "    if (lit_v.view() != \"\\u{3a9}mega \\u{1f600}\") { return ok(5); }\n"
+            "    if (lit[0].col_name(0) != \"Gr\\u{f6}\\u{df}e\") { return ok(6); }\n"
+            "\n"
+            "    // 4. Long text across read chunks; the emoji's surrogate pair straddles unit 4095.\n"
+            "    var long_s = String.new();\n"
+            "    for (var i: usize = 0; i < 4094; i += 1) { long_s.push_str(\"a\"); }\n"
+            "    long_s.push_str(\"\\u{1f600}\");\n"
+            "    for (var i: usize = 0; i < 6000; i += 1) { long_s.push_str(\"\\u{e9}\"); }\n"
+            "    let p2: sql::SqlParam[3] = [sql::SqlParam.of_i64(2), sql::SqlParam.of_text(\"long\"), sql::SqlParam.of_text(long_s.view())];\n"
+            "    discard try c.exec(\"INSERT INTO ##crux_r6_u (id, k, s) VALUES (?, ?, ?)\", &p2);\n"
+            "    let lr = try c.query_rows(\"SELECT s FROM ##crux_r6_u WHERE id = 2\", &empty);\n"
+            "    let lr_v = text_at(&lr, 0, 0);\n"
+            "    if (lr_v.view() != long_s.view()) { return ok(7); }\n"
+            "    // Binary params past VARBINARY(8000) bind as LONGVARBINARY (else HY104).\n"
+            "    var blob = ArrayList<u8>.new();\n"
+            "    for (var i: usize = 0; i < 9000; i += 1) { blob.push(7); }\n"
+            "    let pb: sql::SqlParam[1] = [sql::SqlParam.of_bytes(blob.as_slice())];\n"
+            "    let dl = try c.query_rows(\"SELECT CAST(DATALENGTH(?) AS BIGINT)\", &pb);\n"
+            "    match dl[0].get_at(0) {\n"
+            "        .i64_val { v } => { if (*v != 9000) { return ok(14); } },\n"
+            "        _ => { return ok(15); },\n"
+            "    }\n"
+            "\n"
+            "    // 5. Statement cache: one handle per SQL text, reused with new params, bounded, cleared by DDL.\n"
+            "    let base = c.cached_stmt_count();\n"
+            "    for (var i: i64 = 0; i < 3; i += 1) {\n"
+            "        let pid: sql::SqlParam[1] = [sql::SqlParam.of_i64(i + 1)];\n"
+            "        let r = try c.query_rows(\"SELECT id FROM ##crux_r6_u WHERE id = ?\", &pid);\n"
+            "        let want: usize = if (i < 2) { 1 } else { 0 };\n"
+            "        if (r.len() != want) { return ok(8); }\n"
+            "    }\n"
+            "    if (c.cached_stmt_count() != base + 1) { return ok(9); }\n"
+            "    for (var i: usize = 0; i < 40; i += 1) {\n"
+            "        var q = String.from(\"SELECT id FROM ##crux_r6_u WHERE id > \");\n"
+            "        q.push_str(if (i % 2 == 0) { \"0\" } else { \"1\" });\n"
+            "        for (var j: usize = 0; j < i; j += 1) { q.push_str(\" \"); }\n"
+            "        discard try c.query_rows(q.view(), &empty);\n"
+            "    }\n"
+            "    if (c.cached_stmt_count() != 32) { return ok(10); }\n"
+            "    discard try c.exec(\"CREATE TABLE ##crux_r6_v (x INT)\", &empty);\n"
+            "    if (c.cached_stmt_count() != 0) { return ok(11); }\n"
+            "    discard try c.exec(\"DROP TABLE ##crux_r6_v\", &empty);\n"
+            "\n"
+            "    // 6. A failing cached statement is not kept; the next run re-prepares and works.\n"
+            "    let dup: sql::SqlParam[3] = [sql::SqlParam.of_i64(3), sql::SqlParam.of_text(\"x\"), sql::SqlParam.null_param()];\n"
+            "    discard try c.exec(\"INSERT INTO ##crux_r6_u (id, k, s) VALUES (?, ?, ?)\", &dup);\n"
+            "    let bad: sql::SqlParam[3] = [sql::SqlParam.of_i64(4), sql::SqlParam.null_param(), sql::SqlParam.null_param()];\n"
+            "    match c.exec(\"INSERT INTO ##crux_r6_u (id, k, s) VALUES (?, ?, ?)\", &bad) {\n"
+            "        ok(_) => { return ok(12); },\n"
+            "        err(_) => {},\n"
+            "    }\n"
+            "    let good: sql::SqlParam[3] = [sql::SqlParam.of_i64(5), sql::SqlParam.of_text(\"y\"), sql::SqlParam.null_param()];\n"
+            "    if ((try c.exec(\"INSERT INTO ##crux_r6_u (id, k, s) VALUES (?, ?, ?)\", &good)) != 1) { return ok(13); }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_localdb_unicode_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
+    def test_std_sql_error_model(self):
+        # R4 (sql-design-review M4): SQLite extended codes + portable causes, ODBC SQLSTATE
+        # classifier, retryable busy errors, column kept apart from detail.
+        EXE = ".exe" if os.name == "nt" else ""
+        db_path = RUN / "sql_errmodel.sqlite3"
+        db_str = db_path.as_posix().replace("\\", "\\\\").replace('"', '\\"')
+        code = (
+            "module t::sql_errmodel;\n"
+            "import std::sql;\n"
+            "import std::sql::error;\n"
+            "import std::string::String;\n"
+            "import std::string::StringView;\n"
+            "\n"
+            "struct Named { pub id: i64; pub name: String; }\n"
+            "struct Small { pub n: i8; }\n"
+            "\n"
+            "fn exec_err(db: &mut sql::Connection, q: StringView): sql::SqlError? {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    match db.exec(q, &empty) {\n"
+            "        ok(_) => { return null; },\n"
+            "        err(e) => { return move e; },\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "fn check_constraint(db: &mut sql::Connection, q: StringView, ext: i32, cause: sql::SqlCause): bool {\n"
+            "    if let e = exec_err(db, q) {\n"
+            "        if (e.kind != .sqlite_error || e.code != 19 || e.extended_code != ext || e.cause != cause) { return false; }\n"
+            "        if (!e.is_constraint_violation() || e.is_retryable()) { return false; }\n"
+            "        if (e.sqlstate != null) { return false; }\n"
+            "        return true;\n"
+            "    }\n"
+            "    return false;\n"
+            "}\n"
+            "\n"
+            "fn classifiers(): i32 {\n"
+            "    if (error::odbc_cause(\"23505\", 0) != .unique_violation) { return 40; }\n"
+            "    if (error::odbc_cause(\"23503\", 0) != .foreign_key_violation) { return 41; }\n"
+            "    if (error::odbc_cause(\"23502\", 0) != .not_null_violation) { return 42; }\n"
+            "    if (error::odbc_cause(\"23514\", 0) != .check_violation) { return 43; }\n"
+            "    if (error::odbc_cause(\"23P01\", 0) != .constraint_violation) { return 44; }\n"
+            "    if (error::odbc_cause(\"23000\", 2627) != .unique_violation) { return 45; }\n"
+            "    if (error::odbc_cause(\"23000\", 2601) != .unique_violation) { return 46; }\n"
+            "    if (error::odbc_cause(\"23000\", 1062) != .unique_violation) { return 47; }\n"
+            "    if (error::odbc_cause(\"23000\", 1452) != .foreign_key_violation) { return 48; }\n"
+            "    if (error::odbc_cause(\"23000\", 515) != .not_null_violation) { return 49; }\n"
+            "    if (error::odbc_cause(\"23000\", 547) != .constraint_violation) { return 50; }\n"
+            "    if (error::odbc_cause(\"40001\", 1205) != .deadlock) { return 51; }\n"
+            "    if (error::odbc_cause(\"40001\", 1213) != .deadlock) { return 52; }\n"
+            "    if (error::odbc_cause(\"40001\", 0) != .serialization_failure) { return 53; }\n"
+            "    if (error::odbc_cause(\"40P01\", 0) != .deadlock) { return 54; }\n"
+            "    if (error::odbc_cause(\"08S01\", 0) != .connection_lost) { return 55; }\n"
+            "    if (error::odbc_cause(\"08003\", 0) != .connection_lost) { return 56; }\n"
+            "    if (error::odbc_cause(\"HYT00\", 0) != .timeout) { return 57; }\n"
+            "    if (error::odbc_cause(\"HY000\", 1205) != .timeout) { return 58; }\n"
+            "    if (error::odbc_cause(\"42S02\", 208) != .other) { return 59; }\n"
+            "    if (error::odbc_cause(\"2350\", 0) != .other) { return 60; }\n"
+            "    if (error::sqlite_cause(517) != .busy) { return 61; }\n"
+            "    if (error::sqlite_cause(262) != .locked) { return 62; }\n"
+            "    if (error::sqlite_cause(19) != .other) { return 63; }\n"
+            "    if (error::sqlite_cause(1) != .other) { return 64; }\n"
+            "    let a = sql::SqlError.of(.not_found);\n"
+            "    var b = sql::SqlError.of(.not_found);\n"
+            "    if (!a.eq(&b)) { return 65; }\n"
+            "    let st: u8[5] = [0x34, 0x30, 0x30, 0x30, 0x31];\n"
+            "    b.sqlstate = st;\n"
+            "    if (a.eq(&b) || !b.sqlstate_is(\"40001\") || b.sqlstate_is(\"40002\") || a.sqlstate_is(\"40001\")) { return 66; }\n"
+            "    b.cause = .serialization_failure;\n"
+            "    if (!b.is_retryable() || b.is_connection_lost()) { return 67; }\n"
+            "    return 0;\n"
+            "}\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            f"    let path = \"{db_str}\";\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    let rc = classifiers();\n"
+            "    if (rc != 0) { return ok(rc); }\n"
+            "    var db = try sql::Connection.open_sqlite(path);\n"
+            "    var other = try sql::Connection.open_sqlite(path);\n"
+            "    try db.set_busy_timeout_ms(0);\n"
+            "    try other.set_busy_timeout_ms(0);\n"
+            "    discard try db.exec(\"PRAGMA foreign_keys = ON\", &empty);\n"
+            "    discard try db.exec(\"CREATE TABLE p (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, n INTEGER CHECK (n >= 0))\", &empty);\n"
+            "    discard try db.exec(\"CREATE TABLE c (pid INTEGER NOT NULL REFERENCES p(id))\", &empty);\n"
+            "    discard try db.exec(\"INSERT INTO p (id, name, n) VALUES (1, 'a', 1)\", &empty);\n"
+            "\n"
+            "    // 1. Constraint violations carry the extended code and a portable cause.\n"
+            "    if (!check_constraint(&mut db, \"INSERT INTO p (id, name, n) VALUES (2, 'a', 1)\", 2067, .unique_violation)) { return ok(1); }\n"
+            "    if (!check_constraint(&mut db, \"INSERT INTO p (id, name, n) VALUES (1, 'b', 1)\", 1555, .unique_violation)) { return ok(2); }\n"
+            "    if (!check_constraint(&mut db, \"INSERT INTO p (id, name, n) VALUES (3, NULL, 1)\", 1299, .not_null_violation)) { return ok(3); }\n"
+            "    if (!check_constraint(&mut db, \"INSERT INTO p (id, name, n) VALUES (4, 'd', -1)\", 275, .check_violation)) { return ok(4); }\n"
+            "    if (!check_constraint(&mut db, \"INSERT INTO c (pid) VALUES (42)\", 787, .foreign_key_violation)) { return ok(5); }\n"
+            "    if let e = exec_err(&mut db, \"SELEC 1\") {\n"
+            "        if (e.cause != .other || e.is_retryable() || e.is_constraint_violation() || e.code != 1) { return ok(6); }\n"
+            "    } else { return ok(7); }\n"
+            "\n"
+            "    // 2. Lock contention is SQLITE_BUSY -> busy, retryable.\n"
+            "    {\n"
+            "        var tx = try other.begin();\n"
+            "        discard try tx.exec(\"INSERT INTO p (id, name, n) VALUES (9, 'z', 1)\", &empty);\n"
+            "        if let e = exec_err(&mut db, \"INSERT INTO p (id, name, n) VALUES (5, 'e', 1)\") {\n"
+            "            if (e.code != 5 || e.cause != .busy || !e.is_retryable() || e.is_constraint_violation()) { return ok(8); }\n"
+            "        } else { return ok(9); }\n"
+            "        try tx.rollback();\n"
+            "    }\n"
+            "    if (exec_err(&mut db, \"INSERT INTO p (id, name, n) VALUES (5, 'e', 1)\") != null) { return ok(10); }\n"
+            "\n"
+            "    // 3. Decode errors name the column in `column`; the decode detail survives.\n"
+            "    match db.query<Named>(\"SELECT id FROM p\", &empty) {\n"
+            "        ok(_) => { return ok(11); },\n"
+            "        err(e) => { if (e.kind != .missing_column || e.column != \"name\" || e.description() != \"missing result column: name\") { return ok(12); } },\n"
+            "    }\n"
+            "    match db.query<Small>(\"SELECT 1000 AS n\", &empty) {\n"
+            "        ok(_) => { return ok(13); },\n"
+            "        err(e) => { if (e.kind != .narrowing_overflow || e.column != \"n\" || e.detail.is_empty()) { return ok(14); } },\n"
+            "    }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        try:
+            for fe in ("cxx", "clynx"):
+                for suffix in ("", "-journal"):
+                    p = Path(str(db_path) + suffix)
+                    if p.exists():
+                        p.unlink()
+                exe = RUN / f"sql_errmodel_{fe}{EXE}"
+                r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+                self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+                self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        finally:
+            for suffix in ("", "-journal"):
+                p = Path(str(db_path) + suffix)
+                if p.exists():
+                    p.unlink()
+
+    def test_std_sql_odbc_localdb_error_model(self):
+        # R4 (sql-design-review M4): live LocalDB. SQLSTATE recorded, SQL Server native numbers
+        # classified, a killed session reports connection_lost.
+        conn_str = localdb_odbc_conn_str()
+        if conn_str is None:
+            self.skipTest("needs Windows + SQL Server LocalDB + an ODBC Driver 17/18 for SQL Server")
+        EXE = ".exe" if os.name == "nt" else ""
+        # Driver 17+ idle connection resiliency (ConnectRetryCount default 1) can silently
+        # reconnect a killed idle session; turn it off so the kill is observable.
+        conn_str = conn_str.rstrip(";") + ";ConnectRetryCount=0;"
+        cs = conn_str.replace("\\", "\\\\").replace('"', '\\"')
+        code = (
+            "module t::sql_localdb_errmodel;\n"
+            "import std::fmt;\n"
+            "import std::sql;\n"
+            "import std::thread;\n"
+            "import std::time;\n"
+            "import std::string::String;\n"
+            "import std::string::StringView;\n"
+            "\n"
+            "fn exec_err(c: &mut sql::Connection, q: StringView): sql::SqlError? {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    match c.exec(q, &empty) {\n"
+            "        ok(_) => { return null; },\n"
+            "        err(e) => { return move e; },\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "fn check(c: &mut sql::Connection, q: StringView, state: StringView, native: i32, cause: sql::SqlCause): bool {\n"
+            "    if let e = exec_err(c, q) {\n"
+            "        return e.kind == .odbc_error && e.sqlstate_is(state) && e.code == native && e.cause == cause;\n"
+            "    }\n"
+            "    return false;\n"
+            "}\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            f"    let cs = \"{cs}\";\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var admin = try sql::Connection.connect_odbc(cs, .mssql);\n"
+            "    var a = try sql::Connection.connect_odbc(cs, .mssql);\n"
+            "    discard try a.exec(\"IF OBJECT_ID('tempdb..##crux_r4_e') IS NOT NULL DROP TABLE ##crux_r4_e\", &empty);\n"
+            "    discard try a.exec(\"CREATE TABLE ##crux_r4_e (id INT PRIMARY KEY, k NVARCHAR(10) NOT NULL UNIQUE, n INT CHECK (n >= 0))\", &empty);\n"
+            "    discard try a.exec(\"INSERT INTO ##crux_r4_e (id, k, n) VALUES (1, N'a', 1)\", &empty);\n"
+            "    if (!check(&mut a, \"INSERT INTO ##crux_r4_e (id, k, n) VALUES (1, N'b', 1)\", \"23000\", 2627, .unique_violation)) { return ok(1); }\n"
+            "    if (!check(&mut a, \"INSERT INTO ##crux_r4_e (id, k, n) VALUES (2, NULL, 1)\", \"23000\", 515, .not_null_violation)) { return ok(2); }\n"
+            "    if (!check(&mut a, \"INSERT INTO ##crux_r4_e (id, k, n) VALUES (3, N'c', -1)\", \"23000\", 547, .constraint_violation)) { return ok(3); }\n"
+            "    if let e = exec_err(&mut a, \"SELEC 1\") {\n"
+            "        if (e.cause != .other || !e.sqlstate_is(\"42000\") || e.is_retryable()) { return ok(4); }\n"
+            "    } else { return ok(5); }\n"
+            "    discard try a.exec(\"DROP TABLE ##crux_r4_e\", &empty);\n"
+            "\n"
+            "    // Dropping an OdbcConn inside a tx rolls back before SQLDisconnect (else 25000: the\n"
+            "    // session leaks and keeps its row lock, so the read below would time out).\n"
+            "    discard try admin.exec(\"IF OBJECT_ID('tempdb..##crux_r4_d') IS NOT NULL DROP TABLE ##crux_r4_d\", &empty);\n"
+            "    discard try admin.exec(\"CREATE TABLE ##crux_r4_d (v INT)\", &empty);\n"
+            "    {\n"
+            "        var raw = try sql::OdbcConn.connect(cs, .mssql);\n"
+            "        try raw.begin_tx();\n"
+            "        discard try raw.exec(\"INSERT INTO ##crux_r4_d (v) VALUES (1)\", &empty);\n"
+            "    }\n"
+            "    let left = try admin.query_rows(\"SET LOCK_TIMEOUT 5000; SELECT CAST(COUNT(*) AS BIGINT) FROM ##crux_r4_d\", &empty);\n"
+            "    match left[0].get_at(0) {\n"
+            "        .i64_val { v } => { if (*v != 0) { return ok(8); } },\n"
+            "        _ => { return ok(9); },\n"
+            "    }\n"
+            "    discard try admin.exec(\"DROP TABLE ##crux_r4_d\", &empty);\n"
+            "\n"
+            "    // Killed session -> SQLSTATE class 08 -> connection_lost.\n"
+            "    let spid = try a.scalar<i64>(\"SELECT CAST(@@SPID AS BIGINT)\", &empty);\n"
+            "    var storage: u8[64] = [0; 64];\n"
+            "    var buf = fmt::Buffer.over(&mut storage);\n"
+            "    discard buf.try_write($\"KILL {spid}\");\n"
+            "    let kill_sql = String.from_utf8_lossy(buf.as_bytes());\n"
+            "    discard try admin.exec(kill_sql.view(), &empty);\n"
+            "    // KILL may return before the session is torn down: poll (bounded, ~10 s) until it is gone.\n"
+            "    var lost = false;\n"
+            "    for (var i: usize = 0; i < 200 && !lost; i += 1) {\n"
+            "        if let e = exec_err(&mut a, \"SELECT 1\") {\n"
+            "            lost = e.is_connection_lost();\n"
+            "            if (!lost) { if let s = e.sqlstate { if (s[0] == 0x30 && s[1] == 0x38) { return ok(6); } } }\n"
+            "        } else {\n"
+            "            thread::sleep(time::Duration.from_millis(50));\n"
+            "        }\n"
+            "    }\n"
+            "    if (!lost) { return ok(7); }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_localdb_errmodel_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
+    def test_std_sql_encode_decode_ranges(self):
+        # R8 (sql-design-review M8, M9 part): u64 above i64::MAX is refused instead of stored
+        # negative; numeric text (ODBC DECIMAL / NUMERIC) decodes as f64.
+        EXE = ".exe" if os.name == "nt" else ""
+        code = (
+            "module t::sql_ranges;\n"
+            "import std::sql;\n"
+            "import std::sql::table;\n"
+            "import std::string::String;\n"
+            "\n"
+            "@sql::Table { name: \"counters\" }\n"
+            "struct Counter {\n"
+            "    @sql::PrimaryKey\n"
+            "    pub id: i64;\n"
+            "    pub hits: u64;\n"
+            "}\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    let big: u64 = 9223372036854775808;\n"
+            "    match big.to_sql_param() {\n"
+            "        ok(_) => { return ok(1); },\n"
+            "        err(e) => { if (e.kind != .narrowing_overflow) { return ok(2); } },\n"
+            "    }\n"
+            "    let opt: u64? = big;\n"
+            "    match opt.to_sql_param() {\n"
+            "        ok(_) => { return ok(3); },\n"
+            "        err(e) => { if (e.kind != .narrowing_overflow) { return ok(4); } },\n"
+            "    }\n"
+            "    var db = try sql::Connection.open_sqlite_memory();\n"
+            "    discard try db.exec(\"CREATE TABLE counters (id INTEGER PRIMARY KEY, hits INTEGER NOT NULL)\", &empty);\n"
+            "    let max_ok: u64 = 9223372036854775807;\n"
+            "    let p: sql::SqlParam[2] = [sql::SqlParam.of_i64(1), try max_ok.to_sql_param()];\n"
+            "    discard try db.exec(\"INSERT INTO counters (id, hits) VALUES (?, ?)\", &p);\n"
+            "    if ((try db.scalar<u64>(\"SELECT hits FROM counters WHERE id = 1\", &empty)) != max_ok) { return ok(5); }\n"
+            "    // Table insert goes through SqlEncode too: refused, nothing written.\n"
+            "    let row = Counter { id: 2, hits: big };\n"
+            "    match table::insert(&mut db, &row) {\n"
+            "        ok(_) => { return ok(6); },\n"
+            "        err(e) => { if (e.kind != .narrowing_overflow) { return ok(7); } },\n"
+            "    }\n"
+            "    if ((try db.scalar<i64>(\"SELECT COUNT(*) FROM counters\", &empty)) != 1) { return ok(8); }\n"
+            "\n"
+            "    // Numeric text decodes as f64; other text stays a type mismatch.\n"
+            "    if ((try db.scalar<f64>(\"SELECT '12.50'\", &empty)) != 12.5) { return ok(9); }\n"
+            "    if ((try db.scalar<f64>(\"SELECT '-0.125'\", &empty)) != -0.125) { return ok(10); }\n"
+            "    match db.scalar<f64>(\"SELECT 'abc'\", &empty) {\n"
+            "        ok(_) => { return ok(11); },\n"
+            "        err(e) => { if (e.kind != .type_mismatch) { return ok(12); } },\n"
+            "    }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_ranges_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
+    def test_std_sql_dialect_golden(self):
+        # R3 (sql-design-review M1, m11): SQL text + binds of every std::sql::table builder for every
+        # dialect, plus SQL_DBMS_NAME -> Dialect mapping, diffed against a checked-in golden file.
+        # Intentional SQL changes: rerun the fixture and update expected.txt in the same commit.
+        EXE = ".exe" if os.name == "nt" else ""
+        fixture_dir = ROOT / "tests/fixtures/sql_dialect"
+        expected = (fixture_dir / "expected.txt").read_text(encoding="utf-8").replace("\r\n", "\n")
+        fixture = self.fixture((fixture_dir / "main.cx").read_text(encoding="utf-8"))
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_dialect_golden_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.stderr))
+            self.assertEqual(run.stdout.replace("\r\n", "\n"), expected, fe)
 
     def test_std_net_tcp(self):
         EXE = ".exe" if os.name == "nt" else ""
