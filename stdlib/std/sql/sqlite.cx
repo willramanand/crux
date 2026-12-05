@@ -292,6 +292,7 @@ drop fn SqliteConn(self: &mut SqliteConn) {
     if let c = &self.ctl {
         // Outstanding SqlCancel handles must stop reaching the handle before it closes.
         c.get().set_sqlite_db(0, interrupt_db);
+        c.get().set_sqlite_timeout_ns(0);
     }
     if (self.db != null) {
         unsafe {
@@ -386,23 +387,53 @@ pub fn SqliteConn.set_query_timeout(self: &mut Self, timeout: Duration?) fails S
     }
     let db = self.db;
     let c = self.control();
-    c.get().set_timeout_ns(ns);
+    c.get().set_sqlite_timeout_ns(ns);
     unsafe {
         let ptr = memory::transmute<void*?>(c.get());
         if (ns == 0) {
-            discard sys::sqlite3_trace_v2(db, 0, null, null);
             sys::sqlite3_progress_handler(db, 0, null, null);
         } else {
-            discard sys::sqlite3_trace_v2(
-                db,
-                sys::SQLITE_TRACE_STMT as c_uint,
-                control::sqlite_trace_cb,
-                ptr
-            );
             sys::sqlite3_progress_handler(db, 1000, control::sqlite_progress_cb, ptr);
         }
     }
     return ok();
+}
+
+/// Arms the connection's query deadline for one statement call; returns the control to disarm
+/// after it (null without a timeout). Disarmed between calls, so a prepare's schema load never
+/// meets a stale deadline.
+fn arm_deadline(db: sys::sqlite3*?): (const QueryControl*)? {
+    if (!control::sqlite_timeouts_active()) {
+        return null;
+    }
+    unsafe {
+        let ctx = sys::sqlite3_get_clientdata(db, ctl_key());
+        if (ctx == null) {
+            return null;
+        }
+        let cp = memory::transmute<const QueryControl*>(ctx);
+        (&*cp).arm_deadline();
+        return cp;
+    }
+}
+
+fn disarm_deadline(ctl: (const QueryControl*)?) {
+    if let cp = ctl {
+        unsafe {
+            (&*cp).disarm_deadline();
+        }
+    }
+}
+
+/// `sqlite3_step` under the query deadline: each step gets the whole limit.
+unsafe fn timed_step(db: sys::sqlite3*?, stmt: sys::sqlite3_stmt*?): c_int {
+    let ctl = arm_deadline(db);
+    var rc: c_int = 0;
+    unsafe {
+        rc = sys::sqlite3_step(stmt);
+    }
+    disarm_deadline(ctl);
+    return rc;
 }
 
 /// A handle that interrupts this connection's running statement from another thread.
@@ -892,7 +923,7 @@ fn clear_bindings(stmt: sys::sqlite3_stmt*?) {
 fn step_to_done(db: sys::sqlite3*?, stmt: sys::sqlite3_stmt*?): u64 fails SqlError {
     unsafe {
         while (true) {
-            let rc = sys::sqlite3_step(stmt);
+            let rc = timed_step(db, stmt);
             if (rc == sys::SQLITE_DONE) {
                 break;
             }
@@ -999,7 +1030,7 @@ fn query_rows_prepared_raw(
     var header_ready = false;
     unsafe {
         while (true) {
-            let rc = sys::sqlite3_step(stmt);
+            let rc = timed_step(db, stmt);
             if (rc == sys::SQLITE_DONE) {
                 break;
             }
@@ -1402,7 +1433,7 @@ fn SqliteRows.advance(self: &mut Self): bool fails SqlError {
     let db = self.db;
     let st = self.stmt;
     unsafe {
-        let rc = sys::sqlite3_step(st);
+        let rc = timed_step(db, st);
         if (rc == sys::SQLITE_DONE) {
             self.done = true;
             discard sys::sqlite3_reset(st);
@@ -1693,7 +1724,7 @@ const EMPTY_CELL: u8 = 0;
 /// Steps `stmt`: `true` on a row, `false` once done (reset). Errors reset too.
 fn step_row(db: sys::sqlite3*?, stmt: sys::sqlite3_stmt*?): bool fails SqlError {
     unsafe {
-        let rc = sys::sqlite3_step(stmt);
+        let rc = timed_step(db, stmt);
         if (rc == sys::SQLITE_ROW) {
             return ok(true);
         }
@@ -1977,7 +2008,9 @@ pub fn SqliteConn.scalar_opt<T: SqlDecode>(
 /// @fails SqlError when SQLite reports an error.
 pub fn SqliteConn.exec_raw(self: &mut Self, csql: &CString) fails SqlError {
     unsafe {
+        let ctl = arm_deadline(self.db);
         let rc = sys::sqlite3_exec(self.db, csql.ptr(), null, null, null);
+        disarm_deadline(ctl);
         if (rc != sys::SQLITE_OK) {
             return err(sqlite_errmsg(self.db, rc));
         }

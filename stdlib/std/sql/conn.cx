@@ -139,10 +139,12 @@ pub fn Connection.set_busy_timeout_ms(self: &mut Self, ms: i32) fails SqlError {
     }
 }
 
-/// Limits every later statement call (execute / step / fetch) to `timeout` (`null`: none);
-/// past it the call fails with cause `timeout` and the connection stays usable. SQLite checks
-/// the deadline every 1000 VM steps; ODBC sets `SQL_ATTR_QUERY_TIMEOUT` (whole seconds,
-/// rounded up), enforced by the driver.
+/// Limits each later statement call to `timeout` (`null`: none); past it the call fails with
+/// cause `timeout` and the connection stays usable. The limit is per call, not per statement:
+/// SQLite gives every step (one row of a cursor) and every exec the whole limit, checked each
+/// 1000 VM steps, so time spent between steps does not count; ODBC sets
+/// `SQL_ATTR_QUERY_TIMEOUT` (whole seconds, rounded up), enforced by the driver. Cleared when a
+/// pooled connection goes back to its pool.
 /// @fails SqlError when the backend rejects the setting.
 pub fn Connection.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError {
     match &mut self.backend {

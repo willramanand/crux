@@ -52,6 +52,9 @@ pub(std) struct QueryControl {
     base: Instant;
 }
 
+/// SQLite connections with a query timeout set: while 0, statement steps skip arming a deadline.
+static SQLITE_TIMEOUTS: Atomic<u32> = Atomic.new(0);
+
 /// SAFETY: every field is an atomic, a mutex over plain integers, or the immutable `base`.
 QueryControl impl unsafe Share;
 /// SAFETY: as above; nothing in it is tied to a thread.
@@ -94,6 +97,37 @@ fn QueryControl.now_ns(self: &Self): u64 {
 
 pub(std) fn QueryControl.set_timeout_ns(self: &Self, ns: u64) {
     self.timeout_ns.store(ns);
+}
+
+/// SQLite: sets the per-step limit (0 = none) and keeps the count of connections with one.
+pub(std) fn QueryControl.set_sqlite_timeout_ns(self: &Self, ns: u64) {
+    let old = self.timeout_ns.swap(ns);
+    if (old == 0 && ns != 0) {
+        discard SQLITE_TIMEOUTS.fetch_add_wrapping(1);
+    } else if (old != 0 && ns == 0) {
+        discard SQLITE_TIMEOUTS.fetch_sub_wrapping(1);
+    }
+}
+
+/// True while any SQLite connection has a query timeout (a cheap pre-check per step).
+pub(std) fn sqlite_timeouts_active(): bool {
+    return SQLITE_TIMEOUTS.load() != 0;
+}
+
+/// SQLite: starts the deadline for one `sqlite3_step` / `sqlite3_exec` call (none without a
+/// timeout). Armed per call, so a slowly read cursor is not charged for time between steps.
+pub(std) fn QueryControl.arm_deadline(self: &Self) {
+    let t = self.timeout_ns.load();
+    if (t == 0) {
+        self.deadline_ns.store(0);
+        return;
+    }
+    let now = self.now_ns();
+    self.deadline_ns.store(if (now > U64_MAX - t) { U64_MAX } else { now + t });
+}
+
+pub(std) fn QueryControl.disarm_deadline(self: &Self) {
+    self.deadline_ns.store(0);
 }
 
 /// SQLite: the connection this control cancels (0 when it closes).
@@ -146,29 +180,6 @@ pub(std) fn QueryControl.cancel(self: &Self) {
             discard f(memory::transmute<void*?>(t.odbc_stmt));
         }
     }
-}
-
-/// SQLite `sqlite3_trace_v2(SQLITE_TRACE_STMT)` callback: a statement starts, arm its deadline.
-pub(std) extern C fn sqlite_trace_cb(mask: c_uint, ctx: void*?, p: void*?, x: void*?): c_int {
-    discard mask;
-    discard p;
-    discard x;
-    if (ctx == null) {
-        return 0;
-    }
-    unsafe {
-        let cp = memory::transmute<const QueryControl*>(ctx);
-        let ctl = &*cp;
-        let t = ctl.timeout_ns.load();
-        if (t == 0) {
-            ctl.deadline_ns.store(0);
-        } else {
-            let now = ctl.now_ns();
-            let end = if (now > U64_MAX - t) { U64_MAX } else { now + t };
-            ctl.deadline_ns.store(end);
-        }
-    }
-    return 0;
 }
 
 /// SQLite progress handler: non-zero (interrupt) once the armed deadline passed.
