@@ -34,7 +34,7 @@ process on a fresh DB file in the scratch dir, after `PRAGMA journal_mode=WAL` a
 
 | workload | timed part (defaults) |
 |---|---|
-| `insert_bulk` | 1M INSERTs in one tx through one prepared statement |
+| `insert_bulk` | 1M INSERTs in one tx through one prepared statement (Crux: `Statement.exec_args(&k, &i, &s, &r, &b)`; Rust: `execute(params![..])`) |
 | `insert_autocommit` | 10k INSERTs, each its own implicit tx |
 | `select_pk` | 1M `SELECT i, s, r, b FROM t WHERE id = ?` (prepared once) on 100k rows, all 4 columns decoded (Crux: `Rows.next_ref` + `RowRef.get<T>`; Rust: `query` + `row.get`) |
 | `select_pk_row` | `select_pk` through Crux's owned `Row` (`Rows.next` + `T.from_sql(row.get_at(i))`); Crux only |

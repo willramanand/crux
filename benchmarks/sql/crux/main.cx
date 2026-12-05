@@ -33,12 +33,12 @@ struct Rec {
 
 struct Data {
     texts: ArrayList<String>;
-    blobs: ArrayList<ArrayList<u8>>;
+    blobs: ArrayList<sql::SqlBytes>;
 }
 
 fn make_data(): Data {
     var texts = ArrayList<String>.new();
-    var blobs = ArrayList<ArrayList<u8>>.new();
+    var blobs = ArrayList<sql::SqlBytes>.new();
     var k: usize = 0;
     while (k < TEXT_COUNT) {
         var s = String.from("sqlbench-text-payload-");
@@ -51,7 +51,7 @@ fn make_data(): Data {
             b.push(((k * 16 + j) & 255) as u8);
             j += 1;
         }
-        blobs.push(move b);
+        blobs.push(sql::SqlBytes { data: move b });
         k += 1;
     }
     return Data { texts: move texts, blobs: move blobs };
@@ -117,14 +117,10 @@ fn insert_rows(db: &mut sql::Connection, data: &Data, n: u64) fails sql::SqlErro
         var k: u64 = 1;
         while (k <= n) {
             let m = (k % 16) as usize;
-            let p: sql::SqlParam[5] = [
-                sql::SqlParam.of_i64(k as i64),
-                sql::SqlParam.of_i64((k * 7) as i64),
-                sql::SqlParam.of_text(data.texts[m].view()),
-                sql::SqlParam.of_f64((k as f64) * 0.5),
-                sql::SqlParam.of_bytes(data.blobs[m].as_slice()),
-            ];
-            discard try st.exec(&p);
+            let id = k as i64;
+            let i = (k * 7) as i64;
+            let r = (k as f64) * 0.5;
+            discard try st.exec_args(&id, &i, &data.texts[m], &r, &data.blobs[m]);
             k += 1;
         }
     }
@@ -153,14 +149,10 @@ fn w_insert_autocommit(path: StringView, n: u64) fails sql::SqlError {
         var k: u64 = 1;
         while (k <= n) {
             let m = (k % 16) as usize;
-            let p: sql::SqlParam[5] = [
-                sql::SqlParam.of_i64(k as i64),
-                sql::SqlParam.of_i64((k * 7) as i64),
-                sql::SqlParam.of_text(data.texts[m].view()),
-                sql::SqlParam.of_f64((k as f64) * 0.5),
-                sql::SqlParam.of_bytes(data.blobs[m].as_slice()),
-            ];
-            discard try st.exec(&p);
+            let id = k as i64;
+            let i = (k * 7) as i64;
+            let r = (k as f64) * 0.5;
+            discard try st.exec_args(&id, &i, &data.texts[m], &r, &data.blobs[m]);
             k += 1;
         }
     }
