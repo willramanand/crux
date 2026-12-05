@@ -235,10 +235,22 @@ def fmt_rate(v: float) -> str:
     return f"{v:.1f} /s"
 
 
+SPREAD_WARN_PCT = 25
+
+
+def fmt_load(v: float | None) -> str:
+    return "n/a" if v is None else f"{v:.0f}%"
+
+
 def markdown(res: dict) -> str:
     impls = [i for i in IMPLS if i in res["impls"]]
     out = [f"# SQLite bench {res['date']} ({res['host']})", ""]
     out.append(f"Repeats: {res['config']['repeats']} (median ns/op, [spread %], ratio vs Crux; lower ns/op = faster).")
+    out.append(
+        f"Host CPU load: {fmt_load(res.get('cpu_load_pct_at_start'))} at start, "
+        f"{fmt_load(res.get('cpu_load_pct_at_end'))} at end. "
+        f"`NOISY` = spread above {SPREAD_WARN_PCT}% (rerun on a quiet host before trusting that cell)."
+    )
     out.append("")
     out.append("| workload | ops | " + " | ".join(LABELS[i] for i in impls) + " |")
     out.append("|---|---|" + "---|" * len(impls))
@@ -246,6 +258,7 @@ def markdown(res: dict) -> str:
         cells = []
         crux = res["results"].get("crux", {}).get(w)
         ops = ""
+        row_noisy = False
         for i in impls:
             r = res["results"].get(i, {}).get(w)
             if r is None:
@@ -258,10 +271,14 @@ def markdown(res: dict) -> str:
             ratio = ""
             if crux and "skip" not in crux and i != "crux":
                 ratio = f", {r['ns_per_op_median'] / crux['ns_per_op_median']:.2f}x"
+            noisy = " NOISY" if r["spread_pct"] > SPREAD_WARN_PCT else ""
+            row_noisy = row_noisy or bool(noisy)
             cells.append(
-                f"{fmt_ns(r['ns_per_op_median'])} ({fmt_rate(r['ops_per_s_median'])}) [{r['spread_pct']:.0f}%{ratio}]"
+                f"{fmt_ns(r['ns_per_op_median'])} ({fmt_rate(r['ops_per_s_median'])}) "
+                f"[{r['spread_pct']:.0f}%{noisy}{ratio}]"
             )
-        out.append(f"| {w} | {ops} | " + " | ".join(cells) + " |")
+        flag = " (NOISY)" if row_noisy else ""
+        out.append(f"| {w}{flag} | {ops} | " + " | ".join(cells) + " |")
     out.append("")
     out.append("| impl | sqlite | clean build | incr build | binary |")
     out.append("|---|---|---|---|---|")
@@ -339,8 +356,12 @@ def main() -> int:
                 m = {"skip": "build timed out"}
             if "exe" in m:
                 m["binary_bytes"] = Path(m["exe"]).stat().st_size
-                v = run_cmd([m["exe"], "version"], 60)
-                kv = parse_kv(v.stdout)
+                try:
+                    v = run_cmd([m["exe"], "version"], 60)
+                    kv = parse_kv(v.stdout) if v.returncode == 0 else {}
+                except (OSError, subprocess.TimeoutExpired) as e:
+                    kv = {}
+                    print(f"  {i}: version query failed ({e})", file=sys.stderr)
                 m["sqlite_version"] = kv.get("sqlite_version", "?")
                 m["driver"] = kv.get("driver", "?")
                 m["compile_options"] = kv.get("compile_options", "").split(",")
@@ -435,7 +456,10 @@ def main() -> int:
             out.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
             out.with_suffix(".md").write_text(md, encoding="utf-8")
             print(f"wrote {out}", file=sys.stderr)
-        return 1 if mismatches else 0
+        failed = [f"{i}/{w}: {msg}" for i in impls for w, msg in errors[i].items()]
+        for f in failed:
+            print(f"FAILED {f}", file=sys.stderr)
+        return 1 if mismatches or failed else 0
     finally:
         if own_tmp:
             shutil.rmtree(scratch, ignore_errors=True)

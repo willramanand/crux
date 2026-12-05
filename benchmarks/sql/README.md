@@ -44,7 +44,9 @@ process on a fresh DB file in the scratch dir, after `PRAGMA journal_mode=WAL` a
 | `mem_insert_bulk`, `mem_select_pk` | `insert_bulk` / `select_pk` on `:memory:` |
 
 Each run prints `ok workload=.. ops=.. ns=.. check=..`; `check` is a checksum of every value read,
-and `run.py` fails (exit 1, `check_mismatches` in the JSON) when implementations disagree.
+and `run.py` fails (exit 1, `check_mismatches` in the JSON) when implementations disagree; it
+also exits 1 when any workload run fails or times out (recorded as a skip with the reason).
+The markdown table shows host CPU load at start / end and marks cells with spread above 25% `NOISY`.
 Reported: median ns/op over repeats, ops/s, spread `(max - min) / median`, ratio vs Crux. Per impl:
 clean build time, incremental rebuild time (main source touched), binary size.
 
@@ -56,6 +58,11 @@ clean build time, incremental rebuild time (main source touched), binary size.
   `OMIT_DEPRECATED`, `OMIT_LOAD_EXTENSION`). Compare the recorded `compile_options` before
   reading small differences as driver cost.
 - Rust opens with `SQLITE_OPEN_FULL_MUTEX` to match `std::sql` (rusqlite's default is `NO_MUTEX`).
+- `std::sql` turns on `PRAGMA foreign_keys = ON` and a 5 s busy timeout on every connection it
+  opens (`SqliteConn` open path). rusqlite also sets a 5 s busy timeout and its bundle is built
+  with `SQLITE_DEFAULT_FOREIGN_KEYS=1`; modernc uses SQLite defaults (foreign keys off, no busy
+  timeout) unless set in the DSN. The bench schema has no foreign keys and no lock contention
+  on writes, so neither should move the numbers, but they are different defaults.
 - `pool_read`: Rust has no pool (per-thread connections) = the lower bound; Crux and Go pay a
   checkout per lookup. `std::sql.PoolConfig.sqlite_wal` re-applies WAL; synchronous is irrelevant
   for reads.
