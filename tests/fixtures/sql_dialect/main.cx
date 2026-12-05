@@ -51,6 +51,11 @@ fn param_text(p: &sql::SqlParam): String {
             out.push_str("'");
         },
         .bytes_val { v: _ } => { out.push_str("bytes"); },
+        .date_val { v: _ } => { out.push_str("date"); },
+        .time_val { v: _ } => { out.push_str("time"); },
+        .timestamp_val { v: _ } => { out.push_str("timestamp"); },
+        .decimal_val { v: _ } => { out.push_str("decimal"); },
+        .uuid_val { v: _ } => { out.push_str("uuid"); },
     }
     return move out;
 }
