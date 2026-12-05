@@ -930,11 +930,23 @@ enum H2Flush {
     capped,
 }
 
+// Output bytes gathered before one transport write: one TLS record (16 KiB plaintext max) per
+// write instead of one record + one send per nghttp2 frame (a 16-stream batch of small
+// responses was 32 records / syscalls).
+const H2_COALESCE_BYTES: usize = 16384;
+
 // Writes what nghttp2 has queued, at most about `H2_FLUSH_CAP` bytes (the frame that crosses the
-// cap is written whole). `capped` = more may be pending: the caller runs its loop checks and
-// flushes again without waiting on a read.
-fn flush_h2_send<S: io::Write>(session: nghttp2::nghttp2_session*?, w: &mut S): H2Flush {
+// cap is written whole). Frames are gathered in `buf` and written in ~`H2_COALESCE_BYTES`
+// pieces. `capped` = more may be pending: the caller runs its loop checks and flushes again
+// without waiting on a read.
+fn flush_h2_send<S: io::Write>(
+    session: nghttp2::nghttp2_session*?,
+    w: &mut S,
+    buf: &mut ArrayList<u8>
+): H2Flush {
     var sent: usize = 0;
+    buf.clear();
+    var result = H2Flush.capped;
     while (sent < H2_FLUSH_CAP) {
         var data_ptr: (const u8*)? = null;
         var n: nghttp2::nghttp2_ssize = 0 as nghttp2::nghttp2_ssize;
@@ -949,23 +961,49 @@ fn flush_h2_send<S: io::Write>(session: nghttp2::nghttp2_session*?, w: &mut S): 
             return .failed;
         }
         if (ni == 0) {
-            return .drained;
+            result = .drained;
+            break;
         }
         sent += ni as usize; // ffi: range checked for C ABI / wire boundary
         if let dp = data_ptr {
             unsafe {
                 let anchor: u8 = 0;
                 let slice = Slice.from_raw_parts(&anchor, dp, ni as usize); // ffi: range checked for C ABI / wire boundary
-                match io::write_all(w, slice) {
-                    ok() => {},
-                    err(_) => { // non-fatal: caller handles fallback state directly
-                        return .failed;
-                    },
+                // A frame at least one record long goes out directly (after what is gathered)
+                // instead of through the buffer: no copy for bulk DATA.
+                if (slice.len() >= H2_COALESCE_BYTES) {
+                    if (!buf.is_empty()) {
+                        match io::write_all(w, buf.as_slice()) {
+                            ok() => {},
+                            err(_) => { return .failed; },
+                        }
+                        buf.clear();
+                    }
+                    match io::write_all(w, slice) {
+                        ok() => {},
+                        err(_) => { return .failed; },
+                    }
+                } else {
+                    buf.extend_from_slice(slice);
                 }
             }
         }
+        if (buf.len() >= H2_COALESCE_BYTES) {
+            match io::write_all(w, buf.as_slice()) {
+                ok() => {},
+                err(_) => { return .failed; },
+            }
+            buf.clear();
+        }
     }
-    return .capped;
+    if (!buf.is_empty()) {
+        match io::write_all(w, buf.as_slice()) {
+            ok() => {},
+            err(_) => { return .failed; },
+        }
+        buf.clear();
+    }
+    return result;
 }
 
 fn dispatch_h2_batch_seq<F: Fn(Request): Response>(
@@ -1201,6 +1239,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
     var goaway_sent = false;
     var drain_deadline: Instant? = null;
     var rbuf: u8[8192] = [0; 8192];
+    var out_buf = ArrayList<u8>.new();
     var last_activity = Instant.now();
 
     while (true) {
@@ -1219,7 +1258,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
         resume_deferred_bodies(session, &mut *state);
         var flush_failed = false;
         var more_out = false;
-        match flush_h2_send(session, stream) {
+        match flush_h2_send(session, stream, &mut out_buf) {
             .failed => { flush_failed = true; },
             .drained => {},
             .capped => { more_out = true; },
@@ -1305,7 +1344,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
         }
     }
 
-    discard flush_h2_send(session, stream);
+    discard flush_h2_send(session, stream, &mut out_buf);
     unsafe {
         nghttp2::nghttp2_session_del(session);
     }
