@@ -1842,7 +1842,9 @@ fn slot_write_one_stream(
     if (vcnt == 0 && !(strm.fin_queued && !strm.fin_sent)) {
         return (0, 0);
     }
-    var flags: u32 = ngtcp2::NGTCP2_WRITE_STREAM_FLAG_NONE;
+    // MORE: ngtcp2 may leave the packet open (NGTCP2_ERR_WRITE_MORE) so the caller packs the
+    // next stream's frames into it; the caller finishes it with a final `write_pkt`.
+    var flags: u32 = ngtcp2::NGTCP2_WRITE_STREAM_FLAG_MORE;
     if (strm.fin_queued && !strm.fin_sent && includes_last_chunk) {
         flags = flags | ngtcp2::NGTCP2_WRITE_STREAM_FLAG_FIN;
     }
@@ -1885,7 +1887,8 @@ fn slot_write_one_stream(
             vi += 1;
         }
     }
-    if (nwrite > 0 && (flags & ngtcp2::NGTCP2_WRITE_STREAM_FLAG_FIN) != 0 && datalen >= 0 && (datalen as usize) == total_vec_bytes) { // ffi: range checked for C ABI / wire boundary
+    let accepted = nwrite > 0 || nwrite == (ngtcp2::NGTCP2_ERR_WRITE_MORE as ngtcp2::ngtcp2_ssize);
+    if (accepted && (flags & ngtcp2::NGTCP2_WRITE_STREAM_FLAG_FIN) != 0 && datalen >= 0 && (datalen as usize) == total_vec_bytes) { // ffi: range checked for C ABI / wire boundary
         strm.fin_sent = true;
     }
     if (nwrite == (ngtcp2::NGTCP2_ERR_STREAM_DATA_BLOCKED as ngtcp2::ngtcp2_ssize) || nwrite == (ngtcp2::NGTCP2_ERR_FLOW_CONTROL as ngtcp2::ngtcp2_ssize)) {
@@ -2012,6 +2015,8 @@ fn try_poll_slot_transmit(
                 si += 1;
             }
         }
+        // Also closes a packet the stream loop left open (WRITE_MORE): many small responses
+        // share one datagram instead of one datagram each.
         if (fatal_rc == 0 && !slot.closing) {
             if let conn = slot.conn {
                 unsafe {
