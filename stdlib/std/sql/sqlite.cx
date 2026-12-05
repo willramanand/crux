@@ -558,6 +558,27 @@ fn bind_params(
                         destructor
                     );
                 },
+                _ => {
+                    // Date / time / timestamp / decimal / UUID: canonical text, copied by SQLite
+                    // (SQLITE_TRANSIENT) since the rendered string dies here.
+                    if let t = params[i].typed_text() {
+                        let bytes = t.view().bytes();
+                        let ptr: (const c_char*)? = if (bytes.len() == 0) {
+                            memory::transmute<(const c_char*)?>(&raw EMPTY_BYTE)
+                        } else {
+                            memory::transmute<(const c_char*)?>(bytes.as_ptr())
+                        };
+                        let transient_bits: isize = -1;
+                        rc = sys::sqlite3_bind_text64(
+                            stmt,
+                            idx,
+                            ptr,
+                            bytes.len() as sys::sqlite3_uint64,
+                            memory::transmute<(extern C fn(void*?))?>(transient_bits),
+                            SQLITE_UTF8
+                        );
+                    }
+                },
             }
             if (rc != sys::SQLITE_OK) {
                 let e = sqlite_errmsg(db, rc);
@@ -727,6 +748,11 @@ fn StmtSink.param_copied(self: &mut Self, p: &SqlParam) {
         },
         .bytes_val { v } => {
             self.blob_with(v.as_slice(), -1);
+        },
+        _ => {
+            if let t = p.typed_text() {
+                self.text_with(t.view(), -1);
+            }
         },
     }
 }

@@ -61,6 +61,8 @@ const SQL_C_BIT: c_short = -7;
 const SQL_C_BINARY: c_short = -2;
 const SQL_C_SBIGINT: c_short = -25;
 const SQL_C_WCHAR: c_short = -8;
+const SQL_C_TYPE_DATE: c_short = 91;
+const SQL_C_TYPE_TIMESTAMP: c_short = 93;
 
 // ODBC SQL types
 const SQL_DECIMAL: c_short = 3;
@@ -79,6 +81,15 @@ const SQL_WLONGVARCHAR: c_short = -10;
 const SQL_BINARY: c_short = -2;
 const SQL_VARBINARY: c_short = -3;
 const SQL_LONGVARBINARY: c_short = -4;
+const SQL_TYPE_DATE: c_short = 91;
+const SQL_TYPE_TIMESTAMP: c_short = 93;
+const SQL_GUID: c_short = -11;
+
+/// Appends `v` little-endian (ODBC structs use the host's layout; every Crux target is LE).
+fn push_u16(out: &mut ArrayList<u8>, v: u16) {
+    out.push((v & 0xFF) as u8); // bounded: low byte
+    out.push((v >> 8) as u8); // bounded: high byte
+}
 
 /// Prepared statement handles kept per connection for `exec` / `query_rows` reuse.
 const MAX_STMT_CACHE: usize = 32;
@@ -821,6 +832,7 @@ fn execute_prepared_handle(api: &OdbcApi, handle: void*?, params: Slice<SqlParam
         var ctype: c_short = SQL_C_CHAR;
         var stype: c_short = SQL_VARCHAR;
         var col_size: usize = 1;
+        var digits: c_short = 0;
         var val_ptr: void*? = null;
         var buf_len: isize = 0;
         unsafe {
@@ -886,6 +898,68 @@ fn execute_prepared_handle(api: &OdbcApi, handle: void*?, params: Slice<SqlParam
                         slots[i].bytes_buf.as_mut_slice().as_mut_ptr()
                     );
                 },
+                .date_val { v } => {
+                    // SQL_DATE_STRUCT { SQLSMALLINT year; SQLUSMALLINT month, day; }
+                    push_u16(&mut slots[i].bytes_buf, v.year as u16); // bounded: year 1..=9999
+                    push_u16(&mut slots[i].bytes_buf, v.month as u16);
+                    push_u16(&mut slots[i].bytes_buf, v.day as u16);
+                    slots[i].ind = 6;
+                    ctype = SQL_C_TYPE_DATE;
+                    stype = SQL_TYPE_DATE;
+                    col_size = 10;
+                    buf_len = 6;
+                    val_ptr = memory::transmute<void*?>(slots[i].bytes_buf.as_mut_slice().as_mut_ptr());
+                },
+                .timestamp_val { v } => {
+                    // SQL_TIMESTAMP_STRUCT { year; month; day; hour; minute; second; SQLUINTEGER fraction (ns) }
+                    push_u16(&mut slots[i].bytes_buf, v.date.year as u16); // bounded: year 1..=9999
+                    push_u16(&mut slots[i].bytes_buf, v.date.month as u16);
+                    push_u16(&mut slots[i].bytes_buf, v.date.day as u16);
+                    push_u16(&mut slots[i].bytes_buf, v.time.hour as u16);
+                    push_u16(&mut slots[i].bytes_buf, v.time.minute as u16);
+                    push_u16(&mut slots[i].bytes_buf, v.time.second as u16);
+                    let ns = v.time.nanosecond;
+                    push_u16(&mut slots[i].bytes_buf, (ns & 0xFFFF) as u16); // bounded: low half
+                    push_u16(&mut slots[i].bytes_buf, (ns >> 16) as u16); // bounded: high half
+                    slots[i].ind = 16;
+                    ctype = SQL_C_TYPE_TIMESTAMP;
+                    stype = SQL_TYPE_TIMESTAMP;
+                    // Fractional digits: none, 7 (SQL Server's DATETIME2 maximum) when the value
+                    // fits, else all 9; column size = "YYYY-MM-DD HH:MM:SS" + "." + digits.
+                    digits = if (ns == 0) { 0 } else if (ns % 100 == 0) { 7 } else { 9 };
+                    col_size = if (digits == 0) { 19 } else { 20 + (digits as usize) }; // bounded: 0..=9
+                    buf_len = 16;
+                    val_ptr = memory::transmute<void*?>(slots[i].bytes_buf.as_mut_slice().as_mut_ptr());
+                },
+                _ => {
+                    // Time, decimal, UUID: canonical text in UTF-16, typed so the server converts
+                    // it exactly (NUMERIC(p, s) from the text's own precision and scale).
+                    var text = String.new();
+                    if let t = params[i].typed_text() {
+                        text = move t;
+                    }
+                    try append_wide(text.view(), &mut slots[i].wide_buf);
+                    let units = slots[i].wide_buf.len();
+                    slots[i].wide_buf.push(0);
+                    slots[i].ind = (units * 2) as isize; // ffi: range checked for C ABI / wire boundary
+                    ctype = SQL_C_WCHAR;
+                    stype = SQL_WVARCHAR;
+                    col_size = if (units == 0) { 1 } else { units };
+                    match &params[i] {
+                        .decimal_val { v } => {
+                            stype = SQL_NUMERIC;
+                            col_size = v.precision();
+                            digits = v.scale() as c_short; // ffi: range checked for C ABI / wire boundary
+                        },
+                        .uuid_val { v: _ } => {
+                            stype = SQL_GUID;
+                            col_size = 36;
+                        },
+                        _ => {},
+                    }
+                    buf_len = (slots[i].wide_buf.len() * 2) as isize; // ffi: range checked for C ABI / wire boundary
+                    val_ptr = memory::transmute<void*?>(slots[i].wide_buf.as_mut_slice().as_mut_ptr());
+                },
             }
             let brc = (api.bind_parameter)(
                 handle,
@@ -894,7 +968,7 @@ fn execute_prepared_handle(api: &OdbcApi, handle: void*?, params: Slice<SqlParam
                 ctype,
                 stype,
                 col_size,
-                0,
+                digits,
                 val_ptr,
                 buf_len,
                 &raw mut slots[i].ind,

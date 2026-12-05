@@ -17,6 +17,14 @@ import std::string::StringView;
 import std::string::view as sv;
 import std::string::view::Text;
 import std::sync::arc::AtomicShared;
+import std::sql::types;
+import std::sql::types::Date;
+import std::sql::types::Decimal;
+import std::sql::types::Time;
+import std::sql::types::Timestamp;
+import std::sql::types::Uuid;
+import std::time::system as time_sys;
+import std::time::DateTime;
 
 /// Target SQL dialect controlling identifier quoting and pagination SQL generation.
 pub enum Dialect: u8 {
@@ -134,6 +142,29 @@ pub enum SqlParam impl SqlEncode {
     text_val { pub v: String },
     /// Bind raw bytes.
     bytes_val { pub v: ArrayList<u8> },
+    /// Bind a calendar date (ODBC `SQL_TYPE_DATE`; SQLite text `YYYY-MM-DD`).
+    date_val { pub v: Date },
+    /// Bind a time of day (typed text `HH:MM:SS[.f]` on every backend).
+    time_val { pub v: Time },
+    /// Bind a zoneless timestamp (ODBC `SQL_TYPE_TIMESTAMP`; SQLite text `YYYY-MM-DD HH:MM:SS[.f]`).
+    timestamp_val { pub v: Timestamp },
+    /// Bind an exact decimal (ODBC `SQL_NUMERIC` from its text; SQLite text).
+    decimal_val { pub v: Decimal },
+    /// Bind a UUID (ODBC `SQL_GUID` from its text; SQLite lowercase hyphenated text).
+    uuid_val { pub v: Uuid },
+}
+
+/// Canonical text of a date / time / timestamp / decimal / UUID parameter (how SQLite stores
+/// it and ODBC sends time, decimal and UUID values); `null` for the other variants.
+pub fn SqlParam.typed_text(self: &Self): String? {
+    match self {
+        .date_val { v } => { return v.to_text(); },
+        .time_val { v } => { return v.to_text(); },
+        .timestamp_val { v } => { return v.to_text(); },
+        .decimal_val { v } => { return String.from(v.view()); },
+        .uuid_val { v } => { return v.to_text(); },
+        _ => { return null; },
+    }
 }
 
 /// Clones a `SqlParam`.
@@ -158,6 +189,21 @@ pub fn SqlParam.clone_param(self: &Self): SqlParam {
             var copy = ArrayList<u8>.new();
             copy.extend_from_slice(v.as_slice());
             return SqlParam.bytes_val { v: move copy };
+        },
+        .date_val { v } => {
+            return SqlParam.date_val { v: Date { year: v.year, month: v.month, day: v.day } };
+        },
+        .time_val { v } => {
+            return SqlParam.time_val { v: copy_time(v) };
+        },
+        .timestamp_val { v } => {
+            return SqlParam.timestamp_val { v: copy_timestamp(v) };
+        },
+        .decimal_val { v } => {
+            return SqlParam.decimal_val { v: v.clone() };
+        },
+        .uuid_val { v } => {
+            return SqlParam.uuid_val { v: Uuid { bytes: v.bytes } };
         },
     }
 }
@@ -1089,6 +1135,9 @@ pub fn SqlParam.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
         .bytes_val { v } => {
             sink.blob(v.as_slice());
         },
+        _ => {
+            sink.param_copied(self);
+        },
     }
     return ok();
 }
@@ -1377,4 +1426,163 @@ pub(std) fn decode_reader_row<T: meta::Record>(rd: &ColReader, map: Slice<usize>
     unsafe {
         return ok(slot.assume_init());
     }
+}
+
+/// The text of a TEXT cell; NULL -> `unexpected_null`, other cells -> `type_mismatch`.
+fn text_of(val: &SqlValue): StringView fails SqlError from val {
+    match val {
+        .text_val { v } => {
+            return ok(v.view());
+        },
+        _ => {
+            return err(cell_mismatch(val));
+        },
+    }
+}
+
+types::Date impl SqlDecode, SqlEncode;
+/// Decodes `YYYY-MM-DD` text (SQLite text, ODBC `DATE` read as text).
+/// @fails SqlError `type_mismatch` for other cells or text, `unexpected_null` for NULL.
+pub fn types::Date.from_sql(val: &SqlValue): Date fails SqlError {
+    return Date.parse(try text_of(val));
+}
+
+/// Encodes as `SqlParam.date_val`.
+/// @fails never.
+pub fn types::Date.to_sql_param(self: &Self): SqlParam fails SqlError {
+    return ok(SqlParam.date_val { v: Date { year: self.year, month: self.month, day: self.day } });
+}
+
+types::Time impl SqlDecode, SqlEncode;
+/// Decodes `HH:MM:SS[.f]` text.
+/// @fails SqlError `type_mismatch` for other cells or text, `unexpected_null` for NULL.
+pub fn types::Time.from_sql(val: &SqlValue): Time fails SqlError {
+    return Time.parse(try text_of(val));
+}
+
+/// Encodes as `SqlParam.time_val`.
+/// @fails never.
+pub fn types::Time.to_sql_param(self: &Self): SqlParam fails SqlError {
+    return ok(SqlParam.time_val { v: copy_time(self) });
+}
+
+fn copy_time(t: &Time): Time {
+    return Time { hour: t.hour, minute: t.minute, second: t.second, nanosecond: t.nanosecond };
+}
+
+fn copy_timestamp(t: &Timestamp): Timestamp {
+    return Timestamp {
+        date: Date { year: t.date.year, month: t.date.month, day: t.date.day },
+        time: copy_time(&t.time),
+    };
+}
+
+types::Timestamp impl SqlDecode, SqlEncode;
+/// Decodes zoneless `YYYY-MM-DD HH:MM:SS[.f]` text (`T` separator accepted).
+/// @fails SqlError `type_mismatch` for other cells, other text or text with a UTC offset.
+pub fn types::Timestamp.from_sql(val: &SqlValue): Timestamp fails SqlError {
+    return Timestamp.parse(try text_of(val));
+}
+
+/// Encodes as `SqlParam.timestamp_val`.
+/// @fails never.
+pub fn types::Timestamp.to_sql_param(self: &Self): SqlParam fails SqlError {
+    return ok(SqlParam.timestamp_val { v: copy_timestamp(self) });
+}
+
+time_sys::DateTime impl SqlDecode, SqlEncode;
+/// Decodes timestamp text: with a UTC offset (`+02:00`, `+02`, `Z`) the wall time and offset are
+/// kept; zoneless text is read as UTC.
+/// @fails SqlError `type_mismatch` for other cells or text, `unexpected_null` for NULL.
+pub fn time_sys::DateTime.from_sql(val: &SqlValue): DateTime fails SqlError {
+    let z = try types::parse_zoned(try text_of(val));
+    let ts = z.stamp;
+    let off = z.offset_secs;
+    return ok(
+        DateTime {
+            year: ts.date.year,
+            month: ts.date.month,
+            day: ts.date.day,
+            hour: ts.time.hour,
+            minute: ts.time.minute,
+            second: ts.time.second,
+            nanosecond: ts.time.nanosecond,
+            utc_offset_secs: off,
+        }
+    );
+}
+
+/// Encodes the UTC instant as a zoneless `SqlParam.timestamp_val` (store UTC in `TIMESTAMP` /
+/// `DATETIME2` columns).
+/// @fails SqlError `invalid_argument` when the UTC date falls outside years `1..=9999` or a field
+/// is out of range.
+pub fn time_sys::DateTime.to_sql_param(self: &Self): SqlParam fails SqlError {
+    let utc = DateTime.from_unix_secs(self.to_unix_secs(), self.nanosecond);
+    let d = try Date.new(utc.year, utc.month, utc.day);
+    let t = try Time.new(utc.hour, utc.minute, utc.second, self.nanosecond);
+    return ok(SqlParam.timestamp_val { v: Timestamp { date: d, time: t } });
+}
+
+types::Decimal impl SqlDecode, SqlEncode;
+/// Decodes DECIMAL / NUMERIC text exactly; an INTEGER cell exactly; a REAL cell (SQLite stores
+/// NUMERIC-affinity values as REAL) through its shortest round-trip text.
+/// @fails SqlError `type_mismatch` for other cells, non-numeric text or a non-finite REAL.
+pub fn types::Decimal.from_sql(val: &SqlValue): Decimal fails SqlError {
+    match val {
+        .text_val { v } => {
+            return Decimal.parse(v.view());
+        },
+        .i64_val { v } => {
+            return ok(Decimal.from_i64(*v));
+        },
+        .f64_val { v } => {
+            let bits = memory::bitcast<u64>(*v);
+            if ((bits & 0x7FF0000000000000) == 0x7FF0000000000000) {
+                return err(SqlError.of(.type_mismatch));
+            }
+            var buf: u8[32] = [0; 32];
+            let n = float::format_f64(*v, (&mut buf)[0..32]);
+            let text = String.from_utf8_lossy((&buf)[0..n]);
+            return Decimal.parse(text.view());
+        },
+        _ => {
+            return err(cell_mismatch(val));
+        },
+    }
+}
+
+/// Encodes as `SqlParam.decimal_val`.
+/// @fails never.
+pub fn types::Decimal.to_sql_param(self: &Self): SqlParam fails SqlError {
+    return ok(SqlParam.decimal_val { v: self.clone() });
+}
+
+types::Uuid impl SqlDecode, SqlEncode;
+/// Decodes UUID text (any case, hyphens / braces optional) or a 16-byte BLOB.
+/// @fails SqlError `type_mismatch` for other cells, other text or a BLOB of another length.
+pub fn types::Uuid.from_sql(val: &SqlValue): Uuid fails SqlError {
+    match val {
+        .text_val { v } => {
+            return Uuid.parse(v.view());
+        },
+        .bytes_val { v } => {
+            if (v.len() != 16) {
+                return err(SqlError.of(.type_mismatch));
+            }
+            var b: u8[16] = [0; 16];
+            for (var i: usize = 0; i < 16; i += 1) {
+                b[i] = v[i];
+            }
+            return ok(Uuid { bytes: b });
+        },
+        _ => {
+            return err(cell_mismatch(val));
+        },
+    }
+}
+
+/// Encodes as `SqlParam.uuid_val`.
+/// @fails never.
+pub fn types::Uuid.to_sql_param(self: &Self): SqlParam fails SqlError {
+    return ok(SqlParam.uuid_val { v: Uuid { bytes: self.bytes } });
 }

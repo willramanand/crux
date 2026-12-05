@@ -9,6 +9,7 @@ import std::env;
 import std::fmt;
 import std::io::stdio;
 import std::sql;
+import std::sql::value;
 import std::string::String;
 import std::string::StringView;
 import std::thread;
@@ -300,6 +301,104 @@ fn case_types(ctx: &Ctx): i32 fails sql::SqlError {
     match raw[0].get_at(0) { .null_val => {}, _ => { return ok(15); } }
     match raw[0].get_at(1) { .null_val => {}, _ => { return ok(16); } }
     try drop_table(&mut c, "crux_conf_types");
+    return ok(0);
+}
+
+fn one(p: sql::SqlParam): sql::SqlParam[1] {
+    return [move p];
+}
+
+fn ty_named(ctx: &Ctx, mssql: StringView, postgres: StringView, mysql: StringView): StringView from mssql, postgres, mysql {
+    return match ctx.dialect {
+        .sqlite => "TEXT",
+        .mssql => mssql,
+        .postgres => postgres,
+        .mysql => mysql,
+    };
+}
+
+struct RichRow {
+    pub id: i64;
+    pub d: sql::Date?;
+    pub t: sql::Time?;
+    pub ts: sql::Timestamp?;
+    pub amt: sql::Decimal?;
+    pub u: sql::Uuid?;
+}
+
+fn case_rich_types(ctx: &Ctx): i32 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    var c = try connect(ctx);
+    var cols = String.from("id ");
+    cols.push_str(ty_i64(ctx));
+    cols.push_str(" PRIMARY KEY, d ");
+    cols.push_str(ty_named(ctx, "DATE", "DATE", "DATE"));
+    cols.push_str(" NULL, t ");
+    cols.push_str(ty_named(ctx, "TIME(7)", "TIME(6)", "TIME(6)"));
+    cols.push_str(" NULL, ts ");
+    cols.push_str(ty_named(ctx, "DATETIME2(7)", "TIMESTAMP(6)", "DATETIME(6)"));
+    cols.push_str(" NULL, amt ");
+    cols.push_str(ty_named(ctx, "DECIMAL(38,10)", "NUMERIC(38,10)", "DECIMAL(38,10)"));
+    cols.push_str(" NULL, u ");
+    cols.push_str(ty_named(ctx, "UNIQUEIDENTIFIER", "UUID", "CHAR(36)"));
+    cols.push_str(" NULL");
+    try create(&mut c, "crux_conf_rich", cols.view());
+    let ins = "INSERT INTO crux_conf_rich (id, d, t, ts, amt, u) VALUES (?, ?, ?, ?, ?, ?)";
+    // Microseconds only: the common precision of DATETIME2(7), TIMESTAMP(6) and DATETIME(6).
+    let d = try sql::Date.new(2024, 2, 29);
+    let t = try sql::Time.new(23, 59, 58, 123456000);
+    let ts = sql::Timestamp { date: try sql::Date.new(1999, 12, 31), time: try sql::Time.new(1, 2, 3, 4000) };
+    let dec = try sql::Decimal.parse("12345678901234567890.1234567890");
+    let u = try sql::Uuid.parse("6F9619FF-8B86-D011-B42D-00C04FC964FF");
+    let id1: i64 = 1;
+    if ((try c.exec_args(ins, &id1, &d, &t, &ts, &dec, &u)) != 1) { return ok(1); }
+    // Year 1 / 9999 edges, midnight, a negative decimal below one unit of scale.
+    let d2 = try sql::Date.new(1, 1, 1);
+    let t2 = try sql::Time.new(0, 0, 0, 0);
+    let ts2 = sql::Timestamp { date: try sql::Date.new(9999, 12, 31), time: try sql::Time.new(23, 59, 59, 999999000) };
+    let dec2 = try sql::Decimal.parse("-0.0000000001");
+    let u2 = try sql::Uuid.parse("00000000-0000-0000-0000-000000000000");
+    let id2: i64 = 2;
+    discard try c.exec_args(ins, &id2, &d2, &t2, &ts2, &dec2, &u2);
+    let id3: i64 = 3;
+    let nul = sql::SqlParam.null_val;
+    discard try c.exec_args(ins, &id3, &nul, &nul, &nul, &nul, &nul);
+
+    let rows = try c.query<RichRow>("SELECT id, d, t, ts, amt, u FROM crux_conf_rich ORDER BY id", &empty);
+    if (rows.len() != 3) { return ok(2); }
+    if let v = &rows[0].d { if (!v.eq(&d)) { return ok(3); } } else { return ok(3); }
+    if let v = &rows[0].t { if (!v.eq(&t)) { return ok(4); } } else { return ok(4); }
+    if let v = &rows[0].ts { if (!v.eq(&ts)) { return ok(5); } } else { return ok(5); }
+    if let v = &rows[0].amt { if (!v.eq(&dec)) { return ok(6); } } else { return ok(6); }
+    if let v = &rows[0].u { if (!v.eq(&u)) { return ok(7); } } else { return ok(7); }
+    if let v = &rows[1].d { if (!v.eq(&d2)) { return ok(8); } } else { return ok(8); }
+    if let v = &rows[1].t { if (!v.eq(&t2)) { return ok(9); } } else { return ok(9); }
+    if let v = &rows[1].ts { if (!v.eq(&ts2)) { return ok(10); } } else { return ok(10); }
+    if let v = &rows[1].amt { if (!v.eq(&dec2)) { return ok(11); } } else { return ok(11); }
+    if let v = &rows[1].u { if (!v.eq(&u2)) { return ok(12); } } else { return ok(12); }
+    if (rows[2].d != null || rows[2].t != null || rows[2].ts != null || rows[2].amt != null || rows[2].u != null) {
+        return ok(13);
+    }
+    // Typed binds compare against the column (no text-vs-date mismatch).
+    if ((try c.scalar<i64>("SELECT id FROM crux_conf_rich WHERE d = ?", &one(try d.to_sql_param()))) != 1) { return ok(14); }
+    if ((try c.scalar<i64>("SELECT id FROM crux_conf_rich WHERE amt = ?", &one(try dec2.to_sql_param()))) != 2) {
+        return ok(15);
+    }
+    if (!ctx.is_sqlite()) {
+        // SQLite compares TEXT exactly: the canonical lowercase spelling is what it stored.
+        if ((try c.scalar<i64>("SELECT id FROM crux_conf_rich WHERE u = ?", &one(try u.to_sql_param()))) != 1) {
+            return ok(16);
+        }
+    }
+    // DateTime with an offset stores its UTC instant; zoneless text reads back as UTC.
+    let zoned = time::DateTime {
+        year: 2024, month: 6, day: 1, hour: 2, minute: 30, second: 0, nanosecond: 0, utc_offset_secs: 7200,
+    };
+    let id4: i64 = 4;
+    discard try c.exec_args("INSERT INTO crux_conf_rich (id, ts) VALUES (?, ?)", &id4, &zoned);
+    let back = try c.scalar<time::DateTime>("SELECT ts FROM crux_conf_rich WHERE id = 4", &empty);
+    if (back.to_unix_secs() != zoned.to_unix_secs() || back.hour != 0 || back.utc_offset_secs != 0) { return ok(17); }
+    try drop_table(&mut c, "crux_conf_rich");
     return ok(0);
 }
 
@@ -842,6 +941,7 @@ fn main(): i32 {
     var failures: i32 = 0;
     if (want(&only, "connect")) { report(&mut failures, "connect", case_connect(&ctx)); }
     if (want(&only, "types")) { report(&mut failures, "types", case_types(&ctx)); }
+    if (want(&only, "rich_types")) { report(&mut failures, "rich_types", case_rich_types(&ctx)); }
     if (want(&only, "large_values")) { report(&mut failures, "large_values", case_large_values(&ctx)); }
     if (want(&only, "transactions")) { report(&mut failures, "transactions", case_transactions(&ctx)); }
     if (want(&only, "constraint_errors")) {

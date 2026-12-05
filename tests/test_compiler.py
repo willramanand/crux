@@ -50076,6 +50076,18 @@ fn main(): i32 {
     def test_std_sql_conformance_mysql(self):
         self.sql_conformance("mysql")
 
+    def test_std_sql_types_parse(self):
+        # Date / Time / Timestamp / DateTime offsets / Decimal / Uuid text parsing, canonical text
+        # and SqlDecode cell edges (tests/fixtures/sql_conformance/types_unit.cx); exit = failed check.
+        EXE = ".exe" if os.name == "nt" else ""
+        source = ROOT / "tests" / "fixtures" / "sql_conformance" / "types_unit.cx"
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_types_unit_{fe}{EXE}"
+            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=120)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
+
     def test_std_sql_odbc_wide_text(self):
         # R6 (sql-design-review M2): UTF-8 <-> UTF-16 helpers behind the ODBC *W calls. Pure; no
         # driver needed.
