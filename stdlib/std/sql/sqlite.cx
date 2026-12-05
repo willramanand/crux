@@ -24,6 +24,8 @@ import std::sys::vendor::sqlite as sys;
 const SQLITE_UTF8: c_uchar = 1;
 const EMPTY_BYTE: u8 = 0;
 const MAX_STMT_CACHE: usize = 32;
+/// Slot index meaning "not cached" (finalize on drop).
+const NO_SLOT: usize = MAX_STMT_CACHE;
 const SQLITE_SCHEMA_ERR: i32 = 17;
 
 /// Per-statement result metadata: the column-name header shared by every row of every
@@ -70,15 +72,25 @@ fn build_header(stmt: sys::sqlite3_stmt*?): RowHeader {
     }
 }
 
+/// One statement-cache slot. Slots never move: a hit checks the slot out in place (`in_use`,
+/// `stmt` handed to the `SqliteStmt`) and the drop of that statement checks it back in, so a hit
+/// costs one hash + one compare and no allocation.
 struct CachedSqliteStmt {
+    /// FNV-1a of `sql` (no DoS surface: at most `MAX_STMT_CACHE` slots, full compare on match).
+    hash: u64;
+    /// Reused on eviction (cleared and refilled, no free when it fits).
     sql: String;
+    /// Null while checked out.
     stmt: sys::sqlite3_stmt*?;
     meta: StmtMeta;
+    /// LRU stamp (`SqliteConn.tick` at last use; compared by age so wraparound is harmless).
+    tick: u32;
+    in_use: bool;
 }
 
+/// Finalizes a freshly prepared statement on every early-return path until it is handed off.
 ref struct StmtGuard {
     stmt: sys::sqlite3_stmt*?;
-    meta: StmtMeta;
 }
 
 drop fn StmtGuard(self: &mut StmtGuard) {
@@ -97,6 +109,8 @@ drop fn StmtGuard(self: &mut StmtGuard) {
 pub struct SqliteConn impl unsafe Transfer {
     db: sys::sqlite3*?;
     stmt_cache: ArrayList<CachedSqliteStmt>;
+    /// LRU clock for `stmt_cache`.
+    tick: u32;
 }
 
 fn SqliteConn.clear_stmt_cache(self: &mut Self) {
@@ -173,7 +187,7 @@ fn open_with_cpath(cpath: &CString, flags: c_int): SqliteConn fails SqlError {
         let fk_ptr = memory::transmute<(const c_char*)?>(fk_pragma.as_ptr());
         discard sys::sqlite3_exec(raw_db, fk_ptr, null, null, null);
     }
-    return ok(SqliteConn { db: raw_db, stmt_cache: ArrayList<CachedSqliteStmt>.new() });
+    return ok(SqliteConn { db: raw_db, stmt_cache: ArrayList<CachedSqliteStmt>.new(), tick: 0 });
 }
 
 /// Opens a fresh isolated in-memory SQLite3 database with foreign keys enabled and a 5s busy timeout.
@@ -284,7 +298,7 @@ fn prepare_stmt(db: sys::sqlite3*?, sql: StringView): StmtGuard fails SqlError {
             );
         }
     }
-    return ok(StmtGuard { stmt: raw_stmt, meta: StmtMeta.new() });
+    return ok(StmtGuard { stmt: raw_stmt });
 }
 
 fn bind_params(
@@ -361,15 +375,24 @@ fn bind_params(
     return ok();
 }
 
+/// Puts `stmt` back in its ready state before a rebind. std resets every statement when it runs to
+/// completion, fails, or its cursor drops, so only a statement left mid-step needs the reset.
+/// No `sqlite3_clear_bindings`: `bind_params` checks `params.len()` against
+/// `sqlite3_bind_parameter_count` and rebinds every slot.
+fn ready_for_bind(stmt: sys::sqlite3_stmt*?) {
+    unsafe {
+        if (sys::sqlite3_stmt_busy(stmt) != 0) {
+            discard sys::sqlite3_reset(stmt);
+        }
+    }
+}
+
 fn exec_prepared_raw(
     db: sys::sqlite3*?,
     stmt: sys::sqlite3_stmt*?,
     params: Slice<SqlParam>
 ): u64 fails SqlError {
-    unsafe {
-        discard sys::sqlite3_reset(stmt);
-        discard sys::sqlite3_clear_bindings(stmt);
-    }
+    ready_for_bind(stmt);
     try bind_params(db, stmt, params);
     unsafe {
         while (true) {
@@ -462,10 +485,7 @@ fn query_rows_prepared_raw(
     meta: &mut StmtMeta,
     params: Slice<SqlParam>
 ): ArrayList<Row> fails SqlError {
-    unsafe {
-        discard sys::sqlite3_reset(stmt);
-        discard sys::sqlite3_clear_bindings(stmt);
-    }
+    ready_for_bind(stmt);
     try bind_params(db, stmt, params);
     var rows = ArrayList<Row>.new();
     var header_ready = false;
@@ -581,102 +601,155 @@ fn is_cache_invalidating_sql(sql: StringView): bool {
     );
 }
 
-fn SqliteConn.take_stmt_for(self: &mut Self, sql: StringView): StmtGuard fails SqlError {
-    var i = self.stmt_cache.len();
-    while (i > 0) {
-        i -= 1;
-        if (self.stmt_cache[i].sql == sql) {
-            let entry = self.stmt_cache.remove(i);
-            return ok(StmtGuard { stmt: entry.stmt, meta: move entry.meta });
-        }
+fn sql_hash(bytes: Slice<u8>): u64 {
+    var h: u64 = 14695981039346656037;
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        h = (h ^ (bytes[i] as u64)) *% 1099511628211;
+        i += 1;
     }
-    return prepare_stmt(self.db, sql);
+    return h;
 }
 
-fn SqliteConn.store_stmt_for(self: &mut Self, sql: StringView, guard: &mut StmtGuard) {
-    let raw = (*guard).stmt;
-    if (raw == null) {
-        return;
+fn SqliteConn.next_tick(self: &mut Self): u32 {
+    self.tick = self.tick +% 1;
+    return self.tick;
+}
+
+/// Index of an idle cached statement for `sql`, or `NO_SLOT`.
+fn SqliteConn.find_idle(self: &Self, sql: StringView, h: u64): usize {
+    var i: usize = 0;
+    while (i < self.stmt_cache.len()) {
+        let e = &self.stmt_cache[i];
+        if (e.hash == h && !e.in_use && e.stmt != null && e.sql.view() == sql) {
+            return i;
+        }
+        i += 1;
     }
-    (*guard).stmt = null;
-    if (self.stmt_cache.len() >= MAX_STMT_CACHE) {
-        let evicted = self.stmt_cache.remove(0);
-        if (evicted.stmt != null) {
-            unsafe {
-                discard sys::sqlite3_finalize(evicted.stmt);
+    return NO_SLOT;
+}
+
+/// Claims a slot for a statement just prepared for `sql` (checked out until released), evicting
+/// the least recently used idle statement when the cache is full. `NO_SLOT` for SQL that must not
+/// be cached (DDL / PRAGMA / ATTACH ...: classified here, on a miss only) or when every slot is
+/// checked out.
+fn SqliteConn.reserve_slot(self: &mut Self, sql: StringView, h: u64): usize {
+    if (is_cache_invalidating_sql(sql)) {
+        return NO_SLOT;
+    }
+    let t = self.next_tick();
+    if (self.stmt_cache.len() < MAX_STMT_CACHE) {
+        self.stmt_cache.push(
+            CachedSqliteStmt { hash: h, sql: String.from(sql), stmt: null, meta: StmtMeta.new(), tick: t, in_use: true }
+        );
+        return self.stmt_cache.len() - 1;
+    }
+    var pick = NO_SLOT;
+    var pick_age: u32 = 0;
+    var i: usize = 0;
+    while (i < self.stmt_cache.len()) {
+        let e = &self.stmt_cache[i];
+        if (!e.in_use) {
+            let age = t -% e.tick;
+            if (pick == NO_SLOT || age > pick_age) {
+                pick = i;
+                pick_age = age;
             }
         }
+        i += 1;
     }
-    let meta = memory::replace(&mut (*guard).meta, StmtMeta.new());
-    self.stmt_cache.push(CachedSqliteStmt { sql: String.from(sql), stmt: raw, meta: move meta });
+    if (pick == NO_SLOT) {
+        return NO_SLOT;
+    }
+    let e = &mut self.stmt_cache[pick];
+    if (e.stmt != null) {
+        unsafe {
+            discard sys::sqlite3_finalize(e.stmt);
+        }
+        e.stmt = null;
+    }
+    e.hash = h;
+    e.sql.clear();
+    e.sql.push_str(sql);
+    e.meta = StmtMeta.new();
+    e.tick = t;
+    e.in_use = true;
+    return pick;
+}
+
+/// Checks `stmt` back into `slot` (reset if left mid-step), or finalizes it when uncached.
+fn SqliteConn.release_stmt(self: &mut Self, slot: usize, stmt: sys::sqlite3_stmt*?, meta: StmtMeta) {
+    if (slot < self.stmt_cache.len() && self.stmt_cache[slot].in_use) {
+        ready_for_bind(stmt);
+        let t = self.next_tick();
+        let e = &mut self.stmt_cache[slot];
+        e.stmt = stmt;
+        e.meta = move meta;
+        e.tick = t;
+        e.in_use = false;
+        return;
+    }
+    unsafe {
+        discard sys::sqlite3_finalize(stmt);
+    }
 }
 
 /// Executes a parameterized SQLite statement and returns affected row count (`sqlite3_changes64`).
 /// @fails SqlError when prepare, bind, or execution fails.
 pub fn SqliteConn.exec(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError {
-    if (is_cache_invalidating_sql(sql)) {
-        self.clear_stmt_cache();
-        var guard = try prepare_stmt(self.db, sql);
-        return exec_prepared_raw(self.db, guard.stmt, params);
-    }
-    var guard = try self.take_stmt_for(sql);
-    match exec_prepared_raw(self.db, guard.stmt, params) {
-        ok(n) => {
-            self.store_stmt_for(sql, &mut guard);
-            return ok(n);
-        },
-        err(e) => {
-            if (e.code == SQLITE_SCHEMA_ERR) {
-                self.clear_stmt_cache();
-                guard = try prepare_stmt(self.db, sql);
-                let n = try exec_prepared_raw(self.db, guard.stmt, params);
-                self.store_stmt_for(sql, &mut guard);
+    {
+        var st = try self.prepare(sql);
+        match st.exec(params) {
+            ok(n) => {
                 return ok(n);
-            }
-            return err(move e);
-        },
+            },
+            err(e) => {
+                if (e.code != SQLITE_SCHEMA_ERR) {
+                    return err(move e);
+                }
+            },
+        }
     }
+    self.clear_stmt_cache();
+    var st = try self.prepare(sql);
+    return st.exec(params);
 }
 
 /// Executes a parameterized SQLite query and materializes all returned rows.
 /// @fails SqlError when prepare, bind, execution, or UTF-8 decoding fails.
 pub fn SqliteConn.query_rows(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError {
-    if (is_cache_invalidating_sql(sql)) {
-        self.clear_stmt_cache();
-        var guard = try prepare_stmt(self.db, sql);
-        return query_rows_prepared_raw(self.db, guard.stmt, &mut guard.meta, params);
-    }
-    var guard = try self.take_stmt_for(sql);
-    match query_rows_prepared_raw(self.db, guard.stmt, &mut guard.meta, params) {
-        ok(rows) => {
-            self.store_stmt_for(sql, &mut guard);
-            return ok(move rows);
-        },
-        err(e) => {
-            if (e.code == SQLITE_SCHEMA_ERR) {
-                self.clear_stmt_cache();
-                guard = try prepare_stmt(self.db, sql);
-                let rows = try query_rows_prepared_raw(self.db, guard.stmt, &mut guard.meta, params);
-                self.store_stmt_for(sql, &mut guard);
+    {
+        var st = try self.prepare(sql);
+        match st.query_rows(params) {
+            ok(rows) => {
                 return ok(move rows);
-            }
-            return err(move e);
-        },
+            },
+            err(e) => {
+                if (e.code != SQLITE_SCHEMA_ERR) {
+                    return err(move e);
+                }
+            },
+        }
     }
+    self.clear_stmt_cache();
+    var st = try self.prepare(sql);
+    return st.query_rows(params);
 }
 
-/// Reusable prepared SQLite statement borrowing its `SqliteConn` (`sqlite3_finalize` on drop).
+/// Reusable prepared SQLite statement borrowing its `SqliteConn`. Drawn from and returned to the
+/// connection's statement cache (`prepare_cached` semantics); uncacheable SQL is finalized on drop.
 pub ref struct SqliteStmt {
     conn: &mut SqliteConn;
     stmt: sys::sqlite3_stmt*?;
     meta: StmtMeta;
+    /// Cache slot this statement checks back into, or `NO_SLOT`.
+    slot: usize;
 }
 
 drop fn SqliteStmt(self: &mut SqliteStmt) {
     if (self.stmt != null) {
-        unsafe {
-            discard sys::sqlite3_finalize(self.stmt);
-        }
+        let meta = memory::replace(&mut self.meta, StmtMeta.new());
+        (*self.conn).release_stmt(self.slot, self.stmt, move meta);
         self.stmt = null;
     }
 }
@@ -702,10 +775,23 @@ drop fn SqliteRows(self: &mut SqliteRows) {
 /// Compiles `sql` into a reusable `SqliteStmt` borrowing `self`.
 /// @fails SqlError when SQL compilation fails.
 pub fn SqliteConn.prepare(self: &mut Self, sql: StringView): SqliteStmt fails SqlError from self {
+    let h = sql_hash(sql.bytes());
+    let hit = self.find_idle(sql, h);
+    if (hit != NO_SLOT) {
+        let t = self.next_tick();
+        let e = &mut self.stmt_cache[hit];
+        let raw = e.stmt;
+        e.stmt = null;
+        e.in_use = true;
+        e.tick = t;
+        let meta = memory::replace(&mut e.meta, StmtMeta.new());
+        return ok(SqliteStmt { conn: move self, stmt: raw, meta: move meta, slot: hit });
+    }
     var guard = try prepare_stmt(self.db, sql);
     let raw = guard.stmt;
     guard.stmt = null;
-    return ok(SqliteStmt { conn: move self, stmt: raw, meta: StmtMeta.new() });
+    let slot = self.reserve_slot(sql, h);
+    return ok(SqliteStmt { conn: move self, stmt: raw, meta: StmtMeta.new(), slot: slot });
 }
 
 /// Executes this prepared SQLite statement with `params` and returns affected row count.
@@ -723,10 +809,7 @@ pub fn SqliteStmt.query_rows(self: &mut Self, params: Slice<SqlParam>): ArrayLis
 /// Binds `params` and opens a streaming row cursor borrowing `self`.
 /// @fails SqlError if binding fails.
 pub fn SqliteStmt.cursor(self: &mut Self, params: Slice<SqlParam>): SqliteRows fails SqlError from self {
-    unsafe {
-        discard sys::sqlite3_reset(self.stmt);
-        discard sys::sqlite3_clear_bindings(self.stmt);
-    }
+    ready_for_bind(self.stmt);
     let db = (*self.conn).db;
     try bind_params(db, self.stmt, params);
     return ok(SqliteRows { db: db, stmt: self.stmt, done: false, header_ready: false, meta: &mut self.meta });

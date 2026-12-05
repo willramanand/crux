@@ -50721,6 +50721,99 @@ fn main(): i32 {
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
 
+    def test_std_sql_stmt_cache_slots(self):
+        # sql-perf S3: fixed statement-cache slots (hash + LRU) shared by one-shot calls and
+        # Connection.prepare. Eviction past 32 distinct SQL texts, statements returned to the
+        # cache mid-result, failed executions and DDL through prepare all stay correct.
+        EXE = ".exe" if os.name == "nt" else ""
+        code = (
+            "module t::sql_slots;\n"
+            "import std::sql;\n"
+            "import std::string::String;\n"
+            "\n"
+            "fn padded(k: i64): String {\n"
+            "    var q = String.from(\"SELECT ?\");\n"
+            "    var i: i64 = 0;\n"
+            "    while (i < k) {\n"
+            "        q.push(' ');\n"
+            "        i += 1;\n"
+            "    }\n"
+            "    return move q;\n"
+            "}\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var db = try sql::Connection.open_sqlite_memory();\n"
+            "\n"
+            "    // 1. 40 distinct texts (cache holds 32): every call answers its own query, twice.\n"
+            "    var round: i32 = 0;\n"
+            "    while (round < 2) {\n"
+            "        var k: i64 = 0;\n"
+            "        while (k < 40) {\n"
+            "            let q = padded(k);\n"
+            "            let p: sql::SqlParam[1] = [sql::SqlParam.of_i64(k * 3 + 1)];\n"
+            "            if ((try db.scalar<i64>(q.view(), &p)) != k * 3 + 1) { return ok(1); }\n"
+            "            k += 1;\n"
+            "        }\n"
+            "        round += 1;\n"
+            "    }\n"
+            "\n"
+            "    // 2. A prepared statement handed back mid-result: the next user of that SQL starts over.\n"
+            "    discard try db.exec(\"CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER NOT NULL)\", &empty);\n"
+            "    discard try db.exec(\"INSERT INTO t (id, v) VALUES (1, 10), (2, 20), (3, 30)\", &empty);\n"
+            "    {\n"
+            "        var st = try db.prepare(\"SELECT v FROM t ORDER BY id\");\n"
+            "        var cur = try st.cursor(&empty);\n"
+            "        discard try cur.next();\n"
+            "    }\n"
+            "    let all = try db.query_rows(\"SELECT v FROM t ORDER BY id\", &empty);\n"
+            "    if (all.len() != 3) { return ok(2); }\n"
+            "    {\n"
+            "        var st = try db.prepare(\"SELECT v FROM t ORDER BY id\");\n"
+            "        let again = try st.query_rows(&empty);\n"
+            "        if (again.len() != 3) { return ok(3); }\n"
+            "    }\n"
+            "\n"
+            "    // 3. A failing execution keeps the statement usable.\n"
+            "    let dup: sql::SqlParam[2] = [sql::SqlParam.of_i64(1), sql::SqlParam.of_i64(99)];\n"
+            "    let fresh: sql::SqlParam[2] = [sql::SqlParam.of_i64(4), sql::SqlParam.of_i64(40)];\n"
+            "    match db.exec(\"INSERT INTO t (id, v) VALUES (?, ?)\", &dup) {\n"
+            "        ok(_) => { return ok(4); },\n"
+            "        err(_) => {},\n"
+            "    }\n"
+            "    if ((try db.exec(\"INSERT INTO t (id, v) VALUES (?, ?)\", &fresh)) != 1) { return ok(5); }\n"
+            "    if ((try db.scalar<i64>(\"SELECT SUM(v) FROM t\", &empty)) != 100) { return ok(6); }\n"
+            "\n"
+            "    // 4. DDL through prepare is never cached: drop + recreate with the same text works.\n"
+            "    var n: i32 = 0;\n"
+            "    while (n < 2) {\n"
+            "        {\n"
+            "            var st = try db.prepare(\"CREATE TABLE u (x INTEGER)\");\n"
+            "            discard try st.exec(&empty);\n"
+            "        }\n"
+            "        discard try db.exec(\"INSERT INTO u (x) VALUES (7)\", &empty);\n"
+            "        if ((try db.scalar<i64>(\"SELECT COUNT(*) FROM u\", &empty)) != 1) { return ok(7); }\n"
+            "        discard try db.exec(\"DROP TABLE u\", &empty);\n"
+            "        n += 1;\n"
+            "    }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_slots_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
     def test_std_sql_dialect_golden(self):
         # R3 (sql-design-review M1, m11): SQL text + binds of every std::sql::table builder for every
         # dialect, plus SQL_DBMS_NAME -> Dialect mapping, diffed against a checked-in golden file.

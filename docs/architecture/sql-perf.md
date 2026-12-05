@@ -483,3 +483,10 @@ On host: `wpr.exe` (System32), `xperf.exe` + `wpa.exe` (Windows Kits 10 WPT), `c
 |---|---|---|---|---|---|---|---|---|---|---|
 | A/A (S0) | 1.00 | 1.01 | 0.83 | 0.92 | 0.81 | 1.05 | 1.44 | 0.97 | 1.04 | 36-100% NOISY |
 | S1 | 0.74 | 1.01 | 0.67 | **0.41** | **0.48** | 0.96 | 1.24 | 0.93 | **0.50** | 36-100% NOISY |
+| S2 vs S1 | 1.00 | 0.99 | 0.94 | - | - | - | 1.01 | 0.97 | 1.04 | NOISY |
+| S2+S3 vs S1 (2 runs) | 1.04 | 1.06 | 1.43 / 0.84 | - | - | - | 1.01 / 1.02 | 0.93 | 1.10 / 0.93 | 90-100% NOISY |
+
+- S2 alone sat inside the A/A band (0.94-1.04) -> folded into the S3 commit (rework, not kept as its own
+  step). S2+S3: no regression outside noise; select_pk / mem_select_pk use one prepared stmt so expected
+  gain is small; pool_read (main target) inconclusive under load. Step A/Bs use reduced sizes (200k ops,
+  300k scan rows, `C:\repos\tmp\sqlperf\ab.sh`), prebuilt exes via `run.py --crux-exe`.
