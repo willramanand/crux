@@ -11,6 +11,8 @@
 //    500 ms read timeout: the whole body arrives (peer silence is no reason to cut after GOAWAY).
 // 6. Case 3 with a peer sending back-to-back PINGs: the connection still ends at the drain
 //    deadline (old code checked it only after an idle read, which the PINGs never let happen).
+// 7. An always-ready producer, a 2^31-1 peer window and a fast reader: shutdown still sends
+//    GOAWAY and ends the connection by the drain deadline (old code: one flush never returned).
 // Exit code = bitmask of failed cases.
 module test_h2_reset_drain;
 
@@ -187,6 +189,18 @@ fn handler(req: http::Request): http::Response {
             sent += 1;
             if (sent == 10) {
                 return http::ChunkPoll.done;
+            }
+            return http::ChunkPoll.ready;
+        });
+    }
+    if (sv_eq(path, "/firehose")) {
+        var polls: u64 = 0;
+        return http::Response.chunked(200, "application/octet-stream", new fn [move polls](buf: &mut ArrayList<u8>): http::ChunkPoll {
+            polls += 1;
+            var i: usize = 0;
+            while (i < 16384) {
+                buf.push(0x66);
+                i += 1;
             }
             return http::ChunkPoll.ready;
         });
@@ -651,6 +665,131 @@ fn check_ping_flood_hits_deadline(): bool {
     return saw_headers && ended && took < Duration.from_millis(900);
 }
 
+// Case 7: /firehose is always ready (16 KiB per poll) and the client opens a 2^31-1 window
+// (stream + connection) and reads as fast as it can. After shutdown the server must send GOAWAY
+// and end the connection within 2 x read_timeout (old code: one flush call kept writing until
+// the peer window ran out, so neither the GOAWAY nor the drain deadline ever ran).
+fn check_firehose_hits_deadline(): bool {
+    DONE.store_explicit(0, .release);
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => { return false; },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return false; },
+    };
+    let h_srv = thread::start(fn [move listener](): bool {
+        let r = serve_one_with(move listener, fast_limits());
+        DONE.store_explicit(1, .release);
+        return r;
+    });
+    var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+        ok(c) => move c,
+        err(_) => { return false; },
+    };
+    discard s.set_read_timeout(Duration.from_millis(20));
+    var wire = ArrayList<u8>.new();
+    push_str(&mut wire, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+    // SETTINGS_INITIAL_WINDOW_SIZE (0x4) = 2^31-1.
+    var st = ArrayList<u8>.new();
+    st.push(0);
+    st.push(4);
+    let win = u32_payload(2147483647);
+    st.extend_from_slice(win.as_slice());
+    h2_frame(&mut wire, 4, 0, 0, st.as_slice());
+    let conn_inc = u32_payload(2147483647 - 65535);
+    h2_frame(&mut wire, 8, 0, 0, conn_inc.as_slice());
+    get_headers(&mut wire, 1, "/firehose");
+    match io::write_all(&mut s, wire.as_slice()) {
+        ok() => {},
+        err(_) => { return false; },
+    }
+    // Streaming frame scan: only headers are inspected, payloads are skipped.
+    var rb: u8[65536] = [0; 65536];
+    var hdr: u8[9] = [0; 9];
+    var hn: usize = 0;
+    var skip: usize = 0;
+    var data: usize = 0;
+    var acked = false;
+    var saw_goaway = false;
+    var stopped = false;
+    var closed = false;
+    var t_stop = Instant.now();
+    let t0 = Instant.now();
+    while (DONE.load_explicit(.acquire) == 0 && t0.elapsed() < Duration.from_secs(6)) {
+        if (!stopped && (data >= 1048576 || t0.elapsed() >= Duration.from_secs(3))) {
+            STOP.store_explicit(1, .release);
+            stopped = true;
+            t_stop = Instant.now();
+        }
+        if (stopped && t_stop.elapsed() >= Duration.from_secs(3)) {
+            break;
+        }
+        var k: usize = 0;
+        match s.read(&mut rb[..]) {
+            ok(n) => {
+                if (n == 0) {
+                    closed = true;
+                    break;
+                }
+                k = n;
+            },
+            err(e) => {
+                let is_wait = match e.kind {
+                    .would_block => true,
+                    .timed_out => true,
+                    _ => false,
+                };
+                if (!is_wait) {
+                    closed = true;
+                    break;
+                }
+            },
+        }
+        var i: usize = 0;
+        while (i < k) {
+            if (skip > 0) {
+                var take = k - i;
+                if (take > skip) {
+                    take = skip;
+                }
+                i += take;
+                skip -= take;
+                continue;
+            }
+            hdr[hn] = rb[i];
+            hn += 1;
+            i += 1;
+            if (hn == 9) {
+                hn = 0;
+                skip = ((hdr[0] as usize) << 16) | ((hdr[1] as usize) << 8) | (hdr[2] as usize);
+                if (hdr[3] == 0) {
+                    data += skip;
+                }
+                if (hdr[3] == 7) {
+                    saw_goaway = true;
+                }
+                if (hdr[3] == 4 && (hdr[4] & 1) == 0 && !acked) {
+                    var none = ArrayList<u8>.new();
+                    var ack = ArrayList<u8>.new();
+                    h2_frame(&mut ack, 4, 1, 0, none.as_slice());
+                    discard io::write_all(&mut s, ack.as_slice());
+                    acked = true;
+                }
+            }
+        }
+    }
+    // Ended = the server closed the socket or its thread finished (the socket closes first).
+    let ended = closed || DONE.load_explicit(.acquire) == 1;
+    let took = t_stop.elapsed();
+    discard move s;
+    discard (move h_srv).join();
+    STOP.store_explicit(0, .release);
+    DONE.store_explicit(0, .release);
+    return stopped && data >= 1048576 && saw_goaway && ended && took < Duration.from_millis(1000);
+}
+
 fn main(): i32 {
     var bad: i32 = 0;
     if (!check_reset_not_dispatched()) {
@@ -670,6 +809,9 @@ fn main(): i32 {
     }
     if (!check_ping_flood_hits_deadline()) {
         bad = bad | 32;
+    }
+    if (!check_firehose_hits_deadline()) {
+        bad = bad | 64;
     }
     return bad;
 }

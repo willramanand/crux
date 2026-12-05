@@ -912,8 +912,24 @@ fn error_response_for_h2(status: u16, detail: StringView): Response {
     return Response.problem(400, "Bad Request", detail);
 }
 
-fn flush_h2_send<S: io::Write>(session: nghttp2::nghttp2_session*?, w: &mut S): bool {
-    while (true) {
+// Bytes one `flush_h2_send` call may write before it returns to the connection loop. Large
+// enough that bulk transfer pays the loop's per-iteration checks once per ~16 DATA frames, small
+// enough that shutdown (GOAWAY) and the drain deadline are seen promptly even when an
+// always-ready producer meets a huge peer flow-control window.
+const H2_FLUSH_CAP: usize = 262144;
+
+enum H2Flush {
+    failed,
+    drained,
+    capped,
+}
+
+// Writes what nghttp2 has queued, at most about `H2_FLUSH_CAP` bytes (the frame that crosses the
+// cap is written whole). `capped` = more may be pending: the caller runs its loop checks and
+// flushes again without waiting on a read.
+fn flush_h2_send<S: io::Write>(session: nghttp2::nghttp2_session*?, w: &mut S): H2Flush {
+    var sent: usize = 0;
+    while (sent < H2_FLUSH_CAP) {
         var data_ptr: (const u8*)? = null;
         var n: nghttp2::nghttp2_ssize = 0 as nghttp2::nghttp2_ssize;
         unsafe {
@@ -924,11 +940,12 @@ fn flush_h2_send<S: io::Write>(session: nghttp2::nghttp2_session*?, w: &mut S): 
         }
         let ni = n as isize;
         if (ni < 0) {
-            return false;
+            return .failed;
         }
         if (ni == 0) {
-            break;
+            return .drained;
         }
+        sent += ni as usize; // ffi: range checked for C ABI / wire boundary
         if let dp = data_ptr {
             unsafe {
                 let anchor: u8 = 0;
@@ -936,13 +953,13 @@ fn flush_h2_send<S: io::Write>(session: nghttp2::nghttp2_session*?, w: &mut S): 
                 match io::write_all(w, slice) {
                     ok() => {},
                     err(_) => { // non-fatal: caller handles fallback state directly
-                        return false;
+                        return .failed;
                     },
                 }
             }
         }
     }
-    return true;
+    return .capped;
 }
 
 fn dispatch_h2_batch_seq<F: Fn(Request): Response>(
@@ -1182,8 +1199,20 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
         }
 
         resume_deferred_bodies(session, &mut *state);
-        if (!flush_h2_send(session, stream)) {
+        var flush_failed = false;
+        var more_out = false;
+        match flush_h2_send(session, stream) {
+            .failed => { flush_failed = true; },
+            .drained => {},
+            .capped => { more_out = true; },
+        }
+        if (flush_failed) {
             break;
+        }
+        if (more_out) {
+            // Output still pending (bounded flush): run the shutdown / deadline checks above and
+            // flush again, without blocking on a read the peer may never answer during a bulk send.
+            continue;
         }
 
         // After GOAWAY nghttp2 wants neither once no stream is active: the drain is complete.
