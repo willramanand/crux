@@ -1,7 +1,9 @@
-//! std::sql ODBC bench twin: odbc-api over the same ODBC driver (SQL Server) as ../crux/main.cx.
-//! Same arguments, SQL, data and `ok workload=.. ops=.. ns=.. check=..` line; see ../README.md.
+//! std::sql ODBC bench twin: odbc-api over the same ODBC driver (SQL Server, PostgreSQL or MySQL)
+//! as ../crux/main.cx. Same arguments, SQL, data and `ok workload=.. ops=.. ns=.. check=..` line;
+//! see ../README.md.
 //!
-//! Usage: sql_odbc_bench <workload> <n> <setup_rows> <threads>  ($SQL_BENCH_CONN = ODBC string)
+//! Usage: sql_odbc_bench <workload> <n> <setup_rows> <threads>  ($SQL_BENCH_CONN = ODBC string,
+//! $SQL_BENCH_DIALECT = mssql (default) | postgres | mysql)
 //! Row values are read row-wise with SQLGetData (`CursorRow::get_data` / `get_text` /
 //! `get_binary`), the same mechanism the Crux twin uses.
 
@@ -10,8 +12,44 @@ use odbc_api::{
 };
 use std::time::Instant;
 
-const SETUP_HEAD: &str = "INSERT INTO crux_odbc_bench (id, i, s, r, b) SELECT n, n * 7, CONCAT(N'sqlbench-text-payload-', RIGHT(CONCAT('0', n % 16), 2)), n * 0.5, CAST(REPLICATE(CHAR(65 + n % 16), 32) AS VARBINARY(32)) FROM (SELECT TOP (";
-const SETUP_TAIL: &str = ") ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_objects a CROSS JOIN sys.all_objects b) x";
+/// Per-server (drop, create, setup head, setup tail) SQL, identical to the Crux twin's.
+struct Ddl {
+    drop: &'static str,
+    create: &'static str,
+    pre: Option<&'static str>,
+    head: &'static str,
+    tail: &'static str,
+}
+
+const MSSQL: Ddl = Ddl {
+    drop: "IF OBJECT_ID(N'crux_odbc_bench', N'U') IS NOT NULL DROP TABLE crux_odbc_bench",
+    create: "CREATE TABLE crux_odbc_bench (id BIGINT NOT NULL PRIMARY KEY, i BIGINT NOT NULL, s NVARCHAR(64) NOT NULL, r FLOAT NOT NULL, b VARBINARY(32) NOT NULL)",
+    pre: None,
+    head: "INSERT INTO crux_odbc_bench (id, i, s, r, b) SELECT n, n * 7, CONCAT(N'sqlbench-text-payload-', RIGHT(CONCAT('0', n % 16), 2)), n * 0.5, CAST(REPLICATE(CHAR(65 + n % 16), 32) AS VARBINARY(32)) FROM (SELECT TOP (",
+    tail: ") ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_objects a CROSS JOIN sys.all_objects b) x",
+};
+const PG: Ddl = Ddl {
+    drop: "DROP TABLE IF EXISTS crux_odbc_bench",
+    create: "CREATE TABLE crux_odbc_bench (id BIGINT NOT NULL PRIMARY KEY, i BIGINT NOT NULL, s VARCHAR(64) NOT NULL, r DOUBLE PRECISION NOT NULL, b BYTEA NOT NULL)",
+    pre: None,
+    head: "INSERT INTO crux_odbc_bench (id, i, s, r, b) SELECT n, n * 7, 'sqlbench-text-payload-' || LPAD((n % 16)::text, 2, '0'), n * 0.5, decode(repeat(chr(65 + (n % 16)::int), 32), 'escape') FROM generate_series(1, ",
+    tail: ") AS g(n)",
+};
+const MYSQL: Ddl = Ddl {
+    drop: "DROP TABLE IF EXISTS crux_odbc_bench",
+    create: "CREATE TABLE crux_odbc_bench (id BIGINT NOT NULL PRIMARY KEY, i BIGINT NOT NULL, s VARCHAR(64) NOT NULL, r DOUBLE NOT NULL, b VARBINARY(32) NOT NULL)",
+    pre: Some("SET SESSION cte_max_recursion_depth = 100000000"),
+    head: "INSERT INTO crux_odbc_bench (id, i, s, r, b) WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ",
+    tail: ") SELECT n, n * 7, CONCAT('sqlbench-text-payload-', LPAD(n % 16, 2, '0')), n * 0.5, CAST(REPEAT(CHAR(65 + n % 16), 32) AS BINARY(32)) FROM seq",
+};
+
+fn ddl() -> &'static Ddl {
+    match std::env::var("SQL_BENCH_DIALECT").as_deref() {
+        Ok("postgres") => &PG,
+        Ok("mysql") => &MYSQL,
+        _ => &MSSQL,
+    }
+}
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -40,25 +78,21 @@ fn report(w: &str, ops: u64, ns: u128, check: u64) {
 }
 
 fn reset_table(conn: &odbc_api::Connection<'_>, rows: u64) -> Res<()> {
-    conn.execute(
-        "IF OBJECT_ID(N'crux_odbc_bench', N'U') IS NOT NULL DROP TABLE crux_odbc_bench",
-        (),
-        None,
-    )?;
-    conn.execute(
-        "CREATE TABLE crux_odbc_bench (id BIGINT NOT NULL PRIMARY KEY, i BIGINT NOT NULL, s NVARCHAR(64) NOT NULL, r FLOAT NOT NULL, b VARBINARY(32) NOT NULL)",
-        (),
-        None,
-    )?;
+    let d = ddl();
+    conn.execute(d.drop, (), None)?;
+    conn.execute(d.create, (), None)?;
     if rows > 0 {
-        conn.execute(&format!("{SETUP_HEAD}{rows}{SETUP_TAIL}"), (), None)?;
+        if let Some(pre) = d.pre {
+            conn.execute(pre, (), None)?;
+        }
+        conn.execute(&format!("{}{rows}{}", d.head, d.tail), (), None)?;
     }
     Ok(())
 }
 
 fn count(conn: &odbc_api::Connection<'_>) -> Res<u64> {
     let mut v: i64 = 0;
-    if let Some(mut cur) = conn.execute("SELECT CAST(COUNT(*) AS BIGINT) FROM crux_odbc_bench", (), None)? {
+    if let Some(mut cur) = conn.execute("SELECT COUNT(*) FROM crux_odbc_bench", (), None)? {
         if let Some(mut row) = cur.next_row()? {
             row.get_data(1, &mut v)?;
         }

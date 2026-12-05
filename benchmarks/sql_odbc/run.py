@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Paired SQL Server benchmark: Crux std::sql (ODBC) vs Rust odbc-api (ODBC) vs Go go-mssqldb.
+"""Paired ODBC benchmark: Crux std::sql (ODBC) vs Rust odbc-api (ODBC) vs Go go-mssqldb.
 
-Builds the three twins (crux/, rust/, go/), records clean + incremental build time and binary
-size, then runs every workload in a fresh process against the same SQL Server, interleaving the
-implementations and rotating their order each round. Writes results/<date>-<host>.json + a
-markdown table next to it. Needs the docker SQL Server from `python scripts/sql_servers.py up
-mssql` and an installed SQL Server ODBC driver; skips (exit 0) when either is missing. Never part
-of the default test suite. See README.md.
+Builds the twins (crux/, rust/, go/), records clean + incremental build time and binary size,
+then runs every workload in a fresh process against the same server, interleaving the
+implementations and rotating their order each round. `--server` picks SQL Server (default),
+PostgreSQL or MySQL; the Go twin is go-mssqldb, so it runs against SQL Server only. Writes
+results/<date>-<host>[-<server>].json + a markdown table next to it. Needs the docker server from
+`python scripts/sql_servers.py up` and its installed ODBC driver; skips (exit 0) when either is
+missing. Never part of the default test suite. See README.md.
 """
 
 from __future__ import annotations
@@ -59,9 +60,15 @@ UNSUPPORTED = {
     ("rust", "insert_batch"): "no Tx.insert_many twin",
     ("go", "insert_batch"): "no Tx.insert_many twin",
 }
+SERVERS = {
+    "mssql": "SQL Server 2022",
+    "postgres": "PostgreSQL 17",
+    "mysql": "MySQL 8.4",
+}
 GO_URL = f"sqlserver://sa:Crux_test_pw_1@127.0.0.1:{sql_backends.PORTS['mssql']}?database=tempdb&encrypt=disable"
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+ap.add_argument("--server", default="mssql", choices=tuple(SERVERS))
 ap.add_argument("--impls", default=",".join(IMPLS))
 ap.add_argument("--workloads", default=",".join(WORKLOADS))
 ap.add_argument("--repeats", type=int, default=5)
@@ -168,7 +175,7 @@ def workload_args(w: str, a) -> tuple[int, int]:
 
 def markdown(res: dict) -> str:
     impls = list(res["impls"])
-    out = [f"# SQL Server (ODBC) bench {res['date']} ({res['host']})", ""]
+    out = [f"# {SERVERS[res['server_key']]} (ODBC) bench {res['date']} ({res['host']})", ""]
     out.append(
         f"Server: {res['server']}. ODBC driver: {res['odbc_driver']}. Threads (pool_read): "
         f"{res['config']['threads']}. Repeats: {res['config']['repeats']} (median ns/op, [spread %], "
@@ -230,7 +237,8 @@ def markdown(res: dict) -> str:
             f"{m['binary_bytes'] / 1048576:.2f} MiB |"
         )
     out.append("")
-    out.append("PostgreSQL (pgx) twin: skip: Crux std::sql has no native PostgreSQL driver to compare against.")
+    out.append("Native-driver twins (pgx, go-sql-driver/mysql): skip: Crux std::sql reaches these servers through "
+               "ODBC only, so the like-for-like twin is odbc-api over the same driver.")
     loads = res.get("cpu_load_pct_per_round")
     if loads:
         out.append("")
@@ -246,16 +254,18 @@ def main() -> int:
     if a.smoke:
         a.repeats = 1
         a.bulk_rows, a.select_ops, a.select_rows, a.scan_rows, a.pool_ops = 500, 500, 1_000, 2_000, 1_000
-    if not sql_backends.port_open(sql_backends.PORTS["mssql"]):
-        print("skip: SQL Server not reachable (python scripts/sql_servers.py up mssql)", file=sys.stderr)
+    server = a.server
+    if not sql_backends.port_open(sql_backends.PORTS[server]):
+        print(f"skip: {SERVERS[server]} not reachable (python scripts/sql_servers.py up {server})", file=sys.stderr)
         return 0
-    cs, why = sql_backends.conn_str("mssql")
+    cs, why = sql_backends.conn_str(server)
     if cs is None:
         print(f"skip: {why}", file=sys.stderr)
         return 0
-    cs += "ConnectRetryCount=0;"
+    if server == "mssql":
+        cs += "ConnectRetryCount=0;"
     driver = cs.split("Driver={", 1)[1].split("}", 1)[0] if "Driver={" in cs else "?"
-    env = dict(os.environ, SQL_BENCH_CONN=cs, SQL_BENCH_URL=GO_URL)
+    env = dict(os.environ, SQL_BENCH_CONN=cs, SQL_BENCH_URL=GO_URL, SQL_BENCH_DIALECT=server)
 
     impls = [i for i in a.impls.split(",") if i in IMPLS]
     workloads = [w for w in a.workloads.split(",") if w in WORKLOADS]
@@ -281,7 +291,10 @@ def main() -> int:
         for i in impls:
             print(f"build {i} ...", file=sys.stderr)
             try:
-                m = builders[i]()
+                if i == "go" and server != "mssql":
+                    m = {"skip": "the Go twin is go-mssqldb (SQL Server only)"}
+                else:
+                    m = builders[i]()
             except subprocess.TimeoutExpired:
                 m = {"skip": "build timed out"}
             if "exe" in m:
@@ -346,7 +359,8 @@ def main() -> int:
             "host": a.host,
             "platform": platform.platform(),
             "cpu_count": os.cpu_count(),
-            "server": "SQL Server 2022 (docker, scripts/sql_servers.py)",
+            "server": f"{SERVERS[server]} (docker, scripts/sql_servers.py)",
+            "server_key": server,
             "odbc_driver": driver,
             "cpu_load_pct_at_start": load,
             "cpu_load_pct_at_end": sqlb.windows_cpu_load(),
@@ -376,7 +390,8 @@ def main() -> int:
         print(md)
         out = a.out
         if out is None and not a.smoke:
-            out = BENCH_DIR / "results" / f"{date}-{a.host}.json"
+            suffix = "" if server == "mssql" else f"-{server}"
+            out = BENCH_DIR / "results" / f"{date}-{a.host}{suffix}.json"
         if out is not None:
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")

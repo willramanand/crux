@@ -1,10 +1,12 @@
-// std::sql ODBC bench twin (SQL Server). Driven by ../run.py; the Rust (../rust, odbc-api over the
-// same ODBC driver) and Go (../go, go-mssqldb native TDS) twins take the same arguments, run the
-// same SQL on the same server and print the same `ok workload=.. ops=.. ns=.. check=..` line.
+// std::sql ODBC bench twin (SQL Server, PostgreSQL, MySQL). Driven by ../run.py; the Rust (../rust,
+// odbc-api over the same ODBC driver) and Go (../go, go-mssqldb native TDS, SQL Server only) twins
+// take the same arguments, run the same SQL on the same server and print the same
+// `ok workload=.. ops=.. ns=.. check=..` line.
 //
 // Usage: sql_odbc_bench <workload> <n> <setup_rows> <threads>   (ODBC connection string in
-//        $SQL_BENCH_CONN)
-// Table crux_odbc_bench(id BIGINT PK, i BIGINT, s NVARCHAR(64), r FLOAT, b VARBINARY(32)); row k
+//        $SQL_BENCH_CONN; $SQL_BENCH_DIALECT = mssql (default) | postgres | mysql)
+// Table crux_odbc_bench(id BIGINT PK, i BIGINT, s NVARCHAR(64), r FLOAT, b VARBINARY(32)) (each
+// server's equivalent types); row k
 // (1-based): i = k * 7, s = "sqlbench-text-payload-" + two-digit (k % 16), r = k * 0.5, b = 32 bytes.
 module sql_odbc_bench;
 
@@ -22,9 +24,21 @@ import std::time::Instant;
 
 const TEXT_COUNT: usize = 16;
 
-/// Server-side generation of setup rows 1..=N (same SQL in every twin): SETUP_HEAD + N + SETUP_TAIL.
-const SETUP_HEAD: StringView = "INSERT INTO crux_odbc_bench (id, i, s, r, b) SELECT n, n * 7, CONCAT(N'sqlbench-text-payload-', RIGHT(CONCAT('0', n % 16), 2)), n * 0.5, CAST(REPLICATE(CHAR(65 + n % 16), 32) AS VARBINARY(32)) FROM (SELECT TOP (";
-const SETUP_TAIL: StringView = ") ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_objects a CROSS JOIN sys.all_objects b) x";
+// Per-server DDL and server-side generation of setup rows 1..=N (same SQL in every twin):
+// SETUP_HEAD + N + SETUP_TAIL.
+const MSSQL_DROP: StringView = "IF OBJECT_ID(N'crux_odbc_bench', N'U') IS NOT NULL DROP TABLE crux_odbc_bench";
+const MSSQL_CREATE: StringView = "CREATE TABLE crux_odbc_bench (id BIGINT NOT NULL PRIMARY KEY, i BIGINT NOT NULL, s NVARCHAR(64) NOT NULL, r FLOAT NOT NULL, b VARBINARY(32) NOT NULL)";
+const MSSQL_SETUP_HEAD: StringView = "INSERT INTO crux_odbc_bench (id, i, s, r, b) SELECT n, n * 7, CONCAT(N'sqlbench-text-payload-', RIGHT(CONCAT('0', n % 16), 2)), n * 0.5, CAST(REPLICATE(CHAR(65 + n % 16), 32) AS VARBINARY(32)) FROM (SELECT TOP (";
+const MSSQL_SETUP_TAIL: StringView = ") ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_objects a CROSS JOIN sys.all_objects b) x";
+const PG_DROP: StringView = "DROP TABLE IF EXISTS crux_odbc_bench";
+const PG_CREATE: StringView = "CREATE TABLE crux_odbc_bench (id BIGINT NOT NULL PRIMARY KEY, i BIGINT NOT NULL, s VARCHAR(64) NOT NULL, r DOUBLE PRECISION NOT NULL, b BYTEA NOT NULL)";
+const PG_SETUP_HEAD: StringView = "INSERT INTO crux_odbc_bench (id, i, s, r, b) SELECT n, n * 7, 'sqlbench-text-payload-' || LPAD((n % 16)::text, 2, '0'), n * 0.5, decode(repeat(chr(65 + (n % 16)::int), 32), 'escape') FROM generate_series(1, ";
+const PG_SETUP_TAIL: StringView = ") AS g(n)";
+const MYSQL_DROP: StringView = "DROP TABLE IF EXISTS crux_odbc_bench";
+const MYSQL_CREATE: StringView = "CREATE TABLE crux_odbc_bench (id BIGINT NOT NULL PRIMARY KEY, i BIGINT NOT NULL, s VARCHAR(64) NOT NULL, r DOUBLE NOT NULL, b VARBINARY(32) NOT NULL)";
+const MYSQL_SETUP_PRE: StringView = "SET SESSION cte_max_recursion_depth = 100000000";
+const MYSQL_SETUP_HEAD: StringView = "INSERT INTO crux_odbc_bench (id, i, s, r, b) WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ";
+const MYSQL_SETUP_TAIL: StringView = ") SELECT n, n * 7, CONCAT('sqlbench-text-payload-', LPAD(n % 16, 2, '0')), n * 0.5, CAST(REPEAT(CHAR(65 + n % 16), 32) AS BINARY(32)) FROM seq";
 
 struct Rec {
     pub id: i64;
@@ -126,25 +140,47 @@ fn report(workload: StringView, ops: u64, ns: u64, check: u64) {
     discard out.flush();
 }
 
+/// `$SQL_BENCH_DIALECT`: `postgres` / `mysql`, anything else SQL Server.
+fn dialect(): sql::Dialect {
+    var d = sql::Dialect.mssql;
+    match env::var_os("SQL_BENCH_DIALECT") {
+        ok(v) => {
+            if let s = &v {
+                let b = s.as_bytes();
+                if (slice::eq<u8>(b, "postgres".bytes())) {
+                    d = .postgres;
+                } else if (slice::eq<u8>(b, "mysql".bytes())) {
+                    d = .mysql;
+                }
+            }
+        },
+        err(_) => {},
+    }
+    return d;
+}
+
 fn connect(cs: StringView): sql::Connection fails sql::SqlError {
-    return sql::Connection.connect_odbc(cs, .mssql);
+    return sql::Connection.connect_odbc(cs, dialect());
 }
 
 /// Fresh empty table, then `rows` setup rows generated on the server (untimed).
 fn reset_table(db: &mut sql::Connection, rows: u64) fails sql::SqlError {
     let empty: sql::SqlParam[0] = [];
-    discard try db.exec(
-        "IF OBJECT_ID(N'crux_odbc_bench', N'U') IS NOT NULL DROP TABLE crux_odbc_bench",
-        &empty
-    );
-    discard try db.exec(
-        "CREATE TABLE crux_odbc_bench (id BIGINT NOT NULL PRIMARY KEY, i BIGINT NOT NULL, s NVARCHAR(64) NOT NULL, r FLOAT NOT NULL, b VARBINARY(32) NOT NULL)",
-        &empty,
-    );
+    let d = dialect();
+    let (drop_sql, create_sql, head, tail) = match d {
+        .postgres => (PG_DROP, PG_CREATE, PG_SETUP_HEAD, PG_SETUP_TAIL),
+        .mysql => (MYSQL_DROP, MYSQL_CREATE, MYSQL_SETUP_HEAD, MYSQL_SETUP_TAIL),
+        _ => (MSSQL_DROP, MSSQL_CREATE, MSSQL_SETUP_HEAD, MSSQL_SETUP_TAIL),
+    };
+    discard try db.exec(drop_sql, &empty);
+    discard try db.exec(create_sql, &empty);
     if (rows > 0) {
-        var sql = String.from(SETUP_HEAD);
+        if (d == .mysql) {
+            discard try db.exec(MYSQL_SETUP_PRE, &empty);
+        }
+        var sql = String.from(head);
         sql.push_str(u64_text(rows).view());
-        sql.push_str(SETUP_TAIL);
+        sql.push_str(tail);
         discard try db.exec(sql.view(), &empty);
     }
     return ok();
@@ -329,7 +365,7 @@ fn w_pool_read(cs: StringView, n: u64, rows: u64, threads: u64) fails sql::SqlEr
     }
     var cfg = sql::PoolConfig.default();
     cfg.max_size = threads as usize;
-    let pool = try sql::Pool.odbc(cs, .mssql, cfg);
+    let pool = try sql::Pool.odbc(cs, dialect(), cfg);
     // Warm: open every pooled connection before the clock starts (as the twins do).
     {
         var held = ArrayList<sql::PooledConn>.new();

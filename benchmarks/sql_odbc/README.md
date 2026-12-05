@@ -1,34 +1,38 @@
-# SQL Server bench: Crux `std::sql` (ODBC) vs Rust odbc-api vs Go go-mssqldb
+# ODBC bench: Crux `std::sql` (ODBC) vs Rust odbc-api vs Go go-mssqldb
 
-Paired benchmark of the Crux `std::sql` ODBC backend against a real SQL Server 2022 (the docker
-container from `scripts/sql_servers.py`, `tempdb`):
+Paired benchmark of the Crux `std::sql` ODBC backend against real servers (the docker containers
+from `scripts/sql_servers.py`): SQL Server 2022 (`tempdb`, default), PostgreSQL 17 and MySQL 8.4
+(`--server postgres|mysql`):
 
 | impl | dir | client stack |
 |---|---|---|
-| Crux | `crux/main.cx` | `std::sql` (`Connection`, `Statement`, `Rows.next_ref`, `Tx.insert_many`, `Pool.odbc`) over ODBC Driver 17/18 |
+| Crux | `crux/main.cx` | `std::sql` (`Connection`, `Statement`, `Rows.next_ref`, `Tx.insert_many`, `Pool.odbc`) over the server's ODBC driver |
 | Rust | `rust/` | `odbc-api` 30.1.0 (pinned, `Cargo.lock`) over the same ODBC driver |
-| Go | `go/` | `database/sql` + `github.com/microsoft/go-mssqldb` (native TDS, `CGO_ENABLED=0`) |
+| Go | `go/` | `database/sql` + `github.com/microsoft/go-mssqldb` (native TDS, `CGO_ENABLED=0`); SQL Server only |
 
-PostgreSQL (`pgx`) is not part of the bench: Crux has no native PostgreSQL driver, and the ODBC
-PostgreSQL path needs psqlODBC, which the bench host lacks. Recorded as a skip in every result.
+Native-driver twins for PostgreSQL / MySQL (`pgx`, `go-sql-driver/mysql`) are not part of the
+bench: Crux reaches those servers through ODBC only, so the like-for-like twin is odbc-api over the
+same driver. Recorded as a skip in every result.
 
 ## Usage
 
 ```
-python scripts/sql_servers.py up mssql              # docker SQL Server on 127.0.0.1:51433
-python benchmarks/sql_odbc/run.py                   # 5 interleaved repeats -> results/<date>-<host>.json + .md
+python scripts/sql_servers.py up                    # docker servers (SQL Server 51433, PG 55432, MySQL 53306)
+python benchmarks/sql_odbc/run.py                   # SQL Server, 5 interleaved repeats -> results/<date>-<host>.json + .md
+python benchmarks/sql_odbc/run.py --server postgres # -> results/<date>-<host>-postgres.json + .md (mysql likewise)
 python benchmarks/sql_odbc/run.py --smoke           # tiny sizes, 1 repeat, no files written
 python benchmarks/sql_odbc/run.py --workloads pool_read --threads 8 --repeats 9
 python scripts/sql_servers.py down
 ```
 
-No server or no SQL Server ODBC driver -> prints a skip and exits 0. Never part of the default test
+No server or no ODBC driver for it -> prints a skip and exits 0. Never part of the default test
 suite. cruxc lookup as in `benchmarks/sql`. A missing `cargo` / `go` or failed build is a recorded
 skip. Crates / modules are fetched before the timed clean build.
 
 ## Workloads
 
-Table `crux_odbc_bench(id BIGINT PK, i BIGINT, s NVARCHAR(64), r FLOAT, b VARBINARY(32))`; row k:
+Table `crux_odbc_bench(id BIGINT PK, i BIGINT, s NVARCHAR(64), r FLOAT, b VARBINARY(32))` (PG:
+`VARCHAR` / `DOUBLE PRECISION` / `BYTEA`; MySQL: `VARCHAR` / `DOUBLE` / `VARBINARY`); row k:
 `i = 7k`, `s` = one of 16 24-char strings, `r = k / 2`, `b` = 32 bytes. Each run is a fresh process;
 it drops + recreates the table and generates setup rows on the server (untimed, same SQL in all
 three twins).
@@ -59,12 +63,21 @@ Every workload prints `check=`; `run.py` flags checksum mismatches across implem
 
 ## Results
 
-`results/<date>-<host>.md` (+ JSON with every sample). `2026-12-05-windows` ran on a shared host
-(other builds pushed CPU to 100% in some rounds), so every cell is NOISY; read the paired per-round
-ratios (Rust / Crux, Go / Crux medians, 9 rounds): `insert_bulk` 0.89 / 0.89, `select_pk`
-1.00 / 0.99, `scan` 0.76 / 1.25, `pool_read` 0.86 / 1.10. Round-trip bound work is at parity;
-Crux row-wise scan decode trails odbc-api by ~25% (next perf target: per-column `SQLGetData`
-overhead / column-wise fetch). Rerun on a quiet host before quoting absolute numbers.
+`results/<date>-<host>[-<server>].md` (+ JSON with every sample). The `2026-12-05-windows*` runs
+(5 rounds each; SQL Server via ODBC Driver 18, psqlODBC, Connector/ODBC 9.5) ran on a shared
+host (CPU 40-100% in most rounds), so most cells are NOISY; read the paired per-round ratios
+(impl / Crux medians, > 1 = Crux faster):
+
+| workload | SQL Server: Rust / Go | PostgreSQL: Rust | MySQL: Rust |
+|---|---|---|---|
+| insert_bulk | 0.90 / 1.11 | 1.05 | 1.04 |
+| select_pk | 0.83 / 0.65 | 0.88 | 1.01 |
+| scan | 1.12 / 0.97 | 0.86 | 0.82 |
+| pool_read | 1.19 / 1.37 | 1.15 | 0.93 |
+
+Round-trip bound work is at parity within the noise on all three servers. Crux row-wise scan
+decode trails odbc-api by ~15-20% on PostgreSQL / MySQL (next perf target: per-column
+`SQLGetData` overhead / column-wise fetch). Rerun on a quiet host before quoting absolute numbers.
 
 Findings:
 
