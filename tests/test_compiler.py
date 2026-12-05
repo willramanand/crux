@@ -50022,6 +50022,60 @@ fn main(): i32 {
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
             self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
 
+    _SQL_CONFORMANCE_EXES = {}
+
+    def sql_conformance(self, backend):
+        # ODBC proof (docs/architecture/odbc-proof.md): one program, tests/fixtures/sql_conformance/
+        # conformance.cx, run per backend (types, tx, error kinds, bad SQL, lock timeout, deadlock,
+        # pool soak, killed connection, cursors). Server backends need `python scripts/sql_servers.py
+        # up` + the ODBC driver; absent ones skip with the reason, so Docker is never required.
+        conn_str, reason = sql_backends.conn_str(backend)
+        if conn_str is None:
+            self.skipTest(reason)
+        env = dict(os.environ)
+        if backend == "sqlite":
+            folder = RUN / "sql_conformance_sqlite"
+            folder.mkdir(exist_ok=True)
+            conn_str = str(folder / "conf.db")
+            env["CRUX_SQL_BACKEND"] = "sqlite"
+        elif backend in ("mssql", "mssql_localdb"):
+            conn_str += ("Database=tempdb;" if backend == "mssql_localdb" else "") + "ConnectRetryCount=0;"
+            env["CRUX_SQL_BACKEND"] = "mssql"
+        else:
+            env["CRUX_SQL_BACKEND"] = backend
+        env["CRUX_SQL_CONN"] = conn_str
+        EXE = ".exe" if os.name == "nt" else ""
+        source = ROOT / "tests" / "fixtures" / "sql_conformance" / "conformance.cx"
+        for fe in ("cxx", "clynx"):
+            exe = CompilerTests._SQL_CONFORMANCE_EXES.get(fe)
+            if exe is None:
+                exe = RUN / f"sql_conformance_{fe}{EXE}"
+                r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=120)
+                self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+                CompilerTests._SQL_CONFORMANCE_EXES[fe] = exe
+            if backend == "sqlite":
+                for suffix in ("", "-wal", "-shm", "-journal"):
+                    Path(conn_str + suffix).unlink(missing_ok=True)
+            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
+                                 timeout=240 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (backend, fe, run.stdout, run.stderr[-2000:]))
+            self.assertIn("PASS cursor_and_typed", run.stdout, (backend, fe))
+
+    def test_std_sql_conformance_sqlite(self):
+        self.sql_conformance("sqlite")
+
+    def test_std_sql_conformance_mssql_localdb(self):
+        self.sql_conformance("mssql_localdb")
+
+    def test_std_sql_conformance_mssql(self):
+        self.sql_conformance("mssql")
+
+    def test_std_sql_conformance_postgres(self):
+        self.sql_conformance("postgres")
+
+    def test_std_sql_conformance_mysql(self):
+        self.sql_conformance("mysql")
+
     def test_std_sql_odbc_wide_text(self):
         # R6 (sql-design-review M2): UTF-8 <-> UTF-16 helpers behind the ODBC *W calls. Pure; no
         # driver needed.

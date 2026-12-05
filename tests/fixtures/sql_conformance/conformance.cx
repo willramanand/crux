@@ -1,0 +1,863 @@
+// std::sql backend conformance suite (docs/architecture/odbc-proof.md): one program, every backend.
+// Env: CRUX_SQL_BACKEND = sqlite | mssql | postgres | mysql, CRUX_SQL_CONN = ODBC connection string
+// (sqlite: database file path). Prints `PASS <case>` / `FAIL <case>: <why>` / `SKIP <case>: <why>`;
+// exit code = number of failed cases. Driven by tests/test_compiler.py test_std_sql_conformance_*.
+module t::sql_conformance;
+
+import std::collection::ArrayList;
+import std::env;
+import std::fmt;
+import std::io::stdio;
+import std::sql;
+import std::string::String;
+import std::string::StringView;
+import std::thread;
+import std::time;
+
+struct Ctx {
+    backend: String;
+    conn_str: String;
+    dialect: sql::Dialect;
+}
+
+fn Ctx.is_sqlite(self: &Self): bool {
+    return self.dialect == .sqlite;
+}
+
+fn connect(ctx: &Ctx): sql::Connection fails sql::SqlError {
+    if (ctx.is_sqlite()) {
+        var c = try sql::Connection.open_sqlite(ctx.conn_str.view());
+        try c.set_busy_timeout_ms(5000);
+        return ok(move c);
+    }
+    return sql::Connection.connect_odbc(ctx.conn_str.view(), ctx.dialect);
+}
+
+fn pool_of(ctx: &Ctx, max_size: usize): sql::Pool fails sql::SqlError {
+    var cfg = sql::PoolConfig.default();
+    cfg.max_size = max_size;
+    cfg.acquire_timeout = time::Duration.from_secs(30);
+    if (ctx.is_sqlite()) {
+        return sql::Pool.sqlite(ctx.conn_str.view(), cfg);
+    }
+    return sql::Pool.odbc(ctx.conn_str.view(), ctx.dialect, cfg);
+}
+
+// ---- dialect helpers ----
+
+fn ty_i64(ctx: &Ctx): StringView {
+    if (ctx.is_sqlite()) { return "INTEGER"; }
+    return "BIGINT";
+}
+
+fn ty_f64(ctx: &Ctx): StringView {
+    return match ctx.dialect {
+        .sqlite => "REAL",
+        .mssql => "FLOAT(53)",
+        .postgres => "DOUBLE PRECISION",
+        .mysql => "DOUBLE",
+    };
+}
+
+fn ty_text(ctx: &Ctx): StringView {
+    return match ctx.dialect {
+        .sqlite => "TEXT",
+        .mssql => "NVARCHAR(MAX)",
+        .postgres => "TEXT",
+        .mysql => "LONGTEXT",
+    };
+}
+
+fn ty_short_text(ctx: &Ctx): StringView {
+    if (ctx.dialect == .mssql) { return "NVARCHAR(100)"; }
+    return "VARCHAR(100)";
+}
+
+fn ty_blob(ctx: &Ctx): StringView {
+    return match ctx.dialect {
+        .sqlite => "BLOB",
+        .mssql => "VARBINARY(MAX)",
+        .postgres => "BYTEA",
+        .mysql => "LONGBLOB",
+    };
+}
+
+fn ty_bool(ctx: &Ctx): StringView {
+    return match ctx.dialect {
+        .sqlite => "INTEGER",
+        .mssql => "BIT",
+        .postgres => "BOOLEAN",
+        .mysql => "BOOLEAN",
+    };
+}
+
+fn session_id_sql(ctx: &Ctx): StringView {
+    return match ctx.dialect {
+        .sqlite => "SELECT 0",
+        .mssql => "SELECT CAST(@@SPID AS BIGINT)",
+        .postgres => "SELECT CAST(pg_backend_pid() AS BIGINT)",
+        .mysql => "SELECT CAST(CONNECTION_ID() AS SIGNED)",
+    };
+}
+
+fn with_i64(prefix: StringView, n: i64, suffix: StringView): String {
+    var storage: u8[256] = [0; 256];
+    var buf = fmt::Buffer.over(&mut storage);
+    discard buf.try_write($"{prefix}{n}{suffix}");
+    return String.from_utf8_lossy(buf.as_bytes());
+}
+
+fn kill_session(ctx: &Ctx, admin: &mut sql::Connection, id: i64) fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    if (ctx.dialect == .postgres) {
+        let q = with_i64("SELECT pg_terminate_backend(", id, ")");
+        discard try admin.query_rows(q.view(), &empty);
+        return ok();
+    }
+    let q = with_i64("KILL ", id, "");
+    discard try admin.exec(q.view(), &empty);
+    return ok();
+}
+
+fn drop_table(c: &mut sql::Connection, name: StringView) fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    var q = String.from("DROP TABLE IF EXISTS ");
+    q.push_str(name);
+    discard try c.exec(q.view(), &empty);
+    return ok();
+}
+
+fn create(c: &mut sql::Connection, name: StringView, cols: StringView) fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    try drop_table(c, name);
+    var q = String.from("CREATE TABLE ");
+    q.push_str(name);
+    q.push_str(" (");
+    q.push_str(cols);
+    q.push_str(")");
+    discard try c.exec(q.view(), &empty);
+    return ok();
+}
+
+fn p1(a: i64): sql::SqlParam[1] {
+    return [sql::SqlParam.of_i64(a)];
+}
+
+fn p2(a: i64, b: i64): sql::SqlParam[2] {
+    return [sql::SqlParam.of_i64(a), sql::SqlParam.of_i64(b)];
+}
+
+fn p3(a: i64, b: i64, c: i64): sql::SqlParam[3] {
+    return [sql::SqlParam.of_i64(a), sql::SqlParam.of_i64(b), sql::SqlParam.of_i64(c)];
+}
+
+fn pt(s: StringView): sql::SqlParam[1] {
+    return [sql::SqlParam.of_text(s)];
+}
+
+fn err_of<T>(r: Result<T, sql::SqlError>): sql::SqlError? {
+    match move r {
+        ok(_) => { return null; },
+        err(e) => { return move e; },
+    }
+}
+
+fn is_engine_error(e: &sql::SqlError): bool {
+    return e.kind == .odbc_error || e.kind == .sqlite_error;
+}
+
+fn report(failures: &mut i32, name: StringView, r: Result<i32, sql::SqlError>) {
+    match move r {
+        ok(code) => {
+            if (code == 0) {
+                discard stdio::println($"PASS {name}");
+            } else if (code < 0) {
+                discard stdio::println($"SKIP {name}: not applicable to this backend");
+            } else {
+                *failures += 1;
+                discard stdio::println($"FAIL {name}: check {code}");
+            }
+        },
+        err(e) => {
+            *failures += 1;
+            discard stdio::println($"FAIL {name}: error {e}");
+        },
+    }
+}
+
+fn fail_with(code: i32, e: &sql::SqlError): i32 {
+    discard stdio::println($"  detail ({code}): {e.description()}");
+    return code;
+}
+
+// ---- cases ----
+
+fn case_connect(ctx: &Ctx): i32 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    var c = try connect(ctx);
+    if (c.dialect() != ctx.dialect) { return ok(1); }
+    if ((try c.scalar<i64>("SELECT 1", &empty)) != 1) { return ok(2); }
+    if (!ctx.is_sqlite()) {
+        let auto_c = try sql::Connection.connect_odbc_auto(ctx.conn_str.view());
+        if (auto_c.dialect() != ctx.dialect) { return ok(3); }
+    }
+    return ok(0);
+}
+
+struct TypesRow {
+    pub id: i64;
+    pub i: i64?;
+    pub f: f64?;
+    pub s: String?;
+    pub b: sql::SqlBytes?;
+    pub flag: bool?;
+}
+
+fn i64_is(v: i64?, want: i64): bool {
+    if let x = v { return x == want; }
+    return false;
+}
+
+fn f64_is(v: f64?, want: f64): bool {
+    if let x = v { return x == want; }
+    return false;
+}
+
+fn bool_is(v: bool?, want: bool): bool {
+    if let x = v { return x == want; }
+    return false;
+}
+
+fn unicode_sample(): StringView {
+    return "h\u{e9}llo w\u{f6}rld \u{2014} \u{65e5}\u{672c}\u{8a9e} \u{1f389} \u{10348}";
+}
+
+fn case_types(ctx: &Ctx): i32 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    var c = try connect(ctx);
+    var cols = String.from("id ");
+    cols.push_str(ty_i64(ctx));
+    cols.push_str(" PRIMARY KEY, i ");
+    cols.push_str(ty_i64(ctx));
+    cols.push_str(" NULL, f ");
+    cols.push_str(ty_f64(ctx));
+    cols.push_str(" NULL, s ");
+    cols.push_str(ty_text(ctx));
+    cols.push_str(" NULL, b ");
+    cols.push_str(ty_blob(ctx));
+    cols.push_str(" NULL, flag ");
+    cols.push_str(ty_bool(ctx));
+    cols.push_str(" NULL");
+    try create(&mut c, "crux_conf_types", cols.view());
+    let ins = "INSERT INTO crux_conf_types (id, i, f, s, b, flag) VALUES (?, ?, ?, ?, ?, ?)";
+    let max_i: i64 = 9223372036854775807;
+    let min_i: i64 = -9223372036854775807 - 1;
+    var blob = ArrayList<u8>.new();
+    for (var k: usize = 0; k < 256; k += 1) { blob.push(k as u8); }
+    let row1: sql::SqlParam[6] = [
+        sql::SqlParam.of_i64(1),
+        sql::SqlParam.of_i64(max_i),
+        sql::SqlParam.of_f64(0.1),
+        sql::SqlParam.of_text(unicode_sample()),
+        sql::SqlParam.of_bytes(blob.as_slice()),
+        sql::SqlParam.of_bool(true),
+    ];
+    if ((try c.exec(ins, &row1)) != 1) { return ok(1); }
+    let row2: sql::SqlParam[6] = [
+        sql::SqlParam.of_i64(2),
+        sql::SqlParam.of_i64(min_i),
+        sql::SqlParam.of_f64(-1.0e300),
+        sql::SqlParam.of_text(""),
+        sql::SqlParam.of_bytes(blob.as_slice()[0..0]),
+        sql::SqlParam.of_bool(false),
+    ];
+    discard try c.exec(ins, &row2);
+    // typed nulls through exec_args
+    let id3: i64 = 3;
+    let nul = sql::SqlParam.null_val;
+    discard try c.exec_args(ins, &id3, &nul, &nul, &nul, &nul, &nul);
+
+    let rows = try c.query<TypesRow>("SELECT id, i, f, s, b, flag FROM crux_conf_types ORDER BY id", &empty);
+    if (rows.len() != 3) { return ok(2); }
+    if (!i64_is(rows[0].i, max_i) || !i64_is(rows[1].i, min_i) || rows[2].i != null) { return ok(3); }
+    if (!f64_is(rows[0].f, 0.1) || !f64_is(rows[1].f, -1.0e300) || rows[2].f != null) { return ok(4); }
+    if let s = &rows[0].s { if (s.view() != unicode_sample()) { return ok(5); } } else { return ok(5); }
+    if let s = &rows[1].s { if (s.view() != "") { return ok(6); } } else { return ok(6); }
+    if (rows[2].s != null) { return ok(7); }
+    if let b = &rows[0].b {
+        if (b.data.len() != 256) { return ok(8); }
+        for (var k: usize = 0; k < 256; k += 1) { if (b.data[k] != k as u8) { return ok(9); } }
+    } else { return ok(8); }
+    if let b = &rows[1].b { if (b.data.len() != 0) { return ok(10); } } else { return ok(10); }
+    if (rows[2].b != null) { return ok(11); }
+    if (!bool_is(rows[0].flag, true) || !bool_is(rows[1].flag, false) || rows[2].flag != null) { return ok(12); }
+    // Parameters round-trip through comparisons too (typed binds match the column).
+    let probe = String.from(unicode_sample());
+    if ((try c.scalar<i64>("SELECT COUNT(*) FROM crux_conf_types WHERE s = ?", &pt(probe.view()))) != 1) { return ok(13); }
+    if ((try c.scalar<i64>("SELECT id FROM crux_conf_types WHERE i = ?", &p1(min_i))) != 2) { return ok(14); }
+    // Raw rows: NULL cells are null_val.
+    let raw = try c.query_rows("SELECT i, s FROM crux_conf_types WHERE id = 3", &empty);
+    match raw[0].get_at(0) { .null_val => {}, _ => { return ok(15); } }
+    match raw[0].get_at(1) { .null_val => {}, _ => { return ok(16); } }
+    try drop_table(&mut c, "crux_conf_types");
+    return ok(0);
+}
+
+fn big_text(units_target: usize): String {
+    // "a" + CJK + emoji (surrogate pair) = 4 UTF-16 units per round: 4095-unit chunks end inside a pair.
+    var s = String.new();
+    while (s.len() < units_target) {
+        s.push_str("a\u{65e5}\u{1f600}");
+    }
+    return move s;
+}
+
+fn case_large_values(ctx: &Ctx): i32 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    var c = try connect(ctx);
+    var cols = String.from("id ");
+    cols.push_str(ty_i64(ctx));
+    cols.push_str(" PRIMARY KEY, s ");
+    cols.push_str(ty_text(ctx));
+    cols.push_str(" NULL, b ");
+    cols.push_str(ty_blob(ctx));
+    cols.push_str(" NULL");
+    try create(&mut c, "crux_conf_large", cols.view());
+    let text = big_text(40000);
+    var bytes = ArrayList<u8>.new();
+    for (var k: usize = 0; k < 300000; k += 1) { bytes.push(((k * 7 + k / 251) % 256) as u8); }
+    let id: i64 = 1;
+    let blob = sql::SqlBytes { data: move bytes };
+    discard try c.exec_args("INSERT INTO crux_conf_large (id, s, b) VALUES (?, ?, ?)", &id, &text, &blob);
+    let s = try c.scalar<String>("SELECT s FROM crux_conf_large WHERE id = 1", &empty);
+    if (s.len() != text.len()) {
+        discard stdio::println($"  text len {s.len()} != {text.len()}");
+        return ok(1);
+    }
+    if (s.view() != text.view()) { return ok(2); }
+    let b = try c.scalar<sql::SqlBytes>("SELECT b FROM crux_conf_large WHERE id = 1", &empty);
+    if (b.data.len() != blob.data.len()) {
+        discard stdio::println($"  blob len {b.data.len()} != {blob.data.len()}");
+        return ok(3);
+    }
+    if (!b.eq(&blob)) { return ok(4); }
+    // Same values through the streaming cursor.
+    var st = try c.prepare("SELECT s, b FROM crux_conf_large WHERE id = ?");
+    var rows = try st.cursor(&p1(1));
+    var seen = 0;
+    while (true) {
+        if let r = try rows.next() {
+            seen += 1;
+            match r.get_at(0) {
+                .text_val { v } => { if (v.view() != text.view()) { return ok(5); } },
+                _ => { return ok(6); },
+            }
+            match r.get_at(1) {
+                .bytes_val { v } => { if (v.len() != blob.data.len()) { return ok(7); } },
+                _ => { return ok(8); },
+            }
+        } else { break; }
+    }
+    if (seen != 1) { return ok(9); }
+    return ok(0);
+}
+
+fn count_rows(c: &mut sql::Connection, table_sql: StringView): i64 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    return c.scalar<i64>(table_sql, &empty);
+}
+
+fn case_transactions(ctx: &Ctx): i32 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    var c = try connect(ctx);
+    var cols = String.from("v ");
+    cols.push_str(ty_i64(ctx));
+    cols.push_str(" NOT NULL PRIMARY KEY");
+    try create(&mut c, "crux_conf_tx", cols.view());
+    let cnt = "SELECT COUNT(*) FROM crux_conf_tx";
+    let ins = "INSERT INTO crux_conf_tx (v) VALUES (?)";
+    // commit
+    {
+        var tx = try c.begin();
+        discard try tx.exec(ins, &p1(1));
+        try tx.commit();
+    }
+    if ((try count_rows(&mut c, cnt)) != 1) { return ok(1); }
+    // explicit rollback
+    {
+        var tx = try c.begin();
+        discard try tx.exec(ins, &p1(2));
+        try tx.rollback();
+    }
+    if ((try count_rows(&mut c, cnt)) != 1) { return ok(2); }
+    // drop = rollback
+    {
+        var tx = try c.begin();
+        discard try tx.exec(ins, &p1(3));
+    }
+    if (c.in_transaction()) { return ok(3); }
+    if ((try count_rows(&mut c, cnt)) != 1) { return ok(4); }
+    // savepoint: inner rollback keeps outer work
+    {
+        var tx = try c.begin();
+        discard try tx.exec(ins, &p1(4));
+        {
+            var sp = try tx.savepoint("sp_one");
+            discard try sp.exec(ins, &p1(5));
+            try sp.rollback();
+        }
+        {
+            var sp = try tx.savepoint("sp_two");
+            discard try sp.exec(ins, &p1(6));
+            try sp.release();
+        }
+        try tx.commit();
+    }
+    if ((try count_rows(&mut c, cnt)) != 3) { return ok(5); }
+    // A failed statement inside a tx: roll back to a savepoint, keep going, commit
+    // (Postgres aborts the whole tx on any error unless a savepoint is rolled back).
+    {
+        var tx = try c.begin();
+        discard try tx.exec(ins, &p1(7));
+        {
+            var sp = try tx.savepoint("sp_err");
+            match sp.exec(ins, &p1(1)) {
+                ok(_) => { return ok(6); },
+                err(e) => { if (!e.is_unique_violation()) { return ok(fail_with(7, &e)); } },
+            }
+            try sp.rollback();
+        }
+        discard try tx.exec(ins, &p1(8));
+        try tx.commit();
+    }
+    if ((try count_rows(&mut c, cnt)) != 5) { return ok(8); }
+    // Data written in a tx is visible to another connection only after commit.
+    var other = try connect(ctx);
+    {
+        var tx = try c.begin();
+        discard try tx.exec(ins, &p1(9));
+        try tx.commit();
+    }
+    if ((try count_rows(&mut other, "SELECT COUNT(*) FROM crux_conf_tx WHERE v = 9")) != 1) { return ok(9); }
+    // closure transaction
+    let n = try c.transaction<i64>(fn (tx: &mut sql::Tx): Result<i64, sql::SqlError> {
+        let none: sql::SqlParam[0] = [];
+        discard try tx.exec("INSERT INTO crux_conf_tx (v) VALUES (10)", &none);
+        return tx.scalar<i64>("SELECT COUNT(*) FROM crux_conf_tx", &none);
+    });
+    if (n != 7) { return ok(10); }
+    try drop_table(&mut c, "crux_conf_tx");
+    return ok(0);
+}
+
+fn case_constraint_errors(ctx: &Ctx): i32 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    var c = try connect(ctx);
+    try drop_table(&mut c, "crux_conf_child");
+    var pcols = String.from("id ");
+    pcols.push_str(ty_i64(ctx));
+    pcols.push_str(" PRIMARY KEY, k ");
+    pcols.push_str(ty_short_text(ctx));
+    pcols.push_str(" NOT NULL UNIQUE");
+    try create(&mut c, "crux_conf_parent", pcols.view());
+    var ccols = String.from("id ");
+    ccols.push_str(ty_i64(ctx));
+    ccols.push_str(" PRIMARY KEY, parent_id ");
+    ccols.push_str(ty_i64(ctx));
+    ccols.push_str(" NOT NULL, FOREIGN KEY (parent_id) REFERENCES crux_conf_parent (id)");
+    try create(&mut c, "crux_conf_child", ccols.view());
+    discard try c.exec("INSERT INTO crux_conf_parent (id, k) VALUES (1, 'a')", &empty);
+    // unique (primary key) violation
+    if let e = err_of(c.exec("INSERT INTO crux_conf_parent (id, k) VALUES (1, 'b')", &empty)) {
+        if (!is_engine_error(&e) || e.cause != .unique_violation || !e.is_unique_violation() || e.is_retryable()) { return ok(fail_with(1, &e)); }
+        if (!ctx.is_sqlite() && !e.sqlstate_is("23000") && !e.sqlstate_is("23505")) { return ok(fail_with(2, &e)); }
+    } else { return ok(3); }
+    // unique (secondary index) violation
+    if let e = err_of(c.exec("INSERT INTO crux_conf_parent (id, k) VALUES (2, 'a')", &empty)) {
+        if (e.cause != .unique_violation) { return ok(fail_with(4, &e)); }
+    } else { return ok(5); }
+    // foreign key violation (SQL Server 547 = FK or CHECK -> constraint_violation by design)
+    if let e = err_of(c.exec("INSERT INTO crux_conf_child (id, parent_id) VALUES (1, 99)", &empty)) {
+        let want: sql::SqlCause = if (ctx.dialect == .mssql) { .constraint_violation } else { .foreign_key_violation };
+        if (e.cause != want || !e.is_constraint_violation()) { return ok(fail_with(6, &e)); }
+    } else { return ok(7); }
+    // not null violation
+    if let e = err_of(c.exec("INSERT INTO crux_conf_parent (id, k) VALUES (3, NULL)", &empty)) {
+        if (e.cause != .not_null_violation) { return ok(fail_with(8, &e)); }
+    } else { return ok(9); }
+    // connection still fine after errors
+    if ((try c.scalar<i64>("SELECT COUNT(*) FROM crux_conf_parent", &empty)) != 1) { return ok(10); }
+    try drop_table(&mut c, "crux_conf_child");
+    try drop_table(&mut c, "crux_conf_parent");
+    return ok(0);
+}
+
+fn case_bad_sql_and_params(ctx: &Ctx): i32 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    var c = try connect(ctx);
+    if let e = err_of(c.exec("SELEC 1", &empty)) {
+        if (!is_engine_error(&e) || e.cause != .other || e.is_retryable() || e.is_connection_lost()) { return ok(fail_with(1, &e)); }
+    } else { return ok(2); }
+    if let e = err_of(c.query_rows("SELECT * FROM crux_conf_no_such_table", &empty)) {
+        if (!is_engine_error(&e) || e.is_retryable()) { return ok(fail_with(3, &e)); }
+    } else { return ok(4); }
+    if ((try c.scalar<i64>("SELECT 2", &empty)) != 2) { return ok(5); }
+    var cols = String.from("a ");
+    cols.push_str(ty_i64(ctx));
+    cols.push_str(" NULL, b ");
+    cols.push_str(ty_i64(ctx));
+    cols.push_str(" NULL");
+    try create(&mut c, "crux_conf_params", cols.view());
+    let ins = "INSERT INTO crux_conf_params (a, b) VALUES (?, ?)";
+    // too few / too many parameters: invalid_argument, statement and connection reusable
+    if let e = err_of(c.exec(ins, &p1(1))) {
+        if (e.kind != .invalid_argument) { return ok(fail_with(6, &e)); }
+    } else { return ok(7); }
+    if let e = err_of(c.exec(ins, &p3(1, 2, 3))) {
+        if (e.kind != .invalid_argument) { return ok(fail_with(8, &e)); }
+    } else { return ok(9); }
+    if ((try c.exec(ins, &p2(1, 2))) != 1) { return ok(10); }
+    // same through a prepared statement
+    {
+        var st = try c.prepare(ins);
+        if let e = err_of(st.exec(&p1(1))) {
+            if (e.kind != .invalid_argument) { return ok(fail_with(11, &e)); }
+        } else { return ok(12); }
+        if ((try st.exec(&p2(3, 4))) != 1) { return ok(13); }
+    }
+    // rows affected
+    let upd = try c.exec("UPDATE crux_conf_params SET b = b + 10 WHERE a IS NOT NULL", &empty);
+    if (upd != 2) { return ok(14); }
+    let del = try c.exec("DELETE FROM crux_conf_params WHERE a = 1", &empty);
+    if (del != 1) { return ok(15); }
+    try drop_table(&mut c, "crux_conf_params");
+    return ok(0);
+}
+
+fn lock_timeout_sql(ctx: &Ctx): StringView {
+    return match ctx.dialect {
+        .sqlite => "",
+        .mssql => "SET LOCK_TIMEOUT 300",
+        .postgres => "SET lock_timeout = '300ms'",
+        .mysql => "SET SESSION innodb_lock_wait_timeout = 1",
+    };
+}
+
+fn case_lock_timeout(ctx: &Ctx): i32 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    var a = try connect(ctx);
+    var b = try connect(ctx);
+    var cols = String.from("id ");
+    cols.push_str(ty_i64(ctx));
+    cols.push_str(" PRIMARY KEY, v ");
+    cols.push_str(ty_i64(ctx));
+    cols.push_str(" NOT NULL");
+    try create(&mut a, "crux_conf_lock", cols.view());
+    discard try a.exec("INSERT INTO crux_conf_lock (id, v) VALUES (1, 0)", &empty);
+    if (ctx.is_sqlite()) {
+        try b.set_busy_timeout_ms(0);
+    } else {
+        discard try b.exec(lock_timeout_sql(ctx), &empty);
+    }
+    {
+        var tx = try a.begin();
+        discard try tx.exec("UPDATE crux_conf_lock SET v = 1 WHERE id = 1", &empty);
+        if let e = err_of(b.exec("UPDATE crux_conf_lock SET v = 2 WHERE id = 1", &empty)) {
+            let want: sql::SqlCause = if (ctx.is_sqlite()) { .busy } else { .timeout };
+            if (e.cause != want || !e.is_retryable()) { return ok(fail_with(1, &e)); }
+        } else { return ok(2); }
+        try tx.rollback();
+    }
+    // b recovers once the lock is gone
+    if ((try b.exec("UPDATE crux_conf_lock SET v = 3 WHERE id = 1", &empty)) != 1) { return ok(3); }
+    if ((try a.scalar<i64>("SELECT v FROM crux_conf_lock WHERE id = 1", &empty)) != 3) { return ok(4); }
+    try drop_table(&mut a, "crux_conf_lock");
+    return ok(0);
+}
+
+/// Locks row `first`, waits, then row `second`; returns 0 ok, 1 deadlock victim, 2 other error.
+fn deadlock_side(c: &mut sql::Connection, first: i64, second: i64, pause_ms: u64): i32 {
+    var tx = match c.begin() {
+        ok(t) => move t,
+        err(_) => { return 2; },
+    };
+    match tx.exec("UPDATE crux_conf_dead SET v = v + 1 WHERE id = ?", &p1(first)) {
+        ok(_) => {},
+        err(_) => { return 2; },
+    }
+    thread::sleep(time::Duration.from_millis(pause_ms));
+    match tx.exec("UPDATE crux_conf_dead SET v = v + 1 WHERE id = ?", &p1(second)) {
+        ok(_) => {},
+        err(e) => {
+            if (e.cause == .deadlock && e.is_retryable()) { return 1; }
+            discard stdio::println($"  deadlock side error: {e}");
+            return 2;
+        },
+    }
+    match tx.commit() {
+        ok() => { return 0; },
+        err(e) => {
+            if (e.cause == .deadlock && e.is_retryable()) { return 1; }
+            return 2;
+        },
+    }
+}
+
+fn case_deadlock(ctx: &Ctx): i32 fails sql::SqlError {
+    if (ctx.is_sqlite()) { return ok(-1); }
+    let empty: sql::SqlParam[0] = [];
+    var a = try connect(ctx);
+    var cols = String.from("id ");
+    cols.push_str(ty_i64(ctx));
+    cols.push_str(" PRIMARY KEY, v ");
+    cols.push_str(ty_i64(ctx));
+    cols.push_str(" NOT NULL");
+    try create(&mut a, "crux_conf_dead", cols.view());
+    discard try a.exec("INSERT INTO crux_conf_dead (id, v) VALUES (1, 0), (2, 0)", &empty);
+    let b = try connect(ctx);
+    let h = thread::start(fn [move b](): i32 {
+        var bc = move b;
+        return deadlock_side(&mut bc, 2, 1, 600);
+    });
+    let ra = deadlock_side(&mut a, 1, 2, 1200);
+    let rb = (move h).join();
+    // exactly one victim, the other side commits
+    if (!((ra == 1 && rb == 0) || (ra == 0 && rb == 1))) {
+        discard stdio::println($"  deadlock outcomes a={ra} b={rb}");
+        return ok(1);
+    }
+    if ((try a.scalar<i64>("SELECT SUM(v) FROM crux_conf_dead", &empty)) != 2) { return ok(2); }
+    try drop_table(&mut a, "crux_conf_dead");
+    return ok(0);
+}
+
+fn soak_worker(p: sql::Pool, w: i64, iters: i64): i32 {
+    var i: i64 = 0;
+    while (i < iters) {
+        match p.acquire() {
+            ok(x) => {
+                var pc = move x;
+                let r = soak_step(&mut pc, w, i);
+                if (r != 0) { return r; }
+            },
+            err(e) => {
+                discard stdio::println($"  soak acquire: {e}");
+                return 1;
+            },
+        }
+        i += 1;
+    }
+    return 0;
+}
+
+fn soak_step(pc: &mut sql::PooledConn, w: i64, i: i64): i32 {
+    match pc.conn().exec("INSERT INTO crux_conf_soak (w, n) VALUES (?, ?)", &p2(w, i)) {
+        ok(_) => {},
+        err(e) => {
+            discard stdio::println($"  soak insert: {e}");
+            return 2;
+        },
+    }
+    match pc.conn().scalar<i64>("SELECT COUNT(*) FROM crux_conf_soak WHERE w = ?", &p1(w)) {
+        ok(n) => { if (n != i + 1) { return 3; } },
+        err(e) => {
+            discard stdio::println($"  soak count: {e}");
+            return 4;
+        },
+    }
+    return 0;
+}
+
+fn case_pool_soak(ctx: &Ctx): i32 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    var c = try connect(ctx);
+    var cols = String.from("w ");
+    cols.push_str(ty_i64(ctx));
+    cols.push_str(" NOT NULL, n ");
+    cols.push_str(ty_i64(ctx));
+    cols.push_str(" NOT NULL, PRIMARY KEY (w, n)");
+    try create(&mut c, "crux_conf_soak", cols.view());
+    let pool = try pool_of(ctx, 4);
+    let threads: i64 = 8;
+    let iters: i64 = 40;
+    var handles: ArrayList<thread::JoinHandle<i32>> = ArrayList.new();
+    var t: i64 = 0;
+    while (t < threads) {
+        let p = pool.clone();
+        handles.push(thread::start(fn [move p, move t, move iters](): i32 { return soak_worker(move p, t, iters); }));
+        t += 1;
+    }
+    var bad = 0;
+    while (handles.len() > 0) {
+        if let h = handles.pop() {
+            let r = (move h).join();
+            if (r != 0) { bad = r; }
+        }
+    }
+    if (bad != 0) { return ok(bad); }
+    if ((try c.scalar<i64>("SELECT COUNT(*) FROM crux_conf_soak", &empty)) != threads * iters) { return ok(5); }
+    if (pool.active_count() > 4) { return ok(6); }
+    pool.close();
+    try drop_table(&mut c, "crux_conf_soak");
+    return ok(0);
+}
+
+fn case_connection_killed(ctx: &Ctx): i32 fails sql::SqlError {
+    if (ctx.is_sqlite()) { return ok(-1); }
+    let empty: sql::SqlParam[0] = [];
+    var admin = try connect(ctx);
+    let pool = try pool_of(ctx, 2);
+    {
+        var pc = try pool.acquire();
+        let sid = try pc.conn().scalar<i64>(session_id_sql(ctx), &empty);
+        try kill_session(ctx, &mut admin, sid);
+        // The kill may land after a short delay: poll (bounded) until the session is gone.
+        var lost = false;
+        for (var i: usize = 0; i < 100 && !lost; i += 1) {
+            match pc.conn().scalar<i64>("SELECT 1", &empty) {
+                ok(_) => { thread::sleep(time::Duration.from_millis(50)); },
+                err(e) => {
+                    if (!e.is_connection_lost()) { return ok(fail_with(1, &e)); }
+                    lost = true;
+                },
+            }
+        }
+        if (!lost) { return ok(2); }
+        if (!pc.conn().is_broken()) { return ok(3); }
+        // every later call refused without touching the dead session
+        match pc.conn().scalar<i64>("SELECT 1", &empty) {
+            ok(_) => { return ok(4); },
+            err(_) => {},
+        }
+    }
+    // the broken connection was discarded, not pooled
+    if (pool.idle_count() != 0) { return ok(5); }
+    {
+        var pc = try pool.acquire();
+        if ((try pc.conn().scalar<i64>("SELECT 3", &empty)) != 3) { return ok(6); }
+    }
+    if (pool.idle_count() != 1) { return ok(7); }
+    // A killed session inside a transaction: the rollback fails, the conn is discarded.
+    {
+        var pc = try pool.acquire();
+        let sid = try pc.conn().scalar<i64>(session_id_sql(ctx), &empty);
+        {
+            var tx = try pc.conn().begin();
+            discard try tx.scalar<i64>("SELECT 1", &empty);
+            try kill_session(ctx, &mut admin, sid);
+            thread::sleep(time::Duration.from_millis(300));
+            discard tx.exec("SELECT 1", &empty);
+        }
+        if (pc.conn().in_transaction() && !pc.conn().is_broken()) { return ok(8); }
+    }
+    {
+        var pc = try pool.acquire();
+        if ((try pc.conn().scalar<i64>("SELECT 4", &empty)) != 4) { return ok(9); }
+    }
+    pool.close();
+    return ok(0);
+}
+
+struct Pair {
+    pub id: i64;
+    pub name: String;
+}
+
+fn case_cursor_and_typed(ctx: &Ctx): i32 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    var c = try connect(ctx);
+    var cols = String.from("id ");
+    cols.push_str(ty_i64(ctx));
+    cols.push_str(" PRIMARY KEY, name ");
+    cols.push_str(ty_short_text(ctx));
+    cols.push_str(" NOT NULL");
+    try create(&mut c, "crux_conf_cur", cols.view());
+    {
+        var tx = try c.begin();
+        for (var i: i64 = 1; i <= 1000; i += 1) {
+            let name = with_i64("n", i, "");
+            discard try tx.exec_args("INSERT INTO crux_conf_cur (id, name) VALUES (?, ?)", &i, &name);
+        }
+        try tx.commit();
+    }
+    {
+        var st = try c.prepare("SELECT id, name FROM crux_conf_cur WHERE id > ? ORDER BY id");
+        var rows = try st.cursor(&p1(0));
+        var sum: i64 = 0;
+        var n: i64 = 0;
+        while (true) {
+            if let p = try rows.next_as<Pair>() {
+                sum += p.id;
+                n += 1;
+                if (n == 500 && p.name.view() != "n500") { return ok(1); }
+            } else { break; }
+        }
+        if (n != 1000 || sum != 500500) { return ok(2); }
+    }
+    let some = try c.query<Pair>("SELECT id, name FROM crux_conf_cur WHERE id <= 3 ORDER BY id", &empty);
+    if (some.len() != 3 || some[2].name.view() != "n3") { return ok(3); }
+    let one = try c.query_one<Pair>("SELECT id, name FROM crux_conf_cur WHERE id = 7", &empty);
+    if let p = &one { if (p.name.view() != "n7") { return ok(4); } } else { return ok(5); }
+    if let e = err_of(c.query_one<Pair>("SELECT id, name FROM crux_conf_cur", &empty)) {
+        if (e.kind != .multiple_rows) { return ok(6); }
+    } else { return ok(7); }
+    try drop_table(&mut c, "crux_conf_cur");
+    return ok(0);
+}
+
+fn env_text(name: StringView): String {
+    match env::var_os(name) {
+        ok(v) => {
+            if let s = &v { return s.to_string_lossy(); }
+            return String.new();
+        },
+        err(_) => { return String.new(); },
+    }
+}
+
+fn want(only: &String, name: StringView): bool {
+    if (!only.is_empty() && only.view() != name) {
+        return false;
+    }
+    // stderr is unbuffered: shows which case hangs when a run is killed.
+    discard stdio::eprintln($"run {name}");
+    return true;
+}
+
+fn main(): i32 {
+    let backend = env_text("CRUX_SQL_BACKEND");
+    let conn_str = env_text("CRUX_SQL_CONN");
+    let dialect: sql::Dialect = if (backend.view() == "mssql") {
+        .mssql
+    } else if (backend.view() == "postgres") {
+        .postgres
+    } else if (backend.view() == "mysql") {
+        .mysql
+    } else {
+        .sqlite
+    };
+    let ctx = Ctx { backend: move backend, conn_str: move conn_str, dialect: dialect };
+    // CRUX_SQL_CASE=<name> runs one case (debugging); empty runs all.
+    let only = env_text("CRUX_SQL_CASE");
+    var failures: i32 = 0;
+    if (want(&only, "connect")) { report(&mut failures, "connect", case_connect(&ctx)); }
+    if (want(&only, "types")) { report(&mut failures, "types", case_types(&ctx)); }
+    if (want(&only, "large_values")) { report(&mut failures, "large_values", case_large_values(&ctx)); }
+    if (want(&only, "transactions")) { report(&mut failures, "transactions", case_transactions(&ctx)); }
+    if (want(&only, "constraint_errors")) {
+        report(&mut failures, "constraint_errors", case_constraint_errors(&ctx));
+    }
+    if (want(&only, "bad_sql_and_params")) {
+        report(&mut failures, "bad_sql_and_params", case_bad_sql_and_params(&ctx));
+    }
+    if (want(&only, "lock_timeout")) { report(&mut failures, "lock_timeout", case_lock_timeout(&ctx)); }
+    if (want(&only, "deadlock")) { report(&mut failures, "deadlock", case_deadlock(&ctx)); }
+    if (want(&only, "pool_soak")) { report(&mut failures, "pool_soak", case_pool_soak(&ctx)); }
+    if (want(&only, "connection_killed")) {
+        report(&mut failures, "connection_killed", case_connection_killed(&ctx));
+    }
+    if (want(&only, "cursor_and_typed")) {
+        report(&mut failures, "cursor_and_typed", case_cursor_and_typed(&ctx));
+    }
+    return failures;
+}
