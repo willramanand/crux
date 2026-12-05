@@ -2033,6 +2033,16 @@ fn OdbcConn.note_error(self: &mut Self, e: SqlError): SqlError {
     return move out;
 }
 
+/// Detaches the timeout and every `SqlCancel` handed out so far (pool return): old handles then
+/// reach nothing, and the next borrower starts without a limit.
+pub(std) fn OdbcConn.reset_controls(self: &mut Self) {
+    discard self.set_query_timeout(null);
+    if (self.ctl != null) {
+        self.api.ctl = 0;
+        self.ctl = null;
+    }
+}
+
 /// `SQL_ATTR_CONNECTION_DEAD` (ODBC 3.5): true only when the driver says the session is gone;
 /// a driver that cannot tell (call fails) counts as alive.
 fn OdbcConn.connection_dead(self: &Self): bool {

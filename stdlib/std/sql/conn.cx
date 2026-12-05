@@ -212,6 +212,16 @@ pub fn Connection.is_broken(self: &Self): bool {
 /// transaction. Returns `false` when the connection must be discarded instead (broken, or the
 /// transaction could not be closed).
 pub fn Connection.reset_for_reuse(self: &mut Self): bool {
+    // A pooled connection must not carry the last borrower's timeout, nor stay reachable by
+    // the SqlCancel handles it handed out.
+    match &mut self.backend {
+        .sqlite { conn } => {
+            conn.reset_controls();
+        },
+        .odbc { conn } => {
+            conn.reset_controls();
+        },
+    }
     if (self.is_broken()) {
         return false;
     }

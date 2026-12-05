@@ -399,6 +399,22 @@ pub fn SqliteConn.set_query_timeout(self: &mut Self, timeout: Duration?) fails S
     return ok();
 }
 
+/// Detaches the timeout and every `SqlCancel` handed out so far (pool return): old handles
+/// then reach nothing, and the next borrower starts without a limit.
+pub(std) fn SqliteConn.reset_controls(self: &mut Self) {
+    if (self.ctl == null) {
+        return;
+    }
+    discard self.set_query_timeout(null);
+    if let c = &self.ctl {
+        c.get().set_sqlite_db(0, interrupt_db);
+    }
+    unsafe {
+        discard sys::sqlite3_set_clientdata(self.db, ctl_key(), null, null);
+    }
+    self.ctl = null;
+}
+
 /// Arms the connection's query deadline for one statement call; returns the control to disarm
 /// after it (null without a timeout). Disarmed between calls, so a prepare's schema load never
 /// meets a stale deadline.

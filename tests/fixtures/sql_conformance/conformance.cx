@@ -1232,6 +1232,59 @@ fn case_pool_soak(ctx: &Ctx): i32 fails sql::SqlError {
     return ok(0);
 }
 
+/// A statement that runs about two seconds and then succeeds.
+fn medium_sql(ctx: &Ctx): StringView {
+    return match ctx.dialect {
+        .sqlite => "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 8000000) SELECT COUNT(*) FROM c",
+        .mssql => "WAITFOR DELAY '00:00:02'; SELECT 1",
+        .postgres => "SELECT pg_sleep(2)",
+        // Not SLEEP: MySQL ends it early with a normal result when the timeout interrupts it.
+        .mysql => "SELECT SUM(a.ORDINAL_POSITION + b.ORDINAL_POSITION) FROM information_schema.columns a CROSS JOIN (SELECT ORDINAL_POSITION FROM information_schema.columns LIMIT 400) b",
+    };
+}
+
+/// Pool return detaches the query timeout and outstanding cancel handles: neither reaches the
+/// next borrower of the same connection.
+fn case_pool_reset(ctx: &Ctx): i32 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    let pool = try pool_of(ctx, 1);
+    var old: sql::SqlCancel? = null;
+    {
+        var pc = try pool.acquire();
+        try pc.conn().set_query_timeout(time::Duration.from_millis(300));
+        old = pc.conn().cancel_handle();
+    }
+    var pc = try pool.acquire();
+    let t0 = time::Instant.now();
+    if let e = err_of(pc.conn().query_rows(medium_sql(ctx), &empty)) {
+        return ok(fail_with(1, &e));
+    }
+    if (t0.elapsed().as_millis() < 1000) {
+        // Too fast to have outlived the old limit: the check would prove nothing.
+        discard stdio::println($"  medium statement took {t0.elapsed().as_millis()} ms");
+        return ok(2);
+    }
+    if let h = &old {
+        let done = AtomicShared<Atomic<u32>>.new(Atomic<u32>.new(0));
+        let d2 = done.clone();
+        let h2 = h.clone();
+        let th = thread::start(
+            fn [move h2, move d2](): i32 {
+                return cancel_until(move h2, move d2);
+            }
+        );
+        let r = pc.conn().query_rows(medium_sql(ctx), &empty);
+        done.get().store(1);
+        discard (move th).join();
+        if let e = err_of(move r) {
+            return ok(fail_with(3, &e));
+        }
+    }
+    discard move pc;
+    pool.close();
+    return ok(0);
+}
+
 fn case_connection_killed(ctx: &Ctx): i32 fails sql::SqlError {
     if (ctx.is_sqlite()) { return ok(-1); }
     let empty: sql::SqlParam[0] = [];
@@ -1388,6 +1441,7 @@ fn main(): i32 {
     if (want(&only, "timeout_cancel")) { report(&mut failures, "timeout_cancel", case_timeout_cancel(&ctx)); }
     if (want(&only, "deadlock")) { report(&mut failures, "deadlock", case_deadlock(&ctx)); }
     if (want(&only, "pool_soak")) { report(&mut failures, "pool_soak", case_pool_soak(&ctx)); }
+    if (want(&only, "pool_reset")) { report(&mut failures, "pool_reset", case_pool_reset(&ctx)); }
     if (want(&only, "connection_killed")) {
         report(&mut failures, "connection_killed", case_connection_killed(&ctx));
     }
