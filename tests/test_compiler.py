@@ -50913,6 +50913,136 @@ fn main(): i32 {
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
 
+    def test_std_sql_static_binds_sound(self):
+        # sql-perf S5: exec / query_rows bind TEXT / BLOB with SQLITE_STATIC (no copy) because they
+        # step and reset inside the call that borrows the params; cursors step after cursor()
+        # returns, so they keep SQLITE_TRANSIENT. Params here are dropped / overwritten and the
+        # heap churned between uses; binding a cursor STATIC fails this test (rc 6) and the ASan
+        # build reports heap-use-after-free.
+        EXE = ".exe" if os.name == "nt" else ""
+        code = (
+            "module t::sql_static;\n"
+            "import std::sql;\n"
+            "import std::string::String;\n"
+            "import std::collection::ArrayList;\n"
+            "\n"
+            "fn churn(seed: i64): i64 {\n"
+            "    // Reuse freed heap blocks of the sizes the dropped params used, with different bytes.\n"
+            "    var acc: i64 = 0;\n"
+            "    var i: i64 = 0;\n"
+            "    while (i < 64) {\n"
+            "        var s = String.new();\n"
+            "        var j: i64 = 0;\n"
+            "        while (j < 24) {\n"
+            '            s.push_str("Z");\n'
+            "            j += 1;\n"
+            "        }\n"
+            "        acc += s.len() as i64 + seed;\n"
+            "        i += 1;\n"
+            "    }\n"
+            "    return acc;\n"
+            "}\n"
+            "\n"
+            "fn count_of(v: &sql::SqlValue): i64 {\n"
+            "    match v {\n"
+            "        .i64_val { v } => { return *v; },\n"
+            "        _ => { return -1; },\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var db = try sql::Connection.open_sqlite_memory();\n"
+            '    discard try db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT, b BLOB)", &empty);\n'
+            '    let key = "row-abcdefghijklmnopqrst";\n'
+            "\n"
+            "    // 1. Prepared exec: params built and dropped per iteration; SQLite must never read them later.\n"
+            "    {\n"
+            '        var st = try db.prepare("INSERT INTO t (id, s, b) VALUES (?, ?, ?)");\n'
+            "        var i: i64 = 0;\n"
+            "        while (i < 50) {\n"
+            "            {\n"
+            '                var name = String.from("row-");\n'
+            '                name.push_str("abcdefghijklmnopqrst");\n'
+            "                var blob = ArrayList<u8>.new();\n"
+            "                blob.push(7);\n"
+            "                blob.push(i as u8);\n"
+            "                let p: sql::SqlParam[3] = [sql::SqlParam.i64_val { v: i }, sql::SqlParam.text_val { v: move name }, sql::SqlParam.bytes_val { v: move blob }];\n"
+            "                if (try st.exec(&p) != 1) { return ok(1); }\n"
+            "            }\n"
+            "            discard churn(i);\n"
+            "            i += 1;\n"
+            "        }\n"
+            "        // Wrong count is rejected before any bind; the statement stays usable.\n"
+            "        let short: sql::SqlParam[1] = [sql::SqlParam.i64_val { v: 99 }];\n"
+            "        match st.exec(&short) {\n"
+            "            ok(_) => { return ok(2); },\n"
+            "            err(_) => {},\n"
+            "        }\n"
+            '        let p2: sql::SqlParam[3] = [sql::SqlParam.i64_val { v: 50 }, sql::SqlParam.text_val { v: String.from("last") }, sql::SqlParam.null_val];\n'
+            "        discard try st.exec(&p2);\n"
+            "    }\n"
+            "    // 2. Connection.query_rows: params borrowed for the call only.\n"
+            "    {\n"
+            "        let p: sql::SqlParam[1] = [sql::SqlParam.text_val { v: String.from(key) }];\n"
+            '        let rows = try db.query_rows("SELECT count(*), sum(length(b)) FROM t WHERE s = ?", &p);\n'
+            "        if (count_of(rows[0].get_at(0)) != 50 || count_of(rows[0].get_at(1)) != 100) { return ok(3); }\n"
+            "    }\n"
+            "    discard churn(1);\n"
+            "    // 3. Cursor: it steps after cursor() returns, so its params must be copied (TRANSIENT).\n"
+            "    {\n"
+            '        var st = try db.prepare("SELECT id FROM t WHERE s = ? ORDER BY id");\n'
+            "        var p: sql::SqlParam[1] = [sql::SqlParam.text_val { v: String.from(key) }];\n"
+            "        var cur = try st.cursor(&p);\n"
+            '        p[0] = sql::SqlParam.text_val { v: String.from("XXXXXXXXXXXXXXXXXXXXXXXX") };\n'
+            "        discard churn(2);\n"
+            "        var seen: i64 = 0;\n"
+            "        while (true) {\n"
+            "            if let r = try cur.next() {\n"
+            "                if (count_of(r.get_at(0)) != seen) { return ok(8); }\n"
+            "                seen += 1;\n"
+            "                discard churn(3);\n"
+            "            } else {\n"
+            "                break;\n"
+            "            }\n"
+            "        }\n"
+            "        if (seen != 50) { return ok(6); }\n"
+            "    }\n"
+            "    // 4. The same cached statement after STATIC binds: rebinding all slots gives fresh values.\n"
+            "    {\n"
+            '        var st = try db.prepare("INSERT INTO t (id, s, b) VALUES (?, ?, ?)");\n'
+            '        let p: sql::SqlParam[3] = [sql::SqlParam.i64_val { v: 51 }, sql::SqlParam.text_val { v: String.from("again") }, sql::SqlParam.null_val];\n'
+            "        discard try st.exec(&p);\n"
+            "    }\n"
+            '    let a = try db.query_rows("SELECT id FROM t WHERE s = \'again\'", &empty);\n'
+            '    let l = try db.query_rows("SELECT id FROM t WHERE s = \'last\'", &empty);\n'
+            "    if (a.len() != 1 || l.len() != 1) { return ok(7); }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_static_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        asan = RUN / f"sql_static_asan{EXE}"
+        data = self.envelope(self.invoke("build", fixture, "-o", asan, "--sanitize=address", "--format", "json",
+                                         timeout=600))
+        if data["diagnostics"] and data["diagnostics"][0]["code"] == "E0816":
+            return  # no ASan runtime captured by this build
+        self.assertEqual(data["diagnostics"], [], data)
+        run = subprocess.run([str(asan)], capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(run.returncode, 0, (run.stdout, run.stderr[-2000:]))
+
     def test_std_sql_dialect_golden(self):
         # R3 (sql-design-review M1, m11): SQL text + binds of every std::sql::table builder for every
         # dialect, plus SQL_DBMS_NAME -> Dialect mapping, diffed against a checked-in golden file.

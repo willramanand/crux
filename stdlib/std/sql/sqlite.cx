@@ -301,10 +301,23 @@ fn prepare_stmt(db: sys::sqlite3*?, sql: StringView): StmtGuard fails SqlError {
     return ok(StmtGuard { stmt: raw_stmt });
 }
 
+/// Binds every parameter of `stmt` from `params`.
+///
+/// `borrowed == true` binds TEXT / BLOB with `SQLITE_STATIC` (no copy): SQLite keeps the pointer into
+/// `params`. Sound only because of this invariant, which every caller passing `true` keeps:
+/// the statement is stepped only inside the same call that borrows `params`, right after this bind,
+/// and is reset before that call returns. A stale STATIC pointer left in the statement afterwards is
+/// never read: SQLite dereferences bound values only in `sqlite3_step` (plus `sqlite3_expanded_sql` /
+/// statement tracing, which std neither binds nor exposes), finalize / rebind / reset release a
+/// STATIC value without touching its bytes, and every later step first rebinds all slots (the
+/// count check below rejects a partial `params`). A bind error clears all bindings before returning,
+/// so a half-rebound statement holds no stale pointer either. Cursors, which step after the call
+/// returns, pass `false` (`SQLITE_TRANSIENT`: SQLite copies).
 fn bind_params(
     db: sys::sqlite3*?,
     stmt: sys::sqlite3_stmt*?,
-    params: Slice<SqlParam>
+    params: Slice<SqlParam>,
+    borrowed: bool
 ) fails SqlError {
     unsafe {
         let expected = sys::sqlite3_bind_parameter_count(stmt) as usize; // ffi: range checked for C ABI / wire boundary
@@ -313,6 +326,8 @@ fn bind_params(
                 SqlError.with_detail(.invalid_argument, 0, "bound parameter count mismatch")
             );
         }
+        let destructor_bits: isize = if (borrowed) { 0 } else { -1 };
+        let destructor = memory::transmute<(extern C fn(void*?))?>(destructor_bits);
         var i: usize = 0;
         while (i < params.len()) {
             let idx = (i + 1) as c_int; // ffi: range checked for C ABI / wire boundary
@@ -337,14 +352,12 @@ fn bind_params(
                     } else {
                         memory::transmute<(const c_char*)?>(bytes.as_ptr())
                     };
-                    let minus_one: isize = -1;
-                    let transient = memory::transmute<(extern C fn(void*?))?>(minus_one);
                     rc = sys::sqlite3_bind_text64(
                         stmt,
                         idx,
                         ptr,
                         bytes.len() as sys::sqlite3_uint64,
-                        transient,
+                        destructor,
                         SQLITE_UTF8
                     );
                 },
@@ -355,19 +368,19 @@ fn bind_params(
                     } else {
                         memory::transmute<(const void*)?>(bytes.as_ptr())
                     };
-                    let minus_one: isize = -1;
-                    let transient = memory::transmute<(extern C fn(void*?))?>(minus_one);
                     rc = sys::sqlite3_bind_blob64(
                         stmt,
                         idx,
                         ptr,
                         bytes.len() as sys::sqlite3_uint64,
-                        transient
+                        destructor
                     );
                 },
             }
             if (rc != sys::SQLITE_OK) {
-                return err(sqlite_errmsg(db, rc));
+                let e = sqlite_errmsg(db, rc);
+                discard sys::sqlite3_clear_bindings(stmt);
+                return err(move e);
             }
             i += 1;
         }
@@ -393,7 +406,7 @@ fn exec_prepared_raw(
     params: Slice<SqlParam>
 ): u64 fails SqlError {
     ready_for_bind(stmt);
-    try bind_params(db, stmt, params);
+    try bind_params(db, stmt, params, true);
     unsafe {
         while (true) {
             let rc = sys::sqlite3_step(stmt);
@@ -486,7 +499,7 @@ fn query_rows_prepared_raw(
     params: Slice<SqlParam>
 ): ArrayList<Row> fails SqlError {
     ready_for_bind(stmt);
-    try bind_params(db, stmt, params);
+    try bind_params(db, stmt, params, true);
     var rows = ArrayList<Row>.new();
     var header_ready = false;
     unsafe {
@@ -811,7 +824,7 @@ pub fn SqliteStmt.query_rows(self: &mut Self, params: Slice<SqlParam>): ArrayLis
 pub fn SqliteStmt.cursor(self: &mut Self, params: Slice<SqlParam>): SqliteRows fails SqlError from self {
     ready_for_bind(self.stmt);
     let db = (*self.conn).db;
-    try bind_params(db, self.stmt, params);
+    try bind_params(db, self.stmt, params, false);
     return ok(SqliteRows { db: db, stmt: self.stmt, done: false, header_ready: false, meta: &mut self.meta });
 }
 

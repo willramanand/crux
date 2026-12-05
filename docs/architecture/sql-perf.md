@@ -500,3 +500,15 @@ On host: `wpr.exe` (System32), `xperf.exe` + `wpa.exe` (Windows Kits 10 WPT), `c
   `query` / `query_one` / `next_as` / table finds. Deferred: `from_col` straight off the statement,
   ColumnMap cache and streaming `query*` (no materialized `ArrayList<Row>`) -> after S8 (`RowRef`
   gives the borrowed column view they need).
+
+| step | insert_bulk | mem_insert_bulk | insert_autocommit | select_pk | load |
+|---|---|---|---|---|---|
+| S5 vs S4 (9 rounds) | 1.01 | 0.95 | 0.97 | 0.91 (no TEXT param; noise) | 16-100% NOISY |
+| S5 vs S4 rerun (13 rounds) | 0.96 | 0.99 | - | - | 20-100% NOISY |
+
+- S5 as built: exec / query_rows bind TEXT / BLOB `SQLITE_STATIC`, cursors keep `SQLITE_TRANSIENT`
+  (they step after `cursor()` returns; `from params` on cursors would be an API change -> not done).
+  `ParamSink` / `bind_to` (bind typed args without building `SqlParam`s) deferred with `exec_args` (R5).
+  Result inconclusive: every cell inside the A/A band, direction 0.95-1.01 (bench TEXT / BLOB params are
+  24 / 32 bytes and `SqlParam.of_text` / `of_bytes` already copy them on the caller side, so the saved malloc + copy is a few % of an insert). Kept as its own commit (sound, no
+  regression, fewer allocations); open call for the lead: drop the commit if the rule is read strictly.
