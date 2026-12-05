@@ -482,8 +482,9 @@ pub fn percent_decode(raw: Slice<u8>, plus_as_space: bool): String fails HttpErr
     }
 }
 
-// Decodes one raw path segment except `%2F` (`/`) and `%25` (`%`), which stay escaped (as
-// `%2F` / `%25`) so the decoded path still splits into exactly the raw segments.
+// Decodes one raw path segment except `%2F` (`/`), `%5C` (`\`) and `%25` (`%`), which stay
+// escaped (as `%2F` / `%5C` / `%25`) so the decoded path still splits into exactly the raw
+// segments, also for consumers that treat `\` as a separator (Windows file paths).
 fn decode_path_segment(raw: Slice<u8>, out: &mut ArrayList<u8>) fails HttpError {
     var i: usize = 0;
     while (i < raw.len()) {
@@ -516,6 +517,8 @@ fn decode_path_segment(raw: Slice<u8>, out: &mut ArrayList<u8>) fails HttpError 
             out.extend_from_slice("%2F".bytes());
         } else if (decoded == 37) {
             out.extend_from_slice("%25".bytes());
+        } else if (decoded == 92) {
+            out.extend_from_slice("%5C".bytes());
         } else {
             out.push(decoded);
         }
@@ -540,7 +543,7 @@ fn seg_is(seg: Slice<u8>, lit: StringView): bool {
 }
 
 /// Normalizes a raw origin-form path (design review M6): splits on raw `/` only, decodes each
-/// segment (keeping `%2F` / `%25` escaped), drops empty and `.` segments and resolves `..`
+/// segment (keeping `%2F` / `%5C` / `%25` escaped), drops empty and `.` segments and resolves `..`
 /// (RFC 3986 §5.2.4, never above the root; `%2E` counts as `.`). A trailing `/` is kept. The
 /// router and any prefix check on the result therefore see the same segments.
 ///
@@ -595,8 +598,9 @@ pub fn normalize_path(raw: Slice<u8>): String fails HttpError {
 pub struct Uri {
     /// Original raw request target string.
     pub raw: String;
-    /// Normalized request path (`*`, or leading `/`): percent-decoded except `%2F` and `%25`,
-    /// which stay escaped so `/` in the path is always a real segment separator; empty and dot
+    /// Normalized request path (`*`, or leading `/`): percent-decoded except `%2F`, `%5C` and
+    /// `%25`, which stay escaped so `/` in the path is always a real segment separator and a
+    /// decoded `\` never appears; empty and dot
     /// segments removed (see `normalize_path`).
     pub path: String;
     /// Raw query string excluding `?`, if present.

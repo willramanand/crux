@@ -75,10 +75,14 @@ fn main(): i32 {
 
     var bad: i32 = 0;
     // 1. Encoded slash is data, not a separator (old: matched /files/{a}/{b}).
-    if (!sv_eq(body_of(&app, "/files/a%2Fb").view(), "one:a/b")) {
+    //    `%5C` likewise: a decoded `\` in Uri.path would turn `..%5C..%5Cetc` into a Windows
+    //    traversal for any app that maps the path to a file (old: "/static/..\..\etc").
+    if (!sv_eq(body_of(&app, "/files/a%2Fb").view(), "one:a/b") || !sv_eq(body_of(&app, "/files/a%5Cb").view(), "one:a\\b")) {
         bad = bad | 1;
     }
-    if (!sv_eq(path_of("/files/a%2Fb").view(), "/files/a%2Fb")) {
+    if (!sv_eq(path_of("/files/a%2Fb").view(), "/files/a%2Fb")
+        || !sv_eq(path_of("/static/..%5C..%5Cetc").view(), "/static/..%5C..%5Cetc")
+        || !sv_eq(path_of("/static/a%5cb").view(), "/static/a%5Cb")) {
         bad = bad | 2;
     }
     // 2. Dot segments resolved before routing, so a prefix check on Uri.path agrees with the

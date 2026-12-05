@@ -173,7 +173,7 @@ struct Segment {
 }
 
 // Splits a normalized request path (`Uri.path`) into route segments, unescaping the `%2F` /
-// `%25` that `normalize_path` kept, so an encoded slash stays inside its segment (M6).
+// `%5C` / `%25` that `normalize_path` kept, so an encoded slash stays inside its segment (M6).
 fn split_request_segments(path: StringView): ArrayList<String> {
     var segs = split_normalized_segments(path);
     var i: usize = 0;
@@ -197,6 +197,9 @@ fn split_request_segments(path: StringView): ArrayList<String> {
                     k += 3;
                 } else if (b[k] == 37 && k + 2 < b.len() && b[k + 1] == 50 && b[k + 2] == 53) {
                     out.push(37);
+                    k += 3;
+                } else if (b[k] == 37 && k + 2 < b.len() && b[k + 1] == 53 && (b[k + 2] == 67 || b[k + 2] == 99)) {
+                    out.push(92);
                     k += 3;
                 } else {
                     out.push(b[k]);

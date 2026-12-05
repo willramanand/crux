@@ -398,7 +398,7 @@ shown to fail on the pre-fix code.
   rejected; an idle drain waits until the GOAWAY left the send queue (the final close used to discard it).
   Client keeps the id: `H3Client.await_goaway`. Test: `h3_goaway.cx`.
 - **M6 (decoded-path routing).** `Uri.path` = RFC 3986 §5.2.4-normalized path: split on raw `/`, decoded per
-  segment except `%2F` / `%25` (kept escaped), empty + `.` segments dropped, `..` resolved without climbing
+  segment except `%2F` / `%5C` / `%25` (kept escaped; `%5C` so no decoded `\` reaches Windows file mapping), empty + `.` segments dropped, `..` resolved without climbing
   above root (`%2E` counts). Router splits it and unescapes per segment, so params see `a/b` for `a%2Fb`.
   Test: `path_routing.cx`.
 - **M9 (h3 trailers merged).** Request trailers validated, then dropped (as h1 / h2 do). A real
