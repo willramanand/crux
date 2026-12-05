@@ -1095,7 +1095,7 @@ fn submit_shutdown_goaway(session: nghttp2::nghttp2_session*?) {
     }
 }
 
-fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
+fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): bool, D: FnMut(
     nghttp2::nghttp2_session*?,
     &mut H2ConnState
 ): void>(
@@ -1103,6 +1103,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
     limits: ServerLimits,
     remote_addr: StringView,
     is_shutdown: G,
+    input_ready: R,
     dispatch_batch: D
 ) {
     var dispatch_fn = move dispatch_batch;
@@ -1226,9 +1227,11 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
         if (flush_failed) {
             break;
         }
-        if (more_out) {
+        if (more_out && !input_ready(stream)) {
             // Output still pending (bounded flush): run the shutdown / deadline checks above and
             // flush again, without blocking on a read the peer may never answer during a bulk send.
+            // Input already waiting (RST_STREAM, WINDOW_UPDATE, PING, new requests) is read first:
+            // a reset stream stops producing instead of streaming until its window runs out.
             continue;
         }
 
@@ -1315,11 +1318,17 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
 /// finish, the peer closes, or `limits.read_timeout` after the `GOAWAY` passes (no idle cut during
 /// the drain). Each wait is bounded by `stream`'s own read timeout, which the caller sets (to
 /// `read_timeout` or a shorter poll slice); the deadline overshoot is at most one such wait.
-pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn(): bool>(
+///
+/// `input_ready` must answer without blocking whether a `read` on `stream` would return now
+/// (e.g. `TcpStream.read_ready`, plus `TlsStream.has_buffered_input` over TLS). During a bulk
+/// send it lets peer frames (RST_STREAM, PING, WINDOW_UPDATE) in between bounded flushes; a probe
+/// that always says `false` defers them until the send stalls on flow control.
+pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn(): bool, R: Fn(&mut S): bool>(
     stream: &mut S,
     limits: ServerLimits,
     remote_addr: StringView,
     is_shutdown: G,
+    input_ready: R,
     dispatch: F
 ) {
     serve_h2_conn_core(
@@ -1327,6 +1336,7 @@ pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn():
         limits,
         remote_addr,
         move is_shutdown,
+        move input_ready,
         fn [move dispatch](session: nghttp2::nghttp2_session*?, state: &mut H2ConnState) {
             dispatch_h2_batch_seq(session, state, &dispatch);
         }
@@ -1335,11 +1345,13 @@ pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn():
 
 /// Serves multiplexed HTTP/2 (`h2`) streams with thread-safe `dispatch`, automatically fanning out
 /// multi-stream bursts concurrently across `std::jobs::scope` while serializing `nghttp2` writes.
-pub fn serve_h2_conn_shared<S: io::Read + io::Write, F: Fn(Request): Response + Share + Transfer, G: Fn(): bool>(
+/// `input_ready` as in `serve_h2_conn`.
+pub fn serve_h2_conn_shared<S: io::Read + io::Write, F: Fn(Request): Response + Share + Transfer, G: Fn(): bool, R: Fn(&mut S): bool>(
     stream: &mut S,
     limits: ServerLimits,
     remote_addr: StringView,
     is_shutdown: G,
+    input_ready: R,
     dispatch: F
 ) {
     serve_h2_conn_core(
@@ -1347,6 +1359,7 @@ pub fn serve_h2_conn_shared<S: io::Read + io::Write, F: Fn(Request): Response + 
         limits,
         remote_addr,
         move is_shutdown,
+        move input_ready,
         fn [move dispatch](session: nghttp2::nghttp2_session*?, state: &mut H2ConnState) {
             dispatch_h2_batch_shared(session, state, &dispatch);
         }

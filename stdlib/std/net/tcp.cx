@@ -1928,6 +1928,14 @@ pub fn TcpStream.shutdown(self: &Self, how: Shutdown) fails io::Error {
     }
 }
 
+/// Returns whether a `read` would return now without waiting (bytes, end of stream or an error
+/// are pending). Never blocks.
+///
+/// @fails Returns `io::Error` if the OS readiness poll fails.
+pub fn TcpStream.read_ready(self: &Self): bool fails io::Error {
+    return stream_is_readable(self);
+}
+
 /// Peeks incoming bytes into `buf` without removing them from the socket receive queue.
 ///
 /// @fails Returns `io::Error` if the OS receive call fails.

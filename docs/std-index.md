@@ -95,8 +95,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::net::quic::engine` (25 items, `stdlib/std/net/quic/engine.cx`)
 - `std::net::quic::error` (25 items, `stdlib/std/net/quic/error.cx`)
 - `std::net::quic::tls` (18 items, `stdlib/std/net/quic/tls.cx`)
-- `std::net::tcp` (37 items, `stdlib/std/net/tcp.cx`)
-- `std::net::tls` (52 items, `stdlib/std/net/tls.cx`)
+- `std::net::tcp` (38 items, `stdlib/std/net/tcp.cx`)
+- `std::net::tls` (53 items, `stdlib/std/net/tls.cx`)
 - `std::net::udp` (24 items, `stdlib/std/net/udp.cx`)
 - `std::ops` (36 items, `stdlib/std/ops.cx`)
 - `std::option` (10 items, `stdlib/std/option.cx`)
@@ -1603,8 +1603,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `serve_h2_conn` | fn | `pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn(): bool>(stream: &mut S, limits: ServerLimits, remote_addr: StringView, is_shutdown: G, dispatch: F )` | Serves multiplexed HTTP/2 (`h2`) streams over an established transport `stream` using vendored `nghttp2` until EOF, protocol termination, or cooperative shutdown (`GOAWAY`). |
-| `serve_h2_conn_shared` | fn | `pub fn serve_h2_conn_shared<S: io::Read + io::Write, F: Fn(Request): Response + Share + Transfer, G: Fn(): bool>(stream: &mut S, limits: ServerLimits, remote_addr: StringView, is_shutdown: G, dispatch: F )` | Serves multiplexed HTTP/2 (`h2`) streams with thread-safe `dispatch`, automatically fanning out multi-stream bursts concurrently across `std::jobs::scope` while serializing `nghttp2` writes. |
+| `serve_h2_conn` | fn | `pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn(): bool, R: Fn(&mut S): bool>(stream: &mut S, limits: ServerLimits, remote_addr: StringView, is_shutdown: G, input_ready: R, dispatch: F )` | Serves multiplexed HTTP/2 (`h2`) streams over an established transport `stream` using vendored `nghttp2` until EOF, protocol termination, or cooperative shutdown (`GOAWAY`). |
+| `serve_h2_conn_shared` | fn | `pub fn serve_h2_conn_shared<S: io::Read + io::Write, F: Fn(Request): Response + Share + Transfer, G: Fn(): bool, R: Fn(&mut S): bool>(stream: &mut S, limits: ServerLimits, remote_addr: StringView, is_shutdown: G, input_ready: R, dispatch: F )` | Serves multiplexed HTTP/2 (`h2`) streams with thread-safe `dispatch`, automatically fanning out multi-stream bursts concurrently across `std::jobs::scope` while serializing `nghttp2` writes. |
 
 ## `std::http::h3`
 
@@ -3371,6 +3371,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `TcpStream.set_write_timeout` | fn | `pub fn TcpStream.set_write_timeout(self: &Self, timeout: Duration?) fails io::Error` | Sets the blocking write timeout (`SO_SNDTIMEO`), or clears it when `null`. |
 | `TcpStream.set_nonblocking` | fn | `pub fn TcpStream.set_nonblocking(self: &Self, nonblocking: bool) fails io::Error` | Toggles non-blocking mode on this stream. |
 | `TcpStream.shutdown` | fn | `pub fn TcpStream.shutdown(self: &Self, how: Shutdown) fails io::Error` | Shuts down the read, write, or both halves of the TCP connection. |
+| `TcpStream.read_ready` | fn | `pub fn TcpStream.read_ready(self: &Self): bool fails io::Error` | Returns whether a `read` would return now without waiting (bytes, end of stream or an error are pending). |
 | `TcpStream.peek` | fn | `pub fn TcpStream.peek(self: &Self, buf: SliceMut<u8>): usize fails io::Error` | Peeks incoming bytes into `buf` without removing them from the socket receive queue. |
 | `TcpStream.read` | fn | `pub fn TcpStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error` | Reads incoming bytes into `buf`; returns `0` at peer end-of-stream or for an empty buffer. |
 | `TcpStream.write` | fn | `pub fn TcpStream.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error` | Writes a prefix of `bytes` to the socket and returns how many bytes were accepted. |
@@ -3426,6 +3427,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ClientContext.connect` | fn | `pub fn ClientContext.connect<S: io::Read + io::Write>(self: &Self, server_name: StringView, stream: S ): TlsStream<S> fails TlsError` | Wraps `stream` in TLS and performs a client handshake verifying `server_name` (hostname SNI or IP SAN). |
 | `ClientContext.connect_tcp` | fn | `pub fn ClientContext.connect_tcp(self: &Self, host: StringView, port: u16): TlsStream<TcpStream> fails TlsError` | Connects via TCP to `host:port` and completes a TLS client handshake verifying `host`. |
 | `TlsStream` | struct | `pub struct TlsStream<S: io::Read + io::Write> impl io::Read, io::Write, io::Flush, unsafe Transfer` | Encrypted TLS stream wrapping an underlying byte stream `S: io::Read + io::Write`. |
+| `TlsStream.has_buffered_input` | fn | `pub fn TlsStream.has_buffered_input(self: &Self): bool` | Returns whether input is already buffered inside the TLS layer (decrypted plaintext or received ciphertext not yet decrypted), so a `read` can progress without new transport bytes. |
 | `TlsStream.read` | fn | `pub fn TlsStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error` | Reads decrypted plaintext into `buf`; returns `0` cleanly on TLS `close_notify`. |
 | `TlsStream.write` | fn | `pub fn TlsStream.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error` | Encrypts and sends a prefix of `bytes`, flushing encrypted TLS records to the underlying stream. |
 | `TlsStream.flush` | fn | `pub fn TlsStream.flush(self: &mut Self) fails io::Error` | Flushes any pending encrypted TLS records and the underlying stream. |

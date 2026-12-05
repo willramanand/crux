@@ -1810,6 +1810,23 @@ fn TlsStream.do_handshake(self: &mut TlsStream<S>, is_client: bool, expect_alpn:
     }
 }
 
+/// Returns whether input is already buffered inside the TLS layer (decrypted plaintext or
+/// received ciphertext not yet decrypted), so a `read` can progress without new transport bytes.
+/// Pair it with the transport's own readiness (e.g. `TcpStream.read_ready`).
+pub fn TlsStream.has_buffered_input(self: &Self): bool {
+    var n: c_int = 0;
+    var raw: c_size = 0 as c_size;
+    unsafe {
+        if let ssl = self.ssl {
+            n = awslc::SSL_pending(ssl.cast_const());
+        }
+        if let rb = self.rbio {
+            raw = awslc::BIO_pending(rb.cast_const());
+        }
+    }
+    return n > 0 || raw > (0 as c_size);
+}
+
 /// Reads decrypted plaintext into `buf`; returns `0` cleanly on TLS `close_notify`.
 ///
 /// @fails Returns `io::Error` if underlying stream I/O fails, decryption fails, or TCP closes without `close_notify`.
