@@ -104,8 +104,13 @@ drop fn StmtGuard(self: &mut StmtGuard) {
 
 /// Safe RAII SQLite3 database connection (single handle; closed on drop via `sqlite3_close_v2`).
 ///
-/// SAFETY: Opened with `SQLITE_OPEN_FULLMUTEX`; exclusive `&mut self` ownership guarantees only one
-/// thread uses a given `SqliteConn` at a time while permitting movement into thread-safe pools.
+/// SAFETY: Opened with `SQLITE_OPEN_NOMUTEX` (SQLite "multi-thread" mode: a handle and its statements
+/// must never be used by two threads at once; global state keeps its mutexes, `SQLITE_THREADSAFE=1`).
+/// The type system enforces that: `SqliteConn` is `Transfer` but not `Share` (its `db` raw pointer
+/// blocks the structural inference and there is no `impl unsafe Share`), so a `&SqliteConn` can never
+/// reach another thread (E0863) and moving it hands the whole handle over; statements and cursors
+/// borrow it (`from self`). Never add `impl unsafe Share` here or on `Connection`, and never hand the
+/// raw `db` / statement pointers to another thread. Guarded by `test_std_sql_connection_not_share`.
 pub struct SqliteConn impl unsafe Transfer {
     db: sys::sqlite3*?;
     stmt_cache: ArrayList<CachedSqliteStmt>;
@@ -193,7 +198,7 @@ fn open_with_cpath(cpath: &CString, flags: c_int): SqliteConn fails SqlError {
 /// Opens a fresh isolated in-memory SQLite3 database with foreign keys enabled and a 5s busy timeout.
 /// @fails SqlError if SQLite cannot initialize the database handle.
 pub fn SqliteConn.open_memory(): SqliteConn fails SqlError {
-    let flags = sys::SQLITE_OPEN_READWRITE | sys::SQLITE_OPEN_CREATE | sys::SQLITE_OPEN_MEMORY | sys::SQLITE_OPEN_FULLMUTEX;
+    let flags = sys::SQLITE_OPEN_READWRITE | sys::SQLITE_OPEN_CREATE | sys::SQLITE_OPEN_MEMORY | sys::SQLITE_OPEN_NOMUTEX;
     let mem_path = match CString.from(":memory:") {
         ok(c) => move c,
         err(_) => { // fallback: error translated to domain error type
@@ -233,7 +238,7 @@ fn path_to_cstr<ref P: PathLike>(path: P): CString fails SqlError {
 /// Opens or creates a SQLite3 database file at `path` (read/write, 5s busy timeout).
 /// @fails SqlError on invalid UTF-8/NUL in `path` or when SQLite fails to open the file.
 pub fn SqliteConn.open<ref P: PathLike>(path: P): SqliteConn fails SqlError {
-    let flags = sys::SQLITE_OPEN_READWRITE | sys::SQLITE_OPEN_CREATE | sys::SQLITE_OPEN_FULLMUTEX;
+    let flags = sys::SQLITE_OPEN_READWRITE | sys::SQLITE_OPEN_CREATE | sys::SQLITE_OPEN_NOMUTEX;
     let cpath = try path_to_cstr(move path);
     return open_with_cpath(&cpath, flags);
 }
@@ -241,7 +246,7 @@ pub fn SqliteConn.open<ref P: PathLike>(path: P): SqliteConn fails SqlError {
 /// Opens an existing SQLite3 database file at `path` in read-only mode.
 /// @fails SqlError on invalid UTF-8/NUL in `path` or when SQLite cannot open the file.
 pub fn SqliteConn.open_readonly<ref P: PathLike>(path: P): SqliteConn fails SqlError {
-    let flags = sys::SQLITE_OPEN_READONLY | sys::SQLITE_OPEN_FULLMUTEX;
+    let flags = sys::SQLITE_OPEN_READONLY | sys::SQLITE_OPEN_NOMUTEX;
     let cpath = try path_to_cstr(move path);
     return open_with_cpath(&cpath, flags);
 }

@@ -57,7 +57,8 @@ clean build time, incremental rebuild time (main source touched), binary size.
   extension; modernc enables FTS5/RTREE and reports `MUTEX_NOOP`; Crux sets `SQLITE_DQS=0`,
   `OMIT_DEPRECATED`, `OMIT_LOAD_EXTENSION`). Compare the recorded `compile_options` before
   reading small differences as driver cost.
-- Rust opens with `SQLITE_OPEN_FULL_MUTEX` to match `std::sql` (rusqlite's default is `NO_MUTEX`).
+- Both open `SQLITE_OPEN_NOMUTEX` (rusqlite's default flags; `std::sql` since sql-perf S6). Results
+  before S6 used `FULL_MUTEX` on both sides.
 - `std::sql` turns on `PRAGMA foreign_keys = ON` and a 5 s busy timeout on every connection it
   opens (`SqliteConn` open path). rusqlite also sets a 5 s busy timeout and its bundle is built
   with `SQLITE_DEFAULT_FOREIGN_KEYS=1`; modernc uses SQLite defaults (foreign keys off, no busy

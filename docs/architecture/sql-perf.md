@@ -512,3 +512,13 @@ On host: `wpr.exe` (System32), `xperf.exe` + `wpa.exe` (Windows Kits 10 WPT), `c
   Result inconclusive: every cell inside the A/A band, direction 0.95-1.01 (bench TEXT / BLOB params are
   24 / 32 bytes and `SqlParam.of_text` / `of_bytes` already copy them on the caller side, so the saved malloc + copy is a few % of an insert). Kept as its own commit (sound, no
   regression, fewer allocations); open call for the lead: drop the commit if the rule is read strictly.
+
+| step | select_pk | mem_select_pk | mem_insert_bulk | pool_read | scan_raw | load |
+|---|---|---|---|---|---|---|
+| S6 vs S5 (9 rounds) | 0.98 | **0.87** [0.80-1.21] | 0.90 [0.80-2.87] | 0.95 [0.75-1.10] | **0.74** [0.23-0.76] | 1-100% (5 quiet rounds) |
+
+- S6 as built: NOMUTEX on all three opens, SAFETY comments carry the 2.6 proof, guard
+  `test_std_sql_connection_not_share` (E0863 on `&Connection` into a scoped thread, plus an 8-thread
+  pool stress + moved connection). Open-options struct (m16) not done (API addition, no perf effect at
+  the current defaults) -> backlog. Rust twin now `OpenFlags::default()` (NO_MUTEX | URI); Rust / Go
+  numbers before S6 used FULL_MUTEX on both sides.

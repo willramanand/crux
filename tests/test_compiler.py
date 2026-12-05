@@ -50913,6 +50913,112 @@ fn main(): i32 {
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
 
+    def test_std_sql_connection_not_share(self):
+        # sql-perf S6: SQLite handles are opened SQLITE_OPEN_NOMUTEX, sound only while one thread at
+        # a time uses a connection. The type system is the proof: Connection / SqliteConn are
+        # Transfer but not Share (raw sqlite3 pointer, no `impl unsafe Share`), so a shared borrow
+        # cannot reach another thread (E0863). Moving a connection or pooling it across threads works.
+        bad = (
+            "module main;\n"
+            "import std::sql;\n"
+            "import std::thread;\n"
+            "\n"
+            "fn main() {\n"
+            "    match sql::Connection.open_sqlite_memory() {\n"
+            "        ok(db) => {\n"
+            "            let r = &db;\n"
+            "            thread::scope(fn(s: &thread::Scope) {\n"
+            "                let a = s.start(fn(): bool { return r.in_transaction(); });\n"
+            "                discard (move a).join();\n"
+            "            });\n"
+            "        },\n"
+            "        err(_) => {},\n"
+            "    }\n"
+            "}\n"
+        )
+        data = self.reject(bad, "E0863")
+        self.assertTrue(any("raw pointer" in d["message"] and "SqliteConn" in d["message"]
+                            for d in data["diagnostics"]), data)
+        EXE = ".exe" if os.name == "nt" else ""
+        good = (
+            "module t::sql_threads;\n"
+            "import std::sql;\n"
+            "import std::thread;\n"
+            "import std::collection::ArrayList;\n"
+            "\n"
+            "fn worker_run(pool: &sql::Pool, tid: i64): i64 fails sql::SqlError {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var sum: i64 = 0;\n"
+            "    var op: i64 = 0;\n"
+            "    while (op < 300) {\n"
+            "        // Each acquire may hand this thread a connection another thread used last.\n"
+            "        var pc = try pool.acquire();\n"
+            '        discard try pc.conn().exec("CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY AUTOINCREMENT, v INTEGER)", &empty);\n'
+            "        let p: sql::SqlParam[1] = [sql::SqlParam.of_i64(tid * 1000 + op)];\n"
+            '        discard try pc.conn().exec("INSERT INTO t (v) VALUES (?)", &p);\n'
+            '        let rows = try pc.query_rows_sv("SELECT count(*) FROM t WHERE v = ?", &p);\n'
+            "        match rows[0].get_at(0) {\n"
+            "            .i64_val { v } => { sum += *v; },\n"
+            "            _ => { return ok(-1); },\n"
+            "        }\n"
+            "        op += 1;\n"
+            "    }\n"
+            "    return ok(sum);\n"
+            "}\n"
+            "\n"
+            "fn worker(pool: sql::Pool, tid: i64): i64 {\n"
+            "    return match worker_run(&pool, tid) {\n"
+            "        ok(s) => s,\n"
+            "        err(_) => -2,\n"
+            "    };\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    var cfg = sql::PoolConfig.default();\n"
+            "    cfg.max_size = 3;\n"
+            "    let pool = match sql::Pool.sqlite_memory(move cfg) {\n"
+            "        ok(p) => move p,\n"
+            "        err(_) => { return 98; },\n"
+            "    };\n"
+            "    var handles: ArrayList<thread::JoinHandle<i64>> = ArrayList.new();\n"
+            "    var t: i64 = 0;\n"
+            "    while (t < 8) {\n"
+            "        let p = pool.clone();\n"
+            "        handles.push(thread::start(fn [move p, move t](): i64 { return worker(move p, t); }));\n"
+            "        t += 1;\n"
+            "    }\n"
+            "    var bad = false;\n"
+            "    while (handles.len() > 0) {\n"
+            "        if let h = handles.pop() {\n"
+            "            if ((move h).join() != 300) { bad = true; }\n"
+            "        }\n"
+            "    }\n"
+            "    // A whole Connection may move to another thread (Transfer); only one thread holds it.\n"
+            "    let db = match sql::Connection.open_sqlite_memory() {\n"
+            "        ok(c) => move c,\n"
+            "        err(_) => { return 97; },\n"
+            "    };\n"
+            "    let h = thread::start(fn [move db](): i32 {\n"
+            "        var own_db = move db;\n"
+            "        let empty: sql::SqlParam[0] = [];\n"
+            '        return match own_db.exec("CREATE TABLE x (a INTEGER)", &empty) {\n'
+            "            ok(_) => 0,\n"
+            "            err(_) => 1,\n"
+            "        };\n"
+            "    });\n"
+            "    if ((move h).join() != 0) { return 2; }\n"
+            "    if (bad) { return 1; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        fixture = self.fixture(good)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_threads_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
     def test_std_sql_static_binds_sound(self):
         # sql-perf S5: exec / query_rows bind TEXT / BLOB with SQLITE_STATIC (no copy) because they
         # step and reset inside the call that borrows the params; cursors step after cursor()

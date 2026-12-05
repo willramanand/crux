@@ -47,7 +47,8 @@ pub interface SqlExecutor {
 
 /// Unified database connection over embedded SQLite3 or dynamic ODBC (SQL Server, PostgreSQL, MySQL).
 ///
-/// SAFETY: `Connection` owns its underlying `SqliteConn` (`SQLITE_OPEN_FULLMUTEX`) or `OdbcConn`
+/// SAFETY: `Connection` owns its underlying `SqliteConn` (`SQLITE_OPEN_NOMUTEX`, see its invariant:
+/// not `Share`, so only one thread at a time) or `OdbcConn`
 /// exclusively (`&mut self`), so transferring ownership across threads or pooling is race-free.
 pub struct Connection impl SqlExecutor, unsafe Transfer {
     backend: Backend;

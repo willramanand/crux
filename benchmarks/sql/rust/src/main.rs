@@ -33,10 +33,8 @@ fn report(w: &str, ops: u64, ns: u128, check: u64) {
 }
 
 fn open_db(path: &str) -> rusqlite::Result<Connection> {
-    // FULL_MUTEX matches std::sql's sqlite3_open_v2 flags (rusqlite's default is NO_MUTEX).
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-        | OpenFlags::SQLITE_OPEN_CREATE
-        | OpenFlags::SQLITE_OPEN_FULL_MUTEX;
+    // rusqlite's default flags (READ_WRITE | CREATE | URI | NO_MUTEX); std::sql also opens NOMUTEX.
+    let flags = OpenFlags::default();
     let db = if path == ":memory:" {
         Connection::open_in_memory_with_flags(flags)?
     } else {
