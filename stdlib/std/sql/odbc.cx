@@ -86,6 +86,8 @@ const MAX_STMT_CACHE: usize = 32;
 /// the LONG types (SQL Server rejects a larger column size for the short types: HY104).
 const MAX_SHORT_WIDE_UNITS: usize = 4000;
 const MAX_SHORT_BINARY_BYTES: usize = 8000;
+/// Cap on the up-front reservation taken from a server-claimed column length (untrusted).
+const MAX_RESERVE_HINT: usize = 16777216;
 /// Largest SQL text / text parameter in UTF-16 units handed to the driver (`SQLINTEGER` lengths).
 const MAX_WIDE_UNITS: usize = 1073741823;
 
@@ -1095,6 +1097,12 @@ fn is_binary_sql_type(t: c_short): bool {
     return t == SQL_BINARY || t == SQL_VARBINARY || t == SQL_LONGVARBINARY;
 }
 
+/// A driver reporting "more data" (SQL_SUCCESS_WITH_INFO) without delivering any would spin the
+/// chunk loop forever: treated as a driver error instead.
+fn no_progress_error(): SqlError {
+    return SqlError.with_detail(.odbc_error, 0, "ODBC driver returned no data for a truncated column chunk");
+}
+
 fn read_var_data(api: &OdbcApi, stmt: void*?, col: c_ushort, ctype: c_short): ArrayList<u8>? fails SqlError {
     var out = ArrayList<u8>.new();
     var chunk: u8[8192] = [0; 8192];
@@ -1123,15 +1131,21 @@ fn read_var_data(api: &OdbcApi, stmt: void*?, col: c_ushort, ctype: c_short): Ar
             if (ind >= 0 && (ind as usize) < got) { // ffi: range checked for C ABI / wire boundary
                 got = ind as usize; // ffi: range checked for C ABI / wire boundary
             } else if (first_chunk && rc == SQL_SUCCESS_WITH_INFO && ind > 0 && ind != SQL_NO_TOTAL) {
+                // The server-claimed total is only a capacity hint: capped, so a lying length
+                // cannot force a huge allocation up front (the data itself still streams in).
                 let total_rem = ind as usize; // ffi: range checked for C ABI / wire boundary
                 if (total_rem > got) {
-                    out.reserve(total_rem - got);
+                    let want = total_rem - got;
+                    out.reserve(if (want > MAX_RESERVE_HINT) { MAX_RESERVE_HINT } else { want });
                 }
             }
             first_chunk = false;
             out.extend_from_slice((&chunk)[0..got]);
             if (rc == SQL_SUCCESS) {
                 break;
+            }
+            if (got == 0) {
+                return err(no_progress_error());
             }
         }
     }
@@ -1171,6 +1185,9 @@ fn read_wide_text(api: &OdbcApi, stmt: void*?, col: c_ushort): String? fails Sql
             out.extend_from_slice((&chunk)[0..got]);
             if (rc == SQL_SUCCESS) {
                 break;
+            }
+            if (got == 0) {
+                return err(no_progress_error());
             }
         }
     }
