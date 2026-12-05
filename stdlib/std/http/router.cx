@@ -1869,7 +1869,7 @@ fn enqueue_conn_task(
 // `done` and turns spare (Go's P handoff). Deadlines (idle, head, body, write) are swept every
 // SHARD_SWEEP_MS.
 
-const SHARD_HANDOFF_US: u64 = 2000;
+const SHARD_HANDOFF_US: u64 = 1000;
 const SHARD_SWEEP_MS: u64 = 100;
 const SHARD_READS_PER_STEP: usize = 8;
 const SHARD_READ_CHUNK: usize = 8192;
