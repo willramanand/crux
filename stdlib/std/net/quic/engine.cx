@@ -431,13 +431,16 @@ fn random_cid(len: usize): ngtcp2::ngtcp2_cid {
     return cid;
 }
 
-// Draws per shard before giving up on a routed CID: P(miss) = (1 - 1/n)^tries, < 1e-27 at 64
-// shards; a miss only costs that CID's packets a hop through the wrong shard's reset path.
-const SHARD_CID_TRIES: usize = 4096;
+// Server-issued CIDs of a split engine: a random prefix, then a 4-byte tag = shard index XOR a
+// keyed hash of the prefix. Shorter CIDs carry no tag.
+const SHARD_TAG_LEN: usize = 4;
+const SHARD_PREFIX_MIN: usize = 4;
 
-/// Maps a datagram's destination connection ID to one shard of an `Engine.split`. A keyed hash
-/// (SipHash-1-3, secret per split), not a plaintext shard byte as in QUIC-LB: a CID carries no
-/// readable routing field, so observers cannot link CIDs of one connection by shard.
+/// Maps a datagram's destination connection ID to one shard of an `Engine.split`. CIDs a shard
+/// issues end in a tag that is the shard index masked by a keyed hash (SipHash-1-3, secret per
+/// split) of the CID's random prefix, not a plaintext shard byte as in QUIC-LB: without the key
+/// a CID carries no readable routing field, so observers cannot link CIDs of one connection by
+/// shard. The tag also tells issued CIDs from ones a client chose (`first_flight_key`).
 pub struct ShardRouter {
     k0: u64;
     k1: u64;
@@ -454,20 +457,11 @@ pub fn ShardRouter.count(self: &Self): usize {
     return self.n as usize;
 }
 
-fn ShardRouter.of_cid(self: &Self, cid: Slice<u8>): usize {
-    if (self.n <= 1) {
-        return 0;
-    }
-    var h = SipHash13.with_keys(self.k0, self.k1);
-    h.write(cid);
-    return (h.finish() % (self.n as u64)) as usize;
-}
-
-/// The shard owning `datagram` (by its first packet's destination CID; coalesced packets share
-/// it, RFC 9000 12.2). Undecodable datagrams go to shard 0, which drops them.
-pub fn ShardRouter.route(self: &Self, datagram: Slice<u8>): usize {
-    if (self.n <= 1 || datagram.len() == 0) {
-        return 0;
+// The destination CID of `datagram`'s first packet (coalesced packets share it, RFC 9000 12.2)
+// into `out`; its length, or null if the datagram does not decode.
+fn decode_dcid(datagram: Slice<u8>, out: &mut u8[20]): usize? {
+    if (datagram.len() == 0) {
+        return null;
     }
     var vc = memory::c_zeroed<ngtcp2::ngtcp2_version_cid>();
     unsafe {
@@ -477,35 +471,114 @@ pub fn ShardRouter.route(self: &Self, datagram: Slice<u8>): usize {
             datagram.len(),
             SCID_LEN
         ) != 0) {
-            return 0;
+            return null;
         }
         let n = vc.dcidlen as usize;
         if (n > 20) {
-            return 0;
+            return null;
         }
-        var tmp: u8[20] = [0; 20];
         if let dp = vc.dcid {
             var i: usize = 0;
             while (i < n) {
-                tmp[i] = *dp.add(i);
+                (*out)[i] = *dp.add(i);
                 i += 1;
             }
         }
-        return self.of_cid(&tmp[0..n]);
+        return n;
     }
 }
 
-// A fresh CID of `len` bytes that routes to this engine's shard.
+fn ShardRouter.prefix_mask(self: &Self, prefix: Slice<u8>): u32 {
+    var h = SipHash13.with_keys(self.k0, self.k1);
+    h.write(prefix);
+    return (h.finish() & 0xffffffff) as u32;
+}
+
+// The shard that issued `cid`, or null if no shard of this split issued it (a client's choice).
+// A client CID passes the tag check with probability n / 2^32.
+fn ShardRouter.issuer(self: &Self, cid: Slice<u8>): usize? {
+    if (cid.len() < SHARD_PREFIX_MIN + SHARD_TAG_LEN) {
+        return null;
+    }
+    let p = cid.len() - SHARD_TAG_LEN;
+    let tag = ((cid[p] as u32) << 24) | ((cid[p + 1] as u32) << 16) | ((cid[p + 2] as u32) << 8) | (cid[p + 3] as u32);
+    let v = tag ^ self.prefix_mask(&cid[0..p]);
+    if (v >= self.n) {
+        return null;
+    }
+    return v as usize;
+}
+
+/// Keyed hash of the client-chosen destination connection ID when `datagram` starts with a
+/// client's first-flight packet (QUIC v1 / v2 Initial or 0-RTT) whose DCID no shard issued,
+/// else null. Such a DCID is the client's pick, so a demultiplexer may place the new
+/// connection on any shard, provided every packet with that DCID goes to the same one.
+pub fn ShardRouter.first_flight_key(self: &Self, datagram: Slice<u8>): u64? {
+    if (self.n <= 1 || datagram.len() < 7 || (datagram[0] & 0x80) == 0) {
+        return null;
+    }
+    let ver = ((datagram[1] as u32) << 24) | ((datagram[2] as u32) << 16) | ((datagram[3] as u32) << 8) | (datagram[4] as u32);
+    let ty = (datagram[0] >> 4) & 3;
+    let first = if (ver == 1) {
+        ty == 0 || ty == 1
+    } else if (ver == 0x6b3343cf) {
+        ty == 1 || ty == 2
+    } else {
+        false
+    };
+    if (!first) {
+        return null;
+    }
+    var tmp: u8[20] = [0; 20];
+    var n: usize = 0;
+    if let len = decode_dcid(datagram, &mut tmp) {
+        n = len;
+    } else {
+        return null;
+    }
+    if (self.issuer(&tmp[0..n]) != null) {
+        return null;
+    }
+    var h = SipHash13.with_keys(self.k1, self.k0);
+    h.write(&tmp[0..n]);
+    return h.finish();
+}
+
+/// The shard owning `datagram`: the issuer of its first packet's destination CID; other CIDs
+/// (a client's first flight, junk) by keyed hash. Undecodable datagrams go to shard 0, which
+/// drops them.
+pub fn ShardRouter.route(self: &Self, datagram: Slice<u8>): usize {
+    if (self.n <= 1) {
+        return 0;
+    }
+    var tmp: u8[20] = [0; 20];
+    var n: usize = 0;
+    if let len = decode_dcid(datagram, &mut tmp) {
+        n = len;
+    } else {
+        return 0;
+    }
+    let cid = &tmp[0..n];
+    if let s = self.issuer(cid) {
+        return s;
+    }
+    var h = SipHash13.with_keys(self.k0, self.k1);
+    h.write(cid);
+    return (h.finish() % (self.n as u64)) as usize;
+}
+
+// A fresh CID of `len` bytes that routes to this engine's shard (`ShardRouter.issuer`).
 fn issue_cid(st: &EngineState, len: usize): ngtcp2::ngtcp2_cid {
     var cid = random_cid(len);
-    if (st.router.n <= 1) {
+    if (st.router.n <= 1 || len < SHARD_PREFIX_MIN + SHARD_TAG_LEN) {
         return cid;
     }
-    var tries: usize = 1;
-    while (st.router.of_cid(&cid.data[0..len]) != (st.shard_index as usize) && tries < SHARD_CID_TRIES) {
-        os_rand::fill(&mut cid.data[0..len]);
-        tries += 1;
-    }
+    let p = len - SHARD_TAG_LEN;
+    let tag = (st.shard_index as u32) ^ st.router.prefix_mask(&cid.data[0..p]);
+    cid.data[p] = ((tag >> 24) & 0xff) as u8;
+    cid.data[p + 1] = ((tag >> 16) & 0xff) as u8;
+    cid.data[p + 2] = ((tag >> 8) & 0xff) as u8;
+    cid.data[p + 3] = (tag & 0xff) as u8;
     return cid;
 }
 

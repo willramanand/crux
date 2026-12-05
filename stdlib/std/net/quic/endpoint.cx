@@ -6,6 +6,7 @@ module std::net::quic::endpoint;
 
 import std::atomic::Atomic;
 import std::collection::ArrayList;
+import std::collection::Map;
 import std::memory;
 import std::net::addr as net;
 import std::net::quic::engine::Engine;
@@ -59,6 +60,64 @@ struct ShardInbox {
     dropped: Atomic<u64>;
 }
 
+// Bound on remembered first-flight placements (peers pick the DCIDs; a flood of new ones falls
+// back to hash routing once full) and how long each is kept: a client stops using its chosen
+// DCID once the server's first Initial reaches it.
+const FIRST_FLIGHT_MAX: usize = 65536;
+const FIRST_FLIGHT_TTL_MS: u64 = 10000;
+
+struct FirstFlightRoute {
+    shard: usize;
+    at: Instant;
+}
+
+// Demux placement of new connections: the first packet of a connection goes to the next shard
+// in turn (hashing the client's random DCID left whole shards idle under few connections), and
+// later packets with that DCID follow it. Packets with server-issued DCIDs route by hash.
+struct FirstFlightRoutes {
+    map: Map<u64, FirstFlightRoute>;
+    next: usize;
+    swept: Instant;
+}
+
+fn FirstFlightRoutes.new(): Self {
+    return FirstFlightRoutes { map: Map<u64, FirstFlightRoute>.new(), next: 0, swept: Instant.now() };
+}
+
+fn FirstFlightRoutes.sweep(self: &mut Self, now: Instant) {
+    self.swept = now;
+    let ttl = Duration.from_millis(FIRST_FLIGHT_TTL_MS);
+    self.map.retain(fn (_k: &u64, r: &mut FirstFlightRoute): bool {
+        return now.duration_since(r.at) < ttl;
+    });
+}
+
+// Shard for `datagram`: its remembered or newly chosen first-flight shard, else the CID hash.
+fn FirstFlightRoutes.route(self: &mut Self, router: &ShardRouter, datagram: Slice<u8>): usize {
+    let n = router.count();
+    if (n > 1) {
+        if let key = router.first_flight_key(datagram) {
+            if let r = self.map.get(&key) {
+                return r.shard;
+            }
+            let now = Instant.now();
+            // Sweep once per TTL, or once a second when full: a full table of fresh entries
+            // costs no per-packet scan.
+            let since = now.duration_since(self.swept);
+            if (since >= Duration.from_millis(FIRST_FLIGHT_TTL_MS) || (self.map.len() >= FIRST_FLIGHT_MAX && since >= Duration.from_secs(1))) {
+                self.sweep(now);
+            }
+            if (self.map.len() < FIRST_FLIGHT_MAX) {
+                let k = self.next % n;
+                self.next = (k + 1) % n;
+                discard self.map.insert(key, FirstFlightRoute { shard: k, at: now });
+                return k;
+            }
+        }
+    }
+    return router.route(datagram);
+}
+
 /// UDP socket + sans-IO QUIC `Engine` bound to a local socket address.
 pub struct Endpoint {
     sock: AtomicShared<udp::UdpSocket>;
@@ -72,6 +131,7 @@ pub struct Endpoint {
     // Demux endpoint (after `split`): one inbox per shard, indexed by `router.route`.
     outs: ArrayList<AtomicShared<ShardInbox>>;
     router: ShardRouter;
+    first: FirstFlightRoutes;
 }
 
 /// Binds a non-blocking UDP socket on `addr` and pairs it with `engine`.
@@ -108,6 +168,7 @@ pub fn Endpoint.bind(addr: net::SocketAddr, var engine: Engine): Self fails Erro
             spare: InboxBatch.new(),
             outs: ArrayList<AtomicShared<ShardInbox>>.new(),
             router: ShardRouter.single(),
+            first: FirstFlightRoutes.new(),
         }
     );
 }
@@ -149,6 +210,7 @@ pub fn Endpoint.split(self: &mut Self, count: usize, inbox_cap: usize): ArrayLis
                 spare: InboxBatch.new(),
                 outs: ArrayList<AtomicShared<ShardInbox>>.new(),
                 router: ShardRouter.single(),
+                first: FirstFlightRoutes.new(),
             }
         );
     }
@@ -211,7 +273,13 @@ fn inbox_push(ib: &ShardInbox, from: net::SocketAddr, ecn: u8, payload: Slice<u8
     }
 }
 
-fn demux_packet(outs: &ArrayList<AtomicShared<ShardInbox>>, router: &ShardRouter, pkt: &udp::RecvPacket, buf: Slice<u8>) {
+fn demux_packet(
+    outs: &ArrayList<AtomicShared<ShardInbox>>,
+    router: &ShardRouter,
+    first: &mut FirstFlightRoutes,
+    pkt: &udp::RecvPacket,
+    buf: Slice<u8>
+) {
     if (pkt.len == 0) {
         return;
     }
@@ -226,7 +294,7 @@ fn demux_packet(outs: &ArrayList<AtomicShared<ShardInbox>>, router: &ShardRouter
             end = pkt.len;
         }
         let d = &buf[off..end];
-        let k = router.route(d);
+        let k = first.route(router, d);
         if (k < (*outs).len()) {
             inbox_push((*outs)[k].get(), pkt.from, pkt.ecn.as_u8(), d);
         }
@@ -242,14 +310,14 @@ pub fn Endpoint.demux(self: &mut Self, max_wait: Duration): bool fails Error {
     if (self.outs.is_empty()) {
         return err(Error.new(.invalid_input));
     }
-    var did = try demux_rx(self.sock.get(), &self.outs, &self.router, &mut self.rx_buf);
+    var did = try demux_rx(self.sock.get(), &self.outs, &self.router, &mut self.first, &mut self.rx_buf);
     if (!did && max_wait > Duration.from_millis(0)) {
         match self.sock.get().wait_readable(max_wait) {
             ok(_) => {},
             // non-fatal: transient poll failure falls through to the retry below
             err(_) => {},
         }
-        did = try demux_rx(self.sock.get(), &self.outs, &self.router, &mut self.rx_buf);
+        did = try demux_rx(self.sock.get(), &self.outs, &self.router, &mut self.first, &mut self.rx_buf);
     }
     return ok(did);
 }
@@ -258,6 +326,7 @@ fn demux_rx(
     sock: &udp::UdpSocket,
     outs: &ArrayList<AtomicShared<ShardInbox>>,
     router: &ShardRouter,
+    first: &mut FirstFlightRoutes,
     rx: &mut ArrayList<u8>
 ): bool fails Error {
     var did = false;
@@ -267,7 +336,7 @@ fn demux_rx(
             ok(pkt) => {
                 did = true;
                 n += 1;
-                demux_packet(outs, router, &pkt, rx.as_slice());
+                demux_packet(outs, router, first, &pkt, rx.as_slice());
             },
             err(e) => {
                 match e.kind {

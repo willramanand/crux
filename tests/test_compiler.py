@@ -41847,19 +41847,23 @@ import std::string::StringView;
 import std::time::Duration;
 import std::time::Instant;
 
-fn pump_shards(shards: &mut ArrayList<quic::Endpoint>, buf: &mut u8[64]): bool fails quic::Error {
+fn pump_shards(shards: &mut ArrayList<quic::Endpoint>, buf: &mut u8[64], conns: &mut usize[3]): bool fails quic::Error {
     var echoed = false;
     var i: usize = 0;
     while (i < shards.len()) {
         discard try shards[i].pump_once(Duration.from_millis(0));
         while (true) {
             if let ev = shards[i].engine().poll_event() {
-                if let .readable { conn, stream } = ev {
-                    let n = try shards[i].engine().read(conn, stream, &mut buf[..]);
-                    if (n > 0) {
-                        discard try shards[i].engine().write(conn, stream, &buf[0..n], true);
-                        echoed = true;
-                    }
+                match ev {
+                    .readable { conn, stream } => {
+                        let n = try shards[i].engine().read(conn, stream, &mut buf[..]);
+                        if (n > 0) {
+                            discard try shards[i].engine().write(conn, stream, &buf[0..n], true);
+                            echoed = true;
+                        }
+                    },
+                    .incoming { conn: _, remote: _ } => { (*conns)[i] += 1; },
+                    _ => {},
                 }
             } else { break; }
         }
@@ -41889,13 +41893,14 @@ fn run(): i32 fails quic::Error {
     var cli = try quic::Endpoint.client(net::SocketAddr.v4(127, 0, 0, 1, 0), move ccfg);
     let cid = try cli.engine().connect(Instant.now(), srv_addr, "127.0.0.1");
     var buf: u8[64] = [0; 64];
+    var conns: usize[3] = [0; 3];
     var sent = false;
     var got = false;
     var iter: usize = 0;
     while (iter < 2000 && !got) {
         discard try cli.pump_once(Duration.from_millis(0));
         discard try srv.demux(Duration.from_millis(1));
-        discard try pump_shards(&mut shards, &mut buf);
+        discard try pump_shards(&mut shards, &mut buf, &mut conns);
         discard try cli.pump_once(Duration.from_millis(0));
         while (true) {
             if let ev = cli.engine().poll_event() {
@@ -41921,11 +41926,48 @@ fn run(): i32 fails quic::Error {
     }
     if (!got) { return ok(7); }
     if (srv.dropped() != 0) { return ok(8); }
-    // Settle: the client is no longer pumped; hand the shards what it already sent.
+    // Placement: new connections take the shards in turn (the clients' random DCIDs used to be
+    // hashed, which could stack them on one shard), and every later packet of each follows it.
+    var more = ArrayList<quic::Endpoint>.new();
+    var k: usize = 0;
+    while (k < 5) {
+        let c2 = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+        var e = try quic::Endpoint.client(net::SocketAddr.v4(127, 0, 0, 1, 0), move c2);
+        discard try e.engine().connect(Instant.now(), srv_addr, "127.0.0.1");
+        more.push(move e);
+        k += 1;
+    }
+    var up: usize = 0;
+    iter = 0;
+    while (iter < 2000 && up < 5) {
+        k = 0;
+        while (k < more.len()) {
+            discard try more[k].pump_once(Duration.from_millis(0));
+            k += 1;
+        }
+        discard try srv.demux(Duration.from_millis(1));
+        discard try pump_shards(&mut shards, &mut buf, &mut conns);
+        k = 0;
+        while (k < more.len()) {
+            discard try more[k].pump_once(Duration.from_millis(0));
+            while (true) {
+                if let ev = more[k].engine().poll_event() {
+                    if let .connected { conn: _ } = ev { up += 1; }
+                } else { break; }
+            }
+            k += 1;
+        }
+        iter += 1;
+    }
+    if (up != 5) { return ok(12); }
+    if (conns[0] != 2 || conns[1] != 2 || conns[2] != 2) {
+        return ok(40 + (conns[0] * 9 + conns[1] * 3 + conns[2]) as i32);
+    }
+    // Settle: the clients are no longer pumped; hand the shards what they already sent.
     var quiet: usize = 0;
     while (quiet < 5) {
         if (!try srv.demux(Duration.from_millis(5))) { quiet += 1; }
-        discard try pump_shards(&mut shards, &mut buf);
+        discard try pump_shards(&mut shards, &mut buf, &mut conns);
     }
 
     // Bound: 20 undecodable datagrams all route to shard 0, which is not drained meanwhile.
@@ -41934,7 +41976,7 @@ fn run(): i32 fails quic::Error {
         err(_) => { return ok(9); },
     };
     let junk: u8[10] = [0; 10];
-    var k: usize = 0;
+    k = 0;
     while (k < 20) {
         discard raw.send_to(&junk[..], srv_addr);
         k += 1;
