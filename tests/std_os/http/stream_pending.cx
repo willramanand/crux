@@ -214,6 +214,12 @@ fn check_h2(): bool {
             fn (): bool {
                 return false;
             },
+            fn (sk: &mut tcp::TcpStream): bool {
+                return match sk.read_ready() {
+                    ok(r) => r,
+                    err(_) => true,
+                };
+            },
             fn (req: http::Request): http::Response {
                 discard move req;
                 return slow_response();

@@ -29,6 +29,7 @@ import std::net::tcp::TcpListener;
 import std::net::tcp::TcpStream;
 import std::net::tls::ServerContext;
 import std::net::tls::TlsError;
+import std::net::tls::TlsStream;
 import std::string::String;
 import std::string::StringView;
 import std::sync::AtomicShared;
@@ -1579,6 +1580,10 @@ pub fn App.serve_conn<ref S: io::Read + io::Write>(
 }
 
 /// Serves multiplexed HTTP/2 (`h2`) requests over `stream` with cooperative `GOAWAY` shutdown.
+///
+/// A generic `S` has no readiness probe, so during a bulk send peer frames (RST_STREAM,
+/// WINDOW_UPDATE) are read only once the send stalls; the built-in TCP / TLS servers probe the
+/// socket and read them between bounded flushes.
 pub fn App.serve_h2_conn_with_shutdown<S: io::Read + io::Write>(
     self: &Self,
     stream: &mut S,
@@ -1593,6 +1598,11 @@ pub fn App.serve_h2_conn_with_shutdown<S: io::Read + io::Write>(
         remote_addr,
         fn(): bool {
             return tok_ref.is_shutdown();
+        },
+        // A generic transport cannot be probed: peer frames wait until a bulk send stalls.
+        fn(s: &mut S): bool {
+            discard move s;
+            return false;
         },
         fn(req: Request): Response {
             var ctx = RequestContext {
@@ -1614,9 +1624,21 @@ pub fn App.serve_h2_conn_with_shutdown<S: io::Read + io::Write>(
     );
 }
 
-fn serve_h2_shared_with_shutdown<S: io::Read + io::Write>(
+// Peer input readable now: buffered in TLS or pending on the socket (a poll error counts as
+// ready so the read reports it).
+fn tls_tcp_input_ready(s: &mut TlsStream<TcpStream>): bool {
+    if (s.has_buffered_input()) {
+        return true;
+    }
+    return match s.get_ref().read_ready() {
+        ok(r) => r,
+        err(_) => true,
+    };
+}
+
+fn serve_h2_shared_with_shutdown(
     app: &AtomicShared<App>,
-    stream: &mut S,
+    stream: &mut TlsStream<TcpStream>,
     remote_addr: StringView,
     shutdown: &ShutdownToken
 ) {
@@ -1630,6 +1652,7 @@ fn serve_h2_shared_with_shutdown<S: io::Read + io::Write>(
         fn [move tok_d](): bool {
             return tok_d.is_shutdown();
         },
+        tls_tcp_input_ready,
         fn [move app_d](req: Request): Response {
             let app_ref = app_d.get();
             var ctx = RequestContext {
@@ -1850,7 +1873,7 @@ fn enqueue_conn_task(
 // `done` and turns spare (Go's P handoff). Deadlines (idle, head, body, write) are swept every
 // SHARD_SWEEP_MS.
 
-const SHARD_HANDOFF_US: u64 = 2000;
+const SHARD_HANDOFF_US: u64 = 1000;
 const SHARD_SWEEP_MS: u64 = 100;
 const SHARD_READS_PER_STEP: usize = 8;
 const SHARD_READ_CHUNK: usize = 8192;

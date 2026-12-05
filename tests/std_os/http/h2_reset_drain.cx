@@ -15,6 +15,12 @@
 //    GOAWAY and ends the connection by the drain deadline (old code: one flush never returned).
 // 8. Receive windows 1 MiB stream / 2 MiB conn; a body past max_body_bytes inside the window is
 //    refused without running the handler.
+// 9. Case 7's firehose reset by the client mid-send (RST_STREAM CANCEL): the producer stops and a
+//    new request on the same connection is answered (old code never read during a bulk send).
+// 10. Blocking handlers in one batch on the shared dispatcher: at most the first runs inline, the
+//     rest fan out, and the next batch fans out from the start.
+// 11. A bulk send to a reading-but-silent peer with an input probe that is always true (TLS partial
+//     record / KeyUpdate): pending output is never cut as idle.
 // Exit code = bitmask of failed cases.
 module test_h2_reset_drain;
 
@@ -34,6 +40,7 @@ import std::time::Instant;
 static HITS: Atomic<u32> = Atomic.new(0);
 static STOP: Atomic<u32> = Atomic.new(0);
 static DONE: Atomic<u32> = Atomic.new(0);
+static FIRE: Atomic<u64> = Atomic.new(0);
 
 const BIG_LEN: usize = 200000;
 
@@ -199,6 +206,7 @@ fn handler(req: http::Request): http::Response {
         var polls: u64 = 0;
         return http::Response.chunked(200, "application/octet-stream", new fn [move polls](buf: &mut ArrayList<u8>): http::ChunkPoll {
             polls += 1;
+            discard FIRE.fetch_add_wrapping_explicit(1, .relaxed);
             var i: usize = 0;
             while (i < 16384) {
                 buf.push(0x66);
@@ -210,7 +218,150 @@ fn handler(req: http::Request): http::Response {
     if (sv_eq(path, "/big")) {
         return http::Response.text(200, big_body().view());
     }
+    if (sv_eq(path, "/nap")) {
+        let live = NAP_LIVE.fetch_add_wrapping_explicit(1, .acq_rel) + 1;
+        discard NAP_MAX.fetch_max_explicit(live, .acq_rel);
+        // Block until the round's target concurrency was reached (or give up): a rendezvous, so a
+        // loaded host only delays the round instead of letting handlers finish before the rest
+        // start.
+        let t = Instant.now();
+        while (NAP_MAX.load_explicit(.acquire) < NAP_TARGET.load_explicit(.acquire)
+            && t.elapsed() < Duration.from_millis(NAP_WAIT_MS)) {
+            thread::sleep(Duration.from_millis(2));
+        }
+        // Always far past the inline budget (500 us), so the dispatcher treats it as slow.
+        thread::sleep(Duration.from_millis(5));
+        discard NAP_LIVE.fetch_sub_wrapping_explicit(1, .acq_rel);
+        return http::Response.text(200, "z");
+    }
     return http::Response.text(404, "nf");
+}
+
+const NAP_WAIT_MS: u64 = 1500;
+// /nap handlers running now / the most at once since the last reset / the count a round waits
+// for (case 10).
+static NAP_LIVE: Atomic<u32> = Atomic.new(0);
+static NAP_MAX: Atomic<u32> = Atomic.new(0);
+static NAP_TARGET: Atomic<u32> = Atomic.new(0);
+
+// Case 10 server: the shared (fan-out) dispatcher.
+fn serve_one_shared(listener: tcp::TcpListener): bool {
+    let accepted = match listener.accept() {
+        ok(p) => move p,
+        err(_) => { return false; },
+    };
+    var st = move accepted.0;
+    discard st.set_read_timeout(Duration.from_millis(20));
+    discard st.set_write_timeout(Duration.from_secs(5));
+    h2::serve_h2_conn_shared(
+        &mut st,
+        http::ServerLimits.default(),
+        "peer",
+        fn (): bool {
+            return STOP.load_explicit(.acquire) == 1;
+        },
+        fn (sk: &mut tcp::TcpStream): bool {
+            return match sk.read_ready() {
+                ok(r) => r,
+                err(_) => true,
+            };
+        },
+        handler
+    );
+    return true;
+}
+
+// Sends `n` GET /nap on streams first, first+2, ... in one write; returns ms until all `n` ended, or
+// null on a transport failure.
+fn nap_round(s: &mut tcp::TcpStream, first: u32, n: u32): u64? {
+    var wire = ArrayList<u8>.new();
+    var i: u32 = 0;
+    while (i < n) {
+        get_headers(&mut wire, first + 2 * i, "/nap");
+        i += 1;
+    }
+    let t0 = Instant.now();
+    match io::write_all(s, wire.as_slice()) {
+        ok() => {},
+        err(_) => { return null; },
+    }
+    var ended: u32 = 0;
+    while (ended < n) {
+        if let f = read_frame(s) {
+            ack_settings(s, &f);
+            if ((f.ftype == 0 || f.ftype == 1) && (f.flags & 1) != 0 && f.sid >= first) {
+                ended += 1;
+            }
+        } else {
+            return null;
+        }
+    }
+    return t0.elapsed().as_millis() as u64;
+}
+
+// Case 10: n (2-8) blocking handlers (rendezvous, see /nap) arrive in one batch. Inline-first dispatch may
+// run the first on the connection thread, but the rest must fan out (>= n-1 at once; sequential =
+// 1), and the next batch on that connection must fan out from the start (all n at once; old code
+// ran the first inline again, so n-1). Checked by peak concurrency, not wall time, so a loaded
+// host cannot flake it. The batch is capped at the core count (the jobs pool size) so every
+// handler can get a worker; one core cannot show fan-out, so the case passes vacuously there.
+fn check_blocking_batch_fans_out(): bool {
+    var par = thread::available_parallelism();
+    if (par < 2) {
+        return true;
+    }
+    if (par > 8) {
+        par = 8;
+    }
+    let n = par as u32;
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => { return false; },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return false; },
+    };
+    let h_srv = thread::start(fn [move listener](): bool {
+        return serve_one_shared(move listener);
+    });
+    var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+        ok(c) => move c,
+        err(_) => { return false; },
+    };
+    discard s.set_read_timeout(Duration.from_secs(5));
+    var wire = ArrayList<u8>.new();
+    preface(&mut wire);
+    var ok_all = true;
+    match io::write_all(&mut s, wire.as_slice()) {
+        ok() => {},
+        err(_) => { ok_all = false; },
+    }
+    var r1: u64 = 0;
+    var r2: u64 = 0;
+    var m1: u32 = 0;
+    var m2: u32 = 0;
+    if (ok_all) {
+        NAP_MAX.store_explicit(0, .release);
+        NAP_TARGET.store_explicit(n - 1, .release);
+        if let t = nap_round(&mut s, 1, n) { r1 = t; } else { ok_all = false; }
+        m1 = NAP_MAX.load_explicit(.acquire);
+    }
+    if (ok_all) {
+        NAP_MAX.store_explicit(0, .release);
+        NAP_TARGET.store_explicit(n, .release);
+        if let t = nap_round(&mut s, 17, n) { r2 = t; } else { ok_all = false; }
+        m2 = NAP_MAX.load_explicit(.acquire);
+    }
+    STOP.store_explicit(1, .release);
+    discard move s;
+    discard (move h_srv).join();
+    STOP.store_explicit(0, .release);
+    if (!ok_all || m1 + 1 < n || m2 < n) {
+        discard io::eprintln($"case 10: n {n} peak {m1} / {m2} ({r1} / {r2} ms) ok {ok_all}");
+        return false;
+    }
+    return true;
 }
 
 fn serve_one(listener: tcp::TcpListener): bool {
@@ -236,6 +387,12 @@ fn serve_one_sock(listener: tcp::TcpListener, limits: http::ServerLimits, sock_t
         "peer",
         fn (): bool {
             return STOP.load_explicit(.acquire) == 1;
+        },
+        fn (sk: &mut tcp::TcpStream): bool {
+            return match sk.read_ready() {
+                ok(r) => r,
+                err(_) => true,
+            };
         },
         handler
     );
@@ -894,6 +1051,245 @@ fn check_windows_and_body_bound(): bool {
         && body.len() > 0 && HITS.load_explicit(.relaxed) == hits0;
 }
 
+// Case 9: /firehose with 2^31-1 windows; after >= 1 MiB the client sends RST_STREAM(CANCEL) on
+// stream 1 and GET /count on stream 3 while it keeps reading. The producer must stop (poll count
+// flat over a later 400 ms span) and stream 3 must be answered within 2 s. Old code: capped
+// flushes never read, so the reset was unseen until the 2 GiB window ran out.
+fn check_reset_mid_bulk_send(): bool {
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => { return false; },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return false; },
+    };
+    // Default limits: the idle cut (read_timeout) must not end the connection mid-check.
+    let h_srv = thread::start(fn [move listener](): bool {
+        return serve_one(move listener);
+    });
+    var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+        ok(c) => move c,
+        err(_) => { return false; },
+    };
+    discard s.set_read_timeout(Duration.from_millis(20));
+    var wire = ArrayList<u8>.new();
+    push_str(&mut wire, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+    var st = ArrayList<u8>.new();
+    st.push(0);
+    st.push(4);
+    let win = u32_payload(2147483647);
+    st.extend_from_slice(win.as_slice());
+    h2_frame(&mut wire, 4, 0, 0, st.as_slice());
+    let conn_inc = u32_payload(2147483647 - 65535);
+    h2_frame(&mut wire, 8, 0, 0, conn_inc.as_slice());
+    get_headers(&mut wire, 1, "/firehose");
+    match io::write_all(&mut s, wire.as_slice()) {
+        ok() => {},
+        err(_) => { return false; },
+    }
+    var rb: u8[65536] = [0; 65536];
+    var hdr: u8[9] = [0; 9];
+    var hn: usize = 0;
+    var skip: usize = 0;
+    var data: usize = 0;
+    var acked = false;
+    var reset_sent = false;
+    var answered = false;
+    var t_rst = Instant.now();
+    var polls_a: u64 = 0;
+    var polls_b: u64 = 0;
+    var have_a = false;
+    var have_b = false;
+    let t0 = Instant.now();
+    while (t0.elapsed() < Duration.from_secs(8)) {
+        if (!reset_sent && data >= 1048576) {
+            var rw = ArrayList<u8>.new();
+            let cancel = u32_payload(8);
+            h2_frame(&mut rw, 3, 0, 1, cancel.as_slice());
+            get_headers(&mut rw, 3, "/count");
+            discard io::write_all(&mut s, rw.as_slice());
+            reset_sent = true;
+            t_rst = Instant.now();
+        }
+        if (reset_sent) {
+            if (!have_a && t_rst.elapsed() >= Duration.from_millis(600)) {
+                polls_a = FIRE.load_explicit(.relaxed);
+                have_a = true;
+            }
+            if (!have_b && t_rst.elapsed() >= Duration.from_millis(1000)) {
+                polls_b = FIRE.load_explicit(.relaxed);
+                have_b = true;
+            }
+            if (have_b && (answered || t_rst.elapsed() >= Duration.from_secs(2))) {
+                break;
+            }
+        }
+        var k: usize = 0;
+        match s.read(&mut rb[..]) {
+            ok(n) => {
+                if (n == 0) {
+                    break;
+                }
+                k = n;
+            },
+            err(e) => {
+                let is_wait = match e.kind {
+                    .would_block => true,
+                    .timed_out => true,
+                    _ => false,
+                };
+                if (!is_wait) {
+                    break;
+                }
+            },
+        }
+        var i: usize = 0;
+        while (i < k) {
+            if (skip > 0) {
+                var take = k - i;
+                if (take > skip) {
+                    take = skip;
+                }
+                i += take;
+                skip -= take;
+                continue;
+            }
+            hdr[hn] = rb[i];
+            hn += 1;
+            i += 1;
+            if (hn == 9) {
+                hn = 0;
+                skip = ((hdr[0] as usize) << 16) | ((hdr[1] as usize) << 8) | (hdr[2] as usize);
+                let sid = (((hdr[5] & 127) as u32) << 24) | ((hdr[6] as u32) << 16) | ((hdr[7] as u32) << 8) | (hdr[8] as u32);
+                if (hdr[3] == 0 && sid == 1) {
+                    data += skip;
+                }
+                if (hdr[3] == 0 && sid == 3 && (hdr[4] & 1) != 0) {
+                    answered = true;
+                }
+                if (hdr[3] == 4 && (hdr[4] & 1) == 0 && !acked) {
+                    var none = ArrayList<u8>.new();
+                    var ack = ArrayList<u8>.new();
+                    h2_frame(&mut ack, 4, 1, 0, none.as_slice());
+                    discard io::write_all(&mut s, ack.as_slice());
+                    acked = true;
+                }
+            }
+        }
+    }
+    STOP.store_explicit(1, .release);
+    discard move s;
+    discard (move h_srv).join();
+    STOP.store_explicit(0, .release);
+    return reset_sent && answered && have_a && have_b && polls_a == polls_b;
+}
+
+// Case 11 server: the input probe always answers true, as a TLS probe does for a partial record or
+// a KeyUpdate (bytes buffered, no frame yet), so every bulk-send round tries a read that times out.
+fn serve_one_probe_true(listener: tcp::TcpListener): bool {
+    let accepted = match listener.accept() {
+        ok(p) => move p,
+        err(_) => { return false; },
+    };
+    var st = move accepted.0;
+    discard st.set_read_timeout(Duration.from_millis(20));
+    discard st.set_write_timeout(Duration.from_secs(5));
+    h2::serve_h2_conn(
+        &mut st,
+        fast_limits(),
+        "peer",
+        fn (): bool {
+            return STOP.load_explicit(.acquire) == 1;
+        },
+        fn (sk: &mut tcp::TcpStream): bool {
+            discard move sk;
+            return true;
+        },
+        handler
+    );
+    return true;
+}
+
+// Case 11: /firehose with 2^31-1 windows to a peer that keeps reading but sends nothing, read
+// timeout 500 ms, probe always true. Output is pending the whole time, so the idle cut must not
+// fire: data still flows 1.5 s in. Old code cut the connection once a probed read timed out
+// 500 ms after the last peer frame.
+fn check_pending_output_not_idle_cut(): bool {
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => { return false; },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return false; },
+    };
+    let h_srv = thread::start(fn [move listener](): bool {
+        return serve_one_probe_true(move listener);
+    });
+    var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+        ok(c) => move c,
+        err(_) => { return false; },
+    };
+    discard s.set_read_timeout(Duration.from_millis(20));
+    var wire = ArrayList<u8>.new();
+    push_str(&mut wire, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+    var st = ArrayList<u8>.new();
+    st.push(0);
+    st.push(4);
+    let win = u32_payload(2147483647);
+    st.extend_from_slice(win.as_slice());
+    h2_frame(&mut wire, 4, 0, 0, st.as_slice());
+    let conn_inc = u32_payload(2147483647 - 65535);
+    h2_frame(&mut wire, 8, 0, 0, conn_inc.as_slice());
+    get_headers(&mut wire, 1, "/firehose");
+    match io::write_all(&mut s, wire.as_slice()) {
+        ok() => {},
+        err(_) => { return false; },
+    }
+    var rb: u8[65536] = [0; 65536];
+    var total: usize = 0;
+    var at_1s: usize = 0;
+    var have_1s = false;
+    var eof = false;
+    let t0 = Instant.now();
+    while (t0.elapsed() < Duration.from_millis(1500)) {
+        if (!have_1s && t0.elapsed() >= Duration.from_secs(1)) {
+            at_1s = total;
+            have_1s = true;
+        }
+        match s.read(&mut rb[..]) {
+            ok(n) => {
+                if (n == 0) {
+                    eof = true;
+                    break;
+                }
+                total += n;
+            },
+            err(e) => {
+                let is_wait = match e.kind {
+                    .would_block => true,
+                    .timed_out => true,
+                    _ => false,
+                };
+                if (!is_wait) {
+                    eof = true;
+                    break;
+                }
+            },
+        }
+    }
+    STOP.store_explicit(1, .release);
+    discard move s;
+    discard (move h_srv).join();
+    STOP.store_explicit(0, .release);
+    if (eof || !have_1s || total <= at_1s) {
+        discard io::eprintln($"case 11: eof {eof} at 1 s {at_1s} B total {total} B");
+        return false;
+    }
+    return true;
+}
+
 fn main(): i32 {
     var bad: i32 = 0;
     if (!check_reset_not_dispatched()) {
@@ -919,6 +1315,15 @@ fn main(): i32 {
     }
     if (!check_windows_and_body_bound()) {
         bad = bad | 128;
+    }
+    if (!check_reset_mid_bulk_send()) {
+        bad = bad | 256;
+    }
+    if (!check_blocking_batch_fans_out()) {
+        bad = bad | 512;
+    }
+    if (!check_pending_output_not_idle_cut()) {
+        bad = bad | 1024;
     }
     return bad;
 }

@@ -41542,6 +41542,107 @@ fn main(): i32 {
         run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 0, f"rc={run.returncode} {run.stdout} {run.stderr}")
 
+    def test_quic_small_streams_share_datagrams(self):
+        # http-perf S13: small writes on many streams are packed into shared packets
+        # (NGTCP2_WRITE_STREAM_FLAG_MORE), not one datagram per stream. One datagram per h3
+        # response doubled the syscalls and left quinn clients stalled until the server's PTO
+        # (h3 plaintext p99 26 ms -> 1.6 ms, rps 33k -> 65k).
+        src_text = """module quic_stream_pack;
+import std::net::addr as net;
+import std::net::quic;
+import std::string::StringView;
+import std::time::Duration;
+import std::time::Instant;
+
+fn pump(cli: &mut quic::Engine, srv: &mut quic::Engine, now: Instant) {
+    let cli_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var tx = quic::Transmit.new();
+    var rounds: usize = 0;
+    while (rounds < 256) {
+        var moved = false;
+        while (cli.poll_transmit(now, &mut tx)) {
+            moved = true;
+            srv.handle_datagram(now, cli_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+        }
+        while (srv.poll_transmit(now, &mut tx)) {
+            moved = true;
+            cli.handle_datagram(now, srv_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+        }
+        if (!moved) { break; }
+        rounds += 1;
+    }
+}
+
+fn run(): i32 fails quic::Error {
+    let names: StringView[1] = ["localhost"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpn: StringView[1] = ["cairn-test"];
+    var scfg = try quic::ServerConfig.new(move id, &alpn[..]);
+    scfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var srv = try quic::Engine.server(move scfg);
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+    ccfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    var cli = try quic::Engine.client(move ccfg);
+    let t0 = Instant.now();
+    let cid = try cli.connect(t0, net::SocketAddr.v4(127, 0, 0, 1, 4433), "localhost");
+    pump(&mut cli, &mut srv, t0);
+    var srv_cid = cid;
+    while (true) {
+        if let ev = srv.poll_event() {
+            if let .incoming { conn, remote: _ } = ev { srv_cid = conn; }
+        } else { break; }
+    }
+    while (true) {
+        if let _e = cli.poll_event() {} else { break; }
+    }
+    var opened = 0;
+    while (opened < 20) {
+        let s = try cli.open_uni_stream(cid);
+        discard try cli.write(cid, s, "x".bytes(), true);
+        opened += 1;
+    }
+    let now = t0.checked_add(Duration.from_millis(10)) ?? t0;
+    let cli_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    var tx = quic::Transmit.new();
+    var datagrams: usize = 0;
+    while (cli.poll_transmit(now, &mut tx)) {
+        datagrams += 1;
+        srv.handle_datagram(now, cli_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+    }
+    // 20 one-byte streams fit in one packet; one datagram per stream was the old behavior.
+    if (datagrams > 2) { return ok(10 + (datagrams as i32)); }
+    pump(&mut cli, &mut srv, now);
+    var buf: u8[16] = [0; 16];
+    var finished = 0;
+    while (true) {
+        if let ev = srv.poll_event() {
+            if let .readable { conn: _, stream } = ev {
+                let n = try srv.read(srv_cid, stream, &mut buf[..]);
+                if (n != 1 || buf[0] != 120) { return ok(3); }
+                if (try srv.stream_finished(srv_cid, stream)) { finished += 1; }
+            }
+        } else { break; }
+    }
+    if (finished != 20) { return ok(4); }
+    return ok(0);
+}
+
+fn main(): i32 {
+    match run() {
+        ok(rc) => { return rc; },
+        err(_) => { return 99; },
+    }
+}
+"""
+        src = self.fixture(src_text, name="quic_stream_pack.cx")
+        exe = src.with_name("quic_stream_pack" + (".exe" if os.name == "nt" else ""))
+        res = self.invoke("build", src, "-o", exe, "--format", "json", timeout=120)
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 0, f"rc={run.returncode} {run.stdout} {run.stderr}")
+
     def test_quic_stop_sending_returns_stream_credit(self):
         # NC1 liveness: a stream the app stops reading (STOP_SENDING) with unread bytes must
         # still be freed, or its peer stream credit leaks and the peer is blocked forever
@@ -55007,6 +55108,10 @@ fn main(): i32 {
     def test_http_tls_slowloris_header_timeout(self):
         """h1 over TLS (thread-pool read_head path): a trickled head gets 408 + close after header_timeout."""
         self.run_std_os_http_program("tls_slowloris.cx")
+
+    def test_http_tls_input_ready_probe(self):
+        """TlsStream.has_buffered_input: true for the rest of a partly read record, false once drained (h2 bulk-send probe)."""
+        self.run_std_os_http_program("tls_input_ready.cx")
 
     def test_http_h1_shards(self):
         """h1 shards: slow handler handoff, pipelining, buffered + chunked bodies, idle timeout (http-perf S5)."""

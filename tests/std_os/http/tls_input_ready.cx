@@ -1,0 +1,126 @@
+// TLS input probe used by the h2 bulk-send loop (`tls_tcp_input_ready` in std::http::router):
+// `TlsStream.has_buffered_input` must report a record the TLS layer already holds, which the
+// socket probe (`TcpStream.read_ready`) can no longer see.
+// 1. Before any read: the socket is readable, the TLS layer holds nothing yet.
+// 2. After reading 1 byte of a 4000-byte record: the rest is buffered in TLS -> probe true,
+//    while the socket itself may already be drained.
+// 3. After reading the whole record: probe false.
+// Exit = bitmask of failed checks (100+ = setup failure).
+module test_tls_input_ready;
+
+import std::io;
+import std::net::addr as addr;
+import std::net::tcp;
+import std::net::tls;
+import std::string::StringView;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+const MSG_LEN: usize = 4000;
+
+fn server(listener: tcp::TcpListener, ctx: tls::ServerContext): i32 {
+    let accepted = match listener.accept() {
+        ok(p) => move p,
+        err(_) => { return 110; },
+    };
+    var sock = move accepted.0;
+    discard sock.set_read_timeout(Duration.from_secs(5));
+    var s = match ctx.accept(move sock) {
+        ok(t) => move t,
+        err(_) => { return 111; },
+    };
+    var bad: i32 = 0;
+
+    // Wait (bounded) for the client's record to reach the socket.
+    let t0 = Instant.now();
+    var ready = false;
+    while (!ready && t0.elapsed().as_millis() < 5000) {
+        ready = match s.get_ref().read_ready() {
+            ok(r) => r,
+            err(_) => false,
+        };
+        if (!ready) {
+            thread::sleep(Duration.from_millis(5));
+        }
+    }
+    if (!ready || s.has_buffered_input()) {
+        bad = bad | 1;
+    }
+
+    var one: u8[1] = [0; 1];
+    match s.read((&mut one)[0..1]) {
+        ok(n) => {
+            if (n != 1) {
+                bad = bad | 2;
+            }
+        },
+        err(_) => { bad = bad | 2; },
+    }
+    if (!s.has_buffered_input()) {
+        bad = bad | 2;
+    }
+
+    var got: usize = 1;
+    var buf: u8[1024] = [0; 1024];
+    while (got < MSG_LEN) {
+        match s.read((&mut buf)[0..1024]) {
+            ok(n) => {
+                if (n == 0) {
+                    break;
+                }
+                got += n;
+            },
+            err(_) => { break; },
+        }
+    }
+    if (got != MSG_LEN || s.has_buffered_input()) {
+        bad = bad | 4;
+    }
+    // Tell the client it may close.
+    discard io::write_all(&mut s, "k".bytes());
+    return bad;
+}
+
+fn main(): i32 {
+    let hosts: StringView[1] = ["localhost"];
+    let ident = match tls::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => { return 100; },
+    };
+    let pin = ident.cert_hash();
+    let srv_ctx = match tls::ServerContext.new(tls::ServerConfig.new(move ident)) {
+        ok(c) => move c,
+        err(_) => { return 101; },
+    };
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => { return 102; },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return 103; },
+    };
+    let h_srv = thread::start(fn [move listener, move srv_ctx](): i32 {
+        return server(move listener, move srv_ctx);
+    });
+    let cli = match tls::ClientContext.new(tls::ClientConfig.new(tls::Trust.pinned_one(pin))) {
+        ok(c) => move c,
+        err(_) => { return 104; },
+    };
+    var c = match cli.connect_tcp("localhost", port) {
+        ok(s) => move s,
+        err(_) => { return 105; },
+    };
+    discard c.get_mut().set_read_timeout(Duration.from_secs(8));
+    // One write = one TLS record (MSG_LEN < 16 KiB record limit).
+    var msg: u8[4000] = [120; 4000];
+    match io::write_all(&mut c, (&msg)[0..MSG_LEN]) {
+        ok() => {},
+        err(_) => { return 106; },
+    }
+    var ack: u8[1] = [0; 1];
+    discard c.read((&mut ack)[0..1]);
+    discard move c;
+    return (move h_srv).join();
+}

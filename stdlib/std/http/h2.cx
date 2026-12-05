@@ -30,6 +30,7 @@ import std::string::String;
 import std::string::StringView;
 import std::sys::vendor::nghttp2;
 
+import std::time::Duration;
 import std::time::Instant;
 
 struct H2InboundStream {
@@ -75,7 +76,8 @@ struct H2ReadyRequest {
     is_head: bool;
     err_status: u16;
     err_detail: String;
-    req: Request;
+    // Null for streams answered with `err_status` (no handler runs).
+    req: Request?;
 }
 
 struct H2OutboundBody {
@@ -96,30 +98,8 @@ struct H2ConnState {
     streams: ArrayList<H2InboundStream>;
     completed: ArrayList<H2ReadyRequest>;
     outbound_bodies: ArrayList<own H2OutboundBody>;
-}
-
-fn placeholder_request(): Request {
-    let fallback_uri = match Uri.parse("/") {
-        ok(u) => move u,
-        err(_) => Uri { // fallback: error mapped to sentinel return status
-            raw: String.from("/"),
-            path: String.from("/"),
-            raw_query: null,
-            query: ArrayList<QueryParam>.new(),
-        },
-    };
-    return Request {
-        method: .get,
-        raw_method: String.from("GET"),
-        uri: move fallback_uri,
-        version_major: 2,
-        version_minor: 0,
-        headers: Headers.new(),
-        path_params: ArrayList<QueryParam>.new(),
-        remote_addr: String.new(),
-        body_buf: ArrayList<u8>.new(),
-        body_loaded: true,
-    };
+    // Batches left to fan out across std::jobs before inline dispatch is tried again.
+    fanout_left: u32;
 }
 
 unsafe fn string_from_c_slice(ptr: (const u8*)?, len: usize): String? {
@@ -237,7 +217,7 @@ fn finalize_stream(state: &mut H2ConnState, idx: usize) {
                 is_head: false,
                 err_status: st.err_status,
                 err_detail: move st.err_detail,
-                req: placeholder_request(),
+                req: null,
             }
         );
         return;
@@ -249,7 +229,7 @@ fn finalize_stream(state: &mut H2ConnState, idx: usize) {
                 is_head: false,
                 err_status: 400,
                 err_detail: String.from("Missing required HTTP/2 pseudo-header"),
-                req: placeholder_request(),
+                req: null,
             }
         );
         return;
@@ -263,7 +243,7 @@ fn finalize_stream(state: &mut H2ConnState, idx: usize) {
                     is_head: false,
                     err_status: 400,
                     err_detail: String.from(e.description()),
-                    req: placeholder_request(),
+                    req: null,
                 }
             );
             return;
@@ -930,11 +910,23 @@ enum H2Flush {
     capped,
 }
 
+// Output bytes gathered before one transport write: one TLS record (16 KiB plaintext max) per
+// write instead of one record + one send per nghttp2 frame (a 16-stream batch of small
+// responses was 32 records / syscalls).
+const H2_COALESCE_BYTES: usize = 16384;
+
 // Writes what nghttp2 has queued, at most about `H2_FLUSH_CAP` bytes (the frame that crosses the
-// cap is written whole). `capped` = more may be pending: the caller runs its loop checks and
-// flushes again without waiting on a read.
-fn flush_h2_send<S: io::Write>(session: nghttp2::nghttp2_session*?, w: &mut S): H2Flush {
+// cap is written whole). Frames are gathered in `buf` and written in ~`H2_COALESCE_BYTES`
+// pieces. `capped` = more may be pending: the caller runs its loop checks and flushes again
+// without waiting on a read.
+fn flush_h2_send<S: io::Write>(
+    session: nghttp2::nghttp2_session*?,
+    w: &mut S,
+    buf: &mut ArrayList<u8>
+): H2Flush {
     var sent: usize = 0;
+    buf.clear();
+    var result = H2Flush.capped;
     while (sent < H2_FLUSH_CAP) {
         var data_ptr: (const u8*)? = null;
         var n: nghttp2::nghttp2_ssize = 0 as nghttp2::nghttp2_ssize;
@@ -949,23 +941,49 @@ fn flush_h2_send<S: io::Write>(session: nghttp2::nghttp2_session*?, w: &mut S): 
             return .failed;
         }
         if (ni == 0) {
-            return .drained;
+            result = .drained;
+            break;
         }
         sent += ni as usize; // ffi: range checked for C ABI / wire boundary
         if let dp = data_ptr {
             unsafe {
                 let anchor: u8 = 0;
                 let slice = Slice.from_raw_parts(&anchor, dp, ni as usize); // ffi: range checked for C ABI / wire boundary
-                match io::write_all(w, slice) {
-                    ok() => {},
-                    err(_) => { // non-fatal: caller handles fallback state directly
-                        return .failed;
-                    },
+                // A frame at least one record long goes out directly (after what is gathered)
+                // instead of through the buffer: no copy for bulk DATA.
+                if (slice.len() >= H2_COALESCE_BYTES) {
+                    if (!buf.is_empty()) {
+                        match io::write_all(w, buf.as_slice()) {
+                            ok() => {},
+                            err(_) => { return .failed; },
+                        }
+                        buf.clear();
+                    }
+                    match io::write_all(w, slice) {
+                        ok() => {},
+                        err(_) => { return .failed; },
+                    }
+                } else {
+                    buf.extend_from_slice(slice);
                 }
             }
         }
+        if (buf.len() >= H2_COALESCE_BYTES) {
+            match io::write_all(w, buf.as_slice()) {
+                ok() => {},
+                err(_) => { return .failed; },
+            }
+            buf.clear();
+        }
     }
-    return .capped;
+    if (!buf.is_empty()) {
+        match io::write_all(w, buf.as_slice()) {
+            ok() => {},
+            err(_) => { return .failed; },
+        }
+        buf.clear();
+    }
+    return result;
 }
 
 fn dispatch_h2_batch_seq<F: Fn(Request): Response>(
@@ -982,14 +1000,19 @@ fn dispatch_h2_batch_seq<F: Fn(Request): Response>(
         if (item.err_status != 0) {
             resp = error_response_for_h2(item.err_status, item.err_detail.view());
         } else {
-            let req = memory::replace(&mut item.req, placeholder_request());
-            resp = (*dispatch)(move req);
+            if let req = memory::replace(&mut item.req, null) {
+                resp = (*dispatch)(move req);
+            }
         }
         submit_h2_response(session, &mut *state, sid, move resp, is_h);
         qi += 1;
     }
     (*state).completed.clear();
 }
+
+// Inline dispatch time per batch before the rest fans out (see dispatch_h2_batch_shared).
+const H2_INLINE_BUDGET_US: u64 = 500;
+const H2_FANOUT_BATCHES: u32 = 64;
 
 fn dispatch_h2_batch_shared<F: Fn(Request): Response + Share + Transfer>(
     session: nghttp2::nghttp2_session*?,
@@ -1001,11 +1024,45 @@ fn dispatch_h2_batch_shared<F: Fn(Request): Response + Share + Transfer>(
         dispatch_h2_batch_seq(session, state, dispatch);
         return;
     }
+    // Inline first: fast handlers run on the connection thread (a job hop costs more than
+    // they do). A batch that passes H2_INLINE_BUDGET_US fans its rest out, and so do the next
+    // H2_FANOUT_BATCHES batches (renewed while fanned-out batches stay slow), so a blocking
+    // handler holds its siblings up at most once.
+    var start: usize = 0;
+    if ((*state).fanout_left > 0) {
+        (*state).fanout_left -= 1;
+    } else {
+        let t_inline = Instant.now();
+        while (start < n) {
+            var item = &mut (*state).completed[start];
+            let sid = item.stream_id;
+            let is_h = item.is_head;
+            var resp = Response.problem(500, "Internal Server Error", "");
+            if (item.err_status != 0) {
+                resp = error_response_for_h2(item.err_status, item.err_detail.view());
+            } else {
+                if let req = memory::replace(&mut item.req, null) {
+                    resp = (*dispatch)(move req);
+                }
+            }
+            submit_h2_response(session, &mut *state, sid, move resp, is_h);
+            start += 1;
+            if (start < n && t_inline.elapsed() >= Duration.from_micros(H2_INLINE_BUDGET_US)) {
+                (*state).fanout_left = H2_FANOUT_BATCHES;
+                break;
+            }
+        }
+        if (start >= n) {
+            (*state).completed.clear();
+            return;
+        }
+    }
+    let t_fan = Instant.now();
     var metas = ArrayList<(i32, bool, u16, String)>.new();
     var reqs = ArrayList<Request?>.new();
-    metas.reserve(n);
-    reqs.reserve(n);
-    var qi: usize = 0;
+    metas.reserve(n - start);
+    reqs.reserve(n - start);
+    var qi: usize = start;
     while (qi < n) {
         var item = &mut (*state).completed[qi];
         metas.push(
@@ -1017,7 +1074,7 @@ fn dispatch_h2_batch_shared<F: Fn(Request): Response + Share + Transfer>(
             )
         );
         if (item.err_status == 0) {
-            reqs.push(memory::replace(&mut item.req, placeholder_request()));
+            reqs.push(memory::replace(&mut item.req, null));
         } else {
             reqs.push(null);
         }
@@ -1061,8 +1118,11 @@ fn dispatch_h2_batch_shared<F: Fn(Request): Response + Share + Transfer>(
         }
     );
 
+    if (t_fan.elapsed() >= Duration.from_micros(H2_INLINE_BUDGET_US)) {
+        (*state).fanout_left = H2_FANOUT_BATCHES;
+    }
     qi = 0;
-    while (qi < n) {
+    while (qi < metas.len()) {
         let sid = metas[qi].0;
         let is_h = metas[qi].1;
         let err_status = metas[qi].2;
@@ -1095,7 +1155,7 @@ fn submit_shutdown_goaway(session: nghttp2::nghttp2_session*?) {
     }
 }
 
-fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
+fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): bool, D: FnMut(
     nghttp2::nghttp2_session*?,
     &mut H2ConnState
 ): void>(
@@ -1103,6 +1163,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
     limits: ServerLimits,
     remote_addr: StringView,
     is_shutdown: G,
+    input_ready: R,
     dispatch_batch: D
 ) {
     var dispatch_fn = move dispatch_batch;
@@ -1129,6 +1190,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
         streams: ArrayList<H2InboundStream>.new(),
         completed: ArrayList<H2ReadyRequest>.new(),
         outbound_bodies: ArrayList<own H2OutboundBody>.new(),
+        fanout_left: 0,
     };
     var state_ptr: void*? = null;
     unsafe {
@@ -1200,6 +1262,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
     var goaway_sent = false;
     var drain_deadline: Instant? = null;
     var rbuf: u8[8192] = [0; 8192];
+    var out_buf = ArrayList<u8>.new();
     var last_activity = Instant.now();
 
     while (true) {
@@ -1218,7 +1281,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
         resume_deferred_bodies(session, &mut *state);
         var flush_failed = false;
         var more_out = false;
-        match flush_h2_send(session, stream) {
+        match flush_h2_send(session, stream, &mut out_buf) {
             .failed => { flush_failed = true; },
             .drained => {},
             .capped => { more_out = true; },
@@ -1226,9 +1289,11 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
         if (flush_failed) {
             break;
         }
-        if (more_out) {
+        if (more_out && !input_ready(stream)) {
             // Output still pending (bounded flush): run the shutdown / deadline checks above and
             // flush again, without blocking on a read the peer may never answer during a bulk send.
+            // Input already waiting (RST_STREAM, WINDOW_UPDATE, PING, new requests) is read first:
+            // a reset stream stops producing instead of streaming until its window runs out.
             continue;
         }
 
@@ -1293,8 +1358,11 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
                 }
                 // Before GOAWAY only: idle cut. A shutdown seen now sends GOAWAY at the loop top
                 // instead. A connection waiting on the app's own producer is not idle; one
-                // stalled on peer flow control is.
-                if (!goaway_sent && !is_shutdown() && !has_deferred_body(&*state)
+                // stalled on peer flow control is. Nor is one with output still pending: the probe
+                // may report a partial TLS record (or a non-data record such as KeyUpdate) as
+                // input, so the read waits a slice for nothing; write timeouts bound a peer that
+                // stops reading.
+                if (!goaway_sent && !is_shutdown() && !more_out && !has_deferred_body(&*state)
                     && last_activity.elapsed() >= limits.read_timeout) {
                     break;
                 }
@@ -1302,7 +1370,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
         }
     }
 
-    discard flush_h2_send(session, stream);
+    discard flush_h2_send(session, stream, &mut out_buf);
     unsafe {
         nghttp2::nghttp2_session_del(session);
     }
@@ -1315,11 +1383,17 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
 /// finish, the peer closes, or `limits.read_timeout` after the `GOAWAY` passes (no idle cut during
 /// the drain). Each wait is bounded by `stream`'s own read timeout, which the caller sets (to
 /// `read_timeout` or a shorter poll slice); the deadline overshoot is at most one such wait.
-pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn(): bool>(
+///
+/// `input_ready` must answer without blocking whether a `read` on `stream` would return now
+/// (e.g. `TcpStream.read_ready`, plus `TlsStream.has_buffered_input` over TLS). During a bulk
+/// send it lets peer frames (RST_STREAM, PING, WINDOW_UPDATE) in between bounded flushes; a probe
+/// that always says `false` defers them until the send stalls on flow control.
+pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn(): bool, R: Fn(&mut S): bool>(
     stream: &mut S,
     limits: ServerLimits,
     remote_addr: StringView,
     is_shutdown: G,
+    input_ready: R,
     dispatch: F
 ) {
     serve_h2_conn_core(
@@ -1327,6 +1401,7 @@ pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn():
         limits,
         remote_addr,
         move is_shutdown,
+        move input_ready,
         fn [move dispatch](session: nghttp2::nghttp2_session*?, state: &mut H2ConnState) {
             dispatch_h2_batch_seq(session, state, &dispatch);
         }
@@ -1335,11 +1410,13 @@ pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn():
 
 /// Serves multiplexed HTTP/2 (`h2`) streams with thread-safe `dispatch`, automatically fanning out
 /// multi-stream bursts concurrently across `std::jobs::scope` while serializing `nghttp2` writes.
-pub fn serve_h2_conn_shared<S: io::Read + io::Write, F: Fn(Request): Response + Share + Transfer, G: Fn(): bool>(
+/// `input_ready` as in `serve_h2_conn`.
+pub fn serve_h2_conn_shared<S: io::Read + io::Write, F: Fn(Request): Response + Share + Transfer, G: Fn(): bool, R: Fn(&mut S): bool>(
     stream: &mut S,
     limits: ServerLimits,
     remote_addr: StringView,
     is_shutdown: G,
+    input_ready: R,
     dispatch: F
 ) {
     serve_h2_conn_core(
@@ -1347,6 +1424,7 @@ pub fn serve_h2_conn_shared<S: io::Read + io::Write, F: Fn(Request): Response + 
         limits,
         remote_addr,
         move is_shutdown,
+        move input_ready,
         fn [move dispatch](session: nghttp2::nghttp2_session*?, state: &mut H2ConnState) {
             dispatch_h2_batch_shared(session, state, &dispatch);
         }

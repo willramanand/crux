@@ -719,6 +719,31 @@ cell); ratios are paired per repeat, so they hold better than absolute numbers.
 | | h2 echo1k | 1.02x [1.01-1.04] | 1.10x [0.95-1.11] | 0.97x | p99 within spread |
 | | h2 plaintext | 1.13x [0.92-1.34] | 1.03x | 0.90x | NOISY |
 | | h2 json | 0.96x [0.34-1.13] | 0.77x | 1.00x | NOISY (one outlier repeat) |
+| h3 stream packing vs prior tip (5 rep, host ~42% busy) | h3 plaintext | 2.15x | 0.10x (26.85 → 2.78 ms) | 0.8x | NOISY; root cause below |
+| | h3 json | 2.20x | 0.08x (26.78 → 2.14 ms) | 0.8x | |
+| | h3 echo64k | ≈1.00x | ≈1.00x | ≈1.00x | bandwidth-bound |
+| h2 frame gather (16 KiB) vs prior | h2 plaintext | 2.01x | 1.13x (2.43 → 2.74 ms) | 0.51x | one write per 16 KiB |
+| | h2 json | 1.93x | | | |
+| | h2 echo64k | 0.94x | | | within noise |
+| h2 inline-first dispatch vs gather | h2 plaintext | 1.37x | 0.52x (3.07 → 1.61 ms) | 0.53x | 500 µs inline budget, 64-batch fanout |
+| | h2 json | 1.55x | | | |
+| | h2 echo64k | ≈1.00x | | | |
+| h1 handoff 1 ms vs 2 ms | h1 slow50ms | 1.03x | 0.78x (3.65 → 2.87 ms) | ≈1.00x | NOISY row; 0.5 ms hurt echo64k p99 (2.79 → 3.10 ms) |
+| | h1 plaintext | 1.01x | ≈1.00x | 1.02x | |
+| h2 no placeholder Request vs inline (host 17%) | h2 json | 1.11x | 0.80x (1.83 → 1.47 ms) | 0.80x | NOISY |
+| | h2 plaintext | 1.04x | 0.96x | 0.92x | NOISY |
+
+**h3 26 ms p99 root cause (2026-12-05):** not the timer. Server stats: lost = 0, no
+would-block, loop idle → the server owed nothing. Engine wrote one packet per stream
+(`ngtcp2_conn_writev_stream` without `NGTCP2_WRITE_STREAM_FLAG_MORE`); with many small
+responses the quinn client received headers spread over many packets and stalled until the
+server's PTO probe (~25 ms) carried the rest. Fix: `FLAG_MORE` + `NGTCP2_ERR_WRITE_MORE` packs
+all ready streams into shared packets, finished by one trailing `ngtcp2_conn_write_pkt`
+(regression test `test_quic_small_streams_share_datagrams`: 20 uni streams ≤ 2 datagrams).
+
+**Tried + reverted:** h3 inline-first dispatch (h2 pattern on the h3 loop): CPU/req 2.2-2.4x
+better, plaintext 1.26x rps, but json p99 2.27 → 5.72 ms. The single h3 event loop is the
+bottleneck; running handlers on it starves packet I/O. Real fix = h3 shards (S13).
 
 ### Before / after vs Rust + Go (tip `perf/http`)
 
@@ -742,6 +767,19 @@ h1: beats both on throughput / CPU / RSS in every row; p99 ties except echo64k (
 slow50ms (3x: 2 ms handoff threshold). h2: ≈ Go, 0.41x Rust (thread per conn + nghttp2 copy
 path → S12 shard redesign). h3: 0.15x Rust, p99 26 ms (S2 measured 2 ms after the fine timer;
 the floor came back → check first in S13).
+
+### Handoff 2 (`perf/http2`, 2026-12-05)
+
+- **Done:** h3 p99 fix (stream packing), h2 RST_STREAM during bulk send (reads pending peer
+  frames between bounded flushes; `h2_reset_drain.cx` case 9), h2 frame gather, h2 inline-first
+  dispatch (case 10 guards fanout of slow handlers), h1 handoff 1 ms, h2 placeholder drop.
+  h2 plaintext now ~300-335k rps (≈ Rust 314k, other run); h3 ~65-74k vs Rust 212k.
+- **Next:** S13 h3 shards (loop-bound; inline dispatch can't help until handlers leave the
+  packet loop), then S8 headers, S9 router, S10 serializer, h2 on shards (S12 rest). Rerun
+  full `run.py` vs Rust + Go on a quiet host to refresh the table above.
+- **Gotchas:** paired `run.py` with the old exe as an extra impl: ratio row label
+  `crux_<old>` = old vs current (rps < 1 → current faster). Host shared → quiet-wait on
+  Windows CPU before each run.
 
 ### Handoff (budget stop, 2026-12-05)
 

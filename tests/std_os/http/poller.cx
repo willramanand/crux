@@ -2,7 +2,7 @@
 // readiness, read readiness (level-triggered: reported again while unread), no event while idle,
 // writable interest via modify, deregister silencing a socket, peer close, a cross-thread waker
 // interrupting an unbounded wait, UDP readability, and a muted (interest 0) socket staying quiet
-// through a peer close. Exit = bitmask of failed cases.
+// through a peer close, and modify on a deregistered id staying a no-op. Exit = bitmask of failed cases.
 module test_poller;
 
 import std::collection::ArrayList;
@@ -258,6 +258,43 @@ fn check_mute_close(): bool {
     return quiet && back;
 }
 
+// Bit 512: `modify` on a deregistered id is a no-op (Linux: it used to epoll-add fd 0, the
+// cleared slot, so stdin events surfaced under whatever token reused the slot); the slot is
+// reused cleanly by the next `register`.
+fn check_modify_after_deregister(): bool {
+    let a = match udp::UdpSocket.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0), udp::UdpOptions.default()) {
+        ok(s) => move s,
+        err(_) => { return false; },
+    };
+    var p = match poll::Poller.new() {
+        ok(p) => move p,
+        err(_) => { return false; },
+    };
+    var evs = ArrayList<poll::PollEvent>.new();
+    let id = match p.register(a.raw_socket(), 11, poll::READABLE) {
+        ok(i) => i,
+        err(_) => { return false; },
+    };
+    p.deregister(id);
+    p.modify(id, poll::READABLE | poll::WRITABLE);
+    if (p.len() != 0) {
+        return false;
+    }
+    discard p.wait(&mut evs, Duration.from_millis(50));
+    for (i in 0..evs.len()) {
+        if (evs[i].token == 11) {
+            return false;
+        }
+    }
+    let id2 = match p.register(a.raw_socket(), 12, poll::WRITABLE) {
+        ok(i) => i,
+        err(_) => { return false; },
+    };
+    let seen = wait_for(&mut p, &mut evs, 12, false, true);
+    p.deregister(id2);
+    return seen;
+}
+
 fn main(): i32 {
     var bad = check_tcp();
     if (!check_waker()) {
@@ -268,6 +305,9 @@ fn main(): i32 {
     }
     if (!check_mute_close()) {
         bad = bad | 256;
+    }
+    if (!check_modify_after_deregister()) {
+        bad = bad | 512;
     }
     return bad;
 }
