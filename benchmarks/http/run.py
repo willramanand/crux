@@ -11,6 +11,9 @@ Repeats are interleaved (impl order rotates per repeat); the report gives median
 Also records cold metrics per impl: clean build time, rebuild time, binary size.
 
 Usage: python benchmarks/http/run.py [--duration 10] [--repeats 5] [--protos h1,h2,h3] ...
+A/B of two Crux builds: --crux-exe crux_base=<old server exe> (or --crux-variant crux_b=<cruxc>);
+paired per-repeat ratios vs `crux` are reported. Extra h1 rows (opt-in via --endpoints):
+pipe16, c1024, idle1k, idle10k, slow50ms (see ENDPOINTS).
 See README.md for fairness notes.
 """
 
@@ -43,9 +46,26 @@ ENDPOINTS = {
     "json": {"method": "GET", "path": "/json", "body": 0, "expect": 27},
     "echo1k": {"method": "POST", "path": "/echo", "body": 1024, "expect": 1024},
     "echo64k": {"method": "POST", "path": "/echo", "body": 65536, "expect": 65536},
+    # Extra h1 rows (not in the default set; pick with --endpoints):
+    # 16 pipelined requests per write on 16 conns.
+    "pipe16": {"method": "GET", "path": "/plaintext", "body": 0, "expect": 13, "protos": ("h1",), "pipeline": 16, "conns": 16},
+    # 1024 concurrent keep-alive conns, one request in flight each.
+    "c1024": {"method": "GET", "path": "/plaintext", "body": 0, "expect": 13, "protos": ("h1",), "conns": 1024},
+    # Plaintext load + 1k / 10k extra idle keep-alive conns held open: peak RSS = idle-conn cost.
+    "idle1k": {"method": "GET", "path": "/plaintext", "body": 0, "expect": 13, "protos": ("h1",), "idle": 1000},
+    "idle10k": {"method": "GET", "path": "/plaintext", "body": 0, "expect": 13, "protos": ("h1",), "idle": 10000},
+    # Plaintext load measured while 16 other conns hammer GET /slow (handler sleeps 50 ms):
+    # a blocking handler must not raise other conns' latency.
+    "slow50ms": {"method": "GET", "path": "/plaintext", "body": 0, "expect": 13, "protos": ("h1",), "bg_path": "/slow", "bg_conns": 16},
 }
+DEFAULT_ENDPOINTS = ("plaintext", "json", "echo1k", "echo64k")
 PROTOS = ("h1", "h2", "h3")
 IMPLS = ("crux", "rust", "go")
+
+
+def base_impl(impl: str) -> str:
+    """`crux_<name>` (a --crux-exe / --crux-variant build) runs the Crux server; else its own impl."""
+    return "crux" if impl.startswith("crux") else impl
 
 
 # ----------------------------------------------------------------------------- process metrics
@@ -238,21 +258,32 @@ def build_all(args, work: Path) -> tuple[dict[str, Path], dict[str, dict], dict[
     bins["loadgen"] = lg_target / "release" / f"http_loadgen{EXE}"
 
     want = set(args.impls)
-    if "crux" in want:
-        cruxc = find_cruxc(args.cruxc)
-        if not cruxc:
-            skipped["crux"] = "cruxc not found (build/ or build-release/, or set --cruxc / CRUXC)"
+    for name in [i for i in args.impls if base_impl(i) == "crux"]:
+        if name in args.crux_exe:
+            exe = Path(args.crux_exe[name])
+            bins[name] = exe
+            metrics[name] = {
+                "compiler": "prebuilt " + str(exe),
+                "flags": "prebuilt server exe",
+                "clean_build_s": 0.0,
+                "rebuild_s": 0.0,
+                "binary_bytes": exe.stat().st_size,
+            }
+            continue
+        cruxc = Path(args.crux_variant[name]) if name in args.crux_variant else find_cruxc(args.cruxc)
+        if not cruxc or not cruxc.is_file():
+            skipped[name] = "cruxc not found (build/ or build-release/, or set --cruxc / CRUXC / --crux-variant)"
         else:
-            exe = out / f"crux_server{EXE}"
+            exe = out / f"{name}_server{EXE}"
             src = BENCH_DIR / "crux" / "server.cx"
             cmd = [str(cruxc), "build", str(src), "--release", "-o", str(exe)]
             cold, p = timed(cmd, ROOT)
             if p.returncode != 0:
-                skipped["crux"] = f"cruxc build failed: {tail(p.stdout + p.stderr)}"
+                skipped[name] = f"cruxc build failed: {tail(p.stdout + p.stderr)}"
             else:
                 warm, _ = timed(cmd, ROOT)
-                bins["crux"] = exe
-                metrics["crux"] = {
+                bins[name] = exe
+                metrics[name] = {
                     "compiler": str(cruxc),
                     "version": tool_version([str(cruxc), "--version"]),
                     "flags": "cruxc build --release (O2)",
@@ -332,12 +363,12 @@ def run_cell(args, bins, impl: str, proto: str, ep: str, cert_dir: Path, log_dir
     spec = ENDPOINTS[ep]
     env = dict(os.environ)
     cmd = [str(bins[impl]), proto, str(cert_dir / "cert.pem"), str(cert_dir / "key.pem")]
-    if impl == "rust":
+    if base_impl(impl) == "rust":
         cmd.append(str(args.server_threads))
-    if impl == "go":
+    if base_impl(impl) == "go":
         env["GOMAXPROCS"] = str(args.server_threads)
     err_path = log_dir / f"{impl}-{proto}-{ep}.stderr.txt"
-    srv = lg = None
+    srv = lg = bg = None
     with open(err_path, "w", encoding="utf-8", errors="replace") as err_f:
         try:
             srv = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err_f, text=True, env=env)
@@ -355,6 +386,7 @@ def run_cell(args, bins, impl: str, proto: str, ep: str, cert_dir: Path, log_dir
             port = ready.split()[1]
 
             conns = args.conns * args.streams if proto == "h1" else args.conns
+            conns = spec.get("conns", conns)
             streams = 1 if proto == "h1" else args.streams
             lg_cmd = [
                 str(bins["loadgen"]), "run", "--proto", proto, "--port", port,
@@ -363,6 +395,21 @@ def run_cell(args, bins, impl: str, proto: str, ep: str, cert_dir: Path, log_dir
                 "--threads", str(args.client_threads), "--warmup", str(args.warmup),
                 "--duration", str(args.duration),
             ]
+            if spec.get("pipeline"):
+                lg_cmd += ["--pipeline", str(spec["pipeline"])]
+            if spec.get("idle"):
+                lg_cmd += ["--idle-conns", str(spec["idle"])]
+            if spec.get("bg_path"):
+                # Background load on the slow route; runs a little longer than the measured loadgen.
+                bg_cmd = [
+                    str(bins["loadgen"]), "run", "--proto", proto, "--port", port, "--method", "GET",
+                    "--path", spec["bg_path"], "--body", "0", "--expect-len", str(spec["expect"]),
+                    "--conns", str(spec["bg_conns"]), "--streams", "1", "--threads", "2",
+                    "--warmup", "0", "--duration", str(args.warmup + args.duration + 5),
+                ]
+                bg = subprocess.Popen(bg_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+                ProcStats(bg).set_affinity(args.client_cpu_list)
+                time.sleep(0.5)
             lg = subprocess.Popen(lg_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             lg_stats = ProcStats(lg)
             lg_stats.set_affinity(args.client_cpu_list)
@@ -409,6 +456,8 @@ def run_cell(args, bins, impl: str, proto: str, ep: str, cert_dir: Path, log_dir
                 "peak_rss_mib": round(peak / 1048576.0, 2),
                 "server_alive": alive,
             }
+            if spec.get("idle"):
+                out["idle_ok"] = int(result.get("idle_ok", 0))
             if cpu0 is not None and cpu1 is not None:
                 win = result.get("wall_s", args.duration)
                 out["server_cpu_cores"] = round((cpu1 - cpu0) / 1e9 / max(1e-9, win), 3)
@@ -424,6 +473,7 @@ def run_cell(args, bins, impl: str, proto: str, ep: str, cert_dir: Path, log_dir
             return out
         finally:
             kill(lg)
+            kill(bg)
             kill(srv)
 
 
@@ -454,6 +504,7 @@ def summarize(runs: list[dict]) -> dict:
         "client_cpu_cores": med("client_cpu_cores"),
         "peak_rss_mib": med("peak_rss_mib"),
         "other_load_cores": med("other_load_cores"),
+        "idle_ok": med("idle_ok"),
         "errors_total": sum(r["errors"] for r in ok),
         "failed_runs": len(runs) - len(ok),
         "runs": len(ok),
@@ -518,12 +569,28 @@ def markdown(report: dict) -> str:
         if row_noisy:
             row[1] += " (NOISY)"
         lines.append("| " + " | ".join(row) + " |")
+    variants = [i for i in impls if i != "crux" and base_impl(i) == "crux"]
+    if "crux" in impls and variants and report.get("paired"):
+        lines += [
+            "",
+            "### Paired A/B vs `crux` (median of per-repeat ratios [min-max]; rps > 1 = variant faster, "
+            "p99 / cpu < 1 = variant better)",
+            "",
+            "| proto | endpoint | variant | rps | p99 | cpu us/req |",
+            "|---|---|---|---|---|---|",
+        ]
+        for pr in report["paired"]:
+            def f(k):
+                v = pr.get(k)
+                return "n/a" if not v else f"{v['median']:.3f}x [{v['min']:.3f}-{v['max']:.3f}]"
+            lines.append(f"| {pr['proto']} | {pr['endpoint']} | {pr['variant']} | {f('rps')} | {f('p99')} | {f('cpu')} |")
     lines += ["", "### Peak server RSS (MiB, median)", "", hdr, "|" + "---|" * (2 + len(impls))]
     for cell in report["cells"]:
         row = [cell["proto"], cell["endpoint"]]
         for impl in impls:
             s = cell["impls"].get(impl, {})
-            row.append(f"{s['peak_rss_mib']:.1f}" if s.get("peak_rss_mib") is not None else "-")
+            idle = f" ({s['idle_ok']:.0f} idle up)" if s.get("idle_ok") is not None else ""
+            row.append(f"{s['peak_rss_mib']:.1f}{idle}" if s.get("peak_rss_mib") is not None else "-")
         lines.append("| " + " | ".join(row) + " |")
     lines += ["", "### Cold metrics", "", "| impl | clean build s | rebuild s | binary KiB |", "|---|---|---|---|"]
     for impl in impls:
@@ -556,16 +623,46 @@ def main() -> int:
     ap.add_argument("--client-cpus", default="auto", help="e.g. 8-15 ; 'none' disables pinning")
     ap.add_argument("--impls", default=",".join(IMPLS))
     ap.add_argument("--protos", default=",".join(PROTOS))
-    ap.add_argument("--endpoints", default=",".join(ENDPOINTS))
+    ap.add_argument("--endpoints", default=",".join(DEFAULT_ENDPOINTS), help="also: " + ",".join(e for e in ENDPOINTS if e not in DEFAULT_ENDPOINTS))
     ap.add_argument("--cruxc", default=None, help="cruxc path (default: build-release/ or build/, or $CRUXC)")
+    ap.add_argument(
+        "--crux-variant", action="append", default=[], metavar="NAME=CRUXC",
+        help="extra Crux build to A/B against `crux` (e.g. crux_b=C:/b/cruxc.exe; that cruxc's own stdlib); "
+        "NAME is appended to --impls if missing; runs interleaved, paired ratios in the report",
+    )
+    ap.add_argument(
+        "--crux-exe", action="append", default=[], metavar="NAME=EXE",
+        help="prebuilt Crux server exe for `crux` or a crux_<name> variant (no build; keeps a step's "
+        "binary for later A/B, since cruxc compiles against its own live stdlib tree)",
+    )
     ap.add_argument("--work-dir", type=Path, default=Path(tempfile.gettempdir()) / "crux_http_bench")
     ap.add_argument("--start-timeout", type=float, default=15.0)
     ap.add_argument("--max-host-busy", type=float, default=30.0, help="quiet threshold: host CPU busy %% (other processes)")
     ap.add_argument("--quiet-wait", type=float, default=120.0, help="max seconds to wait for a quiet host before each repeat")
+    ap.add_argument("--start-quiet-wait", type=float, default=0.0, help="max seconds to wait for a quiet host before the first cell")
     ap.add_argument("--skip-build", action="store_true", help="reuse binaries + build metrics from --work-dir")
     ap.add_argument("--out", type=Path, default=None, help="result JSON (default results/<date>-<host>.json)")
     args = ap.parse_args()
     args.impls = [x for x in args.impls.split(",") if x]
+    variants: dict[str, str] = {}
+    for spec in args.crux_variant:
+        name, _, path = spec.partition("=")
+        if not name.startswith("crux_") or not path:
+            ap.error(f"--crux-variant wants crux_<name>=<cruxc path>, got {spec!r}")
+        variants[name] = path
+    prebuilt: dict[str, str] = {}
+    for spec in args.crux_exe:
+        name, _, path = spec.partition("=")
+        if not (name == "crux" or name.startswith("crux_")) or not path or not Path(path).is_file():
+            ap.error(f"--crux-exe wants crux or crux_<name>=<existing exe>, got {spec!r}")
+        prebuilt[name] = path
+    args.crux_variant, args.crux_exe = variants, prebuilt
+    for v in list(variants) + [n for n in prebuilt if n != "crux"]:
+        if v not in args.impls:
+            args.impls.append(v)
+    for i in args.impls:
+        if base_impl(i) not in IMPLS:
+            ap.error(f"unknown impl {i}")
     args.protos = [x for x in args.protos.split(",") if x]
     args.endpoints = [x for x in args.endpoints.split(",") if x]
     for e in args.endpoints:
@@ -613,6 +710,12 @@ def main() -> int:
         print(f"  {impl}: SKIP {why}")
 
     busy = host_busy_percent()
+    waited = 0.0
+    while busy is not None and busy > args.max_host_busy and waited < args.start_quiet_wait:
+        print(f"host {busy:.0f}% busy: waiting for a quiet host ({waited:.0f}/{args.start_quiet_wait:.0f} s)", flush=True)
+        time.sleep(15.0)
+        waited += 16.0
+        busy = host_busy_percent()
     if busy is not None:
         print(f"host CPU busy before run: {busy:.1f}%", flush=True)
         if busy > args.max_host_busy:
@@ -627,6 +730,8 @@ def main() -> int:
     for r in range(args.repeats):
         for proto in args.protos:
             for ep in args.endpoints:
+                if proto not in ENDPOINTS[ep].get("protos", PROTOS):
+                    continue
                 k = r % max(1, len(impls))
                 order = impls[k:] + impls[:k]
                 for impl in order:
@@ -652,12 +757,12 @@ def main() -> int:
                         quiet_timeouts.append(f"{proto}/{ep}/{impl}#{r + 1}")
                     runs.setdefault((proto, ep, impl), []).append(res)
                     if "error" in res:
-                        print(f"  [{r + 1}/{args.repeats}] {proto} {ep:9} {impl:4}: FAIL {res['error']}", flush=True)
+                        print(f"  [{r + 1}/{args.repeats}] {proto} {ep:9} {impl:9}: FAIL {res['error']}", flush=True)
                         if res.get("reqs", 0) == 0:
                             broken[(impl, proto)] = res["error"]
                     else:
                         print(
-                            f"  [{r + 1}/{args.repeats}] {proto} {ep:9} {impl:4}: {res['rps']:>10.0f} rps "
+                            f"  [{r + 1}/{args.repeats}] {proto} {ep:9} {impl:9}: {res['rps']:>10.0f} rps "
                             f"p99 {res['p99_us']:>8.1f} us cpu {res.get('server_cpu_us_per_req', 0):>7.2f} us/req "
                             f"rss {res['peak_rss_mib']:.1f} MiB err {res['errors']} "
                             f"other-load {res.get('other_load_cores', -1):.1f} cores",
@@ -669,6 +774,8 @@ def main() -> int:
     cells = []
     for proto in args.protos:
         for ep in args.endpoints:
+            if proto not in ENDPOINTS[ep].get("protos", PROTOS):
+                continue
             per: dict[str, dict] = {}
             for impl in args.impls:
                 if impl not in bins:
@@ -678,6 +785,33 @@ def main() -> int:
                 else:
                     per[impl] = {"skipped": broken.get((impl, proto), "not run")}
             cells.append({"proto": proto, "endpoint": ep, "impls": per})
+
+    paired = []
+    for v in [i for i in impls if i != "crux" and base_impl(i) == "crux"]:
+        if "crux" not in impls:
+            break
+        for proto in args.protos:
+            for ep in args.endpoints:
+                a = runs.get((proto, ep, "crux"), [])
+                b = runs.get((proto, ep, v), [])
+                ratios: dict[str, list[float]] = {"rps": [], "p99": [], "cpu": []}
+                for ra, rb in zip(a, b):
+                    if "error" in ra or "error" in rb:
+                        continue
+                    for key, field in (("rps", "rps"), ("p99", "p99_us"), ("cpu", "server_cpu_us_per_req")):
+                        if ra.get(field) and rb.get(field):
+                            ratios[key].append(rb[field] / ra[field])
+                if not any(ratios.values()):
+                    continue
+                row = {"proto": proto, "endpoint": ep, "variant": v}
+                for key, vals in ratios.items():
+                    if vals:
+                        row[key] = {
+                            "median": round(statistics.median(vals), 4),
+                            "min": round(min(vals), 4),
+                            "max": round(max(vals), 4),
+                        }
+                paired.append(row)
 
     host = socket.gethostname()
     git_rev = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=str(ROOT), capture_output=True, text=True).stdout.strip()
@@ -712,6 +846,7 @@ def main() -> int:
         "build": build_metrics,
         "skipped": skipped,
         "cells": cells,
+        "paired": paired,
         "raw_runs": [
             {"proto": p_, "endpoint": e_, "impl": i_, "runs": v} for (p_, e_, i_), v in runs.items()
         ],

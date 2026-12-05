@@ -10,7 +10,9 @@ Paired benchmark of the same tiny HTTP application on three stacks, over three p
 
 Routes (identical on all three): `GET /plaintext` (13-byte `Hello, World!`), `GET /json`
 (`{"message":"Hello, World!"}`, serialised per request from a struct), `POST /echo` (returns the
-body; driven with 1 KiB and 64 KiB bodies). Every connection is keep-alive.
+body; driven with 1 KiB and 64 KiB bodies), `GET /slow` (`Hello, World!` after a 50 ms wait:
+`thread::sleep` in Crux, `time.Sleep` in Go, `tokio::time::sleep` in Rust — each stack's idiomatic
+way to wait in a handler). Every connection is keep-alive.
 
 `loadgen/` is the one client used against all servers (Rust, tokio; hyper for h1/h2, quinn + h3
 for h3), so client cost is the same for every server. It is closed-loop: N connections, each with
@@ -24,7 +26,18 @@ python benchmarks/http/run.py                       # default: 10 s x 5 repeats,
 python benchmarks/http/run.py --duration 3 --repeats 1          # smoke
 python benchmarks/http/run.py --protos h2 --endpoints json --impls crux,rust
 python benchmarks/http/run.py --skip-build --work-dir <dir>     # reuse binaries of a previous run
+# A/B two Crux builds (paired per-repeat ratios vs `crux` in the report + JSON `paired`):
+python benchmarks/http/run.py --impls crux --crux-exe crux_base=<old server exe> --protos h1
+python benchmarks/http/run.py --impls crux --crux-variant crux_b=<other cruxc>   # built with that cruxc's stdlib
+# extra h1 rows (opt-in): pipe16 (16 pipelined requests / write, 16 conns), c1024 (1024 conns),
+# idle1k / idle10k (plaintext load + N idle keep-alive conns held open: peak RSS = idle cost),
+# slow50ms (plaintext measured while 16 other conns hit GET /slow, a handler that sleeps 50 ms)
+python benchmarks/http/run.py --protos h1 --endpoints plaintext,pipe16,c1024,idle1k,slow50ms
 ```
+
+`cruxc` compiles against its own source tree's `stdlib/`, so to keep a step's server for later A/B
+save the exe (`--crux-exe`), not the compiler. `--start-quiet-wait S` waits up to S seconds for the
+host to go quiet before the first cell (per-cell `--quiet-wait` still applies).
 
 Needs `cargo` (mandatory: loadgen), `cruxc` (found in `build-release/` or `build/`, also the main
 tree's when run from a `.claude/worktrees/*` worktree; or `--cruxc` / `$CRUXC`) and `go`. A missing

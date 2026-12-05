@@ -27,6 +27,7 @@ import std::slice;
 import std::string::String;
 import std::string::StringView;
 import std::sync::AtomicShared;
+import std::thread;
 import std::time::Duration;
 
 struct Message impl json::Encode {
@@ -52,6 +53,11 @@ fn build_app(): App {
     limits.read_timeout = Duration.from_secs(60);
     var app = App.new().with_limits(limits);
     app.get("/plaintext", fn(_ctx: &mut RequestContext): Response {
+        return Response.text(200, "Hello, World!");
+    });
+    // Blocking handler (run.py row `slow50ms`): the other routes' latency must not suffer.
+    app.get("/slow", fn(_ctx: &mut RequestContext): Response {
+        thread::sleep(Duration.from_millis(50));
         return Response.text(200, "Hello, World!");
     });
     app.get("/json", fn(_ctx: &mut RequestContext): Response {
