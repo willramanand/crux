@@ -918,10 +918,19 @@ fn OdbcConn.take_stmt_for(self: &mut Self, sql: StringView): OdbcStmtGuard fails
     return ok(OdbcStmtGuard { free_handle: self.api.free_handle, handle: raw });
 }
 
-/// Returns a handle that finished cleanly to the cache (least recently used evicted first).
+/// Whether a prepared handle may be kept for reuse. A driver that deletes prepared statements at
+/// transaction end (`SQL_CB_DELETE`, also assumed when `SQLGetInfo` fails) ends a transaction
+/// after every statement in autocommit mode, so a cached handle would be dead on its next use;
+/// only inside an explicit transaction does it live until `commit_tx` / `rollback_tx` clear it.
+pub fn stmt_cache_allowed(cache_dies_at_tx_end: bool, in_tx: bool): bool {
+    return !cache_dies_at_tx_end || in_tx;
+}
+
+/// Returns a handle that finished cleanly to the cache (least recently used evicted first), or
+/// leaves it to the guard to free when caching is not allowed right now.
 fn OdbcConn.store_stmt_for(self: &mut Self, sql: StringView, guard: &mut OdbcStmtGuard) {
     let raw = (*guard).handle;
-    if (raw == null) {
+    if (raw == null || !stmt_cache_allowed(self.cache_dies_at_tx_end, self.in_tx)) {
         return;
     }
     unsafe {

@@ -127,7 +127,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sql` (51 items, `stdlib/std/sql.cx`)
 - `std::sql::conn` (70 items, `stdlib/std/sql/conn.cx`)
 - `std::sql::error` (16 items, `stdlib/std/sql/error.cx`)
-- `std::sql::odbc` (24 items, `stdlib/std/sql/odbc.cx`)
+- `std::sql::odbc` (25 items, `stdlib/std/sql/odbc.cx`)
 - `std::sql::pool` (18 items, `stdlib/std/sql/pool.cx`)
 - `std::sql::sqlite` (22 items, `stdlib/std/sql/sqlite.cx`)
 - `std::sql::table` (61 items, `stdlib/std/sql/table.cx`)
@@ -4194,6 +4194,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `dialect_from_dbms_name` | fn | `pub fn dialect_from_dbms_name(name: StringView): Dialect?` | Maps an ODBC `SQL_DBMS_NAME` (e.g. |
 | `OdbcConn.dbms_name` | fn | `pub fn OdbcConn.dbms_name(self: &Self): String fails SqlError` | Returns the server product name reported by the driver (`SQLGetInfo(SQL_DBMS_NAME)`). |
 | `OdbcConn.connect_auto` | fn | `pub fn OdbcConn.connect_auto<ref S: Text>(conn_str: S): OdbcConn fails SqlError` | Connects like `OdbcConn.connect` and picks the dialect from the server's `SQL_DBMS_NAME`. |
+| `stmt_cache_allowed` | fn | `pub fn stmt_cache_allowed(cache_dies_at_tx_end: bool, in_tx: bool): bool` | Whether a prepared handle may be kept for reuse. |
 | `OdbcConn.cached_stmt_count` | fn | `pub fn OdbcConn.cached_stmt_count(self: &Self): usize` | Returns the number of prepared statement handles currently cached on this connection. |
 | `OdbcConn.exec` | fn | `pub fn OdbcConn.exec(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError` | Executes a parameterized ODBC statement and returns affected row count (`SQLRowCount`). |
 | `OdbcConn.query_rows` | fn | `pub fn OdbcConn.query_rows(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Executes a parameterized ODBC query and materializes all returned rows. |
