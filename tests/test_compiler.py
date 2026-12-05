@@ -52879,6 +52879,10 @@ fn main(): i32 {
         """Pending ChunkProducer bodies on h1/h2/h3: h2 defers DATA, h3 keeps serving (design review B2)."""
         self.run_std_os_http_program("stream_pending.cx")
 
+    def test_http2_reset_and_shutdown_drain(self):
+        """h2: a request reset in the same read as its HEADERS is not dispatched (M1); graceful shutdown finishes a flow-control-blocked response (M8)."""
+        self.run_std_os_http_program("h2_reset_drain.cx")
+
     def test_string_hash_eq_borrowed_map_and_struct_destructure(self):
         source_text = """\
 module main;

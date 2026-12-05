@@ -1236,8 +1236,19 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
                                 );
                             }
                         }
-                        discard flush_h2_send(session, stream);
-                        break;
+                        if (!flush_h2_send(session, stream)) {
+                            break;
+                        }
+                        // Graceful shutdown (design review M8): keep the connection while
+                        // responses are still being written (e.g. blocked on peer flow
+                        // control); the idle timeout below still bounds a peer that stalls.
+                        var pending_w: c_int = 0;
+                        unsafe {
+                            pending_w = nghttp2::nghttp2_session_want_write(session);
+                        }
+                        if ((*state).outbound_bodies.is_empty() && pending_w == 0) {
+                            break;
+                        }
                     }
                     // A connection waiting on the app's own producer is not idle; one stalled on
                     // peer flow control still times out.
