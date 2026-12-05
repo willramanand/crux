@@ -1725,14 +1725,24 @@ fn OdbcConn.query_rows_impl(self: &mut Self, sql: StringView, params: Slice<SqlP
 pub ref struct OdbcStmt {
     conn: &mut OdbcConn;
     handle: void*?;
+    /// SQL text the handle goes back to the connection's statement cache under on drop; empty
+    /// for statements that are never cached (DDL and other non-DML).
+    cache_sql: String;
+    /// Set when an execution failed: such a handle is freed, never cached.
+    failed: bool;
 }
 
 drop fn OdbcStmt(self: &mut OdbcStmt) {
-    if (self.handle != null) {
-        unsafe {
-            discard ((*self.conn).api.free_handle)(SQL_HANDLE_STMT, self.handle);
-        }
-        self.handle = null;
+    if (self.handle == null) {
+        return;
+    }
+    var guard = OdbcStmtGuard {
+        free_handle: (*self.conn).api.free_handle,
+        handle: self.handle
+    };
+    self.handle = null;
+    if (!self.failed && !(*self.conn).broken && self.cache_sql.len() > 0) {
+        (*self.conn).store_stmt_for(self.cache_sql.view(), &mut guard);
     }
 }
 
@@ -1759,8 +1769,25 @@ pub fn OdbcConn.prepare(self: &mut Self, sql: StringView): OdbcStmt fails SqlErr
     if (self.broken) {
         return err(broken_error());
     }
+    // DML / queries reuse the connection's statement cache (one prepared handle per SQL text),
+    // so prepare-per-request code (a pooled handler) skips the server round trip like `exec` does.
+    if (is_cacheable_sql(sql)) {
+        var guard = try self.take_stmt_for(sql);
+        let raw = guard.handle;
+        guard.handle = null;
+        return ok(
+            OdbcStmt {
+                conn: move self,
+                handle: raw,
+                cache_sql: String.from(sql),
+                failed: false
+            }
+        );
+    }
     let raw = try prepare_stmt_handle(&*self, sql);
-    return ok(OdbcStmt { conn: move self, handle: raw });
+    return ok(
+        OdbcStmt { conn: move self, handle: raw, cache_sql: String.new(), failed: false }
+    );
 }
 
 /// Executes this prepared ODBC statement and returns affected row count.
@@ -1775,6 +1802,7 @@ pub fn OdbcStmt.exec(self: &mut Self, params: Slice<SqlParam>): u64 fails SqlErr
             return ok(n);
         },
         err(e) => {
+            self.failed = true;
             return err((*self.conn).note_error(move e));
         },
     }
@@ -1792,6 +1820,7 @@ pub fn OdbcStmt.query_rows(self: &mut Self, params: Slice<SqlParam>): ArrayList<
             return ok(move rows);
         },
         err(e) => {
+            self.failed = true;
             return err((*self.conn).note_error(move e));
         },
     }
@@ -1807,6 +1836,7 @@ pub fn OdbcStmt.cursor(self: &mut Self, params: Slice<SqlParam>): OdbcRows fails
     match move r {
         ok() => {},
         err(e) => {
+            self.failed = true;
             return err((*self.conn).note_error(move e));
         },
     }
@@ -1821,6 +1851,7 @@ pub fn OdbcStmt.cursor(self: &mut Self, params: Slice<SqlParam>): OdbcRows fails
     match move dr {
         ok() => {},
         err(e) => {
+            self.failed = true;
             return err((*self.conn).note_error(move e));
         },
     }
