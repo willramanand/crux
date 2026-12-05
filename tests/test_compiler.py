@@ -50063,6 +50063,20 @@ fn main(): i32 {
 
     def test_std_sql_conformance_sqlite(self):
         self.sql_conformance("sqlite")
+        # Release build too: the SQLite timeout once read its control block through a pointer to a
+        # const array temporary, which only release builds clobbered (timeout reported as cancel).
+        folder = RUN / "sql_conformance_sqlite"
+        db = folder / "conf_rel.db"
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            Path(str(db) + suffix).unlink(missing_ok=True)
+        exe = RUN / ("sql_conformance_release" + (".exe" if os.name == "nt" else ""))
+        source = ROOT / "tests" / "fixtures" / "sql_conformance" / "conformance.cx"
+        r = self.invoke("build", source, "--release", "-o", exe, "--format", "json", timeout=240)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        env = dict(os.environ, CRUX_SQL_BACKEND="sqlite", CRUX_SQL_CONN=str(db), CRUX_SQL_CASE="timeout_cancel")
+        run = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=120 * SCALE, check=False)
+        self.assertEqual(run.returncode, 0, (run.stdout, run.stderr[-2000:]))
+        self.assertIn("PASS timeout_cancel", run.stdout)
 
     def test_std_sql_conformance_mssql_localdb(self):
         self.sql_conformance("mssql_localdb")
