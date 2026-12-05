@@ -26,6 +26,7 @@ import std::sql::value::SqlParam;
 import std::sql::value::SqlValue;
 import std::sql::value::SqlStatement;
 import std::sql::value::Table;
+import std::sql::value::decode_row;
 import std::sql::value::decode_row_take;
 import std::string::String;
 import std::string::StringView;
@@ -215,15 +216,9 @@ pub fn Connection.query_rows<ref S: Text>(
     return self.query_rows_sv(sql.view(), params);
 }
 
-/// Executes a parameterized SQL query and maps every row into struct `T` by field name / `@sql::Column`.
-/// @fails SqlError on SQL error or row-to-struct mapping failure.
-pub fn Connection.query<T: meta::Record>(
-    self: &mut Self,
-    sql: StringView,
-    params: Slice<SqlParam>,
-): ArrayList<T> fails SqlError {
-    var rows = try self.query_rows_sv(sql, params);
-    var out = ArrayList<T>.new();
+/// Maps every materialized row into `T` (the ODBC path of the typed queries).
+fn records_from_rows<T: meta::Record>(rows: &mut ArrayList<Row>): ArrayList<T> fails SqlError {
+    var out = ArrayList<T>.with_capacity(rows.len());
     var i: usize = 0;
     while (i < rows.len()) {
         let item = try decode_row_take<T>(&mut rows[i]);
@@ -231,6 +226,67 @@ pub fn Connection.query<T: meta::Record>(
         i += 1;
     }
     return ok(move out);
+}
+
+/// 0 rows -> `null`, 1 row -> `T`, more -> `multiple_rows` (ODBC path of `query_one`).
+fn one_from_rows<T: meta::Record>(rows: &mut ArrayList<Row>): T? fails SqlError {
+    if (rows.is_empty()) {
+        return ok(null);
+    }
+    if (rows.len() > 1) {
+        return err(SqlError.of(.multiple_rows));
+    }
+    let item = try decode_row_take<T>(&mut rows[0]);
+    return ok(move item);
+}
+
+/// Exactly one row with one column decoded as `T` (ODBC path of `scalar`).
+fn scalar_from_rows<T: SqlDecode>(rows: &ArrayList<Row>): T fails SqlError {
+    if (rows.is_empty()) {
+        return err(SqlError.of(.not_found));
+    }
+    if (rows.len() > 1 || rows[0].len() != 1) {
+        return err(SqlError.of(.multiple_rows));
+    }
+    return T.from_sql(rows[0].get_at(0));
+}
+
+/// 0 or 1 row with one nullable column (ODBC path of `scalar_opt`).
+fn scalar_opt_from_rows<T: SqlDecode>(rows: &ArrayList<Row>): T? fails SqlError {
+    if (rows.is_empty()) {
+        return ok(null);
+    }
+    if (rows.len() > 1 || rows[0].len() != 1) {
+        return err(SqlError.of(.multiple_rows));
+    }
+    let cell = rows[0].get_at(0);
+    match cell {
+        .null_val => {
+            return ok(null);
+        },
+        _ => {
+            let v = try T.from_sql(cell);
+            return ok(move v);
+        },
+    }
+}
+
+/// Executes a parameterized SQL query and maps every row into struct `T` by field name / `@sql::Column`.
+/// @fails SqlError on SQL error or row-to-struct mapping failure.
+pub fn Connection.query<T: meta::Record>(
+    self: &mut Self,
+    sql: StringView,
+    params: Slice<SqlParam>,
+): ArrayList<T> fails SqlError {
+    match &mut self.backend {
+        .sqlite { conn } => {
+            return conn.query_as<T>(sql, params);
+        },
+        .odbc { conn } => {
+            var rows = try conn.query_rows(sql, params);
+            return records_from_rows<T>(&mut rows);
+        },
+    }
 }
 
 fn find_sql_for_pk<T: meta::Record>(dialect: Dialect): String fails SqlError {
@@ -307,15 +363,15 @@ pub fn Connection.query_one<T: meta::Record>(
     sql: StringView,
     params: Slice<SqlParam>,
 ): T? fails SqlError {
-    var rows = try self.query_rows_sv(sql, params);
-    if (rows.is_empty()) {
-        return ok(null);
+    match &mut self.backend {
+        .sqlite { conn } => {
+            return conn.query_one_as<T>(sql, params);
+        },
+        .odbc { conn } => {
+            var rows = try conn.query_rows(sql, params);
+            return one_from_rows<T>(&mut rows);
+        },
     }
-    if (rows.len() > 1) {
-        return err(SqlError.of(.multiple_rows));
-    }
-    let item = try decode_row_take<T>(&mut rows[0]);
-    return ok(move item);
 }
 
 /// Executes a single-column scalar query (0 rows -> `not_found`, >1 rows -> `multiple_rows`).
@@ -325,14 +381,15 @@ pub fn Connection.scalar<T: SqlDecode>(
     sql: StringView,
     params: Slice<SqlParam>,
 ): T fails SqlError {
-    let rows = try self.query_rows_sv(sql, params);
-    if (rows.is_empty()) {
-        return err(SqlError.of(.not_found));
+    match &mut self.backend {
+        .sqlite { conn } => {
+            return conn.scalar<T>(sql, params);
+        },
+        .odbc { conn } => {
+            let rows = try conn.query_rows(sql, params);
+            return scalar_from_rows<T>(&rows);
+        },
     }
-    if (rows.len() > 1 || rows[0].len() != 1) {
-        return err(SqlError.of(.multiple_rows));
-    }
-    return T.from_sql(rows[0].get_at(0));
 }
 
 /// Executes an optional single-column scalar query (`null` if 0 rows or scalar value is `NULL`).
@@ -342,21 +399,13 @@ pub fn Connection.scalar_opt<T: SqlDecode>(
     sql: StringView,
     params: Slice<SqlParam>,
 ): T? fails SqlError {
-    let rows = try self.query_rows_sv(sql, params);
-    if (rows.is_empty()) {
-        return ok(null);
-    }
-    if (rows.len() > 1 || rows[0].len() != 1) {
-        return err(SqlError.of(.multiple_rows));
-    }
-    let cell = rows[0].get_at(0);
-    match cell {
-        .null_val => {
-            return ok(null);
+    match &mut self.backend {
+        .sqlite { conn } => {
+            return conn.scalar_opt<T>(sql, params);
         },
-        _ => {
-            let v = try T.from_sql(cell);
-            return ok(move v);
+        .odbc { conn } => {
+            let rows = try conn.query_rows(sql, params);
+            return scalar_opt_from_rows<T>(&rows);
         },
     }
 }
@@ -516,15 +565,10 @@ pub fn Tx.query<T: meta::Record>(
     sql: StringView,
     params: Slice<SqlParam>,
 ): ArrayList<T> fails SqlError {
-    var rows = try self.query_rows_sv(sql, params);
-    var out = ArrayList<T>.new();
-    var i: usize = 0;
-    while (i < rows.len()) {
-        let item = try decode_row_take<T>(&mut rows[i]);
-        out.push(move item);
-        i += 1;
+    if (!self.active) {
+        return err(SqlError.of(.transaction_closed));
     }
-    return ok(move out);
+    return (*self.conn).query<T>(sql, params);
 }
 
 /// Looks up one row of `T` by its `@sql::PrimaryKey` inside this transaction (`null` if missing).
@@ -548,15 +592,10 @@ pub fn Tx.query_one<T: meta::Record>(
     sql: StringView,
     params: Slice<SqlParam>,
 ): T? fails SqlError {
-    var rows = try self.query_rows_sv(sql, params);
-    if (rows.is_empty()) {
-        return ok(null);
+    if (!self.active) {
+        return err(SqlError.of(.transaction_closed));
     }
-    if (rows.len() > 1) {
-        return err(SqlError.of(.multiple_rows));
-    }
-    let item = try decode_row_take<T>(&mut rows[0]);
-    return ok(move item);
+    return (*self.conn).query_one<T>(sql, params);
 }
 
 /// Executes a single-column scalar query inside this transaction.
@@ -566,14 +605,10 @@ pub fn Tx.scalar<T: SqlDecode>(
     sql: StringView,
     params: Slice<SqlParam>,
 ): T fails SqlError {
-    let rows = try self.query_rows_sv(sql, params);
-    if (rows.is_empty()) {
-        return err(SqlError.of(.not_found));
+    if (!self.active) {
+        return err(SqlError.of(.transaction_closed));
     }
-    if (rows.len() > 1 || rows[0].len() != 1) {
-        return err(SqlError.of(.multiple_rows));
-    }
-    return T.from_sql(rows[0].get_at(0));
+    return (*self.conn).scalar<T>(sql, params);
 }
 
 /// Executes an optional scalar query inside this transaction.
@@ -583,23 +618,10 @@ pub fn Tx.scalar_opt<T: SqlDecode>(
     sql: StringView,
     params: Slice<SqlParam>,
 ): T? fails SqlError {
-    let rows = try self.query_rows_sv(sql, params);
-    if (rows.is_empty()) {
-        return ok(null);
+    if (!self.active) {
+        return err(SqlError.of(.transaction_closed));
     }
-    if (rows.len() > 1 || rows[0].len() != 1) {
-        return err(SqlError.of(.multiple_rows));
-    }
-    let cell = rows[0].get_at(0);
-    match cell {
-        .null_val => {
-            return ok(null);
-        },
-        _ => {
-            let v = try T.from_sql(cell);
-            return ok(move v);
-        },
-    }
+    return (*self.conn).scalar_opt<T>(sql, params);
 }
 
 ref enum StmtBackend {
@@ -694,62 +716,55 @@ pub fn Statement.query_rows(self: &mut Self, params: Slice<SqlParam>): ArrayList
 /// Executes this prepared statement and maps all returned rows into `T`.
 /// @fails SqlError on execution or row-mapping error.
 pub fn Statement.query<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>): ArrayList<T> fails SqlError {
-    var rows = try self.query_rows(params);
-    var out = ArrayList<T>.new();
-    var i: usize = 0;
-    while (i < rows.len()) {
-        let item = try decode_row_take<T>(&mut rows[i]);
-        out.push(move item);
-        i += 1;
+    match &mut self.backend {
+        .sqlite { stmt: st } => {
+            return st.query_as<T>(params);
+        },
+        .odbc { stmt: st } => {
+            var rows = try st.query_rows(params);
+            return records_from_rows<T>(&mut rows);
+        },
     }
-    return ok(move out);
 }
 
 /// Executes this prepared statement expecting 0 or 1 row (`null` on 0, `multiple_rows` on >1).
 /// @fails SqlError on execution, >1 rows, or row-mapping error.
 pub fn Statement.query_one<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>): T? fails SqlError {
-    var rows = try self.query_rows(params);
-    if (rows.is_empty()) {
-        return ok(null);
+    match &mut self.backend {
+        .sqlite { stmt: st } => {
+            return st.query_one_as<T>(params);
+        },
+        .odbc { stmt: st } => {
+            var rows = try st.query_rows(params);
+            return one_from_rows<T>(&mut rows);
+        },
     }
-    if (rows.len() > 1) {
-        return err(SqlError.of(.multiple_rows));
-    }
-    let item = try decode_row_take<T>(&mut rows[0]);
-    return ok(move item);
 }
 
 /// Executes this prepared statement expecting 1 row with 1 column decoded as `T`.
 /// @fails SqlError on execution, wrong row/column count, or decoding error.
 pub fn Statement.scalar<T: SqlDecode>(self: &mut Self, params: Slice<SqlParam>): T fails SqlError {
-    let rows = try self.query_rows(params);
-    if (rows.is_empty()) {
-        return err(SqlError.of(.not_found));
+    match &mut self.backend {
+        .sqlite { stmt: st } => {
+            return st.scalar<T>(params);
+        },
+        .odbc { stmt: st } => {
+            let rows = try st.query_rows(params);
+            return scalar_from_rows<T>(&rows);
+        },
     }
-    if (rows.len() > 1 || rows[0].len() != 1) {
-        return err(SqlError.of(.multiple_rows));
-    }
-    return T.from_sql(rows[0].get_at(0));
 }
 
 /// Executes this prepared statement expecting 0 or 1 row with 1 nullable column decoded as `T?`.
 /// @fails SqlError on execution, >1 rows, or decoding error.
 pub fn Statement.scalar_opt<T: SqlDecode>(self: &mut Self, params: Slice<SqlParam>): T? fails SqlError {
-    let rows = try self.query_rows(params);
-    if (rows.is_empty()) {
-        return ok(null);
-    }
-    if (rows.len() > 1 || rows[0].len() != 1) {
-        return err(SqlError.of(.multiple_rows));
-    }
-    let cell = rows[0].get_at(0);
-    match cell {
-        .null_val => {
-            return ok(null);
+    match &mut self.backend {
+        .sqlite { stmt: st } => {
+            return st.scalar_opt<T>(params);
         },
-        _ => {
-            let v = try T.from_sql(cell);
-            return ok(move v);
+        .odbc { stmt: st } => {
+            let rows = try st.query_rows(params);
+            return scalar_opt_from_rows<T>(&rows);
         },
     }
 }
@@ -785,12 +800,19 @@ pub fn Rows.next(self: &mut Self): Row? fails SqlError {
 /// Fetches the next row from the streaming cursor and decodes it directly into `T`.
 /// @fails SqlError on backend fetch failure or `decode_row<T>` mismatch.
 pub fn Rows.next_as<T: meta::Record>(self: &mut Self): T? fails SqlError {
-    if let r = try self.next() {
-        var row = move r;
-        let item = try decode_row_take<T>(&mut row);
-        return ok(move item);
+    match &mut self.backend {
+        .sqlite { rows: r } => {
+            return r.next_as<T>();
+        },
+        .odbc { rows: r } => {
+            if let row = try r.next() {
+                var owned = move row;
+                let item = try decode_row_take<T>(&mut owned);
+                return ok(move item);
+            }
+            return ok(null);
+        },
     }
-    return ok(null);
 }
 
 /// Fetches the next row as a borrowed view (`null` when exhausted); see `RowRef`.
@@ -940,8 +962,7 @@ pub fn RowRef.bytes(self: &Self, idx: usize): Slice<u8> fails SqlError from self
 pub fn RowRef.get<T: SqlDecode>(self: &Self, idx: usize): T fails SqlError {
     match &self.backend {
         .sqlite { r } => {
-            let v = try r.value(idx);
-            return T.from_sql(&v);
+            return r.get<T>(idx);
         },
         .owned { row } => {
             if (idx >= row.len()) {
@@ -968,8 +989,14 @@ pub fn RowRef.to_row(self: &Self): Row fails SqlError {
 /// Decodes the row into `T` by field name (same rules and errors as `Rows.next_as`).
 /// @fails SqlError on a missing / mistyped / NULL column.
 pub fn RowRef.decode<T: meta::Record>(self: &Self): T fails SqlError {
-    var row = try self.to_row();
-    return decode_row_take<T>(&mut row);
+    match &self.backend {
+        .sqlite { r } => {
+            return r.decode<T>();
+        },
+        .owned { row } => {
+            return decode_row<T>(*row);
+        },
+    }
 }
 
 fn is_valid_savepoint_name(name: StringView): bool {
@@ -1148,15 +1175,10 @@ pub fn Savepoint.query<T: meta::Record>(
     sql: StringView,
     params: Slice<SqlParam>
 ): ArrayList<T> fails SqlError {
-    var rows = try self.query_rows_sv(sql, params);
-    var out = ArrayList<T>.new();
-    var i: usize = 0;
-    while (i < rows.len()) {
-        let item = try decode_row_take<T>(&mut rows[i]);
-        out.push(move item);
-        i += 1;
+    if (!self.active) {
+        return err(SqlError.of(.transaction_closed));
     }
-    return ok(move out);
+    return (*self.conn).query<T>(sql, params);
 }
 
 /// Executes a query inside this savepoint expecting 0 or 1 row (`null` on 0, `multiple_rows` on >1).
@@ -1166,15 +1188,10 @@ pub fn Savepoint.query_one<T: meta::Record>(
     sql: StringView,
     params: Slice<SqlParam>
 ): T? fails SqlError {
-    var rows = try self.query_rows_sv(sql, params);
-    if (rows.is_empty()) {
-        return ok(null);
+    if (!self.active) {
+        return err(SqlError.of(.transaction_closed));
     }
-    if (rows.len() > 1) {
-        return err(SqlError.of(.multiple_rows));
-    }
-    let item = try decode_row_take<T>(&mut rows[0]);
-    return ok(move item);
+    return (*self.conn).query_one<T>(sql, params);
 }
 
 /// Executes a single-column scalar query inside this savepoint.
@@ -1184,14 +1201,10 @@ pub fn Savepoint.scalar<T: SqlDecode>(
     sql: StringView,
     params: Slice<SqlParam>
 ): T fails SqlError {
-    let rows = try self.query_rows_sv(sql, params);
-    if (rows.is_empty()) {
-        return err(SqlError.of(.not_found));
+    if (!self.active) {
+        return err(SqlError.of(.transaction_closed));
     }
-    if (rows.len() > 1 || rows[0].len() != 1) {
-        return err(SqlError.of(.multiple_rows));
-    }
-    return T.from_sql(rows[0].get_at(0));
+    return (*self.conn).scalar<T>(sql, params);
 }
 
 /// Executes an optional scalar query inside this savepoint.
@@ -1201,21 +1214,8 @@ pub fn Savepoint.scalar_opt<T: SqlDecode>(
     sql: StringView,
     params: Slice<SqlParam>
 ): T? fails SqlError {
-    let rows = try self.query_rows_sv(sql, params);
-    if (rows.is_empty()) {
-        return ok(null);
+    if (!self.active) {
+        return err(SqlError.of(.transaction_closed));
     }
-    if (rows.len() > 1 || rows[0].len() != 1) {
-        return err(SqlError.of(.multiple_rows));
-    }
-    let cell = rows[0].get_at(0);
-    match cell {
-        .null_val => {
-            return ok(null);
-        },
-        _ => {
-            let v = try T.from_sql(cell);
-            return ok(move v);
-        },
-    }
+    return (*self.conn).scalar_opt<T>(sql, params);
 }

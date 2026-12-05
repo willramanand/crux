@@ -10,8 +10,15 @@ import std::path::PathLike;
 import std::sql::error;
 import std::sql::error::SqlError;
 
+import std::meta;
+import std::reflect;
+import std::reflect::TypeId;
+import std::sql::value;
 import std::sql::value::Row;
 import std::sql::value::RowHeader;
+import std::sql::value::ColReader;
+import std::sql::value::SqlCol;
+import std::sql::value::SqlDecode;
 import std::sql::value::SqlParam;
 import std::sql::value::SqlValue;
 import std::string;
@@ -35,10 +42,33 @@ struct StmtMeta {
     header: RowHeader?;
     /// Re-prepare count `header` was built at.
     reprepare: c_int;
+    /// Field -> column map of the last record type decoded from this statement (`build_col_map`
+    /// against `header`); valid while `map_type` is set, cleared whenever `header` is rebuilt.
+    col_map: ArrayList<usize>;
+    map_type: TypeId?;
 }
 
 fn StmtMeta.new(): StmtMeta {
-    return StmtMeta { header: null, reprepare: -1 };
+    return StmtMeta { header: null, reprepare: -1, col_map: ArrayList<usize>.new(), map_type: null };
+}
+
+/// The field -> column map for decoding rows of this statement into `T`, built against the current
+/// header on first use (and after a re-prepare) then reused. Failures are not cached.
+/// Call after `refresh`.
+fn StmtMeta.col_map_for<T: meta::Record>(self: &mut Self): Slice<usize> fails SqlError from self {
+    let tid = reflect::type_id<T>();
+    if let cached = self.map_type {
+        if (cached == tid) {
+            return ok(self.col_map.as_slice());
+        }
+    }
+    self.map_type = null;
+    if let h = &self.header {
+        try value::build_col_map<T>(h, &mut self.col_map);
+        self.map_type = tid;
+        return ok(self.col_map.as_slice());
+    }
+    return err(header_missing());
 }
 
 /// Makes `header` match `stmt`'s current result columns. Call after a step returned
@@ -51,6 +81,7 @@ fn StmtMeta.refresh(self: &mut Self, stmt: sys::sqlite3_stmt*?) {
     if (self.header == null || rp != self.reprepare) {
         self.header = build_header(stmt);
         self.reprepare = rp;
+        self.map_type = null;
     }
 }
 
@@ -1004,6 +1035,379 @@ fn SqliteRowRef.is_text(self: &Self, c: c_int): bool {
 /// Copies the whole row into an owned `Row` (same cells as `SqliteRows.next`).
 pub fn SqliteRowRef.to_row(self: &Self): Row fails SqlError {
     return read_current_row(self.stmt, self.header);
+}
+
+/// Decodes column `idx` as `T` straight from the row buffer (`T.from_col`): same results and
+/// errors as `T.from_sql` on the owned cell, without building it.
+/// @fails SqlError on a bad index or a value `T` cannot hold.
+pub fn SqliteRowRef.get<T: SqlDecode>(self: &Self, idx: usize): T fails SqlError {
+    let c = try self.col(idx);
+    // The view borrows its cursor, so `stmt` stays on this row for the call; c < count.
+    let cells = StmtCells { stmt: self.stmt };
+    let col = SqlCol.of_reader(&cells, c as usize);
+    return T.from_col(&col);
+}
+
+/// Decodes the row into `T` by field name straight from the row buffer (no owned `Row`).
+/// @fails SqlError on a missing / mistyped / NULL column.
+pub fn SqliteRowRef.decode<T: meta::Record>(self: &Self): T fails SqlError {
+    var map = ArrayList<usize>.new();
+    try value::build_col_map<T>(self.header, &mut map);
+    // The view borrows its cursor, so `stmt` stays on this row; `map` matches `header`.
+    let cells = StmtCells { stmt: self.stmt };
+    return value::decode_reader_row<T>(&cells, map.as_slice());
+}
+
+/// Decodes the current row of `stmt` into `T` with this statement's cached column map.
+/// Precondition (private, upheld by every caller): `stmt` is on a row (last step returned
+/// `SQLITE_ROW`) and `self` was refreshed for this execution.
+fn StmtMeta.decode_current<T: meta::Record>(self: &mut Self, stmt: sys::sqlite3_stmt*?): T fails SqlError {
+    let map = try self.col_map_for<T>();
+    // Caller precondition; `map` was built against `header`, which matches `stmt`.
+    let cells = StmtCells { stmt: stmt };
+    return value::decode_reader_row<T>(&cells, map);
+}
+
+/// NULL -> `null`, others via `T.from_col` (`scalar_opt`).
+fn decode_nullable<T: SqlDecode>(col: &SqlCol): T? fails SqlError {
+    if (col.is_null()) {
+        return ok(null);
+    }
+    let v = try T.from_col(col);
+    return ok(move v);
+}
+
+/// `ColReader` over the current row of a statement (`SqlCol` cells read in place).
+/// Private invariant, upheld where each one is built: `stmt` is on a row (last step returned
+/// `SQLITE_ROW`) and is not stepped, reset or finalized while the reader or anything read through
+/// it lives; callers only pass indexes below the column count.
+struct StmtCells impl ColReader {
+    stmt: sys::sqlite3_stmt*?;
+}
+
+fn StmtCells.col_type(self: &Self, idx: usize): i32 {
+    unsafe {
+        // SAFETY: type invariant.
+        return sys::sqlite3_column_type(self.stmt, idx as c_int) as i32; // ffi: idx < column count
+    }
+}
+
+fn StmtCells.col_int64(self: &Self, idx: usize): i64 {
+    unsafe {
+        // SAFETY: type invariant.
+        return sys::sqlite3_column_int64(self.stmt, idx as c_int) as i64; // ffi: idx < column count
+    }
+}
+
+fn StmtCells.col_double(self: &Self, idx: usize): f64 {
+    unsafe {
+        // SAFETY: type invariant.
+        return sys::sqlite3_column_double(self.stmt, idx as c_int); // ffi: idx < column count
+    }
+}
+
+/// @fails SqlError `sqlite_error` when the text is not valid UTF-8.
+fn StmtCells.col_text(self: &Self, idx: usize): StringView fails SqlError from self {
+    unsafe {
+        // SAFETY: type invariant; the buffer stays valid until the statement moves.
+        let c = idx as c_int; // ffi: idx < column count
+        let p = sys::sqlite3_column_text(self.stmt, c);
+        let n = sys::sqlite3_column_bytes(self.stmt, c);
+        if (p == null || n <= 0) {
+            return ok("");
+        }
+        let bytes = Slice.from_raw_parts(self, memory::transmute<const u8*>(p), n as usize); // ffi: n > 0
+        match utf8::view(bytes) {
+            ok(v) => {
+                return ok(v);
+            },
+            err(_) => { // fallback: error translated to domain error type
+                return err(SqlError.with_detail(.sqlite_error, 0, "invalid UTF-8 returned from SQLite TEXT column"));
+            },
+        }
+    }
+}
+
+fn StmtCells.col_blob(self: &Self, idx: usize): Slice<u8> from self {
+    unsafe {
+        // SAFETY: type invariant; the buffer stays valid until the statement moves.
+        let c = idx as c_int; // ffi: idx < column count
+        let p = sys::sqlite3_column_blob(self.stmt, c);
+        let n = sys::sqlite3_column_bytes(self.stmt, c);
+        if (p == null || n <= 0) {
+            return Slice.from_raw_parts(self, &raw EMPTY_CELL, 0);
+        }
+        return Slice.from_raw_parts(self, memory::transmute<const u8*>(p), n as usize); // ffi: n > 0
+    }
+}
+
+const EMPTY_CELL: u8 = 0;
+
+/// Steps `stmt`: `true` on a row, `false` once done (reset). Errors reset too.
+fn step_row(db: sys::sqlite3*?, stmt: sys::sqlite3_stmt*?): bool fails SqlError {
+    unsafe {
+        let rc = sys::sqlite3_step(stmt);
+        if (rc == sys::SQLITE_ROW) {
+            return ok(true);
+        }
+        discard sys::sqlite3_reset(stmt);
+        if (rc == sys::SQLITE_DONE) {
+            return ok(false);
+        }
+        return err(sqlite_errmsg(db, rc));
+    }
+}
+
+fn reset_stmt(stmt: sys::sqlite3_stmt*?) {
+    unsafe {
+        discard sys::sqlite3_reset(stmt);
+    }
+}
+
+/// Fetches the next row and decodes it into `T` straight from SQLite's row buffer (no owned
+/// `Row`); the field -> column map is cached on the statement. `null` once exhausted.
+/// @fails SqlError when stepping fails or a column does not decode.
+pub fn SqliteRows.next_as<T: meta::Record>(self: &mut Self): T? fails SqlError {
+    if (!(try self.advance())) {
+        return ok(null);
+    }
+    // `advance` left the statement on a row with `meta` refreshed.
+    let item = try (*self.meta).decode_current<T>(self.stmt);
+    return ok(move item);
+}
+
+/// Executes this statement and decodes every row into `T` while stepping (one value per row,
+/// no intermediate `Row`s). Parameters stay borrowed for the call, so they bind without a copy.
+/// @fails SqlError when binding, stepping, or decoding fails.
+pub fn SqliteStmt.query_as<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>): ArrayList<T> fails SqlError {
+    let db = (*self.conn).db;
+    let st = self.stmt;
+    ready_for_bind(st);
+    try bind_params(db, st, params, true);
+    var out = ArrayList<T>.new();
+    var first = true;
+    while (try step_row(db, st)) {
+        if (first) {
+            self.meta.refresh(st);
+            first = false;
+        }
+        // `st` is on a row and `meta` was refreshed for this execution.
+        let read = self.meta.decode_current<T>(st);
+        match move read {
+            ok(v) => {
+                out.push(move v);
+            },
+            err(e) => {
+                reset_stmt(st);
+                return err(move e);
+            },
+        }
+    }
+    return ok(move out);
+}
+
+/// Binds `params` (borrowed for the call) and steps to the first row: `true` when positioned on
+/// it, `false` for an empty result. `scalar` requires exactly one result column (`multiple_rows`).
+fn SqliteStmt.first_row(self: &mut Self, params: Slice<SqlParam>, scalar: bool): bool fails SqlError {
+    let db = (*self.conn).db;
+    let st = self.stmt;
+    ready_for_bind(st);
+    try bind_params(db, st, params, true);
+    if (!(try step_row(db, st))) {
+        return ok(false);
+    }
+    if (scalar) {
+        var n: c_int = 0;
+        unsafe {
+            n = sys::sqlite3_column_count(st);
+        }
+        if (n != 1) {
+            reset_stmt(st);
+            return err(SqlError.of(.multiple_rows));
+        }
+    } else {
+        self.meta.refresh(st);
+    }
+    return ok(true);
+}
+
+/// After the single expected row was decoded: a second row is `multiple_rows` (it wins over a
+/// decode error of the first row, as when the rows were materialized first). Leaves `stmt` reset.
+fn SqliteStmt.end_single(self: &mut Self): SqlError? {
+    let st = self.stmt;
+    match step_row((*self.conn).db, st) {
+        ok(more) => {
+            if (more) {
+                reset_stmt(st);
+                return SqlError.of(.multiple_rows);
+            }
+            return null;
+        },
+        err(e) => {
+            return move e;
+        },
+    }
+}
+
+/// Executes this statement expecting 0 or 1 row decoded as `T` (`null` on 0, `multiple_rows` >1).
+/// @fails SqlError on execution, >1 rows, or decoding error.
+pub fn SqliteStmt.query_one_as<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>): T? fails SqlError {
+    if (!(try self.first_row(params, false))) {
+        return ok(null);
+    }
+    // `first_row` left the statement on a row with `meta` refreshed.
+    let read = self.meta.decode_current<T>(self.stmt);
+    match move read {
+        ok(v) => {
+            if let e = self.end_single() {
+                return err(move e);
+            }
+            return ok(move v);
+        },
+        err(e) => {
+            if let more = self.end_single() {
+                return err(move more);
+            }
+            return err(move e);
+        },
+    }
+}
+
+/// Executes this statement expecting 1 row with 1 column decoded as `T` (`not_found` on 0 rows,
+/// `multiple_rows` on more rows or columns).
+/// @fails SqlError on execution, wrong row / column count, or decoding error.
+pub fn SqliteStmt.scalar<T: SqlDecode>(self: &mut Self, params: Slice<SqlParam>): T fails SqlError {
+    if (!(try self.first_row(params, true))) {
+        return err(SqlError.of(.not_found));
+    }
+    // `first_row` left the statement on a row with exactly one column.
+    let cells = StmtCells { stmt: self.stmt };
+    let col = SqlCol.of_reader(&cells, 0);
+    let read = T.from_col(&col);
+    match move read {
+        ok(v) => {
+            if let e = self.end_single() {
+                return err(move e);
+            }
+            return ok(move v);
+        },
+        err(e) => {
+            if let more = self.end_single() {
+                return err(move more);
+            }
+            return err(move e);
+        },
+    }
+}
+
+/// Executes this statement expecting 0 or 1 row with 1 nullable column (`null` on 0 rows or NULL).
+/// @fails SqlError on execution, >1 rows / columns, or decoding error.
+pub fn SqliteStmt.scalar_opt<T: SqlDecode>(self: &mut Self, params: Slice<SqlParam>): T? fails SqlError {
+    if (!(try self.first_row(params, true))) {
+        return ok(null);
+    }
+    // `first_row` left the statement on a row with exactly one column.
+    let cells = StmtCells { stmt: self.stmt };
+    let col = SqlCol.of_reader(&cells, 0);
+    let read = decode_nullable<T>(&col);
+    match move read {
+        ok(v) => {
+            if let e = self.end_single() {
+                return err(move e);
+            }
+            return ok(move v);
+        },
+        err(e) => {
+            if let more = self.end_single() {
+                return err(move more);
+            }
+            return err(move e);
+        },
+    }
+}
+
+/// `SqliteStmt.query_as` on the cached statement for `sql` (one re-prepare retry on `SQLITE_SCHEMA`).
+/// @fails SqlError when prepare, bind, execution, or decoding fails.
+pub fn SqliteConn.query_as<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<T> fails SqlError {
+    {
+        var st = try self.prepare(sql);
+        match st.query_as<T>(params) {
+            ok(v) => {
+                return ok(move v);
+            },
+            err(e) => {
+                if (e.code != SQLITE_SCHEMA_ERR) {
+                    return err(move e);
+                }
+            },
+        }
+    }
+    self.clear_stmt_cache();
+    var st = try self.prepare(sql);
+    return st.query_as<T>(params);
+}
+
+/// `SqliteStmt.query_one_as` on the cached statement for `sql` (one `SQLITE_SCHEMA` retry).
+/// @fails SqlError when prepare, bind, execution, >1 rows, or decoding fails.
+pub fn SqliteConn.query_one_as<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T? fails SqlError {
+    {
+        var st = try self.prepare(sql);
+        match st.query_one_as<T>(params) {
+            ok(v) => {
+                return ok(move v);
+            },
+            err(e) => {
+                if (e.code != SQLITE_SCHEMA_ERR) {
+                    return err(move e);
+                }
+            },
+        }
+    }
+    self.clear_stmt_cache();
+    var st = try self.prepare(sql);
+    return st.query_one_as<T>(params);
+}
+
+/// `SqliteStmt.scalar` on the cached statement for `sql` (one `SQLITE_SCHEMA` retry).
+/// @fails SqlError when prepare, bind, execution, row / column count, or decoding fails.
+pub fn SqliteConn.scalar<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T fails SqlError {
+    {
+        var st = try self.prepare(sql);
+        match st.scalar<T>(params) {
+            ok(v) => {
+                return ok(move v);
+            },
+            err(e) => {
+                if (e.code != SQLITE_SCHEMA_ERR) {
+                    return err(move e);
+                }
+            },
+        }
+    }
+    self.clear_stmt_cache();
+    var st = try self.prepare(sql);
+    return st.scalar<T>(params);
+}
+
+/// `SqliteStmt.scalar_opt` on the cached statement for `sql` (one `SQLITE_SCHEMA` retry).
+/// @fails SqlError when prepare, bind, execution, row / column count, or decoding fails.
+pub fn SqliteConn.scalar_opt<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T? fails SqlError {
+    {
+        var st = try self.prepare(sql);
+        match st.scalar_opt<T>(params) {
+            ok(v) => {
+                return ok(move v);
+            },
+            err(e) => {
+                if (e.code != SQLITE_SCHEMA_ERR) {
+                    return err(move e);
+                }
+            },
+        }
+    }
+    self.clear_stmt_cache();
+    var st = try self.prepare(sql);
+    return st.scalar_opt<T>(params);
 }
 
 /// Executes an unparameterized SQLite control command (`BEGIN IMMEDIATE`, `COMMIT`, `ROLLBACK`).
