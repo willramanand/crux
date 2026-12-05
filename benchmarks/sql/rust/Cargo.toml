@@ -1,0 +1,18 @@
+[package]
+name = "sql_bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# std::sql bench twin: rusqlite with its bundled SQLite amalgamation (libsqlite3-sys "bundled"),
+# same workloads / SQL / PRAGMAs as ../crux/main.cx. Exact versions pinned via Cargo.lock;
+# the bundled SQLite version is printed by `sql_bench version` and recorded by ../run.py.
+[dependencies]
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
+
+[profile.release]
+opt-level = 2
+codegen-units = 1
+debug = false
+
+[workspace]

@@ -1,0 +1,448 @@
+// std::sql (vendored SQLite 3.54.1) bench twin. Driven by ../run.py; the Rust (../rust) and Go
+// (../go) twins take the same arguments, run the same SQL with the same PRAGMAs and data, and
+// print the same `ok workload=.. ops=.. ns=.. check=..` line, so run.py can compare `check`
+// across implementations (same rows read -> same checksum).
+//
+// Usage: sql_bench <workload> <db_path> <n> <setup_rows> <threads>
+//        sql_bench version
+// Table t(id INTEGER PRIMARY KEY, i INTEGER, s TEXT, r REAL, b BLOB); row k (1-based):
+// i = k * 7, s = TEXTS[k % 16], r = k * 0.5, b = 32 bytes with byte j = (k % 16) * 16 + j.
+module sql_bench;
+
+import std::collection::ArrayList;
+import std::env;
+import std::ffi::OsString;
+import std::fmt::Buffer;
+import std::io;
+import std::slice;
+import std::sql;
+import std::string::String;
+import std::string::StringView;
+import std::thread;
+import std::time::Instant;
+
+const TEXT_COUNT: usize = 16;
+
+struct Rec {
+    pub id: i64;
+    pub i: i64;
+    pub s: String;
+    pub r: f64;
+    pub b: sql::SqlBytes;
+}
+
+struct Data {
+    texts: ArrayList<String>;
+    blobs: ArrayList<ArrayList<u8>>;
+}
+
+fn make_data(): Data {
+    var texts = ArrayList<String>.new();
+    var blobs = ArrayList<ArrayList<u8>>.new();
+    var k: usize = 0;
+    while (k < TEXT_COUNT) {
+        var s = String.from("sqlbench-text-payload-");
+        s.push(char.from_u32((48 + k / 10) as u32) ?? '0');
+        s.push(char.from_u32((48 + k % 10) as u32) ?? '0');
+        texts.push(move s);
+        var b = ArrayList<u8>.new();
+        var j: usize = 0;
+        while (j < 32) {
+            b.push(((k * 16 + j) & 255) as u8);
+            j += 1;
+        }
+        blobs.push(move b);
+        k += 1;
+    }
+    return Data { texts: move texts, blobs: move blobs };
+}
+
+fn parse_u64(b: Slice<u8>): u64 {
+    var v: u64 = 0;
+    var i: usize = 0;
+    while (i < b.len()) {
+        let c = b[i];
+        if (c < 48 || c > 57) {
+            return 0;
+        }
+        v = v * 10 + ((c - 48) as u64);
+        i += 1;
+    }
+    return v;
+}
+
+fn now_ns(t0: &Instant): u64 {
+    return t0.elapsed().as_nanos() ?? 0;
+}
+
+fn emit(buf: &Buffer) {
+    var out = io::stdout();
+    discard io::write_all(&mut out, buf.as_bytes());
+    discard out.flush();
+}
+
+fn report(workload: StringView, ops: u64, ns: u64, check: u64) {
+    var line: u8[256] = [0; 256];
+    var buf = Buffer.over(&mut line);
+    discard buf.try_write($"ok workload={workload} ops={ops} ns={ns} check={check}\n");
+    emit(&buf);
+}
+
+/// Typed column getter: `SqlDecode` of one cell (`i64`, `f64`, `String`, `SqlBytes`).
+fn col<T: sql::SqlDecode>(row: &sql::Row, idx: usize): T fails sql::SqlError {
+    return T.from_sql(row.get_at(idx));
+}
+
+fn open_db(path: StringView): sql::Connection fails sql::SqlError {
+    var db = if (path == ":memory:") {
+        try sql::Connection.open_sqlite_memory()
+    } else {
+        try sql::Connection.open_sqlite(path)
+    };
+    let empty: sql::SqlParam[0] = [];
+    discard try db.exec("PRAGMA journal_mode=WAL", &empty);
+    discard try db.exec("PRAGMA synchronous=NORMAL", &empty);
+    discard try db.exec(
+        "CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY, i INTEGER NOT NULL, s TEXT NOT NULL, r REAL NOT NULL, b BLOB NOT NULL)",
+        &empty,
+    );
+    return ok(move db);
+}
+
+/// Inserts rows 1..=n in one transaction through one prepared statement.
+fn insert_rows(db: &mut sql::Connection, data: &Data, n: u64) fails sql::SqlError {
+    var tx = try db.begin();
+    {
+        var st = try tx.prepare("INSERT INTO t (id, i, s, r, b) VALUES (?, ?, ?, ?, ?)");
+        var k: u64 = 1;
+        while (k <= n) {
+            let m = (k % 16) as usize;
+            let p: sql::SqlParam[5] = [
+                sql::SqlParam.of_i64(k as i64),
+                sql::SqlParam.of_i64((k * 7) as i64),
+                sql::SqlParam.of_text(data.texts[m].view()),
+                sql::SqlParam.of_f64((k as f64) * 0.5),
+                sql::SqlParam.of_bytes(data.blobs[m].as_slice()),
+            ];
+            discard try st.exec(&p);
+            k += 1;
+        }
+    }
+    try tx.commit();
+    return ok();
+}
+
+fn w_insert_bulk(name: StringView, path: StringView, n: u64) fails sql::SqlError {
+    let data = make_data();
+    var db = try open_db(path);
+    let t0 = Instant.now();
+    try insert_rows(&mut db, &data, n);
+    let ns = now_ns(&t0);
+    let empty: sql::SqlParam[0] = [];
+    let cnt = try db.scalar<i64>("SELECT COUNT(*) FROM t", &empty);
+    report(name, n, ns, cnt as u64);
+    return ok();
+}
+
+fn w_insert_autocommit(path: StringView, n: u64) fails sql::SqlError {
+    let data = make_data();
+    var db = try open_db(path);
+    let t0 = Instant.now();
+    {
+        var st = try db.prepare("INSERT INTO t (id, i, s, r, b) VALUES (?, ?, ?, ?, ?)");
+        var k: u64 = 1;
+        while (k <= n) {
+            let m = (k % 16) as usize;
+            let p: sql::SqlParam[5] = [
+                sql::SqlParam.of_i64(k as i64),
+                sql::SqlParam.of_i64((k * 7) as i64),
+                sql::SqlParam.of_text(data.texts[m].view()),
+                sql::SqlParam.of_f64((k as f64) * 0.5),
+                sql::SqlParam.of_bytes(data.blobs[m].as_slice()),
+            ];
+            discard try st.exec(&p);
+            k += 1;
+        }
+    }
+    let ns = now_ns(&t0);
+    let empty: sql::SqlParam[0] = [];
+    let cnt = try db.scalar<i64>("SELECT COUNT(*) FROM t", &empty);
+    report("insert_autocommit", n, ns, cnt as u64);
+    return ok();
+}
+
+fn pk_of(op: u64, rows: u64): i64 {
+    return ((op *% 2654435761) % rows + 1) as i64;
+}
+
+fn w_select_pk(name: StringView, path: StringView, n: u64, rows: u64) fails sql::SqlError {
+    let data = make_data();
+    var db = try open_db(path);
+    try insert_rows(&mut db, &data, rows);
+    var check: u64 = 0;
+    let t0 = Instant.now();
+    {
+        var st = try db.prepare("SELECT i, s, r, b FROM t WHERE id = ?");
+        var op: u64 = 0;
+        while (op < n) {
+            let p: sql::SqlParam[1] = [sql::SqlParam.of_i64(pk_of(op, rows))];
+            var cur = try st.cursor(&p);
+            if let row = try cur.next() {
+                let i = try col<i64>(&row, 0);
+                let s = try col<String>(&row, 1);
+                let r = try col<f64>(&row, 2);
+                let b = try col<sql::SqlBytes>(&row, 3);
+                check = check +% (i as u64) +% (s.len() as u64) +% (r as u64) +% (b.data.len() as u64);
+            }
+            op += 1;
+        }
+    }
+    let ns = now_ns(&t0);
+    report(name, n, ns, check);
+    return ok();
+}
+
+fn rec_check(acc: u64, r: &Rec): u64 {
+    return acc +% (r.id as u64) +% (r.i as u64) +% (r.s.len() as u64) +% (r.r as u64) +% (r.b.data.len() as u64);
+}
+
+fn w_scan(name: StringView, path: StringView, rows: u64, reflect: bool) fails sql::SqlError {
+    let data = make_data();
+    var db = try open_db(path);
+    try insert_rows(&mut db, &data, rows);
+    var out = ArrayList<Rec>.new();
+    let t0 = Instant.now();
+    {
+        var st = try db.prepare("SELECT id, i, s, r, b FROM t");
+        let empty: sql::SqlParam[0] = [];
+        var cur = try st.cursor(&empty);
+        if (reflect) {
+            while (true) {
+                if let rec = try cur.next_as<Rec>() {
+                    out.push(move rec);
+                } else {
+                    break;
+                }
+            }
+        } else {
+            while (true) {
+                if let row = try cur.next() {
+                    out.push(
+                        Rec {
+                            id: try col<i64>(&row, 0),
+                            i: try col<i64>(&row, 1),
+                            s: try col<String>(&row, 2),
+                            r: try col<f64>(&row, 3),
+                            b: try col<sql::SqlBytes>(&row, 4),
+                        }
+                    );
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    let ns = now_ns(&t0);
+    var check: u64 = 0;
+    var k: usize = 0;
+    while (k < out.len()) {
+        check = rec_check(check, &out[k]);
+        k += 1;
+    }
+    report(name, out.len() as u64, ns, check);
+    return ok();
+}
+
+fn w_aggregate(path: StringView, n: u64, rows: u64) fails sql::SqlError {
+    let data = make_data();
+    var db = try open_db(path);
+    try insert_rows(&mut db, &data, rows);
+    var check: u64 = 0;
+    let t0 = Instant.now();
+    {
+        var st = try db.prepare(
+            "SELECT i % 100 AS g, COUNT(*) AS c, SUM(i) AS si, AVG(r) AS ar, MAX(length(s)) AS ml FROM t GROUP BY g ORDER BY g"
+        );
+        let empty: sql::SqlParam[0] = [];
+        var q: u64 = 0;
+        while (q < n) {
+            var cur = try st.cursor(&empty);
+            while (true) {
+                if let row = try cur.next() {
+                    let g = try col<i64>(&row, 0);
+                    let c = try col<i64>(&row, 1);
+                    let si = try col<i64>(&row, 2);
+                    let ar = try col<f64>(&row, 3);
+                    let ml = try col<i64>(&row, 4);
+                    check = check +% (g as u64) +% (c as u64) +% (si as u64) +% (ar as u64) +% (ml as u64);
+                } else {
+                    break;
+                }
+            }
+            q += 1;
+        }
+    }
+    let ns = now_ns(&t0);
+    report("aggregate", n, ns, check);
+    return ok();
+}
+
+/// One reader thread: `ops` point lookups, one pool acquire per lookup (like a request handler).
+fn pool_worker_run(pool: &sql::Pool, tid: u64, ops: u64, rows: u64): u64 fails sql::SqlError {
+    var check: u64 = 0;
+    var op: u64 = 0;
+    while (op < ops) {
+        let id = pk_of(op *% 31 +% tid *% 1000003, rows);
+        let p: sql::SqlParam[1] = [sql::SqlParam.of_i64(id)];
+        var pc = try pool.acquire();
+        var rs = try pc.query_rows_sv("SELECT i, s, r, b FROM t WHERE id = ?", &p);
+        if let row = rs.pop() {
+            let i = try col<i64>(&row, 0);
+            let s = try col<String>(&row, 1);
+            let r = try col<f64>(&row, 2);
+            let b = try col<sql::SqlBytes>(&row, 3);
+            check = check +% (i as u64) +% (s.len() as u64) +% (r as u64) +% (b.data.len() as u64);
+        }
+        op += 1;
+    }
+    return ok(check);
+}
+
+/// Thread body: the checksum, or 0 on any SQL error (a real checksum is never 0 here).
+fn pool_worker(pool: sql::Pool, tid: u64, ops: u64, rows: u64): u64 {
+    return match pool_worker_run(&pool, tid, ops, rows) {
+        ok(c) => c,
+        err(_) => 0, // fallback: 0 = failed; w_pool_read turns it into exit 1
+    };
+}
+
+fn w_pool_read(path: StringView, n: u64, rows: u64, threads: u64) fails sql::SqlError {
+    let data = make_data();
+    {
+        var db = try open_db(path);
+        try insert_rows(&mut db, &data, rows);
+    }
+    var cfg = sql::PoolConfig.default();
+    cfg.max_size = threads as usize;
+    let pool = try sql::Pool.sqlite(path, cfg);
+    let per = n / threads;
+    let t0 = Instant.now();
+    var handles: ArrayList<thread::JoinHandle<u64>> = ArrayList.new();
+    var t: u64 = 0;
+    while (t < threads) {
+        let p = pool.clone();
+        let h = thread::start(
+            fn [move p, move t, move per, move rows](): u64 {
+                return pool_worker(move p, t, per, rows);
+            }
+        );
+        handles.push(move h);
+        t += 1;
+    }
+    var check: u64 = 0;
+    var failed = false;
+    while (handles.len() > 0) {
+        if let h = handles.pop() {
+            let c = (move h).join();
+            if (c == 0) {
+                failed = true;
+            }
+            check = check +% c;
+        }
+    }
+    let ns = now_ns(&t0);
+    if (failed) {
+        return err(sql::SqlError.of(.not_found));
+    }
+    report("pool_read", per * threads, ns, check);
+    return ok();
+}
+
+fn w_version() fails sql::SqlError {
+    var db = try sql::Connection.open_sqlite_memory();
+    let empty: sql::SqlParam[0] = [];
+    let rows = try db.query_rows("PRAGMA compile_options", &empty);
+    var opts = String.new();
+    var k: usize = 0;
+    while (k < rows.len()) {
+        let o = try col<String>(&rows[k], 0);
+        if (k > 0) {
+            opts.push_str(",");
+        }
+        opts.push_str(o.view());
+        k += 1;
+    }
+    let v = sql::sqlite_version();
+    var line: u8[8192] = [0; 8192];
+    var buf = Buffer.over(&mut line);
+    discard buf.try_write(
+        $"ok sqlite_version={v.view()} driver=std::sql compile_options={opts.view()}\n"
+    );
+    emit(&buf);
+    return ok();
+}
+
+fn run(args: &ArrayList<OsString>): i32 fails sql::SqlError {
+    let w = args[1].as_bytes();
+    if (slice::eq<u8>(w, "version".bytes())) {
+        try w_version();
+        return ok(0);
+    }
+    if (args.len() < 6) {
+        return ok(2);
+    }
+    let path = match args[2].to_str() {
+        ok(v) => v,
+        err(_) => { // fallback: non-UTF-8 path = usage error
+            return ok(2);
+        },
+    };
+    let n = parse_u64(args[3].as_bytes());
+    let rows = parse_u64(args[4].as_bytes());
+    let threads = parse_u64(args[5].as_bytes());
+    if (slice::eq<u8>(w, "insert_bulk".bytes())) {
+        try w_insert_bulk("insert_bulk", path, n);
+    } else if (slice::eq<u8>(w, "mem_insert_bulk".bytes())) {
+        try w_insert_bulk("mem_insert_bulk", ":memory:", n);
+    } else if (slice::eq<u8>(w, "insert_autocommit".bytes())) {
+        try w_insert_autocommit(path, n);
+    } else if (slice::eq<u8>(w, "select_pk".bytes())) {
+        try w_select_pk("select_pk", path, n, rows);
+    } else if (slice::eq<u8>(w, "mem_select_pk".bytes())) {
+        try w_select_pk("mem_select_pk", ":memory:", n, rows);
+    } else if (slice::eq<u8>(w, "scan_raw".bytes())) {
+        try w_scan("scan_raw", path, rows, false);
+    } else if (slice::eq<u8>(w, "scan_decode".bytes())) {
+        try w_scan("scan_decode", path, rows, true);
+    } else if (slice::eq<u8>(w, "aggregate".bytes())) {
+        try w_aggregate(path, n, rows);
+    } else if (slice::eq<u8>(w, "pool_read".bytes())) {
+        if (threads == 0) {
+            return ok(2);
+        }
+        try w_pool_read(path, n, rows, threads);
+    } else {
+        return ok(3);
+    }
+    return ok(0);
+}
+
+fn main(): i32 {
+    let args = env::args();
+    if (args.len() < 2) {
+        return 2;
+    }
+    match run(&args) {
+        ok(rc) => {
+            return rc;
+        },
+        err(e) => {
+            var line: u8[512] = [0; 512];
+            var buf = Buffer.over(&mut line);
+            discard buf.try_write($"sql error: code={e.code} detail={e.detail.view()}\n");
+            var errout = io::stderr();
+            discard io::write_all(&mut errout, buf.as_bytes());
+            return 1;
+        },
+    }
+}
