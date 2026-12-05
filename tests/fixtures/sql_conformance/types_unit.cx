@@ -17,6 +17,13 @@ fn is_err<T>(r: Result<T, sql::SqlError>): bool {
     }
 }
 
+fn is_overflow<T>(r: Result<T, sql::SqlError>): bool {
+    match move r {
+        ok(_) => { return false; },
+        err(e) => { return e.kind == .narrowing_overflow; },
+    }
+}
+
 fn dec_text(s: StringView, want: StringView): bool {
     match sql::Decimal.parse(s) {
         ok(d) => { return d.view() == want; },
@@ -123,6 +130,19 @@ fn run(): i32 fails sql::SqlError {
         ok(_) => { return ok(81); },
         err(e) => { if (e.kind != .unexpected_null) { return ok(82); } },
     }
+    // Exact integer text (PostgreSQL / MySQL NUMERIC via ODBC) decodes into integers.
+    if ((try decode_as<i64>(&SqlValue.text_val { v: String.from("12.000") })) != 12) { return ok(83); }
+    if ((try decode_as<i64>(&SqlValue.text_val { v: String.from("-9223372036854775808") })) != -9223372036854775807 - 1) { return ok(84); }
+    if ((try decode_as<i32>(&SqlValue.text_val { v: String.from("-2147483648") })) != -2147483648) { return ok(85); }
+    if ((try decode_as<u64>(&SqlValue.text_val { v: String.from("+7") })) != 7) { return ok(86); }
+    if (!is_overflow(decode_as<i64>(&SqlValue.text_val { v: String.from("9223372036854775808") }))) { return ok(87); }
+    if (!is_overflow(decode_as<i64>(&SqlValue.text_val { v: String.from("99999999999999999999999") }))) { return ok(88); }
+    if (!is_overflow(decode_as<i32>(&SqlValue.text_val { v: String.from("3000000000") }))) { return ok(89); }
+    if (!is_overflow(decode_as<u64>(&SqlValue.text_val { v: String.from("-1") }))) { return ok(90); }
+    if (!is_err(decode_as<i64>(&SqlValue.text_val { v: String.from("1.5") }))) { return ok(91); }
+    if (!is_err(decode_as<i64>(&SqlValue.text_val { v: String.from(" 1") }))) { return ok(92); }
+    if (!is_err(decode_as<i64>(&SqlValue.text_val { v: String.from("-") }))) { return ok(93); }
+    if (!is_err(decode_as<i64>(&SqlValue.text_val { v: String.from("1e3") }))) { return ok(94); }
     return ok(0);
 }
 

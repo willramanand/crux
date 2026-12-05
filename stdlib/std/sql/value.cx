@@ -740,6 +740,80 @@ pub(std) interface ParamSink {
     fn param_copied(self: &mut Self, p: &SqlParam);
 }
 
+/// An exact integer written as text: optional `-`, digits, optionally `.` + only zeros
+/// (`"42"`, `"-7"`, `"12.000"`). How PostgreSQL / MySQL NUMERIC / DECIMAL results (`SUM` of an
+/// integer column) reach the ODBC backend, which keeps them as exact text; integer decoding
+/// accepts them, as the drivers' own C-type conversion and Go's `database/sql` do.
+struct IntText {
+    neg: bool;
+    mag: u64;
+}
+
+fn integral_text(t: StringView): IntText? {
+    let b = t.bytes();
+    var i: usize = 0;
+    var neg = false;
+    if (i < b.len() && (b[i] == 45 || b[i] == 43)) {
+        neg = b[i] == 45;
+        i += 1;
+    }
+    let start = i;
+    var mag: u64 = 0;
+    while (i < b.len() && b[i] >= 48 && b[i] <= 57) {
+        let d = (b[i] - 48) as u64;
+        // Past u64: saturate (every caller's range is below it, so it reports overflow).
+        mag = if (mag > (18446744073709551615 - d) / 10) {
+            18446744073709551615
+        } else {
+            mag * 10 + d
+        };
+        i += 1;
+    }
+    if (i == start) {
+        return null;
+    }
+    if (i < b.len() && b[i] == 46) {
+        i += 1;
+        while (i < b.len() && b[i] == 48) {
+            i += 1;
+        }
+    }
+    if (i != b.len()) {
+        return null;
+    }
+    return IntText { neg: neg && mag != 0, mag: mag };
+}
+
+/// `integral_text` narrowed to [min, max]; type_mismatch when not an exact integer.
+fn text_signed_range(t: StringView, min: i64, max: i64): i64 fails SqlError {
+    if let it = integral_text(t) {
+        if (it.neg) {
+            // -mag >= min  <=>  mag - 1 <= -(min + 1)
+            let lim = (0 - (min + 1)) as u64; // ffi: range checked for C ABI / wire boundary
+            if (min >= 0 || it.mag - 1 > lim) {
+                return err(SqlError.of(.narrowing_overflow));
+            }
+            return ok(0 - ((it.mag - 1) as i64) - 1); // ffi: range checked for C ABI / wire boundary
+        }
+        if (it.mag > (max as u64)) { // ffi: range checked for C ABI / wire boundary
+            return err(SqlError.of(.narrowing_overflow));
+        }
+        return ok(it.mag as i64); // ffi: range checked for C ABI / wire boundary
+    }
+    return err(SqlError.of(.type_mismatch));
+}
+
+/// `integral_text` narrowed to [0, max]; type_mismatch when not an exact integer.
+fn text_unsigned_range(t: StringView, max: u64): u64 fails SqlError {
+    if let it = integral_text(t) {
+        if (it.neg || it.mag > max) {
+            return err(SqlError.of(.narrowing_overflow));
+        }
+        return ok(it.mag);
+    }
+    return err(SqlError.of(.type_mismatch));
+}
+
 fn decode_signed_range(val: &SqlValue, min: i64, max: i64): i64 fails SqlError {
     match val {
         .i64_val { v } => {
@@ -761,8 +835,8 @@ fn decode_signed_range(val: &SqlValue, min: i64, max: i64): i64 fails SqlError {
         .f64_val { v: _ } => {
             return err(SqlError.of(.type_mismatch));
         },
-        .text_val { v: _ } => {
-            return err(SqlError.of(.type_mismatch));
+        .text_val { v } => {
+            return text_signed_range(v.view(), min, max);
         },
         .bytes_val { v: _ } => {
             return err(SqlError.of(.type_mismatch));
@@ -791,8 +865,8 @@ fn decode_unsigned_range(val: &SqlValue, max: u64): u64 fails SqlError {
         .f64_val { v: _ } => {
             return err(SqlError.of(.type_mismatch));
         },
-        .text_val { v: _ } => {
-            return err(SqlError.of(.type_mismatch));
+        .text_val { v } => {
+            return text_unsigned_range(v.view(), max);
         },
         .bytes_val { v: _ } => {
             return err(SqlError.of(.type_mismatch));
@@ -881,7 +955,11 @@ pub fn i64.from_sql(val: &SqlValue): i64 fails SqlError {
         .bool_val { v } => ok(if (*v) { 1 } else { 0 }),
         .null_val => err(SqlError.of(.unexpected_null)),
         .f64_val { v: _ } => err(SqlError.of(.type_mismatch)),
-        .text_val { v: _ } => err(SqlError.of(.type_mismatch)),
+        .text_val { v } => text_signed_range(
+            v.view(),
+            -9223372036854775807 - 1,
+            9223372036854775807
+        ),
         .bytes_val { v: _ } => err(SqlError.of(.type_mismatch)),
     };
 }
