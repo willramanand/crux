@@ -532,6 +532,16 @@ extern C fn h2_on_stream_close(
                 discard state.streams.swap_remove(idx);
             }
             remove_outbound_body(state, stream_id);
+            // A request completed and reset within the same read (rapid reset) must not reach
+            // the handler: the response would be discarded anyway (design review M1).
+            var ci: usize = 0;
+            while (ci < state.completed.len()) {
+                if (state.completed[ci].stream_id == stream_id) {
+                    discard state.completed.remove(ci);
+                } else {
+                    ci += 1;
+                }
+            }
         }
     }
     return 0;

@@ -1,0 +1,317 @@
+// HTTP/2 stream lifecycle (design review M1, M8), driven with hand-built frames over plain TCP.
+// 1. A request reset in the same read as its HEADERS(END_STREAM) never reaches the handler.
+// 2. Graceful shutdown keeps writing an in-flight response that is blocked on flow control
+//    instead of closing the connection after the first idle read.
+// Exit code = bitmask of failed cases.
+module test_h2_reset_drain;
+
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::http;
+import std::http::h2;
+import std::io;
+import std::net::addr as addr;
+import std::net::tcp;
+import std::string::String;
+import std::string::StringView;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+static HITS: Atomic<u32> = Atomic.new(0);
+static STOP: Atomic<u32> = Atomic.new(0);
+
+const BIG_LEN: usize = 200000;
+
+fn push_str(dst: &mut ArrayList<u8>, s: StringView) {
+    dst.extend_from_slice(s.bytes());
+}
+
+fn h2_frame(dst: &mut ArrayList<u8>, ftype: u8, flags: u8, sid: u32, payload: Slice<u8>) {
+    let n = payload.len();
+    dst.push(((n >> 16) & 255) as u8);
+    dst.push(((n >> 8) & 255) as u8);
+    dst.push((n & 255) as u8);
+    dst.push(ftype);
+    dst.push(flags);
+    dst.push(((sid >> 24) & 127) as u8);
+    dst.push(((sid >> 16) & 255) as u8);
+    dst.push(((sid >> 8) & 255) as u8);
+    dst.push((sid & 255) as u8);
+    dst.extend_from_slice(payload);
+}
+
+fn u32_payload(v: u32): ArrayList<u8> {
+    var p = ArrayList<u8>.new();
+    p.push(((v >> 24) & 255) as u8);
+    p.push(((v >> 16) & 255) as u8);
+    p.push(((v >> 8) & 255) as u8);
+    p.push((v & 255) as u8);
+    return move p;
+}
+
+// HEADERS for GET `path` (HPACK: static :method GET, :scheme http, literal :path / :authority).
+fn get_headers(dst: &mut ArrayList<u8>, sid: u32, path: StringView) {
+    var hb = ArrayList<u8>.new();
+    hb.push(0x82);
+    hb.push(0x86);
+    hb.push(0x04);
+    hb.push(path.byte_len() as u8);
+    push_str(&mut hb, path);
+    hb.push(0x01);
+    hb.push(1);
+    push_str(&mut hb, "x");
+    h2_frame(dst, 1, 0x05, sid, hb.as_slice());
+}
+
+fn read_exact(s: &mut tcp::TcpStream, dst: &mut ArrayList<u8>, n: usize): bool {
+    var buf: u8[4096] = [0; 4096];
+    var got: usize = 0;
+    while (got < n) {
+        var want = n - got;
+        if (want > 4096) {
+            want = 4096;
+        }
+        match s.read(&mut buf[0..want]) {
+            ok(k) => {
+                if (k == 0) {
+                    return false;
+                }
+                dst.extend_from_slice((&buf)[0..k]);
+                got += k;
+            },
+            err(_) => { return false; },
+        }
+    }
+    return true;
+}
+
+struct Frame {
+    ftype: u8;
+    flags: u8;
+    sid: u32;
+    payload: ArrayList<u8>;
+}
+
+fn read_frame(s: &mut tcp::TcpStream): Frame? {
+    var hd = ArrayList<u8>.new();
+    if (!read_exact(s, &mut hd, 9)) {
+        return null;
+    }
+    let len = ((hd[0] as usize) << 16) | ((hd[1] as usize) << 8) | (hd[2] as usize);
+    var pl = ArrayList<u8>.new();
+    if (len > 0 && !read_exact(s, &mut pl, len)) {
+        return null;
+    }
+    return Frame {
+        ftype: hd[3],
+        flags: hd[4],
+        sid: (((hd[5] & 127) as u32) << 24) | ((hd[6] as u32) << 16) | ((hd[7] as u32) << 8) | (hd[8] as u32),
+        payload: move pl,
+    };
+}
+
+fn sv_eq(a: StringView, b: StringView): bool {
+    let x = a.bytes();
+    let y = b.bytes();
+    if (x.len() != y.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < x.len()) {
+        if (x[i] != y[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn big_body(): String {
+    var s = String.new();
+    var i: usize = 0;
+    while (i < BIG_LEN) {
+        s.push_str("abcdefghij");
+        i += 10;
+    }
+    return move s;
+}
+
+fn handler(req: http::Request): http::Response {
+    let path = req.uri.path.view();
+    if (sv_eq(path, "/hit")) {
+        discard HITS.fetch_add_wrapping_explicit(1, .relaxed);
+        return http::Response.text(200, "hit");
+    }
+    if (sv_eq(path, "/count")) {
+        if (HITS.load_explicit(.relaxed) == 0) {
+            return http::Response.text(200, "hits=0");
+        }
+        return http::Response.text(200, "hits=n");
+    }
+    if (sv_eq(path, "/big")) {
+        return http::Response.text(200, big_body().view());
+    }
+    return http::Response.text(404, "nf");
+}
+
+fn serve_one(listener: tcp::TcpListener): bool {
+    let accepted = match listener.accept() {
+        ok(p) => move p,
+        err(_) => { return false; },
+    };
+    var st = move accepted.0;
+    discard st.set_read_timeout(Duration.from_millis(20));
+    discard st.set_write_timeout(Duration.from_secs(5));
+    h2::serve_h2_conn(
+        &mut st,
+        http::ServerLimits.default(),
+        "peer",
+        fn (): bool {
+            return STOP.load_explicit(.acquire) == 1;
+        },
+        handler
+    );
+    return true;
+}
+
+fn preface(wire: &mut ArrayList<u8>) {
+    push_str(wire, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+    var none = ArrayList<u8>.new();
+    h2_frame(wire, 4, 0, 0, none.as_slice());
+}
+
+fn ack_settings(s: &mut tcp::TcpStream, f: &Frame) {
+    if ((*f).ftype == 4 && ((*f).flags & 1) == 0) {
+        var none = ArrayList<u8>.new();
+        var ack = ArrayList<u8>.new();
+        h2_frame(&mut ack, 4, 1, 0, none.as_slice());
+        discard io::write_all(s, ack.as_slice());
+    }
+}
+
+// Case 1: HEADERS(END_STREAM) /hit + RST_STREAM(CANCEL) on stream 1, then /count on stream 3, all in
+// one write. No handler may run for the reset stream (old code ran it and discarded the response).
+fn check_reset_not_dispatched(): bool {
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => { return false; },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return false; },
+    };
+    let h_srv = thread::start(fn [move listener](): bool {
+        return serve_one(move listener);
+    });
+    var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+        ok(c) => move c,
+        err(_) => { return false; },
+    };
+    discard s.set_read_timeout(Duration.from_secs(5));
+    var wire = ArrayList<u8>.new();
+    preface(&mut wire);
+    get_headers(&mut wire, 1, "/hit");
+    let cancel = u32_payload(8);
+    h2_frame(&mut wire, 3, 0, 1, cancel.as_slice());
+    get_headers(&mut wire, 3, "/count");
+    match io::write_all(&mut s, wire.as_slice()) {
+        ok() => {},
+        err(_) => { return false; },
+    }
+    var body = ArrayList<u8>.new();
+    var done = false;
+    while (!done) {
+        if let f = read_frame(&mut s) {
+            ack_settings(&mut s, &f);
+            if (f.ftype == 0 && f.sid == 3) {
+                body.extend_from_slice(f.payload.as_slice());
+                done = (f.flags & 1) != 0;
+            }
+        } else {
+            break;
+        }
+    }
+    STOP.store_explicit(1, .release);
+    discard move s;
+    discard (move h_srv).join();
+    STOP.store_explicit(0, .release);
+    let text = String.from_utf8_lossy(body.as_slice());
+    return done && sv_eq(text.view(), "hits=0") && HITS.load_explicit(.relaxed) == 0;
+}
+
+// Case 2: /big (200 kB) stalls at the 65535-byte initial window because the client sends no
+// WINDOW_UPDATE. Shutdown starts; well after several server idle reads the client opens the
+// window and must still receive the whole body with END_STREAM.
+fn check_shutdown_drains(): bool {
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => { return false; },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return false; },
+    };
+    let h_srv = thread::start(fn [move listener](): bool {
+        return serve_one(move listener);
+    });
+    var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+        ok(c) => move c,
+        err(_) => { return false; },
+    };
+    discard s.set_read_timeout(Duration.from_secs(5));
+    var wire = ArrayList<u8>.new();
+    preface(&mut wire);
+    get_headers(&mut wire, 1, "/big");
+    match io::write_all(&mut s, wire.as_slice()) {
+        ok() => {},
+        err(_) => { return false; },
+    }
+    var got: usize = 0;
+    var ended = false;
+    // Read until the initial window is used up.
+    while (got < 65535) {
+        if let f = read_frame(&mut s) {
+            ack_settings(&mut s, &f);
+            if (f.ftype == 0 && f.sid == 1) {
+                got += f.payload.len();
+                ended = (f.flags & 1) != 0;
+            }
+        } else {
+            break;
+        }
+    }
+    STOP.store_explicit(1, .release);
+    thread::sleep(Duration.from_millis(300));
+    var wu = ArrayList<u8>.new();
+    let inc = u32_payload(1048576);
+    h2_frame(&mut wu, 8, 0, 0, inc.as_slice());
+    h2_frame(&mut wu, 8, 0, 1, inc.as_slice());
+    discard io::write_all(&mut s, wu.as_slice());
+    let started = Instant.now();
+    while (!ended && started.elapsed() < Duration.from_secs(5)) {
+        if let f = read_frame(&mut s) {
+            if (f.ftype == 0 && f.sid == 1) {
+                got += f.payload.len();
+                ended = (f.flags & 1) != 0;
+            }
+        } else {
+            break;
+        }
+    }
+    discard move s;
+    discard (move h_srv).join();
+    STOP.store_explicit(0, .release);
+    return ended && got == BIG_LEN;
+}
+
+fn main(): i32 {
+    var bad: i32 = 0;
+    if (!check_reset_not_dispatched()) {
+        bad = bad | 1;
+    }
+    if (!check_shutdown_drains()) {
+        bad = bad | 2;
+    }
+    return bad;
+}
