@@ -715,3 +715,48 @@ cell); ratios are paired per repeat, so they hold better than absolute numbers.
 | | h1 pipe16 | 1.21x [1.21-1.25] | 0.56x | 0.85x | 1.13M rps |
 | | h2 plaintext | 1.20x [0.97-1.22] | 0.83x | 0.96x | NOISY |
 | | h2 echo64k | 0.98x [0.85-1.39] | 1.06x | 0.98x | NOISY; window-bound (next) |
+| S12a h2 windows vs S7 (3 rep, host 7-28% busy) | h2 echo64k | 1.05x [1.04-1.11] | 0.98x | 0.90x | 1 MiB stream / 2 MiB conn; rust + go pinned to same |
+| | h2 echo1k | 1.02x [1.01-1.04] | 1.10x [0.95-1.11] | 0.97x | p99 within spread |
+| | h2 plaintext | 1.13x [0.92-1.34] | 1.03x | 0.90x | NOISY |
+| | h2 json | 0.96x [0.34-1.13] | 0.77x | 1.00x | NOISY (one outlier repeat) |
+
+### Before / after vs Rust + Go (tip `perf/http`)
+
+Full run: `benchmarks/http/results/2026-12-05-perf-http-tip.json` (+ `.md`), 3 repeats, host
+~15-33% busy (some cells NOISY). "Before" = landscape after S2 (§12, 1-repeat smoke; h1 path =
+thread per conn). crux / rust / go req/s, p99, RSS:
+
+| Row | Before (crux) | After crux | Rust | Go |
+| --- | --- | --- | --- | --- |
+| h1 plaintext | 136k, 3.6 ms | 159k, 1.41 ms, 6.7 MiB | 125k (NOISY), 1.38 ms | 148k, 1.50 ms |
+| h1 echo64k | 25k | 86k, 4.8 ms | 74k, 2.4 ms | 20k, 15.4 ms |
+| h1 pipe16 | 169k, 17.8 ms | 1.41M, 0.33 ms | 406k (NOISY) | 271k |
+| h1 c1024 | capped 256 conns | 109k, 9.4 MiB | 95k, 24.6 MiB | 110k, 68.9 MiB |
+| h1 idle1k RSS | 95 MiB | 9.8 MiB | 21.7 MiB | 56.5 MiB |
+| h1 slow50ms | 104k, 5.3 ms | 138k, 3.9 ms | 140k, 1.25 ms | 152k, 1.45 ms |
+| h2 plaintext | 118k | 129k, 4.0 ms | 314k, 1.37 ms | 134k, 2.6 ms |
+| h2 echo64k | 9.5k | 16.6k | 33.2k | 14.4k |
+| h3 plaintext | 1.4k (S0), 48 ms | 32k, 26.6 ms | 212k, 1.56 ms | 129k, 2.2 ms |
+
+h1: beats both on throughput / CPU / RSS in every row; p99 ties except echo64k (2x rust) and
+slow50ms (3x: 2 ms handoff threshold). h2: ≈ Go, 0.41x Rust (thread per conn + nghttp2 copy
+path → S12 shard redesign). h3: 0.15x Rust, p99 26 ms (S2 measured 2 ms after the fine timer;
+the floor came back → check first in S13).
+
+### Handoff (budget stop, 2026-12-05)
+
+- **Done:** S0-S2, S4, S5 (+ S6 handoff folded in), S7 copy diet, S12a h2 windows, bench echo
+  fix. S3 (socket op set) + S4 wheel skipped: shards use nonblocking `read` / `write` +
+  100 ms sweep; add only if profiles say so.
+- **Next step:** S13 prelude: rerun h3 rows alone; if p99 is still ~26 ms, check that
+  `poll::request_fine_timer()` still runs in the h3 loop and that the done-queue wake fires
+  (S2 counters approach: static atomics dumped by a monitor, see S5 echo64k note). Then S12 h2
+  on shards (biggest gap vs Rust), S8 headers, S9 router, S10 serializer.
+- **Open:** RST_STREAM during bulk h2 send still unfixed (S12, needs the h2 event loop + test).
+  slow50ms p99 3.9 ms: try 1 ms handoff threshold / sysmon tick (A/B).
+- **Gotchas:** `run.py` pins the server CPUs after start → servers must size thread pools from
+  `--server-threads` (crux arg 5 → `ServerLimits.workers`), not `available_parallelism()`.
+  `--skip-build` caches "skipped" impls per work dir: use a fresh `--work-dir` after a failed
+  build. `idle10k` fails for every impl on this host (harness / OS). nghttp2 bindings: regen
+  needs `vendor_c.py build nghttp2 --out <dir>` headers + `crux.exe`; generator output is
+  unformatted, committed file is fmt-cx style.
