@@ -382,6 +382,38 @@ fn w_version() fails sql::SqlError {
     return ok();
 }
 
+/// Full scan through borrowed row views (`Rows.next_ref`): no per-row allocation; same checksum
+/// as `rec_check` over the materialized scan.
+fn w_scan_ref(path: StringView, rows: u64) fails sql::SqlError {
+    let data = make_data();
+    var db = try open_db(path);
+    try insert_rows(&mut db, &data, rows);
+    var check: u64 = 0;
+    var n: u64 = 0;
+    let t0 = Instant.now();
+    {
+        var st = try db.prepare("SELECT id, i, s, r, b FROM t");
+        let empty: sql::SqlParam[0] = [];
+        var cur = try st.cursor(&empty);
+        while (true) {
+            if let row = try cur.next_ref() {
+                let id = try row.get<i64>(0);
+                let i = try row.get<i64>(1);
+                let s = try row.text(2);
+                let r = try row.get<f64>(3);
+                let b = try row.bytes(4);
+                check = check +% (id as u64) +% (i as u64) +% (s.byte_len() as u64) +% (r as u64) +% (b.len() as u64);
+                n += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    let ns = now_ns(&t0);
+    report("scan_ref", n, ns, check);
+    return ok();
+}
+
 fn run(args: &ArrayList<OsString>): i32 fails sql::SqlError {
     let w = args[1].as_bytes();
     if (slice::eq<u8>(w, "version".bytes())) {
@@ -414,6 +446,8 @@ fn run(args: &ArrayList<OsString>): i32 fails sql::SqlError {
         try w_scan("scan_raw", path, rows, false);
     } else if (slice::eq<u8>(w, "scan_decode".bytes())) {
         try w_scan("scan_decode", path, rows, true);
+    } else if (slice::eq<u8>(w, "scan_ref".bytes())) {
+        try w_scan_ref(path, rows);
     } else if (slice::eq<u8>(w, "aggregate".bytes())) {
         try w_aggregate(path, n, rows);
     } else if (slice::eq<u8>(w, "pool_read".bytes())) {

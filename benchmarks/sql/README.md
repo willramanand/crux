@@ -39,6 +39,7 @@ process on a fresh DB file in the scratch dir, after `PRAGMA journal_mode=WAL` a
 | `select_pk` | 1M `SELECT i, s, r, b FROM t WHERE id = ?` (prepared once) on 100k rows, all 4 columns decoded |
 | `scan_raw` | full scan of 1M rows into a list of structs via typed column getters (Crux: `Rows.next` + `T.from_sql(row.get_at(i))`; Rust: `query_map` + `row.get`; Go: `rows.Scan`) |
 | `scan_decode` | same scan via Crux reflection (`Rows.next_as<Rec>` = `decode_row`); Crux only |
+| `scan_ref` | same scan through borrowed values, checksum only, no per-row allocation (Crux: `Rows.next_ref` + `RowRef.text` / `bytes`; Rust: `query` + `row.get_ref`; Go: `rows.Scan` into `sql.RawBytes`) |
 | `aggregate` | 10 runs of a 100-group `GROUP BY` COUNT/SUM/AVG/MAX over 1M rows |
 | `pool_read` | 1M point SELECTs split over 4 threads on 100k rows (Crux: `Pool` + `acquire` per lookup, conn statement cache; Rust: one connection per thread + `prepare_cached`; Go: shared `sql.DB` + pool-aware prepared `Stmt`) |
 | `mem_insert_bulk`, `mem_select_pk` | `insert_bulk` / `select_pk` on `:memory:` |
@@ -57,7 +58,8 @@ clean build time, incremental rebuild time (main source touched), binary size.
   extension; modernc enables FTS5/RTREE and reports `MUTEX_NOOP`; Crux sets `SQLITE_DQS=0`,
   `OMIT_DEPRECATED`, `OMIT_LOAD_EXTENSION`). Compare the recorded `compile_options` before
   reading small differences as driver cost.
-- Rust opens with `SQLITE_OPEN_FULL_MUTEX` to match `std::sql` (rusqlite's default is `NO_MUTEX`).
+- Both open `SQLITE_OPEN_NOMUTEX` (rusqlite's default flags; `std::sql` since sql-perf S6). Results
+  before S6 used `FULL_MUTEX` on both sides.
 - `std::sql` turns on `PRAGMA foreign_keys = ON` and a 5 s busy timeout on every connection it
   opens (`SqliteConn` open path). rusqlite also sets a 5 s busy timeout and its bundle is built
   with `SQLITE_DEFAULT_FOREIGN_KEYS=1`; modernc uses SQLite defaults (foreign keys off, no busy

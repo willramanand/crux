@@ -50556,6 +50556,857 @@ fn main(): i32 {
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
 
+    def test_std_sql_row_header_shared(self):
+        # sql-perf S1: rows of one result set share a column-name header. Row.push copies on
+        # write (sibling rows unchanged), a schema change on a cached statement refreshes the
+        # header, and invalid UTF-8 TEXT still fails after the single-copy read.
+        EXE = ".exe" if os.name == "nt" else ""
+        code = (
+            "module t::sql_rowhdr;\n"
+            "import std::sql;\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var db = try sql::Connection.open_sqlite_memory();\n"
+            "    discard try db.exec(\"CREATE TABLE t (a INTEGER NOT NULL, b TEXT NOT NULL)\", &empty);\n"
+            "    discard try db.exec(\"INSERT INTO t (a, b) VALUES (1, 'x'), (2, 'y')\", &empty);\n"
+            "\n"
+            "    // 1. Cached query twice: names and values right both times.\n"
+            "    var k: i32 = 0;\n"
+            "    while (k < 2) {\n"
+            "        let rows = try db.query_rows(\"SELECT * FROM t ORDER BY a\", &empty);\n"
+            "        if (rows.len() != 2 || rows[1].len() != 2) { return ok(1); }\n"
+            "        if (rows[0].col_name(0) != \"a\" || rows[1].col_name(1) != \"b\") { return ok(2); }\n"
+            "        match rows[1].get_at(1) {\n"
+            "            .text_val { v } => { if (v.view() != \"y\") { return ok(3); } },\n"
+            "            _ => { return ok(4); },\n"
+            "        }\n"
+            "        if (rows[0].find_col(\"b\") == null || rows[0].find_col(\"c\") != null) { return ok(5); }\n"
+            "        k += 1;\n"
+            "    }\n"
+            "\n"
+            "    // 2. Row.push on a cursor row copies the shared names; the next row is untouched.\n"
+            "    {\n"
+            "        var st = try db.prepare(\"SELECT a, b AS bee FROM t ORDER BY a\");\n"
+            "        var cur = try st.cursor(&empty);\n"
+            "        let first = try cur.next();\n"
+            "        if let r0 = move first {\n"
+            "            var r = move r0;\n"
+            "            r.push(\"extra\", sql::SqlValue.i64_val { v: 7 });\n"
+            "            if (r.len() != 3 || r.col_name(0) != \"a\" || r.col_name(1) != \"bee\") { return ok(6); }\n"
+            "            if (r.col_name(2) != \"extra\" || r.find_col(\"extra\") == null) { return ok(7); }\n"
+            "        } else {\n"
+            "            return ok(8);\n"
+            "        }\n"
+            "        let second = try cur.next();\n"
+            "        if let r1 = move second {\n"
+            "            if (r1.len() != 2 || r1.col_name(1) != \"bee\" || r1.find_col(\"extra\") != null) { return ok(9); }\n"
+            "        } else {\n"
+            "            return ok(10);\n"
+            "        }\n"
+            "    }\n"
+            "\n"
+            "    // 3. Schema change behind a cached statement: header follows the reprepare.\n"
+            "    discard try db.exec(\"ALTER TABLE t ADD COLUMN z INTEGER\", &empty);\n"
+            "    discard try db.exec(\"ALTER TABLE t RENAME COLUMN b TO bb\", &empty);\n"
+            "    let rows2 = try db.query_rows(\"SELECT * FROM t ORDER BY a\", &empty);\n"
+            "    if (rows2.len() != 2 || rows2[0].len() != 3) { return ok(11); }\n"
+            "    if (rows2[0].col_name(1) != \"bb\" || rows2[0].col_name(2) != \"z\") { return ok(12); }\n"
+            "    {\n"
+            "        var st = try db.prepare(\"SELECT * FROM t ORDER BY a\");\n"
+            "        let a1 = try st.query_rows(&empty);\n"
+            "        if (a1.len() != 2 || a1[1].len() != 3 || a1[1].col_name(2) != \"z\") { return ok(13); }\n"
+            "    }\n"
+            "\n"
+            "    // 4. Invalid UTF-8 TEXT still fails.\n"
+            "    match db.query_rows(\"SELECT CAST(x'ff' AS TEXT)\", &empty) {\n"
+            "        ok(_) => { return ok(14); },\n"
+            "        err(_) => {},\n"
+            "    }\n"
+            "    // The connection stays usable after the failed read.\n"
+            "    if ((try db.scalar<i64>(\"SELECT COUNT(*) FROM t\", &empty)) != 2) { return ok(15); }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_rowhdr_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
+    def test_std_sql_stmt_reuse_schema_change(self):
+        # sql-perf S2: cached statements are rebound without clear_bindings and reset once per
+        # execution; DDL no longer clears the cache, so a schema change behind a cached
+        # statement must re-prepare (or fail cleanly) on its own.
+        EXE = ".exe" if os.name == "nt" else ""
+        code = (
+            "module t::sql_reuse;\n"
+            "import std::sql;\n"
+            "import std::string::String;\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var db = try sql::Connection.open_sqlite_memory();\n"
+            "    discard try db.exec(\"CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)\", &empty);\n"
+            "    let ins1: sql::SqlParam[2] = [sql::SqlParam.of_i64(1), sql::SqlParam.of_text(\"one\")];\n"
+            "    let ins2: sql::SqlParam[2] = [sql::SqlParam.of_i64(2), sql::SqlParam.null_param()];\n"
+            "    discard try db.exec(\"INSERT INTO t (id, v) VALUES (?, ?)\", &ins1);\n"
+            "    discard try db.exec(\"INSERT INTO t (id, v) VALUES (?, ?)\", &ins2);\n"
+            "\n"
+            "    // 1. Cached rebind: each call sees only its own params (no stale binding).\n"
+            "    let k1: sql::SqlParam[1] = [sql::SqlParam.of_i64(1)];\n"
+            "    let k2: sql::SqlParam[1] = [sql::SqlParam.of_i64(2)];\n"
+            "    if ((try db.scalar_opt<String>(\"SELECT v FROM t WHERE id = ?\", &k1)) == null) { return ok(1); }\n"
+            "    if ((try db.scalar_opt<String>(\"SELECT v FROM t WHERE id = ?\", &k2)) != null) { return ok(2); }\n"
+            "    // A count mismatch fails without touching the statement; the next call still works.\n"
+            "    match db.scalar<i64>(\"SELECT COUNT(*) FROM t WHERE id = ?\", &empty) {\n"
+            "        ok(_) => { return ok(3); },\n"
+            "        err(e) => { if (e.kind != .invalid_argument) { return ok(4); } },\n"
+            "    }\n"
+            "    if ((try db.scalar<i64>(\"SELECT COUNT(*) FROM t WHERE id = ?\", &k1)) != 1) { return ok(5); }\n"
+            "\n"
+            "    // 2. A cursor dropped mid-result leaves its statement reusable.\n"
+            "    {\n"
+            "        var st = try db.prepare(\"SELECT id FROM t ORDER BY id\");\n"
+            "        {\n"
+            "            var cur = try st.cursor(&empty);\n"
+            "            discard try cur.next();\n"
+            "        }\n"
+            "        let all = try st.query_rows(&empty);\n"
+            "        if (all.len() != 2) { return ok(6); }\n"
+            "        let again = try st.query_rows(&empty);\n"
+            "        if (again.len() != 2) { return ok(7); }\n"
+            "    }\n"
+            "\n"
+            "    // 3. DROP behind a cached SELECT: clean error, then the recreated table is seen.\n"
+            "    if ((try db.scalar<i64>(\"SELECT COUNT(*) FROM t\", &empty)) != 2) { return ok(8); }\n"
+            "    discard try db.exec(\"DROP TABLE t\", &empty);\n"
+            "    match db.scalar<i64>(\"SELECT COUNT(*) FROM t\", &empty) {\n"
+            "        ok(_) => { return ok(9); },\n"
+            "        err(e) => { if (e.kind != .sqlite_error) { return ok(10); } },\n"
+            "    }\n"
+            "    discard try db.exec(\"CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT, w INTEGER)\", &empty);\n"
+            "    discard try db.exec(\"INSERT INTO t (id, v, w) VALUES (5, 'five', 50)\", &empty);\n"
+            "    if ((try db.scalar<i64>(\"SELECT COUNT(*) FROM t\", &empty)) != 1) { return ok(11); }\n"
+            "    let rows = try db.query_rows(\"SELECT * FROM t\", &empty);\n"
+            "    if (rows.len() != 1 || rows[0].len() != 3 || rows[0].col_name(2) != \"w\") { return ok(12); }\n"
+            "    // DDL text is never cached: the same CREATE runs again after a DROP.\n"
+            "    discard try db.exec(\"DROP TABLE t\", &empty);\n"
+            "    discard try db.exec(\"CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT, w INTEGER)\", &empty);\n"
+            "    if ((try db.scalar<i64>(\"SELECT COUNT(*) FROM t\", &empty)) != 0) { return ok(13); }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_reuse_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
+    def test_std_sql_stmt_cache_slots(self):
+        # sql-perf S3: fixed statement-cache slots (hash + LRU) shared by one-shot calls and
+        # Connection.prepare. Eviction past 32 distinct SQL texts, statements returned to the
+        # cache mid-result, failed executions and DDL through prepare all stay correct.
+        EXE = ".exe" if os.name == "nt" else ""
+        code = (
+            "module t::sql_slots;\n"
+            "import std::sql;\n"
+            "import std::string::String;\n"
+            "\n"
+            "fn padded(k: i64): String {\n"
+            "    var q = String.from(\"SELECT ?\");\n"
+            "    var i: i64 = 0;\n"
+            "    while (i < k) {\n"
+            "        q.push(' ');\n"
+            "        i += 1;\n"
+            "    }\n"
+            "    return move q;\n"
+            "}\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var db = try sql::Connection.open_sqlite_memory();\n"
+            "\n"
+            "    // 1. 40 distinct texts (cache holds 32): every call answers its own query, twice.\n"
+            "    var round: i32 = 0;\n"
+            "    while (round < 2) {\n"
+            "        var k: i64 = 0;\n"
+            "        while (k < 40) {\n"
+            "            let q = padded(k);\n"
+            "            let p: sql::SqlParam[1] = [sql::SqlParam.of_i64(k * 3 + 1)];\n"
+            "            if ((try db.scalar<i64>(q.view(), &p)) != k * 3 + 1) { return ok(1); }\n"
+            "            k += 1;\n"
+            "        }\n"
+            "        round += 1;\n"
+            "    }\n"
+            "\n"
+            "    // 2. A prepared statement handed back mid-result: the next user of that SQL starts over.\n"
+            "    discard try db.exec(\"CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER NOT NULL)\", &empty);\n"
+            "    discard try db.exec(\"INSERT INTO t (id, v) VALUES (1, 10), (2, 20), (3, 30)\", &empty);\n"
+            "    {\n"
+            "        var st = try db.prepare(\"SELECT v FROM t ORDER BY id\");\n"
+            "        var cur = try st.cursor(&empty);\n"
+            "        discard try cur.next();\n"
+            "    }\n"
+            "    let all = try db.query_rows(\"SELECT v FROM t ORDER BY id\", &empty);\n"
+            "    if (all.len() != 3) { return ok(2); }\n"
+            "    {\n"
+            "        var st = try db.prepare(\"SELECT v FROM t ORDER BY id\");\n"
+            "        let again = try st.query_rows(&empty);\n"
+            "        if (again.len() != 3) { return ok(3); }\n"
+            "    }\n"
+            "\n"
+            "    // 3. A failing execution keeps the statement usable.\n"
+            "    let dup: sql::SqlParam[2] = [sql::SqlParam.of_i64(1), sql::SqlParam.of_i64(99)];\n"
+            "    let fresh: sql::SqlParam[2] = [sql::SqlParam.of_i64(4), sql::SqlParam.of_i64(40)];\n"
+            "    match db.exec(\"INSERT INTO t (id, v) VALUES (?, ?)\", &dup) {\n"
+            "        ok(_) => { return ok(4); },\n"
+            "        err(_) => {},\n"
+            "    }\n"
+            "    if ((try db.exec(\"INSERT INTO t (id, v) VALUES (?, ?)\", &fresh)) != 1) { return ok(5); }\n"
+            "    if ((try db.scalar<i64>(\"SELECT SUM(v) FROM t\", &empty)) != 100) { return ok(6); }\n"
+            "\n"
+            "    // 4. DDL through prepare is never cached: drop + recreate with the same text works.\n"
+            "    var n: i32 = 0;\n"
+            "    while (n < 2) {\n"
+            "        {\n"
+            "            var st = try db.prepare(\"CREATE TABLE u (x INTEGER)\");\n"
+            "            discard try st.exec(&empty);\n"
+            "        }\n"
+            "        discard try db.exec(\"INSERT INTO u (x) VALUES (7)\", &empty);\n"
+            "        if ((try db.scalar<i64>(\"SELECT COUNT(*) FROM u\", &empty)) != 1) { return ok(7); }\n"
+            "        discard try db.exec(\"DROP TABLE u\", &empty);\n"
+            "        n += 1;\n"
+            "    }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_slots_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
+    def test_std_sql_decode_take_columns(self):
+        # sql-perf S4: owned-row decode moves String / SqlBytes cells instead of copying and
+        # finds columns by field position first. Out-of-order SELECT lists, @sql::Column
+        # renames, missing / mistyped / NULL columns and DenyExtraColumns keep their errors.
+        EXE = ".exe" if os.name == "nt" else ""
+        code = (
+            "module t::sql_take;\n"
+            "import std::sql;\n"
+            "import std::sql::table;\n"
+            "import std::string::String;\n"
+            "\n"
+            "@sql::Table { name: \"items\" }\n"
+            "struct Item {\n"
+            "    @sql::PrimaryKey\n"
+            "    pub id: i64;\n"
+            "    pub name: String;\n"
+            "    @sql::Column { name: \"payload\" }\n"
+            "    pub data: sql::SqlBytes;\n"
+            "    pub note: String?;\n"
+            "}\n"
+            "\n"
+            "@sql::DenyExtraColumns\n"
+            "struct Strict {\n"
+            "    pub id: i64;\n"
+            "    pub name: String;\n"
+            "}\n"
+            "\n"
+            "struct OnlyName {\n"
+            "    pub name: String;\n"
+            "}\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var db = try sql::Connection.open_sqlite_memory();\n"
+            "    discard try db.exec(\"CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, payload BLOB, note TEXT)\", &empty);\n"
+            "    discard try db.exec(\"INSERT INTO items VALUES (1, 'alpha', x'0102', NULL), (2, 'beta', x'', 'n2')\", &empty);\n"
+            "\n"
+            "    // 1. Field order, reversed order, @Column rename, NULL in String?.\n"
+            "    let a = try db.query<Item>(\"SELECT * FROM items ORDER BY id\", &empty);\n"
+            "    if (a.len() != 2 || a[0].name.view() != \"alpha\" || a[0].data.data.len() != 2 || a[0].note != null) { return ok(1); }\n"
+            "    if (a[1].name.view() != \"beta\" || a[1].data.data.len() != 0) { return ok(2); }\n"
+            "    let b = try db.query<Item>(\"SELECT note, payload, name, id FROM items ORDER BY id DESC\", &empty);\n"
+            "    if (b.len() != 2 || b[0].id != 2 || b[0].name.view() != \"beta\" || b[1].data.data[1] != 2) { return ok(3); }\n"
+            "    let one = try db.query_one<Item>(\"SELECT * FROM items WHERE id = 1\", &empty);\n"
+            "    if let it = move one { if (it.name.view() != \"alpha\") { return ok(4); } } else { return ok(5); }\n"
+            "    let f = try table::find_i64<Item, sql::Connection>(&mut db, 2);\n"
+            "    if let it = move f { if (it.name.view() != \"beta\") { return ok(6); } } else { return ok(7); }\n"
+            "    {\n"
+            "        var st = try db.prepare(\"SELECT id, name, payload, note FROM items ORDER BY id\");\n"
+            "        var cur = try st.cursor(&empty);\n"
+            "        var seen: i64 = 0;\n"
+            "        while (true) {\n"
+            "            if let it = try cur.next_as<Item>() { seen += it.id; } else { break; }\n"
+            "        }\n"
+            "        if (seen != 3) { return ok(8); }\n"
+            "    }\n"
+            "\n"
+            "    // 2. Errors: missing column, mistyped, NULL into String, extra column under Deny.\n"
+            "    match db.query<Item>(\"SELECT id, name, payload FROM items\", &empty) {\n"
+            "        ok(_) => { return ok(9); },\n"
+            "        err(e) => { if (e.kind != .missing_column || e.column.view() != \"note\") { return ok(10); } },\n"
+            "    }\n"
+            "    match db.query<OnlyName>(\"SELECT id AS name FROM items\", &empty) {\n"
+            "        ok(_) => { return ok(11); },\n"
+            "        err(e) => { if (e.kind != .type_mismatch || e.column.view() != \"name\") { return ok(12); } },\n"
+            "    }\n"
+            "    match db.query<OnlyName>(\"SELECT note AS name FROM items WHERE id = 1\", &empty) {\n"
+            "        ok(_) => { return ok(13); },\n"
+            "        err(e) => { if (e.kind != .unexpected_null || e.column.view() != \"name\") { return ok(14); } },\n"
+            "    }\n"
+            "    match db.query<Strict>(\"SELECT id, name, note FROM items\", &empty) {\n"
+            "        ok(_) => { return ok(15); },\n"
+            "        err(e) => { if (e.kind != .extra_column) { return ok(16); } },\n"
+            "    }\n"
+            "    let strict = try db.query<Strict>(\"SELECT name, id FROM items ORDER BY id\", &empty);\n"
+            "    if (strict.len() != 2 || strict[1].name.view() != \"beta\") { return ok(17); }\n"
+            "    // decode_row on a borrowed row still copies and leaves the row intact.\n"
+            "    let rows = try db.query_rows(\"SELECT * FROM items WHERE id = 1\", &empty);\n"
+            "    let d1 = try sql::decode_row<Item>(&rows[0]);\n"
+            "    let d2 = try sql::decode_row<Item>(&rows[0]);\n"
+            "    if (d1.name.view() != \"alpha\" || d2.name.view() != \"alpha\") { return ok(18); }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_take_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
+    def test_std_sql_row_ref_borrowed_reads(self):
+        # sql-perf S8: Rows.next_ref() yields a RowRef borrowing the current SQLite row; text() /
+        # bytes() return views into SQLite's column buffer (no copy). Typed errors match the owned
+        # path, to_row() / decode() / get<String> are the owned escape hatches, and holding a view
+        # across the next next_ref() call is a borrow error (E0202), so a view never outlives the row.
+        bad = (
+            "module main;\n"
+            "import std::sql;\n"
+            "\n"
+            "fn hold_across_next(db: &mut sql::Connection): usize fails sql::SqlError {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            '    var st = try db.prepare("SELECT \'a\' UNION ALL SELECT \'b\'");\n'
+            "    var cur = try st.cursor(&empty);\n"
+            "    if let first = try cur.next_ref() {\n"
+            "        let v = try first.text(0);\n"
+            "        discard try cur.next_ref();\n"
+            "        return ok(v.byte_len());\n"
+            "    }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main() {}\n"
+        )
+        self.reject(bad, "E0202")
+        EXE = ".exe" if os.name == "nt" else ""
+        good = (
+            "module t::sql_rowref;\n"
+            "import std::sql;\n"
+            "import std::string::String;\n"
+            "\n"
+            "struct Item {\n"
+            "    pub id: i64;\n"
+            "    pub name: String;\n"
+            "}\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var db = try sql::Connection.open_sqlite_memory();\n"
+            '    discard try db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, data BLOB, r REAL, note TEXT)", &empty);\n'
+            '    discard try db.exec("INSERT INTO t VALUES (1, \'alpha\', x\'0102\', 1.5, NULL), (2, \'beta\', x\'\', 2.5, \'n\'), (3, \'gamma\', x\'ff\', 3.5, NULL)", &empty);\n'
+            '    var st = try db.prepare("SELECT id, name, data, r, note FROM t ORDER BY id");\n'
+            "    var cur = try st.cursor(&empty);\n"
+            "    var ids: i64 = 0;\n"
+            "    var text_len: usize = 0;\n"
+            "    var blob_len: usize = 0;\n"
+            "    var nulls: i64 = 0;\n"
+            "    var n: i64 = 0;\n"
+            "    while (true) {\n"
+            "        if let row = try cur.next_ref() {\n"
+            '            if (row.len() != 5 || row.name(1) != "name") { return ok(1); }\n'
+            "            ids += try row.get<i64>(0);\n"
+            "            let name = try row.text(1);\n"
+            "            text_len += name.byte_len();\n"
+            "            let data = try row.bytes(2);\n"
+            "            blob_len += data.len();\n"
+            "            if ((try row.get<f64>(3)) < 1.0) { return ok(2); }\n"
+            "            if (row.is_null(4)) { nulls += 1; }\n"
+            "            // Errors: wrong type, NULL, out of range.\n"
+            "            match row.text(0) {\n"
+            "                ok(_) => { return ok(3); },\n"
+            "                err(e) => { if (e.kind != .type_mismatch) { return ok(4); } },\n"
+            "            }\n"
+            "            match row.bytes(1) {\n"
+            "                ok(_) => { return ok(5); },\n"
+            "                err(e) => { if (e.kind != .type_mismatch) { return ok(6); } },\n"
+            "            }\n"
+            "            if (row.is_null(4)) {\n"
+            "                match row.text(4) {\n"
+            "                    ok(_) => { return ok(7); },\n"
+            "                    err(e) => { if (e.kind != .unexpected_null) { return ok(8); } },\n"
+            "                }\n"
+            "            }\n"
+            "            match row.get<i64>(9) {\n"
+            "                ok(_) => { return ok(9); },\n"
+            "                err(e) => { if (e.kind != .invalid_argument) { return ok(10); } },\n"
+            "            }\n"
+            "            // Owned escape hatches agree with the borrowed reads.\n"
+            "            let owned = try row.to_row();\n"
+            "            match owned.get_at(1) {\n"
+            "                .text_val { v } => { if (v.view() != name) { return ok(11); } },\n"
+            "                _ => { return ok(12); },\n"
+            "            }\n"
+            "            let it = try row.decode<Item>();\n"
+            "            if (it.name.view() != name) { return ok(13); }\n"
+            "            let s = try row.get<String>(1);\n"
+            "            if (s.view() != name) { return ok(14); }\n"
+            "            n += 1;\n"
+            "        } else {\n"
+            "            break;\n"
+            "        }\n"
+            "    }\n"
+            "    if (n != 3 || ids != 6 || text_len != 14 || blob_len != 3 || nulls != 2) { return ok(15); }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(good)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_rowref_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
+    def test_std_sql_connection_not_share(self):
+        # sql-perf S6: SQLite handles are opened SQLITE_OPEN_NOMUTEX, sound only while one thread at
+        # a time uses a connection. The type system is the proof: Connection / SqliteConn are
+        # Transfer but not Share (raw sqlite3 pointer, no `impl unsafe Share`), so a shared borrow
+        # cannot reach another thread (E0863). Moving a connection or pooling it across threads works.
+        bad = (
+            "module main;\n"
+            "import std::sql;\n"
+            "import std::thread;\n"
+            "\n"
+            "fn main() {\n"
+            "    match sql::Connection.open_sqlite_memory() {\n"
+            "        ok(db) => {\n"
+            "            let r = &db;\n"
+            "            thread::scope(fn(s: &thread::Scope) {\n"
+            "                let a = s.start(fn(): bool { return r.in_transaction(); });\n"
+            "                discard (move a).join();\n"
+            "            });\n"
+            "        },\n"
+            "        err(_) => {},\n"
+            "    }\n"
+            "}\n"
+        )
+        data = self.reject(bad, "E0863")
+        self.assertTrue(any("raw pointer" in d["message"] and "SqliteConn" in d["message"]
+                            for d in data["diagnostics"]), data)
+        EXE = ".exe" if os.name == "nt" else ""
+        good = (
+            "module t::sql_threads;\n"
+            "import std::sql;\n"
+            "import std::thread;\n"
+            "import std::collection::ArrayList;\n"
+            "\n"
+            "fn worker_run(pool: &sql::Pool, tid: i64): i64 fails sql::SqlError {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var sum: i64 = 0;\n"
+            "    var op: i64 = 0;\n"
+            "    while (op < 300) {\n"
+            "        // Each acquire may hand this thread a connection another thread used last.\n"
+            "        var pc = try pool.acquire();\n"
+            '        discard try pc.conn().exec("CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY AUTOINCREMENT, v INTEGER)", &empty);\n'
+            "        let p: sql::SqlParam[1] = [sql::SqlParam.of_i64(tid * 1000 + op)];\n"
+            '        discard try pc.conn().exec("INSERT INTO t (v) VALUES (?)", &p);\n'
+            '        let rows = try pc.query_rows_sv("SELECT count(*) FROM t WHERE v = ?", &p);\n'
+            "        match rows[0].get_at(0) {\n"
+            "            .i64_val { v } => { sum += *v; },\n"
+            "            _ => { return ok(-1); },\n"
+            "        }\n"
+            "        op += 1;\n"
+            "    }\n"
+            "    return ok(sum);\n"
+            "}\n"
+            "\n"
+            "fn worker(pool: sql::Pool, tid: i64): i64 {\n"
+            "    return match worker_run(&pool, tid) {\n"
+            "        ok(s) => s,\n"
+            "        err(_) => -2,\n"
+            "    };\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    var cfg = sql::PoolConfig.default();\n"
+            "    cfg.max_size = 3;\n"
+            "    let pool = match sql::Pool.sqlite_memory(move cfg) {\n"
+            "        ok(p) => move p,\n"
+            "        err(_) => { return 98; },\n"
+            "    };\n"
+            "    var handles: ArrayList<thread::JoinHandle<i64>> = ArrayList.new();\n"
+            "    var t: i64 = 0;\n"
+            "    while (t < 8) {\n"
+            "        let p = pool.clone();\n"
+            "        handles.push(thread::start(fn [move p, move t](): i64 { return worker(move p, t); }));\n"
+            "        t += 1;\n"
+            "    }\n"
+            "    var bad = false;\n"
+            "    while (handles.len() > 0) {\n"
+            "        if let h = handles.pop() {\n"
+            "            if ((move h).join() != 300) { bad = true; }\n"
+            "        }\n"
+            "    }\n"
+            "    // A whole Connection may move to another thread (Transfer); only one thread holds it.\n"
+            "    let db = match sql::Connection.open_sqlite_memory() {\n"
+            "        ok(c) => move c,\n"
+            "        err(_) => { return 97; },\n"
+            "    };\n"
+            "    let h = thread::start(fn [move db](): i32 {\n"
+            "        var own_db = move db;\n"
+            "        let empty: sql::SqlParam[0] = [];\n"
+            '        return match own_db.exec("CREATE TABLE x (a INTEGER)", &empty) {\n'
+            "            ok(_) => 0,\n"
+            "            err(_) => 1,\n"
+            "        };\n"
+            "    });\n"
+            "    if ((move h).join() != 0) { return 2; }\n"
+            "    if (bad) { return 1; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        fixture = self.fixture(good)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_threads_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
+    def test_std_sql_pool_waiter_wakes(self):
+        # sql-perf S9: a release only wakes the pool condvar when a thread is waiting (waiter
+        # count under the pool lock). Guard against a lost wake-up: with max_size 1 a helper blocks
+        # in acquire() while main holds the lease; dropping it must wake the helper well before the
+        # 5 s acquire_timeout, 20 rounds.
+        EXE = ".exe" if os.name == "nt" else ""
+        good = (
+            "module t::sql_pool_wake;\n"
+            "import std::sql;\n"
+            "import std::thread;\n"
+            "import std::time::Duration;\n"
+            "import std::time::Instant;\n"
+            "\n"
+            "fn hold_then_release(pool: &sql::Pool): i64 {\n"
+            "    // Main holds the only connection; the helper blocks in acquire() until the lease drops.\n"
+            "    let lease = match pool.acquire() {\n"
+            "        ok(l) => move l,\n"
+            "        err(_) => { return -3; },\n"
+            "    };\n"
+            "    let p = pool.clone();\n"
+            "    let h = thread::start(fn [move p](): i64 {\n"
+            "        let t0 = Instant.now();\n"
+            "        return match p.acquire() {\n"
+            "            ok(_) => t0.elapsed().as_millis() as i64,\n"
+            "            err(_) => -1,\n"
+            "        };\n"
+            "    });\n"
+            "    thread::sleep(Duration.from_millis(20));\n"
+            "    if (lease.dialect() != .sqlite) { return -4; }\n"
+            "    discard move lease;\n"
+            "    return (move h).join();\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    var cfg = sql::PoolConfig.default();\n"
+            "    cfg.max_size = 1;\n"
+            "    cfg.acquire_timeout = Duration.from_secs(5);\n"
+            "    let pool = match sql::Pool.sqlite_memory(move cfg) {\n"
+            "        ok(p) => move p,\n"
+            "        err(_) => { return 98; },\n"
+            "    };\n"
+            "    var round = 0;\n"
+            "    while (round < 20) {\n"
+            "        let waited = hold_then_release(&pool);\n"
+            "        // A lost wake-up would leave the helper waiting out the 5 s timeout.\n"
+            "        if (waited < 0 || waited > 2000) { return 1; }\n"
+            "        round += 1;\n"
+            "    }\n"
+            "    if (pool.idle_count() != 1 || pool.active_count() != 0) { return 2; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        fixture = self.fixture(good)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_pool_wake_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
+    def test_std_sql_odbc_localdb_row_ref(self):
+        # sql-perf S10: ODBC result sets share one column-name header per query and
+        # Rows.next_ref() refills one row buffer per cursor. Each row must still see its own
+        # values, names and NULLs; owned rows from query_rows keep per-column names.
+        conn_str = localdb_odbc_conn_str()
+        if conn_str is None:
+            self.skipTest("needs Windows + SQL Server LocalDB + an ODBC Driver 17/18 for SQL Server")
+        EXE = ".exe" if os.name == "nt" else ""
+        cs = conn_str.replace("\\", "\\\\").replace('"', '\\"')
+        code = (
+            "module t::sql_odbc_rowref;\n"
+            "import std::sql;\n"
+            "import std::string::String;\n"
+            "\n"
+            "struct Item {\n"
+            "    pub id: i64;\n"
+            "    pub name: String;\n"
+            "}\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            '    let cs = "__CS__";\n'
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var db = try sql::Connection.connect_odbc(cs, .mssql);\n"
+            '    discard try db.exec("IF OBJECT_ID(\'tempdb..##crux_s10_rr\') IS NOT NULL DROP TABLE ##crux_s10_rr", &empty);\n'
+            '    discard try db.exec("CREATE TABLE ##crux_s10_rr (id BIGINT, name NVARCHAR(50), data VARBINARY(10), r FLOAT, note NVARCHAR(10))", &empty);\n'
+            '    discard try db.exec("INSERT INTO ##crux_s10_rr VALUES (1, N\'alpha\', 0x0102, 1.5, NULL), (2, N\'beta\', 0x, 2.5, N\'n\'), (3, N\'gamma\', 0xff, 3.5, NULL)", &empty);\n'
+            "    // Owned rows share one header per result set: names still per column.\n"
+            '    let rows = try db.query_rows("SELECT id, name, data, r, note FROM ##crux_s10_rr ORDER BY id", &empty);\n'
+            '    if (rows.len() != 3 || rows[2].col_name(1) != "name" || rows[0].col_name(4) != "note") { return ok(20); }\n'
+            "    // next_ref refills one buffer per cursor: each row must see its own values.\n"
+            '    var st = try db.prepare("SELECT id, name, data, r, note FROM ##crux_s10_rr ORDER BY id");\n'
+            "    var cur = try st.cursor(&empty);\n"
+            "    var ids: i64 = 0;\n"
+            "    var text_len: usize = 0;\n"
+            "    var blob_len: usize = 0;\n"
+            "    var nulls: i64 = 0;\n"
+            "    var n: i64 = 0;\n"
+            "    var last_id: i64 = 0;\n"
+            "    while (true) {\n"
+            "        if let row = try cur.next_ref() {\n"
+            '            if (row.len() != 5 || row.name(1) != "name" || row.name(3) != "r") { return ok(1); }\n'
+            "            let id = try row.get<i64>(0);\n"
+            "            if (id != last_id + 1) { return ok(2); }\n"
+            "            last_id = id;\n"
+            "            ids += id;\n"
+            "            let name = try row.text(1);\n"
+            "            text_len += name.byte_len();\n"
+            "            let data = try row.bytes(2);\n"
+            "            blob_len += data.len();\n"
+            "            if ((try row.get<f64>(3)) < 1.0) { return ok(3); }\n"
+            "            if (row.is_null(4)) {\n"
+            "                nulls += 1;\n"
+            "                match row.text(4) {\n"
+            "                    ok(_) => { return ok(4); },\n"
+            "                    err(e) => { if (e.kind != .unexpected_null) { return ok(5); } },\n"
+            "                }\n"
+            "            }\n"
+            "            let it = try row.decode<Item>();\n"
+            "            if (it.id != id || it.name.view() != name) { return ok(6); }\n"
+            "            let owned = try row.to_row();\n"
+            '            if (owned.len() != 5 || owned.col_name(2) != "data") { return ok(7); }\n'
+            "            n += 1;\n"
+            "        } else {\n"
+            "            break;\n"
+            "        }\n"
+            "    }\n"
+            "    if (n != 3 || ids != 6 || text_len != 14 || blob_len != 3 || nulls != 2) { return ok(8); }\n"
+            "    if let extra = try cur.next_ref() {\n"
+            "        return ok(if (extra.len() == 5) { 9 } else { 10 });\n"
+            "    }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        ).replace("__CS__", cs)
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_odbc_rowref_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
+    def test_std_sql_static_binds_sound(self):
+        # sql-perf S5: exec / query_rows bind TEXT / BLOB with SQLITE_STATIC (no copy) because they
+        # step and reset inside the call that borrows the params; cursors step after cursor()
+        # returns, so they keep SQLITE_TRANSIENT. Params here are dropped / overwritten and the
+        # heap churned between uses; binding a cursor STATIC fails this test (rc 6) and the ASan
+        # build reports heap-use-after-free.
+        EXE = ".exe" if os.name == "nt" else ""
+        code = (
+            "module t::sql_static;\n"
+            "import std::sql;\n"
+            "import std::string::String;\n"
+            "import std::collection::ArrayList;\n"
+            "\n"
+            "fn churn(seed: i64): i64 {\n"
+            "    // Reuse freed heap blocks of the sizes the dropped params used, with different bytes.\n"
+            "    var acc: i64 = 0;\n"
+            "    var i: i64 = 0;\n"
+            "    while (i < 64) {\n"
+            "        var s = String.new();\n"
+            "        var j: i64 = 0;\n"
+            "        while (j < 24) {\n"
+            '            s.push_str("Z");\n'
+            "            j += 1;\n"
+            "        }\n"
+            "        acc += s.len() as i64 + seed;\n"
+            "        i += 1;\n"
+            "    }\n"
+            "    return acc;\n"
+            "}\n"
+            "\n"
+            "fn count_of(v: &sql::SqlValue): i64 {\n"
+            "    match v {\n"
+            "        .i64_val { v } => { return *v; },\n"
+            "        _ => { return -1; },\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var db = try sql::Connection.open_sqlite_memory();\n"
+            '    discard try db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT, b BLOB)", &empty);\n'
+            '    let key = "row-abcdefghijklmnopqrst";\n'
+            "\n"
+            "    // 1. Prepared exec: params built and dropped per iteration; SQLite must never read them later.\n"
+            "    {\n"
+            '        var st = try db.prepare("INSERT INTO t (id, s, b) VALUES (?, ?, ?)");\n'
+            "        var i: i64 = 0;\n"
+            "        while (i < 50) {\n"
+            "            {\n"
+            '                var name = String.from("row-");\n'
+            '                name.push_str("abcdefghijklmnopqrst");\n'
+            "                var blob = ArrayList<u8>.new();\n"
+            "                blob.push(7);\n"
+            "                blob.push(i as u8);\n"
+            "                let p: sql::SqlParam[3] = [sql::SqlParam.i64_val { v: i }, sql::SqlParam.text_val { v: move name }, sql::SqlParam.bytes_val { v: move blob }];\n"
+            "                if (try st.exec(&p) != 1) { return ok(1); }\n"
+            "            }\n"
+            "            discard churn(i);\n"
+            "            i += 1;\n"
+            "        }\n"
+            "        // Wrong count is rejected before any bind; the statement stays usable.\n"
+            "        let short: sql::SqlParam[1] = [sql::SqlParam.i64_val { v: 99 }];\n"
+            "        match st.exec(&short) {\n"
+            "            ok(_) => { return ok(2); },\n"
+            "            err(_) => {},\n"
+            "        }\n"
+            '        let p2: sql::SqlParam[3] = [sql::SqlParam.i64_val { v: 50 }, sql::SqlParam.text_val { v: String.from("last") }, sql::SqlParam.null_val];\n'
+            "        discard try st.exec(&p2);\n"
+            "    }\n"
+            "    // 2. Connection.query_rows: params borrowed for the call only.\n"
+            "    {\n"
+            "        let p: sql::SqlParam[1] = [sql::SqlParam.text_val { v: String.from(key) }];\n"
+            '        let rows = try db.query_rows("SELECT count(*), sum(length(b)) FROM t WHERE s = ?", &p);\n'
+            "        if (count_of(rows[0].get_at(0)) != 50 || count_of(rows[0].get_at(1)) != 100) { return ok(3); }\n"
+            "    }\n"
+            "    discard churn(1);\n"
+            "    // 3. Cursor: it steps after cursor() returns, so its params must be copied (TRANSIENT).\n"
+            "    {\n"
+            '        var st = try db.prepare("SELECT id FROM t WHERE s = ? ORDER BY id");\n'
+            "        var p: sql::SqlParam[1] = [sql::SqlParam.text_val { v: String.from(key) }];\n"
+            "        var cur = try st.cursor(&p);\n"
+            '        p[0] = sql::SqlParam.text_val { v: String.from("XXXXXXXXXXXXXXXXXXXXXXXX") };\n'
+            "        discard churn(2);\n"
+            "        var seen: i64 = 0;\n"
+            "        while (true) {\n"
+            "            if let r = try cur.next() {\n"
+            "                if (count_of(r.get_at(0)) != seen) { return ok(8); }\n"
+            "                seen += 1;\n"
+            "                discard churn(3);\n"
+            "            } else {\n"
+            "                break;\n"
+            "            }\n"
+            "        }\n"
+            "        if (seen != 50) { return ok(6); }\n"
+            "    }\n"
+            "    // 4. The same cached statement after STATIC binds: rebinding all slots gives fresh values.\n"
+            "    {\n"
+            '        var st = try db.prepare("INSERT INTO t (id, s, b) VALUES (?, ?, ?)");\n'
+            '        let p: sql::SqlParam[3] = [sql::SqlParam.i64_val { v: 51 }, sql::SqlParam.text_val { v: String.from("again") }, sql::SqlParam.null_val];\n'
+            "        discard try st.exec(&p);\n"
+            "    }\n"
+            '    let a = try db.query_rows("SELECT id FROM t WHERE s = \'again\'", &empty);\n'
+            '    let l = try db.query_rows("SELECT id FROM t WHERE s = \'last\'", &empty);\n'
+            "    if (a.len() != 1 || l.len() != 1) { return ok(7); }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_static_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        asan = RUN / f"sql_static_asan{EXE}"
+        data = self.envelope(self.invoke("build", fixture, "-o", asan, "--sanitize=address", "--format", "json",
+                                         timeout=600))
+        if data["diagnostics"] and data["diagnostics"][0]["code"] == "E0816":
+            return  # no ASan runtime captured by this build
+        self.assertEqual(data["diagnostics"], [], data)
+        run = subprocess.run([str(asan)], capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(run.returncode, 0, (run.stdout, run.stderr[-2000:]))
+
     def test_std_sql_dialect_golden(self):
         # R3 (sql-design-review M1, m11): SQL text + binds of every std::sql::table builder for every
         # dialect, plus SQL_DBMS_NAME -> Dialect mapping, diffed against a checked-in golden file.

@@ -33,10 +33,8 @@ fn report(w: &str, ops: u64, ns: u128, check: u64) {
 }
 
 fn open_db(path: &str) -> rusqlite::Result<Connection> {
-    // FULL_MUTEX matches std::sql's sqlite3_open_v2 flags (rusqlite's default is NO_MUTEX).
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-        | OpenFlags::SQLITE_OPEN_CREATE
-        | OpenFlags::SQLITE_OPEN_FULL_MUTEX;
+    // rusqlite's default flags (READ_WRITE | CREATE | URI | NO_MUTEX); std::sql also opens NOMUTEX.
+    let flags = OpenFlags::default();
     let db = if path == ":memory:" {
         Connection::open_in_memory_with_flags(flags)?
     } else {
@@ -171,6 +169,37 @@ fn w_scan(path: &str, rows: u64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Full scan through borrowed values (`Row::get_ref`): no per-row String / Vec allocation.
+fn w_scan_ref(path: &str, rows: u64) -> rusqlite::Result<()> {
+    let data = make_data();
+    let mut db = open_db(path)?;
+    insert_rows(&mut db, &data, rows)?;
+    let t0 = Instant::now();
+    let mut check: u64 = 0;
+    let mut n: u64 = 0;
+    {
+        let mut st = db.prepare("SELECT id, i, s, r, b FROM t")?;
+        let mut q = st.query([])?;
+        while let Some(row) = q.next()? {
+            let id: i64 = row.get(0)?;
+            let i: i64 = row.get(1)?;
+            let s = row.get_ref(2)?.as_str()?;
+            let r: f64 = row.get(3)?;
+            let b = row.get_ref(4)?.as_blob()?;
+            check = check
+                .wrapping_add(id as u64)
+                .wrapping_add(i as u64)
+                .wrapping_add(s.len() as u64)
+                .wrapping_add(r as u64)
+                .wrapping_add(b.len() as u64);
+            n += 1;
+        }
+    }
+    let ns = t0.elapsed().as_nanos();
+    report("scan_ref", n, ns, check);
+    Ok(())
+}
+
 fn w_aggregate(path: &str, n: u64, rows: u64) -> rusqlite::Result<()> {
     let data = make_data();
     let mut db = open_db(path)?;
@@ -288,6 +317,7 @@ fn run(args: &[String]) -> rusqlite::Result<u8> {
         "select_pk" => w_select_pk("select_pk", path, n, rows)?,
         "mem_select_pk" => w_select_pk("mem_select_pk", ":memory:", n, rows)?,
         "scan_raw" => w_scan(path, rows)?,
+        "scan_ref" => w_scan_ref(path, rows)?,
         "aggregate" => w_aggregate(path, n, rows)?,
         "pool_read" if threads > 0 => w_pool_read(path, n, rows, threads)?,
         _ => return Ok(3),

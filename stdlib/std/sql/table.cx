@@ -22,7 +22,7 @@ import std::sql::value::SqlEncode;
 import std::sql::value::SqlParam;
 import std::sql::value::SqlStatement;
 import std::sql::value::Table;
-import std::sql::value::decode_row;
+import std::sql::value::decode_row_take;
 
 import std::string::String;
 import std::string::StringView;
@@ -603,14 +603,14 @@ pub fn find<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, pk: SqlParam): T?
     var q = try select<T>();
     try q.where_eq(pk_col, move pk);
     let stmt = try q.to_sql((*conn).dialect());
-    let rows = try (*conn).query_rows_sv(stmt.sql.view(), stmt.params.as_slice());
+    var rows = try (*conn).query_rows_sv(stmt.sql.view(), stmt.params.as_slice());
     if (rows.is_empty()) {
         return ok(null);
     }
     if (rows.len() > 1) {
         return err(SqlError.of(.multiple_rows));
     }
-    let item = try decode_row<T>(&rows[0]);
+    let item = try decode_row_take<T>(&mut rows[0]);
     return ok(move item);
 }
 
@@ -620,25 +620,25 @@ pub fn find_i64<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, id: i64): T? 
     return find<T, E>(conn, SqlParam.of_i64(id));
 }
 
-fn decode_rows<T: meta::Record>(rows: &ArrayList<Row>): ArrayList<T> fails SqlError {
+fn decode_rows<T: meta::Record>(rows: &mut ArrayList<Row>): ArrayList<T> fails SqlError {
     var out = ArrayList<T>.new();
     var i: usize = 0;
     while (i < rows.len()) {
-        let item = try decode_row<T>(&rows[i]);
+        let item = try decode_row_take<T>(&mut rows[i]);
         out.push(move item);
         i += 1;
     }
     return ok(move out);
 }
 
-fn decode_one_row<T: meta::Record>(rows: &ArrayList<Row>): T? fails SqlError {
+fn decode_one_row<T: meta::Record>(rows: &mut ArrayList<Row>): T? fails SqlError {
     if (rows.is_empty()) {
         return ok(null);
     }
     if (rows.len() > 1) {
         return err(SqlError.of(.multiple_rows));
     }
-    let item = try decode_row<T>(&rows[0]);
+    let item = try decode_row_take<T>(&mut rows[0]);
     return ok(move item);
 }
 
@@ -646,32 +646,32 @@ fn decode_one_row<T: meta::Record>(rows: &ArrayList<Row>): T? fails SqlError {
 /// @fails SqlError if SQL generation, backend execution, or decoding fails.
 pub fn SelectQuery.all(self: &Self, conn: &mut Connection): ArrayList<T> fails SqlError {
     let stmt = try self.to_sql(conn.dialect());
-    let rows = try conn.query_rows_sv(stmt.sql.view(), stmt.params.as_slice());
-    return decode_rows<T>(&rows);
+    var rows = try conn.query_rows_sv(stmt.sql.view(), stmt.params.as_slice());
+    return decode_rows<T>(&mut rows);
 }
 
 /// Executes `SelectQuery<T>` inside a `Tx` and decodes all rows.
 /// @fails SqlError if SQL generation, transaction execution, or decoding fails.
 pub fn SelectQuery.all_tx(self: &Self, tx: &mut Tx): ArrayList<T> fails SqlError {
     let stmt = try self.to_sql(tx.dialect());
-    let rows = try tx.query_rows_sv(stmt.sql.view(), stmt.params.as_slice());
-    return decode_rows<T>(&rows);
+    var rows = try tx.query_rows_sv(stmt.sql.view(), stmt.params.as_slice());
+    return decode_rows<T>(&mut rows);
 }
 
 /// Executes `SelectQuery<T>` on a `Connection` expecting 0 or 1 row (`null` on 0, `multiple_rows` on >1).
 /// @fails SqlError if SQL generation, backend execution, row count, or decoding fails.
 pub fn SelectQuery.one(self: &Self, conn: &mut Connection): T? fails SqlError {
     let stmt = try self.to_sql(conn.dialect());
-    let rows = try conn.query_rows_sv(stmt.sql.view(), stmt.params.as_slice());
-    return decode_one_row<T>(&rows);
+    var rows = try conn.query_rows_sv(stmt.sql.view(), stmt.params.as_slice());
+    return decode_one_row<T>(&mut rows);
 }
 
 /// Executes `SelectQuery<T>` inside a `Tx` expecting 0 or 1 row (`null` on 0, `multiple_rows` on >1).
 /// @fails SqlError if SQL generation, transaction execution, row count, or decoding fails.
 pub fn SelectQuery.one_tx(self: &Self, tx: &mut Tx): T? fails SqlError {
     let stmt = try self.to_sql(tx.dialect());
-    let rows = try tx.query_rows_sv(stmt.sql.view(), stmt.params.as_slice());
-    return decode_one_row<T>(&rows);
+    var rows = try tx.query_rows_sv(stmt.sql.view(), stmt.params.as_slice());
+    return decode_one_row<T>(&mut rows);
 }
 
 /// Executes `UpdateQuery<T>` on a `Connection` returning affected rows (refuses empty `WHERE` with `unfiltered_update`).
@@ -734,11 +734,11 @@ pub fn DeleteQuery.exec_all_tx(self: &Self, tx: &mut Tx): u64 fails SqlError {
 /// @fails SqlError if SQL generation, backend execution, or decoding fails.
 pub fn fetch_all<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, q: &SelectQuery<T>): ArrayList<T> fails SqlError {
     let stmt = try q.to_sql((*conn).dialect());
-    let rows = try (*conn).query_rows_sv(stmt.sql.view(), stmt.params.as_slice());
+    var rows = try (*conn).query_rows_sv(stmt.sql.view(), stmt.params.as_slice());
     var out = ArrayList<T>.new();
     var i: usize = 0;
     while (i < rows.len()) {
-        let item = try decode_row<T>(&rows[i]);
+        let item = try decode_row_take<T>(&mut rows[i]);
         out.push(move item);
         i += 1;
     }
@@ -749,14 +749,14 @@ pub fn fetch_all<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, q: &SelectQu
 /// @fails SqlError if SQL generation, backend execution, row count, or decoding fails.
 pub fn fetch_one<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, q: &SelectQuery<T>): T? fails SqlError {
     let stmt = try q.to_sql((*conn).dialect());
-    let rows = try (*conn).query_rows_sv(stmt.sql.view(), stmt.params.as_slice());
+    var rows = try (*conn).query_rows_sv(stmt.sql.view(), stmt.params.as_slice());
     if (rows.is_empty()) {
         return ok(null);
     }
     if (rows.len() > 1) {
         return err(SqlError.of(.multiple_rows));
     }
-    let item = try decode_row<T>(&rows[0]);
+    let item = try decode_row_take<T>(&mut rows[0]);
     return ok(move item);
 }
 

@@ -21,6 +21,7 @@ constants = [
   "SQLITE_OPEN_MEMORY",
   "SQLITE_OPEN_FULLMUTEX",
   "SQLITE_OPEN_NOMUTEX",
+  "SQLITE_STMTSTATUS_REPREPARE",
 ]
 
 types = [
@@ -64,4 +65,6 @@ functions = [
   "sqlite3_column_bytes",
   "sqlite3_exec",
   "sqlite3_get_autocommit",
+  "sqlite3_stmt_status",
+  "sqlite3_stmt_busy",
 ]

@@ -14,6 +14,7 @@ import std::sql::odbc::OdbcConn;
 import std::sql::odbc::OdbcRows;
 import std::sql::odbc::OdbcStmt;
 import std::sql::sqlite::SqliteConn;
+import std::sql::sqlite::SqliteRowRef;
 import std::sql::sqlite::SqliteRows;
 import std::sql::sqlite::SqliteStmt;
 import std::sql::value::Column;
@@ -22,9 +23,10 @@ import std::sql::value::PrimaryKey;
 import std::sql::value::Row;
 import std::sql::value::SqlDecode;
 import std::sql::value::SqlParam;
+import std::sql::value::SqlValue;
 import std::sql::value::SqlStatement;
 import std::sql::value::Table;
-import std::sql::value::decode_row;
+import std::sql::value::decode_row_take;
 import std::string::String;
 import std::string::StringView;
 import std::string::view::Text;
@@ -47,7 +49,8 @@ pub interface SqlExecutor {
 
 /// Unified database connection over embedded SQLite3 or dynamic ODBC (SQL Server, PostgreSQL, MySQL).
 ///
-/// SAFETY: `Connection` owns its underlying `SqliteConn` (`SQLITE_OPEN_FULLMUTEX`) or `OdbcConn`
+/// SAFETY: `Connection` owns its underlying `SqliteConn` (`SQLITE_OPEN_NOMUTEX`, see its invariant:
+/// not `Share`, so only one thread at a time) or `OdbcConn`
 /// exclusively (`&mut self`), so transferring ownership across threads or pooling is race-free.
 pub struct Connection impl SqlExecutor, unsafe Transfer {
     backend: Backend;
@@ -219,11 +222,11 @@ pub fn Connection.query<T: meta::Record>(
     sql: StringView,
     params: Slice<SqlParam>,
 ): ArrayList<T> fails SqlError {
-    let rows = try self.query_rows_sv(sql, params);
+    var rows = try self.query_rows_sv(sql, params);
     var out = ArrayList<T>.new();
     var i: usize = 0;
     while (i < rows.len()) {
-        let item = try decode_row<T>(&rows[i]);
+        let item = try decode_row_take<T>(&mut rows[i]);
         out.push(move item);
         i += 1;
     }
@@ -304,14 +307,14 @@ pub fn Connection.query_one<T: meta::Record>(
     sql: StringView,
     params: Slice<SqlParam>,
 ): T? fails SqlError {
-    let rows = try self.query_rows_sv(sql, params);
+    var rows = try self.query_rows_sv(sql, params);
     if (rows.is_empty()) {
         return ok(null);
     }
     if (rows.len() > 1) {
         return err(SqlError.of(.multiple_rows));
     }
-    let item = try decode_row<T>(&rows[0]);
+    let item = try decode_row_take<T>(&mut rows[0]);
     return ok(move item);
 }
 
@@ -513,11 +516,11 @@ pub fn Tx.query<T: meta::Record>(
     sql: StringView,
     params: Slice<SqlParam>,
 ): ArrayList<T> fails SqlError {
-    let rows = try self.query_rows_sv(sql, params);
+    var rows = try self.query_rows_sv(sql, params);
     var out = ArrayList<T>.new();
     var i: usize = 0;
     while (i < rows.len()) {
-        let item = try decode_row<T>(&rows[i]);
+        let item = try decode_row_take<T>(&mut rows[i]);
         out.push(move item);
         i += 1;
     }
@@ -545,14 +548,14 @@ pub fn Tx.query_one<T: meta::Record>(
     sql: StringView,
     params: Slice<SqlParam>,
 ): T? fails SqlError {
-    let rows = try self.query_rows_sv(sql, params);
+    var rows = try self.query_rows_sv(sql, params);
     if (rows.is_empty()) {
         return ok(null);
     }
     if (rows.len() > 1) {
         return err(SqlError.of(.multiple_rows));
     }
-    let item = try decode_row<T>(&rows[0]);
+    let item = try decode_row_take<T>(&mut rows[0]);
     return ok(move item);
 }
 
@@ -620,6 +623,22 @@ pub ref struct Statement {
 /// Automatically resets/closes the underlying cursor when dropped or exhausted.
 pub ref struct Rows {
     backend: RowsBackend;
+    /// Row buffer `next_ref` lends out on backends without a native row view (ODBC).
+    buf: Row?;
+}
+
+ref enum RowRefBackend {
+    sqlite { r: SqliteRowRef },
+    owned { row: &Row },
+}
+
+/// Borrowed view of the current row of a `Rows` cursor, from `Rows.next_ref`. It borrows the
+/// cursor, so the cursor cannot advance while the view or any `text` / `bytes` slice taken from it
+/// lives (compile error, not a runtime check). On SQLite nothing is copied per row: `text` and
+/// `bytes` point into SQLite's row buffer, numbers are read in place. Use `to_row` / `decode` for
+/// an owned copy.
+pub ref struct RowRef {
+    backend: RowRefBackend;
 }
 
 /// Compiles `sql` into a reusable `Statement` borrowing `self`.
@@ -675,11 +694,11 @@ pub fn Statement.query_rows(self: &mut Self, params: Slice<SqlParam>): ArrayList
 /// Executes this prepared statement and maps all returned rows into `T`.
 /// @fails SqlError on execution or row-mapping error.
 pub fn Statement.query<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>): ArrayList<T> fails SqlError {
-    let rows = try self.query_rows(params);
+    var rows = try self.query_rows(params);
     var out = ArrayList<T>.new();
     var i: usize = 0;
     while (i < rows.len()) {
-        let item = try decode_row<T>(&rows[i]);
+        let item = try decode_row_take<T>(&mut rows[i]);
         out.push(move item);
         i += 1;
     }
@@ -689,14 +708,14 @@ pub fn Statement.query<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>
 /// Executes this prepared statement expecting 0 or 1 row (`null` on 0, `multiple_rows` on >1).
 /// @fails SqlError on execution, >1 rows, or row-mapping error.
 pub fn Statement.query_one<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>): T? fails SqlError {
-    let rows = try self.query_rows(params);
+    var rows = try self.query_rows(params);
     if (rows.is_empty()) {
         return ok(null);
     }
     if (rows.len() > 1) {
         return err(SqlError.of(.multiple_rows));
     }
-    let item = try decode_row<T>(&rows[0]);
+    let item = try decode_row_take<T>(&mut rows[0]);
     return ok(move item);
 }
 
@@ -741,11 +760,11 @@ pub fn Statement.cursor(self: &mut Self, params: Slice<SqlParam>): Rows fails Sq
     match &mut self.backend {
         .sqlite { stmt: st } => {
             let r = try st.cursor(params);
-            return ok(Rows { backend: RowsBackend.sqlite { rows: move r } });
+            return ok(Rows { backend: RowsBackend.sqlite { rows: move r }, buf: null });
         },
         .odbc { stmt: st } => {
             let r = try st.cursor(params);
-            return ok(Rows { backend: RowsBackend.odbc { rows: move r } });
+            return ok(Rows { backend: RowsBackend.odbc { rows: move r }, buf: null });
         },
     }
 }
@@ -767,10 +786,190 @@ pub fn Rows.next(self: &mut Self): Row? fails SqlError {
 /// @fails SqlError on backend fetch failure or `decode_row<T>` mismatch.
 pub fn Rows.next_as<T: meta::Record>(self: &mut Self): T? fails SqlError {
     if let r = try self.next() {
-        let item = try decode_row<T>(&r);
+        var row = move r;
+        let item = try decode_row_take<T>(&mut row);
         return ok(move item);
     }
     return ok(null);
+}
+
+/// Fetches the next row as a borrowed view (`null` when exhausted); see `RowRef`.
+/// @fails SqlError on backend fetch failure.
+pub fn Rows.next_ref(self: &mut Self): RowRef? fails SqlError from self {
+    match &mut self.backend {
+        .sqlite { rows: r } => {
+            if let v = try r.next_ref() {
+                return ok(RowRef { backend: RowRefBackend.sqlite { r: move v } });
+            }
+            return ok(null);
+        },
+        .odbc { rows: r } => {
+            // One row buffer per cursor, refilled in place (names shared, value buffer reused).
+            if let row = &mut self.buf {
+                if (!(try r.next_into(row))) {
+                    return ok(null);
+                }
+            } else {
+                var row = r.new_row();
+                if (!(try r.next_into(&mut row))) {
+                    return ok(null);
+                }
+                self.buf = move row;
+            }
+        },
+    }
+    if let row = &self.buf {
+        return ok(RowRef { backend: RowRefBackend.owned { row: row } });
+    }
+    return ok(null);
+}
+
+fn cell_error(val: &SqlValue): SqlError {
+    match val {
+        .null_val => {
+            return SqlError.of(.unexpected_null);
+        },
+        _ => {
+            return SqlError.of(.type_mismatch);
+        },
+    }
+}
+
+fn index_error(): SqlError {
+    return SqlError.with_detail(.invalid_argument, 0, "column index out of range");
+}
+
+/// Number of columns.
+pub fn RowRef.len(self: &Self): usize {
+    match &self.backend {
+        .sqlite { r } => {
+            return r.len();
+        },
+        .owned { row } => {
+            return row.len();
+        },
+    }
+}
+
+/// Name of column `idx` (panics when out of range, like `Row.col_name`).
+pub fn RowRef.name(self: &Self, idx: usize): StringView from self {
+    match &self.backend {
+        .sqlite { r } => {
+            return r.name(idx);
+        },
+        .owned { row } => {
+            return row.col_name(idx);
+        },
+    }
+}
+
+/// True when column `idx` is SQL NULL (or out of range).
+pub fn RowRef.is_null(self: &Self, idx: usize): bool {
+    match &self.backend {
+        .sqlite { r } => {
+            return r.is_null(idx);
+        },
+        .owned { row } => {
+            if (idx >= row.len()) {
+                return true;
+            }
+            match row.get_at(idx) {
+                .null_val => {
+                    return true;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+    }
+}
+
+/// Text of TEXT column `idx` without copying. NULL -> `unexpected_null`, non-text ->
+/// `type_mismatch`, out of range -> `invalid_argument`.
+/// @fails SqlError on NULL, a non-text cell, or a bad index.
+pub fn RowRef.text(self: &Self, idx: usize): StringView fails SqlError from self {
+    match &self.backend {
+        .sqlite { r } => {
+            return r.text(idx);
+        },
+        .owned { row } => {
+            if (idx >= row.len()) {
+                return err(index_error());
+            }
+            let cell = row.get_at(idx);
+            match cell {
+                .text_val { v } => {
+                    return ok(v.view());
+                },
+                _ => {
+                    return err(cell_error(cell));
+                },
+            }
+        },
+    }
+}
+
+/// Bytes of BLOB column `idx` without copying. NULL -> `unexpected_null`, non-blob ->
+/// `type_mismatch`, out of range -> `invalid_argument`.
+/// @fails SqlError on NULL, a non-blob cell, or a bad index.
+pub fn RowRef.bytes(self: &Self, idx: usize): Slice<u8> fails SqlError from self {
+    match &self.backend {
+        .sqlite { r } => {
+            return r.bytes(idx);
+        },
+        .owned { row } => {
+            if (idx >= row.len()) {
+                return err(index_error());
+            }
+            let cell = row.get_at(idx);
+            match cell {
+                .bytes_val { v } => {
+                    return ok(v.as_slice());
+                },
+                _ => {
+                    return err(cell_error(cell));
+                },
+            }
+        },
+    }
+}
+
+/// Decodes column `idx` as `T` (same rules as `T.from_sql` on the owned cell).
+/// @fails SqlError on a bad index or a value `T` cannot hold.
+pub fn RowRef.get<T: SqlDecode>(self: &Self, idx: usize): T fails SqlError {
+    match &self.backend {
+        .sqlite { r } => {
+            let v = try r.value(idx);
+            return T.from_sql(&v);
+        },
+        .owned { row } => {
+            if (idx >= row.len()) {
+                return err(index_error());
+            }
+            return T.from_sql(row.get_at(idx));
+        },
+    }
+}
+
+/// Owned copy of the whole row.
+/// @fails SqlError when a TEXT cell is not valid UTF-8.
+pub fn RowRef.to_row(self: &Self): Row fails SqlError {
+    match &self.backend {
+        .sqlite { r } => {
+            return r.to_row();
+        },
+        .owned { row } => {
+            return ok(row.copy());
+        },
+    }
+}
+
+/// Decodes the row into `T` by field name (same rules and errors as `Rows.next_as`).
+/// @fails SqlError on a missing / mistyped / NULL column.
+pub fn RowRef.decode<T: meta::Record>(self: &Self): T fails SqlError {
+    var row = try self.to_row();
+    return decode_row_take<T>(&mut row);
 }
 
 fn is_valid_savepoint_name(name: StringView): bool {
@@ -949,11 +1148,11 @@ pub fn Savepoint.query<T: meta::Record>(
     sql: StringView,
     params: Slice<SqlParam>
 ): ArrayList<T> fails SqlError {
-    let rows = try self.query_rows_sv(sql, params);
+    var rows = try self.query_rows_sv(sql, params);
     var out = ArrayList<T>.new();
     var i: usize = 0;
     while (i < rows.len()) {
-        let item = try decode_row<T>(&rows[i]);
+        let item = try decode_row_take<T>(&mut rows[i]);
         out.push(move item);
         i += 1;
     }
@@ -967,14 +1166,14 @@ pub fn Savepoint.query_one<T: meta::Record>(
     sql: StringView,
     params: Slice<SqlParam>
 ): T? fails SqlError {
-    let rows = try self.query_rows_sv(sql, params);
+    var rows = try self.query_rows_sv(sql, params);
     if (rows.is_empty()) {
         return ok(null);
     }
     if (rows.len() > 1) {
         return err(SqlError.of(.multiple_rows));
     }
-    let item = try decode_row<T>(&rows[0]);
+    let item = try decode_row_take<T>(&mut rows[0]);
     return ok(move item);
 }
 
