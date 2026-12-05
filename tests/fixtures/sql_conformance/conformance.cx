@@ -4,6 +4,7 @@
 // exit code = number of failed cases. Driven by tests/test_compiler.py test_std_sql_conformance_*.
 module t::sql_conformance;
 
+import std::atomic::Atomic;
 import std::collection::ArrayList;
 import std::env;
 import std::fmt;
@@ -12,6 +13,7 @@ import std::sql;
 import std::sql::value;
 import std::string::String;
 import std::string::StringView;
+import std::sync::arc::AtomicShared;
 import std::thread;
 import std::time;
 
@@ -711,6 +713,69 @@ fn case_lock_timeout(ctx: &Ctx): i32 fails sql::SqlError {
     return ok(0);
 }
 
+/// A statement that runs for many seconds unless stopped.
+fn slow_sql(ctx: &Ctx): StringView {
+    return match ctx.dialect {
+        .sqlite => "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 4000000000) SELECT COUNT(*) FROM c",
+        .mssql => "WAITFOR DELAY '00:00:20'",
+        .postgres => "SELECT pg_sleep(20)",
+        .mysql => "SELECT BENCHMARK(20000000000, SHA1('crux'))",
+    };
+}
+
+/// Cancels through `h` every 100 ms until `done` is set (covers a statement that starts late).
+fn cancel_until(h: sql::SqlCancel, done: AtomicShared<Atomic<u32>>): i32 {
+    var n: i32 = 0;
+    while (done.get().load() == 0 && n < 300) {
+        thread::sleep(time::Duration.from_millis(100));
+        h.cancel();
+        n += 1;
+    }
+    return n;
+}
+
+fn case_timeout_cancel(ctx: &Ctx): i32 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    var c = try connect(ctx);
+    // A cancel while nothing runs does nothing.
+    let idle = c.cancel_handle();
+    idle.cancel();
+    if ((try c.scalar<i64>("SELECT 1", &empty)) != 1) { return ok(1); }
+
+    try c.set_query_timeout(time::Duration.from_millis(1000));
+    let t0 = time::Instant.now();
+    if let e = err_of(c.query_rows(slow_sql(ctx), &empty)) {
+        if (e.cause != .timeout) { return ok(fail_with(2, &e)); }
+    } else { return ok(3); }
+    let waited = t0.elapsed().as_millis();
+    if (waited < 500 || waited > 10000) {
+        discard stdio::println($"  timeout after {waited} ms");
+        return ok(4);
+    }
+    // Still usable, and the limit does not hit fast statements.
+    if ((try c.scalar<i64>("SELECT 2", &empty)) != 2) { return ok(5); }
+    try c.set_query_timeout(null);
+
+    let done = AtomicShared<Atomic<u32>>.new(Atomic<u32>.new(0));
+    let h = c.cancel_handle();
+    let d2 = done.clone();
+    let th = thread::start(fn [move h, move d2](): i32 {
+        return cancel_until(move h, move d2);
+    });
+    let t1 = time::Instant.now();
+    let r = c.query_rows(slow_sql(ctx), &empty);
+    done.get().store(1);
+    discard (move th).join();
+    if let e = err_of(move r) {
+        // psqlODBC / MySQL report a server-side cancel like a statement timeout.
+        let fine = e.cause == .cancelled || (!ctx.is_sqlite() && ctx.dialect != .mssql && e.cause == .timeout);
+        if (!fine) { return ok(fail_with(6, &e)); }
+    } else { return ok(7); }
+    if (t1.elapsed().as_millis() > 10000) { return ok(8); }
+    if ((try c.scalar<i64>("SELECT 3", &empty)) != 3) { return ok(9); }
+    return ok(0);
+}
+
 /// Locks row `first`, waits, then row `second`; returns 0 ok, 1 deadlock victim, 2 other error.
 fn deadlock_side(c: &mut sql::Connection, first: i64, second: i64, pause_ms: u64): i32 {
     var tx = match c.begin() {
@@ -989,6 +1054,7 @@ fn main(): i32 {
         report(&mut failures, "bad_sql_and_params", case_bad_sql_and_params(&ctx));
     }
     if (want(&only, "lock_timeout")) { report(&mut failures, "lock_timeout", case_lock_timeout(&ctx)); }
+    if (want(&only, "timeout_cancel")) { report(&mut failures, "timeout_cancel", case_timeout_cancel(&ctx)); }
     if (want(&only, "deadlock")) { report(&mut failures, "deadlock", case_deadlock(&ctx)); }
     if (want(&only, "pool_soak")) { report(&mut failures, "pool_soak", case_pool_soak(&ctx)); }
     if (want(&only, "connection_killed")) {

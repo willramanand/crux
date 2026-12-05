@@ -1,0 +1,200 @@
+/// Query timeout and cross-thread cancel for `std::sql` connections (docs/architecture/odbc-proof.md).
+///
+/// One `QueryControl` per connection, created on first use (`set_query_timeout`,
+/// `cancel_handle`) and shared by the connection and every `SqlCancel` made from it. SQLite:
+/// a statement-start trace arms a deadline, a progress handler checks it, `sqlite3_interrupt`
+/// cancels. ODBC: `SQL_ATTR_QUERY_TIMEOUT` on each statement handle; `SQLCancel` on the
+/// statement handle registered while a call runs.
+///
+/// Layer: os.
+module std::sql::control;
+
+import std::atomic::Atomic;
+import std::memory::core as memory;
+import std::sync::arc::AtomicShared;
+import std::sync::mutex::Mutex;
+import std::sys::vendor::sqlite as sqlite_sys;
+import std::time::Duration;
+import std::time::Instant;
+
+const U64_MAX: u64 = 18446744073709551615;
+
+/// `SQLCancel`.
+pub(std) type OdbcCancelFn = extern C fn(void*?): c_short;
+
+/// What a cancel reaches, as addresses (0 = none). Guarded by `QueryControl.target`: the owner
+/// clears an entry before the handle behind it is freed, and `cancel` uses entries only under
+/// the lock, so it never touches a freed handle.
+pub(std) struct ControlTarget {
+    /// The `sqlite3*` of a SQLite connection (until it closes).
+    pub sqlite_db: usize;
+    /// The ODBC statement handle inside an `SQLExecute` / `SQLExecDirect` / `SQLFetch` call.
+    pub odbc_stmt: usize;
+    /// `SQLCancel` of the driver manager that owns `odbc_stmt`.
+    pub odbc_cancel: usize;
+}
+
+/// Per-connection timeout / cancel state; lives in an `AtomicShared`, so its address is stable
+/// for the C callbacks.
+pub(std) struct QueryControl {
+    target: Mutex<ControlTarget>;
+    /// Statement time limit in nanoseconds (0 = none).
+    timeout_ns: Atomic<u64>;
+    /// SQLite: `base`-relative nanoseconds after which the progress handler interrupts (0 = none).
+    deadline_ns: Atomic<u64>;
+    /// SQLite: 1 when the last interrupt came from the deadline (not from `cancel`).
+    timed_out: Atomic<u32>;
+    base: Instant;
+}
+
+/// SAFETY: every field is an atomic, a mutex over plain integers, or the immutable `base`.
+QueryControl impl unsafe Share;
+/// SAFETY: as above; nothing in it is tied to a thread.
+QueryControl impl unsafe Transfer;
+
+/// A new control with nothing registered.
+pub(std) fn QueryControl.new(): AtomicShared<QueryControl> {
+    return AtomicShared<QueryControl>.new(
+        QueryControl {
+            target: Mutex<ControlTarget>.new(
+                ControlTarget { sqlite_db: 0, odbc_stmt: 0, odbc_cancel: 0 }
+            ),
+            timeout_ns: Atomic<u64>.new(0),
+            deadline_ns: Atomic<u64>.new(0),
+            timed_out: Atomic<u32>.new(0),
+            base: Instant.now(),
+        }
+    );
+}
+
+/// Nanoseconds in `d`, saturating; at least 1 for a non-zero `d`.
+pub(std) fn duration_ns(d: Duration): u64 {
+    if let n = d.as_nanos() {
+        return n;
+    }
+    return U64_MAX;
+}
+
+fn QueryControl.now_ns(self: &Self): u64 {
+    if let n = self.base.elapsed().as_nanos() {
+        return n;
+    }
+    return U64_MAX;
+}
+
+pub(std) fn QueryControl.set_timeout_ns(self: &Self, ns: u64) {
+    self.timeout_ns.store(ns);
+}
+
+/// SQLite: the connection this control cancels (0 when it closes).
+pub(std) fn QueryControl.set_sqlite_db(self: &Self, db: usize) {
+    var g = self.target.lock();
+    g.get_mut().sqlite_db = db;
+}
+
+/// ODBC: `stmt` is inside a driver call until `end_odbc_call` (`cancel_fn` = `SQLCancel`).
+pub(std) fn QueryControl.begin_odbc_call(
+    self: &Self,
+    stmt: void*?,
+    cancel_fn: OdbcCancelFn
+) {
+    var g = self.target.lock();
+    unsafe {
+        g.get_mut().odbc_stmt = memory::transmute<usize>(stmt);
+        g.get_mut().odbc_cancel = memory::transmute<usize>(cancel_fn);
+    }
+}
+
+pub(std) fn QueryControl.end_odbc_call(self: &Self) {
+    var g = self.target.lock();
+    g.get_mut().odbc_stmt = 0;
+}
+
+/// SQLite: true (once) when the last `SQLITE_INTERRUPT` came from the deadline.
+pub(std) fn QueryControl.take_timed_out(self: &Self): bool {
+    return self.timed_out.swap(0) == 1;
+}
+
+/// Interrupts whatever statement runs on the connection right now (no-op when none).
+pub(std) fn QueryControl.cancel(self: &Self) {
+    var g = self.target.lock();
+    let t = g.get_mut();
+    unsafe {
+        if (t.sqlite_db != 0) {
+            sqlite_sys::sqlite3_interrupt(
+                memory::transmute<sqlite_sys::sqlite3*?>(t.sqlite_db)
+            );
+        }
+        if (t.odbc_stmt != 0 && t.odbc_cancel != 0) {
+            let f = memory::transmute<OdbcCancelFn>(t.odbc_cancel);
+            discard f(memory::transmute<void*?>(t.odbc_stmt));
+        }
+    }
+}
+
+/// SQLite `sqlite3_trace_v2(SQLITE_TRACE_STMT)` callback: a statement starts, arm its deadline.
+pub(std) extern C fn sqlite_trace_cb(mask: c_uint, ctx: void*?, p: void*?, x: void*?): c_int {
+    discard mask;
+    discard p;
+    discard x;
+    if (ctx == null) {
+        return 0;
+    }
+    unsafe {
+        let cp = memory::transmute<const QueryControl*>(ctx);
+        let ctl = &*cp;
+        let t = ctl.timeout_ns.load();
+        if (t == 0) {
+            ctl.deadline_ns.store(0);
+        } else {
+            let now = ctl.now_ns();
+            let end = if (now > U64_MAX - t) { U64_MAX } else { now + t };
+            ctl.deadline_ns.store(end);
+        }
+    }
+    return 0;
+}
+
+/// SQLite progress handler: non-zero (interrupt) once the armed deadline passed.
+pub(std) extern C fn sqlite_progress_cb(ctx: void*?): c_int {
+    if (ctx == null) {
+        return 0;
+    }
+    unsafe {
+        let cp = memory::transmute<const QueryControl*>(ctx);
+        let ctl = &*cp;
+        let end = ctl.deadline_ns.load();
+        if (end != 0 && ctl.now_ns() >= end) {
+            ctl.timed_out.store(1);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/// A handle that cancels the statement running on its connection from any thread:
+/// `let c = db.cancel_handle(); thread::spawn(move || c.cancel())`. The cancelled call fails
+/// with cause `cancelled`; a cancel while nothing runs does nothing. Outlives the connection
+/// safely (then a no-op).
+pub struct SqlCancel {
+    ctl: AtomicShared<QueryControl>;
+}
+
+/// SAFETY: only reaches the shared `QueryControl`, itself `Share` (atomics + mutex).
+SqlCancel impl unsafe Share;
+/// SAFETY: as above.
+SqlCancel impl unsafe Transfer;
+
+pub(std) fn SqlCancel.of(ctl: &AtomicShared<QueryControl>): SqlCancel {
+    return SqlCancel { ctl: ctl.clone() };
+}
+
+/// Cancels the statement running on the connection now (no-op when none runs).
+pub fn SqlCancel.cancel(self: &Self) {
+    self.ctl.get().cancel();
+}
+
+/// Another handle to the same connection.
+pub fn SqlCancel.clone(self: &Self): SqlCancel {
+    return SqlCancel { ctl: self.ctl.clone() };
+}
