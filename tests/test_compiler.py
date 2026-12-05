@@ -53683,6 +53683,10 @@ fn main(): i32 {
         """h1: a request head trickled byte by byte gets 408 + close after header_timeout (http-perf S4)."""
         self.run_std_os_http_program("slowloris.cx")
 
+    def test_http_tls_slowloris_header_timeout(self):
+        """h1 over TLS (thread-pool read_head path): a trickled head gets 408 + close after header_timeout."""
+        self.run_std_os_http_program("tls_slowloris.cx")
+
     def test_http_h1_shards(self):
         """h1 shards: slow handler handoff, pipelining, buffered + chunked bodies, idle timeout (http-perf S5)."""
         self.run_std_os_http_program("h1_shards.cx")

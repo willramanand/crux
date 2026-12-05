@@ -1174,7 +1174,8 @@ struct H3WorkerShared {
     ready: Condvar;
     // Wakes the event loop's poller when a response lands in an empty `done` queue (http-perf
     // S2: the loop used to find it only after its 1 ms socket wait, a 15.6 ms tick on Windows).
-    waker: poll::PollWaker;
+    // Null when no poller (the loop then waits at most 1 ms per pump instead).
+    waker: poll::PollWaker?;
 }
 
 fn h3_worker_loop(app: &AtomicShared<App>, shared: &AtomicShared<H3WorkerShared>): i32 {
@@ -1219,7 +1220,9 @@ fn h3_worker_loop(app: &AtomicShared<App>, shared: &AtomicShared<H3WorkerShared>
                 q.done.push(move done_item);
             }
             if (wake) {
-                st.waker.wake();
+                if let w = &st.waker {
+                    w.wake();
+                }
             }
         }
     }
@@ -1577,17 +1580,23 @@ pub fn serve_endpoint_with_drain(
     let limits = (*app_ref).limits();
     var draining = false;
     var drain_started = Instant.now();
-    var poller = match poll::Poller.new() {
-        ok(p) => move p,
-        err(e) => {
-            return err(quic::Error.from_io(e));
+    // No poller on this OS (or the socket refused): fall back to `pump_once` with 1 ms waits.
+    var poller_opt: poll::Poller? = null;
+    match poll::Poller.new() {
+        ok(p) => {
+            var pl = move p;
+            match pl.register((*endpoint).raw_socket(), 0, poll::READABLE) {
+                ok(_) => {
+                    poller_opt = move pl;
+                },
+                err(_) => {},
+            }
         },
-    };
-    match poller.register((*endpoint).raw_socket(), 0, poll::READABLE) {
-        ok(_) => {},
-        err(e) => {
-            return err(quic::Error.from_io(e));
-        },
+        err(_) => {},
+    }
+    var h3_waker: poll::PollWaker? = null;
+    if let pl = &poller_opt {
+        h3_waker = pl.waker();
     }
     var poll_events = ArrayList<poll::PollEvent>.new();
     // QUIC timers (ACK delay, pacing, PTO) are ~1 ms; a 15.6 ms Windows tick inflates p99.
@@ -1604,7 +1613,7 @@ pub fn serve_endpoint_with_drain(
                 }
             ),
             ready: Condvar.new(),
-            waker: poller.waker(),
+            waker: move h3_waker,
         }
     );
     var worker_count = thread::available_parallelism();
@@ -1683,12 +1692,30 @@ pub fn serve_endpoint_with_drain(
             }
         }
 
-        match (*endpoint).pump_with(&mut poller, &mut poll_events, wait_budget) {
-            ok(_) => {},
-            err(e) => {
-                pump_err = e;
-                break;
-            },
+        var pump_failed = false;
+        if let pl = &mut poller_opt {
+            match (*endpoint).pump_with(pl, &mut poll_events, wait_budget) {
+                ok(_) => {},
+                err(e) => {
+                    pump_err = e;
+                    pump_failed = true;
+                },
+            }
+        } else {
+            var short = wait_budget;
+            if (short > Duration.from_millis(1)) {
+                short = Duration.from_millis(1);
+            }
+            match (*endpoint).pump_once(short) {
+                ok(_) => {},
+                err(e) => {
+                    pump_err = e;
+                    pump_failed = true;
+                },
+            }
+        }
+        if (pump_failed) {
+            break;
         }
 
         var done_batch = ArrayList<H3DoneItem?>.new();
