@@ -1,0 +1,673 @@
+{
+  "date": "2026-12-04",
+  "host": "windows",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "cpu_count": 32,
+  "cpu_load_pct_at_start": 5.0,
+  "cpu_load_pct_at_end": 79.0,
+  "config": {
+    "repeats": 5,
+    "threads": 4,
+    "bulk_rows": 1000000,
+    "autocommit_rows": 10000,
+    "select_ops": 1000000,
+    "select_rows": 100000,
+    "scan_rows": 1000000,
+    "agg_queries": 10,
+    "pool_ops": 1000000,
+    "pragmas": [
+      "journal_mode=WAL",
+      "synchronous=NORMAL"
+    ],
+    "smoke": false
+  },
+  "workloads": [
+    "insert_bulk",
+    "insert_autocommit",
+    "select_pk",
+    "scan_raw",
+    "scan_decode",
+    "aggregate",
+    "pool_read",
+    "mem_insert_bulk",
+    "mem_select_pk"
+  ],
+  "workload_desc": {
+    "insert_bulk": "INSERT n rows (int, text, real, blob) in one tx, one prepared stmt; file DB",
+    "insert_autocommit": "INSERT n rows, one implicit tx each (WAL + synchronous=NORMAL); file DB",
+    "select_pk": "n point SELECTs by INTEGER PRIMARY KEY on a rows-row table, prepared once; file DB",
+    "scan_raw": "full scan of rows rows decoded into a Vec/ArrayList of structs via typed column getters",
+    "scan_decode": "full scan decoded via Crux reflection (Rows.next_as<T> / decode_row)",
+    "aggregate": "n runs of a GROUP BY (100 groups) COUNT/SUM/AVG/MAX query over rows rows",
+    "pool_read": "n point SELECTs split over T threads through a connection pool, rows-row file DB",
+    "mem_insert_bulk": "insert_bulk on :memory:",
+    "mem_select_pk": "select_pk on :memory:"
+  },
+  "impls": {
+    "crux": {
+      "clean_build_s": 0.8904813998378813,
+      "incr_build_s": 0.28017030004411936,
+      "toolchain": "cruxc 0.4.1-prototype",
+      "binary_bytes": 1423360,
+      "sqlite_version": "3.54.1",
+      "driver": "std::sql",
+      "compile_options": [
+        "ATOMIC_INTRINSICS=1",
+        "COMPILER=clang-23.1.1",
+        "DEFAULT_AUTOVACUUM",
+        "DEFAULT_CACHE_SIZE=-2000",
+        "DEFAULT_FILE_FORMAT=4",
+        "DEFAULT_FOREIGN_KEYS",
+        "DEFAULT_JOURNAL_SIZE_LIMIT=-1",
+        "DEFAULT_MMAP_SIZE=0",
+        "DEFAULT_PAGE_SIZE=4096",
+        "DEFAULT_PCACHE_INITSZ=20",
+        "DEFAULT_RECURSIVE_TRIGGERS",
+        "DEFAULT_SECTOR_SIZE=4096",
+        "DEFAULT_SYNCHRONOUS=2",
+        "DEFAULT_WAL_AUTOCHECKPOINT=1000",
+        "DEFAULT_WAL_SYNCHRONOUS=2",
+        "DEFAULT_WORKER_THREADS=0",
+        "DIRECT_OVERFLOW_READ",
+        "DQS=0",
+        "ENABLE_COLUMN_METADATA",
+        "MALLOC_SOFT_LIMIT=1024",
+        "MAX_ATTACHED=10",
+        "MAX_COLUMN=2000",
+        "MAX_COMPOUND_SELECT=500",
+        "MAX_DEFAULT_PAGE_SIZE=8192",
+        "MAX_EXPR_DEPTH=1000",
+        "MAX_FUNCTION_ARG=1000",
+        "MAX_LENGTH=1000000000",
+        "MAX_LIKE_PATTERN_LENGTH=50000",
+        "MAX_MMAP_SIZE=0x7fff0000",
+        "MAX_PAGE_COUNT=0xfffffffe",
+        "MAX_PAGE_SIZE=65536",
+        "MAX_SCHEMA=10000000",
+        "MAX_SQL_LENGTH=1000000000",
+        "MAX_TRIGGER_DEPTH=1000",
+        "MAX_VARIABLE_NUMBER=32766",
+        "MAX_VDBE_OP=250000000",
+        "MAX_WORKER_THREADS=8",
+        "MUTEX_W32",
+        "OMIT_DEPRECATED",
+        "OMIT_LOAD_EXTENSION",
+        "OMIT_SEH",
+        "SYSTEM_MALLOC",
+        "TEMP_STORE=1",
+        "THREADSAFE=1"
+      ],
+      "label": "Crux std::sql"
+    },
+    "rust": {
+      "clean_build_s": 13.884850000031292,
+      "incr_build_s": 1.3313722999300808,
+      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+      "binary_bytes": 1928192,
+      "sqlite_version": "3.54.1",
+      "driver": "rusqlite",
+      "compile_options": [
+        "ATOMIC_INTRINSICS=0",
+        "COMPILER=msvc-1951",
+        "DEFAULT_AUTOVACUUM",
+        "DEFAULT_CACHE_SIZE=-2000",
+        "DEFAULT_FILE_FORMAT=4",
+        "DEFAULT_FOREIGN_KEYS",
+        "DEFAULT_JOURNAL_SIZE_LIMIT=-1",
+        "DEFAULT_MMAP_SIZE=0",
+        "DEFAULT_PAGE_SIZE=4096",
+        "DEFAULT_PCACHE_INITSZ=20",
+        "DEFAULT_RECURSIVE_TRIGGERS",
+        "DEFAULT_SECTOR_SIZE=4096",
+        "DEFAULT_SYNCHRONOUS=2",
+        "DEFAULT_WAL_AUTOCHECKPOINT=1000",
+        "DEFAULT_WAL_SYNCHRONOUS=2",
+        "DEFAULT_WORKER_THREADS=0",
+        "DIRECT_OVERFLOW_READ",
+        "ENABLE_API_ARMOR",
+        "ENABLE_COLUMN_METADATA",
+        "ENABLE_DBSTAT_VTAB",
+        "ENABLE_FTS3",
+        "ENABLE_FTS3_PARENTHESIS",
+        "ENABLE_FTS5",
+        "ENABLE_LOAD_EXTENSION",
+        "ENABLE_RTREE",
+        "ENABLE_STAT4",
+        "HAVE_ISNAN",
+        "MALLOC_SOFT_LIMIT=1024",
+        "MAX_ATTACHED=10",
+        "MAX_COLUMN=2000",
+        "MAX_COMPOUND_SELECT=500",
+        "MAX_DEFAULT_PAGE_SIZE=8192",
+        "MAX_EXPR_DEPTH=1000",
+        "MAX_FUNCTION_ARG=1000",
+        "MAX_LENGTH=1000000000",
+        "MAX_LIKE_PATTERN_LENGTH=50000",
+        "MAX_MMAP_SIZE=0x7fff0000",
+        "MAX_PAGE_COUNT=0xfffffffe",
+        "MAX_PAGE_SIZE=65536",
+        "MAX_SCHEMA=10000000",
+        "MAX_SQL_LENGTH=1000000000",
+        "MAX_TRIGGER_DEPTH=1000",
+        "MAX_VARIABLE_NUMBER=32766",
+        "MAX_VDBE_OP=250000000",
+        "MAX_WORKER_THREADS=8",
+        "MUTEX_W32",
+        "SOUNDEX",
+        "SYSTEM_MALLOC",
+        "TEMP_STORE=1",
+        "THREADSAFE=1",
+        "USE_URI"
+      ],
+      "label": "Rust rusqlite (bundled)"
+    },
+    "go": {
+      "clean_build_s": 10.616909499978647,
+      "incr_build_s": 0.33123239991255105,
+      "toolchain": "go version go1.26.5 windows/amd64",
+      "binary_bytes": 10066944,
+      "sqlite_version": "3.54.1",
+      "driver": "modernc.org/sqlite",
+      "compile_options": [
+        "ATOMIC_INTRINSICS=1",
+        "COMPILER=gcc-12-win32",
+        "DEFAULT_AUTOVACUUM",
+        "DEFAULT_CACHE_SIZE=-2000",
+        "DEFAULT_FILE_FORMAT=4",
+        "DEFAULT_JOURNAL_SIZE_LIMIT=-1",
+        "DEFAULT_MEMSTATUS=0",
+        "DEFAULT_MMAP_SIZE=0",
+        "DEFAULT_PAGE_SIZE=4096",
+        "DEFAULT_PCACHE_INITSZ=20",
+        "DEFAULT_RECURSIVE_TRIGGERS",
+        "DEFAULT_SECTOR_SIZE=4096",
+        "DEFAULT_SYNCHRONOUS=2",
+        "DEFAULT_WAL_AUTOCHECKPOINT=1000",
+        "DEFAULT_WAL_SYNCHRONOUS=2",
+        "DEFAULT_WORKER_THREADS=0",
+        "DIRECT_OVERFLOW_READ",
+        "DISABLE_INTRINSIC",
+        "ENABLE_COLUMN_METADATA",
+        "ENABLE_DBPAGE_VTAB",
+        "ENABLE_DBSTAT_VTAB",
+        "ENABLE_FTS5",
+        "ENABLE_GEOPOLY",
+        "ENABLE_MATH_FUNCTIONS",
+        "ENABLE_MEMORY_MANAGEMENT",
+        "ENABLE_OFFSET_SQL_FUNC",
+        "ENABLE_PREUPDATE_HOOK",
+        "ENABLE_RBU",
+        "ENABLE_RTREE",
+        "ENABLE_SESSION",
+        "ENABLE_SNAPSHOT",
+        "ENABLE_STAT4",
+        "ENABLE_UNLOCK_NOTIFY",
+        "LIKE_DOESNT_MATCH_BLOBS",
+        "MALLOC_SOFT_LIMIT=1024",
+        "MAX_ATTACHED=10",
+        "MAX_COLUMN=2000",
+        "MAX_COMPOUND_SELECT=500",
+        "MAX_DEFAULT_PAGE_SIZE=8192",
+        "MAX_EXPR_DEPTH=1000",
+        "MAX_FUNCTION_ARG=1000",
+        "MAX_LENGTH=1000000000",
+        "MAX_LIKE_PATTERN_LENGTH=50000",
+        "MAX_MMAP_SIZE=0x7fff0000",
+        "MAX_PAGE_COUNT=0xfffffffe",
+        "MAX_PAGE_SIZE=65536",
+        "MAX_SCHEMA=10000000",
+        "MAX_SQL_LENGTH=1000000000",
+        "MAX_TRIGGER_DEPTH=1000",
+        "MAX_VARIABLE_NUMBER=32766",
+        "MAX_VDBE_OP=250000000",
+        "MAX_WORKER_THREADS=8",
+        "MUTEX_NOOP",
+        "SOUNDEX",
+        "SYSTEM_MALLOC",
+        "TEMP_STORE=1",
+        "THREADSAFE=1"
+      ],
+      "label": "Go database/sql + modernc.org/sqlite (pure Go)"
+    }
+  },
+  "results": {
+    "crux": {
+      "insert_bulk": {
+        "runs": 5,
+        "ops": 1000000,
+        "ns_per_op_median": 827.9755,
+        "ns_per_op_min": 769.0208,
+        "ns_per_op_max": 1432.076,
+        "spread_pct": 80.08149999607477,
+        "ops_per_s_median": 1207765.205612968,
+        "samples_ns": [
+          827975500,
+          1432076000,
+          808071400,
+          769020800,
+          836976900
+        ],
+        "check": "1000000"
+      },
+      "insert_autocommit": {
+        "runs": 5,
+        "ops": 10000,
+        "ns_per_op_median": 13485.88,
+        "ns_per_op_min": 13087.47,
+        "ns_per_op_max": 23530.32,
+        "spread_pct": 77.43543617472497,
+        "ops_per_s_median": 74151.63118758287,
+        "samples_ns": [
+          227350700,
+          235303200,
+          134858800,
+          134819900,
+          130874700
+        ],
+        "check": "10000"
+      },
+      "select_pk": {
+        "runs": 5,
+        "ops": 1000000,
+        "ns_per_op_median": 6498.3228,
+        "ns_per_op_min": 6405.9214,
+        "ns_per_op_max": 16930.8195,
+        "spread_pct": 161.96330074584787,
+        "ops_per_s_median": 153885.86113327582,
+        "samples_ns": [
+          6405921400,
+          16930819500,
+          6417039600,
+          6498322800,
+          6700156300
+        ],
+        "check": "375059500000"
+      },
+      "scan_raw": {
+        "runs": 5,
+        "ops": 1000000,
+        "ns_per_op_median": 1323.419,
+        "ns_per_op_min": 1275.9502,
+        "ns_per_op_max": 6184.368,
+        "spread_pct": 370.8891741768858,
+        "ops_per_s_median": 755618.5909375639,
+        "samples_ns": [
+          6184368000,
+          1318620500,
+          1275950200,
+          1323419000,
+          3890791100
+        ],
+        "check": "4250060000000"
+      },
+      "scan_decode": {
+        "runs": 5,
+        "ops": 1000000,
+        "ns_per_op_median": 1416.182,
+        "ns_per_op_min": 1266.2593,
+        "ns_per_op_max": 4288.4418,
+        "spread_pct": 213.40353852824,
+        "ops_per_s_median": 706123.9303987764,
+        "samples_ns": [
+          1298165900,
+          3652346800,
+          1266259300,
+          1416182000,
+          4288441800
+        ],
+        "check": "4250060000000"
+      },
+      "aggregate": {
+        "runs": 5,
+        "ops": 10,
+        "ns_per_op_median": 562873540.0,
+        "ns_per_op_min": 407414720.0,
+        "ns_per_op_max": 677531090.0,
+        "spread_pct": 47.9888200109744,
+        "ops_per_s_median": 1.7765979903763107,
+        "samples_ns": [
+          6775310900,
+          5756065400,
+          4938877800,
+          4074147200,
+          5628735400
+        ],
+        "check": "35000295073500"
+      },
+      "pool_read": {
+        "runs": 5,
+        "ops": 1000000,
+        "ns_per_op_median": 3654.627,
+        "ns_per_op_min": 2460.5567,
+        "ns_per_op_max": 6693.8696,
+        "spread_pct": 115.83433548758875,
+        "ops_per_s_median": 273625.7352665539,
+        "samples_ns": [
+          3654627000,
+          6693869600,
+          2460556700,
+          4901628400,
+          3504295600
+        ],
+        "check": "375055750000"
+      },
+      "mem_insert_bulk": {
+        "runs": 5,
+        "ops": 1000000,
+        "ns_per_op_median": 1589.6092,
+        "ns_per_op_min": 968.8177,
+        "ns_per_op_max": 2477.3627,
+        "spread_pct": 94.90036922282533,
+        "ops_per_s_median": 629085.4381064225,
+        "samples_ns": [
+          968817700,
+          1589609200,
+          2477362700,
+          1599459300,
+          1013397200
+        ],
+        "check": "1000000"
+      },
+      "mem_select_pk": {
+        "runs": 5,
+        "ops": 1000000,
+        "ns_per_op_median": 2169.0304,
+        "ns_per_op_min": 2026.527,
+        "ns_per_op_max": 2371.9094,
+        "spread_pct": 15.923354509000886,
+        "ops_per_s_median": 461035.49309405714,
+        "samples_ns": [
+          2371909400,
+          2098066800,
+          2169030400,
+          2026527000,
+          2262140600
+        ],
+        "check": "375059500000"
+      }
+    },
+    "rust": {
+      "insert_bulk": {
+        "runs": 5,
+        "ops": 1000000,
+        "ns_per_op_median": 789.2659,
+        "ns_per_op_min": 726.5331,
+        "ns_per_op_max": 1260.1549,
+        "spread_pct": 67.60988913875539,
+        "ops_per_s_median": 1267000.132654914,
+        "samples_ns": [
+          890827800,
+          1260154900,
+          755027500,
+          789265900,
+          726533100
+        ],
+        "check": "1000000"
+      },
+      "insert_autocommit": {
+        "runs": 5,
+        "ops": 10000,
+        "ns_per_op_median": 13651.66,
+        "ns_per_op_min": 13056.89,
+        "ns_per_op_max": 51169.52,
+        "spread_pct": 279.17945509923334,
+        "ops_per_s_median": 73251.16505978028,
+        "samples_ns": [
+          149101900,
+          511695200,
+          136516600,
+          130568900,
+          133744000
+        ],
+        "check": "10000"
+      },
+      "select_pk": {
+        "runs": 5,
+        "ops": 1000000,
+        "ns_per_op_median": 5572.1822,
+        "ns_per_op_min": 5331.5056,
+        "ns_per_op_max": 9946.2961,
+        "spread_pct": 82.81837051200513,
+        "ops_per_s_median": 179462.90413834638,
+        "samples_ns": [
+          5572182200,
+          9687422400,
+          5545685500,
+          5331505600,
+          9946296100
+        ],
+        "check": "375059500000"
+      },
+      "scan_raw": {
+        "runs": 5,
+        "ops": 1000000,
+        "ns_per_op_median": 384.6645,
+        "ns_per_op_min": 332.1839,
+        "ns_per_op_max": 1341.9755,
+        "spread_pct": 262.5122931801609,
+        "ops_per_s_median": 2599668.0223935405,
+        "samples_ns": [
+          420792600,
+          1341975500,
+          332183900,
+          345227700,
+          384664500
+        ],
+        "check": "4250060000000"
+      },
+      "scan_decode": {
+        "skip": "no reflection row-decode in rusqlite (scan_raw is its typed-getter path)"
+      },
+      "aggregate": {
+        "runs": 5,
+        "ops": 10,
+        "ns_per_op_median": 430603310.0,
+        "ns_per_op_min": 412712530.0,
+        "ns_per_op_max": 609494310.0,
+        "spread_pct": 45.699086706973986,
+        "ops_per_s_median": 2.3223230680693097,
+        "samples_ns": [
+          6094943100,
+          4306033100,
+          4127125300,
+          4178461100,
+          4781435800
+        ],
+        "check": "35000295073500"
+      },
+      "pool_read": {
+        "runs": 5,
+        "ops": 1000000,
+        "ns_per_op_median": 2570.2556,
+        "ns_per_op_min": 1864.1684,
+        "ns_per_op_max": 3025.5148,
+        "spread_pct": 45.18408208117511,
+        "ops_per_s_median": 389066.36367215775,
+        "samples_ns": [
+          3025514800,
+          1864168400,
+          2618096500,
+          2454470800,
+          2570255600
+        ],
+        "check": "375055750000"
+      },
+      "mem_insert_bulk": {
+        "runs": 5,
+        "ops": 1000000,
+        "ns_per_op_median": 580.318,
+        "ns_per_op_min": 394.9614,
+        "ns_per_op_max": 655.6554,
+        "spread_pct": 44.9226113958209,
+        "ops_per_s_median": 1723193.1458269432,
+        "samples_ns": [
+          580318000,
+          650441800,
+          655655400,
+          426970800,
+          394961400
+        ],
+        "check": "1000000"
+      },
+      "mem_select_pk": {
+        "runs": 5,
+        "ops": 1000000,
+        "ns_per_op_median": 674.5497,
+        "ns_per_op_min": 569.6244,
+        "ns_per_op_max": 905.7669,
+        "spread_pct": 49.83213245814206,
+        "ops_per_s_median": 1482470.4539932343,
+        "samples_ns": [
+          905766900,
+          674549700,
+          671663900,
+          569624400,
+          709176900
+        ],
+        "check": "375059500000"
+      }
+    },
+    "go": {
+      "insert_bulk": {
+        "runs": 5,
+        "ops": 1000000,
+        "ns_per_op_median": 1569.4976,
+        "ns_per_op_min": 1434.6036,
+        "ns_per_op_max": 2629.517,
+        "spread_pct": 76.13349647683437,
+        "ops_per_s_median": 637146.5620590947,
+        "samples_ns": [
+          1615753600,
+          2629517000,
+          1434603600,
+          1480375900,
+          1569497600
+        ],
+        "check": "1000000"
+      },
+      "insert_autocommit": {
+        "runs": 5,
+        "ops": 10000,
+        "ns_per_op_median": 17430.78,
+        "ns_per_op_min": 16314.27,
+        "ns_per_op_max": 53392.22,
+        "spread_pct": 212.71538049358662,
+        "ops_per_s_median": 57369.77920666775,
+        "samples_ns": [
+          163770800,
+          533922200,
+          174439800,
+          174307800,
+          163142700
+        ],
+        "check": "10000"
+      },
+      "select_pk": {
+        "runs": 5,
+        "ops": 1000000,
+        "ns_per_op_median": 10625.3165,
+        "ns_per_op_min": 8273.6088,
+        "ns_per_op_max": 14819.9657,
+        "spread_pct": 61.61093554248478,
+        "ops_per_s_median": 94114.84354371937,
+        "samples_ns": [
+          10625316500,
+          14819965700,
+          9259766700,
+          8273608800,
+          14647041800
+        ],
+        "check": "375059500000"
+      },
+      "scan_raw": {
+        "runs": 5,
+        "ops": 1000000,
+        "ns_per_op_median": 580.0935,
+        "ns_per_op_min": 557.182,
+        "ns_per_op_max": 2365.9369,
+        "spread_pct": 311.80402814373895,
+        "ops_per_s_median": 1723860.032908488,
+        "samples_ns": [
+          557182000,
+          835431100,
+          580093500,
+          573020100,
+          2365936900
+        ],
+        "check": "4250060000000"
+      },
+      "scan_decode": {
+        "skip": "no reflection row-decode in database/sql (scan_raw is its Scan path)"
+      },
+      "aggregate": {
+        "runs": 5,
+        "ops": 10,
+        "ns_per_op_median": 739657560.0,
+        "ns_per_op_min": 575100060.0,
+        "ns_per_op_max": 1277039010.0,
+        "spread_pct": 94.90053072667844,
+        "ops_per_s_median": 1.3519769878374528,
+        "samples_ns": [
+          11280744500,
+          12770390100,
+          6702615600,
+          7396575600,
+          5751000600
+        ],
+        "check": "35000295073500"
+      },
+      "pool_read": {
+        "runs": 5,
+        "ops": 1000000,
+        "ns_per_op_median": 6447.0971,
+        "ns_per_op_min": 3145.2416,
+        "ns_per_op_max": 9797.9484,
+        "spread_pct": 103.18918261677801,
+        "ops_per_s_median": 155108.56816473263,
+        "samples_ns": [
+          6447097100,
+          4328096600,
+          3145241600,
+          9569101700,
+          9797948400
+        ],
+        "check": "375055750000"
+      },
+      "mem_insert_bulk": {
+        "runs": 5,
+        "ops": 1000000,
+        "ns_per_op_median": 1374.2216,
+        "ns_per_op_min": 1087.3423,
+        "ns_per_op_max": 3715.3217,
+        "spread_pct": 191.23403387051985,
+        "ops_per_s_median": 727684.6761832298,
+        "samples_ns": [
+          1812875500,
+          1374221600,
+          3715321700,
+          1087342300,
+          1175290600
+        ],
+        "check": "1000000"
+      },
+      "mem_select_pk": {
+        "runs": 5,
+        "ops": 1000000,
+        "ns_per_op_median": 2763.8199,
+        "ns_per_op_min": 2162.7824,
+        "ns_per_op_max": 4464.1411,
+        "spread_pct": 83.2673178161862,
+        "ops_per_s_median": 361818.076496229,
+        "samples_ns": [
+          4464141100,
+          2162782400,
+          3868310300,
+          2222533800,
+          2763819900
+        ],
+        "check": "375059500000"
+      }
+    }
+  },
+  "check_mismatches": []
+}
