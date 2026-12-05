@@ -1411,11 +1411,71 @@ fn read_var_data(api: &OdbcApi, stmt: void*?, col: c_ushort, ctype: c_short): Ar
     return ok(move out);
 }
 
-/// Reads a whole text column as UTF-16 (`SQL_C_WCHAR`) in 4 KiB-unit chunks; `null` for SQL NULL.
-fn read_wide_text(api: &OdbcApi, stmt: void*?, col: c_ushort): String? fails SqlError {
+/// Reads a whole text column as UTF-16 (`SQL_C_WCHAR`); `null` for SQL NULL. A `long_col`
+/// (unbounded or > one chunk) first asks for the length (`BufferLength` 0) and reads a known
+/// length up to `MAX_RESERVE_HINT` bytes in one call: MySQL Connector/ODBC duplicates a non-BMP
+/// character whose surrogate pair straddles two `SQLGetData` chunks, so no chunk boundary must
+/// fall inside the value. Longer, unknown-length or bounded values stream in 4 KiB-unit chunks.
+fn read_wide_text(api: &OdbcApi, stmt: void*?, col: c_ushort, long_col: bool): String? fails SqlError {
     var out = ArrayList<u16>.new();
     var chunk: u16[4096] = [0; 4096];
     unsafe {
+        if (long_col) {
+            var total: isize = 0;
+            let prc = (api.get_data)(
+                stmt,
+                col,
+                SQL_C_WCHAR,
+                memory::transmute<void*?>(&raw mut chunk[0]),
+                0,
+                &raw mut total,
+            );
+            // A driver that rejects the 0-length probe falls back to plain chunked reads.
+            if (prc == SQL_NO_DATA) {
+                return ok(try decode_wide(out.as_slice()));
+            }
+            if (odbc_ok(prc)) {
+                if (total == SQL_NULL_DATA) {
+                    return ok(null);
+                }
+                if (prc == SQL_SUCCESS || total == 0) {
+                    return ok(try decode_wide(out.as_slice()));
+                }
+                // The length is server-claimed: only a bounded one sizes the buffer.
+                if (total > 0 && (total as usize) <= MAX_RESERVE_HINT) { // ffi: range checked for C ABI / wire boundary
+                    let units = (total as usize) / 2; // ffi: range checked for C ABI / wire boundary
+                    out.resize_zeroed(units + 1);
+                    var ind: isize = 0;
+                    let rc = (api.get_data)(
+                        stmt,
+                        col,
+                        SQL_C_WCHAR,
+                        memory::transmute<void*?>(out.as_mut_slice().as_mut_ptr()),
+                        ((units + 1) * 2) as isize, // ffi: range checked for C ABI / wire boundary
+                        &raw mut ind,
+                    );
+                    if (rc == SQL_NO_DATA) {
+                        out.truncate(0);
+                        return ok(try decode_wide(out.as_slice()));
+                    }
+                    if (!odbc_ok(rc)) {
+                        return err(diag_error(api, SQL_HANDLE_STMT, stmt));
+                    }
+                    if (ind == SQL_NULL_DATA) {
+                        return ok(null);
+                    }
+                    var got = units;
+                    if (ind >= 0 && (ind as usize) / 2 < got) { // ffi: range checked for C ABI / wire boundary
+                        got = (ind as usize) / 2; // ffi: range checked for C ABI / wire boundary
+                    }
+                    out.truncate(got);
+                    if (rc == SQL_SUCCESS) {
+                        return ok(try decode_wide(out.as_slice()));
+                    }
+                    // Longer than claimed: the rest streams in below.
+                }
+            }
+        }
         while (true) {
             var ind: isize = 0;
             let rc = (api.get_data)(
@@ -1529,7 +1589,14 @@ fn describe_result_cols(
             0
         };
         col_names.push(decode_wide_lossy((&name_buf)[0..nlen]));
-        col_types.push(sql_type);
+        // Text that may not fit one 4095-unit chunk (unbounded: size 0) is marked long, which is
+        // all `fetch_row_into` needs from a text column's type.
+        let texty = sql_type != SQL_BIT && !is_integer_sql_type(sql_type) && !is_float_sql_type(
+            sql_type
+        ) && !is_binary_sql_type(sql_type);
+        col_types.push(
+            if (texty && (col_size == 0 || col_size > 4095)) { SQL_WLONGVARCHAR } else { sql_type }
+        );
         c += 1;
     }
     return ok();
@@ -1648,7 +1715,7 @@ fn fetch_row_into(
         } else {
             discard SQL_DECIMAL;
             discard SQL_NUMERIC;
-            if let s = try read_wide_text(api, handle, col_idx) {
+            if let s = try read_wide_text(api, handle, col_idx, stype == SQL_WLONGVARCHAR) {
                 row.push_value(SqlValue.text_val { v: move s });
             } else {
                 row.push_value(SqlValue.null_val);
