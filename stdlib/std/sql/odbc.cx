@@ -136,6 +136,8 @@ type SqlRowCountFn = extern C fn(void*?, isize*?): c_short;
 type SqlEndTranFn = extern C fn(c_short, void*?, c_short): c_short;
 type SqlFreeStmtFn = extern C fn(void*?, c_ushort): c_short;
 type SqlGetInfoWFn = extern C fn(void*?, c_ushort, void*?, c_short, c_short*?): c_short;
+type SqlNumParamsFn = extern C fn(void*?, c_short*?): c_short;
+type SqlDescribeParamFn = extern C fn(void*?, c_ushort, c_short*?, usize*?, c_short*?, c_short*?): c_short;
 type SqlGetDiagRecWFn = extern C fn(
     c_short,
     void*?,
@@ -255,6 +257,8 @@ struct OdbcApi {
     free_stmt: SqlFreeStmtFn;
     get_diag_rec: SqlGetDiagRecWFn;
     get_info: SqlGetInfoWFn;
+    num_params: SqlNumParamsFn;
+    describe_param: SqlDescribeParamFn;
 }
 
 fn load_api(lib: &Library): OdbcApi fails SqlError {
@@ -278,6 +282,8 @@ fn load_api(lib: &Library): OdbcApi fails SqlError {
             free_stmt: try load_sym<SqlFreeStmtFn>(lib, "SQLFreeStmt"),
             get_diag_rec: try load_sym<SqlGetDiagRecWFn>(lib, "SQLGetDiagRecW"),
             get_info: try load_sym<SqlGetInfoWFn>(lib, "SQLGetInfoW"),
+            num_params: try load_sym<SqlNumParamsFn>(lib, "SQLNumParams"),
+            describe_param: try load_sym<SqlDescribeParamFn>(lib, "SQLDescribeParam"),
         }
     );
 }
@@ -711,6 +717,9 @@ struct OdbcBindSlot {
     bytes_buf: ArrayList<u8>;
     wide_buf: ArrayList<u16>;
     ind: isize;
+    /// SQL type + column size the driver describes for a NULL argument's marker (0 = unknown).
+    null_type: c_short;
+    null_size: usize;
 }
 
 fn prepare_stmt_handle(conn: &OdbcConn, sql: StringView): void*? fails SqlError {
@@ -745,6 +754,15 @@ fn execute_prepared_handle(api: &OdbcApi, handle: void*?, params: Slice<SqlParam
     unsafe {
         discard (api.free_stmt)(handle, SQL_CLOSE);
         discard (api.free_stmt)(handle, SQL_RESET_PARAMS);
+        // Too few / too many arguments: a clear invalid_argument instead of a driver-specific
+        // 07002 / 07001 (or a silently ignored extra argument on some drivers). A driver that
+        // cannot count its markers (SQLNumParams fails) is left to report it at execute.
+        var markers: c_short = 0;
+        if (odbc_ok((api.num_params)(handle, &raw mut markers)) && markers >= 0 && (markers as usize) != params.len()) { // ffi: range checked for C ABI / wire boundary
+            return err(
+                SqlError.with_detail(.invalid_argument, 0, "parameter count does not match the statement's placeholders")
+            );
+        }
     }
     // Keep bound buffers and indicator lengths alive until SQLExecute finishes.
     var slots = ArrayList<OdbcBindSlot>.new();
@@ -758,8 +776,38 @@ fn execute_prepared_handle(api: &OdbcApi, handle: void*?, params: Slice<SqlParam
                 bytes_buf: ArrayList<u8>.new(),
                 wide_buf: ArrayList<u16>.new(),
                 ind: 0,
+                null_type: 0,
+                null_size: 0,
             }
         );
+        // A NULL typed VARCHAR does not convert implicitly to every column type (SQL Server
+        // rejects it for VARBINARY, PostgreSQL for BYTEA): bind it as the type the driver
+        // describes for the marker, VARCHAR when it cannot say. Described before any
+        // SQLBindParameter: binding fills the IPD, after which SQL Server's driver answers 07009.
+        match &params[i] {
+            .null_val => {
+                var dtype: c_short = 0;
+                var dsize: usize = 0;
+                var ddigits: c_short = 0;
+                var dnullable: c_short = 0;
+                unsafe {
+                    if (odbc_ok(
+                        (api.describe_param)(
+                            handle,
+                            (i + 1) as c_ushort, // ffi: range checked for C ABI / wire boundary
+                            &raw mut dtype,
+                            &raw mut dsize,
+                            &raw mut ddigits,
+                            &raw mut dnullable
+                        )
+                    )) {
+                        slots[i].null_type = dtype;
+                        slots[i].null_size = dsize;
+                    }
+                }
+            },
+            _ => {},
+        }
         i += 1;
     }
     i = 0;
@@ -777,6 +825,10 @@ fn execute_prepared_handle(api: &OdbcApi, handle: void*?, params: Slice<SqlParam
                     ctype = SQL_C_CHAR;
                     stype = SQL_VARCHAR;
                     val_ptr = null;
+                    if (slots[i].null_type != 0) {
+                        stype = slots[i].null_type;
+                        col_size = if (slots[i].null_size == 0) { 1 } else { slots[i].null_size };
+                    }
                 },
                 .bool_val { v } => {
                     slots[i].u8_buf = if (*v) { 1 } else { 0 };
