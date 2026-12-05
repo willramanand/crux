@@ -52861,6 +52861,20 @@ fn main(): i32 {
             self.assertIn("ngtcp2", ntext)
             self.assertIn("aws-lc", ntext)
 
+    def run_std_os_http_program(self, rel, timeout=60):
+        """Builds tests/std_os/http/<rel> (debug) and asserts it exits 0; the exit code is a bitmask
+        of failed cases (see the program's comments)."""
+        fixture = self.fixture((ROOT / "tests/std_os/http" / rel).read_text(encoding="utf-8"))
+        exe = RUN / (Path(rel).stem + (".exe" if os.name == "nt" else ""))
+        r = self.invoke("build", fixture, "--debug=full", "-o", exe, "--format", "json", timeout=90)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=timeout, check=False)
+        self.assertEqual(run.returncode, 0, (rel, run.returncode, run.stdout, run.stderr))
+
+    def test_http3_frame_limits(self):
+        """RFC 9114 frame limits checked from frame headers before buffering (design review B1)."""
+        self.run_std_os_http_program("h3_limits.cx")
+
     def test_string_hash_eq_borrowed_map_and_struct_destructure(self):
         source_text = """\
 module main;
