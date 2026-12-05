@@ -482,11 +482,122 @@ pub fn percent_decode(raw: Slice<u8>, plus_as_space: bool): String fails HttpErr
     }
 }
 
+// Decodes one raw path segment except `%2F` (`/`) and `%25` (`%`), which stay escaped (as
+// `%2F` / `%25`) so the decoded path still splits into exactly the raw segments.
+fn decode_path_segment(raw: Slice<u8>, out: &mut ArrayList<u8>) fails HttpError {
+    var i: usize = 0;
+    while (i < raw.len()) {
+        let b = raw[i];
+        if (b == 0) {
+            return err(HttpError.with_detail(.invalid_uri, "NUL byte in URI component"));
+        }
+        if (b != 37) {
+            out.push(b);
+            i += 1;
+            continue;
+        }
+        if (i + 2 >= raw.len()) {
+            return err(HttpError.with_detail(.invalid_uri, "truncated percent escape"));
+        }
+        var decoded: u8 = 0;
+        if let h = hex_val(raw[i + 1]) {
+            if let l = hex_val(raw[i + 2]) {
+                decoded = (h << 4) | l;
+            } else {
+                return err(HttpError.with_detail(.invalid_uri, "invalid hex escape in URI"));
+            }
+        } else {
+            return err(HttpError.with_detail(.invalid_uri, "invalid hex escape in URI"));
+        }
+        if (decoded == 0) {
+            return err(HttpError.with_detail(.invalid_uri, "encoded NUL byte in URI"));
+        }
+        if (decoded == 47) {
+            out.extend_from_slice("%2F".bytes());
+        } else if (decoded == 37) {
+            out.extend_from_slice("%25".bytes());
+        } else {
+            out.push(decoded);
+        }
+        i += 3;
+    }
+    return ok();
+}
+
+fn seg_is(seg: Slice<u8>, lit: StringView): bool {
+    let l = lit.bytes();
+    if (seg.len() != l.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < seg.len()) {
+        if (seg[i] != l[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Normalizes a raw origin-form path (design review M6): splits on raw `/` only, decodes each
+/// segment (keeping `%2F` / `%25` escaped), drops empty and `.` segments and resolves `..`
+/// (RFC 3986 §5.2.4, never above the root; `%2E` counts as `.`). A trailing `/` is kept. The
+/// router and any prefix check on the result therefore see the same segments.
+///
+/// @fails Returns `HttpError` on an invalid or NUL escape, or non-UTF-8 bytes.
+pub fn normalize_path(raw: Slice<u8>): String fails HttpError {
+    var segs = ArrayList<ArrayList<u8>>.new();
+    var trailing = false;
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i <= raw.len()) {
+        if (i == raw.len() || raw[i] == 47) {
+            var seg = ArrayList<u8>.new();
+            try decode_path_segment(raw[start..i], &mut seg);
+            let is_last = i == raw.len();
+            if (seg_is(seg.as_slice(), "..")) {
+                if (!segs.is_empty()) {
+                    discard segs.pop();
+                }
+                trailing = is_last;
+            } else if (seg.is_empty() || seg_is(seg.as_slice(), ".")) {
+                trailing = is_last;
+            } else {
+                segs.push(move seg);
+                trailing = false;
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    var out = ArrayList<u8>.new();
+    out.reserve(raw.len() + 1);
+    var k: usize = 0;
+    while (k < segs.len()) {
+        out.push(47);
+        out.extend_from_slice(segs[k].as_slice());
+        k += 1;
+    }
+    if (out.is_empty() || trailing) {
+        out.push(47);
+    }
+    match String.from_utf8(move out) {
+        ok(s) => {
+            return ok(move s);
+        },
+        err(_) => { // fallback: error translated to domain error type
+            return err(HttpError.with_detail(.invalid_uri, "non-UTF-8 bytes in URI"));
+        },
+    }
+}
+
 /// Parsed request target containing normalized path and decoded query parameters.
 pub struct Uri {
     /// Original raw request target string.
     pub raw: String;
-    /// Decoded request path (leading `/` or `*`).
+    /// Normalized request path (`*`, or leading `/`): percent-decoded except `%2F` and `%25`,
+    /// which stay escaped so `/` in the path is always a real segment separator; empty and dot
+    /// segments removed (see `normalize_path`).
     pub path: String;
     /// Raw query string excluding `?`, if present.
     pub raw_query: String?;
@@ -563,7 +674,11 @@ pub fn Uri.parse(target: StringView): Self fails HttpError {
                 HttpError.with_detail(.invalid_uri, "request path must start with '/'")
             );
         }
-        decoded_path = try percent_decode(path_slice, false);
+        if (path_slice.len() == 1 && path_slice[0] == 42) {
+            decoded_path = String.from("*");
+        } else {
+            decoded_path = try normalize_path(path_slice);
+        }
     }
     var raw_q: String? = null;
     var q_params = ArrayList<QueryParam>.new();

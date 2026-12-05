@@ -1,0 +1,98 @@
+// Request-path normalization and routing (design review M6): `%2F` stays inside its segment,
+// dot segments are resolved (also when percent-encoded), empty segments collapse, and the
+// normalized `Uri.path` splits into exactly the segments the router matched. Exit = bitmask.
+module test_path_routing;
+
+import std::http;
+import std::string::String;
+import std::string::StringView;
+
+fn sv_eq(a: StringView, b: StringView): bool {
+    let x = a.bytes();
+    let y = b.bytes();
+    if (x.len() != y.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < x.len()) {
+        if (x[i] != y[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn body_of(app: &http::App, target: StringView): String {
+    let req = match http::Request.new(.get, target) {
+        ok(r) => move r,
+        err(_) => { return String.from("<bad-request>"); },
+    };
+    let resp = (*app).dispatch(move req);
+    if (resp.status.code != 200) {
+        return String.from("<404>");
+    }
+    return String.from_utf8_lossy(resp.body_bytes());
+}
+
+fn path_of(target: StringView): String {
+    return match http::Uri.parse(target) {
+        ok(u) => String.from(u.path.view()),
+        err(_) => String.from("<err>"),
+    };
+}
+
+fn main(): i32 {
+    var app = http::App.new();
+    app.get("/files/{name}", fn (ctx: &mut http::RequestContext): http::Response {
+        var v = String.from("?");
+        if let n = ctx.req.path_param("name") {
+            v = String.from(n);
+        }
+        var out = String.from("one:");
+        out.push_str(v.view());
+        return http::Response.text(200, out.view());
+    });
+    app.get("/files/{a}/{b}", fn (ctx: &mut http::RequestContext): http::Response {
+        discard move ctx;
+        return http::Response.text(200, "two");
+    });
+    app.get("/public/x", fn (ctx: &mut http::RequestContext): http::Response {
+        discard move ctx;
+        return http::Response.text(200, "public");
+    });
+    app.get("/admin/x", fn (ctx: &mut http::RequestContext): http::Response {
+        discard move ctx;
+        return http::Response.text(200, "admin");
+    });
+
+    var bad: i32 = 0;
+    // 1. Encoded slash is data, not a separator (old: matched /files/{a}/{b}).
+    if (!sv_eq(body_of(&app, "/files/a%2Fb").view(), "one:a/b")) {
+        bad = bad | 1;
+    }
+    if (!sv_eq(path_of("/files/a%2Fb").view(), "/files/a%2Fb")) {
+        bad = bad | 2;
+    }
+    // 2. Dot segments resolved before routing, so a prefix check on Uri.path agrees with the
+    //    route that runs (old: path kept "/public/../admin/x" yet routed nowhere consistently).
+    if (!sv_eq(path_of("/public/../admin/x").view(), "/admin/x") || !sv_eq(body_of(&app, "/public/../admin/x").view(), "admin")) {
+        bad = bad | 4;
+    }
+    if (!sv_eq(path_of("/public/%2E%2E/admin/x").view(), "/admin/x")) {
+        bad = bad | 8;
+    }
+    // 3. `..` never climbs above the root; empty and `.` segments collapse; trailing slash kept.
+    if (!sv_eq(path_of("/../../public/./x").view(), "/public/x") || !sv_eq(path_of("//admin//x/").view(), "/admin/x/")) {
+        bad = bad | 16;
+    }
+    // 4. Escaped `%` stays unambiguous: `%252F` is a literal "%2F" inside one segment.
+    if (!sv_eq(body_of(&app, "/files/a%252Fb").view(), "one:a%2Fb")) {
+        bad = bad | 32;
+    }
+    // 5. Ordinary decoding still applies.
+    if (!sv_eq(body_of(&app, "/files/caf%C3%A9").view(), "one:café") || !sv_eq(path_of("*").view(), "*")) {
+        bad = bad | 64;
+    }
+    return bad;
+}

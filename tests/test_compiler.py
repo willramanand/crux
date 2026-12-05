@@ -52887,6 +52887,10 @@ fn main(): i32 {
         """h3: graceful-shutdown GOAWAY carries the first unprocessed request stream id and reaches an idle client (M7)."""
         self.run_std_os_http_program("h3_goaway.cx")
 
+    def test_http_path_normalization_and_encoded_slash(self):
+        """Uri.path resolves dot segments and keeps %2F inside its segment; the router matches the same segments (M6)."""
+        self.run_std_os_http_program("path_routing.cx")
+
     def test_string_hash_eq_borrowed_map_and_struct_destructure(self):
         source_text = """\
 module main;

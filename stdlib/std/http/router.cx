@@ -172,6 +172,44 @@ struct Segment {
     text: String;
 }
 
+// Splits a normalized request path (`Uri.path`) into route segments, unescaping the `%2F` /
+// `%25` that `normalize_path` kept, so an encoded slash stays inside its segment (M6).
+fn split_request_segments(path: StringView): ArrayList<String> {
+    var segs = split_normalized_segments(path);
+    var i: usize = 0;
+    while (i < segs.len()) {
+        let b = segs[i].view().bytes();
+        var has_pct = false;
+        var j: usize = 0;
+        while (j < b.len()) {
+            if (b[j] == 37) {
+                has_pct = true;
+                break;
+            }
+            j += 1;
+        }
+        if (has_pct) {
+            var out = ArrayList<u8>.new();
+            var k: usize = 0;
+            while (k < b.len()) {
+                if (b[k] == 37 && k + 2 < b.len() && b[k + 1] == 50 && (b[k + 2] == 70 || b[k + 2] == 102)) {
+                    out.push(47);
+                    k += 3;
+                } else if (b[k] == 37 && k + 2 < b.len() && b[k + 1] == 50 && b[k + 2] == 53) {
+                    out.push(37);
+                    k += 3;
+                } else {
+                    out.push(b[k]);
+                    k += 1;
+                }
+            }
+            segs[i] = String.from_utf8_lossy(out.as_slice());
+        }
+        i += 1;
+    }
+    return move segs;
+}
+
 fn split_normalized_segments(raw_path: StringView): ArrayList<String> {
     var out = ArrayList<String>.new();
     let bytes = raw_path.bytes();
@@ -476,7 +514,7 @@ fn RouteTemplate.matches_segments(self: &Self, incoming: Slice<String>): ArrayLi
 
 /// Matches `request_path` against this template, returning captured `{param}` / `{*wildcard}` values or `null`.
 pub fn RouteTemplate.matches(self: &Self, request_path: StringView): ArrayList<QueryParam>? {
-    let incoming = split_normalized_segments(request_path);
+    let incoming = split_request_segments(request_path);
     return self.matches_segments(incoming.as_slice());
 }
 
@@ -1062,7 +1100,7 @@ fn sort_allow_methods(items: &mut ArrayList<(usize, Method)>) {
 /// Exact/parameterized routes always take precedence over catch-all `{*wildcard}` routes.
 pub fn App.dispatch_ctx(self: &Self, ctx: &mut RequestContext): Response {
     let req_path = ctx.req.uri.path.view();
-    let segs = split_normalized_segments(req_path);
+    let segs = split_request_segments(req_path);
     let static_key = hash_static_incoming(segs.as_slice());
 
     var acc = RouteMatchAcc {
