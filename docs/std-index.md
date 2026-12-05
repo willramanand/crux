@@ -127,7 +127,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sql` (50 items, `stdlib/std/sql.cx`)
 - `std::sql::conn` (70 items, `stdlib/std/sql/conn.cx`)
 - `std::sql::error` (7 items, `stdlib/std/sql/error.cx`)
-- `std::sql::odbc` (21 items, `stdlib/std/sql/odbc.cx`)
+- `std::sql::odbc` (24 items, `stdlib/std/sql/odbc.cx`)
 - `std::sql::pool` (18 items, `stdlib/std/sql/pool.cx`)
 - `std::sql::sqlite` (22 items, `stdlib/std/sql/sqlite.cx`)
 - `std::sql::table` (61 items, `stdlib/std/sql/table.cx`)
@@ -4175,13 +4175,16 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `is_odbc_available` | fn | `pub fn is_odbc_available(): bool` | Returns `true` when an OS ODBC driver manager (`odbc32.dll` / `libodbc.so.2`) can be loaded. |
+| `is_odbc_available` | fn | `pub fn is_odbc_available(): bool` | Returns `true` when an OS ODBC driver manager (`odbc32.dll` / `libodbc.so.2`) can be loaded and exports the ODBC 3.8 wide-character API. |
+| `encode_wide` | fn | `pub fn encode_wide(text: StringView): ArrayList<u16> fails SqlError` | Encodes UTF-8 `text` as UTF-16 units (no terminator) for ODBC wide-character (`*W`) calls. |
+| `decode_wide` | fn | `pub fn decode_wide(units: Slice<u16>): String fails SqlError` | Decodes UTF-16 units returned by an ODBC `*W` call (or `SQL_C_WCHAR` data) to UTF-8. |
 | `OdbcConn` | struct | `pub struct OdbcConn impl unsafe Transfer` | Dynamic ODBC 3.8 connection for SQL Server, PostgreSQL, MySQL, and compatible drivers. |
 | `OdbcConn.connect` | fn | `pub fn OdbcConn.connect<ref S: Text>(conn_str: S, dialect: Dialect): OdbcConn fails SqlError` | Connects to an ODBC data source with connection string `conn_str` and SQL `dialect`. |
 | `OdbcConn.dialect` | fn | `pub fn OdbcConn.dialect(self: &Self): Dialect` | Returns the configured SQL dialect of this ODBC connection. |
 | `dialect_from_dbms_name` | fn | `pub fn dialect_from_dbms_name(name: StringView): Dialect?` | Maps an ODBC `SQL_DBMS_NAME` (e.g. |
 | `OdbcConn.dbms_name` | fn | `pub fn OdbcConn.dbms_name(self: &Self): String fails SqlError` | Returns the server product name reported by the driver (`SQLGetInfo(SQL_DBMS_NAME)`). |
 | `OdbcConn.connect_auto` | fn | `pub fn OdbcConn.connect_auto<ref S: Text>(conn_str: S): OdbcConn fails SqlError` | Connects like `OdbcConn.connect` and picks the dialect from the server's `SQL_DBMS_NAME`. |
+| `OdbcConn.cached_stmt_count` | fn | `pub fn OdbcConn.cached_stmt_count(self: &Self): usize` | Returns the number of prepared statement handles currently cached on this connection. |
 | `OdbcConn.exec` | fn | `pub fn OdbcConn.exec(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError` | Executes a parameterized ODBC statement and returns affected row count (`SQLRowCount`). |
 | `OdbcConn.query_rows` | fn | `pub fn OdbcConn.query_rows(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Executes a parameterized ODBC query and materializes all returned rows. |
 | `OdbcStmt` | ref struct | `pub ref struct OdbcStmt` | Reusable prepared ODBC statement handle borrowing its `OdbcConn` (`SQLFreeHandle` on drop). |
