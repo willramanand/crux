@@ -12,6 +12,7 @@ import std::sql::error::SqlError;
 
 import std::sql::value::Dialect;
 import std::sql::value::Row;
+import std::sql::value::RowHeader;
 import std::sql::value::SqlParam;
 import std::sql::value::SqlValue;
 import std::string;
@@ -1125,25 +1126,41 @@ fn describe_result_cols(
     return ok();
 }
 
+/// Fetches the next result row as a new `Row` sharing `header` (`null` once exhausted).
 fn fetch_next_row(
     api: &OdbcApi,
     handle: void*?,
-    col_names: &ArrayList<String>,
+    header: &RowHeader,
     col_types: &ArrayList<c_short>
 ): Row? fails SqlError {
+    var row = Row.with_header(header);
+    if (try fetch_row_into(api, handle, col_types, &mut row)) {
+        return ok(move row);
+    }
+    return ok(null);
+}
+
+/// Fetches the next result row into `row` (built by `Row.with_header` for this result set):
+/// its values are replaced, names and value buffer reused. `false` once exhausted.
+fn fetch_row_into(
+    api: &OdbcApi,
+    handle: void*?,
+    col_types: &ArrayList<c_short>,
+    row: &mut Row
+): bool fails SqlError {
     var frc: c_short = SQL_SUCCESS;
     unsafe {
         frc = (api.fetch)(handle);
     }
     if (frc == SQL_NO_DATA) {
-        return ok(null);
+        return ok(false);
     }
     if (!odbc_ok(frc)) {
         return err(diag_error(api, SQL_HANDLE_STMT, handle));
     }
-    var row = Row.new();
+    row.clear_values();
     var i: usize = 0;
-    while (i < col_names.len()) {
+    while (i < col_types.len()) {
         let col_idx = (i + 1) as c_ushort; // ffi: range checked for C ABI / wire boundary
         let stype = col_types[i];
         if (stype == SQL_BIT) {
@@ -1163,9 +1180,9 @@ fn fetch_next_row(
                 }
             }
             if (ind == SQL_NULL_DATA) {
-                row.push(col_names[i].view(), SqlValue.null_val);
+                row.push_value(SqlValue.null_val);
             } else {
-                row.push(col_names[i].view(), SqlValue.bool_val { v: bv != 0 });
+                row.push_value(SqlValue.bool_val { v: bv != 0 });
             }
         } else if (is_integer_sql_type(stype)) {
             var iv: i64 = 0;
@@ -1184,9 +1201,9 @@ fn fetch_next_row(
                 }
             }
             if (ind == SQL_NULL_DATA) {
-                row.push(col_names[i].view(), SqlValue.null_val);
+                row.push_value(SqlValue.null_val);
             } else {
-                row.push(col_names[i].view(), SqlValue.i64_val { v: iv });
+                row.push_value(SqlValue.i64_val { v: iv });
             }
         } else if (is_float_sql_type(stype)) {
             var fv: f64 = 0.0;
@@ -1205,28 +1222,28 @@ fn fetch_next_row(
                 }
             }
             if (ind == SQL_NULL_DATA) {
-                row.push(col_names[i].view(), SqlValue.null_val);
+                row.push_value(SqlValue.null_val);
             } else {
-                row.push(col_names[i].view(), SqlValue.f64_val { v: fv });
+                row.push_value(SqlValue.f64_val { v: fv });
             }
         } else if (is_binary_sql_type(stype)) {
             if let bs = try read_var_data(api, handle, col_idx, SQL_C_BINARY) {
-                row.push(col_names[i].view(), SqlValue.bytes_val { v: move bs });
+                row.push_value(SqlValue.bytes_val { v: move bs });
             } else {
-                row.push(col_names[i].view(), SqlValue.null_val);
+                row.push_value(SqlValue.null_val);
             }
         } else {
             discard SQL_DECIMAL;
             discard SQL_NUMERIC;
             if let s = try read_wide_text(api, handle, col_idx) {
-                row.push(col_names[i].view(), SqlValue.text_val { v: move s });
+                row.push_value(SqlValue.text_val { v: move s });
             } else {
-                row.push(col_names[i].view(), SqlValue.null_val);
+                row.push_value(SqlValue.null_val);
             }
         }
         i += 1;
     }
-    return ok(move row);
+    return ok(true);
 }
 
 fn query_rows_prepared_odbc_raw(api: &OdbcApi, handle: void*?, params: Slice<SqlParam>): ArrayList<Row> fails SqlError {
@@ -1234,9 +1251,10 @@ fn query_rows_prepared_odbc_raw(api: &OdbcApi, handle: void*?, params: Slice<Sql
     var col_names = ArrayList<String>.new();
     var col_types = ArrayList<c_short>.new();
     try describe_result_cols(api, handle, &mut col_names, &mut col_types);
+    let header = RowHeader.new(move col_names);
     var rows = ArrayList<Row>.new();
     while (true) {
-        if let row = try fetch_next_row(api, handle, &col_names, &col_types) {
+        if let row = try fetch_next_row(api, handle, &header, &col_types) {
             rows.push(move row);
         } else {
             break;
@@ -1261,9 +1279,10 @@ pub fn OdbcConn.query_rows(self: &mut Self, sql: StringView, params: Slice<SqlPa
         var col_names = ArrayList<String>.new();
         var col_types = ArrayList<c_short>.new();
         try describe_result_cols(&self.api, guard.handle, &mut col_names, &mut col_types);
+        let header = RowHeader.new(move col_names);
         var rows = ArrayList<Row>.new();
         while (true) {
-            if let row = try fetch_next_row(&self.api, guard.handle, &col_names, &col_types) {
+            if let row = try fetch_next_row(&self.api, guard.handle, &header, &col_types) {
                 rows.push(move row);
             } else {
                 break;
@@ -1296,7 +1315,7 @@ drop fn OdbcStmt(self: &mut OdbcStmt) {
 pub ref struct OdbcRows {
     conn: &mut OdbcConn;
     handle: void*?;
-    col_names: ArrayList<String>;
+    header: RowHeader;
     col_types: ArrayList<c_short>;
     done: bool;
 }
@@ -1347,7 +1366,7 @@ pub fn OdbcStmt.cursor(self: &mut Self, params: Slice<SqlParam>): OdbcRows fails
         OdbcRows {
             conn: &mut *self.conn,
             handle: self.handle,
-            col_names: move col_names,
+            header: RowHeader.new(move col_names),
             col_types: move col_types,
             done: false,
         }
@@ -1360,22 +1379,39 @@ pub fn OdbcRows.next(self: &mut Self): Row? fails SqlError {
     if (self.done) {
         return ok(null);
     }
-    let res = fetch_next_row(
-        &(*self.conn).api,
-        self.handle,
-        &self.col_names,
-        &self.col_types
-    );
+    var row = Row.with_header(&self.header);
+    if (try self.fetch_into(&mut row)) {
+        return ok(move row);
+    }
+    return ok(null);
+}
+
+/// An empty row for this result set, for `next_into`.
+pub(std) fn OdbcRows.new_row(self: &Self): Row {
+    return Row.with_header(&self.header);
+}
+
+/// Fetches the next row into `row` (from `new_row`), reusing its names and value buffer
+/// (`Rows.next_ref`); `false` after the last row.
+/// @fails SqlError on `SQLFetch` or `SQLGetData` failure.
+pub(std) fn OdbcRows.next_into(self: &mut Self, row: &mut Row): bool fails SqlError {
+    if (self.done) {
+        return ok(false);
+    }
+    return self.fetch_into(row);
+}
+
+fn OdbcRows.fetch_into(self: &mut Self, row: &mut Row): bool fails SqlError {
+    let res = fetch_row_into(&(*self.conn).api, self.handle, &self.col_types, row);
     match move res {
-        ok(opt) => {
-            if let r = move opt {
-                return ok(move r);
+        ok(got) => {
+            if (!got) {
+                self.done = true;
+                unsafe {
+                    discard ((*self.conn).api.free_stmt)(self.handle, SQL_CLOSE);
+                }
             }
-            self.done = true;
-            unsafe {
-                discard ((*self.conn).api.free_stmt)(self.handle, SQL_CLOSE);
-            }
-            return ok(null);
+            return ok(got);
         },
         err(e) => {
             self.done = true;

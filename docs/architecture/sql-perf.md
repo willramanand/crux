@@ -566,3 +566,11 @@ On host: `wpr.exe` (System32), `xperf.exe` + `wpa.exe` (Windows Kits 10 WPT), `c
   rounds) fails (rc 1, 5 s timeout) when the release skips the wake. Result inconclusive (inside the
   A/A band, direction 0.95); kept: no regression, one syscall less per uncontended release. Pool
   `lease()` (no refcount) not done: no profile shows refcount cost (no elevated WPR), API addition.
+
+- S10 as built (no SQLite-bench effect; ODBC not in the bench): ODBC result sets build one
+  `RowHeader` per query (query_rows / cursor) instead of copying every column name into every row;
+  `OdbcRows.next_into` refills one row per cursor (`Row.clear_values`, value buffer kept) so
+  `Rows.next_ref` on ODBC allocates the row once per cursor. Guard
+  `test_std_sql_odbc_localdb_row_ref` (live LocalDB, cxx + clynx): names, per-row values, NULLs,
+  decode / to_row through the reused buffer; fails (rc 1) if the refill skips clearing. `from_col`
+  via value (R6) not done: waits for the S4-deferred `from_col` / ColumnMap work.

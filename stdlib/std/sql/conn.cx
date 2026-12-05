@@ -804,7 +804,18 @@ pub fn Rows.next_ref(self: &mut Self): RowRef? fails SqlError from self {
             return ok(null);
         },
         .odbc { rows: r } => {
-            self.buf = try r.next();
+            // One row buffer per cursor, refilled in place (names shared, value buffer reused).
+            if let row = &mut self.buf {
+                if (!(try r.next_into(row))) {
+                    return ok(null);
+                }
+            } else {
+                var row = r.new_row();
+                if (!(try r.next_into(&mut row))) {
+                    return ok(null);
+                }
+                self.buf = move row;
+            }
         },
     }
     if let row = &self.buf {

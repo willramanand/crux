@@ -51189,6 +51189,94 @@ fn main(): i32 {
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120, check=False)
             self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
 
+    def test_std_sql_odbc_localdb_row_ref(self):
+        # sql-perf S10: ODBC result sets share one column-name header per query and
+        # Rows.next_ref() refills one row buffer per cursor. Each row must still see its own
+        # values, names and NULLs; owned rows from query_rows keep per-column names.
+        conn_str = localdb_odbc_conn_str()
+        if conn_str is None:
+            self.skipTest("needs Windows + SQL Server LocalDB + an ODBC Driver 17/18 for SQL Server")
+        EXE = ".exe" if os.name == "nt" else ""
+        cs = conn_str.replace("\\", "\\\\").replace('"', '\\"')
+        code = (
+            "module t::sql_odbc_rowref;\n"
+            "import std::sql;\n"
+            "import std::string::String;\n"
+            "\n"
+            "struct Item {\n"
+            "    pub id: i64;\n"
+            "    pub name: String;\n"
+            "}\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            '    let cs = "__CS__";\n'
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var db = try sql::Connection.connect_odbc(cs, .mssql);\n"
+            '    discard try db.exec("IF OBJECT_ID(\'tempdb..##crux_s10_rr\') IS NOT NULL DROP TABLE ##crux_s10_rr", &empty);\n'
+            '    discard try db.exec("CREATE TABLE ##crux_s10_rr (id BIGINT, name NVARCHAR(50), data VARBINARY(10), r FLOAT, note NVARCHAR(10))", &empty);\n'
+            '    discard try db.exec("INSERT INTO ##crux_s10_rr VALUES (1, N\'alpha\', 0x0102, 1.5, NULL), (2, N\'beta\', 0x, 2.5, N\'n\'), (3, N\'gamma\', 0xff, 3.5, NULL)", &empty);\n'
+            "    // Owned rows share one header per result set: names still per column.\n"
+            '    let rows = try db.query_rows("SELECT id, name, data, r, note FROM ##crux_s10_rr ORDER BY id", &empty);\n'
+            '    if (rows.len() != 3 || rows[2].col_name(1) != "name" || rows[0].col_name(4) != "note") { return ok(20); }\n'
+            "    // next_ref refills one buffer per cursor: each row must see its own values.\n"
+            '    var st = try db.prepare("SELECT id, name, data, r, note FROM ##crux_s10_rr ORDER BY id");\n'
+            "    var cur = try st.cursor(&empty);\n"
+            "    var ids: i64 = 0;\n"
+            "    var text_len: usize = 0;\n"
+            "    var blob_len: usize = 0;\n"
+            "    var nulls: i64 = 0;\n"
+            "    var n: i64 = 0;\n"
+            "    var last_id: i64 = 0;\n"
+            "    while (true) {\n"
+            "        if let row = try cur.next_ref() {\n"
+            '            if (row.len() != 5 || row.name(1) != "name" || row.name(3) != "r") { return ok(1); }\n'
+            "            let id = try row.get<i64>(0);\n"
+            "            if (id != last_id + 1) { return ok(2); }\n"
+            "            last_id = id;\n"
+            "            ids += id;\n"
+            "            let name = try row.text(1);\n"
+            "            text_len += name.byte_len();\n"
+            "            let data = try row.bytes(2);\n"
+            "            blob_len += data.len();\n"
+            "            if ((try row.get<f64>(3)) < 1.0) { return ok(3); }\n"
+            "            if (row.is_null(4)) {\n"
+            "                nulls += 1;\n"
+            "                match row.text(4) {\n"
+            "                    ok(_) => { return ok(4); },\n"
+            "                    err(e) => { if (e.kind != .unexpected_null) { return ok(5); } },\n"
+            "                }\n"
+            "            }\n"
+            "            let it = try row.decode<Item>();\n"
+            "            if (it.id != id || it.name.view() != name) { return ok(6); }\n"
+            "            let owned = try row.to_row();\n"
+            '            if (owned.len() != 5 || owned.col_name(2) != "data") { return ok(7); }\n'
+            "            n += 1;\n"
+            "        } else {\n"
+            "            break;\n"
+            "        }\n"
+            "    }\n"
+            "    if (n != 3 || ids != 6 || text_len != 14 || blob_len != 3 || nulls != 2) { return ok(8); }\n"
+            "    if let extra = try cur.next_ref() {\n"
+            "        return ok(if (extra.len() == 5) { 9 } else { 10 });\n"
+            "    }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        ).replace("__CS__", cs)
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_odbc_rowref_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
     def test_std_sql_static_binds_sound(self):
         # sql-perf S5: exec / query_rows bind TEXT / BLOB with SQLITE_STATIC (no copy) because they
         # step and reset inside the call that borrows the params; cursors step after cursor()

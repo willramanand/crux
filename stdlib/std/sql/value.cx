@@ -268,6 +268,12 @@ pub(std) fn Row.push_value(self: &mut Self, val: SqlValue) {
     self.vals.push(move val);
 }
 
+/// Drops every value but keeps the names and the value buffer, so a cursor can refill the same
+/// row for the next result row (rows built by `with_header`).
+pub(std) fn Row.clear_values(self: &mut Self) {
+    self.vals.clear();
+}
+
 /// Deep copy of `val`.
 pub(std) fn SqlValue.copy(self: &Self): SqlValue {
     match self {
