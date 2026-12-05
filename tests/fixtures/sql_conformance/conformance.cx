@@ -776,6 +776,21 @@ fn case_bad_sql_and_params(ctx: &Ctx): i32 fails sql::SqlError {
     if (upd != 2) { return ok(14); }
     let del = try c.exec("DELETE FROM crux_conf_params WHERE a = 1", &empty);
     if (del != 1) { return ok(15); }
+    if (!ctx.is_sqlite()) {
+        // A decimal scale past SQLSMALLINT (ODBC's DecimalDigits) is refused before binding.
+        let tiny = try sql::Decimal.parse("1e-40000");
+        let one: i64 = 1;
+        if let e = err_of(c.exec_args(ins, &one, &tiny)) {
+            if (e.kind != .invalid_argument) {
+                return ok(fail_with(16, &e));
+            }
+        } else {
+            return ok(17);
+        }
+        if ((try c.scalar<i64>("SELECT 5", &empty)) != 5) {
+            return ok(18);
+        }
+    }
     try drop_table(&mut c, "crux_conf_params");
     return ok(0);
 }

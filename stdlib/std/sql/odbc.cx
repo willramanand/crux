@@ -1117,7 +1117,19 @@ fn execute_prepared_handle(api: &OdbcApi, handle: void*?, params: Slice<SqlParam
                         .decimal_val { v } => {
                             stype = SQL_NUMERIC;
                             col_size = v.precision();
-                            digits = v.scale() as c_short; // ffi: range checked for C ABI / wire boundary
+                            // Decimal.parse allows scales up to 131072; SQLBindParameter's
+                            // DecimalDigits is an i16.
+                            let sc = v.scale();
+                            if (sc > 32767) {
+                                return err(
+                                    SqlError.with_detail(
+                                        .invalid_argument,
+                                        0,
+                                        "decimal parameter scale exceeds the ODBC limit (32767)"
+                                    )
+                                );
+                            }
+                            digits = sc as c_short; // ffi: range checked for C ABI / wire boundary
                         },
                         .uuid_val { v: _ } => {
                             stype = SQL_GUID;
