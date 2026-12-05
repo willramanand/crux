@@ -8,6 +8,7 @@
 /// Layer: os.
 module std::http;
 
+pub import std::http::message::ChunkPoll;
 pub import std::http::message::ChunkProducer;
 pub import std::http::message::Request;
 pub import std::http::message::Response;

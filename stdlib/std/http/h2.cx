@@ -9,6 +9,7 @@
 module std::http::h2;
 
 import std::collection::ArrayList;
+import std::http::message::ChunkPoll;
 import std::http::message::ChunkProducer;
 import std::http::message::Request;
 import std::http::message::Response;
@@ -85,6 +86,8 @@ struct H2OutboundBody {
     pending: ArrayList<u8>;
     pending_off: usize;
     stream_eof: bool;
+    /// Set when the read callback returned `NGHTTP2_ERR_DEFERRED`; the serve loop resumes it.
+    deferred: bool;
 }
 
 struct H2ConnState {
@@ -187,6 +190,35 @@ fn remove_outbound_body(state: &mut H2ConnState, stream_id: i32) {
         }
         i += 1;
     }
+}
+
+// Re-arms every deferred streaming body so the next send polls its producer again. The serve
+// loop wakes at least once per transport read timeout, which bounds the poll latency.
+fn resume_deferred_bodies(session: nghttp2::nghttp2_session*?, state: &mut H2ConnState) {
+    var i: usize = 0;
+    while (i < state.outbound_bodies.len()) {
+        if ((*state.outbound_bodies[i]).deferred) {
+            let sid = (*state.outbound_bodies[i]).stream_id;
+            unsafe {
+                // Same raw-pointer access the nghttp2 read callback uses for this body.
+                let bp = &raw *state.outbound_bodies[i];
+                (*bp.cast_mut()).deferred = false;
+                discard nghttp2::nghttp2_session_resume_data(session, sid);
+            }
+        }
+        i += 1;
+    }
+}
+
+fn has_deferred_body(state: &H2ConnState): bool {
+    var i: usize = 0;
+    while (i < (*state).outbound_bodies.len()) {
+        if ((*(*state).outbound_bodies[i]).deferred) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
 }
 
 fn fail_stream(st: &mut H2InboundStream, status: u16, detail: StringView) {
@@ -500,12 +532,22 @@ extern C fn h2_on_stream_close(
                 discard state.streams.swap_remove(idx);
             }
             remove_outbound_body(state, stream_id);
+            // A request completed and reset within the same read (rapid reset) must not reach
+            // the handler: the response would be discarded anyway (design review M1).
+            var ci: usize = 0;
+            while (ci < state.completed.len()) {
+                if (state.completed[ci].stream_id == stream_id) {
+                    discard state.completed.remove(ci);
+                } else {
+                    ci += 1;
+                }
+            }
         }
     }
     return 0;
 }
 
-fn next_stream_chunk(produce: &mut ChunkProducer, buf: &mut ArrayList<u8>): bool {
+fn next_stream_chunk(produce: &mut ChunkProducer, buf: &mut ArrayList<u8>): ChunkPoll {
     return (*produce)(buf);
 }
 
@@ -594,21 +636,17 @@ unsafe fn read_outbound_body(
                 }
             },
             .stream { produce } => {
-                var empty_spins: usize = 0;
-                while (b.pending_off >= b.pending.len() && !b.stream_eof) {
+                if (b.pending_off >= b.pending.len() && !b.stream_eof) {
                     b.pending.clear();
                     b.pending_off = 0;
-                    let more = next_stream_chunk(produce, &mut b.pending);
-                    if (!more) {
+                    let poll = next_stream_chunk(produce, &mut b.pending);
+                    if (poll == ChunkPoll.done) {
                         b.stream_eof = true;
-                        break;
-                    }
-                    if (b.pending.is_empty()) {
-                        empty_spins += 1;
-                        if (empty_spins >= 64) {
-                            b.stream_eof = true;
-                            break;
-                        }
+                    } else if (b.pending.is_empty()) {
+                        // Nothing ready (design review B2): defer this DATA stream instead of
+                        // ending it; the serve loop calls nghttp2_session_resume_data.
+                        b.deferred = true;
+                        return nghttp2::nghttp2_error.NGHTTP2_ERR_DEFERRED.raw();
                     }
                 }
                 var avail: usize = 0;
@@ -840,6 +878,7 @@ fn submit_h2_response(
         pending: ArrayList<u8>.new(),
         pending_off: 0,
         stream_eof: false,
+        deferred: false,
     };
     var raw_ptr: void*? = null;
     unsafe {
@@ -873,8 +912,24 @@ fn error_response_for_h2(status: u16, detail: StringView): Response {
     return Response.problem(400, "Bad Request", detail);
 }
 
-fn flush_h2_send<S: io::Write>(session: nghttp2::nghttp2_session*?, w: &mut S): bool {
-    while (true) {
+// Bytes one `flush_h2_send` call may write before it returns to the connection loop. Large
+// enough that bulk transfer pays the loop's per-iteration checks once per ~16 DATA frames, small
+// enough that shutdown (GOAWAY) and the drain deadline are seen promptly even when an
+// always-ready producer meets a huge peer flow-control window.
+const H2_FLUSH_CAP: usize = 262144;
+
+enum H2Flush {
+    failed,
+    drained,
+    capped,
+}
+
+// Writes what nghttp2 has queued, at most about `H2_FLUSH_CAP` bytes (the frame that crosses the
+// cap is written whole). `capped` = more may be pending: the caller runs its loop checks and
+// flushes again without waiting on a read.
+fn flush_h2_send<S: io::Write>(session: nghttp2::nghttp2_session*?, w: &mut S): H2Flush {
+    var sent: usize = 0;
+    while (sent < H2_FLUSH_CAP) {
         var data_ptr: (const u8*)? = null;
         var n: nghttp2::nghttp2_ssize = 0 as nghttp2::nghttp2_ssize;
         unsafe {
@@ -885,11 +940,12 @@ fn flush_h2_send<S: io::Write>(session: nghttp2::nghttp2_session*?, w: &mut S): 
         }
         let ni = n as isize;
         if (ni < 0) {
-            return false;
+            return .failed;
         }
         if (ni == 0) {
-            break;
+            return .drained;
         }
+        sent += ni as usize; // ffi: range checked for C ABI / wire boundary
         if let dp = data_ptr {
             unsafe {
                 let anchor: u8 = 0;
@@ -897,13 +953,13 @@ fn flush_h2_send<S: io::Write>(session: nghttp2::nghttp2_session*?, w: &mut S): 
                 match io::write_all(w, slice) {
                     ok() => {},
                     err(_) => { // non-fatal: caller handles fallback state directly
-                        return false;
+                        return .failed;
                     },
                 }
             }
         }
     }
-    return true;
+    return .capped;
 }
 
 fn dispatch_h2_batch_seq<F: Fn(Request): Response>(
@@ -1018,6 +1074,21 @@ fn dispatch_h2_batch_shared<F: Fn(Request): Response + Share + Transfer>(
     }
 }
 
+// Queues the graceful-shutdown GOAWAY (NO_ERROR, last processed stream id).
+fn submit_shutdown_goaway(session: nghttp2::nghttp2_session*?) {
+    unsafe {
+        let last_id = nghttp2::nghttp2_session_get_last_proc_stream_id(session);
+        discard nghttp2::nghttp2_submit_goaway(
+            session,
+            nghttp2::nghttp2_flag.NGHTTP2_FLAG_NONE.raw() as u8, // ffi: range checked for C ABI / wire boundary
+            last_id,
+            nghttp2::nghttp2_error_code.NGHTTP2_NO_ERROR.raw(),
+            null,
+            0 as c_size
+        );
+    }
+}
+
 fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
     nghttp2::nghttp2_session*?,
     &mut H2ConnState
@@ -1102,30 +1173,49 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
         );
     }
 
+    // Graceful-shutdown drain (design review M8). Before GOAWAY the connection ends on EOF, a
+    // protocol error, or an idle read timeout (a stream waiting on the app's own producer is not
+    // idle). Once GOAWAY is sent the only exits are: every stream finished (nghttp2 wants neither
+    // read nor write), the peer closed, or `drain_deadline` (GOAWAY + `read_timeout`) passed.
+    // There is no idle cut after GOAWAY: a silent peer is no reason to cut healthy in-flight
+    // streams. The deadline is checked on every iteration, so a peer that keeps sending (PING,
+    // WINDOW_UPDATE) cannot hold the thread past it.
     var goaway_sent = false;
+    var drain_deadline: Instant? = null;
     var rbuf: u8[8192] = [0; 8192];
     var last_activity = Instant.now();
 
     while (true) {
         if (!goaway_sent && is_shutdown()) {
             goaway_sent = true;
-            unsafe {
-                let last_id = nghttp2::nghttp2_session_get_last_proc_stream_id(session);
-                discard nghttp2::nghttp2_submit_goaway(
-                    session,
-                    nghttp2::nghttp2_flag.NGHTTP2_FLAG_NONE.raw() as u8, // ffi: range checked for C ABI / wire boundary
-                    last_id,
-                    nghttp2::nghttp2_error_code.NGHTTP2_NO_ERROR.raw(),
-                    null,
-                    0 as c_size
-                );
+            // null only if `read_timeout` overflows the clock; then the drain has no deadline.
+            drain_deadline = Instant.now().checked_add(limits.read_timeout);
+            submit_shutdown_goaway(session);
+        }
+        if let dl = drain_deadline {
+            if (Instant.now() >= dl) {
+                break;
             }
         }
 
-        if (!flush_h2_send(session, stream)) {
+        resume_deferred_bodies(session, &mut *state);
+        var flush_failed = false;
+        var more_out = false;
+        match flush_h2_send(session, stream) {
+            .failed => { flush_failed = true; },
+            .drained => {},
+            .capped => { more_out = true; },
+        }
+        if (flush_failed) {
             break;
         }
+        if (more_out) {
+            // Output still pending (bounded flush): run the shutdown / deadline checks above and
+            // flush again, without blocking on a read the peer may never answer during a bulk send.
+            continue;
+        }
 
+        // After GOAWAY nghttp2 wants neither once no stream is active: the drain is complete.
         var want_r: c_int = 0;
         var want_w: c_int = 0;
         unsafe {
@@ -1136,6 +1226,9 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
             break;
         }
 
+        // Each read waits at most the transport's own read timeout (callers set it to
+        // `read_timeout` or a shorter poll slice), so the deadline check above runs again within
+        // one such wait.
         match (*stream).read(&mut rbuf[..]) {
             ok(n) => {
                 if (n == 0) {
@@ -1178,31 +1271,14 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
                     .timed_out => true,
                     _ => false,
                 };
-                if (is_wait) {
-                    if (is_shutdown() || goaway_sent) {
-                        if (!goaway_sent) {
-                            goaway_sent = true;
-                            unsafe {
-                                let last_id = nghttp2::nghttp2_session_get_last_proc_stream_id(
-                                    session
-                                );
-                                discard nghttp2::nghttp2_submit_goaway(
-                                    session,
-                                    nghttp2::nghttp2_flag.NGHTTP2_FLAG_NONE.raw() as u8, // ffi: range checked for C ABI / wire boundary
-                                    last_id,
-                                    nghttp2::nghttp2_error_code.NGHTTP2_NO_ERROR.raw(),
-                                    null,
-                                    0 as c_size
-                                );
-                            }
-                        }
-                        discard flush_h2_send(session, stream);
-                        break;
-                    }
-                    if (last_activity.elapsed() >= limits.read_timeout) {
-                        break;
-                    }
-                } else {
+                if (!is_wait) {
+                    break;
+                }
+                // Before GOAWAY only: idle cut. A shutdown seen now sends GOAWAY at the loop top
+                // instead. A connection waiting on the app's own producer is not idle; one
+                // stalled on peer flow control is.
+                if (!goaway_sent && !is_shutdown() && !has_deferred_body(&*state)
+                    && last_activity.elapsed() >= limits.read_timeout) {
                     break;
                 }
             },
@@ -1217,6 +1293,11 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
 
 /// Serves multiplexed HTTP/2 (`h2`) streams over an established transport `stream` using
 /// vendored `nghttp2` until EOF, protocol termination, or cooperative shutdown (`GOAWAY`).
+///
+/// Once `is_shutdown` turns true a `GOAWAY` is sent and in-flight streams drain until they all
+/// finish, the peer closes, or `limits.read_timeout` after the `GOAWAY` passes (no idle cut during
+/// the drain). Each wait is bounded by `stream`'s own read timeout, which the caller sets (to
+/// `read_timeout` or a shorter poll slice); the deadline overshoot is at most one such wait.
 pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn(): bool>(
     stream: &mut S,
     limits: ServerLimits,

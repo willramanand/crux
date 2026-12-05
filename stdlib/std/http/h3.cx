@@ -7,6 +7,7 @@ module std::http::h3;
 import std::collection::ArrayList;
 import std::collection::Map;
 import std::fs::File;
+import std::http::message::ChunkPoll;
 import std::http::message::ChunkProducer;
 import std::http::message::Request;
 import std::http::message::Response;
@@ -230,6 +231,102 @@ fn build_goaway_frame(stream_id: i64): ArrayList<u8> {
     return move frame;
 }
 
+// Trust-boundary bounds (design review B1). A frame's declared length is checked against these
+// from its header, before any payload byte is buffered.
+/// Largest control-stream frame (SETTINGS) accepted, in bytes.
+const H3_MAX_CONTROL_FRAME: u64 = 16384;
+/// Largest SETTINGS entry count accepted (duplicate check is quadratic).
+const H3_MAX_SETTINGS_ENTRIES: usize = 256;
+/// Largest payload of GOAWAY / MAX_PUSH_ID / CANCEL_PUSH (one varint).
+const H3_MAX_ID_FRAME: u64 = 8;
+/// Longest frame header (type + length varints).
+const H3_MAX_FRAME_HEADER: usize = 16;
+
+// Largest encoded HEADERS payload accepted for a decoded field-section limit of `max_header_bytes`:
+// Huffman may expand a byte to 30 bits (< 4x) and per-field prefixes fit in the +32 per-field
+// overhead the decoded size already counts, so 4x the decoded limit never rejects a valid section.
+fn max_headers_frame(max_header_bytes: usize): u64 {
+    let b = max_header_bytes as u64;
+    if (b > 0x3fffffffffffffff / 4) {
+        return 0x3fffffffffffffff;
+    }
+    return b * 4;
+}
+
+// Reads only the frame header (type + declared length) at `*pos`; null until both varints arrived.
+// Advances `*pos` past the header.
+fn parse_frame_header(buf: Slice<u8>, pos: &mut usize): (u64, u64)? {
+    var cur = *pos;
+    var ftype: u64 = 0;
+    if let t = qpack::decode_varint(buf, &mut cur) {
+        ftype = t;
+    } else {
+        return null;
+    }
+    var plen: u64 = 0;
+    if let l = qpack::decode_varint(buf, &mut cur) {
+        plen = l;
+    } else {
+        return null;
+    }
+    *pos = cur;
+    return (ftype, plen);
+}
+
+// Reads at most `max_bytes` from `stream` into `dst`; returns the count read (null on engine error).
+// Leaving bytes in the QUIC receive buffer withholds flow-control credit (backpressure).
+fn read_stream_bounded(
+    eng: &mut quic::Engine,
+    conn: quic::ConnId,
+    stream: quic::StreamId,
+    dst: &mut ArrayList<u8>,
+    max_bytes: usize
+): usize? {
+    var scratch: u8[8192] = [0; 8192];
+    var total: usize = 0;
+    while (total < max_bytes) {
+        var want: usize = 8192;
+        if (max_bytes - total < want) {
+            want = max_bytes - total;
+        }
+        match eng.read(conn, stream, &mut scratch[0..want]) {
+            ok(n) => {
+                if (n == 0) {
+                    break;
+                }
+                dst.extend_from_slice((&scratch)[0..n]);
+                total += n;
+            },
+            err(_) => { // non-fatal: caller treats the stream as not finished
+                return null;
+            },
+        }
+    }
+    return total;
+}
+
+// Reads and drops everything readable on `stream` without accumulating it (QPACK streams of a
+// static-only decoder, unknown streams). Returns `true` once the peer finished the stream.
+fn discard_stream_bytes(eng: &mut quic::Engine, conn: quic::ConnId, stream: quic::StreamId): bool {
+    var scratch: u8[4096] = [0; 4096];
+    while (true) {
+        match eng.read(conn, stream, &mut scratch[..]) {
+            ok(n) => {
+                if (n == 0) {
+                    break;
+                }
+            },
+            err(_) => { // non-fatal: stream gone
+                return false;
+            },
+        }
+    }
+    return match eng.stream_finished(conn, stream) {
+        ok(done) => done,
+        err(_) => false, // fallback: stale stream counts as not finished
+    };
+}
+
 fn parse_next_frame(buf: Slice<u8>, pos: &mut usize): (u64, usize, usize)? {
     var cur = *pos;
     var ftype: u64 = 0;
@@ -300,6 +397,9 @@ fn validate_settings_payload(payload: Slice<u8>): u64? {
         if (id == 0x00 || id == 0x02 || id == 0x03 || id == 0x04 || id == 0x05) {
             return H3_SETTINGS_ERROR;
         }
+        if (seen.len() >= H3_MAX_SETTINGS_ENTRIES) {
+            return H3_EXCESSIVE_LOAD;
+        }
         var si: usize = 0;
         while (si < seen.len()) {
             if (seen[si] == id) {
@@ -326,6 +426,11 @@ struct H3ReqStream {
     conn_err: u64;
     buf: ArrayList<u8>;
     pos: usize;
+    // Bytes of the current frame payload still to stream into `body_buf` (DATA) or to drop
+    // (unknown / rejected frames); neither is buffered whole.
+    data_rem: u64;
+    skip_rem: u64;
+    saw_trailers: bool;
     method: Method;
     raw_method: String;
     uri: Uri;
@@ -355,6 +460,9 @@ fn H3ReqStream.new(stream: quic::StreamId): Self {
         conn_err: 0,
         buf: ArrayList<u8>.new(),
         pos: 0,
+        data_rem: 0,
+        skip_rem: 0,
+        saw_trailers: false,
         method: .get,
         raw_method: String.from("GET"),
         uri: placeholder_uri(),
@@ -435,7 +543,12 @@ fn validate_and_apply_headers(
                 set_req_http_err(st, 400, "Connection-specific header forbidden in HTTP/3");
                 return;
             }
-            discard st.headers.append(nm, vl);
+            // Trailer fields are validated but never merged into the request headers: a
+            // handler could not tell them apart from headers (RFC 9110 6.5.1; review M9), and h1 /
+            // h2 drop them too.
+            if (!trailers) {
+                discard st.headers.append(nm, vl);
+            }
         }
         i += 1;
     }
@@ -464,61 +577,115 @@ fn validate_and_apply_headers(
     st.phase = 1;
 }
 
+// Moves up to `*rem` buffered payload bytes past `st.pos`, into `body_buf` when `keep`.
+fn consume_payload(st: &mut H3ReqStream, rem: u64, keep: bool): u64 {
+    let avail = st.buf.len() - st.pos;
+    var n = avail;
+    if (rem < (n as u64)) {
+        n = rem as usize;
+    }
+    if (n > 0 && keep) {
+        let start = st.pos;
+        st.body_buf.extend_from_slice(&st.buf.as_slice()[start..(start + n)]);
+    }
+    st.pos += n;
+    return rem - (n as u64);
+}
+
+// Incremental request-stream frame decoder (design review B1). Limits are enforced from each
+// frame header: HEADERS longer than the field-section bound -> 431, DATA beyond max_body_bytes
+// -> 413 (both answered at once by the caller), unknown frames skipped. Only a HEADERS payload is
+// ever held whole, and it is bounded by `max_headers_frame`.
 fn process_req_stream_frames(st: &mut H3ReqStream, limits: ServerLimits) {
-    while (st.conn_err == 0) {
-        let slice = st.buf.as_slice();
-        if let f = parse_next_frame(slice, &mut st.pos) {
-            let ftype = f.0;
-            let p_start = f.1;
-            let p_len = f.2;
-            let payload = &st.buf.as_slice()[p_start..(p_start + p_len)];
-            if (is_reserved_h2_frame_type(ftype) || ftype == FRAME_SETTINGS || ftype == FRAME_GOAWAY || ftype == FRAME_CANCEL_PUSH || ftype == FRAME_MAX_PUSH_ID || ftype == FRAME_PUSH_PROMISE) {
+    let headers_cap = max_headers_frame(limits.max_header_bytes);
+    while (st.conn_err == 0 && st.err_status == 0) {
+        if (st.data_rem > 0) {
+            st.data_rem = consume_payload(st, st.data_rem, true);
+            if (st.data_rem > 0) {
+                break;
+            }
+            continue;
+        }
+        if (st.skip_rem > 0) {
+            st.skip_rem = consume_payload(st, st.skip_rem, false);
+            if (st.skip_rem > 0) {
+                break;
+            }
+            continue;
+        }
+        var hdr_end = st.pos;
+        var ftype: u64 = 0;
+        var flen: u64 = 0;
+        if let h = parse_frame_header(st.buf.as_slice(), &mut hdr_end) {
+            ftype = h.0;
+            flen = h.1;
+        } else {
+            break;
+        }
+        if (is_reserved_h2_frame_type(ftype) || ftype == FRAME_SETTINGS || ftype == FRAME_GOAWAY || ftype == FRAME_CANCEL_PUSH || ftype == FRAME_MAX_PUSH_ID || ftype == FRAME_PUSH_PROMISE) {
+            st.conn_err = H3_FRAME_UNEXPECTED;
+            return;
+        }
+        if (ftype == FRAME_HEADERS) {
+            // RFC 9114 §4.1: HEADERS, DATA*, optional trailing HEADERS; nothing after trailers.
+            if (st.saw_trailers) {
                 st.conn_err = H3_FRAME_UNEXPECTED;
                 return;
             }
-            if (ftype == FRAME_HEADERS) {
-                if (st.phase == 2) {
-                    continue;
-                }
-                match qpack::decode_field_section(
-                    payload,
-                    limits.max_header_count,
-                    limits.max_header_bytes
-                ) {
-                    ok(fields) => {
-                        let is_trailers = st.phase == 1;
-                        validate_and_apply_headers(st, fields.as_slice(), is_trailers);
-                    },
-                    err(qe) => {
-                        match qe {
-                            .limit_exceeded => {
-                                set_req_http_err(st, 431, "HTTP/3 request headers exceed limits");
-                            },
-                            _ => {
-                                st.conn_err = QPACK_DECOMPRESSION_FAILED;
-                                return;
-                            },
-                        }
-                    },
-                }
-            } else if (ftype == FRAME_DATA) {
-                if (st.phase == 0) {
-                    st.conn_err = H3_FRAME_UNEXPECTED;
-                    return;
-                }
-                if (st.phase == 2) {
-                    continue;
-                }
-                if (st.body_buf.len() + p_len > limits.max_body_bytes) {
-                    set_req_http_err(st, 413, "HTTP/3 request body exceeds max_body_bytes");
-                } else {
-                    st.body_buf.extend_from_slice(payload);
-                }
-            } else {
-                // Unknown or GREASE frame types are ignored per RFC 9114 §9.
+            if (flen > headers_cap) {
+                st.pos = hdr_end;
+                st.skip_rem = flen;
+                set_req_http_err(st, 431, "HTTP/3 HEADERS frame exceeds the field section limit");
+                return;
             }
+            let avail = (st.buf.len() - hdr_end) as u64;
+            if (flen > avail) {
+                break; // wait for the rest of a bounded HEADERS payload
+            }
+            let p_start = hdr_end;
+            let p_end = hdr_end + (flen as usize);
+            st.pos = p_end;
+            let is_trailers = st.phase == 1;
+            match qpack::decode_field_section(
+                &st.buf.as_slice()[p_start..p_end],
+                limits.max_header_count,
+                limits.max_header_bytes
+            ) {
+                ok(fields) => {
+                    validate_and_apply_headers(st, fields.as_slice(), is_trailers);
+                    if (is_trailers) {
+                        st.saw_trailers = true;
+                    }
+                },
+                err(qe) => {
+                    match qe {
+                        .limit_exceeded => {
+                            set_req_http_err(st, 431, "HTTP/3 request headers exceed limits");
+                        },
+                        _ => {
+                            st.conn_err = QPACK_DECOMPRESSION_FAILED;
+                            return;
+                        },
+                    }
+                },
+            }
+        } else if (ftype == FRAME_DATA) {
+            if (st.phase == 0 || st.saw_trailers) {
+                st.conn_err = H3_FRAME_UNEXPECTED;
+                return;
+            }
+            st.pos = hdr_end;
+            let room = (limits.max_body_bytes - st.body_buf.len()) as u64;
+            if (flen > room) {
+                st.skip_rem = flen;
+                set_req_http_err(st, 413, "HTTP/3 request body exceeds max_body_bytes");
+                return;
+            }
+            st.data_rem = flen;
         } else {
-            break;
+            // Unknown or GREASE frame types are ignored per RFC 9114 §9, without buffering.
+            st.pos = hdr_end;
+            st.skip_rem = flen;
         }
     }
     compact_buf(&mut st.buf, &mut st.pos);
@@ -542,6 +709,7 @@ struct H3ServerConn {
     ctrl_in_stream: i64?;
     ctrl_in_buf: ArrayList<u8>;
     ctrl_in_pos: usize;
+    ctrl_skip_rem: u64;
     saw_client_settings: bool;
     qpack_enc_stream: i64?;
     qpack_dec_stream: i64?;
@@ -551,7 +719,10 @@ struct H3ServerConn {
     req_index: Map<quic::StreamId, usize>;
     outbound_streams: ArrayList<H3OutboundStream>;
     goaway_sent: bool;
+    /// Highest client bidi stream id accepted so far (-1 = none).
     last_stream_id: i64;
+    /// Id carried by our GOAWAY: the first request stream we will not process.
+    goaway_id: i64;
 }
 
 fn H3ServerConn.new(conn: quic::ConnId, remote: net::SocketAddr): Self {
@@ -563,6 +734,7 @@ fn H3ServerConn.new(conn: quic::ConnId, remote: net::SocketAddr): Self {
         ctrl_in_stream: null,
         ctrl_in_buf: ArrayList<u8>.new(),
         ctrl_in_pos: 0,
+        ctrl_skip_rem: 0,
         saw_client_settings: false,
         qpack_enc_stream: null,
         qpack_dec_stream: null,
@@ -572,7 +744,8 @@ fn H3ServerConn.new(conn: quic::ConnId, remote: net::SocketAddr): Self {
         req_index: Map<quic::StreamId, usize>.new(),
         outbound_streams: ArrayList<H3OutboundStream>.new(),
         goaway_sent: false,
-        last_stream_id: 0,
+        last_stream_id: -1,
+        goaway_id: 0,
     };
 }
 
@@ -653,37 +826,72 @@ fn read_all_stream_bytes(
     };
 }
 
+// Incremental control-stream decoder (design review B1): SETTINGS capped at
+// `H3_MAX_CONTROL_FRAME`, id frames at one varint, unknown frames skipped without buffering.
 fn process_control_stream(sc: &mut H3ServerConn): u64? {
     while (true) {
-        let s = sc.ctrl_in_buf.as_slice();
-        if let f = parse_next_frame(s, &mut sc.ctrl_in_pos) {
-            let ftype = f.0;
-            let p_start = f.1;
-            let p_len = f.2;
-            let payload = &sc.ctrl_in_buf.as_slice()[p_start..(p_start + p_len)];
-            if (is_reserved_h2_frame_type(ftype) || ftype == FRAME_DATA || ftype == FRAME_HEADERS || ftype == FRAME_PUSH_PROMISE) {
-                return H3_FRAME_UNEXPECTED;
+        if (sc.ctrl_skip_rem > 0) {
+            let avail = (sc.ctrl_in_buf.len() - sc.ctrl_in_pos) as u64;
+            var n = avail;
+            if (sc.ctrl_skip_rem < n) {
+                n = sc.ctrl_skip_rem;
             }
-            if (!sc.saw_client_settings) {
-                if (ftype != FRAME_SETTINGS) {
-                    return H3_MISSING_SETTINGS;
-                }
-                sc.saw_client_settings = true;
-                if let err_code = validate_settings_payload(payload) {
-                    return err_code;
-                }
-            } else if (ftype == FRAME_SETTINGS) {
-                return H3_FRAME_UNEXPECTED;
+            sc.ctrl_in_pos += n as usize;
+            sc.ctrl_skip_rem -= n;
+            if (sc.ctrl_skip_rem > 0) {
+                break;
             }
+            continue;
+        }
+        var hdr_end = sc.ctrl_in_pos;
+        var ftype: u64 = 0;
+        var flen: u64 = 0;
+        if let h = parse_frame_header(sc.ctrl_in_buf.as_slice(), &mut hdr_end) {
+            ftype = h.0;
+            flen = h.1;
         } else {
             break;
         }
+        if (is_reserved_h2_frame_type(ftype) || ftype == FRAME_DATA || ftype == FRAME_HEADERS || ftype == FRAME_PUSH_PROMISE) {
+            return H3_FRAME_UNEXPECTED;
+        }
+        if (!sc.saw_client_settings && ftype != FRAME_SETTINGS) {
+            return H3_MISSING_SETTINGS;
+        }
+        let known = ftype == FRAME_SETTINGS || ftype == FRAME_GOAWAY || ftype == FRAME_MAX_PUSH_ID || ftype == FRAME_CANCEL_PUSH;
+        if (!known) {
+            sc.ctrl_in_pos = hdr_end;
+            sc.ctrl_skip_rem = flen;
+            continue;
+        }
+        if (ftype == FRAME_SETTINGS) {
+            if (sc.saw_client_settings) {
+                return H3_FRAME_UNEXPECTED;
+            }
+            if (flen > H3_MAX_CONTROL_FRAME) {
+                return H3_EXCESSIVE_LOAD;
+            }
+        } else if (flen > H3_MAX_ID_FRAME) {
+            return H3_FRAME_ERROR;
+        }
+        let avail = (sc.ctrl_in_buf.len() - hdr_end) as u64;
+        if (flen > avail) {
+            break; // bounded payload still arriving
+        }
+        let p_end = hdr_end + (flen as usize);
+        if (ftype == FRAME_SETTINGS) {
+            sc.saw_client_settings = true;
+            if let err_code = validate_settings_payload(&sc.ctrl_in_buf.as_slice()[hdr_end..p_end]) {
+                return err_code;
+            }
+        }
+        sc.ctrl_in_pos = p_end;
     }
     compact_buf(&mut sc.ctrl_in_buf, &mut sc.ctrl_in_pos);
     return null;
 }
 
-fn next_stream_chunk(produce: &mut ChunkProducer, buf: &mut ArrayList<u8>): bool {
+fn next_stream_chunk(produce: &mut ChunkProducer, buf: &mut ArrayList<u8>): ChunkPoll {
     return (*produce)(buf);
 }
 
@@ -811,9 +1019,13 @@ fn pump_outbound_streams(eng: &mut quic::Engine, sc: &mut H3ServerConn) {
                 },
                 .stream { produce } => {
                     var chunk_buf = ArrayList<u8>.new();
-                    let more = next_stream_chunk(produce, &mut chunk_buf);
-                    if (more) {
-                        if (!chunk_buf.is_empty()) {
+                    let poll = next_stream_chunk(produce, &mut chunk_buf);
+                    if (poll != ChunkPoll.done) {
+                        if (chunk_buf.is_empty()) {
+                            // Pending (design review B2): leave this stream for the next pump
+                            // pass instead of spinning on it and starving the connection loop.
+                            stop = true;
+                        } else {
                             var df_head = ArrayList<u8>.new();
                             write_data_frame_header(&mut df_head, chunk_buf.len() as u64);
                             var w_ok = true;
@@ -1058,22 +1270,42 @@ fn handle_uni_stream_data(
 ) {
     if let cid = sc.ctrl_in_stream {
         if (cid == stream.raw) {
-            let fin = read_all_stream_bytes(eng, sc.conn, stream, &mut sc.ctrl_in_buf);
+            // Unparsed control bytes stay bounded by one maximal control frame (design review B1).
+            let cap = (H3_MAX_CONTROL_FRAME as usize) + H3_MAX_FRAME_HEADER;
+            while (true) {
+                let unread = sc.ctrl_in_buf.len() - sc.ctrl_in_pos;
+                var budget: usize = 0;
+                if (unread < cap) {
+                    budget = cap - unread;
+                }
+                var got: usize = 0;
+                if let n = read_stream_bounded(eng, sc.conn, stream, &mut sc.ctrl_in_buf, budget) {
+                    got = n;
+                } else {
+                    return;
+                }
+                if let cerr = process_control_stream(sc) {
+                    discard eng.close(Instant.now(), sc.conn, cerr);
+                    return;
+                }
+                if (got == 0) {
+                    break;
+                }
+            }
+            let fin = match eng.stream_finished(sc.conn, stream) {
+                ok(done) => done,
+                err(_) => false, // fallback: stale stream counts as not finished
+            };
             if (fin) {
                 discard eng.close(Instant.now(), sc.conn, H3_CLOSED_CRITICAL_STREAM);
-                return;
-            }
-            if let cerr = process_control_stream(sc) {
-                discard eng.close(Instant.now(), sc.conn, cerr);
             }
             return;
         }
     }
     if let qenc = sc.qpack_enc_stream {
         if (qenc == stream.raw) {
-            var tmp = ArrayList<u8>.new();
-            let fin = read_all_stream_bytes(eng, sc.conn, stream, &mut tmp);
-            if (fin) {
+            // Static-table-only decoder: encoder instructions are read and dropped, never held.
+            if (discard_stream_bytes(eng, sc.conn, stream)) {
                 discard eng.close(Instant.now(), sc.conn, H3_CLOSED_CRITICAL_STREAM);
             }
             return;
@@ -1081,9 +1313,7 @@ fn handle_uni_stream_data(
     }
     if let qdec = sc.qpack_dec_stream {
         if (qdec == stream.raw) {
-            var tmp = ArrayList<u8>.new();
-            let fin = read_all_stream_bytes(eng, sc.conn, stream, &mut tmp);
-            if (fin) {
+            if (discard_stream_bytes(eng, sc.conn, stream)) {
                 discard eng.close(Instant.now(), sc.conn, H3_CLOSED_CRITICAL_STREAM);
             }
             return;
@@ -1101,63 +1331,81 @@ fn handle_uni_stream_data(
     if let v = ui {
         u_idx = v;
     }
-    let fin = read_all_stream_bytes(
-        eng,
-        sc.conn,
-        stream,
-        &mut sc.uni_streams[u_idx].buf
-    );
+    // Only the stream-type varint (at most 8 bytes) is read before the stream is classified.
+    var stype: u64 = 0;
     var pos: usize = 0;
-    if let stype = qpack::decode_varint(
-        sc.uni_streams[u_idx].buf.as_slice(),
-        &mut pos
-    ) {
-        var entry = remove_uni_at(sc, u_idx);
-        if (stype == STREAM_TYPE_CONTROL) {
-            if (sc.ctrl_in_stream != null) {
-                discard eng.close(Instant.now(), sc.conn, H3_STREAM_CREATION_ERROR);
-                return;
-            }
-            if (fin) {
-                discard eng.close(Instant.now(), sc.conn, H3_CLOSED_CRITICAL_STREAM);
-                return;
-            }
-            sc.ctrl_in_stream = stream.raw;
-            if (pos < entry.buf.len()) {
-                sc.ctrl_in_buf.extend_from_slice(
-                    &entry.buf.as_slice()[pos..entry.buf.len()]
-                );
-            }
-            if let cerr = process_control_stream(sc) {
-                discard eng.close(Instant.now(), sc.conn, cerr);
-            }
-        } else if (stype == STREAM_TYPE_PUSH) {
-            discard eng.close(Instant.now(), sc.conn, H3_FRAME_UNEXPECTED);
-        } else if (stype == STREAM_TYPE_QPACK_ENCODER) {
-            if (sc.qpack_enc_stream != null) {
-                discard eng.close(Instant.now(), sc.conn, H3_STREAM_CREATION_ERROR);
-                return;
-            }
-            if (fin) {
-                discard eng.close(Instant.now(), sc.conn, H3_CLOSED_CRITICAL_STREAM);
-                return;
-            }
-            sc.qpack_enc_stream = stream.raw;
-        } else if (stype == STREAM_TYPE_QPACK_DECODER) {
-            if (sc.qpack_dec_stream != null) {
-                discard eng.close(Instant.now(), sc.conn, H3_STREAM_CREATION_ERROR);
-                return;
-            }
-            if (fin) {
-                discard eng.close(Instant.now(), sc.conn, H3_CLOSED_CRITICAL_STREAM);
-                return;
-            }
-            sc.qpack_dec_stream = stream.raw;
+    var known = false;
+    while (!known) {
+        let have = sc.uni_streams[u_idx].buf.len();
+        if (have >= 8) {
+            break;
+        }
+        var got: usize = 0;
+        if let n = read_stream_bounded(eng, sc.conn, stream, &mut sc.uni_streams[u_idx].buf, 1) {
+            got = n;
         } else {
-            // Unknown uni stream type (RFC 9114 §6.2): stop_sending + ignore.
-            discard eng.stop_sending(sc.conn, stream, H3_NO_ERROR);
+            return;
+        }
+        pos = 0;
+        if let t = qpack::decode_varint(sc.uni_streams[u_idx].buf.as_slice(), &mut pos) {
+            stype = t;
+            known = true;
+        } else if (got == 0) {
+            break;
         }
     }
+    if (!known) {
+        return;
+    }
+    let fin = match eng.stream_finished(sc.conn, stream) {
+        ok(done) => done,
+        err(_) => false, // fallback: stale stream counts as not finished
+    };
+    var entry = remove_uni_at(sc, u_idx);
+    if (stype == STREAM_TYPE_CONTROL) {
+        if (sc.ctrl_in_stream != null) {
+            discard eng.close(Instant.now(), sc.conn, H3_STREAM_CREATION_ERROR);
+            return;
+        }
+        if (fin) {
+            discard eng.close(Instant.now(), sc.conn, H3_CLOSED_CRITICAL_STREAM);
+            return;
+        }
+        sc.ctrl_in_stream = stream.raw;
+        if (pos < entry.buf.len()) {
+            sc.ctrl_in_buf.extend_from_slice(&entry.buf.as_slice()[pos..entry.buf.len()]);
+        }
+    } else if (stype == STREAM_TYPE_PUSH) {
+        discard eng.close(Instant.now(), sc.conn, H3_FRAME_UNEXPECTED);
+        return;
+    } else if (stype == STREAM_TYPE_QPACK_ENCODER) {
+        if (sc.qpack_enc_stream != null) {
+            discard eng.close(Instant.now(), sc.conn, H3_STREAM_CREATION_ERROR);
+            return;
+        }
+        if (fin) {
+            discard eng.close(Instant.now(), sc.conn, H3_CLOSED_CRITICAL_STREAM);
+            return;
+        }
+        sc.qpack_enc_stream = stream.raw;
+    } else if (stype == STREAM_TYPE_QPACK_DECODER) {
+        if (sc.qpack_dec_stream != null) {
+            discard eng.close(Instant.now(), sc.conn, H3_STREAM_CREATION_ERROR);
+            return;
+        }
+        if (fin) {
+            discard eng.close(Instant.now(), sc.conn, H3_CLOSED_CRITICAL_STREAM);
+            return;
+        }
+        sc.qpack_dec_stream = stream.raw;
+    } else {
+        // Unknown uni stream type (RFC 9114 §6.2): stop_sending + ignore.
+        discard eng.stop_sending(sc.conn, stream, H3_NO_ERROR);
+        return;
+    }
+    // Classified critical stream: drain the rest now (readable events fire only on an empty
+    // receive buffer, so leftover bytes would otherwise never be reported again).
+    handle_uni_stream_data(eng, sc, stream);
 }
 
 fn handle_bidi_stream_open(
@@ -1171,7 +1419,8 @@ fn handle_bidi_stream_open(
     if (find_req_idx(&*sc, stream) != null) {
         return;
     }
-    if (sc.goaway_sent) {
+    // Streams below the GOAWAY id were promised processing even if they arrive late.
+    if (sc.goaway_sent && stream.raw >= sc.goaway_id) {
         discard eng.reset_stream(sc.conn, stream, H3_REQUEST_REJECTED);
         return;
     }
@@ -1200,20 +1449,55 @@ fn handle_bidi_stream_data(
     } else {
         return;
     }
-    let fin = read_all_stream_bytes(
-        eng,
-        sc.conn,
-        stream,
-        &mut sc.req_streams[r_idx].buf
-    );
-    process_req_stream_frames(&mut sc.req_streams[r_idx], (*app).limits());
-    if (sc.req_streams[r_idx].conn_err != 0) {
-        let code = sc.req_streams[r_idx].conn_err;
-        discard remove_req_at(sc, r_idx);
-        discard eng.close(Instant.now(), sc.conn, code);
-        return;
+    let limits = (*app).limits();
+    // Unparsed bytes held per stream never exceed one bounded HEADERS frame plus its header; the
+    // rest stays in the QUIC receive buffer, withholding flow-control credit (design review B1).
+    // max_headers_frame saturates at 2^62, so the sum cannot overflow a 64-bit usize.
+    let cap = H3_MAX_FRAME_HEADER + (max_headers_frame(limits.max_header_bytes) as usize);
+    while (true) {
+        let unread = sc.req_streams[r_idx].buf.len() - sc.req_streams[r_idx].pos;
+        var budget: usize = 0;
+        if (unread < cap) {
+            budget = cap - unread;
+        }
+        var got: usize = 0;
+        if let n = read_stream_bounded(eng, sc.conn, stream, &mut sc.req_streams[r_idx].buf, budget) {
+            got = n;
+        } else {
+            return;
+        }
+        process_req_stream_frames(&mut sc.req_streams[r_idx], limits);
+        if (sc.req_streams[r_idx].conn_err != 0) {
+            let code = sc.req_streams[r_idx].conn_err;
+            discard remove_req_at(sc, r_idx);
+            discard eng.close(Instant.now(), sc.conn, code);
+            return;
+        }
+        if (sc.req_streams[r_idx].err_status != 0) {
+            // RFC 9114 §4.1.1: answer at once and stop the rest of the request without waiting
+            // for (or buffering) a body the server already refused.
+            finish_server_req_stream(app, eng, sc, r_idx, worker_st, in_flight);
+            discard eng.stop_sending(sc.conn, stream, H3_NO_ERROR);
+            return;
+        }
+        if (got == 0) {
+            break;
+        }
     }
+    let fin = match eng.stream_finished(sc.conn, stream) {
+        ok(done) => done,
+        err(_) => false, // fallback: stale stream counts as not finished
+    };
     if (fin) {
+        // RFC 9114 §7.1: a stream that ends inside a frame (partial frame header, HEADERS
+        // payload, DATA or skipped frame) is a connection error H3_FRAME_ERROR; dispatching it
+        // would run the handler on a cut-short body.
+        let rs = &sc.req_streams[r_idx];
+        if (rs.data_rem > 0 || rs.skip_rem > 0 || rs.buf.len() > rs.pos) {
+            discard remove_req_at(sc, r_idx);
+            discard eng.close(Instant.now(), sc.conn, H3_FRAME_ERROR);
+            return;
+        }
         finish_server_req_stream(app, eng, sc, r_idx, worker_st, in_flight);
     }
 }
@@ -1227,6 +1511,18 @@ fn total_active_work(conns: &ArrayList<H3ServerConn>, in_flight: usize): usize {
         i += 1;
     }
     return total;
+}
+
+fn goaways_sent(eng: &mut quic::Engine,conns: &ArrayList<H3ServerConn>): bool {
+    var i: usize = 0;
+    while (i < (*conns).len()) {
+        let c = &(*conns)[i];
+        if (c.goaway_sent && eng.stream_queued_bytes(c.conn, c.ctrl_out_stream) > 0) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
 }
 
 fn any_outbound_streams(conns: &ArrayList<H3ServerConn>): bool {
@@ -1317,7 +1613,14 @@ pub fn serve_endpoint_with_drain(
             while (gi < conns.len()) {
                 if (conns[gi].ctrl_out_opened && !conns[gi].goaway_sent) {
                     conns[gi].goaway_sent = true;
-                    let g_frame = build_goaway_frame(conns[gi].last_stream_id);
+                    // RFC 9114 5.2: GOAWAY names the first stream id NOT processed (last + 4, or 0
+                    // when none); sending the last processed id made clients retry it (M7).
+                    var gid: i64 = 0;
+                    if (conns[gi].last_stream_id >= 0) {
+                        gid = conns[gi].last_stream_id + 4;
+                    }
+                    conns[gi].goaway_id = gid;
+                    let g_frame = build_goaway_frame(gid);
                     discard (*endpoint).engine().write(
                         conns[gi].conn,
                         conns[gi].ctrl_out_stream,
@@ -1328,7 +1631,9 @@ pub fn serve_endpoint_with_drain(
                 gi += 1;
             }
         }
-        if (draining && (total_active_work(&conns, in_flight) == 0 || drain_started.elapsed() >= drain_timeout)) {
+        // Idle drain ends only once every GOAWAY has left the send queue, so the final close
+        // does not discard it and clients learn which requests to retry.
+        if (draining && ((total_active_work(&conns, in_flight) == 0 && goaways_sent((*endpoint).engine(), &conns)) || drain_started.elapsed() >= drain_timeout)) {
             break;
         }
 
@@ -1607,7 +1912,7 @@ pub struct H3Client {
     srv_ctrl_buf: ArrayList<u8>;
     srv_ctrl_pos: usize;
     saw_srv_settings: bool;
-    saw_goaway: bool;
+    goaway_id: u64?;
     uni_streams: ArrayList<H3UniStream>;
     responses: ArrayList<H3CliRespStream>;
     resp_index: Map<quic::StreamId, usize>;
@@ -1673,7 +1978,7 @@ pub fn H3Client.connect(
             srv_ctrl_buf: ArrayList<u8>.new(),
             srv_ctrl_pos: 0,
             saw_srv_settings: false,
-            saw_goaway: false,
+            goaway_id: null,
             uni_streams: ArrayList<H3UniStream>.new(),
             responses: ArrayList<H3CliRespStream>.new(),
             resp_index: Map<quic::StreamId, usize>.new(),
@@ -1797,6 +2102,14 @@ fn drain_cli_resp_frames(cli: &mut H3Client, idx: usize) fails quic::Error {
     let rs = &mut cli.responses[idx];
     while (true) {
         let sl = rs.buf.as_slice();
+        // A response HEADERS frame is rejected from its header once it exceeds the client's
+        // field-section bound, before more of it is buffered (design review B1).
+        var peek = rs.pos;
+        if let h = parse_frame_header(sl, &mut peek) {
+            if (h.0 == FRAME_HEADERS && h.1 > max_headers_frame(65536)) {
+                return err(quic::Error.new(.protocol));
+            }
+        }
         if let f = parse_next_frame(sl, &mut rs.pos) {
             let ftype = f.0;
             let p_start = f.1;
@@ -1899,11 +2212,23 @@ fn drain_cli_events(cli: &mut H3Client) fails quic::Error {
                             );
                             while (true) {
                                 let sl = cli.srv_ctrl_buf.as_slice();
+                                var peek = cli.srv_ctrl_pos;
+                                if let h = parse_frame_header(sl, &mut peek) {
+                                    if (h.1 > H3_MAX_CONTROL_FRAME) {
+                                        return err(quic::Error.new(.protocol));
+                                    }
+                                }
                                 if let f = parse_next_frame(sl, &mut cli.srv_ctrl_pos) {
                                     if (f.0 == FRAME_SETTINGS) {
                                         cli.saw_srv_settings = true;
                                     } else if (f.0 == FRAME_GOAWAY) {
-                                        cli.saw_goaway = true;
+                                        var gp = f.1;
+                                        let g_end = f.1 + f.2;
+                                        if let gid = qpack::decode_varint(&sl[0..g_end], &mut gp) {
+                                            if (gp == g_end) {
+                                                cli.goaway_id = gid;
+                                            }
+                                        }
                                     }
                                 } else {
                                     break;
@@ -1995,6 +2320,37 @@ pub fn H3Client.await_response(self: &mut Self, stream: quic::StreamId, timeout:
         let rem = timeout - elapsed;
         let step = if (rem < Duration.from_millis(25)) { rem } else { Duration.from_millis(25) };
         discard try self.ep.pump_once(step);
+    }
+}
+
+/// Waits up to `timeout` for the server's GOAWAY and returns its stream id: requests on streams
+/// at or above it were not processed and may be retried on a new connection.
+///
+/// @fails Returns `quic::Error` (`.io`) on timeout, or on connection failure.
+pub fn H3Client.await_goaway(self: &mut Self, timeout: Duration): u64 fails quic::Error {
+    let started = Instant.now();
+    while (true) {
+        try drain_cli_events(self);
+        if let gid = self.goaway_id {
+            return ok(gid);
+        }
+        let elapsed = started.elapsed();
+        if (elapsed >= timeout) {
+            return err(quic::Error.new(.io));
+        }
+        let rem = timeout - elapsed;
+        let step = if (rem < Duration.from_millis(25)) { rem } else { Duration.from_millis(25) };
+        match self.ep.pump_once(step) {
+            ok(_) => {},
+            err(e) => {
+                // The server may close right after its GOAWAY: read what already arrived.
+                discard drain_cli_events(self);
+                if let gid = self.goaway_id {
+                    return ok(gid);
+                }
+                return err(move e);
+            },
+        }
     }
 }
 

@@ -172,6 +172,47 @@ struct Segment {
     text: String;
 }
 
+// Splits a normalized request path (`Uri.path`) into route segments, unescaping the `%2F` /
+// `%5C` / `%25` that `normalize_path` kept, so an encoded slash stays inside its segment (M6).
+fn split_request_segments(path: StringView): ArrayList<String> {
+    var segs = split_normalized_segments(path);
+    var i: usize = 0;
+    while (i < segs.len()) {
+        let b = segs[i].view().bytes();
+        var has_pct = false;
+        var j: usize = 0;
+        while (j < b.len()) {
+            if (b[j] == 37) {
+                has_pct = true;
+                break;
+            }
+            j += 1;
+        }
+        if (has_pct) {
+            var out = ArrayList<u8>.new();
+            var k: usize = 0;
+            while (k < b.len()) {
+                if (b[k] == 37 && k + 2 < b.len() && b[k + 1] == 50 && (b[k + 2] == 70 || b[k + 2] == 102)) {
+                    out.push(47);
+                    k += 3;
+                } else if (b[k] == 37 && k + 2 < b.len() && b[k + 1] == 50 && b[k + 2] == 53) {
+                    out.push(37);
+                    k += 3;
+                } else if (b[k] == 37 && k + 2 < b.len() && b[k + 1] == 53 && (b[k + 2] == 67 || b[k + 2] == 99)) {
+                    out.push(92);
+                    k += 3;
+                } else {
+                    out.push(b[k]);
+                    k += 1;
+                }
+            }
+            segs[i] = String.from_utf8_lossy(out.as_slice());
+        }
+        i += 1;
+    }
+    return move segs;
+}
+
 fn split_normalized_segments(raw_path: StringView): ArrayList<String> {
     var out = ArrayList<String>.new();
     let bytes = raw_path.bytes();
@@ -407,8 +448,37 @@ fn hash_static_incoming(segs: Slice<String>): u64 {
     return st.finish();
 }
 
+// Appends decoded segment `seg` to a wildcard tail, escaping `%` as `%25`, `/` as `%2F` and `\`
+// (a Windows path separator) as `%5C`.
+fn push_tail_segment(tail: &mut String, seg: StringView) {
+    let b = seg.bytes();
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (b[i] == 47 || b[i] == 37 || b[i] == 92) {
+            tail.push_str(String.from_utf8_lossy(b[start..i]).view());
+            if (b[i] == 47) {
+                tail.push_str("%2F");
+            } else if (b[i] == 37) {
+                tail.push_str("%25");
+            } else {
+                tail.push_str("%5C");
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    tail.push_str(String.from_utf8_lossy(b[start..b.len()]).view());
+}
+
 /// Matches pre-split normalized path segments against this template, returning captured
 /// `{param}` / `{*wildcard}` values or `null`.
+///
+/// Capture semantics: a `{param}` value is one fully decoded segment (it may contain `/`). A
+/// `{*wildcard}` value is the remaining segments joined with `/`, each decoded except that `/`,
+/// `\` and `%` inside a segment are re-escaped as `%2F` / `%5C` / `%25`; since the path was
+/// dot-normalized, splitting the tail on `/` or `\` never yields a `.` or `..` component (also
+/// on Windows); a segment-wise decode of the tail gives back the original segments.
 fn RouteTemplate.matches_segments(self: &Self, incoming: Slice<String>): ArrayList<QueryParam>? {
     let has_wild = self.is_wildcard_route();
     var captured = ArrayList<QueryParam>.new();
@@ -456,13 +526,15 @@ fn RouteTemplate.matches_segments(self: &Self, incoming: Slice<String>): ArrayLi
         }
         i += 1;
     }
+    // Segments are joined with `/`; a `/`, `\` or `%` inside a segment is re-escaped (`%2F` /
+    // `%5C` / `%25`), so the tail's `/` are always real separators and no component is ever `.` or `..`.
     var tail = String.new();
     var k = prefix_len;
     while (k < incoming.len()) {
         if (k > prefix_len) {
             tail.push_str("/");
         }
-        tail.push_str(incoming[k].view());
+        push_tail_segment(&mut tail, incoming[k].view());
         k += 1;
     }
     captured.push(
@@ -476,7 +548,7 @@ fn RouteTemplate.matches_segments(self: &Self, incoming: Slice<String>): ArrayLi
 
 /// Matches `request_path` against this template, returning captured `{param}` / `{*wildcard}` values or `null`.
 pub fn RouteTemplate.matches(self: &Self, request_path: StringView): ArrayList<QueryParam>? {
-    let incoming = split_normalized_segments(request_path);
+    let incoming = split_request_segments(request_path);
     return self.matches_segments(incoming.as_slice());
 }
 
@@ -1062,7 +1134,7 @@ fn sort_allow_methods(items: &mut ArrayList<(usize, Method)>) {
 /// Exact/parameterized routes always take precedence over catch-all `{*wildcard}` routes.
 pub fn App.dispatch_ctx(self: &Self, ctx: &mut RequestContext): Response {
     let req_path = ctx.req.uri.path.view();
-    let segs = split_normalized_segments(req_path);
+    let segs = split_request_segments(req_path);
     let static_key = hash_static_incoming(segs.as_slice());
 
     var acc = RouteMatchAcc {

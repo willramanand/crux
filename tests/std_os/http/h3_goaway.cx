@@ -1,0 +1,84 @@
+// HTTP/3 GOAWAY id (design review M7, RFC 9114 §5.2): after requests on client streams 0 and 4,
+// graceful shutdown must announce 8 (first unprocessed id), not 4 (last processed), so clients do
+// not retry a request that already ran. Exit = bitmask.
+module test_h3_goaway;
+
+import std::http;
+import std::http::h3;
+import std::net::addr as addr;
+import std::net::quic;
+import std::string::StringView;
+import std::sync;
+import std::thread;
+import std::time::Duration;
+
+fn main(): i32 {
+    var app = http::App.new();
+    app.get("/ok", fn (ctx: &mut http::RequestContext): http::Response {
+        discard move ctx;
+        return http::Response.text(200, "ok");
+    });
+    let hosts: StringView[1] = ["localhost"];
+    let ident = match quic::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => { return 100; },
+    };
+    let pin = ident.cert_hash();
+    let scfg = match h3::server_config(move ident) {
+        ok(c) => move c,
+        err(_) => { return 101; },
+    };
+    var ep = match quic::Endpoint.server(addr::SocketAddr.v4(127, 0, 0, 1, 0), move scfg) {
+        ok(e) => move e,
+        err(_) => { return 102; },
+    };
+    let port = match ep.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return 103; },
+    };
+    let shared_app = sync::AtomicShared.new(move app);
+    let shutdown = http::ShutdownToken.new();
+    let sa = shared_app.clone();
+    let stok = shutdown.clone();
+    let h_srv = thread::start(fn [move sa, move ep, move stok](): bool {
+        var srv_ep = move ep;
+        return match h3::serve_endpoint_with_drain(&sa, &mut srv_ep, &stok, Duration.from_secs(2)) {
+            ok(d) => d,
+            err(_) => false,
+        };
+    });
+    var client = match h3::H3Client.connect(addr::SocketAddr.v4(127, 0, 0, 1, port), "localhost", quic::Trust.pinned_one(pin)) {
+        ok(c) => move c,
+        err(_) => { return 104; },
+    };
+    var bad: i32 = 0;
+    var n: i32 = 0;
+    while (n < 2) {
+        let r = match http::Request.new(.get, "/ok") {
+            ok(r) => move r,
+            err(_) => { return 105; },
+        };
+        let ok200 = match client.send(&r, Duration.from_secs(4)) {
+            ok(resp) => resp.status.code == 200,
+            err(_) => false,
+        };
+        if (!ok200) {
+            bad = bad | 1;
+        }
+        n += 1;
+    }
+    shutdown.shutdown();
+    match client.await_goaway(Duration.from_secs(3)) {
+        ok(gid) => {
+            if (gid != 8) {
+                bad = bad | 2;
+            }
+        },
+        err(_) => {
+            bad = bad | 4;
+        },
+    }
+    client.close();
+    discard (move h_srv).join();
+    return bad;
+}

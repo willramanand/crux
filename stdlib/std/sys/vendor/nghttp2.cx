@@ -499,6 +499,10 @@ pub extern C fn nghttp2_session_mem_recv2(
     inlen: c_size
 ): nghttp2_ssize;
 
+/// Binding of the C function `nghttp2_session_resume_data`.
+@link::name("crux_nghttp2_1_66_nghttp2_session_resume_data")
+pub extern C fn nghttp2_session_resume_data(session: nghttp2_session*?, stream_id: i32): c_int;
+
 /// Binding of the C function `nghttp2_session_want_read`.
 @link::name("crux_nghttp2_1_66_nghttp2_session_want_read")
 pub extern C fn nghttp2_session_want_read(session: nghttp2_session*?): c_int;

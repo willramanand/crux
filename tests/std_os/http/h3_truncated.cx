@@ -1,0 +1,164 @@
+// HTTP/3 truncated frames (RFC 9114 §7.1): a request stream that ends (FIN) inside a frame is a
+// connection error H3_FRAME_ERROR; the request must never reach the handler with a cut-short
+// body (old code dispatched "abc" for a DATA frame declaring 10 bytes). Exit = bitmask.
+module test_h3_truncated;
+
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::http;
+import std::http::h3;
+import std::http::qpack;
+import std::net::addr as addr;
+import std::net::quic;
+import std::string::String;
+import std::string::StringView;
+import std::sync;
+import std::thread;
+import std::time::Duration;
+
+static HITS: Atomic<u32> = Atomic.new(0);
+
+fn push_varint(dst: &mut ArrayList<u8>, v: u64) {
+    discard qpack::encode_varint(dst, v);
+}
+
+fn hdr(name: StringView, value: StringView): qpack::QpackHeader {
+    return qpack::QpackHeader { name: String.from(name), value: String.from(value) };
+}
+
+fn headers_payload(): ArrayList<u8> {
+    var rh = ArrayList<qpack::QpackHeader>.new();
+    rh.push(hdr(":method", "POST"));
+    rh.push(hdr(":scheme", "https"));
+    rh.push(hdr(":authority", "localhost"));
+    rh.push(hdr(":path", "/echo"));
+    var fs = ArrayList<u8>.new();
+    qpack::encode_field_section(&mut fs, rh.as_slice());
+    return move fs;
+}
+
+// Full HEADERS frame, then a DATA frame declaring 10 bytes carrying only "abc".
+fn truncated_data(): ArrayList<u8> {
+    let fs = headers_payload();
+    var w = ArrayList<u8>.new();
+    push_varint(&mut w, 0x01);
+    push_varint(&mut w, fs.len() as u64);
+    w.extend_from_slice(fs.as_slice());
+    push_varint(&mut w, 0x00);
+    push_varint(&mut w, 10);
+    w.extend_from_slice("abc".bytes());
+    return move w;
+}
+
+// Full HEADERS frame, complete DATA "abc", then a lone DATA frame type byte (partial header).
+fn truncated_header(): ArrayList<u8> {
+    let fs = headers_payload();
+    var w = ArrayList<u8>.new();
+    push_varint(&mut w, 0x01);
+    push_varint(&mut w, fs.len() as u64);
+    w.extend_from_slice(fs.as_slice());
+    push_varint(&mut w, 0x00);
+    push_varint(&mut w, 3);
+    w.extend_from_slice("abc".bytes());
+    push_varint(&mut w, 0x00);
+    return move w;
+}
+
+// HEADERS frame declaring its full length but cut 2 bytes short.
+fn truncated_headers_payload(): ArrayList<u8> {
+    let fs = headers_payload();
+    var w = ArrayList<u8>.new();
+    push_varint(&mut w, 0x01);
+    push_varint(&mut w, fs.len() as u64);
+    w.extend_from_slice(&fs.as_slice()[0..(fs.len() - 2)]);
+    return move w;
+}
+
+// Sends `wire` + FIN on a fresh connection; returns the response status (0 = none / closed).
+fn send_raw(port: u16, pin: u8[32], wire: Slice<u8>): u16 {
+    var client = match h3::H3Client.connect(addr::SocketAddr.v4(127, 0, 0, 1, port), "localhost", quic::Trust.pinned_one(pin)) {
+        ok(c) => move c,
+        err(_) => { return 1; },
+    };
+    let cid = client.conn_id();
+    let sid = match client.endpoint().engine().open_bidi_stream(cid) {
+        ok(s) => s,
+        err(_) => { return 2; },
+    };
+    match client.endpoint().engine().write(cid, sid, wire, true) {
+        ok(_) => {},
+        err(_) => { return 3; },
+    }
+    client.track_stream(sid);
+    let code = match client.await_response(sid, Duration.from_secs(2)) {
+        ok(r) => r.status.code,
+        err(_) => 0,
+    };
+    client.close();
+    return code;
+}
+
+fn main(): i32 {
+    var app = http::App.new();
+    app.post("/echo", fn (ctx: &mut http::RequestContext): http::Response {
+        discard HITS.fetch_add_wrapping_explicit(1, .relaxed);
+        return match ctx.read_body() {
+            ok(b) => http::Response.text(200, String.from_utf8_lossy(b).view()),
+            err(_) => http::Response.text(500, "read failed"),
+        };
+    });
+    let hosts: StringView[1] = ["localhost"];
+    let ident = match quic::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => { return 100; },
+    };
+    let pin = ident.cert_hash();
+    let scfg = match h3::server_config(move ident) {
+        ok(c) => move c,
+        err(_) => { return 101; },
+    };
+    var ep = match quic::Endpoint.server(addr::SocketAddr.v4(127, 0, 0, 1, 0), move scfg) {
+        ok(e) => move e,
+        err(_) => { return 102; },
+    };
+    let port = match ep.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return 103; },
+    };
+    let shared_app = sync::AtomicShared.new(move app);
+    let shutdown = http::ShutdownToken.new();
+    let sa = shared_app.clone();
+    let stok = shutdown.clone();
+    let h_srv = thread::start(fn [move sa, move ep, move stok](): bool {
+        var srv_ep = move ep;
+        return match h3::serve_endpoint_with_drain(&sa, &mut srv_ep, &stok, Duration.from_secs(2)) {
+            ok(d) => d,
+            err(_) => false,
+        };
+    });
+
+    var bad: i32 = 0;
+    let w1 = truncated_data();
+    if (send_raw(port, pin, w1.as_slice()) == 200 || HITS.load_explicit(.relaxed) != 0) {
+        bad = bad | 1;
+    }
+    let w2 = truncated_header();
+    if (send_raw(port, pin, w2.as_slice()) == 200 || HITS.load_explicit(.relaxed) != 0) {
+        bad = bad | 2;
+    }
+    let w3 = truncated_headers_payload();
+    let c3 = send_raw(port, pin, w3.as_slice());
+    if ((c3 >= 200 && c3 < 600) || HITS.load_explicit(.relaxed) != 0) {
+        bad = bad | 4;
+    }
+    // A well-formed request on a new connection still works.
+    var ok_wire = truncated_header();
+    discard ok_wire.pop();
+    if (send_raw(port, pin, ok_wire.as_slice()) != 200 || HITS.load_explicit(.relaxed) != 1) {
+        bad = bad | 8;
+    }
+
+    shutdown.shutdown();
+    discard (move h_srv).join();
+    return bad;
+}
