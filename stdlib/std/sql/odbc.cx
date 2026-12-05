@@ -136,6 +136,7 @@ type SqlRowCountFn = extern C fn(void*?, isize*?): c_short;
 type SqlEndTranFn = extern C fn(c_short, void*?, c_short): c_short;
 type SqlFreeStmtFn = extern C fn(void*?, c_ushort): c_short;
 type SqlGetInfoWFn = extern C fn(void*?, c_ushort, void*?, c_short, c_short*?): c_short;
+type SqlExecDirectWFn = extern C fn(void*?, (const u16*)?, c_int): c_short;
 type SqlNumParamsFn = extern C fn(void*?, c_short*?): c_short;
 type SqlDescribeParamFn = extern C fn(void*?, c_ushort, c_short*?, usize*?, c_short*?, c_short*?): c_short;
 type SqlGetDiagRecWFn = extern C fn(
@@ -257,6 +258,7 @@ struct OdbcApi {
     free_stmt: SqlFreeStmtFn;
     get_diag_rec: SqlGetDiagRecWFn;
     get_info: SqlGetInfoWFn;
+    exec_direct: SqlExecDirectWFn;
     num_params: SqlNumParamsFn;
     describe_param: SqlDescribeParamFn;
 }
@@ -282,6 +284,7 @@ fn load_api(lib: &Library): OdbcApi fails SqlError {
             free_stmt: try load_sym<SqlFreeStmtFn>(lib, "SQLFreeStmt"),
             get_diag_rec: try load_sym<SqlGetDiagRecWFn>(lib, "SQLGetDiagRecW"),
             get_info: try load_sym<SqlGetInfoWFn>(lib, "SQLGetInfoW"),
+            exec_direct: try load_sym<SqlExecDirectWFn>(lib, "SQLExecDirectW"),
             num_params: try load_sym<SqlNumParamsFn>(lib, "SQLNumParams"),
             describe_param: try load_sym<SqlDescribeParamFn>(lib, "SQLDescribeParam"),
         }
@@ -931,6 +934,43 @@ fn exec_prepared_odbc_raw(api: &OdbcApi, handle: void*?, params: Slice<SqlParam>
     return ok(count as u64); // ffi: range checked for C ABI / wire boundary
 }
 
+/// Runs a parameterless statement with `SQLExecDirectW` on a fresh handle. Session settings
+/// (`SET LOCK_TIMEOUT`, `SET search_path`, ...) must not go through `SQLPrepare`: SQL Server runs a
+/// prepared batch inside `sp_prepexec`, and a `SET` there reverts when that call returns.
+fn exec_direct_odbc(conn: &OdbcConn, sql: StringView): u64 fails SqlError {
+    if (sql.byte_len() == 0) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "empty SQL string"));
+    }
+    let wsql = try wide_nul(sql);
+    var raw_stmt: void*? = null;
+    unsafe {
+        if (!odbc_ok(
+            (conn.api.alloc_handle)(
+                SQL_HANDLE_STMT,
+                conn.dbc,
+                memory::transmute<void**?>(&raw mut raw_stmt)
+            )
+        )) {
+            return err(diag_error(&conn.api, SQL_HANDLE_DBC, conn.dbc));
+        }
+    }
+    var guard = OdbcStmtGuard { free_handle: conn.api.free_handle, handle: raw_stmt };
+    var count: isize = 0;
+    unsafe {
+        let erc = (conn.api.exec_direct)(guard.handle, wsql.as_slice().as_ptr(), SQL_NTS);
+        if (!odbc_ok(erc) && erc != SQL_NO_DATA) {
+            return err(diag_error(&conn.api, SQL_HANDLE_STMT, guard.handle));
+        }
+        if (!odbc_ok((conn.api.row_count)(guard.handle, &raw mut count))) {
+            return err(diag_error(&conn.api, SQL_HANDLE_STMT, guard.handle));
+        }
+    }
+    if (count < 0) {
+        return ok(0);
+    }
+    return ok(count as u64); // ffi: range checked for C ABI / wire boundary
+}
+
 /// True for statements worth caching: DML and queries. DDL and anything else runs on a fresh
 /// handle and empties the cache, so no cached plan outlives the objects it was prepared against.
 fn is_cacheable_sql(sql: StringView): bool {
@@ -1022,6 +1062,9 @@ pub fn OdbcConn.exec(self: &mut Self, sql: StringView, params: Slice<SqlParam>):
     }
     if (!is_cacheable_sql(sql)) {
         self.clear_stmt_cache();
+        if (params.is_empty()) {
+            return exec_direct_odbc(&*self, sql);
+        }
         let raw_stmt = try prepare_stmt_handle(&*self, sql);
         var guard = OdbcStmtGuard { free_handle: self.api.free_handle, handle: raw_stmt };
         return exec_prepared_odbc_raw(&self.api, guard.handle, params);
