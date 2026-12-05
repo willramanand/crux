@@ -25,6 +25,7 @@ import std::memory::core as memory;
 import std::string::String;
 import std::string::StringView;
 import std::sys::vendor::llhttp;
+import std::time::Instant;
 
 const READ_CHUNK_BYTES: usize = 8192;
 const EMPTY_SENTINEL: u8 = 0;
@@ -544,6 +545,11 @@ pub fn HttpReader.read_head<ref S: io::Read>(
     }
 
     var saw_any_byte = self.buf.len() > self.buf_pos;
+    // Slowloris bound: the head must be complete within `header_timeout` of its first byte.
+    var head_started: Instant? = null;
+    if (saw_any_byte) {
+        head_started = Instant.now();
+    }
     while (!self.state.headers_complete) {
         if (self.buf_pos < self.buf.len()) {
             let start = self.buf_pos;
@@ -575,6 +581,13 @@ pub fn HttpReader.read_head<ref S: io::Read>(
             );
         }
         saw_any_byte = true;
+        if let started = head_started {
+            if (started.elapsed() >= limits.header_timeout) {
+                return err(HttpError.with_detail(.timeout, "request head not complete within header_timeout"));
+            }
+        } else {
+            head_started = Instant.now();
+        }
     }
 
     // Resume with 0 bytes so llhttp runs `after_headers_complete`: validates Transfer-Encoding and

@@ -53675,6 +53675,10 @@ fn main(): i32 {
         """std::task::poll: accept / read (level) / write readiness, deregister, peer close, cross-thread waker, UDP (http-perf S2)."""
         self.run_std_os_http_program("poller.cx")
 
+    def test_http_slowloris_header_timeout(self):
+        """h1: a request head trickled byte by byte gets 408 + close after header_timeout (http-perf S4)."""
+        self.run_std_os_http_program("slowloris.cx")
+
     def test_http3_truncated_frame_rejected(self):
         """h3: a request stream ending inside a frame is H3_FRAME_ERROR, never dispatched (RFC 9114 7.1)."""
         self.run_std_os_http_program("h3_truncated.cx")

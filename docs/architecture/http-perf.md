@@ -643,6 +643,19 @@ Rules: instrumentation behind a debug counter struct, removed or compiled out af
 - **S2 fine timer.** Probe (`Poller.wait(1 ms)` x 40, idle): 15.3 ms avg before,
   1.4 ms after `NtSetTimerResolution(1 ms)` in-process. `poll::request_fine_timer()` added
   (Windows only; Linux no-op) and called by the h3 loop; pulled forward from S16.
+- **Landscape after S2** (smoke, 1 repeat, 3 s, NOISY; crux / rust / go rps, p99):
+  h1 plaintext 136k 3.6 ms / 139k 1.2 / 145k 1.5; h1 echo64k 25k / 65k / 21k;
+  h1 pipe16 169k 17.8 ms / 272k 3.6 / 252k 4.5; h1 idle1k RSS 95 / 22 / 53 MiB (thread per
+  conn); h1 slow50ms 104k 5.3 ms / 36k 17.7 / 122k 2.0; h2 plaintext 118k / 281k / 102k;
+  h2 echo64k 9.5k / 16.9k / 67 (go stalls: default windows, see S12). Biggest h1 gaps =
+  pipelining, 64k bodies, RSS / conn, p99 → S5 shard core + S7 / S10. h2 = 0.42x rust → S12.
+- **S4 deviation (slowloris first).** Header deadline shipped on today's thread-per-conn path
+  before the wheel: `ServerLimits.header_timeout` (default 10 s) measured from the head's first
+  byte, checked after every read in `read_head`; overshoot ≤ one `read_timeout`; → `408` + close
+  (`HttpErrorKind.timeout`). Trust boundary = parser read loop, the only place head bytes enter.
+  `tests/std_os/http/slowloris.cx` trickles 1 byte / 150 ms: 408 in ~1 s with the fix, old code
+  still reading at 6 s (exit 1). Wheel + idle / body-rate / write deadlines move to S5 (shards
+  own the timers); 10k-client slowloris flood test with them.
 
 ### Results (paired A/B, `run.py` median of per-repeat ratios [min-max])
 
@@ -659,3 +672,6 @@ cell); ratios are paired per repeat, so they hold better than absolute numbers.
 | | h3 json | 2.89x [1.37-4.65] | 0.07x (32 → 2.1 ms) | 0.93x | |
 | | h3 echo1k | 1.07x | 0.83x | 0.99x | |
 | | h3 echo64k | 1.00x | 0.79x | 1.04x | |
+| S4 header deadline vs S2 | h1 plaintext | 1.01x [0.96-1.02] | 0.98x | 1.00x | neutral (inverted from base-vs-crux) |
+| | h1 pipe16 | 1.00x [0.94-1.02] | 0.93x | 1.02x | |
+| | h1 echo1k | 0.98x [0.86-1.10] | 1.06x | 1.00x | NOISY |

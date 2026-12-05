@@ -1284,6 +1284,7 @@ fn error_response_for_http(e: &HttpError): Response {
             e.description()
         ),
         .body_too_large => Response.problem(413, "Payload Too Large", e.description()),
+        .timeout => Response.problem(408, "Request Timeout", e.description()),
         .unsupported_media_type => Response.problem(
             415,
             "Unsupported Media Type",
