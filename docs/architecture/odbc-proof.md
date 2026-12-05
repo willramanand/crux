@@ -65,9 +65,10 @@ read-only, batch insert, and no perf comparison. Background: `sql-design-review.
 - Gate: `CRUX_TEST_TIMEOUT_SCALE=2 python tests/test_compiler.py build/cruxc.exe <tmp> -k test_std_sql`
   (SQLite + LocalDB always; docker servers when up).
 - Full conformance with servers: `python scripts/sql_servers.py up` then the gate. Passing on this
-  host: SQLite, LocalDB, SQL Server 2022 container. PostgreSQL / MySQL: skip (no psqlODBC /
-  MySQL ODBC driver installed; the containers run, the drivers are the gap).
-- Bench: `python benchmarks/sql_odbc/run.py` -> `benchmarks/sql_odbc/results/`.
+  host (2026-12-05): SQLite, LocalDB, SQL Server 2022 (ODBC Driver 18), PostgreSQL 17
+  (psqlODBC "PostgreSQL Unicode(x64)"), MySQL 8.4 (Connector/ODBC 9.5 Unicode).
+- Bench: `python benchmarks/sql_odbc/run.py [--server mssql|postgres|mysql]` ->
+  `benchmarks/sql_odbc/results/`.
 
 ## Security note (untrusted server input)
 
@@ -76,7 +77,9 @@ The server (and the driver) is untrusted for sizes and counts:
 - Variable-length column reads: `SQLGetData` loops in chunks; a server-claimed total length only
   hints the reservation, capped at `MAX_RESERVE_HINT` (16 MiB); real growth follows bytes actually
   returned. A chunk that returns no data and no progress fails (`no_progress_error`) instead of
-  spinning.
+  spinning. Long text columns ask for the length first; only a claimed length <= 16 MiB sizes a
+  one-call buffer (bigger / unknown lengths stream in chunks), and a value longer than claimed
+  keeps streaming rather than trusting the claim.
 - Result-set skipping (row-count-only results before the `OUTPUT` / `RETURNING` row) stops after
   `MAX_SKIPPED_RESULTS` (4096).
 - `Decimal.parse` rejects anything outside its grammar and exponents beyond 131072
@@ -114,7 +117,24 @@ The server (and the driver) is untrusted for sizes and counts:
 - **Snapshot isolation** needs `ALLOW_SNAPSHOT_ISOLATION ON` on the database (the test toggles it on
   tempdb via `QUOTENAME(DB_NAME())`); PostgreSQL maps snapshot to REPEATABLE READ; MySQL returns
   `unsupported_dialect_feature`.
-- **Not exercised**: PostgreSQL / MySQL ODBC paths (dialect SQL written + reviewed, no driver on
-  the host). `third_party/vendor` gen `--check` drift predates this work.
+- **PostgreSQL / MySQL run findings** (first run with real drivers, all fixed + covered by the
+  conformance suite):
+  - psqlODBC returns `NUMERIC` results (`SUM(bigint)`) as text: integer getters now accept
+    integral text (sign, digits, all-zero fraction) with range checks.
+  - psqlODBC reports a killed backend as HY000 native 1: errors now also query
+    `SQL_ATTR_CONNECTION_DEAD`, so the connection is marked broken / dropped by the pool.
+  - Connector/ODBC 9.5 reports server errors as HY000; native numbers map the cause (1062 unique,
+    1451/1452 FK, 1048 NOT NULL, 3819 CHECK, 1213 deadlock, 3024 timeout, 1317 cancel, 1792
+    read-only).
+  - Connector/ODBC re-sends a non-BMP character whose surrogate pair straddles two `SQLGetData`
+    chunks (corrupt long text, indicator still consistent). Long text columns (declared size 0 or
+    > 4095) now probe the length (`BufferLength` 0) and read up to 16 MiB in one call.
+  - MySQL UPDATE counts changed rows unless `FOUND_ROWS=1` (set in `tests/sql_backends.py`; a
+    connection-string option the user picks); `SET TRANSACTION` applies to the next
+    transaction only, as `TxOptions` uses it.
+- **SQLite timeout in release builds**: the clientdata key was a pointer into a `const` array
+  temporary, dangling in release builds (timeout surfaced as `cancelled`). Now a `static`; the
+  SQLite conformance test also runs `timeout_cancel` from a `--release` build.
+- `third_party/vendor` gen `--check` drift predates this work.
 - **Bench limits**: Go uses native TDS (different stack); no column-wise / array fetch on either
   ODBC side. See `benchmarks/sql_odbc/README.md`.
