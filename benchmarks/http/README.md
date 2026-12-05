@@ -75,6 +75,7 @@ time (source touched), binary size.
 
 ## Known gaps (recorded, not fixed here)
 
-See the latest `results/*.json` `skipped` field and the cell `error`s. As of the first run the Crux
-HTTP/3 server works but its p99 sits near 47 ms at any load and throughput is an order of magnitude
-below quinn / quic-go: a scheduling/timer issue in `std::http::h3`, left for a std step.
+See the latest `results/*.json` `skipped` field and the cell `error`s. No results are committed yet:
+the first full run was taken on a saturated host and was dropped. Suspected, to be confirmed on a
+quiet host: the Crux HTTP/3 server has a p99 around 47 ms regardless of load (a scheduling/timer
+issue in `std::http::h3`).
