@@ -52883,6 +52883,10 @@ fn main(): i32 {
         """h2: a request reset in the same read as its HEADERS is not dispatched (M1); graceful shutdown finishes a flow-control-blocked response (M8)."""
         self.run_std_os_http_program("h2_reset_drain.cx")
 
+    def test_http3_goaway_first_unprocessed_id(self):
+        """h3: graceful-shutdown GOAWAY carries the first unprocessed request stream id and reaches an idle client (M7)."""
+        self.run_std_os_http_program("h3_goaway.cx")
+
     def test_string_hash_eq_borrowed_map_and_struct_destructure(self):
         source_text = """\
 module main;

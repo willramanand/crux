@@ -714,7 +714,10 @@ struct H3ServerConn {
     req_index: Map<quic::StreamId, usize>;
     outbound_streams: ArrayList<H3OutboundStream>;
     goaway_sent: bool;
+    /// Highest client bidi stream id accepted so far (-1 = none).
     last_stream_id: i64;
+    /// Id carried by our GOAWAY: the first request stream we will not process.
+    goaway_id: i64;
 }
 
 fn H3ServerConn.new(conn: quic::ConnId, remote: net::SocketAddr): Self {
@@ -736,7 +739,8 @@ fn H3ServerConn.new(conn: quic::ConnId, remote: net::SocketAddr): Self {
         req_index: Map<quic::StreamId, usize>.new(),
         outbound_streams: ArrayList<H3OutboundStream>.new(),
         goaway_sent: false,
-        last_stream_id: 0,
+        last_stream_id: -1,
+        goaway_id: 0,
     };
 }
 
@@ -1410,7 +1414,8 @@ fn handle_bidi_stream_open(
     if (find_req_idx(&*sc, stream) != null) {
         return;
     }
-    if (sc.goaway_sent) {
+    // Streams below the GOAWAY id were promised processing even if they arrive late.
+    if (sc.goaway_sent && stream.raw >= sc.goaway_id) {
         discard eng.reset_stream(sc.conn, stream, H3_REQUEST_REJECTED);
         return;
     }
@@ -1492,6 +1497,18 @@ fn total_active_work(conns: &ArrayList<H3ServerConn>, in_flight: usize): usize {
         i += 1;
     }
     return total;
+}
+
+fn goaways_sent(eng: &mut quic::Engine,conns: &ArrayList<H3ServerConn>): bool {
+    var i: usize = 0;
+    while (i < (*conns).len()) {
+        let c = &(*conns)[i];
+        if (c.goaway_sent && eng.stream_queued_bytes(c.conn, c.ctrl_out_stream) > 0) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
 }
 
 fn any_outbound_streams(conns: &ArrayList<H3ServerConn>): bool {
@@ -1582,7 +1599,14 @@ pub fn serve_endpoint_with_drain(
             while (gi < conns.len()) {
                 if (conns[gi].ctrl_out_opened && !conns[gi].goaway_sent) {
                     conns[gi].goaway_sent = true;
-                    let g_frame = build_goaway_frame(conns[gi].last_stream_id);
+                    // RFC 9114 5.2: GOAWAY names the first stream id NOT processed (last + 4, or 0
+                    // when none); sending the last processed id made clients retry it (M7).
+                    var gid: i64 = 0;
+                    if (conns[gi].last_stream_id >= 0) {
+                        gid = conns[gi].last_stream_id + 4;
+                    }
+                    conns[gi].goaway_id = gid;
+                    let g_frame = build_goaway_frame(gid);
                     discard (*endpoint).engine().write(
                         conns[gi].conn,
                         conns[gi].ctrl_out_stream,
@@ -1593,7 +1617,9 @@ pub fn serve_endpoint_with_drain(
                 gi += 1;
             }
         }
-        if (draining && (total_active_work(&conns, in_flight) == 0 || drain_started.elapsed() >= drain_timeout)) {
+        // Idle drain ends only once every GOAWAY has left the send queue, so the final close
+        // does not discard it and clients learn which requests to retry.
+        if (draining && ((total_active_work(&conns, in_flight) == 0 && goaways_sent((*endpoint).engine(), &conns)) || drain_started.elapsed() >= drain_timeout)) {
             break;
         }
 
@@ -1872,7 +1898,7 @@ pub struct H3Client {
     srv_ctrl_buf: ArrayList<u8>;
     srv_ctrl_pos: usize;
     saw_srv_settings: bool;
-    saw_goaway: bool;
+    goaway_id: u64?;
     uni_streams: ArrayList<H3UniStream>;
     responses: ArrayList<H3CliRespStream>;
     resp_index: Map<quic::StreamId, usize>;
@@ -1938,7 +1964,7 @@ pub fn H3Client.connect(
             srv_ctrl_buf: ArrayList<u8>.new(),
             srv_ctrl_pos: 0,
             saw_srv_settings: false,
-            saw_goaway: false,
+            goaway_id: null,
             uni_streams: ArrayList<H3UniStream>.new(),
             responses: ArrayList<H3CliRespStream>.new(),
             resp_index: Map<quic::StreamId, usize>.new(),
@@ -2182,7 +2208,13 @@ fn drain_cli_events(cli: &mut H3Client) fails quic::Error {
                                     if (f.0 == FRAME_SETTINGS) {
                                         cli.saw_srv_settings = true;
                                     } else if (f.0 == FRAME_GOAWAY) {
-                                        cli.saw_goaway = true;
+                                        var gp = f.1;
+                                        let g_end = f.1 + f.2;
+                                        if let gid = qpack::decode_varint(&sl[0..g_end], &mut gp) {
+                                            if (gp == g_end) {
+                                                cli.goaway_id = gid;
+                                            }
+                                        }
                                     }
                                 } else {
                                     break;
@@ -2274,6 +2306,37 @@ pub fn H3Client.await_response(self: &mut Self, stream: quic::StreamId, timeout:
         let rem = timeout - elapsed;
         let step = if (rem < Duration.from_millis(25)) { rem } else { Duration.from_millis(25) };
         discard try self.ep.pump_once(step);
+    }
+}
+
+/// Waits up to `timeout` for the server's GOAWAY and returns its stream id: requests on streams
+/// at or above it were not processed and may be retried on a new connection.
+///
+/// @fails Returns `quic::Error` (`.io`) on timeout, or on connection failure.
+pub fn H3Client.await_goaway(self: &mut Self, timeout: Duration): u64 fails quic::Error {
+    let started = Instant.now();
+    while (true) {
+        try drain_cli_events(self);
+        if let gid = self.goaway_id {
+            return ok(gid);
+        }
+        let elapsed = started.elapsed();
+        if (elapsed >= timeout) {
+            return err(quic::Error.new(.io));
+        }
+        let rem = timeout - elapsed;
+        let step = if (rem < Duration.from_millis(25)) { rem } else { Duration.from_millis(25) };
+        match self.ep.pump_once(step) {
+            ok(_) => {},
+            err(e) => {
+                // The server may close right after its GOAWAY: read what already arrived.
+                discard drain_cli_events(self);
+                if let gid = self.goaway_id {
+                    return ok(gid);
+                }
+                return err(move e);
+            },
+        }
     }
 }
 
