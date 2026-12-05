@@ -90,6 +90,39 @@ def function_body(ir, function):
     return body[:body.index("\n}\n")]
 
 
+_LOCALDB_CONN_STR = []
+
+
+def localdb_odbc_conn_str():
+    """ODBC connection string for the local SQL Server LocalDB default instance, or None when this host
+    lacks Windows, LocalDB, or a registered "ODBC Driver 18/17 for SQL Server" (std::sql live tests skip).
+    Starts the instance once (no install)."""
+    if _LOCALDB_CONN_STR:
+        return _LOCALDB_CONN_STR[0]
+    found = None
+    if os.name == "nt" and shutil.which("sqllocaldb"):
+        import winreg
+        driver = None
+        for name in ("ODBC Driver 18 for SQL Server", "ODBC Driver 17 for SQL Server"):
+            try:
+                winreg.CloseKey(winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\ODBC\ODBCINST.INI\{name}"))
+                driver = name
+                break
+            except OSError:
+                continue
+        if driver:
+            try:
+                started = subprocess.run(["sqllocaldb", "start", "MSSQLLocalDB"], capture_output=True, text=True,
+                                         timeout=120, check=False)
+                if started.returncode == 0:
+                    found = (f"Driver={{{driver}}};Server=(localdb)\\MSSQLLocalDB;Trusted_Connection=yes;"
+                             "TrustServerCertificate=yes;")
+            except (OSError, subprocess.TimeoutExpired):
+                found = None
+    _LOCALDB_CONN_STR.append(found)
+    return found
+
+
 def children_cpu_seconds():
     """User + system CPU seconds of all reaped POSIX children so far."""
     import resource
@@ -49795,6 +49828,216 @@ fn main(): i32 {
                     p = Path(str(base) + suffix)
                     if p.exists():
                         p.unlink()
+
+    def test_std_sql_tx_failure_semantics(self):
+        # R1 (sql-design-review B1 + pool reset): a COMMIT that fails with SQLITE_BUSY keeps the Tx
+        # guard armed (retry commits, drop rolls back) and a pool never hands out a connection
+        # left inside a transaction.
+        EXE = ".exe" if os.name == "nt" else ""
+        db_path = RUN / "sql_txfail.sqlite3"
+        db_str = db_path.as_posix().replace("\\", "\\\\").replace('"', '\\"')
+        code = (
+            "module t::sql_txfail;\n"
+            "import std::sql;\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            f"    let path = \"{db_str}\";\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var a = try sql::Connection.open_sqlite(path);\n"
+            "    var b = try sql::Connection.open_sqlite(path);\n"
+            "    try a.set_busy_timeout_ms(0);\n"
+            "    try b.set_busy_timeout_ms(0);\n"
+            "    discard try a.exec(\"CREATE TABLE t (v INTEGER NOT NULL)\", &empty);\n"
+            "\n"
+            "    // 1. Busy COMMIT: error surfaces, guard stays armed, retry commits.\n"
+            "    {\n"
+            "        var tx = try a.begin();\n"
+            "        discard try tx.exec(\"INSERT INTO t (v) VALUES (1)\", &empty);\n"
+            "        {\n"
+            "            var reader = try b.begin_deferred();\n"
+            "            discard try reader.scalar<i64>(\"SELECT COUNT(*) FROM t\", &empty);\n"
+            "            match tx.commit() {\n"
+            "                ok() => { return ok(1); },\n"
+            "                err(e) => { if (e.kind != .sqlite_error || e.code != 5) { return ok(2); } },\n"
+            "            }\n"
+            "            if (!tx.is_active()) { return ok(3); }\n"
+            "        }\n"
+            "        try tx.commit();\n"
+            "        if (tx.is_active()) { return ok(4); }\n"
+            "    }\n"
+            "    if (a.in_transaction()) { return ok(5); }\n"
+            "    if ((try a.scalar<i64>(\"SELECT COUNT(*) FROM t\", &empty)) != 1) { return ok(6); }\n"
+            "\n"
+            "    // 2. Busy COMMIT then drop: the armed guard rolls back.\n"
+            "    {\n"
+            "        var tx = try a.begin();\n"
+            "        discard try tx.exec(\"INSERT INTO t (v) VALUES (2)\", &empty);\n"
+            "        {\n"
+            "            var reader = try b.begin_deferred();\n"
+            "            discard try reader.scalar<i64>(\"SELECT COUNT(*) FROM t\", &empty);\n"
+            "            match tx.commit() {\n"
+            "                ok() => { return ok(7); },\n"
+            "                err(_) => {},\n"
+            "            }\n"
+            "        }\n"
+            "    }\n"
+            "    if (a.in_transaction()) { return ok(8); }\n"
+            "    if ((try a.scalar<i64>(\"SELECT COUNT(*) FROM t\", &empty)) != 1) { return ok(9); }\n"
+            "\n"
+            "    // 3. Pool return: a raw BEGIN left open is rolled back before the next borrower.\n"
+            "    var cfg = sql::PoolConfig.default();\n"
+            "    cfg.max_size = 1;\n"
+            "    cfg.sqlite_wal = false;\n"
+            "    let pool = try sql::Pool.sqlite(path, cfg);\n"
+            "    {\n"
+            "        var pc = try pool.acquire();\n"
+            "        discard try pc.exec_sv(\"BEGIN\", &empty);\n"
+            "        discard try pc.exec_sv(\"INSERT INTO t (v) VALUES (3)\", &empty);\n"
+            "        if (!pc.conn().in_transaction()) { return ok(10); }\n"
+            "    }\n"
+            "    {\n"
+            "        var pc = try pool.acquire();\n"
+            "        if (pc.conn().in_transaction()) { return ok(11); }\n"
+            "        if ((try pc.conn().scalar<i64>(\"SELECT COUNT(*) FROM t\", &empty)) != 1) { return ok(12); }\n"
+            "    }\n"
+            "    if (pool.idle_count() != 1) { return ok(13); }\n"
+            "    pool.close();\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        try:
+            for fe in ("cxx", "clynx"):
+                for suffix in ("", "-journal"):
+                    p = Path(str(db_path) + suffix)
+                    if p.exists():
+                        p.unlink()
+                exe = RUN / f"sql_txfail_{fe}{EXE}"
+                r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+                self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+                self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        finally:
+            for suffix in ("", "-journal"):
+                p = Path(str(db_path) + suffix)
+                if p.exists():
+                    p.unlink()
+
+    def test_std_sql_odbc_localdb_tx(self):
+        # R1 (sql-design-review B2): live SQL Server LocalDB over ODBC. Commit / drop-rollback work;
+        # a rollback that fails (session killed server-side) marks the connection broken instead of
+        # re-enabling autocommit (which would commit), and a pool discards the broken connection.
+        conn_str = localdb_odbc_conn_str()
+        if conn_str is None:
+            self.skipTest("needs Windows + SQL Server LocalDB + an ODBC Driver 17/18 for SQL Server")
+        EXE = ".exe" if os.name == "nt" else ""
+        cs = conn_str.replace("\\", "\\\\").replace('"', '\\"')
+        code = (
+            "module t::sql_localdb_tx;\n"
+            "import std::fmt;\n"
+            "import std::sql;\n"
+            "import std::string::String;\n"
+            "\n"
+            "fn spid_of(c: &mut sql::Connection): i64 fails sql::SqlError {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    return c.scalar<i64>(\"SELECT CAST(@@SPID AS BIGINT)\", &empty);\n"
+            "}\n"
+            "\n"
+            "fn kill_session(admin: &mut sql::Connection, spid: i64): i32 fails sql::SqlError {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var storage: u8[64] = [0; 64];\n"
+            "    var buf = fmt::Buffer.over(&mut storage);\n"
+            "    discard buf.try_write($\"KILL {spid}\");\n"
+            "    let kill_sql = String.from_utf8_lossy(buf.as_bytes());\n"
+            "    discard try admin.exec(kill_sql.view(), &empty);\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            f"    let cs = \"{cs}\";\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var admin = try sql::Connection.connect_odbc(cs, .mssql);\n"
+            "    var a = try sql::Connection.connect_odbc(cs, .mssql);\n"
+            "    // Global temp table: a #local one created through sp_executesql dies with that batch.\n"
+            "    discard try a.exec(\"IF OBJECT_ID('tempdb..##crux_r1_t') IS NOT NULL DROP TABLE ##crux_r1_t\", &empty);\n"
+            "    discard try a.exec(\"CREATE TABLE ##crux_r1_t (v BIGINT NOT NULL)\", &empty);\n"
+            "\n"
+            "    // 1. Commit and drop-rollback.\n"
+            "    {\n"
+            "        var tx = try a.begin();\n"
+            "        discard try tx.exec(\"INSERT INTO ##crux_r1_t (v) VALUES (1)\", &empty);\n"
+            "        try tx.commit();\n"
+            "    }\n"
+            "    {\n"
+            "        var tx = try a.begin();\n"
+            "        discard try tx.exec(\"INSERT INTO ##crux_r1_t (v) VALUES (2)\", &empty);\n"
+            "    }\n"
+            "    if (a.in_transaction() || a.is_broken()) { return ok(1); }\n"
+            "    if ((try a.scalar<i64>(\"SELECT COUNT(*) FROM ##crux_r1_t\", &empty)) != 1) { return ok(2); }\n"
+            "\n"
+            "    // 2. Rollback after the session was killed mid-tx: error, broken, every later call refused.\n"
+            "    let spid_a = try spid_of(&mut a);\n"
+            "    {\n"
+            "        var tx = try a.begin();\n"
+            "        discard try tx.exec(\"INSERT INTO ##crux_r1_t (v) VALUES (3)\", &empty);\n"
+            "        discard try kill_session(&mut admin, spid_a);\n"
+            "        match tx.rollback() {\n"
+            "            ok() => { return ok(3); },\n"
+            "            err(_) => {},\n"
+            "        }\n"
+            "        if (!tx.is_active()) { return ok(4); }\n"
+            "    }\n"
+            "    if (!a.is_broken()) { return ok(6); }\n"
+            "    match a.exec(\"SELECT 1\", &empty) {\n"
+            "        ok(_) => { return ok(7); },\n"
+            "        err(_) => {},\n"
+            "    }\n"
+            "\n"
+            "    // 3. Pool discards a connection broken by a failed rollback.\n"
+            "    var cfg = sql::PoolConfig.default();\n"
+            "    cfg.max_size = 1;\n"
+            "    let pool = try sql::Pool.odbc(cs, .mssql, cfg);\n"
+            "    {\n"
+            "        var pc = try pool.acquire();\n"
+            "        let spid_p = try spid_of(pc.conn());\n"
+            "        {\n"
+            "            var tx = try pc.conn().begin();\n"
+            "            discard try kill_session(&mut admin, spid_p);\n"
+            "            discard tx.rollback();\n"
+            "        }\n"
+            "        if (!pc.conn().is_broken()) { return ok(8); }\n"
+            "    }\n"
+            "    if (pool.idle_count() != 0) { return ok(9); }\n"
+            "    {\n"
+            "        var pc = try pool.acquire();\n"
+            "        if ((try pc.conn().scalar<i64>(\"SELECT CAST(1 AS BIGINT)\", &empty)) != 1) { return ok(10); }\n"
+            "    }\n"
+            "    if (pool.idle_count() != 1) { return ok(11); }\n"
+            "    pool.close();\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_localdb_tx_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
 
     def test_std_net_tcp(self):
         EXE = ".exe" if os.name == "nt" else ""

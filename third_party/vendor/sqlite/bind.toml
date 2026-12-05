@@ -63,4 +63,5 @@ functions = [
   "sqlite3_column_blob",
   "sqlite3_column_bytes",
   "sqlite3_exec",
+  "sqlite3_get_autocommit",
 ]

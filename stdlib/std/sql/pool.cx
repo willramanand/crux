@@ -85,7 +85,17 @@ pub struct PooledConn impl SqlExecutor {
 }
 
 drop fn PooledConn(self: &mut PooledConn) {
-    let taken = memory::replace(&mut self.raw_conn, null);
+    var taken = memory::replace(&mut self.raw_conn, null);
+    // Never hand the next borrower a connection with an open transaction (failed COMMIT, raw
+    // `BEGIN`) or a broken one: roll back first, discard when that is not possible. Done before
+    // taking the pool lock so a slow rollback does not block other acquirers.
+    if (!self.discard_flag) {
+        if let c = &mut taken {
+            if (!c.reset_for_reuse()) {
+                self.discard_flag = true;
+            }
+        }
+    }
     let inner = self.inner.get();
     var guard = inner.state.lock();
     let st = guard.get_mut();

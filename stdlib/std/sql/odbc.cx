@@ -314,6 +314,12 @@ pub struct OdbcConn impl unsafe Transfer {
     dbc: void*?;
     dialect_val: Dialect;
     connected: bool;
+    /// Autocommit is off: an explicit transaction is open (set by `begin_tx`, cleared after a
+    /// successful `SQLEndTran` + autocommit restore).
+    in_tx: bool;
+    /// Transaction state is unknown or unsafe (failed rollback, failed autocommit restore); pools
+    /// must discard the connection instead of reusing it.
+    broken: bool;
 }
 
 drop fn OdbcConn(self: &mut OdbcConn) {
@@ -405,6 +411,8 @@ pub fn OdbcConn.connect<ref S: Text>(conn_str: S, dialect: Dialect): OdbcConn fa
             dbc: dbc,
             dialect_val: dialect,
             connected: true,
+            in_tx: false,
+            broken: false,
         }
     );
 }
@@ -595,6 +603,9 @@ fn exec_prepared_odbc_raw(api: &OdbcApi, handle: void*?, params: Slice<SqlParam>
 /// Executes a parameterized ODBC statement and returns affected row count (`SQLRowCount`).
 /// @fails SqlError on invalid SQL/parameters or ODBC execution failure.
 pub fn OdbcConn.exec(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError {
+    if (self.broken) {
+        return err(broken_error());
+    }
     let raw_stmt = try prepare_stmt_handle(&*self, sql);
     var guard = OdbcStmtGuard { free_handle: self.api.free_handle, handle: raw_stmt };
     return exec_prepared_odbc_raw(&self.api, guard.handle, params);
@@ -842,6 +853,9 @@ fn query_rows_prepared_odbc_raw(api: &OdbcApi, handle: void*?, params: Slice<Sql
 /// Executes a parameterized ODBC query and materializes all returned rows.
 /// @fails SqlError on invalid SQL/parameters, ODBC failure, or invalid UTF-8 text column.
 pub fn OdbcConn.query_rows(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError {
+    if (self.broken) {
+        return err(broken_error());
+    }
     var guard = try prepare_and_execute(self, sql, params);
     var col_names = ArrayList<String>.new();
     var col_types = ArrayList<c_short>.new();
@@ -892,6 +906,9 @@ drop fn OdbcRows(self: &mut OdbcRows) {
 /// Compiles `sql` into a reusable `OdbcStmt` borrowing `self`.
 /// @fails SqlError if statement allocation or `SQLPrepareA` fails.
 pub fn OdbcConn.prepare(self: &mut Self, sql: StringView): OdbcStmt fails SqlError from self {
+    if (self.broken) {
+        return err(broken_error());
+    }
     let raw = try prepare_stmt_handle(&*self, sql);
     return ok(OdbcStmt { conn: move self, handle: raw });
 }
@@ -961,58 +978,97 @@ pub fn OdbcRows.next(self: &mut Self): Row? fails SqlError {
     }
 }
 
-/// Disables ODBC autocommit to start an explicit transaction.
-/// @fails SqlError when the driver rejects `SQL_ATTR_AUTOCOMMIT = OFF`.
-pub fn OdbcConn.begin_tx(self: &mut Self) fails SqlError {
+/// Returns `true` while an explicit transaction is open (autocommit off).
+pub fn OdbcConn.in_transaction(self: &Self): bool {
+    return self.in_tx;
+}
+
+/// Returns `true` once the connection's transaction state is unknown (a `ROLLBACK` or autocommit
+/// restore failed). A broken connection refuses every further statement; drop it.
+pub fn OdbcConn.is_broken(self: &Self): bool {
+    return self.broken;
+}
+
+fn broken_error(): SqlError {
+    return SqlError.with_detail(
+        .odbc_error,
+        0,
+        "ODBC connection is broken (transaction state unknown); discard it"
+    );
+}
+
+fn OdbcConn.set_autocommit(self: &mut Self, on: bool): bool {
+    let mode = if (on) { SQL_AUTOCOMMIT_ON } else { SQL_AUTOCOMMIT_OFF };
     unsafe {
-        let off_ptr = memory::transmute<void*?>(SQL_AUTOCOMMIT_OFF);
+        let mode_ptr = memory::transmute<void*?>(mode);
         let rc = (self.api.set_connect_attr)(
             self.dbc,
             SQL_ATTR_AUTOCOMMIT,
-            off_ptr,
+            mode_ptr,
             SQL_IS_UINTEGER
         );
-        if (!odbc_ok(rc)) {
-            return err(diag_error(&self.api, SQL_HANDLE_DBC, self.dbc));
-        }
+        return odbc_ok(rc);
     }
+}
+
+/// Disables ODBC autocommit to start an explicit transaction.
+/// @fails SqlError when the connection is broken or the driver rejects `SQL_ATTR_AUTOCOMMIT = OFF`.
+pub fn OdbcConn.begin_tx(self: &mut Self) fails SqlError {
+    if (self.broken) {
+        return err(broken_error());
+    }
+    if (!self.set_autocommit(false)) {
+        return err(diag_error(&self.api, SQL_HANDLE_DBC, self.dbc));
+    }
+    self.in_tx = true;
     return ok();
 }
 
-/// Commits the current ODBC transaction and re-enables autocommit.
-/// @fails SqlError when `SQLEndTran(SQL_COMMIT)` fails.
+/// Commits the current ODBC transaction, then re-enables autocommit.
+/// On `SQLEndTran(SQL_COMMIT)` failure the transaction stays open (autocommit stays off) so the
+/// caller's guard can still roll it back; a failed autocommit restore marks the connection broken.
+/// @fails SqlError when the connection is broken, `SQLEndTran(SQL_COMMIT)` fails, or autocommit cannot be restored.
 pub fn OdbcConn.commit_tx(self: &mut Self) fails SqlError {
+    if (self.broken) {
+        return err(broken_error());
+    }
     unsafe {
         let rc = (self.api.end_tran)(SQL_HANDLE_DBC, self.dbc, SQL_COMMIT);
-        let on_ptr = memory::transmute<void*?>(SQL_AUTOCOMMIT_ON);
-        discard (self.api.set_connect_attr)(
-            self.dbc,
-            SQL_ATTR_AUTOCOMMIT,
-            on_ptr,
-            SQL_IS_UINTEGER
-        );
         if (!odbc_ok(rc)) {
             return err(diag_error(&self.api, SQL_HANDLE_DBC, self.dbc));
         }
     }
+    if (!self.set_autocommit(true)) {
+        let e = diag_error(&self.api, SQL_HANDLE_DBC, self.dbc);
+        self.broken = true;
+        return err(move e);
+    }
+    self.in_tx = false;
     return ok();
 }
 
-/// Rolls back the current ODBC transaction and re-enables autocommit.
-/// @fails SqlError when `SQLEndTran(SQL_ROLLBACK)` fails.
+/// Rolls back the current ODBC transaction, then re-enables autocommit.
+/// Autocommit is only restored after a successful `SQLEndTran(SQL_ROLLBACK)`: per the ODBC spec,
+/// switching autocommit on commits any open transaction, so a failed rollback marks the
+/// connection broken instead.
+/// @fails SqlError when the connection is broken, `SQLEndTran(SQL_ROLLBACK)` fails, or autocommit cannot be restored.
 pub fn OdbcConn.rollback_tx(self: &mut Self) fails SqlError {
+    if (self.broken) {
+        return err(broken_error());
+    }
     unsafe {
         let rc = (self.api.end_tran)(SQL_HANDLE_DBC, self.dbc, SQL_ROLLBACK);
-        let on_ptr = memory::transmute<void*?>(SQL_AUTOCOMMIT_ON);
-        discard (self.api.set_connect_attr)(
-            self.dbc,
-            SQL_ATTR_AUTOCOMMIT,
-            on_ptr,
-            SQL_IS_UINTEGER
-        );
         if (!odbc_ok(rc)) {
-            return err(diag_error(&self.api, SQL_HANDLE_DBC, self.dbc));
+            let e = diag_error(&self.api, SQL_HANDLE_DBC, self.dbc);
+            self.broken = true;
+            return err(move e);
         }
     }
+    if (!self.set_autocommit(true)) {
+        let e = diag_error(&self.api, SQL_HANDLE_DBC, self.dbc);
+        self.broken = true;
+        return err(move e);
+    }
+    self.in_tx = false;
     return ok();
 }

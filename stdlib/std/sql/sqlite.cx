@@ -731,3 +731,14 @@ pub fn SqliteConn.rollback_tx(self: &mut Self) fails SqlError {
     discard try self.exec("ROLLBACK", empty.as_slice());
     return ok();
 }
+
+/// Returns `true` while the connection has an open transaction (`sqlite3_get_autocommit == 0`).
+/// Covers transactions opened through `Tx` and raw `BEGIN` statements alike.
+pub fn SqliteConn.in_transaction(self: &Self): bool {
+    if (self.db == null) {
+        return false;
+    }
+    unsafe {
+        return sys::sqlite3_get_autocommit(self.db) == 0;
+    }
+}

@@ -125,11 +125,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::slice::sort` (9 items, `stdlib/std/slice/sort.cx`)
 - `std::source` (10 items, `stdlib/std/source.cx`)
 - `std::sql` (49 items, `stdlib/std/sql.cx`)
-- `std::sql::conn` (64 items, `stdlib/std/sql/conn.cx`)
+- `std::sql::conn` (69 items, `stdlib/std/sql/conn.cx`)
 - `std::sql::error` (7 items, `stdlib/std/sql/error.cx`)
-- `std::sql::odbc` (16 items, `stdlib/std/sql/odbc.cx`)
+- `std::sql::odbc` (18 items, `stdlib/std/sql/odbc.cx`)
 - `std::sql::pool` (17 items, `stdlib/std/sql/pool.cx`)
-- `std::sql::sqlite` (21 items, `stdlib/std/sql/sqlite.cx`)
+- `std::sql::sqlite` (22 items, `stdlib/std/sql/sqlite.cx`)
 - `std::sql::table` (61 items, `stdlib/std/sql/table.cx`)
 - `std::sql::value` (61 items, `stdlib/std/sql/value.cx`)
 - `std::string` (51 items, `stdlib/std/string.cx`)
@@ -4096,6 +4096,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Connection.dialect` | fn | `pub fn Connection.dialect(self: &Self): Dialect` | Returns the active SQL dialect (`sqlite`, `mssql`, `postgres`, or `mysql`). |
 | `Connection.set_busy_timeout_ms` | fn | `pub fn Connection.set_busy_timeout_ms(self: &mut Self, ms: i32) fails SqlError` | Configures SQLite's lock-wait timeout in milliseconds; no-op for ODBC connections. |
 | `Connection.last_insert_rowid` | fn | `pub fn Connection.last_insert_rowid(self: &Self): i64?` | Returns SQLite `last_insert_rowid()`, or `null` when backed by ODBC. |
+| `Connection.in_transaction` | fn | `pub fn Connection.in_transaction(self: &Self): bool` | Returns `true` while the connection has an open transaction: SQLite asks the engine (`sqlite3_get_autocommit`, so raw `BEGIN` counts too); ODBC reports autocommit-off state set by `begin`. |
+| `Connection.is_broken` | fn | `pub fn Connection.is_broken(self: &Self): bool` | Returns `true` once the connection's transaction state is unknown (ODBC rollback or autocommit restore failed). |
+| `Connection.reset_for_reuse` | fn | `pub fn Connection.reset_for_reuse(self: &mut Self): bool` | Prepares the connection for reuse by another owner (pool return): rolls back any open transaction. |
 | `Connection.exec_sv` | fn | `pub fn Connection.exec_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError` | Executes raw SQL (`exec_sv` conformance for `SqlExecutor`). |
 | `Connection.query_rows_sv` | fn | `pub fn Connection.query_rows_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Queries raw rows (`query_rows_sv` conformance for `SqlExecutor`). |
 | `Connection.exec` | fn | `pub fn Connection.exec<ref S: Text>(self: &mut Self, sql: S, params: Slice<SqlParam>): u64 fails SqlError` | Executes a parameterized SQL statement (`INSERT`, `UPDATE`, `DELETE`, DDL) and returns affected rows. |
@@ -4113,6 +4116,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Connection.transaction` | fn | `pub fn Connection.transaction<R>(self: &mut Self, f: fn(&mut Tx): Result<R, SqlError>): R fails SqlError` | Runs `f(&mut tx)` inside a transaction, committing on `ok` and rolling back on `err`. |
 | `Tx.commit` | fn | `pub fn Tx.commit(self: &mut Self) fails SqlError` | Commits this transaction explicitly. |
 | `Tx.rollback` | fn | `pub fn Tx.rollback(self: &mut Self) fails SqlError` | Rolls back this transaction explicitly. |
+| `Tx.is_active` | fn | `pub fn Tx.is_active(self: &Self): bool` | Returns `true` until this transaction has been committed or rolled back successfully. |
 | `Tx.dialect` | fn | `pub fn Tx.dialect(self: &Self): Dialect` | Returns the active SQL dialect of the underlying connection. |
 | `Tx.exec_sv` | fn | `pub fn Tx.exec_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError` | Executes parameterized raw SQL inside this transaction (`SqlExecutor` conformance). |
 | `Tx.query_rows_sv` | fn | `pub fn Tx.query_rows_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Queries raw rows inside this transaction (`SqlExecutor` conformance). |
@@ -4141,6 +4145,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Tx.savepoint` | fn | `pub fn Tx.savepoint(self: &mut Self, name: StringView): Savepoint fails SqlError from self` | Opens a named nested savepoint inside this active transaction. |
 | `Savepoint.release` | fn | `pub fn Savepoint.release(self: &mut Self) fails SqlError` | Commits/releases this savepoint into its parent transaction. |
 | `Savepoint.rollback` | fn | `pub fn Savepoint.rollback(self: &mut Self) fails SqlError` | Explicitly rolls back changes made since this savepoint was created. |
+| `Savepoint.is_active` | fn | `pub fn Savepoint.is_active(self: &Self): bool` | Returns `true` until this savepoint has been released or rolled back successfully. |
 | `Savepoint.dialect` | fn | `pub fn Savepoint.dialect(self: &Self): Dialect` | Returns the active SQL dialect. |
 | `Savepoint.exec_sv` | fn | `pub fn Savepoint.exec_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError` | Executes parameterized raw SQL inside this savepoint (`SqlExecutor` conformance). |
 | `Savepoint.query_rows_sv` | fn | `pub fn Savepoint.query_rows_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Queries raw rows inside this savepoint (`SqlExecutor` conformance). |
@@ -4181,9 +4186,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `OdbcStmt.query_rows` | fn | `pub fn OdbcStmt.query_rows(self: &mut Self, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Executes this prepared ODBC statement and materializes all returned rows. |
 | `OdbcStmt.cursor` | fn | `pub fn OdbcStmt.cursor(self: &mut Self, params: Slice<SqlParam>): OdbcRows fails SqlError from self` | Executes this prepared ODBC statement with `params` and returns a streaming row cursor. |
 | `OdbcRows.next` | fn | `pub fn OdbcRows.next(self: &mut Self): Row? fails SqlError` | Fetches the next row from this ODBC cursor, returning `null` after the last row. |
+| `OdbcConn.in_transaction` | fn | `pub fn OdbcConn.in_transaction(self: &Self): bool` | Returns `true` while an explicit transaction is open (autocommit off). |
+| `OdbcConn.is_broken` | fn | `pub fn OdbcConn.is_broken(self: &Self): bool` | Returns `true` once the connection's transaction state is unknown (a `ROLLBACK` or autocommit restore failed). |
 | `OdbcConn.begin_tx` | fn | `pub fn OdbcConn.begin_tx(self: &mut Self) fails SqlError` | Disables ODBC autocommit to start an explicit transaction. |
-| `OdbcConn.commit_tx` | fn | `pub fn OdbcConn.commit_tx(self: &mut Self) fails SqlError` | Commits the current ODBC transaction and re-enables autocommit. |
-| `OdbcConn.rollback_tx` | fn | `pub fn OdbcConn.rollback_tx(self: &mut Self) fails SqlError` | Rolls back the current ODBC transaction and re-enables autocommit. |
+| `OdbcConn.commit_tx` | fn | `pub fn OdbcConn.commit_tx(self: &mut Self) fails SqlError` | Commits the current ODBC transaction, then re-enables autocommit. |
+| `OdbcConn.rollback_tx` | fn | `pub fn OdbcConn.rollback_tx(self: &mut Self) fails SqlError` | Rolls back the current ODBC transaction, then re-enables autocommit. |
 
 ## `std::sql::pool`
 
@@ -4232,6 +4239,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SqliteConn.begin_deferred_tx` | fn | `pub fn SqliteConn.begin_deferred_tx(self: &mut Self) fails SqlError` | Begins a read-deferred SQLite transaction (`BEGIN DEFERRED`). |
 | `SqliteConn.commit_tx` | fn | `pub fn SqliteConn.commit_tx(self: &mut Self) fails SqlError` | Commits an active SQLite transaction (`COMMIT`). |
 | `SqliteConn.rollback_tx` | fn | `pub fn SqliteConn.rollback_tx(self: &mut Self) fails SqlError` | Rolls back an active SQLite transaction (`ROLLBACK`). |
+| `SqliteConn.in_transaction` | fn | `pub fn SqliteConn.in_transaction(self: &Self): bool` | Returns `true` while the connection has an open transaction (`sqlite3_get_autocommit == 0`). |
 
 ## `std::sql::table`
 
