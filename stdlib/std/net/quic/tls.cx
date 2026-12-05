@@ -848,6 +848,11 @@ pub(std) struct TlsContext impl unsafe Transfer {
     pins: own PinList;
 }
 
+/// Invariant: after construction nothing mutates a `TlsContext` (only `&self` methods exist):
+/// `SSL_new` on a configured `SSL_CTX` is thread-safe in aws-lc, and the ALPN wire / pin list
+/// the callbacks read are immutable, so the shards of `Engine.split` share one context.
+TlsContext impl unsafe Share;
+
 drop fn TlsContext(self: &mut TlsContext) {
     unsafe {
         if (self.ctx != null) {

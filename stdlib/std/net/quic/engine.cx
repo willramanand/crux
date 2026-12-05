@@ -4,6 +4,7 @@
 /// Layer: os.
 module std::net::quic::engine;
 
+import std::atomic::Atomic;
 import std::collection;
 import std::collection::ArrayList;
 import std::collection::Map;
@@ -30,6 +31,7 @@ import std::ops::Eq;
 import std::random::os as os_rand;
 import std::string::StringView;
 import std::string::view::Text;
+import std::sync::AtomicShared;
 import std::sys::vendor::awslc as awslc;
 import std::sys::vendor::ngtcp2 as ngtcp2;
 import std::time::Duration;
@@ -193,7 +195,13 @@ struct SlotEntry {
 /// Transfer invariant: Only accessed exclusively via `&mut Engine`; heap address remains stable across moves of `Engine`.
 struct EngineState impl unsafe Transfer {
     pub is_server: bool;
-    pub tls: TlsContext;
+    // Shared by the shards of one `Engine.split` (an `SSL_CTX` is thread-safe once configured).
+    pub tls: AtomicShared<TlsContext>;
+    // Which shard this engine is: every CID it issues routes here (`issue_cid`).
+    pub router: ShardRouter;
+    pub shard_index: u32;
+    // Live connections across all shards of one split, for `limits.max_connections`.
+    pub shard_conns: AtomicShared<Atomic<u32>>?;
     pub limits: TransportLimits;
     pub local_addr: net::SocketAddr;
     pub retry_secret: u8[32];
@@ -423,6 +431,84 @@ fn random_cid(len: usize): ngtcp2::ngtcp2_cid {
     return cid;
 }
 
+// Draws per shard before giving up on a routed CID: P(miss) = (1 - 1/n)^tries, < 1e-27 at 64
+// shards; a miss only costs that CID's packets a hop through the wrong shard's reset path.
+const SHARD_CID_TRIES: usize = 4096;
+
+/// Maps a datagram's destination connection ID to one shard of an `Engine.split`. A keyed hash
+/// (SipHash-1-3, secret per split), not a plaintext shard byte as in QUIC-LB: a CID carries no
+/// readable routing field, so observers cannot link CIDs of one connection by shard.
+pub struct ShardRouter {
+    k0: u64;
+    k1: u64;
+    n: u32;
+}
+
+/// One shard: every datagram routes to shard 0.
+pub fn ShardRouter.single(): Self {
+    return ShardRouter { k0: 0, k1: 0, n: 1 };
+}
+
+/// Number of shards (1 when not split).
+pub fn ShardRouter.count(self: &Self): usize {
+    return self.n as usize;
+}
+
+fn ShardRouter.of_cid(self: &Self, cid: Slice<u8>): usize {
+    if (self.n <= 1) {
+        return 0;
+    }
+    var h = SipHash13.with_keys(self.k0, self.k1);
+    h.write(cid);
+    return (h.finish() % (self.n as u64)) as usize;
+}
+
+/// The shard owning `datagram` (by its first packet's destination CID; coalesced packets share
+/// it, RFC 9000 12.2). Undecodable datagrams go to shard 0, which drops them.
+pub fn ShardRouter.route(self: &Self, datagram: Slice<u8>): usize {
+    if (self.n <= 1 || datagram.len() == 0) {
+        return 0;
+    }
+    var vc = memory::c_zeroed<ngtcp2::ngtcp2_version_cid>();
+    unsafe {
+        if (ngtcp2::ngtcp2_pkt_decode_version_cid(
+            &raw mut vc,
+            &raw datagram[0],
+            datagram.len(),
+            SCID_LEN
+        ) != 0) {
+            return 0;
+        }
+        let n = vc.dcidlen as usize;
+        if (n > 20) {
+            return 0;
+        }
+        var tmp: u8[20] = [0; 20];
+        if let dp = vc.dcid {
+            var i: usize = 0;
+            while (i < n) {
+                tmp[i] = *dp.add(i);
+                i += 1;
+            }
+        }
+        return self.of_cid(&tmp[0..n]);
+    }
+}
+
+// A fresh CID of `len` bytes that routes to this engine's shard.
+fn issue_cid(st: &EngineState, len: usize): ngtcp2::ngtcp2_cid {
+    var cid = random_cid(len);
+    if (st.router.n <= 1) {
+        return cid;
+    }
+    var tries: usize = 1;
+    while (st.router.of_cid(&cid.data[0..len]) != (st.shard_index as usize) && tries < SHARD_CID_TRIES) {
+        os_rand::fill(&mut cid.data[0..len]);
+        tries += 1;
+    }
+    return cid;
+}
+
 fn register_cid(st: &mut EngineState, cid: &ngtcp2::ngtcp2_cid, slot_idx: u32, gen: u32) {
     let key = cid_key_from_ng(cid);
     let packed = ((gen as u64) << 32) | (slot_idx as u64);
@@ -493,7 +579,17 @@ extern C fn cb_get_new_cid2(
             if (n == 0 || n > 20) {
                 n = SCID_LEN;
             }
-            *c_out = random_cid(n);
+            var routed = false;
+            if let ud = user_data {
+                if let eng = (*ud.cast<ConnSlot>()).engine_raw {
+                    // Routes to this shard (Engine.split), so the demux finds the connection.
+                    *c_out = issue_cid(&*eng.cast<EngineState>(), n);
+                    routed = true;
+                }
+            }
+            if (!routed) {
+                *c_out = random_cid(n);
+            }
             if let ud = user_data {
                 let slot = ud.cast<ConnSlot>();
                 (*slot).cids.push(cid_key_from_ng(&*c_out));
@@ -1088,6 +1184,26 @@ fn alloc_conn_slot(st: &mut EngineState, local: net::SocketAddr, remote: net::So
     return idx;
 }
 
+// Reserves one connection against `limits.max_connections` (across all shards of a split, so
+// splitting never multiplies the bound); `free_conn_slot` gives it back.
+fn reserve_conn(st: &EngineState): bool {
+    if let c = &st.shard_conns {
+        let before = c.get().fetch_add_wrapping(1);
+        if (before >= st.limits.max_connections) {
+            discard c.get().fetch_sub_wrapping(1);
+            return false;
+        }
+        return true;
+    }
+    return st.active_count < st.limits.max_connections;
+}
+
+fn release_conn(st: &EngineState) {
+    if let c = &st.shard_conns {
+        discard c.get().fetch_sub_wrapping(1);
+    }
+}
+
 fn free_conn_slot(st: &mut EngineState, idx: usize) {
     if (idx < st.slots.len()) {
         var drop_keys = ArrayList<CidKey>.new();
@@ -1115,6 +1231,7 @@ fn free_conn_slot(st: &mut EngineState, idx: usize) {
             st.slots[idx].slot = null;
             if (st.active_count > 0) {
                 st.active_count -= 1;
+                release_conn(&*st);
             }
         }
     }
@@ -1157,11 +1274,25 @@ pub fn Engine.server(config: ServerConfig): Self fails Error {
     var srsec: u8[32] = [0; 32];
     os_rand::fill(&mut rsec[..]);
     os_rand::fill(&mut srsec[..]);
+    return ok(new_engine(true, AtomicShared.new(move tls), config.limits, config.local_addr, rsec, srsec));
+}
+
+fn new_engine(
+    is_server: bool,
+    tls: AtomicShared<TlsContext>,
+    limits: TransportLimits,
+    local_addr: net::SocketAddr,
+    rsec: u8[32],
+    srsec: u8[32]
+): Engine {
     let st = new EngineState {
-        is_server: true,
+        is_server: is_server,
         tls: move tls,
-        limits: config.limits,
-        local_addr: config.local_addr,
+        router: ShardRouter.single(),
+        shard_index: 0,
+        shard_conns: null,
+        limits: limits,
+        local_addr: local_addr,
         retry_secret: rsec,
         stateless_reset_secret: srsec,
         epoch: null,
@@ -1173,7 +1304,7 @@ pub fn Engine.server(config: ServerConfig): Self fails Error {
         event_head: 0,
         tx_cursor: 0,
     };
-    return ok(Engine { state: move st });
+    return Engine { state: move st };
 }
 
 /// Creates a sans-IO client QUIC `Engine` configured from `config`.
@@ -1183,23 +1314,63 @@ pub fn Engine.client(config: ClientConfig): Self fails Error {
     var srsec: u8[32] = [0; 32];
     os_rand::fill(&mut rsec[..]);
     os_rand::fill(&mut srsec[..]);
-    let st = new EngineState {
-        is_server: false,
-        tls: move tls,
-        limits: config.limits,
-        local_addr: config.local_addr,
-        retry_secret: rsec,
-        stateless_reset_secret: srsec,
-        epoch: null,
-        active_count: 0,
-        slots: ArrayList<SlotEntry>.new(),
-        cid_routes: Map<CidKey, u64>.new(),
-        pending_raw_tx: ArrayList<RawTx>.new(),
-        events: ArrayList<Event>.new(),
-        event_head: 0,
-        tx_cursor: 0,
-    };
-    return ok(Engine { state: move st });
+    return ok(new_engine(false, AtomicShared.new(move tls), config.limits, config.local_addr, rsec, srsec));
+}
+
+/// Splits a server engine into `count` shard engines for one socket: each issues connection IDs
+/// that `router()` maps back to it, so a demultiplexer can feed every shard its own connections
+/// (one thread per shard, no shared connection state). The shards share this engine's TLS
+/// context, retry and stateless-reset secrets (a token or reset from any shard verifies on all)
+/// and one `max_connections` budget; `retry_threshold` applies per shard, divided by `count`.
+/// `self` stays a template without connections whose `router()` reports the split. Fails with `invalid_input`
+/// on a client engine, an engine with connections, or `count` outside 1..=256.
+pub fn Engine.split(self: &mut Self, count: usize): ArrayList<Engine> fails Error {
+    let st = &mut *self.state;
+    if (!st.is_server || st.active_count != 0 || count == 0 || count > 256) {
+        return err(Error.new(.invalid_input));
+    }
+    var keys: u8[16] = [0; 16];
+    os_rand::fill(&mut keys[..]);
+    var k0: u64 = 0;
+    var k1: u64 = 0;
+    var i: usize = 0;
+    while (i < 8) {
+        k0 = (k0 << 8) | (keys[i] as u64);
+        k1 = (k1 << 8) | (keys[8 + i] as u64);
+        i += 1;
+    }
+    crypto::cleanse(&mut keys[..]);
+    let router = ShardRouter { k0: k0, k1: k1, n: count as u32 };
+    let budget = AtomicShared.new(Atomic<u32>.new(0));
+    var limits = st.limits;
+    if (limits.retry_threshold > 0) {
+        limits.retry_threshold = (limits.retry_threshold + (count as u32) - 1) / (count as u32);
+    }
+    var out = ArrayList<Engine>.new();
+    out.reserve(count);
+    i = 0;
+    while (i < count) {
+        var e = new_engine(
+            true,
+            st.tls.clone(),
+            limits,
+            st.local_addr,
+            st.retry_secret,
+            st.stateless_reset_secret
+        );
+        e.state.router = router;
+        e.state.shard_index = i as u32;
+        e.state.shard_conns = budget.clone();
+        out.push(move e);
+        i += 1;
+    }
+    st.router = router;
+    return ok(move out);
+}
+
+/// The router of a split engine (`ShardRouter.single()` when not split).
+pub fn Engine.router(self: &Self): ShardRouter {
+    return self.state.router;
 }
 
 /// Updates the local bound address advertised on new connections (used by `Endpoint.bind`).
@@ -1263,7 +1434,7 @@ fn Engine.connect_view(
     if let slot_own = &mut st.slots[idx as usize].slot {
         let slot_ptr: &mut ConnSlot = &mut **slot_own;
         var ssl: awslc::SSL*? = null;
-        match st.tls.new_ssl(&mut slot_ptr.binding, false, server_name) {
+        match st.tls.get().new_ssl(&mut slot_ptr.binding, false, server_name) {
             ok(s) => {
                 ssl = s;
             },
@@ -1327,12 +1498,12 @@ fn spawn_server_conn(
     odcid: &ngtcp2::ngtcp2_cid,
     has_retry: bool
 ): usize? {
-    if (st.active_count >= st.limits.max_connections) {
+    if (!reserve_conn(&*st)) {
         return null;
     }
     let laddr = st.local_addr;
     let idx = alloc_conn_slot(st, laddr, from);
-    let scid = random_cid(SCID_LEN);
+    let scid = issue_cid(&*st, SCID_LEN);
     var local_u = memory::c_zeroed<ngtcp2::ngtcp2_sockaddr_union>();
     var remote_u = memory::c_zeroed<ngtcp2::ngtcp2_sockaddr_union>();
     let path = make_ng_path(laddr, from, &mut local_u, &mut remote_u);
@@ -1361,7 +1532,7 @@ fn spawn_server_conn(
     if let slot_own = &mut st.slots[idx as usize].slot {
         let slot_ptr: &mut ConnSlot = &mut **slot_own;
         var ssl: awslc::SSL*? = null;
-        match st.tls.new_ssl(&mut slot_ptr.binding, true, "") {
+        match st.tls.get().new_ssl(&mut slot_ptr.binding, true, "") {
             ok(s) => {
                 ssl = s;
             },
@@ -1526,7 +1697,7 @@ fn queue_retry_packet(
     }
     var remote_u = memory::c_zeroed<ngtcp2::ngtcp2_sockaddr_union>();
     let rlen = fill_ng_sockaddr(from, &mut remote_u);
-    let retry_scid = random_cid(SCID_LEN);
+    let retry_scid = issue_cid(&*st, SCID_LEN);
     var tok: u8[128] = [0; 128];
     var pkt: u8[TX_PACKET_CAP] = [0; TX_PACKET_CAP];
     unsafe {
@@ -2640,7 +2811,7 @@ pub fn Engine.recv_datagram(self: &mut Self, conn: ConnId, out: SliceMut<u8>): u
 /// Returns the configured minimum/maximum TLS protocol versions `(min, max)` on this engine.
 pub fn Engine.tls_version_bounds(self: &Self): (u16, u16) {
     return (
-        self.state.tls.min_proto_version(),
-        self.state.tls.max_proto_version()
+        self.state.tls.get().min_proto_version(),
+        self.state.tls.get().max_proto_version()
     );
 }

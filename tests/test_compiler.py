@@ -41672,6 +41672,167 @@ fn main(): i32 {
         run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 0, f"rc={run.returncode} {run.stdout} {run.stderr}")
 
+    def test_quic_split_engine_routes_by_cid(self):
+        # http-perf S13: `Engine.split(n)` shards one server socket. Every datagram of a connection
+        # (handshake on the client's DCID, then server-issued CIDs, then a client migration to a
+        # new port onto a fresh CID) must route to the one shard that owns it, else that shard
+        # answers with a stateless reset. `max_connections` stays one budget across shards.
+        src_text = """module quic_split;
+import std::collection::ArrayList;
+import std::net::addr as net;
+import std::net::quic;
+import std::string::StringView;
+import std::time::Duration;
+import std::time::Instant;
+
+const UNKNOWN: usize = 99;
+
+struct Routed {
+    strays: usize;
+    owner: usize;
+}
+
+// Counts client datagrams that routed to a shard other than the connection's first one.
+fn pump(cli: &mut quic::Engine, shards: &mut ArrayList<quic::Engine>, owner_in: usize,
+        cli_addr: net::SocketAddr, now: Instant): Routed {
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    let router = shards[0].router();
+    var tx = quic::Transmit.new();
+    var out = Routed { strays: 0, owner: owner_in };
+    var rounds: usize = 0;
+    while (rounds < 256) {
+        var moved = false;
+        while (cli.poll_transmit(now, &mut tx)) {
+            moved = true;
+            let k = router.route(tx.payload.as_slice());
+            if (out.owner == UNKNOWN) {
+                out.owner = k;
+            } else if (out.owner != k) {
+                out.strays += 1;
+            }
+            shards[k].handle_datagram(now, cli_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+        }
+        var i: usize = 0;
+        while (i < shards.len()) {
+            while (shards[i].poll_transmit(now, &mut tx)) {
+                moved = true;
+                cli.handle_datagram(now, srv_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+            }
+            i += 1;
+        }
+        if (!moved) { break; }
+        rounds += 1;
+    }
+    return out;
+}
+
+fn client(pin: u8[32], port: u16): quic::Engine fails quic::Error {
+    let alpn: StringView[1] = ["cairn-test"];
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+    ccfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, port);
+    return quic::Engine.client(move ccfg);
+}
+
+fn run(): i32 fails quic::Error {
+    let names: StringView[1] = ["localhost"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpn: StringView[1] = ["cairn-test"];
+    var scfg = try quic::ServerConfig.new(move id, &alpn[..]);
+    scfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    scfg.limits.max_connections = 2;
+    var tmpl = try quic::Engine.server(move scfg);
+    var shards = try tmpl.split(4);
+    if (shards.len() != 4 || tmpl.router().count() != 4) { return ok(2); }
+    // Bad splits: already split engines keep working; a client engine or a zero count refuses.
+    var probe = try client(pin, 50009);
+    match probe.split(2) { ok(_) => { return ok(3); }, err(_) => {} }
+    match tmpl.split(0) { ok(_) => { return ok(4); }, err(_) => {} }
+
+    let t0 = Instant.now();
+    let a1 = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    var cli = try client(pin, 50000);
+    let cid = try cli.connect(t0, net::SocketAddr.v4(127, 0, 0, 1, 4433), "localhost");
+    let r1 = pump(&mut cli, &mut shards, UNKNOWN, a1, t0);
+    var strays = r1.strays;
+    let o = r1.owner;
+    if (o >= 4) { return ok(5); }
+    var srv_cid: quic::ConnId? = null;
+    var i: usize = 0;
+    while (i < 4) {
+        while (true) {
+            if let ev = shards[i].poll_event() {
+                if let .incoming { conn, remote: _ } = ev {
+                    if (i != o) { return ok(6); }
+                    srv_cid = conn;
+                }
+            } else { break; }
+        }
+        i += 1;
+    }
+    if (srv_cid == null) { return ok(7); }
+    let sc = srv_cid ?? cid;
+    var connected = false;
+    while (true) {
+        if let ev = cli.poll_event() {
+            if let .connected { conn: _ } = ev { connected = true; }
+        } else { break; }
+    }
+    if (!connected) { return ok(8); }
+
+    // Migrate the client to a new port: ngtcp2 switches to a server-issued spare CID.
+    let a2 = net::SocketAddr.v4(127, 0, 0, 1, 50001);
+    let t1 = t0.checked_add(Duration.from_millis(20)) ?? t0;
+    try cli.migrate(t1, cid, a2);
+    let s = try cli.open_uni_stream(cid);
+    discard try cli.write(cid, s, "hi".bytes(), true);
+    strays += pump(&mut cli, &mut shards, o, a2, t1).strays;
+    if (strays != 0) { return ok(10 + (strays as i32)); }
+    var buf: u8[16] = [0; 16];
+    var got = false;
+    while (true) {
+        if let ev = shards[o].poll_event() {
+            if let .readable { conn: _, stream } = ev {
+                let n = try shards[o].read(sc, stream, &mut buf[..]);
+                if (n == 2 && buf[0] == 104 && buf[1] == 105) { got = true; }
+            }
+        } else { break; }
+    }
+    if (!got) { return ok(9); }
+
+    // One max_connections budget (2) across all shards: the third client is refused.
+    var accepted: usize = 1;
+    for (j in 0..2) {
+        let port = 50100 + (j as u16);
+        let addr = net::SocketAddr.v4(127, 0, 0, 1, port);
+        var c = try client(pin, port);
+        discard try c.connect(t1, net::SocketAddr.v4(127, 0, 0, 1, 4433), "localhost");
+        let k = pump(&mut c, &mut shards, UNKNOWN, addr, t1).owner;
+        if (k >= 4) { return ok(40); }
+        while (true) {
+            if let ev = shards[k].poll_event() {
+                if let .incoming { conn: _, remote: _ } = ev { accepted += 1; }
+            } else { break; }
+        }
+    }
+    if (accepted != 2) { return ok(30 + (accepted as i32)); }
+    return ok(0);
+}
+
+fn main(): i32 {
+    match run() {
+        ok(rc) => { return rc; },
+        err(_) => { return 99; },
+    }
+}
+"""
+        src = self.fixture(src_text, name="quic_split.cx")
+        exe = src.with_name("quic_split" + (".exe" if os.name == "nt" else ""))
+        res = self.invoke("build", src, "-o", exe, "--format", "json", timeout=120)
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 0, f"rc={run.returncode} {run.stdout} {run.stderr}")
+
     def test_quic_stop_sending_returns_stream_credit(self):
         # NC1 liveness: a stream the app stops reading (STOP_SENDING) with unread bytes must
         # still be freed, or its peer stream credit leaks and the peer is blocked forever
