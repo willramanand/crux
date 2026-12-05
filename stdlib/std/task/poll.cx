@@ -446,6 +446,10 @@ pub fn Poller.modify(self: &mut Self, id: usize, interest: u32) {
         return;
     }
     @target::family("posix") {
+        // Deregistered (fd slot cleared): a nonzero interest must not add fd 0 to the set.
+        if (self.fds[id] == 0) {
+            return;
+        }
         let old = self.interests[id];
         if (old == interest) {
             return;
