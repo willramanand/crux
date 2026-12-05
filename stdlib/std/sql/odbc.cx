@@ -1932,11 +1932,39 @@ fn OdbcConn.mark_broken(self: &mut Self) {
 /// Passes `e` through; a lost connection (SQLSTATE class 08, server-side session kill) marks
 /// the connection broken so later calls fail fast and a pool discards it on release.
 fn OdbcConn.note_error(self: &mut Self, e: SqlError): SqlError {
-    if (e.cause == .connection_lost) {
+    var out = move e;
+    // Drivers that report a dropped session as a generic error (psqlODBC: HY000 "server closed
+    // the connection unexpectedly") still flag it in SQL_ATTR_CONNECTION_DEAD.
+    if (out.cause != .connection_lost && out.sqlstate != null && self.connection_dead()) {
+        out.cause = .connection_lost;
+    }
+    if (out.cause == .connection_lost) {
         self.mark_broken();
     }
-    return move e;
+    return move out;
 }
+
+/// `SQL_ATTR_CONNECTION_DEAD` (ODBC 3.5): true only when the driver says the session is gone;
+/// a driver that cannot tell (call fails) counts as alive.
+fn OdbcConn.connection_dead(self: &Self): bool {
+    if (self.dbc == null) {
+        return false;
+    }
+    var dead: u32 = 0;
+    unsafe {
+        let pp = memory::transmute<void*?>(&mut dead);
+        if (!odbc_ok(
+            (self.api.get_connect_attr)(self.dbc, SQL_ATTR_CONNECTION_DEAD, pp, 0, null)
+        )) {
+            return false;
+        }
+    }
+    return dead == SQL_CD_TRUE;
+}
+
+/// `SQLGetConnectAttr` attribute: is the connection to the server gone.
+const SQL_ATTR_CONNECTION_DEAD: c_int = 1209;
+const SQL_CD_TRUE: u32 = 1;
 
 fn broken_error(): SqlError {
     return SqlError.with_detail(
