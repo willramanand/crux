@@ -239,3 +239,34 @@ m17. Strict UTF-8 on SQLite TEXT fails whole query (sqlite.cx:376-389). Fine def
     copy), compile-time query checking against a schema file (sqlx-offline analog via reflection + build step).
 13. **R13 Pay-for-what-you-use proof (M12).** Test `Connection.connect_odbc`-only binary has no SQLite notices; if
     it links, split `Backend` via generic `Connection<B: Driver>` or link-on-use stubs; size gate vs C twin.
+
+## Implementation notes (2026-12-04, branch fix/sql-correctness)
+
+Done: R1, R3, R4, R6, R8 (M8 + numeric-text part of M9). Not in scope: R2, R10 (perf; separate bench branch first).
+
+- **R1 (B1, B2, pool reset).** `Tx.commit` disarms guard only after backend commit ok -> failed `COMMIT` (busy) keeps tx;
+  retry or drop-rollback. ODBC: autocommit re-enabled only after `SQLEndTran` ok; failure -> conn `broken`, every
+  op refuses, pool discards. SQLite pool return checks `sqlite3_get_autocommit` (now bound) -> rollback or discard.
+  Tests: `test_std_sql_tx_failure_semantics` (busy COMMIT), `test_std_sql_odbc_localdb_tx` (killed session mid-tx).
+- **R3 (M1, m11).** Offset w/o limit: SQLite `LIMIT -1`, MySQL `LIMIT 18446744073709551615`, Postgres no LIMIT.
+  MSSQL `OFFSET` w/o `ORDER BY` stays `unsupported_dialect_feature` (decision: no silent `ORDER BY (SELECT NULL)`,
+  nondeterministic paging). `connect_odbc_auto` / `Pool.odbc_auto` read `SQL_DBMS_NAME`; unknown DBMS ->
+  `unsupported_dialect_feature`. Golden: `tests/fixtures/sql_dialect`.
+- **R6 (M2, M3, m12).** All ODBC text through W APIs as UTF-16 (`encode_wide` / `decode_wide`, strict, NUL refused,
+  bounded lengths). Text params `SQL_C_WCHAR`/`SQL_WVARCHAR`; > 4000 units -> `SQL_WLONGVARCHAR`, binary > 8000 ->
+  `SQL_LONGVARBINARY` (fixes pre-existing HY104 on large params). Stmt cache: 32-entry LRU of prepared handles for
+  SELECT/INSERT/UPDATE/DELETE/WITH; cleared on other SQL, on broken conn, at tx end when driver reports
+  `SQL_CB_DELETE`. Driver manager loaded once (`Once<OdbcRuntime>`).
+- **R4 (M4).** `SqlError` + `extended_code`, `sqlstate: u8[5]?`, `cause: SqlCause`, `column`. Classifiers
+  `error::sqlite_cause` / `error::odbc_cause` (pure, unit-tested). SQL Server 547 (FK or CHECK) ->
+  `constraint_violation` (no localized-text parsing). `is_retryable` = busy / locked / deadlock / serialization /
+  timeout; `connection_lost` not retryable on same conn.
+- **R8 (M8, M9 part).** `SqlEncode.to_sql_param` now `fails SqlError`; `u64 > i64::MAX` -> `narrowing_overflow`
+  (was stored negative). `f64.from_sql` accepts numeric text (ODBC DECIMAL / NUMERIC).
+
+Deferred:
+- ODBC pool reset cannot see a raw `BEGIN TRAN` issued through `exec` (no portable "in tx" query; MSSQL
+  `@@TRANCOUNT` is dialect-specific) -> R7 pool lifecycle (`on_release` hook / test-on-return).
+- ODBC conn not auto-marked broken on `connection_lost` errors outside tx end -> R7.
+- Temporal (DATE / TIMESTAMP), `Decimal`, UUID, JSON codecs (rest of M9): std has no calendar / decimal type yet ->
+  needs `std::time` civil-date + decimal design first; R8 follow-up.
