@@ -366,3 +366,52 @@ middleware + typed extensions (M11); compile-time binder errors + `FromParam` (M
 If-None-Match, 206/304), compression middleware on `std::compress`, cookies, forms/multipart (bounded), CORS,
 h2c + Upgrade, Extended CONNECT, mTLS peer info + SNI multi-cert, observability hooks (M14), QPACK dynamic
 table (bounded, opt-in) once fuzzed.
+
+## Implementation notes (fix/http-security, 2026-12-04)
+
+Scope: B1, B2 and the correctness / security majors M1, M6, M7, M8, M9. Each fix has a regression program
+under `tests/std_os/http/` (run by `tests/test_compiler.py`, exit code = bitmask of failed cases) that was
+shown to fail on the pre-fix code.
+
+- **B1 (h3 buffering).** Incremental request + control-stream frame decoders in `http/h3.cx`: limits are
+  checked from the frame header before any payload is buffered. HEADERS > `max_headers_frame(max_header_bytes)`
+  → 431; DATA past `max_body_bytes` → 413 at once + `STOP_SENDING`; unknown / GREASE frames skipped without
+  buffering; control frames capped at 16 KiB (`H3_EXCESSIVE_LOAD`), SETTINGS ≤ 256 entries, id frames ≤ 8
+  bytes; QPACK encoder / decoder streams discarded. Stream reads are bounded per pass, so QUIC credit
+  (already returned per byte the app consumes in `Engine.read`) only reopens as the decoder consumes: no
+  engine change needed. Client side caps response HEADERS and control frames the same way.
+  Test: `h3_limits.cx` (`test_http3_frame_limits`).
+- **B2 (streaming bodies).** `ChunkProducer` returns `ChunkPoll { ready, pending, done }` (smaller step than
+  the full body trait; the trait + wakers stay in R-roadmap). h1 sleeps 1 ms on pending; h3 moves to the next
+  stream instead of spinning; h2 returns `NGHTTP2_ERR_DEFERRED` and resumes deferred streams each loop pass
+  (`nghttp2_session_resume_data`, binding hand-added in generator format + `bind.toml`); idle timeout skips
+  connections with a deferred body. Pending h2 streams are re-polled per read-timeout tick (25 ms), not
+  woken. Test: `stream_pending.cx` (`test_http_stream_pending_producer`).
+- **M1 (reset streams dispatched).** `h2_on_stream_close` also drops queued `completed` requests of the
+  closed stream. nghttp2's default reset rate limit left as is. Test: `h2_reset_drain.cx` case 1.
+- **M8 (h2 shutdown truncation).** Shutdown keeps the connection while outbound bodies or
+  `nghttp2_session_want_write` remain; the idle read timeout still bounds a stalled peer. Single-phase GOAWAY
+  kept. Test: `h2_reset_drain.cx` case 2 (`test_http2_reset_and_shutdown_drain`).
+- **M7 (h3 GOAWAY id).** GOAWAY carries last + 4 (0 if none); after GOAWAY only streams ≥ that id are
+  rejected; an idle drain waits until the GOAWAY left the send queue (the final close used to discard it).
+  Client keeps the id: `H3Client.await_goaway`. Test: `h3_goaway.cx`.
+- **M6 (decoded-path routing).** `Uri.path` = RFC 3986 §5.2.4-normalized path: split on raw `/`, decoded per
+  segment except `%2F` / `%25` (kept escaped), empty + `.` segments dropped, `..` resolved without climbing
+  above root (`%2E` counts). Router splits it and unescapes per segment, so params see `a/b` for `a%2Fb`.
+  Test: `path_routing.cx`.
+- **M9 (h3 trailers merged).** Request trailers validated, then dropped (as h1 / h2 do). A real
+  `Request.trailers` API is left for the API redesign. Test: `h3_trailers.cx`.
+
+Hot paths touched (no perf numbers taken; measure on `bench/http-compare`): h3 request read path (bounded
+reads + incremental decoder), h2 DATA read callback (one poll per call), `Uri.parse` path normalization (one
+segment list per request), router segment split (extra scan for `%`).
+
+Deferred:
+- B3 / B4, M16: architecture / perf, out of scope until benchmarks exist.
+- M2, M3, M5, M10–M13: features / API redesign, not security fixes.
+- M4 (`Date` header): wants the per-second cached date shared by all protocols, a hot-path change → do with
+  the perf work.
+- M14: observability hooks are a feature; the `submit_response2` rc is not reachable from a test without
+  fault injection.
+- M15: fuzz + conformance suites (R4).
+- Minor list unchanged (e.g. h2 / h3 forwarding a user `Content-Length`).
