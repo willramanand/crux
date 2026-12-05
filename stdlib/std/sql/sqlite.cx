@@ -32,9 +32,8 @@ import std::sys::vendor::sqlite as sys;
 
 const SQLITE_UTF8: c_uchar = 1;
 const EMPTY_BYTE: u8 = 0;
-const MAX_STMT_CACHE: usize = 32;
 /// Slot index meaning "not cached" (finalize on drop).
-const NO_SLOT: usize = MAX_STMT_CACHE;
+const NO_SLOT: usize = 18446744073709551615;
 const SQLITE_SCHEMA_ERR: i32 = 17;
 
 /// Per-statement result metadata: the column-name header shared by every row of every
@@ -109,7 +108,7 @@ fn build_header(stmt: sys::sqlite3_stmt*?): RowHeader {
 /// `stmt` handed to the `SqliteStmt`) and the drop of that statement checks it back in, so a hit
 /// costs one hash + one compare and no allocation.
 struct CachedSqliteStmt {
-    /// FNV-1a of `sql` (no DoS surface: at most `MAX_STMT_CACHE` slots, full compare on match).
+    /// FNV-1a of `sql` (no DoS surface: at most `stmt_cache_size` slots, full compare on match).
     hash: u64;
     /// Reused on eviction (cleared and refilled, no free when it fits).
     sql: String;
@@ -147,8 +146,116 @@ drop fn StmtGuard(self: &mut StmtGuard) {
 pub struct SqliteConn impl unsafe Transfer {
     db: sys::sqlite3*?;
     stmt_cache: ArrayList<CachedSqliteStmt>;
+    /// Slot limit of `stmt_cache` (`SqliteOptions.stmt_cache_size`).
+    cache_cap: usize;
     /// LRU clock for `stmt_cache`.
     tick: u32;
+}
+
+/// `PRAGMA synchronous` level (`SqliteOptions.synchronous`).
+pub enum SqliteSync: u8 {
+    /// No syncs (fastest; a power loss can corrupt the database).
+    off = 0,
+    /// Sync at critical moments; under WAL a power loss can roll back the last commits but never
+    /// corrupts (the usual WAL pairing).
+    normal,
+    /// Sync on every commit (SQLite's default).
+    full,
+    /// `full` plus a directory sync after unlinking a rollback journal.
+    extra,
+}
+
+/// Settings applied when a SQLite connection opens (`Connection.open_sqlite_with`,
+/// `Connection.open_sqlite_memory_with`). `SqliteOptions.default()` is what `open_sqlite` uses.
+pub struct SqliteOptions {
+    /// Open read-only (the file must exist; `wal` is not applied).
+    pub read_only: bool;
+    /// Lock-wait busy timeout in milliseconds (`<= 0`: fail at once with `SQLITE_BUSY`).
+    pub busy_timeout_ms: i32;
+    /// `PRAGMA foreign_keys = ON`.
+    pub foreign_keys: bool;
+    /// `PRAGMA journal_mode = WAL` (file databases; readers no longer block the writer).
+    pub wal: bool;
+    /// `PRAGMA synchronous` (`null` keeps SQLite's default, `full`).
+    pub synchronous: SqliteSync?;
+    /// Page cache size in KiB (`PRAGMA cache_size = -N`; 0 keeps SQLite's default, 2 MiB).
+    pub cache_size_kib: u32;
+    /// Memory-mapped I/O limit in bytes (`PRAGMA mmap_size`; 0 keeps it off).
+    pub mmap_size: u64;
+    /// Prepared statements kept per connection for reuse (0 disables the cache).
+    pub stmt_cache_size: usize;
+}
+
+/// The defaults of `open_sqlite`: read/write, 5s busy timeout, foreign keys on, rollback journal,
+/// SQLite's default sync / cache / mmap, 32 cached statements.
+pub fn SqliteOptions.default(): SqliteOptions {
+    return SqliteOptions {
+        read_only: false,
+        busy_timeout_ms: 5000,
+        foreign_keys: true,
+        wal: false,
+        synchronous: null,
+        cache_size_kib: 0,
+        mmap_size: 0,
+        stmt_cache_size: 32,
+    };
+}
+
+fn push_decimal(out: &mut String, v: u64) {
+    var digits: u8[20] = [0; 20];
+    var n: usize = 0;
+    var x = v;
+    while (true) {
+        digits[n] = (48 + x % 10) as u8;
+        n += 1;
+        x = x / 10;
+        if (x == 0) {
+            break;
+        }
+    }
+    while (n > 0) {
+        n -= 1;
+        out.push(char.from_u32(digits[n] as u32) ?? '0');
+    }
+}
+
+/// The PRAGMA batch `opts` asks for (empty when it only keeps defaults).
+fn options_pragmas(opts: &SqliteOptions): String {
+    var s = String.new();
+    // The vendored build enables foreign keys by default (SQLITE_DEFAULT_FOREIGN_KEYS=1, recipe).
+    if (!opts.foreign_keys) {
+        s.push_str("PRAGMA foreign_keys = OFF;");
+    }
+    if (opts.wal && !opts.read_only) {
+        s.push_str("PRAGMA journal_mode = WAL;");
+    }
+    if let level = opts.synchronous {
+        match level {
+            .off => {
+                s.push_str("PRAGMA synchronous = OFF;");
+            },
+            .normal => {
+                s.push_str("PRAGMA synchronous = NORMAL;");
+            },
+            .full => {
+                s.push_str("PRAGMA synchronous = FULL;");
+            },
+            .extra => {
+                s.push_str("PRAGMA synchronous = EXTRA;");
+            },
+        }
+    }
+    if (opts.cache_size_kib > 0) {
+        s.push_str("PRAGMA cache_size = -");
+        push_decimal(&mut s, opts.cache_size_kib as u64);
+        s.push_str(";");
+    }
+    if (opts.mmap_size > 0) {
+        s.push_str("PRAGMA mmap_size = ");
+        push_decimal(&mut s, opts.mmap_size);
+        s.push_str(";");
+    }
+    return move s;
 }
 
 fn SqliteConn.clear_stmt_cache(self: &mut Self) {
@@ -208,7 +315,14 @@ fn sqlite_errmsg(db: sys::sqlite3*?, code: c_int): SqlError {
     }
 }
 
-fn open_with_cpath(cpath: &CString, flags: c_int): SqliteConn fails SqlError {
+fn open_with_cpath(cpath: &CString, flags: c_int, opts: &SqliteOptions): SqliteConn fails SqlError {
+    let pragmas = options_pragmas(opts);
+    let cpragmas = match CString.from(pragmas.view()) {
+        ok(c) => move c,
+        err(_) => { // fallback: generated text never holds NUL
+            return err(SqlError.of(.invalid_argument));
+        },
+    };
     var raw_db: sys::sqlite3*? = null;
     unsafe {
         let pp = memory::transmute<sys::sqlite3**?>(&raw mut raw_db);
@@ -220,17 +334,35 @@ fn open_with_cpath(cpath: &CString, flags: c_int): SqliteConn fails SqlError {
             }
             return err(move err_val);
         }
-        discard sys::sqlite3_busy_timeout(raw_db, 5000);
-        let fk_pragma = "PRAGMA foreign_keys = ON;\0".bytes();
-        let fk_ptr = memory::transmute<(const c_char*)?>(fk_pragma.as_ptr());
-        discard sys::sqlite3_exec(raw_db, fk_ptr, null, null, null);
+        let ms = if (opts.busy_timeout_ms > 0) { opts.busy_timeout_ms } else { 0 };
+        discard sys::sqlite3_busy_timeout(raw_db, ms as c_int);
+        if (!pragmas.is_empty()) {
+            let prc = sys::sqlite3_exec(raw_db, cpragmas.ptr(), null, null, null);
+            if (prc != sys::SQLITE_OK) {
+                let err_val = sqlite_errmsg(raw_db, prc);
+                discard sys::sqlite3_close_v2(raw_db);
+                return err(move err_val);
+            }
+        }
     }
-    return ok(SqliteConn { db: raw_db, stmt_cache: ArrayList<CachedSqliteStmt>.new(), tick: 0 });
+    return ok(SqliteConn {
+        db: raw_db,
+        stmt_cache: ArrayList<CachedSqliteStmt>.new(),
+        cache_cap: opts.stmt_cache_size,
+        tick: 0,
+    });
 }
 
 /// Opens a fresh isolated in-memory SQLite3 database with foreign keys enabled and a 5s busy timeout.
 /// @fails SqlError if SQLite cannot initialize the database handle.
 pub fn SqliteConn.open_memory(): SqliteConn fails SqlError {
+    let opts = SqliteOptions.default();
+    return SqliteConn.open_memory_with(&opts);
+}
+
+/// `open_memory` with `opts` (`read_only` and `wal` do not apply to a fresh memory database).
+/// @fails SqlError if SQLite cannot initialize the database handle or rejects a setting.
+pub fn SqliteConn.open_memory_with(opts: &SqliteOptions): SqliteConn fails SqlError {
     let flags = sys::SQLITE_OPEN_READWRITE | sys::SQLITE_OPEN_CREATE | sys::SQLITE_OPEN_MEMORY | sys::SQLITE_OPEN_NOMUTEX;
     let mem_path = match CString.from(":memory:") {
         ok(c) => move c,
@@ -238,7 +370,7 @@ pub fn SqliteConn.open_memory(): SqliteConn fails SqlError {
             return err(SqlError.of(.invalid_argument));
         },
     };
-    return open_with_cpath(&mem_path, flags);
+    return open_with_cpath(&mem_path, flags, opts);
 }
 
 fn path_to_cstr<ref P: PathLike>(path: P): CString fails SqlError {
@@ -271,17 +403,29 @@ fn path_to_cstr<ref P: PathLike>(path: P): CString fails SqlError {
 /// Opens or creates a SQLite3 database file at `path` (read/write, 5s busy timeout).
 /// @fails SqlError on invalid UTF-8/NUL in `path` or when SQLite fails to open the file.
 pub fn SqliteConn.open<ref P: PathLike>(path: P): SqliteConn fails SqlError {
-    let flags = sys::SQLITE_OPEN_READWRITE | sys::SQLITE_OPEN_CREATE | sys::SQLITE_OPEN_NOMUTEX;
+    let opts = SqliteOptions.default();
+    return SqliteConn.open_with(move path, &opts);
+}
+
+/// Opens (or, unless `opts.read_only`, creates) the SQLite3 database file at `path` with `opts`.
+/// @fails SqlError on invalid UTF-8/NUL in `path`, when SQLite fails to open the file, or when it
+/// rejects a setting.
+pub fn SqliteConn.open_with<ref P: PathLike>(path: P, opts: &SqliteOptions): SqliteConn fails SqlError {
+    let flags = if (opts.read_only) {
+        sys::SQLITE_OPEN_READONLY | sys::SQLITE_OPEN_NOMUTEX
+    } else {
+        sys::SQLITE_OPEN_READWRITE | sys::SQLITE_OPEN_CREATE | sys::SQLITE_OPEN_NOMUTEX
+    };
     let cpath = try path_to_cstr(move path);
-    return open_with_cpath(&cpath, flags);
+    return open_with_cpath(&cpath, flags, opts);
 }
 
 /// Opens an existing SQLite3 database file at `path` in read-only mode.
 /// @fails SqlError on invalid UTF-8/NUL in `path` or when SQLite cannot open the file.
 pub fn SqliteConn.open_readonly<ref P: PathLike>(path: P): SqliteConn fails SqlError {
-    let flags = sys::SQLITE_OPEN_READONLY | sys::SQLITE_OPEN_NOMUTEX;
-    let cpath = try path_to_cstr(move path);
-    return open_with_cpath(&cpath, flags);
+    var opts = SqliteOptions.default();
+    opts.read_only = true;
+    return SqliteConn.open_with(move path, &opts);
 }
 
 /// Sets SQLite's lock-wait busy timeout in milliseconds (`sqlite3_busy_timeout`).
@@ -839,7 +983,7 @@ fn SqliteConn.reserve_slot(self: &mut Self, sql: StringView, h: u64): usize {
         return NO_SLOT;
     }
     let t = self.next_tick();
-    if (self.stmt_cache.len() < MAX_STMT_CACHE) {
+    if (self.stmt_cache.len() < self.cache_cap) {
         self.stmt_cache.push(
             CachedSqliteStmt { hash: h, sql: String.from(sql), stmt: null, meta: StmtMeta.new(), tick: t, in_use: true }
         );

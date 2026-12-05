@@ -14,6 +14,7 @@ import std::sql::odbc::OdbcConn;
 import std::sql::odbc::OdbcRows;
 import std::sql::odbc::OdbcStmt;
 import std::sql::sqlite::SqliteConn;
+import std::sql::sqlite::SqliteOptions;
 import std::sql::sqlite::SqliteRowRef;
 import std::sql::sqlite::SqliteRows;
 import std::sql::sqlite::SqliteStmt;
@@ -69,6 +70,22 @@ pub fn Connection.open_sqlite_memory(): Connection fails SqlError {
 /// @fails SqlError on invalid `path` or SQLite open failure.
 pub fn Connection.open_sqlite<ref P: PathLike>(path: P): Connection fails SqlError {
     let c = try SqliteConn.open(move path);
+    return ok(Connection { backend: Backend.sqlite { conn: move c } });
+}
+
+/// Opens (or, unless `opts.read_only`, creates) the SQLite3 database file at `path` with `opts`:
+/// `var o = SqliteOptions.default(); o.wal = true; o.synchronous = .normal;` then
+/// `Connection.open_sqlite_with("app.db", &o)`.
+/// @fails SqlError on invalid `path`, SQLite open failure, or a rejected setting.
+pub fn Connection.open_sqlite_with<ref P: PathLike>(path: P, opts: &SqliteOptions): Connection fails SqlError {
+    let c = try SqliteConn.open_with(move path, opts);
+    return ok(Connection { backend: Backend.sqlite { conn: move c } });
+}
+
+/// Opens a fresh in-memory SQLite3 database with `opts`.
+/// @fails SqlError if SQLite fails to initialize the database or rejects a setting.
+pub fn Connection.open_sqlite_memory_with(opts: &SqliteOptions): Connection fails SqlError {
+    let c = try SqliteConn.open_memory_with(opts);
     return ok(Connection { backend: Backend.sqlite { conn: move c } });
 }
 

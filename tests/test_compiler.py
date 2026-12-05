@@ -51375,6 +51375,124 @@ fn main(): i32 {
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
             self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
 
+    def test_std_sql_open_options(self):
+        # sql-perf2: SqliteOptions apply at open (busy timeout, foreign keys off, WAL, synchronous,
+        # cache_size, mmap_size, statement cache size incl. 0 and an evicting 1, read-only), the
+        # defaults match open_sqlite, and PRAGMAs read back what was asked for.
+        EXE = ".exe" if os.name == "nt" else ""
+        db_path = RUN / "sql_opts.sqlite3"
+        db_str = db_path.as_posix().replace("\\", "\\\\").replace('"', '\\"')
+        code = (
+            'module t::sql_opts;\n'
+            'import std::sql;\n'
+            'import std::string::String;\n'
+            '\n'
+            'fn is_err<T>(r: Result<T, sql::SqlError>): bool {\n'
+            '    match move r {\n'
+            '        ok(_) => { return false; },\n'
+            '        err(_) => { return true; },\n'
+            '    }\n'
+            '}\n'
+            '\n'
+            'fn run_main(): i32 fails sql::SqlError {\n'
+            f'    let path = "{db_str}";\n'
+            '    let empty: sql::SqlParam[0] = [];\n'
+            '\n'
+            '    // 1. Defaults: foreign keys on, rollback journal, sync FULL (2), 5s busy timeout.\n'
+            '    {\n'
+            '        var db = try sql::Connection.open_sqlite(path);\n'
+            '        if (try db.scalar<i64>("PRAGMA foreign_keys", &empty) != 1) { return ok(1); }\n'
+            '        let jm = try db.scalar<String>("PRAGMA journal_mode", &empty);\n'
+            '        if (jm.view() != "delete") { return ok(2); }\n'
+            '        if (try db.scalar<i64>("PRAGMA synchronous", &empty) != 2) { return ok(3); }\n'
+            '        if (try db.scalar<i64>("PRAGMA busy_timeout", &empty) != 5000) { return ok(4); }\n'
+            '        discard try db.exec("CREATE TABLE IF NOT EXISTS t (a INTEGER)", &empty);\n'
+            '    }\n'
+            '\n'
+            '    // 2. Every option applied at open.\n'
+            '    {\n'
+            '        var o = sql::SqliteOptions.default();\n'
+            '        o.wal = true;\n'
+            '        o.synchronous = .normal;\n'
+            '        o.foreign_keys = false;\n'
+            '        o.busy_timeout_ms = 250;\n'
+            '        o.cache_size_kib = 4096;\n'
+            '        o.mmap_size = 1048576;\n'
+            '        o.stmt_cache_size = 0;\n'
+            '        var db = try sql::Connection.open_sqlite_with(path, &o);\n'
+            '        let jm = try db.scalar<String>("PRAGMA journal_mode", &empty);\n'
+            '        if (jm.view() != "wal") { return ok(10); }\n'
+            '        if (try db.scalar<i64>("PRAGMA synchronous", &empty) != 1) { return ok(11); }\n'
+            '        if (try db.scalar<i64>("PRAGMA foreign_keys", &empty) != 0) { return ok(12); }\n'
+            '        if (try db.scalar<i64>("PRAGMA busy_timeout", &empty) != 250) { return ok(13); }\n'
+            '        if (try db.scalar<i64>("PRAGMA cache_size", &empty) != -4096) { return ok(14); }\n'
+            '        if (try db.scalar<i64>("PRAGMA mmap_size", &empty) != 1048576) { return ok(15); }\n'
+            '        // No statement cache: repeated statements still work (prepared fresh each time).\n'
+            '        var k: i64 = 0;\n'
+            '        while (k < 5) {\n'
+            '            discard try db.exec_args("INSERT INTO t VALUES (?)", &k);\n'
+            '            k += 1;\n'
+            '        }\n'
+            '        {\n'
+            '            var st = try db.prepare("SELECT count(*) FROM t");\n'
+            '            if (try st.scalar<i64>(&empty) != 5) { return ok(16); }\n'
+            '        }\n'
+            '        if (try db.scalar<i64>("SELECT count(*) FROM t", &empty) != 5) { return ok(17); }\n'
+            '    }\n'
+            '\n'
+            '    // 3. Read-only: reads work, writes fail; wal is not applied (no error).\n'
+            '    {\n'
+            '        var o = sql::SqliteOptions.default();\n'
+            '        o.read_only = true;\n'
+            '        o.wal = true;\n'
+            '        var db = try sql::Connection.open_sqlite_with(path, &o);\n'
+            '        if (try db.scalar<i64>("SELECT count(*) FROM t", &empty) != 5) { return ok(20); }\n'
+            '        if (!is_err(db.exec("INSERT INTO t VALUES (9)", &empty))) { return ok(21); }\n'
+            '    }\n'
+            '\n'
+            '    // 4. Memory database with options; a small statement cache evicts and still works.\n'
+            '    {\n'
+            '        var o = sql::SqliteOptions.default();\n'
+            '        o.stmt_cache_size = 1;\n'
+            '        o.synchronous = .off;\n'
+            '        var db = try sql::Connection.open_sqlite_memory_with(&o);\n'
+            '        if (try db.scalar<i64>("PRAGMA synchronous", &empty) != 0) { return ok(30); }\n'
+            '        discard try db.exec("CREATE TABLE m (a INTEGER)", &empty);\n'
+            '        var k: i64 = 0;\n'
+            '        while (k < 6) {\n'
+            '            discard try db.exec_args("INSERT INTO m VALUES (?)", &k);\n'
+            '            if (try db.scalar<i64>("SELECT count(*) FROM m", &empty) != k + 1) { return ok(31); }\n'
+            '            k += 1;\n'
+            '        }\n'
+            '    }\n'
+            '    return ok(0);\n'
+            '}\n'
+            '\n'
+            'fn main(): i32 {\n'
+            '    match run_main() {\n'
+            '        ok(c) => { return c; },\n'
+            '        err(e) => { return 100 + (e.kind.raw() as i32); },\n'
+            '    }\n'
+            '}\n'
+        )
+        fixture = self.fixture(code)
+        try:
+            for fe in ("cxx", "clynx"):
+                for suffix in ("", "-wal", "-shm"):
+                    p = Path(str(db_path) + suffix)
+                    if p.exists():
+                        p.unlink()
+                exe = RUN / f"sql_opts_{fe}{EXE}"
+                r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+                self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+                self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        finally:
+            for suffix in ("", "-wal", "-shm"):
+                p = Path(str(db_path) + suffix)
+                if p.exists():
+                    p.unlink()
+
     def test_std_sql_connection_not_share(self):
         # sql-perf S6: SQLite handles are opened SQLITE_OPEN_NOMUTEX, sound only while one thread at
         # a time uses a connection. The type system is the proof: Connection / SqliteConn are
