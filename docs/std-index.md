@@ -57,15 +57,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::fs::watch` (13 items, `stdlib/std/fs/watch.cx`)
 - `std::hash` (27 items, `stdlib/std/hash.cx`)
 - `std::hint` (1 items, `stdlib/std/hint.cx`)
-- `std::http` (25 items, `stdlib/std/http.cx`)
+- `std::http` (26 items, `stdlib/std/http.cx`)
 - `std::http::controller` (45 items, `stdlib/std/http/controller.cx`)
 - `std::http::h2` (2 items, `stdlib/std/http/h2.cx`)
-- `std::http::h3` (35 items, `stdlib/std/http/h3.cx`)
-- `std::http::message` (29 items, `stdlib/std/http/message.cx`)
+- `std::http::h3` (36 items, `stdlib/std/http/h3.cx`)
+- `std::http::message` (30 items, `stdlib/std/http/message.cx`)
 - `std::http::parser` (5 items, `stdlib/std/http/parser.cx`)
 - `std::http::qpack` (16 items, `stdlib/std/http/qpack.cx`)
 - `std::http::router` (66 items, `stdlib/std/http/router.cx`)
-- `std::http::types` (48 items, `stdlib/std/http/types.cx`)
+- `std::http::types` (49 items, `stdlib/std/http/types.cx`)
 - `std::io` (28 items, `stdlib/std/io.cx`)
 - `std::io::buffered` (35 items, `stdlib/std/io/buffered.cx`)
 - `std::io::error` (4 items, `stdlib/std/io/error.cx`)
@@ -91,13 +91,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::net` (28 items, `stdlib/std/net.cx`)
 - `std::net::addr` (59 items, `stdlib/std/net/addr.cx`)
 - `std::net::quic` (18 items, `stdlib/std/net/quic.cx`)
-- `std::net::quic::endpoint` (12 items, `stdlib/std/net/quic/endpoint.cx`)
+- `std::net::quic::endpoint` (14 items, `stdlib/std/net/quic/endpoint.cx`)
 - `std::net::quic::engine` (25 items, `stdlib/std/net/quic/engine.cx`)
 - `std::net::quic::error` (25 items, `stdlib/std/net/quic/error.cx`)
 - `std::net::quic::tls` (18 items, `stdlib/std/net/quic/tls.cx`)
-- `std::net::tcp` (35 items, `stdlib/std/net/tcp.cx`)
+- `std::net::tcp` (37 items, `stdlib/std/net/tcp.cx`)
 - `std::net::tls` (52 items, `stdlib/std/net/tls.cx`)
-- `std::net::udp` (23 items, `stdlib/std/net/udp.cx`)
+- `std::net::udp` (24 items, `stdlib/std/net/udp.cx`)
 - `std::ops` (36 items, `stdlib/std/ops.cx`)
 - `std::option` (10 items, `stdlib/std/option.cx`)
 - `std::os` (6 items, `stdlib/std/os.cx`)
@@ -124,14 +124,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::slice` (91 items, `stdlib/std/slice.cx`)
 - `std::slice::sort` (9 items, `stdlib/std/slice/sort.cx`)
 - `std::source` (10 items, `stdlib/std/source.cx`)
-- `std::sql` (51 items, `stdlib/std/sql.cx`)
-- `std::sql::conn` (70 items, `stdlib/std/sql/conn.cx`)
+- `std::sql` (53 items, `stdlib/std/sql.cx`)
+- `std::sql::conn` (86 items, `stdlib/std/sql/conn.cx`)
 - `std::sql::error` (16 items, `stdlib/std/sql/error.cx`)
 - `std::sql::odbc` (25 items, `stdlib/std/sql/odbc.cx`)
-- `std::sql::pool` (18 items, `stdlib/std/sql/pool.cx`)
-- `std::sql::sqlite` (22 items, `stdlib/std/sql/sqlite.cx`)
+- `std::sql::pool` (19 items, `stdlib/std/sql/pool.cx`)
+- `std::sql::sqlite` (49 items, `stdlib/std/sql/sqlite.cx`)
 - `std::sql::table` (61 items, `stdlib/std/sql/table.cx`)
-- `std::sql::value` (61 items, `stdlib/std/sql/value.cx`)
+- `std::sql::value` (79 items, `stdlib/std/sql/value.cx`)
 - `std::string` (51 items, `stdlib/std/string.cx`)
 - `std::string::ascii` (14 items, `stdlib/std/string/ascii.cx`)
 - `std::string::float` (10 items, `stdlib/std/string/float.cx`)
@@ -151,11 +151,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sys::vendor::lz4` (25 items, `stdlib/std/sys/vendor/lz4.cx`)
 - `std::sys::vendor::nghttp2` (25 items, `stdlib/std/sys/vendor/nghttp2.cx`)
 - `std::sys::vendor::ngtcp2` (137 items, `stdlib/std/sys/vendor/ngtcp2.cx`)
-- `std::sys::vendor::sqlite` (22 items, `stdlib/std/sys/vendor/sqlite.cx`)
+- `std::sys::vendor::sqlite` (23 items, `stdlib/std/sys/vendor/sqlite.cx`)
 - `std::sys::vendor::zstd` (9 items, `stdlib/std/sys/vendor/zstd.cx`)
 - `std::sys::windows::cmdline` (2 items, `stdlib/std/sys/windows/cmdline.cx`)
 - `std::task` (19 items, `stdlib/std/task.cx`)
 - `std::task::local` (13 items, `stdlib/std/task/local.cx`)
+- `std::task::poll` (15 items, `stdlib/std/task/poll.cx`)
 - `std::task::reactor` (7 items, `stdlib/std/task/reactor.cx`)
 - `std::task::timer` (3 items, `stdlib/std/task/timer.cx`)
 - `std::test` (4 items, `stdlib/std/test.cx`)
@@ -1521,6 +1522,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `ChunkPoll` | re-export | `pub import std::http::message::ChunkPoll` |  |
 | `ChunkProducer` | re-export | `pub import std::http::message::ChunkProducer` |  |
 | `Request` | re-export | `pub import std::http::message::Request` |  |
 | `Response` | re-export | `pub import std::http::message::Response` |  |
@@ -1641,6 +1643,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `H3Client.start_request` | fn | `pub fn H3Client.start_request(self: &mut Self, req: &Request): quic::StreamId fails quic::Error` | Starts sending HTTP/3 request `req` on a newly opened bidirectional stream without blocking for its response, enabling full stream multiplexing over `self`. |
 | `H3Client.track_stream` | fn | `pub fn H3Client.track_stream(self: &mut Self, stream: quic::StreamId)` | Ensures response state tracking exists for an externally opened raw bidirectional `stream` on `self.engine()`. |
 | `H3Client.await_response` | fn | `pub fn H3Client.await_response(self: &mut Self, stream: quic::StreamId, timeout: Duration): Response fails quic::Error` | Waits up to `timeout` for the HTTP/3 response on `stream` to complete and returns `Response`. |
+| `H3Client.await_goaway` | fn | `pub fn H3Client.await_goaway(self: &mut Self, timeout: Duration): u64 fails quic::Error` | Waits up to `timeout` for the server's GOAWAY and returns its stream id: requests on streams at or above it were not processed and may be retried on a new connection. |
 | `H3Client.send` | fn | `pub fn H3Client.send(self: &mut Self, req: &Request, timeout: Duration): Response fails quic::Error` | Sends HTTP/3 request `req` and waits up to `timeout` for its complete `Response`. |
 | `H3Client.close` | fn | `pub fn H3Client.close(self: &mut Self)` | Closes the underlying QUIC HTTP/3 connection cleanly with `H3_NO_ERROR`. |
 
@@ -1659,7 +1662,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Request.header` | fn | `pub fn Request.header(self: &Self, name: StringView): StringView? from self` | Returns the first request header value matching `name` (case-insensitive), or `null`. |
 | `Request.content_type` | fn | `pub fn Request.content_type(self: &Self): StringView? from self` | Returns the `Content-Type` header value, or `null`. |
 | `Request.is_json_content_type` | fn | `pub fn Request.is_json_content_type(self: &Self): bool` | Returns `true` when `Content-Type` is `application/json` or `application/*+json` (ignoring `; ...` parameters). |
-| `ChunkProducer` | type | `pub type ChunkProducer = own FnMut(&mut ArrayList<u8>): bool` | Stateful chunk producer callback for `Response.chunked`. |
+| `ChunkPoll:` | enum | `pub enum ChunkPoll: u8` | Outcome of one `ChunkProducer` call. |
+| `ChunkProducer` | type | `pub type ChunkProducer = own FnMut(&mut ArrayList<u8>): ChunkPoll` | Stateful chunk producer callback for `Response.chunked`. |
 | `ResponseBody` | enum | `pub enum ResponseBody impl unsafe Transfer` | Outgoing HTTP response body representation (empty, buffered bytes, streamed file, or chunked callback). |
 | `Response` | struct | `pub struct Response` | HTTP response value written to an `io::Write` transport stream or inspected in tests. |
 | `Response.new` | fn | `pub fn Response.new(status: Status): Self` | Creates an empty response with `status`. |
@@ -1826,12 +1830,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Headers.remove` | fn | `pub fn Headers.remove(self: &mut Self, name: StringView)` | Removes all headers matching `name` (ASCII case-insensitive). |
 | `QueryParam` | struct | `pub struct QueryParam` | A decoded key/value pair (used for query parameters and matched route path parameters). |
 | `percent_decode` | fn | `pub fn percent_decode(raw: Slice<u8>, plus_as_space: bool): String fails HttpError` | Percent-decodes `raw` (treating `+` as space when `plus_as_space == true`), failing on invalid `%XX` or NUL. |
+| `normalize_path` | fn | `pub fn normalize_path(raw: Slice<u8>): String fails HttpError` | Normalizes a raw origin-form path (design review M6): splits on raw `/` only, decodes each segment (keeping `%2F` / `%5C` / `%25` escaped), drops empty and `.` segments and resolves `..` (RFC 3986... |
 | `Uri` | struct | `pub struct Uri` | Parsed request target containing normalized path and decoded query parameters. |
 | `Uri.parse` | fn | `pub fn Uri.parse(target: StringView): Self fails HttpError` | Parses an HTTP request-target (`origin-form` `/a/b?x=1`, `*`, or `http(s)://host/path?x=1`). |
 | `Uri.query_get` | fn | `pub fn Uri.query_get(self: &Self, key: StringView): StringView? from self` | Returns the first query parameter value for `key`, or `null` if absent. |
 | `Uri.query_all` | fn | `pub fn Uri.query_all(self: &Self, key: StringView): ArrayList<String>` | Returns all query parameter values matching `key` in request order. |
 | `ServerLimits` | struct | `pub struct ServerLimits` | Resource limits protecting the HTTP/1.1 server against slow/oversized inputs. |
-| `ServerLimits.default` | fn | `pub fn ServerLimits.default(): Self` | Default hardened `ServerLimits` (`16 KiB` headers, `100` header fields, `1 MiB` body, `15s` timeout, `100` keep-alive requests, `256` max concurrent connections). |
+| `ServerLimits.default` | fn | `pub fn ServerLimits.default(): Self` | Default hardened `ServerLimits` (`16 KiB` headers, `100` header fields, `1 MiB` body, `15s` read / `10s` header timeout, `100` keep-alive requests, `256` max concurrent connections, one h1 worker p... |
 
 ## `std::io`
 
@@ -3242,6 +3247,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Endpoint.engine` | fn | `pub fn Endpoint.engine(self: &mut Self): &mut Engine from self` | Borrows the underlying sans-IO QUIC `Engine`. |
 | `Endpoint.pump` | fn | `pub fn Endpoint.pump(self: &mut Self, budget: Duration) fails Error` | Synchronously drains UDP I/O, advances QUIC timers/transmits, and repeats up to `budget`. |
 | `Endpoint.pump_once` | fn | `pub fn Endpoint.pump_once(self: &mut Self, max_wait: Duration): bool fails Error` | Pumps queued QUIC TX/RX once, sleeping in OS readiness wait up to `min(max_wait, next_timeout)` only when no immediate I/O occurred. |
+| `Endpoint.raw_socket` | fn | `pub fn Endpoint.raw_socket(self: &Self): usize` | The UDP socket (raw OS handle) for registering with a `std::task::poll::Poller`, as `pump_with` expects. |
+| `Endpoint.pump_with` | fn | `pub fn Endpoint.pump_with(self: &mut Self, poller: &mut poll::Poller, events: &mut ArrayList<poll::PollEvent>, max_wait: Duration ): bool fails Error` | Like `pump_once`, but sleeps in `poller.wait` (where `raw_socket` is registered READABLE), so a `PollWaker` (e.g. |
 | `NextOutcome` | enum | `pub enum NextOutcome` | Outcome returned when `NextEvent` finishes (`event` or fatal I/O/engine `error`). |
 | `NextEvent` | ref struct | `pub ref struct NextEvent impl task::Operation` | Async operation leaf awaiting the next QUIC connection or stream `Event` on `Endpoint`. |
 | `NextEvent.poll` | fn | `pub fn NextEvent.poll(self: &mut Self, cx: &mut task::Context): task::Poll<NextOutcome>` | Polls socket readability and engine timers until a QUIC `Event` or `Error` is ready. |
@@ -3343,6 +3350,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `TcpListener` | struct | `pub struct TcpListener impl unsafe Transfer` | A listening TCP socket accepting incoming connections. |
 | `TcpListener.bind` | fn | `pub fn TcpListener.bind(addr: SocketAddr): Self fails io::Error` | Binds a TCP listener to `addr` with `TcpOptions.default()`. |
 | `TcpListener.bind_with` | fn | `pub fn TcpListener.bind_with(addr: SocketAddr, options: TcpOptions): Self fails io::Error` | Binds a TCP listener to `addr` configured with `options`. |
+| `TcpListener.raw_socket` | fn | `pub fn TcpListener.raw_socket(self: &Self): usize` | The OS socket (Windows `SOCKET` / POSIX fd), e.g. |
 | `TcpListener.local_addr` | fn | `pub fn TcpListener.local_addr(self: &Self): SocketAddr fails io::Error` | Returns the local bound `SocketAddr` of this listener. |
 | `TcpListener.set_nonblocking` | fn | `pub fn TcpListener.set_nonblocking(self: &Self, nonblocking: bool) fails io::Error` | Toggles non-blocking mode on this listener. |
 | `TcpListener.accept` | fn | `pub fn TcpListener.accept(self: &Self): (TcpStream, SocketAddr) fails io::Error` | Accepts an incoming TCP connection and returns `(stream, peer_addr)`. |
@@ -3355,6 +3363,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `TcpStream.connect` | fn | `pub fn TcpStream.connect(addr: SocketAddr): Self fails io::Error` | Opens a TCP connection to `addr` without a custom connect timeout. |
 | `TcpStream.connect_timeout` | fn | `pub fn TcpStream.connect_timeout(addr: SocketAddr, timeout: Duration): Self fails io::Error` | Opens a TCP connection to `addr`, failing with `ErrorKind.timed_out` if the handshake does not complete within `timeout`. |
 | `TcpStream.connect_host` | fn | `pub fn TcpStream.connect_host(host: StringView, port: u16): Self fails io::Error` | Resolves `host` and connects to the first reachable address on `port`. |
+| `TcpStream.raw_socket` | fn | `pub fn TcpStream.raw_socket(self: &Self): usize` | The OS socket (Windows `SOCKET` / POSIX fd), e.g. |
 | `TcpStream.local_addr` | fn | `pub fn TcpStream.local_addr(self: &Self): SocketAddr fails io::Error` | Returns the local socket address bound to this connection. |
 | `TcpStream.peer_addr` | fn | `pub fn TcpStream.peer_addr(self: &Self): SocketAddr fails io::Error` | Returns the remote peer's `SocketAddr`. |
 | `TcpStream.set_nodelay` | fn | `pub fn TcpStream.set_nodelay(self: &Self, nodelay: bool) fails io::Error` | Enables or disables `TCP_NODELAY` (disabling Nagle coalescing). |
@@ -3445,6 +3454,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `UdpSocket.ecn_enabled` | fn | `pub fn UdpSocket.ecn_enabled(self: &Self): bool` | True if kernel ECN metadata reception was enabled on `self`. |
 | `UdpSocket.bind` | fn | `pub fn UdpSocket.bind(addr: SocketAddr, options: UdpOptions): Self fails io::Error` | Binds a non-blocking UDP socket to `addr` configured according to `options`. |
 | `UdpSocket.bind` | fn | `pub fn UdpSocket.bind(addr: SocketAddr, options: UdpOptions): Self fails io::Error` | Binds a non-blocking UDP socket to `addr` configured according to `options`. |
+| `UdpSocket.raw_socket` | fn | `pub fn UdpSocket.raw_socket(self: &Self): usize` | The OS socket (Windows `SOCKET` / POSIX fd), e.g. |
 | `UdpSocket.local_addr` | fn | `pub fn UdpSocket.local_addr(self: &Self): SocketAddr fails io::Error` | Returns the local bound `SocketAddr` (resolves ephemeral port `0` after bind). |
 | `UdpSocket.send_to` | fn | `pub fn UdpSocket.send_to(self: &Self, payload: Slice<u8>, target: SocketAddr): usize fails io::Error` | Sends `payload` as a single UDP datagram to `target` without special ECN marking. |
 | `UdpSocket.send_to_ecn` | fn | `pub fn UdpSocket.send_to_ecn(self: &Self, payload: Slice<u8>, target: SocketAddr, ecn: Ecn ): usize fails io::Error` | Sends `payload` as a single UDP datagram to `target` marked with `ecn`. |
@@ -4053,6 +4063,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `decode_enum` | re-export | `pub import std::sql::value::decode_enum` |  |
 | `decode_row` | re-export | `pub import std::sql::value::decode_row` |  |
 | `SqliteConn` | re-export | `pub import std::sql::sqlite::SqliteConn` |  |
+| `SqliteOptions` | re-export | `pub import std::sql::sqlite::SqliteOptions` |  |
+| `SqliteSync` | re-export | `pub import std::sql::sqlite::SqliteSync` |  |
 | `sqlite_version` | re-export | `pub import std::sql::sqlite::sqlite_version` |  |
 | `OdbcConn` | re-export | `pub import std::sql::odbc::OdbcConn` |  |
 | `dialect_from_dbms_name` | re-export | `pub import std::sql::odbc::dialect_from_dbms_name` |  |
@@ -4093,6 +4105,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Connection` | struct | `pub struct Connection impl SqlExecutor, unsafe Transfer` | Unified database connection over embedded SQLite3 or dynamic ODBC (SQL Server, PostgreSQL, MySQL). |
 | `Connection.open_sqlite_memory` | fn | `pub fn Connection.open_sqlite_memory(): Connection fails SqlError` | Opens a fresh isolated in-memory SQLite3 database. |
 | `Connection.open_sqlite` | fn | `pub fn Connection.open_sqlite<ref P: PathLike>(path: P): Connection fails SqlError` | Opens or creates a SQLite3 database file at `path`. |
+| `Connection.open_sqlite_with` | fn | `pub fn Connection.open_sqlite_with<ref P: PathLike>(path: P, opts: &SqliteOptions): Connection fails SqlError` | Opens (or, unless `opts.read_only`, creates) the SQLite3 database file at `path` with `opts`: `var o = SqliteOptions.default(); o.wal = true; o.synchronous = .normal;` then `Connection.open_sqlite_... |
+| `Connection.open_sqlite_memory_with` | fn | `pub fn Connection.open_sqlite_memory_with(opts: &SqliteOptions): Connection fails SqlError` | Opens a fresh in-memory SQLite3 database with `opts`. |
 | `Connection.open_sqlite_readonly` | fn | `pub fn Connection.open_sqlite_readonly<ref P: PathLike>(path: P): Connection fails SqlError` | Opens an existing SQLite3 database file at `path` in read-only mode. |
 | `Connection.connect_odbc` | fn | `pub fn Connection.connect_odbc<ref S: Text>(conn_str: S, dialect: Dialect): Connection fails SqlError` | Connects to SQL Server, PostgreSQL, MySQL, or another ODBC 3.8 driver at `conn_str`. |
 | `Connection.connect_odbc_auto` | fn | `pub fn Connection.connect_odbc_auto<ref S: Text>(conn_str: S): Connection fails SqlError` | Connects like `connect_odbc` and detects the dialect from the server's `SQL_DBMS_NAME`. |
@@ -4105,6 +4119,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Connection.exec_sv` | fn | `pub fn Connection.exec_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError` | Executes raw SQL (`exec_sv` conformance for `SqlExecutor`). |
 | `Connection.query_rows_sv` | fn | `pub fn Connection.query_rows_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Queries raw rows (`query_rows_sv` conformance for `SqlExecutor`). |
 | `Connection.exec` | fn | `pub fn Connection.exec<ref S: Text>(self: &mut Self, sql: S, params: Slice<SqlParam>): u64 fails SqlError` | Executes a parameterized SQL statement (`INSERT`, `UPDATE`, `DELETE`, DDL) and returns affected rows. |
+| `Connection.exec_args` | fn | `pub fn Connection.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): u64 fails SqlError` | Executes `sql` with typed arguments, no parameter array: `db.exec_args(sql, &id, &name)`. |
 | `Connection.exec_stmt` | fn | `pub fn Connection.exec_stmt(self: &mut Self, stmt: &SqlStatement): u64 fails SqlError` | Executes an inspectable `SqlStatement` and returns affected rows. |
 | `Connection.query_rows` | fn | `pub fn Connection.query_rows<ref S: Text>(self: &mut Self, sql: S, params: Slice<SqlParam> ): ArrayList<Row> fails SqlError` | Executes a parameterized SQL query and returns raw `Row` values. |
 | `Connection.query` | fn | `pub fn Connection.query<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<T> fails SqlError` | Executes a parameterized SQL query and maps every row into struct `T` by field name / `@sql::Column`. |
@@ -4124,6 +4139,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Tx.exec_sv` | fn | `pub fn Tx.exec_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError` | Executes parameterized raw SQL inside this transaction (`SqlExecutor` conformance). |
 | `Tx.query_rows_sv` | fn | `pub fn Tx.query_rows_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Queries raw rows inside this transaction (`SqlExecutor` conformance). |
 | `Tx.exec` | fn | `pub fn Tx.exec<ref S: Text>(self: &mut Self, sql: S, params: Slice<SqlParam>): u64 fails SqlError` | Executes a parameterized SQL statement inside this transaction. |
+| `Tx.exec_args` | fn | `pub fn Tx.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): u64 fails SqlError` | `Connection.exec_args` inside this transaction. |
 | `Tx.exec_stmt` | fn | `pub fn Tx.exec_stmt(self: &mut Self, stmt: &SqlStatement): u64 fails SqlError` | Executes an inspectable `SqlStatement` inside this transaction. |
 | `Tx.query` | fn | `pub fn Tx.query<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<T> fails SqlError` | Executes a query inside this transaction and maps all rows to struct `T`. |
 | `Tx.find` | fn | `pub fn Tx.find<T: meta::Record>(self: &mut Self, pk: SqlParam): T? fails SqlError` | Looks up one row of `T` by its `@sql::PrimaryKey` inside this transaction (`null` if missing). |
@@ -4133,9 +4149,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Tx.scalar_opt` | fn | `pub fn Tx.scalar_opt<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T? fails SqlError` | Executes an optional scalar query inside this transaction. |
 | `Statement` | ref struct | `pub ref struct Statement` | Reusable compiled SQL statement borrowing its `Connection`, `Tx`, or `Savepoint`. |
 | `Rows` | ref struct | `pub ref struct Rows` | Streaming forward-only row cursor borrowing a prepared `Statement`. |
+| `RowRef` | ref struct | `pub ref struct RowRef` | Borrowed view of the current row of a `Rows` cursor, from `Rows.next_ref`. |
 | `Connection.prepare` | fn | `pub fn Connection.prepare(self: &mut Self, sql: StringView): Statement fails SqlError from self` | Compiles `sql` into a reusable `Statement` borrowing `self`. |
 | `Tx.prepare` | fn | `pub fn Tx.prepare(self: &mut Self, sql: StringView): Statement fails SqlError from self` | Compiles `sql` into a reusable `Statement` inside this active transaction. |
 | `Statement.exec` | fn | `pub fn Statement.exec(self: &mut Self, params: Slice<SqlParam>): u64 fails SqlError` | Executes this prepared statement with `params` and returns affected row count. |
+| `Statement.exec_args` | fn | `pub fn Statement.exec_args(self: &mut Self, params args: Slice<&SqlEncode>): u64 fails SqlError` | Executes this prepared statement with typed arguments, no parameter array: `st.exec_args(&id, &name, &score)` (see `Connection.exec_args`). |
 | `Statement.query_rows` | fn | `pub fn Statement.query_rows(self: &mut Self, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Executes this prepared statement and materializes all returned rows. |
 | `Statement.query` | fn | `pub fn Statement.query<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>): ArrayList<T> fails SqlError` | Executes this prepared statement and maps all returned rows into `T`. |
 | `Statement.query_one` | fn | `pub fn Statement.query_one<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>): T? fails SqlError` | Executes this prepared statement expecting 0 or 1 row (`null` on 0, `multiple_rows` on >1). |
@@ -4144,6 +4162,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Statement.cursor` | fn | `pub fn Statement.cursor(self: &mut Self, params: Slice<SqlParam>): Rows fails SqlError from self` | Binds `params` and opens a streaming `Rows` cursor borrowing `self`. |
 | `Rows.next` | fn | `pub fn Rows.next(self: &mut Self): Row? fails SqlError` | Fetches the next row from the streaming cursor (`null` when exhausted). |
 | `Rows.next_as` | fn | `pub fn Rows.next_as<T: meta::Record>(self: &mut Self): T? fails SqlError` | Fetches the next row from the streaming cursor and decodes it directly into `T`. |
+| `Rows.next_ref` | fn | `pub fn Rows.next_ref(self: &mut Self): RowRef? fails SqlError from self` | Fetches the next row as a borrowed view (`null` when exhausted); see `RowRef`. |
+| `RowRef.len` | fn | `pub fn RowRef.len(self: &Self): usize` | Number of columns. |
+| `RowRef.name` | fn | `pub fn RowRef.name(self: &Self, idx: usize): StringView from self` | Name of column `idx` (panics when out of range, like `Row.col_name`). |
+| `RowRef.is_null` | fn | `pub fn RowRef.is_null(self: &Self, idx: usize): bool` | True when column `idx` is SQL NULL (or out of range). |
+| `RowRef.text` | fn | `pub fn RowRef.text(self: &Self, idx: usize): StringView fails SqlError from self` | Text of TEXT column `idx` without copying. |
+| `RowRef.bytes` | fn | `pub fn RowRef.bytes(self: &Self, idx: usize): Slice<u8> fails SqlError from self` | Bytes of BLOB column `idx` without copying. |
+| `RowRef.get` | fn | `pub fn RowRef.get<T: SqlDecode>(self: &Self, idx: usize): T fails SqlError` | Decodes column `idx` as `T` (same rules as `T.from_sql` on the owned cell). |
+| `RowRef.to_row` | fn | `pub fn RowRef.to_row(self: &Self): Row fails SqlError` | Owned copy of the whole row. |
+| `RowRef.decode` | fn | `pub fn RowRef.decode<T: meta::Record>(self: &Self): T fails SqlError` | Decodes the row into `T` by field name (same rules and errors as `Rows.next_as`). |
 | `Savepoint` | ref struct | `pub ref struct Savepoint impl SqlExecutor` | RAII nested transaction savepoint borrowing its parent `Tx`. |
 | `Tx.savepoint` | fn | `pub fn Tx.savepoint(self: &mut Self, name: StringView): Savepoint fails SqlError from self` | Opens a named nested savepoint inside this active transaction. |
 | `Savepoint.release` | fn | `pub fn Savepoint.release(self: &mut Self) fails SqlError` | Commits/releases this savepoint into its parent transaction. |
@@ -4154,6 +4181,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Savepoint.query_rows_sv` | fn | `pub fn Savepoint.query_rows_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Queries raw rows inside this savepoint (`SqlExecutor` conformance). |
 | `Savepoint.prepare` | fn | `pub fn Savepoint.prepare(self: &mut Self, sql: StringView): Statement fails SqlError from self` | Compiles `sql` into a reusable `Statement` inside this active savepoint. |
 | `Savepoint.exec` | fn | `pub fn Savepoint.exec<ref S: Text>(self: &mut Self, sql: S, params: Slice<SqlParam>): u64 fails SqlError` | Executes a parameterized SQL statement inside this savepoint. |
+| `Savepoint.exec_args` | fn | `pub fn Savepoint.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): u64 fails SqlError` | `Connection.exec_args` inside this savepoint. |
 | `Savepoint.exec_stmt` | fn | `pub fn Savepoint.exec_stmt(self: &mut Self, stmt: &SqlStatement): u64 fails SqlError` | Executes an inspectable `SqlStatement` inside this savepoint. |
 | `Savepoint.query` | fn | `pub fn Savepoint.query<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): ArrayList<T> fails SqlError` | Executes a query inside this savepoint and maps all rows to struct `T`. |
 | `Savepoint.query_one` | fn | `pub fn Savepoint.query_one<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): T? fails SqlError` | Executes a query inside this savepoint expecting 0 or 1 row (`null` on 0, `multiple_rows` on >1). |
@@ -4232,6 +4260,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `PooledConn.discard_conn` | fn | `pub fn PooledConn.discard_conn(self: &mut Self)` | Marks this lease to be closed rather than returned to the idle pool when dropped. |
 | `PooledConn.dialect` | fn | `pub fn PooledConn.dialect(self: &Self): Dialect` | Returns the active backend SQL dialect for this checked-out connection. |
 | `PooledConn.exec_sv` | fn | `pub fn PooledConn.exec_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError` | Executes a parameterized SQL statement on the checked-out connection. |
+| `PooledConn.exec_args` | fn | `pub fn PooledConn.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): u64 fails SqlError` | `Connection.exec_args` on the checked-out connection. |
 | `PooledConn.query_rows_sv` | fn | `pub fn PooledConn.query_rows_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Queries raw `Row` objects on the checked-out connection. |
 
 ## `std::sql::sqlite`
@@ -4239,21 +4268,48 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `SqliteConn` | struct | `pub struct SqliteConn impl unsafe Transfer` | Safe RAII SQLite3 database connection (single handle; closed on drop via `sqlite3_close_v2`). |
+| `SqliteSync:` | enum | `pub enum SqliteSync: u8` | `PRAGMA synchronous` level (`SqliteOptions.synchronous`). |
+| `SqliteOptions` | struct | `pub struct SqliteOptions` | Settings applied when a SQLite connection opens (`Connection.open_sqlite_with`, `Connection.open_sqlite_memory_with`). |
+| `SqliteOptions.default` | fn | `pub fn SqliteOptions.default(): SqliteOptions` | The defaults of `open_sqlite`: read/write, 5s busy timeout, foreign keys on, rollback journal, SQLite's default sync / cache / mmap, 32 cached statements. |
 | `SqliteConn.open_memory` | fn | `pub fn SqliteConn.open_memory(): SqliteConn fails SqlError` | Opens a fresh isolated in-memory SQLite3 database with foreign keys enabled and a 5s busy timeout. |
+| `SqliteConn.open_memory_with` | fn | `pub fn SqliteConn.open_memory_with(opts: &SqliteOptions): SqliteConn fails SqlError` | `open_memory` with `opts` (`read_only` and `wal` do not apply to a fresh memory database). |
 | `SqliteConn.open` | fn | `pub fn SqliteConn.open<ref P: PathLike>(path: P): SqliteConn fails SqlError` | Opens or creates a SQLite3 database file at `path` (read/write, 5s busy timeout). |
+| `SqliteConn.open_with` | fn | `pub fn SqliteConn.open_with<ref P: PathLike>(path: P, opts: &SqliteOptions): SqliteConn fails SqlError` | Opens (or, unless `opts.read_only`, creates) the SQLite3 database file at `path` with `opts`. |
 | `SqliteConn.open_readonly` | fn | `pub fn SqliteConn.open_readonly<ref P: PathLike>(path: P): SqliteConn fails SqlError` | Opens an existing SQLite3 database file at `path` in read-only mode. |
 | `SqliteConn.set_busy_timeout_ms` | fn | `pub fn SqliteConn.set_busy_timeout_ms(self: &mut Self, ms: i32) fails SqlError` | Sets SQLite's lock-wait busy timeout in milliseconds (`sqlite3_busy_timeout`). |
 | `SqliteConn.last_insert_rowid` | fn | `pub fn SqliteConn.last_insert_rowid(self: &Self): i64` | Returns the SQLite `last_insert_rowid()` for the most recent `INSERT` on this connection. |
 | `sqlite_version` | fn | `pub fn sqlite_version(): String` | Returns the vendored SQLite version string (e.g. |
 | `SqliteConn.exec` | fn | `pub fn SqliteConn.exec(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError` | Executes a parameterized SQLite statement and returns affected row count (`sqlite3_changes64`). |
 | `SqliteConn.query_rows` | fn | `pub fn SqliteConn.query_rows(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Executes a parameterized SQLite query and materializes all returned rows. |
-| `SqliteStmt` | ref struct | `pub ref struct SqliteStmt` | Reusable prepared SQLite statement borrowing its `SqliteConn` (`sqlite3_finalize` on drop). |
+| `SqliteStmt` | ref struct | `pub ref struct SqliteStmt` | Reusable prepared SQLite statement borrowing its `SqliteConn`. |
 | `SqliteRows` | ref struct | `pub ref struct SqliteRows` | Streaming row cursor over a prepared SQLite statement (`sqlite3_reset` on drop or completion). |
 | `SqliteConn.prepare` | fn | `pub fn SqliteConn.prepare(self: &mut Self, sql: StringView): SqliteStmt fails SqlError from self` | Compiles `sql` into a reusable `SqliteStmt` borrowing `self`. |
 | `SqliteStmt.exec` | fn | `pub fn SqliteStmt.exec(self: &mut Self, params: Slice<SqlParam>): u64 fails SqlError` | Executes this prepared SQLite statement with `params` and returns affected row count. |
+| `SqliteStmt.exec_args` | fn | `pub fn SqliteStmt.exec_args(self: &mut Self, args: Slice<&SqlEncode>): u64 fails SqlError` | Executes this statement with typed arguments bound in place (`SqlEncode.bind_to`: no `SqlParam` built, std text / bytes not copied) and returns the affected row count. |
+| `SqliteConn.exec_args` | fn | `pub fn SqliteConn.exec_args(self: &mut Self, sql: StringView, args: Slice<&SqlEncode>): u64 fails SqlError` | `SqliteStmt.exec_args` on the cached statement for `sql` (one `SQLITE_SCHEMA` retry). |
 | `SqliteStmt.query_rows` | fn | `pub fn SqliteStmt.query_rows(self: &mut Self, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Executes this prepared SQLite statement and materializes all returned rows. |
 | `SqliteStmt.cursor` | fn | `pub fn SqliteStmt.cursor(self: &mut Self, params: Slice<SqlParam>): SqliteRows fails SqlError from self` | Binds `params` and opens a streaming row cursor borrowing `self`. |
 | `SqliteRows.next` | fn | `pub fn SqliteRows.next(self: &mut Self): Row? fails SqlError` | Advances the SQLite cursor to the next row, returning `null` after the last row. |
+| `SqliteRows.next_ref` | fn | `pub fn SqliteRows.next_ref(self: &mut Self): SqliteRowRef? fails SqlError from self` | Steps to the next row and returns a borrowed view of it (`null` once exhausted). |
+| `SqliteRowRef` | ref struct | `pub ref struct SqliteRowRef` | Borrowed view of the current row of a `SqliteRows` cursor. |
+| `SqliteRowRef.len` | fn | `pub fn SqliteRowRef.len(self: &Self): usize` | Number of columns. |
+| `SqliteRowRef.name` | fn | `pub fn SqliteRowRef.name(self: &Self, idx: usize): StringView from self` | Name of column `idx` (panics when out of range). |
+| `SqliteRowRef.is_null` | fn | `pub fn SqliteRowRef.is_null(self: &Self, idx: usize): bool` | True when column `idx` is SQL NULL (or out of range). |
+| `SqliteRowRef.text` | fn | `pub fn SqliteRowRef.text(self: &Self, idx: usize): StringView fails SqlError from self` | UTF-8 text of TEXT column `idx`, no copy; NULL -> `unexpected_null`, other types -> `type_mismatch`, invalid UTF-8 -> `sqlite_error` (same as the owned-row read). |
+| `SqliteRowRef.bytes` | fn | `pub fn SqliteRowRef.bytes(self: &Self, idx: usize): Slice<u8> fails SqlError from self` | Bytes of BLOB column `idx`, no copy; NULL -> `unexpected_null`, other types -> `type_mismatch`. |
+| `SqliteRowRef.value` | fn | `pub fn SqliteRowRef.value(self: &Self, idx: usize): SqlValue fails SqlError` | Owned value of column `idx` (TEXT / BLOB copied once; numbers read in place). |
+| `SqliteRowRef.to_row` | fn | `pub fn SqliteRowRef.to_row(self: &Self): Row fails SqlError` | Copies the whole row into an owned `Row` (same cells as `SqliteRows.next`). |
+| `SqliteRowRef.get` | fn | `pub fn SqliteRowRef.get<T: SqlDecode>(self: &Self, idx: usize): T fails SqlError` | Decodes column `idx` as `T` straight from the row buffer (`T.from_col`): same results and errors as `T.from_sql` on the owned cell, without building it. |
+| `SqliteRowRef.decode` | fn | `pub fn SqliteRowRef.decode<T: meta::Record>(self: &Self): T fails SqlError` | Decodes the row into `T` by field name straight from the row buffer (no owned `Row`). |
+| `SqliteRows.next_as` | fn | `pub fn SqliteRows.next_as<T: meta::Record>(self: &mut Self): T? fails SqlError` | Fetches the next row and decodes it into `T` straight from SQLite's row buffer (no owned `Row`); the field -> column map is cached on the statement. |
+| `SqliteStmt.query_as` | fn | `pub fn SqliteStmt.query_as<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>): ArrayList<T> fails SqlError` | Executes this statement and decodes every row into `T` while stepping (one value per row, no intermediate `Row`s). |
+| `SqliteStmt.query_one_as` | fn | `pub fn SqliteStmt.query_one_as<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>): T? fails SqlError` | Executes this statement expecting 0 or 1 row decoded as `T` (`null` on 0, `multiple_rows` >1). |
+| `SqliteStmt.scalar` | fn | `pub fn SqliteStmt.scalar<T: SqlDecode>(self: &mut Self, params: Slice<SqlParam>): T fails SqlError` | Executes this statement expecting 1 row with 1 column decoded as `T` (`not_found` on 0 rows, `multiple_rows` on more rows or columns). |
+| `SqliteStmt.scalar_opt` | fn | `pub fn SqliteStmt.scalar_opt<T: SqlDecode>(self: &mut Self, params: Slice<SqlParam>): T? fails SqlError` | Executes this statement expecting 0 or 1 row with 1 nullable column (`null` on 0 rows or NULL). |
+| `SqliteConn.query_as` | fn | `pub fn SqliteConn.query_as<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<T> fails SqlError` | `SqliteStmt.query_as` on the cached statement for `sql` (one re-prepare retry on `SQLITE_SCHEMA`). |
+| `SqliteConn.query_one_as` | fn | `pub fn SqliteConn.query_one_as<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T? fails SqlError` | `SqliteStmt.query_one_as` on the cached statement for `sql` (one `SQLITE_SCHEMA` retry). |
+| `SqliteConn.scalar` | fn | `pub fn SqliteConn.scalar<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T fails SqlError` | `SqliteStmt.scalar` on the cached statement for `sql` (one `SQLITE_SCHEMA` retry). |
+| `SqliteConn.scalar_opt` | fn | `pub fn SqliteConn.scalar_opt<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T? fails SqlError` | `SqliteStmt.scalar_opt` on the cached statement for `sql` (one `SQLITE_SCHEMA` retry). |
 | `SqliteConn.exec_raw` | fn | `pub fn SqliteConn.exec_raw(self: &mut Self, csql: &CString) fails SqlError` | Executes an unparameterized SQLite control command (`BEGIN IMMEDIATE`, `COMMIT`, `ROLLBACK`). |
 | `SqliteConn.begin_tx` | fn | `pub fn SqliteConn.begin_tx(self: &mut Self) fails SqlError` | Begins a write-safe SQLite transaction (`BEGIN IMMEDIATE`). |
 | `SqliteConn.begin_deferred_tx` | fn | `pub fn SqliteConn.begin_deferred_tx(self: &mut Self) fails SqlError` | Begins a read-deferred SQLite transaction (`BEGIN DEFERRED`). |
@@ -4340,7 +4396,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `AutoIncrement` | struct | `pub struct AutoIncrement` | Marks a database-generated field (for example an `INTEGER PRIMARY KEY` identity column) skipped by `table::insert_auto`. |
 | `decode_enum` | fn | `pub fn decode_enum<E, I: SqlDecode, F: Fn(I): E?>(val: &SqlValue, from_raw: F): E fails SqlError` | Decodes an integer-backed fieldless enum from a SQL cell via its backing integer `I` and `from_raw`. |
 | `SqlValue` | enum | `pub enum SqlValue` | Normalized cell value read from a database result set. |
-| `SqlParam` | enum | `pub enum SqlParam` | Owned parameter value bound cleanly to `?` placeholders across SQLite and ODBC. |
+| `SqlParam` | enum | `pub enum SqlParam impl SqlEncode` | Owned parameter value bound cleanly to `?` placeholders across SQLite and ODBC. |
 | `SqlParam.clone_param` | fn | `pub fn SqlParam.clone_param(self: &Self): SqlParam` | Clones a `SqlParam`. |
 | `SqlParam.null_param` | fn | `pub fn SqlParam.null_param(): SqlParam` | Returns a SQL `NULL` parameter. |
 | `SqlParam.of_bool` | fn | `pub fn SqlParam.of_bool(v: bool): SqlParam` | Returns a boolean parameter. |
@@ -4360,6 +4416,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Row.get_at` | fn | `pub fn Row.get_at(self: &Self, index: usize): &SqlValue from self` | Returns a reference to the cell value at 0-based `index`. |
 | `Row.find_col` | fn | `pub fn Row.find_col(self: &Self, col: StringView): &SqlValue? from self` | Finds the first cell matching `col` (case-sensitive UTF-8 exact match), or `null`. |
 | `SqlDecode` | interface | `pub interface SqlDecode` | Decodes a single `SqlValue` into a strongly typed Clynx value. |
+| `SqlCol` | ref struct | `pub ref struct SqlCol` | Borrowed handle to one cell of the current result row, handed to `SqlDecode.from_col` (valid only during that call). |
+| `SqlCol.of_value` | fn | `pub fn SqlCol.of_value(v: &SqlValue): SqlCol from v` | A cell backed by an existing `SqlValue`. |
+| `SqlCol.as_value` | fn | `pub fn SqlCol.as_value(self: &Self): &SqlValue? from self` | The cell as a `SqlValue` when it already is one (no copy), else `null`. |
+| `SqlCol.is_null` | fn | `pub fn SqlCol.is_null(self: &Self): bool` | True when the cell is SQL NULL. |
+| `SqlCol.to_value` | fn | `pub fn SqlCol.to_value(self: &Self): SqlValue fails SqlError` | Owned copy of the cell (TEXT validated and copied once, BLOB copied once, numbers in place); the same value an owned `Row` holds for it. |
 | `SqlEncode` | interface | `pub interface SqlEncode` | Encodes a Clynx value into an owned `SqlParam`. |
 | `bool.from_sql` | fn | `pub fn bool.from_sql(val: &SqlValue): bool fails SqlError` | Decodes SQL `bool` or `0`/`1` integer into `bool`. |
 | `bool.to_sql_param` | fn | `pub fn bool.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `bool` as `SqlParam.bool_val`. |
@@ -4370,6 +4431,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `i32.from_sql` | fn | `pub fn i32.from_sql(val: &SqlValue): i32 fails SqlError` | Decodes `SqlValue` into `i32`. |
 | `i32.to_sql_param` | fn | `pub fn i32.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `i32` as `SqlParam.i64_val`. |
 | `i64.from_sql` | fn | `pub fn i64.from_sql(val: &SqlValue): i64 fails SqlError` | Decodes `SqlValue` into `i64`. |
+| `i64.from_col` | fn | `pub fn i64.from_col(col: &SqlCol): i64 fails SqlError` | Decodes an INTEGER cell in place; other cells as `from_sql`. |
+| `i64.bind_to` | fn | `pub fn i64.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds in place (no `SqlParam`). |
 | `i64.to_sql_param` | fn | `pub fn i64.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `i64` as `SqlParam.i64_val`. |
 | `u8.from_sql` | fn | `pub fn u8.from_sql(val: &SqlValue): u8 fails SqlError` | Decodes `SqlValue` into `u8`. |
 | `u8.to_sql_param` | fn | `pub fn u8.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `u8` as `SqlParam.i64_val`. |
@@ -4380,16 +4443,27 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `u64.from_sql` | fn | `pub fn u64.from_sql(val: &SqlValue): u64 fails SqlError` | Decodes non-negative `i64` SQL value into `u64`. |
 | `u64.to_sql_param` | fn | `pub fn u64.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `u64` as signed `SqlParam.i64_val`. |
 | `f64.from_sql` | fn | `pub fn f64.from_sql(val: &SqlValue): f64 fails SqlError` | Decodes `SqlValue` numeric value into `f64`. |
+| `f64.from_col` | fn | `pub fn f64.from_col(col: &SqlCol): f64 fails SqlError` | Decodes a REAL / INTEGER cell in place; other cells as `from_sql`. |
+| `f64.bind_to` | fn | `pub fn f64.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds in place (no `SqlParam`). |
 | `f64.to_sql_param` | fn | `pub fn f64.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `f64` as `SqlParam.f64_val`. |
 | `f32.from_sql` | fn | `pub fn f32.from_sql(val: &SqlValue): f32 fails SqlError` | Decodes numeric `SqlValue` into `f32`. |
 | `f32.to_sql_param` | fn | `pub fn f32.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `f32` as `SqlParam.f64_val`. |
 | `std::string::String.from_sql` | fn | `pub fn std::string::String.from_sql(val: &SqlValue): std::string::String fails SqlError` | Decodes UTF-8 `SqlValue.text_val` into `String`. |
+| `std::string::String.from_col` | fn | `pub fn std::string::String.from_col(col: &SqlCol): std::string::String fails SqlError` | Decodes a TEXT cell with one exact copy (validated in place, no intermediate `SqlValue`). |
+| `std::string::String.bind_to` | fn | `pub fn std::string::String.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds the text in place without a copy (borrowed for the call). |
 | `std::string::String.to_sql_param` | fn | `pub fn std::string::String.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `String` as `SqlParam.text_val`. |
 | `SqlBytes` | struct | `pub struct SqlBytes impl SqlDecode, SqlEncode, Eq` | Owned SQL byte buffer wrapper implementing `SqlDecode` and `SqlEncode` cleanly on every frontend. |
 | `SqlBytes.from_sql` | fn | `pub fn SqlBytes.from_sql(val: &SqlValue): SqlBytes fails SqlError` | Decodes `SqlValue.bytes_val` into `SqlBytes`. |
+| `SqlBytes.from_col` | fn | `pub fn SqlBytes.from_col(col: &SqlCol): SqlBytes fails SqlError` | Decodes a BLOB cell with one exact copy (no intermediate `SqlValue`). |
+| `SqlBytes.bind_to` | fn | `pub fn SqlBytes.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds the bytes in place without a copy (borrowed for the call). |
 | `SqlBytes.to_sql_param` | fn | `pub fn SqlBytes.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `SqlBytes` as `SqlParam.bytes_val`. |
 | `SqlBytes.eq` | fn | `pub fn SqlBytes.eq(self: &Self, other: &Self): bool` | Equality check for `SqlBytes`. |
 | `Option.from_sql` | fn | `pub fn Option<T: SqlDecode>.from_sql(val: &SqlValue): Self fails SqlError` | Decodes SQL `NULL` as `null` and non-null cells via `T.from_sql`. |
+| `Option.from_col` | fn | `pub fn Option<T: SqlDecode>.from_col(col: &SqlCol): Self fails SqlError` | NULL cell -> `null`, others via `T.from_col`. |
+| `sv::StringView.to_sql_param` | fn | `pub fn sv::StringView.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes a text view as `SqlParam.text_val` (copied). |
+| `sv::StringView.bind_to` | fn | `pub fn sv::StringView.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds the text in place without a copy (borrowed for the call). |
+| `SqlParam.to_sql_param` | fn | `pub fn SqlParam.to_sql_param(self: &Self): SqlParam fails SqlError` | A copy of this parameter. |
+| `SqlParam.bind_to` | fn | `pub fn SqlParam.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds the parameter's payload in place (text / bytes borrowed for the call). |
 | `Option.to_sql_param` | fn | `pub fn Option<T: SqlEncode>.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `null` as `SqlParam.null_val` or delegates to inner `SqlEncode`. |
 | `decode_row` | fn | `pub fn decode_row<T: meta::Record>(row: &Row): T fails SqlError` | Maps columns of `row` directly into struct `T` by field name (or `@sql::Column` override). |
 
@@ -4943,6 +5017,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SQLITE_BLOB:` | const | `pub const SQLITE_BLOB: c_int = 4` | Binding of the C constant `SQLITE_BLOB`. |
 | `SQLITE_NULL:` | const | `pub const SQLITE_NULL: c_int = 5` | Binding of the C constant `SQLITE_NULL`. |
 | `SQLITE_TEXT:` | const | `pub const SQLITE_TEXT: c_int = 3` | Binding of the C constant `SQLITE_TEXT`. |
+| `SQLITE_STMTSTATUS_REPREPARE:` | const | `pub const SQLITE_STMTSTATUS_REPREPARE: c_int = 5` | Binding of the C constant `SQLITE_STMTSTATUS_REPREPARE`. |
 
 ## `std::sys::vendor::zstd`
 
@@ -5006,6 +5081,26 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `LocalExecutor.spawn_in` | fn | `pub unsafe fn LocalExecutor.spawn_in<O: task::Operation>(self: &mut Self, slot: &mut Task<O> ): bool` | Spawns `slot` and schedules its first poll. |
 | `LocalExecutor.run_until_stalled` | fn | `pub fn LocalExecutor.run_until_stalled(self: &mut Self): usize` | Polls every woken task once (a task woken during its own poll waits for the next call). |
 | `LocalExecutor.run` | fn | `pub fn LocalExecutor.run(self: &mut Self)` | Polls woken tasks until none is spawned (spinning while all are pending: leaves that wait on the OS belong under a reactor executor). |
+
+## `std::task::poll`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `READABLE:` | const | `pub const READABLE: u32 = 1` | Interest bit: report when the socket can be read (data, an incoming connection, EOF / reset). |
+| `WRITABLE:` | const | `pub const WRITABLE: u32 = 2` | Interest bit: report when the socket can be written. |
+| `PollEvent` | struct | `pub struct PollEvent` | One readiness report from `Poller.wait`. |
+| `PollWaker` | struct | `pub struct PollWaker impl unsafe Share, unsafe Transfer` | Interrupts a `Poller.wait` from any thread (cheap to clone; keeps the wake source alive). |
+| `PollWaker.wake` | fn | `pub fn PollWaker.wake(self: &Self)` | Wakes the poller's current or next `wait` (any thread; several wakes may merge into one). |
+| `PollWaker.clone` | fn | `pub fn PollWaker.clone(self: &Self): PollWaker` | Another waker for the same poller. |
+| `Poller` | struct | `pub struct Poller impl unsafe Transfer` | A readiness poller (see module doc). |
+| `Poller.new` | fn | `pub fn Poller.new(): Poller fails io::Error` | A poller with no registrations. |
+| `request_fine_timer` | fn | `pub fn request_fine_timer()` | Asks the OS for 1 ms timer granularity in this process, so `Poller.wait` timeouts below the default 15.6 ms Windows tick end on time (a QUIC loop waits on ~1 ms ACK / pacing timers). |
+| `Poller.waker` | fn | `pub fn Poller.waker(self: &Self): PollWaker` | A waker for this poller (any thread). |
+| `Poller.len` | fn | `pub fn Poller.len(self: &Self): usize` | Live registrations. |
+| `Poller.register` | fn | `pub fn Poller.register(self: &mut Self, sock: usize, token: u64, interest: u32): usize fails io::Error` | Watches socket `sock` (raw SOCKET / fd, nonblocking) for `interest` (`READABLE` \| `WRITABLE`); events carry `token`. |
+| `Poller.modify` | fn | `pub fn Poller.modify(self: &mut Self, id: usize, interest: u32)` | Changes what registration `id` waits for (`0` = nothing until the next `modify`). |
+| `Poller.deregister` | fn | `pub fn Poller.deregister(self: &mut Self, id: usize)` | Stops watching registration `id` (call before closing its socket). |
+| `Poller.wait` | fn | `pub fn Poller.wait(self: &mut Self, out: &mut ArrayList<PollEvent>, timeout: Duration?): usize fails io::Error` | Waits until a registration is ready, a waker fires, or `timeout` runs out (null: no limit); appends the ready events to `out` (cleared first). |
 
 ## `std::task::reactor`
 
