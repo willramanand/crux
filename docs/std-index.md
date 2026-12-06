@@ -90,16 +90,17 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::memory::core` (43 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
 - `std::meta` (46 items, `stdlib/std/meta.cx`)
-- `std::net` (28 items, `stdlib/std/net.cx`)
+- `std::net` (32 items, `stdlib/std/net.cx`)
 - `std::net::addr` (59 items, `stdlib/std/net/addr.cx`)
 - `std::net::quic` (18 items, `stdlib/std/net/quic.cx`)
 - `std::net::quic::endpoint` (14 items, `stdlib/std/net/quic/endpoint.cx`)
 - `std::net::quic::engine` (25 items, `stdlib/std/net/quic/engine.cx`)
 - `std::net::quic::error` (25 items, `stdlib/std/net/quic/error.cx`)
 - `std::net::quic::tls` (18 items, `stdlib/std/net/quic/tls.cx`)
-- `std::net::tcp` (38 items, `stdlib/std/net/tcp.cx`)
+- `std::net::tcp` (40 items, `stdlib/std/net/tcp.cx`)
 - `std::net::tls` (53 items, `stdlib/std/net/tls.cx`)
 - `std::net::udp` (24 items, `stdlib/std/net/udp.cx`)
+- `std::net::wait` (12 items, `stdlib/std/net/wait.cx`)
 - `std::ops` (36 items, `stdlib/std/ops.cx`)
 - `std::option` (10 items, `stdlib/std/option.cx`)
 - `std::os` (6 items, `stdlib/std/os.cx`)
@@ -3185,6 +3186,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `RecvPacket` | re-export | `pub import std::net::udp::RecvPacket` |  |
 | `UdpOptions` | re-export | `pub import std::net::udp::UdpOptions` |  |
 | `UdpSocket` | re-export | `pub import std::net::udp::UdpSocket` |  |
+| `Interest` | re-export | `pub import std::net::wait::Interest` |  |
+| `Interrupter` | re-export | `pub import std::net::wait::Interrupter` |  |
+| `WaitOutcome` | re-export | `pub import std::net::wait::WaitOutcome` |  |
+| `Waiter` | re-export | `pub import std::net::wait::Waiter` |  |
 
 ## `std::net::addr`
 
@@ -3400,6 +3405,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `TcpStream` | struct | `pub struct TcpStream impl io::Read, io::Write, io::Flush, unsafe Transfer` | A connected TCP stream supporting blocking/non-blocking I/O, `std::io::{Read, Write, Flush}`, timeouts, and `OsReactor` readiness polling. |
 | `TcpStream.connect` | fn | `pub fn TcpStream.connect(addr: SocketAddr): Self fails io::Error` | Opens a TCP connection to `addr` without a custom connect timeout. |
 | `TcpStream.connect_timeout` | fn | `pub fn TcpStream.connect_timeout(addr: SocketAddr, timeout: Duration): Self fails io::Error` | Opens a TCP connection to `addr`, failing with `ErrorKind.timed_out` if the handshake does not complete within `timeout`. |
+| `TcpStream.connect_addrs_timeout` | fn | `pub fn TcpStream.connect_addrs_timeout(addrs: Slice<SocketAddr>, timeout: Duration): Self fails io::Error` | Connects to the first address of `addrs` that accepts, in order, within `timeout` overall. |
+| `TcpStream.connect_host_timeout` | fn | `pub fn TcpStream.connect_host_timeout(host: StringView, port: u16, timeout: Duration): Self fails io::Error` | Resolves `host` and connects like `connect_addrs_timeout` to the resolved addresses on `port`. |
 | `TcpStream.connect_host` | fn | `pub fn TcpStream.connect_host(host: StringView, port: u16): Self fails io::Error` | Resolves `host` and connects to the first reachable address on `port`. |
 | `TcpStream.raw_socket` | fn | `pub fn TcpStream.raw_socket(self: &Self): usize` | The OS socket (Windows `SOCKET` / POSIX fd), e.g. |
 | `TcpStream.local_addr` | fn | `pub fn TcpStream.local_addr(self: &Self): SocketAddr fails io::Error` | Returns the local socket address bound to this connection. |
@@ -3504,6 +3511,23 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `UdpSocket.readable` | fn | `pub fn UdpSocket.readable(self: &Self): Readable from self` | Returns a `Readable` operation borrowing `self` for use with `OsReactor.block_on` / `async`. |
 | `UdpSocket.wait_readable` | fn | `pub fn UdpSocket.wait_readable(self: &Self, timeout: Duration): bool fails io::Error` | Blocks up to `timeout` until a datagram or socket error is ready to read. |
 | `Readable.poll` | fn | `pub fn Readable.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>` | Polls socket readability; registers the underlying wait handle with `cx`'s reactor if pending. |
+
+## `std::net::wait`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Interest` | enum | `pub enum Interest` | What `Waiter.wait` waits for on the socket. |
+| `WaitOutcome` | enum | `pub enum WaitOutcome impl Eq` | How a `Waiter.wait` ended. |
+| `WaitOutcome.eq` | fn | `pub fn WaitOutcome.eq(self: &WaitOutcome, other: &WaitOutcome): bool` | Both are the same outcome. |
+| `Interrupter` | struct | `pub struct Interrupter impl unsafe Share, unsafe Transfer` | Wakes a `Waiter`'s current or next `wait` from any thread. |
+| `Interrupter.interrupt` | fn | `pub fn Interrupter.interrupt(self: &Self)` | Wakes the waiter's current `wait`, or the next one if none runs (any thread). |
+| `Interrupter.clone` | fn | `pub fn Interrupter.clone(self: &Self): Interrupter` | Another interrupter for the same waiter. |
+| `Waiter` | struct | `pub struct Waiter impl unsafe Transfer` | Blocks one thread on one socket until ready / deadline / interrupt (see module doc). |
+| `Waiter.new` | fn | `pub fn Waiter.new(): Waiter fails io::Error` | A waiter with its own wake object. |
+| `Waiter.interrupter` | fn | `pub fn Waiter.interrupter(self: &Self): Interrupter` | An interrupter for this waiter (any thread). |
+| `Waiter.diagnostic_wake_port` | fn | `pub fn Waiter.diagnostic_wake_port(self: &Self): u16` | Diagnostics only, not a stable API (the wake mechanism may change): the loopback UDP port of the Windows wake socket, 0 elsewhere. |
+| `Waiter.take_interrupt` | fn | `pub fn Waiter.take_interrupt(self: &Self): bool fails io::Error` | Whether an interrupt is pending; consumes it. |
+| `Waiter.wait` | fn | `pub fn Waiter.wait(self: &Self, sock: usize, interest: Interest, deadline: Instant?): WaitOutcome fails io::Error` | Blocks until `sock` (a raw socket, e.g. |
 
 ## `std::ops`
 

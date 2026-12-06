@@ -1576,11 +1576,80 @@ pub fn TcpStream.connect(addr: SocketAddr): Self fails io::Error {
 ///
 /// @fails Returns `io::Error` if the connection fails or times out.
 pub fn TcpStream.connect_timeout(addr: SocketAddr, timeout: Duration): Self fails io::Error {
+    return connect_within(addr, Instant.now(), clamp_timeout_ms(timeout));
+}
+
+// Go's floor for one address's share of a multi-address connect budget (net.Dialer: 2 s).
+const MIN_ATTEMPT_MS: u64 = 2000;
+
+/// Connects to the first address of `addrs` that accepts, in order, within `timeout` overall.
+/// Each attempt gets an even share of the time left (at least 2 s, never past the overall
+/// deadline), so an unreachable address cannot eat the whole budget; a refused / failed / timed
+/// out attempt falls through to the next address.
+///
+/// @fails Returns the last attempt's `io::Error` (`timed_out` once the overall deadline passes);
+/// `invalid_input` if `addrs` is empty.
+pub fn TcpStream.connect_addrs_timeout(addrs: Slice<SocketAddr>, timeout: Duration): Self fails io::Error {
+    return connect_addrs_within(addrs, Instant.now(), clamp_timeout_ms(timeout));
+}
+
+/// Resolves `host` and connects like `connect_addrs_timeout` to the resolved addresses on
+/// `port`. The DNS lookup itself (blocking `getaddrinfo`) is not bounded by `timeout`; the
+/// time it takes is subtracted from what the connects get. (A bounded resolver is a later step.)
+///
+/// @fails Returns `io::Error` if DNS resolution fails or every address fails / the overall
+/// deadline passes (`timed_out`).
+pub fn TcpStream.connect_host_timeout(host: StringView, port: u16, timeout: Duration): Self fails io::Error {
+    let start = Instant.now();
+    let total_ms = clamp_timeout_ms(timeout);
+    let addrs = try resolve_host(host, port);
+    return connect_addrs_within(addrs.as_slice(), start, total_ms);
+}
+
+fn timed_out_error(): io::Error {
+    return io::Error { kind: .timed_out, code: 0 };
+}
+
+fn connect_addrs_within(addrs: Slice<SocketAddr>, start: Instant, total_ms: u64): TcpStream fails io::Error {
+    if (addrs.len() == 0) {
+        return err(io::Error { kind: .invalid_input, code: 0 });
+    }
+    var last_err = timed_out_error();
+    var i: usize = 0;
+    while (i < addrs.len()) {
+        let elapsed_ms = start.elapsed().as_millis();
+        if (elapsed_ms >= total_ms) {
+            return err(timed_out_error());
+        }
+        let left_ms = total_ms - elapsed_ms;
+        var share_ms = left_ms / ((addrs.len() - i) as u64);
+        if (share_ms < MIN_ATTEMPT_MS) {
+            share_ms = MIN_ATTEMPT_MS;
+        }
+        if (share_ms > left_ms) {
+            share_ms = left_ms;
+        }
+        match connect_within(addrs[i], Instant.now(), share_ms) {
+            ok(s) => {
+                return ok(move s);
+            },
+            err(e) => {
+                last_err = e;
+            },
+        }
+        i += 1;
+    }
+    if (start.elapsed().as_millis() >= total_ms) {
+        return err(timed_out_error());
+    }
+    return err(last_err);
+}
+
+// connect_timeout's body: the handshake must finish within `total_ms` of `start`.
+fn connect_within(addr: SocketAddr, start: Instant, total_ms: u64): TcpStream fails io::Error {
     let is_v6 = addr.ip.is_v6();
     var sa = memory::c_zeroed<SockAddrRaw>();
     let salen = fill_sockaddr(addr, is_v6, &mut sa);
-    let total_ms = clamp_timeout_ms(timeout);
-    let start = Instant.now();
     @target::os("windows") {
         try ensure_wsa();
         var af = WIN_AF_INET;

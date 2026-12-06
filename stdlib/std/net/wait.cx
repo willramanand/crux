@@ -1,0 +1,611 @@
+/// Interruptible blocking wait on one socket (docs/architecture/sql-native-drivers.md A5, N0.5):
+/// `Waiter.wait` blocks until the socket is ready, a deadline passes, or an `Interrupter` on any
+/// thread fires. Blocking-shell simple: no reactor, one socket per call.
+///
+/// Windows: `WSAPoll` over the socket + a loopback UDP wake socket (the interrupter sends one
+/// datagram). Linux: `poll` over the socket + an eventfd. macOS: not supported yet
+/// (`Waiter.new` fails). An interrupt is level-held until a `wait` consumes it, so one fired
+/// before the wait starts is not lost; several pending interrupts merge into one.
+///
+/// Windows note: before Windows 10 2004, `WSAPoll` does not report a failed non-blocking
+/// `connect`; there the wait ends by deadline / interrupt instead of `ready`.
+module std::net::wait;
+
+@target::family("posix")
+import std::sys::posix as sys;
+import std::atomic::Atomic;
+import std::io;
+import std::memory;
+import std::ops::Eq;
+import std::sync::AtomicShared;
+@target::os("windows")
+import std::sync::Once;
+import std::time::Instant;
+
+/// What `Waiter.wait` waits for on the socket.
+pub enum Interest {
+    /// Readable: data, an incoming connection, end of stream or an error.
+    readable,
+    /// Writable: send space, a finished (or failed) non-blocking connect, or an error.
+    writable,
+    /// Either of the two.
+    read_write,
+}
+
+/// How a `Waiter.wait` ended.
+pub enum WaitOutcome impl Eq {
+    /// The socket is ready for the interest (or in error / hung up: the next call reports it).
+    ready,
+    /// The deadline passed first.
+    timed_out,
+    /// An `Interrupter` fired (consumed: the next wait blocks again).
+    interrupted,
+}
+
+fn outcome_id(o: &WaitOutcome): u8 {
+    match (*o) {
+        .ready => {
+            return 0;
+        }
+        .timed_out => {
+            return 1;
+        }
+        .interrupted => {
+            return 2;
+        }
+    }
+}
+
+/// Both are the same outcome.
+pub fn WaitOutcome.eq(self: &WaitOutcome, other: &WaitOutcome): bool {
+    return outcome_id(self) == outcome_id(other);
+}
+
+// Past every OS cap: poll with no limit.
+const MAX_POLL_MS: u64 = 2147483647;
+
+// ---------------------------------------------------------------- Windows: WSAPoll + UDP wake
+
+@target::os("windows")
+const AF_INET: c_int = 2;
+@target::os("windows")
+const SOCK_DGRAM: c_int = 2;
+@target::os("windows")
+const IPPROTO_UDP: c_int = 17;
+// WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT.
+@target::os("windows")
+const WSA_FLAGS: u32 = 0x81;
+@target::os("windows")
+const FIONBIO: u32 = 0x8004667E;
+@target::os("windows")
+const INVALID_SOCKET: usize = 0xFFFFFFFFFFFFFFFF;
+@target::os("windows")
+const POLLRDNORM: i16 = 256;
+@target::os("windows")
+const POLLWRNORM: i16 = 16;
+
+@target::os("windows")
+c struct WsaData {
+    pub raw: u8[408];
+}
+
+@target::os("windows")
+c struct PollFd {
+    pub fd: usize;
+    pub events: i16;
+    pub revents: i16;
+}
+
+@target::os("windows")
+c struct SockAddrIn {
+    pub family: u16;
+    pub port: u16;
+    pub addr: u32;
+    pub zero: u8[8];
+}
+
+@target::os("windows")
+@link::name("WSAStartup")
+extern C fn wsa_startup(version: u16, data: WsaData*?): c_int;
+@target::os("windows")
+@link::name("WSAGetLastError")
+extern C fn wsa_get_last_error(): c_int;
+@target::os("windows")
+@link::name("WSASocketW")
+extern C fn wsa_socket_w(
+    af: c_int,
+    sock_type: c_int,
+    proto: c_int,
+    info: void*?,
+    group: u32,
+    flags: u32
+): usize;
+@target::os("windows")
+@link::name("bind")
+extern C fn wsa_bind(sock: usize, name: (const u8*)?, namelen: c_int): c_int;
+@target::os("windows")
+@link::name("connect")
+extern C fn wsa_connect(sock: usize, name: (const u8*)?, namelen: c_int): c_int;
+@target::os("windows")
+@link::name("getsockname")
+extern C fn wsa_getsockname(sock: usize, name: u8*?, namelen: c_int*?): c_int;
+@target::os("windows")
+@link::name("ioctlsocket")
+extern C fn wsa_ioctlsocket(sock: usize, cmd: u32, argp: u32*?): c_int;
+@target::os("windows")
+@link::name("WSAPoll")
+extern C fn wsa_poll(fds: PollFd*?, nfds: u32, timeout: c_int): c_int;
+@target::os("windows")
+@link::name("recv")
+extern C fn wsa_recv(sock: usize, buf: u8*?, len: c_int, flags: c_int): c_int;
+@target::os("windows")
+@link::name("send")
+extern C fn wsa_send(sock: usize, buf: (const u8*)?, len: c_int, flags: c_int): c_int;
+@target::os("windows")
+@link::name("closesocket")
+extern C fn wsa_closesocket(sock: usize): c_int;
+
+@target::os("windows")
+static WSA_ONCE: Once<i32> = Once.new();
+
+@target::os("windows")
+fn wsa_startup_once(): i32 {
+    var data = memory::c_zeroed<WsaData>();
+    // SAFETY: `data` is a live, writable WSADATA for the call.
+    unsafe {
+        return wsa_startup(0x0202, &raw mut data);
+    }
+}
+
+@target::os("windows")
+fn last_error(): io::Error {
+    // SAFETY: no pointers.
+    unsafe {
+        return io::Error.from_os(wsa_get_last_error());
+    }
+}
+
+@target::os("windows")
+fn close_socket(sock: usize) {
+    if (sock != INVALID_SOCKET) {
+        // SAFETY: the caller owns `sock` and never uses it again.
+        unsafe {
+            discard wsa_closesocket(sock);
+        }
+    }
+}
+
+// A non-blocking loopback UDP socket; INVALID_SOCKET on failure (WSAGetLastError holds why).
+@target::os("windows")
+fn udp_socket(): usize {
+    var nb: u32 = 1;
+    // SAFETY: `nb` is a live u32 for the call.
+    unsafe {
+        let s = wsa_socket_w(AF_INET, SOCK_DGRAM, IPPROTO_UDP, null, 0, WSA_FLAGS);
+        if (s == INVALID_SOCKET) {
+            return INVALID_SOCKET;
+        }
+        if (wsa_ioctlsocket(s, FIONBIO, &raw mut nb) != 0) {
+            discard wsa_closesocket(s);
+            return INVALID_SOCKET;
+        }
+        return s;
+    }
+}
+
+// The receive socket bound to 127.0.0.1:<ephemeral> and a send socket connected to it.
+@target::os("windows")
+fn wake_pair(): (usize, usize) fails io::Error {
+    let code = *WSA_ONCE.get_or_init(wsa_startup_once);
+    if (code != 0) {
+        return err(io::Error.from_os(code));
+    }
+    let recv = udp_socket();
+    if (recv == INVALID_SOCKET) {
+        return err(last_error());
+    }
+    var sa = memory::c_zeroed<SockAddrIn>();
+    sa.family = AF_INET as u16; // ffi: range checked for C ABI / wire boundary
+    sa.addr = 0x0100007F; // 127.0.0.1 in network order
+    var len: c_int = 16;
+    var failed: io::Error? = null;
+    // SAFETY: `sa` / `len` are live for the calls; `sa` is a 16-byte sockaddr_in.
+    unsafe {
+        if (wsa_bind(recv, (&raw sa).cast<u8>(), 16) != 0 || wsa_getsockname(
+            recv,
+            (&raw mut sa).cast<u8>(),
+            &raw mut len
+        ) != 0) {
+            failed = last_error();
+        }
+    }
+    if let e = failed {
+        close_socket(recv);
+        return err(e);
+    }
+    let send = udp_socket();
+    if (send == INVALID_SOCKET) {
+        let e = last_error();
+        close_socket(recv);
+        return err(e);
+    }
+    // Connect both ends to each other: the OS then drops datagrams to `recv` from any other
+    // sender, so no other local process can fake an interrupt.
+    var send_sa = memory::c_zeroed<SockAddrIn>();
+    var send_len: c_int = 16;
+    // SAFETY: `sa` holds the bound address of `recv`; `send_sa` / `send_len` are live for the
+    // calls and `send_sa` is a 16-byte sockaddr_in.
+    unsafe {
+        if (wsa_connect(send, (&raw sa).cast<u8>(), 16) != 0 || wsa_getsockname(
+            send,
+            (&raw mut send_sa).cast<u8>(),
+            &raw mut send_len
+        ) != 0 || wsa_connect(recv, (&raw send_sa).cast<u8>(), 16) != 0) {
+            failed = last_error();
+        }
+    }
+    if let e = failed {
+        close_socket(send);
+        close_socket(recv);
+        return err(e);
+    }
+    // Anything that reached `recv` before it was connected is not ours.
+    drain_socket(recv);
+    return ok((recv, send));
+}
+
+// Most datagrams one drain reads (bounds the loop; far past what merged interrupts queue).
+@target::os("windows")
+const DRAIN_CAP: usize = 4096;
+@target::os("windows")
+const WSAEMSGSIZE: c_int = 10040;
+@target::os("windows")
+const WSAECONNRESET: c_int = 10054;
+
+// Reads and drops every queued datagram on non-blocking `sock`, up to DRAIN_CAP. Zero-length and
+// oversized (WSAEMSGSIZE: truncated, still consumed) datagrams are consumed too.
+@target::os("windows")
+fn drain_socket(sock: usize) {
+    var buf: u8[64] = [0; 64];
+    var n: usize = 0;
+    while (n < DRAIN_CAP) {
+        // SAFETY: `buf` is 64 live bytes; `sock` is open and non-blocking.
+        unsafe {
+            if (wsa_recv(sock, &raw mut buf[0], 64, 0) < 0) {
+                let code = wsa_get_last_error();
+                // Only a truncated datagram (consumed) or a stale ICMP reset lets the loop go on;
+                // empty queue or a real socket error ends it.
+                if (code != WSAEMSGSIZE && code != WSAECONNRESET) {
+                    return;
+                }
+            }
+        }
+        n += 1;
+    }
+}
+
+// ---------------------------------------------------------------- POSIX: poll + eventfd
+
+@target::family("posix")
+const POLLIN: i16 = 1;
+@target::family("posix")
+const POLLOUT: i16 = 4;
+@target::family("posix")
+const EINTR: i32 = 4;
+// WakeCore's "already closed" marker (no descriptor, fd 0 included, can have this value).
+@target::family("posix")
+const CLOSED_FD: usize = 0xFFFFFFFFFFFFFFFF;
+
+@target::family("posix")
+c struct PollFd {
+    pub fd: c_int;
+    pub events: i16;
+    pub revents: i16;
+}
+
+@target::family("posix")
+@link::name("poll")
+extern C fn sys_poll(fds: PollFd*?, nfds: c_ulong, timeout: c_int): c_int;
+
+@target::os("linux")
+extern C fn __errno_location(): i32*?;
+
+@target::family("posix")
+fn posix_errno(): i32 {
+    @target::os("linux") {
+        // SAFETY: libc's thread-local errno slot.
+        unsafe {
+            if let p = __errno_location() {
+                return *p;
+            }
+        }
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------- shared
+
+c struct PollPair {
+    pub sock: PollFd;
+    pub wake: PollFd;
+}
+
+/// The wake object shared by a `Waiter` and its interrupters: closed when the last holder drops.
+/// Invariant: `recv` / `send` are set once at creation and only read until drop; the OS calls
+/// made on them from interrupters (`send` on a UDP socket / eventfd write) are thread-safe, so
+/// sharing and moving it across threads is sound.
+struct WakeCore impl unsafe Share, unsafe Transfer {
+    // Windows: the bound UDP socket; Linux: the eventfd.
+    recv: usize;
+    // Windows: the UDP socket connected to `recv`; Linux: the same eventfd.
+    send: usize;
+    // An interrupt is signalled and not yet consumed: only its false -> true edge signals the
+    // OS object, so at most one wake is in flight however often `interrupt` runs.
+    pending: Atomic<bool>;
+}
+
+drop fn WakeCore(self: &mut WakeCore) {
+    @target::os("windows") {
+        close_socket(self.send);
+        close_socket(self.recv);
+        self.send = INVALID_SOCKET;
+        self.recv = INVALID_SOCKET;
+    }
+    @target::family("posix") {
+        if (self.recv != CLOSED_FD) {
+            sys::close_handle(self.recv);
+            self.recv = CLOSED_FD;
+            self.send = CLOSED_FD;
+        }
+    }
+}
+
+// Signals the wake object unless an interrupt is already pending (merged into that one).
+fn wake_signal(core: &WakeCore) {
+    if (core.pending.swap(true)) {
+        return;
+    }
+    @target::os("windows") {
+        var one: u8 = 1;
+        var sent: c_int = 0;
+        // SAFETY: `one` is one live byte; `core.send` stays open while `core` lives.
+        unsafe {
+            sent = wsa_send(core.send, &raw one, 1, 0);
+        }
+        if (sent != 1) {
+            // Nothing in flight: let the next interrupt try again instead of sticking pending.
+            core.pending.store(false);
+        }
+    }
+    @target::family("posix") {
+        // A full counter still reads as signalled, so a failed write cannot lose the wake.
+        sys::eventfd_signal(core.send);
+    }
+}
+
+// Consumes the pending wake. Drain first, clear second: an interrupt landing in between sees
+// `pending` still set and merges into the one being consumed (never a flag set with no wake).
+fn wake_drain(core: &WakeCore) {
+    @target::os("windows") {
+        drain_socket(core.recv);
+    }
+    @target::family("posix") {
+        sys::counter_drain(core.recv);
+    }
+    core.pending.store(false);
+}
+
+/// Wakes a `Waiter`'s current or next `wait` from any thread. Cheap to clone; keeps the wake
+/// object alive.
+pub struct Interrupter impl unsafe Share, unsafe Transfer {
+    core: AtomicShared<WakeCore>;
+}
+
+/// Wakes the waiter's current `wait`, or the next one if none runs (any thread). Interrupts that
+/// arrive before a `wait` consumes them merge into one.
+pub fn Interrupter.interrupt(self: &Self) {
+    wake_signal(self.core.get());
+}
+
+/// Another interrupter for the same waiter.
+pub fn Interrupter.clone(self: &Self): Interrupter {
+    return Interrupter { core: self.core.clone() };
+}
+
+/// Blocks one thread on one socket until ready / deadline / interrupt (see module doc).
+pub struct Waiter impl unsafe Transfer {
+    core: AtomicShared<WakeCore>;
+}
+
+/// A waiter with its own wake object.
+///
+/// @fails Returns `io::Error` if the wake object (UDP socket pair / eventfd) cannot be created,
+/// or the platform is not supported (macOS).
+pub fn Waiter.new(): Waiter fails io::Error {
+    @target::os("windows") {
+        let pair = try wake_pair();
+        return ok(
+            Waiter {
+                core: AtomicShared.new(
+                    WakeCore { recv: pair.0, send: pair.1, pending: Atomic.new(false) }
+                )
+            }
+        );
+    }
+    @target::os("linux") {
+        let efd = match sys::eventfd_new() {
+            ok(fd) => fd,
+            err(code) => {
+                return err(io::Error.from_os(code));
+            },
+        };
+        return ok(
+            Waiter {
+                core: AtomicShared.new(
+                    WakeCore { recv: efd, send: efd, pending: Atomic.new(false) }
+                )
+            }
+        );
+    }
+    @target::os("macos") {
+        return err(io::Error { kind: .other, code: 0 });
+    }
+}
+
+/// An interrupter for this waiter (any thread).
+pub fn Waiter.interrupter(self: &Self): Interrupter {
+    return Interrupter { core: self.core.clone() };
+}
+
+/// Diagnostics only, not a stable API (the wake mechanism may change): the loopback UDP port
+/// of the Windows wake socket, 0 elsewhere. Lets tests prove other senders are dropped.
+pub fn Waiter.diagnostic_wake_port(self: &Self): u16 {
+    @target::os("windows") {
+        var sa = memory::c_zeroed<SockAddrIn>();
+        var len: c_int = 16;
+        // SAFETY: `sa` / `len` are live for the call; the socket stays open while `self` lives.
+        unsafe {
+            if (wsa_getsockname(
+                self.core.get().recv,
+                (&raw mut sa).cast<u8>(),
+                &raw mut len
+            ) != 0) {
+                return 0;
+            }
+        }
+        return (sa.port >> 8) | (sa.port << 8);
+    }
+    @target::family("posix") {
+        return 0;
+    }
+}
+
+/// Whether an interrupt is pending; consumes it. Never blocks.
+pub fn Waiter.take_interrupt(self: &Self): bool fails io::Error {
+    let r = try poll_once(self.core.get(), null, 0);
+    if (r.1) {
+        wake_drain(self.core.get());
+        return ok(true);
+    }
+    return ok(false);
+}
+
+// Milliseconds until `deadline`, rounded up so a timed-out poll never ends early; -1 = none.
+fn remaining_ms(deadline: Instant?): c_int {
+    if let d = deadline {
+        let left = d.duration_since(Instant.now());
+        var ms = left.as_millis();
+        if (left.subsec_nanos() % 1000000 != 0 && ms < MAX_POLL_MS) {
+            ms += 1;
+        }
+        if (ms > MAX_POLL_MS) {
+            ms = MAX_POLL_MS;
+        }
+        return ms as c_int; // ffi: range checked for C ABI / wire boundary
+    }
+    return -1;
+}
+
+fn interest_events(interest: Interest): i16 {
+    @target::os("windows") {
+        match interest {
+            .readable => {
+                return POLLRDNORM;
+            },
+            .writable => {
+                return POLLWRNORM;
+            },
+            .read_write => {
+                return POLLRDNORM | POLLWRNORM;
+            },
+        }
+    }
+    @target::family("posix") {
+        match interest {
+            .readable => {
+                return POLLIN;
+            },
+            .writable => {
+                return POLLOUT;
+            },
+            .read_write => {
+                return POLLIN | POLLOUT;
+            },
+        }
+    }
+}
+
+// One poll over (socket?, wake): (socket ready, wake ready). `sock` null polls the wake only.
+// An interrupted (EINTR) poll reports neither.
+fn poll_once(core: &WakeCore, sock: (usize, i16)?, timeout_ms: c_int): (bool, bool) fails io::Error {
+    var pair = memory::c_zeroed<PollPair>();
+    @target::os("windows") {
+        pair.wake.fd = core.recv;
+        pair.wake.events = POLLRDNORM;
+        // An unused slot: WSAPoll skips INVALID_SOCKET entries.
+        pair.sock.fd = INVALID_SOCKET;
+        if let s = sock {
+            pair.sock.fd = s.0;
+            pair.sock.events = s.1;
+        }
+        var rc: c_int = 0;
+        // SAFETY: `pair` is two contiguous live pollfds for the call.
+        unsafe {
+            rc = wsa_poll((&raw mut pair).cast<PollFd>(), 2, timeout_ms);
+        }
+        if (rc < 0) {
+            return err(last_error());
+        }
+    }
+    @target::family("posix") {
+        pair.wake.fd = core.recv as c_int; // ffi: range checked for C ABI / wire boundary
+        pair.wake.events = POLLIN;
+        // A negative fd is ignored by poll.
+        pair.sock.fd = -1;
+        if let s = sock {
+            pair.sock.fd = s.0 as c_int; // ffi: range checked for C ABI / wire boundary
+            pair.sock.events = s.1;
+        }
+        var rc: c_int = 0;
+        // SAFETY: `pair` is two contiguous live pollfds for the call.
+        unsafe {
+            rc = sys_poll((&raw mut pair).cast<PollFd>(), 2, timeout_ms);
+        }
+        if (rc < 0) {
+            let code = posix_errno();
+            if (code == EINTR) {
+                return ok((false, false));
+            }
+            return err(io::Error.from_os(code));
+        }
+    }
+    return ok((pair.sock.revents != 0, pair.wake.revents != 0));
+}
+
+/// Blocks until `sock` (a raw socket, e.g. `TcpStream.raw_socket()`) is ready for `interest`,
+/// `deadline` passes (null: no deadline), or an `Interrupter` fires. A pending interrupt wins
+/// over readiness (and is consumed). An error / hang-up on the socket counts as ready.
+///
+/// @fails Returns `io::Error` if the OS poll fails.
+pub fn Waiter.wait(self: &Self, sock: usize, interest: Interest, deadline: Instant?): WaitOutcome fails io::Error {
+    let core = self.core.get();
+    let events = interest_events(interest);
+    while (true) {
+        let ms = remaining_ms(deadline);
+        let r = try poll_once(core, (sock, events), ms);
+        if (r.1) {
+            wake_drain(core);
+            return ok(WaitOutcome.interrupted);
+        }
+        if (r.0) {
+            return ok(WaitOutcome.ready);
+        }
+        // Timed out (or EINTR / an early timer): done only once the deadline really passed.
+        if let d = deadline {
+            if (Instant.now() >= d) {
+                return ok(WaitOutcome.timed_out);
+            }
+        }
+    }
+    return ok(WaitOutcome.timed_out);
+}

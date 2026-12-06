@@ -55495,8 +55495,13 @@ fn main(): i32 {
     def run_std_os_http_program(self, rel, timeout=60):
         """Builds tests/std_os/http/<rel> (debug) and asserts it exits 0; the exit code is a bitmask
         of failed cases (see the program's comments)."""
-        fixture = self.fixture((ROOT / "tests/std_os/http" / rel).read_text(encoding="utf-8"))
-        exe = RUN / (Path(rel).stem + (".exe" if os.name == "nt" else ""))
+        self.run_std_os_program("http", rel, Path(rel).stem, timeout)
+
+    def run_std_os_program(self, subdir, rel, exe_stem, timeout=60):
+        """Builds tests/std_os/<subdir>/<rel> (debug) as <exe_stem> and asserts it exits 0 (the exit
+        code is a bitmask of failed cases)."""
+        fixture = self.fixture((ROOT / "tests/std_os" / subdir / rel).read_text(encoding="utf-8"))
+        exe = RUN / (exe_stem + (".exe" if os.name == "nt" else ""))
         r = self.invoke("build", fixture, "--debug=full", "-o", exe, "--format", "json", timeout=90)
         self.assertEqual(r.returncode, 0, self.envelope(r))
         run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=timeout, check=False)
@@ -55525,6 +55530,14 @@ fn main(): i32 {
     def test_http3_trailers_not_merged(self):
         """h3: request trailer fields are validated but never merged into the request headers (M9)."""
         self.run_std_os_http_program("h3_trailers.cx")
+
+    def test_net_wait_interrupt_deadline_and_connect_fallthrough(self):
+        """std::net::wait: cross-thread interrupt < 50 ms, deadline, readable / writable, pending interrupt kept; connect_addrs / host_timeout fall through + overall timeout (sql-native-drivers N0.5)."""
+        self.run_std_os_program("net", "wait.cx", "net_wait")
+
+    def test_net_wait_only_links_alone(self):
+        """std::net::wait imported without tcp / udp links (its own ws2_32 row) and runs."""
+        self.run_std_os_program("net", "wait_only.cx", "net_wait_only")
 
     def test_http_poller_readiness_and_waker(self):
         """std::task::poll: accept / read (level) / write readiness, deregister, peer close, cross-thread waker, UDP (http-perf S2)."""
