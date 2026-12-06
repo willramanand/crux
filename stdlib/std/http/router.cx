@@ -16,6 +16,7 @@ import std::http::message::Response;
 import std::http::parser::HttpReader;
 import std::http::parser::ParsedHead;
 import std::http::types::HttpError;
+import std::http::types::HttpErrorKind;
 
 import std::http::types::Method;
 import std::http::types::QueryParam;
@@ -29,7 +30,9 @@ import std::net::tcp::TcpListener;
 import std::net::tcp::TcpStream;
 import std::net::tls::ServerContext;
 import std::net::tls::TlsError;
+import std::net::tls::TlsSession;
 import std::net::tls::TlsStream;
+import std::reflect;
 import std::string::String;
 import std::string::StringView;
 import std::sync::AtomicShared;
@@ -567,6 +570,46 @@ type HandlerFn = own Fn(&mut RequestContext): Response;
 type PolicyFn = own Fn(&mut RequestContext): PolicyStop;
 type AfterHookFn = own Fn(&RequestContext, &PipelineOutcome, &Response): void;
 type RouteCheckFn = own Fn(Method, StringView, &RouteMeta): RouteCheckStop;
+type ExtBoxPtr<T> = T*;
+type ExtReleaseFn = fn(u8*);
+
+/// Composable onion middleware callback receiving `(ctx, next)` and returning a `Response`.
+pub type MiddlewareFn = own Fn(&mut RequestContext, &mut Next): Response;
+
+struct ExtensionEntry {
+    type_id: reflect::TypeId;
+    raw: u8*?;
+    release: ExtReleaseFn;
+}
+
+fn ext_box_value<T>(v: T): u8* {
+    let size = if (memory::size_of<T>() == 0) { 1 as usize } else { memory::size_of<T>() };
+    if let raw = memory::alloc(size, memory::align_of<T>()) {
+        unsafe {
+            memory::transmute<ExtBoxPtr<T>>(raw).write(move v);
+        }
+        return raw;
+    }
+    assert(false, "std::http: out of memory");
+    while (true) {}
+}
+
+fn ext_release_boxed<T>(raw: u8*) {
+    let size = if (memory::size_of<T>() == 0) { 1 as usize } else { memory::size_of<T>() };
+    unsafe {
+        let _gone = memory::transmute<ExtBoxPtr<T>>(raw).read();
+        memory::free(raw, size, memory::align_of<T>());
+    }
+}
+
+fn ext_unbox_value<T>(raw: u8*): T {
+    let size = if (memory::size_of<T>() == 0) { 1 as usize } else { memory::size_of<T>() };
+    unsafe {
+        let val = memory::transmute<ExtBoxPtr<T>>(raw).read();
+        memory::free(raw, size, memory::align_of<T>());
+        return move val;
+    }
+}
 
 struct RawIfaceParts {
     data: u8*;
@@ -618,10 +661,24 @@ pub struct RequestContext {
     pub route_tags: ArrayList<QueryParam>;
     /// Request-scoped key/value strings populated by middleware, policies, or handlers.
     pub items: ArrayList<QueryParam>;
+    extensions: ArrayList<ExtensionEntry>;
     body_reader: HttpReader*?;
     body_stream_data: u8*?;
     body_stream_table: usize*?;
     max_body_bytes: usize;
+}
+
+drop fn RequestContext(self: &mut RequestContext) {
+    var i: usize = 0;
+    while (i < self.extensions.len()) {
+        if let raw = self.extensions[i].raw {
+            let rel = self.extensions[i].release;
+            self.extensions[i].raw = null;
+            rel(raw);
+        }
+        i += 1;
+    }
+    self.extensions.clear();
 }
 
 /// Creates a `RequestContext` from an already-populated `Request` (used by `app.dispatch`).
@@ -635,6 +692,7 @@ pub fn RequestContext.from_request(req: Request, max_body_bytes: usize): Self {
         route_pattern: String.new(),
         route_tags: ArrayList<QueryParam>.new(),
         items: ArrayList<QueryParam>.new(),
+        extensions: ArrayList<ExtensionEntry>.new(),
         body_reader: null,
         body_stream_data: null,
         body_stream_table: null,
@@ -688,23 +746,114 @@ pub fn RequestContext.get_item(self: &Self, key: StringView): StringView? from s
     return find_tag(&self.items, key);
 }
 
-/// Generic route-level metadata tags, Stage 1 policy hooks, and Stage 5 after-hooks.
+/// Stores or replaces a typed request extension value `T` on `self`.
+pub fn RequestContext.set<T>(self: &mut Self, val: T) {
+    let tid = reflect::type_id<T>();
+    let boxed = ext_box_value<T>(move val);
+    var i: usize = 0;
+    while (i < self.extensions.len()) {
+        if (self.extensions[i].type_id == tid) {
+            if let old = self.extensions[i].raw {
+                let rel = self.extensions[i].release;
+                self.extensions[i].raw = null;
+                rel(old);
+            }
+            self.extensions[i].raw = boxed;
+            self.extensions[i].release = ext_release_boxed<T>;
+            return;
+        }
+        i += 1;
+    }
+    self.extensions.push(
+        ExtensionEntry { type_id: tid, raw: boxed, release: ext_release_boxed<T>, }
+    );
+}
+
+/// Returns a shared reference to the typed extension `T`, or `null` if absent.
+pub fn RequestContext.get<T>(self: &Self): &T? from self {
+    let tid = reflect::type_id<T>();
+    var i: usize = 0;
+    while (i < self.extensions.len()) {
+        if (self.extensions[i].type_id == tid) {
+            if let raw = self.extensions[i].raw {
+                unsafe {
+                    return &*memory::transmute<ExtBoxPtr<T>>(raw);
+                }
+            }
+            return null;
+        }
+        i += 1;
+    }
+    return null;
+}
+
+/// Returns a mutable reference to the typed extension `T`, or `null` if absent.
+pub fn RequestContext.get_mut<T>(self: &mut Self): &mut T? from self {
+    let tid = reflect::type_id<T>();
+    var i: usize = 0;
+    while (i < self.extensions.len()) {
+        if (self.extensions[i].type_id == tid) {
+            if let raw = self.extensions[i].raw {
+                unsafe {
+                    return &mut *memory::transmute<ExtBoxPtr<T>>(raw);
+                }
+            }
+            return null;
+        }
+        i += 1;
+    }
+    return null;
+}
+
+/// Removes and returns the typed extension `T`, or `null` if absent.
+pub fn RequestContext.remove<T>(self: &mut Self): T? {
+    let tid = reflect::type_id<T>();
+    var i: usize = 0;
+    while (i < self.extensions.len()) {
+        if (self.extensions[i].type_id == tid) {
+            var entry = self.extensions.swap_remove(i);
+            if let raw = entry.raw {
+                entry.raw = null;
+                return ext_unbox_value<T>(raw);
+            }
+            return null;
+        }
+        i += 1;
+    }
+    return null;
+}
+
+/// Generic route-level metadata tags, route onion middleware, Stage 1 policy hooks, and Stage 5 after-hooks.
 pub struct RouteMeta {
     /// Application-defined key/value metadata tags (for example `"perm"`, `"role"`, `"audit"`).
     pub tags: ArrayList<QueryParam>;
+    /// Ordered route-scoped onion middleware executed after global middlewares and before Stage 1 policies.
+    pub middleware: ArrayList<MiddlewareFn>;
     /// Ordered Stage 1 `PreAuth` policy hooks (`null` allows; `Response` short-circuits before body read).
     pub policies: ArrayList<PolicyFn>;
     /// Ordered Stage 5 route-specific after-hooks.
     pub after_hooks: ArrayList<AfterHookFn>;
 }
 
-/// Creates an empty `RouteMeta` with no tags, policies, or extra hooks.
+/// Creates an empty `RouteMeta` with no tags, middleware, policies, or extra hooks.
 pub fn RouteMeta.new(): Self {
     return RouteMeta {
         tags: ArrayList<QueryParam>.new(),
+        middleware: ArrayList<MiddlewareFn>.new(),
         policies: ArrayList<PolicyFn>.new(),
         after_hooks: ArrayList<AfterHookFn>.new(),
     };
+}
+
+/// Appends a route-scoped onion middleware callback to `self`.
+pub fn RouteMeta.use_middleware<F: Fn(&mut RequestContext, &mut Next): Response + Share + Transfer>(
+    self: &mut Self,
+    mw: F
+) {
+    let boxed: MiddlewareFn = new fn [move mw](ctx: &mut RequestContext, next: &mut Next): Response {
+        return mw(ctx, next);
+    };
+    self.middleware.push(move boxed);
 }
 
 /// Sets or replaces route metadata tag `(key, value)` on `self`.
@@ -769,7 +918,7 @@ pub struct App impl unsafe Share, unsafe Transfer {
     prefix_routes: Map<String, ArrayList<usize>>;
     param_head_routes: ArrayList<usize>;
     wildcard_routes: ArrayList<usize>;
-    middlewares: ArrayList<PolicyFn>;
+    middlewares: ArrayList<MiddlewareFn>;
     after_hooks: ArrayList<AfterHookFn>;
     route_checks: ArrayList<RouteCheckFn>;
     deferred_errors: ArrayList<ConfigError>;
@@ -784,7 +933,7 @@ pub fn App.new(): Self {
         prefix_routes: Map<String, ArrayList<usize>>.new(),
         param_head_routes: ArrayList<usize>.new(),
         wildcard_routes: ArrayList<usize>.new(),
-        middlewares: ArrayList<PolicyFn>.new(),
+        middlewares: ArrayList<MiddlewareFn>.new(),
         after_hooks: ArrayList<AfterHookFn>.new(),
         route_checks: ArrayList<RouteCheckFn>.new(),
         deferred_errors: ArrayList<ConfigError>.new(),
@@ -804,16 +953,88 @@ pub fn App.limits(self: &Self): ServerLimits {
     return self.server_limits;
 }
 
-/// Registers an application-wide pre-auth/principal middleware executed before route policies.
-pub fn App.use_middleware<F: Fn(&mut RequestContext): Response? + Share + Transfer>(
+/// Continuation cursor passed to composable onion middleware (`MiddlewareFn`).
+pub ref struct Next {
+    app: const App*;
+    matched_idx: usize?;
+    global_idx: usize;
+    route_idx: usize;
+    path_matched: bool;
+    allow_header: String;
+    hooks_ran: bool;
+}
+
+/// Invokes the next middleware, Stage 1 policy, matched handler, and Stage 5 after-hooks in the pipeline.
+pub fn Next.run(self: &mut Self, ctx: &mut RequestContext): Response {
+    let app_ptr = self.app;
+    unsafe {
+        if (self.global_idx < (*app_ptr).middlewares.len()) {
+            let idx = self.global_idx;
+            self.global_idx += 1;
+            return (*app_ptr).middlewares[idx](ctx, self);
+        }
+
+        if (self.matched_idx == null) {
+            ctx.last_stage = .pre_auth;
+            var resp = if (self.path_matched) {
+                Response.problem(
+                    405,
+                    "Method Not Allowed",
+                    "HTTP method is not allowed for this route"
+                )
+            } else {
+                Response.problem(404, "Not Found", "No matching route")
+            };
+            if (self.path_matched && !self.allow_header.is_empty()) {
+                discard resp.headers.set("Allow", self.allow_header.view());
+            }
+            self.hooks_ran = true;
+            (*app_ptr).run_after_hooks(null, &*ctx, &resp);
+            return move resp;
+        }
+
+        var r_idx: usize = 0;
+        if let m_i = self.matched_idx {
+            r_idx = m_i;
+        }
+        let route = &(*app_ptr).routes[r_idx];
+        if (self.route_idx < route.meta.middleware.len()) {
+            let idx = self.route_idx;
+            self.route_idx += 1;
+            return route.meta.middleware[idx](ctx, self);
+        }
+
+        // Stage 1: Custom route PreAuth policies executed BEFORE reading any request body.
+        var pi: usize = 0;
+        while (pi < route.meta.policies.len()) {
+            let p_step = route.meta.policies[pi](ctx);
+            if let early = move p_step.response {
+                ctx.cancelled = true;
+                ctx.last_stage = .pre_auth;
+                self.hooks_ran = true;
+                (*app_ptr).run_after_hooks(self.matched_idx, &*ctx, &early);
+                return move early;
+            }
+            pi += 1;
+        }
+
+        // Stage 2..4: Handler (plain handlers set handler_ran directly; controller endpoints set exact stage transitions).
+        ctx.last_stage = .handler;
+        let h = &route.handler;
+        let resp = h(ctx);
+        self.hooks_ran = true;
+        (*app_ptr).run_after_hooks(self.matched_idx, &*ctx, &resp);
+        return move resp;
+    }
+}
+
+/// Registers an application-wide composable onion middleware executed around route handlers.
+pub fn App.use_middleware<F: Fn(&mut RequestContext, &mut Next): Response + Share + Transfer>(
     self: &mut Self,
     mw: F
 ) {
-    let boxed: PolicyFn = new fn [move mw](ctx: &mut RequestContext): PolicyStop {
-        if let r = mw(ctx) {
-            return PolicyStop { response: move r };
-        }
-        return PolicyStop { response: null };
+    let boxed: MiddlewareFn = new fn [move mw](ctx: &mut RequestContext, next: &mut Next): Response {
+        return mw(ctx, next);
     };
     self.middlewares.push(move boxed);
 }
@@ -1196,19 +1417,11 @@ pub fn App.dispatch_ctx(self: &Self, ctx: &mut RequestContext): Response {
         }
     }
 
+    var path_matched = false;
+    var allow_val = String.new();
     if (matched_idx == null) {
-        ctx.last_stage = .pre_auth;
         let use_exact = !acc.exact_allow.is_empty();
-        let path_matched = use_exact || !acc.wild_allow.is_empty();
-        var resp = if (path_matched) {
-            Response.problem(
-                405,
-                "Method Not Allowed",
-                "HTTP method is not allowed for this route"
-            )
-        } else {
-            Response.problem(404, "Not Found", "No matching route")
-        };
+        path_matched = use_exact || !acc.wild_allow.is_empty();
         if (path_matched) {
             if (use_exact) {
                 sort_allow_methods(&mut acc.exact_allow);
@@ -1216,7 +1429,6 @@ pub fn App.dispatch_ctx(self: &Self, ctx: &mut RequestContext): Response {
                 sort_allow_methods(&mut acc.wild_allow);
             }
             let allow_ref = if (use_exact) { &acc.exact_allow } else { &acc.wild_allow };
-            var allow_val = String.new();
             var ai: usize = 0;
             while (ai < (*allow_ref).len()) {
                 if (ai > 0) {
@@ -1225,51 +1437,28 @@ pub fn App.dispatch_ctx(self: &Self, ctx: &mut RequestContext): Response {
                 allow_val.push_str((*allow_ref)[ai].1.as_str());
                 ai += 1;
             }
-            discard resp.headers.set("Allow", allow_val.view());
         }
-        self.run_after_hooks(null, &*ctx, &resp);
-        return move resp;
+    } else if let m_i = matched_idx {
+        let route = &self.routes[m_i];
+        ctx.route_pattern = String.from(route.template.pattern());
+        ctx.route_tags = clone_tags(&route.meta.tags);
     }
 
-    var r_idx: usize = 0;
-    if let m_i = matched_idx {
-        r_idx = m_i;
+    var next = Next {
+        app: &raw *self,
+        matched_idx: matched_idx,
+        global_idx: 0,
+        route_idx: 0,
+        path_matched: path_matched,
+        allow_header: move allow_val,
+        hooks_ran: false,
+    };
+    let resp = next.run(ctx);
+    if (!next.hooks_ran) {
+        ctx.cancelled = true;
+        ctx.last_stage = .pre_auth;
+        self.run_after_hooks(matched_idx, &*ctx, &resp);
     }
-    let route = &self.routes[r_idx];
-    ctx.route_pattern = String.from(route.template.pattern());
-    ctx.route_tags = clone_tags(&route.meta.tags);
-
-    // App-wide middleware (e.g. authentication populating ctx.items).
-    var mi: usize = 0;
-    while (mi < self.middlewares.len()) {
-        let step = self.middlewares[mi](ctx);
-        if let early = move step.response {
-            ctx.cancelled = true;
-            ctx.last_stage = .pre_auth;
-            self.run_after_hooks(matched_idx, &*ctx, &early);
-            return move early;
-        }
-        mi += 1;
-    }
-
-    // Stage 1: Custom route PreAuth policies executed BEFORE reading any request body.
-    var pi: usize = 0;
-    while (pi < route.meta.policies.len()) {
-        let p_step = route.meta.policies[pi](ctx);
-        if let early = move p_step.response {
-            ctx.cancelled = true;
-            ctx.last_stage = .pre_auth;
-            self.run_after_hooks(matched_idx, &*ctx, &early);
-            return move early;
-        }
-        pi += 1;
-    }
-
-    // Stage 2..4: Handler (plain handlers set handler_ran directly; controller endpoints set exact stage transitions).
-    ctx.last_stage = .handler;
-    let h = &route.handler;
-    let resp = h(ctx);
-    self.run_after_hooks(matched_idx, &*ctx, &resp);
     return move resp;
 }
 
@@ -1389,6 +1578,7 @@ fn ShutdownToken.try_acquire_slot(self: &Self, max_connections: usize): ConnSlot
 
 fn wait_tcp_ready_or_shutdown(
     tcp: &TcpStream,
+    wait_timeout: Duration,
     read_timeout: Duration,
     shutdown: &ShutdownToken
 ): bool {
@@ -1409,7 +1599,7 @@ fn wait_tcp_ready_or_shutdown(
                     _ => false,
                 };
                 if (is_wait) {
-                    if (started.elapsed() >= read_timeout) {
+                    if (started.elapsed() >= wait_timeout) {
                         discard tcp.set_read_timeout(read_timeout);
                         return false;
                     }
@@ -1457,6 +1647,7 @@ pub fn App.serve_conn_with_shutdown<ref S: io::Read + io::Write>(
                         route_pattern: String.new(),
                         route_tags: ArrayList<QueryParam>.new(),
                         items: ArrayList<QueryParam>.new(),
+                        extensions: ArrayList<ExtensionEntry>.new(),
                         body_reader: &raw mut reader,
                         body_stream_data: s_data,
                         body_stream_table: s_table,
@@ -1493,18 +1684,98 @@ pub fn App.serve_conn_with_shutdown<ref S: io::Read + io::Write>(
     }
 }
 
+fn App.serve_tls_h1_conn_with_shutdown(
+    self: &Self,
+    tls: &mut TlsStream<TcpStream>,
+    remote_addr: StringView,
+    shutdown: &ShutdownToken
+) {
+    discard tls.get_ref().set_write_timeout(self.server_limits.write_timeout);
+    var reader = HttpReader.new(self.server_limits);
+    var req_count: usize = 0;
+    while (req_count < self.server_limits.max_requests_per_conn && !shutdown.is_shutdown()) {
+        if (!reader.has_pending_bytes() && !tls.has_buffered_input()) {
+            if (!wait_tcp_ready_or_shutdown(
+                tls.get_ref(),
+                self.server_limits.idle_timeout,
+                self.server_limits.read_timeout,
+                shutdown
+            )) {
+                return;
+            }
+        }
+        req_count += 1;
+        match reader.read_head(tls, self.server_limits, remote_addr) {
+            ok(head_opt) => {
+                if let head = move head_opt {
+                    let is_head = head.request.method == Method.head;
+                    var keep_alive = head.keep_alive && !shutdown.is_shutdown() && (req_count < self.server_limits.max_requests_per_conn);
+                    var s_data: u8*? = null;
+                    var s_table: usize*? = null;
+                    unsafe {
+                        let dyn_r: DynIoRead = &mut *tls;
+                        let parts = memory::transmute<RawIfaceParts>(move dyn_r);
+                        s_data = parts.data;
+                        s_table = parts.table;
+                    }
+                    var ctx = RequestContext {
+                        req: move head.request,
+                        body_was_read: false,
+                        handler_ran: false,
+                        cancelled: false,
+                        last_stage: .handler,
+                        route_pattern: String.new(),
+                        route_tags: ArrayList<QueryParam>.new(),
+                        items: ArrayList<QueryParam>.new(),
+                        extensions: ArrayList<ExtensionEntry>.new(),
+                        body_reader: &raw mut reader,
+                        body_stream_data: s_data,
+                        body_stream_table: s_table,
+                        max_body_bytes: self.server_limits.max_body_bytes,
+                    };
+                    var resp = self.dispatch_ctx(&mut ctx);
+                    ctx.body_reader = null;
+                    ctx.body_stream_data = null;
+                    ctx.body_stream_table = null;
+                    if (shutdown.is_shutdown() || (head.has_body && !ctx.body_was_read)) {
+                        keep_alive = false;
+                    }
+                    match resp.write_to(tls, keep_alive, is_head) {
+                        ok() => {},
+                        err(_) => { // fallback: error translated to domain error type
+                            return;
+                        },
+                    }
+                    if (!keep_alive) {
+                        return;
+                    }
+                } else {
+                    return;
+                }
+            },
+            err(http_err) => {
+                var err_resp = error_response_for_http(&http_err);
+                discard err_resp.write_to(tls, false, false);
+                return;
+            },
+        }
+    }
+}
+
 fn App.serve_tcp_conn_with_shutdown(
     self: &Self,
     stream: &mut TcpStream,
     remote_addr: StringView,
     shutdown: &ShutdownToken
 ) {
+    discard stream.set_write_timeout(self.server_limits.write_timeout);
     var reader = HttpReader.new(self.server_limits);
     var req_count: usize = 0;
     while (req_count < self.server_limits.max_requests_per_conn && !shutdown.is_shutdown()) {
         if (!reader.has_pending_bytes()) {
             if (!wait_tcp_ready_or_shutdown(
                 &*stream,
+                self.server_limits.idle_timeout,
                 self.server_limits.read_timeout,
                 shutdown
             )) {
@@ -1534,6 +1805,7 @@ fn App.serve_tcp_conn_with_shutdown(
                         route_pattern: String.new(),
                         route_tags: ArrayList<QueryParam>.new(),
                         items: ArrayList<QueryParam>.new(),
+                        extensions: ArrayList<ExtensionEntry>.new(),
                         body_reader: &raw mut reader,
                         body_stream_data: s_data,
                         body_stream_table: s_table,
@@ -1614,6 +1886,7 @@ pub fn App.serve_h2_conn_with_shutdown<S: io::Read + io::Write>(
                 route_pattern: String.new(),
                 route_tags: ArrayList<QueryParam>.new(),
                 items: ArrayList<QueryParam>.new(),
+                extensions: ArrayList<ExtensionEntry>.new(),
                 body_reader: null,
                 body_stream_data: null,
                 body_stream_table: null,
@@ -1664,6 +1937,7 @@ fn serve_h2_shared_with_shutdown(
                 route_pattern: String.new(),
                 route_tags: ArrayList<QueryParam>.new(),
                 items: ArrayList<QueryParam>.new(),
+                extensions: ArrayList<ExtensionEntry>.new(),
                 body_reader: null,
                 body_stream_data: null,
                 body_stream_table: null,
@@ -1691,6 +1965,93 @@ fn tls_negotiated_h2(alpn: String?): bool {
     return false;
 }
 
+fn flush_sess_wbio(sess: &mut TlsSession, tcp: &mut TcpStream) fails IoError {
+    var tmp: u8[16384] = [0; 16384];
+    while (true) {
+        let pend = sess.pending_output();
+        if (pend == 0) {
+            return ok();
+        }
+        let n = sess.take_output(&mut tmp[..]);
+        if (n == 0) {
+            return ok();
+        }
+        try io::write_all(tcp, (&tmp)[0..n]);
+    }
+}
+
+fn accept_tls_with_deadline(ctx: &ServerContext, stream: TcpStream, limits: ServerLimits): TlsStream<TcpStream> fails TlsError {
+    var tcp = move stream;
+    var sess = try ctx.new_session();
+    let deadline = Instant.now().checked_add(limits.handshake_timeout);
+    var rbuf: u8[16384] = [0; 16384];
+    while (true) {
+        if let dl = deadline {
+            let now = Instant.now();
+            if (now >= dl) {
+                return err(
+                    TlsError {
+                        kind: .io,
+                        io_kind: .timed_out,
+                        detail: String.from("TLS handshake timed out"),
+                    }
+                );
+            }
+            let rem = dl.duration_since(now);
+            discard tcp.set_read_timeout(rem);
+            discard tcp.set_write_timeout(rem);
+        }
+        var done = false;
+        match sess.handshake() {
+            ok(d) => {
+                done = d;
+            },
+            err(e) => {
+                discard flush_sess_wbio(&mut sess, &mut tcp);
+                return err(move e);
+            },
+        }
+        match flush_sess_wbio(&mut sess, &mut tcp) {
+            ok() => {},
+            err(e) => {
+                return err(TlsError.with_detail(.io, e.description()));
+            },
+        }
+        if (done) {
+            discard tcp.set_read_timeout(limits.read_timeout);
+            discard tcp.set_write_timeout(limits.write_timeout);
+            return TlsStream<TcpStream>.from_session(move tcp, move sess);
+        }
+        match tcp.read(&mut rbuf[..]) {
+            ok(n) => {
+                if (n == 0) {
+                    return err(
+                        TlsError {
+                            kind: .handshake_failed,
+                            io_kind: .unexpected_eof,
+                            detail: String.from("unexpected EOF during TLS handshake"),
+                        }
+                    );
+                }
+                let fed = try sess.feed((&rbuf)[0..n]);
+                if (fed != n) {
+                    return err(TlsError.of(.internal));
+                }
+            },
+            err(e) => {
+                return err(
+                    TlsError {
+                        kind: .io,
+                        io_kind: e.kind,
+                        detail: String.from(e.description())
+                    }
+                );
+            },
+        }
+    }
+    return err(TlsError.of(.handshake_failed));
+}
+
 /// Accepts and serves one plaintext TCP connection (ideal for deterministic integration tests).
 ///
 /// @fails Returns `io::Error` if `listener.accept()` fails.
@@ -1699,7 +2060,7 @@ pub fn App.serve_one(self: &Self, listener: &TcpListener) fails IoError {
     var stream = move accepted.0;
     let peer = accepted.1;
     discard stream.set_read_timeout(self.server_limits.read_timeout);
-    discard stream.set_write_timeout(self.server_limits.read_timeout);
+    discard stream.set_write_timeout(self.server_limits.write_timeout);
     discard stream.set_nodelay(true);
     let peer_txt = peer.to_string();
     self.serve_conn(&mut stream, peer_txt.view());
@@ -1718,9 +2079,9 @@ pub fn App.serve_one_tls(self: &Self, listener: &TcpListener, tls_ctx: &ServerCo
     };
     var raw_stream = move accepted.0;
     discard raw_stream.set_read_timeout(self.server_limits.read_timeout);
-    discard raw_stream.set_write_timeout(self.server_limits.read_timeout);
+    discard raw_stream.set_write_timeout(self.server_limits.write_timeout);
     discard raw_stream.set_nodelay(true);
-    var tls = try tls_ctx.accept(move raw_stream);
+    var tls = try accept_tls_with_deadline(tls_ctx, move raw_stream, self.server_limits);
     let peer_txt = match tls.get_ref().peer_addr() {
         ok(addr) => addr.to_string(),
         err(_) => String.from(""), // fallback: error translated to domain error type
@@ -1728,7 +2089,11 @@ pub fn App.serve_one_tls(self: &Self, listener: &TcpListener, tls_ctx: &ServerCo
     if (tls_negotiated_h2(tls.alpn_protocol())) {
         self.serve_h2_conn(&mut tls, peer_txt.view());
     } else {
-        self.serve_conn(&mut tls, peer_txt.view());
+        self.serve_tls_h1_conn_with_shutdown(
+            &mut tls,
+            peer_txt.view(),
+            &ShutdownToken.new()
+        );
     }
     discard tls.shutdown();
     return ok();
@@ -1797,7 +2162,8 @@ fn conn_worker_loop(shared: AtomicShared<ConnWorkerPoolShared>): i32 {
             } = move task;
             var tcp_s = move raw_s;
             if let tls_c = move tls_opt {
-                match tls_c.get().accept(move tcp_s) {
+                let limits = app_c.get().server_limits;
+                match accept_tls_with_deadline(tls_c.get(), move tcp_s, limits) {
                     ok(tls) => {
                         var tls_stream = move tls;
                         if (tls_negotiated_h2(tls_stream.alpn_protocol())) {
@@ -1811,7 +2177,7 @@ fn conn_worker_loop(shared: AtomicShared<ConnWorkerPoolShared>): i32 {
                                 &tok_c
                             );
                         } else {
-                            app_c.get().serve_conn_with_shutdown(
+                            app_c.get().serve_tls_h1_conn_with_shutdown(
                                 &mut tls_stream,
                                 peer_txt.view(),
                                 &tok_c
@@ -1949,6 +2315,7 @@ fn App.run_parsed<ref S: io::Read>(
         route_pattern: String.new(),
         route_tags: ArrayList<QueryParam>.new(),
         items: ArrayList<QueryParam>.new(),
+        extensions: ArrayList<ExtensionEntry>.new(),
         body_reader: &raw mut *reader,
         body_stream_data: s_data,
         body_stream_table: s_table,
@@ -1977,6 +2344,8 @@ struct H1Conn impl unsafe Transfer {
     // Parsed head waiting for its Content-Length body to be buffered.
     head: ParsedHead?;
     body_need: usize;
+    body_started: Instant?;
+    body_recv_bytes: usize;
     scan_from: usize;
     head_started: Instant?;
     last_io: Instant;
@@ -2015,9 +2384,15 @@ fn H1Conn.flush(self: &mut Self): bool {
 }
 
 // Blocking write of everything buffered plus an unbounded response (stream / file body).
-fn H1Conn.write_unbounded(self: &mut Self, resp: &mut Response, keep_alive: bool, is_head: bool, limits: ServerLimits): bool {
+fn H1Conn.write_unbounded(
+    self: &mut Self,
+    resp: &mut Response,
+    keep_alive: bool,
+    is_head: bool,
+    limits: ServerLimits
+): bool {
     discard self.stream.set_nonblocking(false);
-    discard self.stream.set_write_timeout(limits.read_timeout);
+    discard self.stream.set_write_timeout(limits.write_timeout);
     var good = true;
     if (self.out_pos < self.out.bytes.len()) {
         let all = self.out.bytes.as_slice();
@@ -2074,7 +2449,13 @@ fn H1Conn.finish(
 }
 
 // Body fully buffered: run the handler inline.
-fn H1Conn.dispatch(self: &mut Self, app: &App, shutdown: &ShutdownToken, limits: ServerLimits, head: ParsedHead) {
+fn H1Conn.dispatch(
+    self: &mut Self,
+    app: &App,
+    shutdown: &ShutdownToken,
+    limits: ServerLimits,
+    head: ParsedHead
+) {
     let is_head = head.request.method == Method.head;
     let ka = head.keep_alive;
     var nb = NoMoreBytes { unused: 0 };
@@ -2083,7 +2464,13 @@ fn H1Conn.dispatch(self: &mut Self, app: &App, shutdown: &ShutdownToken, limits:
 }
 
 // Chunked body: read it with blocking socket reads (the step may hand the shard off).
-fn H1Conn.dispatch_blocking(self: &mut Self, app: &App, shutdown: &ShutdownToken, limits: ServerLimits, head: ParsedHead) {
+fn H1Conn.dispatch_blocking(
+    self: &mut Self,
+    app: &App,
+    shutdown: &ShutdownToken,
+    limits: ServerLimits,
+    head: ParsedHead
+) {
     let is_head = head.request.method == Method.head;
     let ka = head.keep_alive;
     discard self.stream.set_nonblocking(false);
@@ -2095,7 +2482,12 @@ fn H1Conn.dispatch_blocking(self: &mut Self, app: &App, shutdown: &ShutdownToken
 }
 
 // Parses and serves every complete request in the buffer (pipelining: responses batch in `out`).
-fn H1Conn.run_ready(self: &mut Self, app: &App, shutdown: &ShutdownToken, limits: ServerLimits) {
+fn H1Conn.run_ready(
+    self: &mut Self,
+    app: &App,
+    shutdown: &ShutdownToken,
+    limits: ServerLimits
+) {
     while (!self.closing && self.out.bytes.len() - self.out_pos < SHARD_OUT_HIGH) {
         let waiting: ParsedHead? = memory::replace(&mut self.head, null);
         if let h = move waiting {
@@ -2103,14 +2495,15 @@ fn H1Conn.run_ready(self: &mut Self, app: &App, shutdown: &ShutdownToken, limits
                 self.head = move h;
                 return;
             }
+            self.body_started = null;
+            self.body_recv_bytes = 0;
             self.dispatch(app, shutdown, limits, move h);
             continue;
         }
         if (self.reader.buffered() == 0) {
             return;
         }
-        if let _s = self.head_started {
-        } else {
+        if let _s = self.head_started {} else {
             self.head_started = Instant.now();
         }
         if (!self.reader.head_ready(&mut self.scan_from)) {
@@ -2137,6 +2530,8 @@ fn H1Conn.run_ready(self: &mut Self, app: &App, shutdown: &ShutdownToken, limits
                                 need = cl as usize;
                             }
                             self.body_need = need;
+                            self.body_started = Instant.now();
+                            self.body_recv_bytes = self.reader.buffered();
                             self.last_io = Instant.now();
                             self.head = move h;
                             continue;
@@ -2161,7 +2556,12 @@ fn H1Conn.run_ready(self: &mut Self, app: &App, shutdown: &ShutdownToken, limits
 }
 
 // One readiness step: flush, read, serve. False = close the connection.
-fn H1Conn.step(self: &mut Self, app: &App, shutdown: &ShutdownToken, limits: ServerLimits): bool {
+fn H1Conn.step(
+    self: &mut Self,
+    app: &App,
+    shutdown: &ShutdownToken,
+    limits: ServerLimits
+): bool {
     if (!self.flush()) {
         return false;
     }
@@ -2179,6 +2579,9 @@ fn H1Conn.step(self: &mut Self, app: &App, shutdown: &ShutdownToken, limits: Ser
                     break;
                 }
                 self.last_io = Instant.now();
+                if let _h = &self.head {
+                    self.body_recv_bytes += n;
+                }
                 if (n < SHARD_READ_CHUNK) {
                     break;
                 }
@@ -2211,18 +2614,45 @@ fn H1Conn.step(self: &mut Self, app: &App, shutdown: &ShutdownToken, limits: Ser
 // Deadline check; false = close now.
 fn H1Conn.check_deadlines(self: &mut Self, limits: ServerLimits): bool {
     if (self.has_out()) {
-        return self.last_io.elapsed() < limits.read_timeout;
+        return self.last_io.elapsed() < limits.write_timeout;
     }
     if let started = self.head_started {
         if (started.elapsed() >= limits.header_timeout) {
-            var resp = error_response_for_http(&HttpError.with_detail(.timeout, "request head not complete within header_timeout"));
+            var resp = error_response_for_http(
+                &HttpError.with_detail(
+                    .timeout,
+                    "request head not complete within header_timeout"
+                )
+            );
             discard resp.write_to(&mut self.out, false, false);
             discard self.flush();
             return false;
         }
         return true;
     }
-    return self.last_io.elapsed() < limits.read_timeout;
+    if let _h = &self.head {
+        if (limits.body_min_rate > 0) {
+            if let bs = self.body_started {
+                let el = bs.elapsed();
+                if (el >= Duration.from_secs(5)) {
+                    let needed = (el.as_millis() * (limits.body_min_rate as u64)) / 1000;
+                    if ((self.body_recv_bytes as u64) < needed) {
+                        var resp = error_response_for_http(
+                            &HttpError.with_detail(
+                                .timeout,
+                                "request body rate below body_min_rate"
+                            )
+                        );
+                        discard resp.write_to(&mut self.out, false, false);
+                        discard self.flush();
+                        return false;
+                    }
+                }
+            }
+        }
+        return self.last_io.elapsed() < limits.read_timeout;
+    }
+    return self.last_io.elapsed() < limits.idle_timeout;
 }
 
 fn H1Conn.is_idle(self: &Self): bool {
@@ -2338,6 +2768,8 @@ fn ShardCore.add(self: &mut Self, nc: NewConn, limits: ServerLimits) {
         req_count: 0,
         head: null,
         body_need: 0,
+        body_started: null,
+        body_recv_bytes: 0,
         scan_from: 0,
         head_started: null,
         last_io: Instant.now(),
@@ -2520,7 +2952,9 @@ fn shard_wait_spare(s: &ShardShared): (own ShardCore)? {
             q.idle -= 1;
             return move core;
         }
-        if (s.finished.load_explicit(.acquire) || started.elapsed() >= Duration.from_millis(SHARD_SPARE_IDLE_MS)) {
+        if (s.finished.load_explicit(.acquire) || started.elapsed() >= Duration.from_millis(
+            SHARD_SPARE_IDLE_MS
+        )) {
             q.idle -= 1;
             return null;
         }
@@ -2540,8 +2974,7 @@ fn shard_runner(sh: AtomicShared<ShardShared>, first: (own ShardCore)?): i32 {
             }
         }
         next = shard_wait_spare(s);
-        if let _c = &next {
-        } else {
+        if let _c = &next {} else {
             return 0;
         }
     }
@@ -2549,7 +2982,10 @@ fn shard_runner(sh: AtomicShared<ShardShared>, first: (own ShardCore)?): i32 {
 }
 
 // Monitor: hands a core parked longer than SHARD_HANDOFF_US to a spare runner.
-fn shard_monitor(shards: ArrayList<AtomicShared<ShardShared>>, park_sh: AtomicShared<MonitorPark>): i32 {
+fn shard_monitor(
+    shards: ArrayList<AtomicShared<ShardShared>>,
+    park_sh: AtomicShared<MonitorPark>
+): i32 {
     let park = park_sh.get();
     while (true) {
         var all_done = true;
@@ -2586,9 +3022,11 @@ fn shard_monitor(shards: ArrayList<AtomicShared<ShardShared>>, park_sh: AtomicSh
                 }
                 if (need_spawn) {
                     let sc = shards[i - 1].clone();
-                    discard thread::start(fn [move sc](): i32 {
-                        return shard_runner(move sc, null);
-                    });
+                    discard thread::start(
+                        fn [move sc](): i32 {
+                            return shard_runner(move sc, null);
+                        }
+                    );
                 } else {
                     s.spare_ready.notify_one();
                 }
@@ -2641,11 +3079,13 @@ fn serve_h1_sharded(
     }
     var shards = ArrayList<AtomicShared<ShardShared>>.new();
     var cores = ArrayList<own ShardCore>.new();
-    let park = AtomicShared.new(MonitorPark {
-        sleeping: Atomic<bool>.new(false),
-        woken: Mutex.new(false),
-        cv: Condvar.new(),
-    });
+    let park = AtomicShared.new(
+        MonitorPark {
+            sleeping: Atomic<bool>.new(false),
+            woken: Mutex.new(false),
+            cv: Condvar.new(),
+        }
+    );
     var i: usize = 0;
     while (i < n) {
         i += 1;
@@ -2656,30 +3096,38 @@ fn serve_h1_sharded(
             },
         };
         let waker = poller.waker();
-        cores.push(new ShardCore {
-            poller: move poller,
-            conns: ArrayList<(own H1Conn)?>.new(),
-            regs: ArrayList<usize>.new(),
-            muted: ArrayList<bool>.new(),
-            free: ArrayList<usize>.new(),
-            live: 0,
-            events: ArrayList<poll::PollEvent>.new(),
-            last_sweep: Instant.now(),
-        });
-        shards.push(AtomicShared.new(ShardShared {
-            slot: Mutex.new(null),
-            park: park.clone(),
-            busy_since: Atomic<u64>.new(0),
-            epoch: Instant.now(),
-            inbox: Mutex.new(ArrayList<NewConn>.new()),
-            done: Mutex.new(ArrayList<DoneConn>.new()),
-            spares: Mutex.new(SpareQueue { cores: ArrayList<own ShardCore>.new(), idle: 0 }),
-            spare_ready: Condvar.new(),
-            waker: move waker,
-            app: (*app).clone(),
-            shutdown: (*shutdown).clone(),
-            finished: Atomic<bool>.new(false),
-        }));
+        cores.push(
+            new ShardCore {
+                poller: move poller,
+                conns: ArrayList<(own H1Conn)?>.new(),
+                regs: ArrayList<usize>.new(),
+                muted: ArrayList<bool>.new(),
+                free: ArrayList<usize>.new(),
+                live: 0,
+                events: ArrayList<poll::PollEvent>.new(),
+                last_sweep: Instant.now(),
+            }
+        );
+        shards.push(
+            AtomicShared.new(
+                ShardShared {
+                    slot: Mutex.new(null),
+                    park: park.clone(),
+                    busy_since: Atomic<u64>.new(0),
+                    epoch: Instant.now(),
+                    inbox: Mutex.new(ArrayList<NewConn>.new()),
+                    done: Mutex.new(ArrayList<DoneConn>.new()),
+                    spares: Mutex.new(
+                        SpareQueue { cores: ArrayList<own ShardCore>.new(), idle: 0 }
+                    ),
+                    spare_ready: Condvar.new(),
+                    waker: move waker,
+                    app: (*app).clone(),
+                    shutdown: (*shutdown).clone(),
+                    finished: Atomic<bool>.new(false),
+                }
+            )
+        );
     }
     discard limits_init;
     poll::request_fine_timer();
@@ -2689,9 +3137,13 @@ fn serve_h1_sharded(
         let sc = shards[i].clone();
         i += 1;
         if let core = cores.pop() {
-            runners.push(thread::start(fn [move sc, move core](): i32 {
-                return shard_runner(move sc, move core);
-            }));
+            runners.push(
+                thread::start(
+                    fn [move sc, move core](): i32 {
+                        return shard_runner(move sc, move core);
+                    }
+                )
+            );
         }
     }
     var mon_list = ArrayList<AtomicShared<ShardShared>>.new();
@@ -2701,9 +3153,11 @@ fn serve_h1_sharded(
         i += 1;
     }
     let mon_park = park.clone();
-    let monitor = thread::start(fn [move mon_list, move mon_park](): i32 {
-        return shard_monitor(move mon_list, move mon_park);
-    });
+    let monitor = thread::start(
+        fn [move mon_list, move mon_park](): i32 {
+            return shard_monitor(move mon_list, move mon_park);
+        }
+    );
 
     discard (*listener).set_nonblocking(true);
     var rr: usize = 0;
@@ -2725,7 +3179,13 @@ fn serve_h1_sharded(
                         } else {
                             let q = g.get_mut();
                             wake = q.is_empty();
-                            q.push(NewConn { stream: move conn_stream, peer: peer.to_string(), slot: move slot });
+                            q.push(
+                                NewConn {
+                                    stream: move conn_stream,
+                                    peer: peer.to_string(),
+                                    slot: move slot
+                                }
+                            );
                         }
                     }
                     if (wake) {
@@ -2734,15 +3194,21 @@ fn serve_h1_sharded(
                     if let st = move late {
                         var ls = move st;
                         discard ls.set_nonblocking(false);
-                        discard ls.set_write_timeout(limits.read_timeout);
-                        var gone = Response.problem(503, "Service Unavailable", "Server is shutting down");
+                        discard ls.set_write_timeout(limits.write_timeout);
+                        var gone = Response.problem(
+                            503,
+                            "Service Unavailable",
+                            "Server is shutting down"
+                        );
                         discard gone.write_to(&mut ls, false, false);
                     }
                 } else {
                     discard conn_stream.set_nonblocking(false);
-                    discard conn_stream.set_write_timeout(limits.read_timeout);
-                    var busy = Response.problem(503, "Service Unavailable", "Server connection limit reached");
-                    discard busy.write_to(&mut conn_stream, false, false);
+                    discard conn_stream.set_write_timeout(limits.write_timeout);
+                    discard io::write_all(
+                        &mut conn_stream,
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".bytes()
+                    );
                 }
             },
             err(e) => {
@@ -2776,18 +3242,66 @@ fn serve_h1_sharded(
     return drained;
 }
 
+struct ReloadableTlsState {
+    current: Mutex<AtomicShared<ServerContext>>;
+}
+
+/// Live-reloadable TLS server context holder shared across acceptors and worker threads.
+pub struct ReloadableTls impl unsafe Share, unsafe Transfer {
+    inner: AtomicShared<ReloadableTlsState>;
+}
+
+/// Creates a `ReloadableTls` holder initialized with `ctx`.
+pub fn ReloadableTls.new(ctx: ServerContext): Self {
+    return ReloadableTls {
+        inner: AtomicShared.new(
+            ReloadableTlsState {
+                current: Mutex<AtomicShared<ServerContext>>.new(AtomicShared.new(move ctx)),
+            }
+        ),
+    };
+}
+
+/// Clones a handle referring to the same underlying `ReloadableTls` state.
+pub fn ReloadableTls.clone(self: &Self): Self {
+    return ReloadableTls { inner: self.inner.clone() };
+}
+
+/// Atomically swaps the active TLS `ServerContext` for new connections; in-flight connections
+/// keep running with the context from their handshake.
+pub fn ReloadableTls.reload(self: &Self, new_ctx: ServerContext) {
+    let next = AtomicShared.new(move new_ctx);
+    var guard = self.inner.get().current.lock();
+    *guard.get_mut() = move next;
+}
+
+/// Returns a reference-counted handle to the active `ServerContext`.
+pub fn ReloadableTls.current(self: &Self): AtomicShared<ServerContext> {
+    let guard = self.inner.get().current.lock();
+    return (*guard.get()).clone();
+}
+
+enum TlsSource {
+    none,
+    fixed { pub ctx: AtomicShared<ServerContext> },
+    reloadable { pub holder: ReloadableTls },
+}
+
 fn serve_accept_loop(
     app: &AtomicShared<App>,
     listener: &TcpListener,
-    tls_ctx: AtomicShared<ServerContext>?,
+    tls_src: TlsSource,
     shutdown: &ShutdownToken,
     drain_timeout: Duration
-): bool {
-    let tls_opt = move tls_ctx;
-    if let _tc = &tls_opt {
-    } else {
+): bool fails ConfigError {
+    try (*app).get().validate_routes();
+    let is_plain = match &tls_src {
+        .none => true,
+        _ => false,
+    };
+    if (is_plain) {
         if let drained = serve_h1_sharded(app, listener, shutdown, drain_timeout) {
-            return drained;
+            return ok(drained);
         }
     }
     let limits_init = (*app).get().server_limits;
@@ -2807,11 +3321,6 @@ fn serve_accept_loop(
         }
     );
     var handles = ArrayList<thread::JoinHandle<i32>>.new();
-    var is_plain = true;
-    if let tc = &tls_opt {
-        discard tc;
-        is_plain = false;
-    }
 
     discard (*listener).set_nonblocking(true);
     while (!(*shutdown).is_shutdown()) {
@@ -2821,13 +3330,14 @@ fn serve_accept_loop(
                 let limits = (*app).get().server_limits;
                 discard conn_stream.set_nonblocking(false);
                 discard conn_stream.set_read_timeout(limits.read_timeout);
-                discard conn_stream.set_write_timeout(limits.read_timeout);
+                discard conn_stream.set_write_timeout(limits.write_timeout);
                 discard conn_stream.set_nodelay(true);
                 if let slot = (*shutdown).try_acquire_slot(limits.max_connections) {
-                    var req_tls: AtomicShared<ServerContext>? = null;
-                    if let tc = &tls_opt {
-                        req_tls = (*tc).clone();
-                    }
+                    var req_tls: AtomicShared<ServerContext>? = match &tls_src {
+                        .none => null,
+                        .fixed { ctx } => (*ctx).clone(),
+                        .reloadable { holder } => (*holder).current(),
+                    };
                     enqueue_conn_task(
                         &pool_shared,
                         &mut handles,
@@ -2841,12 +3351,10 @@ fn serve_accept_loop(
                         }
                     );
                 } else if (is_plain) {
-                    var busy = Response.problem(
-                        503,
-                        "Service Unavailable",
-                        "Server connection limit reached"
+                    discard io::write_all(
+                        &mut conn_stream,
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".bytes()
                     );
-                    discard busy.write_to(&mut conn_stream, false, false);
                 }
             },
             err(e) => {
@@ -2878,19 +3386,47 @@ fn serve_accept_loop(
             }
         }
     }
-    return drained;
+    return ok(drained);
+}
+
+/// Validates routes fail-fast and runs a bounded concurrent plaintext HTTP/1.1 accept loop until
+/// `shutdown.shutdown()` is signaled, draining up to `drain_timeout`.
+///
+/// @fails Returns `ConfigError` if `app.validate_routes()` fails.
+pub fn App.try_serve_with_drain(
+    app: &AtomicShared<App>,
+    listener: &TcpListener,
+    shutdown: &ShutdownToken,
+    drain_timeout: Duration
+): bool fails ConfigError {
+    return serve_accept_loop(app, listener, .none, shutdown, drain_timeout);
+}
+
+/// Validates routes fail-fast and runs a bounded concurrent plaintext HTTP/1.1 server loop until
+/// `shutdown.shutdown()`, draining up to 10 seconds.
+///
+/// @fails Returns `ConfigError` if `app.validate_routes()` fails.
+pub fn App.try_serve(
+    app: &AtomicShared<App>,
+    listener: &TcpListener,
+    shutdown: &ShutdownToken
+): bool fails ConfigError {
+    return App.try_serve_with_drain(app, listener, shutdown, Duration.from_secs(10));
 }
 
 /// Runs a bounded concurrent plaintext HTTP/1.1 accept loop until `shutdown.shutdown()` is signaled,
 /// then waits up to `drain_timeout` for active worker connections to finish. Returns `true` if all
-/// active connections drained before `drain_timeout`.
+/// active connections drained before `drain_timeout` (or `false` if route validation failed).
 pub fn App.serve_with_drain(
     app: &AtomicShared<App>,
     listener: &TcpListener,
     shutdown: &ShutdownToken,
     drain_timeout: Duration
 ): bool {
-    return serve_accept_loop(app, listener, null, shutdown, drain_timeout);
+    return match serve_accept_loop(app, listener, .none, shutdown, drain_timeout) {
+        ok(drained) => drained,
+        err(_) => false, // non-fatal: caller checks return bool; use try_serve_with_drain for ConfigError
+    };
 }
 
 /// Runs a bounded concurrent plaintext HTTP/1.1 server loop until `shutdown.shutdown()`,
@@ -2903,9 +3439,48 @@ pub fn App.serve(
     discard App.serve_with_drain(app, listener, shutdown, Duration.from_secs(10));
 }
 
+/// Validates routes fail-fast and runs a bounded concurrent HTTPS accept loop until
+/// `shutdown.shutdown()` is signaled, draining up to `drain_timeout`.
+///
+/// @fails Returns `ConfigError` if `app.validate_routes()` fails.
+pub fn App.try_serve_tls_with_drain(
+    app: &AtomicShared<App>,
+    listener: &TcpListener,
+    tls_ctx: &AtomicShared<ServerContext>,
+    shutdown: &ShutdownToken,
+    drain_timeout: Duration
+): bool fails ConfigError {
+    return serve_accept_loop(
+        app,
+        listener,
+        TlsSource.fixed { ctx: (*tls_ctx).clone() },
+        shutdown,
+        drain_timeout
+    );
+}
+
+/// Validates routes fail-fast and runs a bounded concurrent HTTPS server loop until
+/// `shutdown.shutdown()`, draining up to 10 seconds.
+///
+/// @fails Returns `ConfigError` if `app.validate_routes()` fails.
+pub fn App.try_serve_tls(
+    app: &AtomicShared<App>,
+    listener: &TcpListener,
+    tls_ctx: &AtomicShared<ServerContext>,
+    shutdown: &ShutdownToken
+): bool fails ConfigError {
+    return App.try_serve_tls_with_drain(
+        app,
+        listener,
+        tls_ctx,
+        shutdown,
+        Duration.from_secs(10)
+    );
+}
+
 /// Runs a bounded concurrent HTTPS accept loop until `shutdown.shutdown()` is signaled,
 /// then waits up to `drain_timeout` for active worker connections to finish. Returns `true` if all
-/// active connections drained before `drain_timeout`.
+/// active connections drained before `drain_timeout` (or `false` if route validation failed).
 pub fn App.serve_tls_with_drain(
     app: &AtomicShared<App>,
     listener: &TcpListener,
@@ -2913,7 +3488,10 @@ pub fn App.serve_tls_with_drain(
     shutdown: &ShutdownToken,
     drain_timeout: Duration
 ): bool {
-    return serve_accept_loop(app, listener, (*tls_ctx).clone(), shutdown, drain_timeout);
+    return match App.try_serve_tls_with_drain(app, listener, tls_ctx, shutdown, drain_timeout) {
+        ok(drained) => drained,
+        err(_) => false, // non-fatal: caller checks return bool; use try_serve_tls_with_drain for ConfigError
+    };
 }
 
 /// Runs a bounded concurrent HTTPS server loop until `shutdown.shutdown()`,
@@ -2931,6 +3509,47 @@ pub fn App.serve_tls(
         shutdown,
         Duration.from_secs(10)
     );
+}
+
+/// Validates routes fail-fast and runs a bounded concurrent HTTPS accept loop reading the latest
+/// `ServerContext` from `tls_holder` on each accepted connection.
+///
+/// @fails Returns `ConfigError` if `app.validate_routes()` fails.
+pub fn App.try_serve_tls_reloadable(
+    app: &AtomicShared<App>,
+    listener: &TcpListener,
+    tls_holder: &ReloadableTls,
+    shutdown: &ShutdownToken,
+    drain_timeout: Duration
+): bool fails ConfigError {
+    return serve_accept_loop(
+        app,
+        listener,
+        TlsSource.reloadable { holder: (*tls_holder).clone() },
+        shutdown,
+        drain_timeout
+    );
+}
+
+/// Runs a bounded concurrent HTTPS accept loop reading the latest `ServerContext` from `tls_holder`
+/// on each accepted connection, draining up to `drain_timeout`.
+pub fn App.serve_tls_reloadable(
+    app: &AtomicShared<App>,
+    listener: &TcpListener,
+    tls_holder: &ReloadableTls,
+    shutdown: &ShutdownToken,
+    drain_timeout: Duration
+): bool {
+    return match App.try_serve_tls_reloadable(
+        app,
+        listener,
+        tls_holder,
+        shutdown,
+        drain_timeout
+    ) {
+        ok(drained) => drained,
+        err(_) => false, // non-fatal: caller checks return bool; use try_serve_tls_reloadable for ConfigError
+    };
 }
 
 /// Runs a sequential accept loop over plaintext TCP `listener`.

@@ -90,48 +90,72 @@ fn send(s: &mut tcp::TcpStream, text: StringView): bool {
 fn main(): i32 {
     var limits = http::ServerLimits.default();
     limits.read_timeout = Duration.from_secs(1);
+    limits.idle_timeout = Duration.from_secs(1);
     // Two shards (ServerLimits.workers), so conns 0 and 2 share one.
     limits.workers = 2;
     var app = http::App.new().with_limits(limits);
-    app.get("/fast", fn (ctx: &mut http::RequestContext): http::Response {
-        discard move ctx;
-        return http::Response.text(200, "fast");
-    });
-    app.get("/slow", fn (ctx: &mut http::RequestContext): http::Response {
-        discard move ctx;
-        thread::sleep(Duration.from_millis(600));
-        return http::Response.text(200, "slow");
-    });
-    app.get("/big", fn (ctx: &mut http::RequestContext): http::Response {
-        discard move ctx;
-        var big = String.new();
-        for (i in 0..16384) {
-            discard i;
-            big.push_str("z");
+    app.get(
+        "/fast",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            discard move ctx;
+            return http::Response.text(200, "fast");
         }
-        return http::Response.text(200, big.view());
-    });
-    app.post("/echo", fn (ctx: &mut http::RequestContext): http::Response {
-        return match ctx.read_body() {
-            ok(b) => http::Response.text(200, String.from_utf8_lossy(b).view()),
-            err(_) => http::Response.text(500, "read failed"),
-        };
-    });
+    );
+    app.get(
+        "/slow",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            discard move ctx;
+            thread::sleep(Duration.from_millis(600));
+            return http::Response.text(200, "slow");
+        }
+    );
+    app.get(
+        "/big",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            discard move ctx;
+            var big = String.new();
+            for (i in 0..16384) {
+                discard i;
+                big.push_str("z");
+            }
+            return http::Response.text(200, big.view());
+        }
+    );
+    app.post(
+        "/echo",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            return match ctx.read_body() {
+                ok(b) => http::Response.text(200, String.from_utf8_lossy(b).view()),
+                err(_) => http::Response.text(500, "read failed"),
+            };
+        }
+    );
     let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
         ok(l) => move l,
-        err(_) => { return 100; },
+        err(_) => {
+            return 100;
+        },
     };
     let port = match listener.local_addr() {
         ok(a) => a.port,
-        err(_) => { return 101; },
+        err(_) => {
+            return 101;
+        },
     };
     let shared_app = sync::AtomicShared.new(move app);
     let shutdown = http::ShutdownToken.new();
     let sa = shared_app.clone();
     let stok = shutdown.clone();
-    let h_srv = thread::start(fn [move sa, move listener, move stok](): bool {
-        return http::App.serve_with_drain(&sa, &listener, &stok, Duration.from_secs(3));
-    });
+    let h_srv = thread::start(
+        fn [move sa, move listener, move stok](): bool {
+            return http::App.serve_with_drain(
+                &sa,
+                &listener,
+                &stok,
+                Duration.from_secs(3)
+            );
+        }
+    );
     var bad: i32 = 0;
 
     // Case 1: conns 0 and n land on the same shard (round-robin accept); /slow on 0 must not
@@ -192,7 +216,10 @@ fn main(): i32 {
         return 103;
     }
     let c3_i = conns.len() - 1;
-    discard send(&mut conns[c3_i], "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 20000\r\n\r\n");
+    discard send(
+        &mut conns[c3_i],
+        "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 20000\r\n\r\n"
+    );
     discard send(&mut conns[c3_i], body.view()[0..7000]);
     thread::sleep(Duration.from_millis(50));
     discard send(&mut conns[c3_i], body.view()[7000..20000]);
@@ -208,7 +235,10 @@ fn main(): i32 {
         return 104;
     }
     let c4_i = conns.len() - 1;
-    discard send(&mut conns[c4_i], "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n");
+    discard send(
+        &mut conns[c4_i],
+        "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n"
+    );
     thread::sleep(Duration.from_millis(50));
     discard send(&mut conns[c4_i], "6\r\n world\r\n0\r\n\r\n");
     let r4 = read_until(&mut conns[c4_i], "hello world", 1, 3000);

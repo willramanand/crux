@@ -56287,27 +56287,25 @@ fn main(): i32 {
             "}\n"
             "\n"
             "fn main(): i32 {\n"
-            "    let limits = http::ServerLimits {\n"
-            "        max_header_bytes: 8192,\n"
-            "        max_header_count: 64,\n"
-            "        max_body_bytes: 256,\n"
-            "        read_timeout: Duration.from_secs(5),\n"
-            "        header_timeout: Duration.from_secs(5),\n"
-            "        max_requests_per_conn: 10,\n"
-            "        max_connections: 64,\n"
-            "        workers: 0,\n"
-            "    };\n"
+            "    var limits = http::ServerLimits.default();\n"
+            "    limits.max_header_bytes = 8192;\n"
+            "    limits.max_header_count = 64;\n"
+            "    limits.max_body_bytes = 256;\n"
+            "    limits.read_timeout = Duration.from_secs(5);\n"
+            "    limits.header_timeout = Duration.from_secs(5);\n"
+            "    limits.max_requests_per_conn = 10;\n"
+            "    limits.max_connections = 64;\n"
             "    var app = http::App.new().with_limits(limits);\n"
             "    let audits = sync::AtomicShared.new(sync::Mutex.new(ArrayList<AuditEntry>.new()));\n"
             "    let aud_hook = audits.clone();\n"
-            "    app.use_middleware(fn (ctx: &mut http::RequestContext): http::Response? {\n"
+            "    app.use_middleware(fn (ctx: &mut http::RequestContext, next: &mut http::Next): http::Response {\n"
             "        var r_val = String.new();\n"
             "        if let roles_h = ctx.req.header(\"X-Roles\") { r_val = String.from(roles_h); }\n"
             "        var p_val = String.new();\n"
             "        if let perms_h = ctx.req.header(\"X-Perms\") { p_val = String.from(perms_h); }\n"
             "        if (!r_val.is_empty()) { ctx.set_item(\"roles\", r_val.view()); }\n"
             "        if (!p_val.is_empty()) { ctx.set_item(\"perms\", p_val.view()); }\n"
-            "        return null;\n"
+            "        return next.run(ctx);\n"
             "    });\n"
             "    app.add_after_hook(fn [move aud_hook] (\n"
             "        ctx: &http::RequestContext,\n"
@@ -59590,17 +59588,8 @@ fn main(): i32 {
             "        err(_) => { return 10; },\n"
             "    }\n"
             "\n"
-            "    let base_limits = http::ServerLimits.default();\n"
-            "    let custom_limits = http::ServerLimits {\n"
-            "        max_header_bytes: base_limits.max_header_bytes,\n"
-            "        max_header_count: base_limits.max_header_count,\n"
-            "        max_body_bytes: 1024,\n"
-            "        read_timeout: base_limits.read_timeout,\n"
-            "        header_timeout: base_limits.header_timeout,\n"
-            "        max_requests_per_conn: base_limits.max_requests_per_conn,\n"
-            "        max_connections: base_limits.max_connections,\n"
-            "        workers: base_limits.workers,\n"
-            "    };\n"
+            "    var custom_limits = http::ServerLimits.default();\n"
+            "    custom_limits.max_body_bytes = 1024;\n"
             "    var app = http::App.new().with_limits(custom_limits);\n"
             "    let ctrl_arc = sync::AtomicShared.new(H3ItemCtrl { tag_prefix: String.from(\"h3\") });\n"
             "    match ctrl::register(&mut app, &ctrl_arc) {\n"
@@ -59881,6 +59870,18 @@ fn main(): i32 {
     def test_http3_truncated_frame_rejected(self):
         """h3: a request stream ending inside a frame is H3_FRAME_ERROR, never dispatched (RFC 9114 7.1)."""
         self.run_std_os_http_program("h3_truncated.cx")
+
+    def test_std_http_cookies(self):
+        """Cookie parsing, SetCookie builder, injection rejection, and multiple Set-Cookie headers over h1 & h2."""
+        self.run_std_os_http_program("cookies.cx")
+
+    def test_std_http_middleware_and_extensions(self):
+        """Onion middleware wrapping handler, typed RequestContext extensions (set/get/remove/drop), HSTS/CSP/CORS headers."""
+        self.run_std_os_http_program("middleware_ext.cx")
+
+    def test_std_http_direct_https_hardening(self):
+        """Date header on h1 & h2, fail-fast try_serve*, non-blocking h2 streams, ReloadableTls, and 503 saturation."""
+        self.run_std_os_http_program("https_hardening.cx")
 
     def test_string_hash_eq_borrowed_map_and_struct_destructure(self):
         source_text = """\

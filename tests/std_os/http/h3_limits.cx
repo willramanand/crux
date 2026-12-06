@@ -45,10 +45,21 @@ fn push_fill(dst: &mut ArrayList<u8>, n: usize) {
 
 fn headers_frame(method: StringView, path: StringView): ArrayList<u8> {
     var rh = ArrayList<qpack::QpackHeader>.new();
-    rh.push(qpack::QpackHeader { name: String.from(":method"), value: String.from(method) });
-    rh.push(qpack::QpackHeader { name: String.from(":scheme"), value: String.from("https") });
-    rh.push(qpack::QpackHeader { name: String.from(":authority"), value: String.from("localhost") });
-    rh.push(qpack::QpackHeader { name: String.from(":path"), value: String.from(path) });
+    rh.push(
+        qpack::QpackHeader { name: String.from(":method"), value: String.from(method) }
+    );
+    rh.push(
+        qpack::QpackHeader { name: String.from(":scheme"), value: String.from("https") }
+    );
+    rh.push(
+        qpack::QpackHeader {
+            name: String.from(":authority"),
+            value: String.from("localhost")
+        }
+    );
+    rh.push(
+        qpack::QpackHeader { name: String.from(":path"), value: String.from(path) }
+    );
     var fs = ArrayList<u8>.new();
     qpack::encode_field_section(&mut fs, rh.as_slice());
     var wire = ArrayList<u8>.new();
@@ -65,15 +76,24 @@ fn data_frame(dst: &mut ArrayList<u8>, payload: StringView) {
 }
 
 // Sends `wire` on a fresh raw request stream and waits for the response status (0 = none in time).
-fn raw_status(client: &mut h3::H3Client, wire: Slice<u8>, fin: bool, body: &mut String): u16 {
+fn raw_status(
+    client: &mut h3::H3Client,
+    wire: Slice<u8>,
+    fin: bool,
+    body: &mut String
+): u16 {
     let cid = (*client).conn_id();
     let sid = match (*client).endpoint().engine().open_bidi_stream(cid) {
         ok(s) => s,
-        err(_) => { return 1; },
+        err(_) => {
+            return 1;
+        },
     };
     match (*client).endpoint().engine().write(cid, sid, wire, fin) {
         ok(_) => {},
-        err(_) => { return 2; },
+        err(_) => {
+            return 2;
+        },
     }
     (*client).track_stream(sid);
     match (*client).await_response(sid, Duration.from_secs(4)) {
@@ -93,15 +113,25 @@ fn raw_status(client: &mut h3::H3Client, wire: Slice<u8>, fin: bool, body: &mut 
 fn control_stream_close_code(port: u16, pin: u8[32], declared: u64): u64 {
     let cfg = match h3::client_config(quic::Trust.pinned_one(pin)) {
         ok(c) => move c,
-        err(_) => { return 1; },
+        err(_) => {
+            return 1;
+        },
     };
     var ep = match quic::Endpoint.client(addr::SocketAddr.v4(0, 0, 0, 0, 0), move cfg) {
         ok(e) => move e,
-        err(_) => { return 2; },
+        err(_) => {
+            return 2;
+        },
     };
-    let conn = match ep.engine().connect(Instant.now(), addr::SocketAddr.v4(127, 0, 0, 1, port), "localhost") {
+    let conn = match ep.engine().connect(
+        Instant.now(),
+        addr::SocketAddr.v4(127, 0, 0, 1, port),
+        "localhost"
+    ) {
         ok(c) => c,
-        err(_) => { return 3; },
+        err(_) => {
+            return 3;
+        },
     };
     var ready = false;
     let started = Instant.now();
@@ -110,7 +140,9 @@ fn control_stream_close_code(port: u16, pin: u8[32], declared: u64): u64 {
         while (true) {
             if let ev = ep.engine().poll_event() {
                 match ev {
-                    .connected { conn: _ } => { ready = true; },
+                    .connected { conn: _ } => {
+                        ready = true;
+                    },
                     _ => {},
                 }
             } else {
@@ -123,7 +155,9 @@ fn control_stream_close_code(port: u16, pin: u8[32], declared: u64): u64 {
     }
     let cs = match ep.engine().open_uni_stream(conn) {
         ok(s) => s,
-        err(_) => { return 5; },
+        err(_) => {
+            return 5;
+        },
     };
     var wire = ArrayList<u8>.new();
     push_varint(&mut wire, 0x00); // control stream type
@@ -132,7 +166,9 @@ fn control_stream_close_code(port: u16, pin: u8[32], declared: u64): u64 {
     push_fill(&mut wire, 64);
     match ep.engine().write(conn, cs, wire.as_slice(), false) {
         ok(_) => {},
-        err(_) => { return 6; },
+        err(_) => {
+            return 6;
+        },
     }
     let sent_at = Instant.now();
     while (sent_at.elapsed() < Duration.from_secs(3)) {
@@ -159,62 +195,84 @@ fn control_stream_close_code(port: u16, pin: u8[32], declared: u64): u64 {
 }
 
 fn main(): i32 {
-    let base = http::ServerLimits.default();
-    let limits = http::ServerLimits {
-        max_header_bytes: 4096,
-        max_header_count: base.max_header_count,
-        max_body_bytes: 1024,
-        read_timeout: base.read_timeout,
-        header_timeout: base.header_timeout,
-        workers: base.workers,
-        max_requests_per_conn: base.max_requests_per_conn,
-        max_connections: base.max_connections,
-    };
+    var limits = http::ServerLimits.default();
+    limits.max_header_bytes = 4096;
+    limits.max_body_bytes = 1024;
     var app = http::App.new().with_limits(limits);
-    app.get("/ok", fn (ctx: &mut http::RequestContext): http::Response {
-        discard move ctx;
-        return http::Response.text(200, "ok");
-    });
-    app.post("/echo", fn (ctx: &mut http::RequestContext): http::Response {
-        return match ctx.read_body() {
-            ok(b) => http::Response.text(200, String.from_utf8_lossy(b).view()),
-            err(_) => http::Response.text(500, "read failed"),
-        };
-    });
+    app.get(
+        "/ok",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            discard move ctx;
+            return http::Response.text(200, "ok");
+        }
+    );
+    app.post(
+        "/echo",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            return match ctx.read_body() {
+                ok(b) => http::Response.text(200, String.from_utf8_lossy(b).view()),
+                err(_) => http::Response.text(500, "read failed"),
+            };
+        }
+    );
 
     let hosts: StringView[1] = ["localhost"];
     let ident = match quic::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
         ok(i) => move i,
-        err(_) => { return 10; },
+        err(_) => {
+            return 10;
+        },
     };
     let pin = ident.cert_hash();
     let scfg = match h3::server_config(move ident) {
         ok(c) => move c,
-        err(_) => { return 11; },
+        err(_) => {
+            return 11;
+        },
     };
-    var ep = match quic::Endpoint.server(addr::SocketAddr.v4(127, 0, 0, 1, 0), move scfg) {
+    var ep = match quic::Endpoint.server(
+        addr::SocketAddr.v4(127, 0, 0, 1, 0),
+        move scfg
+    ) {
         ok(e) => move e,
-        err(_) => { return 12; },
+        err(_) => {
+            return 12;
+        },
     };
     let port = match ep.local_addr() {
         ok(a) => a.port,
-        err(_) => { return 13; },
+        err(_) => {
+            return 13;
+        },
     };
     let shared_app = sync::AtomicShared.new(move app);
     let shutdown = http::ShutdownToken.new();
     let sa = shared_app.clone();
     let stok = shutdown.clone();
-    let h_srv = thread::start(fn [move sa, move ep, move stok](): bool {
-        var srv_ep = move ep;
-        return match h3::serve_endpoint_with_drain(&sa, &mut srv_ep, &stok, Duration.from_secs(3)) {
-            ok(d) => d,
-            err(_) => false,
-        };
-    });
+    let h_srv = thread::start(
+        fn [move sa, move ep, move stok](): bool {
+            var srv_ep = move ep;
+            return match h3::serve_endpoint_with_drain(
+                &sa,
+                &mut srv_ep,
+                &stok,
+                Duration.from_secs(3)
+            ) {
+                ok(d) => d,
+                err(_) => false,
+            };
+        }
+    );
 
-    var client = match h3::H3Client.connect(addr::SocketAddr.v4(127, 0, 0, 1, port), "localhost", quic::Trust.pinned_one(pin)) {
+    var client = match h3::H3Client.connect(
+        addr::SocketAddr.v4(127, 0, 0, 1, port),
+        "localhost",
+        quic::Trust.pinned_one(pin)
+    ) {
         ok(c) => move c,
-        err(_) => { return 14; },
+        err(_) => {
+            return 14;
+        },
     };
     var body = String.new();
     // Bit k set = case k + 1 failed; every case runs, so one run shows each regression.
@@ -259,7 +317,10 @@ fn main(): i32 {
     push_varint(&mut w4, 300000);
     push_fill(&mut w4, 300000);
     w4.extend_from_slice(headers_frame("GET", "/ok").as_slice());
-    if (raw_status(&mut client, w4.as_slice(), true, &mut body) != 200 || !sv_eq(body.view(), "ok")) {
+    if (raw_status(&mut client, w4.as_slice(), true, &mut body) != 200 || !sv_eq(
+        body.view(),
+        "ok"
+    )) {
         bad = bad | 8;
     }
 
@@ -270,7 +331,10 @@ fn main(): i32 {
     push_varint(&mut w5, 5);
     push_fill(&mut w5, 5);
     data_frame(&mut w5, "def");
-    if (raw_status(&mut client, w5.as_slice(), true, &mut body) != 200 || !sv_eq(body.view(), "abcdef")) {
+    if (raw_status(&mut client, w5.as_slice(), true, &mut body) != 200 || !sv_eq(
+        body.view(),
+        "abcdef"
+    )) {
         bad = bad | 16;
     }
 
@@ -284,11 +348,15 @@ fn main(): i32 {
     // 7. The connection used above still serves ordinary requests.
     let r_ok = match http::Request.new(.get, "/ok") {
         ok(r) => move r,
-        err(_) => { return 27; },
+        err(_) => {
+            return 27;
+        },
     };
     let resp = match client.send(&r_ok, Duration.from_secs(4)) {
         ok(r) => move r,
-        err(_) => { return 27; },
+        err(_) => {
+            return 27;
+        },
     };
     if (resp.status.code != 200) {
         bad = bad | 64;

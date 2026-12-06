@@ -1,0 +1,313 @@
+// P0.6 Composable onion middleware, typed RequestContext extensions, SecurityHeadersConfig,
+// and CorsConfig. Exit = bitmask.
+module test_middleware_ext;
+
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::http;
+import std::http::middleware;
+import std::string::String;
+import std::string::StringView;
+import std::sync;
+
+struct Principal {
+    pub id: i64;
+    pub role: String;
+}
+
+struct TraceLog {
+    pub steps: ArrayList<String>;
+}
+
+struct DropProbe {
+    pub counter: sync::AtomicShared<Atomic<i32>>;
+}
+
+drop fn DropProbe(self: &mut DropProbe) {
+    discard self.counter.get().fetch_add_wrapping_explicit(1, .acq_rel);
+}
+
+struct Marker {}
+
+fn eq_sv(a: StringView, b: StringView): bool {
+    return a.byte_len() == b.byte_len() && a.starts_with(b);
+}
+
+fn check_extensions_and_drop(): bool {
+    let drops = sync::AtomicShared.new(Atomic<i32>.new(0));
+    {
+        var req = match http::Request.new(.get, "/test") {
+            ok(r) => move r,
+            err(_) => {
+                return false;
+            },
+        };
+        var ctx = http::RequestContext.from_request(move req, 1024);
+        ctx.set<Principal>(Principal { id: 7, role: String.from("viewer") });
+        ctx.set<DropProbe>(DropProbe { counter: drops.clone() });
+        if (drops.get().load_explicit(.acquire) != 0) {
+            return false;
+        }
+        // Overwriting an existing typed extension must drop the previous value immediately.
+        ctx.set<DropProbe>(DropProbe { counter: drops.clone() });
+        if (drops.get().load_explicit(.acquire) != 1) {
+            return false;
+        }
+
+        // ZST typed extension set / get / get_mut / remove + drop on cleanup.
+        ctx.set<Marker>(Marker {});
+        if (ctx.get<Marker>() == null) {
+            return false;
+        }
+        if (ctx.get_mut<Marker>() == null) {
+            return false;
+        }
+        if (ctx.remove<Marker>() == null) {
+            return false;
+        }
+        if (ctx.get<Marker>() != null) {
+            return false;
+        }
+        ctx.set<Marker>(Marker {});
+
+        if let p = ctx.get<Principal>() {
+            if (p.id != 7 || !eq_sv(p.role.view(), "viewer")) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+
+        if let pm = ctx.get_mut<Principal>() {
+            pm.id = 42;
+            pm.role = String.from("admin");
+        } else {
+            return false;
+        }
+
+        if let removed = ctx.remove<Principal>() {
+            if (removed.id != 42 || !eq_sv(removed.role.view(), "admin")) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+
+        if (ctx.get<Principal>() != null) {
+            return false;
+        }
+        if (ctx.remove<Principal>() != null) {
+            return false;
+        }
+        if (drops.get().load_explicit(.acquire) != 1) {
+            return false;
+        }
+    }
+    // Second DropProbe remained in ctx.extensions and must have been dropped when ctx dropped.
+    return drops.get().load_explicit(.acquire) == 2;
+}
+
+fn check_onion_middleware_and_security_cors(): bool {
+    var app = http::App.new();
+    let after_calls = sync::AtomicShared.new(Atomic<i32>.new(0));
+    let ac_hook = after_calls.clone();
+    app.add_after_hook(
+        fn [move ac_hook](
+            ctx: &http::RequestContext,
+            out: &http::PipelineOutcome,
+            resp: &http::Response
+        ) {
+            discard ctx;
+            discard out;
+            discard resp;
+            discard ac_hook.get().fetch_add_wrapping_explicit(1, .acq_rel);
+        }
+    );
+
+    let sec_cfg = middleware::SecurityHeadersConfig.default();
+    var cors_cfg = middleware::CorsConfig.default();
+    cors_cfg.allowed_origins.push(String.from("https://app.example"));
+    cors_cfg.allow_credentials = true;
+
+    // Global MW 1: security headers + CORS + outer onion wrapping.
+    app.use_middleware(
+        fn [move sec_cfg, move cors_cfg](
+            ctx: &mut http::RequestContext,
+            next: &mut http::Next
+        ): http::Response {
+            ctx.set<TraceLog>(TraceLog { steps: ArrayList<String>.new() });
+            if let tr = ctx.get_mut<TraceLog>() {
+                tr.steps.push(String.from("g1-pre"));
+            }
+            var resp = next.run(ctx);
+            middleware::apply_security_headers(&mut resp, &sec_cfg);
+            middleware::apply_cors(&ctx.req, &mut resp, &cors_cfg);
+            var order = String.new();
+            if let tr = ctx.get_mut<TraceLog>() {
+                tr.steps.push(String.from("g1-post"));
+                var i: usize = 0;
+                while (i < tr.steps.len()) {
+                    if (i > 0) {
+                        order.push_str(",");
+                    }
+                    order.push_str(tr.steps[i].view());
+                    i += 1;
+                }
+            }
+            discard resp.headers.set("X-Onion-Order", order.view());
+            return move resp;
+        }
+    );
+
+    // Global MW 2: auth / Principal injection or early short-circuit.
+    app.use_middleware(
+        fn(ctx: &mut http::RequestContext, next: &mut http::Next): http::Response {
+            if let tr = ctx.get_mut<TraceLog>() {
+                tr.steps.push(String.from("g2-pre"));
+            }
+            if (ctx.req.header("X-Deny") != null) {
+                return http::Response.text(401, "unauthorized");
+            }
+            var role_s = String.new();
+            if let u = ctx.req.header("X-User") {
+                role_s = String.from(u);
+            }
+            if (!role_s.is_empty()) {
+                ctx.set<Principal>(Principal { id: 99, role: move role_s });
+            }
+            let resp = next.run(ctx);
+            if let tr = ctx.get_mut<TraceLog>() {
+                tr.steps.push(String.from("g2-post"));
+            }
+            return move resp;
+        }
+    );
+
+    var rmeta = http::RouteMeta.new();
+    rmeta.use_middleware(
+        fn(ctx: &mut http::RequestContext, next: &mut http::Next): http::Response {
+            if let tr = ctx.get_mut<TraceLog>() {
+                tr.steps.push(String.from("r1-pre"));
+            }
+            let resp = next.run(ctx);
+            if let tr = ctx.get_mut<TraceLog>() {
+                tr.steps.push(String.from("r1-post"));
+            }
+            return move resp;
+        }
+    );
+
+    match app.route_with_meta(
+        .get,
+        "/who",
+        move rmeta,
+        fn(ctx: &mut http::RequestContext): http::Response {
+            ctx.handler_ran = true;
+            if let tr = ctx.get_mut<TraceLog>() {
+                tr.steps.push(String.from("handler"));
+            }
+            if let p = ctx.get<Principal>() {
+                return http::Response.text(200, p.role.view());
+            }
+            return http::Response.text(403, "no principal");
+        }
+    ) {
+        ok() => {},
+        err(_) => {
+            return false;
+        },
+    }
+
+    // 1. Full onion chain + Principal + SecurityHeaders + CORS.
+    var r1 = match http::Request.new(.get, "/who") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        }
+    };
+    discard r1.headers.append("X-User", "chief");
+    discard r1.headers.append("Origin", "https://app.example");
+    let resp1 = app.dispatch(move r1);
+    if (resp1.status.code != 200) {
+        return false;
+    }
+    let body1 = String.from_utf8_lossy(resp1.body_bytes());
+    if (!eq_sv(body1.view(), "chief")) {
+        return false;
+    }
+    if let ord = resp1.headers.get("X-Onion-Order") {
+        if (!eq_sv(ord, "g1-pre,g2-pre,r1-pre,handler,r1-post,g2-post,g1-post")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if (resp1.headers.get("Strict-Transport-Security") == null) {
+        return false;
+    }
+    if (resp1.headers.get("Content-Security-Policy") == null) {
+        return false;
+    }
+    if (resp1.headers.get("X-Content-Type-Options") == null) {
+        return false;
+    }
+    if (resp1.headers.get("Referrer-Policy") == null) {
+        return false;
+    }
+    if (resp1.headers.get("X-Frame-Options") == null) {
+        return false;
+    }
+    if let acao = resp1.headers.get("Access-Control-Allow-Origin") {
+        if (!eq_sv(acao, "https://app.example")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if let acac = resp1.headers.get("Access-Control-Allow-Credentials") {
+        if (!eq_sv(acac, "true")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    // 2. Short-circuit in global MW 2 still applies outer MW 1 security headers and runs after-hook.
+    var r2 = match http::Request.new(.get, "/who") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        }
+    };
+    discard r2.headers.append("X-Deny", "1");
+    let resp2 = app.dispatch(move r2);
+    if (resp2.status.code != 401) {
+        return false;
+    }
+    if (resp2.headers.get("Strict-Transport-Security") == null) {
+        return false;
+    }
+    if let ord2 = resp2.headers.get("X-Onion-Order") {
+        if (!eq_sv(ord2, "g1-pre,g2-pre,g1-post")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if (after_calls.get().load_explicit(.acquire) != 2) {
+        return false;
+    }
+
+    return true;
+}
+
+fn main(): i32 {
+    var bad: i32 = 0;
+    if (!check_extensions_and_drop()) {
+        bad = bad | 1;
+    }
+    if (!check_onion_middleware_and_security_cors()) {
+        bad = bad | 2;
+    }
+    return bad;
+}

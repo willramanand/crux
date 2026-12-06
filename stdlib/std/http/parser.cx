@@ -26,6 +26,7 @@ import std::slice;
 import std::string::String;
 import std::string::StringView;
 import std::sys::vendor::llhttp;
+import std::time::Duration;
 import std::time::Instant;
 
 const READ_CHUNK_BYTES: usize = 8192;
@@ -35,6 +36,7 @@ struct ParseState {
     max_header_bytes: usize;
     max_header_count: usize;
     max_body_bytes: usize;
+    body_min_rate: usize;
     header_bytes: usize;
     header_count: usize;
     in_header_value: bool;
@@ -54,6 +56,7 @@ fn ParseState.new(limits: ServerLimits): Self {
         max_header_bytes: limits.max_header_bytes,
         max_header_count: limits.max_header_count,
         max_body_bytes: limits.max_body_bytes,
+        body_min_rate: limits.body_min_rate,
         header_bytes: 0,
         header_count: 0,
         in_header_value: false,
@@ -73,6 +76,7 @@ fn ParseState.reset_for_next(self: &mut Self, limits: ServerLimits) {
     self.max_header_bytes = limits.max_header_bytes;
     self.max_header_count = limits.max_header_count;
     self.max_body_bytes = limits.max_body_bytes;
+    self.body_min_rate = limits.body_min_rate;
     self.header_bytes = 0;
     self.header_count = 0;
     self.in_header_value = false;
@@ -628,7 +632,12 @@ pub fn HttpReader.read_head<ref S: io::Read>(
         saw_any_byte = true;
         if let started = head_started {
             if (started.elapsed() >= limits.header_timeout) {
-                return err(HttpError.with_detail(.timeout, "request head not complete within header_timeout"));
+                return err(
+                    HttpError.with_detail(
+                        .timeout,
+                        "request head not complete within header_timeout"
+                    )
+                );
             }
         } else {
             head_started = Instant.now();
@@ -729,6 +738,11 @@ pub fn HttpReader.read_body<ref S: io::Read>(
         return ok();
     }
 
+    let body_started = Instant.now();
+    let min_rate = self.state.body_min_rate;
+    let grace = Duration.from_secs(5);
+    var wire_bytes: u64 = (self.buf.len() - self.buf_pos) as u64;
+
     while (!self.state.message_complete) {
         if (self.buf_pos < self.buf.len()) {
             let start = self.buf_pos;
@@ -748,6 +762,7 @@ pub fn HttpReader.read_body<ref S: io::Read>(
             continue;
         }
         let n = try self.fill_buffer(stream);
+        wire_bytes += n as u64;
         if (n == 0) {
             self.sync_parser_ptrs();
             var fin = llhttp::llhttp_errno.HPE_OK;
@@ -764,6 +779,17 @@ pub fn HttpReader.read_body<ref S: io::Read>(
                     "unexpected EOF while reading request body"
                 )
             );
+        }
+        if (min_rate > 0) {
+            let elapsed = body_started.elapsed();
+            if (elapsed >= grace) {
+                let needed = (elapsed.as_millis() * (min_rate as u64)) / 1000;
+                if (wire_bytes < needed) {
+                    return err(
+                        HttpError.with_detail(.timeout, "request body rate below body_min_rate")
+                    );
+                }
+            }
         }
     }
 

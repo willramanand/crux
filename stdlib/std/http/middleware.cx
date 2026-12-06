@@ -1,0 +1,188 @@
+/// Reusable HTTP security-header and CORS middleware helpers (`SecurityHeadersConfig`,
+/// `apply_security_headers`, `CorsConfig`, `apply_cors`).
+///
+/// Layer: os.
+module std::http::middleware;
+
+import std::collection::ArrayList;
+import std::http::message::Request;
+import std::http::message::Response;
+import std::http::types::eq_ascii_icase;
+import std::http::types::eq_sv;
+import std::string::String;
+import std::string::StringView;
+
+/// Configuration for `apply_security_headers`. Any non-null field is emitted on responses.
+pub struct SecurityHeadersConfig {
+    /// `Strict-Transport-Security` header value (default `"max-age=31536000; includeSubDomains"`).
+    pub hsts: String?;
+    /// `Content-Security-Policy` header value (default `"default-src 'self'"`).
+    pub csp: String?;
+    /// `X-Content-Type-Options` header value (default `"nosniff"`).
+    pub content_type_options: String?;
+    /// `Referrer-Policy` header value (default `"strict-origin-when-cross-origin"`).
+    pub referrer_policy: String?;
+    /// `X-Frame-Options` header value (default `"DENY"`).
+    pub frame_options: String?;
+}
+
+/// Returns hardened default `SecurityHeadersConfig` settings.
+pub fn SecurityHeadersConfig.default(): Self {
+    return SecurityHeadersConfig {
+        hsts: String.from("max-age=31536000; includeSubDomains"),
+        csp: String.from("default-src 'self'"),
+        content_type_options: String.from("nosniff"),
+        referrer_policy: String.from("strict-origin-when-cross-origin"),
+        frame_options: String.from("DENY"),
+    };
+}
+
+fn set_header_if_absent(resp: &mut Response, name: StringView, val: &String) {
+    if (!(*resp).headers.contains(name)) {
+        discard (*resp).headers.set(name, (*val).view());
+    }
+}
+
+/// Applies configured security response headers (`Strict-Transport-Security`,
+/// `Content-Security-Policy`, `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`)
+/// when not already present on `resp`.
+pub fn apply_security_headers(resp: &mut Response, cfg: &SecurityHeadersConfig) {
+    if let v = &(*cfg).hsts {
+        set_header_if_absent(resp, "Strict-Transport-Security", v);
+    }
+    if let v = &(*cfg).csp {
+        set_header_if_absent(resp, "Content-Security-Policy", v);
+    }
+    if let v = &(*cfg).content_type_options {
+        set_header_if_absent(resp, "X-Content-Type-Options", v);
+    }
+    if let v = &(*cfg).referrer_policy {
+        set_header_if_absent(resp, "Referrer-Policy", v);
+    }
+    if let v = &(*cfg).frame_options {
+        set_header_if_absent(resp, "X-Frame-Options", v);
+    }
+}
+
+/// Cross-Origin Resource Sharing (CORS) policy configuration for `apply_cors`.
+pub struct CorsConfig {
+    /// Explicit list of allowed origin strings (exact match).
+    pub allowed_origins: ArrayList<String>;
+    /// When `true`, allows any origin (`"*"` when `allow_credentials == false`, or echoes `Origin`).
+    pub allow_all_origins: bool;
+    /// Value emitted for `Access-Control-Allow-Methods`.
+    pub allowed_methods: String;
+    /// Value emitted for `Access-Control-Allow-Headers`.
+    pub allowed_headers: String;
+    /// Optional value emitted for `Access-Control-Expose-Headers`.
+    pub exposed_headers: String?;
+    /// Sets `Access-Control-Allow-Credentials: true` when `true`.
+    pub allow_credentials: bool;
+    /// Optional `Access-Control-Max-Age` in seconds.
+    pub max_age_secs: u64?;
+}
+
+/// Returns a restrictive default `CorsConfig` with no origins allowed.
+pub fn CorsConfig.default(): Self {
+    return CorsConfig {
+        allowed_origins: ArrayList<String>.new(),
+        allow_all_origins: false,
+        allowed_methods: String.from("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
+        allowed_headers: String.from("Content-Type, Authorization"),
+        exposed_headers: null,
+        allow_credentials: false,
+        max_age_secs: 86400,
+    };
+}
+
+fn push_u64_str(v: u64): String {
+    var digits: u8[24] = [0; 24];
+    var count: usize = 0;
+    var n = v;
+    if (n == 0) {
+        return String.from("0");
+    }
+    while (n > 0) {
+        digits[count] = 48 + ((n % 10) as u8);
+        n = n / 10;
+        count += 1;
+    }
+    var buf = ArrayList<u8>.new();
+    while (count > 0) {
+        count -= 1;
+        buf.push(digits[count]);
+    }
+    return String.from_utf8_lossy(buf.as_slice());
+}
+
+fn origin_allowed(cfg: &CorsConfig, origin: StringView): bool {
+    if ((*cfg).allow_all_origins) {
+        return true;
+    }
+    var i: usize = 0;
+    while (i < (*cfg).allowed_origins.len()) {
+        if (eq_sv((*cfg).allowed_origins[i].view(), origin)) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn has_vary_origin(resp: &Response): bool {
+    let hdrs = (*resp).headers.as_slice();
+    var i: usize = 0;
+    while (i < hdrs.len()) {
+        if (eq_ascii_icase(hdrs[i].name.view(), "vary")) {
+            if (eq_ascii_icase(hdrs[i].value.view(), "origin") || hdrs[i].value.view().find(
+                "Origin"
+            ) != null) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Applies CORS headers onto `resp` according to `req`'s `Origin` header and `cfg`.
+pub fn apply_cors(req: &Request, resp: &mut Response, cfg: &CorsConfig) {
+    var allowed = false;
+    if ((*cfg).allow_all_origins && !(*cfg).allow_credentials) {
+        discard (*resp).headers.set("Access-Control-Allow-Origin", "*");
+        allowed = true;
+    } else if let origin = (*req).header("Origin") {
+        if (origin_allowed(cfg, origin)) {
+            discard (*resp).headers.set("Access-Control-Allow-Origin", origin);
+            if (!has_vary_origin(&*resp)) {
+                discard (*resp).headers.append("Vary", "Origin");
+            }
+            allowed = true;
+        }
+    }
+    if (!allowed) {
+        return;
+    }
+    if ((*cfg).allow_credentials) {
+        discard (*resp).headers.set("Access-Control-Allow-Credentials", "true");
+    }
+    if (!(*cfg).allowed_methods.is_empty()) {
+        discard (*resp).headers.set(
+            "Access-Control-Allow-Methods",
+            (*cfg).allowed_methods.view()
+        );
+    }
+    if (!(*cfg).allowed_headers.is_empty()) {
+        discard (*resp).headers.set(
+            "Access-Control-Allow-Headers",
+            (*cfg).allowed_headers.view()
+        );
+    }
+    if let exp = &(*cfg).exposed_headers {
+        discard (*resp).headers.set("Access-Control-Expose-Headers", (*exp).view());
+    }
+    if let ma = (*cfg).max_age_secs {
+        let ma_s = push_u64_str(ma);
+        discard (*resp).headers.set("Access-Control-Max-Age", ma_s.view());
+    }
+}
