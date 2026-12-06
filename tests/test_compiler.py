@@ -60011,9 +60011,65 @@ fn main(): i32 {
             self.assertTrue(notices.exists(), f"zlib-ng binary must emit THIRD_PARTY_NOTICES.txt: {notices}")
             self.assertIn("zlib-ng", notices.read_text(encoding="utf-8").lower())
 
+    def test_std_compress_pay_for_what_you_use_http(self):
+        """Importing std::http (including StaticDir/StaticAssets) without std::http::compress does not link zlib-ng or zstd."""
+        EXE = ".exe" if os.name == "nt" else ""
+        code = (
+            "module main;\n"
+            "import std::http;\n"
+            "fn main(): i32 {\n"
+            "    var cfg = http::StaticConfig.default();\n"
+            "    cfg.spa_fallback = true;\n"
+            "    var assets = http::StaticAssets.new(move cfg);\n"
+            "    assets.add(\"/index.html\", \"<h1>ok</h1>\".bytes());\n"
+            "    let req = match http::Request.new(.get, \"/\") { ok(r) => move r, err(_) => { return 1; } };\n"
+            "    let resp = assets.serve(&req);\n"
+            "    if (resp.status.code != 200) { return 2; }\n"
+            "    let app = http::App.new();\n"
+            "    discard move app;\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        src = self.fixture(code)
+        out_exe = src.with_name(f"http_no_compress{EXE}")
+        r = self.invoke("build", src, "--debug=full", "-o", out_exe, "--format", "json", timeout=90)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(out_exe)], capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
+        notices = out_exe.parent / (out_exe.name + ".THIRD_PARTY_NOTICES.txt")
+        self.assertTrue(notices.exists(), f"std::http binary must emit THIRD_PARTY_NOTICES.txt: {notices}")
+        ntext = notices.read_text(encoding="utf-8").lower()
+        self.assertNotIn("zlib-ng", ntext)
+        self.assertNotIn("zstd", ntext)
+
     def test_std_http_static_spa_and_compress(self):
         """StaticDir + StaticAssets + SPA fallback + ETag/Range + HTTP zstd/gzip/deflate compression over h2 & h1.1."""
-        self.run_std_os_http_program("static_spa_compress.cx")
+        EXE = ".exe" if os.name == "nt" else ""
+        fixture = self.fixture((ROOT / "tests/std_os/http/static_spa_compress.cx").read_text(encoding="utf-8"))
+        exe = RUN / f"static_spa_compress{EXE}"
+        r = self.invoke("build", fixture, "--debug=full", "-o", exe, "--format", "json", timeout=90)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        sym_base = RUN / "thoth_sym_probe"
+        shutil.rmtree(sym_base, ignore_errors=True)
+        sym_dist = sym_base / "dist"
+        sym_sib = sym_base / "dist_secret"
+        sym_dist.mkdir(parents=True, exist_ok=True)
+        sym_sib.mkdir(parents=True, exist_ok=True)
+        (sym_base / "secret.txt").write_text("TOP_SECRET", encoding="utf-8")
+        (sym_sib / "trap.txt").write_text("TRAP_SECRET", encoding="utf-8")
+        (sym_dist / "index.html").write_text("<h1>ok</h1>", encoding="utf-8")
+        env = dict(os.environ)
+        try:
+            try:
+                os.symlink(sym_base / "secret.txt", sym_dist / "escape.txt")
+                os.symlink(sym_sib / "trap.txt", sym_dist / "sib_link.txt")
+                env["CRUX_THOTH_SYMLINK_DIR"] = str(sym_dist)
+            except OSError:
+                pass
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, env=env, check=False)
+            self.assertEqual(run.returncode, 0, ("static_spa_compress.cx", run.returncode, run.stdout, run.stderr))
+        finally:
+            shutil.rmtree(sym_base, ignore_errors=True)
 
     def test_string_hash_eq_borrowed_map_and_struct_destructure(self):
         source_text = """\

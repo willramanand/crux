@@ -63,7 +63,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::fs::watch` (13 items, `stdlib/std/fs/watch.cx`)
 - `std::hash` (27 items, `stdlib/std/hash.cx`)
 - `std::hint` (1 items, `stdlib/std/hint.cx`)
-- `std::http` (50 items, `stdlib/std/http.cx`)
+- `std::http` (48 items, `stdlib/std/http.cx`)
 - `std::http::client` (24 items, `stdlib/std/http/client.cx`)
 - `std::http::compress` (3 items, `stdlib/std/http/compress.cx`)
 - `std::http::controller` (45 items, `stdlib/std/http/controller.cx`)
@@ -1638,8 +1638,6 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ClientRequest` | re-export | `pub import std::http::client::ClientRequest` |  |
 | `ClientResponse` | re-export | `pub import std::http::client::ClientResponse` |  |
 | `RedirectPolicy` | re-export | `pub import std::http::client::RedirectPolicy` |  |
-| `CompressConfig` | re-export | `pub import std::http::compress::CompressConfig` |  |
-| `compress_response` | re-export | `pub import std::http::compress::compress_response` |  |
 | `Cookie` | re-export | `pub import std::http::cookie::Cookie` |  |
 | `SameSite` | re-export | `pub import std::http::cookie::SameSite` |  |
 | `SetCookie` | re-export | `pub import std::http::cookie::SetCookie` |  |

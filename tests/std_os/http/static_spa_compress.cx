@@ -10,6 +10,7 @@ import std::compress::zstd;
 import std::env;
 import std::fs;
 import std::http;
+import std::http::compress;
 import std::io;
 import std::net::addr as addr;
 import std::net::tcp;
@@ -80,6 +81,28 @@ fn send_raw_h1(cli_ctx: &tls::ClientContext, port: u16, raw_req: StringView): St
     return String.from_utf8_lossy(raw.as_slice());
 }
 
+fn u64_to_sv_check(got: StringView, expected: usize): bool {
+    var out = ArrayList<u8>.new();
+    var digits: u8[24] = [0; 24];
+    var count: usize = 0;
+    var n = expected as u64;
+    if (n == 0) {
+        out.push(48);
+    } else {
+        while (n > 0) {
+            digits[count] = 48 + ((n % 10) as u8);
+            n /= 10;
+            count += 1;
+        }
+        while (count > 0) {
+            count -= 1;
+            out.push(digits[count]);
+        }
+    }
+    let s = String.from_utf8_lossy(out.as_slice());
+    return eq_sv(got, s.view());
+}
+
 fn check_static_assets(
     index_bytes: Slice<u8>,
     js_bytes: Slice<u8>,
@@ -98,6 +121,7 @@ fn check_static_assets(
     assets.add("/assets/font.woff2", woff2_bytes);
     assets.add("/assets/mod.wasm", wasm_bytes);
     assets.add("/range.bin", "0123456789ABCDEF".bytes());
+    assets.add("/empty.txt", "".bytes());
 
     // 1) MIME types check.
     if (!eq_sv(http::mime_for_path("/a/b.html"), "text/html; charset=utf-8")) {
@@ -262,7 +286,180 @@ fn check_static_assets(
         return false;
     }
 
-    // 6) SPA fallback vs /api/* and /assets/*.js 404.
+    // 5b) Empty file Range -> 416 with bytes */0; open-ended start-; start>end -> 200; -0 -> 416; multi-range -> 200.
+    let req_empty_r = match http::Request.new(.get, "/empty.txt") {
+        ok(r) => match (move r).with_header("Range", "bytes=0-0") {
+            ok(r2) => move r2,
+            err(_) => {
+                return false;
+            },
+        },
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_empty_r = assets.serve(&req_empty_r);
+    if (resp_empty_r.status.code != 416) {
+        return false;
+    }
+    if let cr = resp_empty_r.headers.get("Content-Range") {
+        if (!eq_sv(cr, "bytes */0")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    let req_r_open = match http::Request.new(.get, "/range.bin") {
+        ok(r) => match (move r).with_header("Range", "bytes=10-") {
+            ok(r2) => move r2,
+            err(_) => {
+                return false;
+            },
+        },
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_r_open = assets.serve(&req_r_open);
+    if (resp_r_open.status.code != 206 || !eq_bytes(
+        resp_r_open.body_bytes(),
+        "ABCDEF".bytes()
+    )) {
+        return false;
+    }
+    if let cr = resp_r_open.headers.get("Content-Range") {
+        if (!eq_sv(cr, "bytes 10-15/16")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    let req_r_inv = match http::Request.new(.get, "/range.bin") {
+        ok(r) => match (move r).with_header("Range", "bytes=8-3") {
+            ok(r2) => move r2,
+            err(_) => {
+                return false;
+            },
+        },
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_r_inv = assets.serve(&req_r_inv);
+    if (resp_r_inv.status.code != 200 || !eq_bytes(
+        resp_r_inv.body_bytes(),
+        "0123456789ABCDEF".bytes()
+    )) {
+        return false;
+    }
+
+    let req_r_neg0 = match http::Request.new(.get, "/range.bin") {
+        ok(r) => match (move r).with_header("Range", "bytes=-0") {
+            ok(r2) => move r2,
+            err(_) => {
+                return false;
+            },
+        },
+        err(_) => {
+            return false;
+        },
+    };
+    if (assets.serve(&req_r_neg0).status.code != 416) {
+        return false;
+    }
+
+    let req_r_multi = match http::Request.new(.get, "/range.bin") {
+        ok(r) => match (move r).with_header("Range", "bytes=0-1, 4-5") {
+            ok(r2) => move r2,
+            err(_) => {
+                return false;
+            },
+        },
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_r_multi = assets.serve(&req_r_multi);
+    if (resp_r_multi.status.code != 200 || !eq_bytes(
+        resp_r_multi.body_bytes(),
+        "0123456789ABCDEF".bytes()
+    )) {
+        return false;
+    }
+
+    // 5c) If-None-Match + Range -> 304 wins; HEAD + Range -> 200 with full Content-Length and empty body.
+    let resp_rng_plain = match http::Request.new(.get, "/range.bin") {
+        ok(r) => assets.serve(&r),
+        err(_) => {
+            return false;
+        },
+    };
+    var rng_etag = String.new();
+    if let et = resp_rng_plain.headers.get("ETag") {
+        rng_etag = String.from(et);
+    } else {
+        return false;
+    }
+    let req_inm_rng = match http::Request.new(.get, "/range.bin") {
+        ok(r) => match (move r).with_header("If-None-Match", rng_etag.view()) {
+            ok(r2) => match (move r2).with_header("Range", "bytes=0-3") {
+                ok(r3) => move r3,
+                err(_) => {
+                    return false;
+                },
+            },
+            err(_) => {
+                return false;
+            },
+        },
+        err(_) => {
+            return false;
+        },
+    };
+    if (assets.serve(&req_inm_rng).status.code != 304) {
+        return false;
+    }
+
+    let req_head_rng = match http::Request.new(.head, "/range.bin") {
+        ok(r) => match (move r).with_header("Range", "bytes=0-3") {
+            ok(r2) => move r2,
+            err(_) => {
+                return false;
+            },
+        },
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_head_rng = assets.serve(&req_head_rng);
+    if (resp_head_rng.status.code != 200 || resp_head_rng.body_bytes().len() != 0) {
+        return false;
+    }
+    if let cl = resp_head_rng.headers.get("Content-Length") {
+        if (!eq_sv(cl, "16")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    // 6) SPA fallback vs /api exact, /api2 fallback, /accounts/user.name 404, /assets/*.js 404, authority-only http://localhost.
+    let req_auth_only = match http::Request.new(.get, "http://localhost") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_auth_only = assets.serve(&req_auth_only);
+    if (resp_auth_only.status.code != 200 || !eq_bytes(
+        resp_auth_only.body_bytes(),
+        index_bytes
+    )) {
+        return false;
+    }
+
     let req_spa = match http::Request.new(.get, "/accounts/1042") {
         ok(r) => move r,
         err(_) => {
@@ -271,6 +468,34 @@ fn check_static_assets(
     };
     let resp_spa = assets.serve(&req_spa);
     if (resp_spa.status.code != 200 || !eq_bytes(resp_spa.body_bytes(), index_bytes)) {
+        return false;
+    }
+    let req_api_exact = match http::Request.new(.get, "/api") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (assets.serve(&req_api_exact).status.code != 404) {
+        return false;
+    }
+    let req_api2 = match http::Request.new(.get, "/api2") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_api2 = assets.serve(&req_api2);
+    if (resp_api2.status.code != 200 || !eq_bytes(resp_api2.body_bytes(), index_bytes)) {
+        return false;
+    }
+    let req_dot_seg = match http::Request.new(.get, "/accounts/user.name") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (assets.serve(&req_dot_seg).status.code != 404) {
         return false;
     }
     let req_api = match http::Request.new(.get, "/api/v1/missing") {
@@ -292,7 +517,7 @@ fn check_static_assets(
         return false;
     }
 
-    // 7) Path traversal rejected, HEAD omits body, POST -> 405.
+    // 7) Path traversal rejected (%2f, %5c, %252e%252e, C:, %3a, backslash, NUL), HEAD exact Content-Length, POST -> 405.
     let req_trav1 = match http::Request.new(.get, "/../secret.txt") {
         ok(r) => move r,
         err(_) => {
@@ -313,6 +538,72 @@ fn check_static_assets(
     if (c_t2 != 400 && c_t2 != 404) {
         return false;
     }
+    let req_enc_slash = match http::Request.new(.get, "/assets/%2f/app.js") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (assets.serve(&req_enc_slash).status.code != 400) {
+        return false;
+    }
+    let req_enc_bslash = match http::Request.new(.get, "/assets%5capp.js") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (assets.serve(&req_enc_bslash).status.code != 400) {
+        return false;
+    }
+    let req_dbl = match http::Request.new(.get, "/%252e%252e/secret.txt") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let c_dbl = assets.serve(&req_dbl).status.code;
+    if (c_dbl != 400 && c_dbl != 404) {
+        return false;
+    }
+    let req_drv = match http::Request.new(.get, "/C:/secret.txt") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (assets.serve(&req_drv).status.code != 400) {
+        return false;
+    }
+    let req_colon_enc = match http::Request.new(.get, "/C%3a/secret.txt") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (assets.serve(&req_colon_enc).status.code != 400) {
+        return false;
+    }
+    var req_bslash = match http::Request.new(.get, "/index.html") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    req_bslash.uri.raw = String.from("/..\\secret.txt");
+    if (assets.serve(&req_bslash).status.code != 400) {
+        return false;
+    }
+    var req_nul = match http::Request.new(.get, "/index.html") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    req_nul.uri.raw = String.from("/index.html\u{0000}.txt");
+    if (assets.serve(&req_nul).status.code != 400) {
+        return false;
+    }
 
     let req_head = match http::Request.new(.head, "/assets/app.js") {
         ok(r) => move r,
@@ -324,9 +615,14 @@ fn check_static_assets(
     if (resp_head.status.code != 200 || resp_head.body_bytes().len() != 0) {
         return false;
     }
-    if (resp_head.headers.get("Content-Length") == null || resp_head.headers.get("ETag") == null || resp_head.headers.get(
-        "Accept-Ranges"
-    ) == null) {
+    if let cl = resp_head.headers.get("Content-Length") {
+        if (!u64_to_sv_check(cl, js_bytes.len())) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if (resp_head.headers.get("ETag") == null || resp_head.headers.get("Accept-Ranges") == null) {
         return false;
     }
 
@@ -732,7 +1028,7 @@ fn run_client_checks(
         return false;
     }
 
-    // 10) HEAD omits body while preserving Content-Length.
+    // 10) HEAD omits body while preserving exact uncompressed Content-Length.
     url = String.from(base_url);
     url.push_str("/index.html");
     let r_head = http::ClientRequest.new(.head, url.view());
@@ -745,14 +1041,284 @@ fn run_client_checks(
     if (resp_head.status.code != 200 || resp_head.body.len() != 0) {
         return false;
     }
-    if (resp_head.headers.get("content-length") == null) {
+    if let cl = resp_head.headers.get("content-length") {
+        if (!u64_to_sv_check(cl, index_bytes.len())) {
+            return false;
+        }
+    } else {
         return false;
+    }
+    return true;
+}
+
+fn check_compress_unit_cases(): bool {
+    let cfg = compress::CompressConfig.default();
+    let req_gz = match http::Request.new(.get, "/test") {
+        ok(r) => match (move r).with_header("Accept-Encoding", "gzip") {
+            ok(r2) => move r2,
+            err(_) => {
+                return false;
+            },
+        },
+        err(_) => {
+            return false;
+        },
+    };
+
+    // 1) Vary: Origin preserved & merged without duplicating Accept-Encoding.
+    let big_text = repeat_bytes("compressible-line-0123456789\n", 15);
+    var r_vary = http::Response.bytes(200, "text/plain; charset=utf-8", move big_text);
+    discard r_vary.headers.set("Vary", "Origin");
+    discard r_vary.headers.set("Content-Length", "999999");
+    discard r_vary.headers.set("ETag", "W/\"already-weak\"");
+    compress::compress_response(&req_gz, &mut r_vary, &cfg);
+    if let ce = r_vary.headers.get("Content-Encoding") {
+        if (!eq_sv(ce, "gzip")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if (r_vary.headers.get("Content-Length") != null) {
+        return false;
+    }
+    if let vary = r_vary.headers.get("Vary") {
+        if (!eq_sv(vary, "Origin, Accept-Encoding")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if let et = r_vary.headers.get("ETag") {
+        if (!eq_sv(et, "W/\"already-weak\"")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    // Calling compress_response on an uncompressed response that already has Vary: Origin, Accept-Encoding doesn't duplicate.
+    var r_nodup = http::Response.text(
+        200,
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    );
+    discard r_nodup.headers.set("Vary", "Origin, Accept-Encoding");
+    let req_none = match http::Request.new(.get, "/test") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    compress::compress_response(&req_none, &mut r_nodup, &cfg);
+    if (r_nodup.headers.get_all("Vary").len() != 1) {
+        return false;
+    }
+    if let v2 = r_nodup.headers.get("Vary") {
+        if (!eq_sv(v2, "Origin, Accept-Encoding")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    // 2) min_bytes cutoff: 255 skipped, 256 compressed.
+    var b255 = ArrayList<u8>.new();
+    var i: usize = 0;
+    while (i < 255) {
+        b255.push(65);
+        i += 1;
+    }
+    var r255 = http::Response.bytes(200, "text/plain", move b255);
+    compress::compress_response(&req_gz, &mut r255, &cfg);
+    if (r255.headers.get("Content-Encoding") != null || r255.headers.get("Vary") != null) {
+        return false;
+    }
+    var b256 = ArrayList<u8>.new();
+    i = 0;
+    while (i < 256) {
+        b256.push(65);
+        i += 1;
+    }
+    var r256 = http::Response.bytes(200, "text/plain", move b256);
+    compress::compress_response(&req_gz, &mut r256, &cfg);
+    if let ce = r256.headers.get("Content-Encoding") {
+        if (!eq_sv(ce, "gzip")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    // 3) Non-expansion fallback: incompressible pseudo-random bytes stay uncompressed.
+    var rand_buf = ArrayList<u8>.new();
+    var x: u32 = 0xCAFEBABE;
+    i = 0;
+    while (i < 300) {
+        x = x ^ (x << 13);
+        x = x ^ (x >> 17);
+        x = x ^ (x << 5);
+        rand_buf.push((x & 0xFF) as u8);
+        i += 1;
+    }
+    var r_incomp = http::Response.bytes(200, "text/plain", move rand_buf);
+    discard r_incomp.headers.set("ETag", "\"strong-tag\"");
+    compress::compress_response(&req_gz, &mut r_incomp, &cfg);
+    if (r_incomp.headers.get("Content-Encoding") != null || r_incomp.body_bytes().len() != 300) {
+        return false;
+    }
+    if let et = r_incomp.headers.get("ETag") {
+        if (!eq_sv(et, "\"strong-tag\"")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    // 4) image/svg+xml compressed; image/jpeg; charset=utf-8 and application/pdf skipped.
+    let svg_buf = repeat_bytes("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>", 10);
+    var r_svg = http::Response.bytes(200, "image/svg+xml", move svg_buf);
+    compress::compress_response(&req_gz, &mut r_svg, &cfg);
+    if let ce = r_svg.headers.get("Content-Encoding") {
+        if (!eq_sv(ce, "gzip")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    let jpg_buf = repeat_bytes("JFIF_FAKE_BYTES_", 20);
+    var r_jpg = http::Response.bytes(200, "image/jpeg; charset=utf-8", move jpg_buf);
+    compress::compress_response(&req_gz, &mut r_jpg, &cfg);
+    if (r_jpg.headers.get("Content-Encoding") != null || r_jpg.headers.get("Vary") != null) {
+        return false;
+    }
+
+    let pdf_buf = repeat_bytes("%PDF-1.7-FAKE-DATA", 20);
+    var r_pdf = http::Response.bytes(200, "application/pdf", move pdf_buf);
+    compress::compress_response(&req_gz, &mut r_pdf, &cfg);
+    if (r_pdf.headers.get("Content-Encoding") != null || r_pdf.headers.get("Vary") != null) {
+        return false;
+    }
+    return true;
+}
+
+fn check_static_dir_security(sdir: &http::StaticDir, index_len: usize): bool {
+    // 1) Authority-only URL -> 200 index.html
+    let req_auth = match http::Request.new(.get, "http://localhost") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if ((*sdir).serve(&req_auth).status.code != 200) {
+        return false;
+    }
+
+    // 2) Empty file Range -> 416 with bytes */0
+    let req_empty_r = match http::Request.new(.get, "/empty.txt") {
+        ok(r) => match (move r).with_header("Range", "bytes=0-0") {
+            ok(r2) => move r2,
+            err(_) => {
+                return false;
+            },
+        },
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_empty_r = (*sdir).serve(&req_empty_r);
+    if (resp_empty_r.status.code != 416) {
+        return false;
+    }
+    if let cr = resp_empty_r.headers.get("Content-Range") {
+        if (!eq_sv(cr, "bytes */0")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    // 3) HEAD exact Content-Length
+    let req_head = match http::Request.new(.head, "/index.html") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_head = (*sdir).serve(&req_head);
+    if (resp_head.status.code != 200 || resp_head.body_bytes().len() != 0) {
+        return false;
+    }
+    if let cl = resp_head.headers.get("Content-Length") {
+        if (!u64_to_sv_check(cl, index_len)) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    // 4) Root-prefix sibling directory traversal rejected (dist vs dist_secret)
+    let req_sib = match http::Request.new(.get, "/../dist_secret/trap.txt") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_sib = (*sdir).serve(&req_sib);
+    if ((resp_sib.status.code != 400 && resp_sib.status.code != 404) || String.from_utf8_lossy(
+        resp_sib.body_bytes()
+    ).view().find("TRAP_SECRET") != null) {
+        return false;
+    }
+
+    // 5) Optional symlink escape check if CRUX_THOTH_SYMLINK_DIR is populated by test harness
+    match env::var_os("CRUX_THOTH_SYMLINK_DIR") {
+        ok(opt) => {
+            if let sym_dir_os = move opt {
+                let sym_path = Path.from_os(move sym_dir_os);
+                let sym_sdir = match http::StaticDir.new(
+                    &sym_path,
+                    http::StaticConfig.default()
+                ) {
+                    ok(d) => move d,
+                    err(_) => {
+                        return false;
+                    },
+                };
+                let req_esc = match http::Request.new(.get, "/escape.txt") {
+                    ok(r) => move r,
+                    err(_) => {
+                        return false;
+                    },
+                };
+                let resp_esc = sym_sdir.serve(&req_esc);
+                if (resp_esc.status.code != 404 || String.from_utf8_lossy(
+                    resp_esc.body_bytes()
+                ).view().find("TOP_SECRET") != null) {
+                    return false;
+                }
+                let req_sib_link = match http::Request.new(.get, "/sib_link.txt") {
+                    ok(r) => move r,
+                    err(_) => {
+                        return false;
+                    },
+                };
+                let resp_sl = sym_sdir.serve(&req_sib_link);
+                if (resp_sl.status.code != 404 || String.from_utf8_lossy(resp_sl.body_bytes()).view().find(
+                    "TRAP_SECRET"
+                ) != null) {
+                    return false;
+                }
+            }
+        },
+        err(_) => {},
     }
     return true;
 }
 
 fn cleanup_tree(root: &Path) {
     let dist = (*root).view().join("dist");
+    let dist_sec = (*root).view().join("dist_secret");
     let assets = dist.view().join("assets");
     discard fs::remove_file(assets.view().join("app.js"));
     discard fs::remove_file(assets.view().join("style.css"));
@@ -762,7 +1328,10 @@ fn cleanup_tree(root: &Path) {
     discard fs::remove_dir(move assets);
     discard fs::remove_file(dist.view().join("index.html"));
     discard fs::remove_file(dist.view().join("range.bin"));
+    discard fs::remove_file(dist.view().join("empty.txt"));
     discard fs::remove_dir(move dist);
+    discard fs::remove_file(dist_sec.view().join("trap.txt"));
+    discard fs::remove_dir(move dist_sec);
     discard fs::remove_file((*root).view().join("secret.txt"));
     discard fs::remove_dir(root);
 }
@@ -836,7 +1405,26 @@ fn main(): i32 {
     ];
     let wasm_buf = repeat_slice(&wasm_hdr, 20);
 
+    let dist_sec_dir = work_root.view().join("dist_secret");
+    match fs::create_dir_all(&dist_sec_dir) {
+        ok() => {},
+        err(_) => {
+            return 1;
+        },
+    }
+    match fs::write_file(dist_sec_dir.view().join("trap.txt"), "TRAP_SECRET".bytes()) {
+        ok() => {},
+        err(_) => {
+            return 2;
+        },
+    }
     match fs::write_file(work_root.view().join("secret.txt"), "TOP_SECRET".bytes()) {
+        ok() => {},
+        err(_) => {
+            return 2;
+        },
+    }
+    match fs::write_file(dist_dir.view().join("empty.txt"), "".bytes()) {
         ok() => {},
         err(_) => {
             return 2;
@@ -909,7 +1497,13 @@ fn main(): i32 {
             return 8;
         },
     };
-    let ccfg = http::CompressConfig.default();
+    if (!check_compress_unit_cases()) {
+        bad = bad | 2048;
+    }
+    if (!check_static_dir_security(&sdir, index_buf.len())) {
+        bad = bad | 4096;
+    }
+    let ccfg = compress::CompressConfig.default();
 
     var app = http::App.new();
     app.get(
@@ -925,7 +1519,7 @@ fn main(): i32 {
             if (resp.status.code == 404 && !ctx.req.uri.path.view().starts_with("/api/")) {
                 resp = sdir.serve(&ctx.req);
             }
-            http::compress_response(&ctx.req, &mut resp, &ccfg);
+            compress::compress_response(&ctx.req, &mut resp, &ccfg);
             return move resp;
         }
     );
@@ -1084,6 +1678,26 @@ fn main(): i32 {
     );
     if (head_resp.view().find("200 OK") == null || head_resp.view().find("Cairn Thoth SPA") != null) {
         bad = bad | 1024;
+    }
+    let trav3_resp = send_raw_h1(
+        &raw_cli,
+        port,
+        "GET /..\\secret.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    );
+    if ((trav3_resp.view().find("400 ") == null && trav3_resp.view().find("404 ") == null) || trav3_resp.view().find(
+        "TOP_SECRET"
+    ) != null) {
+        bad = bad | 8192;
+    }
+    let trav4_resp = send_raw_h1(
+        &raw_cli,
+        port,
+        "GET /index.html%00.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    );
+    if ((trav4_resp.view().find("400 ") == null && trav4_resp.view().find("404 ") == null) || trav4_resp.view().find(
+        "Cairn Thoth SPA"
+    ) != null) {
+        bad = bad | 16384;
     }
 
     shutdown.shutdown();

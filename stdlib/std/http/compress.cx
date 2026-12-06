@@ -438,6 +438,7 @@ pub fn compress_response(req: &Request, resp: &mut Response, cfg: &CompressConfi
         return;
     }
     (*resp).body = ResponseBody.bytes { data: move compressed };
+    discard (*resp).headers.remove("content-length");
     discard (*resp).headers.set("Content-Encoding", enc_name);
     weaken_etag_if_strong(resp);
 }

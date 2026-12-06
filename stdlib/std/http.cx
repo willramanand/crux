@@ -2,6 +2,7 @@
 /// `Headers`, `Uri`, `Request`, `Response`, `HttpReader`, `App`, `RequestContext`, `ServerLimits`,
 /// `ShutdownToken`, `ChunkProducer`).
 ///
+/// For HTTP response compression (`CompressConfig`, `compress_response`), import `std::http::compress`.
 /// For attribute-based controller routing and parameter binding, also import `std::http::controller`.
 /// For HTTP/3 (`h3` over QUIC) and QPACK, import `std::http::h3` and `std::http::qpack`.
 ///
@@ -13,8 +14,6 @@ pub import std::http::client::ClientConfig;
 pub import std::http::client::ClientRequest;
 pub import std::http::client::ClientResponse;
 pub import std::http::client::RedirectPolicy;
-pub import std::http::compress::CompressConfig;
-pub import std::http::compress::compress_response;
 pub import std::http::cookie::Cookie;
 pub import std::http::cookie::SameSite;
 pub import std::http::cookie::SetCookie;

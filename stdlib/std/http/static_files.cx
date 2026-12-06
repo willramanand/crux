@@ -338,12 +338,12 @@ fn extract_raw_target_path(raw: StringView): Slice<u8> {
                 break;
             }
             if (bytes[start] == 63 || bytes[start] == 35) {
-                return bytes[0..0];
+                return "/".bytes();
             }
             start += 1;
         }
         if (!found) {
-            return bytes[0..0];
+            return "/".bytes();
         }
     }
     var end = bytes.len();
