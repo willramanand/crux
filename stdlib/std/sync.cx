@@ -3,6 +3,7 @@
 /// - `Mutex<T>` owns a `T` and hands it out to one thread at a time through a `MutexGuard<T>`
 ///   (`lock`, unlocked when the guard drops) or a closure (`with`). No poisoning (D-R8.5): a
 ///   panic stops the whole program.
+/// - `RwLock<T>` allows concurrent readers (`read`) or one exclusive writer (`write`), writer-fair.
 /// - `Condvar` blocks a thread until another notifies it; it waits with a locked guard.
 /// - `Once<T>` runs an initializer once, however many threads race to it.
 /// - `Barrier` holds a fixed number of threads until all of them arrive.
@@ -22,6 +23,9 @@ pub import std::sync::arc::AtomicWeak;
 pub import std::sync::mutex::Mutex;
 pub import std::sync::mutex::MutexGuard;
 pub import std::sync::mutex::Condvar;
+pub import std::sync::rwlock::RwLock;
+pub import std::sync::rwlock::RwLockReadGuard;
+pub import std::sync::rwlock::RwLockWriteGuard;
 pub import std::sync::once::Once;
 pub import std::sync::barrier::Barrier;
 pub import std::sync::mpsc::Sender;

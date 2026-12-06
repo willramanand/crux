@@ -22414,6 +22414,272 @@ fn main(): i32 {
                     "fn leak(): MutexGuard<i32> { let m = Mutex<i32>.new(1);"
                     " return m.lock(); }\nfn main() {}\n", "E0204")
 
+    def test_std_sync_rwlock_and_once(self):
+        # R8.4: writer-fair RwLock<T> + Once<T> extensions (get_mut, get_or_try_init, take, into_inner).
+        program = """module main;
+import std::atomic::Atomic;
+import std::memory::AllocRef;
+import std::memory::Heap;
+import std::memory::testing::Counting;
+import std::string::String;
+import std::sync::AtomicShared;
+import std::sync::Barrier;
+import std::sync::Once;
+import std::sync::RwLock;
+import std::thread;
+import std::time::Duration;
+
+struct RwState {
+    a: u64;
+    b: u64;
+    tag: String;
+}
+
+fn check_rwlock(alloc: &AllocRef): i32 {
+    var init_tag = String.using(alloc.clone());
+    init_tag.push_str("rwlock-initial-payload-0123456789");
+    var lock = RwLock<RwState>.new(RwState { a: 1, b: 2, tag: move init_tag });
+
+    // Multiple simultaneous readers + try_read while reading + try_write fails while reading.
+    {
+        let r1 = lock.read();
+        let r2 = lock.read();
+        if (r1.get().a != 1 || r2.get().b != 2) { return 1; }
+        if let r3 = lock.try_read() {
+            if (r3.get().a != 1) { return 2; }
+        } else { return 3; }
+        if (lock.try_write() != null) { return 4; }
+    }
+
+    // try_write succeeds when unlocked; try_read and try_write fail while writing.
+    {
+        if let w = lock.try_write() {
+            var wg = move w;
+            wg.get_mut().a = 5;
+            wg.get_mut().b = 10;
+            if (lock.try_read() != null) { return 5; }
+            if (lock.try_write() != null) { return 6; }
+        } else { return 7; }
+    }
+
+    // with_read / with_write / get_mut.
+    lock.with_write(fn(s: &mut RwState) {
+        s.a = 10;
+        s.b = 20;
+    });
+    let sum = lock.with_read(fn(s: &RwState): u64 { return s.a + s.b; });
+    if (sum != 30) { return 8; }
+    lock.get_mut().a = 12;
+    lock.get_mut().b = 24;
+
+    // Multi-threaded contention stress: 4 readers + 2 writers hammering RwState.
+    let gate = Barrier.new(6);
+    let writes_done = Atomic<u64>.new(0);
+    thread::scope(fn(s: &thread::Scope) {
+        var r: u32 = 0;
+        while (r < 4) {
+            let h = s.start(fn(): u32 {
+                discard gate.wait();
+                var i: u32 = 0;
+                while (i < 4000) {
+                    let g = lock.read();
+                    let st = g.get();
+                    if (st.a * 2 != st.b || st.tag.len() < 10) { return 1; }
+                    i += 1;
+                }
+                return 0;
+            });
+            r += 1;
+        }
+        var w: u32 = 0;
+        while (w < 2) {
+            let h = s.start(fn(): u32 {
+                discard gate.wait();
+                var i: u32 = 0;
+                while (i < 2000) {
+                    var g = lock.write();
+                    let st = g.get_mut();
+                    if (st.a * 2 != st.b) { return 1; }
+                    st.a += 1;
+                    st.b = st.a * 2;
+                    st.tag.clear();
+                    st.tag.push_str("rwlock-updated-payload-0123456789");
+                    if ((i % 25) == 0) {
+                        st.tag.push_str("-extra-capacity-growth-0123456789");
+                    }
+                    writes_done.fetch_add_wrapping_explicit(1, .relaxed);
+                    i += 1;
+                }
+                return 0;
+            });
+            w += 1;
+        }
+    });
+    if (writes_done.load() != 4000) { return 9; }
+
+    let final_state = (move lock).into_inner();
+    if (final_state.a != 4012 || final_state.b != 8024) { return 10; }
+    return 0;
+}
+
+fn check_once(alloc: &AllocRef): i32 {
+    // get_or_try_init: fail attempts 1 and 2, succeed on attempt 3.
+    var tries: u32 = 0;
+    var cell = Once<String>.new();
+    if (cell.get_mut() != null) { return 20; }
+
+    let r1 = cell.get_or_try_init(fn(): Result<String, i32> {
+        tries += 1;
+        return err(101);
+    });
+    if (match r1 { ok(_v) => true, err(e) => e != 101, }) { return 21; }
+    if (cell.is_completed() || cell.get() != null) { return 22; }
+
+    let r2 = cell.get_or_try_init(fn(): Result<String, i32> {
+        tries += 1;
+        return err(102);
+    });
+    if (match r2 { ok(_v) => true, err(e) => e != 102, }) { return 23; }
+    if (cell.is_completed() || cell.get() != null) { return 24; }
+
+    let r3 = cell.get_or_try_init(fn(): Result<String, i32> {
+        tries += 1;
+        var s = String.using(alloc.clone());
+        s.push_str("once-initialized-payload-0123456789");
+        return ok(move s);
+    });
+    match r3 {
+        ok(v) => { if (v.len() < 20) { return 25; } },
+        err(_e) => { return 26; },
+    }
+    if (tries != 3 || !cell.is_completed()) { return 27; }
+
+    // Subsequent call does not run f even if f would fail.
+    let r4 = cell.get_or_try_init(fn(): Result<String, i32> {
+        tries += 1;
+        return err(999);
+    });
+    if (match r4 { ok(v) => v.len() < 20, err(_e) => true, } || tries != 3) { return 28; }
+
+    // get_mut on populated Once<String>.
+    if let s_mut = cell.get_mut() {
+        s_mut.push_str("-mutated");
+    } else { return 29; }
+
+    // take + re-init.
+    if let taken = cell.take() {
+        if (taken.len() < 28) { return 30; }
+    } else { return 31; }
+    if (cell.is_completed() || cell.get() != null || cell.get_mut() != null) { return 32; }
+    if (cell.take() != null) { return 33; }
+
+    let reinit = cell.get_or_init(fn(): String {
+        var s = String.using(alloc.clone());
+        s.push_str("once-reinitialized-payload-0123456789");
+        return move s;
+    });
+    if (reinit.len() < 20) { return 34; }
+
+    // into_inner on populated and empty Once<String>.
+    if let unwrapped = (move cell).into_inner() {
+        if (unwrapped.len() < 20) { return 35; }
+    } else { return 36; }
+    let empty = Once<String>.new();
+    if ((move empty).into_inner() != null) { return 37; }
+
+    // Concurrent get_or_try_init: first thread sleeps briefly and fails, second thread waits and succeeds.
+    let race = Once<u64>.new();
+    let entered = Atomic<u32>.new(0);
+    thread::scope(fn(s: &thread::Scope) {
+        let t1 = s.start(fn(): i32 {
+            let res = race.get_or_try_init(fn(): Result<u64, u32> {
+                entered.store_explicit(1, .release);
+                thread::sleep(Duration.from_millis(20));
+                return err(7);
+            });
+            return match res { ok(_v) => 1, err(e) => if (e == 7) { 0 } else { 2 }, };
+        });
+        let t2 = s.start(fn(): i32 {
+            while (entered.load_explicit(.acquire) == 0) {
+                thread::sleep(Duration.from_millis(1));
+            }
+            let res = race.get_or_try_init(fn(): Result<u64, u32> {
+                return ok(77);
+            });
+            return match res { ok(v) => if (*v == 77) { 0 } else { 3 }, err(_e) => 4, };
+        });
+        if ((move t1).join() != 0 || (move t2).join() != 0) {
+            // Checked below via race.get()
+        }
+    });
+    if let v = race.get() {
+        if (*v != 77) { return 38; }
+    } else { return 39; }
+    return 0;
+}
+
+fn main(): i32 {
+    let counts = AtomicShared.new(Counting.new(Heap {}));
+    {
+        let alloc = AllocRef.shared(counts.clone());
+        let a = check_rwlock(&alloc);
+        if (a != 0) { return a; }
+        let b = check_once(&alloc);
+        if (b != 0) { return b; }
+    }
+    if (counts.get().allocations() == 0) { return 40; }
+    if (counts.get().live_blocks() != 0 || counts.get().live_bytes() != 0) { return 41; }
+    return 42;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                started = time.monotonic()
+                self.native(program, 42, mode=mode)
+                self.assertLess(time.monotonic() - started, 60 * CPU_FACTOR)
+        self.accept(program, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        for target in ("linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                other = self.invoke("check", self.fixture(program), "--target", target,
+                                    "--format", "json")
+                self.assertEqual(other.returncode, 0, self.envelope(other))
+        # Share / Transfer bounds on RwLock and guards (guards must be neither Share nor Transfer).
+        head = "module main; import std::thread; import std::sync;\n"
+        for text, needle in [
+            ("import std::shared::Shared;\nfn main() { let l = sync::RwLock.new(Shared.new(1));"
+             " thread::scope(fn(s: &thread::Scope) { let a = s.start(fn(): i32 {"
+             " let g = l.read(); return 0; }); (move a).join(); }); }",
+             "opts in only when its parameter 'T' is Share"),
+            ("import std::cell::Cell;\nfn main() { let l = sync::RwLock.new(Cell.new(1));"
+             " thread::scope(fn(s: &thread::Scope) { let a = s.start(fn(): i32 {"
+             " let g = l.read(); return 0; }); (move a).join(); }); }",
+             "opts in only when its parameter 'T' is Share"),
+            ("fn race(g: &sync::RwLockReadGuard<i32>) { thread::scope(fn(s: &thread::Scope) {"
+             " let a = s.start(fn(): i32 { return *g.get(); }); (move a).join(); }); }\n"
+             "fn main() {}", "is InteriorMut"),
+            ("fn send_guard(l: &sync::RwLock<i32>) { thread::scope(fn(s: &thread::Scope) {"
+             " let g = l.read(); let a = s.start(fn [move g](): i32 {"
+             " return *g.get(); }); (move a).join(); }); }\n"
+             "fn main() {}", "is InteriorMut"),
+            ("fn race(g: &sync::RwLockWriteGuard<i32>) { thread::scope(fn(s: &thread::Scope) {"
+             " let a = s.start(fn(): i32 { return *g.get(); }); (move a).join(); }); }\n"
+             "fn main() {}", "is InteriorMut"),
+            ("fn send_guard(l: &sync::RwLock<i32>) { thread::scope(fn(s: &thread::Scope) {"
+             " let g = l.write(); let a = s.start(fn [move g](): i32 {"
+             " return *g.get(); }); (move a).join(); }); }\n"
+             "fn main() {}", "is InteriorMut"),
+        ]:
+            with self.subTest(reject=text):
+                data = self.reject(head + text + "\n", "E0863")
+                self.assertTrue(any(needle in d["message"] for d in data["diagnostics"]), data)
+        # Guards borrow the RwLock: neither can outlive it.
+        self.reject("module main; import std::sync::RwLock; import std::sync::RwLockReadGuard;\n"
+                    "fn leak(): RwLockReadGuard<i32> { let l = RwLock<i32>.new(1);"
+                    " return l.read(); }\nfn main() {}\n", "E0204")
+        self.reject("module main; import std::sync::RwLock; import std::sync::RwLockWriteGuard;\n"
+                    "fn leak(): RwLockWriteGuard<i32> { let l = RwLock<i32>.new(1);"
+                    " return l.write(); }\nfn main() {}\n", "E0204")
+
     def test_std_channel(self):
         # R8.6 (concurrency.md section 3, D-R8.6, D882): bounded MPSC channel. 4 producers x 10^6
         # values, each producer's order kept; backpressure (capacity 2, the third send waits for a

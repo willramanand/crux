@@ -89,46 +89,97 @@ pub fn Once.get(self: &Self): (&T)? from self {
     }
 }
 
+/// The value, mutably, when one is made, else `null`: the `&mut` proves no other thread can
+/// reach the cell.
+pub fn Once.get_mut(self: &mut Self): (&mut T)? from self {
+    if (self.state.load_explicit(.relaxed) != COMPLETE) {
+        return null;
+    }
+    unsafe {
+        return &mut *(*self.value.get_ptr()).as_mut_ptr();
+    }
+}
+
+/// The value: runs `f` to make it when no call has succeeded yet (other callers block
+/// meanwhile). When `f` fails, the cell stays empty so a later call can try again and any
+/// waiting callers wake up to try. Returns `&T` on success or `f`'s error.
+pub fn Once.get_or_try_init<E, F: FnOnce(): Result<T, E>>(self: &Self, f: F): &T fails E from self {
+    if (self.state.load_explicit(.acquire) == COMPLETE) {
+        unsafe {
+            return ok(&*(*self.value.get_ptr()).as_ptr());
+        }
+    }
+    try self.try_initialize<E, F>(move f);
+    unsafe {
+        return ok(&*(*self.value.get_ptr()).as_ptr());
+    }
+}
+
+/// Removes the value when one is made and leaves the cell empty again, else `null`.
+pub fn Once.take(self: &mut Self): T? {
+    if (self.state.load_explicit(.relaxed) != COMPLETE) {
+        return null;
+    }
+    self.state.store_explicit(INCOMPLETE, .relaxed);
+    unsafe {
+        let value = (*self.value.get_ptr()).assume_init();
+        return move value;
+    }
+}
+
+/// Unwraps the value when one is made, else `null`.
+pub fn Once.into_inner(self: Self): T? {
+    var s = move self;
+    let value = s.take();
+    return move value;
+}
+
 /// Stores `value` when the cell is empty and returns null; else gives `value` back. A value
 /// another thread is making meanwhile is waited for, so `get()` is never null afterwards
 /// (Rust `OnceLock::set`).
 pub fn Once.set(self: &Self, value: T): T? {
-    if (self.state.load_explicit(.acquire) == INCOMPLETE) {
-        match self.state.compare_exchange_explicit(INCOMPLETE, RUNNING, .acquire, .acquire) {
-            ok(_old) => {
-                unsafe {
-                    (*self.value.get_ptr()).write(move value);
-                }
-                let word = key(&self.state);
-                if (self.state.swap_explicit(COMPLETE, .release) == QUEUED) {
-                    sys::futex_wake_all(word);
-                }
-                return null;
-            },
-            err(_current) => {}, // fallback: error translated to domain error type
-        }
-    }
-    self.wait_complete();
-    return move value;
-}
-
-/// Blocks until the claimer's value is made (the state left INCOMPLETE already).
-fn Once.wait_complete(self: &Self) {
     while (true) {
         let state = self.state.load_explicit(.acquire);
         if (state == COMPLETE) {
-            return;
+            return move value;
         }
-        if (state == RUNNING) {
-            match self.state.compare_exchange_explicit(RUNNING, QUEUED, .relaxed, .relaxed) {
-                ok(_old) => {},
-                err(_current) => { // fallback: error translated to domain error type
-                    continue;
+        if (state == INCOMPLETE) {
+            match self.state.compare_exchange_explicit(
+                INCOMPLETE,
+                RUNNING,
+                .acquire,
+                .acquire
+            ) {
+                ok(_old) => {
+                    unsafe {
+                        (*self.value.get_ptr()).write(move value);
+                    }
+                    let word = key(&self.state);
+                    if (self.state.swap_explicit(COMPLETE, .release) == QUEUED) {
+                        sys::futex_wake_all(word);
+                    }
+                    return null;
                 },
+                err(_current) => {}, // fallback: retry loop
             }
+        } else {
+            self.wait_queued(state);
         }
-        sys::futex_wait(key(&self.state), QUEUED, sys::FUTEX_FOREVER);
     }
+    return move value;
+}
+
+/// Marks `RUNNING -> QUEUED` if needed and waits on the futex word.
+fn Once.wait_queued(self: &Self, state: u32) {
+    if (state == RUNNING) {
+        match self.state.compare_exchange_explicit(RUNNING, QUEUED, .relaxed, .relaxed) {
+            ok(_old) => {},
+            err(_current) => { // fallback: caller re-reads state
+                return;
+            },
+        }
+    }
+    sys::futex_wait(key(&self.state), QUEUED, sys::FUTEX_FOREVER);
 }
 
 /// The slow path: claim the cell and run `f`, or wait for the claimer.
@@ -162,22 +213,57 @@ fn Once.initialize<F: FnOnce(): T>(self: &Self, f: F) {
                 err(_current) => {}, // fallback: error translated to domain error type
             }
         } else {
-            if (state == RUNNING) {
-                match self.state.compare_exchange_explicit(
-                    RUNNING,
-                    QUEUED,
-                    .relaxed,
-                    .relaxed
-                ) {
-                    ok(_old) => {},
-                    err(_current) => { // fallback: error translated to domain error type
-                        continue;
-                    },
-                }
-            }
-            sys::futex_wait(key(&self.state), QUEUED, sys::FUTEX_FOREVER);
+            self.wait_queued(state);
         }
     }
+}
+
+/// The fallible slow path: claim the cell and run `f`, resetting to `INCOMPLETE` on error.
+fn Once.try_initialize<E, F: FnOnce(): Result<T, E>>(self: &Self, f: F) fails E {
+    var held: F? = move f;
+    while (true) {
+        let state = self.state.load_explicit(.acquire);
+        if (state == COMPLETE) {
+            return ok();
+        }
+        if (state == INCOMPLETE) {
+            match self.state.compare_exchange_explicit(
+                INCOMPLETE,
+                RUNNING,
+                .acquire,
+                .acquire
+            ) {
+                ok(_old) => {
+                    if let run = move held {
+                        match run() {
+                            ok(made) => {
+                                unsafe {
+                                    (*self.value.get_ptr()).write(move made);
+                                }
+                                let word = key(&self.state);
+                                if (self.state.swap_explicit(COMPLETE, .release) == QUEUED) {
+                                    sys::futex_wake_all(word);
+                                }
+                                return ok();
+                            },
+                            err(e) => {
+                                let word = key(&self.state);
+                                if (self.state.swap_explicit(INCOMPLETE, .release) == QUEUED) {
+                                    sys::futex_wake_all(word);
+                                }
+                                return err(move e);
+                            },
+                        }
+                    }
+                    return ok();
+                },
+                err(_current) => {}, // fallback: retry loop
+            }
+        } else {
+            self.wait_queued(state);
+        }
+    }
+    return ok();
 }
 
 /// Drops the value when one was made.
