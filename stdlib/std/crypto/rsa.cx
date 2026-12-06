@@ -76,15 +76,15 @@ drop fn RsaPublicKey(self: &mut RsaPublicKey) {
 
 /// Parses an RSA public key from PEM `SubjectPublicKeyInfo` bytes.
 ///
-/// Fails `Error.params_out_of_range` for empty or oversized PEM (`MAX_PEM_BYTES`) or a modulus
-/// over `MAX_MODULUS_BITS`, `Error.malformed` when the PEM or its ASN.1 does not parse, and
-/// `Error.unsupported` for a non-RSA key.
+/// Fails `Error.params_out_of_range` for empty or oversized PEM (`MAX_PEM_BYTES`),
+/// `Error.malformed` when the PEM or its ASN.1 does not parse (AWS-LC also rejects a modulus
+/// over `MAX_MODULUS_BITS` here), and `Error.unsupported` for a non-RSA key.
 pub fn RsaPublicKey.from_pem(pem: Slice<u8>): Self fails Error {
     if (pem.len() == 0 || pem.len() > MAX_PEM_BYTES) {
         return err(Error.params_out_of_range);
     }
     unsafe {
-        discard sys::CRYPTO_library_init();
+        sys::CRYPTO_library_init();
         sys::ERR_clear_error();
         let bio_opt = sys::BIO_new_mem_buf(
             (&raw pem[0]).cast<void>(),
@@ -148,7 +148,7 @@ pub fn RsaPublicKey.encrypt_oaep(self: &Self, hash: OaepHash, msg: Slice<u8>): A
     var out_len: c_size = k;
     var empty: u8 = 0;
     unsafe {
-        discard sys::CRYPTO_library_init();
+        sys::CRYPTO_library_init();
         sys::ERR_clear_error();
         var done = false;
         if let ctx = sys::EVP_PKEY_CTX_new(self.pkey, null) {

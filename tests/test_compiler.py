@@ -41223,7 +41223,7 @@ fn check_rsa(): i32 {
     if (big_ct.len() != 2048) { return 324; }
     let big_over = match k16384.encrypt_oaep(.sha256, &big_msg[0..1983]) { ok(_) => 0, err(e) => err_id(e), };
     if (big_over != 1) { return 325; }
-    if (parse_err(@@K16385@@.bytes()) == 0) { return 326; }
+    if (parse_err(@@K16385@@.bytes()) != 5) { return 326; }
     let small_pem = @@K512@@;
     let small_ok = match rsa::RsaPublicKey.from_pem(small_pem.bytes()) {
         err(_) => true,
