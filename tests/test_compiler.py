@@ -64236,6 +64236,317 @@ fn main(): i32 {{
         self.assertNotEqual(bad_res.returncode, 0, bad_data)
         self.assertIn("E0806", [d["code"] for d in bad_data["diagnostics"]], bad_data)
 
+    def test_std_regex(self):
+        code = r'''module test_std_regex;
+import std::collection::ArrayList;
+import std::fmt;
+import std::regex;
+import std::regex::Captures;
+import std::regex::Match;
+import std::regex::Regex;
+import std::regex::RegexError;
+import std::string::String;
+import std::string::StringView;
+import std::thread;
+
+fn expect_err(pat: StringView, expected: RegexError): bool {
+    return match Regex.compile(pat) {
+        ok(_) => false,
+        err(e) => e == expected,
+    };
+}
+
+fn must_compile(pat: StringView): Regex {
+    match Regex.compile(pat) {
+        ok(r) => { return move r; },
+        err(e) => {
+            let desc = e.description();
+            assert(desc.byte_len() > 0, "RegexError must describe itself");
+            assert(false, "compile failed");
+            while (true) {}
+        },
+    }
+}
+
+fn main(): i32 {
+    // 1. Literals, alternation, UTF-8 multi-byte literals & classes
+    let r_lit = must_compile("hello|world");
+    if (!r_lit.is_match("say hello!") || !r_lit.is_match("world") || r_lit.is_match("other")) {
+        return 10;
+    }
+    let m_lit = r_lit.find("say world hello");
+    if let m = m_lit {
+        if (m.start != 4 || m.end != 9 || m.len() != 5 || m.is_empty() || m.as_str("say world hello") != "world") {
+            return 11;
+        }
+    } else {
+        return 12;
+    }
+
+    let r_greek = must_compile("[α-ω]+");
+    let greek_text = "123 αβγ 456";
+    if let mg = r_greek.find(greek_text) {
+        if (mg.as_str(greek_text) != "αβγ") { return 13; }
+    } else {
+        return 14;
+    }
+    // Non-char-boundary find_at must return null (byte 5 is inside 'α' at 4..6).
+    if (r_greek.find_at(greek_text, 5) != null) { return 15; }
+    if (r_greek.find_at(greek_text, 99) != null) { return 16; }
+    if let mg2 = r_greek.find_at(greek_text, 4) {
+        if (mg2.as_str(greek_text) != "αβγ") { return 17; }
+    } else {
+        return 18;
+    }
+
+    // 2. Anchors ^, $, (?m), \b, \B, dot & (?s)
+    let r_anc = must_compile("^abc$");
+    if (!r_anc.is_match("abc") || r_anc.is_match("xabc") || r_anc.is_match("abc\n")) { return 20; }
+    let r_ml = must_compile("(?m)^bar$");
+    if (!r_ml.is_match("foo\nbar\nbaz")) { return 21; }
+    let r_wb = must_compile("\\bcat\\b");
+    if (!r_wb.is_match("the cat sat") || r_wb.is_match("scatter") || r_wb.is_match("catty")) { return 22; }
+    let r_nwb = must_compile("\\Bcat\\B");
+    if (!r_nwb.is_match("scatter") || r_nwb.is_match("cat")) { return 23; }
+    let r_dot = must_compile("a.b");
+    if (r_dot.is_match("a\nb") || !r_dot.is_match("axb")) { return 24; }
+    let r_dot_s = must_compile("(?s)a.b");
+    if (!r_dot_s.is_match("a\nb")) { return 25; }
+
+    // 3. Quantifiers (greedy & lazy) and counted repetitions
+    let r_lazy = must_compile("a.*?b");
+    if let ml = r_lazy.find("axbxb") {
+        if (ml.as_str("axbxb") != "axb") { return 30; }
+    } else {
+        return 31;
+    }
+    let r_plus_lazy = must_compile("a+?b");
+    if let mpl = r_plus_lazy.find("aaab") {
+        if (mpl.as_str("aaab") != "aaab") { return 32; }
+    } else {
+        return 33;
+    }
+    let r_q_lazy = must_compile("a??b");
+    if let mql = r_q_lazy.find("ab") {
+        if (mql.as_str("ab") != "ab") { return 34; }
+    } else {
+        return 35;
+    }
+    let r_cnt = must_compile("a{3}");
+    if (r_cnt.is_match("aa") || !r_cnt.is_match("aaa")) { return 36; }
+    let r_cnt2 = must_compile("^a{2,4}$");
+    if (r_cnt2.is_match("a") || !r_cnt2.is_match("aa") || !r_cnt2.is_match("aaaa") || r_cnt2.is_match("aaaaa")) {
+        return 37;
+    }
+    let r_cnt3 = must_compile("^a{2,}$");
+    if (r_cnt3.is_match("a") || !r_cnt3.is_match("aaaaa")) { return 38; }
+    let r_cnt_lazy = must_compile("a{2,4}?");
+    if let mcl = r_cnt_lazy.find("aaaa") {
+        if (mcl.as_str("aaaa") != "aa") { return 39; }
+    } else {
+        return 40;
+    }
+
+    // 4. Character classes, shorthands, escapes, inline flags
+    let r_cls = must_compile("[^0-9]+");
+    if let mc = r_cls.find("123abc456") {
+        if (mc.as_str("123abc456") != "abc") { return 41; }
+    } else {
+        return 42;
+    }
+    let r_edge_cls = must_compile("[]a-]+");
+    if let me = r_edge_cls.find("xx]a-yy") {
+        if (me.as_str("xx]a-yy") != "]a-") { return 43; }
+    } else {
+        return 44;
+    }
+    let r_short = must_compile("^\\d+\\s+\\w+\\S\\W\\D$");
+    if (!r_short.is_match("42  hi!!Z")) { return 45; }
+    let r_hex = must_compile("\\x41\\u{03B1}");
+    if (!r_hex.is_match("Aα")) { return 46; }
+    let r_ci = must_compile("(?i)hello(?-i)World");
+    if (!r_ci.is_match("HeLLoWorld") || r_ci.is_match("HeLLoworld")) { return 47; }
+    let r_scoped_m = must_compile("(?m:^b$)|^a$");
+    if (!r_scoped_m.is_match("x\nb\ny")) { return 48; }
+    let r_ci_neg = must_compile("(?i)[^a]");
+    if (r_ci_neg.is_match("A") || r_ci_neg.is_match("a") || !r_ci_neg.is_match("b")) { return 49; }
+
+    // 5. Captures & leftmost-first semantics
+    let r_cap1 = must_compile("(a|ab)b");
+    if let cap = r_cap1.captures("ab") {
+        if (cap.len() != 2) { return 50; }
+        if let s0 = cap.str_at(0, "ab") {
+            if (s0 != "ab") { return 51; }
+        } else { return 51; }
+        if let s1 = cap.str_at(1, "ab") {
+            if (s1 != "a") { return 52; }
+        } else { return 52; }
+    } else {
+        return 53;
+    }
+    let r_cap_opt = must_compile("(a)(b)?(c)");
+    if let cap2 = r_cap_opt.captures("ac") {
+        if (cap2.len() != 4) { return 54; }
+        if let s1 = cap2.str_at(1, "ac") {
+            if (s1 != "a") { return 55; }
+        } else { return 55; }
+        if (cap2.get(2) != null || cap2.str_at(2, "ac") != null) { return 56; }
+        if let s3 = cap2.str_at(3, "ac") {
+            if (s3 != "c") { return 57; }
+        } else { return 57; }
+        if (cap2.get(9) != null) { return 58; }
+    } else {
+        return 59;
+    }
+    let r_greedy_vs_lazy = must_compile("(a*?)a*");
+    if let cap3 = r_greedy_vs_lazy.captures("aaa") {
+        if let s0 = cap3.str_at(0, "aaa") {
+            if (s0 != "aaa") { return 60; }
+        } else { return 60; }
+        if let s1 = cap3.str_at(1, "aaa") {
+            if (s1 != "") { return 61; }
+        } else { return 61; }
+    } else {
+        return 62;
+    }
+    let r_greedy_g = must_compile("(a*)a*");
+    if let cap4 = r_greedy_g.captures("aaa") {
+        if let s0 = cap4.str_at(0, "aaa") {
+            if (s0 != "aaa") { return 63; }
+        } else { return 63; }
+        if let s1 = cap4.str_at(1, "aaa") {
+            if (s1 != "aaa") { return 64; }
+        } else { return 64; }
+    } else {
+        return 65;
+    }
+
+    // 6. find_all, replace, replace_all, split, and zero-width UTF-8 safety
+    let r_num = must_compile("\\d+");
+    let ms = r_num.find_all("a1b22c333");
+    if (ms.len() != 3 || ms[0].as_str("a1b22c333") != "1" || ms[2].as_str("a1b22c333") != "333") {
+        return 70;
+    }
+    if (r_num.replace("a1b22", "X") != "aXb22") { return 71; }
+    if (r_num.replace("abc", "X") != "abc") { return 72; }
+    if (r_num.replace_all("a1b22c", "X") != "aXbXc") { return 73; }
+
+    let r_comma = must_compile(",\\s*");
+    let parts = r_comma.split("a, b,,c");
+    if (parts.len() != 4 || parts[0] != "a" || parts[1] != "b" || parts[2] != "" || parts[3] != "c") {
+        return 74;
+    }
+
+    // Zero-width patterns must never loop forever and must advance by full UTF-8 scalars.
+    let r_empty = must_compile("");
+    let ems = r_empty.find_all("αβ");
+    if (ems.len() != 3 || ems[0].start != 0 || ems[1].start != 2 || ems[2].start != 4) {
+        return 75;
+    }
+    if (r_empty.replace_all("αβ", "-") != "-α-β-") { return 76; }
+    let esplit = r_empty.split("αβ");
+    if (esplit.len() != 4 || esplit[0] != "" || esplit[1] != "α" || esplit[2] != "β" || esplit[3] != "") {
+        return 77;
+    }
+    let r_astar = must_compile("a*");
+    if (r_astar.find_all("aba").len() != 4) { return 78; }
+    let r_caret = must_compile("(?m)^");
+    if (r_caret.find_all("x\ny").len() != 2) { return 79; }
+
+    // 7. ReDoS linear-time proof: (a?){25}a{25}
+    let r_redos = must_compile("(a?){25}a{25}");
+    let a25 = "aaaaaaaaaaaaaaaaaaaaaaaaa";
+    let a24b = "aaaaaaaaaaaaaaaaaaaaaaaab";
+    if (!r_redos.is_match(a25)) { return 80; }
+    if (r_redos.is_match(a24b)) { return 81; }
+    let r_redos2 = must_compile("(a*)*b");
+    if (r_redos2.is_match("aaaaaaaaaaaaaaaaaaaaaaaaaac")) { return 82; }
+
+    // 8. Syntax & limit error cases
+    if (!expect_err("(abc", .unclosed_group)) { return 90; }
+    if (!expect_err("[abc", .unclosed_class)) { return 91; }
+    if (!expect_err("*a", .invalid_quantifier)) { return 92; }
+    if (!expect_err("a**", .invalid_quantifier)) { return 93; }
+    if (!expect_err("(?i)*", .invalid_quantifier)) { return 94; }
+    if (!expect_err("a{", .invalid_quantifier)) { return 95; }
+    if (!expect_err("[z-a]", .invalid_range)) { return 96; }
+    if (!expect_err("a{2,1}", .invalid_range)) { return 97; }
+    if (!expect_err("[\\d-a]", .invalid_range)) { return 98; }
+    if (!expect_err("\\q", .invalid_escape)) { return 99; }
+    if (!expect_err("\\x1", .invalid_escape)) { return 100; }
+    if (!expect_err("\\u{D800}", .invalid_escape)) { return 101; }
+    if (!expect_err("\\", .invalid_escape)) { return 102; }
+    if (!expect_err("a{50000}", .pattern_too_large)) { return 103; }
+    if (!expect_err("abc)", .syntax)) { return 104; }
+    if (!expect_err("(?x)", .syntax)) { return 105; }
+    var deep = String.new();
+    var di: usize = 0;
+    while (di < 70) {
+        deep.push_str("(");
+        di += 1;
+    }
+    deep.push_str("a");
+    di = 0;
+    while (di < 70) {
+        deep.push_str(")");
+        di += 1;
+    }
+    if (!expect_err(deep.view(), .pattern_too_large)) { return 106; }
+
+    // 9. Share / Transfer across std::thread::scope
+    let r_shared = must_compile("item-(\\d+)");
+    var ok_threads: usize = 0;
+    thread::scope(fn(s: &thread::Scope) {
+        let h1 = s.start(fn(): bool {
+            if let tcap = r_shared.captures("item-42") {
+                if let ts1 = tcap.str_at(1, "item-42") {
+                    return ts1 == "42";
+                }
+            }
+            return false;
+        });
+        let h2 = s.start(fn(): bool {
+            return r_shared.is_match("item-7") && !r_shared.is_match("nope");
+        });
+        if ((move h1).join() && (move h2).join()) {
+            ok_threads = 1;
+        }
+    });
+    if (ok_threads != 1) { return 110; }
+
+    return 0;
+}
+'''
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=30)
+
+        # Pay-for-what-you-use check: std::regex emits ZERO AWS-LC or OS symbols.
+        minimal_code = '''module test_regex_pwyu;
+import std::regex::Regex;
+fn main(): i32 {
+    let r = match Regex.compile("a+") { ok(v) => move v, err(_) => { return 1; } };
+    if (r.is_match("aaa")) { return 0; }
+    return 2;
+}
+'''
+        EXE = ".exe" if os.name == "nt" else ""
+        src = self.fixture(minimal_code)
+        cache_dir = src.parent / "regex_pwyu_cache"
+        out_exe = src.with_name(f"regex_pwyu{EXE}")
+        res = self.invoke("build", src, "--emit-llvm", "--cache-root", cache_dir, "-o", out_exe,
+                          "--format", "json", timeout=90)
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(out_exe)], capture_output=True, text=True, timeout=20, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
+        ir_text = "\n".join(p.read_text(encoding="utf-8") for p in cache_dir.rglob("*.ll"))
+        self.assertTrue(len(ir_text) > 0, "expected emitted LLVM IR")
+        for forbidden in ("aws_lc", "OPENSSL_", "EVP_", "CreateFile", "WSAStartup"):
+            self.assertNotIn(forbidden, ir_text)
+        notices = out_exe.parent / (out_exe.name + ".THIRD_PARTY_NOTICES.txt")
+        if notices.is_file():
+            self.assertNotIn("aws-lc", notices.read_text(encoding="utf-8").lower())
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 
