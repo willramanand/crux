@@ -51916,6 +51916,356 @@ fn main(): i32 {
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
             self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
 
+    def test_std_sql_wire_fake(self):
+        # N0.6: the native-driver seam end to end through std::sql::testing.FakeServer, an in-memory
+        # WireDriver whose requests travel as bytes through Transport's opaque stream arm.
+        # Connection / Statement / Rows (next, next_as, next_ref) / RowRef / scalar / query_one /
+        # Tx / Pool over the wire backend, typed binds (exec_args) and typed cells (from_col),
+        # server errors with SQLSTATE / native-code causes, cross-thread cancel, query timeout, and
+        # Connection.connect(url) / Pool.connect(url) before any native driver exists.
+        EXE = ".exe" if os.name == "nt" else ""
+        code = r'''module t::sql_wire_fake;
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::io::stdio;
+import std::sql;
+import std::sql::testing::FakeCell;
+import std::sql::testing::FakeResult;
+import std::sql::testing::FakeServer;
+import std::string::String;
+import std::string::StringView;
+import std::sync::arc::AtomicShared;
+import std::thread;
+import std::time;
+
+struct User {
+    pub id: i64;
+    pub name: String;
+    pub active: bool;
+    pub born: sql::Date;
+    pub balance: sql::Decimal;
+    pub key: sql::Uuid;
+    pub seen: sql::Timestamp;
+    pub at: sql::Time;
+    pub note: String?;
+}
+
+fn err_of<T>(r: Result<T, sql::SqlError>): sql::SqlError? {
+    match move r {
+        ok(_) => { return null; },
+        err(e) => { return move e; },
+    }
+}
+
+fn kind_is<T>(r: Result<T, sql::SqlError>, k: sql::SqlErrorKind): bool {
+    if let e = err_of(move r) {
+        return e.kind == k;
+    }
+    return false;
+}
+
+fn text_kind(r: Result<StringView, sql::SqlError>, k: sql::SqlErrorKind): bool {
+    match move r {
+        ok(_) => { return false; },
+        err(e) => { return e.kind == k; },
+    }
+}
+
+fn bytes_kind(r: Result<Slice<u8>, sql::SqlError>, k: sql::SqlErrorKind): bool {
+    match move r {
+        ok(_) => { return false; },
+        err(e) => { return e.kind == k; },
+    }
+}
+
+fn date(y: i32, m: u8, d: u8): sql::Date {
+    return sql::Date { year: y, month: m, day: d };
+}
+
+fn tod(h: u8, m: u8, s: u8): sql::Time {
+    return sql::Time { hour: h, minute: m, second: s, nanosecond: 0 };
+}
+
+fn user_row(r: &mut FakeResult, id: i64, name: StringView, active: bool, day: u8, bal: StringView, note: bool) fails sql::SqlError {
+    r.row();
+    r.cell(FakeCell.int { v: id });
+    r.cell(FakeCell.text { v: String.from(name) });
+    r.cell(FakeCell.boolean { v: active });
+    r.cell(FakeCell.date { v: date(1990, 5, day) });
+    r.cell(FakeCell.decimal { v: try sql::Decimal.parse(bal) });
+    r.cell(FakeCell.uuid { v: try sql::Uuid.parse("0123abcd-0000-4000-8000-00000000000f") });
+    r.cell(FakeCell.timestamp { v: sql::Timestamp { date: date(2024, 2, 29), time: tod(23, 59, 1) } });
+    r.cell(FakeCell.time { v: tod(8, 30, 0) });
+    if (note) {
+        r.cell(FakeCell.text { v: String.from("hi") });
+    } else {
+        r.cell(FakeCell.empty);
+    }
+    return ok();
+}
+
+fn users(): FakeResult fails sql::SqlError {
+    var r = FakeResult.new();
+    r.col("id");
+    r.col("name");
+    r.col("active");
+    r.col("born");
+    r.col("balance");
+    r.col("key");
+    r.col("seen");
+    r.col("at");
+    r.col("note");
+    try user_row(&mut r, 1, "ann", true, 7, "-12.50", true);
+    try user_row(&mut r, 2, "bob", false, 8, "3", false);
+    return ok(move r);
+}
+
+fn one_col(name: StringView, c: FakeCell): FakeResult {
+    var r = FakeResult.new();
+    r.col(name);
+    r.row();
+    r.cell(move c);
+    return move r;
+}
+
+fn cancel_until(h: sql::SqlCancel, done: AtomicShared<Atomic<u32>>): i32 {
+    var n: i32 = 0;
+    while (done.get().load() == 0 && n < 500) {
+        thread::sleep(time::Duration.from_millis(10));
+        h.cancel();
+        n += 1;
+    }
+    return n;
+}
+
+fn run_main(): i32 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    let srv = FakeServer.new(sql::Dialect.postgres);
+    let ins = "INSERT INTO u VALUES (?, ?, ?, ?, ?, ?, ?)";
+    srv.on_exec(ins, 1);
+    srv.on_query("SELECT * FROM u", try users());
+    srv.on_query("SELECT n", one_col("n", FakeCell.int { v: 42 }));
+    srv.on_query("SELECT null_n", one_col("n", FakeCell.empty));
+    var none = FakeResult.new();
+    none.col("n");
+    srv.on_query("SELECT none", move none);
+    var two = one_col("a", FakeCell.int { v: 1 });
+    two.col("b");
+    two.cell(FakeCell.int { v: 2 });
+    srv.on_query("SELECT two_cols", move two);
+    srv.on_error("INSERT dup", "23505", 0, "duplicate key value");
+    srv.on_error("LOGIN", "", 1045, "access denied");
+    srv.on_block("SELECT pg_sleep(60)");
+
+    var db = srv.connect();
+    if (db.dialect() != sql::Dialect.postgres || db.last_insert_rowid() != null) { return ok(1); }
+    let log0 = srv.take_log();
+    if (log0.view() != "connect\n") { return ok(2); }
+
+    // 1. exec_args: typed binds reach the driver's ParamSink in place (no SqlParam copy).
+    let id: i64 = 7;
+    let name: StringView = "ann";
+    let d = date(2024, 1, 31);
+    let dec = try sql::Decimal.parse("-12.50");
+    let u = try sql::Uuid.parse("0123abcd-0000-4000-8000-00000000000f");
+    let ts = sql::Timestamp { date: date(2024, 1, 31), time: tod(10, 20, 30) };
+    let at = tod(8, 30, 0);
+    if ((try db.exec_args(ins, &id, &name, &d, &dec, &u, &ts, &at)) != 1) { return ok(3); }
+    let log1 = srv.take_log();
+    if (log1.view() != "prepare INSERT INTO u VALUES (?, ?, ?, ?, ?, ?, ?)\nexec INSERT INTO u VALUES (?, ?, ?, ?, ?, ?, ?) i64:7 text:ann date:2024-01-31 decimal:-12.50 uuid:0123abcd-0000-4000-8000-00000000000f timestamp:2024-01-31 10:20:30 time:08:30:00\nclose INSERT INTO u VALUES (?, ?, ?, ?, ?, ?, ?)\n") {
+        discard stdio::eprintln(log1.view());
+        return ok(4);
+    }
+    // A parameter array binds through the copied path.
+    let ps: sql::SqlParam[2] = [sql::SqlParam.i64_val { v: 5 }, sql::SqlParam.date_val { v: date(2000, 2, 3) }];
+    if ((try db.exec(ins, &ps)) != 1) { return ok(5); }
+    let log2 = srv.take_log();
+    if (log2.view() != "prepare INSERT INTO u VALUES (?, ?, ?, ?, ?, ?, ?)\nexec INSERT INTO u VALUES (?, ?, ?, ?, ?, ?, ?) i64:5 param:2000-02-03\nclose INSERT INTO u VALUES (?, ?, ?, ?, ?, ?, ?)\n") {
+        discard stdio::eprintln(log2.view());
+        return ok(6);
+    }
+
+    // 2. query<T>: typed cells decode in place (from_col overrides).
+    let us = try db.query<User>("SELECT * FROM u", &empty);
+    if (us.len() != 2 || us[0].id != 1 || us[0].name.view() != "ann" || !us[0].active || us[1].active) { return ok(7); }
+    if (us[0].born != date(1990, 5, 7) || us[0].balance.view() != "-12.50" || us[1].balance.view() != "3") { return ok(8); }
+    if (us[0].key != u || us[0].seen.date != date(2024, 2, 29) || us[0].seen.time != tod(23, 59, 1) || us[0].at != at) { return ok(9); }
+    if (us[0].note == null || us[1].note != null) { return ok(10); }
+
+    // 3. query_rows: typed cells render as the SqlValue ODBC yields (bool, canonical text).
+    let rows = try db.query_rows("SELECT * FROM u", &empty);
+    if (rows.len() != 2 || rows[0].len() != 9 || rows[0].col_name(4) != "balance") { return ok(11); }
+    match rows[0].get_at(2) {
+        .bool_val { v } => { if (!*v) { return ok(12); } },
+        _ => { return ok(12); },
+    }
+    let texts: StringView[5] = ["1990-05-07", "-12.50", "0123abcd-0000-4000-8000-00000000000f", "2024-02-29 23:59:01", "08:30:00"];
+    var ti: usize = 0;
+    while (ti < 5) {
+        match rows[0].get_at(3 + ti) {
+            .text_val { v } => { if (v.view() != texts[ti]) { return ok(13); } },
+            _ => { return ok(13); },
+        }
+        ti += 1;
+    }
+    match rows[1].get_at(8) {
+        .null_val => {},
+        _ => { return ok(14); },
+    }
+
+    // 4. scalar / scalar_opt / query_one.
+    if ((try db.scalar<i64>("SELECT n", &empty)) != 42) { return ok(15); }
+    if ((try db.scalar_opt<i64>("SELECT null_n", &empty)) != null) { return ok(16); }
+    if ((try db.scalar_opt<i64>("SELECT none", &empty)) != null) { return ok(17); }
+    if (!kind_is(db.scalar<i64>("SELECT none", &empty), .not_found)) { return ok(18); }
+    if (!kind_is(db.scalar<i64>("SELECT * FROM u", &empty), .multiple_rows)) { return ok(19); }
+    if (!kind_is(db.scalar<i64>("SELECT two_cols", &empty), .multiple_rows)) { return ok(20); }
+    if (!kind_is(db.query_one<User>("SELECT * FROM u", &empty), .multiple_rows)) { return ok(21); }
+    if ((try db.query_one<User>("SELECT none", &empty)) != null) { return ok(22); }
+    discard srv.take_log();
+
+    // 5. Statement reuse + streaming cursor (next / next_as / next_ref).
+    {
+        var st = try db.prepare("SELECT * FROM u");
+        {
+            var cur = try st.cursor(&empty);
+            if let r = try cur.next() {
+                if (r.len() != 9) { return ok(23); }
+            } else { return ok(23); }
+            if let usr = try cur.next_as<User>() {
+                if (usr.id != 2 || usr.name.view() != "bob") { return ok(24); }
+            } else { return ok(24); }
+            if ((try cur.next()) != null) { return ok(25); }
+        }
+        {
+            var cur = try st.cursor(&empty);
+            if let v = try cur.next_ref() {
+                if (v.len() != 9 || v.name(1) != "name" || (try v.text(1)) != "ann" || v.is_null(1) || !v.is_null(99)) { return ok(26); }
+                if ((try v.get<i64>(0)) != 1 || !(try v.get<bool>(2)) || (try v.get<sql::Date>(3)) != date(1990, 5, 7)) { return ok(27); }
+                if (!text_kind(v.text(9), .invalid_argument) || !bytes_kind(v.bytes(1), .type_mismatch)) { return ok(28); }
+                let owned = try v.to_row();
+                if (owned.len() != 9) { return ok(29); }
+                let usr = try v.decode<User>();
+                if (usr.balance.view() != "-12.50") { return ok(30); }
+            } else { return ok(26); }
+        }
+        if ((try st.query<User>(&empty)).len() != 2) { return ok(31); }
+    }
+    let log5 = srv.take_log();
+    if (log5.view() != "prepare SELECT * FROM u\nquery SELECT * FROM u\nclose_cursor\nquery SELECT * FROM u\nclose_cursor\nquery SELECT * FROM u\nclose_cursor\nclose SELECT * FROM u\n") {
+        discard stdio::eprintln(log5.view());
+        return ok(32);
+    }
+
+    // 6. Server errors carry SQLSTATE / code and the shared cause classification.
+    if let e = err_of(db.exec("INSERT dup", &empty)) {
+        if (e.kind != .server_error || e.cause != .unique_violation || !e.sqlstate_is("23505") || !e.is_unique_violation()) { return ok(33); }
+    } else { return ok(33); }
+    if let e = err_of(db.exec("LOGIN", &empty)) {
+        if (e.cause != .other || e.code != 1045) { return ok(34); }
+    } else { return ok(34); }
+    let srv_my = FakeServer.new(sql::Dialect.mysql);
+    srv_my.on_error("LOGIN", "", 1045, "access denied");
+    var my = srv_my.connect();
+    if let e = err_of(my.exec("LOGIN", &empty)) {
+        if (e.cause != .auth_failed || e.sqlstate != null) { return ok(35); }
+    } else { return ok(35); }
+    discard srv.take_log();
+
+    // 7. Transactions: commit, drop -> rollback, begin_with options, closed guards.
+    {
+        var tx = try db.begin();
+        discard try tx.exec(ins, &ps);
+        try tx.commit();
+    }
+    if (db.in_transaction()) { return ok(37); }
+    {
+        var tx = try db.begin_with(&sql::TxOptions { isolation: .serializable, read_only: true });
+        discard try tx.scalar<i64>("SELECT n", &empty);
+    }
+    if (db.in_transaction()) { return ok(38); }
+    let log7 = srv.take_log();
+    if (!log7.view().starts_with("begin\nprepare") || !log7.view().ends_with("close SELECT n\nrollback\n") || log7.view().find("commit\nbegin SERIALIZABLE read_only\n") == null) {
+        discard stdio::eprintln(log7.view());
+        return ok(39);
+    }
+
+    // 8. Cancel from another thread: the blocked call fails with cause cancelled.
+    let idle = db.cancel_handle();
+    idle.cancel();
+    if ((try db.scalar<i64>("SELECT n", &empty)) != 42) { return ok(40); }
+    let done = AtomicShared<Atomic<u32>>.new(Atomic<u32>.new(0));
+    let h = db.cancel_handle();
+    let d2 = done.clone();
+    let th = thread::start(fn [move h, move d2](): i32 {
+        return cancel_until(move h, move d2);
+    });
+    let r = db.query_rows("SELECT pg_sleep(60)", &empty);
+    done.get().store(1);
+    discard (move th).join();
+    if let e = err_of(move r) {
+        if (e.cause != .cancelled || e.kind != .server_error) { return ok(41); }
+    } else { return ok(41); }
+
+    // 9. Query timeout.
+    try db.set_query_timeout(time::Duration.from_millis(30));
+    let t0 = time::Instant.now();
+    if let e = err_of(db.exec("SELECT pg_sleep(60)", &empty)) {
+        if (e.cause != .timeout) { return ok(42); }
+    } else { return ok(42); }
+    if (t0.elapsed().as_millis() > 5000) { return ok(43); }
+    try db.set_query_timeout(null);
+    discard srv.take_log();
+
+    // 10. Pool over the wire backend: connections made on demand, reset on return.
+    var cfg = sql::PoolConfig.default();
+    cfg.max_size = 2;
+    let pool = try srv.pool(cfg);
+    if (srv.connect_count() != 2 || pool.idle_count() != 1) { return ok(44); }
+    {
+        var a = try pool.acquire();
+        var b = try pool.acquire();
+        if (srv.connect_count() != 3 || pool.active_count() != 2) { return ok(45); }
+        if ((try a.conn().scalar<i64>("SELECT n", &empty)) != 42) { return ok(46); }
+        let n: i64 = 1;
+        if ((try b.exec_args(ins, &n)) != 1) { return ok(47); }
+        // A transaction dropped open rolls back before the lease returns.
+        let tx = try b.conn().begin();
+    }
+    if (pool.idle_count() != 2 || pool.active_count() != 0) { return ok(48); }
+    let log10 = srv.take_log();
+    if (!log10.view().ends_with("begin\nrollback\n")) {
+        discard stdio::eprintln(log10.view());
+        return ok(49);
+    }
+
+    // 11. URL connect: native drivers not built yet -> clear errors.
+    if let e = err_of(sql::Connection.connect("postgres://u@localhost/db")) {
+        if (e.kind != .driver_unavailable || e.detail.view().find("PostgreSQL") == null) { return ok(50); }
+    } else { return ok(50); }
+    if (!kind_is(sql::Connection.connect("MySQL://h/db"), .driver_unavailable)) { return ok(51); }
+    if (!kind_is(sql::Connection.connect("sqlserver://h"), .driver_unavailable)) { return ok(52); }
+    if (!kind_is(sql::Connection.connect("redis://h"), .invalid_argument)) { return ok(53); }
+    if (!kind_is(sql::Connection.connect("localhost"), .invalid_argument)) { return ok(54); }
+    if (!kind_is(sql::Pool.connect("postgresql://h/db", sql::PoolConfig.default()), .driver_unavailable)) { return ok(55); }
+    return ok(0);
+}
+
+fn main(): i32 {
+    match run_main() {
+        ok(c) => { return c; },
+        err(e) => { discard stdio::eprintln(e.detail.view()); return 100 + (e.kind.raw() as i32); },
+    }
+}
+'''
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_wire_fake_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=120)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
     def test_std_sql_open_options(self):
         # sql-perf2: SqliteOptions apply at open (busy timeout, foreign keys off, WAL, synchronous,
         # cache_size, mmap_size, statement cache size incl. 0 and an evicting 1, read-only), the

@@ -127,14 +127,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::slice::sort` (9 items, `stdlib/std/slice/sort.cx`)
 - `std::source` (10 items, `stdlib/std/source.cx`)
 - `std::sql` (62 items, `stdlib/std/sql.cx`)
-- `std::sql::conn` (96 items, `stdlib/std/sql/conn.cx`)
+- `std::sql::conn` (97 items, `stdlib/std/sql/conn.cx`)
 - `std::sql::control` (3 items, `stdlib/std/sql/control.cx`)
 - `std::sql::dialect` (2 items, `stdlib/std/sql/dialect.cx`)
 - `std::sql::error` (18 items, `stdlib/std/sql/error.cx`)
 - `std::sql::odbc` (28 items, `stdlib/std/sql/odbc.cx`)
-- `std::sql::pool` (19 items, `stdlib/std/sql/pool.cx`)
+- `std::sql::pool` (20 items, `stdlib/std/sql/pool.cx`)
 - `std::sql::sqlite` (52 items, `stdlib/std/sql/sqlite.cx`)
 - `std::sql::table` (61 items, `stdlib/std/sql/table.cx`)
+- `std::sql::testing` (17 items, `stdlib/std/sql/testing.cx`)
 - `std::sql::types` (26 items, `stdlib/std/sql/types.cx`)
 - `std::sql::value` (105 items, `stdlib/std/sql/value.cx`)
 - `std::string` (51 items, `stdlib/std/string.cx`)
@@ -4152,7 +4153,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `SqlExecutor` | interface | `pub interface SqlExecutor` | Shared execution contract implemented by `Connection`, `Tx`, and `Savepoint`. |
-| `Connection` | struct | `pub struct Connection impl SqlExecutor, unsafe Transfer` | Unified database connection over embedded SQLite3 or dynamic ODBC (SQL Server, PostgreSQL, MySQL). |
+| `Connection` | struct | `pub struct Connection impl SqlExecutor, unsafe Transfer` | Unified database connection over embedded SQLite3, dynamic ODBC (SQL Server, PostgreSQL, MySQL), or a native wire driver. |
 | `Connection.open_sqlite_memory` | fn | `pub fn Connection.open_sqlite_memory(): Connection fails SqlError` | Opens a fresh isolated in-memory SQLite3 database. |
 | `Connection.open_sqlite` | fn | `pub fn Connection.open_sqlite<ref P: PathLike>(path: P): Connection fails SqlError` | Opens or creates a SQLite3 database file at `path`. |
 | `Connection.open_sqlite_with` | fn | `pub fn Connection.open_sqlite_with<ref P: PathLike>(path: P, opts: &SqliteOptions): Connection fails SqlError` | Opens (or, unless `opts.read_only`, creates) the SQLite3 database file at `path` with `opts`: `var o = SqliteOptions.default(); o.wal = true; o.synchronous = .normal;` then `Connection.open_sqlite_... |
@@ -4160,11 +4161,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Connection.open_sqlite_readonly` | fn | `pub fn Connection.open_sqlite_readonly<ref P: PathLike>(path: P): Connection fails SqlError` | Opens an existing SQLite3 database file at `path` in read-only mode. |
 | `Connection.connect_odbc` | fn | `pub fn Connection.connect_odbc<ref S: Text>(conn_str: S, dialect: Dialect): Connection fails SqlError` | Connects to SQL Server, PostgreSQL, MySQL, or another ODBC 3.8 driver at `conn_str`. |
 | `Connection.connect_odbc_auto` | fn | `pub fn Connection.connect_odbc_auto<ref S: Text>(conn_str: S): Connection fails SqlError` | Connects like `connect_odbc` and detects the dialect from the server's `SQL_DBMS_NAME`. |
+| `Connection.connect` | fn | `pub fn Connection.connect<ref S: Text>(url: S): Connection fails SqlError` | Connects to the server named by `url` with its native driver: `postgres://` / `postgresql://`, `mysql://`, `sqlserver://` (scheme case-insensitive). |
 | `Connection.dialect` | fn | `pub fn Connection.dialect(self: &Self): Dialect` | Returns the active SQL dialect (`sqlite`, `mssql`, `postgres`, or `mysql`). |
-| `Connection.set_busy_timeout_ms` | fn | `pub fn Connection.set_busy_timeout_ms(self: &mut Self, ms: i32) fails SqlError` | Configures SQLite's lock-wait timeout in milliseconds; no-op for ODBC connections. |
+| `Connection.set_busy_timeout_ms` | fn | `pub fn Connection.set_busy_timeout_ms(self: &mut Self, ms: i32) fails SqlError` | Configures SQLite's lock-wait timeout in milliseconds; no-op for ODBC and native connections. |
 | `Connection.set_query_timeout` | fn | `pub fn Connection.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` | Limits each later statement call to `timeout` (`null`: none); past it the call fails with cause `timeout` and the connection stays usable. |
 | `Connection.cancel_handle` | fn | `pub fn Connection.cancel_handle(self: &mut Self): SqlCancel` | A `Share` handle that cancels the statement running on this connection from another thread; the cancelled call fails with cause `cancelled`. |
-| `Connection.last_insert_rowid` | fn | `pub fn Connection.last_insert_rowid(self: &Self): i64?` | Returns SQLite `last_insert_rowid()`, or `null` when backed by ODBC. |
+| `Connection.last_insert_rowid` | fn | `pub fn Connection.last_insert_rowid(self: &Self): i64?` | Returns SQLite `last_insert_rowid()`, or `null` when backed by ODBC or a native driver. |
 | `Connection.in_transaction` | fn | `pub fn Connection.in_transaction(self: &Self): bool` | Returns `true` while the connection has an open transaction: SQLite asks the engine (`sqlite3_get_autocommit`, so raw `BEGIN` counts too); ODBC reports autocommit-off state set by `begin`. |
 | `Connection.is_broken` | fn | `pub fn Connection.is_broken(self: &Self): bool` | Returns `true` once the connection's transaction state is unknown (ODBC rollback or autocommit restore failed). |
 | `Connection.reset_for_reuse` | fn | `pub fn Connection.reset_for_reuse(self: &mut Self): bool` | Prepares the connection for reuse by another owner (pool return): rolls back any open transaction. |
@@ -4331,6 +4333,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Pool.sqlite_memory` | fn | `pub fn Pool.sqlite_memory(cfg: PoolConfig): Pool fails SqlError` | Opens an in-memory SQLite connection pool backed by a single shared `:memory:` database. |
 | `Pool.odbc` | fn | `pub fn Pool.odbc(conn_str: StringView, dialect: Dialect, cfg: PoolConfig): Pool fails SqlError` | Opens a thread-safe ODBC connection pool for `conn_str` and `dialect`. |
 | `Pool.odbc_auto` | fn | `pub fn Pool.odbc_auto(conn_str: StringView, cfg: PoolConfig): Pool fails SqlError` | Opens an ODBC connection pool for `conn_str` whose dialect is detected from the server's `SQL_DBMS_NAME` (see `Connection.connect_odbc_auto`). |
+| `Pool.connect` | fn | `pub fn Pool.connect(url: StringView, cfg: PoolConfig): Pool fails SqlError` | Opens a pool of native-driver connections to the server named by `url` (see `Connection.connect`). |
 | `Pool.clone` | fn | `pub fn Pool.clone(self: &Self): Pool` | Clones a handle pointing to the same underlying connection pool. |
 | `Pool.acquire` | fn | `pub fn Pool.acquire(self: &Self): PooledConn fails SqlError` | Acquires a pooled `Connection`, creating one up to `max_size` or waiting up to `acquire_timeout`. |
 | `Pool.idle_count` | fn | `pub fn Pool.idle_count(self: &Self): usize` | Returns the number of currently idle connections buffered in the pool. |
@@ -4465,6 +4468,28 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `insert_sql` | fn | `pub fn insert_sql<T: meta::Record>(dialect: Dialect, value: &T, skip_auto_inc: bool,): SqlStatement fails SqlError` | Builds an `INSERT INTO <table> (...) VALUES (...)` `SqlStatement` from `value`. |
 | `insert` | fn | `pub fn insert<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, value: &T): u64 fails SqlError` | Inserts all fields of `value` into its `@sql::Table` and returns the affected row count (`1`). |
 | `insert_auto` | fn | `pub fn insert_auto<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, value: &T): u64 fails SqlError` | Inserts `value` into its `@sql::Table`, skipping `@sql::AutoIncrement` fields so the database assigns keys. |
+
+## `std::sql::testing`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `FakeCell` | enum | `pub enum FakeCell` | One cell of a scripted result row: every kind a native driver yields. |
+| `FakeResult` | struct | `pub struct FakeResult` | A scripted result set: `var r = FakeResult.new(); r.col("id"); r.row(); r.cell(.int { v: 1 });`. |
+| `FakeResult.new` | fn | `pub fn FakeResult.new(): FakeResult` | An empty result (no columns, no rows). |
+| `FakeResult.col` | fn | `pub fn FakeResult.col(self: &mut Self, name: StringView)` | Appends a column named `name`. |
+| `FakeResult.row` | fn | `pub fn FakeResult.row(self: &mut Self)` | Starts a new row; `cell` fills it left to right. |
+| `FakeResult.cell` | fn | `pub fn FakeResult.cell(self: &mut Self, c: FakeCell)` | Appends `c` to the last row (panics before the first `row`). |
+| `FakeServer` | struct | `pub struct FakeServer` | An in-memory server of one dialect, shared by every connection made from it (clone the handle to share it further). |
+| `FakeServer.new` | fn | `pub fn FakeServer.new(dialect: Dialect): FakeServer` | A server speaking `dialect`, with no scripts. |
+| `FakeServer.clone` | fn | `pub fn FakeServer.clone(self: &Self): FakeServer` | Another handle to the same server. |
+| `FakeServer.on_exec` | fn | `pub fn FakeServer.on_exec(self: &Self, sql: StringView, affected: u64)` | `sql` affects `affected` rows. |
+| `FakeServer.on_query` | fn | `pub fn FakeServer.on_query(self: &Self, sql: StringView, result: FakeResult)` | `sql` returns `result`. |
+| `FakeServer.on_error` | fn | `pub fn FakeServer.on_error(self: &Self, sql: StringView, sqlstate: StringView, code: i32, message: StringView)` | `sql` fails with a server error: `sqlstate` (5 chars, or empty), the server's `code`, and `message` (classified like a native driver's error, `SqlError.cause`). |
+| `FakeServer.on_block` | fn | `pub fn FakeServer.on_block(self: &Self, sql: StringView)` | `sql` blocks until a `SqlCancel` cancels it (cause `cancelled`) or the connection's query timeout passes (cause `timeout`); 10 s without either fails it with cause `other`. |
+| `FakeServer.take_log` | fn | `pub fn FakeServer.take_log(self: &Self): String` | The request log since the last `take_log`, one request per line, and clears it. |
+| `FakeServer.connect_count` | fn | `pub fn FakeServer.connect_count(self: &Self): usize` | Connections made so far. |
+| `FakeServer.connect` | fn | `pub fn FakeServer.connect(self: &Self): Connection` | A new connection to this server. |
+| `FakeServer.pool` | fn | `pub fn FakeServer.pool(self: &Self, cfg: PoolConfig): Pool fails SqlError` | A pool of connections to this server (`Pool.connect` with the fake as its driver). |
 
 ## `std::sql::types`
 
