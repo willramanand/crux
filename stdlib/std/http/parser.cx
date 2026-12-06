@@ -37,6 +37,7 @@ struct ParseState {
     max_header_count: usize;
     max_body_bytes: usize;
     body_min_rate: usize;
+    read_timeout: Duration;
     header_bytes: usize;
     header_count: usize;
     in_header_value: bool;
@@ -49,6 +50,14 @@ struct ParseState {
     val_buf: ArrayList<u8>;
     headers: Headers;
     body_buf: ArrayList<u8>;
+    body_buf_pos: usize;
+    body_bytes_total: usize;
+    body_out_ptr: u8*?;
+    body_out_cap: usize;
+    body_out_len: usize;
+    body_started: Instant?;
+    body_wire_bytes: u64;
+    body_wire_init: bool;
 }
 
 fn ParseState.new(limits: ServerLimits): Self {
@@ -57,6 +66,7 @@ fn ParseState.new(limits: ServerLimits): Self {
         max_header_count: limits.max_header_count,
         max_body_bytes: limits.max_body_bytes,
         body_min_rate: limits.body_min_rate,
+        read_timeout: limits.read_timeout,
         header_bytes: 0,
         header_count: 0,
         in_header_value: false,
@@ -69,6 +79,14 @@ fn ParseState.new(limits: ServerLimits): Self {
         val_buf: ArrayList<u8>.new(),
         headers: Headers.new(),
         body_buf: ArrayList<u8>.new(),
+        body_buf_pos: 0,
+        body_bytes_total: 0,
+        body_out_ptr: null,
+        body_out_cap: 0,
+        body_out_len: 0,
+        body_started: null,
+        body_wire_bytes: 0,
+        body_wire_init: false,
     };
 }
 
@@ -77,6 +95,7 @@ fn ParseState.reset_for_next(self: &mut Self, limits: ServerLimits) {
     self.max_header_count = limits.max_header_count;
     self.max_body_bytes = limits.max_body_bytes;
     self.body_min_rate = limits.body_min_rate;
+    self.read_timeout = limits.read_timeout;
     self.header_bytes = 0;
     self.header_count = 0;
     self.in_header_value = false;
@@ -89,6 +108,14 @@ fn ParseState.reset_for_next(self: &mut Self, limits: ServerLimits) {
     self.val_buf.clear();
     self.headers = Headers.new();
     self.body_buf.clear();
+    self.body_buf_pos = 0;
+    self.body_bytes_total = 0;
+    self.body_out_ptr = null;
+    self.body_out_cap = 0;
+    self.body_out_len = 0;
+    self.body_started = null;
+    self.body_wire_bytes = 0;
+    self.body_wire_init = false;
 }
 
 unsafe fn append_c_bytes(dst: &mut ArrayList<u8>, at: (const c_char*)?, len: usize) {
@@ -283,12 +310,37 @@ extern C fn cb_on_body(
         unsafe {
             let st = &mut *sp;
             let n = len as usize;
-            if (st.body_buf.len() + n > st.max_body_bytes) {
+            if (n > st.max_body_bytes || st.body_bytes_total > st.max_body_bytes - n) {
                 st.error_kind = .body_too_large;
                 st.error_detail = String.from("HTTP request body exceeds max_body_bytes");
                 return -1;
             }
-            append_c_bytes(&mut st.body_buf, at, n);
+            st.body_bytes_total += n;
+            var copied: usize = 0;
+            if let out_p = st.body_out_ptr {
+                if (st.body_out_len < st.body_out_cap && n > 0) {
+                    if let src_p = at {
+                        let rem = st.body_out_cap - st.body_out_len;
+                        var take = n;
+                        if (take > rem) {
+                            take = rem;
+                        }
+                        let up = memory::transmute<const u8*>(src_p);
+                        memory::copy_nonoverlapping(up, out_p.add(st.body_out_len), take);
+                        st.body_out_len += take;
+                        copied = take;
+                    }
+                }
+            }
+            if (copied < n) {
+                if let src_p = at {
+                    let up = memory::transmute<const u8*>(src_p);
+                    let anchor: u8 = 0;
+                    st.body_buf.extend_from_slice(
+                        Slice.from_raw_parts(&anchor, up.add(copied), n - copied)
+                    );
+                }
+            }
             return 0;
         }
     }
@@ -417,6 +469,16 @@ pub struct HttpReader {
 /// Returns `true` when unparsed bytes remain buffered inside this reader.
 pub(std) fn HttpReader.has_pending_bytes(self: &Self): bool {
     return self.buf_pos < self.buf.len();
+}
+
+/// Returns `true` when decoded or unparsed body bytes remain buffered inside this reader.
+pub(std) fn HttpReader.has_buffered_body(self: &Self): bool {
+    return self.state.body_buf_pos < self.state.body_buf.len() || (!self.state.message_complete && self.buf_pos < self.buf.len());
+}
+
+/// Returns `true` once the current message body has been completely decoded and drained.
+pub(std) fn HttpReader.is_body_complete(self: &Self): bool {
+    return self.state.message_complete && self.state.body_buf_pos >= self.state.body_buf.len();
 }
 
 /// Count of unparsed buffered bytes.
@@ -570,9 +632,70 @@ fn HttpReader.fill_buffer<ref S: io::Read>(self: &mut Self, stream: &mut S): usi
             return ok(n);
         },
         err(e) => {
+            let is_to = match e.kind {
+                .timed_out => true,
+                _ => false,
+            };
+            if (is_to) {
+                return err(HttpError.with_detail(.timeout, "request body read timed out"));
+            }
             return err(HttpError.from_io(e));
         },
     }
+}
+
+fn check_body_min_rate(st: &ParseState): HttpError? {
+    let min_rate = (*st).body_min_rate;
+    if (min_rate == 0) {
+        return null;
+    }
+    if let started = (*st).body_started {
+        let elapsed = started.elapsed();
+        if (elapsed >= Duration.from_secs(5)) {
+            let needed = (elapsed.as_millis() * (min_rate as u64)) / 1000;
+            if ((*st).body_wire_bytes < needed) {
+                return HttpError.with_detail(.timeout, "request body rate below body_min_rate");
+            }
+        }
+    }
+    return null;
+}
+
+fn HttpReader.finish_body_at_eof(self: &mut Self): HttpError? {
+    self.sync_parser_ptrs();
+    var fin = llhttp::llhttp_errno.HPE_OK;
+    unsafe {
+        fin = llhttp::llhttp_finish(&raw mut self.parser);
+    }
+    let fin_u = fin.raw();
+    if ((fin_u == llhttp::llhttp_errno.HPE_OK.raw() || fin_u == llhttp::llhttp_errno.HPE_PAUSED.raw()) && self.state.message_complete) {
+        return null;
+    }
+    return HttpError.with_detail(.invalid_request, "unexpected EOF while reading request body");
+}
+
+fn HttpReader.drain_body_buf_into(self: &mut Self, out: SliceMut<u8>): usize {
+    if (self.state.body_buf_pos >= self.state.body_buf.len() || out.len() == 0) {
+        return 0;
+    }
+    let avail = self.state.body_buf.len() - self.state.body_buf_pos;
+    let take = if (avail < out.len()) { avail } else { out.len() };
+    slice::copy_from(
+        out[0..take],
+        self.state.body_buf.as_slice()[self.state.body_buf_pos..(self.state.body_buf_pos + take)]
+    );
+    self.state.body_buf_pos += take;
+    if (self.state.body_buf_pos >= self.state.body_buf.len()) {
+        self.state.body_buf.clear();
+        self.state.body_buf_pos = 0;
+    }
+    return take;
+}
+
+fn HttpReader.clear_body_out(self: &mut Self) {
+    self.state.body_out_ptr = null;
+    self.state.body_out_cap = 0;
+    self.state.body_out_len = 0;
 }
 
 /// Reads and parses only the HTTP/1.1 request line and headers from `stream`, stopping right after
@@ -721,6 +844,88 @@ pub fn HttpReader.read_head<ref S: io::Read>(
     return ok(ParsedHead { request: move req, keep_alive: keep_alive, has_body: has_body, });
 }
 
+/// Decodes the next chunk of the request body incrementally into `out` (`0` at end of body),
+/// enforcing `max_total`, `limits.read_timeout`, and `limits.body_min_rate` without buffering the
+/// entire payload in memory, and preserving any pipelined remainder in `HttpReader.buf`.
+///
+/// @fails Returns `HttpError` (`.body_too_large` -> 413, `.timeout` -> 408, framing -> 400, or `.io`).
+pub fn HttpReader.read_body_chunk<ref S: io::Read>(
+    self: &mut Self,
+    stream: &mut S,
+    out: SliceMut<u8>,
+    max_total: usize
+): usize fails HttpError {
+    if (out.len() == 0) {
+        return ok(0);
+    }
+    self.state.max_body_bytes = max_total;
+    if (self.state.body_bytes_total > max_total) {
+        return err(HttpError.of(.body_too_large));
+    }
+    let buffered = self.drain_body_buf_into(out);
+    if (buffered > 0) {
+        return ok(buffered);
+    }
+    if (self.state.message_complete) {
+        return ok(0);
+    }
+    if (!self.state.body_wire_init) {
+        self.state.body_started = Instant.now();
+        self.state.body_wire_bytes = (self.buf.len() - self.buf_pos) as u64;
+        self.state.body_wire_init = true;
+    }
+
+    self.state.body_out_ptr = out.as_mut_ptr();
+    self.state.body_out_cap = out.len();
+    self.state.body_out_len = 0;
+
+    while (self.state.body_out_len == 0 && !self.state.message_complete) {
+        if (self.buf_pos < self.buf.len()) {
+            let start = self.buf_pos;
+            let avail = self.buf.len() - start;
+            let out_rem = out.len() - self.state.body_out_len;
+            let feed = if (avail < out_rem) { avail } else { out_rem };
+            let step = self.exec_slice(start, feed);
+            let rc_u = step.0.raw();
+            self.buf_pos += step.1;
+            if (rc_u == llhttp::llhttp_errno.HPE_PAUSED.raw() && self.state.message_complete) {
+                break;
+            }
+            if (rc_u != llhttp::llhttp_errno.HPE_OK.raw() || self.state.error_kind != null) {
+                self.clear_body_out();
+                return err(c_error_to_http(&self.state, &self.parser));
+            }
+            continue;
+        }
+        let n = match self.fill_buffer(stream) {
+            ok(got) => got,
+            err(e) => {
+                self.clear_body_out();
+                return err(move e);
+            },
+        };
+        self.state.body_wire_bytes += n as u64;
+        if (n == 0) {
+            if let e = self.finish_body_at_eof() {
+                self.clear_body_out();
+                return err(move e);
+            }
+            break;
+        }
+        if let e = check_body_min_rate(&self.state) {
+            self.clear_body_out();
+            return err(move e);
+        }
+    }
+
+    let got = self.state.body_out_len;
+    self.clear_body_out();
+    if (got > 0) {
+        return ok(got);
+    }
+    return ok(self.drain_body_buf_into(out));
+}
+
 /// Decodes the remaining request body (content-length or chunked) into `dst`, enforcing
 /// `max_body_bytes` and preserving any trailing pipelined bytes for subsequent keep-alive requests.
 ///
@@ -733,15 +938,25 @@ pub fn HttpReader.read_body<ref S: io::Read>(
 ) fails HttpError {
     dst.clear();
     self.state.max_body_bytes = max_body_bytes;
+    self.clear_body_out();
+    if (self.state.body_bytes_total > max_body_bytes) {
+        return err(HttpError.of(.body_too_large));
+    }
+    if (self.state.body_buf_pos < self.state.body_buf.len()) {
+        let s = self.state.body_buf.as_slice();
+        dst.extend_from_slice(s[self.state.body_buf_pos..s.len()]);
+    }
     self.state.body_buf.clear();
+    self.state.body_buf_pos = 0;
     if (self.state.message_complete) {
         return ok();
     }
 
-    let body_started = Instant.now();
-    let min_rate = self.state.body_min_rate;
-    let grace = Duration.from_secs(5);
-    var wire_bytes: u64 = (self.buf.len() - self.buf_pos) as u64;
+    if (!self.state.body_wire_init) {
+        self.state.body_started = Instant.now();
+        self.state.body_wire_bytes = (self.buf.len() - self.buf_pos) as u64;
+        self.state.body_wire_init = true;
+    }
 
     while (!self.state.message_complete) {
         if (self.buf_pos < self.buf.len()) {
@@ -753,47 +968,30 @@ pub fn HttpReader.read_body<ref S: io::Read>(
             if (rc_u == llhttp::llhttp_errno.HPE_PAUSED.raw() && self.state.message_complete) {
                 break;
             }
-            if (rc_u != llhttp::llhttp_errno.HPE_OK.raw()) {
-                return err(c_error_to_http(&self.state, &self.parser));
-            }
-            if (self.state.error_kind != null) {
+            if (rc_u != llhttp::llhttp_errno.HPE_OK.raw() || self.state.error_kind != null) {
                 return err(c_error_to_http(&self.state, &self.parser));
             }
             continue;
         }
         let n = try self.fill_buffer(stream);
-        wire_bytes += n as u64;
+        self.state.body_wire_bytes += n as u64;
         if (n == 0) {
-            self.sync_parser_ptrs();
-            var fin = llhttp::llhttp_errno.HPE_OK;
-            unsafe {
-                fin = llhttp::llhttp_finish(&raw mut self.parser);
+            if let e = self.finish_body_at_eof() {
+                return err(move e);
             }
-            let fin_u = fin.raw();
-            if ((fin_u == llhttp::llhttp_errno.HPE_OK.raw() || fin_u == llhttp::llhttp_errno.HPE_PAUSED.raw()) && self.state.message_complete) {
-                break;
-            }
-            return err(
-                HttpError.with_detail(
-                    .invalid_request,
-                    "unexpected EOF while reading request body"
-                )
-            );
+            break;
         }
-        if (min_rate > 0) {
-            let elapsed = body_started.elapsed();
-            if (elapsed >= grace) {
-                let needed = (elapsed.as_millis() * (min_rate as u64)) / 1000;
-                if (wire_bytes < needed) {
-                    return err(
-                        HttpError.with_detail(.timeout, "request body rate below body_min_rate")
-                    );
-                }
-            }
+        if let e = check_body_min_rate(&self.state) {
+            return err(move e);
         }
     }
 
-    memory::swap(dst, &mut self.state.body_buf);
+    if (dst.is_empty()) {
+        memory::swap(dst, &mut self.state.body_buf);
+    } else if (!self.state.body_buf.is_empty()) {
+        dst.extend_from_slice(self.state.body_buf.as_slice());
+    }
     self.state.body_buf.clear();
+    self.state.body_buf_pos = 0;
     return ok();
 }

@@ -24,10 +24,12 @@ import std::http::types::HttpErrorKind;
 import std::http::types::Method;
 import std::http::types::QueryParam;
 import std::http::types::ServerLimits;
+import std::http::types::eq_ascii_icase;
 import std::http::types::eq_sv;
 import std::io;
 
 import std::io::error::Error as IoError;
+import std::io::error::ErrorKind as IoErrorKind;
 import std::memory::core as memory;
 import std::net::tcp::TcpListener;
 import std::net::tcp::TcpStream;
@@ -36,6 +38,7 @@ import std::net::tls::TlsError;
 import std::net::tls::TlsSession;
 import std::net::tls::TlsStream;
 import std::reflect;
+import std::slice;
 import std::string::String;
 import std::string::StringView;
 import std::sync::AtomicShared;
@@ -620,6 +623,7 @@ struct RawIfaceParts {
 }
 
 type DynIoRead = &mut io::Read;
+type DynIoWrite = &mut io::Write;
 
 struct RawReadAdapter impl io::Read {
     data: u8*;
@@ -646,11 +650,51 @@ fn RawReadAdapter.read(self: &mut Self, buf: SliceMut<u8>): usize fails IoError 
     return ok(got);
 }
 
+struct RawWriteAdapter impl io::Write {
+    data: u8*;
+    table: usize*;
+}
+
+fn RawWriteAdapter.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    var wrote: usize = 0;
+    var err_val: IoError? = null;
+    unsafe {
+        let parts = RawIfaceParts { data: self.data, table: self.table };
+        match memory::transmute<DynIoWrite>(move parts).write(bytes) {
+            ok(n) => {
+                wrote = n;
+            },
+            err(e) => {
+                err_val = e;
+            },
+        }
+    }
+    if let e = err_val {
+        return err(e);
+    }
+    return ok(wrote);
+}
+
+fn http_error_to_io(he: &HttpError): IoError {
+    let kind = match (*he).kind {
+        .timeout => IoErrorKind.timed_out,
+        .body_too_large => IoErrorKind.message_too_long,
+        .invalid_request => IoErrorKind.invalid_data,
+        .invalid_header => IoErrorKind.invalid_data,
+        .invalid_uri => IoErrorKind.invalid_data,
+        .header_too_large => IoErrorKind.invalid_data,
+        .unsupported_media_type => IoErrorKind.invalid_data,
+        .protocol => IoErrorKind.invalid_data,
+        .io => IoErrorKind.other,
+    };
+    return IoError { kind: kind, code: 0 };
+}
+
 /// Per-request mutable execution state passed through middleware, Stage 1 policies, handlers, and after-hooks.
 pub struct RequestContext {
     /// Incoming HTTP request (with lazy `body_buf` until `read_body()` runs).
     pub req: Request;
-    /// True once `read_body()` has been invoked for this request.
+    /// True once `read_body()` or `body_stream*()` has been invoked for this request.
     pub body_was_read: bool;
     /// True once the matched route or controller handler ran.
     pub handler_ran: bool;
@@ -668,6 +712,10 @@ pub struct RequestContext {
     body_reader: HttpReader*?;
     body_stream_data: u8*?;
     body_stream_table: usize*?;
+    expect_continue_data: u8*?;
+    expect_continue_table: usize*?;
+    expect_sent: bool;
+    body_streaming: bool;
     max_body_bytes: usize;
 }
 
@@ -699,8 +747,121 @@ pub fn RequestContext.from_request(req: Request, max_body_bytes: usize): Self {
         body_reader: null,
         body_stream_data: null,
         body_stream_table: null,
+        expect_continue_data: null,
+        expect_continue_table: null,
+        expect_sent: false,
+        body_streaming: false,
         max_body_bytes: max_body_bytes,
     };
+}
+
+fn RequestContext.maybe_send_expect_continue(self: &mut Self) fails HttpError {
+    if (self.expect_sent) {
+        return ok();
+    }
+    if let wd = self.expect_continue_data {
+        if let wt = self.expect_continue_table {
+            self.expect_sent = true;
+            self.expect_continue_data = null;
+            self.expect_continue_table = null;
+            var adapter = RawWriteAdapter { data: wd, table: wt };
+            match io::write_all(&mut adapter, "HTTP/1.1 100 Continue\r\n\r\n".bytes()) {
+                ok() => {},
+                err(e) => {
+                    return err(HttpError.from_io(e));
+                },
+            }
+        }
+    }
+    return ok();
+}
+
+/// Pull-based streaming request body reader borrowing `&mut RequestContext`.
+///
+/// Implements `std::io::Read` so callers can stream large uploads incrementally in O(1) memory
+/// over HTTP/1.1 without buffering the entire payload. On HTTP/2 and synthetic `app.dispatch`
+/// requests, reads incrementally from `Request.body_buf` (note: HTTP/2 currently buffers incoming
+/// DATA frames up to `ServerLimits.max_body_bytes` before handler dispatch).
+pub ref struct BodyStream impl io::Read {
+    ctx: &mut RequestContext;
+    max_bytes: usize;
+    total_read: usize;
+    buf_pos: usize;
+    eof: bool;
+}
+
+/// Returns the total number of decoded body bytes read through this stream so far.
+pub fn BodyStream.bytes_read(self: &Self): usize {
+    return self.total_read;
+}
+
+/// Reads the next chunk of decoded request body bytes into `buf` (`0` on EOF), enforcing `max_bytes`.
+///
+/// @fails Returns `HttpError` (`.body_too_large`, `.timeout`, framing error, or `.io`).
+pub fn BodyStream.read_chunk(self: &mut Self, buf: SliceMut<u8>): usize fails HttpError {
+    if (self.eof || buf.len() == 0) {
+        return ok(0);
+    }
+    if (self.ctx.req.body_loaded) {
+        let total_buf = self.ctx.req.body_buf.len();
+        if (self.buf_pos >= total_buf) {
+            self.eof = true;
+            return ok(0);
+        }
+        if (self.total_read >= self.max_bytes) {
+            return err(HttpError.of(.body_too_large));
+        }
+        let avail = total_buf - self.buf_pos;
+        let budget = self.max_bytes - self.total_read;
+        var take = avail;
+        if (take > buf.len()) {
+            take = buf.len();
+        }
+        if (take > budget) {
+            return err(HttpError.of(.body_too_large));
+        }
+        slice::copy_from(
+            buf[0..take],
+            self.ctx.req.body_buf.as_slice()[self.buf_pos..(self.buf_pos + take)]
+        );
+        self.buf_pos += take;
+        self.total_read += take;
+        if (self.buf_pos >= total_buf) {
+            self.eof = true;
+        }
+        return ok(take);
+    }
+    if let rp = self.ctx.body_reader {
+        if let dp = self.ctx.body_stream_data {
+            if let tp = self.ctx.body_stream_table {
+                var adapter = RawReadAdapter { data: dp, table: tp };
+                var n: usize = 0;
+                unsafe {
+                    n = try (*rp).read_body_chunk(&mut adapter, buf, self.max_bytes);
+                }
+                if (n == 0) {
+                    self.eof = true;
+                    return ok(0);
+                }
+                self.total_read += n;
+                return ok(n);
+            }
+        }
+    }
+    self.eof = true;
+    return ok(0);
+}
+
+/// Implements `std::io::Read`, mapping `HttpError` to `std::io::Error`.
+pub fn BodyStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails IoError {
+    match self.read_chunk(buf) {
+        ok(n) => {
+            return ok(n);
+        },
+        err(he) => {
+            return err(http_error_to_io(&he));
+        },
+    }
 }
 
 /// Lazily decodes and returns the request body bytes on first call, enforcing `ServerLimits.max_body_bytes`.
@@ -710,6 +871,12 @@ pub fn RequestContext.from_request(req: Request, max_body_bytes: usize): Self {
 ///
 /// @fails Returns `HttpError` (`.body_too_large` -> 413, framing error -> 400, or `.io`).
 pub fn RequestContext.read_body(self: &mut Self): Slice<u8> fails HttpError from self {
+    if (self.body_streaming) {
+        return err(
+            HttpError.with_detail(.protocol, "request body is already being streamed")
+        );
+    }
+    try self.maybe_send_expect_continue();
     if (!self.req.body_loaded) {
         if let rp = self.body_reader {
             if let dp = self.body_stream_data {
@@ -732,6 +899,43 @@ pub fn RequestContext.read_body(self: &mut Self): Slice<u8> fails HttpError from
     }
     self.body_was_read = true;
     return ok(self.req.body_buf.as_slice());
+}
+
+/// Returns a pull-based `BodyStream` enforcing `ServerLimits.max_body_bytes`.
+///
+/// Sends `100 Continue` on `Expect: 100-continue` HTTP/1.1 requests if not yet sent.
+///
+/// @fails Returns `HttpError` if `body_stream*()` was already acquired or sending `100 Continue` fails.
+pub fn RequestContext.body_stream(self: &mut Self): BodyStream fails HttpError from self {
+    let limit = self.max_body_bytes;
+    return self.body_stream_with_limit(limit);
+}
+
+/// Returns a pull-based `BodyStream` enforcing an explicit per-route `max_bytes` limit (allowing
+/// streaming uploads larger than `ServerLimits.max_body_bytes` over HTTP/1.1).
+///
+/// Sends `100 Continue` on `Expect: 100-continue` HTTP/1.1 requests if not yet sent.
+/// Note that HTTP/2 buffers request frames up to `ServerLimits.max_body_bytes` before dispatch.
+///
+/// @fails Returns `HttpError` if `body_stream*()` was already acquired or sending `100 Continue` fails.
+pub fn RequestContext.body_stream_with_limit(self: &mut Self, max_bytes: usize): BodyStream fails HttpError from self {
+    if (self.body_streaming) {
+        return err(
+            HttpError.with_detail(.protocol, "body_stream already acquired for this request")
+        );
+    }
+    try self.maybe_send_expect_continue();
+    self.body_was_read = true;
+    self.body_streaming = true;
+    return ok(
+        BodyStream {
+            ctx: move self,
+            max_bytes: max_bytes,
+            total_read: 0,
+            buf_pos: 0,
+            eof: false,
+        }
+    );
 }
 
 /// Returns the matched route metadata tag value for `key`, or `null` if unset.
@@ -1680,6 +1884,108 @@ fn App.open_conn_guard(self: &Self, remote_addr: StringView, detail: StringView)
     };
 }
 
+enum ExpectHeaderState: u8 {
+    none = 0,
+    continue_100,
+    invalid,
+}
+
+fn check_expect_header(req: &Request): ExpectHeaderState {
+    let hdrs = (*req).headers.as_slice();
+    var saw_expect = false;
+    var i: usize = 0;
+    while (i < hdrs.len()) {
+        if (eq_ascii_icase(hdrs[i].name.view(), "expect")) {
+            saw_expect = true;
+            let b = hdrs[i].value.view().bytes();
+            var start: usize = 0;
+            var end = b.len();
+            while (start < end && (b[start] == 32 || b[start] == 9)) {
+                start += 1;
+            }
+            while (end > start && (b[end - 1] == 32 || b[end - 1] == 9)) {
+                end -= 1;
+            }
+            unsafe {
+                let trimmed = StringView.from_utf8_unchecked(b[start..end]);
+                if (!eq_ascii_icase(trimmed, "100-continue")) {
+                    return .invalid;
+                }
+            }
+        }
+        i += 1;
+    }
+    if (saw_expect) {
+        return .continue_100;
+    }
+    return .none;
+}
+
+// Runs the pipeline for `head` over a blocking/duplex transport; enforces `Expect` (417 on invalid,
+// lazy 100-continue on body read) and returns `(response, body_unread)`.
+fn App.run_parsed_expect<ref S: io::Read + io::Write>(
+    self: &Self,
+    reader: &mut HttpReader,
+    stream: &mut S,
+    head: ParsedHead
+): (Response, bool) {
+    let expect_state = check_expect_header(&head.request);
+    if (expect_state == .invalid) {
+        return (
+            Response.problem(417, "Expectation Failed", "Unsupported Expect header value"),
+            true
+        );
+    }
+    let has_body = head.has_body;
+    let has_expect_100 = expect_state == .continue_100 && head.request.version_minor >= 1;
+    var s_data: u8*? = null;
+    var s_table: usize*? = null;
+    var w_data: u8*? = null;
+    var w_table: usize*? = null;
+    unsafe {
+        let dyn_r: DynIoRead = &mut *stream;
+        let parts_r = memory::transmute<RawIfaceParts>(move dyn_r);
+        s_data = parts_r.data;
+        s_table = parts_r.table;
+        if (has_expect_100) {
+            let dyn_w: DynIoWrite = &mut *stream;
+            let parts_w = memory::transmute<RawIfaceParts>(move dyn_w);
+            w_data = parts_w.data;
+            w_table = parts_w.table;
+        }
+    }
+    var ctx = RequestContext {
+        req: move head.request,
+        body_was_read: false,
+        handler_ran: false,
+        cancelled: false,
+        last_stage: .handler,
+        route_pattern: String.new(),
+        route_tags: ArrayList<QueryParam>.new(),
+        items: ArrayList<QueryParam>.new(),
+        extensions: ArrayList<ExtensionEntry>.new(),
+        body_reader: &raw mut *reader,
+        body_stream_data: s_data,
+        body_stream_table: s_table,
+        expect_continue_data: w_data,
+        expect_continue_table: w_table,
+        expect_sent: false,
+        body_streaming: false,
+        max_body_bytes: self.server_limits.max_body_bytes,
+    };
+    var resp = self.dispatch_ctx(&mut ctx);
+    ctx.body_reader = null;
+    ctx.body_stream_data = null;
+    ctx.body_stream_table = null;
+    ctx.expect_continue_data = null;
+    ctx.expect_continue_table = null;
+    var body_unread = has_body && (!ctx.body_was_read || !(*reader).is_body_complete());
+    if (has_expect_100 && !ctx.expect_sent) {
+        body_unread = true;
+    }
+    return (move resp, body_unread);
+}
+
 /// Serves HTTP/1.1 requests over `stream` with cooperative shutdown checks on keep-alive transitions.
 pub fn App.serve_conn_with_shutdown<ref S: io::Read + io::Write>(
     self: &Self,
@@ -1696,39 +2002,14 @@ pub fn App.serve_conn_with_shutdown<ref S: io::Read + io::Write>(
             ok(head_opt) => {
                 if let head = move head_opt {
                     let is_head = head.request.method == Method.head;
-                    var keep_alive = head.keep_alive && !shutdown.is_shutdown() && (req_count < self.server_limits.max_requests_per_conn);
-                    var s_data: u8*? = null;
-                    var s_table: usize*? = null;
-                    unsafe {
-                        let dyn_r: DynIoRead = &mut *stream;
-                        let parts = memory::transmute<RawIfaceParts>(move dyn_r);
-                        s_data = parts.data;
-                        s_table = parts.table;
-                    }
-                    var ctx = RequestContext {
-                        req: move head.request,
-                        body_was_read: false,
-                        handler_ran: false,
-                        cancelled: false,
-                        last_stage: .handler,
-                        route_pattern: String.new(),
-                        route_tags: ArrayList<QueryParam>.new(),
-                        items: ArrayList<QueryParam>.new(),
-                        extensions: ArrayList<ExtensionEntry>.new(),
-                        body_reader: &raw mut reader,
-                        body_stream_data: s_data,
-                        body_stream_table: s_table,
-                        max_body_bytes: self.server_limits.max_body_bytes,
-                    };
-                    var resp = self.dispatch_ctx(&mut ctx);
-                    ctx.body_reader = null;
-                    ctx.body_stream_data = null;
-                    ctx.body_stream_table = null;
-                    // Never reuse a keep-alive socket whose unread body bytes were skipped on 403/415,
-                    // or when graceful shutdown has been signaled while the handler ran.
-                    if (shutdown.is_shutdown() || (head.has_body && !ctx.body_was_read)) {
-                        keep_alive = false;
-                    }
+                    let head_ka = head.keep_alive;
+                    let (resp_v, body_unread) = self.run_parsed_expect(
+                        &mut reader,
+                        stream,
+                        move head
+                    );
+                    var resp = move resp_v;
+                    let keep_alive = head_ka && !body_unread && !shutdown.is_shutdown() && (req_count < self.server_limits.max_requests_per_conn);
                     match resp.write_to(stream, keep_alive, is_head) {
                         ok() => {},
                         err(we) => {
@@ -1811,37 +2092,14 @@ fn App.serve_tls_h1_conn_with_shutdown(
             ok(head_opt) => {
                 if let head = move head_opt {
                     let is_head = head.request.method == Method.head;
-                    var keep_alive = head.keep_alive && !shutdown.is_shutdown() && (req_count < self.server_limits.max_requests_per_conn);
-                    var s_data: u8*? = null;
-                    var s_table: usize*? = null;
-                    unsafe {
-                        let dyn_r: DynIoRead = &mut *tls;
-                        let parts = memory::transmute<RawIfaceParts>(move dyn_r);
-                        s_data = parts.data;
-                        s_table = parts.table;
-                    }
-                    var ctx = RequestContext {
-                        req: move head.request,
-                        body_was_read: false,
-                        handler_ran: false,
-                        cancelled: false,
-                        last_stage: .handler,
-                        route_pattern: String.new(),
-                        route_tags: ArrayList<QueryParam>.new(),
-                        items: ArrayList<QueryParam>.new(),
-                        extensions: ArrayList<ExtensionEntry>.new(),
-                        body_reader: &raw mut reader,
-                        body_stream_data: s_data,
-                        body_stream_table: s_table,
-                        max_body_bytes: self.server_limits.max_body_bytes,
-                    };
-                    var resp = self.dispatch_ctx(&mut ctx);
-                    ctx.body_reader = null;
-                    ctx.body_stream_data = null;
-                    ctx.body_stream_table = null;
-                    if (shutdown.is_shutdown() || (head.has_body && !ctx.body_was_read)) {
-                        keep_alive = false;
-                    }
+                    let head_ka = head.keep_alive;
+                    let (resp_v, body_unread) = self.run_parsed_expect(
+                        &mut reader,
+                        tls,
+                        move head
+                    );
+                    var resp = move resp_v;
+                    let keep_alive = head_ka && !body_unread && !shutdown.is_shutdown() && (req_count < self.server_limits.max_requests_per_conn);
                     match resp.write_to(tls, keep_alive, is_head) {
                         ok() => {},
                         err(we) => {
@@ -1924,37 +2182,14 @@ fn App.serve_tcp_conn_with_shutdown(
             ok(head_opt) => {
                 if let head = move head_opt {
                     let is_head = head.request.method == Method.head;
-                    var keep_alive = head.keep_alive && !shutdown.is_shutdown() && (req_count < self.server_limits.max_requests_per_conn);
-                    var s_data: u8*? = null;
-                    var s_table: usize*? = null;
-                    unsafe {
-                        let dyn_r: DynIoRead = &mut *stream;
-                        let parts = memory::transmute<RawIfaceParts>(move dyn_r);
-                        s_data = parts.data;
-                        s_table = parts.table;
-                    }
-                    var ctx = RequestContext {
-                        req: move head.request,
-                        body_was_read: false,
-                        handler_ran: false,
-                        cancelled: false,
-                        last_stage: .handler,
-                        route_pattern: String.new(),
-                        route_tags: ArrayList<QueryParam>.new(),
-                        items: ArrayList<QueryParam>.new(),
-                        extensions: ArrayList<ExtensionEntry>.new(),
-                        body_reader: &raw mut reader,
-                        body_stream_data: s_data,
-                        body_stream_table: s_table,
-                        max_body_bytes: self.server_limits.max_body_bytes,
-                    };
-                    var resp = self.dispatch_ctx(&mut ctx);
-                    ctx.body_reader = null;
-                    ctx.body_stream_data = null;
-                    ctx.body_stream_table = null;
-                    if (shutdown.is_shutdown() || (head.has_body && !ctx.body_was_read)) {
-                        keep_alive = false;
-                    }
+                    let head_ka = head.keep_alive;
+                    let (resp_v, body_unread) = self.run_parsed_expect(
+                        &mut reader,
+                        stream,
+                        move head
+                    );
+                    var resp = move resp_v;
+                    let keep_alive = head_ka && !body_unread && !shutdown.is_shutdown() && (req_count < self.server_limits.max_requests_per_conn);
                     match resp.write_to(stream, keep_alive, is_head) {
                         ok() => {},
                         err(we) => {
@@ -2046,21 +2281,10 @@ pub fn App.serve_h2_conn_with_shutdown<S: io::Read + io::Write>(
             return false;
         },
         fn(req: Request): Response {
-            var ctx = RequestContext {
-                req: move req,
-                body_was_read: false,
-                handler_ran: false,
-                cancelled: false,
-                last_stage: .handler,
-                route_pattern: String.new(),
-                route_tags: ArrayList<QueryParam>.new(),
-                items: ArrayList<QueryParam>.new(),
-                extensions: ArrayList<ExtensionEntry>.new(),
-                body_reader: null,
-                body_stream_data: null,
-                body_stream_table: null,
-                max_body_bytes: app_ref.server_limits.max_body_bytes,
-            };
+            var ctx = RequestContext.from_request(
+                move req,
+                app_ref.server_limits.max_body_bytes
+            );
             return app_ref.dispatch_ctx(&mut ctx);
         },
         fn(ev: &ServerEvent) {
@@ -2107,21 +2331,10 @@ fn serve_h2_shared_with_shutdown(
         tls_tcp_input_ready,
         fn [move app_d](req: Request): Response {
             let app_ref = app_d.get();
-            var ctx = RequestContext {
-                req: move req,
-                body_was_read: false,
-                handler_ran: false,
-                cancelled: false,
-                last_stage: .handler,
-                route_pattern: String.new(),
-                route_tags: ArrayList<QueryParam>.new(),
-                items: ArrayList<QueryParam>.new(),
-                extensions: ArrayList<ExtensionEntry>.new(),
-                body_reader: null,
-                body_stream_data: null,
-                body_stream_table: null,
-                max_body_bytes: app_ref.server_limits.max_body_bytes,
-            };
+            var ctx = RequestContext.from_request(
+                move req,
+                app_ref.server_limits.max_body_bytes
+            );
             return app_ref.dispatch_ctx(&mut ctx);
         },
         fn [move app_ev](ev: &ServerEvent) {
@@ -2491,8 +2704,8 @@ fn response_is_unbounded(resp: &Response): bool {
     };
 }
 
-// Runs the pipeline for `head`; `body_src` feeds `ctx.read_body()` past the reader's buffered
-// bytes. Returns the response and whether a request body was left unread.
+// Runs the pipeline for `head`; `body_src` feeds `ctx.read_body()` / `ctx.body_stream()` past
+// the reader's buffered bytes. Returns the response and whether a request body was left unread.
 fn App.run_parsed<ref S: io::Read>(
     self: &Self,
     reader: &mut HttpReader,
@@ -2521,13 +2734,18 @@ fn App.run_parsed<ref S: io::Read>(
         body_reader: &raw mut *reader,
         body_stream_data: s_data,
         body_stream_table: s_table,
+        expect_continue_data: null,
+        expect_continue_table: null,
+        expect_sent: false,
+        body_streaming: false,
         max_body_bytes: self.server_limits.max_body_bytes,
     };
     var resp = self.dispatch_ctx(&mut ctx);
     ctx.body_reader = null;
     ctx.body_stream_data = null;
     ctx.body_stream_table = null;
-    return (move resp, has_body && !ctx.body_was_read);
+    let body_unread = has_body && (!ctx.body_was_read || !(*reader).is_body_complete());
+    return (move resp, body_unread);
 }
 
 /// One plain h1 connection on a shard.
@@ -2700,7 +2918,8 @@ fn H1Conn.dispatch(
     self.finish(app, move resp, unread, ka, is_head, shutdown, limits);
 }
 
-// Chunked body: read it with blocking socket reads (the step may hand the shard off).
+// Chunked, oversized Content-Length, or Expect: 100-continue body: run with blocking socket reads
+// (the step may hand the shard off).
 fn H1Conn.dispatch_blocking(
     self: &mut Self,
     app: &App,
@@ -2712,7 +2931,27 @@ fn H1Conn.dispatch_blocking(
     let ka = head.keep_alive;
     discard self.stream.set_nonblocking(false);
     discard self.stream.set_read_timeout(limits.read_timeout);
-    let (resp, unread) = app.run_parsed(&mut self.reader, &mut self.stream, move head);
+    discard self.stream.set_write_timeout(limits.write_timeout);
+    if (self.out_pos < self.out.bytes.len()) {
+        let all = self.out.bytes.as_slice();
+        match io::write_all(&mut self.stream, all[self.out_pos..all.len()]) {
+            ok() => {},
+            err(_) => {
+                self.out.bytes.clear();
+                self.out_pos = 0;
+                self.closing = true;
+                discard self.stream.set_nonblocking(true);
+                return;
+            },
+        }
+        self.out.bytes.clear();
+        self.out_pos = 0;
+    }
+    let (resp, unread) = app.run_parsed_expect(
+        &mut self.reader,
+        &mut self.stream,
+        move head
+    );
     discard self.stream.set_nonblocking(true);
     self.last_io = Instant.now();
     self.finish(app, move resp, unread, ka, is_head, shutdown, limits);
@@ -2756,21 +2995,41 @@ fn H1Conn.run_ready(
                 self.head_started = null;
                 if let h = move head_opt {
                     self.req_count += 1;
+                    let expect_state = check_expect_header(&h.request);
+                    if (expect_state == .invalid) {
+                        var resp = Response.problem(
+                            417,
+                            "Expectation Failed",
+                            "Unsupported Expect header value"
+                        );
+                        discard resp.write_to(
+                            &mut self.out,
+                            false,
+                            h.request.method == Method.head
+                        );
+                        self.closing = true;
+                        return;
+                    }
+                    let has_expect_100 = expect_state == .continue_100 && h.request.version_minor >= 1;
+                    if (has_expect_100) {
+                        // Never pre-buffer Expect: 100-continue bodies before middleware/policy/handler dispatch.
+                        self.dispatch_blocking(app, shutdown, limits, move h);
+                        continue;
+                    }
                     if (h.has_body) {
                         if let cl = self.reader.fixed_body_len() {
-                            // Buffer at most max_body_bytes + 1: enough for read_body to see 413.
-                            var need = limits.max_body_bytes;
-                            if (need < USIZE_MAX) {
-                                need += 1;
+                            if (cl <= (limits.max_body_bytes as u64)) {
+                                self.body_need = cl as usize;
+                                self.body_started = Instant.now();
+                                self.body_recv_bytes = self.reader.buffered();
+                                self.last_io = Instant.now();
+                                self.head = move h;
+                                continue;
                             }
-                            if (cl < need as u64) {
-                                need = cl as usize;
-                            }
-                            self.body_need = need;
-                            self.body_started = Instant.now();
-                            self.body_recv_bytes = self.reader.buffered();
-                            self.last_io = Instant.now();
-                            self.head = move h;
+                            // Content-Length > max_body_bytes: do not pre-buffer ahead of dispatch;
+                            // handlers may reject early, stream via body_stream_with_limit, or call
+                            // read_body() (which enforces limits.max_body_bytes -> 413).
+                            self.dispatch_blocking(app, shutdown, limits, move h);
                             continue;
                         }
                         self.dispatch_blocking(app, shutdown, limits, move h);

@@ -60071,6 +60071,10 @@ fn main(): i32 {
         finally:
             shutil.rmtree(sym_base, ignore_errors=True)
 
+    def test_std_http_streaming_multipart_and_100_continue(self):
+        """Pull-based BodyStream, Expect: 100-continue / 417, 50 MiB streaming multipart/form-data, filename sanitization, HTTP/2 BodyStream, and ClientRequest.body_form."""
+        self.run_std_os_http_program("streaming_multipart.cx", timeout=120)
+
     def test_string_hash_eq_borrowed_map_and_struct_destructure(self):
         source_text = """\
 module main;
