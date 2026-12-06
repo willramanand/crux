@@ -5,6 +5,9 @@ module std::json::typed;
 
 import std::collection::ArrayList;
 import std::collection::array_list;
+import std::collection::hash_map;
+import std::collection::ordered_map;
+import std::hash;
 
 import std::io::buffered::ByteWriter;
 import std::io::error::Error as IoError;
@@ -20,6 +23,7 @@ import std::json::writer::WriteError;
 import std::json::writer::Writer;
 import std::memory::core as memory;
 import std::meta;
+import std::ops;
 
 import std::string::String;
 import std::string::StringView;
@@ -141,6 +145,31 @@ fn decode_string_owned(s: Str, r: &Reader): String fails Error {
     }
 }
 
+fn decode_str_view(s: Str, buf: &mut ArrayList<u8>, r: &Reader): StringView fails Error from s, buf {
+    if let v = s.view() {
+        return ok(v);
+    }
+    match buf.try_resize_zeroed(s.raw_len()) {
+        ok() => {},
+        err(_ae) => { // fallback: error translated to domain error type
+            return err(r.error_at_token(.out_of_memory));
+        },
+    }
+    return s.decode_to(buf.as_mut_slice());
+}
+
+fn should_insert_duplicate_key(r: &mut Reader): bool fails Error {
+    let dup = r.get_options().duplicates;
+    if (dup == .reject) {
+        return err(r.error_at_token(.duplicate_key));
+    }
+    if (dup == .keep_first) {
+        try r.skip();
+        return ok(false);
+    }
+    return ok(true);
+}
+
 fn decode_signed_range(r: &mut Reader, min_v: i64, max_v: i64): i64 fails Error {
     let tok = try r.next();
     if (tok != .number) {
@@ -218,43 +247,24 @@ pub interface Decode {
             }
             var target_idx: i64 = -1;
             {
-                let ks = r.str();
                 var key_buf = ArrayList<u8>.new();
-                var key_sv = "";
-                var key_ok = true;
-                if let v = ks.view() {
-                    key_sv = v;
-                } else {
-                    match key_buf.try_resize_zeroed(ks.raw_len()) {
-                        ok() => {
-                            match ks.decode_to(key_buf.as_mut_slice()) {
-                                ok(dec) => {
-                                    key_sv = dec;
-                                },
-                                err(e) => {
-                                    failed = e;
-                                    key_ok = false;
-                                },
-                            }
-                        },
-                        err(_ae) => {
-                            failed = r.error_at_token(.out_of_memory);
-                            key_ok = false;
-                        },
-                    }
-                }
-                if (key_ok) {
-                    const for <F: Decode>(f in meta::fields<Self>()) {
-                        if (target_idx < 0 && !f.has<Skip>()) {
-                            var wire_name = f.name();
-                            if let m = f.annotation<Member>() {
-                                wire_name = m.name;
-                            }
-                            if (same_sv(key_sv, wire_name)) {
-                                target_idx = f.index() as i64;
+                match decode_str_view(r.str(), &mut key_buf, &*r) {
+                    ok(key_sv) => {
+                        const for <F: Decode>(f in meta::fields<Self>()) {
+                            if (target_idx < 0 && !f.has<Skip>()) {
+                                var wire_name = f.name();
+                                if let m = f.annotation<Member>() {
+                                    wire_name = m.name;
+                                }
+                                if (same_sv(key_sv, wire_name)) {
+                                    target_idx = f.index() as i64;
+                                }
                             }
                         }
-                    }
+                    },
+                    err(e) => {
+                        failed = e;
+                    },
                 }
             }
             if (failed != null) {
@@ -382,6 +392,10 @@ pub interface Encode {
         return false;
     }
 
+    fn should_skip_json(self: &Self): bool {
+        return false;
+    }
+
     fn encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError> {
         // UA2: checked per conformance; skipping a hidden field would drop data silently.
         static_assert(
@@ -392,7 +406,7 @@ pub interface Encode {
         const for <F: Encode>(f in meta::fields<Self>()) {
             if (!f.has<Skip>()) {
                 let val = f.get(self);
-                if (!(f.has<SkipIfNull>() && (*val).is_null_json())) {
+                if (!((*val).should_skip_json() || (f.has<SkipIfNull>() && (*val).is_null_json()))) {
                     var wire_name = f.name();
                     if let m = f.annotation<Member>() {
                         wire_name = m.name;
@@ -738,6 +752,403 @@ pub fn Option<T: Encode>.encode_json(self: &Self, w: &mut Writer) fails WriteErr
     return w.null_value();
 }
 
+/// Object-key conversion interface enabling `Map<K, V>` and `OrderedMap<K, V>` JSON `Decode` / `Encode`.
+pub interface JsonKey {
+    fn from_json_key(key: String): Self;
+    fn as_json_key(self: &Self): StringView from self;
+}
+
+std::string::String impl JsonKey;
+/// Converts an owned JSON object key `String` into `String` without copying.
+pub fn std::string::String.from_json_key(key: String): String {
+    return move key;
+}
+/// Borrows this `String` as a `StringView` JSON object key.
+pub fn std::string::String.as_json_key(self: &Self): StringView from self {
+    return self.view();
+}
+
+hash_map::Map<K: hash::Hash + ops::Eq + JsonKey, V: Decode> impl Decode;
+/// Returns an empty map when a `@json::Default` / `@json::Skip` map field is absent.
+pub fn hash_map::Map<K: hash::Hash + ops::Eq + JsonKey, V: Decode>.default_json(r: &Reader): Self fails Error {
+    discard r;
+    return ok(hash_map::Map<K, V>.new());
+}
+/// Decodes a JSON object into a `Map<K, V>`, honoring `Options.duplicates`.
+pub fn hash_map::Map<K: hash::Hash + ops::Eq + JsonKey, V: Decode>.decode_json(r: &mut Reader): Self fails Error {
+    let open = try r.next();
+    if (open != .begin_object) {
+        return err(r.error_at_token(.wrong_type));
+    }
+    var out = hash_map::Map<K, V>.new();
+    while (true) {
+        let tok = try r.next();
+        if (tok == .end_object) {
+            break;
+        }
+        if (tok != .key) {
+            return err(r.error_at_token(.wrong_type));
+        }
+        let key_str = try decode_string_owned(r.str(), &*r);
+        let key = K.from_json_key(move key_str);
+        if (out.contains_key(&key)) {
+            if (!(try should_insert_duplicate_key(r))) {
+                continue;
+            }
+        }
+        let val = try V.decode_json(r);
+        match out.try_insert(move key, move val) {
+            ok() => {},
+            err(_ae) => { // fallback: error translated to domain error type
+                return err(r.error_at_token(.out_of_memory));
+            },
+        }
+    }
+    return ok(move out);
+}
+
+hash_map::Map<K: hash::Hash + ops::Eq + JsonKey, V: Encode> impl Encode;
+/// Writes a `Map<K, V>` as a JSON object.
+pub fn hash_map::Map<K: hash::Hash + ops::Eq + JsonKey, V: Encode>.encode_json(
+    self: &Self,
+    w: &mut Writer
+): void fails WriteError<IoError> {
+    try w.begin_object();
+    for (kv in self.iter()) {
+        try w.key_view(kv.key.as_json_key());
+        try kv.value.encode_json(w);
+    }
+    return w.end_object();
+}
+
+ordered_map::OrderedMap<K: ops::Eq + ops::Order + JsonKey, V: Decode> impl Decode;
+/// Returns an empty ordered map when a `@json::Default` / `@json::Skip` map field is absent.
+pub fn ordered_map::OrderedMap<K: ops::Eq + ops::Order + JsonKey, V: Decode>.default_json(
+    r: &Reader
+): Self fails Error {
+    discard r;
+    return ok(ordered_map::OrderedMap<K, V>.new());
+}
+/// Decodes a JSON object into an `OrderedMap<K, V>`, honoring `Options.duplicates`.
+pub fn ordered_map::OrderedMap<K: ops::Eq + ops::Order + JsonKey, V: Decode>.decode_json(
+    r: &mut Reader
+): Self fails Error {
+    let open = try r.next();
+    if (open != .begin_object) {
+        return err(r.error_at_token(.wrong_type));
+    }
+    var out = ordered_map::OrderedMap<K, V>.new();
+    while (true) {
+        let tok = try r.next();
+        if (tok == .end_object) {
+            break;
+        }
+        if (tok != .key) {
+            return err(r.error_at_token(.wrong_type));
+        }
+        let key_str = try decode_string_owned(r.str(), &*r);
+        let key = K.from_json_key(move key_str);
+        if (out.contains_key(&key)) {
+            if (!(try should_insert_duplicate_key(r))) {
+                continue;
+            }
+        }
+        let val = try V.decode_json(r);
+        match out.try_insert(move key, move val) {
+            ok() => {},
+            err(_ae) => { // fallback: error translated to domain error type
+                return err(r.error_at_token(.out_of_memory));
+            },
+        }
+    }
+    return ok(move out);
+}
+
+ordered_map::OrderedMap<K: ops::Eq + ops::Order + JsonKey, V: Encode> impl Encode;
+/// Writes an `OrderedMap<K, V>` as a JSON object in ascending key order.
+pub fn ordered_map::OrderedMap<K: ops::Eq + ops::Order + JsonKey, V: Encode>.encode_json(
+    self: &Self,
+    w: &mut Writer
+): void fails WriteError<IoError> {
+    try w.begin_object();
+    for (kv in self.iter()) {
+        try w.key_view((*kv.0).as_json_key());
+        try (*kv.1).encode_json(w);
+    }
+    return w.end_object();
+}
+
+/// Dynamic JSON scalar leaf (`null`, `bool`, `i64`, `u64`, `f64`, or `String`).
+pub enum JsonScalar impl ops::Eq, Decode, Encode {
+    null_value,
+    boolean { pub value: bool, },
+    int_value { pub value: i64, },
+    uint_value { pub value: u64, },
+    float_value { pub value: f64, },
+    string { pub value: String, },
+}
+
+/// Returns `true` when this scalar is `null_value`.
+pub fn JsonScalar.is_null(self: &Self): bool {
+    return match self {
+        .null_value => true,
+        _ => false,
+    };
+}
+
+/// Returns the boolean payload if this scalar is `boolean`, else `null`.
+pub fn JsonScalar.as_bool(self: &Self): bool? {
+    return match self {
+        .boolean { value } => *value,
+        _ => null,
+    };
+}
+
+/// Returns an `i64` if this scalar is an integer within `[i64::MIN, i64::MAX]`, else `null`.
+pub fn JsonScalar.as_i64(self: &Self): i64? {
+    match self {
+        .int_value { value } => {
+            return *value;
+        },
+        .uint_value { value } => {
+            if (*value <= 9223372036854775807) {
+                return (*value) as i64; // bounded: value range validated by guard
+            }
+            return null;
+        },
+        _ => {
+            return null;
+        },
+    }
+}
+
+/// Returns a `u64` if this scalar is a non-negative integer, else `null`.
+pub fn JsonScalar.as_u64(self: &Self): u64? {
+    match self {
+        .uint_value { value } => {
+            return *value;
+        },
+        .int_value { value } => {
+            if (*value >= 0) {
+                return (*value) as u64; // bounded: value range validated by guard
+            }
+            return null;
+        },
+        _ => {
+            return null;
+        },
+    }
+}
+
+/// Returns a `f64` if this scalar is numeric, else `null`.
+pub fn JsonScalar.as_f64(self: &Self): f64? {
+    return match self {
+        .float_value { value } => *value,
+        .int_value { value } => (*value) as f64,
+        .uint_value { value } => (*value) as f64,
+        _ => null,
+    };
+}
+
+/// Returns a borrowed `StringView` if this scalar is `string`, else `null`.
+pub fn JsonScalar.as_str(self: &Self): StringView? from self {
+    return match self {
+        .string { value } => value.view(),
+        _ => null,
+    };
+}
+
+/// Equality on `JsonScalar`.
+pub fn JsonScalar.eq(self: &Self, other: &Self): bool {
+    return match self {
+        .null_value => other.is_null(),
+        .boolean { value: a } => match other {
+            .boolean { value: b } => *a == *b,
+            _ => false,
+        },
+        .int_value { value: a } => match other {
+            .int_value { value: b } => *a == *b,
+            _ => false,
+        },
+        .uint_value { value: a } => match other {
+            .uint_value { value: b } => *a == *b,
+            _ => false,
+        },
+        .float_value { value: a } => match other {
+            .float_value { value: b } => *a == *b,
+            _ => false,
+        },
+        .string { value: a } => match other {
+            .string { value: b } => *a == *b,
+            _ => false,
+        },
+    };
+}
+
+/// Returns `JsonScalar.null_value` when a `@json::Default` / `@json::Skip` field is absent.
+pub fn JsonScalar.default_json(r: &Reader): Self fails Error {
+    discard r;
+    return ok(JsonScalar.null_value);
+}
+
+/// Decodes a JSON scalar value (`null`, `bool`, `i64`/`u64`/`f64`, or `String`); rejects arrays/objects with `.wrong_type`.
+pub fn JsonScalar.decode_json(r: &mut Reader): Self fails Error {
+    let tok = try r.next();
+    if (tok == .null_value) {
+        return ok(JsonScalar.null_value);
+    }
+    if (tok == .boolean) {
+        return ok(JsonScalar.boolean { value: r.boolean() });
+    }
+    if (tok == .number) {
+        let num = r.number();
+        match num.as_i64() {
+            ok(iv) => {
+                return ok(JsonScalar.int_value { value: iv });
+            },
+            err(_e1) => { // fallback: try unsigned u64 for >i64::MAX integers, else f64
+                match num.as_u64() {
+                    ok(uv) => {
+                        return ok(JsonScalar.uint_value { value: uv });
+                    },
+                    err(_e2) => { // fallback: fractional or exponent numbers decode as f64
+                        let fv = try num.as_f64();
+                        return ok(JsonScalar.float_value { value: fv });
+                    },
+                }
+            },
+        }
+    }
+    if (tok == .string) {
+        let sv = try decode_string_owned(r.str(), &*r);
+        return ok(JsonScalar.string { value: move sv });
+    }
+    return err(r.error_at_token(.wrong_type));
+}
+
+/// Reports whether this scalar is JSON `null`.
+pub fn JsonScalar.is_null_json(self: &Self): bool {
+    return self.is_null();
+}
+
+/// Writes this `JsonScalar` to `w`.
+pub fn JsonScalar.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError> {
+    return match self {
+        .null_value => w.null_value(),
+        .boolean { value } => w.boolean(*value),
+        .int_value { value } => w.int(*value),
+        .uint_value { value } => w.uint(*value),
+        .float_value { value } => w.float(*value),
+        .string { value } => w.string_view(value.view()),
+    };
+}
+
+/// Tri-state JSON patch field distinguishing omitted (`absent`), explicit JSON `null` (`null_value`), and a present `value`.
+pub enum Patch<T> {
+    absent,
+    null_value,
+    value { pub value: T, },
+}
+
+/// Returns `true` when the field was omitted (`absent`).
+pub fn Patch.is_absent(self: &Self): bool {
+    return match self {
+        .absent => true,
+        _ => false,
+    };
+}
+
+/// Returns `true` when the field was explicitly set to JSON `null` (`null_value`).
+pub fn Patch.is_null(self: &Self): bool {
+    return match self {
+        .null_value => true,
+        _ => false,
+    };
+}
+
+/// Returns `true` when the field holds a present `value`.
+pub fn Patch.is_value(self: &Self): bool {
+    return match self {
+        .value { value: _ } => true,
+        _ => false,
+    };
+}
+
+/// Returns a borrowed reference to the inner value if present, else `null`.
+pub fn Patch.as_ref(self: &Self): &T? from self {
+    return match self {
+        .value { value } => value,
+        _ => null,
+    };
+}
+
+/// Consumes `self`, returning the inner value if present or `null` for `absent` / `null_value`.
+pub fn Patch.into_option(self: Self): T? {
+    return match move self {
+        .value { value } => move value,
+        _ => null,
+    };
+}
+
+/// Returns the inner value if present, otherwise `fallback`.
+pub fn Patch.unwrap_or(self: Self, fallback: T): T {
+    return match move self {
+        .value { value } => move value,
+        _ => move fallback,
+    };
+}
+
+Patch<T: ops::Eq> impl ops::Eq;
+/// Equality on `Patch<T>`.
+pub fn Patch<T: ops::Eq>.eq(self: &Self, other: &Self): bool {
+    return match self {
+        .absent => other.is_absent(),
+        .null_value => other.is_null(),
+        .value { value: a } => match other {
+            .value { value: b } => (*a).eq(b),
+            _ => false,
+        },
+    };
+}
+
+Patch<T: Decode> impl Decode;
+/// Reports that a missing JSON member decodes to `Patch.absent`.
+pub fn Patch<T: Decode>.is_optional_json(): bool {
+    return true;
+}
+/// Returns `Patch.absent` when the JSON member is missing.
+pub fn Patch<T: Decode>.default_json(r: &Reader): Self fails Error {
+    discard r;
+    return ok(Patch<T>.absent);
+}
+/// Decodes `null` as `Patch.null_value` and any other value as `Patch.value`.
+pub fn Patch<T: Decode>.decode_json(r: &mut Reader): Self fails Error {
+    let next_tok = try r.peek();
+    if (next_tok == .null_value) {
+        discard try r.next();
+        return ok(Patch<T>.null_value);
+    }
+    let val = try T.decode_json(r);
+    return ok(Patch<T>.value { value: move val });
+}
+
+Patch<T: Encode> impl Encode;
+/// Reports `true` for `Patch.absent` so derived encoders omit the member completely.
+pub fn Patch<T: Encode>.should_skip_json(self: &Self): bool {
+    return self.is_absent();
+}
+/// Reports `true` for `Patch.absent` and `Patch.null_value`.
+pub fn Patch<T: Encode>.is_null_json(self: &Self): bool {
+    return !self.is_value();
+}
+/// Writes the inner value when present, or `null` otherwise.
+pub fn Patch<T: Encode>.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError> {
+    return match self {
+        .value { value } => (*value).encode_json(w),
+        _ => w.null_value(),
+    };
+}
+
 /// Serializes an enum value using `meta::variants<E>()`: unit variants become strings (`"variant"`),
 /// and payload variants become single-key objects (`{"variant":{...}}`), honoring `@json::Member`,
 /// `@json::Skip`, and `@json::SkipIfNull`.
@@ -763,7 +1174,7 @@ pub fn encode_enum<E: meta::Enum>(value: &E, w: &mut Writer) fails WriteError<Io
             const for <F: Encode>(f in v.fields()) {
                 if (!f.has<Skip>()) {
                     if let pf = f.get_in(value) {
-                        if (!(f.has<SkipIfNull>() && (*pf).is_null_json())) {
+                        if (!((*pf).should_skip_json() || (f.has<SkipIfNull>() && (*pf).is_null_json()))) {
                             var fname = f.name();
                             if let fm = f.annotation<Member>() {
                                 fname = fm.name;

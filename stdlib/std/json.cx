@@ -30,12 +30,17 @@ pub import std::json::writer::write_document;
 pub import std::json::writer::value_to_string;
 pub import std::json::writer::try_to_string;
 pub import std::json::writer::to_string;
+pub import std::json::writer::try_to_compact_string;
+pub import std::json::writer::to_compact_string;
 
 pub import std::json::typed::Member;
 pub import std::json::typed::Skip;
 pub import std::json::typed::SkipIfNull;
 pub import std::json::typed::Default;
 pub import std::json::typed::DenyUnknown;
+pub import std::json::typed::JsonKey;
+pub import std::json::typed::JsonScalar;
+pub import std::json::typed::Patch;
 pub import std::json::typed::Decode;
 pub import std::json::typed::Encode;
 pub import std::json::typed::encode_enum;

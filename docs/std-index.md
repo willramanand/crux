@@ -88,13 +88,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::io::stream` (23 items, `stdlib/std/io/stream.cx`)
 - `std::iter` (98 items, `stdlib/std/iter.cx`)
 - `std::jobs` (9 items, `stdlib/std/jobs.cx`)
-- `std::json` (40 items, `stdlib/std/json.cx`)
+- `std::json` (45 items, `stdlib/std/json.cx`)
 - `std::json::document` (27 items, `stdlib/std/json/document.cx`)
 - `std::json::error` (13 items, `stdlib/std/json/error.cx`)
 - `std::json::file` (4 items, `stdlib/std/json/file.cx`)
 - `std::json::reader` (23 items, `stdlib/std/json/reader.cx`)
-- `std::json::typed` (66 items, `stdlib/std/json/typed.cx`)
-- `std::json::writer` (27 items, `stdlib/std/json/writer.cx`)
+- `std::json::typed` (101 items, `stdlib/std/json/typed.cx`)
+- `std::json::writer` (29 items, `stdlib/std/json/writer.cx`)
 - `std::log` (3 items, `stdlib/std/log.cx`)
 - `std::log::json_logger` (16 items, `stdlib/std/log/json_logger.cx`)
 - `std::math` (183 items, `stdlib/std/math.cx`)
@@ -2549,11 +2549,16 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `value_to_string` | re-export | `pub import std::json::writer::value_to_string` |  |
 | `try_to_string` | re-export | `pub import std::json::writer::try_to_string` |  |
 | `to_string` | re-export | `pub import std::json::writer::to_string` |  |
+| `try_to_compact_string` | re-export | `pub import std::json::writer::try_to_compact_string` |  |
+| `to_compact_string` | re-export | `pub import std::json::writer::to_compact_string` |  |
 | `Member` | re-export | `pub import std::json::typed::Member` |  |
 | `Skip` | re-export | `pub import std::json::typed::Skip` |  |
 | `SkipIfNull` | re-export | `pub import std::json::typed::SkipIfNull` |  |
 | `Default` | re-export | `pub import std::json::typed::Default` |  |
 | `DenyUnknown` | re-export | `pub import std::json::typed::DenyUnknown` |  |
+| `JsonKey` | re-export | `pub import std::json::typed::JsonKey` |  |
+| `JsonScalar` | re-export | `pub import std::json::typed::JsonScalar` |  |
+| `Patch` | re-export | `pub import std::json::typed::Patch` |  |
 | `Decode` | re-export | `pub import std::json::typed::Decode` |  |
 | `Encode` | re-export | `pub import std::json::typed::Encode` |  |
 | `encode_enum` | re-export | `pub import std::json::typed::encode_enum` |  |
@@ -2714,6 +2719,41 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Option.decode_json` | fn | `pub fn Option<T: Decode>.decode_json(r: &mut Reader): Self fails Error` | Decodes null as absent, otherwise the inner value. |
 | `Option.is_null_json` | fn | `pub fn Option<T: Encode>.is_null_json(self: &Self): bool` | Reports whether this optional value is absent (`null`). |
 | `Option.encode_json` | fn | `pub fn Option<T: Encode>.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError>` | Writes the inner value, or null when absent. |
+| `JsonKey` | interface | `pub interface JsonKey` | Object-key conversion interface enabling `Map<K, V>` and `OrderedMap<K, V>` JSON `Decode` / `Encode`. |
+| `std::string::String.from_json_key` | fn | `pub fn std::string::String.from_json_key(key: String): String` | Converts an owned JSON object key `String` into `String` without copying. |
+| `std::string::String.as_json_key` | fn | `pub fn std::string::String.as_json_key(self: &Self): StringView from self` | Borrows this `String` as a `StringView` JSON object key. |
+| `hash_map::Map` | fn | `pub fn hash_map::Map<K: hash::Hash + ops::Eq + JsonKey, V: Decode>.default_json(r: &Reader): Self fails Error` | Returns an empty map when a `@json::Default` / `@json::Skip` map field is absent. |
+| `hash_map::Map` | fn | `pub fn hash_map::Map<K: hash::Hash + ops::Eq + JsonKey, V: Decode>.decode_json(r: &mut Reader): Self fails Error` | Decodes a JSON object into a `Map<K, V>`, honoring `Options.duplicates`. |
+| `hash_map::Map` | fn | `pub fn hash_map::Map<K: hash::Hash + ops::Eq + JsonKey, V: Encode>.encode_json(self: &Self, w: &mut Writer ): void fails WriteError<IoError>` | Writes a `Map<K, V>` as a JSON object. |
+| `ordered_map::OrderedMap` | fn | `pub fn ordered_map::OrderedMap<K: ops::Eq + ops::Order + JsonKey, V: Decode>.default_json(r: &Reader ): Self fails Error` | Returns an empty ordered map when a `@json::Default` / `@json::Skip` map field is absent. |
+| `ordered_map::OrderedMap` | fn | `pub fn ordered_map::OrderedMap<K: ops::Eq + ops::Order + JsonKey, V: Decode>.decode_json(r: &mut Reader ): Self fails Error` | Decodes a JSON object into an `OrderedMap<K, V>`, honoring `Options.duplicates`. |
+| `ordered_map::OrderedMap` | fn | `pub fn ordered_map::OrderedMap<K: ops::Eq + ops::Order + JsonKey, V: Encode>.encode_json(self: &Self, w: &mut Writer ): void fails WriteError<IoError>` | Writes an `OrderedMap<K, V>` as a JSON object in ascending key order. |
+| `JsonScalar` | enum | `pub enum JsonScalar impl ops::Eq, Decode, Encode` | Dynamic JSON scalar leaf (`null`, `bool`, `i64`, `u64`, `f64`, or `String`). |
+| `JsonScalar.is_null` | fn | `pub fn JsonScalar.is_null(self: &Self): bool` | Returns `true` when this scalar is `null_value`. |
+| `JsonScalar.as_bool` | fn | `pub fn JsonScalar.as_bool(self: &Self): bool?` | Returns the boolean payload if this scalar is `boolean`, else `null`. |
+| `JsonScalar.as_i64` | fn | `pub fn JsonScalar.as_i64(self: &Self): i64?` | Returns an `i64` if this scalar is an integer within `[i64::MIN, i64::MAX]`, else `null`. |
+| `JsonScalar.as_u64` | fn | `pub fn JsonScalar.as_u64(self: &Self): u64?` | Returns a `u64` if this scalar is a non-negative integer, else `null`. |
+| `JsonScalar.as_f64` | fn | `pub fn JsonScalar.as_f64(self: &Self): f64?` | Returns a `f64` if this scalar is numeric, else `null`. |
+| `JsonScalar.as_str` | fn | `pub fn JsonScalar.as_str(self: &Self): StringView? from self` | Returns a borrowed `StringView` if this scalar is `string`, else `null`. |
+| `JsonScalar.eq` | fn | `pub fn JsonScalar.eq(self: &Self, other: &Self): bool` | Equality on `JsonScalar`. |
+| `JsonScalar.default_json` | fn | `pub fn JsonScalar.default_json(r: &Reader): Self fails Error` | Returns `JsonScalar.null_value` when a `@json::Default` / `@json::Skip` field is absent. |
+| `JsonScalar.decode_json` | fn | `pub fn JsonScalar.decode_json(r: &mut Reader): Self fails Error` | Decodes a JSON scalar value (`null`, `bool`, `i64`/`u64`/`f64`, or `String`); rejects arrays/objects with `.wrong_type`. |
+| `JsonScalar.is_null_json` | fn | `pub fn JsonScalar.is_null_json(self: &Self): bool` | Reports whether this scalar is JSON `null`. |
+| `JsonScalar.encode_json` | fn | `pub fn JsonScalar.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError>` | Writes this `JsonScalar` to `w`. |
+| `Patch` | enum | `pub enum Patch<T>` | Tri-state JSON patch field distinguishing omitted (`absent`), explicit JSON `null` (`null_value`), and a present `value`. |
+| `Patch.is_absent` | fn | `pub fn Patch.is_absent(self: &Self): bool` | Returns `true` when the field was omitted (`absent`). |
+| `Patch.is_null` | fn | `pub fn Patch.is_null(self: &Self): bool` | Returns `true` when the field was explicitly set to JSON `null` (`null_value`). |
+| `Patch.is_value` | fn | `pub fn Patch.is_value(self: &Self): bool` | Returns `true` when the field holds a present `value`. |
+| `Patch.as_ref` | fn | `pub fn Patch.as_ref(self: &Self): &T? from self` | Returns a borrowed reference to the inner value if present, else `null`. |
+| `Patch.into_option` | fn | `pub fn Patch.into_option(self: Self): T?` | Consumes `self`, returning the inner value if present or `null` for `absent` / `null_value`. |
+| `Patch.unwrap_or` | fn | `pub fn Patch.unwrap_or(self: Self, fallback: T): T` | Returns the inner value if present, otherwise `fallback`. |
+| `Patch.eq` | fn | `pub fn Patch<T: ops::Eq>.eq(self: &Self, other: &Self): bool` | Equality on `Patch<T>`. |
+| `Patch.is_optional_json` | fn | `pub fn Patch<T: Decode>.is_optional_json(): bool` | Reports that a missing JSON member decodes to `Patch.absent`. |
+| `Patch.default_json` | fn | `pub fn Patch<T: Decode>.default_json(r: &Reader): Self fails Error` | Returns `Patch.absent` when the JSON member is missing. |
+| `Patch.decode_json` | fn | `pub fn Patch<T: Decode>.decode_json(r: &mut Reader): Self fails Error` | Decodes `null` as `Patch.null_value` and any other value as `Patch.value`. |
+| `Patch.should_skip_json` | fn | `pub fn Patch<T: Encode>.should_skip_json(self: &Self): bool` | Reports `true` for `Patch.absent` so derived encoders omit the member completely. |
+| `Patch.is_null_json` | fn | `pub fn Patch<T: Encode>.is_null_json(self: &Self): bool` | Reports `true` for `Patch.absent` and `Patch.null_value`. |
+| `Patch.encode_json` | fn | `pub fn Patch<T: Encode>.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError>` | Writes the inner value when present, or `null` otherwise. |
 | `encode_enum` | fn | `pub fn encode_enum<E: meta::Enum>(value: &E, w: &mut Writer) fails WriteError<IoError>` | Serializes an enum value using `meta::variants<E>()`: unit variants become strings (`"variant"`), and payload variants become single-key objects (`{"variant":{...}}`), honoring `@json::Member`, `@j... |
 | `decode_value` | fn | `pub fn decode_value<T: Decode>(r: &mut Reader): T fails Error` | Decodes `T` from an active streaming `Reader` (useful inside custom `Decode` implementations). |
 | `decode_bytes` | fn | `pub fn decode_bytes<T: Decode>(bytes: Slice<u8>, options: &Options): T fails Error` | Decodes `T` directly from raw UTF-8 JSON bytes using custom `options`, rejecting trailing content. |
@@ -2755,6 +2795,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `value_to_string` | fn | `pub fn value_to_string(val: Value, format: Format): String fails WriteError<IoError>` | Serializes a DOM `Value` into an owned `String` with `format`. |
 | `try_to_string` | fn | `pub fn try_to_string(doc: &Document, format: Format): String fails WriteError<IoError>` | Serializes a `Document` into an owned `String` with `format`. |
 | `to_string` | fn | `pub fn to_string(doc: &Document, format: Format): String` | Serializes a `Document` into an owned `String` with `format`; panics if allocation fails. |
+| `try_to_compact_string` | fn | `pub fn try_to_compact_string<F: FnOnce(&mut Writer): Result<void, WriteError<IoError>>>(build: F): String fails WriteError<IoError>` | Runs `build(&mut writer)` with compact formatting, finishes the root value, and returns the owned `String`. |
+| `to_compact_string` | fn | `pub fn to_compact_string<F: FnOnce(&mut Writer): Result<void, WriteError<IoError>>>(build: F): String` | Runs `build(&mut writer)` with compact formatting into an owned `String`; panics on error. |
 
 ## `std::log`
 

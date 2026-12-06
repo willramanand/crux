@@ -582,3 +582,34 @@ pub fn to_string(doc: &Document, format: Format): String {
         },
     }
 }
+
+/// Runs `build(&mut writer)` with compact formatting, finishes the root value, and returns the owned `String`.
+pub fn try_to_compact_string<F: FnOnce(&mut Writer): Result<void, WriteError<IoError>>>(build: F): String fails WriteError<IoError> {
+    var sink = ByteWriter.new();
+    {
+        var w = Writer.new(&mut sink, Format.compact());
+        try build(&mut w);
+        try w.finish();
+    }
+    match String.from_utf8((move sink).into_bytes()) {
+        ok(s) => {
+            return ok(move s);
+        },
+        err(_ue) => { // fallback: error translated to domain error type
+            return err(.misuse);
+        },
+    }
+}
+
+/// Runs `build(&mut writer)` with compact formatting into an owned `String`; panics on error.
+pub fn to_compact_string<F: FnOnce(&mut Writer): Result<void, WriteError<IoError>>>(build: F): String {
+    match try_to_compact_string(move build) {
+        ok(s) => {
+            return move s;
+        },
+        err(_e) => { // non-fatal: fatal invariant abort handles failure directly
+            assert(false, "to_compact_string failed");
+            return String.new();
+        },
+    }
+}

@@ -50858,6 +50858,323 @@ fn main(): i32 {
                     f'skip_if_null {frontend} rc={run.returncode}\n{run.stdout}\n{run.stderr}',
                 )
 
+    def test_std_json_maps_patch_and_compact(self):
+        main_src = textwrap.dedent(r"""
+            module main;
+            import std::collection::Map;
+            import std::collection::OrderedMap;
+            import std::io;
+            import std::json as json;
+            import std::json::JsonKey;
+            import std::json::JsonScalar;
+            import std::json::Patch;
+            import std::json::to_compact_string;
+            import std::json::try_to_compact_string;
+            import std::string::String;
+            import std::string::StringView;
+
+            fn probe_json_key<K: JsonKey>(k: &K): StringView from k {
+                return k.as_json_key();
+            }
+
+            struct Record impl json::Decode, json::Encode {
+                pub id: i32;
+                pub name: Patch<String>;
+                @json::Member { name: "nick_name" }
+                pub nick: Patch<String>;
+                @json::SkipIfNull
+                pub note: Patch<String>;
+                @json::Default
+                pub labels: Map<String, i32>;
+                pub attrs: OrderedMap<String, JsonScalar>;
+            }
+
+            enum UpdateAction impl json::Encode {
+                noop,
+                patch {
+                    pub title: Patch<String>,
+                    @json::Member { name: "sub_note" }
+                    @json::SkipIfNull
+                    pub note: Patch<String>,
+                    @json::Skip
+                    pub hidden: i32,
+                },
+            }
+            fn UpdateAction.encode_json(self: &Self, w: &mut json::Writer) fails json::WriteError<io::Error> {
+                return json::encode_enum(self, w);
+            }
+
+            fn check_compact(): i32 {
+                let captured = String.from("ok");
+                let compact = to_compact_string(fn [move captured](w: &mut json::Writer): Result<void, json::WriteError<io::Error>> {
+                    try w.begin_object();
+                    try w.key("status");
+                    try w.string_view(captured.view());
+                    try w.key("n");
+                    try w.int(42);
+                    return w.end_object();
+                });
+                if (compact != "{\"status\":\"ok\",\"n\":42}") {
+                    return 1;
+                }
+                match try_to_compact_string(fn(w: &mut json::Writer): Result<void, json::WriteError<io::Error>> {
+                    try w.begin_array();
+                    try w.boolean(true);
+                    try w.null_value();
+                    return w.end_array();
+                }) {
+                    ok(arr) => {
+                        if (arr != "[true,null]") { return 2; }
+                    },
+                    err(_e) => { return 2; },
+                }
+                // Unbalanced writer caught by w.finish()
+                match try_to_compact_string(fn(w: &mut json::Writer): Result<void, json::WriteError<io::Error>> {
+                    return w.begin_object();
+                }) {
+                    ok(_) => { return 3; },
+                    err(e) => {
+                        match e {
+                            .misuse => {},
+                            _ => { return 4; },
+                        }
+                    },
+                }
+                // Non-finite float propagates .non_finite
+                match try_to_compact_string(fn(w: &mut json::Writer): Result<void, json::WriteError<io::Error>> {
+                    let z = 0.0;
+                    return w.float(z / z);
+                }) {
+                    ok(_) => { return 5; },
+                    err(e) => {
+                        match e {
+                            .non_finite => {},
+                            _ => { return 6; },
+                        }
+                    },
+                }
+                return 0;
+            }
+
+            fn check_scalars(): i32 fails json::Error {
+                let s_null = try json::decode<JsonScalar>("null");
+                let s_bool = try json::decode<JsonScalar>("true");
+                let s_neg = try json::decode<JsonScalar>("-42");
+                let s_pos = try json::decode<JsonScalar>("7");
+                let s_u64 = try json::decode<JsonScalar>("18446744073709551615");
+                let s_flt = try json::decode<JsonScalar>("3.5");
+                let s_str = try json::decode<JsonScalar>("\"a\\\"b\\n\\u0041\"");
+
+                if (!s_null.is_null() || s_null != JsonScalar.null_value) { return ok(10); }
+                if let bv = s_bool.as_bool() {
+                    if (!bv || s_bool != JsonScalar.boolean { value: true }) { return ok(11); }
+                } else {
+                    return ok(11);
+                }
+                if let niv = s_neg.as_i64() {
+                    if (niv != -42 || s_neg.as_u64() != null) { return ok(12); }
+                } else {
+                    return ok(12);
+                }
+                if let piv = s_pos.as_i64() {
+                    if let puv = s_pos.as_u64() {
+                        if let pfv = s_pos.as_f64() {
+                            if (piv != 7 || puv != 7 || pfv != 7.0) { return ok(13); }
+                        } else { return ok(13); }
+                    } else { return ok(13); }
+                } else { return ok(13); }
+                if let uv = s_u64.as_u64() {
+                    if (uv != 18446744073709551615 || s_u64.as_i64() != null) { return ok(14); }
+                } else {
+                    return ok(14);
+                }
+                if let fv = s_flt.as_f64() {
+                    if (fv != 3.5 || s_flt.as_i64() != null) { return ok(15); }
+                } else {
+                    return ok(15);
+                }
+                if let sv = s_str.as_str() {
+                    if (sv != "a\"b\nA") { return ok(16); }
+                } else {
+                    return ok(16);
+                }
+                if (s_neg == s_pos || s_null == s_bool) { return ok(17); }
+
+                // Round-trip encode -> decode
+                if (json::encode(&s_null, json::Format.compact()) != "null") { return ok(18); }
+                if (json::encode(&s_bool, json::Format.compact()) != "true") { return ok(19); }
+                if (json::encode(&s_neg, json::Format.compact()) != "-42") { return ok(20); }
+                if (json::encode(&s_u64, json::Format.compact()) != "18446744073709551615") { return ok(21); }
+                if (json::encode(&s_flt, json::Format.compact()) != "3.5") { return ok(22); }
+                if (json::encode(&s_str, json::Format.compact()) != "\"a\\\"b\\nA\"") { return ok(23); }
+
+                // Reject containers as .wrong_type
+                match json::decode<JsonScalar>("[1,2]") {
+                    ok(_) => { return ok(24); },
+                    err(e) => { if (e.kind != .wrong_type) { return ok(25); } },
+                }
+                match json::decode<JsonScalar>("{\"k\":1}") {
+                    ok(_) => { return ok(26); },
+                    err(e) => { if (e.kind != .wrong_type) { return ok(27); } },
+                }
+                return ok(0);
+            }
+
+            fn check_maps_and_patch(): i32 fails json::Error {
+                // 1. Standalone Map<String, i32> + escaped keys
+                let m = try json::decode<Map<String, i32>>("{\"a\\\"b\":10,\"\\u0041\":20}");
+                let k_esc = String.from("a\"b");
+                let k_u = String.from("A");
+                if (m.len() != 2) { return ok(30); }
+                if let v1 = m.get(&k_esc) { if (*v1 != 10) { return ok(31); } } else { return ok(31); }
+                if let v2 = m.get(&k_u) { if (*v2 != 20) { return ok(32); } } else { return ok(32); }
+                let m_enc = json::encode(&m, json::Format.compact());
+                let m_rt = try json::decode<Map<String, i32>>(m_enc.view());
+                if (m_rt.len() != 2) { return ok(33); }
+                if let v1 = m_rt.get(&k_esc) { if (*v1 != 10) { return ok(34); } } else { return ok(34); }
+
+                // 2. OrderedMap deterministic sorted keys + escaped keys
+                let om = try json::decode<OrderedMap<String, JsonScalar>>("{\"z\":1,\"a\\\"b\":true,\"\\u006d\":null,\"c\":2.5}");
+                let om_enc = json::encode(&om, json::Format.compact());
+                if (om_enc != "{\"a\\\"b\":true,\"c\":2.5,\"m\":null,\"z\":1}") {
+                    return ok(35);
+                }
+
+                // 3. Duplicate key policies (.reject, .keep_first, .keep_last) on both Map and OrderedMap
+                match json::decode<Map<String, i32>>("{\"dup\":1,\"dup\":2}") {
+                    ok(_) => { return ok(36); },
+                    err(e) => { if (e.kind != .duplicate_key) { return ok(37); } },
+                }
+                match json::decode<OrderedMap<String, i32>>("{\"dup\":1,\"dup\":2}") {
+                    ok(_) => { return ok(38); },
+                    err(e) => { if (e.kind != .duplicate_key) { return ok(39); } },
+                }
+
+                var kf_opts = json::Options.new();
+                kf_opts.duplicates = .keep_first;
+                let k_dup = String.from("dup");
+                let m_kf = try json::decode_with<Map<String, i32>>("{\"dup\":1,\"dup\":2}", &kf_opts);
+                if let v = m_kf.get(&k_dup) { if (*v != 1) { return ok(40); } } else { return ok(40); }
+                let om_kf = try json::decode_with<OrderedMap<String, i32>>("{\"dup\":1,\"dup\":2}", &kf_opts);
+                if let v = om_kf.get(&k_dup) { if (*v != 1) { return ok(41); } } else { return ok(41); }
+
+                var kl_opts = json::Options.new();
+                kl_opts.duplicates = .keep_last;
+                let m_kl = try json::decode_with<Map<String, i32>>("{\"dup\":1,\"dup\":2}", &kl_opts);
+                if let v = m_kl.get(&k_dup) { if (*v != 2) { return ok(42); } } else { return ok(42); }
+                let om_kl = try json::decode_with<OrderedMap<String, i32>>("{\"dup\":1,\"dup\":2}", &kl_opts);
+                if let v = om_kl.get(&k_dup) { if (*v != 2) { return ok(43); } } else { return ok(43); }
+
+                // 4. Unannotated missing map field still fails .missing_field; non-object fails .wrong_type
+                match json::decode<Record>("{\"id\":1}") {
+                    ok(_) => { return ok(44); },
+                    err(e) => { if (e.kind != .missing_field) { return ok(45); } },
+                }
+                match json::decode<Map<String, i32>>("[1]") {
+                    ok(_) => { return ok(46); },
+                    err(e) => { if (e.kind != .wrong_type) { return ok(47); } },
+                }
+
+                // 5. Tri-state Patch<T> inside Record (absent vs null_value vs value + @SkipIfNull + @Member + nested OrderedMap)
+                let rec = try json::decode<Record>("{\"id\":9,\"nick_name\":null,\"note\":null,\"attrs\":{\"b\":\"two\",\"a\":1}}");
+                if (!rec.name.is_absent() || rec.name.is_null() || rec.name.is_value()) { return ok(48); }
+                if (rec.name != Patch<String>.absent) { return ok(49); }
+                if (!rec.nick.is_null() || rec.nick != Patch<String>.null_value) { return ok(50); }
+                if (!rec.note.is_null() || rec.labels.len() != 0) { return ok(51); }
+                if (rec.name.as_ref() != null || rec.nick.as_ref() != null) { return ok(52); }
+
+                // Encode omits `name` (absent) and `note` (null_value + @SkipIfNull), keeps `nick_name:null`, sorts `attrs`
+                let rec_json = json::encode(&rec, json::Format.compact());
+                if (rec_json != "{\"id\":9,\"nick_name\":null,\"labels\":{},\"attrs\":{\"a\":1,\"b\":\"two\"}}") {
+                    return ok(53);
+                }
+
+                // Patch<String>.value round-trip + as_ref / into_option / unwrap_or
+                let rec2 = try json::decode<Record>("{\"id\":10,\"name\":\"Alice\",\"note\":\"hi\",\"attrs\":{}}");
+                if (!rec2.name.is_value()) { return ok(54); }
+                if let nr = rec2.name.as_ref() {
+                    if (*nr != "Alice") { return ok(55); }
+                } else {
+                    return ok(55);
+                }
+                let rec2_json = json::encode(&rec2, json::Format.compact());
+                if (rec2_json != "{\"id\":10,\"name\":\"Alice\",\"note\":\"hi\",\"labels\":{},\"attrs\":{}}") {
+                    return ok(56);
+                }
+                let p_move = Patch<String>.value { value: String.from("Alice") };
+                if let mv = (move p_move).into_option() {
+                    if (mv != "Alice") { return ok(57); }
+                } else {
+                    return ok(57);
+                }
+                let p_null = Patch<String>.null_value;
+                if ((move p_null).into_option() != null) { return ok(58); }
+                let p_abs = Patch<String>.absent;
+                if ((move p_abs).unwrap_or(String.from("def")) != "def") { return ok(59); }
+
+                // 6. Enum encode_enum with Patch<T>
+                let act_empty = UpdateAction.patch { title: Patch<String>.absent, note: Patch<String>.null_value, hidden: 5 };
+                if (json::encode(&act_empty, json::Format.compact()) != "{\"patch\":{}}") { return ok(60); }
+                let act_full = UpdateAction.patch {
+                    title: Patch<String>.null_value,
+                    note: Patch<String>.value { value: String.from("v") },
+                    hidden: 5,
+                };
+                if (json::encode(&act_full, json::Format.compact()) != "{\"patch\":{\"title\":null,\"sub_note\":\"v\"}}") {
+                    return ok(61);
+                }
+                let k_probe = String.from("k");
+                if (probe_json_key(&k_probe) != "k") { return ok(62); }
+                return ok(0);
+            }
+
+            fn main(): i32 {
+                let c1 = check_compact();
+                if (c1 != 0) { return c1; }
+                match check_scalars() {
+                    ok(c2) => { if (c2 != 0) { return c2; } },
+                    err(_e) => { return 97; },
+                }
+                match check_maps_and_patch() {
+                    ok(c3) => { if (c3 != 0) { return c3; } },
+                    err(_e) => { return 98; },
+                }
+                return 0;
+            }
+        """).lstrip()
+        source = self.fixture(main_src)
+        for frontend in ('cxx', 'crux'):
+            with self.subTest(frontend=frontend):
+                exe = WORK / f'json_maps_patch_{frontend}.exe'
+                cache = WORK / f'json_maps_patch_cache_{frontend}'
+                if cache.exists():
+                    shutil.rmtree(cache)
+                res = self.invoke(
+                    'build',
+                    source,
+                    f'--frontend={frontend}',
+                    '-o',
+                    exe,
+                    '--cache-root',
+                    cache,
+                    '--format',
+                    'json',
+                    timeout=60,
+                )
+                self.assertEqual(res.returncode, 0, self.envelope(res))
+                run = subprocess.run(
+                    [str(exe)],
+                    capture_output=True,
+                    text=True,
+                    encoding='utf-8',
+                    errors='replace',
+                )
+                self.assertEqual(
+                    run.returncode,
+                    0,
+                    f'json_maps_patch {frontend} rc={run.returncode}\n{run.stdout}\n{run.stderr}',
+                )
+
     def test_r10_ir_attributes_and_cold_panics(self):
         # R10.1 / R10.2: reference, Indirect/sret & split slice parameter attributes, exclusions
         # (raw ptrs, fat interface refs, interior-mut slices, C ABI), cold/nounwind/noreturn
