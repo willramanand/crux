@@ -228,9 +228,18 @@ fn wake_pair(): (usize, usize) fails io::Error {
         close_socket(recv);
         return err(e);
     }
-    // SAFETY: `sa` holds the bound address of `recv`.
+    // Connect both ends to each other: the OS then drops datagrams to `recv` from any other
+    // sender, so no other local process can fake an interrupt.
+    var send_sa = memory::c_zeroed<SockAddrIn>();
+    var send_len: c_int = 16;
+    // SAFETY: `sa` holds the bound address of `recv`; `send_sa` / `send_len` are live for the
+    // calls and `send_sa` is a 16-byte sockaddr_in.
     unsafe {
-        if (wsa_connect(send, (&raw sa).cast<u8>(), 16) != 0) {
+        if (wsa_connect(send, (&raw sa).cast<u8>(), 16) != 0 || wsa_getsockname(
+            send,
+            (&raw mut send_sa).cast<u8>(),
+            &raw mut send_len
+        ) != 0 || wsa_connect(recv, (&raw send_sa).cast<u8>(), 16) != 0) {
             failed = last_error();
         }
     }
@@ -239,7 +248,39 @@ fn wake_pair(): (usize, usize) fails io::Error {
         close_socket(recv);
         return err(e);
     }
+    // Anything that reached `recv` before it was connected is not ours.
+    drain_socket(recv);
     return ok((recv, send));
+}
+
+// Most datagrams one drain reads (bounds the loop; far past what merged interrupts queue).
+@target::os("windows")
+const DRAIN_CAP: usize = 4096;
+@target::os("windows")
+const WSAEMSGSIZE: c_int = 10040;
+@target::os("windows")
+const WSAECONNRESET: c_int = 10054;
+
+// Reads and drops every queued datagram on non-blocking `sock`, up to DRAIN_CAP. Zero-length and
+// oversized (WSAEMSGSIZE: truncated, still consumed) datagrams are consumed too.
+@target::os("windows")
+fn drain_socket(sock: usize) {
+    var buf: u8[64] = [0; 64];
+    var n: usize = 0;
+    while (n < DRAIN_CAP) {
+        // SAFETY: `buf` is 64 live bytes; `sock` is open and non-blocking.
+        unsafe {
+            if (wsa_recv(sock, &raw mut buf[0], 64, 0) < 0) {
+                let code = wsa_get_last_error();
+                // Only a truncated datagram (consumed) or a stale ICMP reset lets the loop go on;
+                // empty queue or a real socket error ends it.
+                if (code != WSAEMSGSIZE && code != WSAECONNRESET) {
+                    return;
+                }
+            }
+        }
+        n += 1;
+    }
 }
 
 // ---------------------------------------------------------------- POSIX: poll + eventfd
@@ -250,6 +291,9 @@ const POLLIN: i16 = 1;
 const POLLOUT: i16 = 4;
 @target::family("posix")
 const EINTR: i32 = 4;
+// WakeCore's "already closed" marker (no descriptor, fd 0 included, can have this value).
+@target::family("posix")
+const CLOSED_FD: usize = 0xFFFFFFFFFFFFFFFF;
 
 @target::family("posix")
 c struct PollFd {
@@ -304,10 +348,10 @@ drop fn WakeCore(self: &mut WakeCore) {
         self.recv = INVALID_SOCKET;
     }
     @target::family("posix") {
-        if (self.recv != 0) {
+        if (self.recv != CLOSED_FD) {
             sys::close_handle(self.recv);
-            self.recv = 0;
-            self.send = 0;
+            self.recv = CLOSED_FD;
+            self.send = CLOSED_FD;
         }
     }
 }
@@ -329,11 +373,7 @@ fn wake_signal(core: &WakeCore) {
 // Consumes every pending wake.
 fn wake_drain(core: &WakeCore) {
     @target::os("windows") {
-        var buf: u8[64] = [0; 64];
-        // SAFETY: `buf` is 64 live bytes; `core.recv` is non-blocking.
-        unsafe {
-            while (wsa_recv(core.recv, &raw mut buf[0], 64, 0) > 0) {}
-        }
+        drain_socket(core.recv);
     }
     @target::family("posix") {
         sys::counter_drain(core.recv);
@@ -390,6 +430,29 @@ pub fn Waiter.new(): Waiter fails io::Error {
 /// An interrupter for this waiter (any thread).
 pub fn Waiter.interrupter(self: &Self): Interrupter {
     return Interrupter { core: self.core.clone() };
+}
+
+/// The loopback UDP port the wake socket listens on (Windows; 0 elsewhere: an eventfd has no
+/// port). Diagnostics / tests: datagrams from any socket but this waiter's own are dropped.
+pub fn Waiter.wake_port(self: &Self): u16 {
+    @target::os("windows") {
+        var sa = memory::c_zeroed<SockAddrIn>();
+        var len: c_int = 16;
+        // SAFETY: `sa` / `len` are live for the call; the socket stays open while `self` lives.
+        unsafe {
+            if (wsa_getsockname(
+                self.core.get().recv,
+                (&raw mut sa).cast<u8>(),
+                &raw mut len
+            ) != 0) {
+                return 0;
+            }
+        }
+        return (sa.port >> 8) | (sa.port << 8);
+    }
+    @target::family("posix") {
+        return 0;
+    }
 }
 
 /// Whether an interrupt is pending; consumes it. Never blocks.
