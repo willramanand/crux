@@ -129,13 +129,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sql` (62 items, `stdlib/std/sql.cx`)
 - `std::sql::conn` (96 items, `stdlib/std/sql/conn.cx`)
 - `std::sql::control` (3 items, `stdlib/std/sql/control.cx`)
+- `std::sql::dialect` (2 items, `stdlib/std/sql/dialect.cx`)
 - `std::sql::error` (16 items, `stdlib/std/sql/error.cx`)
 - `std::sql::odbc` (28 items, `stdlib/std/sql/odbc.cx`)
 - `std::sql::pool` (19 items, `stdlib/std/sql/pool.cx`)
 - `std::sql::sqlite` (52 items, `stdlib/std/sql/sqlite.cx`)
 - `std::sql::table` (61 items, `stdlib/std/sql/table.cx`)
 - `std::sql::types` (26 items, `stdlib/std/sql/types.cx`)
-- `std::sql::value` (95 items, `stdlib/std/sql/value.cx`)
+- `std::sql::value` (94 items, `stdlib/std/sql/value.cx`)
 - `std::string` (51 items, `stdlib/std/string.cx`)
 - `std::string::ascii` (14 items, `stdlib/std/string/ascii.cx`)
 - `std::string::float` (10 items, `stdlib/std/string/float.cx`)
@@ -4255,6 +4256,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SqlCancel.cancel` | fn | `pub fn SqlCancel.cancel(self: &Self)` | Cancels the statement running on the connection now (no-op when none runs). |
 | `SqlCancel.clone` | fn | `pub fn SqlCancel.clone(self: &Self): SqlCancel` | Another handle to the same connection. |
 
+## `std::sql::dialect`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Dialect:` | enum | `pub enum Dialect: u8` | Target SQL dialect controlling identifier quoting and pagination SQL generation. |
+| `Dialect.quote_ident` | fn | `pub fn Dialect.quote_ident(self: &Self, name: StringView): String` | Quotes a SQL identifier (`table` or `column`) according to `self`, escaping embedded quotes. |
+
 ## `std::sql::error`
 
 | Item | Kind | Signature | Doc |
@@ -4491,11 +4499,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `Dialect:` | enum | `pub enum Dialect: u8` | Target SQL dialect controlling identifier quoting and pagination SQL generation. |
+| `Dialect` | re-export | `pub import std::sql::dialect::Dialect` |  |
 | `IsolationLevel:` | enum | `pub enum IsolationLevel: u8` | Transaction isolation level (`TxOptions.isolation`). |
 | `TxOptions` | struct | `pub struct TxOptions` | Options for `Connection.begin_with`: `var o = TxOptions.default(); o.read_only = true;`. |
 | `TxOptions.default` | fn | `pub fn TxOptions.default(): TxOptions` | Server-default isolation, read-write. |
-| `Dialect.quote_ident` | fn | `pub fn Dialect.quote_ident(self: &Self, name: StringView): String` | Quotes a SQL identifier (`table` or `column`) according to `self`, escaping embedded quotes. |
 | `Table` | ref struct | `pub ref struct Table` | Marks a struct with its SQL table name (`@sql::Table { name: "players" }`). |
 | `PrimaryKey` | struct | `pub struct PrimaryKey` | Marks the primary-key field on a `@sql::Table` struct (`@sql::PrimaryKey`). |
 | `Column` | ref struct | `pub ref struct Column` | Overrides the SQL column name for a struct field (`@sql::Column { name: "motd" }`). |

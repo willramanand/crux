@@ -17,6 +17,7 @@ import std::string::StringView;
 import std::string::view as sv;
 import std::string::view::Text;
 import std::sync::arc::AtomicShared;
+pub import std::sql::dialect::Dialect;
 import std::sql::types;
 import std::sql::types::Date;
 import std::sql::types::Decimal;
@@ -25,18 +26,6 @@ import std::sql::types::Timestamp;
 import std::sql::types::Uuid;
 import std::time::system as time_sys;
 import std::time::DateTime;
-
-/// Target SQL dialect controlling identifier quoting and pagination SQL generation.
-pub enum Dialect: u8 {
-    /// Embedded SQLite3 (`"ident"`, `LIMIT ? OFFSET ?`).
-    sqlite = 0,
-    /// Microsoft SQL Server via ODBC (`[ident]`, `ORDER BY ... OFFSET ? ROWS FETCH NEXT ? ROWS ONLY`).
-    mssql,
-    /// PostgreSQL via ODBC (`"ident"`, `LIMIT ? OFFSET ?`).
-    postgres,
-    /// MySQL / MariaDB via ODBC (`` `ident` ``, `LIMIT ? OFFSET ?`).
-    mysql,
-}
 
 /// Transaction isolation level (`TxOptions.isolation`).
 pub enum IsolationLevel: u8 {
@@ -82,43 +71,6 @@ pub(std) fn IsolationLevel.sql_name(self: &Self): StringView {
         .serializable => "SERIALIZABLE",
         .snapshot => "SNAPSHOT",
     };
-}
-
-/// Quotes a SQL identifier (`table` or `column`) according to `self`, escaping embedded quotes.
-pub fn Dialect.quote_ident(self: &Self, name: StringView): String {
-    let qbyte: u8 = match *self {
-        .mssql => b']',
-        .mysql => b'`',
-        .sqlite => b'"',
-        .postgres => b'"',
-    };
-    let open_byte: u8 = match *self {
-        .mssql => b'[',
-        .mysql => b'`',
-        .sqlite => b'"',
-        .postgres => b'"',
-    };
-    var buf = ArrayList<u8>.new();
-    buf.push(open_byte);
-    let src = name.bytes();
-    var i: usize = 0;
-    while (i < src.len()) {
-        let b = src[i];
-        if (b == qbyte) {
-            buf.push(qbyte);
-        }
-        buf.push(b);
-        i += 1;
-    }
-    buf.push(qbyte);
-    match String.from_utf8(move buf) {
-        ok(s) => {
-            return move s;
-        },
-        err(_) => { // fallback: error translated to domain error type
-            return String.new();
-        },
-    }
 }
 
 /// Marks a struct with its SQL table name (`@sql::Table { name: "players" }`).

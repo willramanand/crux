@@ -1,0 +1,59 @@
+/// SQL dialect of a connection (`std::sql`, Design A). Its own leaf module so `std::sql::error`
+/// can classify per-dialect native error codes (`native_cause`) without an import cycle;
+/// `std::sql::value` re-exports it.
+///
+/// Layer: os.
+module std::sql::dialect;
+
+import std::collection::ArrayList;
+import std::string::String;
+import std::string::StringView;
+
+/// Target SQL dialect controlling identifier quoting and pagination SQL generation.
+pub enum Dialect: u8 {
+    /// Embedded SQLite3 (`"ident"`, `LIMIT ? OFFSET ?`).
+    sqlite = 0,
+    /// Microsoft SQL Server (`[ident]`, `ORDER BY ... OFFSET ? ROWS FETCH NEXT ? ROWS ONLY`).
+    mssql,
+    /// PostgreSQL (`"ident"`, `LIMIT ? OFFSET ?`).
+    postgres,
+    /// MySQL / MariaDB (`` `ident` ``, `LIMIT ? OFFSET ?`).
+    mysql,
+}
+
+/// Quotes a SQL identifier (`table` or `column`) according to `self`, escaping embedded quotes.
+pub fn Dialect.quote_ident(self: &Self, name: StringView): String {
+    let qbyte: u8 = match *self {
+        .mssql => b']',
+        .mysql => b'`',
+        .sqlite => b'"',
+        .postgres => b'"',
+    };
+    let open_byte: u8 = match *self {
+        .mssql => b'[',
+        .mysql => b'`',
+        .sqlite => b'"',
+        .postgres => b'"',
+    };
+    var buf = ArrayList<u8>.new();
+    buf.push(open_byte);
+    let src = name.bytes();
+    var i: usize = 0;
+    while (i < src.len()) {
+        let b = src[i];
+        if (b == qbyte) {
+            buf.push(qbyte);
+        }
+        buf.push(b);
+        i += 1;
+    }
+    buf.push(qbyte);
+    match String.from_utf8(move buf) {
+        ok(s) => {
+            return move s;
+        },
+        err(_) => { // fallback: error translated to domain error type
+            return String.new();
+        },
+    }
+}
