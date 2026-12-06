@@ -41991,6 +41991,12 @@ fn run(): i32 fails quic::Error {
         ok(s) => move s,
         err(_) => { return ok(9); },
     };
+    // Counts are relative: with inbox_cap 4 the handshakes above may already have dropped a
+    // datagram or two (the same bound at work).
+    let ds = srv.dropped();
+    let d0 = shards[0].dropped();
+    let d1 = shards[1].dropped();
+    let d2 = shards[2].dropped();
     let junk: u8[10] = [0; 10];
     k = 0;
     while (k < 20) {
@@ -41998,11 +42004,13 @@ fn run(): i32 fails quic::Error {
         k += 1;
     }
     var idle: usize = 0;
-    while (idle < 50 && srv.dropped() < 16) {
+    while (idle < 50 && srv.dropped() - ds < 16) {
         if (!try srv.demux(Duration.from_millis(5))) { idle += 1; }
     }
-    if (srv.dropped() != 16 || shards[0].dropped() != 16) { return ok(20 + (srv.dropped() as i32)); }
-    if (shards[1].dropped() != 0 || shards[2].dropped() != 0) { return ok(10); }
+    if (srv.dropped() - ds != 16 || shards[0].dropped() - d0 != 16) {
+        return ok(20 + ((srv.dropped() - ds) as i32));
+    }
+    if (shards[1].dropped() != d1 || shards[2].dropped() != d2) { return ok(10); }
     // Draining frees the inbox: the next datagram is queued, not dropped.
     discard try shards[0].pump_once(Duration.from_millis(0));
     discard raw.send_to(&junk[..], srv_addr);
@@ -42011,7 +42019,7 @@ fn run(): i32 fails quic::Error {
         if (try srv.demux(Duration.from_millis(5))) { break; }
         idle += 1;
     }
-    if (srv.dropped() != 16) { return ok(11); }
+    if (srv.dropped() - ds != 16) { return ok(11); }
     return ok(0);
 }
 
