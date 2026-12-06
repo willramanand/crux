@@ -29,6 +29,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::collection::store` (43 items, `stdlib/std/collection/store.cx`)
 - `std::compress` (2 items, `stdlib/std/compress.cx`)
 - `std::compress::error` (4 items, `stdlib/std/compress/error.cx`)
+- `std::compress::gzip` (4 items, `stdlib/std/compress/gzip.cx`)
 - `std::compress::lz4` (31 items, `stdlib/std/compress/lz4.cx`)
 - `std::compress::zstd` (37 items, `stdlib/std/compress/zstd.cx`)
 - `std::crash` (6 items, `stdlib/std/crash.cx`)
@@ -62,8 +63,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::fs::watch` (13 items, `stdlib/std/fs/watch.cx`)
 - `std::hash` (27 items, `stdlib/std/hash.cx`)
 - `std::hint` (1 items, `stdlib/std/hint.cx`)
-- `std::http` (44 items, `stdlib/std/http.cx`)
+- `std::http` (48 items, `stdlib/std/http.cx`)
 - `std::http::client` (24 items, `stdlib/std/http/client.cx`)
+- `std::http::compress` (3 items, `stdlib/std/http/compress.cx`)
 - `std::http::controller` (45 items, `stdlib/std/http/controller.cx`)
 - `std::http::cookie` (14 items, `stdlib/std/http/cookie.cx`)
 - `std::http::h2` (2 items, `stdlib/std/http/h2.cx`)
@@ -73,6 +75,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::http::parser` (5 items, `stdlib/std/http/parser.cx`)
 - `std::http::qpack` (16 items, `stdlib/std/http/qpack.cx`)
 - `std::http::router` (85 items, `stdlib/std/http/router.cx`)
+- `std::http::static_files` (11 items, `stdlib/std/http/static_files.cx`)
 - `std::http::types` (51 items, `stdlib/std/http/types.cx`)
 - `std::io` (28 items, `stdlib/std/io.cx`)
 - `std::io::buffered` (35 items, `stdlib/std/io/buffered.cx`)
@@ -173,6 +176,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sys::vendor::nghttp2` (25 items, `stdlib/std/sys/vendor/nghttp2.cx`)
 - `std::sys::vendor::ngtcp2` (137 items, `stdlib/std/sys/vendor/ngtcp2.cx`)
 - `std::sys::vendor::sqlite` (25 items, `stdlib/std/sys/vendor/sqlite.cx`)
+- `std::sys::vendor::zlib` (25 items, `stdlib/std/sys/vendor/zlib.cx`)
 - `std::sys::vendor::zstd` (9 items, `stdlib/std/sys/vendor/zstd.cx`)
 - `std::sys::windows::cmdline` (2 items, `stdlib/std/sys/windows/cmdline.cx`)
 - `std::task` (19 items, `stdlib/std/task.cx`)
@@ -961,6 +965,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Limits` | struct | `pub struct Limits` | Resource bounds checked before allocation and during streaming decompression. |
 | `Limits.new` | fn | `pub fn Limits.new(): Self` | Default safety limits (`max_output` = 1 GiB, `window_log_max` = 27). |
 
+## `std::compress::gzip`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `gzip_compress` | fn | `pub fn gzip_compress(src: Slice<u8>, level: i32): ArrayList<u8> fails Error` | Compresses `src` as a gzip stream (RFC 1952, `windowBits = 31`) at `level` (`-1` or `0..=9`). |
+| `gzip_decompress` | fn | `pub fn gzip_decompress(src: Slice<u8>, max_out: usize): ArrayList<u8> fails Error` | Decompresses a single gzip stream (RFC 1952) from `src`, capping output at `max_out` bytes. |
+| `deflate_compress` | fn | `pub fn deflate_compress(src: Slice<u8>, level: i32): ArrayList<u8> fails Error` | Compresses `src` as a zlib-wrapped deflate stream (RFC 1950, `windowBits = 15`, HTTP `Content-Encoding: deflate`) at `level` (`-1` or `0..=9`). |
+| `deflate_decompress` | fn | `pub fn deflate_decompress(src: Slice<u8>, max_out: usize): ArrayList<u8> fails Error` | Decompresses a single zlib-wrapped deflate stream (RFC 1950) from `src`, capping output at `max_out` bytes. |
+
 ## `std::compress::lz4`
 
 | Item | Kind | Signature | Doc |
@@ -1652,6 +1665,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `RouteMeta` | re-export | `pub import std::http::router::RouteMeta` |  |
 | `RouteTemplate` | re-export | `pub import std::http::router::RouteTemplate` |  |
 | `ShutdownToken` | re-export | `pub import std::http::router::ShutdownToken` |  |
+| `StaticAssets` | re-export | `pub import std::http::static_files::StaticAssets` |  |
+| `StaticConfig` | re-export | `pub import std::http::static_files::StaticConfig` |  |
+| `StaticDir` | re-export | `pub import std::http::static_files::StaticDir` |  |
+| `mime_for_path` | re-export | `pub import std::http::static_files::mime_for_path` |  |
 | `Header` | re-export | `pub import std::http::types::Header` |  |
 | `Headers` | re-export | `pub import std::http::types::Headers` |  |
 | `HttpError` | re-export | `pub import std::http::types::HttpError` |  |
@@ -1693,6 +1710,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Client.get` | fn | `pub fn Client.get(self: &Self, url: StringView): ClientResponse fails HttpError` | Sends an HTTP `GET` request to `url`. |
 | `Client.post_bytes` | fn | `pub fn Client.post_bytes(self: &Self, url: StringView, content_type: StringView, body: Slice<u8> ): ClientResponse fails HttpError` | Sends an HTTP `POST` request to `url` with `Content-Type: content_type` and raw `body` bytes. |
 | `Client.post_json` | fn | `pub fn Client.post_json<T: json::Encode>(self: &Self, url: StringView, val: &T): ClientResponse fails HttpError` | Sends an HTTP `POST` request to `url` with JSON-encoded `val` and `Content-Type: application/json`. |
+
+## `std::http::compress`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `CompressConfig` | struct | `pub struct CompressConfig` | Configuration for `compress_response`. |
+| `CompressConfig.default` | fn | `pub fn CompressConfig.default(): Self` | Returns the default `CompressConfig` (`min_bytes = 256`, `zstd = 3`, `gzip = 6`, all codecs enabled). |
+| `compress_response` | fn | `pub fn compress_response(req: &Request, resp: &mut Response, cfg: &CompressConfig)` | Negotiates `Accept-Encoding` and compresses eligible in-memory `Response` bodies using `zstd`, `gzip`, or `deflate`, adding `Vary: Accept-Encoding` and weakening strong `ETag`s. |
 
 ## `std::http::controller`
 
@@ -1980,6 +2005,22 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `App.serve_tls_reloadable` | fn | `pub fn App.serve_tls_reloadable(app: &AtomicShared<App>, listener: &TcpListener, tls_holder: &ReloadableTls, shutdown: &ShutdownToken, drain_timeout: Duration ): bool` | Runs a bounded concurrent HTTPS accept loop reading the latest `ServerContext` from `tls_holder` on each accepted connection, draining up to `drain_timeout`. |
 | `App.serve_listener` | fn | `pub fn App.serve_listener(self: &Self, listener: &TcpListener)` | Runs a sequential accept loop over plaintext TCP `listener`. |
 | `App.serve_tls_listener` | fn | `pub fn App.serve_tls_listener(self: &Self, listener: &TcpListener, tls_ctx: &ServerContext)` | Runs a sequential accept loop over TLS `listener` using `tls_ctx`. |
+
+## `std::http::static_files`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `mime_for_path` | fn | `pub fn mime_for_path(path: StringView): StringView` | Returns the MIME `Content-Type` string for `path` based on its file extension. |
+| `StaticConfig` | struct | `pub struct StaticConfig` | Configuration for `StaticDir` and `StaticAssets`. |
+| `StaticConfig.default` | fn | `pub fn StaticConfig.default(): Self` | Returns the default `StaticConfig` suitable for SPA + immutable asset hosting. |
+| `StaticDir` | struct | `pub struct StaticDir impl unsafe Share, unsafe Transfer` | Filesystem-backed static directory and SPA server. |
+| `StaticDir.new` | fn | `pub fn StaticDir.new<ref P: PathLike>(root: P, cfg: StaticConfig): Self fails IoError` | Creates a `StaticDir` rooted at `root` (verified as a directory and canonicalized). |
+| `StaticDir.serve` | fn | `pub fn StaticDir.serve(self: &Self, req: &Request): Response` | Serves `req` (`GET` or `HEAD`) from `self.root` with path traversal guards, SPA fallback, `ETag`/`If-None-Match`, `Cache-Control`, and single byte `Range` support. |
+| `StaticAssets` | struct | `pub struct StaticAssets impl unsafe Share, unsafe Transfer` | In-memory / `@build::embed` static asset store with SPA fallback, `ETag`, `Cache-Control`, and `Range` support. |
+| `StaticAssets.new` | fn | `pub fn StaticAssets.new(cfg: StaticConfig): Self` | Creates an empty `StaticAssets` store configured with `cfg`. |
+| `StaticAssets.add` | fn | `pub fn StaticAssets.add(self: &mut Self, path: StringView, bytes: Slice<u8>)` | Registers an asset at `path` by copying `bytes`. |
+| `StaticAssets.add_owned` | fn | `pub fn StaticAssets.add_owned(self: &mut Self, path: StringView, bytes: ArrayList<u8>)` | Registers an asset at `path` taking ownership of `bytes`. |
+| `StaticAssets.serve` | fn | `pub fn StaticAssets.serve(self: &Self, req: &Request): Response` | Serves `req` (`GET` or `HEAD`) from `self` with path traversal guards, SPA fallback, `ETag`/`If-None-Match`, `Cache-Control`, and single byte `Range` support. |
 
 ## `std::http::types`
 
@@ -5652,6 +5693,36 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SQLITE_NULL:` | const | `pub const SQLITE_NULL: c_int = 5` | Binding of the C constant `SQLITE_NULL`. |
 | `SQLITE_TEXT:` | const | `pub const SQLITE_TEXT: c_int = 3` | Binding of the C constant `SQLITE_TEXT`. |
 | `SQLITE_STMTSTATUS_REPREPARE:` | const | `pub const SQLITE_STMTSTATUS_REPREPARE: c_int = 5` | Binding of the C constant `SQLITE_STMTSTATUS_REPREPARE`. |
+
+## `std::sys::vendor::zlib`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `alloc_func` | type | `pub type alloc_func = extern C fn(void*?, c_uint, c_uint): void*?` | Binding of the C type `alloc_func`. |
+| `free_func` | type | `pub type free_func = extern C fn(void*?, void*?)` | Binding of the C type `free_func`. |
+| `zng_stream_s` | c struct | `pub c struct zng_stream_s` | Binding of the C type `zng_stream_s`. |
+| `zng_stream` | type | `pub type zng_stream = zng_stream_s` | Binding of the C type `zng_stream`. |
+| `MAX_MEM_LEVEL:` | const | `pub const MAX_MEM_LEVEL: c_int = 9` | Binding of the C constant `MAX_MEM_LEVEL`. |
+| `MIN_WBITS:` | const | `pub const MIN_WBITS: c_int = 8` | Binding of the C constant `MIN_WBITS`. |
+| `MAX_WBITS:` | const | `pub const MAX_WBITS: c_int = 15` | Binding of the C constant `MAX_WBITS`. |
+| `Z_NO_FLUSH:` | const | `pub const Z_NO_FLUSH: c_int = 0` | Binding of the C constant `Z_NO_FLUSH`. |
+| `Z_SYNC_FLUSH:` | const | `pub const Z_SYNC_FLUSH: c_int = 2` | Binding of the C constant `Z_SYNC_FLUSH`. |
+| `Z_FINISH:` | const | `pub const Z_FINISH: c_int = 4` | Binding of the C constant `Z_FINISH`. |
+| `Z_OK:` | const | `pub const Z_OK: c_int = 0` | Binding of the C constant `Z_OK`. |
+| `Z_STREAM_END:` | const | `pub const Z_STREAM_END: c_int = 1` | Binding of the C constant `Z_STREAM_END`. |
+| `Z_NEED_DICT:` | const | `pub const Z_NEED_DICT: c_int = 2` | Binding of the C constant `Z_NEED_DICT`. |
+| `Z_ERRNO:` | const | `pub const Z_ERRNO: c_int = -1` | Binding of the C constant `Z_ERRNO`. |
+| `Z_STREAM_ERROR:` | const | `pub const Z_STREAM_ERROR: c_int = -2` | Binding of the C constant `Z_STREAM_ERROR`. |
+| `Z_DATA_ERROR:` | const | `pub const Z_DATA_ERROR: c_int = -3` | Binding of the C constant `Z_DATA_ERROR`. |
+| `Z_MEM_ERROR:` | const | `pub const Z_MEM_ERROR: c_int = -4` | Binding of the C constant `Z_MEM_ERROR`. |
+| `Z_BUF_ERROR:` | const | `pub const Z_BUF_ERROR: c_int = -5` | Binding of the C constant `Z_BUF_ERROR`. |
+| `Z_VERSION_ERROR:` | const | `pub const Z_VERSION_ERROR: c_int = -6` | Binding of the C constant `Z_VERSION_ERROR`. |
+| `Z_NO_COMPRESSION:` | const | `pub const Z_NO_COMPRESSION: c_int = 0` | Binding of the C constant `Z_NO_COMPRESSION`. |
+| `Z_BEST_SPEED:` | const | `pub const Z_BEST_SPEED: c_int = 1` | Binding of the C constant `Z_BEST_SPEED`. |
+| `Z_BEST_COMPRESSION:` | const | `pub const Z_BEST_COMPRESSION: c_int = 9` | Binding of the C constant `Z_BEST_COMPRESSION`. |
+| `Z_DEFAULT_COMPRESSION:` | const | `pub const Z_DEFAULT_COMPRESSION: c_int = -1` | Binding of the C constant `Z_DEFAULT_COMPRESSION`. |
+| `Z_DEFAULT_STRATEGY:` | const | `pub const Z_DEFAULT_STRATEGY: c_int = 0` | Binding of the C constant `Z_DEFAULT_STRATEGY`. |
+| `Z_DEFLATED:` | const | `pub const Z_DEFLATED: c_int = 8` | Binding of the C constant `Z_DEFLATED`. |
 
 ## `std::sys::vendor::zstd`
 

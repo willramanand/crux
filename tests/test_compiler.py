@@ -59883,6 +59883,194 @@ fn main(): i32 {
         """Date header on h1 & h2, fail-fast try_serve*, non-blocking h2 streams, ReloadableTls, and 503 saturation."""
         self.run_std_os_http_program("https_hardening.cx")
 
+    def test_std_compress_gzip_deflate(self):
+        """std::compress::gzip: gzip & deflate round-trips, max_out bomb cap, corrupt/trailing errors on cxx & clynx."""
+        EXE = ".exe" if os.name == "nt" else ""
+        code = (
+            "module main;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::compress::Error;\n"
+            "import std::compress::gzip;\n"
+            "fn make_pattern(n: usize): ArrayList<u8> {\n"
+            "    var out = ArrayList<u8>.new();\n"
+            "    var x: u32 = 0x13572468;\n"
+            "    var i: usize = 0;\n"
+            "    while (i < n) {\n"
+            "        if ((i % 48) < 36) {\n"
+            "            out.push(((i % 11) + 65) as u8);\n"
+            "        } else {\n"
+            "            x = x ^ (x << 13);\n"
+            "            x = x ^ (x >> 17);\n"
+            "            x = x ^ (x << 5);\n"
+            "            out.push((x & 0xFF) as u8);\n"
+            "        }\n"
+            "        i += 1;\n"
+            "    }\n"
+            "    return move out;\n"
+            "}\n"
+            "fn eq_bytes(a: Slice<u8>, b: Slice<u8>): bool {\n"
+            "    if (a.len() != b.len()) { return false; }\n"
+            "    var i: usize = 0;\n"
+            "    while (i < a.len()) { if (a[i] != b[i]) { return false; } i += 1; }\n"
+            "    return true;\n"
+            "}\n"
+            "fn err_code(e: Error): i32 {\n"
+            "    return match e {\n"
+            "        .corrupt => 1,\n"
+            "        .output_too_small => 2,\n"
+            "        .limit_exceeded => 3,\n"
+            "        .checksum_mismatch => 4,\n"
+            "        .unsupported => 5,\n"
+            "        .io { error: _ } => 6,\n"
+            "    };\n"
+            "}\n"
+            "fn dec_gz_err(src: Slice<u8>, max_out: usize): i32 {\n"
+            "    return match gzip::gzip_decompress(src, max_out) {\n"
+            "        ok(_) => 0,\n"
+            "        err(e) => err_code(e),\n"
+            "    };\n"
+            "}\n"
+            "fn dec_df_err(src: Slice<u8>, max_out: usize): i32 {\n"
+            "    return match gzip::deflate_decompress(src, max_out) {\n"
+            "        ok(_) => 0,\n"
+            "        err(e) => err_code(e),\n"
+            "    };\n"
+            "}\n"
+            "fn cmp_gz_err(src: Slice<u8>, lvl: i32): i32 {\n"
+            "    return match gzip::gzip_compress(src, lvl) {\n"
+            "        ok(_) => 0,\n"
+            "        err(e) => err_code(e),\n"
+            "    };\n"
+            "}\n"
+            "fn cmp_df_err(src: Slice<u8>, lvl: i32): i32 {\n"
+            "    return match gzip::deflate_compress(src, lvl) {\n"
+            "        ok(_) => 0,\n"
+            "        err(e) => err_code(e),\n"
+            "    };\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    let empty: u8[0] = [];\n"
+            "    let pat = make_pattern(80000);\n"
+            "    // 1. gzip empty + multi-chunk levels\n"
+            "    let gz_empty = match gzip::gzip_compress(&empty, 6) { ok(v) => move v, err(_) => { return 1; } };\n"
+            "    if (gz_empty.len() < 18 || gz_empty[0] != 0x1f || gz_empty[1] != 0x8b) { return 2; }\n"
+            "    let gz_empty_dec = match gzip::gzip_decompress(gz_empty.as_slice(), 0) { ok(v) => move v, err(_) => { return 3; } };\n"
+            "    if (gz_empty_dec.len() != 0) { return 4; }\n"
+            "    let gz_pat = match gzip::gzip_compress(pat.as_slice(), 6) { ok(v) => move v, err(_) => { return 5; } };\n"
+            "    let gz_pat_dec = match gzip::gzip_decompress(gz_pat.as_slice(), pat.len()) { ok(v) => move v, err(_) => { return 6; } };\n"
+            "    if (!eq_bytes(gz_pat_dec.as_slice(), pat.as_slice())) { return 7; }\n"
+            "\n"
+            "    // 2. deflate (zlib RFC 1950) empty + multi-chunk\n"
+            "    let df_empty = match gzip::deflate_compress(&empty, -1) { ok(v) => move v, err(_) => { return 8; } };\n"
+            "    let df_empty_dec = match gzip::deflate_decompress(df_empty.as_slice(), 0) { ok(v) => move v, err(_) => { return 9; } };\n"
+            "    if (df_empty_dec.len() != 0) { return 10; }\n"
+            "    let df_pat = match gzip::deflate_compress(pat.as_slice(), 9) { ok(v) => move v, err(_) => { return 11; } };\n"
+            "    if (df_pat.len() < 6 || (df_pat[0] & 0x0f) != 8) { return 12; }\n"
+            "    let df_pat_dec = match gzip::deflate_decompress(df_pat.as_slice(), pat.len()) { ok(v) => move v, err(_) => { return 13; } };\n"
+            "    if (!eq_bytes(df_pat_dec.as_slice(), pat.as_slice())) { return 14; }\n"
+            "\n"
+            "    // 3. Bomb max_out cap\n"
+            "    var zeros = ArrayList<u8>.new();\n"
+            "    var zi: usize = 0;\n"
+            "    while (zi < 100000) { zeros.push(0); zi += 1; }\n"
+            "    let gz_bomb = match gzip::gzip_compress(zeros.as_slice(), 9) { ok(v) => move v, err(_) => { return 15; } };\n"
+            "    let df_bomb = match gzip::deflate_compress(zeros.as_slice(), 9) { ok(v) => move v, err(_) => { return 16; } };\n"
+            "    if (dec_gz_err(gz_bomb.as_slice(), 1024) != 3) { return 17; }\n"
+            "    if (dec_df_err(df_bomb.as_slice(), 1024) != 3) { return 18; }\n"
+            "    if (dec_gz_err(gz_pat.as_slice(), pat.len() - 1) != 3) { return 19; }\n"
+            "\n"
+            "    // 4. Corrupt, truncated, trailing bytes, cross-format, unsupported level\n"
+            "    if (dec_gz_err(&empty, 1024) != 1) { return 20; }\n"
+            "    if (dec_df_err(&empty, 1024) != 1) { return 21; }\n"
+            "    if (dec_gz_err(gz_pat.as_slice()[0..(gz_pat.len() - 3)], 100000) != 1) { return 22; }\n"
+            "    if (dec_df_err(df_pat.as_slice()[0..(df_pat.len() - 3)], 100000) != 1) { return 23; }\n"
+            "    var gz_trail = ArrayList<u8>.new();\n"
+            "    gz_trail.extend_from_slice(gz_pat.as_slice());\n"
+            "    gz_trail.push(0x42);\n"
+            "    if (dec_gz_err(gz_trail.as_slice(), 100000) != 1) { return 24; }\n"
+            "    var df_trail = ArrayList<u8>.new();\n"
+            "    df_trail.extend_from_slice(df_pat.as_slice());\n"
+            "    df_trail.push(0x42);\n"
+            "    if (dec_df_err(df_trail.as_slice(), 100000) != 1) { return 25; }\n"
+            "    if (dec_gz_err(df_pat.as_slice(), 100000) != 1) { return 26; }\n"
+            "    if (dec_df_err(gz_pat.as_slice(), 100000) != 1) { return 27; }\n"
+            "    if (cmp_gz_err(\"hi\".bytes(), 10) != 5) { return 28; }\n"
+            "    if (cmp_df_err(\"hi\".bytes(), -2) != 5) { return 29; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        src = self.fixture(code)
+        for fe, flag in (("cxx", "--debug=full"), ("clynx", "--debug=full"), ("cxx", "--release")):
+            tag = f"{fe}_{'rel' if flag == '--release' else 'dbg'}"
+            out_exe = src.with_name(f"gzip_{tag}{EXE}")
+            r = self.invoke("build", src, f"--frontend={fe}", flag, "-o", out_exe, "--format", "json")
+            self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
+            run = subprocess.run([str(out_exe)], capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr))
+            notices = out_exe.parent / (out_exe.name + ".THIRD_PARTY_NOTICES.txt")
+            self.assertTrue(notices.exists(), f"zlib-ng binary must emit THIRD_PARTY_NOTICES.txt: {notices}")
+            self.assertIn("zlib-ng", notices.read_text(encoding="utf-8").lower())
+
+    def test_std_compress_pay_for_what_you_use_http(self):
+        """Importing std::http (including StaticDir/StaticAssets) without std::http::compress does not link zlib-ng or zstd."""
+        EXE = ".exe" if os.name == "nt" else ""
+        code = (
+            "module main;\n"
+            "import std::http;\n"
+            "fn main(): i32 {\n"
+            "    var cfg = http::StaticConfig.default();\n"
+            "    cfg.spa_fallback = true;\n"
+            "    var assets = http::StaticAssets.new(move cfg);\n"
+            "    assets.add(\"/index.html\", \"<h1>ok</h1>\".bytes());\n"
+            "    let req = match http::Request.new(.get, \"/\") { ok(r) => move r, err(_) => { return 1; } };\n"
+            "    let resp = assets.serve(&req);\n"
+            "    if (resp.status.code != 200) { return 2; }\n"
+            "    let app = http::App.new();\n"
+            "    discard move app;\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        src = self.fixture(code)
+        out_exe = src.with_name(f"http_no_compress{EXE}")
+        r = self.invoke("build", src, "--debug=full", "-o", out_exe, "--format", "json", timeout=90)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(out_exe)], capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
+        notices = out_exe.parent / (out_exe.name + ".THIRD_PARTY_NOTICES.txt")
+        self.assertTrue(notices.exists(), f"std::http binary must emit THIRD_PARTY_NOTICES.txt: {notices}")
+        ntext = notices.read_text(encoding="utf-8").lower()
+        self.assertNotIn("zlib-ng", ntext)
+        self.assertNotIn("zstd", ntext)
+
+    def test_std_http_static_spa_and_compress(self):
+        """StaticDir + StaticAssets + SPA fallback + ETag/Range + HTTP zstd/gzip/deflate compression over h2 & h1.1."""
+        EXE = ".exe" if os.name == "nt" else ""
+        fixture = self.fixture((ROOT / "tests/std_os/http/static_spa_compress.cx").read_text(encoding="utf-8"))
+        exe = RUN / f"static_spa_compress{EXE}"
+        r = self.invoke("build", fixture, "--debug=full", "-o", exe, "--format", "json", timeout=90)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        sym_base = RUN / "thoth_sym_probe"
+        shutil.rmtree(sym_base, ignore_errors=True)
+        sym_dist = sym_base / "dist"
+        sym_sib = sym_base / "dist_secret"
+        sym_dist.mkdir(parents=True, exist_ok=True)
+        sym_sib.mkdir(parents=True, exist_ok=True)
+        (sym_base / "secret.txt").write_text("TOP_SECRET", encoding="utf-8")
+        (sym_sib / "trap.txt").write_text("TRAP_SECRET", encoding="utf-8")
+        (sym_dist / "index.html").write_text("<h1>ok</h1>", encoding="utf-8")
+        env = dict(os.environ)
+        try:
+            try:
+                os.symlink(sym_base / "secret.txt", sym_dist / "escape.txt")
+                os.symlink(sym_sib / "trap.txt", sym_dist / "sib_link.txt")
+                env["CRUX_THOTH_SYMLINK_DIR"] = str(sym_dist)
+            except OSError:
+                pass
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, env=env, check=False)
+            self.assertEqual(run.returncode, 0, ("static_spa_compress.cx", run.returncode, run.stdout, run.stderr))
+        finally:
+            shutil.rmtree(sym_base, ignore_errors=True)
+
     def test_string_hash_eq_borrowed_map_and_struct_destructure(self):
         source_text = """\
 module main;

@@ -732,14 +732,19 @@ pub fn Response.write_to<ref W: io::Write>(
 
     let hdrs = self.headers.as_slice();
     var has_date = false;
+    var explicit_clen: StringView? = null;
     var i: usize = 0;
     while (i < hdrs.len()) {
         let nm = hdrs[i].name.view();
         let vl = hdrs[i].value.view();
-        if (!eq_ascii_icase(nm, "content-length") && !eq_ascii_icase(nm, "transfer-encoding") && !eq_ascii_icase(
+        if (eq_ascii_icase(nm, "content-length") && is_valid_header_value(vl)) {
+            explicit_clen = vl;
+        } else if (!eq_ascii_icase(nm, "content-length") && !eq_ascii_icase(
             nm,
-            "connection"
-        ) && is_valid_header_name(nm) && is_valid_header_value(vl)) {
+            "transfer-encoding"
+        ) && !eq_ascii_icase(nm, "connection") && is_valid_header_name(nm) && is_valid_header_value(
+            vl
+        )) {
             if (eq_ascii_icase(nm, "date")) {
                 has_date = true;
             }
@@ -761,10 +766,24 @@ pub fn Response.write_to<ref W: io::Write>(
         .stream { produce: _ } => true,
         _ => false,
     };
+    let is_empty_body = match &self.body {
+        .empty => true,
+        _ => false,
+    };
     let clen = self.content_length();
     if (!no_body_status) {
         if (is_stream) {
             append_bytes(&mut head, "Transfer-Encoding: chunked\r\n".bytes());
+        } else if (is_head && is_empty_body) {
+            if let ecl = explicit_clen {
+                append_bytes(&mut head, "Content-Length: ".bytes());
+                append_bytes(&mut head, ecl.bytes());
+                append_bytes(&mut head, "\r\n".bytes());
+            } else {
+                append_bytes(&mut head, "Content-Length: ".bytes());
+                push_u64_dec(&mut head, clen);
+                append_bytes(&mut head, "\r\n".bytes());
+            }
         } else {
             append_bytes(&mut head, "Content-Length: ".bytes());
             push_u64_dec(&mut head, clen);

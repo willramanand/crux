@@ -1,0 +1,1301 @@
+/// Static directory and embedded in-memory asset serving with SPA fallback,
+/// `ETag`/`If-None-Match`, `Cache-Control`, byte `Range` requests, and strict path traversal protection.
+///
+/// Layer: os.
+module std::http::static_files;
+
+import std::collection::ArrayList;
+import std::collection::Map;
+import std::fs;
+import std::http::message::Request;
+import std::http::message::Response;
+import std::http::types::Method;
+import std::http::types::Status;
+import std::http::types::eq_ascii_icase;
+import std::http::types::eq_sv;
+import std::io;
+import std::io::error::Error as IoError;
+import std::io::error::ErrorKind as IoErrorKind;
+import std::path::Path;
+import std::path::PathLike;
+import std::string::String;
+import std::string::StringView;
+
+// Buffer files up to 8 MiB in memory so downstream response compression middleware
+// (`compress_response`) can compress `.html`/`.js`/`.css`/`.wasm` assets; stream larger files.
+const MAX_BUFFERED_STATIC_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_BUFFERED_RANGE_BYTES: u64 = 1024 * 1024;
+const SKIP_CHUNK_BYTES: usize = 65536;
+
+fn is_ows(b: u8): bool {
+    return b == 32 || b == 9;
+}
+
+fn trim_ows_slice(s: Slice<u8>): Slice<u8> {
+    var start: usize = 0;
+    var end = s.len();
+    while (start < end && is_ows(s[start])) {
+        start += 1;
+    }
+    while (end > start && is_ows(s[end - 1])) {
+        end -= 1;
+    }
+    return s[start..end];
+}
+
+fn eq_bytes_icase(a: Slice<u8>, b: StringView): bool {
+    let bb = b.bytes();
+    if (a.len() != bb.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        var ca = a[i];
+        var cb = bb[i];
+        if (ca >= 65 && ca <= 90) {
+            ca += 32;
+        }
+        if (cb >= 65 && cb <= 90) {
+            cb += 32;
+        }
+        if (ca != cb) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn eq_bytes_exact(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Returns the MIME `Content-Type` string for `path` based on its file extension.
+pub fn mime_for_path(path: StringView): StringView {
+    let raw = path.bytes();
+    var slash: usize = 0;
+    var i: usize = 0;
+    while (i < raw.len()) {
+        if (raw[i] == 47 || raw[i] == 92) {
+            slash = i + 1;
+        }
+        i += 1;
+    }
+    let name = raw[slash..raw.len()];
+    var dot: usize = name.len();
+    var j = name.len();
+    while (j > 0) {
+        j -= 1;
+        if (name[j] == 46) {
+            dot = j;
+            break;
+        }
+    }
+    if (dot == 0 || dot >= name.len() - 1) {
+        return "application/octet-stream";
+    }
+    let ext = name[(dot + 1)..name.len()];
+    if (eq_bytes_icase(ext, "html") || eq_bytes_icase(ext, "htm")) {
+        return "text/html; charset=utf-8";
+    }
+    if (eq_bytes_icase(ext, "js") || eq_bytes_icase(ext, "mjs")) {
+        return "text/javascript; charset=utf-8";
+    }
+    if (eq_bytes_icase(ext, "css")) {
+        return "text/css; charset=utf-8";
+    }
+    if (eq_bytes_icase(ext, "json") || eq_bytes_icase(ext, "map")) {
+        return "application/json; charset=utf-8";
+    }
+    if (eq_bytes_icase(ext, "svg")) {
+        return "image/svg+xml";
+    }
+    if (eq_bytes_icase(ext, "png")) {
+        return "image/png";
+    }
+    if (eq_bytes_icase(ext, "jpg") || eq_bytes_icase(ext, "jpeg")) {
+        return "image/jpeg";
+    }
+    if (eq_bytes_icase(ext, "gif")) {
+        return "image/gif";
+    }
+    if (eq_bytes_icase(ext, "webp")) {
+        return "image/webp";
+    }
+    if (eq_bytes_icase(ext, "ico")) {
+        return "image/x-icon";
+    }
+    if (eq_bytes_icase(ext, "woff2")) {
+        return "font/woff2";
+    }
+    if (eq_bytes_icase(ext, "woff")) {
+        return "font/woff";
+    }
+    if (eq_bytes_icase(ext, "wasm")) {
+        return "application/wasm";
+    }
+    if (eq_bytes_icase(ext, "pdf")) {
+        return "application/pdf";
+    }
+    if (eq_bytes_icase(ext, "txt")) {
+        return "text/plain; charset=utf-8";
+    }
+    if (eq_bytes_icase(ext, "xml")) {
+        return "application/xml; charset=utf-8";
+    }
+    return "application/octet-stream";
+}
+
+/// Configuration for `StaticDir` and `StaticAssets`.
+pub struct StaticConfig {
+    /// Directory index file name (default `"index.html"`).
+    pub index_file: String;
+    /// When `true`, non-file routes without an excluded prefix or file extension fall back to `index_file`.
+    pub spa_fallback: bool;
+    /// URL prefix excluded from SPA fallback (default `"/api/"`, matching both `"/api"` and `"/api/..."`).
+    pub spa_exclude_prefix: String;
+    /// URL prefix whose assets receive immutable `Cache-Control` (default `"/assets/"`).
+    pub immutable_prefix: String;
+    /// `max-age` in seconds for immutable assets (default `31536000`).
+    pub immutable_max_age: u64;
+    /// Default `Cache-Control` header for non-immutable files and SPA fallback (default `"no-cache"`).
+    pub default_cache_control: String;
+    /// Enables strong `ETag` generation and `If-None-Match` (`304 Not Modified`) handling (default `true`).
+    pub enable_etag: bool;
+    /// Enables `Accept-Ranges: bytes` and single-range `206`/`416` responses (default `true`).
+    pub enable_range: bool;
+}
+
+/// Returns the default `StaticConfig` suitable for SPA + immutable asset hosting.
+pub fn StaticConfig.default(): Self {
+    return StaticConfig {
+        index_file: String.from("index.html"),
+        spa_fallback: false,
+        spa_exclude_prefix: String.from("/api/"),
+        immutable_prefix: String.from("/assets/"),
+        immutable_max_age: 31536000,
+        default_cache_control: String.from("no-cache"),
+        enable_etag: true,
+        enable_range: true,
+    };
+}
+
+fn push_u64_dec(dst: &mut ArrayList<u8>, v: u64) {
+    var digits: u8[24] = [0; 24];
+    var count: usize = 0;
+    var n = v;
+    if (n == 0) {
+        dst.push(48);
+        return;
+    }
+    while (n > 0) {
+        digits[count] = 48 + ((n % 10) as u8);
+        n /= 10;
+        count += 1;
+    }
+    while (count > 0) {
+        count -= 1;
+        dst.push(digits[count]);
+    }
+}
+
+fn u64_to_str(v: u64): String {
+    var out = ArrayList<u8>.new();
+    push_u64_dec(&mut out, v);
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+fn push_u64_hex(dst: &mut ArrayList<u8>, v: u64) {
+    var digits: u8[16] = [0; 16];
+    var count: usize = 0;
+    var n = v;
+    if (n == 0) {
+        dst.push(48);
+        return;
+    }
+    while (n > 0) {
+        let nib = (n & 15) as u8;
+        if (nib < 10) {
+            digits[count] = 48 + nib;
+        } else {
+            digits[count] = 87 + nib;
+        }
+        n = n >> 4;
+        count += 1;
+    }
+    while (count > 0) {
+        count -= 1;
+        dst.push(digits[count]);
+    }
+}
+
+fn etag_from_stat(size: u64, sec: i64, nsec: u32): String {
+    var out = ArrayList<u8>.new();
+    out.push(34);
+    push_u64_hex(&mut out, size);
+    out.push(45);
+    push_u64_hex(&mut out, sec as u64);
+    out.push(45);
+    push_u64_hex(&mut out, nsec as u64);
+    out.push(34);
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+fn fnv1a_64(bytes: Slice<u8>): u64 {
+    var h: u64 = 14695981039346656037;
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        h = h ^ (bytes[i] as u64);
+        h = h *% 1099511628211;
+        i += 1;
+    }
+    return h;
+}
+
+fn etag_from_bytes(bytes: Slice<u8>): String {
+    var out = ArrayList<u8>.new();
+    out.push(34);
+    push_u64_hex(&mut out, bytes.len() as u64);
+    out.push(45);
+    push_u64_hex(&mut out, fnv1a_64(bytes));
+    out.push(34);
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+fn hex_nibble(b: u8): u8? {
+    if (b >= 48 && b <= 57) {
+        return b - 48;
+    }
+    if (b >= 65 && b <= 70) {
+        return b - 55;
+    }
+    if (b >= 97 && b <= 102) {
+        return b - 87;
+    }
+    return null;
+}
+
+fn decode_and_check_segment(raw: Slice<u8>, out: &mut ArrayList<u8>): bool {
+    var i: usize = 0;
+    while (i < raw.len()) {
+        let b = raw[i];
+        if (b == 0 || b == 92 || b == 58) {
+            return false;
+        }
+        if (b == 37) {
+            if (i + 2 >= raw.len()) {
+                return false;
+            }
+            var decoded: u8 = 0;
+            if let hi = hex_nibble(raw[i + 1]) {
+                if let lo = hex_nibble(raw[i + 2]) {
+                    decoded = (hi << 4) | lo;
+                } else {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+            if (decoded == 0 || decoded == 47 || decoded == 92 || decoded == 58) {
+                return false;
+            }
+            out.push(decoded);
+            i += 3;
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    let s = out.as_slice();
+    if (s.len() == 2 && s[0] == 46 && s[1] == 46) {
+        return false;
+    }
+    return true;
+}
+
+fn extract_raw_target_path(raw: StringView): Slice<u8> {
+    let bytes = raw.bytes();
+    if (bytes.len() == 0) {
+        return bytes;
+    }
+    var start: usize = 0;
+    if (raw.starts_with("http://") || raw.starts_with("https://")) {
+        start = if (raw.starts_with("https://")) { 8 } else { 7 };
+        var found = false;
+        while (start < bytes.len()) {
+            if (bytes[start] == 47) {
+                found = true;
+                break;
+            }
+            if (bytes[start] == 63 || bytes[start] == 35) {
+                return "/".bytes();
+            }
+            start += 1;
+        }
+        if (!found) {
+            return "/".bytes();
+        }
+    }
+    var end = bytes.len();
+    var i = start;
+    while (i < bytes.len()) {
+        if (bytes[i] == 63 || bytes[i] == 35) {
+            end = i;
+            break;
+        }
+        i += 1;
+    }
+    return bytes[start..end];
+}
+
+struct SafePath {
+    segments: ArrayList<String>;
+    clean_url: String;
+    trailing_slash: bool;
+    last_has_dot: bool;
+}
+
+fn validate_raw_path_bytes(raw_path: Slice<u8>): bool {
+    if (raw_path.len() == 0 || raw_path[0] != 47) {
+        return false;
+    }
+    var seg = ArrayList<u8>.new();
+    var start: usize = 1;
+    var i: usize = 1;
+    while (i <= raw_path.len()) {
+        if (i == raw_path.len() || raw_path[i] == 47) {
+            seg.clear();
+            if (!decode_and_check_segment(raw_path[start..i], &mut seg)) {
+                return false;
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn parse_safe_path(req: &Request): SafePath? {
+    let raw_target = (*req).uri.raw.view();
+    if (raw_target.byte_len() > 0) {
+        let raw_path = extract_raw_target_path(raw_target);
+        if (!validate_raw_path_bytes(raw_path)) {
+            return null;
+        }
+    }
+
+    let path_bytes = (*req).uri.path.view().bytes();
+    if (path_bytes.len() == 0 || path_bytes[0] != 47) {
+        return null;
+    }
+
+    var segments = ArrayList<String>.new();
+    var clean_buf = ArrayList<u8>.new();
+    var seg_buf = ArrayList<u8>.new();
+    var start: usize = 1;
+    var i: usize = 1;
+    while (i <= path_bytes.len()) {
+        if (i == path_bytes.len() || path_bytes[i] == 47) {
+            if (i > start) {
+                seg_buf.clear();
+                if (!decode_and_check_segment(path_bytes[start..i], &mut seg_buf)) {
+                    return null;
+                }
+                let sb = seg_buf.as_slice();
+                if (!(sb.len() == 1 && sb[0] == 46)) {
+                    match String.from_utf8(move seg_buf) {
+                        ok(seg_str) => {
+                            clean_buf.push(47);
+                            clean_buf.extend_from_slice(seg_str.view().bytes());
+                            segments.push(move seg_str);
+                            seg_buf = ArrayList<u8>.new();
+                        },
+                        err(_) => {
+                            return null;
+                        },
+                    }
+                }
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+
+    let trailing = path_bytes[path_bytes.len() - 1] == 47;
+    if (clean_buf.is_empty()) {
+        clean_buf.push(47);
+    } else if (trailing) {
+        clean_buf.push(47);
+    }
+
+    var last_has_dot = false;
+    if (!segments.is_empty() && !trailing) {
+        let last = segments[segments.len() - 1].view().bytes();
+        var k: usize = 0;
+        while (k < last.len()) {
+            if (last[k] == 46) {
+                last_has_dot = true;
+                break;
+            }
+            k += 1;
+        }
+    }
+
+    let clean_url = match String.from_utf8(move clean_buf) {
+        ok(s) => move s,
+        err(_) => {
+            return null;
+        },
+    };
+    return SafePath {
+        segments: move segments,
+        clean_url: move clean_url,
+        trailing_slash: trailing,
+        last_has_dot: last_has_dot,
+    };
+}
+
+fn is_spa_excluded(path: StringView, exclude_prefix: StringView): bool {
+    if (exclude_prefix.byte_len() == 0) {
+        return false;
+    }
+    if (path.starts_with(exclude_prefix)) {
+        return true;
+    }
+    let pb = exclude_prefix.bytes();
+    if (pb[pb.len() - 1] == 47 && pb.len() > 1) {
+        return eq_bytes_exact(path.bytes(), pb[0..(pb.len() - 1)]);
+    }
+    if (pb[pb.len() - 1] != 47) {
+        if (eq_sv(path, exclude_prefix)) {
+            return true;
+        }
+        if (path.starts_with(exclude_prefix) && path.byte_len() > pb.len() && path.bytes()[pb.len()] == 47) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn can_spa_fallback(cfg: &StaticConfig, sp: &SafePath): bool {
+    if (!(*cfg).spa_fallback || (*cfg).index_file.is_empty()) {
+        return false;
+    }
+    if ((*sp).last_has_dot) {
+        return false;
+    }
+    if (is_spa_excluded(
+        (*sp).clean_url.view(),
+        (*cfg).spa_exclude_prefix.view()
+    )) {
+        return false;
+    }
+    return true;
+}
+
+fn cache_control_for(cfg: &StaticConfig, url_path: StringView, is_spa: bool): String {
+    if (!is_spa && !(*cfg).immutable_prefix.is_empty() && url_path.starts_with(
+        (*cfg).immutable_prefix.view()
+    )) {
+        var buf = ArrayList<u8>.new();
+        buf.extend_from_slice("public, max-age=".bytes());
+        push_u64_dec(&mut buf, (*cfg).immutable_max_age);
+        buf.extend_from_slice(", immutable".bytes());
+        return String.from_utf8_lossy(buf.as_slice());
+    }
+    return String.from((*cfg).default_cache_control.view());
+}
+
+fn weak_etag_match(tag_raw: Slice<u8>, server_etag: Slice<u8>): bool {
+    var tag = trim_ows_slice(tag_raw);
+    if (tag.len() == 1 && tag[0] == 42) {
+        return true;
+    }
+    if (tag.len() >= 2 && tag[0] == 87 && tag[1] == 47) {
+        tag = trim_ows_slice(tag[2..tag.len()]);
+    }
+    var srv = server_etag;
+    if (srv.len() >= 2 && srv[0] == 87 && srv[1] == 47) {
+        srv = srv[2..srv.len()];
+    }
+    return eq_bytes_exact(tag, srv);
+}
+
+fn if_none_match_matches(req: &Request, server_etag: StringView): bool {
+    let srv_bytes = server_etag.bytes();
+    let hdrs = (*req).headers.as_slice();
+    var hi: usize = 0;
+    while (hi < hdrs.len()) {
+        if (eq_ascii_icase(hdrs[hi].name.view(), "if-none-match")) {
+            let val = hdrs[hi].value.view().bytes();
+            var start: usize = 0;
+            var in_quotes = false;
+            var escaped = false;
+            var i: usize = 0;
+            while (i <= val.len()) {
+                if (i == val.len() || (!in_quotes && val[i] == 44)) {
+                    if (weak_etag_match(val[start..i], srv_bytes)) {
+                        return true;
+                    }
+                    start = i + 1;
+                } else if (escaped) {
+                    escaped = false;
+                } else if (val[i] == 92 && in_quotes) {
+                    escaped = true;
+                } else if (val[i] == 34) {
+                    in_quotes = !in_quotes;
+                }
+                i += 1;
+            }
+        }
+        hi += 1;
+    }
+    return false;
+}
+
+enum ParsedRange {
+    none,
+    malformed,
+    unsatisfiable,
+    span { pub start: u64, pub end: u64 },
+}
+
+fn parse_u64_strict(bytes: Slice<u8>): u64? {
+    if (bytes.len() == 0) {
+        return null;
+    }
+    var acc: u64 = 0;
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        let b = bytes[i];
+        if (b < 48 || b > 57) {
+            return null;
+        }
+        let d = (b - 48) as u64;
+        if (acc > (18446744073709551615 - d) / 10) {
+            return null;
+        }
+        acc = acc * 10 + d;
+        i += 1;
+    }
+    return acc;
+}
+
+fn parse_range_header(req: &Request, total: u64): ParsedRange {
+    let raw_opt = (*req).header("Range");
+    if (raw_opt == null) {
+        return .none;
+    }
+    var raw: Slice<u8> = "".bytes();
+    if let r = raw_opt {
+        raw = trim_ows_slice(r.bytes());
+    }
+    if (raw.len() < 7 || !eq_bytes_icase(raw[0..6], "bytes=")) {
+        return .malformed;
+    }
+    let spec = raw[6..raw.len()];
+    var dash: usize = spec.len();
+    var dash_count: usize = 0;
+    var i: usize = 0;
+    while (i < spec.len()) {
+        let b = spec[i];
+        if (b == 44) {
+            // Multi-range not supported: per RFC 9110 ignore and serve full 200.
+            return .malformed;
+        }
+        if (b == 45) {
+            dash = i;
+            dash_count += 1;
+        }
+        i += 1;
+    }
+    if (dash_count != 1) {
+        return .malformed;
+    }
+    let left = spec[0..dash];
+    let right = spec[(dash + 1)..spec.len()];
+    if (left.len() == 0 && right.len() == 0) {
+        return .malformed;
+    }
+    if (left.len() == 0) {
+        if let suffix = parse_u64_strict(right) {
+            if (total == 0 || suffix == 0) {
+                return .unsatisfiable;
+            }
+            let start = if (suffix >= total) { 0 as u64 } else { total - suffix };
+            return .span { start: start, end: total - 1 };
+        }
+        return .malformed;
+    }
+    if (right.len() == 0) {
+        if let start = parse_u64_strict(left) {
+            if (total == 0 || start >= total) {
+                return .unsatisfiable;
+            }
+            return .span { start: start, end: total - 1 };
+        }
+        return .malformed;
+    }
+    if let start = parse_u64_strict(left) {
+        if let end_raw = parse_u64_strict(right) {
+            if (start > end_raw) {
+                return .malformed;
+            }
+            if (total == 0 || start >= total) {
+                return .unsatisfiable;
+            }
+            let end = if (end_raw >= total) { total - 1 } else { end_raw };
+            return .span { start: start, end: end };
+        }
+    }
+    return .malformed;
+}
+
+fn format_content_range_span(start: u64, end: u64, total: u64): String {
+    var out = ArrayList<u8>.new();
+    out.extend_from_slice("bytes ".bytes());
+    push_u64_dec(&mut out, start);
+    out.push(45);
+    push_u64_dec(&mut out, end);
+    out.push(47);
+    push_u64_dec(&mut out, total);
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+fn format_content_range_unsat(total: u64): String {
+    var out = ArrayList<u8>.new();
+    out.extend_from_slice("bytes */".bytes());
+    push_u64_dec(&mut out, total);
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+fn apply_common_headers(
+    resp: &mut Response,
+    mime: StringView,
+    etag: StringView,
+    cache_control: StringView,
+    enable_etag: bool,
+    enable_range: bool
+) {
+    discard (*resp).headers.set("Content-Type", mime);
+    if (enable_etag && etag.byte_len() > 0) {
+        discard (*resp).headers.set("ETag", etag);
+    }
+    if (cache_control.byte_len() > 0) {
+        discard (*resp).headers.set("Cache-Control", cache_control);
+    }
+    if (enable_range) {
+        discard (*resp).headers.set("Accept-Ranges", "bytes");
+    }
+}
+
+fn not_modified_response(etag: StringView, cache_control: StringView, enable_etag: bool): Response {
+    var resp = Response.new(Status.from_code(304));
+    if (enable_etag && etag.byte_len() > 0) {
+        discard resp.headers.set("ETag", etag);
+    }
+    if (cache_control.byte_len() > 0) {
+        discard resp.headers.set("Cache-Control", cache_control);
+    }
+    return move resp;
+}
+
+fn method_not_allowed_response(): Response {
+    var resp = Response.problem(405, "Method Not Allowed", "Only GET and HEAD are allowed");
+    discard resp.headers.set("Allow", "GET, HEAD");
+    return move resp;
+}
+
+fn bad_request_response(): Response {
+    return Response.problem(400, "Bad Request", "Invalid static file path");
+}
+
+fn not_found_response(): Response {
+    return Response.problem(404, "Not Found", "Static asset not found");
+}
+
+fn range_not_satisfiable_response(total: u64): Response {
+    var resp = Response.new(Status.from_code(416));
+    let cr = format_content_range_unsat(total);
+    discard resp.headers.set("Content-Range", cr.view());
+    discard resp.headers.set("Accept-Ranges", "bytes");
+    return move resp;
+}
+
+@target::os("windows")
+fn bytes_match_path_component(a: u8, b: u8): bool {
+    var la = a;
+    var lb = b;
+    if (la >= 65 && la <= 90) {
+        la += 32;
+    }
+    if (lb >= 65 && lb <= 90) {
+        lb += 32;
+    }
+    if (la == 47) {
+        la = 92;
+    }
+    if (lb == 47) {
+        lb = 92;
+    }
+    return la == lb;
+}
+
+@target::family("posix")
+fn bytes_match_path_component(a: u8, b: u8): bool {
+    return a == b;
+}
+
+fn is_strictly_inside(canon_file: Slice<u8>, canon_root: Slice<u8>): bool {
+    if (canon_root.len() == 0 || canon_file.len() <= canon_root.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < canon_root.len()) {
+        if (!bytes_match_path_component(canon_file[i], canon_root[i])) {
+            return false;
+        }
+        i += 1;
+    }
+    let root_last = canon_root[canon_root.len() - 1];
+    if (root_last == 47 || root_last == 92) {
+        return true;
+    }
+    let next_b = canon_file[canon_root.len()];
+    return next_b == 47 || next_b == 92;
+}
+
+fn skip_file_bytes(file: &mut fs::File, count: u64) fails IoError {
+    var rem = count;
+    var scratch: u8[SKIP_CHUNK_BYTES] = [0; SKIP_CHUNK_BYTES];
+    while (rem > 0) {
+        var want = SKIP_CHUNK_BYTES;
+        if (rem < (want as u64)) {
+            want = rem as usize;
+        }
+        match (*file).read(&mut scratch[0..want]) {
+            ok(n) => {
+                if (n == 0) {
+                    return err(IoError { kind: IoErrorKind.unexpected_eof, code: 0 });
+                }
+                rem -= n as u64;
+            },
+            err(e) => {
+                match e.kind {
+                    .interrupted => {},
+                    _ => {
+                        return err(e);
+                    },
+                }
+            },
+        }
+    }
+    return ok();
+}
+
+fn read_exact_or_less(file: &mut fs::File, want: usize): ArrayList<u8> fails IoError {
+    var out = ArrayList<u8>.new();
+    out.reserve(want);
+    var scratch: u8[SKIP_CHUNK_BYTES] = [0; SKIP_CHUNK_BYTES];
+    var rem = want;
+    while (rem > 0) {
+        var chunk = SKIP_CHUNK_BYTES;
+        if (rem < chunk) {
+            chunk = rem;
+        }
+        match (*file).read(&mut scratch[0..chunk]) {
+            ok(n) => {
+                if (n == 0) {
+                    return err(IoError { kind: IoErrorKind.unexpected_eof, code: 0 });
+                }
+                out.extend_from_slice(scratch[0..n]);
+                rem -= n;
+            },
+            err(e) => {
+                match e.kind {
+                    .interrupted => {},
+                    _ => {
+                        return err(e);
+                    },
+                }
+            },
+        }
+    }
+    return ok(move out);
+}
+
+fn validate_relative_name(name: StringView): bool {
+    if (name.byte_len() == 0) {
+        return false;
+    }
+    let bytes = name.bytes();
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i <= bytes.len()) {
+        if (i == bytes.len() || bytes[i] == 47) {
+            let seg = bytes[start..i];
+            if (seg.len() == 0 || (seg.len() == 2 && seg[0] == 46 && seg[1] == 46)) {
+                return false;
+            }
+            var k: usize = 0;
+            while (k < seg.len()) {
+                if (seg[k] == 0 || seg[k] == 92 || seg[k] == 58) {
+                    return false;
+                }
+                k += 1;
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Filesystem-backed static directory and SPA server.
+pub struct StaticDir impl unsafe Share, unsafe Transfer {
+    root: String;
+    cfg: StaticConfig;
+}
+
+/// Creates a `StaticDir` rooted at `root` (verified as a directory and canonicalized).
+///
+/// @fails Returns `io::Error` if `root` does not exist, is not a directory, or cannot be canonicalized.
+pub fn StaticDir.new<ref P: PathLike>(root: P, cfg: StaticConfig): Self fails IoError {
+    let pv = root.as_path_view();
+    let meta = try fs::metadata(pv);
+    if (!meta.is_dir()) {
+        return err(IoError { kind: IoErrorKind.invalid_input, code: 0 });
+    }
+    let canon = try fs::canonical(pv);
+    var bytes = ArrayList<u8>.new();
+    bytes.extend_from_slice(canon.as_bytes());
+    let root_str = match String.from_utf8(move bytes) {
+        ok(s) => move s,
+        err(_) => { // fallback: error translated to domain error type
+            return err(IoError { kind: IoErrorKind.invalid_input, code: 0 });
+        },
+    };
+    return ok(StaticDir { root: move root_str, cfg: move cfg });
+}
+
+struct ResolvedDiskFile {
+    canon: Path;
+    meta: fs::Metadata;
+    mime: String;
+    is_spa: bool;
+}
+
+fn StaticDir.resolve_candidate(
+    self: &Self,
+    candidate: Path,
+    mime_hint: StringView,
+    is_spa: bool
+): ResolvedDiskFile? {
+    var path = move candidate;
+    var meta = match fs::metadata(&path) {
+        ok(m) => m,
+        err(_) => {
+            return null;
+        },
+    };
+    var effective_mime = String.from(mime_hint);
+    if (meta.is_dir()) {
+        if (self.cfg.index_file.is_empty() || !validate_relative_name(
+            self.cfg.index_file.view()
+        )) {
+            return null;
+        }
+        path.push(self.cfg.index_file.view());
+        meta = match fs::metadata(&path) {
+            ok(m) => m,
+            err(_) => {
+                return null;
+            },
+        };
+        effective_mime = String.from(mime_for_path(self.cfg.index_file.view()));
+    }
+    if (!meta.is_file()) {
+        return null;
+    }
+    let canon = match fs::canonical(&path) {
+        ok(c) => move c,
+        err(_) => {
+            return null;
+        },
+    };
+    if (!is_strictly_inside(canon.as_bytes(), self.root.view().bytes())) {
+        return null;
+    }
+    return ResolvedDiskFile {
+        canon: move canon,
+        meta: meta,
+        mime: move effective_mime,
+        is_spa: is_spa,
+    };
+}
+
+fn serve_disk_file(
+    cfg: &StaticConfig,
+    req: &Request,
+    resolved: ResolvedDiskFile,
+    clean_url: StringView,
+    is_head: bool
+): Response {
+    let total = resolved.meta.size;
+    let mime_v = resolved.mime.view();
+    let etag = if ((*cfg).enable_etag) {
+        etag_from_stat(total, resolved.meta.modified_sec, resolved.meta.modified_nsec)
+    } else {
+        String.new()
+    };
+    let cc = cache_control_for(cfg, clean_url, resolved.is_spa);
+
+    if ((*cfg).enable_etag && if_none_match_matches(req, etag.view())) {
+        return not_modified_response(etag.view(), cc.view(), (*cfg).enable_etag);
+    }
+
+    if (is_head) {
+        var resp = Response.new(Status.ok());
+        apply_common_headers(
+            &mut resp,
+            mime_v,
+            etag.view(),
+            cc.view(),
+            (*cfg).enable_etag,
+            (*cfg).enable_range
+        );
+        let len_str = u64_to_str(total);
+        discard resp.headers.set("Content-Length", len_str.view());
+        return move resp;
+    }
+
+    if ((*cfg).enable_range) {
+        match parse_range_header(req, total) {
+            .unsatisfiable => {
+                return range_not_satisfiable_response(total);
+            },
+            .span { start, end } => {
+                let span_len = end - start + 1;
+                var file = match fs::File.open(&resolved.canon) {
+                    ok(f) => move f,
+                    err(_) => {
+                        return not_found_response();
+                    },
+                };
+                if (start > 0) {
+                    match skip_file_bytes(&mut file, start) {
+                        ok() => {},
+                        err(_) => {
+                            return not_found_response();
+                        },
+                    }
+                }
+                var resp = if (span_len <= MAX_BUFFERED_RANGE_BYTES) {
+                    match read_exact_or_less(&mut file, span_len as usize) {
+                        ok(buf) => Response.bytes(206, mime_v, move buf),
+                        err(_) => {
+                            return not_found_response();
+                        },
+                    }
+                } else {
+                    Response.file(206, mime_v, move file, span_len)
+                };
+                let cr = format_content_range_span(start, end, total);
+                discard resp.headers.set("Content-Range", cr.view());
+                apply_common_headers(
+                    &mut resp,
+                    mime_v,
+                    etag.view(),
+                    cc.view(),
+                    (*cfg).enable_etag,
+                    (*cfg).enable_range
+                );
+                return move resp;
+            },
+            _ => {},
+        }
+    }
+
+    var file = match fs::File.open(&resolved.canon) {
+        ok(f) => move f,
+        err(_) => {
+            return not_found_response();
+        },
+    };
+    var resp = if (total <= MAX_BUFFERED_STATIC_BYTES) {
+        var buf = ArrayList<u8>.new();
+        buf.reserve(total as usize);
+        match io::read_to_end(&mut file, &mut buf) {
+            ok(_n) => Response.bytes(200, mime_v, move buf),
+            err(_) => {
+                return not_found_response();
+            },
+        }
+    } else {
+        Response.file(200, mime_v, move file, total)
+    };
+    apply_common_headers(
+        &mut resp,
+        mime_v,
+        etag.view(),
+        cc.view(),
+        (*cfg).enable_etag,
+        (*cfg).enable_range
+    );
+    return move resp;
+}
+
+/// Serves `req` (`GET` or `HEAD`) from `self.root` with path traversal guards, SPA fallback,
+/// `ETag`/`If-None-Match`, `Cache-Control`, and single byte `Range` support.
+pub fn StaticDir.serve(self: &Self, req: &Request): Response {
+    let is_head = (*req).method == Method.head;
+    if ((*req).method != Method.get && !is_head) {
+        return method_not_allowed_response();
+    }
+    if let parsed = parse_safe_path(req) {
+        var candidate = Path.from(self.root.view());
+        var i: usize = 0;
+        while (i < parsed.segments.len()) {
+            candidate.push(parsed.segments[i].view());
+            i += 1;
+        }
+        var resolved: ResolvedDiskFile? = null;
+        if (parsed.segments.is_empty() || parsed.trailing_slash) {
+            if (!self.cfg.index_file.is_empty() && validate_relative_name(
+                self.cfg.index_file.view()
+            )) {
+                candidate.push(self.cfg.index_file.view());
+                resolved = self.resolve_candidate(
+                    move candidate,
+                    mime_for_path(self.cfg.index_file.view()),
+                    false
+                );
+            }
+        } else {
+            resolved = self.resolve_candidate(
+                move candidate,
+                mime_for_path(parsed.clean_url.view()),
+                false
+            );
+        }
+        if (resolved == null && can_spa_fallback(&self.cfg, &parsed)) {
+            if (validate_relative_name(self.cfg.index_file.view())) {
+                var fb = Path.from(self.root.view());
+                fb.push(self.cfg.index_file.view());
+                resolved = self.resolve_candidate(
+                    move fb,
+                    mime_for_path(self.cfg.index_file.view()),
+                    true
+                );
+            }
+        }
+        if let found = move resolved {
+            return serve_disk_file(
+                &self.cfg,
+                req,
+                move found,
+                parsed.clean_url.view(),
+                is_head
+            );
+        }
+        return not_found_response();
+    }
+    return bad_request_response();
+}
+
+struct StaticAssetEntry {
+    pub data: ArrayList<u8>;
+    pub etag: String;
+    pub mime: String;
+}
+
+/// In-memory / `@build::embed` static asset store with SPA fallback, `ETag`, `Cache-Control`, and `Range` support.
+pub struct StaticAssets impl unsafe Share, unsafe Transfer {
+    cfg: StaticConfig;
+    entries: Map<String, StaticAssetEntry>;
+}
+
+/// Creates an empty `StaticAssets` store configured with `cfg`.
+pub fn StaticAssets.new(cfg: StaticConfig): Self {
+    return StaticAssets {
+        cfg: move cfg,
+        entries: Map<String, StaticAssetEntry>.with_seed(0x9e3779b97f4a7c15, 0xbf58476d1ce4e5b9),
+    };
+}
+
+fn normalize_asset_key(path: StringView): String {
+    var out = ArrayList<u8>.new();
+    let bytes = path.bytes();
+    if (bytes.len() == 0 || bytes[0] != 47) {
+        out.push(47);
+    }
+    out.extend_from_slice(bytes);
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+/// Registers an asset at `path` by copying `bytes`.
+pub fn StaticAssets.add(self: &mut Self, path: StringView, bytes: Slice<u8>) {
+    var owned = ArrayList<u8>.new();
+    owned.extend_from_slice(bytes);
+    self.add_owned(path, move owned);
+}
+
+/// Registers an asset at `path` taking ownership of `bytes`.
+pub fn StaticAssets.add_owned(self: &mut Self, path: StringView, bytes: ArrayList<u8>) {
+    let key = normalize_asset_key(path);
+    let etag = etag_from_bytes(bytes.as_slice());
+    let mime = String.from(mime_for_path(key.view()));
+    discard self.entries.insert(
+        move key,
+        StaticAssetEntry { data: move bytes, etag: move etag, mime: move mime }
+    );
+}
+
+fn join_index_key(base_url: StringView, index_file: StringView): String {
+    var out = ArrayList<u8>.new();
+    let bb = base_url.bytes();
+    out.extend_from_slice(bb);
+    if (bb.len() == 0 || bb[bb.len() - 1] != 47) {
+        out.push(47);
+    }
+    let ib = index_file.bytes();
+    if (ib.len() > 0 && ib[0] == 47) {
+        out.extend_from_slice(ib[1..ib.len()]);
+    } else {
+        out.extend_from_slice(ib);
+    }
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+fn serve_asset_entry(
+    cfg: &StaticConfig,
+    req: &Request,
+    entry: &StaticAssetEntry,
+    clean_url: StringView,
+    is_spa: bool,
+    is_head: bool
+): Response {
+    let total = (*entry).data.len() as u64;
+    let mime_v = (*entry).mime.view();
+    let cc = cache_control_for(cfg, clean_url, is_spa);
+    let etag_v = if ((*cfg).enable_etag) { (*entry).etag.view() } else { "" };
+
+    if ((*cfg).enable_etag && if_none_match_matches(req, etag_v)) {
+        return not_modified_response(etag_v, cc.view(), (*cfg).enable_etag);
+    }
+
+    if (is_head) {
+        var resp = Response.new(Status.ok());
+        apply_common_headers(
+            &mut resp,
+            mime_v,
+            etag_v,
+            cc.view(),
+            (*cfg).enable_etag,
+            (*cfg).enable_range
+        );
+        let len_str = u64_to_str(total);
+        discard resp.headers.set("Content-Length", len_str.view());
+        return move resp;
+    }
+
+    if ((*cfg).enable_range) {
+        match parse_range_header(req, total) {
+            .unsatisfiable => {
+                return range_not_satisfiable_response(total);
+            },
+            .span { start, end } => {
+                var slice_buf = ArrayList<u8>.new();
+                slice_buf.extend_from_slice(
+                    (*entry).data.as_slice()[(start as usize)..((end as usize) + 1)]
+                );
+                var resp = Response.bytes(206, mime_v, move slice_buf);
+                let cr = format_content_range_span(start, end, total);
+                discard resp.headers.set("Content-Range", cr.view());
+                apply_common_headers(
+                    &mut resp,
+                    mime_v,
+                    etag_v,
+                    cc.view(),
+                    (*cfg).enable_etag,
+                    (*cfg).enable_range
+                );
+                return move resp;
+            },
+            _ => {},
+        }
+    }
+
+    var copy_buf = ArrayList<u8>.new();
+    copy_buf.extend_from_slice((*entry).data.as_slice());
+    var resp = Response.bytes(200, mime_v, move copy_buf);
+    apply_common_headers(
+        &mut resp,
+        mime_v,
+        etag_v,
+        cc.view(),
+        (*cfg).enable_etag,
+        (*cfg).enable_range
+    );
+    return move resp;
+}
+
+/// Serves `req` (`GET` or `HEAD`) from `self` with path traversal guards, SPA fallback,
+/// `ETag`/`If-None-Match`, `Cache-Control`, and single byte `Range` support.
+pub fn StaticAssets.serve(self: &Self, req: &Request): Response {
+    let is_head = (*req).method == Method.head;
+    if ((*req).method != Method.get && !is_head) {
+        return method_not_allowed_response();
+    }
+    if let parsed = parse_safe_path(req) {
+        var is_spa = false;
+        var lookup_entry: &StaticAssetEntry? = null;
+        if (parsed.segments.is_empty() || parsed.trailing_slash) {
+            if (!self.cfg.index_file.is_empty()) {
+                let idx_key = join_index_key(
+                    parsed.clean_url.view(),
+                    self.cfg.index_file.view()
+                );
+                lookup_entry = self.entries.get(&idx_key);
+            }
+        } else {
+            lookup_entry = self.entries.get(&parsed.clean_url);
+            if (lookup_entry == null && !self.cfg.index_file.is_empty()) {
+                let dir_idx = join_index_key(
+                    parsed.clean_url.view(),
+                    self.cfg.index_file.view()
+                );
+                lookup_entry = self.entries.get(&dir_idx);
+            }
+        }
+        if (lookup_entry == null && can_spa_fallback(&self.cfg, &parsed)) {
+            let fb_key = normalize_asset_key(self.cfg.index_file.view());
+            lookup_entry = self.entries.get(&fb_key);
+            if (lookup_entry != null) {
+                is_spa = true;
+            }
+        }
+        if let found = lookup_entry {
+            return serve_asset_entry(
+                &self.cfg,
+                req,
+                found,
+                parsed.clean_url.view(),
+                is_spa,
+                is_head
+            );
+        }
+        return not_found_response();
+    }
+    return bad_request_response();
+}
