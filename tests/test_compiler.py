@@ -32232,6 +32232,476 @@ fn main(): i32 {
                 result = self.invoke("check", source, "--target", target, "--format", "json")
                 self.assertEqual(result.returncode, 0, self.envelope(result))
 
+    FS_ENV_SEEK_PROGRAM = r"""
+        module main;
+        import std::collection::ArrayList;
+        import std::env;
+        import std::ffi::OsString;
+        import std::fs;
+        import std::io;
+        import std::io::Seek;
+        import std::io::SeekFrom;
+        import std::io::SliceReader;
+        import std::path::Path;
+        import std::slice;
+        import std::string::String;
+        import std::string::StringView;
+
+        fn seek_via_iface<ref S: Seek>(s: &mut S, pos: SeekFrom): u64 fails io::Error {
+            return s.seek(pos);
+        }
+
+        fn check_slice_reader(): i32 {
+            let data = "0123456789".bytes();
+            var r = SliceReader.new(data);
+            var b: u8[2] = [0; 2];
+
+            match seek_via_iface(&mut r, SeekFrom.start { offset: 3 }) {
+                ok(p) => { if (p != 3) { return 1; } },
+                err(_) => { return 2; },
+            }
+            match r.read(&mut b) {
+                ok(n) => { if (n != 2 || b[0] != b'3' || b[1] != b'4') { return 3; } },
+                err(_) => { return 4; },
+            }
+            match r.seek(SeekFrom.current { offset: -2 }) {
+                ok(p) => { if (p != 3) { return 5; } },
+                err(_) => { return 6; },
+            }
+            match r.seek(SeekFrom.end { offset: -1 }) {
+                ok(p) => { if (p != 9) { return 7; } },
+                err(_) => { return 8; },
+            }
+            var one: u8[1] = [0; 1];
+            match r.read(&mut one) {
+                ok(n) => { if (n != 1 || one[0] != b'9') { return 9; } },
+                err(_) => { return 10; },
+            }
+            // Seeking past end is valid (Cursor semantics); read returns 0, remaining is empty.
+            match r.seek(SeekFrom.start { offset: 100 }) {
+                ok(p) => { if (p != 100) { return 11; } },
+                err(_) => { return 12; },
+            }
+            if (!r.is_empty() || r.remaining().len() != 0) { return 13; }
+            match r.read(&mut b) {
+                ok(n) => { if (n != 0) { return 14; } },
+                err(_) => { return 15; },
+            }
+            // Negative position and i64::MIN reject with invalid_input, preserving cursor.
+            match r.seek(SeekFrom.current { offset: -101 }) {
+                ok(_) => { return 16; },
+                err(e) => {
+                    match (e.kind) { .invalid_input => {}, _ => { return 17; } }
+                },
+            }
+            match r.seek(SeekFrom.end { offset: -9223372036854775807 - 1 }) {
+                ok(_) => { return 18; },
+                err(e) => {
+                    match (e.kind) { .invalid_input => {}, _ => { return 19; } }
+                },
+            }
+            if (r.position() != 100) { return 20; }
+            return 0;
+        }
+
+        fn check_file_ops(): i32 {
+            var opts = fs::OpenOptions.new();
+            opts.read = true;
+            opts.write = true;
+            opts.create = true;
+            opts.truncate = true;
+            var f = match fs::File.open_with("seek.bin", &opts) {
+                ok(v) => move v,
+                err(_) => { return 21; },
+            };
+            match io::write_all(&mut f, "abcdefghij".bytes()) {
+                ok() => {},
+                err(_) => { return 22; },
+            }
+            match f.stream_position() {
+                ok(p) => { if (p != 10) { return 23; } },
+                err(_) => { return 24; },
+            }
+            match seek_via_iface(&mut f, SeekFrom.start { offset: 2 }) {
+                ok(p) => { if (p != 2) { return 25; } },
+                err(_) => { return 26; },
+            }
+            var two: u8[2] = [0; 2];
+            match io::read_exact(&mut f, &mut two) {
+                ok() => { if (two[0] != b'c' || two[1] != b'd') { return 27; } },
+                err(_) => { return 28; },
+            }
+            match f.seek(SeekFrom.current { offset: -1 }) {
+                ok(p) => { if (p != 3) { return 29; } },
+                err(_) => { return 30; },
+            }
+            // set_len preserves cursor position!
+            match f.set_len(5) {
+                ok() => {},
+                err(_) => { return 31; },
+            }
+            match f.stream_position() {
+                ok(p) => { if (p != 3) { return 32; } },
+                err(_) => { return 33; },
+            }
+            var tail: u8[8] = [0; 8];
+            match f.read(&mut tail) {
+                ok(n) => { if (n != 2 || tail[0] != b'd' || tail[1] != b'e') { return 34; } },
+                err(_) => { return 35; },
+            }
+            match f.set_len(8) {
+                ok() => {},
+                err(_) => { return 36; },
+            }
+            match f.seek(SeekFrom.end { offset: -2 }) {
+                ok(p) => { if (p != 6) { return 37; } },
+                err(_) => { return 38; },
+            }
+            match f.seek(SeekFrom.start { offset: 9223372036854775808 }) {
+                ok(_) => { return 39; },
+                err(e) => {
+                    match (e.kind) { .invalid_input => {}, _ => { return 40; } }
+                },
+            }
+            match f.sync_data() {
+                ok() => {},
+                err(_) => { return 41; },
+            }
+            match f.sync_all() {
+                ok() => {},
+                err(_) => { return 42; },
+            }
+            return 0;
+        }
+
+        fn check_fs_helpers(): i32 {
+            // read_bytes + read_to_string
+            match fs::write_file("utf8.txt", "héllo 🌍".bytes()) {
+                ok() => {},
+                err(_) => { return 50; },
+            }
+            match fs::read_bytes("utf8.txt") {
+                ok(bs) => {
+                    if (!slice::eq<u8>(bs.as_slice(), "héllo 🌍".bytes())) { return 51; }
+                },
+                err(_) => { return 52; },
+            }
+            match fs::read_to_string("utf8.txt") {
+                ok(s) => { if (s != "héllo 🌍") { return 53; } },
+                err(_) => { return 54; },
+            }
+            let bad_utf8: u8[3] = [0xFF, 0xFE, 0x80];
+            match fs::write_file("bad.bin", &bad_utf8) {
+                ok() => {},
+                err(_) => { return 55; },
+            }
+            match fs::read_to_string("bad.bin") {
+                ok(_) => { return 56; },
+                err(e) => {
+                    match (e.kind) { .invalid_data => {}, _ => { return 57; } }
+                },
+            }
+
+            // rename
+            match fs::rename("utf8.txt", "renamed.txt") {
+                ok() => {},
+                err(_) => { return 58; },
+            }
+            match fs::exists("utf8.txt") {
+                ok(ex) => { if (ex) { return 59; } },
+                err(_) => { return 60; },
+            }
+            match fs::read_to_string("renamed.txt") {
+                ok(s) => { if (s != "héllo 🌍") { return 61; } },
+                err(_) => { return 62; },
+            }
+
+            // copy (> 64 KiB) + self-copy rejection without truncation
+            var big = ArrayList<u8>.new();
+            for (i in 0..150000) {
+                big.push((i % 251) as u8);
+            }
+            match fs::write_file("big.bin", big.as_slice()) {
+                ok() => {},
+                err(_) => { return 63; },
+            }
+            match fs::copy("big.bin", "big_copy.bin") {
+                ok(n) => { if (n != 150000) { return 64; } },
+                err(_) => { return 65; },
+            }
+            match fs::read_bytes("big_copy.bin") {
+                ok(bs) => {
+                    if (!slice::eq<u8>(bs.as_slice(), big.as_slice())) { return 66; }
+                },
+                err(_) => { return 67; },
+            }
+            match fs::copy("big.bin", "big.bin") {
+                ok(_) => { return 68; },
+                err(e) => {
+                    match (e.kind) { .invalid_input => {}, _ => { return 69; } }
+                },
+            }
+            match fs::copy("big.bin", "./big.bin") {
+                ok(_) => { return 70; },
+                err(e) => {
+                    match (e.kind) { .invalid_input => {}, _ => { return 71; } }
+                },
+            }
+            match fs::metadata("big.bin") {
+                ok(m) => { if (m.size != 150000) { return 72; } },
+                err(_) => { return 73; },
+            }
+
+            // remove_dir_all on nested dir
+            match fs::create_dir_all("rm_tree/a/b/c") {
+                ok() => {},
+                err(_) => { return 74; },
+            }
+            match fs::write_file("rm_tree/a/b/c/leaf.txt", "x".bytes()) {
+                ok() => {},
+                err(_) => { return 75; },
+            }
+            match fs::remove_dir_all("rm_tree") {
+                ok() => {},
+                err(_) => { return 76; },
+            }
+            match fs::exists("rm_tree") {
+                ok(ex) => { if (ex) { return 77; } },
+                err(_) => { return 78; },
+            }
+
+            // symlinks + read_link + remove_dir_all non-traversal
+            match fs::create_dir_all("outside/dir") {
+                ok() => {},
+                err(_) => { return 79; },
+            }
+            match fs::write_file("outside/keep.txt", "keep".bytes()) {
+                ok() => {},
+                err(_) => { return 80; },
+            }
+            match fs::write_file("outside/dir/inner.txt", "inner".bytes()) {
+                ok() => {},
+                err(_) => { return 81; },
+            }
+            match fs::create_dir_all("sym_victim") {
+                ok() => {},
+                err(_) => { return 82; },
+            }
+            var sym_ok = false;
+            match fs::symlink_file("outside/keep.txt", "sym_victim/link_file") {
+                ok() => { sym_ok = true; },
+                err(e) => {
+                    // Windows without privilege / Developer Mode fails ERROR_PRIVILEGE_NOT_HELD (1314) or permission_denied.
+                    var denied = e.code == 1314;
+                    match (e.kind) { .permission_denied => { denied = true; }, _ => {} }
+                    if (!denied) { return 83; }
+                },
+            }
+            if (sym_ok) {
+                match fs::read_link("sym_victim/link_file") {
+                    ok(target) => {
+                        if (!slice::eq<u8>(target.as_bytes(), "outside/keep.txt".bytes())) { return 84; }
+                    },
+                    err(_) => { return 85; },
+                }
+                match fs::symlink_dir("outside/dir", "sym_victim/link_dir") {
+                    ok() => {},
+                    err(_) => { return 86; },
+                }
+                match fs::read_link("sym_victim/link_dir") {
+                    ok(target) => {
+                        if (!slice::eq<u8>(target.as_bytes(), "outside/dir".bytes())) { return 87; }
+                    },
+                    err(_) => { return 88; },
+                }
+                match fs::remove_dir_all("sym_victim") {
+                    ok() => {},
+                    err(_) => { return 89; },
+                }
+                match fs::exists("sym_victim") {
+                    ok(ex) => { if (ex) { return 90; } },
+                    err(_) => { return 91; },
+                }
+                match fs::read_to_string("outside/keep.txt") {
+                    ok(s) => { if (s != "keep") { return 92; } },
+                    err(_) => { return 93; },
+                }
+                match fs::read_to_string("outside/dir/inner.txt") {
+                    ok(s) => { if (s != "inner") { return 94; } },
+                    err(_) => { return 95; },
+                }
+            }
+
+            // Windows junction (always creatable without privilege): read_link + remove_dir_all non-traversal.
+            @target::os("windows") {
+                match fs::read_link("win_junc_dir/junc") {
+                    ok(target) => {
+                        if (target.len() == 0) { return 96; }
+                    },
+                    err(_) => { return 97; },
+                }
+                match fs::remove_dir_all("win_junc_dir") {
+                    ok() => {},
+                    err(_) => { return 98; },
+                }
+                match fs::exists("win_junc_dir") {
+                    ok(ex) => { if (ex) { return 99; } },
+                    err(_) => { return 100; },
+                }
+                match fs::read_to_string("outside/dir/inner.txt") {
+                    ok(s) => { if (s != "inner") { return 101; } },
+                    err(_) => { return 102; },
+                }
+            }
+            return 0;
+        }
+
+        fn check_env_helpers(): i32 {
+            match env::var_str("CRUX_F_UTF8") {
+                ok(v) => {
+                    if let s = move v {
+                        if (s != "val-é") { return 110; }
+                    } else {
+                        return 111;
+                    }
+                },
+                err(_) => { return 112; },
+            }
+            match env::var_str("CRUX_F_MISSING") {
+                ok(v) => {
+                    if let _s = move v { return 113; }
+                },
+                err(_) => { return 114; },
+            }
+            match env::var_str("") {
+                ok(v) => {
+                    if let _s = move v { return 115; }
+                },
+                err(_) => { return 116; },
+            }
+            match env::var_str("a\0b") {
+                ok(_) => { return 117; },
+                err(e) => {
+                    match (e.kind) { .invalid_input => {}, _ => { return 118; } }
+                },
+            }
+            let all = match env::vars() {
+                ok(vs) => move vs,
+                err(_) => { return 119; },
+            };
+            var found_utf8 = false;
+            for (i in 0..all.len()) {
+                let k = all[i].key.as_bytes();
+                if (k.len() > 0 && k[0] == b'=') {
+                    return 120;
+                }
+                if (slice::eq<u8>(k, "CRUX_F_UTF8".bytes())) {
+                    if (!slice::eq<u8>(all[i].value.as_bytes(), "val-é".bytes())) { return 121; }
+                    found_utf8 = true;
+                }
+            }
+            if (!found_utf8) { return 122; }
+
+            let td = match env::temp_dir() {
+                ok(p) => move p,
+                err(_) => { return 123; },
+            };
+            if (td.is_empty()) { return 124; }
+            match fs::metadata(&td) {
+                ok(m) => { if (!m.is_dir()) { return 125; } },
+                err(_) => { return 126; },
+            }
+
+            let orig = match env::current_dir() {
+                ok(p) => move p,
+                err(_) => { return 127; },
+            };
+            match fs::create_dir_all("sub_cwd") {
+                ok() => {},
+                err(_) => { return 128; },
+            }
+            match env::set_current_dir("sub_cwd") {
+                ok() => {},
+                err(_) => { return 129; },
+            }
+            let moved = match env::current_dir() {
+                ok(p) => move p,
+                err(_) => { return 130; },
+            };
+            let orig_canon = match fs::canonical(&orig) {
+                ok(p) => move p,
+                err(_) => { return 131; },
+            };
+            let expected_sub = orig_canon.view().join("sub_cwd");
+            let moved_canon = match fs::canonical(&moved) {
+                ok(p) => move p,
+                err(_) => { return 132; },
+            };
+            if (moved_canon != expected_sub) { return 133; }
+            match env::set_current_dir(&orig) {
+                ok() => {},
+                err(_) => { return 134; },
+            }
+            match env::set_current_dir("bad\0cwd") {
+                ok() => { return 135; },
+                err(e) => {
+                    match (e.kind) { .invalid_input => {}, _ => { return 136; } }
+                },
+            }
+            match env::set_current_dir("definitely_missing_dir_xyz") {
+                ok() => { return 137; },
+                err(e) => {
+                    match (e.kind) { .not_found => {}, _ => { return 138; } }
+                },
+            }
+            return 0;
+        }
+
+        fn main(): i32 {
+            let r1 = check_slice_reader();
+            if (r1 != 0) { return r1; }
+            let r2 = check_file_ops();
+            if (r2 != 0) { return r2; }
+            let r3 = check_fs_helpers();
+            if (r3 != 0) { return r3; }
+            let r4 = check_env_helpers();
+            if (r4 != 0) { return r4; }
+            return 0;
+        }
+    """
+
+    def test_std_fs_env_seek(self):
+        source = self.fixture(textwrap.dedent(self.FS_ENV_SEEK_PROGRAM).lstrip())
+        env = dict(os.environ, CRUX_F_UTF8="val-\u00e9")
+        env.pop("CRUX_F_MISSING", None)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                executable = source.parent / (f"fs-env-seek-{mode}" + (".exe" if os.name == "nt" else ""))
+                args = ["build", source, "-o", executable, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                result = self.invoke(*args, timeout=60)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                home = (source.parent / f"fs-env-seek-{mode}-home").resolve()
+                shutil.rmtree(home, ignore_errors=True)
+                home.mkdir(parents=True)
+                if os.name == "nt":
+                    (home / "outside" / "dir").mkdir(parents=True)
+                    (home / "win_junc_dir").mkdir(parents=True)
+                    subprocess.run(
+                        ["cmd", "/c", "mklink", "/J", str(home / "win_junc_dir" / "junc"),
+                         str(home / "outside" / "dir")],
+                        check=True, capture_output=True
+                    )
+                run = subprocess.run([str(executable)], capture_output=True, cwd=home,
+                                     env=env, timeout=30 * SCALE)
+                self.assertEqual(run.returncode, 0, f"mode={mode} rc={run.returncode} out={run.stdout} err={run.stderr}")
+                shutil.rmtree(home, ignore_errors=True)
+        for target in ("linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                result = self.invoke("check", source, "--target", target, "--format", "json", timeout=60)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+
     BOUNDARY_PROGRAM = r"""
         module main;
         import std::io;

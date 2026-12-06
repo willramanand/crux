@@ -55,12 +55,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::encoding` (10 items, `stdlib/std/encoding.cx`)
 - `std::encoding::base64` (10 items, `stdlib/std/encoding/base64.cx`)
 - `std::encoding::hex` (9 items, `stdlib/std/encoding/hex.cx`)
-- `std::env` (4 items, `stdlib/std/env.cx`)
+- `std::env` (9 items, `stdlib/std/env.cx`)
 - `std::ffi` (36 items, `stdlib/std/ffi.cx`)
 - `std::ffi::cstr` (13 items, `stdlib/std/ffi/cstr.cx`)
 - `std::flags` (14 items, `stdlib/std/flags.cx`)
 - `std::fmt` (26 items, `stdlib/std/fmt.cx`)
-- `std::fs` (35 items, `stdlib/std/fs.cx`)
+- `std::fs` (48 items, `stdlib/std/fs.cx`)
 - `std::fs::debounce` (6 items, `stdlib/std/fs/debounce.cx`)
 - `std::fs::watch` (13 items, `stdlib/std/fs/watch.cx`)
 - `std::hash` (27 items, `stdlib/std/hash.cx`)
@@ -81,11 +81,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::http::router` (93 items, `stdlib/std/http/router.cx`)
 - `std::http::static_files` (13 items, `stdlib/std/http/static_files.cx`)
 - `std::http::types` (51 items, `stdlib/std/http/types.cx`)
-- `std::io` (28 items, `stdlib/std/io.cx`)
+- `std::io` (30 items, `stdlib/std/io.cx`)
 - `std::io::buffered` (35 items, `stdlib/std/io/buffered.cx`)
 - `std::io::error` (4 items, `stdlib/std/io/error.cx`)
 - `std::io::stdio` (33 items, `stdlib/std/io/stdio.cx`)
-- `std::io::stream` (20 items, `stdlib/std/io/stream.cx`)
+- `std::io::stream` (23 items, `stdlib/std/io/stream.cx`)
 - `std::iter` (98 items, `stdlib/std/iter.cx`)
 - `std::jobs` (9 items, `stdlib/std/jobs.cx`)
 - `std::json` (40 items, `stdlib/std/json.cx`)
@@ -1469,7 +1469,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 |---|---|---|---|
 | `args` | fn | `pub fn args(): ArrayList<OsString>` | The process arguments, the program name first. |
 | `var_os` | fn | `pub fn var_os<ref T: Text>(name: T): OsString? fails io::Error` | The value of environment variable `name`, or `null` when it is unset (set but empty is an empty `OsString`). |
+| `var_str` | fn | `pub fn var_str<ref T: Text>(name: T): String? fails io::Error` | The UTF-8 value of environment variable `name`, or `null` when it is unset; fails `invalid_data` when the value is not valid UTF-8 (`var` is a keyword, hence `var_str`). |
+| `EnvVar` | struct | `pub struct EnvVar` | One environment variable name and value returned by `vars`. |
+| `vars` | fn | `pub fn vars(): ArrayList<EnvVar> fails io::Error` | All environment variables of the current process. |
 | `current_dir` | fn | `pub fn current_dir(): OsString fails io::Error` | The current working directory (absolute). |
+| `set_current_dir` | fn | `pub fn set_current_dir<ref P: PathLike>(path: P) fails io::Error` | Changes the current working directory of the process to `path`. |
+| `temp_dir` | fn | `pub fn temp_dir(): OsString fails io::Error` | The path of a temporary directory for the current process. |
 | `current_exe` | fn | `pub fn current_exe(): OsString fails io::Error` | The full filesystem path of the current running executable. |
 
 ## `std::ffi`
@@ -1594,14 +1599,23 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Watcher` | re-export | `pub import std::fs::watch::Watcher` |  |
 | `OpenOptions` | struct | `pub struct OpenOptions` | How `File.open_with` opens a file (all false from `OpenOptions.new()`). |
 | `OpenOptions.new` | fn | `pub fn OpenOptions.new(): Self` | No access, no creation. |
-| `File` | struct | `pub struct File impl io::Read, io::Write` | An open file. |
+| `File` | struct | `pub struct File impl io::Read, io::Write, io::Seek` | An open file. |
 | `File.open` | fn | `pub fn File.open<ref P: PathLike>(path: P): File fails io::Error` | Opens an existing file for reading. |
 | `File.create` | fn | `pub fn File.create<ref P: PathLike>(path: P): File fails io::Error` | Creates a file for writing, or truncates the existing one. |
 | `File.open_with` | fn | `pub fn File.open_with<ref P: PathLike>(path: P, options: &OpenOptions): File fails io::Error` | Opens `path` as `options` say. |
 | `File.read` | fn | `pub fn File.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error` | One OS read (0 = end of file). |
 | `File.write` | fn | `pub fn File.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error` | One OS write (may be short). |
+| `File.seek` | fn | `pub fn File.seek(self: &mut Self, pos: io::SeekFrom): u64 fails io::Error` | Moves the file cursor to `pos` and returns the new byte offset from the start. |
+| `File.stream_position` | fn | `pub fn File.stream_position(self: &mut Self): u64 fails io::Error` | Returns the current byte offset of the file cursor without moving it. |
+| `File.sync_all` | fn | `pub fn File.sync_all(self: &Self) fails io::Error` | Flushes all modified file data and metadata to the underlying storage device. |
+| `File.sync_data` | fn | `pub fn File.sync_data(self: &Self) fails io::Error` | Flushes modified file data to the underlying storage device (metadata may lag). |
+| `File.set_len` | fn | `pub fn File.set_len(self: &Self, size: u64) fails io::Error` | Truncates or extends the file to `size` bytes while preserving the current cursor position. |
 | `read_file` | fn | `pub fn read_file<ref P: PathLike>(path: P, allocator: AllocRef): ArrayList<u8> fails io::Error` | The whole file, in a list made with `allocator`. |
+| `read_bytes` | fn | `pub fn read_bytes<ref P: PathLike>(path: P): ArrayList<u8> fails io::Error` | Reads the entire contents of `path` as bytes using the global heap allocator. |
+| `read_to_string` | fn | `pub fn read_to_string<ref P: PathLike>(path: P): String fails io::Error` | Reads the entire contents of `path` as a UTF-8 `String` (`invalid_data` on invalid UTF-8). |
 | `write_file` | fn | `pub fn write_file<ref P: PathLike>(path: P, bytes: Slice<u8>) fails io::Error` | Writes `bytes` as the whole file (created, or truncated first). |
+| `rename` | fn | `pub fn rename<ref P: PathLike, ref Q: PathLike>(from: P, to: Q) fails io::Error` | Renames `from` to `to`, replacing an existing file at `to` when possible. |
+| `copy` | fn | `pub fn copy<ref P: PathLike, ref Q: PathLike>(from: P, to: Q): u64 fails io::Error` | Copies the contents of `from` to `to` (creating or truncating `to`), returning the number of bytes copied. |
 | `remove_file` | fn | `pub fn remove_file<ref P: PathLike>(path: P) fails io::Error` | Deletes the file at `path`. |
 | `write_atomic` | fn | `pub fn write_atomic<ref P: PathLike>(path: P, bytes: Slice<u8>) fails io::Error` | Replaces the file at `path` with `bytes` so readers see the old or the new content, never a mix: writes a new file beside it (`.<name>.<random>.tmp`, created exclusively: CREATE_NEW / O_EXCL, so an... |
 | `FileKind` | enum | `pub enum FileKind` | What a path or directory entry names. |
@@ -1618,6 +1632,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `create_dir` | fn | `pub fn create_dir<ref P: PathLike>(path: P) fails io::Error` | Creates the directory `path`; its parent must exist (`not_found` otherwise) and nothing may be at `path` (`already_exists`). |
 | `create_dir_all` | fn | `pub fn create_dir_all<ref P: PathLike>(path: P) fails io::Error` | Creates `path` and every missing parent. |
 | `remove_dir` | fn | `pub fn remove_dir<ref P: PathLike>(path: P) fails io::Error` | Removes the empty directory `path` (`directory_not_empty` otherwise). |
+| `remove_dir_all` | fn | `pub fn remove_dir_all<ref P: PathLike>(path: P) fails io::Error` | Recursively removes `path` and all of its contents, without following symbolic links or junctions (`symlink_metadata` is inspected at every step). |
+| `read_link` | fn | `pub fn read_link<ref P: PathLike>(path: P): Path fails io::Error` | Reads the target of the symbolic link (or Windows junction) at `path`. |
+| `symlink_file` | fn | `pub fn symlink_file<ref P: PathLike, ref Q: PathLike>(original: P, link: Q) fails io::Error` | Creates a symbolic link at `link` pointing to `original` (intended for files). |
+| `symlink_dir` | fn | `pub fn symlink_dir<ref P: PathLike, ref Q: PathLike>(original: P, link: Q) fails io::Error` | Creates a symbolic link at `link` pointing to `original` (intended for directories). |
 | `DirEntry` | struct | `pub struct DirEntry` | One entry of `read_dir`: its file name (no directory part) and kind (a symlink is `symlink`, not followed). |
 | `read_dir` | fn | `pub fn read_dir<ref P: PathLike>(path: P): ArrayList<DirEntry> fails io::Error` | The entries of directory `path`, `.` and `..` left out, in no set order (the OS's). |
 
@@ -2240,6 +2258,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Read` | re-export | `pub import std::io::stream::Read` |  |
 | `Write` | re-export | `pub import std::io::stream::Write` |  |
 | `Flush` | re-export | `pub import std::io::stream::Flush` |  |
+| `SeekFrom` | re-export | `pub import std::io::stream::SeekFrom` |  |
+| `Seek` | re-export | `pub import std::io::stream::Seek` |  |
 | `SliceReader` | re-export | `pub import std::io::stream::SliceReader` |  |
 | `WriteRef` | re-export | `pub import std::io::stream::WriteRef` |  |
 | `ReadRef` | re-export | `pub import std::io::stream::ReadRef` |  |
@@ -2358,12 +2378,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Read` | interface | `pub interface Read` | A byte source. |
 | `Write` | interface | `pub interface Write` | A byte sink. |
 | `Flush` | interface | `pub interface Flush` | A buffered sink that can flush pending bytes to its backing destination. |
-| `SliceReader` | ref struct | `pub ref struct SliceReader impl Read` | An in-memory `Read` adapter over an immutable byte slice `Slice<u8>`. |
+| `SeekFrom` | enum | `pub enum SeekFrom` | Where to seek from in a `Seek` stream. |
+| `Seek` | interface | `pub interface Seek` | A stream with a byte cursor that can move and report its position. |
+| `SliceReader` | ref struct | `pub ref struct SliceReader impl Read, Seek` | An in-memory `Read` and `Seek` adapter over an immutable byte slice `Slice<u8>`. |
 | `SliceReader.new` | fn | `pub fn SliceReader.new(bytes: Slice<u8>): Self from bytes` | Creates a `SliceReader` starting at index 0 of `bytes`. |
 | `SliceReader.remaining` | fn | `pub fn SliceReader.remaining(self: &Self): Slice<u8> from self` | Returns the unread tail of the underlying byte slice. |
 | `SliceReader.position` | fn | `pub fn SliceReader.position(self: &Self): usize` | Returns the number of bytes read so far. |
 | `SliceReader.is_empty` | fn | `pub fn SliceReader.is_empty(self: &Self): bool` | Returns `true` when no unread bytes remain. |
 | `SliceReader.Read.read` | fn | `pub fn SliceReader.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails Error` | Implements `std::io::Read` by copying from the slice without allocating. |
+| `SliceReader.Seek.seek` | fn | `pub fn SliceReader.Seek.seek(self: &mut Self, pos: SeekFrom): u64 fails Error` | Implements `std::io::Seek`, allowing seeking to or past the end and failing `invalid_input` on negative positions or `usize` overflow. |
 | `WriteRef` | ref struct | `pub ref struct WriteRef impl Write` | Type-erased `Write` wrapper borrowing `&mut Write` with loan tracking (lets non-generic or single-instantiation codecs such as `json::Encode` stream to any `Write`). |
 | `WriteRef.new` | fn | `pub fn WriteRef.new(inner: &mut Write): Self from inner` | Wraps `&mut Write` as a concrete `Write` value whose lifetime is tied to `inner`. |
 | `WriteRef.Write.write` | fn | `pub fn WriteRef.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | Forwards `bytes` to the wrapped writer. |

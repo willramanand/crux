@@ -30,8 +30,24 @@ pub interface Flush {
     fn flush(self: &mut Self) fails Error;
 }
 
-/// An in-memory `Read` adapter over an immutable byte slice `Slice<u8>`.
-pub ref struct SliceReader impl Read {
+/// Where to seek from in a `Seek` stream.
+pub enum SeekFrom {
+    /// Byte offset from the start of the stream.
+    start { pub offset: u64 },
+    /// Signed byte offset from the end of the stream.
+    end { pub offset: i64 },
+    /// Signed byte offset from the current stream position.
+    current { pub offset: i64 },
+}
+
+/// A stream with a byte cursor that can move and report its position.
+pub interface Seek {
+    /// Moves the stream cursor to `pos` and returns the new byte offset from the start.
+    fn seek(self: &mut Self, pos: SeekFrom): u64 fails Error;
+}
+
+/// An in-memory `Read` and `Seek` adapter over an immutable byte slice `Slice<u8>`.
+pub ref struct SliceReader impl Read, Seek {
     bytes: Slice<u8>;
     pos: usize;
 }
@@ -43,6 +59,9 @@ pub fn SliceReader.new(bytes: Slice<u8>): Self from bytes {
 
 /// Returns the unread tail of the underlying byte slice.
 pub fn SliceReader.remaining(self: &Self): Slice<u8> from self {
+    if (self.pos >= self.bytes.len()) {
+        return self.bytes[self.bytes.len()..self.bytes.len()];
+    }
     return self.bytes[self.pos..self.bytes.len()];
 }
 
@@ -58,10 +77,10 @@ pub fn SliceReader.is_empty(self: &Self): bool {
 
 /// Implements `std::io::Read` by copying from the slice without allocating.
 pub fn SliceReader.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails Error {
-    let rem = self.bytes.len() - self.pos;
-    if (rem == 0 || buf.len() == 0) {
+    if (self.pos >= self.bytes.len() || buf.len() == 0) {
         return ok(0);
     }
+    let rem = self.bytes.len() - self.pos;
     var n = buf.len();
     if (rem < n) {
         n = rem;
@@ -73,6 +92,50 @@ pub fn SliceReader.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails Er
     }
     self.pos += n;
     return ok(n);
+}
+
+fn checked_seek_from_base(base: u64, offset: i64): usize fails Error {
+    let max_u = ~(0 as usize) as u64;
+    if (offset >= 0) {
+        let delta = offset as u64;
+        if (base > max_u || delta > max_u - base) {
+            return err(Error { kind: ErrorKind.invalid_input, code: 0 });
+        }
+        return ok((base + delta) as usize);
+    }
+    // Negating i64::MIN overflows signed i64; compute magnitude via (-(offset + 1)) + 1.
+    let mag: u64 = ((-(offset + 1)) as u64) + 1;
+    if (mag > base) {
+        return err(Error { kind: ErrorKind.invalid_input, code: 0 });
+    }
+    let next = base - mag;
+    if (next > max_u) {
+        return err(Error { kind: ErrorKind.invalid_input, code: 0 });
+    }
+    return ok(next as usize);
+}
+
+/// Implements `std::io::Seek`, allowing seeking to or past the end and failing `invalid_input`
+/// on negative positions or `usize` overflow.
+pub fn SliceReader.Seek.seek(self: &mut Self, pos: SeekFrom): u64 fails Error {
+    var next: usize = 0;
+    match (pos) {
+        .start { offset } => {
+            let max_u = ~(0 as usize) as u64;
+            if (offset > max_u) {
+                return err(Error { kind: ErrorKind.invalid_input, code: 0 });
+            }
+            next = offset as usize;
+        },
+        .current { offset } => {
+            next = try checked_seek_from_base(self.pos as u64, offset);
+        },
+        .end { offset } => {
+            next = try checked_seek_from_base(self.bytes.len() as u64, offset);
+        },
+    }
+    self.pos = next;
+    return ok(next as u64);
 }
 
 struct RawIfaceParts {
