@@ -52,8 +52,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::crypto::x25519` (13 items, `stdlib/std/crypto/x25519.cx`)
 - `std::dylib` (13 items, `stdlib/std/dylib.cx`)
 - `std::dylib::reload` (10 items, `stdlib/std/dylib/reload.cx`)
-- `std::encoding` (9 items, `stdlib/std/encoding.cx`)
+- `std::encoding` (10 items, `stdlib/std/encoding.cx`)
 - `std::encoding::base64` (10 items, `stdlib/std/encoding/base64.cx`)
+- `std::encoding::hex` (9 items, `stdlib/std/encoding/hex.cx`)
 - `std::env` (4 items, `stdlib/std/env.cx`)
 - `std::ffi` (36 items, `stdlib/std/ffi.cx`)
 - `std::ffi::cstr` (13 items, `stdlib/std/ffi/cstr.cx`)
@@ -105,7 +106,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::memory::core` (43 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
 - `std::meta` (46 items, `stdlib/std/meta.cx`)
-- `std::net` (32 items, `stdlib/std/net.cx`)
+- `std::net` (35 items, `stdlib/std/net.cx`)
 - `std::net::addr` (59 items, `stdlib/std/net/addr.cx`)
 - `std::net::quic` (19 items, `stdlib/std/net/quic.cx`)
 - `std::net::quic::endpoint` (18 items, `stdlib/std/net/quic/endpoint.cx`)
@@ -115,6 +116,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::net::tcp` (40 items, `stdlib/std/net/tcp.cx`)
 - `std::net::tls` (79 items, `stdlib/std/net/tls.cx`)
 - `std::net::udp` (25 items, `stdlib/std/net/udp.cx`)
+- `std::net::url` (25 items, `stdlib/std/net/url.cx`)
 - `std::net::wait` (12 items, `stdlib/std/net/wait.cx`)
 - `std::ops` (36 items, `stdlib/std/ops.cx`)
 - `std::option` (10 items, `stdlib/std/option.cx`)
@@ -1429,6 +1431,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `encode_nopad` | re-export | `pub import std::encoding::base64::encode_nopad` |  |
 | `encode_url` | re-export | `pub import std::encoding::base64::encode_url` |  |
 | `encode_url_nopad` | re-export | `pub import std::encoding::base64::encode_url_nopad` |  |
+| `HexError` | re-export | `pub import std::encoding::hex::HexError` |  |
 
 ## `std::encoding::base64`
 
@@ -1444,6 +1447,20 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `encode_url_nopad` | fn | `pub fn encode_url_nopad(src: Slice<u8>): String` | Encodes `src` using URL- and filename-safe Base64URL (RFC 4648 section 5) without `=` padding. |
 | `decode_url` | fn | `pub fn decode_url(src: StringView): ArrayList<u8> fails Base64Error` | Decodes `src` using strict padded Base64URL (RFC 4648 section 5). |
 | `decode_url_nopad` | fn | `pub fn decode_url_nopad(src: StringView): ArrayList<u8> fails Base64Error` | Decodes `src` using strict unpadded Base64URL (RFC 4648 section 5). |
+
+## `std::encoding::hex`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `HexError` | enum | `pub enum HexError impl Eq, fmt::Describe` | Error returned when encoding to a caller buffer or decoding hexadecimal text fails. |
+| `HexError.Eq.eq` | fn | `pub fn HexError.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `HexError`. |
+| `HexError.description` | fn | `pub fn HexError.description(self: &Self): StringView` | Human-readable description of a `HexError`. |
+| `encode` | fn | `pub fn encode(src: Slice<u8>): String` | Encodes `src` as lowercase hexadecimal text (`0-9`, `a-f`). |
+| `encode_upper` | fn | `pub fn encode_upper(src: Slice<u8>): String` | Encodes `src` as uppercase hexadecimal text (`0-9`, `A-F`). |
+| `encode_to` | fn | `pub fn encode_to(src: Slice<u8>, dst: SliceMut<u8>): usize fails HexError` | Encodes `src` as lowercase hexadecimal bytes into `dst`, returning bytes written (`src.len() * 2`). |
+| `encode_upper_to` | fn | `pub fn encode_upper_to(src: Slice<u8>, dst: SliceMut<u8>): usize fails HexError` | Encodes `src` as uppercase hexadecimal bytes into `dst`, returning bytes written (`src.len() * 2`). |
+| `decode` | fn | `pub fn decode<ref T: Text>(src: T): ArrayList<u8> fails HexError` | Decodes hexadecimal text `src` (accepting `0-9`, `a-f`, `A-F`) into bytes. |
+| `decode_to` | fn | `pub fn decode_to<ref T: Text>(src: T, dst: SliceMut<u8>): usize fails HexError` | Decodes hexadecimal text `src` into `dst`, returning the number of decoded bytes written. |
 
 ## `std::env`
 
@@ -3567,6 +3584,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `RecvPacket` | re-export | `pub import std::net::udp::RecvPacket` |  |
 | `UdpOptions` | re-export | `pub import std::net::udp::UdpOptions` |  |
 | `UdpSocket` | re-export | `pub import std::net::udp::UdpSocket` |  |
+| `QueryPair` | re-export | `pub import std::net::url::QueryPair` |  |
+| `Url` | re-export | `pub import std::net::url::Url` |  |
+| `UrlError` | re-export | `pub import std::net::url::UrlError` |  |
 | `Interest` | re-export | `pub import std::net::wait::Interest` |  |
 | `Interrupter` | re-export | `pub import std::net::wait::Interrupter` |  |
 | `WaitOutcome` | re-export | `pub import std::net::wait::WaitOutcome` |  |
@@ -3932,6 +3952,36 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `UdpSocket.readable` | fn | `pub fn UdpSocket.readable(self: &Self): Readable from self` | Returns a `Readable` operation borrowing `self` for use with `OsReactor.block_on` / `async`. |
 | `UdpSocket.wait_readable` | fn | `pub fn UdpSocket.wait_readable(self: &Self, timeout: Duration): bool fails io::Error` | Blocks up to `timeout` until a datagram or socket error is ready to read. |
 | `Readable.poll` | fn | `pub fn Readable.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>` | Polls socket readability; registers the underlying wait handle with `cx`'s reactor if pending. |
+
+## `std::net::url`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `UrlError` | enum | `pub enum UrlError impl Eq, fmt::Describe` | Error returned when parsing, resolving, or percent-decoding a URL fails. |
+| `UrlError.Eq.eq` | fn | `pub fn UrlError.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `UrlError`. |
+| `UrlError.description` | fn | `pub fn UrlError.description(self: &Self): StringView` | Human-readable description of a `UrlError`. |
+| `QueryPair` | struct | `pub struct QueryPair impl Eq` | A decoded `key=value` pair from a URL query string. |
+| `QueryPair.Eq.eq` | fn | `pub fn QueryPair.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `QueryPair`. |
+| `Url` | struct | `pub struct Url impl Eq, Hash, fmt::Describe` | A parsed and normalized RFC 3986 URL/URI with zero-copy component views. |
+| `Url.parse` | fn | `pub fn Url.parse<ref T: Text>(input: T): Self fails UrlError` | Parses and normalizes an absolute RFC 3986 URL or URI. |
+| `Url.join` | fn | `pub fn Url.join<ref T: Text>(self: &Self, relative: T): Self fails UrlError` | Resolves `relative` (an RFC 3986 relative reference or absolute URL) against `self` per RFC 3986 section 5.2. |
+| `Url.as_str` | fn | `pub fn Url.as_str(self: &Self): StringView from self` | Returns the normalized full URL string view, borrowing `self`. |
+| `Url.description` | fn | `pub fn Url.description(self: &Self): StringView` | Human-readable representation of `self` (`fmt::Describe`), identical to `as_str()`. |
+| `Url.scheme` | fn | `pub fn Url.scheme(self: &Self): StringView from self` | Returns the lowercased URL scheme (without `:`), borrowing `self`. |
+| `Url.username` | fn | `pub fn Url.username(self: &Self): StringView? from self` | Returns the authority username if present, borrowing `self`. |
+| `Url.password` | fn | `pub fn Url.password(self: &Self): StringView? from self` | Returns the authority password if present, borrowing `self`. |
+| `Url.host` | fn | `pub fn Url.host(self: &Self): StringView? from self` | Returns the normalized host (including `[...]` for IPv6 literals), or `null` when absent, borrowing `self`. |
+| `Url.port` | fn | `pub fn Url.port(self: &Self): u16?` | Returns the explicit port number if present, or `null`. |
+| `Url.port_or_known_default` | fn | `pub fn Url.port_or_known_default(self: &Self): u16?` | Returns the explicit port, or the standard default port for known schemes (`http`/`ws`, `https`/`wss`, `ftp`, `postgres`/`postgresql`, `mysql`, `mssql`). |
+| `Url.path` | fn | `pub fn Url.path(self: &Self): StringView from self` | Returns the URL path component (may be empty if omitted), borrowing `self`. |
+| `Url.query` | fn | `pub fn Url.query(self: &Self): StringView? from self` | Returns the URL query string without the leading `?`, or `null` if absent, borrowing `self`. |
+| `Url.fragment` | fn | `pub fn Url.fragment(self: &Self): StringView? from self` | Returns the URL fragment without the leading `#`, or `null` if absent, borrowing `self`. |
+| `Url.query_pairs` | fn | `pub fn Url.query_pairs(self: &Self): ArrayList<QueryPair>` | Parses the query string into decoded `(key, value)` pairs (`+` as space, lenient `%XX`, lossy UTF-8). |
+| `Url.Eq.eq` | fn | `pub fn Url.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `Url` based on normalized URL text. |
+| `Url.Hash.hash` | fn | `pub fn Url.Hash.hash(self: &Self, state: &mut SipHash13)` | Feeds normalized URL text into `state`. |
+| `percent_encode` | fn | `pub fn percent_encode<ref T: Text>(input: T): String` | Percent-encodes `input` per RFC 3986 (unreserved `A-Z`, `a-z`, `0-9`, `-`, `.`, `_`, `~` unchanged; uppercase `%XX`). |
+| `percent_decode` | fn | `pub fn percent_decode<ref T: Text>(input: T): ArrayList<u8> fails UrlError` | Percent-decodes `%XX` escapes in `input` into raw bytes. |
+| `percent_decode_str` | fn | `pub fn percent_decode_str<ref T: Text>(input: T): String fails UrlError` | Percent-decodes `%XX` escapes in `input` and validates the result as UTF-8. |
 
 ## `std::net::wait`
 

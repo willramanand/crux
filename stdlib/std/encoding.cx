@@ -1,4 +1,4 @@
-/// Binary-to-text and wire encoding facade (`std::encoding::base64`).
+/// Binary-to-text and wire encoding facade (`std::encoding::base64`, `std::encoding::hex`).
 ///
 /// Layer: core.
 module std::encoding;
@@ -12,3 +12,4 @@ pub import std::encoding::base64::encode;
 pub import std::encoding::base64::encode_nopad;
 pub import std::encoding::base64::encode_url;
 pub import std::encoding::base64::encode_url_nopad;
+pub import std::encoding::hex::HexError;
