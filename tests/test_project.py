@@ -2770,6 +2770,35 @@ fn main(): i32 {
                            cwd=self.root,capture_output=True,text=True,timeout=300*SLOW)
         self.assertEqual(run.returncode,0,run.stdout[-2000:])
 
+    def test_sql_sqltext_fuzz_target(self):
+        """N0.7: tests/fuzz/sql_sqltext/main.cx (std::sql::wire::sqltext `?` lexer fuzz target)
+        builds as a plain program and replays its seed corpus (every quote / comment form, `??`,
+        native `$n`, unterminated text) without a panic; with a fuzzer sanitizer set configured,
+        `crux fuzz main::parse` also runs it 20000 times from those seeds and must find nothing."""
+        repo=Path(__file__).resolve().parents[1]
+        seeds=repo/'tests/fuzz/sql_sqltext/seeds'
+        app=self.new('sqltext-fuzz')
+        shutil.copyfile(repo/'tests/fuzz/sql_sqltext/main.cx',app/'src/main.cx')
+        manifest=app/'crux.toml'
+        self.invoke('build','--manifest-path',manifest,'--offline',timeout=120)
+        exe=next((app/'.crux/build/dev').glob('*.exe' if os.name=='nt' else 'sqltext-fuzz'))
+        cases=sorted(p.name for p in seeds.glob('*.sql'))
+        self.assertGreaterEqual(len(cases),6)
+        replay=subprocess.run([str(exe),*cases],cwd=seeds,capture_output=True,text=True,timeout=60*SLOW)
+        self.assertEqual(replay.returncode,0,replay.stderr[-2000:])
+        configured=os.environ.get('CRUX_TEST_SANITIZERS','').split()
+        if not any('fuzzer' in s for s in configured):
+            return
+        corpus=app/'corpus'
+        corpus.mkdir()
+        for name in cases:
+            shutil.copyfile(seeds/name,corpus/name)
+        run=subprocess.run([str(TOOL),'fuzz','main::parse','--sanitize=address,fuzzer','--manifest-path',
+                            str(manifest),'--offline','--format','json','--','-runs=20000','-seed=1',
+                            '-max_len=512',str(corpus)],
+                           cwd=self.root,capture_output=True,text=True,timeout=300*SLOW)
+        self.assertEqual(run.returncode,0,run.stdout[-2000:])
+
     def test_noop_build_runs_in_crux(self):
         """P1c 15 (D70): crux runs cruxc's no-op check (src/noop.hpp) in process. A hit spawns no
         compiler (phase `input_manifest`, no `compiler_build_and_link`), never maps LLVM, writes

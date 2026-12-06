@@ -1,0 +1,682 @@
+/// Connection strings of the native SQL drivers (`docs/architecture/sql-native-drivers.md`, A3):
+/// `postgres://` / `postgresql://`, `mysql://` and `sqlserver://` URLs, and the ADO-style keyword
+/// string `Server=host,1433;Database=db;User Id=u;Password=p;` for SQL Server.
+///
+/// URL form: `scheme://[user[:password]@]host[:port][/database][?key=value&key=value]`. User,
+/// password, host, database and parameters are percent-decoded (a decoded NUL is refused; the
+/// result must be UTF-8). An IPv6 host is written `[::1]`. A raw `#`, space or control byte is
+/// refused: the string is a single token, not free text. The password is returned as a `Secret`.
+/// The total length and the parameter count are bounded (`MAX_URL_LEN`, `MAX_URL_PARAMS`).
+///
+/// Nothing here opens a socket or checks that a host exists; TLS and auth policy live in the
+/// parameters the drivers read (`sslmode`, `encrypt`, ...).
+/// Driver-internal: not re-exported by `std::sql`.
+///
+/// Layer: os.
+module std::sql::wire::url;
+
+import std::collection::ArrayList;
+import std::fmt;
+import std::sql::wire::secret::Secret;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+
+/// Longest connection string accepted, in bytes.
+pub const MAX_URL_LEN: usize = 65536;
+/// Most query / keyword parameters accepted.
+pub const MAX_URL_PARAMS: usize = 128;
+
+/// Which database the connection string names.
+pub enum Scheme {
+    /// PostgreSQL (`postgres://`, `postgresql://`).
+    postgres,
+    /// MySQL (`mysql://`).
+    mysql,
+    /// SQL Server (`sqlserver://` or an ADO keyword string).
+    sqlserver,
+}
+
+/// The server's standard TCP port for `scheme`.
+pub fn Scheme.default_port(self: &Self): u16 {
+    return match *self {
+        .postgres => 5432,
+        .mysql => 3306,
+        .sqlserver => 1433,
+    };
+}
+
+/// Why a connection string was refused.
+pub enum UrlError impl fmt::Describe {
+    /// Longer than `MAX_URL_LEN`.
+    too_long,
+    /// Not `postgres://`, `postgresql://`, `mysql://` or `sqlserver://` (or no `://`).
+    bad_scheme,
+    /// Structure broken: raw `#` / space / control byte, extra `/` in the path, bad ADO quoting.
+    malformed,
+    /// A `%` not followed by two hex digits, or a decoded NUL.
+    invalid_escape,
+    /// Decoded text is not UTF-8.
+    invalid_utf8,
+    /// Host empty-bracketed, not an IPv6 literal inside `[..]`, a list, or an unsupported ADO
+    /// protocol prefix.
+    invalid_host,
+    /// Port empty, not decimal, zero or above 65535.
+    invalid_port,
+    /// A parameter without `=` or with an empty key.
+    invalid_param,
+    /// More than `MAX_URL_PARAMS` parameters.
+    too_many_params,
+}
+
+/// Stable numeric id of `error` (tests and drivers compare it instead of matching).
+pub fn UrlError.code(self: &Self): u32 {
+    return match *self {
+        .too_long => 1,
+        .bad_scheme => 2,
+        .malformed => 3,
+        .invalid_escape => 4,
+        .invalid_utf8 => 5,
+        .invalid_host => 6,
+        .invalid_port => 7,
+        .invalid_param => 8,
+        .too_many_params => 9,
+    };
+}
+
+/// Human-readable description of a connection-string error.
+pub fn UrlError.description(self: &Self): StringView {
+    return match *self {
+        .too_long => "connection string too long",
+        .bad_scheme => "unsupported connection string scheme",
+        .malformed => "malformed connection string",
+        .invalid_escape => "invalid percent escape in connection string",
+        .invalid_utf8 => "connection string text is not UTF-8",
+        .invalid_host => "invalid host in connection string",
+        .invalid_port => "invalid port in connection string",
+        .invalid_param => "invalid parameter in connection string",
+        .too_many_params => "too many parameters in connection string",
+    };
+}
+
+/// One `key=value` parameter. URL keys keep their case; ADO keys are lower-cased with spaces
+/// removed (`Trust Server Certificate` -> `trustservercertificate`).
+pub struct Param {
+    /// Parameter name.
+    pub key: String;
+    /// Parameter value (decoded).
+    pub value: String;
+}
+
+/// A parsed connection string.
+pub struct ConnParams {
+    /// Which database.
+    pub scheme: Scheme;
+    /// User name (empty when absent).
+    pub user: String;
+    /// Password (empty when absent), cleansed on drop.
+    pub password: Secret;
+    /// Host, an IPv6 literal without brackets, or empty for "the driver's default".
+    pub host: String;
+    /// TCP port; the scheme's default when the string names none.
+    pub port: u16;
+    /// Database name (empty when absent).
+    pub database: String;
+    /// Remaining parameters in order of appearance.
+    pub params: ArrayList<Param>;
+}
+
+/// The value of parameter `key` (exact match; the last one wins when repeated).
+pub fn ConnParams.param(self: &Self, key: StringView): StringView? from self {
+    var i = self.params.len();
+    while (i > 0) {
+        i -= 1;
+        if (self.params[i].key == key) {
+            return self.params[i].value.view();
+        }
+    }
+    return null;
+}
+
+fn is_space(b: u8): bool {
+    return b == 32 || b == 9 || b == 10 || b == 13;
+}
+
+fn lower(b: u8): u8 {
+    if (b >= 65 && b <= 90) {
+        return b + 32;
+    }
+    return b;
+}
+
+fn eq_icase(a: Slice<u8>, b: StringView): bool {
+    let rhs = b.bytes();
+    if (a.len() != rhs.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (lower(a[i]) != lower(rhs[i])) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn index_of(s: Slice<u8>, from: usize, to: usize, b: u8): usize? {
+    var i = from;
+    while (i < to) {
+        if (s[i] == b) {
+            return i;
+        }
+        i += 1;
+    }
+    return null;
+}
+
+/// Like `index_of` but yields `to` when `b` is absent.
+fn index_or(s: Slice<u8>, from: usize, to: usize, b: u8): usize {
+    var i = from;
+    while (i < to) {
+        if (s[i] == b) {
+            return i;
+        }
+        i += 1;
+    }
+    return to;
+}
+
+fn rindex_of(s: Slice<u8>, from: usize, to: usize, b: u8): usize? {
+    var i = to;
+    while (i > from) {
+        i -= 1;
+        if (s[i] == b) {
+            return i;
+        }
+    }
+    return null;
+}
+
+fn hex_val(b: u8): u8? {
+    if (b >= 48 && b <= 57) {
+        return b - 48;
+    }
+    if (b >= 65 && b <= 70) {
+        return b - 55;
+    }
+    if (b >= 97 && b <= 102) {
+        return b - 87;
+    }
+    return null;
+}
+
+fn hex_pair(a: u8, b: u8): u8? {
+    if let hi = hex_val(a) {
+        if let lo = hex_val(b) {
+            return (hi << 4) | lo;
+        }
+    }
+    return null;
+}
+
+/// Cleanses `bytes` (decoded credential text) before the list is freed on an error path.
+fn scrub(bytes: ArrayList<u8>) {
+    var s = Secret.from_list(move bytes);
+    s.wipe();
+}
+
+/// Percent-decodes `raw` into bytes (not yet checked for UTF-8). A decoded NUL is refused. The
+/// output is reserved up front (decoding never grows it), so no un-cleansed copy is left behind
+/// by a reallocation, and a failure cleanses the bytes decoded so far.
+fn decode_bytes(raw: Slice<u8>): ArrayList<u8> fails UrlError {
+    var out = ArrayList<u8>.with_capacity(raw.len());
+    var i: usize = 0;
+    while (i < raw.len()) {
+        let b = raw[i];
+        if (b == 37) {
+            if (raw.len() - i < 3) {
+                scrub(move out);
+                return err(UrlError.invalid_escape);
+            }
+            if let v = hex_pair(raw[i + 1], raw[i + 2]) {
+                if (v == 0) {
+                    scrub(move out);
+                    return err(UrlError.invalid_escape);
+                }
+                out.push(v);
+            } else {
+                scrub(move out);
+                return err(UrlError.invalid_escape);
+            }
+            i += 3;
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    return ok(move out);
+}
+
+fn text_of(bytes: ArrayList<u8>): String fails UrlError {
+    return match String.from_utf8(move bytes) {
+        ok(s) => ok(move s),
+        err(_) => err(UrlError.invalid_utf8), // fallback: error translated to domain error type
+    };
+}
+
+fn decode_text(raw: Slice<u8>): String fails UrlError {
+    let bytes = try decode_bytes(raw);
+    return text_of(move bytes);
+}
+
+fn decode_secret(raw: Slice<u8>): Secret fails UrlError {
+    let bytes = try decode_bytes(raw);
+    if (utf8::first_error(bytes.as_slice()) != null) {
+        scrub(move bytes);
+        return err(UrlError.invalid_utf8);
+    }
+    return ok(Secret.from_list(move bytes));
+}
+
+/// Copies `raw` as text without percent-decoding (ADO values, IPv6 literals).
+fn copy_text(raw: Slice<u8>): String fails UrlError {
+    var bytes = ArrayList<u8>.with_capacity(raw.len());
+    bytes.extend_from_slice(raw);
+    return text_of(move bytes);
+}
+
+fn parse_port(raw: Slice<u8>): u16 fails UrlError {
+    if (raw.len() == 0 || raw.len() > 5) {
+        return err(UrlError.invalid_port);
+    }
+    var v: u32 = 0;
+    var i: usize = 0;
+    while (i < raw.len()) {
+        if (raw[i] < 48 || raw[i] > 57) {
+            return err(UrlError.invalid_port);
+        }
+        v = v * 10 + ((raw[i] - 48) as u32);
+        i += 1;
+    }
+    if (v == 0 || v > 65535) {
+        return err(UrlError.invalid_port);
+    }
+    return ok(v as u16); // bounded: 1..=65535 checked above
+}
+
+/// Host part of a URL authority: `[v6]`, `name` or empty; sets `port` when `:port` follows.
+fn parse_hostport(raw: Slice<u8>, default_port: u16, port: &mut u16): String fails UrlError {
+    *port = default_port;
+    if (raw.len() > 0 && raw[0] == 91) {
+        let end = index_or(raw, 1, raw.len(), 93);
+        if (end == raw.len() || end == 1) {
+            return err(UrlError.invalid_host);
+        }
+        var colons: usize = 0;
+        var i: usize = 1;
+        while (i < end) {
+            let b = raw[i];
+            let hex = hex_val(b) != null;
+            if (!(hex || b == 58 || b == 46)) {
+                return err(UrlError.invalid_host);
+            }
+            if (b == 58) {
+                colons += 1;
+            }
+            i += 1;
+        }
+        if (colons < 2) {
+            return err(UrlError.invalid_host);
+        }
+        if (end + 1 < raw.len()) {
+            if (raw[end + 1] != 58) {
+                return err(UrlError.invalid_host);
+            }
+            *port = try parse_port(raw[end + 2..raw.len()]);
+        }
+        return copy_text(raw[1..end]);
+    }
+    let host_end = index_or(raw, 0, raw.len(), 58);
+    if (host_end < raw.len()) {
+        if (index_of(raw, host_end + 1, raw.len(), 58) != null) {
+            return err(UrlError.invalid_host); // unbracketed IPv6 or a second colon
+        }
+        *port = try parse_port(raw[host_end + 1..raw.len()]);
+    }
+    if (index_of(raw, 0, host_end, 44) != null) {
+        return err(UrlError.invalid_host); // multi-host lists are not supported
+    }
+    let host = try decode_text(raw[0..host_end]);
+    if (host.len() > 0 && host.view().bytes().contains(&44)) {
+        return err(UrlError.invalid_host); // a decoded comma is a list too
+    }
+    return ok(move host);
+}
+
+fn scheme_of(name: Slice<u8>): Scheme fails UrlError {
+    if (eq_icase(name, "postgres") || eq_icase(name, "postgresql")) {
+        return ok(Scheme.postgres);
+    }
+    if (eq_icase(name, "mysql")) {
+        return ok(Scheme.mysql);
+    }
+    if (eq_icase(name, "sqlserver")) {
+        return ok(Scheme.sqlserver);
+    }
+    return err(UrlError.bad_scheme);
+}
+
+/// Parses a `postgres[ql]://`, `mysql://` or `sqlserver://` URL.
+pub fn parse_url(text: StringView): ConnParams fails UrlError {
+    let src = text.bytes();
+    let n = src.len();
+    if (n > MAX_URL_LEN) {
+        return err(UrlError.too_long);
+    }
+    var i: usize = 0;
+    while (i < n) {
+        let b = src[i];
+        if (b <= 32 || b == 127 || b == 35) {
+            return err(UrlError.malformed);
+        }
+        i += 1;
+    }
+    let colon = index_or(src, 0, n, 58);
+    if (colon >= n || colon + 2 >= n || src[colon + 1] != 47 || src[colon + 2] != 47) {
+        return err(UrlError.bad_scheme);
+    }
+    let scheme = try scheme_of(src[0..colon]);
+    let auth_start = colon + 3;
+    var auth_end = n;
+    var k = auth_start;
+    while (k < n) {
+        if (src[k] == 47 || src[k] == 63) {
+            auth_end = k;
+            break;
+        }
+        k += 1;
+    }
+    // userinfo ends at the last '@' of the authority.
+    var host_start = auth_start;
+    var user = String.new();
+    var password = Secret.empty();
+    if let at = rindex_of(src, auth_start, auth_end, 64) {
+        host_start = at + 1;
+        if let c = index_of(src, auth_start, at, 58) {
+            user = try decode_text(src[auth_start..c]);
+            password = try decode_secret(src[c + 1..at]);
+        } else {
+            user = try decode_text(src[auth_start..at]);
+        }
+    }
+    var port: u16 = 0;
+    let host = try parse_hostport(
+        src[host_start..auth_end],
+        scheme.default_port(),
+        &mut port
+    );
+    var database = String.new();
+    var query_start = auth_end;
+    if (auth_end < n && src[auth_end] == 47) {
+        var path_end = n;
+        if let q = index_of(src, auth_end, n, 63) {
+            path_end = q;
+        }
+        if (index_of(src, auth_end + 1, path_end, 47) != null) {
+            return err(UrlError.malformed);
+        }
+        database = try decode_text(src[auth_end + 1..path_end]);
+        query_start = path_end;
+    }
+    var params = ArrayList<Param>.new();
+    if (query_start < n) {
+        // src[query_start] is '?'.
+        var p = query_start + 1;
+        while (p <= n) {
+            var seg_end = n;
+            if let amp = index_of(src, p, n, 38) {
+                seg_end = amp;
+            }
+            if (seg_end > p) {
+                let e = index_or(src, p, seg_end, 61);
+                if (e == seg_end || e == p) {
+                    return err(UrlError.invalid_param);
+                }
+                if (params.len() >= MAX_URL_PARAMS) {
+                    return err(UrlError.too_many_params);
+                }
+                let key = try decode_text(src[p..e]);
+                let value = try decode_text(src[e + 1..seg_end]);
+                params.push(Param { key: move key, value: move value });
+            }
+            p = seg_end + 1;
+        }
+    }
+    return ok(
+        ConnParams {
+            scheme: scheme,
+            user: move user,
+            password: move password,
+            host: move host,
+            port: port,
+            database: move database,
+            params: move params,
+        }
+    );
+}
+
+/// `Trust Server Certificate` -> `trustservercertificate`.
+fn normalize_key(raw: Slice<u8>): String fails UrlError {
+    var bytes = ArrayList<u8>.with_capacity(raw.len());
+    var i: usize = 0;
+    while (i < raw.len()) {
+        if (!is_space(raw[i])) {
+            bytes.push(lower(raw[i]));
+        }
+        i += 1;
+    }
+    return text_of(move bytes);
+}
+
+/// Reads one ADO value starting at `from` (after the `=`): plain up to `;`, `'..'` / `".."` with
+/// a doubled quote as escape, or `{..}` with `}}` as escape. Returns the value bytes and the index
+/// just after the value's terminator (`;` or the end).
+fn read_ado_value(src: Slice<u8>, from: usize, value: &mut ArrayList<u8>): usize fails UrlError {
+    let n = src.len();
+    var i = from;
+    while (i < n && is_space(src[i])) {
+        i += 1;
+    }
+    if (i < n && (src[i] == 39 || src[i] == 34 || src[i] == 123)) {
+        let open = src[i];
+        var close = open;
+        if (open == 123) {
+            close = 125;
+        }
+        i += 1;
+        var closed = false;
+        while (i < n) {
+            if (src[i] == close) {
+                if (i + 1 < n && src[i + 1] == close) {
+                    value.push(close);
+                    i += 2;
+                } else {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+            } else {
+                value.push(src[i]);
+                i += 1;
+            }
+        }
+        if (!closed) {
+            return err(UrlError.malformed);
+        }
+        while (i < n && is_space(src[i])) {
+            i += 1;
+        }
+        if (i < n && src[i] != 59) {
+            return err(UrlError.malformed);
+        }
+        return ok(i + 1);
+    }
+    var end = i;
+    while (end < n && src[end] != 59) {
+        end += 1;
+    }
+    var trimmed = end;
+    while (trimmed > i && is_space(src[trimmed - 1])) {
+        trimmed -= 1;
+    }
+    value.extend_from_slice(src[i..trimmed]);
+    return ok(end + 1);
+}
+
+/// Splits an ADO `Server` value (`tcp:host\instance,1433`, `[::1],1433`, `(local)`) into host,
+/// port and instance.
+fn parse_ado_server(raw: Slice<u8>, port: &mut u16, instance: &mut String): String fails UrlError {
+    var s = raw;
+    if (s.len() >= 4 && eq_icase(s[0..4], "tcp:")) {
+        s = s[4..s.len()];
+    } else if ((s.len() >= 3 && eq_icase(s[0..3], "np:")) || (s.len() >= 4 && eq_icase(
+        s[0..4],
+        "lpc:"
+    ))) {
+        return err(UrlError.invalid_host);
+    }
+    var host_part = s;
+    if let comma = index_of(s, 0, s.len(), 44) {
+        *port = try parse_port(s[comma + 1..s.len()]);
+        host_part = s[0..comma];
+    }
+    if (host_part.len() > 0 && host_part[0] == 91) {
+        let close = index_or(host_part, 1, host_part.len(), 93);
+        if (close == 1 || close + 1 != host_part.len()) {
+            return err(UrlError.invalid_host);
+        }
+        return copy_text(host_part[1..close]);
+    }
+    if let slash = index_of(host_part, 0, host_part.len(), 92) {
+        *instance = try copy_text(host_part[slash + 1..host_part.len()]);
+        host_part = host_part[0..slash];
+    }
+    if (eq_icase(host_part, "(local)") || eq_icase(host_part, ".")) {
+        return copy_text("localhost".bytes());
+    }
+    return copy_text(host_part);
+}
+
+/// Parses an ADO / ODBC-style keyword string for SQL Server: `Key=Value;Key=Value`. Keys are
+/// case-insensitive with spaces ignored. `Server` / `Data Source` / `Address` carry
+/// `[tcp:]host[\instance][,port]`; `Database` / `Initial Catalog`, `User Id` / `UID`,
+/// `Password` / `PWD` and `Port` fill the matching field; every other key becomes a parameter.
+pub fn parse_ado(text: StringView): ConnParams fails UrlError {
+    let src = text.bytes();
+    let n = src.len();
+    if (n > MAX_URL_LEN) {
+        return err(UrlError.too_long);
+    }
+    var host = String.new();
+    var user = String.new();
+    var password = Secret.empty();
+    var database = String.new();
+    var port: u16 = 1433;
+    var port_key: u16 = 0;
+    var instance = String.new();
+    var params = ArrayList<Param>.new();
+    var i: usize = 0;
+    while (i < n) {
+        if (is_space(src[i]) || src[i] == 59) {
+            i += 1;
+            continue;
+        }
+        let e = index_or(src, i, n, 61);
+        if (e >= n) {
+            return err(UrlError.invalid_param);
+        }
+        if (index_of(src, i, e, 59) != null) {
+            return err(UrlError.invalid_param);
+        }
+        let key = try normalize_key(src[i..e]);
+        if (key.len() == 0) {
+            return err(UrlError.invalid_param);
+        }
+        let kv = key.view();
+        let is_password = kv == "password" || kv == "pwd";
+        var value = ArrayList<u8>.new();
+        if (is_password) {
+            // Reserve for everything that can follow, so the value never grows (a growth copy
+            // would leave the plaintext password behind in freed memory).
+            value = ArrayList<u8>.with_capacity(n - e);
+        }
+        match read_ado_value(src, e + 1, &mut value) {
+            ok(next) => {
+                i = next;
+            },
+            err(failure) => {
+                scrub(move value); // a half-read password must not linger
+                return err(failure);
+            },
+        }
+        if (kv == "server" || kv == "datasource" || kv == "address" || kv == "addr" || kv == "networkaddress") {
+            host = try parse_ado_server(value.as_slice(), &mut port, &mut instance);
+        } else if (kv == "database" || kv == "initialcatalog") {
+            database = try text_of(move value);
+        } else if (kv == "userid" || kv == "uid" || kv == "user") {
+            user = try text_of(move value);
+        } else if (is_password) {
+            if (utf8::first_error(value.as_slice()) != null) {
+                scrub(move value);
+                return err(UrlError.invalid_utf8);
+            }
+            password = Secret.from_list(move value);
+        } else if (kv == "port") {
+            port_key = try parse_port(value.as_slice());
+        } else {
+            if (params.len() >= MAX_URL_PARAMS) {
+                return err(UrlError.too_many_params);
+            }
+            let v = try text_of(move value);
+            params.push(Param { key: move key, value: move v });
+        }
+    }
+    if (port_key != 0) {
+        port = port_key;
+    }
+    if (instance.len() > 0) {
+        params.push(Param { key: String.from("instance"), value: move instance });
+    }
+    return ok(
+        ConnParams {
+            scheme: Scheme.sqlserver,
+            user: move user,
+            password: move password,
+            host: move host,
+            port: port,
+            database: move database,
+            params: move params,
+        }
+    );
+}
+
+/// True for a byte allowed in a URL scheme name: letters, digits, `+`, `-`, `.`.
+fn is_scheme_byte(b: u8): bool {
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 43 || b == 45 || b == 46;
+}
+
+/// Parses `text` as a URL when it starts with `scheme://` (only scheme bytes before the first
+/// `://`), otherwise as an ADO keyword string (SQL Server). A `://` later in a keyword value
+/// (`Password=a://b`) does not make it a URL.
+pub fn parse(text: StringView): ConnParams fails UrlError {
+    let src = text.bytes();
+    var i: usize = 0;
+    while (i < src.len() && is_scheme_byte(src[i])) {
+        i += 1;
+    }
+    if (i + 3 <= src.len() && src[i] == 58 && src[i + 1] == 47 && src[i + 2] == 47) {
+        return parse_url(text);
+    }
+    return parse_ado(text);
+}

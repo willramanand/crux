@@ -1,0 +1,168 @@
+/// Fixed-capacity LRU statement cache for the native SQL drivers
+/// (`docs/architecture/sql-native-drivers.md`, A3): SQL text -> the driver's statement handle
+/// (a PostgreSQL statement name, a MySQL statement id, a TDS prepared handle, plus whatever the
+/// driver keeps with it).
+///
+/// Capacity 0 disables caching: `insert` hands the entry straight back as "evicted", so the
+/// driver closes it after use through the same path it uses for any eviction. Every entry the
+/// cache drops (capacity eviction, a replaced key, `remove`, `drain`) is returned to the caller;
+/// the cache never closes anything itself (it knows no connection).
+///
+/// Lookup, touch and insert are O(1); the least-recently-used entry is found by one scan of the
+/// at most `capacity` entries, only when a new key arrives at a full cache (the caller is about
+/// to pay a network round trip to prepare that statement anyway).
+/// Driver-internal: not re-exported by `std::sql`.
+///
+/// Layer: os.
+module std::sql::wire::cache;
+
+import std::collection::ArrayList;
+import std::collection::Map;
+import std::string::String;
+import std::string::StringView;
+
+/// An entry the cache dropped: the SQL text it was keyed by and its value.
+pub struct Evicted<V> {
+    /// SQL text of the dropped entry.
+    pub sql: String;
+    /// Its value (statement handle), for the driver to close.
+    pub value: V;
+}
+
+struct Entry<V> {
+    sql: String;
+    value: V;
+    stamp: u64;
+}
+
+/// LRU cache from SQL text to a driver statement value `V`.
+pub struct StmtCache<V> {
+    entries: ArrayList<Entry<V>>;
+    index: Map<String, usize>;
+    limit: usize;
+    tick: u64;
+}
+
+/// A cache of at most `capacity` statements; `0` disables caching.
+pub fn StmtCache.new(capacity: usize): Self {
+    return StmtCache {
+        entries: ArrayList<Entry<V>>.new(),
+        index: Map<String, usize>.new(),
+        limit: capacity,
+        tick: 0,
+    };
+}
+
+/// The configured capacity (`0` = disabled).
+pub fn StmtCache.capacity(self: &Self): usize {
+    return self.limit;
+}
+
+/// Entries held.
+pub fn StmtCache.len(self: &Self): usize {
+    return self.entries.len();
+}
+
+/// True when no entry is held.
+pub fn StmtCache.is_empty(self: &Self): bool {
+    return self.entries.len() == 0;
+}
+
+/// True when `sql` is cached; does not count as a use.
+pub fn StmtCache.contains(self: &Self, sql: StringView): bool {
+    return self.index.contains_str(sql);
+}
+
+fn StmtCache.position(self: &Self, sql: StringView): usize? {
+    if let at = self.index.get_str(sql) {
+        return *at;
+    }
+    return null;
+}
+
+/// The cached value for `sql`, marking it most recently used.
+pub fn StmtCache.get(self: &mut Self, sql: StringView): &V? from self {
+    if let at = self.position(sql) {
+        self.tick += 1;
+        self.entries[at].stamp = self.tick;
+        return &self.entries[at].value;
+    }
+    return null;
+}
+
+/// Removes the entry at `at` and returns it, keeping the index in step with the entry that
+/// `swap_remove` moves into the hole.
+fn StmtCache.take_at(self: &mut Self, at: usize): Entry<V> {
+    let gone = self.entries.swap_remove(at);
+    discard self.index.remove_str(&gone.sql);
+    if (at < self.entries.len()) {
+        if let moved = self.index.get_mut_str(&self.entries[at].sql) {
+            *moved = at;
+        }
+    }
+    return move gone;
+}
+
+fn StmtCache.evict_lru(self: &mut Self): Evicted<V>? {
+    var oldest: usize = 0;
+    var found = false;
+    var i: usize = 0;
+    while (i < self.entries.len()) {
+        if (!found || self.entries[i].stamp < self.entries[oldest].stamp) {
+            oldest = i;
+            found = true;
+        }
+        i += 1;
+    }
+    if (!found) {
+        return null;
+    }
+    let gone = self.take_at(oldest);
+    return Evicted { sql: move gone.sql, value: move gone.value };
+}
+
+/// Stores `value` for `sql` as most recently used and returns the entry this displaced, if any:
+/// the previous value of the same key, or the least recently used entry when the cache was full,
+/// or `value` itself when the cache is disabled.
+pub fn StmtCache.insert(self: &mut Self, sql: StringView, value: V): Evicted<V>? {
+    if (self.limit == 0) {
+        return Evicted { sql: String.from(sql), value: move value };
+    }
+    var dropped: Evicted<V>? = null;
+    if let at = self.position(sql) {
+        let old = self.take_at(at);
+        dropped = Evicted { sql: move old.sql, value: move old.value };
+    } else if (self.entries.len() >= self.limit) {
+        dropped = self.evict_lru();
+    }
+    self.tick += 1;
+    discard self.index.insert(String.from(sql), self.entries.len());
+    self.entries.push(
+        Entry { sql: String.from(sql), value: move value, stamp: self.tick }
+    );
+    return move dropped;
+}
+
+/// Removes `sql` (the server invalidated the statement, or the driver is closing it) and returns
+/// its value for the driver to close.
+pub fn StmtCache.remove(self: &mut Self, sql: StringView): V? {
+    if let at = self.position(sql) {
+        let gone = self.take_at(at);
+        return move gone.value;
+    }
+    return null;
+}
+
+/// Removes every entry, least recently used first, for the driver to close (connection close,
+/// DDL invalidation, reconnect).
+pub fn StmtCache.drain(self: &mut Self): ArrayList<Evicted<V>> {
+    var out = ArrayList<Evicted<V>>.new();
+    while (self.entries.len() > 0) {
+        if let e = self.evict_lru() {
+            out.push(move e);
+        } else {
+            break;
+        }
+    }
+    return move out;
+}

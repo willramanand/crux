@@ -1,0 +1,325 @@
+// std::sql::wire::url vectors (docs/architecture/sql-native-drivers.md N0.7): valid URLs and ADO
+// strings for the three schemes (percent-decoding, IPv6, default ports, parameters, quoting) and
+// malformed ones (bad scheme, raw `#` / space / control byte, bad escape, decoded NUL, bad UTF-8,
+// bad port / host, parameter without `=`, length and parameter-count bounds). Exit code = index of
+// the first failed check (0 = all pass). Driven by tests/test_compiler.py test_std_sql_wire_url.
+module t::sql_wire_url;
+
+import std::io::stdio;
+import std::sql::wire::url;
+import std::sql::wire::url::ConnParams;
+import std::sql::wire::url::Scheme;
+import std::sql::wire::url::UrlError;
+import std::string::String;
+import std::string::StringView;
+
+struct T {
+    n: i32;
+    first: i32;
+}
+
+fn T.ok(self: &mut Self, good: bool, what: StringView) {
+    self.n += 1;
+    if (!good) {
+        discard stdio::println($"FAIL #{self.n}: {what}");
+        if (self.first == 0) {
+            self.first = self.n;
+        }
+    }
+}
+
+// 1 postgres, 2 mysql, 3 sqlserver.
+fn scheme_id(s: &Scheme): i32 {
+    return match *s {
+        .postgres => 1,
+        .mysql => 2,
+        .sqlserver => 3,
+    };
+}
+
+// UrlError.code(): 0 when `r` parsed, else 1 too_long, 2 bad_scheme, 3 malformed, 4 invalid_escape,
+// 5 invalid_utf8, 6 invalid_host, 7 invalid_port, 8 invalid_param, 9 too_many_params.
+fn code_of(r: Result<ConnParams, UrlError>): u32 {
+    return match move r {
+        ok(_) => 0,
+        err(e) => e.code(),
+    };
+}
+
+fn good(
+    t: &mut T,
+    text: StringView,
+    scheme: i32,
+    user: StringView,
+    pw: StringView,
+    host: StringView,
+    port: u16,
+    db: StringView
+) {
+    let r = url::parse(text);
+    match move r {
+        ok(c) => {
+            let same = scheme_id(&c.scheme) == scheme && c.user == user && c.password.matches(
+                pw.bytes()
+            ) && c.host == host && c.port == port && c.database == db;
+            t.ok(same, text);
+        },
+        err(_) => {
+            t.ok(false, text);
+        },
+    }
+}
+
+// `text` parses and its parameter `key` is `want` (`absent` true: the key must be missing).
+fn param_is(t: &mut T, text: StringView, key: StringView, want: StringView, absent: bool) {
+    let r = url::parse(text);
+    match move r {
+        ok(c) => {
+            if let v = c.param(key) {
+                t.ok(!absent && v == want, text);
+            } else {
+                t.ok(absent, text);
+            }
+        },
+        err(_) => {
+            t.ok(false, text);
+        },
+    }
+}
+
+fn bad(t: &mut T, text: StringView, code: u32) {
+    t.ok(code_of(url::parse(text)) == code, text);
+}
+
+fn urls_valid(t: &mut T) {
+    good(
+        t,
+        "postgres://alice:s3cret@db.example.com:6432/appdb?sslmode=require",
+        1,
+        "alice",
+        "s3cret",
+        "db.example.com",
+        6432,
+        "appdb"
+    );
+    good(t, "postgresql://localhost", 1, "", "", "localhost", 5432, "");
+    good(t, "POSTGRES://h", 1, "", "", "h", 5432, "");
+    good(t, "postgres://u%40x:p%3Aw%2Fd%40@h/d%62", 1, "u@x", "p:w/d@", "h", 5432, "db");
+    good(t, "postgres://u:p@ss@h", 1, "u", "p@ss", "h", 5432, "");
+    good(t, "postgres://:pw@h", 1, "", "pw", "h", 5432, "");
+    good(t, "postgres://u@h/", 1, "u", "", "h", 5432, "");
+    good(t, "postgres://u@h/db?", 1, "u", "", "h", 5432, "db");
+    good(t, "postgres:///db", 1, "", "", "", 5432, "db");
+    good(t, "postgres://[::1]:5433/x", 1, "", "", "::1", 5433, "x");
+    good(t, "postgres://[2001:db8::1]/", 1, "", "", "2001:db8::1", 5432, "");
+    good(t, "postgres://[::ffff:10.0.0.1]/d", 1, "", "", "::ffff:10.0.0.1", 5432, "d");
+    good(t, "postgres://h:65535", 1, "", "", "h", 65535, "");
+    good(t, "postgres://h:1", 1, "", "", "h", 1, "");
+    good(t, "postgres://h/d%C3%A9", 1, "", "", "h", 5432, "d\u{e9}");
+    good(t, "mysql://root@127.0.0.1/test", 2, "root", "", "127.0.0.1", 3306, "test");
+    good(t, "mysql://root:@h", 2, "root", "", "h", 3306, "");
+    good(t, "mysql://root:pw@h:3307/db", 2, "root", "pw", "h", 3307, "db");
+    good(
+        t,
+        "sqlserver://sa:Pa55@srv:1500/master?encrypt=true",
+        3,
+        "sa",
+        "Pa55",
+        "srv",
+        1500,
+        "master"
+    );
+    good(t, "sqlserver://srv", 3, "", "", "srv", 1433, "");
+}
+
+fn urls_params(t: &mut T) {
+    param_is(t, "postgres://h?sslmode=require", "sslmode", "require", false);
+    param_is(t, "postgres://h?a=1&b=2&c=3", "b", "2", false);
+    param_is(t, "postgres://h?a=1&a=2", "a", "2", false);
+    param_is(t, "postgres://h?application_name=x%20y", "application_name", "x y", false);
+    param_is(t, "postgres://h?k=a=b", "k", "a=b", false);
+    param_is(t, "postgres://h?k=", "k", "", false);
+    param_is(t, "postgres://h?a=1&&b=2&", "b", "2", false);
+    param_is(t, "postgres://h?a%26b=c%3Dd", "a&b", "c=d", false);
+    param_is(t, "postgres://h?a=1", "A", "", true);
+    param_is(t, "postgres://h?a=1", "missing", "", true);
+    param_is(t, "postgres://h/db", "a", "", true);
+}
+
+fn ado_valid(t: &mut T) {
+    good(
+        t,
+        "Server=tcp:db.local\\SQLEXPRESS,1450;Database=app;User Id=sa;Password=p;Trust Server Certificate=true",
+        3,
+        "sa",
+        "p",
+        "db.local",
+        1450,
+        "app"
+    );
+    param_is(
+        t,
+        "Server=tcp:db.local\\SQLEXPRESS,1450;Trust Server Certificate=true",
+        "trustservercertificate",
+        "true",
+        false
+    );
+    param_is(t, "Server=tcp:db.local\\SQLEXPRESS,1450", "instance", "SQLEXPRESS", false);
+    good(
+        t,
+        "Data Source=(local);Initial Catalog=x;UID=u;PWD='a;b''c';",
+        3,
+        "u",
+        "a;b'c",
+        "localhost",
+        1433,
+        "x"
+    );
+    good(t, "Server=.;Database=d", 3, "", "", "localhost", 1433, "d");
+    good(t, "Server=[::1],1444", 3, "", "", "::1", 1444, "");
+    good(t, "Server=h;Port=1999", 3, "", "", "h", 1999, "");
+    good(t, "Server=h,1500;Port=1999", 3, "", "", "h", 1999, "");
+    good(t, "SERVER=H;database=D;user id=U;PASSWORD=P", 3, "U", "P", "H", 1433, "D");
+    good(t, "Server=h;Password={a}}b;c};User Id=u", 3, "u", "a}b;c", "h", 1433, "");
+    good(t, "Server=h;Password=\"x;y\";User Id=u", 3, "u", "x;y", "h", 1433, "");
+    // A `://` inside a keyword value is not a URL; only a scheme-shaped prefix makes one.
+    good(t, "Server=h;Password=a://b;User Id=u", 3, "u", "a://b", "h", 1433, "");
+    good(t, "Password=a://b;Server=h", 3, "", "a://b", "h", 1433, "");
+    good(t, "Server=h;Database=http://x/y", 3, "", "", "h", 1433, "http://x/y");
+    good(t, "sqlserver://u:pw@h", 3, "u", "pw", "h", 1433, "");
+    good(t, "Server=h;Database=d;", 3, "", "", "h", 1433, "d");
+    good(t, " Server = h ; Database = d ", 3, "", "", "h", 1433, "d");
+    param_is(
+        t,
+        "Server=h;Encrypt=true;Application Name=my app",
+        "applicationname",
+        "my app",
+        false
+    );
+}
+
+fn urls_malformed(t: &mut T) {
+    // Scheme.
+    bad(t, "http://h", 2);
+    t.ok(code_of(url::parse_url("postgres:/h")) == 2, "parse_url without ://");
+    t.ok(code_of(url::parse_url("Server=h")) == 2, "parse_url of an ADO string");
+    bad(t, "postgres:/h", 8); // no "://": parse() reads it as a keyword string
+    bad(t, "://h", 2);
+    bad(t, "mongodb://h/db", 2);
+    // Raw structure bytes.
+    bad(t, "postgres://h/d#frag", 3);
+    bad(t, "postgres://h /d", 3);
+    bad(t, "postgres://h/d\n", 3);
+    bad(t, "postgres://h/a/b", 3);
+    // Escapes.
+    bad(t, "postgres://u%zz@h", 4);
+    bad(t, "postgres://u%4@h", 4);
+    bad(t, "postgres://u%@h", 4);
+    bad(t, "postgres://h/d%00", 4);
+    bad(t, "postgres://u:p%00w@h", 4);
+    bad(t, "postgres://h?k%00=v", 4);
+    bad(t, "postgres://h/d%FF", 5);
+    bad(t, "postgres://h/d%C3", 5);
+    // Ports.
+    bad(t, "postgres://h:abc/d", 7);
+    bad(t, "postgres://h:0", 7);
+    bad(t, "postgres://h:65536", 7);
+    bad(t, "postgres://h:70000/d", 7);
+    bad(t, "postgres://h:", 7);
+    bad(t, "postgres://h:-1", 7);
+    bad(t, "postgres://[::1]:99999", 7);
+    // Hosts.
+    bad(t, "postgres://::1/d", 6);
+    bad(t, "postgres://a,b/d", 6);
+    bad(t, "postgres://a:1,b:2/d", 6);
+    bad(t, "postgres://[::1/d", 6);
+    bad(t, "postgres://[]/d", 6);
+    bad(t, "postgres://[zz::1]", 6);
+    bad(t, "postgres://[host]", 6);
+    bad(t, "postgres://[::1]x", 6);
+    bad(t, "postgres://h%2Cb", 6);
+    // Parameters.
+    bad(t, "postgres://h?k", 8);
+    bad(t, "postgres://h?=v", 8);
+    bad(t, "postgres://h?a=1&b", 8);
+    // No scheme at all and not a keyword string.
+    bad(t, "just some words", 8);
+    bad(t, "", 0);
+}
+
+fn ado_malformed(t: &mut T) {
+    bad(t, "Server=h;Password='abc", 3);
+    bad(t, "Server=h;Password={abc", 3);
+    bad(t, "Server=h;Database='x'junk", 3);
+    bad(t, "Server=np:h", 6);
+    bad(t, "Server=lpc:h", 6);
+    bad(t, "Server=[::1", 6);
+    bad(t, "Server=[]", 6);
+    bad(t, "Server=[],1433", 6);
+    bad(t, "postgres://u:%FF@h", 5);
+    bad(t, "postgres://u:ab%zz@h", 4);
+    bad(t, "mongodb://h", 2);
+    bad(t, "a b://h", 8);
+    bad(t, "Server=h,notaport", 7);
+    bad(t, "Server=h,0", 7);
+    bad(t, "Server=h;Port=70000", 7);
+    bad(t, "novalue", 8);
+    bad(t, "=v", 8);
+    bad(t, "Server=h;;;novalue", 8);
+}
+
+fn bounds(t: &mut T) {
+    // Total length: MAX_URL_LEN is accepted, one more byte is not (URL and ADO).
+    var ok_url = String.from("postgres://h/");
+    var fill = ok_url.len();
+    while (fill < url::MAX_URL_LEN) {
+        ok_url.push_str("a");
+        fill += 1;
+    }
+    t.ok(code_of(url::parse(ok_url.view())) == 0, "URL of exactly MAX_URL_LEN");
+    ok_url.push_str("a");
+    t.ok(code_of(url::parse(ok_url.view())) == 1, "URL one byte over MAX_URL_LEN");
+    var long_ado = String.from("Database=");
+    var have = long_ado.len();
+    while (have <= url::MAX_URL_LEN) {
+        long_ado.push_str("a");
+        have += 1;
+    }
+    t.ok(code_of(url::parse(long_ado.view())) == 1, "ADO string over MAX_URL_LEN");
+    // Parameter count: MAX_URL_PARAMS is accepted, one more is not.
+    var pairs = String.from("postgres://h?");
+    var n: usize = 0;
+    while (n < url::MAX_URL_PARAMS) {
+        pairs.push_str("k=v&");
+        n += 1;
+    }
+    t.ok(code_of(url::parse(pairs.view())) == 0, "MAX_URL_PARAMS URL parameters");
+    pairs.push_str("k=v");
+    t.ok(
+        code_of(url::parse(pairs.view())) == 9,
+        "one URL parameter over MAX_URL_PARAMS"
+    );
+    var ado = String.from("Server=h;");
+    n = 0;
+    while (n < url::MAX_URL_PARAMS) {
+        ado.push_str("a=1;");
+        n += 1;
+    }
+    t.ok(code_of(url::parse(ado.view())) == 0, "MAX_URL_PARAMS ADO parameters");
+    ado.push_str("a=1");
+    t.ok(
+        code_of(url::parse(ado.view())) == 9,
+        "one ADO parameter over MAX_URL_PARAMS"
+    );
+}
+
+fn main(): i32 {
+    var t = T { n: 0, first: 0 };
+    urls_valid(&mut t);
+    urls_params(&mut t);
+    ado_valid(&mut t);
+    urls_malformed(&mut t);
+    ado_malformed(&mut t);
+    bounds(&mut t);
+    return t.first;
+}

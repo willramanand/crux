@@ -1,0 +1,1 @@
+SELECT * FROM t WHERE a = ? AND b = SELECT? AND c = ?1 AND d = x$?

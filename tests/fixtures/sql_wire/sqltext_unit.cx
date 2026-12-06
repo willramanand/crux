@@ -1,0 +1,314 @@
+// std::sql::wire::sqltext placeholder lexer table (docs/architecture/sql-native-drivers.md N0.7):
+// every quote and comment form per dialect, `??`, native `$n`, mixed markers, unterminated input,
+// NUL, parameter caps. Exit code = index of the first failed check (0 = all pass); each failure
+// also prints its SQL. Driven by tests/test_compiler.py test_std_sql_wire_sqltext.
+module t::sql_wire_sqltext;
+
+import std::io::stdio;
+import std::sql::wire::sqltext;
+import std::sql::wire::sqltext::ParamStyle;
+import std::string::StringView;
+
+struct T {
+    n: i32;
+    first: i32;
+}
+
+fn T.record(self: &mut Self, good: bool, sql: StringView) {
+    self.n += 1;
+    if (!good) {
+        discard stdio::println($"FAIL #{self.n}: {sql}");
+        if (self.first == 0) {
+            self.first = self.n;
+        }
+    }
+}
+
+fn rewrote_bs(
+    sql: StringView,
+    style: ParamStyle,
+    want: StringView,
+    params: usize,
+    backslash: bool
+): bool {
+    return match sqltext::rewrite(sql, style, 65535, backslash) {
+        ok(r) => r.sql.view() == want && r.params == params,
+        err(_) => false,
+    };
+}
+
+fn rewrote(sql: StringView, style: ParamStyle, want: StringView, params: usize): bool {
+    return rewrote_bs(sql, style, want, params, true);
+}
+
+fn refused_bs(sql: StringView, style: ParamStyle, max: usize, code: u32, backslash: bool): bool {
+    return match sqltext::rewrite(sql, style, max, backslash) {
+        ok(_) => false,
+        err(e) => e.code() == code,
+    };
+}
+
+fn refused(sql: StringView, style: ParamStyle, max: usize, code: u32): bool {
+    return refused_bs(sql, style, max, code, true);
+}
+
+fn pg_ok(t: &mut T, sql: StringView, want: StringView, params: usize) {
+    t.record(rewrote(sql, ParamStyle.postgres, want, params), sql);
+}
+
+fn tds_ok(t: &mut T, sql: StringView, want: StringView, params: usize) {
+    t.record(rewrote(sql, ParamStyle.tds, want, params), sql);
+}
+
+fn my_ok(t: &mut T, sql: StringView, want: StringView, params: usize) {
+    t.record(rewrote(sql, ParamStyle.mysql, want, params), sql);
+}
+
+fn pg_err(t: &mut T, sql: StringView, code: u32) {
+    t.record(refused(sql, ParamStyle.postgres, 65535, code), sql);
+}
+
+fn tds_err(t: &mut T, sql: StringView, code: u32) {
+    t.record(refused(sql, ParamStyle.tds, 2100, code), sql);
+}
+
+fn my_err(t: &mut T, sql: StringView, code: u32) {
+    t.record(refused(sql, ParamStyle.mysql, 65535, code), sql);
+}
+
+// SqlTextError.code(): 1 unterminated_quote, 2 unterminated_comment, 3 mixed_placeholders,
+// 4 too_many_params, 5 embedded_nul, 6 unsupported_escape.
+
+fn postgres(t: &mut T) {
+    // Plain placeholders.
+    pg_ok(t, "", "", 0);
+    pg_ok(t, "select 1", "select 1", 0);
+    pg_ok(t, "select ?", "select $1", 1);
+    pg_ok(t, "select ?, ?", "select $1, $2", 2);
+    pg_ok(t, "select ?::int", "select $1::int", 1);
+    pg_ok(t, "?", "$1", 1);
+    pg_ok(t, "??", "?", 0);
+    // A marker touching an identifier byte is set apart (found by the fuzz target: `b = SELECT?`
+    // became the identifier `SELECT$2`); punctuation neighbours stay untouched.
+    pg_ok(t, "a=SELECT?", "a=SELECT $1", 1);
+    pg_ok(t, "?x", "$1 x", 1);
+    pg_ok(t, "a=?1", "a=$1 1", 1);
+    pg_ok(t, "x$?", "x$ $1", 1);
+    pg_ok(t, "a=(?)", "a=($1)", 1);
+    pg_ok(t, "'s'?", "'s'$1", 1);
+    pg_ok(t, "select ?,?,?,?,?,?,?,?,?,?,?", "select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11", 11);
+    // '..' with '' escape; a standard string keeps its backslash literal.
+    pg_ok(t, "select '?'", "select '?'", 0);
+    pg_ok(t, "select 'it''s ?', ?", "select 'it''s ?', $1", 1);
+    pg_ok(t, "select '''?'''", "select '''?'''", 0);
+    pg_ok(t, "select '', ?", "select '', $1", 1);
+    pg_ok(t, "select 'a\\', ?", "select 'a\\', $1", 1);
+    pg_ok(t, "select tablename'\\' ?", "select tablename'\\' $1", 1);
+    // E'..' takes backslash escapes (either case), also with '' escapes.
+    pg_ok(t, "select E'it\\'s ?', ?", "select E'it\\'s ?', $1", 1);
+    pg_ok(t, "select e'a\\\\', ?", "select e'a\\\\', $1", 1);
+    pg_ok(t, "select E'a''?', ?", "select E'a''?', $1", 1);
+    pg_ok(t, "select (E'?'), ?", "select (E'?'), $1", 1);
+    pg_ok(t, "E'\\'?'", "E'\\'?'", 0);
+    // "..": quoted identifiers with "" escape.
+    pg_ok(t, "select \"a?b\", ?", "select \"a?b\", $1", 1);
+    pg_ok(t, "select \"a\"\"?\", ?", "select \"a\"\"?\", $1", 1);
+    // Dollar quotes, tagged, empty tag, nested distinct tags, near-misses.
+    pg_ok(t, "select $$ ? $$, ?", "select $$ ? $$, $1", 1);
+    pg_ok(t, "select $tag$ ? $$ $tag$, ?", "select $tag$ ? $$ $tag$, $1", 1);
+    pg_ok(t, "select $a$ $b$ ? $b$ ? $a$, ?", "select $a$ $b$ ? $b$ ? $a$, $1", 1);
+    pg_ok(t, "select $_x1$ ? $_x1$, ?", "select $_x1$ ? $_x1$, $1", 1);
+    pg_ok(t, "select $$$$, ?", "select $$$$, $1", 1);
+    pg_ok(t, "select a$b$, ?", "select a$b$, $1", 1);
+    pg_ok(t, "select foo$$bar?", "select foo$$bar $1", 1);
+    pg_ok(t, "select 5 $ ?", "select 5 $ $1", 1);
+    // Comments: line, block, nested block.
+    pg_ok(t, "select 1 -- ?", "select 1 -- ?", 0);
+    pg_ok(t, "select 1 -- ?\n, ?", "select 1 -- ?\n, $1", 1);
+    pg_ok(t, "select 1--?\r, ?", "select 1--?\r, $1", 1);
+    pg_ok(t, "select /* ? */ ?", "select /* ? */ $1", 1);
+    pg_ok(t, "select /* ? /* ? */ ? */ ?", "select /* ? /* ? */ ? */ $1", 1);
+    pg_ok(t, "select /**/ ?", "select /**/ $1", 1);
+    pg_ok(t, "select /* ' */ ?", "select /* ' */ $1", 1);
+    pg_ok(t, "select 1 -- '\n, ?", "select 1 -- '\n, $1", 1);
+}
+
+fn postgres_native_and_escape(t: &mut T) {
+    // `??` is a literal `?` (jsonb operators).
+    pg_ok(t, "select a ?? 'k'", "select a ? 'k'", 0);
+    pg_ok(t, "select a ?? 'k' and b = ?", "select a ? 'k' and b = $1", 1);
+    pg_ok(t, "???", "?$1", 1);
+    pg_ok(t, "????", "??", 0);
+    pg_ok(t, "select a ??| ?", "select a ?| $1", 1);
+    // `$n` and no `?` passes untouched; the count is the highest `$n`.
+    pg_ok(t, "select $1, $2", "select $1, $2", 2);
+    pg_ok(t, "select $2", "select $2", 2);
+    pg_ok(t, "select $1 where a ?? $2", "select $1 where a ? $2", 2);
+    pg_ok(t, "select '$9', $1", "select '$9', $1", 1);
+    pg_ok(t, "select 1 -- $7", "select 1 -- $7", 0);
+    pg_ok(t, "select a$1b", "select a$1b", 0);
+    pg_ok(t, "select $12::int", "select $12::int", 12);
+    // Mixing the two is refused (either order).
+    pg_err(t, "select $1, ?", 3);
+    pg_err(t, "select ?, $1", 3);
+}
+
+fn postgres_unterminated(t: &mut T) {
+    pg_err(t, "select 'x", 1);
+    pg_err(t, "select '", 1);
+    pg_err(t, "select 'a\\' ?'", 1);
+    pg_err(t, "select E'x\\'", 1);
+    pg_err(t, "select \"x", 1);
+    pg_err(t, "select \"x\"\"", 1);
+    pg_err(t, "select $$ x", 1);
+    pg_err(t, "select $tag$ x $tag", 1);
+    pg_err(t, "select $a$ x $b$", 1);
+    pg_err(t, "select /* x", 2);
+    pg_err(t, "select /* /* x */", 2);
+    pg_err(t, "/*", 2);
+    pg_err(t, "select 1 /* ?", 2);
+}
+
+fn limits(t: &mut T) {
+    t.record(refused("select ?, ?, ?", ParamStyle.postgres, 2, 4), "3 marks over cap 2");
+    t.record(refused("select ?, ?, ?", ParamStyle.tds, 2, 4), "tds 3 marks over cap 2");
+    t.record(
+        refused("select ?, ?, ?", ParamStyle.mysql, 2, 4),
+        "mysql 3 marks over cap 2"
+    );
+    t.record(refused("select $3", ParamStyle.postgres, 2, 4), "$3 over cap 2");
+    t.record(
+        refused("select $99999999999999999999", ParamStyle.postgres, 65535, 4),
+        "huge $n"
+    );
+    t.record(rewrote("select ?, ?", ParamStyle.postgres, "select $1, $2", 2), "exact cap");
+    t.record(refused("select ?, ?", ParamStyle.postgres, 1, 4), "2 marks over cap 1");
+    pg_err(t, "select 1\0 from t", 5);
+    pg_err(t, "select '\0'", 5);
+    tds_err(t, "select 1\0", 5);
+    my_err(t, "select ?\0", 5);
+}
+
+fn tds(t: &mut T) {
+    tds_ok(t, "select ?", "select @P1", 1);
+    tds_ok(t, "a=x?", "a=x @P1", 1);
+    tds_ok(t, "a=@?", "a=@ @P1", 1);
+    tds_ok(t, "a=#?", "a=# @P1", 1);
+    tds_ok(t, "a=?y", "a=@P1 y", 1);
+    tds_ok(t, "a=(?)", "a=(@P1)", 1);
+    tds_ok(t, "select ?, ?, ?", "select @P1, @P2, @P3", 3);
+    tds_ok(t, "select '?', ?", "select '?', @P1", 1);
+    tds_ok(t, "select 'it''s ?', ?", "select 'it''s ?', @P1", 1);
+    tds_ok(t, "select 'a\\', ?", "select 'a\\', @P1", 1);
+    tds_ok(t, "select N'?', ?", "select N'?', @P1", 1);
+    tds_ok(t, "select \"a?\", ?", "select \"a?\", @P1", 1);
+    tds_ok(t, "select [a?b], ?", "select [a?b], @P1", 1);
+    tds_ok(t, "select [a]]?], ?", "select [a]]?], @P1", 1);
+    tds_ok(t, "select 1 -- ?\n, ?", "select 1 -- ?\n, @P1", 1);
+    tds_ok(t, "select /* ? /* ? */ ? */ ?", "select /* ? /* ? */ ? */ @P1", 1);
+    tds_ok(t, "select a ?? b", "select a ? b", 0);
+    // PostgreSQL-only forms are plain text here.
+    tds_ok(t, "select $$ ?", "select $$ @P1", 1);
+    tds_ok(t, "select $1, ?", "select $1, @P1", 1);
+    tds_ok(t, "select # ?", "select # @P1", 1);
+    tds_ok(t, "select `a`, ?", "select `a`, @P1", 1);
+    tds_err(t, "select 'x", 1);
+    tds_err(t, "select \"x", 1);
+    tds_err(t, "select [x", 1);
+    tds_err(t, "select [x]]", 1);
+    tds_err(t, "select /* x", 2);
+}
+
+fn mysql(t: &mut T) {
+    my_ok(t, "select ?", "select ?", 1);
+    my_ok(t, "select ?, ?", "select ?, ?", 2);
+    my_ok(t, "select '?', ?", "select '?', ?", 1);
+    my_ok(t, "select 'a''b?', ?", "select 'a''b?', ?", 1);
+    my_ok(t, "select 'a\\'?', ?", "select 'a\\'?', ?", 1);
+    my_ok(t, "select \"a\\\"?\", ?", "select \"a\\\"?\", ?", 1);
+    my_ok(t, "select \"a\"\"?\", ?", "select \"a\"\"?\", ?", 1);
+    my_ok(t, "select `a?b`, ?", "select `a?b`, ?", 1);
+    my_ok(t, "select `a``?`, ?", "select `a``?`, ?", 1);
+    my_ok(t, "select 1 # ?\n, ?", "select 1 # ?\n, ?", 1);
+    my_ok(t, "select 1 -- ?\n, ?", "select 1 -- ?\n, ?", 1);
+    my_ok(t, "select 1 --\t?\n, ?", "select 1 --\t?\n, ?", 1);
+    my_ok(t, "select 1 --", "select 1 --", 0);
+    // `--` without a following blank is minus minus, not a comment.
+    my_ok(t, "select 5--?", "select 5--?", 1);
+    my_ok(t, "select /* ? */ ?", "select /* ? */ ?", 1);
+    // MySQL block comments do not nest: the first `*/` ends it, the next `?` counts.
+    my_ok(t, "select /* ? /* ? */ ?", "select /* ? /* ? */ ?", 1);
+    // PostgreSQL-only forms are plain text here.
+    my_ok(t, "select $$ ?", "select $$ ?", 1);
+    my_ok(t, "select [a?]", "select [a?]", 1);
+    my_err(t, "select a ?? b", 6);
+    my_err(t, "select 'x", 1);
+    my_err(t, "select \"x", 1);
+    my_err(t, "select `x", 1);
+    my_err(t, "select 'a\\'", 1);
+    my_err(t, "select /* x", 2);
+}
+
+fn mysql_modes(t: &mut T) {
+    // NO_BACKSLASH_ESCAPES (backslash_escapes = false): a backslash is an ordinary byte.
+    t.record(
+        refused("select 'a\\', ?", ParamStyle.mysql, 65535, 1),
+        "backslash on: quote stays open"
+    );
+    t.record(
+        rewrote_bs("select 'a\\', ?", ParamStyle.mysql, "select 'a\\', ?", 1, false),
+        "backslash off: quote closes"
+    );
+    t.record(
+        rewrote_bs("select \"a\\\", ?", ParamStyle.mysql, "select \"a\\\", ?", 1, false),
+        "backslash off: double quote closes"
+    );
+    t.record(
+        rewrote_bs("select 'a\\'?', ?", ParamStyle.mysql, "select 'a\\'?', ?", 1, true),
+        "backslash on: escaped quote"
+    );
+    t.record(
+        refused_bs("select 'a\\'?', ?", ParamStyle.mysql, 65535, 1, false),
+        "backslash off: later quote opens"
+    );
+    // The knob does not touch the other styles.
+    t.record(
+        rewrote_bs("select 'a\\', ?", ParamStyle.postgres, "select 'a\\', $1", 1, false),
+        "pg ignores the knob"
+    );
+    t.record(
+        rewrote_bs("select 'a\\', ?", ParamStyle.postgres, "select 'a\\', $1", 1, true),
+        "pg standard string"
+    );
+    // Executable comments are code; plain and hint comments are not.
+    my_ok(t, "select /*! ? */ ?", "select /*! ? */ ?", 2);
+    my_ok(t, "select /*!50000 ?, ? */ ?", "select /*!50000 ?, ? */ ?", 3);
+    my_ok(t, "select /*! '?' */ ?", "select /*! '?' */ ?", 1);
+    my_ok(t, "select /*+ ? */ ?", "select /*+ ? */ ?", 1);
+    my_ok(t, "select /*! 1 */ /* ? */ ?", "select /*! 1 */ /* ? */ ?", 1);
+    my_err(t, "select /*! ? ", 2);
+    my_err(t, "select /*! ?? */", 6);
+    pg_ok(t, "select /*! ? */ ?", "select /*! ? */ $1", 1);
+    // `$0` is a native marker: it blocks mixing, and counts as none.
+    pg_ok(t, "select $0", "select $0", 0);
+    pg_err(t, "select $0, ?", 3);
+    pg_err(t, "select ?, $0", 3);
+    // A huge cap is clamped, so a huge `$n` cannot overflow the digit accumulator.
+    t.record(
+        refused("select $99999999999999999999999", ParamStyle.postgres, 0xFFFFFFFFFFFFFFFF, 4),
+        "huge cap, huge $n"
+    );
+    t.record(rewrote("select ?", ParamStyle.postgres, "select $1", 1), "plain");
+}
+
+fn main(): i32 {
+    var t = T { n: 0, first: 0 };
+    mysql_modes(&mut t);
+    postgres(&mut t);
+    postgres_native_and_escape(&mut t);
+    postgres_unterminated(&mut t);
+    limits(&mut t);
+    tds(&mut t);
+    mysql(&mut t);
+    return t.first;
+}

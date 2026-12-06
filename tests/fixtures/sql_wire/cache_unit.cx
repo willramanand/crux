@@ -1,0 +1,272 @@
+// std::sql::wire::cache LRU tests (docs/architecture/sql-native-drivers.md N0.7): capacity 0
+// disables, a full cache evicts the least recently used entry, get() counts as a use, replace /
+// remove / drain hand every dropped entry back, and the swap_remove index fix-up keeps every
+// remaining key pointing at its own value. Exit code = index of the first failed check (0 = all
+// pass). Driven by tests/test_compiler.py test_std_sql_wire_cache.
+module t::sql_wire_cache;
+
+import std::io::stdio;
+import std::sql::wire::cache::Evicted;
+import std::sql::wire::cache::StmtCache;
+import std::string::String;
+import std::string::StringView;
+
+struct T {
+    n: i32;
+    first: i32;
+}
+
+fn T.ok(self: &mut Self, good: bool, what: StringView) {
+    self.n += 1;
+    if (!good) {
+        discard stdio::println($"FAIL #{self.n}: {what}");
+        if (self.first == 0) {
+            self.first = self.n;
+        }
+    }
+}
+
+// The value cached for `sql`, or -1 when absent (counts as a use).
+fn peek(c: &mut StmtCache<i32>, sql: StringView): i32 {
+    if let v = c.get(sql) {
+        return *v;
+    }
+    return -1;
+}
+
+// The value removed for `sql`, or -1 when absent.
+fn taken(c: &mut StmtCache<i32>, sql: StringView): i32 {
+    if let v = c.remove(sql) {
+        return v;
+    }
+    return -1;
+}
+
+// The value of an eviction, or -1 when nothing was displaced.
+fn evicted_value(e: Evicted<i32>?): i32 {
+    if let x = move e {
+        return x.value;
+    }
+    return -1;
+}
+
+// True when `e` is the eviction of `sql` holding `value`.
+fn evicted_is(e: Evicted<i32>?, sql: StringView, value: i32): bool {
+    if let x = move e {
+        return x.sql.view() == sql && x.value == value;
+    }
+    return false;
+}
+
+// Distinct key for `i` (0..17575).
+fn key(i: i32): String {
+    let b: u8[7] = [
+        115,
+        116,
+        109,
+        116,
+        (97 + (i % 26)) as u8,
+        (97 + ((i / 26) % 26)) as u8,
+        (97 + (i / 676)) as u8,
+    ];
+    return String.from_utf8_lossy(b[0..7]);
+}
+
+fn disabled(t: &mut T) {
+    var c = StmtCache<i32>.new(0);
+    t.ok(c.capacity() == 0 && c.is_empty(), "capacity 0");
+    let back = c.insert("select 1", 11);
+    t.ok(evicted_is(move back, "select 1", 11), "disabled hands the entry back");
+    t.ok(c.len() == 0 && !c.contains("select 1"), "disabled holds nothing");
+    t.ok(peek(&mut c, "select 1") == -1, "disabled never hits");
+}
+
+fn basic(t: &mut T) {
+    var c = StmtCache<i32>.new(3);
+    t.ok(c.capacity() == 3 && c.is_empty(), "new");
+    t.ok(c.insert("a", 1) == null, "insert a fits");
+    t.ok(c.insert("b", 2) == null, "insert b fits");
+    t.ok(c.insert("c", 3) == null, "insert c fits");
+    t.ok(c.len() == 3 && !c.is_empty(), "full");
+    t.ok(
+        c.contains("a") && c.contains("b") && c.contains("c") && !c.contains("d"),
+        "contains"
+    );
+    t.ok(
+        peek(&mut c, "a") == 1 && peek(&mut c, "b") == 2 && peek(&mut c, "c") == 3,
+        "lookup"
+    );
+    t.ok(peek(&mut c, "missing") == -1, "miss");
+    t.ok(peek(&mut c, "") == -1, "empty key misses");
+}
+
+fn eviction_order(t: &mut T) {
+    var c = StmtCache<i32>.new(3);
+    discard c.insert("a", 1);
+    discard c.insert("b", 2);
+    discard c.insert("c", 3);
+    // Inserting d drops a, the oldest.
+    let first = c.insert("d", 4);
+    t.ok(evicted_is(move first, "a", 1), "oldest entry evicted");
+    t.ok(c.len() == 3 && !c.contains("a"), "a gone");
+    // The survivors still map to their own values after the swap_remove fix-up.
+    t.ok(
+        peek(&mut c, "b") == 2 && peek(&mut c, "c") == 3 && peek(&mut c, "d") == 4,
+        "survivors intact"
+    );
+    // That lookup order made b the oldest... no: b, c, d touched in order -> b is the oldest.
+    let second = c.insert("e", 5);
+    t.ok(evicted_value(move second) == 2, "touch order decides");
+    t.ok(
+        c.contains("c") && c.contains("d") && c.contains("e"),
+        "after second eviction"
+    );
+    t.ok(
+        peek(&mut c, "c") == 3 && peek(&mut c, "d") == 4 && peek(&mut c, "e") == 5,
+        "values after second eviction"
+    );
+}
+
+fn get_touches(t: &mut T) {
+    var c = StmtCache<i32>.new(2);
+    discard c.insert("a", 1);
+    discard c.insert("b", 2);
+    // A hit on a makes b the least recently used.
+    t.ok(peek(&mut c, "a") == 1, "hit a");
+    let gone = c.insert("c", 3);
+    t.ok(evicted_value(move gone) == 2, "b evicted after a was used");
+    t.ok(c.contains("a") && c.contains("c") && !c.contains("b"), "a and c remain");
+    // contains() is not a use: a was touched before c's insert, so a is older than c.
+    t.ok(c.contains("a"), "contains does not touch");
+    let gone2 = c.insert("d", 4);
+    t.ok(evicted_value(move gone2) == 1, "a evicted: contains left it oldest");
+    // A miss never changes order.
+    discard peek(&mut c, "zzz");
+    let gone3 = c.insert("e", 5);
+    t.ok(evicted_value(move gone3) == 3, "c evicted after a miss");
+}
+
+fn replace_and_remove(t: &mut T) {
+    var c = StmtCache<i32>.new(3);
+    discard c.insert("a", 1);
+    discard c.insert("b", 2);
+    discard c.insert("c", 3);
+    // Same key: the old value comes back, the length does not grow, nothing else is evicted.
+    let old = c.insert("b", 20);
+    t.ok(evicted_is(move old, "b", 2), "replace returns the old value");
+    t.ok(c.len() == 3, "replace keeps len");
+    t.ok(
+        peek(&mut c, "a") == 1 && peek(&mut c, "b") == 20 && peek(&mut c, "c") == 3,
+        "replace values"
+    );
+    // Replace refreshes recency: b is newest, so a is the next out.
+    discard peek(&mut c, "c");
+    discard peek(&mut c, "a");
+    discard c.insert("b", 21);
+    let next = c.insert("d", 4);
+    t.ok(evicted_value(move next) == 3, "replaced entry is most recent");
+    // remove hands the value back exactly once.
+    t.ok(taken(&mut c, "a") == 1, "remove returns the value");
+    t.ok(taken(&mut c, "a") == -1, "second remove is empty");
+    t.ok(taken(&mut c, "nope") == -1, "remove of an unknown key");
+    t.ok(!c.contains("a") && c.len() == 2, "removed");
+    t.ok(
+        peek(&mut c, "b") == 21 && peek(&mut c, "d") == 4,
+        "others intact after remove"
+    );
+    // Removing the first entry swaps the last into its place; lookups must still land.
+    var m = StmtCache<i32>.new(4);
+    discard m.insert("w", 1);
+    discard m.insert("x", 2);
+    discard m.insert("y", 3);
+    discard m.insert("z", 4);
+    t.ok(taken(&mut m, "w") == 1, "remove first");
+    t.ok(
+        peek(&mut m, "x") == 2 && peek(&mut m, "y") == 3 && peek(&mut m, "z") == 4,
+        "swap_remove fix-up"
+    );
+    t.ok(
+        taken(&mut m, "z") == 4 && taken(&mut m, "x") == 2 && taken(&mut m, "y") == 3,
+        "remove everything"
+    );
+    t.ok(m.is_empty(), "emptied by remove");
+    // Slots are reusable after removal.
+    discard m.insert("w", 9);
+    t.ok(peek(&mut m, "w") == 9 && m.len() == 1, "reuse after removal");
+}
+
+fn drain_all(t: &mut T) {
+    var c = StmtCache<i32>.new(4);
+    discard c.insert("a", 1);
+    discard c.insert("b", 2);
+    discard c.insert("c", 3);
+    discard peek(&mut c, "a"); // order, oldest first: b, c, a
+    let all = c.drain();
+    t.ok(all.len() == 3, "drain count");
+    t.ok(
+        all[0].value == 2 && all[1].value == 3 && all[2].value == 1,
+        "drain least recent first"
+    );
+    t.ok(
+        all[0].sql.view() == "b" && all[2].sql.view() == "a",
+        "drain keeps the sql"
+    );
+    t.ok(c.is_empty() && !c.contains("a"), "drained");
+    let again = c.drain();
+    t.ok(again.len() == 0, "drain of an empty cache");
+    discard c.insert("z", 26);
+    t.ok(peek(&mut c, "z") == 26, "usable after drain");
+}
+
+fn capacity_one(t: &mut T) {
+    var c = StmtCache<i32>.new(1);
+    t.ok(c.insert("a", 1) == null, "first fits");
+    let gone = c.insert("b", 2);
+    t.ok(evicted_value(move gone) == 1, "capacity 1 evicts");
+    t.ok(peek(&mut c, "b") == 2 && c.len() == 1, "capacity 1 holds the newest");
+}
+
+fn churn(t: &mut T) {
+    // Many more keys than capacity: len never passes the cap and the newest keys stay reachable.
+    var c = StmtCache<i32>.new(8);
+    var i: i32 = 0;
+    var bounded = true;
+    var evictions: i32 = 0;
+    while (i < 200) {
+        let k = key(i);
+        if (c.insert(k.view(), i) != null) {
+            evictions += 1;
+        }
+        if (c.len() > 8) {
+            bounded = false;
+        }
+        i += 1;
+    }
+    t.ok(bounded && c.len() == 8, "len stays within the cap");
+    t.ok(evictions == 192, "one eviction per insert past the cap");
+    var intact = true;
+    var j: i32 = 192;
+    while (j < 200) {
+        let k = key(j);
+        if (peek(&mut c, k.view()) != j) {
+            intact = false;
+        }
+        j += 1;
+    }
+    t.ok(intact, "newest keys map to their own values");
+    let stale = key(0);
+    t.ok(!c.contains(stale.view()), "oldest key is gone");
+}
+
+fn main(): i32 {
+    var t = T { n: 0, first: 0 };
+    disabled(&mut t);
+    basic(&mut t);
+    eviction_order(&mut t);
+    get_touches(&mut t);
+    replace_and_remove(&mut t);
+    drain_all(&mut t);
+    capacity_one(&mut t);
+    churn(&mut t);
+    return t.first;
+}

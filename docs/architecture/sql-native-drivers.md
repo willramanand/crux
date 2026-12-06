@@ -91,7 +91,9 @@ Open call (default separate type): async methods on `Connection` -> rejected, SQ
 ### PostgreSQL (protocol 3.0; 3.2 negotiated on PG 18+)
 
 - Startup: SSLRequest, or direct TLS (PG 17+, `sslnegotiation=direct`, ALPN `postgresql`). StartupMessage:
-  user, database, application_name, client_encoding=UTF8, DateStyle=ISO, TimeZone=UTC, extra_float_digits=3.
+  user, database, application_name, client_encoding=UTF8, DateStyle=ISO, TimeZone=UTC, extra_float_digits=3,
+  standard_conforming_strings=on (the `?` lexer assumes plain '..' keeps backslashes literal; the driver watches
+  ParameterStatus and marks the connection broken if the value ever flips to off).
   Check server_encoding UTF8 + integer_datetimes. NegotiateProtocolVersion; BackendKeyData (3.2 key <= 256 B).
 - sslmode disable | prefer | require | verify-ca | verify-full; client cert via `tls::Identity`.
   Open call (default): loopback / unix -> prefer, else verify-full (libpq's prefer default is MITM-able).
@@ -136,6 +138,10 @@ Open call (default separate type): async methods on `Connection` -> rejected, SQ
   server key; `allow_public_key_retrieval` off by default = MITM guard), mysql_native_password (SHA-1),
   sha256_password, mysql_clear_password (TLS only). AuthSwitch <= 3. MariaDB ed25519 / parsec later;
   Kerberos / LDAP-SASL / Windows plugins -> ODBC.
+- SQL text: `sqltext::rewrite` takes a `backslash_escapes` flag, fed from the server status bit
+  SERVER_STATUS_NO_BACKSLASH_ESCAPES (handshake / OK / EOF packets; re-read after every packet, so a
+  `SET sql_mode` mid-session changes the next statement's lexing). `/*! .. */` executable comments are code
+  (a `?` inside is a placeholder); `??` is refused (no `?` operator).
 - Commands: COM_QUERY (text rows, parameterless), COM_STMT_PREPARE / EXECUTE / CLOSE / RESET (binary rows),
   PING, QUIT, INIT_DB. Pool return: ROLLBACK if in tx (no COM_RESET_CONNECTION: it drops the stmt cache).
 - Binary codecs: TINY..LONGLONG + UNSIGNED (u64 > i64 max -> narrowing_overflow, Decimal ok), INT24, YEAR,
@@ -245,7 +251,7 @@ Gate shorthand: `G` = `python tests/test_compiler.py build/cruxc.exe <tmp> -k <k
 - [x] N0.4 [O] `tls::TlsSession` sans-IO; TlsStream on top; `peer_cert_der`, `tls_server_end_point()`; `bind.toml` X509 signature-algorithm / hash accessors for the cert signature hash. Check: existing tls tests green + session echo + binding vectors (ECDSA-SHA256 / RSA-SHA384 certs). Done: `ServerContext.new_session` / `ClientContext.new_session(name)` -> feed / take_output / handshake / read / write / shutdown; in + out ciphertext capped 1 MiB each (`MAX_SESSION_*_BYTES`), plaintext refused before handshake; `TlsStream.from_session(stream, session)` (TDS 7.x: PRELOGIN handshake, then stream). Binding: client session or `tls::tls_server_end_point(der)`; Ed25519 / RSA-PSS -> `protocol` error (no single hash). Vectors: `scripts/gen_tls_binding_vectors.py` -> `tests/vectors/tls_server_end_point.json`.
 - [x] N0.5 [O] `net::wait` (ready + deadline + interrupt) + `TcpStream.connect_host_timeout`. Check: cross-thread interrupt wakes < 50 ms; deadline -> timeout; unreachable addr falls through to the next.
 - [x] N0.6 [O] sql seam: `WireDriver`, `wire` arms, ColReader kinds + `from_col` overrides, error kinds / cause, `Connection.connect(url)` skeleton, Transport fn table. Check: `G -k test_std_sql` green + fake in-memory WireDriver through Connection / Statement / Rows / Pool.
-- [ ] N0.7 [S] `wire::{buf,sqltext,cache,url,secret}`. Check: lexer table vectors (all quote / comment forms, `??`, `$n`), LRU unit, URL vectors; `tests/fuzz/sql_sqltext` builds + 60 s clean.
+- [x] N0.7 [S] `wire::{buf,sqltext,cache,url,secret}`. Check: lexer table vectors (all quote / comment forms, `??`, `$n`), LRU unit, URL vectors; `tests/fuzz/sql_sqltext` builds + 60 s clean.
 - [ ] N0.8 [S] infra: compose TLS certs (made by `sql_servers.py`), PG hba users (scram / md5 / trust / password), MySQL users (caching_sha2 / native / TLS-required), native backends in `sql_backends.py` + conformance `connect()` via URL, `sql_wire_tap.py`. Check: `sql_servers.py status` shows TLS; native backends print SKIP cleanly.
 
 **P1 PG connect** (review at end)
