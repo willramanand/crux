@@ -28287,6 +28287,206 @@ fn main(): i32 {
         self.reject(head + "var it = m.iter_mut(); let a = it.next(); let n = m.len();"
                     " if let x = move a { *x.value += 1; } }", "E0202")
 
+    def test_std_collection_map_iter_mut(self):
+        program = textwrap.dedent("""\
+        module main;
+        import std::collection::KeyValueMut;
+        import std::collection::Map;
+        import std::collection::MapIterMut;
+        import std::collection::OrderedMap;
+        import std::collection::OrderedMapIterMut;
+        import std::collection::OrderedMapKeys;
+        import std::collection::OrderedMapValues;
+        import std::collection::OrderedMapValuesMut;
+        import std::collection::ValuesMut;
+        import std::memory::AllocRef;
+        import std::memory::Heap;
+        import std::memory::testing::Counting;
+        import std::string::String;
+        import std::sync::AtomicShared;
+
+        fn main(): i32 {
+            // 1. Empty OrderedMap
+            {
+                var empty = OrderedMap<i32, i32>.new();
+                var kc: i32 = 0;
+                for (k in empty.keys()) { discard k; kc += 1; }
+                var vc: i32 = 0;
+                for (v in empty.values()) { discard v; vc += 1; }
+                var imc: i32 = 0;
+                for (kv in empty.iter_mut()) { discard move kv; imc += 1; }
+                var vmc: i32 = 0;
+                for (v in empty.values_mut()) { discard move v; vmc += 1; }
+                if (kc != 0 || vc != 0 || imc != 0 || vmc != 0) { return 1; }
+            }
+
+            // 2. Single-element OrderedMap
+            {
+                var one = OrderedMap<i32, i32>.new();
+                discard one.insert(7, 70);
+                var sum_k: i32 = 0;
+                for (k in one.keys()) { sum_k += *k; }
+                var sum_v: i32 = 0;
+                for (v in one.values()) { sum_v += *v; }
+                if (sum_k != 7 || sum_v != 70) { return 2; }
+                for ((k, v) in one.iter_mut()) {
+                    if (*k != 7) { return 3; }
+                    *v += 1;
+                }
+                for (v in one.values_mut()) {
+                    *v += 4;
+                }
+                if (one.get_or(&7, -1) != 75) { return 4; }
+            }
+
+            // 3. Multi-leaf OrderedMap (80 entries inserted out of order)
+            {
+                var m = OrderedMap<i32, i32>.new();
+                var i: i32 = 80;
+                while (i >= 1) {
+                    let key = ((i * 37) % 80) + 1;
+                    discard m.insert(key, key * 10);
+                    i -= 1;
+                }
+                if (m.len() != 80) { return 5; }
+
+                var ks: OrderedMapKeys<i32, i32> = m.keys();
+                var expected_k: i32 = 1;
+                for (k in move ks) {
+                    if (*k != expected_k) { return 6; }
+                    expected_k += 1;
+                }
+                if (expected_k != 81) { return 7; }
+
+                var vs: OrderedMapValues<i32, i32> = m.values();
+                var expected_v: i32 = 10;
+                for (v in move vs) {
+                    if (*v != expected_v) { return 8; }
+                    expected_v += 10;
+                }
+                if (expected_v != 810) { return 9; }
+
+                var itm: OrderedMapIterMut<i32, i32> = m.iter_mut();
+                var prev_k: i32 = 0;
+                for ((k, v) in move itm) {
+                    if (*k != prev_k + 1) { return 10; }
+                    prev_k = *k;
+                    *v += *k;
+                }
+                if (prev_k != 80) { return 11; }
+
+                var vsm: OrderedMapValuesMut<i32, i32> = m.values_mut();
+                var idx: i32 = 1;
+                for (v in move vsm) {
+                    if (*v != idx * 11) { return 12; }
+                    *v += 1;
+                    idx += 1;
+                }
+                if (idx != 81) { return 13; }
+
+                // Simultaneous disjoint items from OrderedMapIterMut.
+                {
+                    var sit = m.iter_mut();
+                    let a = sit.next();
+                    let b = sit.next();
+                    if let x = move a {
+                        if let y = move b {
+                            if (*x.0 != 1 || *y.0 != 2) { return 14; }
+                            *x.1 += 1000;
+                            *y.1 += 2000;
+                        } else { return 14; }
+                    } else { return 14; }
+                }
+                if (m.get_or(&1, -1) != 1012 || m.get_or(&2, -1) != 2023 || m.get_or(&80, -1) != 881) {
+                    return 15;
+                }
+            }
+
+            // 4. Non-Copy String values in multi-leaf OrderedMap + leak check
+            let alloc = AtomicShared.new(Counting.new(Heap {}));
+            {
+                var sm = OrderedMap<i32, String>.using(AllocRef.shared(alloc.clone()));
+                var i: i32 = 64;
+                while (i >= 1) {
+                    var s = String.using(AllocRef.shared(alloc.clone()));
+                    s.push_str("v");
+                    if (i == 1) {
+                        s.push_str("1");
+                    } else if (i == 64) {
+                        s.push_str("64");
+                    } else {
+                        s.push_str("x");
+                    }
+                    discard sm.insert(i, move s);
+                    i -= 1;
+                }
+                var expected: i32 = 1;
+                for ((k, v) in sm.iter_mut()) {
+                    if (*k != expected) { return 16; }
+                    v.push_str(":m");
+                    expected += 1;
+                }
+                for (v in sm.values_mut()) {
+                    v.push_str("!");
+                }
+                if (sm.len() != 64) { return 17; }
+                if let v1 = sm.get(&1) {
+                    if (*v1 != "v1:m!") { return 18; }
+                } else { return 18; }
+                if let v64 = sm.get(&64) {
+                    if (*v64 != "v64:m!") { return 19; }
+                } else { return 19; }
+            }
+            if (alloc.get().live_blocks() != 0) { return 20; }
+
+            // 5. Map facade imports (KeyValueMut, MapIterMut, ValuesMut) and in-place mutation
+            {
+                var hm = Map<i32, i32>.new();
+                discard hm.insert(3, 30);
+                discard hm.insert(5, 50);
+                var hit: MapIterMut<i32, i32> = hm.iter_mut();
+                for (kv in move hit) {
+                    let entry: KeyValueMut<i32, i32> = move kv;
+                    *entry.value += *entry.key;
+                }
+                var hvs: ValuesMut<i32, i32> = hm.values_mut();
+                for (v in move hvs) {
+                    *v += 2;
+                }
+                if (hm.get_or(&3, -1) != 35 || hm.get_or(&5, -1) != 57) { return 21; }
+
+                var shm = Map<i32, String>.new();
+                discard shm.insert(1, String.from("a"));
+                discard shm.insert(2, String.from("b"));
+                for (kv in shm.iter_mut()) {
+                    kv.value.push_str("_x");
+                }
+                for (v in shm.values_mut()) {
+                    v.push_str("!");
+                }
+                if let s1 = shm.get(&1) {
+                    if (*s1 != "a_x!") { return 22; }
+                } else { return 22; }
+                if let s2 = shm.get(&2) {
+                    if (*s2 != "b_x!") { return 23; }
+                } else { return 23; }
+            }
+
+            return 42;
+        }
+        """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=42, mode=mode, build_timeout=90)
+
+        head = "module m; import std::collection::OrderedMap; fn main() { var m = OrderedMap<i32, i32>.new(); discard m.insert(1, 10); "
+        # Mutating OrderedMap while iter_mut() / values_mut() is live is rejected (E0202).
+        self.reject(head + "var it = m.iter_mut(); discard m.insert(2, 20); for (kv in move it) { *kv.1 += 1; } }", "E0202")
+        self.reject(head + "var it = m.values_mut(); discard m.remove(&1); for (v in move it) { *v += 1; } }", "E0202")
+        self.reject(head + "var it = m.iter_mut(); m.clear(); for (kv in move it) { *kv.1 += 1; } }", "E0202")
+        # Keys yielded by iter_mut() are read-only (&K).
+        self.reject(head + "for ((k, v) in m.iter_mut()) { *k = 99; *v += 1; } }", "E0104")
+
     def test_std_map_drain_extend(self):
         # R5.10b slice 3: Map / Set drain (owned items, map empty once the drain drops, even
         # early; blocks kept) and extend (later value wins; Set keeps the stored value);

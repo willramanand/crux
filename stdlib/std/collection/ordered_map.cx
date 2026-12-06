@@ -13,6 +13,7 @@ import std::memory::AllocError;
 import std::memory::AllocRef;
 import std::memory::Layout;
 import std::ops;
+import std::slice;
 
 const MIN_KEYS: usize = 5;
 const CAPACITY: usize = 11;
@@ -1383,6 +1384,20 @@ fn borrow_pair<K: ops::Eq + ops::Order, V>(
     }
 }
 
+struct IterToken {}
+
+type IterTokenPtr = IterToken*;
+
+fn borrow_pair_mut<K: ops::Eq + ops::Order, V>(
+    _token: &mut IterToken,
+    lp: LeafNode<K, V>*,
+    idx: usize
+): (&K, &mut V) from _token {
+    unsafe {
+        return (&*key_ptr(lp, idx), &mut *val_ptr(lp, idx));
+    }
+}
+
 /// Forward iterator yielding `(&K, &V)` pairs in ascending key order.
 pub ref struct OrderedMapIter<K: ops::Eq + ops::Order, V> impl iter::Iterator {
     map: &OrderedMap<K, V>;
@@ -1428,6 +1443,119 @@ pub fn OrderedMapIter.next(self: &mut Self): (&K, &V)? from self.map {
     self.idx = cur.idx;
     self.height = cur.height;
     return borrow_pair<K, V>(self.map, lp, slot);
+}
+
+/// Forward iterator yielding `&K` keys in ascending order (`OrderedMap.keys`).
+pub ref struct OrderedMapKeys<K: ops::Eq + ops::Order, V> impl iter::Iterator {
+    inner: OrderedMapIter<K, V>;
+}
+
+type OrderedMapKeys.Item = &K;
+
+/// Returns an iterator yielding `&K` keys in ascending key order.
+pub fn OrderedMap.keys(self: &Self): OrderedMapKeys<K, V> from self {
+    return OrderedMapKeys<K, V> { inner: self.iter() };
+}
+
+/// Advances the iterator and returns the next `&K`, or `null` at the end.
+pub fn OrderedMapKeys.next(self: &mut Self): &K? from self.inner.map {
+    if let kv = self.inner.next() {
+        return kv.0;
+    }
+    return null;
+}
+
+/// Forward iterator yielding `&V` values in ascending key order (`OrderedMap.values`).
+pub ref struct OrderedMapValues<K: ops::Eq + ops::Order, V> impl iter::Iterator {
+    inner: OrderedMapIter<K, V>;
+}
+
+type OrderedMapValues.Item = &V;
+
+/// Returns an iterator yielding `&V` values in ascending key order.
+pub fn OrderedMap.values(self: &Self): OrderedMapValues<K, V> from self {
+    return OrderedMapValues<K, V> { inner: self.iter() };
+}
+
+/// Advances the iterator and returns the next `&V`, or `null` at the end.
+pub fn OrderedMapValues.next(self: &mut Self): &V? from self.inner.map {
+    if let kv = self.inner.next() {
+        return kv.1;
+    }
+    return null;
+}
+
+/// Forward iterator yielding `(&K, &mut V)` pairs in ascending key order (`OrderedMap.iter_mut`).
+///
+/// Splits a ZST token slice (`rest`) on each yielded slot (D774) so items from different calls
+/// are disjoint parts of the map's exclusive loan and may live simultaneously.
+pub ref struct OrderedMapIterMut<K: ops::Eq + ops::Order, V> impl iter::Iterator {
+    rest: SliceMut<IterToken>;
+    node: u8*;
+    idx: usize;
+    height: u16;
+}
+
+type OrderedMapIterMut.Item = (&K, &mut V);
+
+/// Returns an iterator yielding `(&K, &mut V)` pairs in ascending key order; keys stay
+/// read-only and values are writable.
+pub fn OrderedMap.iter_mut(self: &mut Self): OrderedMapIterMut<K, V> from self {
+    let count = self.count;
+    let start = if (self.root == null_ptr()) {
+        null_ptr()
+    } else {
+        leftmost_leaf<K, V>(self.root, self.height)
+    };
+    unsafe {
+        return OrderedMapIterMut<K, V> {
+            rest: SliceMut.from_raw_parts_mut(
+                self,
+                memory::transmute<IterTokenPtr>(start),
+                count
+            ),
+            node: start,
+            idx: 0,
+            height: 0,
+        };
+    }
+}
+
+/// Advances the iterator and returns the next `(&K, &mut V)`, or `null` at the end.
+pub fn OrderedMapIterMut.next(self: &mut Self): (&K, &mut V)? from self.rest {
+    if (self.node == null_ptr()) {
+        return null;
+    }
+    let lp = leaf_of<K, V>(self.node, self.height);
+    let slot = self.idx;
+    var cur = Cursor { node: self.node, idx: self.idx, height: self.height, };
+    advance_cursor<K, V>(&mut cur);
+    self.node = cur.node;
+    self.idx = cur.idx;
+    self.height = cur.height;
+    let s = slice::split_first_mut<IterToken>(move self.rest);
+    self.rest = move s.rest;
+    return borrow_pair_mut<K, V>(move s.first, lp, slot);
+}
+
+/// Forward iterator yielding writable `&mut V` values in ascending key order (`OrderedMap.values_mut`).
+pub ref struct OrderedMapValuesMut<K: ops::Eq + ops::Order, V> impl iter::Iterator {
+    inner: OrderedMapIterMut<K, V>;
+}
+
+type OrderedMapValuesMut.Item = &mut V;
+
+/// Returns an iterator yielding writable `&mut V` values in ascending key order.
+pub fn OrderedMap.values_mut(self: &mut Self): OrderedMapValuesMut<K, V> from self {
+    return OrderedMapValuesMut<K, V> { inner: self.iter_mut() };
+}
+
+/// Advances the iterator and returns the next writable `&mut V`, or `null` at the end.
+pub fn OrderedMapValuesMut.next(self: &mut Self): &mut V? from self.inner.rest {
+    if let kv = self.inner.next() {
+        return move kv.1;
+    }
+    return null;
 }
 
 /// Reverse iterator yielding `(&K, &V)` pairs in descending key order.

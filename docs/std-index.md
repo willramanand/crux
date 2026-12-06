@@ -13,7 +13,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::arch` (1 items, `stdlib/std/arch.cx`)
 - `std::atomic` (7 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
-- `std::collection` (63 items, `stdlib/std/collection.cx`)
+- `std::collection` (70 items, `stdlib/std/collection.cx`)
 - `std::collection::array_list` (63 items, `stdlib/std/collection/array_list.cx`)
 - `std::collection::binary_heap` (29 items, `stdlib/std/collection/binary_heap.cx`)
 - `std::collection::bit_set` (39 items, `stdlib/std/collection/bit_set.cx`)
@@ -23,7 +23,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::collection::hash_map` (69 items, `stdlib/std/collection/hash_map.cx`)
 - `std::collection::hash_set` (50 items, `stdlib/std/collection/hash_set.cx`)
 - `std::collection::inline_list` (30 items, `stdlib/std/collection/inline_list.cx`)
-- `std::collection::ordered_map` (48 items, `stdlib/std/collection/ordered_map.cx`)
+- `std::collection::ordered_map` (60 items, `stdlib/std/collection/ordered_map.cx`)
 - `std::collection::ordered_set` (47 items, `stdlib/std/collection/ordered_set.cx`)
 - `std::collection::small_list` (38 items, `stdlib/std/collection/small_list.cx`)
 - `std::collection::store` (43 items, `stdlib/std/collection/store.cx`)
@@ -252,9 +252,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `FrozenValues` | re-export | `pub import std::collection::frozen::FrozenValues` |  |
 | `Map` | re-export | `pub import std::collection::hash_map::Map` |  |
 | `KeyValue` | re-export | `pub import std::collection::hash_map::KeyValue` |  |
+| `KeyValueMut` | re-export | `pub import std::collection::hash_map::KeyValueMut` |  |
 | `MapIter` | re-export | `pub import std::collection::hash_map::MapIter` |  |
+| `MapIterMut` | re-export | `pub import std::collection::hash_map::MapIterMut` |  |
 | `Keys` | re-export | `pub import std::collection::hash_map::Keys` |  |
 | `Values` | re-export | `pub import std::collection::hash_map::Values` |  |
+| `ValuesMut` | re-export | `pub import std::collection::hash_map::ValuesMut` |  |
 | `MapDrain` | re-export | `pub import std::collection::hash_map::MapDrain` |  |
 | `Set` | re-export | `pub import std::collection::hash_set::Set` |  |
 | `SetIter` | re-export | `pub import std::collection::hash_set::SetIter` |  |
@@ -268,8 +271,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `OrderedMapDrain` | re-export | `pub import std::collection::ordered_map::OrderedMapDrain` |  |
 | `OrderedMapEntry` | re-export | `pub import std::collection::ordered_map::OrderedMapEntry` |  |
 | `OrderedMapIter` | re-export | `pub import std::collection::ordered_map::OrderedMapIter` |  |
+| `OrderedMapIterMut` | re-export | `pub import std::collection::ordered_map::OrderedMapIterMut` |  |
+| `OrderedMapKeys` | re-export | `pub import std::collection::ordered_map::OrderedMapKeys` |  |
 | `OrderedMapRange` | re-export | `pub import std::collection::ordered_map::OrderedMapRange` |  |
 | `OrderedMapRevIter` | re-export | `pub import std::collection::ordered_map::OrderedMapRevIter` |  |
+| `OrderedMapValues` | re-export | `pub import std::collection::ordered_map::OrderedMapValues` |  |
+| `OrderedMapValuesMut` | re-export | `pub import std::collection::ordered_map::OrderedMapValuesMut` |  |
 | `OrderedSet` | re-export | `pub import std::collection::ordered_set::OrderedSet` |  |
 | `OrderedSetDifference` | re-export | `pub import std::collection::ordered_set::OrderedSetDifference` |  |
 | `OrderedSetDrain` | re-export | `pub import std::collection::ordered_set::OrderedSetDrain` |  |
@@ -802,6 +809,18 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `OrderedMap.iter` | fn | `pub fn OrderedMap.iter(self: &Self): OrderedMapIter<K, V> from self` | Returns an iterator yielding `(&K, &V)` pairs in ascending key order. |
 | `OrderedMapIter.peek` | fn | `pub fn OrderedMapIter.peek(self: &Self): (&K, &V)? from self.map` | Returns the next `(&K, &V)` without advancing the iterator, or `null` at the end. |
 | `OrderedMapIter.next` | fn | `pub fn OrderedMapIter.next(self: &mut Self): (&K, &V)? from self.map` | Advances the iterator and returns the next `(&K, &V)`, or `null` at the end. |
+| `OrderedMapKeys` | ref struct | `pub ref struct OrderedMapKeys<K: ops::Eq + ops::Order, V> impl iter::Iterator` | Forward iterator yielding `&K` keys in ascending order (`OrderedMap.keys`). |
+| `OrderedMap.keys` | fn | `pub fn OrderedMap.keys(self: &Self): OrderedMapKeys<K, V> from self` | Returns an iterator yielding `&K` keys in ascending key order. |
+| `OrderedMapKeys.next` | fn | `pub fn OrderedMapKeys.next(self: &mut Self): &K? from self.inner.map` | Advances the iterator and returns the next `&K`, or `null` at the end. |
+| `OrderedMapValues` | ref struct | `pub ref struct OrderedMapValues<K: ops::Eq + ops::Order, V> impl iter::Iterator` | Forward iterator yielding `&V` values in ascending key order (`OrderedMap.values`). |
+| `OrderedMap.values` | fn | `pub fn OrderedMap.values(self: &Self): OrderedMapValues<K, V> from self` | Returns an iterator yielding `&V` values in ascending key order. |
+| `OrderedMapValues.next` | fn | `pub fn OrderedMapValues.next(self: &mut Self): &V? from self.inner.map` | Advances the iterator and returns the next `&V`, or `null` at the end. |
+| `OrderedMapIterMut` | ref struct | `pub ref struct OrderedMapIterMut<K: ops::Eq + ops::Order, V> impl iter::Iterator` | Forward iterator yielding `(&K, &mut V)` pairs in ascending key order (`OrderedMap.iter_mut`). |
+| `OrderedMap.iter_mut` | fn | `pub fn OrderedMap.iter_mut(self: &mut Self): OrderedMapIterMut<K, V> from self` | Returns an iterator yielding `(&K, &mut V)` pairs in ascending key order; keys stay read-only and values are writable. |
+| `OrderedMapIterMut.next` | fn | `pub fn OrderedMapIterMut.next(self: &mut Self): (&K, &mut V)? from self.rest` | Advances the iterator and returns the next `(&K, &mut V)`, or `null` at the end. |
+| `OrderedMapValuesMut` | ref struct | `pub ref struct OrderedMapValuesMut<K: ops::Eq + ops::Order, V> impl iter::Iterator` | Forward iterator yielding writable `&mut V` values in ascending key order (`OrderedMap.values_mut`). |
+| `OrderedMap.values_mut` | fn | `pub fn OrderedMap.values_mut(self: &mut Self): OrderedMapValuesMut<K, V> from self` | Returns an iterator yielding writable `&mut V` values in ascending key order. |
+| `OrderedMapValuesMut.next` | fn | `pub fn OrderedMapValuesMut.next(self: &mut Self): &mut V? from self.inner.rest` | Advances the iterator and returns the next writable `&mut V`, or `null` at the end. |
 | `OrderedMapRevIter` | ref struct | `pub ref struct OrderedMapRevIter<K: ops::Eq + ops::Order, V> impl iter::Iterator` | Reverse iterator yielding `(&K, &V)` pairs in descending key order. |
 | `OrderedMap.iter_rev` | fn | `pub fn OrderedMap.iter_rev(self: &Self): OrderedMapRevIter<K, V> from self` | Returns a reverse iterator yielding `(&K, &V)` pairs in descending key order. |
 | `OrderedMapRevIter.next` | fn | `pub fn OrderedMapRevIter.next(self: &mut Self): (&K, &V)? from self.map` | Steps backward and returns the next `(&K, &V)` in descending key order, or `null`. |
