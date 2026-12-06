@@ -13,6 +13,7 @@ module std::net::wait;
 
 @target::family("posix")
 import std::sys::posix as sys;
+import std::atomic::Atomic;
 import std::io;
 import std::memory;
 import std::ops::Eq;
@@ -338,6 +339,9 @@ struct WakeCore impl unsafe Share, unsafe Transfer {
     recv: usize;
     // Windows: the UDP socket connected to `recv`; Linux: the same eventfd.
     send: usize;
+    // An interrupt is signalled and not yet consumed: only its false -> true edge signals the
+    // OS object, so at most one wake is in flight however often `interrupt` runs.
+    pending: Atomic<bool>;
 }
 
 drop fn WakeCore(self: &mut WakeCore) {
@@ -356,21 +360,31 @@ drop fn WakeCore(self: &mut WakeCore) {
     }
 }
 
-// Signals the wake object (errors ignored: a full buffer / counter is still readable).
+// Signals the wake object unless an interrupt is already pending (merged into that one).
 fn wake_signal(core: &WakeCore) {
+    if (core.pending.swap(true)) {
+        return;
+    }
     @target::os("windows") {
         var one: u8 = 1;
+        var sent: c_int = 0;
         // SAFETY: `one` is one live byte; `core.send` stays open while `core` lives.
         unsafe {
-            discard wsa_send(core.send, &raw one, 1, 0);
+            sent = wsa_send(core.send, &raw one, 1, 0);
+        }
+        if (sent != 1) {
+            // Nothing in flight: let the next interrupt try again instead of sticking pending.
+            core.pending.store(false);
         }
     }
     @target::family("posix") {
+        // A full counter still reads as signalled, so a failed write cannot lose the wake.
         sys::eventfd_signal(core.send);
     }
 }
 
-// Consumes every pending wake.
+// Consumes the pending wake. Drain first, clear second: an interrupt landing in between sees
+// `pending` still set and merges into the one being consumed (never a flag set with no wake).
 fn wake_drain(core: &WakeCore) {
     @target::os("windows") {
         drain_socket(core.recv);
@@ -378,6 +392,7 @@ fn wake_drain(core: &WakeCore) {
     @target::family("posix") {
         sys::counter_drain(core.recv);
     }
+    core.pending.store(false);
 }
 
 /// Wakes a `Waiter`'s current or next `wait` from any thread. Cheap to clone; keeps the wake
@@ -410,7 +425,11 @@ pub fn Waiter.new(): Waiter fails io::Error {
     @target::os("windows") {
         let pair = try wake_pair();
         return ok(
-            Waiter { core: AtomicShared.new(WakeCore { recv: pair.0, send: pair.1 }) }
+            Waiter {
+                core: AtomicShared.new(
+                    WakeCore { recv: pair.0, send: pair.1, pending: Atomic.new(false) }
+                )
+            }
         );
     }
     @target::os("linux") {
@@ -420,7 +439,13 @@ pub fn Waiter.new(): Waiter fails io::Error {
                 return err(io::Error.from_os(code));
             },
         };
-        return ok(Waiter { core: AtomicShared.new(WakeCore { recv: efd, send: efd }) });
+        return ok(
+            Waiter {
+                core: AtomicShared.new(
+                    WakeCore { recv: efd, send: efd, pending: Atomic.new(false) }
+                )
+            }
+        );
     }
     @target::os("macos") {
         return err(io::Error { kind: .other, code: 0 });
@@ -432,9 +457,9 @@ pub fn Waiter.interrupter(self: &Self): Interrupter {
     return Interrupter { core: self.core.clone() };
 }
 
-/// The loopback UDP port the wake socket listens on (Windows; 0 elsewhere: an eventfd has no
-/// port). Diagnostics / tests: datagrams from any socket but this waiter's own are dropped.
-pub fn Waiter.wake_port(self: &Self): u16 {
+/// Diagnostics only, not a stable API (the wake mechanism may change): the loopback UDP port
+/// of the Windows wake socket, 0 elsewhere. Lets tests prove other senders are dropped.
+pub fn Waiter.diagnostic_wake_port(self: &Self): u16 {
     @target::os("windows") {
         var sa = memory::c_zeroed<SockAddrIn>();
         var len: c_int = 16;

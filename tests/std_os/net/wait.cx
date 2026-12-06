@@ -382,7 +382,7 @@ fn check_foreign_wake(): bool {
             return false;
         },
     };
-    let port = w.wake_port();
+    let port = w.diagnostic_wake_port();
     if (port == 0) {
         discard io::println("skip foreign wake: no wake port on this platform");
         return true;
@@ -435,6 +435,46 @@ fn check_orphan_interrupter(): bool {
     return true;
 }
 
+// Bit 4096: an interrupt flood merges into exactly one pending interrupt (cancel spam must not
+// cancel a later query).
+fn check_flood(): bool {
+    let w = match wait::Waiter.new() {
+        ok(w) => move w,
+        err(_) => {
+            return false;
+        },
+    };
+    let it = w.interrupter();
+    for (_ in 0..200000) {
+        it.interrupt();
+    }
+    let first = match w.take_interrupt() {
+        ok(b) => b,
+        err(_) => false,
+    };
+    var extra: u32 = 0;
+    for (_ in 0..32) {
+        match w.take_interrupt() {
+            ok(b) => {
+                if (b) {
+                    extra += 1;
+                }
+            },
+            err(_) => {
+                extra += 1;
+            },
+        }
+    }
+    discard io::println($"flood: first {first}, extra {extra}");
+    // Still works after the flood.
+    it.interrupt();
+    let again = match w.take_interrupt() {
+        ok(b) => b,
+        err(_) => false,
+    };
+    return first && extra == 0 && again;
+}
+
 fn main(): i32 {
     var bad: i32 = 0;
     if (!check_cross_thread()) {
@@ -462,6 +502,9 @@ fn main(): i32 {
     }
     if (!check_orphan_interrupter()) {
         bad = bad | 2048;
+    }
+    if (!check_flood()) {
+        bad = bad | 4096;
     }
     return bad;
 }

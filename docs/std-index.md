@@ -3489,7 +3489,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Waiter` | struct | `pub struct Waiter impl unsafe Transfer` | Blocks one thread on one socket until ready / deadline / interrupt (see module doc). |
 | `Waiter.new` | fn | `pub fn Waiter.new(): Waiter fails io::Error` | A waiter with its own wake object. |
 | `Waiter.interrupter` | fn | `pub fn Waiter.interrupter(self: &Self): Interrupter` | An interrupter for this waiter (any thread). |
-| `Waiter.wake_port` | fn | `pub fn Waiter.wake_port(self: &Self): u16` | The loopback UDP port the wake socket listens on (Windows; 0 elsewhere: an eventfd has no port). |
+| `Waiter.diagnostic_wake_port` | fn | `pub fn Waiter.diagnostic_wake_port(self: &Self): u16` | Diagnostics only, not a stable API (the wake mechanism may change): the loopback UDP port of the Windows wake socket, 0 elsewhere. |
 | `Waiter.take_interrupt` | fn | `pub fn Waiter.take_interrupt(self: &Self): bool fails io::Error` | Whether an interrupt is pending; consumes it. |
 | `Waiter.wait` | fn | `pub fn Waiter.wait(self: &Self, sock: usize, interest: Interest, deadline: Instant?): WaitOutcome fails io::Error` | Blocks until `sock` (a raw socket, e.g. |
 
