@@ -369,6 +369,22 @@ pub fn odbc_cause(sqlstate: StringView, native: i32): SqlCause {
     return .other;
 }
 
+/// A `server_error` a native driver read from the server: `sqlstate` (5 ASCII chars, or empty
+/// when the protocol has none, e.g. TDS) and the server's own number `code`. The cause comes from
+/// the SQLSTATE, else from `native_cause(dialect, code)`.
+pub(std) fn SqlError.server(dialect: Dialect, sqlstate: StringView, code: i32, detail: StringView): SqlError {
+    var e = SqlError.with_detail(.server_error, code, detail);
+    let b = sqlstate.bytes();
+    if (b.len() == 5) {
+        e.sqlstate = [b[0], b[1], b[2], b[3], b[4]];
+        e.cause = sqlstate_cause(sqlstate);
+    }
+    if (e.cause == .other) {
+        e.cause = native_cause(dialect, code);
+    }
+    return move e;
+}
+
 /// Human-readable description for `$"{e}"` interpolation and `main fails SqlError`.
 pub fn SqlError.description(self: &Self): StringView {
     if (!self.detail.is_empty()) {

@@ -37,7 +37,17 @@ pub(std) struct ControlTarget {
     pub odbc_stmt: usize;
     /// `SQLCancel` of the driver manager that owns `odbc_stmt`.
     pub odbc_cancel: usize;
+    /// Native wire driver: the context of the wait its owner thread blocks in during a call
+    /// (the driver's interrupt target) ...
+    pub wire_wait: usize;
+    /// ... and the `WireWakeFn` that wakes it. The woken owner sees `cancel_was_sent` and runs
+    /// the protocol's own cancel (A5); `cancel` never touches the socket itself.
+    pub wire_wake: usize;
 }
+
+/// Wakes a native wire driver's blocked wait (`ControlTarget.wire_wait`). Must be callable from
+/// any thread while the wait is registered.
+pub(std) type WireWakeFn = fn(usize);
 
 /// Per-connection timeout / cancel state; lives in an `AtomicShared`, so its address is stable
 /// for the C callbacks.
@@ -72,7 +82,9 @@ pub(std) fn QueryControl.new(): AtomicShared<QueryControl> {
                     sqlite_db: 0,
                     sqlite_interrupt: 0,
                     odbc_stmt: 0,
-                    odbc_cancel: 0
+                    odbc_cancel: 0,
+                    wire_wait: 0,
+                    wire_wake: 0
                 }
             ),
             timeout_ns: Atomic<u64>.new(0),
@@ -101,6 +113,11 @@ fn QueryControl.now_ns(self: &Self): u64 {
 
 pub(std) fn QueryControl.set_timeout_ns(self: &Self, ns: u64) {
     self.timeout_ns.store(ns);
+}
+
+/// The statement time limit in nanoseconds (0 = none).
+pub(std) fn QueryControl.timeout_limit_ns(self: &Self): u64 {
+    return self.timeout_ns.load();
 }
 
 /// SQLite: sets the per-step limit (0 = none) and keeps the count of connections with one.
@@ -171,6 +188,23 @@ pub(std) fn QueryControl.end_odbc_call(self: &Self) {
     g.get_mut().odbc_stmt = 0;
 }
 
+/// Native wire driver: its owner thread is about to block in the wait at `wait` until
+/// `end_wire_call`; `cancel` wakes it through `wake`. Clears `cancel_was_sent`.
+pub(std) fn QueryControl.begin_wire_call(self: &Self, wait: usize, wake: WireWakeFn) {
+    var g = self.target.lock();
+    self.cancel_sent.store(0);
+    g.get_mut().wire_wait = wait;
+    unsafe {
+        g.get_mut().wire_wake = memory::transmute<usize>(wake);
+    }
+}
+
+/// Native wire driver: the call ended; `cancel` no longer reaches its wait.
+pub(std) fn QueryControl.end_wire_call(self: &Self) {
+    var g = self.target.lock();
+    g.get_mut().wire_wait = 0;
+}
+
 /// SQLite: true (once) when the last `SQLITE_INTERRUPT` came from the deadline.
 pub(std) fn QueryControl.take_timed_out(self: &Self): bool {
     return self.timed_out.swap(0) == 1;
@@ -189,6 +223,11 @@ pub(std) fn QueryControl.cancel(self: &Self) {
             self.cancel_sent.store(1);
             let f = memory::transmute<OdbcCancelFn>(t.odbc_cancel);
             discard f(memory::transmute<void*?>(t.odbc_stmt));
+        }
+        if (t.wire_wait != 0 && t.wire_wake != 0) {
+            self.cancel_sent.store(1);
+            let f = memory::transmute<WireWakeFn>(t.wire_wake);
+            f(t.wire_wait);
         }
     }
 }
