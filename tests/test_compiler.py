@@ -57363,6 +57363,269 @@ fn main(): i32 {
             self.assertEqual(run.returncode, 0, (fe, run.stderr))
             self.assertEqual(run.stdout.replace("\r\n", "\n"), expected, fe)
 
+    def test_std_sql_ergonomics_batch2(self):
+        EXE = ".exe" if os.name == "nt" else ""
+        code = (
+            "module t::sql_ergonomics_batch2;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::io::stdio;\n"
+            "import std::sql;\n"
+            "import std::string::String;\n"
+            "import std::string::StringView;\n"
+            "\n"
+            "struct RowItem {\n"
+            "    pub id: i64;\n"
+            "    pub tag: String?;\n"
+            "    pub count: i32?;\n"
+            "    pub active: bool?;\n"
+            "}\n"
+            "\n"
+            "fn is_kind<T>(r: Result<T, sql::SqlError>, k: sql::SqlErrorKind): bool {\n"
+            "    match move r {\n"
+            "        ok(_) => { return false; },\n"
+            "        err(e) => { return e.kind == k; },\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var db = try sql::Connection.open_sqlite_memory();\n"
+            '    discard try db.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, tag TEXT, count INTEGER, active INTEGER, score REAL, data BLOB)", &empty);\n'
+            "\n"
+            "    // 1. Option<T: SqlEncode> (to_sql_param, NamedParam.of, and *_args via SqlParam) with null and present values.\n"
+            "    let id1: i64 = 1;\n"
+            '    let tag1: String? = String.from("alpha");\n'
+            "    let cnt1: i32? = 42;\n"
+            "    let act1: bool? = true;\n"
+            "    let tag1_p = try tag1.to_sql_param();\n"
+            "    let cnt1_p = try cnt1.to_sql_param();\n"
+            "    let act1_p = try act1.to_sql_param();\n"
+            "    if (try db.exec_args(\"INSERT INTO items (id, tag, count, active) VALUES (?, ?, ?, ?)\", &id1, &tag1_p, &cnt1_p, &act1_p) != 1) {\n"
+            "        return ok(1);\n"
+            "    }\n"
+            "    let id2: i64 = 2;\n"
+            "    let tag2: String? = null;\n"
+            "    let cnt2: i32? = null;\n"
+            "    let act2: bool? = null;\n"
+            "    let ins_null_opt: sql::SqlParam[4] = [\n"
+            "        try id2.to_sql_param(),\n"
+            "        try tag2.to_sql_param(),\n"
+            "        try cnt2.to_sql_param(),\n"
+            "        try act2.to_sql_param(),\n"
+            "    ];\n"
+            "    if (try db.exec(\"INSERT INTO items (id, tag, count, active) VALUES (?, ?, ?, ?)\", &ins_null_opt) != 1) {\n"
+            "        return ok(2);\n"
+            "    }\n"
+            "    let np_opt = try sql::NamedParam.of(\"t\", &tag1);\n"
+            "    let np_null = try sql::NamedParam.of(\"n\", &tag2);\n"
+            "    let np_opt_check: sql::NamedParam[2] = [move np_opt, move np_null];\n"
+            '    if ((try db.scalar_named<i64>("SELECT count(*) FROM items WHERE tag = @t OR (@n IS NULL AND tag IS NULL)", &np_opt_check)) != 2) {\n'
+            "        return ok(3);\n"
+            "    }\n"
+            "    let opt_rows = try db.query_args<RowItem>(\"SELECT id, tag, count, active FROM items WHERE count = ? OR active IS NULL ORDER BY id\", &cnt1_p);\n"
+            "    if (opt_rows.len() != 2) { return ok(4); }\n"
+            "    if let c0 = opt_rows[0].count {\n"
+            "        if (c0 != 42) { return ok(5); }\n"
+            "    } else { return ok(5); }\n"
+            "    if let a0 = opt_rows[0].active {\n"
+            "        if (!a0) { return ok(5); }\n"
+            "    } else { return ok(5); }\n"
+            "    if (opt_rows[0].tag == null) { return ok(5); }\n"
+            "    if (opt_rows[1].tag != null || opt_rows[1].count != null || opt_rows[1].active != null) { return ok(6); }\n"
+            "\n"
+            "    // 2. SqlParam.of_opt_* constructors and SqlParam.clone().\n"
+            '    let s_beta = String.from("beta");\n'
+            "    let raw_bytes: u8[3] = [10, 20, 30];\n"
+            "    let p_clone_src = sql::SqlParam.of_opt_text(\"beta_view\");\n"
+            "    let p_cloned = p_clone_src.clone();\n"
+            "    let ins_opt: sql::SqlParam[6] = [\n"
+            "        sql::SqlParam.of_opt_i64(3),\n"
+            "        sql::SqlParam.of_opt_string(&s_beta),\n"
+            "        sql::SqlParam.of_opt_i32(7),\n"
+            "        sql::SqlParam.of_opt_bool(false),\n"
+            "        sql::SqlParam.of_opt_f64(3.25),\n"
+            "        sql::SqlParam.of_opt_bytes(&raw_bytes),\n"
+            "    ];\n"
+            '    if (try db.exec("INSERT INTO items (id, tag, count, active, score, data) VALUES (?, ?, ?, ?, ?, ?)", &ins_opt) != 1) {\n'
+            "        return ok(7);\n"
+            "    }\n"
+            "    let ins_nulls: sql::SqlParam[6] = [\n"
+            "        sql::SqlParam.of_i64(4),\n"
+            "        sql::SqlParam.of_opt_string(null),\n"
+            "        sql::SqlParam.of_opt_i32(null),\n"
+            "        sql::SqlParam.of_opt_bool(null),\n"
+            "        sql::SqlParam.of_opt_f64(null),\n"
+            "        sql::SqlParam.of_opt_bytes(null),\n"
+            "    ];\n"
+            '    if (try db.exec("INSERT INTO items (id, tag, count, active, score, data) VALUES (?, ?, ?, ?, ?, ?)", &ins_nulls) != 1) {\n'
+            "        return ok(8);\n"
+            "    }\n"
+            "    let ins_text_null: sql::SqlParam[2] = [sql::SqlParam.of_i64(5), sql::SqlParam.of_opt_text(null)];\n"
+            '    discard try db.exec("INSERT INTO items (id, tag) VALUES (?, ?)", &ins_text_null);\n'
+            "    let ins_i64_null: sql::SqlParam[2] = [move p_cloned, sql::SqlParam.of_opt_i64(null)];\n"
+            '    discard try db.exec("INSERT INTO items (id, tag, count) VALUES (6, ?, ?)", &ins_i64_null);\n'
+            '    let s6 = try db.scalar<String>("SELECT tag FROM items WHERE id = 6", &empty);\n'
+            '    if (s6.view() != "beta_view") {\n'
+            "        return ok(9);\n"
+            "    }\n"
+            '    if ((try db.scalar<f64>("SELECT score FROM items WHERE id = 3", &empty)) != 3.25) { return ok(10); }\n'
+            '    if ((try db.scalar<i64>("SELECT length(data) FROM items WHERE id = 3", &empty)) != 3) { return ok(11); }\n'
+            '    if ((try db.scalar<i64>("SELECT count(*) FROM items WHERE id = 4 AND tag IS NULL AND count IS NULL AND active IS NULL AND score IS NULL AND data IS NULL", &empty)) != 1) {\n'
+            "        return ok(12);\n"
+            "    }\n"
+            "\n"
+            "    // 3. query_column / query_column_args on Connection, Tx, Statement, and Savepoint.\n"
+            '    let empty_col = try db.query_column<i64>("SELECT id FROM items WHERE id > 999", &empty);\n'
+            "    if (!empty_col.is_empty()) { return ok(13); }\n"
+            "    let max_id: i64 = 4;\n"
+            '    let ids = try db.query_column_args<i64>("SELECT id FROM items WHERE id <= ? ORDER BY id", &max_id);\n'
+            "    if (ids.len() != 4 || ids[0] != 1 || ids[3] != 4) { return ok(14); }\n"
+            '    let tags_opt = try db.query_column<String?>("SELECT tag FROM items WHERE id <= 3 ORDER BY id", &empty);\n'
+            "    if (tags_opt.len() != 3 || tags_opt[1] != null) { return ok(15); }\n"
+            "    if let t0 = &tags_opt[0] {\n"
+            '        if (t0.view() != "alpha") { return ok(16); }\n'
+            "    } else { return ok(16); }\n"
+            '    let non_null_tags = try db.query_column<String>("SELECT tag FROM items WHERE tag IS NOT NULL ORDER BY id", &empty);\n'
+            '    if (non_null_tags.len() != 3 || non_null_tags[1].view() != "beta") { return ok(17); }\n'
+            "    {\n"
+            '        var st = try db.prepare("SELECT tag FROM items WHERE id = ? OR id = ? ORDER BY id");\n'
+            "        let st_p: sql::SqlParam[2] = [sql::SqlParam.of_i64(1), sql::SqlParam.of_i64(3)];\n"
+            "        let st_tags = try st.query_column<String>(&st_p);\n"
+            '        if (st_tags.len() != 2 || st_tags[0].view() != "alpha" || st_tags[1].view() != "beta") { return ok(18); }\n'
+            "        let st_tags2 = try st.query_column_args<String?>(&id1, &id2);\n"
+            "        if (st_tags2.len() != 2 || st_tags2[1] != null) { return ok(19); }\n"
+            "    }\n"
+            "    {\n"
+            "        var tx = try db.begin();\n"
+            '        let tx_ids = try tx.query_column<i64>("SELECT id FROM items WHERE id <= 2 ORDER BY id", &empty);\n'
+            "        if (tx_ids.len() != 2 || tx_ids[1] != 2) { return ok(20); }\n"
+            '        let tx_tags = try tx.query_column_args<String?>("SELECT tag FROM items WHERE id = ?", &id2);\n'
+            "        if (tx_tags.len() != 1 || tx_tags[0] != null) { return ok(21); }\n"
+            "        {\n"
+            '            var sp = try tx.savepoint("sp_col");\n'
+            '            let sp_ids = try sp.query_column<i64>("SELECT id FROM items WHERE id <= 3 ORDER BY id", &empty);\n'
+            "            if (sp_ids.len() != 3) { return ok(22); }\n"
+            '            let sp_args = try sp.query_column_args<String>("SELECT tag FROM items WHERE id = ?", &id1);\n'
+            '            if (sp_args.len() != 1 || sp_args[0].view() != "alpha") { return ok(23); }\n'
+            "            try sp.release();\n"
+            "        }\n"
+            "        try tx.commit();\n"
+            "    }\n"
+            "\n"
+            "    // 4. bind_named & *_named on Connection and Tx.\n"
+            '    discard try db.exec("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL)", &empty);\n'
+            "    let uid1: i64 = 10;\n"
+            '    let uname1 = String.from("alice");\n'
+            '    let urole1: StringView = "admin";\n'
+            "    let ins_named: sql::NamedParam[3] = [\n"
+            '        try sql::NamedParam.of("id", &uid1),\n'
+            '        sql::NamedParam.new("name", sql::SqlParam.of_text(uname1.view())),\n'
+            '        try sql::NamedParam.of("role", &urole1),\n'
+            "    ];\n"
+            '    if (try db.exec_named("INSERT INTO users (id, name, role) VALUES (@id, @name, @role)", &ins_named) != 1) {\n'
+            "        return ok(24);\n"
+            "    }\n"
+            "    // Repeated @id + skipped quotes/comments/@@sysvar/dollar-quotes.\n"
+            "    let q_named_params: sql::NamedParam[2] = [\n"
+            '        try sql::NamedParam.of("id", &uid1),\n'
+            '        sql::NamedParam.new("lit", sql::SqlParam.of_text("@literal")),\n'
+            "    ];\n"
+            "    let stmt_bound = try sql::bind_named(\n"
+            "        \"SELECT id, '@literal' AS s, \\\"@ident\\\" AS q, /* @block */ @id AS r1, @id AS r2, @@sysvar AS v -- @line\\nFROM users WHERE id = @id AND '@x' != @lit\",\n"
+            "        &q_named_params,\n"
+            "    );\n"
+            "    if (stmt_bound.params.len() != 4) { return ok(25); }\n"
+            "    let named_scalar = try db.scalar_named<String>(\n"
+            '        "SELECT name FROM users WHERE (id = @id OR id = @id) AND name != \'@literal\' /* @ignored */ -- @line\\n",\n'
+            "        &q_named_params,\n"
+            "    );\n"
+            '    if (named_scalar.view() != "alice") { return ok(26); }\n'
+            "    {\n"
+            "        var tx = try db.begin();\n"
+            "        let uid2: i64 = 20;\n"
+            '        let uname2: StringView = "bob";\n'
+            '        let urole2: StringView = "member";\n'
+            "        let tx_ins: sql::NamedParam[3] = [\n"
+            '            try sql::NamedParam.of("id", &uid2),\n'
+            '            try sql::NamedParam.of("name", &uname2),\n'
+            '            try sql::NamedParam.of("role", &urole2),\n'
+            "        ];\n"
+            '        if (try tx.exec_named("INSERT INTO users (id, name, role) VALUES (@id, @name, @role)", &tx_ins) != 1) { return ok(27); }\n'
+            "        let tx_q: sql::NamedParam[1] = [try sql::NamedParam.of(\"min_id\", &uid1)];\n"
+            '        let tx_names = try tx.query_column_named<String>("SELECT name FROM users WHERE id >= @min_id ORDER BY id", &tx_q);\n'
+            '        if (tx_names.len() != 2 || tx_names[1].view() != "bob") { return ok(28); }\n'
+            '        let tx_rows = try tx.query_named<RowItem>("SELECT id, name AS tag, 1 AS count, 1 AS active FROM users WHERE id >= @min_id ORDER BY id", &tx_q);\n'
+            "        if (tx_rows.len() != 2) { return ok(29); }\n"
+            '        let tx_one = try tx.query_one_named<RowItem>("SELECT id, name AS tag, 1 AS count, 1 AS active FROM users WHERE id = @min_id", &tx_q);\n'
+            "        if (tx_one == null) { return ok(30); }\n"
+            '        if ((try tx.scalar_named<i64>("SELECT count(*) FROM users WHERE id >= @min_id", &tx_q)) != 2) { return ok(31); }\n'
+            "        try tx.commit();\n"
+            "    }\n"
+            "    let conn_q: sql::NamedParam[1] = [try sql::NamedParam.of(\"id\", &uid1)];\n"
+            '    let c_rows = try db.query_named<RowItem>("SELECT id, name AS tag, 1 AS count, 1 AS active FROM users WHERE id = @id", &conn_q);\n'
+            "    if (c_rows.len() != 1) { return ok(32); }\n"
+            '    let c_one = try db.query_one_named<RowItem>("SELECT id, name AS tag, 1 AS count, 1 AS active FROM users WHERE id = @id", &conn_q);\n'
+            "    if (c_one == null) { return ok(33); }\n"
+            '    let c_col = try db.query_column_named<String>("SELECT name FROM users WHERE id >= @id ORDER BY id", &conn_q);\n'
+            "    if (c_col.len() != 2) { return ok(34); }\n"
+            "\n"
+            "    // bind_named edge cases: quoted / @@ / error cases.\n"
+            "    let empty_np: sql::NamedParam[0] = [];\n"
+            "    let at_check = try sql::bind_named(\"SELECT '@@a', \\\"@b\\\", `@c`, [@d], $t$@e$t$, @@ROWCOUNT, x@y\", &empty_np);\n"
+            '    if (at_check.sql.view() != "SELECT \'@@a\', \\"@b\\", `@c`, [@d], $t$@e$t$, @@ROWCOUNT, x@y" || !at_check.params.is_empty()) {\n'
+            "        return ok(35);\n"
+            "    }\n"
+            '    if (!is_kind(sql::bind_named("SELECT * FROM users WHERE id = @missing", &conn_q), .invalid_argument)) { return ok(36); }\n'
+            '    if (!is_kind(sql::bind_named("SELECT \'unterminated @id", &conn_q), .invalid_argument)) { return ok(37); }\n'
+            '    if (!is_kind(sql::bind_named("SELECT /* unterminated @id", &conn_q), .invalid_argument)) { return ok(38); }\n'
+            "    let nul_bytes: u8[10] = [b'S', b'E', b'L', b'E', b'C', b'T', b' ', 0, b'@', b'a'];\n"
+            "    unsafe {\n"
+            "        let nul_sv = StringView.from_utf8_unchecked(&nul_bytes);\n"
+            "        if (!is_kind(sql::bind_named(nul_sv, &conn_q), .invalid_argument)) { return ok(39); }\n"
+            "    }\n"
+            "\n"
+            "    // 5. escape_like and escape_like_default against SQLite LIKE ... ESCAPE.\n"
+            '    discard try db.exec("CREATE TABLE files (name TEXT NOT NULL)", &empty);\n'
+            '    let f1 = "100%_real";\n'
+            '    let f2 = "100x_real";\n'
+            '    let f3 = "100%yreal";\n'
+            '    let f4 = "a\\\\b_c%";\n'
+            '    discard try db.exec_args("INSERT INTO files VALUES (?)", &f1);\n'
+            '    discard try db.exec_args("INSERT INTO files VALUES (?)", &f2);\n'
+            '    discard try db.exec_args("INSERT INTO files VALUES (?)", &f3);\n'
+            '    discard try db.exec_args("INSERT INTO files VALUES (?)", &f4);\n'
+            '    let esc_pat = sql::escape_like_default("100%_real");\n'
+            '    if (esc_pat.view() != "100\\\\%\\\\_real") { return ok(40); }\n'
+            "    let matched = try db.query_column_args<String>(\"SELECT name FROM files WHERE name LIKE ? ESCAPE '\\\\'\", &esc_pat);\n"
+            '    if (matched.len() != 1 || matched[0].view() != "100%_real") { return ok(41); }\n'
+            '    let esc_bs = sql::escape_like_default("a\\\\b_c%");\n'
+            '    if (esc_bs.view() != "a\\\\\\\\b\\\\_c\\\\%") { return ok(42); }\n'
+            "    let matched_bs = try db.query_column_args<String>(\"SELECT name FROM files WHERE name LIKE ? ESCAPE '\\\\'\", &esc_bs);\n"
+            '    if (matched_bs.len() != 1 || matched_bs[0].view() != "a\\\\b_c%") { return ok(43); }\n'
+            '    let esc_mb = sql::escape_like("50%§_1", \'§\');\n'
+            '    if (esc_mb.view() != "50§%§§§_1") { return ok(44); }\n'
+            "    let like_named_p: sql::NamedParam[1] = [try sql::NamedParam.of(\"pat\", &esc_pat)];\n"
+            "    let matched_named = try db.query_column_named<String>(\"SELECT name FROM files WHERE name LIKE @pat ESCAPE '\\\\'\", &like_named_p);\n"
+            '    if (matched_named.len() != 1 || matched_named[0].view() != "100%_real") { return ok(45); }\n'
+            "\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(e) => { discard stdio::eprintln(e.detail.view()); return 100 + (e.kind.raw() as i32); },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_ergo_batch2_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
     def test_std_net_tcp(self):
         EXE = ".exe" if os.name == "nt" else ""
         code = (
