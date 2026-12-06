@@ -586,6 +586,64 @@ pub fn ArrayList<T>.iter_mut(self: &mut Self): slice::SliceIterMut<T> from self 
     return self.as_mut_slice().iter_mut();
 }
 
+/// Owning iterator consuming an `ArrayList<T>` and yielding its elements first to last
+/// (`ArrayList.into_iter`).
+pub struct ArrayListIntoIter<T> impl iter::Iterator {
+    ptr: T*;
+    cur: usize;
+    count: usize;
+    room: usize;
+    alloc: AllocRef;
+}
+
+/// Transfer invariant: the iterator owns its block alone (no other alias of `ptr`) and `alloc`
+/// is `Transfer`, so moving the iterator moves its unyielded elements with it.
+ArrayListIntoIter<T: Transfer> impl unsafe Transfer;
+
+/// ReloadSafe invariant: the iterator holds no DLL-local code pointers and owns its heap block
+/// cleanly when `T: ReloadSafe`.
+ArrayListIntoIter<T: ReloadSafe> impl unsafe ReloadSafe;
+
+type ArrayListIntoIter.Item = T;
+
+/// Consumes `self` and returns an owning iterator yielding its elements in order.
+pub fn ArrayList<T>.into_iter(self: Self): ArrayListIntoIter<T> {
+    // Husk ends in a never-dropped slot: transfers backing buffer and `alloc` without running
+    // `ArrayList`'s destructor or bumping `AllocRef`'s refcount.
+    var spent = memory::Uninit<ArrayList<T>>.new();
+    let ptr = self.ptr;
+    let count = self.count;
+    let room = self.room;
+    unsafe {
+        let alloc = (&raw self.alloc).read();
+        spent.write(move self);
+        return ArrayListIntoIter<T> {
+            ptr: ptr,
+            cur: 0,
+            count: count,
+            room: room,
+            alloc: move alloc,
+        };
+    }
+}
+
+/// Yields the next owned element, or `null` when all elements have been consumed.
+pub fn ArrayListIntoIter.next(self: &mut Self): T? {
+    if (self.cur >= self.count) {
+        return null;
+    }
+    let idx = self.cur;
+    self.cur += 1;
+    unsafe {
+        return self.ptr.add(idx).read();
+    }
+}
+
+/// Drops any unconsumed elements first to last, then frees the backing block if owned.
+drop fn ArrayListIntoIter(self: &mut Self) {
+    drop_range_and_free<T>(self.ptr, self.cur, self.count, self.room, &self.alloc);
+}
+
 /// Removes the elements in `range` (`start..end`) and yields them in order (Rust
 /// `Vec::drain`). Dropping the drain removes and destroys any remaining unyielded elements and
 /// shifts the tail back down. Panics unless `range.start <= range.end <= len()`.
@@ -972,26 +1030,36 @@ pub fn ArrayList.index_mut(self: &mut Self, i: usize): &mut T from self {
     }
 }
 
-/// Drops the elements first to last, then frees the block (none for `room == 0` or a
-/// zero-sized `T`).
-drop fn ArrayList(self: &mut Self) {
-    var i: usize = 0;
-    while (i < self.count) {
+fn drop_range_and_free<linear T>(
+    ptr: T*,
+    start: usize,
+    count: usize,
+    room: usize,
+    alloc: &AllocRef
+) {
+    var i = start;
+    while (i < count) {
         unsafe {
-            let _element = self.ptr.add(i).read();
+            let _element = ptr.add(i).read();
         }
         i = i + 1;
     }
-    if (self.room == 0 || memory::size_of<T>() == 0) {
+    if (room == 0 || memory::size_of<T>() == 0) {
         return;
     }
     // The layout was valid when the block was made, so the error arm never runs.
-    match block_layout<T>(self.room) {
+    match block_layout<T>(room) {
         ok(layout) => {
             unsafe {
-                self.alloc.free(memory::transmute<BytePtr>(self.ptr), layout);
+                alloc.free(memory::transmute<BytePtr>(ptr), layout);
             }
         },
         err(_e) => {}, // fallback: error translated to domain error type
     }
+}
+
+/// Drops the elements first to last, then frees the block (none for `room == 0` or a
+/// zero-sized `T`).
+drop fn ArrayList(self: &mut Self) {
+    drop_range_and_free<T>(self.ptr, 0, self.count, self.room, &self.alloc);
 }

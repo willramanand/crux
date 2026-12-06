@@ -63,6 +63,7 @@ pub import std::collection::ordered_set::OrderedSetUnion;
 // SO.1 (D940): items live in the leaves; this facade re-exports them.
 pub import std::collection::array_list::ArrayList;
 pub import std::collection::array_list::ArrayListDrain;
+pub import std::collection::array_list::ArrayListIntoIter;
 pub import std::collection::array_list::try_extend_from_slice;
 pub import std::collection::array_list::extend_from_slice;
 pub import std::collection::inline_list::InlineList;

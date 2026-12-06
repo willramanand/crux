@@ -165,6 +165,11 @@ pub fn encode(src: Slice<u8>): String {
     return encode_with(src, HEX_LOWER.bytes());
 }
 
+/// Alias for `encode`: encodes `src` as lowercase hexadecimal text (`0-9`, `a-f`).
+pub fn encode_lower(src: Slice<u8>): String {
+    return encode(src);
+}
+
 /// Encodes `src` as uppercase hexadecimal text (`0-9`, `A-F`).
 pub fn encode_upper(src: Slice<u8>): String {
     return encode_with(src, HEX_UPPER.bytes());
