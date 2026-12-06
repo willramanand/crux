@@ -1,5 +1,6 @@
 /// Thread-safe bounded SQL connection pool (`Pool`, `PoolConfig`, `PooledConn`)
-/// supporting file-backed SQLite, shared single-connection in-memory SQLite, and ODBC.
+/// supporting file-backed SQLite, shared single-connection in-memory SQLite, ODBC, and native
+/// wire drivers.
 ///
 /// Layer: os.
 module std::sql::pool;
@@ -16,6 +17,8 @@ import std::sql::value::Row;
 import std::sql::sqlite::SqliteOptions;
 import std::sql::value::SqlEncode;
 import std::sql::value::SqlParam;
+import std::sql::wire::conn as wire;
+import std::sql::wire::conn::WireConnector;
 import std::string::String;
 import std::string::StringView;
 import std::sync::AtomicShared;
@@ -52,6 +55,8 @@ enum PoolBackend {
     sqlite_memory,
     /// `dialect == null`: detect per connection from `SQL_DBMS_NAME`.
     odbc { conn_str: String, dialect: Dialect? },
+    /// A native driver's connector (its parsed URL / config).
+    wire { connector: WireConnector },
 }
 
 struct PoolState {
@@ -146,6 +151,10 @@ fn open_pool_conn(backend: &PoolBackend, cfg: &PoolConfig): Connection fails Sql
             }
             return Connection.connect_odbc_auto(conn_str.view());
         },
+        .wire { connector } => {
+            let c = try connector.connect();
+            return ok(Connection.from_wire(move c));
+        },
     }
 }
 
@@ -200,6 +209,21 @@ pub fn Pool.odbc_auto(conn_str: StringView, cfg: PoolConfig): Pool fails SqlErro
     let max_conns: usize = if (cfg.max_size == 0) { 1 as usize } else { cfg.max_size };
     let backend = PoolBackend.odbc { conn_str: String.from(conn_str), dialect: null };
     return build_pool(move backend, cfg, max_conns);
+}
+
+/// Opens a pool of native-driver connections to the server named by `url` (see
+/// `Connection.connect`). Validates connectivity immediately by opening an initial connection.
+/// @fails SqlError as `Connection.connect`.
+pub fn Pool.connect(url: StringView, cfg: PoolConfig): Pool fails SqlError {
+    let connector = try wire::connector_for_url(url);
+    return Pool.from_connector(move connector, cfg);
+}
+
+/// A pool whose connections come from `connector`.
+/// @fails SqlError when the initial connection fails.
+pub(std) fn Pool.from_connector(connector: WireConnector, cfg: PoolConfig): Pool fails SqlError {
+    let max_conns: usize = if (cfg.max_size == 0) { 1 as usize } else { cfg.max_size };
+    return build_pool(PoolBackend.wire { connector: move connector }, cfg, max_conns);
 }
 
 /// Clones a handle pointing to the same underlying connection pool.
