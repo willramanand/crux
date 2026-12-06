@@ -220,7 +220,15 @@ fn hex_pair(a: u8, b: u8): u8? {
     return null;
 }
 
-/// Percent-decodes `raw` into bytes (not yet checked for UTF-8). A decoded NUL is refused.
+/// Cleanses `bytes` (decoded credential text) before the list is freed on an error path.
+fn scrub(bytes: ArrayList<u8>) {
+    var s = Secret.from_list(move bytes);
+    s.wipe();
+}
+
+/// Percent-decodes `raw` into bytes (not yet checked for UTF-8). A decoded NUL is refused. The
+/// output is reserved up front (decoding never grows it), so no un-cleansed copy is left behind
+/// by a reallocation, and a failure cleanses the bytes decoded so far.
 fn decode_bytes(raw: Slice<u8>): ArrayList<u8> fails UrlError {
     var out = ArrayList<u8>.with_capacity(raw.len());
     var i: usize = 0;
@@ -228,14 +236,17 @@ fn decode_bytes(raw: Slice<u8>): ArrayList<u8> fails UrlError {
         let b = raw[i];
         if (b == 37) {
             if (raw.len() - i < 3) {
+                scrub(move out);
                 return err(UrlError.invalid_escape);
             }
             if let v = hex_pair(raw[i + 1], raw[i + 2]) {
                 if (v == 0) {
+                    scrub(move out);
                     return err(UrlError.invalid_escape);
                 }
                 out.push(v);
             } else {
+                scrub(move out);
                 return err(UrlError.invalid_escape);
             }
             i += 3;
@@ -262,6 +273,7 @@ fn decode_text(raw: Slice<u8>): String fails UrlError {
 fn decode_secret(raw: Slice<u8>): Secret fails UrlError {
     let bytes = try decode_bytes(raw);
     if (utf8::first_error(bytes.as_slice()) != null) {
+        scrub(move bytes);
         return err(UrlError.invalid_utf8);
     }
     return ok(Secret.from_list(move bytes));
@@ -272,15 +284,6 @@ fn copy_text(raw: Slice<u8>): String fails UrlError {
     var bytes = ArrayList<u8>.with_capacity(raw.len());
     bytes.extend_from_slice(raw);
     return text_of(move bytes);
-}
-
-fn copy_secret(raw: Slice<u8>): Secret fails UrlError {
-    var bytes = ArrayList<u8>.with_capacity(raw.len());
-    bytes.extend_from_slice(raw);
-    if (utf8::first_error(bytes.as_slice()) != null) {
-        return err(UrlError.invalid_utf8);
-    }
-    return ok(Secret.from_list(move bytes));
 }
 
 fn parse_port(raw: Slice<u8>): u16 fails UrlError {
@@ -550,7 +553,7 @@ fn parse_ado_server(raw: Slice<u8>, port: &mut u16, instance: &mut String): Stri
     }
     if (host_part.len() > 0 && host_part[0] == 91) {
         let close = index_or(host_part, 1, host_part.len(), 93);
-        if (close + 1 != host_part.len()) {
+        if (close == 1 || close + 1 != host_part.len()) {
             return err(UrlError.invalid_host);
         }
         return copy_text(host_part[1..close]);
@@ -600,17 +603,35 @@ pub fn parse_ado(text: StringView): ConnParams fails UrlError {
         if (key.len() == 0) {
             return err(UrlError.invalid_param);
         }
-        var value = ArrayList<u8>.new();
-        i = try read_ado_value(src, e + 1, &mut value);
         let kv = key.view();
+        let is_password = kv == "password" || kv == "pwd";
+        var value = ArrayList<u8>.new();
+        if (is_password) {
+            // Reserve for everything that can follow, so the value never grows (a growth copy
+            // would leave the plaintext password behind in freed memory).
+            value = ArrayList<u8>.with_capacity(n - e);
+        }
+        match read_ado_value(src, e + 1, &mut value) {
+            ok(next) => {
+                i = next;
+            },
+            err(failure) => {
+                scrub(move value); // a half-read password must not linger
+                return err(failure);
+            },
+        }
         if (kv == "server" || kv == "datasource" || kv == "address" || kv == "addr" || kv == "networkaddress") {
             host = try parse_ado_server(value.as_slice(), &mut port, &mut instance);
         } else if (kv == "database" || kv == "initialcatalog") {
             database = try text_of(move value);
         } else if (kv == "userid" || kv == "uid" || kv == "user") {
             user = try text_of(move value);
-        } else if (kv == "password" || kv == "pwd") {
-            password = try copy_secret(value.as_slice());
+        } else if (is_password) {
+            if (utf8::first_error(value.as_slice()) != null) {
+                scrub(move value);
+                return err(UrlError.invalid_utf8);
+            }
+            password = Secret.from_list(move value);
         } else if (kv == "port") {
             port_key = try parse_port(value.as_slice());
         } else {
@@ -640,15 +661,22 @@ pub fn parse_ado(text: StringView): ConnParams fails UrlError {
     );
 }
 
-/// Parses `text` as a URL when it holds `://`, otherwise as an ADO keyword string (SQL Server).
+/// True for a byte allowed in a URL scheme name: letters, digits, `+`, `-`, `.`.
+fn is_scheme_byte(b: u8): bool {
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 43 || b == 45 || b == 46;
+}
+
+/// Parses `text` as a URL when it starts with `scheme://` (only scheme bytes before the first
+/// `://`), otherwise as an ADO keyword string (SQL Server). A `://` later in a keyword value
+/// (`Password=a://b`) does not make it a URL.
 pub fn parse(text: StringView): ConnParams fails UrlError {
     let src = text.bytes();
     var i: usize = 0;
-    while (i + 3 <= src.len()) {
-        if (src[i] == 58 && src[i + 1] == 47 && src[i + 2] == 47) {
-            return parse_url(text);
-        }
+    while (i < src.len() && is_scheme_byte(src[i])) {
         i += 1;
+    }
+    if (i + 3 <= src.len() && src[i] == 58 && src[i + 1] == 47 && src[i + 2] == 47) {
+        return parse_url(text);
     }
     return parse_ado(text);
 }

@@ -182,6 +182,11 @@ fn ado_valid(t: &mut T) {
     good(t, "SERVER=H;database=D;user id=U;PASSWORD=P", 3, "U", "P", "H", 1433, "D");
     good(t, "Server=h;Password={a}}b;c};User Id=u", 3, "u", "a}b;c", "h", 1433, "");
     good(t, "Server=h;Password=\"x;y\";User Id=u", 3, "u", "x;y", "h", 1433, "");
+    // A `://` inside a keyword value is not a URL; only a scheme-shaped prefix makes one.
+    good(t, "Server=h;Password=a://b;User Id=u", 3, "u", "a://b", "h", 1433, "");
+    good(t, "Password=a://b;Server=h", 3, "", "a://b", "h", 1433, "");
+    good(t, "Server=h;Database=http://x/y", 3, "", "", "h", 1433, "http://x/y");
+    good(t, "sqlserver://u:pw@h", 3, "u", "pw", "h", 1433, "");
     good(t, "Server=h;Database=d;", 3, "", "", "h", 1433, "d");
     good(t, " Server = h ; Database = d ", 3, "", "", "h", 1433, "d");
     param_is(
@@ -249,6 +254,12 @@ fn ado_malformed(t: &mut T) {
     bad(t, "Server=np:h", 6);
     bad(t, "Server=lpc:h", 6);
     bad(t, "Server=[::1", 6);
+    bad(t, "Server=[]", 6);
+    bad(t, "Server=[],1433", 6);
+    bad(t, "postgres://u:%FF@h", 5);
+    bad(t, "postgres://u:ab%zz@h", 4);
+    bad(t, "mongodb://h", 2);
+    bad(t, "a b://h", 8);
     bad(t, "Server=h,notaport", 7);
     bad(t, "Server=h,0", 7);
     bad(t, "Server=h;Port=70000", 7);
