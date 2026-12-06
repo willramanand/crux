@@ -10,6 +10,8 @@ module std::http::h2;
 
 import std::atomic::Atomic;
 import std::collection::ArrayList;
+import std::http::events::ServerEvent;
+import std::http::events::ServerEventKind;
 import std::http::message::ChunkPoll;
 import std::http::message::ChunkProducer;
 import std::http::message::Request;
@@ -107,6 +109,17 @@ struct H2ConnState {
     // Batches left to fan out across std::jobs before inline dispatch is tried again.
     fanout_left: u32;
     max_conc: usize;
+}
+
+fn emit_h2_event<E: Fn(&ServerEvent): void>(
+    on_event: &E,
+    remote_addr: StringView,
+    kind: ServerEventKind,
+    detail: StringView,
+    status_code: u16
+) {
+    let ev = ServerEvent.of(kind, remote_addr, detail, status_code);
+    (*on_event)(&ev);
 }
 
 unsafe fn string_from_c_slice(ptr: (const u8*)?, len: usize): String? {
@@ -825,12 +838,13 @@ fn build_h2_response_headers(mut_resp: &Response, no_body_status: bool): (ArrayL
     return (move owned_names, move owned_vals);
 }
 
-fn submit_h2_response(
+fn submit_h2_response<E: Fn(&ServerEvent): void>(
     session: nghttp2::nghttp2_session*?,
     state: &mut H2ConnState,
     stream_id: i32,
     resp: Response,
-    is_head: bool
+    is_head: bool,
+    on_event: &E
 ) {
     var mut_resp = move resp;
     let no_body_status = mut_resp.status.code == 204 || mut_resp.status.code == 304 || (mut_resp.status.code >= 100 && mut_resp.status.code < 200);
@@ -852,14 +866,24 @@ fn submit_h2_response(
     }
 
     if (!has_body) {
+        var rc: c_int = 0;
         unsafe {
             let nva_s = nva.as_slice();
-            discard nghttp2::nghttp2_submit_response2(
+            rc = nghttp2::nghttp2_submit_response2(
                 session,
                 stream_id,
                 &raw nva_s[0],
                 nva_s.len(),
                 null
+            );
+        }
+        if (rc != 0) {
+            emit_h2_event(
+                on_event,
+                state.remote_addr.view(),
+                .h2_submit_error,
+                "nghttp2_submit_response2 failed",
+                mut_resp.status.code
             );
         }
         return;
@@ -902,6 +926,13 @@ fn submit_h2_response(
     }
     if (rc != 0) {
         discard state.outbound_bodies.pop();
+        emit_h2_event(
+            on_event,
+            state.remote_addr.view(),
+            .h2_submit_error,
+            "nghttp2_submit_response2 failed",
+            mut_resp.status.code
+        );
     }
 }
 
@@ -1017,10 +1048,11 @@ fn flush_h2_send<S: io::Write>(
     return result;
 }
 
-fn dispatch_h2_batch_seq<F: Fn(Request): Response>(
+fn dispatch_h2_batch_seq<F: Fn(Request): Response, E: Fn(&ServerEvent): void>(
     session: nghttp2::nghttp2_session*?,
     state: &mut H2ConnState,
-    dispatch: &F
+    dispatch: &F,
+    on_event: &E
 ) {
     var qi: usize = 0;
     while (qi < (*state).completed.len()) {
@@ -1035,7 +1067,7 @@ fn dispatch_h2_batch_seq<F: Fn(Request): Response>(
                 resp = (*dispatch)(move req);
             }
         }
-        submit_h2_response(session, &mut *state, sid, move resp, is_h);
+        submit_h2_response(session, &mut *state, sid, move resp, is_h, on_event);
         qi += 1;
     }
     (*state).completed.clear();
@@ -1189,13 +1221,14 @@ const H2_FAST_WAIT_US: u64 = 500;
 
 fn dispatch_h2_batch_async<S: io::Read + io::Write, F: Fn(Request): Response + Share + Transfer, R: Fn(
     &mut S
-): bool>(
+): bool, E: Fn(&ServerEvent): void>(
     session: nghttp2::nghttp2_session*?,
     state: &mut H2ConnState,
     stream: &mut S,
     input_ready: &R,
     dispatch_sh: &AtomicShared<F>,
-    done_sh: &AtomicShared<H2AsyncDone>
+    done_sh: &AtomicShared<H2AsyncDone>,
+    on_event: &E
 ) {
     let n = (*state).completed.len();
     var submitted: usize = 0;
@@ -1206,7 +1239,7 @@ fn dispatch_h2_batch_async<S: io::Read + io::Write, F: Fn(Request): Response + S
         let is_h = item.is_head;
         if (item.err_status != 0) {
             let err_resp = error_response_for_h2(item.err_status, item.err_detail.view());
-            submit_h2_response(session, &mut *state, sid, move err_resp, is_h);
+            submit_h2_response(session, &mut *state, sid, move err_resp, is_h, on_event);
         } else if let req = memory::replace(&mut item.req, null) {
             let cur_inflight = (*done_sh).get().inflight.load_explicit(.acquire);
             if (cur_inflight >= (*state).max_conc) {
@@ -1278,10 +1311,11 @@ fn dispatch_h2_batch_async<S: io::Read + io::Write, F: Fn(Request): Response + S
     }
 }
 
-fn drain_h2_async_done(
+fn drain_h2_async_done<E: Fn(&ServerEvent): void>(
     session: nghttp2::nghttp2_session*?,
     state: &mut H2ConnState,
-    done_sh: &AtomicShared<H2AsyncDone>
+    done_sh: &AtomicShared<H2AsyncDone>,
+    on_event: &E
 ): bool {
     let st = (*done_sh).get();
     var ready = ArrayList<H2CompletedResp>.new();
@@ -1302,7 +1336,8 @@ fn drain_h2_async_done(
             state,
             ready[i].stream_id,
             move item_opt,
-            ready[i].is_head
+            ready[i].is_head,
+            on_event
         );
         i += 1;
     }
@@ -1336,8 +1371,11 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
     nghttp2::nghttp2_session*?,
     &mut H2ConnState,
     &mut S,
-    &R
-): void, P: FnMut(nghttp2::nghttp2_session*?, &mut H2ConnState): bool, W: FnMut(Duration): void>(
+    &R,
+    &E
+): void, P: FnMut(nghttp2::nghttp2_session*?, &mut H2ConnState, &E): bool, W: FnMut(Duration): void, E: Fn(
+    &ServerEvent
+): void>(
     stream: &mut S,
     limits: ServerLimits,
     remote_addr: StringView,
@@ -1345,7 +1383,8 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
     input_ready: R,
     dispatch_batch: D,
     drain_ready: P,
-    wait_inflight: W
+    wait_inflight: W,
+    on_event: E
 ) {
     var dispatch_fn = move dispatch_batch;
     var drain_fn = move drain_ready;
@@ -1355,6 +1394,13 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
         if (nghttp2::nghttp2_session_callbacks_new(
             (&raw mut cbs).cast<nghttp2::nghttp2_session_callbacks*>()
         ) != 0) {
+            emit_h2_event(
+                &on_event,
+                remote_addr,
+                .protocol_error,
+                "nghttp2_session_callbacks_new failed",
+                0
+            );
             return;
         }
         nghttp2::nghttp2_session_callbacks_set_on_begin_headers_callback(cbs, h2_on_begin_headers);
@@ -1394,6 +1440,13 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
         );
         nghttp2::nghttp2_session_callbacks_del(cbs);
         if (rc != 0 || session == null) {
+            emit_h2_event(
+                &on_event,
+                remote_addr,
+                .protocol_error,
+                "nghttp2_session_server_new failed",
+                0
+            );
             return;
         }
     }
@@ -1464,7 +1517,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
             }
         }
 
-        let inflight = drain_fn(session, &mut *state);
+        let inflight = drain_fn(session, &mut *state, &on_event);
         resume_deferred_bodies(session, &mut *state);
         var flush_failed = false;
         var more_out = false;
@@ -1478,6 +1531,13 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
             },
         }
         if (flush_failed) {
+            emit_h2_event(
+                &on_event,
+                remote_addr,
+                .write_error,
+                "HTTP/2 transport write failed",
+                0
+            );
             break;
         }
         if (more_out && (peer_eof || !input_ready(stream))) {
@@ -1510,6 +1570,13 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
                 continue;
             }
             if (!goaway_sent && !is_shutdown() && !more_out && last_activity.elapsed() >= limits.read_timeout) {
+                emit_h2_event(
+                    &on_event,
+                    remote_addr,
+                    .idle_timeout,
+                    "HTTP/2 idle timeout",
+                    0
+                );
                 break;
             }
             thread::sleep(Duration.from_millis(1));
@@ -1551,12 +1618,19 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
                     off += ci as usize; // ffi: range checked for C ABI / wire boundary
                 }
                 if (feed_err) {
+                    emit_h2_event(
+                        &on_event,
+                        remote_addr,
+                        .protocol_error,
+                        "HTTP/2 frame decode error",
+                        0
+                    );
                     break;
                 }
 
                 // Dispatch all requests completed during this chunk.
                 if (!(*state).completed.is_empty()) {
-                    dispatch_fn(session, &mut *state, stream, &input_ready);
+                    dispatch_fn(session, &mut *state, stream, &input_ready, &on_event);
                 }
             },
             err(e) => {
@@ -1577,6 +1651,13 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
                 if (!goaway_sent && !is_shutdown() && !more_out && !inflight && !has_deferred_body(
                     &*state
                 ) && last_activity.elapsed() >= limits.read_timeout) {
+                    emit_h2_event(
+                        &on_event,
+                        remote_addr,
+                        .idle_timeout,
+                        "HTTP/2 idle timeout",
+                        0
+                    );
                     break;
                 }
             },
@@ -1611,6 +1692,30 @@ pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn():
     input_ready: R,
     dispatch: F
 ) {
+    serve_h2_conn_with_events(
+        stream,
+        limits,
+        remote_addr,
+        move is_shutdown,
+        move input_ready,
+        move dispatch,
+        fn(_ev: &ServerEvent) {}
+    );
+}
+
+/// Serves multiplexed HTTP/2 (`h2`) streams over `stream`, forwarding transport/protocol
+/// observability events to `on_event`.
+pub fn serve_h2_conn_with_events<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn(): bool, R: Fn(
+    &mut S
+): bool, E: Fn(&ServerEvent): void>(
+    stream: &mut S,
+    limits: ServerLimits,
+    remote_addr: StringView,
+    is_shutdown: G,
+    input_ready: R,
+    dispatch: F,
+    on_event: E
+) {
     serve_h2_conn_core(
         stream,
         limits,
@@ -1621,14 +1726,16 @@ pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn():
             session: nghttp2::nghttp2_session*?,
             state: &mut H2ConnState,
             _s: &mut S,
-            _r: &R
+            _r: &R,
+            ev: &E
         ) {
-            dispatch_h2_batch_seq(session, state, &dispatch);
+            dispatch_h2_batch_seq(session, state, &dispatch, ev);
         },
-        fn(_session: nghttp2::nghttp2_session*?, _state: &mut H2ConnState): bool {
+        fn(_session: nghttp2::nghttp2_session*?, _state: &mut H2ConnState, _ev: &E): bool {
             return false;
         },
-        fn(_timeout: Duration): void {}
+        fn(_timeout: Duration): void {},
+        move on_event
     );
 }
 
@@ -1649,6 +1756,29 @@ pub fn serve_h2_conn_shared<S: io::Read + io::Write, F: Fn(Request): Response + 
     is_shutdown: G,
     input_ready: R,
     dispatch: F
+) {
+    serve_h2_conn_shared_with_events(
+        stream,
+        limits,
+        remote_addr,
+        move is_shutdown,
+        move input_ready,
+        move dispatch,
+        fn(_ev: &ServerEvent) {}
+    );
+}
+
+/// Shared worker-pool HTTP/2 (`h2`) connection loop forwarding transport/protocol events to `on_event`.
+pub fn serve_h2_conn_shared_with_events<S: io::Read + io::Write, F: Fn(Request): Response + Share + Transfer, G: Fn(): bool, R: Fn(
+    &mut S
+): bool, E: Fn(&ServerEvent): void>(
+    stream: &mut S,
+    limits: ServerLimits,
+    remote_addr: StringView,
+    is_shutdown: G,
+    input_ready: R,
+    dispatch: F,
+    on_event: E
 ) {
     let dispatch_sh = AtomicShared.new(move dispatch);
     let done_sh = AtomicShared.new(
@@ -1672,15 +1802,21 @@ pub fn serve_h2_conn_shared<S: io::Read + io::Write, F: Fn(Request): Response + 
             session: nghttp2::nghttp2_session*?,
             state: &mut H2ConnState,
             s: &mut S,
-            ir: &R
+            ir: &R,
+            ev: &E
         ) {
-            dispatch_h2_batch_async(session, state, s, ir, &d_sub, &q_sub);
+            dispatch_h2_batch_async(session, state, s, ir, &d_sub, &q_sub, ev);
         },
-        fn [move q_drain](session: nghttp2::nghttp2_session*?, state: &mut H2ConnState): bool {
-            return drain_h2_async_done(session, state, &q_drain);
+        fn [move q_drain](
+            session: nghttp2::nghttp2_session*?,
+            state: &mut H2ConnState,
+            ev: &E
+        ): bool {
+            return drain_h2_async_done(session, state, &q_drain, ev);
         },
         fn [move q_wait](timeout: Duration): void {
             wait_h2_async_done(&q_wait, timeout);
-        }
+        },
+        move on_event
     );
 }

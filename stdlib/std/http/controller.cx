@@ -5,6 +5,7 @@
 module std::http::controller;
 
 import std::collection::ArrayList;
+import std::collection::array_list;
 import std::fmt;
 import std::http::message;
 import std::http::message::Request;
@@ -27,6 +28,7 @@ import std::meta;
 import std::string;
 import std::string::String;
 import std::string::StringView;
+import std::string::view;
 import std::sync::AtomicShared;
 import std::validate as val_mod;
 import std::validate::Validate;
@@ -49,6 +51,50 @@ pub ref struct Route {
     /// HTTP method token (uppercase, e.g. `"GET"`, `"POST"`).
     pub method: StringView;
     /// Endpoint sub-path (e.g. `"/"` or `"/{player_id}"`).
+    pub path: StringView;
+}
+
+/// Declares an endpoint with a typed `Method` (`Method.get`, `.post`, ...) and sub-`path`.
+@meta::annotation("fn")
+pub ref struct Endpoint {
+    /// HTTP method enum value.
+    pub method: Method;
+    /// Endpoint sub-path (e.g. `"/"` or `"/{player_id}"`).
+    pub path: StringView;
+}
+
+/// Shorthand `@Get { path: "..." }` endpoint annotation.
+@meta::annotation("fn")
+pub ref struct Get {
+    /// Endpoint sub-path relative to `@Controller.prefix`.
+    pub path: StringView;
+}
+
+/// Shorthand `@Post { path: "..." }` endpoint annotation.
+@meta::annotation("fn")
+pub ref struct Post {
+    /// Endpoint sub-path relative to `@Controller.prefix`.
+    pub path: StringView;
+}
+
+/// Shorthand `@Put { path: "..." }` endpoint annotation.
+@meta::annotation("fn")
+pub ref struct Put {
+    /// Endpoint sub-path relative to `@Controller.prefix`.
+    pub path: StringView;
+}
+
+/// Shorthand `@Patch { path: "..." }` endpoint annotation.
+@meta::annotation("fn")
+pub ref struct Patch {
+    /// Endpoint sub-path relative to `@Controller.prefix`.
+    pub path: StringView;
+}
+
+/// Shorthand `@Delete { path: "..." }` endpoint annotation.
+@meta::annotation("fn")
+pub ref struct Delete {
+    /// Endpoint sub-path relative to `@Controller.prefix`.
     pub path: StringView;
 }
 
@@ -87,19 +133,143 @@ pub struct Body {}
 
 // --- Input, Response & Error Abstractions ---
 
+type BytePtr = u8*;
+type FieldPtr<T> = T*;
+
+/// Synthesizes a baseline value for record `T` by setting every field to its `Bindable.default_input()`.
+pub fn default_record<T: meta::Record>(): T {
+    static_assert(
+        !meta::has_hidden<T>(),
+        "default_record requires every field pub or @meta::fields(\"all\")"
+    );
+    var slot = memory::Uninit<T>.new();
+    const for <F: Bindable>(f in meta::fields<T>()) {
+        unsafe {
+            let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
+            let fp = memory::transmute<FieldPtr<F>>(base.add(f.offset()));
+            fp.write(F.default_input());
+        }
+    }
+    unsafe {
+        return slot.assume_init();
+    }
+}
+
 /// Provides initial/default field values for a controller endpoint input struct before request binding.
+///
+/// Structs implementing `Bindable` without a custom `default_input` synthesize defaults automatically
+/// via `default_record<Self>()`.
 pub interface Bindable {
     /// Returns the baseline `Input` value whose defaults apply when optional `@Query` params are absent.
-    fn default_input(): Self;
+    fn default_input(): Self {
+        return default_record<Self>();
+    }
+}
+
+bool impl Bindable;
+/// Default `bool` (`false`).
+pub fn bool.default_input(): Self {
+    return false;
+}
+
+i8 impl Bindable;
+/// Default `i8` (`0`).
+pub fn i8.default_input(): Self {
+    return 0;
+}
+
+i16 impl Bindable;
+/// Default `i16` (`0`).
+pub fn i16.default_input(): Self {
+    return 0;
+}
+
+i32 impl Bindable;
+/// Default `i32` (`0`).
+pub fn i32.default_input(): Self {
+    return 0;
+}
+
+i64 impl Bindable;
+/// Default `i64` (`0`).
+pub fn i64.default_input(): Self {
+    return 0;
+}
+
+isize impl Bindable;
+/// Default `isize` (`0`).
+pub fn isize.default_input(): Self {
+    return 0;
+}
+
+u8 impl Bindable;
+/// Default `u8` (`0`).
+pub fn u8.default_input(): Self {
+    return 0;
+}
+
+u16 impl Bindable;
+/// Default `u16` (`0`).
+pub fn u16.default_input(): Self {
+    return 0;
+}
+
+u32 impl Bindable;
+/// Default `u32` (`0`).
+pub fn u32.default_input(): Self {
+    return 0;
+}
+
+u64 impl Bindable;
+/// Default `u64` (`0`).
+pub fn u64.default_input(): Self {
+    return 0;
+}
+
+usize impl Bindable;
+/// Default `usize` (`0`).
+pub fn usize.default_input(): Self {
+    return 0;
+}
+
+f32 impl Bindable;
+/// Default `f32` (`0.0`).
+pub fn f32.default_input(): Self {
+    return 0.0;
+}
+
+f64 impl Bindable;
+/// Default `f64` (`0.0`).
+pub fn f64.default_input(): Self {
+    return 0.0;
+}
+
+std::string::String impl Bindable;
+/// Default `String` (`String.new()`).
+pub fn std::string::String.default_input(): Self {
+    return String.new();
+}
+
+view::StringView impl Bindable;
+/// Default `StringView` (`""`).
+pub fn view::StringView.default_input(): Self {
+    return "";
+}
+
+Option<T: Bindable> impl Bindable;
+/// Default `Option<T>` (`null`).
+pub fn Option<T: Bindable>.default_input(): Self {
+    return null;
+}
+
+array_list::ArrayList<T: Bindable> impl Bindable;
+/// Default `ArrayList<T>` (`ArrayList<T>.new()`).
+pub fn array_list::ArrayList<T: Bindable>.default_input(): Self {
+    return ArrayList<T>.new();
 }
 
 /// Empty input struct for endpoints that take no bound path, query, or header parameters.
 pub struct EmptyInput impl Bindable {}
-
-/// Returns an `EmptyInput` value.
-pub fn EmptyInput.default_input(): Self {
-    return EmptyInput {};
-}
 
 /// Converts a controller method return value into an HTTP `Response`.
 pub interface IntoResponse {
@@ -274,6 +444,15 @@ pub struct EndpointSpec {
     pub meta: RouteMeta;
 }
 
+/// Constructs an `EndpointSpec` from a typed `Method` and sub-`path`.
+pub fn EndpointSpec.from_method(method: Method, path: StringView): Self {
+    return EndpointSpec {
+        method: method,
+        path: String.from(path),
+        meta: RouteMeta.new(),
+    };
+}
+
 /// Extracts `@controller::Route` metadata into an `EndpointSpec`.
 ///
 /// @fails Returns `ConfigError` if `route` is `null` or specifies an invalid HTTP method.
@@ -429,127 +608,213 @@ fn bad_binding_response(source_kind: StringView, field_name: StringView, msg: St
     return Response.problem(400, "Invalid request parameter", detail.view());
 }
 
-fn set_i64(dst: &mut i64, src_kind: StringView, wire: StringView, text: StringView): Response? {
-    match text.parse<i64>() {
-        ok(v) => {
-            *dst = v;
-            return null;
-        },
-        err(_) => { // fallback: error translated to domain error type
-            return bad_binding_response(src_kind, wire, "must be a valid 64-bit integer");
-        },
+fn problem_to_binding_response(src_kind: StringView, wire: StringView, prob: HttpProblem): Response {
+    if (prob.status == 400 && eq_sv(prob.title.view(), "Invalid request parameter") && !prob.detail.is_empty()) {
+        return bad_binding_response(src_kind, wire, prob.detail.view());
+    }
+    return prob.to_response();
+}
+
+/// Parses a raw HTTP parameter string (`@Path`, `@Query`, `@Header`) into `Self`.
+pub interface FromParam {
+    /// Converts raw text `raw` into `Self` or fails with an RFC 7807 `HttpProblem`.
+    fn from_param(raw: StringView): Self fails HttpProblem;
+    /// Returns `true` when this type represents an optional `T?` parameter.
+    fn is_optional_param(): bool {
+        return false;
+    }
+    /// Returns `true` when this type represents a repeated `ArrayList<T>` query parameter.
+    fn is_repeated_param(): bool {
+        return false;
+    }
+    /// Populates a repeated query parameter list from all matching `raw_values`.
+    fn bind_repeated_param(dst: &mut Self, raw_values: &ArrayList<String>): void fails HttpProblem {
+        discard &*dst;
+        discard raw_values;
+        return ok();
     }
 }
 
-fn set_opt_i64(
-    dst: &mut (i64?),
-    src_kind: StringView,
-    wire: StringView,
-    text: StringView
-): Response? {
-    match text.parse<i64>() {
-        ok(v) => {
-            *dst = v;
-            return null;
-        },
-        err(_) => { // fallback: error translated to domain error type
-            return bad_binding_response(src_kind, wire, "must be a valid 64-bit integer");
-        },
-    }
+std::string::String impl FromParam;
+/// Copies `raw` into an owned `String`.
+pub fn std::string::String.from_param(raw: StringView): Self fails HttpProblem {
+    return ok(String.from(raw));
 }
 
-fn set_i32(dst: &mut i32, src_kind: StringView, wire: StringView, text: StringView): Response? {
-    match text.parse<i32>() {
+i32 impl FromParam;
+/// Parses a signed 32-bit integer parameter.
+pub fn i32.from_param(raw: StringView): Self fails HttpProblem {
+    match raw.parse<i32>() {
         ok(v) => {
-            *dst = v;
-            return null;
+            return ok(v);
         },
-        err(_) => { // fallback: error translated to domain error type
-            return bad_binding_response(src_kind, wire, "must be a valid 32-bit integer");
-        },
-    }
-}
-
-fn set_opt_i32(
-    dst: &mut (i32?),
-    src_kind: StringView,
-    wire: StringView,
-    text: StringView
-): Response? {
-    match text.parse<i32>() {
-        ok(v) => {
-            *dst = v;
-            return null;
-        },
-        err(_) => { // fallback: error translated to domain error type
-            return bad_binding_response(src_kind, wire, "must be a valid 32-bit integer");
-        },
-    }
-}
-
-fn set_u64(dst: &mut u64, src_kind: StringView, wire: StringView, text: StringView): Response? {
-    match text.parse<u64>() {
-        ok(v) => {
-            *dst = v;
-            return null;
-        },
-        err(_) => { // fallback: error translated to domain error type
-            return bad_binding_response(
-                src_kind,
-                wire,
-                "must be a valid unsigned 64-bit integer"
+        err(_) => {
+            return err(
+                HttpProblem.with_detail(
+                    400,
+                    "Invalid request parameter",
+                    "must be a valid 32-bit integer"
+                )
             );
         },
     }
 }
 
-fn set_u32(dst: &mut u32, src_kind: StringView, wire: StringView, text: StringView): Response? {
-    match text.parse<u32>() {
+i64 impl FromParam;
+/// Parses a signed 64-bit integer parameter.
+pub fn i64.from_param(raw: StringView): Self fails HttpProblem {
+    match raw.parse<i64>() {
         ok(v) => {
-            *dst = v;
-            return null;
+            return ok(v);
         },
-        err(_) => { // fallback: error translated to domain error type
-            return bad_binding_response(
-                src_kind,
-                wire,
-                "must be a valid unsigned 32-bit integer"
+        err(_) => {
+            return err(
+                HttpProblem.with_detail(
+                    400,
+                    "Invalid request parameter",
+                    "must be a valid 64-bit integer"
+                )
             );
         },
     }
 }
 
-fn set_bool(dst: &mut bool, src_kind: StringView, wire: StringView, text: StringView): Response? {
-    if let b = parse_bool_str(text) {
-        *dst = b;
-        return null;
+u32 impl FromParam;
+/// Parses an unsigned 32-bit integer parameter.
+pub fn u32.from_param(raw: StringView): Self fails HttpProblem {
+    match raw.parse<u32>() {
+        ok(v) => {
+            return ok(v);
+        },
+        err(_) => {
+            return err(
+                HttpProblem.with_detail(
+                    400,
+                    "Invalid request parameter",
+                    "must be a valid unsigned 32-bit integer"
+                )
+            );
+        },
     }
-    return bad_binding_response(src_kind, wire, "must be 'true' or 'false'");
 }
 
-fn set_opt_bool(
-    dst: &mut (bool?),
-    src_kind: StringView,
-    wire: StringView,
-    text: StringView
-): Response? {
-    if let b = parse_bool_str(text) {
-        *dst = b;
-        return null;
+u64 impl FromParam;
+/// Parses an unsigned 64-bit integer parameter.
+pub fn u64.from_param(raw: StringView): Self fails HttpProblem {
+    match raw.parse<u64>() {
+        ok(v) => {
+            return ok(v);
+        },
+        err(_) => {
+            return err(
+                HttpProblem.with_detail(
+                    400,
+                    "Invalid request parameter",
+                    "must be a valid unsigned 64-bit integer"
+                )
+            );
+        },
     }
-    return bad_binding_response(src_kind, wire, "must be 'true' or 'false'");
 }
 
-/// Binds `@Path`, `@PathAs`, `@Query`, `@QueryAs`, and `@Header` fields of `Input` from `ctx.req`,
-/// preserving defaults from `Input.default_input()` for absent optional `@Query` params and
-/// validating `@validate::*` constraints on non-body fields.
+usize impl FromParam;
+/// Parses an unsigned pointer-sized integer parameter.
+pub fn usize.from_param(raw: StringView): Self fails HttpProblem {
+    match raw.parse<usize>() {
+        ok(v) => {
+            return ok(v);
+        },
+        err(_) => {
+            return err(
+                HttpProblem.with_detail(
+                    400,
+                    "Invalid request parameter",
+                    "must be a valid unsigned integer"
+                )
+            );
+        },
+    }
+}
+
+bool impl FromParam;
+/// Parses a boolean parameter (`true`/`1`/`TRUE` or `false`/`0`/`FALSE`).
+pub fn bool.from_param(raw: StringView): Self fails HttpProblem {
+    if let b = parse_bool_str(raw) {
+        return ok(b);
+    }
+    return err(
+        HttpProblem.with_detail(400, "Invalid request parameter", "must be 'true' or 'false'")
+    );
+}
+
+f64 impl FromParam;
+/// Parses a 64-bit floating-point parameter.
+pub fn f64.from_param(raw: StringView): Self fails HttpProblem {
+    match raw.parse<f64>() {
+        ok(v) => {
+            return ok(v);
+        },
+        err(_) => {
+            return err(
+                HttpProblem.with_detail(
+                    400,
+                    "Invalid request parameter",
+                    "must be a valid floating-point number"
+                )
+            );
+        },
+    }
+}
+
+Option<T: FromParam> impl FromParam;
+/// Marks `T?` as an optional parameter for absent `@Query`/`@Header` handling.
+pub fn Option<T: FromParam>.is_optional_param(): bool {
+    return true;
+}
+/// Parses an optional `T?` parameter using `T.from_param`.
+pub fn Option<T: FromParam>.from_param(raw: StringView): Self fails HttpProblem {
+    let v = try T.from_param(raw);
+    return ok(move v);
+}
+
+array_list::ArrayList<T: FromParam> impl FromParam;
+/// Marks `ArrayList<T>` as a repeated query parameter list.
+pub fn array_list::ArrayList<T: FromParam>.is_repeated_param(): bool {
+    return true;
+}
+/// Parses a single `T` element into a 1-element `ArrayList<T>`.
+pub fn array_list::ArrayList<T: FromParam>.from_param(raw: StringView): Self fails HttpProblem {
+    let v = try T.from_param(raw);
+    var out = ArrayList<T>.new();
+    out.push(move v);
+    return ok(move out);
+}
+/// Parses all repeated query values for a parameter into `dst`.
+pub fn array_list::ArrayList<T: FromParam>.bind_repeated_param(
+    dst: &mut Self,
+    raw_values: &ArrayList<String>
+): void fails HttpProblem {
+    (*dst).clear();
+    var i: usize = 0;
+    while (i < (*raw_values).len()) {
+        let item = try T.from_param((*raw_values)[i].view());
+        (*dst).push(move item);
+        i += 1;
+    }
+    return ok();
+}
+
+/// Binds `@Path`, `@PathAs`, `@Query`, `@QueryAs`, and `@Header` fields of `Input` from `ctx.req`
+/// via `FromParam`, preserving defaults from `Input.default_input()` for absent optional `@Query`
+/// params and validating `@validate::*` constraints on non-body fields.
 ///
-/// @fails Returns a `400 Bad Request` `Response` if a required parameter is missing or malformed.
+/// @fails Returns a `400 Bad Request` (or custom `HttpProblem`) `Response` if a required parameter
+/// is missing or malformed.
 pub fn bind_input<Input: meta::Record + Bindable>(ctx: &RequestContext): Input fails Response {
     var input = Input.default_input();
     var failure: Response? = null;
 
-    const for <F>(f in meta::fields<Input>()) {
+    const for <F: FromParam>(f in meta::fields<Input>()) {
         if (failure == null) {
             var src_kind: StringView = "";
             var wire: StringView = "";
@@ -575,8 +840,14 @@ pub fn bind_input<Input: meta::Record + Bindable>(ctx: &RequestContext): Input f
             } else if (f.has<Query>()) {
                 src_kind = "query";
                 wire = f.name();
-                if let list_ptr = f.get_mut_if<ArrayList<String>>(&mut input) {
-                    *list_ptr = ctx.req.query_params_all(wire);
+                if (F.is_repeated_param()) {
+                    let all_vals = ctx.req.query_params_all(wire);
+                    match F.bind_repeated_param(f.get_mut(&mut input), &all_vals) {
+                        ok() => {},
+                        err(prob) => {
+                            failure = problem_to_binding_response(src_kind, wire, move prob);
+                        },
+                    }
                     handled = true;
                 } else {
                     raw_opt = ctx.req.query_param(wire);
@@ -587,8 +858,14 @@ pub fn bind_input<Input: meta::Record + Bindable>(ctx: &RequestContext): Input f
             } else if let qa = f.annotation<QueryAs>() {
                 src_kind = "query";
                 wire = qa.name;
-                if let list_ptr = f.get_mut_if<ArrayList<String>>(&mut input) {
-                    *list_ptr = ctx.req.query_params_all(wire);
+                if (F.is_repeated_param()) {
+                    let all_vals = ctx.req.query_params_all(wire);
+                    match F.bind_repeated_param(f.get_mut(&mut input), &all_vals) {
+                        ok() => {},
+                        err(prob) => {
+                            failure = problem_to_binding_response(src_kind, wire, move prob);
+                        },
+                    }
                     handled = true;
                 } else {
                     raw_opt = ctx.req.query_param(wire);
@@ -601,7 +878,7 @@ pub fn bind_input<Input: meta::Record + Bindable>(ctx: &RequestContext): Input f
                 wire = ha.name;
                 raw_opt = ctx.req.header(wire);
                 if (raw_opt == null) {
-                    if (f.is<String>()) {
+                    if (!F.is_optional_param()) {
                         failure = bad_binding_response(src_kind, wire, "is required");
                     }
                     handled = true;
@@ -612,26 +889,13 @@ pub fn bind_input<Input: meta::Record + Bindable>(ctx: &RequestContext): Input f
 
             if (!handled) {
                 if let text = raw_opt {
-                    if let p = f.get_mut_if<i64>(&mut input) {
-                        failure = set_i64(p, src_kind, wire, text);
-                    } else if let p = f.get_mut_if<i64?>(&mut input) {
-                        failure = set_opt_i64(p, src_kind, wire, text);
-                    } else if let p = f.get_mut_if<i32>(&mut input) {
-                        failure = set_i32(p, src_kind, wire, text);
-                    } else if let p = f.get_mut_if<i32?>(&mut input) {
-                        failure = set_opt_i32(p, src_kind, wire, text);
-                    } else if let p = f.get_mut_if<u64>(&mut input) {
-                        failure = set_u64(p, src_kind, wire, text);
-                    } else if let p = f.get_mut_if<u32>(&mut input) {
-                        failure = set_u32(p, src_kind, wire, text);
-                    } else if let p = f.get_mut_if<bool>(&mut input) {
-                        failure = set_bool(p, src_kind, wire, text);
-                    } else if let p = f.get_mut_if<bool?>(&mut input) {
-                        failure = set_opt_bool(p, src_kind, wire, text);
-                    } else if let p = f.get_mut_if<String>(&mut input) {
-                        *p = String.from(text);
-                    } else if let p = f.get_mut_if<String?>(&mut input) {
-                        *p = String.from(text);
+                    match F.from_param(text) {
+                        ok(val) => {
+                            *f.get_mut(&mut input) = move val;
+                        },
+                        err(prob) => {
+                            failure = problem_to_binding_response(src_kind, wire, move prob);
+                        },
                     }
                 }
             }
@@ -833,17 +1097,18 @@ pub fn mount_ctx<C: meta::Record + Share + Transfer, R: IntoResponse, F: Fn(
     return app.route_with_meta(method, tmpl.pattern(), move route_meta, move wrapped);
 }
 
-/// Discovers and registers every `@controller::Route`-annotated method on `C` onto `app`,
-/// invoking `enrich(method_name, base_spec)` before mounting so callers can attach metadata tags,
-/// Stage 1 PreAuth policies, or Stage 5 after-hooks from custom method annotations.
+/// Discovers and registers every `@Route`, `@Endpoint`, `@Get`, `@Post`, `@Put`, `@Patch`, or
+/// `@Delete`-annotated method on `C` onto `app`, invoking `enrich(method_name, base_spec)` before
+/// mounting so callers can attach metadata tags, Stage 1 PreAuth policies, or Stage 5 after-hooks
+/// from custom method annotations.
 ///
-/// Supported `@Route` method signatures:
+/// Supported endpoint method signatures:
 /// - `fn(&C, &mut RequestContext): R` (`R: IntoResponse`)
 /// - `fn(&C, &mut RequestContext, Input): R` (`Input: meta::Record + Bindable`, `R: IntoResponse`)
 /// - `fn(&C, &mut RequestContext, Input, Body): R` (`Input: Bindable`, `Body: Decode + Validate`, `R: IntoResponse`)
 ///
-/// @fails Returns `ConfigError` if `C` lacks `@Controller`, a `@Route` method has an unsupported
-/// signature or method string, or route registration fails.
+/// @fails Returns `ConfigError` if `C` lacks `@Controller`, an endpoint method declares multiple
+/// route annotations or an unsupported signature/method string, or route registration fails.
 pub fn register_with<C: meta::Record + Share + Transfer, H: Fn(StringView, EndpointSpec): Result<EndpointSpec, ConfigError>>(
     app: &mut App,
     ctrl: &AtomicShared<C>,
@@ -859,8 +1124,46 @@ pub fn register_with<C: meta::Record + Share + Transfer, H: Fn(StringView, Endpo
         );
     }
     const for (m in meta::methods<C>()) {
+        var ann_count: usize = 0;
+        var base_opt: EndpointSpec? = null;
         if let route = m.annotation<Route>() {
-            let base = try EndpointSpec.of(route);
+            ann_count += 1;
+            base_opt = try EndpointSpec.of(route);
+        }
+        if let ep = m.annotation<Endpoint>() {
+            ann_count += 1;
+            base_opt = EndpointSpec.from_method(ep.method, ep.path);
+        }
+        if let g = m.annotation<Get>() {
+            ann_count += 1;
+            base_opt = EndpointSpec.from_method(.get, g.path);
+        }
+        if let p = m.annotation<Post>() {
+            ann_count += 1;
+            base_opt = EndpointSpec.from_method(.post, p.path);
+        }
+        if let p = m.annotation<Put>() {
+            ann_count += 1;
+            base_opt = EndpointSpec.from_method(.put, p.path);
+        }
+        if let p = m.annotation<Patch>() {
+            ann_count += 1;
+            base_opt = EndpointSpec.from_method(.patch, p.path);
+        }
+        if let d = m.annotation<Delete>() {
+            ann_count += 1;
+            base_opt = EndpointSpec.from_method(.delete, d.path);
+        }
+        if (ann_count > 1) {
+            return err(
+                ConfigError.of(
+                    .invalid_route,
+                    m.name(),
+                    "endpoint method cannot declare multiple route annotations"
+                )
+            );
+        }
+        if let base = move base_opt {
             var spec_opt: EndpointSpec? = try enrich(m.name(), move base);
             var matched = false;
             if (m.arity() == 2) {
@@ -914,10 +1217,11 @@ pub fn register_with<C: meta::Record + Share + Transfer, H: Fn(StringView, Endpo
     return ok();
 }
 
-/// Discovers and registers every `@controller::Route`-annotated method on `C` onto `app`.
+/// Discovers and registers every `@Route`, `@Endpoint`, `@Get`, `@Post`, `@Put`, `@Patch`, or
+/// `@Delete`-annotated method on `C` onto `app`.
 ///
-/// @fails Returns `ConfigError` if `C` lacks `@Controller`, a `@Route` method has an unsupported
-/// signature or method string, or route registration fails.
+/// @fails Returns `ConfigError` if `C` lacks `@Controller`, an endpoint method declares multiple
+/// route annotations or an unsupported signature/method string, or route registration fails.
 pub fn register<C: meta::Record + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>) fails ConfigError {
     return register_with<C, fn(StringView, EndpointSpec): Result<EndpointSpec, ConfigError>>(
         app,

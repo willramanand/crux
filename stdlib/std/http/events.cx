@@ -1,0 +1,74 @@
+/// HTTP server lifecycle and transport observability events (`ServerEvent`, `ServerEventKind`, `ServerEventFn`).
+///
+/// Layer: os.
+module std::http::events;
+
+import std::fmt;
+import std::ops::Eq;
+import std::string::String;
+import std::string::StringView;
+
+/// Categories of HTTP server connection, timeout, protocol, and saturation events.
+pub enum ServerEventKind: u8 impl Eq, fmt::Describe {
+    conn_opened = 0,
+    conn_closed,
+    tls_handshake_failed,
+    protocol_error,
+    header_timeout,
+    idle_timeout,
+    body_timeout,
+    write_error,
+    saturated_503,
+    h2_submit_error,
+}
+
+/// Returns `true` when both server event kinds are equal.
+pub fn ServerEventKind.eq(self: &Self, other: &Self): bool {
+    return self.raw() == other.raw();
+}
+
+/// Canonical event kind identifier for `fmt::Describe`.
+pub fn ServerEventKind.description(self: &Self): StringView {
+    return match *self {
+        .conn_opened => "conn_opened",
+        .conn_closed => "conn_closed",
+        .tls_handshake_failed => "tls_handshake_failed",
+        .protocol_error => "protocol_error",
+        .header_timeout => "header_timeout",
+        .idle_timeout => "idle_timeout",
+        .body_timeout => "body_timeout",
+        .write_error => "write_error",
+        .saturated_503 => "saturated_503",
+        .h2_submit_error => "h2_submit_error",
+    };
+}
+
+/// Diagnostic event emitted by `App` and HTTP/2 transport loops on connection/transport transitions.
+pub struct ServerEvent {
+    /// Event category.
+    pub kind: ServerEventKind;
+    /// Peer remote address string (when known).
+    pub remote_addr: String;
+    /// Diagnostic detail or error description.
+    pub detail: String;
+    /// Associated HTTP status code (`0` when not applicable, e.g. `408` or `503`).
+    pub status_code: u16;
+}
+
+/// Constructs a `ServerEvent`.
+pub fn ServerEvent.of(
+    kind: ServerEventKind,
+    remote_addr: StringView,
+    detail: StringView,
+    status_code: u16
+): Self {
+    return ServerEvent {
+        kind: kind,
+        remote_addr: String.from(remote_addr),
+        detail: String.from(detail),
+        status_code: status_code,
+    };
+}
+
+/// Callback type invoked synchronously when `App.emit_server_event` fires.
+pub type ServerEventFn = own Fn(&ServerEvent): void;
