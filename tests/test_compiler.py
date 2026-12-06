@@ -55219,6 +55219,10 @@ fn main(): i32 {
         """std::net::wait: cross-thread interrupt < 50 ms, deadline, readable / writable, pending interrupt kept; connect_addrs / host_timeout fall through + overall timeout (sql-native-drivers N0.5)."""
         self.run_std_os_program("net", "wait.cx", "net_wait")
 
+    def test_net_wait_only_links_alone(self):
+        """std::net::wait imported without tcp / udp links (its own ws2_32 row) and runs."""
+        self.run_std_os_program("net", "wait_only.cx", "net_wait_only")
+
     def test_http_poller_readiness_and_waker(self):
         """std::task::poll: accept / read (level) / write readiness, deregister, peer close, cross-thread waker, UDP (http-perf S2)."""
         self.run_std_os_http_program("poller.cx")

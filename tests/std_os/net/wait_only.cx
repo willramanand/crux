@@ -1,0 +1,23 @@
+// std::net::wait imported on its own (no std::net::tcp / udp in the program): it must carry its
+// own system link (ws2_32 on Windows) and work. Exit = bitmask of failed cases.
+module test_net_wait_only;
+
+import std::net::wait;
+
+fn main(): i32 {
+    let w = match wait::Waiter.new() {
+        ok(w) => move w,
+        err(_) => {
+            return 1;
+        },
+    };
+    w.interrupter().interrupt();
+    let pending = match w.take_interrupt() {
+        ok(b) => b,
+        err(_) => false,
+    };
+    if (!pending) {
+        return 2;
+    }
+    return 0;
+}
