@@ -660,6 +660,259 @@ fn PathView.name_range(self: &Self): Component {
     return Component { kind: ComponentKind.normal, start: 0, end: 0 };
 }
 
+fn ascii_upper(b: u8): u8 {
+    if (b >= 97 && b <= 122) {
+        return b - 32;
+    }
+    return b;
+}
+
+fn component_kind_eq(a: ComponentKind, b: ComponentKind): bool {
+    match (a) {
+        .prefix => {
+            match (b) {
+                .prefix => {
+                    return true;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .root => {
+            match (b) {
+                .root => {
+                    return true;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .cur_dir => {
+            match (b) {
+                .cur_dir => {
+                    return true;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .parent_dir => {
+            match (b) {
+                .parent_dir => {
+                    return true;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .normal => {
+            match (b) {
+                .normal => {
+                    return true;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+    }
+}
+
+fn prefix_kind_eq(a: PrefixKind, b: PrefixKind): bool {
+    match (a) {
+        .none => {
+            match (b) {
+                .none => {
+                    return true;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .disk => {
+            match (b) {
+                .disk => {
+                    return true;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .unc => {
+            match (b) {
+                .unc => {
+                    return true;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .device => {
+            match (b) {
+                .device => {
+                    return true;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .verbatim => {
+            match (b) {
+                .verbatim => {
+                    return true;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .verbatim_disk => {
+            match (b) {
+                .verbatim_disk => {
+                    return true;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .verbatim_unc => {
+            match (b) {
+                .verbatim_unc => {
+                    return true;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+    }
+}
+
+fn bytes_eq_norm_sep(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) {
+        return false;
+    }
+    for (i in 0..a.len()) {
+        if (a[i] != b[i] && !(either_sep(a[i]) && either_sep(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn prefix_eq(a_path: PathView, a: Slice<u8>, b_path: PathView, b: Slice<u8>): bool {
+    let ak = parse_prefix(a_path.bytes, a_path.win).kind;
+    let bk = parse_prefix(b_path.bytes, b_path.win).kind;
+    if (!prefix_kind_eq(ak, bk) || a.len() != b.len()) {
+        return false;
+    }
+    match (ak) {
+        .disk => {
+            return ascii_upper(a[0]) == ascii_upper(b[0]) && a[1] == b[1];
+        },
+        .verbatim_disk => {
+            return ascii_upper(a[4]) == ascii_upper(b[4]) && slice::eq<u8>(
+                a[0..4],
+                b[0..4]
+            ) && a[5] == b[5];
+        },
+        .unc => {
+            return bytes_eq_norm_sep(a, b);
+        },
+        .device => {
+            return bytes_eq_norm_sep(a, b);
+        },
+        .verbatim => {
+            return slice::eq<u8>(a, b);
+        },
+        .verbatim_unc => {
+            return slice::eq<u8>(a, b);
+        },
+        .none => {
+            return true;
+        },
+    }
+}
+
+fn component_eq(me: PathView, a: &Component, base: PathView, b: &Component): bool {
+    if (!component_kind_eq(a.kind, b.kind)) {
+        return false;
+    }
+    match (a.kind) {
+        .prefix => {
+            return prefix_eq(
+                me,
+                me.bytes[a.start..a.end],
+                base,
+                base.bytes[b.start..b.end]
+            );
+        },
+        .normal => {
+            return slice::eq<u8>(
+                me.bytes[a.start..a.end],
+                base.bytes[b.start..b.end]
+            );
+        },
+        _ => {
+            return true;
+        },
+    }
+}
+
+fn strip_prefix_view(me: PathView, base: PathView): PathView? from me {
+    var mc = me.cursor();
+    var bc = base.cursor();
+    while (true) {
+        if let b = base.next_component(&mut bc) {
+            if let a = me.next_component(&mut mc) {
+                if (!component_eq(me, &a, base, &b)) {
+                    return null;
+                }
+            } else {
+                return null;
+            }
+        } else {
+            if let rest = me.next_component(&mut mc) {
+                return PathView {
+                    bytes: me.bytes[rest.start..me.bytes.len()],
+                    win: me.win
+                };
+            }
+            let n = me.bytes.len();
+            return PathView { bytes: me.bytes[n..n], win: me.win };
+        }
+    }
+    return null;
+}
+
+fn starts_with_view(me: PathView, base: PathView): bool {
+    if let _rest = strip_prefix_view(me, base) {
+        return true;
+    }
+    return false;
+}
+
+/// True when `base` is a component-wise prefix of this path (separators and Windows drive
+/// letters in prefixes are normalized; normal components compare byte-for-byte).
+pub fn PathView.starts_with<ref P: PathLike>(self: &Self, base: P): bool {
+    return starts_with_view(*self, base.as_path_view());
+}
+
+/// Returns the suffix after removing `base` component-wise, or `null` when `base` is not a
+/// prefix of this path.
+pub fn PathView.strip_prefix<ref P: PathLike>(self: &Self, base: P): PathView? from self {
+    return strip_prefix_view(*self, base.as_path_view());
+}
+
 // ---- Owned paths ----
 
 /// An owned copy of `text` (any `Text`, D938; target style).
@@ -848,6 +1101,70 @@ pub fn PathView.join<ref P: PathLike>(self: &Self, other: P): Path {
     var out = self.to_path();
     push_view(&mut out, other.as_path_view());
     return move out;
+}
+
+/// Truncates `self` to `self.view().parent()`. Returns `false` and leaves `self` unchanged if
+/// `parent()` is `null`.
+pub fn Path.pop(self: &mut Self): bool {
+    var out = ArrayList<u8>.new();
+    let view = self.view();
+    if let p = view.parent() {
+        collection::extend_from_slice(&mut out, p.as_bytes());
+    } else {
+        return false;
+    }
+    self.os = OsString.from_bytes(move out);
+    return true;
+}
+
+/// Replaces `self.view().file_name()` with `file_name` (or pushes `file_name` when there is no
+/// current file name, matching Rust's `PathBuf::set_file_name`).
+pub fn Path.set_file_name<ref P: PathLike>(self: &mut Self, file_name: P) {
+    set_file_name_view(self, file_name.as_path_view());
+}
+
+fn set_file_name_view(dest: &mut Path, file_name: PathView) {
+    var has_name = false;
+    let view = dest.view();
+    if let _name = view.file_name() {
+        has_name = true;
+    }
+    if (has_name) {
+        discard dest.pop();
+    }
+    push_view(dest, file_name);
+}
+
+/// Replaces `self`'s extension with `extension` (matching Rust's `PathBuf::set_extension`),
+/// removing the extension and its dot when `extension` is empty. Returns `false` without
+/// mutating `self` if `file_stem()` is `null` or `extension` contains a path separator (`/` or
+/// `\` on Windows, `/` on POSIX).
+pub fn Path.set_extension<ref P: PathLike>(self: &mut Self, extension: P): bool {
+    return set_extension_view(self, extension.as_path_view());
+}
+
+fn set_extension_view(dest: &mut Path, extension: PathView): bool {
+    for (i in 0..extension.bytes.len()) {
+        let b = extension.bytes[i];
+        if (b == SLASH || (dest.win && b == BACKSLASH)) {
+            return false;
+        }
+    }
+    let view = dest.view();
+    let range = view.name_range();
+    if (range.end == range.start) {
+        return false;
+    }
+    let bytes = dest.os.as_bytes();
+    let dot = range.start + dot_split(bytes[range.start..range.end]);
+    var out = ArrayList<u8>.new();
+    collection::extend_from_slice(&mut out, bytes[0..dot]);
+    if (!extension.is_empty()) {
+        out.push(DOT);
+        collection::extend_from_slice(&mut out, extension.bytes);
+    }
+    dest.os = OsString.from_bytes(move out);
+    return true;
 }
 
 /// The lexical normal form: `.` dropped, `name/..` pairs removed, `..` at a root dropped,
