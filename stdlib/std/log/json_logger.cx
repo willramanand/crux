@@ -1,0 +1,393 @@
+/// Structured thread-safe JSON-lines logger (`JsonLogger`, `Level`, `Field`) supporting stderr,
+/// stdout, and size-based rotating log files.
+///
+/// Layer: os.
+module std::log::json_logger;
+
+import std::collection::ArrayList;
+import std::fmt;
+import std::fs;
+import std::io;
+import std::ops::Eq;
+import std::path::Path;
+import std::string::String;
+import std::string::StringView;
+import std::sync::AtomicShared;
+import std::sync::Mutex;
+@target::os("windows")
+import std::sys::windows as sys;
+@target::family("posix")
+import std::sys::posix as sys;
+import std::time::system::SystemTime;
+
+/// Log severity threshold (`debug` < `info` < `warn` < `error`).
+pub enum Level: u8 impl Eq, fmt::Describe {
+    debug = 0,
+    info = 1,
+    warn = 2,
+    error = 3,
+}
+
+/// Structural equality for `Level`.
+pub fn Level.eq(self: &Self, other: &Self): bool {
+    return self.raw() == other.raw();
+}
+
+/// Lowercase JSON level string (`"debug"`, `"info"`, `"warn"`, `"error"`).
+pub fn Level.as_str(self: &Self): StringView {
+    return match *self {
+        .debug => "debug",
+        .info => "info",
+        .warn => "warn",
+        .error => "error",
+    };
+}
+
+/// Human-readable description for `fmt::Describe`.
+pub fn Level.description(self: &Self): StringView {
+    return self.as_str();
+}
+
+/// Key/value structured logging field attached to a `JsonLogger` record.
+pub ref struct Field {
+    /// JSON field name inside `"fields"`.
+    pub key: StringView;
+    /// JSON string value inside `"fields"`.
+    pub value: StringView;
+}
+
+/// Constructs a `Field` from `(key, value)`.
+pub fn Field.of(key: StringView, value: StringView): Self from key, value {
+    return Field { key: key, value: value };
+}
+
+fn push_u64_dec(dst: &mut ArrayList<u8>, value: u64) {
+    if (value == 0) {
+        dst.push(b'0');
+        return;
+    }
+    var digits: u8[24] = [0; 24];
+    var count: usize = 0;
+    var v = value;
+    while (v > 0) {
+        digits[count] = b'0' + ((v % 10) as u8);
+        v = v / 10;
+        count += 1;
+    }
+    while (count > 0) {
+        count -= 1;
+        dst.push(digits[count]);
+    }
+}
+
+const I64_MIN_VAL: i64 = -9223372036854775808;
+const I64_MAX_VAL: i64 = 9223372036854775807;
+
+fn push_i64_dec(dst: &mut ArrayList<u8>, value: i64) {
+    if (value < 0) {
+        dst.push(b'-');
+        // Handle I64_MIN safely without signed negation overflow.
+        let mag = if (value == I64_MIN_VAL) {
+            (I64_MAX_VAL as u64) + 1
+        } else {
+            (-value) as u64
+        };
+        push_u64_dec(dst, mag);
+        return;
+    }
+    push_u64_dec(dst, value as u64);
+}
+
+fn hex_lower(n: u8): u8 {
+    if (n < 10) {
+        return b'0' + n;
+    }
+    return b'a' + (n - 10);
+}
+
+fn push_json_escaped_str(dst: &mut ArrayList<u8>, sv: StringView) {
+    dst.push(b'"');
+    let bytes = sv.bytes();
+    var i: usize = 0;
+    var run_start: usize = 0;
+    while (i < bytes.len()) {
+        let b = bytes[i];
+        if (b < 0x20 || b == b'"' || b == b'\\') {
+            if (i > run_start) {
+                dst.extend_from_slice(bytes[run_start..i]);
+            }
+            if (b == b'"') {
+                dst.extend_from_slice("\\\"".bytes());
+            } else if (b == b'\\') {
+                dst.extend_from_slice("\\\\".bytes());
+            } else if (b == 0x08) {
+                dst.extend_from_slice("\\b".bytes());
+            } else if (b == 0x09) {
+                dst.extend_from_slice("\\t".bytes());
+            } else if (b == 0x0A) {
+                dst.extend_from_slice("\\n".bytes());
+            } else if (b == 0x0C) {
+                dst.extend_from_slice("\\f".bytes());
+            } else if (b == 0x0D) {
+                dst.extend_from_slice("\\r".bytes());
+            } else {
+                dst.extend_from_slice("\\u00".bytes());
+                dst.push(hex_lower((b >> 4) & 0xF));
+                dst.push(hex_lower(b & 0xF));
+            }
+            i += 1;
+            run_start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if (i > run_start) {
+        dst.extend_from_slice(bytes[run_start..i]);
+    }
+    dst.push(b'"');
+}
+
+fn format_json_line(level: Level, msg: StringView, fields: Slice<Field>): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    out.reserve(96 + msg.byte_len());
+    out.extend_from_slice("{\"ts\":".bytes());
+    push_i64_dec(&mut out, SystemTime.now().unix_secs());
+    out.extend_from_slice(",\"level\":".bytes());
+    push_json_escaped_str(&mut out, level.as_str());
+    out.extend_from_slice(",\"msg\":".bytes());
+    push_json_escaped_str(&mut out, msg);
+    out.extend_from_slice(",\"fields\":{".bytes());
+    var i: usize = 0;
+    while (i < fields.len()) {
+        if (i > 0) {
+            out.push(b',');
+        }
+        push_json_escaped_str(&mut out, fields[i].key);
+        out.push(b':');
+        push_json_escaped_str(&mut out, fields[i].value);
+        i += 1;
+    }
+    out.extend_from_slice("}}\n".bytes());
+    return move out;
+}
+
+fn backup_path(base: StringView, index: usize): String {
+    var bytes = ArrayList<u8>.new();
+    bytes.reserve(base.byte_len() + 24);
+    bytes.extend_from_slice(base.bytes());
+    bytes.push(b'.');
+    push_u64_dec(&mut bytes, index as u64);
+    return String.from_utf8_lossy(bytes.as_slice());
+}
+
+struct RotatingSink {
+    path: String;
+    file: fs::File?;
+    max_bytes: u64;
+    max_backups: usize;
+    bytes_written: u64;
+}
+
+fn open_append_file(path: StringView): fs::File fails io::Error {
+    var opts = fs::OpenOptions.new();
+    opts.write = true;
+    opts.create = true;
+    opts.append = true;
+    return fs::File.open_with(Path.from<StringView>(path), &opts);
+}
+
+fn open_fresh_file(path: StringView): fs::File fails io::Error {
+    var opts = fs::OpenOptions.new();
+    opts.write = true;
+    opts.create = true;
+    opts.truncate = true;
+    return fs::File.open_with(Path.from<StringView>(path), &opts);
+}
+
+fn rotate_sink(s: &mut RotatingSink) {
+    // Close the active handle first so Windows allows renaming the live log path.
+    s.file = null;
+    if (s.max_backups == 0) {
+        discard fs::remove_file(Path.from<StringView>(s.path.view()));
+    } else {
+        let oldest = backup_path(s.path.view(), s.max_backups);
+        discard fs::remove_file(Path.from<StringView>(oldest.view()));
+        var idx = s.max_backups;
+        while (idx > 1) {
+            let src_idx = idx - 1;
+            let src = backup_path(s.path.view(), src_idx);
+            let dst = backup_path(s.path.view(), idx);
+            let src_p = Path.from<StringView>(src.view());
+            match fs::exists(src_p.view()) {
+                ok(true) => {
+                    let dst_p = Path.from<StringView>(dst.view());
+                    discard sys::rename_replace(src_p.as_bytes(), dst_p.as_bytes());
+                },
+                _ => {},
+            }
+            idx -= 1;
+        }
+        let first_dst = backup_path(s.path.view(), 1);
+        let cur_p = Path.from<StringView>(s.path.view());
+        match fs::exists(cur_p.view()) {
+            ok(true) => {
+                let dst_p = Path.from<StringView>(first_dst.view());
+                discard sys::rename_replace(cur_p.as_bytes(), dst_p.as_bytes());
+            },
+            _ => {},
+        }
+    }
+    match open_fresh_file(s.path.view()) {
+        ok(f) => {
+            s.file = move f;
+            s.bytes_written = 0;
+        },
+        err(_) => {
+            s.bytes_written = 0;
+        },
+    }
+}
+
+enum LoggerSink {
+    stderr { pub stream: io::Stderr },
+    stdout { pub stream: io::Stdout },
+    file { pub sink: RotatingSink },
+}
+
+/// Invariant: all mutable sink state is protected by `mu: Mutex<LoggerSink>` and `min_level` is immutable.
+struct LoggerInner impl unsafe Share, unsafe Transfer {
+    min_level: Level;
+    mu: Mutex<LoggerSink>;
+}
+
+/// Thread-safe structured JSON-lines logger (`stderr`, `stdout`, or size-rotating file).
+///
+/// Cloneable handle (`JsonLogger.clone()`) sharing the same synchronized output sink.
+/// Invariant: `AtomicShared<LoggerInner>` shares an immutable `min_level` and mutex-guarded sink.
+pub struct JsonLogger impl unsafe Share, unsafe Transfer {
+    inner: AtomicShared<LoggerInner>;
+}
+
+/// Creates a `JsonLogger` writing JSON lines to standard error for records >= `min_level`.
+pub fn JsonLogger.to_stderr(min_level: Level): Self {
+    return JsonLogger {
+        inner: AtomicShared.new(
+            LoggerInner {
+                min_level: min_level,
+                mu: Mutex<LoggerSink>.new(LoggerSink.stderr { stream: io::stderr() }),
+            }
+        ),
+    };
+}
+
+/// Creates a `JsonLogger` writing JSON lines to standard output for records >= `min_level`.
+pub fn JsonLogger.to_stdout(min_level: Level): Self {
+    return JsonLogger {
+        inner: AtomicShared.new(
+            LoggerInner {
+                min_level: min_level,
+                mu: Mutex<LoggerSink>.new(LoggerSink.stdout { stream: io::stdout() }),
+            }
+        ),
+    };
+}
+
+/// Creates a `JsonLogger` appending JSON lines to `path`, rotating `path -> path.1 .. path.<max_backups>`
+/// under an internal mutex once `bytes_written >= max_bytes` (when `max_bytes > 0`).
+///
+/// @fails Returns `io::Error` if `path` cannot be opened for append/creation.
+pub fn JsonLogger.to_rotating_file(
+    path: StringView,
+    max_bytes: u64,
+    max_backups: usize,
+    min_level: Level
+): Self fails io::Error {
+    let f = try open_append_file(path);
+    var existing_size: u64 = 0;
+    match fs::metadata(Path.from<StringView>(path)) {
+        ok(meta) => {
+            existing_size = meta.size;
+        },
+        err(_) => {},
+    }
+    return ok(
+        JsonLogger {
+            inner: AtomicShared.new(
+                LoggerInner {
+                    min_level: min_level,
+                    mu: Mutex<LoggerSink>.new(
+                        LoggerSink.file {
+                            sink: RotatingSink {
+                                path: String.from(path),
+                                file: move f,
+                                max_bytes: max_bytes,
+                                max_backups: max_backups,
+                                bytes_written: existing_size,
+                            },
+                        }
+                    ),
+                }
+            ),
+        }
+    );
+}
+
+/// Clones a handle sharing the same underlying logger state and mutex.
+pub fn JsonLogger.clone(self: &Self): Self {
+    return JsonLogger { inner: self.inner.clone() };
+}
+
+/// Logs one structured JSON line when `level >= min_level`.
+pub fn JsonLogger.log(self: &Self, level: Level, msg: StringView, fields: Slice<Field>) {
+    let st = self.inner.get();
+    if (level.raw() < st.min_level.raw()) {
+        return;
+    }
+    let line = format_json_line(level, msg, fields);
+    let bytes = line.as_slice();
+    var guard = st.mu.lock();
+    match guard.get_mut() {
+        .stderr { stream } => {
+            discard io::write_all(stream, bytes);
+        },
+        .stdout { stream } => {
+            discard io::write_all(stream, bytes);
+        },
+        .file { sink } => {
+            if (sink.max_bytes > 0 && sink.bytes_written >= sink.max_bytes) {
+                rotate_sink(sink);
+            }
+            if let f = &mut sink.file {
+                match io::write_all(f, bytes) {
+                    ok() => {
+                        sink.bytes_written += bytes.len() as u64;
+                    },
+                    err(_) => {},
+                }
+            }
+            if (sink.max_bytes > 0 && sink.bytes_written >= sink.max_bytes) {
+                rotate_sink(sink);
+            }
+        },
+    }
+}
+
+/// Logs a `Level.debug` record.
+pub fn JsonLogger.debug(self: &Self, msg: StringView, fields: Slice<Field>) {
+    self.log(.debug, msg, fields);
+}
+
+/// Logs a `Level.info` record.
+pub fn JsonLogger.info(self: &Self, msg: StringView, fields: Slice<Field>) {
+    self.log(.info, msg, fields);
+}
+
+/// Logs a `Level.warn` record.
+pub fn JsonLogger.warn(self: &Self, msg: StringView, fields: Slice<Field>) {
+    self.log(.warn, msg, fields);
+}
+
+/// Logs a `Level.error` record.
+pub fn JsonLogger.error(self: &Self, msg: StringView, fields: Slice<Field>) {
+    self.log(.error, msg, fields);
+}

@@ -63,18 +63,19 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::fs::watch` (13 items, `stdlib/std/fs/watch.cx`)
 - `std::hash` (27 items, `stdlib/std/hash.cx`)
 - `std::hint` (1 items, `stdlib/std/hint.cx`)
-- `std::http` (48 items, `stdlib/std/http.cx`)
+- `std::http` (51 items, `stdlib/std/http.cx`)
 - `std::http::client` (24 items, `stdlib/std/http/client.cx`)
 - `std::http::compress` (3 items, `stdlib/std/http/compress.cx`)
-- `std::http::controller` (45 items, `stdlib/std/http/controller.cx`)
+- `std::http::controller` (83 items, `stdlib/std/http/controller.cx`)
 - `std::http::cookie` (14 items, `stdlib/std/http/cookie.cx`)
-- `std::http::h2` (2 items, `stdlib/std/http/h2.cx`)
+- `std::http::events` (6 items, `stdlib/std/http/events.cx`)
+- `std::http::h2` (4 items, `stdlib/std/http/h2.cx`)
 - `std::http::h3` (36 items, `stdlib/std/http/h3.cx`)
 - `std::http::message` (33 items, `stdlib/std/http/message.cx`)
 - `std::http::middleware` (6 items, `stdlib/std/http/middleware.cx`)
 - `std::http::parser` (5 items, `stdlib/std/http/parser.cx`)
 - `std::http::qpack` (16 items, `stdlib/std/http/qpack.cx`)
-- `std::http::router` (85 items, `stdlib/std/http/router.cx`)
+- `std::http::router` (87 items, `stdlib/std/http/router.cx`)
 - `std::http::static_files` (11 items, `stdlib/std/http/static_files.cx`)
 - `std::http::types` (51 items, `stdlib/std/http/types.cx`)
 - `std::io` (28 items, `stdlib/std/io.cx`)
@@ -91,6 +92,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::json::reader` (23 items, `stdlib/std/json/reader.cx`)
 - `std::json::typed` (64 items, `stdlib/std/json/typed.cx`)
 - `std::json::writer` (27 items, `stdlib/std/json/writer.cx`)
+- `std::log` (3 items, `stdlib/std/log.cx`)
+- `std::log::json_logger` (16 items, `stdlib/std/log/json_logger.cx`)
 - `std::math` (183 items, `stdlib/std/math.cx`)
 - `std::math::linalg` (405 items, `stdlib/std/math/linalg.cx`)
 - `std::memory` (30 items, `stdlib/std/memory.cx`)
@@ -118,6 +121,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::os::wait` (10 items, `stdlib/std/os/wait.cx`)
 - `std::os::windows::bstr` (14 items, `stdlib/std/os/windows/bstr.cx`)
 - `std::os::windows::com` (42 items, `stdlib/std/os/windows/com.cx`)
+- `std::os::windows::eventlog` (6 items, `stdlib/std/os/windows/eventlog.cx`)
 - `std::os::windows::ole` (3 items, `stdlib/std/os/windows/ole.cx`)
 - `std::os::windows::service` (17 items, `stdlib/std/os/windows/service.cx`)
 - `std::panic` (3 items, `stdlib/std/panic.cx`)
@@ -1642,6 +1646,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SameSite` | re-export | `pub import std::http::cookie::SameSite` |  |
 | `SetCookie` | re-export | `pub import std::http::cookie::SetCookie` |  |
 | `parse_cookie_header` | re-export | `pub import std::http::cookie::parse_cookie_header` |  |
+| `ServerEvent` | re-export | `pub import std::http::events::ServerEvent` |  |
+| `ServerEventFn` | re-export | `pub import std::http::events::ServerEventFn` |  |
+| `ServerEventKind` | re-export | `pub import std::http::events::ServerEventKind` |  |
 | `ChunkPoll` | re-export | `pub import std::http::message::ChunkPoll` |  |
 | `ChunkProducer` | re-export | `pub import std::http::message::ChunkProducer` |  |
 | `Request` | re-export | `pub import std::http::message::Request` |  |
@@ -1725,15 +1732,38 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 |---|---|---|---|
 | `Controller` | ref struct | `pub ref struct Controller` | Marks a struct as an HTTP controller with a shared route `prefix`. |
 | `Route` | ref struct | `pub ref struct Route` | Declares an endpoint HTTP `method` (`"GET"`, `"POST"`, ...) and sub-`path` relative to `@Controller.prefix`. |
+| `Endpoint` | ref struct | `pub ref struct Endpoint` | Declares an endpoint with a typed `Method` (`Method.get`, `.post`, ...) and sub-`path`. |
+| `Get` | ref struct | `pub ref struct Get` | Shorthand `@Get { path: "..." }` endpoint annotation. |
+| `Post` | ref struct | `pub ref struct Post` | Shorthand `@Post { path: "..." }` endpoint annotation. |
+| `Put` | ref struct | `pub ref struct Put` | Shorthand `@Put { path: "..." }` endpoint annotation. |
+| `Patch` | ref struct | `pub ref struct Patch` | Shorthand `@Patch { path: "..." }` endpoint annotation. |
+| `Delete` | ref struct | `pub ref struct Delete` | Shorthand `@Delete { path: "..." }` endpoint annotation. |
 | `Path` | struct | `pub struct Path` | Binds an input struct field from the URL route parameter matching the field's name. |
 | `PathAs` | ref struct | `pub ref struct PathAs` | Binds an input struct field from an explicitly named URL route parameter `{name}`. |
 | `Query` | struct | `pub struct Query` | Binds an input struct field from a query string parameter matching the field's name. |
 | `QueryAs` | ref struct | `pub ref struct QueryAs` | Binds an input struct field from an explicitly named query string parameter `name`. |
 | `Header` | ref struct | `pub ref struct Header` | Binds an input struct field (`String` or `String?`) from an HTTP request header `name` (case-insensitive). |
 | `Body` | struct | `pub struct Body` | Marks an input struct field as an explicit request body placeholder (at most one permitted per input struct). |
+| `default_record` | fn | `pub fn default_record<T: meta::Record>(): T` | Synthesizes a baseline value for record `T` by setting every field to its `Bindable.default_input()`. |
 | `Bindable` | interface | `pub interface Bindable` | Provides initial/default field values for a controller endpoint input struct before request binding. |
+| `bool.default_input` | fn | `pub fn bool.default_input(): Self` | Default `bool` (`false`). |
+| `i8.default_input` | fn | `pub fn i8.default_input(): Self` | Default `i8` (`0`). |
+| `i16.default_input` | fn | `pub fn i16.default_input(): Self` | Default `i16` (`0`). |
+| `i32.default_input` | fn | `pub fn i32.default_input(): Self` | Default `i32` (`0`). |
+| `i64.default_input` | fn | `pub fn i64.default_input(): Self` | Default `i64` (`0`). |
+| `isize.default_input` | fn | `pub fn isize.default_input(): Self` | Default `isize` (`0`). |
+| `u8.default_input` | fn | `pub fn u8.default_input(): Self` | Default `u8` (`0`). |
+| `u16.default_input` | fn | `pub fn u16.default_input(): Self` | Default `u16` (`0`). |
+| `u32.default_input` | fn | `pub fn u32.default_input(): Self` | Default `u32` (`0`). |
+| `u64.default_input` | fn | `pub fn u64.default_input(): Self` | Default `u64` (`0`). |
+| `usize.default_input` | fn | `pub fn usize.default_input(): Self` | Default `usize` (`0`). |
+| `f32.default_input` | fn | `pub fn f32.default_input(): Self` | Default `f32` (`0.0`). |
+| `f64.default_input` | fn | `pub fn f64.default_input(): Self` | Default `f64` (`0.0`). |
+| `std::string::String.default_input` | fn | `pub fn std::string::String.default_input(): Self` | Default `String` (`String.new()`). |
+| `view::StringView.default_input` | fn | `pub fn view::StringView.default_input(): Self` | Default `StringView` (`""`). |
+| `Option.default_input` | fn | `pub fn Option<T: Bindable>.default_input(): Self` | Default `Option<T>` (`null`). |
+| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: Bindable>.default_input(): Self` | Default `ArrayList<T>` (`ArrayList<T>.new()`). |
 | `EmptyInput` | struct | `pub struct EmptyInput impl Bindable` | Empty input struct for endpoints that take no bound path, query, or header parameters. |
-| `EmptyInput.default_input` | fn | `pub fn EmptyInput.default_input(): Self` | Returns an `EmptyInput` value. |
 | `IntoResponse` | interface | `pub interface IntoResponse` | Converts a controller method return value into an HTTP `Response`. |
 | `message::Response.into_response` | fn | `pub fn message::Response.into_response(self: Self): Response` | Returns `self` unchanged. |
 | `NoContent` | struct | `pub struct NoContent impl IntoResponse` | `204 No Content` response marker type. |
@@ -1757,17 +1787,32 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `result_to_response` | fn | `pub fn result_to_response<T: IntoResponse, E: IntoHttpError>(res: Result<T, E>): Response` | Converts `Result<T, E>` from a handler or service into a concrete `Response`. |
 | `Result.into_response` | fn | `pub fn Result<T: IntoResponse, E: IntoHttpError>.into_response(self: Self): Response` | Converts `Result<T, E>` into an HTTP `Response` via `IntoResponse` and `IntoHttpError`. |
 | `EndpointSpec` | struct | `pub struct EndpointSpec` | Metadata descriptor extracted from controller method annotations using `meta::annotation<controller::Route>(Ctrl.fn)`. |
+| `EndpointSpec.from_method` | fn | `pub fn EndpointSpec.from_method(method: Method, path: StringView): Self` | Constructs an `EndpointSpec` from a typed `Method` and sub-`path`. |
 | `EndpointSpec.of` | fn | `pub fn EndpointSpec.of(route: Route?): Self fails ConfigError` | Extracts `@controller::Route` metadata into an `EndpointSpec`. |
 | `EndpointSpec.with_tag` | fn | `pub fn EndpointSpec.with_tag(self: Self, key: StringView, value: StringView): Self` | Attaches an application-defined metadata tag `(key, value)` (visible to route checks, policies, and after-hooks). |
 | `EndpointSpec.with_policy` | fn | `pub fn EndpointSpec.with_policy<F: Fn(&mut RequestContext): Response? + Share + Transfer>(self: Self, policy: F ): Self` | Attaches an additional Stage 1 `PreAuth` policy hook to this endpoint (runs before reading request bodies). |
 | `EndpointSpec.with_after_hook` | fn | `pub fn EndpointSpec.with_after_hook<F: Fn(&RequestContext, &PipelineOutcome, &Response): void + Share + Transfer>(self: Self, hook: F ): Self` | Attaches a route-specific Stage 5 after-hook to this endpoint. |
 | `validate_input_bindings` | fn | `pub fn validate_input_bindings<Input: meta::Record>(template: &RouteTemplate, route_str: StringView ) fails ConfigError` | Validates at mount time that `Input` field bindings (`@Path`, `@PathAs`, `@Body`) match `template`. |
-| `bind_input` | fn | `pub fn bind_input<Input: meta::Record + Bindable>(ctx: &RequestContext): Input fails Response` | Binds `@Path`, `@PathAs`, `@Query`, `@QueryAs`, and `@Header` fields of `Input` from `ctx.req`, preserving defaults from `Input.default_input()` for absent optional `@Query` params and validating `... |
+| `FromParam` | interface | `pub interface FromParam` | Parses a raw HTTP parameter string (`@Path`, `@Query`, `@Header`) into `Self`. |
+| `std::string::String.from_param` | fn | `pub fn std::string::String.from_param(raw: StringView): Self fails HttpProblem` | Copies `raw` into an owned `String`. |
+| `i32.from_param` | fn | `pub fn i32.from_param(raw: StringView): Self fails HttpProblem` | Parses a signed 32-bit integer parameter. |
+| `i64.from_param` | fn | `pub fn i64.from_param(raw: StringView): Self fails HttpProblem` | Parses a signed 64-bit integer parameter. |
+| `u32.from_param` | fn | `pub fn u32.from_param(raw: StringView): Self fails HttpProblem` | Parses an unsigned 32-bit integer parameter. |
+| `u64.from_param` | fn | `pub fn u64.from_param(raw: StringView): Self fails HttpProblem` | Parses an unsigned 64-bit integer parameter. |
+| `usize.from_param` | fn | `pub fn usize.from_param(raw: StringView): Self fails HttpProblem` | Parses an unsigned pointer-sized integer parameter. |
+| `bool.from_param` | fn | `pub fn bool.from_param(raw: StringView): Self fails HttpProblem` | Parses a boolean parameter (`true`/`1`/`TRUE` or `false`/`0`/`FALSE`). |
+| `f64.from_param` | fn | `pub fn f64.from_param(raw: StringView): Self fails HttpProblem` | Parses a 64-bit floating-point parameter. |
+| `Option.is_optional_param` | fn | `pub fn Option<T: FromParam>.is_optional_param(): bool` | Marks `T?` as an optional parameter for absent `@Query`/`@Header` handling. |
+| `Option.from_param` | fn | `pub fn Option<T: FromParam>.from_param(raw: StringView): Self fails HttpProblem` | Parses an optional `T?` parameter using `T.from_param`. |
+| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: FromParam>.is_repeated_param(): bool` | Marks `ArrayList<T>` as a repeated query parameter list. |
+| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: FromParam>.from_param(raw: StringView): Self fails HttpProblem` | Parses a single `T` element into a 1-element `ArrayList<T>`. |
+| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: FromParam>.bind_repeated_param(dst: &mut Self, raw_values: &ArrayList<String> ): void fails HttpProblem` | Parses all repeated query values for a parameter into `dst`. |
+| `bind_input` | fn | `pub fn bind_input<Input: meta::Record + Bindable>(ctx: &RequestContext): Input fails Response` | Binds `@Path`, `@PathAs`, `@Query`, `@QueryAs`, and `@Header` fields of `Input` from `ctx.req` via `FromParam`, preserving defaults from `Input.default_input()` for absent optional `@Query` params... |
 | `mount` | fn | `pub fn mount<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, R: IntoResponse, F: Fn(&C, &mut RequestContext, Input ): R + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>, spec: EndpointSpec, handler: F ) fails ConfigError` | Mounts a controller endpoint without a JSON body using the fixed 5-stage pipeline: `PreAuth -> Bind (Input) -> Handler -> AfterHook`. |
 | `mount_json` | fn | `pub fn mount_json<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, B: meta::Record + Decode + Validate, R: IntoResponse, F: Fn(&C, &mut RequestContext, Input, B ): R + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>, spec: EndpointSpec, handler: F ) fails ConfigError` | Mounts a controller endpoint with a typed JSON body `B: Decode + Validate` using the fixed 5-stage pipeline: `PreAuth -> Bind (Input, 415 Content-Type check before body read, read_body, JSON Decode... |
 | `mount_ctx` | fn | `pub fn mount_ctx<C: meta::Record + Share + Transfer, R: IntoResponse, F: Fn(&C, &mut RequestContext ): R + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>, spec: EndpointSpec, handler: F ) fails ConfigError` | Mounts a controller endpoint receiving only `(&C, &mut RequestContext)` without a bound `Input` struct (`PreAuth -> Handler -> AfterHook`). |
-| `register_with` | fn | `pub fn register_with<C: meta::Record + Share + Transfer, H: Fn(StringView, EndpointSpec): Result<EndpointSpec, ConfigError>>(app: &mut App, ctrl: &AtomicShared<C>, enrich: H ) fails ConfigError` | Discovers and registers every `@controller::Route`-annotated method on `C` onto `app`, invoking `enrich(method_name, base_spec)` before mounting so callers can attach metadata tags, Stage 1 PreAuth... |
-| `register` | fn | `pub fn register<C: meta::Record + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>) fails ConfigError` | Discovers and registers every `@controller::Route`-annotated method on `C` onto `app`. |
+| `register_with` | fn | `pub fn register_with<C: meta::Record + Share + Transfer, H: Fn(StringView, EndpointSpec): Result<EndpointSpec, ConfigError>>(app: &mut App, ctrl: &AtomicShared<C>, enrich: H ) fails ConfigError` | Discovers and registers every `@Route`, `@Endpoint`, `@Get`, `@Post`, `@Put`, `@Patch`, or `@Delete`-annotated method on `C` onto `app`, invoking `enrich(method_name, base_spec)` before mounting so... |
+| `register` | fn | `pub fn register<C: meta::Record + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>) fails ConfigError` | Discovers and registers every `@Route`, `@Endpoint`, `@Get`, `@Post`, `@Put`, `@Patch`, or `@Delete`-annotated method on `C` onto `app`. |
 
 ## `std::http::cookie`
 
@@ -1788,12 +1833,25 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SetCookie.same_site` | fn | `pub fn SetCookie.same_site(self: Self, same_site: SameSite): Self` | Sets the `SameSite` attribute on `self`. |
 | `SetCookie.to_header_value` | fn | `pub fn SetCookie.to_header_value(self: &Self): String fails HttpError` | Validates and serializes `self` into an RFC 6265 `Set-Cookie` header value. |
 
+## `std::http::events`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `ServerEventKind:` | enum | `pub enum ServerEventKind: u8 impl Eq, fmt::Describe` | Categories of HTTP server connection, timeout, protocol, and saturation events. |
+| `ServerEventKind.eq` | fn | `pub fn ServerEventKind.eq(self: &Self, other: &Self): bool` | Returns `true` when both server event kinds are equal. |
+| `ServerEventKind.description` | fn | `pub fn ServerEventKind.description(self: &Self): StringView` | Canonical event kind identifier for `fmt::Describe`. |
+| `ServerEvent` | struct | `pub struct ServerEvent` | Diagnostic event emitted by `App` and HTTP/2 transport loops on connection/transport transitions. |
+| `ServerEvent.of` | fn | `pub fn ServerEvent.of(kind: ServerEventKind, remote_addr: StringView, detail: StringView, status_code: u16 ): Self` | Constructs a `ServerEvent`. |
+| `ServerEventFn` | type | `pub type ServerEventFn = own Fn(&ServerEvent): void` | Callback type invoked synchronously when `App.emit_server_event` fires. |
+
 ## `std::http::h2`
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `serve_h2_conn` | fn | `pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn(): bool, R: Fn(&mut S ): bool>(stream: &mut S, limits: ServerLimits, remote_addr: StringView, is_shutdown: G, input_ready: R, dispatch: F )` | Serves multiplexed HTTP/2 (`h2`) streams over an established transport `stream` using vendored `nghttp2` until EOF, protocol termination, or cooperative shutdown (`GOAWAY`). |
+| `serve_h2_conn_with_events` | fn | `pub fn serve_h2_conn_with_events<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn(): bool, R: Fn(&mut S ): bool, E: Fn(&ServerEvent): void>(stream: &mut S, limits: ServerLimits, remote_addr: StringView, is_shutdown: G, input_ready: R, dispatch: F, on_event: E )` | Serves multiplexed HTTP/2 (`h2`) streams over `stream`, forwarding transport/protocol observability events to `on_event`. |
 | `serve_h2_conn_shared` | fn | `pub fn serve_h2_conn_shared<S: io::Read + io::Write, F: Fn(Request): Response + Share + Transfer, G: Fn(): bool, R: Fn(&mut S ): bool>(stream: &mut S, limits: ServerLimits, remote_addr: StringView, is_shutdown: G, input_ready: R, dispatch: F )` | Serves multiplexed HTTP/2 (`h2`) streams with thread-safe `dispatch`, dispatching requests concurrently on a worker pool without blocking the connection I/O loop, so slow handlers on one stream nev... |
+| `serve_h2_conn_shared_with_events` | fn | `pub fn serve_h2_conn_shared_with_events<S: io::Read + io::Write, F: Fn(Request): Response + Share + Transfer, G: Fn(): bool, R: Fn(&mut S ): bool, E: Fn(&ServerEvent): void>(stream: &mut S, limits: ServerLimits, remote_addr: StringView, is_shutdown: G, input_ready: R, dispatch: F, on_event: E )` | Shared worker-pool HTTP/2 (`h2`) connection loop forwarding transport/protocol events to `on_event`. |
 
 ## `std::http::h3`
 
@@ -1965,6 +2023,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `App.use_middleware` | fn | `pub fn App.use_middleware<F: Fn(&mut RequestContext, &mut Next): Response + Share + Transfer>(self: &mut Self, mw: F )` | Registers an application-wide composable onion middleware executed around route handlers. |
 | `App.add_after_hook` | fn | `pub fn App.add_after_hook<F: Fn(&RequestContext, &PipelineOutcome, &Response): void + Share + Transfer>(self: &mut Self, hook: F )` | Registers an application-wide after-hook observed after every request outcome (2xx, 400, 403, 415, ...). |
 | `App.add_route_check` | fn | `pub fn App.add_route_check<F: Fn(Method, StringView, &RouteMeta): ConfigError? + Share + Transfer>(self: &mut Self, check: F )` | Registers a mount-time route policy check validated during `route_with_meta` and `validate_routes()`. |
+| `App.on_server_event` | fn | `pub fn App.on_server_event<F: Fn(&ServerEvent): void + Share + Transfer>(self: &mut Self, cb: F )` | Registers a server lifecycle / transport observability callback invoked on connection, timeout, TLS handshake, saturation (`503`), write, and HTTP/2 protocol events. |
+| `App.emit_server_event` | fn | `pub fn App.emit_server_event(self: &Self, kind: ServerEventKind, remote_addr: StringView, detail: StringView, status_code: u16 )` | Emits a `ServerEvent` to every registered `on_server_event` callback (no-op when none registered). |
 | `App.route_with_meta` | fn | `pub fn App.route_with_meta<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, method: Method, pattern: StringView, meta: RouteMeta, handler: F ) fails ConfigError` | Registers a route with explicit `RouteMeta`, failing immediately on invalid, duplicate, or check-rejected templates. |
 | `App.route` | fn | `pub fn App.route<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, method: Method, pattern: StringView, handler: F )` | Registers a plain route without extra metadata; any `ConfigError` is recorded for `validate_routes()`. |
 | `App.get` | fn | `pub fn App.get<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, pattern: StringView, handler: F )` | Registers a `GET` route. |
@@ -2571,6 +2631,35 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `value_to_string` | fn | `pub fn value_to_string(val: Value, format: Format): String fails WriteError<IoError>` | Serializes a DOM `Value` into an owned `String` with `format`. |
 | `try_to_string` | fn | `pub fn try_to_string(doc: &Document, format: Format): String fails WriteError<IoError>` | Serializes a `Document` into an owned `String` with `format`. |
 | `to_string` | fn | `pub fn to_string(doc: &Document, format: Format): String` | Serializes a `Document` into an owned `String` with `format`; panics if allocation fails. |
+
+## `std::log`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Field` | re-export | `pub import std::log::json_logger::Field` |  |
+| `JsonLogger` | re-export | `pub import std::log::json_logger::JsonLogger` |  |
+| `Level` | re-export | `pub import std::log::json_logger::Level` |  |
+
+## `std::log::json_logger`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Level:` | enum | `pub enum Level: u8 impl Eq, fmt::Describe` | Log severity threshold (`debug` < `info` < `warn` < `error`). |
+| `Level.eq` | fn | `pub fn Level.eq(self: &Self, other: &Self): bool` | Structural equality for `Level`. |
+| `Level.as_str` | fn | `pub fn Level.as_str(self: &Self): StringView` | Lowercase JSON level string (`"debug"`, `"info"`, `"warn"`, `"error"`). |
+| `Level.description` | fn | `pub fn Level.description(self: &Self): StringView` | Human-readable description for `fmt::Describe`. |
+| `Field` | ref struct | `pub ref struct Field` | Key/value structured logging field attached to a `JsonLogger` record. |
+| `Field.of` | fn | `pub fn Field.of(key: StringView, value: StringView): Self from key, value` | Constructs a `Field` from `(key, value)`. |
+| `JsonLogger` | struct | `pub struct JsonLogger impl unsafe Share, unsafe Transfer` | Thread-safe structured JSON-lines logger (`stderr`, `stdout`, or size-rotating file). |
+| `JsonLogger.to_stderr` | fn | `pub fn JsonLogger.to_stderr(min_level: Level): Self` | Creates a `JsonLogger` writing JSON lines to standard error for records >= `min_level`. |
+| `JsonLogger.to_stdout` | fn | `pub fn JsonLogger.to_stdout(min_level: Level): Self` | Creates a `JsonLogger` writing JSON lines to standard output for records >= `min_level`. |
+| `JsonLogger.to_rotating_file` | fn | `pub fn JsonLogger.to_rotating_file(path: StringView, max_bytes: u64, max_backups: usize, min_level: Level ): Self fails io::Error` | Creates a `JsonLogger` appending JSON lines to `path`, rotating `path -> path.1 .. |
+| `JsonLogger.clone` | fn | `pub fn JsonLogger.clone(self: &Self): Self` | Clones a handle sharing the same underlying logger state and mutex. |
+| `JsonLogger.log` | fn | `pub fn JsonLogger.log(self: &Self, level: Level, msg: StringView, fields: Slice<Field>)` | Logs one structured JSON line when `level >= min_level`. |
+| `JsonLogger.debug` | fn | `pub fn JsonLogger.debug(self: &Self, msg: StringView, fields: Slice<Field>)` | Logs a `Level.debug` record. |
+| `JsonLogger.info` | fn | `pub fn JsonLogger.info(self: &Self, msg: StringView, fields: Slice<Field>)` | Logs a `Level.info` record. |
+| `JsonLogger.warn` | fn | `pub fn JsonLogger.warn(self: &Self, msg: StringView, fields: Slice<Field>)` | Logs a `Level.warn` record. |
+| `JsonLogger.error` | fn | `pub fn JsonLogger.error(self: &Self, msg: StringView, fields: Slice<Field>)` | Logs a `Level.error` record. |
 
 ## `std::math`
 
@@ -3945,6 +4034,17 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Object.query` | fn | `pub unsafe fn Object.query<P>(this: P*, riid: (const Guid*)?, ppv: void**?, iids: Slice<Guid> ): i32` | `QueryInterface`: for IUnknown and each identifier in `iids` (the interface the object was made for and its bases, whose vtables are prefixes of `V`) writes the same pointer, AddRef'd, and returns... |
 | `Owner` | struct | `pub struct Owner<T: Share + Transfer>` | The value of an IUnknown-only owner object (`new_owner`). |
 | `new_owner` | fn | `pub fn new_owner<T: Share + Transfer>(value: T): Com<IUnknown>` | An IUnknown object that keeps `value` alive until COM releases its last reference (a COM "owner" / lifetime handle: DirectWrite `CreateInMemoryFontFileReference`'s `referenceKey` owner, Ptah P-006). |
+
+## `std::os::windows::eventlog`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `EventType:` | enum | `pub enum EventType: u16 impl Eq, fmt::Describe` | Windows Event Log entry severity (`EVENTLOG_ERROR_TYPE`, `EVENTLOG_WARNING_TYPE`, `EVENTLOG_INFORMATION_TYPE`). |
+| `EventType.eq` | fn | `pub fn EventType.eq(self: &Self, other: &Self): bool` | Returns `true` when both event types are equal. |
+| `EventType.description` | fn | `pub fn EventType.description(self: &Self): StringView` | Human-readable name for `EventType`. |
+| `EventLog` | struct | `pub struct EventLog impl unsafe Transfer` | Owned handle to a registered Windows Event Log source (`DeregisterEventSource` on drop). |
+| `EventLog.open` | fn | `pub fn EventLog.open(source_name: StringView): Self fails io::Error` | Registers an event source handle for `source_name` on the local machine via `RegisterEventSourceW`. |
+| `EventLog.report` | fn | `pub fn EventLog.report(self: &Self, kind: EventType, event_id: u32, message: StringView) fails io::Error` | Writes an event entry with `kind`, `event_id`, and `message` to the Windows Event Log via `ReportEventW`. |
 
 ## `std::os::windows::ole`
 

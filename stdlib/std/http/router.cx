@@ -10,6 +10,9 @@ import std::collection::ArrayList;
 import std::collection::Map;
 import std::fmt;
 import std::hash::SipHash13;
+import std::http::events::ServerEvent;
+import std::http::events::ServerEventFn;
+import std::http::events::ServerEventKind;
 import std::http::h2;
 import std::http::message::Request;
 import std::http::message::Response;
@@ -921,6 +924,7 @@ pub struct App impl unsafe Share, unsafe Transfer {
     middlewares: ArrayList<MiddlewareFn>;
     after_hooks: ArrayList<AfterHookFn>;
     route_checks: ArrayList<RouteCheckFn>;
+    server_events: ArrayList<ServerEventFn>;
     deferred_errors: ArrayList<ConfigError>;
     server_limits: ServerLimits;
 }
@@ -936,6 +940,7 @@ pub fn App.new(): Self {
         middlewares: ArrayList<MiddlewareFn>.new(),
         after_hooks: ArrayList<AfterHookFn>.new(),
         route_checks: ArrayList<RouteCheckFn>.new(),
+        server_events: ArrayList<ServerEventFn>.new(),
         deferred_errors: ArrayList<ConfigError>.new(),
         server_limits: ServerLimits.default(),
     };
@@ -1070,6 +1075,37 @@ pub fn App.add_route_check<F: Fn(Method, StringView, &RouteMeta): ConfigError? +
         return RouteCheckStop { error: null };
     };
     self.route_checks.push(move boxed);
+}
+
+/// Registers a server lifecycle / transport observability callback invoked on connection,
+/// timeout, TLS handshake, saturation (`503`), write, and HTTP/2 protocol events.
+pub fn App.on_server_event<F: Fn(&ServerEvent): void + Share + Transfer>(
+    self: &mut Self,
+    cb: F
+) {
+    let boxed: ServerEventFn = new fn [move cb](ev: &ServerEvent) {
+        cb(ev);
+    };
+    self.server_events.push(move boxed);
+}
+
+/// Emits a `ServerEvent` to every registered `on_server_event` callback (no-op when none registered).
+pub fn App.emit_server_event(
+    self: &Self,
+    kind: ServerEventKind,
+    remote_addr: StringView,
+    detail: StringView,
+    status_code: u16
+) {
+    if (self.server_events.is_empty()) {
+        return;
+    }
+    let ev = ServerEvent.of(kind, remote_addr, detail, status_code);
+    var i: usize = 0;
+    while (i < self.server_events.len()) {
+        self.server_events[i](&ev);
+        i += 1;
+    }
 }
 
 fn App.check_route(self: &Self, method: Method, pattern: StringView, meta: &RouteMeta) fails ConfigError {
@@ -1614,6 +1650,36 @@ fn wait_tcp_ready_or_shutdown(
     return false;
 }
 
+struct ServerConnEventGuard {
+    app: const App*;
+    remote: String;
+    active: bool;
+}
+
+drop fn ServerConnEventGuard(self: &mut ServerConnEventGuard) {
+    if (self.active) {
+        unsafe {
+            (*self.app).emit_server_event(.conn_closed, self.remote.view(), "", 0);
+        }
+    }
+}
+
+fn App.open_conn_guard(self: &Self, remote_addr: StringView, detail: StringView): ServerConnEventGuard {
+    if (self.server_events.is_empty()) {
+        return ServerConnEventGuard {
+            app: &raw *self,
+            remote: String.new(),
+            active: false
+        };
+    }
+    self.emit_server_event(.conn_opened, remote_addr, detail, 0);
+    return ServerConnEventGuard {
+        app: &raw *self,
+        remote: String.from(remote_addr),
+        active: true,
+    };
+}
+
 /// Serves HTTP/1.1 requests over `stream` with cooperative shutdown checks on keep-alive transitions.
 pub fn App.serve_conn_with_shutdown<ref S: io::Read + io::Write>(
     self: &Self,
@@ -1621,6 +1687,7 @@ pub fn App.serve_conn_with_shutdown<ref S: io::Read + io::Write>(
     remote_addr: StringView,
     shutdown: &ShutdownToken
 ) {
+    let _conn_guard = self.open_conn_guard(remote_addr, "http/1.1");
     var reader = HttpReader.new(self.server_limits);
     var req_count: usize = 0;
     while (req_count < self.server_limits.max_requests_per_conn && !shutdown.is_shutdown()) {
@@ -1664,7 +1731,13 @@ pub fn App.serve_conn_with_shutdown<ref S: io::Read + io::Write>(
                     }
                     match resp.write_to(stream, keep_alive, is_head) {
                         ok() => {},
-                        err(_) => { // fallback: error translated to domain error type
+                        err(we) => {
+                            self.emit_server_event(
+                                .write_error,
+                                remote_addr,
+                                we.description(),
+                                0
+                            );
                             return;
                         },
                     }
@@ -1677,7 +1750,32 @@ pub fn App.serve_conn_with_shutdown<ref S: io::Read + io::Write>(
             },
             err(http_err) => {
                 var err_resp = error_response_for_http(&http_err);
-                discard err_resp.write_to(stream, false, false);
+                if (http_err.kind == .timeout) {
+                    self.emit_server_event(
+                        .header_timeout,
+                        remote_addr,
+                        http_err.description(),
+                        408
+                    );
+                } else {
+                    self.emit_server_event(
+                        .protocol_error,
+                        remote_addr,
+                        http_err.description(),
+                        err_resp.status.code
+                    );
+                }
+                match err_resp.write_to(stream, false, false) {
+                    ok() => {},
+                    err(we) => {
+                        self.emit_server_event(
+                            .write_error,
+                            remote_addr,
+                            we.description(),
+                            0
+                        );
+                    },
+                }
                 return;
             },
         }
@@ -1690,6 +1788,7 @@ fn App.serve_tls_h1_conn_with_shutdown(
     remote_addr: StringView,
     shutdown: &ShutdownToken
 ) {
+    let _conn_guard = self.open_conn_guard(remote_addr, "tls-http/1.1");
     discard tls.get_ref().set_write_timeout(self.server_limits.write_timeout);
     var reader = HttpReader.new(self.server_limits);
     var req_count: usize = 0;
@@ -1701,6 +1800,9 @@ fn App.serve_tls_h1_conn_with_shutdown(
                 self.server_limits.read_timeout,
                 shutdown
             )) {
+                if (!shutdown.is_shutdown()) {
+                    self.emit_server_event(.idle_timeout, remote_addr, "idle_timeout", 0);
+                }
                 return;
             }
         }
@@ -1742,7 +1844,13 @@ fn App.serve_tls_h1_conn_with_shutdown(
                     }
                     match resp.write_to(tls, keep_alive, is_head) {
                         ok() => {},
-                        err(_) => { // fallback: error translated to domain error type
+                        err(we) => {
+                            self.emit_server_event(
+                                .write_error,
+                                remote_addr,
+                                we.description(),
+                                0
+                            );
                             return;
                         },
                     }
@@ -1755,7 +1863,32 @@ fn App.serve_tls_h1_conn_with_shutdown(
             },
             err(http_err) => {
                 var err_resp = error_response_for_http(&http_err);
-                discard err_resp.write_to(tls, false, false);
+                if (http_err.kind == .timeout) {
+                    self.emit_server_event(
+                        .header_timeout,
+                        remote_addr,
+                        http_err.description(),
+                        408
+                    );
+                } else {
+                    self.emit_server_event(
+                        .protocol_error,
+                        remote_addr,
+                        http_err.description(),
+                        err_resp.status.code
+                    );
+                }
+                match err_resp.write_to(tls, false, false) {
+                    ok() => {},
+                    err(we) => {
+                        self.emit_server_event(
+                            .write_error,
+                            remote_addr,
+                            we.description(),
+                            0
+                        );
+                    },
+                }
                 return;
             },
         }
@@ -1768,6 +1901,7 @@ fn App.serve_tcp_conn_with_shutdown(
     remote_addr: StringView,
     shutdown: &ShutdownToken
 ) {
+    let _conn_guard = self.open_conn_guard(remote_addr, "http/1.1");
     discard stream.set_write_timeout(self.server_limits.write_timeout);
     var reader = HttpReader.new(self.server_limits);
     var req_count: usize = 0;
@@ -1779,6 +1913,9 @@ fn App.serve_tcp_conn_with_shutdown(
                 self.server_limits.read_timeout,
                 shutdown
             )) {
+                if (!shutdown.is_shutdown()) {
+                    self.emit_server_event(.idle_timeout, remote_addr, "idle_timeout", 0);
+                }
                 return;
             }
         }
@@ -1820,7 +1957,13 @@ fn App.serve_tcp_conn_with_shutdown(
                     }
                     match resp.write_to(stream, keep_alive, is_head) {
                         ok() => {},
-                        err(_) => { // fallback: error translated to domain error type
+                        err(we) => {
+                            self.emit_server_event(
+                                .write_error,
+                                remote_addr,
+                                we.description(),
+                                0
+                            );
                             return;
                         },
                     }
@@ -1833,7 +1976,32 @@ fn App.serve_tcp_conn_with_shutdown(
             },
             err(http_err) => {
                 var err_resp = error_response_for_http(&http_err);
-                discard err_resp.write_to(stream, false, false);
+                if (http_err.kind == .timeout) {
+                    self.emit_server_event(
+                        .header_timeout,
+                        remote_addr,
+                        http_err.description(),
+                        408
+                    );
+                } else {
+                    self.emit_server_event(
+                        .protocol_error,
+                        remote_addr,
+                        http_err.description(),
+                        err_resp.status.code
+                    );
+                }
+                match err_resp.write_to(stream, false, false) {
+                    ok() => {},
+                    err(we) => {
+                        self.emit_server_event(
+                            .write_error,
+                            remote_addr,
+                            we.description(),
+                            0
+                        );
+                    },
+                }
                 return;
             },
         }
@@ -1862,9 +2030,10 @@ pub fn App.serve_h2_conn_with_shutdown<S: io::Read + io::Write>(
     remote_addr: StringView,
     shutdown: &ShutdownToken
 ) {
+    let _conn_guard = self.open_conn_guard(remote_addr, "h2");
     let app_ref = self;
     let tok_ref = shutdown;
-    h2::serve_h2_conn(
+    h2::serve_h2_conn_with_events(
         stream,
         self.server_limits,
         remote_addr,
@@ -1893,6 +2062,14 @@ pub fn App.serve_h2_conn_with_shutdown<S: io::Read + io::Write>(
                 max_body_bytes: app_ref.server_limits.max_body_bytes,
             };
             return app_ref.dispatch_ctx(&mut ctx);
+        },
+        fn(ev: &ServerEvent) {
+            app_ref.emit_server_event(
+                ev.kind,
+                ev.remote_addr.view(),
+                ev.detail.view(),
+                ev.status_code
+            );
         }
     );
 }
@@ -1915,10 +2092,12 @@ fn serve_h2_shared_with_shutdown(
     remote_addr: StringView,
     shutdown: &ShutdownToken
 ) {
+    let _conn_guard = (*app).get().open_conn_guard(remote_addr, "h2");
     let app_d = (*app).clone();
+    let app_ev = (*app).clone();
     let tok_d = (*shutdown).clone();
     let limits = (*app).get().server_limits;
-    h2::serve_h2_conn_shared(
+    h2::serve_h2_conn_shared_with_events(
         stream,
         limits,
         remote_addr,
@@ -1944,6 +2123,14 @@ fn serve_h2_shared_with_shutdown(
                 max_body_bytes: app_ref.server_limits.max_body_bytes,
             };
             return app_ref.dispatch_ctx(&mut ctx);
+        },
+        fn [move app_ev](ev: &ServerEvent) {
+            app_ev.get().emit_server_event(
+                ev.kind,
+                ev.remote_addr.view(),
+                ev.detail.view(),
+                ev.status_code
+            );
         }
     );
 }
@@ -2078,13 +2265,21 @@ pub fn App.serve_one_tls(self: &Self, listener: &TcpListener, tls_ctx: &ServerCo
         },
     };
     var raw_stream = move accepted.0;
+    let peer_txt = accepted.1.to_string();
     discard raw_stream.set_read_timeout(self.server_limits.read_timeout);
     discard raw_stream.set_write_timeout(self.server_limits.write_timeout);
     discard raw_stream.set_nodelay(true);
-    var tls = try accept_tls_with_deadline(tls_ctx, move raw_stream, self.server_limits);
-    let peer_txt = match tls.get_ref().peer_addr() {
-        ok(addr) => addr.to_string(),
-        err(_) => String.from(""), // fallback: error translated to domain error type
+    var tls = match accept_tls_with_deadline(tls_ctx, move raw_stream, self.server_limits) {
+        ok(t) => move t,
+        err(te) => {
+            self.emit_server_event(
+                .tls_handshake_failed,
+                peer_txt.view(),
+                te.description(),
+                0
+            );
+            return err(move te);
+        },
     };
     if (tls_negotiated_h2(tls.alpn_protocol())) {
         self.serve_h2_conn(&mut tls, peer_txt.view());
@@ -2185,7 +2380,14 @@ fn conn_worker_loop(shared: AtomicShared<ConnWorkerPoolShared>): i32 {
                         }
                         discard tls_stream.shutdown();
                     },
-                    err(_) => {}, // fallback: error translated to domain error type
+                    err(te) => {
+                        app_c.get().emit_server_event(
+                            .tls_handshake_failed,
+                            peer_txt.view(),
+                            te.description(),
+                            0
+                        );
+                    },
                 }
             } else {
                 app_c.get().serve_tcp_conn_with_shutdown(
@@ -2358,19 +2560,34 @@ fn H1Conn.has_out(self: &Self): bool {
 }
 
 // Writes buffered output without blocking; false on a hard error.
-fn H1Conn.flush(self: &mut Self): bool {
+fn H1Conn.flush(self: &mut Self, app: &App): bool {
     while (self.out_pos < self.out.bytes.len()) {
         let all = self.out.bytes.as_slice();
         match self.stream.write(all[self.out_pos..all.len()]) {
             ok(n) => {
                 if (n == 0) {
+                    app.emit_server_event(
+                        .write_error,
+                        self.peer.view(),
+                        "write returned 0",
+                        0
+                    );
                     return false;
                 }
                 self.out_pos += n;
                 self.last_io = Instant.now();
             },
             err(e) => {
-                return io_is_wait(&e);
+                if (!io_is_wait(&e)) {
+                    app.emit_server_event(
+                        .write_error,
+                        self.peer.view(),
+                        e.description(),
+                        0
+                    );
+                    return false;
+                }
+                return true;
             },
         }
     }
@@ -2386,6 +2603,7 @@ fn H1Conn.flush(self: &mut Self): bool {
 // Blocking write of everything buffered plus an unbounded response (stream / file body).
 fn H1Conn.write_unbounded(
     self: &mut Self,
+    app: &App,
     resp: &mut Response,
     keep_alive: bool,
     is_head: bool,
@@ -2398,7 +2616,13 @@ fn H1Conn.write_unbounded(
         let all = self.out.bytes.as_slice();
         match io::write_all(&mut self.stream, all[self.out_pos..all.len()]) {
             ok() => {},
-            err(_) => {
+            err(we) => {
+                app.emit_server_event(
+                    .write_error,
+                    self.peer.view(),
+                    we.description(),
+                    0
+                );
                 good = false;
             },
         }
@@ -2408,7 +2632,13 @@ fn H1Conn.write_unbounded(
     if (good) {
         match resp.write_to(&mut self.stream, keep_alive, is_head) {
             ok() => {},
-            err(_) => {
+            err(we) => {
+                app.emit_server_event(
+                    .write_error,
+                    self.peer.view(),
+                    we.description(),
+                    0
+                );
                 good = false;
             },
         }
@@ -2420,6 +2650,7 @@ fn H1Conn.write_unbounded(
 
 fn H1Conn.finish(
     self: &mut Self,
+    app: &App,
     resp_in: Response,
     unread_body: bool,
     head_keep_alive: bool,
@@ -2432,13 +2663,19 @@ fn H1Conn.finish(
     // shutdown was signaled.
     let keep_alive = head_keep_alive && !unread_body && !shutdown.is_shutdown() && self.req_count < limits.max_requests_per_conn;
     if (response_is_unbounded(&resp)) {
-        if (!self.write_unbounded(&mut resp, keep_alive, is_head, limits)) {
+        if (!self.write_unbounded(app, &mut resp, keep_alive, is_head, limits)) {
             self.closing = true;
         }
     } else {
         match resp.write_to(&mut self.out, keep_alive, is_head) {
             ok() => {},
-            err(_) => {
+            err(we) => {
+                app.emit_server_event(
+                    .write_error,
+                    self.peer.view(),
+                    we.description(),
+                    0
+                );
                 self.closing = true;
             },
         }
@@ -2460,7 +2697,7 @@ fn H1Conn.dispatch(
     let ka = head.keep_alive;
     var nb = NoMoreBytes { unused: 0 };
     let (resp, unread) = app.run_parsed(&mut self.reader, &mut nb, move head);
-    self.finish(move resp, unread, ka, is_head, shutdown, limits);
+    self.finish(app, move resp, unread, ka, is_head, shutdown, limits);
 }
 
 // Chunked body: read it with blocking socket reads (the step may hand the shard off).
@@ -2478,7 +2715,7 @@ fn H1Conn.dispatch_blocking(
     let (resp, unread) = app.run_parsed(&mut self.reader, &mut self.stream, move head);
     discard self.stream.set_nonblocking(true);
     self.last_io = Instant.now();
-    self.finish(move resp, unread, ka, is_head, shutdown, limits);
+    self.finish(app, move resp, unread, ka, is_head, shutdown, limits);
 }
 
 // Parses and serves every complete request in the buffer (pipelining: responses batch in `out`).
@@ -2547,6 +2784,21 @@ fn H1Conn.run_ready(
             },
             err(e) => {
                 var resp = error_response_for_http(&e);
+                if (e.kind == .timeout) {
+                    app.emit_server_event(
+                        .header_timeout,
+                        self.peer.view(),
+                        e.description(),
+                        408
+                    );
+                } else {
+                    app.emit_server_event(
+                        .protocol_error,
+                        self.peer.view(),
+                        e.description(),
+                        resp.status.code
+                    );
+                }
                 discard resp.write_to(&mut self.out, false, false);
                 self.closing = true;
                 return;
@@ -2562,7 +2814,7 @@ fn H1Conn.step(
     shutdown: &ShutdownToken,
     limits: ServerLimits
 ): bool {
-    if (!self.flush()) {
+    if (!self.flush(app)) {
         return false;
     }
     if (self.has_out()) {
@@ -2598,7 +2850,7 @@ fn H1Conn.step(
     while (true) {
         let served = self.req_count;
         self.run_ready(app, shutdown, limits);
-        if (!self.flush()) {
+        if (!self.flush(app)) {
             return false;
         }
         if (self.has_out()) {
@@ -2612,12 +2864,22 @@ fn H1Conn.step(
 }
 
 // Deadline check; false = close now.
-fn H1Conn.check_deadlines(self: &mut Self, limits: ServerLimits): bool {
+fn H1Conn.check_deadlines(self: &mut Self, app: &App, limits: ServerLimits): bool {
     if (self.has_out()) {
-        return self.last_io.elapsed() < limits.write_timeout;
+        if (self.last_io.elapsed() >= limits.write_timeout) {
+            app.emit_server_event(.write_error, self.peer.view(), "write_timeout", 0);
+            return false;
+        }
+        return true;
     }
     if let started = self.head_started {
         if (started.elapsed() >= limits.header_timeout) {
+            app.emit_server_event(
+                .header_timeout,
+                self.peer.view(),
+                "request head not complete within header_timeout",
+                408
+            );
             var resp = error_response_for_http(
                 &HttpError.with_detail(
                     .timeout,
@@ -2625,7 +2887,7 @@ fn H1Conn.check_deadlines(self: &mut Self, limits: ServerLimits): bool {
                 )
             );
             discard resp.write_to(&mut self.out, false, false);
-            discard self.flush();
+            discard self.flush(app);
             return false;
         }
         return true;
@@ -2637,6 +2899,12 @@ fn H1Conn.check_deadlines(self: &mut Self, limits: ServerLimits): bool {
                 if (el >= Duration.from_secs(5)) {
                     let needed = (el.as_millis() * (limits.body_min_rate as u64)) / 1000;
                     if ((self.body_recv_bytes as u64) < needed) {
+                        app.emit_server_event(
+                            .body_timeout,
+                            self.peer.view(),
+                            "request body rate below body_min_rate",
+                            408
+                        );
                         var resp = error_response_for_http(
                             &HttpError.with_detail(
                                 .timeout,
@@ -2644,15 +2912,28 @@ fn H1Conn.check_deadlines(self: &mut Self, limits: ServerLimits): bool {
                             )
                         );
                         discard resp.write_to(&mut self.out, false, false);
-                        discard self.flush();
+                        discard self.flush(app);
                         return false;
                     }
                 }
             }
         }
-        return self.last_io.elapsed() < limits.read_timeout;
+        if (self.last_io.elapsed() >= limits.read_timeout) {
+            app.emit_server_event(
+                .body_timeout,
+                self.peer.view(),
+                "request body read_timeout",
+                408
+            );
+            return false;
+        }
+        return true;
     }
-    return self.last_io.elapsed() < limits.idle_timeout;
+    if (self.last_io.elapsed() >= limits.idle_timeout) {
+        app.emit_server_event(.idle_timeout, self.peer.view(), "idle_timeout", 0);
+        return false;
+    }
+    return true;
 }
 
 fn H1Conn.is_idle(self: &Self): bool {
@@ -2726,9 +3007,10 @@ struct ShardShared {
     finished: Atomic<bool>;
 }
 
-fn ShardCore.close_at(self: &mut Self, idx: usize) {
+fn ShardCore.close_at(self: &mut Self, idx: usize, app: &App) {
     if let c = memory::replace(&mut self.conns[idx], null) {
         self.poller.deregister(c.reg);
+        app.emit_server_event(.conn_closed, c.peer.view(), "", 0);
         discard move c;
     }
     self.regs[idx] = SHARD_NO_REG;
@@ -2737,7 +3019,7 @@ fn ShardCore.close_at(self: &mut Self, idx: usize) {
     self.live -= 1;
 }
 
-fn ShardCore.add(self: &mut Self, nc: NewConn, limits: ServerLimits) {
+fn ShardCore.add(self: &mut Self, nc: NewConn, app: &App, limits: ServerLimits) {
     let NewConn { stream: st, peer: p, slot: sl } = move nc;
     discard st.set_nonblocking(true);
     discard st.set_nodelay(true);
@@ -2756,6 +3038,7 @@ fn ShardCore.add(self: &mut Self, nc: NewConn, limits: ServerLimits) {
             return;
         },
     };
+    app.emit_server_event(.conn_opened, p.view(), "http/1.1", 0);
     self.regs[idx] = reg;
     self.conns[idx] = new H1Conn {
         stream: move st,
@@ -2779,10 +3062,17 @@ fn ShardCore.add(self: &mut Self, nc: NewConn, limits: ServerLimits) {
     self.live += 1;
 }
 
-fn ShardCore.put_back(self: &mut Self, idx: usize, conn: own H1Conn, keep: bool) {
+fn ShardCore.put_back(
+    self: &mut Self,
+    idx: usize,
+    conn: own H1Conn,
+    keep: bool,
+    app: &App
+) {
     var c = move conn;
     if (!keep) {
         self.poller.deregister(c.reg);
+        app.emit_server_event(.conn_closed, c.peer.view(), "", 0);
         discard move c;
         self.regs[idx] = SHARD_NO_REG;
         self.muted[idx] = false;
@@ -2803,7 +3093,7 @@ fn ShardCore.put_back(self: &mut Self, idx: usize, conn: own H1Conn, keep: bool)
 }
 
 // Takes new connections from the acceptor and connections back from handed-off runners.
-fn ShardCore.adopt(self: &mut Self, s: &ShardShared, limits: ServerLimits) {
+fn ShardCore.adopt(self: &mut Self, s: &ShardShared, app: &App, limits: ServerLimits) {
     var fresh = ArrayList<NewConn>.new();
     {
         var g = s.inbox.lock();
@@ -2811,7 +3101,7 @@ fn ShardCore.adopt(self: &mut Self, s: &ShardShared, limits: ServerLimits) {
     }
     while (true) {
         if let nc = fresh.pop() {
-            self.add(move nc, limits);
+            self.add(move nc, app, limits);
         } else {
             break;
         }
@@ -2824,22 +3114,22 @@ fn ShardCore.adopt(self: &mut Self, s: &ShardShared, limits: ServerLimits) {
     while (true) {
         if let d = back.pop() {
             let DoneConn { idx: i, conn: c, keep: k } = move d;
-            self.put_back(i, move c, k);
+            self.put_back(i, move c, k, app);
         } else {
             break;
         }
     }
 }
 
-fn ShardCore.sweep(self: &mut Self, limits: ServerLimits, shutting_down: bool) {
+fn ShardCore.sweep(self: &mut Self, app: &App, limits: ServerLimits, shutting_down: bool) {
     var i: usize = 0;
     while (i < self.conns.len()) {
         var close = false;
         if let c = &mut self.conns[i] {
-            close = !c.check_deadlines(limits) || (shutting_down && c.is_idle());
+            close = !c.check_deadlines(app, limits) || (shutting_down && c.is_idle());
         }
         if (close) {
-            self.close_at(i);
+            self.close_at(i, app);
         }
         i += 1;
     }
@@ -2866,9 +3156,9 @@ fn shard_drive(s: &ShardShared, core_in: own ShardCore): bool {
     var ready = ArrayList<usize>.new();
     while (true) {
         let stopping = s.shutdown.is_shutdown();
-        core.adopt(s, limits);
+        core.adopt(s, app, limits);
         if (stopping || core.last_sweep.elapsed() >= Duration.from_millis(SHARD_SWEEP_MS)) {
-            core.sweep(limits, stopping);
+            core.sweep(app, limits, stopping);
         }
         if (stopping && core.live == 0 && shard_try_finish(s)) {
             s.park.get().wake();
@@ -2921,7 +3211,7 @@ fn shard_drive(s: &ShardShared, core_in: own ShardCore): bool {
                 }
                 if let b = move back {
                     core = move b;
-                    core.put_back(idx, move c, keep);
+                    core.put_back(idx, move c, keep, app);
                 } else {
                     // Handed off: the new owner takes the connection back.
                     {
@@ -3193,6 +3483,12 @@ fn serve_h1_sharded(
                     }
                     if let st = move late {
                         var ls = move st;
+                        (*app).get().emit_server_event(
+                            .saturated_503,
+                            peer.to_string().view(),
+                            "server is shutting down",
+                            503
+                        );
                         discard ls.set_nonblocking(false);
                         discard ls.set_write_timeout(limits.write_timeout);
                         var gone = Response.problem(
@@ -3203,6 +3499,12 @@ fn serve_h1_sharded(
                         discard gone.write_to(&mut ls, false, false);
                     }
                 } else {
+                    (*app).get().emit_server_event(
+                        .saturated_503,
+                        peer.to_string().view(),
+                        "max_connections reached",
+                        503
+                    );
                     discard conn_stream.set_nonblocking(false);
                     discard conn_stream.set_write_timeout(limits.write_timeout);
                     discard io::write_all(
@@ -3350,11 +3652,19 @@ fn serve_accept_loop(
                             slot: move slot,
                         }
                     );
-                } else if (is_plain) {
-                    discard io::write_all(
-                        &mut conn_stream,
-                        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".bytes()
+                } else {
+                    (*app).get().emit_server_event(
+                        .saturated_503,
+                        peer.to_string().view(),
+                        "max_connections reached",
+                        503
                     );
+                    if (is_plain) {
+                        discard io::write_all(
+                            &mut conn_stream,
+                            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".bytes()
+                        );
+                    }
                 }
             },
             err(e) => {

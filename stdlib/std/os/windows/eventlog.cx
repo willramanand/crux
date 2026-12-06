@@ -1,0 +1,139 @@
+/// Native Windows Event Log writer (`advapi32`: `RegisterEventSourceW`, `ReportEventW`, `DeregisterEventSource`).
+///
+/// Importing this module on Windows links `advapi32` automatically.
+///
+/// Layer: os.
+@target::os("windows")
+module std::os::windows::eventlog;
+
+import std::collection::ArrayList;
+import std::fmt;
+import std::io;
+import std::ops::Eq;
+import std::string::StringView;
+import std::string::utf16;
+
+extern C fn RegisterEventSourceW(
+    lpUNCServerName: (const u16*)?,
+    lpSourceName: (const u16*)?
+): c_size;
+extern C fn ReportEventW(
+    hEventLog: c_size,
+    wType: u16,
+    wCategory: u16,
+    dwEventID: u32,
+    lpUserSid: void*?,
+    wNumStrings: u16,
+    dwDataSize: u32,
+    lpStrings: (const (const u16*)*)?,
+    lpRawData: void*?,
+): c_int;
+extern C fn DeregisterEventSource(hEventLog: c_size): c_int;
+extern C fn GetLastError(): u32;
+
+/// Windows Event Log entry severity (`EVENTLOG_ERROR_TYPE`, `EVENTLOG_WARNING_TYPE`, `EVENTLOG_INFORMATION_TYPE`).
+pub enum EventType: u16 impl Eq, fmt::Describe {
+    error = 1,
+    warning = 2,
+    information = 4,
+}
+
+/// Returns `true` when both event types are equal.
+pub fn EventType.eq(self: &Self, other: &Self): bool {
+    return self.raw() == other.raw();
+}
+
+/// Human-readable name for `EventType`.
+pub fn EventType.description(self: &Self): StringView {
+    return match *self {
+        .error => "error",
+        .warning => "warning",
+        .information => "information",
+    };
+}
+
+fn encode_wide_nul(text: StringView, allow_empty: bool): ArrayList<u16> fails io::Error {
+    if (!allow_empty && text.byte_len() == 0) {
+        return err(io::Error { kind: io::ErrorKind.invalid_input, code: 0 });
+    }
+    let bytes = text.bytes();
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        if (bytes[i] == 0) {
+            return err(io::Error { kind: io::ErrorKind.invalid_input, code: 0 });
+        }
+        i += 1;
+    }
+    var wide = ArrayList<u16>.new();
+    match utf16::from_wtf8(bytes, &mut wide) {
+        ok() => {},
+        err(_) => {
+            return err(io::Error { kind: io::ErrorKind.invalid_input, code: 0 });
+        },
+    }
+    wide.push(0);
+    return ok(move wide);
+}
+
+/// Owned handle to a registered Windows Event Log source (`DeregisterEventSource` on drop).
+pub struct EventLog impl unsafe Transfer {
+    handle: c_size;
+}
+
+/// Registers an event source handle for `source_name` on the local machine via `RegisterEventSourceW`.
+///
+/// @fails Returns `io::Error` if `source_name` is invalid or `RegisterEventSourceW` fails.
+pub fn EventLog.open(source_name: StringView): Self fails io::Error {
+    let wide = try encode_wide_nul(source_name, false);
+    var handle: c_size = 0;
+    var err_code: u32 = 0;
+    unsafe {
+        handle = RegisterEventSourceW(null, wide.as_slice().as_ptr());
+        if (handle == 0) {
+            err_code = GetLastError();
+        }
+    }
+    if (handle == 0) {
+        return err(io::Error.from_os(err_code as i32));
+    }
+    return ok(EventLog { handle: handle });
+}
+
+/// Writes an event entry with `kind`, `event_id`, and `message` to the Windows Event Log via `ReportEventW`.
+///
+/// @fails Returns `io::Error` if `message` contains a NUL byte / invalid WTF-8 or `ReportEventW` fails.
+pub fn EventLog.report(self: &Self, kind: EventType, event_id: u32, message: StringView) fails io::Error {
+    let wide = try encode_wide_nul(message, true);
+    var ok_call: c_int = 0;
+    var err_code: u32 = 0;
+    unsafe {
+        var msg_ptr = wide.as_slice().as_ptr();
+        ok_call = ReportEventW(
+            self.handle,
+            kind.raw(),
+            0,
+            event_id,
+            null,
+            1,
+            0,
+            &raw msg_ptr,
+            null,
+        );
+        if (ok_call == 0) {
+            err_code = GetLastError();
+        }
+    }
+    if (ok_call == 0) {
+        return err(io::Error.from_os(err_code as i32));
+    }
+    return ok();
+}
+
+drop fn EventLog(self: &mut EventLog) {
+    if (self.handle != 0) {
+        unsafe {
+            discard DeregisterEventSource(self.handle);
+        }
+        self.handle = 0;
+    }
+}
