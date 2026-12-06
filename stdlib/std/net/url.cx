@@ -1,0 +1,1129 @@
+/// RFC 3986 URI/URL parsing, relative reference resolution, and percent-encoding.
+///
+/// Layer: coll.
+module std::net::url;
+
+import std::collection::ArrayList;
+import std::fmt;
+import std::hash::Hash;
+import std::hash::SipHash13;
+import std::ops::Eq;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+import std::string::view::Text;
+
+const HEX_UPPER: StringView = "0123456789ABCDEF";
+
+/// Error returned when parsing, resolving, or percent-decoding a URL fails.
+pub enum UrlError impl Eq, fmt::Describe {
+    /// Input string is empty.
+    empty,
+    /// Scheme is missing a valid leading letter or contains invalid characters before `:`.
+    invalid_scheme,
+    /// Authority host is missing where required or contains invalid characters.
+    invalid_host,
+    /// Port is non-numeric or outside `0..=65535`.
+    invalid_port,
+    /// Bracketed IPv6 literal is malformed, empty, or missing its closing `]`.
+    invalid_ipv6,
+    /// Input has no scheme and cannot be parsed without a base URL.
+    relative_url_without_base,
+    /// Percent escape `%XX` is truncated or contains non-hex characters.
+    invalid_percent_encoding,
+    /// Percent-decoded byte sequence is not valid UTF-8.
+    invalid_utf8,
+}
+
+fn url_err_id(e: UrlError): u32 {
+    return match e {
+        .empty => 0,
+        .invalid_scheme => 1,
+        .invalid_host => 2,
+        .invalid_port => 3,
+        .invalid_ipv6 => 4,
+        .relative_url_without_base => 5,
+        .invalid_percent_encoding => 6,
+        .invalid_utf8 => 7,
+    };
+}
+
+/// Equality check for `UrlError`.
+pub fn UrlError.Eq.eq(self: &Self, other: &Self): bool {
+    return url_err_id(*self) == url_err_id(*other);
+}
+
+/// Human-readable description of a `UrlError`.
+pub fn UrlError.description(self: &Self): StringView {
+    return match *self {
+        .empty => "empty URL input",
+        .invalid_scheme => "invalid URL scheme",
+        .invalid_host => "invalid URL host",
+        .invalid_port => "invalid URL port",
+        .invalid_ipv6 => "invalid IPv6 literal in URL",
+        .relative_url_without_base => "relative URL without a base URL",
+        .invalid_percent_encoding => "invalid percent-encoding escape",
+        .invalid_utf8 => "percent-decoded bytes are not valid UTF-8",
+    };
+}
+
+/// A decoded `key=value` pair from a URL query string.
+pub struct QueryPair impl Eq {
+    /// Decoded parameter key.
+    pub key: String;
+    /// Decoded parameter value (empty string when `=` is absent).
+    pub value: String;
+}
+
+/// Equality check for `QueryPair`.
+pub fn QueryPair.Eq.eq(self: &Self, other: &Self): bool {
+    return self.key == other.key && self.value == other.value;
+}
+
+/// A parsed and normalized RFC 3986 URL/URI with zero-copy component views.
+pub struct Url impl Eq, Hash, fmt::Describe {
+    raw: String;
+    scheme_end: usize;
+    has_authority: bool;
+    auth_start: usize;
+    auth_end: usize;
+    has_username: bool;
+    username_start: usize;
+    username_end: usize;
+    has_password: bool;
+    password_start: usize;
+    password_end: usize;
+    has_host: bool;
+    host_start: usize;
+    host_end: usize;
+    port_val: u16?;
+    path_start: usize;
+    path_end: usize;
+    has_query: bool;
+    query_start: usize;
+    query_end: usize;
+    has_fragment: bool;
+    fragment_start: usize;
+    fragment_end: usize;
+}
+
+fn is_ascii_alpha(b: u8): bool {
+    return (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z');
+}
+
+fn is_ascii_digit(b: u8): bool {
+    return b >= b'0' && b <= b'9';
+}
+
+fn to_ascii_lower(b: u8): u8 {
+    if (b >= b'A' && b <= b'Z') {
+        return b + 32;
+    }
+    return b;
+}
+
+fn hex_val(b: u8): u8? {
+    if (b >= b'0' && b <= b'9') {
+        return b - b'0';
+    }
+    if (b >= b'a' && b <= b'f') {
+        return b - b'a' + 10;
+    }
+    if (b >= b'A' && b <= b'F') {
+        return b - b'A' + 10;
+    }
+    return null;
+}
+
+fn is_unreserved(b: u8): bool {
+    return is_ascii_alpha(b) || is_ascii_digit(b) || b == b'-' || b == b'.' || b == b'_' || b == b'~';
+}
+
+fn is_scheme_char(b: u8): bool {
+    return is_ascii_alpha(b) || is_ascii_digit(b) || b == b'+' || b == b'-' || b == b'.';
+}
+
+fn is_zone_char(b: u8): bool {
+    return is_unreserved(b) || b == b'%';
+}
+
+fn is_invalid_regname_byte(b: u8): bool {
+    return b == b'/' || b == b'?' || b == b'#' || b == b'[' || b == b']' || b == b'\\' || b == b'@' || b == b':' || b == b'<' || b == b'>' || b == b'"' || b == b'`' || b == b'{' || b == b'}' || b == b'|' || b == b'^';
+}
+
+fn eq_bytes_lit(a: Slice<u8>, lit: StringView): bool {
+    let b = lit.bytes();
+    if (a.len() != b.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn scheme_requires_host(scheme: Slice<u8>): bool {
+    return eq_bytes_lit(scheme, "http") || eq_bytes_lit(scheme, "https") || eq_bytes_lit(
+        scheme,
+        "ws"
+    ) || eq_bytes_lit(scheme, "wss");
+}
+
+fn validate_ipv6_literal(inner: Slice<u8>): bool {
+    if (inner.len() == 0) {
+        return false;
+    }
+    var has_colon = false;
+    var pct_at: usize? = null;
+    var i: usize = 0;
+    while (i < inner.len()) {
+        if (inner[i] == b'%') {
+            pct_at = i;
+            break;
+        }
+        i += 1;
+    }
+    var addr_end = inner.len();
+    if let p = pct_at {
+        addr_end = p;
+    }
+    if (addr_end == 0) {
+        return false;
+    }
+    var double_colons: usize = 0;
+    var consec_colons: usize = 0;
+    i = 0;
+    while (i < addr_end) {
+        let b = inner[i];
+        if (b == b':') {
+            has_colon = true;
+            consec_colons += 1;
+            if (consec_colons == 2) {
+                double_colons += 1;
+                if (double_colons > 1) {
+                    return false;
+                }
+            } else if (consec_colons > 2) {
+                return false;
+            }
+        } else {
+            consec_colons = 0;
+            let is_hex = hex_val(b) != null;
+            if (!is_hex && b != b'.') {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    if (!has_colon) {
+        return false;
+    }
+    if let p = pct_at {
+        if (p + 1 >= inner.len()) {
+            return false;
+        }
+        var j = p + 1;
+        while (j < inner.len()) {
+            if (!is_zone_char(inner[j])) {
+                return false;
+            }
+            j += 1;
+        }
+    }
+    return true;
+}
+
+fn parse_port_digits(raw: Slice<u8>): u16? fails UrlError {
+    if (raw.len() == 0) {
+        return ok(null);
+    }
+    var acc: u32 = 0;
+    var i: usize = 0;
+    while (i < raw.len()) {
+        let b = raw[i];
+        if (!is_ascii_digit(b)) {
+            return err(UrlError.invalid_port);
+        }
+        acc = acc * 10 + ((b - b'0') as u32);
+        if (acc > 65535) {
+            return err(UrlError.invalid_port);
+        }
+        i += 1;
+    }
+    return ok(acc as u16); // range-checked 0..=65535
+}
+
+fn push_u16_decimal(out: &mut ArrayList<u8>, port: u16) {
+    if (port == 0) {
+        out.push(b'0');
+        return;
+    }
+    var digits: u8[5] = [0; 5];
+    var n: usize = 0;
+    var cur = port;
+    while (cur > 0) {
+        digits[n] = b'0' + ((cur % 10) as u8);
+        n += 1;
+        cur /= 10;
+    }
+    while (n > 0) {
+        n -= 1;
+        out.push(digits[n]);
+    }
+}
+
+fn has_valid_controls(bytes: Slice<u8>): bool {
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        let b = bytes[i];
+        if (b <= 32 || b == 127) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn parse_view(input: StringView): Url fails UrlError {
+    let bytes = input.bytes();
+    let n = bytes.len();
+    if (n == 0) {
+        return err(UrlError.empty);
+    }
+    if (!has_valid_controls(bytes)) {
+        return err(UrlError.invalid_scheme);
+    }
+
+    // Locate scheme separator `:` before any `/`, `?`, or `#`.
+    var colon_at: usize? = null;
+    var i: usize = 0;
+    while (i < n) {
+        let b = bytes[i];
+        if (b == b':') {
+            colon_at = i;
+            break;
+        }
+        if (b == b'/' || b == b'?' || b == b'#') {
+            return err(UrlError.relative_url_without_base);
+        }
+        i += 1;
+    }
+    var scheme_len: usize = 0;
+    if let c = colon_at {
+        scheme_len = c;
+    } else {
+        return err(UrlError.relative_url_without_base);
+    }
+    if (scheme_len == 0 || !is_ascii_alpha(bytes[0])) {
+        return err(UrlError.invalid_scheme);
+    }
+    i = 1;
+    while (i < scheme_len) {
+        if (!is_scheme_char(bytes[i])) {
+            return err(UrlError.invalid_scheme);
+        }
+        i += 1;
+    }
+
+    var raw_buf = ArrayList<u8>.with_capacity(n);
+    i = 0;
+    while (i < scheme_len) {
+        raw_buf.push(to_ascii_lower(bytes[i]));
+        i += 1;
+    }
+    let scheme_end = raw_buf.len();
+    raw_buf.push(b':');
+
+    var pos = scheme_len + 1;
+    var has_authority = false;
+    var auth_start = raw_buf.len();
+    var auth_end = raw_buf.len();
+    var has_username = false;
+    var username_start: usize = 0;
+    var username_end: usize = 0;
+    var has_password = false;
+    var password_start: usize = 0;
+    var password_end: usize = 0;
+    var has_host = false;
+    var host_start: usize = 0;
+    var host_end: usize = 0;
+    var port_val: u16? = null;
+
+    if (pos + 1 < n && bytes[pos] == b'/' && bytes[pos + 1] == b'/') {
+        has_authority = true;
+        raw_buf.push(b'/');
+        raw_buf.push(b'/');
+        auth_start = raw_buf.len();
+        pos += 2;
+
+        var raw_auth_end = n;
+        var k = pos;
+        while (k < n) {
+            let b = bytes[k];
+            if (b == b'/' || b == b'?' || b == b'#') {
+                raw_auth_end = k;
+                break;
+            }
+            k += 1;
+        }
+        let auth_slice = bytes[pos..raw_auth_end];
+        pos = raw_auth_end;
+
+        // Split optional `userinfo@` at the last `@` inside authority.
+        var at_idx: usize? = null;
+        k = auth_slice.len();
+        while (k > 0) {
+            k -= 1;
+            if (auth_slice[k] == b'@') {
+                at_idx = k;
+                break;
+            }
+        }
+
+        var hostport_start: usize = 0;
+        var has_userinfo = false;
+        if let at = at_idx {
+            has_userinfo = true;
+            let userinfo = auth_slice[0..at];
+            hostport_start = at + 1;
+            var user_colon: usize? = null;
+            k = 0;
+            while (k < userinfo.len()) {
+                let b = userinfo[k];
+                if (b == b'[' || b == b']' || b == b'\\') {
+                    return err(UrlError.invalid_host);
+                }
+                if (b == b':' && user_colon == null) {
+                    user_colon = k;
+                }
+                k += 1;
+            }
+            if let uc = user_colon {
+                has_username = true;
+                username_start = raw_buf.len();
+                raw_buf.extend_from_slice(userinfo[0..uc]);
+                username_end = raw_buf.len();
+                raw_buf.push(b':');
+                has_password = true;
+                password_start = raw_buf.len();
+                raw_buf.extend_from_slice(userinfo[(uc + 1)..userinfo.len()]);
+                password_end = raw_buf.len();
+                raw_buf.push(b'@');
+            } else if (userinfo.len() > 0) {
+                has_username = true;
+                username_start = raw_buf.len();
+                raw_buf.extend_from_slice(userinfo);
+                username_end = raw_buf.len();
+                raw_buf.push(b'@');
+            } else {
+                raw_buf.push(b'@');
+            }
+        }
+
+        let hostport = auth_slice[hostport_start..auth_slice.len()];
+        if (hostport.len() > 0 && hostport[0] == b'[') {
+            var close_idx: usize? = null;
+            k = 1;
+            while (k < hostport.len()) {
+                if (hostport[k] == b']') {
+                    close_idx = k;
+                    break;
+                }
+                k += 1;
+            }
+            var close: usize = 0;
+            if let c = close_idx {
+                close = c;
+            } else {
+                return err(UrlError.invalid_ipv6);
+            }
+            let v6_inner = hostport[1..close];
+            if (!validate_ipv6_literal(v6_inner)) {
+                return err(UrlError.invalid_ipv6);
+            }
+            has_host = true;
+            host_start = raw_buf.len();
+            raw_buf.push(b'[');
+            k = 0;
+            var in_zone = false;
+            while (k < v6_inner.len()) {
+                let b = v6_inner[k];
+                if (b == b'%') {
+                    in_zone = true;
+                    raw_buf.push(b);
+                } else if (in_zone) {
+                    raw_buf.push(b);
+                } else {
+                    raw_buf.push(to_ascii_lower(b));
+                }
+                k += 1;
+            }
+            raw_buf.push(b']');
+            host_end = raw_buf.len();
+
+            if (close + 1 < hostport.len()) {
+                if (hostport[close + 1] != b':') {
+                    return err(UrlError.invalid_host);
+                }
+                let p_slice = hostport[(close + 2)..hostport.len()];
+                port_val = try parse_port_digits(p_slice);
+                if let p = port_val {
+                    raw_buf.push(b':');
+                    push_u16_decimal(&mut raw_buf, p);
+                }
+            }
+        } else {
+            var port_colon: usize? = null;
+            k = 0;
+            while (k < hostport.len()) {
+                if (hostport[k] == b':') {
+                    if (port_colon != null) {
+                        return err(UrlError.invalid_host);
+                    }
+                    port_colon = k;
+                }
+                k += 1;
+            }
+            var host_slice_end = hostport.len();
+            if let pc = port_colon {
+                host_slice_end = pc;
+                port_val = try parse_port_digits(hostport[(pc + 1)..hostport.len()]);
+            }
+            let host_slice = hostport[0..host_slice_end];
+            if (host_slice.len() == 0) {
+                if (scheme_requires_host(raw_buf.as_slice()[0..scheme_end]) || has_userinfo || port_colon != null) {
+                    return err(UrlError.invalid_host);
+                }
+            } else {
+                has_host = true;
+                host_start = raw_buf.len();
+                k = 0;
+                while (k < host_slice.len()) {
+                    let b = host_slice[k];
+                    if (is_invalid_regname_byte(b)) {
+                        return err(UrlError.invalid_host);
+                    }
+                    raw_buf.push(to_ascii_lower(b));
+                    k += 1;
+                }
+                host_end = raw_buf.len();
+            }
+            if let p = port_val {
+                raw_buf.push(b':');
+                push_u16_decimal(&mut raw_buf, p);
+            }
+        }
+        auth_end = raw_buf.len();
+    }
+
+    // Parse path up to `?`, `#`, or end.
+    var raw_path_end = n;
+    i = pos;
+    while (i < n) {
+        if (bytes[i] == b'?' || bytes[i] == b'#') {
+            raw_path_end = i;
+            break;
+        }
+        i += 1;
+    }
+    let path_start = raw_buf.len();
+    raw_buf.extend_from_slice(bytes[pos..raw_path_end]);
+    let path_end = raw_buf.len();
+    pos = raw_path_end;
+
+    // Optional `?query` up to `#` or end.
+    var has_query = false;
+    var query_start: usize = 0;
+    var query_end: usize = 0;
+    if (pos < n && bytes[pos] == b'?') {
+        has_query = true;
+        raw_buf.push(b'?');
+        pos += 1;
+        var raw_query_end = n;
+        i = pos;
+        while (i < n) {
+            if (bytes[i] == b'#') {
+                raw_query_end = i;
+                break;
+            }
+            i += 1;
+        }
+        query_start = raw_buf.len();
+        raw_buf.extend_from_slice(bytes[pos..raw_query_end]);
+        query_end = raw_buf.len();
+        pos = raw_query_end;
+    }
+
+    // Optional `#fragment` to end.
+    var has_fragment = false;
+    var fragment_start: usize = 0;
+    var fragment_end: usize = 0;
+    if (pos < n && bytes[pos] == b'#') {
+        has_fragment = true;
+        raw_buf.push(b'#');
+        pos += 1;
+        fragment_start = raw_buf.len();
+        raw_buf.extend_from_slice(bytes[pos..n]);
+        fragment_end = raw_buf.len();
+    }
+
+    var raw = String.new();
+    match String.from_utf8(move raw_buf) {
+        ok(s) => {
+            raw = move s;
+        },
+        err(_) => {
+            return err(UrlError.invalid_utf8);
+        },
+    }
+
+    return ok(
+        Url {
+            raw: move raw,
+            scheme_end: scheme_end,
+            has_authority: has_authority,
+            auth_start: auth_start,
+            auth_end: auth_end,
+            has_username: has_username,
+            username_start: username_start,
+            username_end: username_end,
+            has_password: has_password,
+            password_start: password_start,
+            password_end: password_end,
+            has_host: has_host,
+            host_start: host_start,
+            host_end: host_end,
+            port_val: port_val,
+            path_start: path_start,
+            path_end: path_end,
+            has_query: has_query,
+            query_start: query_start,
+            query_end: query_end,
+            has_fragment: has_fragment,
+            fragment_start: fragment_start,
+            fragment_end: fragment_end,
+        }
+    );
+}
+
+fn starts_with_bytes(haystack: Slice<u8>, pos: usize, lit: StringView): bool {
+    let needle = lit.bytes();
+    if (pos + needle.len() > haystack.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < needle.len()) {
+        if (haystack[pos + i] != needle[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn eq_slice_at(haystack: Slice<u8>, pos: usize, lit: StringView): bool {
+    let needle = lit.bytes();
+    if (haystack.len() - pos != needle.len()) {
+        return false;
+    }
+    return starts_with_bytes(haystack, pos, lit);
+}
+
+fn pop_last_segment(out: &mut ArrayList<u8>) {
+    while (!out.is_empty()) {
+        if let popped = out.pop() {
+            if (popped == b'/') {
+                break;
+            }
+        }
+    }
+}
+
+// RFC 3986 section 5.2.4 `remove_dot_segments`.
+fn remove_dot_segments(path: Slice<u8>): ArrayList<u8> {
+    var out = ArrayList<u8>.with_capacity(path.len());
+    var pos: usize = 0;
+    let n = path.len();
+    while (pos < n) {
+        if (starts_with_bytes(path, pos, "../")) {
+            pos += 3;
+        } else if (starts_with_bytes(path, pos, "./")) {
+            pos += 2;
+        } else if (starts_with_bytes(path, pos, "/./")) {
+            pos += 2;
+        } else if (eq_slice_at(path, pos, "/.")) {
+            out.push(b'/');
+            break;
+        } else if (starts_with_bytes(path, pos, "/../")) {
+            pop_last_segment(&mut out);
+            pos += 3;
+        } else if (eq_slice_at(path, pos, "/..")) {
+            pop_last_segment(&mut out);
+            out.push(b'/');
+            break;
+        } else if (eq_slice_at(path, pos, ".") || eq_slice_at(path, pos, "..")) {
+            break;
+        } else {
+            if (path[pos] == b'/') {
+                out.push(b'/');
+                pos += 1;
+            }
+            while (pos < n && path[pos] != b'/') {
+                out.push(path[pos]);
+                pos += 1;
+            }
+        }
+    }
+    return move out;
+}
+
+// RFC 3986 section 5.2.3 `merge`.
+fn merge_paths(has_auth: bool, base_path: Slice<u8>, rel_path: Slice<u8>): ArrayList<u8> {
+    var out = ArrayList<u8>.with_capacity(base_path.len() + rel_path.len() + 1);
+    if (has_auth && base_path.len() == 0) {
+        out.push(b'/');
+        out.extend_from_slice(rel_path);
+        return move out;
+    }
+    var last_slash: usize? = null;
+    var i = base_path.len();
+    while (i > 0) {
+        i -= 1;
+        if (base_path[i] == b'/') {
+            last_slash = i;
+            break;
+        }
+    }
+    if let ls = last_slash {
+        out.extend_from_slice(base_path[0..(ls + 1)]);
+    }
+    out.extend_from_slice(rel_path);
+    return move out;
+}
+
+fn has_scheme_separator(bytes: Slice<u8>): bool {
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        let b = bytes[i];
+        if (b == b':') {
+            return true;
+        }
+        if (b == b'/' || b == b'?' || b == b'#') {
+            return false;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn join_view(base: &Url, relative: StringView): Url fails UrlError {
+    let rb = relative.bytes();
+    let rn = rb.len();
+    if (rn > 0 && !has_valid_controls(rb)) {
+        return err(UrlError.invalid_scheme);
+    }
+
+    // If reference carries a scheme (or invalid scheme before `:`): delegate to `Url.parse`.
+    if (has_scheme_separator(rb)) {
+        return parse_view(relative);
+    }
+
+    // Parse relative reference components per RFC 3986 section 5.2.
+    var pos: usize = 0;
+    var r_has_auth = false;
+    var r_auth: Slice<u8> = rb[0..0];
+    if (rn >= 2 && rb[0] == b'/' && rb[1] == b'/') {
+        r_has_auth = true;
+        pos = 2;
+        var a_end = rn;
+        var k = pos;
+        while (k < rn) {
+            let b = rb[k];
+            if (b == b'/' || b == b'?' || b == b'#') {
+                a_end = k;
+                break;
+            }
+            k += 1;
+        }
+        r_auth = rb[pos..a_end];
+        pos = a_end;
+    }
+
+    var p_end = rn;
+    var k = pos;
+    while (k < rn) {
+        if (rb[k] == b'?' || rb[k] == b'#') {
+            p_end = k;
+            break;
+        }
+        k += 1;
+    }
+    let r_path = rb[pos..p_end];
+    pos = p_end;
+
+    var r_has_query = false;
+    var r_query: Slice<u8> = rb[0..0];
+    if (pos < rn && rb[pos] == b'?') {
+        r_has_query = true;
+        pos += 1;
+        var q_end = rn;
+        k = pos;
+        while (k < rn) {
+            if (rb[k] == b'#') {
+                q_end = k;
+                break;
+            }
+            k += 1;
+        }
+        r_query = rb[pos..q_end];
+        pos = q_end;
+    }
+
+    var r_has_fragment = false;
+    var r_fragment: Slice<u8> = rb[0..0];
+    if (pos < rn && rb[pos] == b'#') {
+        r_has_fragment = true;
+        r_fragment = rb[(pos + 1)..rn];
+    }
+
+    var out = ArrayList<u8>.with_capacity(base.raw.len() + rn + 4);
+    out.extend_from_slice(base.scheme().bytes());
+    out.push(b':');
+
+    if (r_has_auth) {
+        out.push(b'/');
+        out.push(b'/');
+        out.extend_from_slice(r_auth);
+        let t_path = remove_dot_segments(r_path);
+        out.extend_from_slice(t_path.as_slice());
+        if (r_has_query) {
+            out.push(b'?');
+            out.extend_from_slice(r_query);
+        }
+    } else {
+        if (base.has_authority) {
+            out.push(b'/');
+            out.push(b'/');
+            out.extend_from_slice(
+                base.raw.as_bytes()[base.auth_start..base.auth_end]
+            );
+        }
+        if (r_path.len() == 0) {
+            out.extend_from_slice(base.path().bytes());
+            if (r_has_query) {
+                out.push(b'?');
+                out.extend_from_slice(r_query);
+            } else if let bq = base.query() {
+                out.push(b'?');
+                out.extend_from_slice(bq.bytes());
+            }
+        } else {
+            if (r_path[0] == b'/') {
+                let t_path = remove_dot_segments(r_path);
+                out.extend_from_slice(t_path.as_slice());
+            } else {
+                let merged = merge_paths(
+                    base.has_authority,
+                    base.path().bytes(),
+                    r_path
+                );
+                let t_path = remove_dot_segments(merged.as_slice());
+                out.extend_from_slice(t_path.as_slice());
+            }
+            if (r_has_query) {
+                out.push(b'?');
+                out.extend_from_slice(r_query);
+            }
+        }
+    }
+
+    if (r_has_fragment) {
+        out.push(b'#');
+        out.extend_from_slice(r_fragment);
+    }
+
+    match String.from_utf8(move out) {
+        ok(s) => {
+            return parse_view(s.view());
+        },
+        err(_) => {
+            return err(UrlError.invalid_utf8);
+        },
+    }
+}
+
+/// Parses and normalizes an absolute RFC 3986 URL or URI.
+///
+/// @fails Returns `UrlError` if `input` is empty, relative, or has an invalid scheme, host, port, or IPv6 literal.
+pub fn Url.parse<ref T: Text>(input: T): Self fails UrlError {
+    return parse_view(input.view());
+}
+
+/// Resolves `relative` (an RFC 3986 relative reference or absolute URL) against `self` per RFC 3986 section 5.2.
+///
+/// @fails Returns `UrlError` if `relative` or the resolved target URL is invalid.
+pub fn Url.join<ref T: Text>(self: &Self, relative: T): Self fails UrlError {
+    return join_view(self, relative.view());
+}
+
+/// Returns the normalized full URL string view, borrowing `self`.
+pub fn Url.as_str(self: &Self): StringView from self {
+    return self.raw.view();
+}
+
+/// Human-readable representation of `self` (`fmt::Describe`), identical to `as_str()`.
+pub fn Url.description(self: &Self): StringView {
+    return self.raw.view();
+}
+
+/// Returns the lowercased URL scheme (without `:`), borrowing `self`.
+pub fn Url.scheme(self: &Self): StringView from self {
+    return self.raw.view().slice(0, self.scheme_end);
+}
+
+/// Returns the authority username if present, borrowing `self`.
+pub fn Url.username(self: &Self): StringView? from self {
+    if (!self.has_username) {
+        return null;
+    }
+    return self.raw.view().slice(self.username_start, self.username_end);
+}
+
+/// Returns the authority password if present, borrowing `self`.
+pub fn Url.password(self: &Self): StringView? from self {
+    if (!self.has_password) {
+        return null;
+    }
+    return self.raw.view().slice(self.password_start, self.password_end);
+}
+
+/// Returns the normalized host (including `[...]` for IPv6 literals), or `null` when absent, borrowing `self`.
+pub fn Url.host(self: &Self): StringView? from self {
+    if (!self.has_host) {
+        return null;
+    }
+    return self.raw.view().slice(self.host_start, self.host_end);
+}
+
+/// Returns the explicit port number if present, or `null`.
+pub fn Url.port(self: &Self): u16? {
+    return self.port_val;
+}
+
+/// Returns the explicit port, or the standard default port for known schemes (`http`/`ws`, `https`/`wss`, `ftp`, `postgres`/`postgresql`, `mysql`, `mssql`).
+pub fn Url.port_or_known_default(self: &Self): u16? {
+    if let p = self.port_val {
+        return p;
+    }
+    let s = self.scheme().bytes();
+    if (eq_bytes_lit(s, "http") || eq_bytes_lit(s, "ws")) {
+        return 80;
+    }
+    if (eq_bytes_lit(s, "https") || eq_bytes_lit(s, "wss")) {
+        return 443;
+    }
+    if (eq_bytes_lit(s, "ftp")) {
+        return 21;
+    }
+    if (eq_bytes_lit(s, "postgres") || eq_bytes_lit(s, "postgresql")) {
+        return 5432;
+    }
+    if (eq_bytes_lit(s, "mysql")) {
+        return 3306;
+    }
+    if (eq_bytes_lit(s, "mssql")) {
+        return 1433;
+    }
+    return null;
+}
+
+/// Returns the URL path component (may be empty if omitted), borrowing `self`.
+pub fn Url.path(self: &Self): StringView from self {
+    return self.raw.view().slice(self.path_start, self.path_end);
+}
+
+/// Returns the URL query string without the leading `?`, or `null` if absent, borrowing `self`.
+pub fn Url.query(self: &Self): StringView? from self {
+    if (!self.has_query) {
+        return null;
+    }
+    return self.raw.view().slice(self.query_start, self.query_end);
+}
+
+/// Returns the URL fragment without the leading `#`, or `null` if absent, borrowing `self`.
+pub fn Url.fragment(self: &Self): StringView? from self {
+    if (!self.has_fragment) {
+        return null;
+    }
+    return self.raw.view().slice(self.fragment_start, self.fragment_end);
+}
+
+fn decode_query_component(raw: Slice<u8>): String {
+    var out = ArrayList<u8>.with_capacity(raw.len());
+    var i: usize = 0;
+    while (i < raw.len()) {
+        let b = raw[i];
+        if (b == b'+') {
+            out.push(b' ');
+            i += 1;
+        } else if (b == b'%' && i + 2 < raw.len()) {
+            if let hi = hex_val(raw[i + 1]) {
+                if let lo = hex_val(raw[i + 2]) {
+                    out.push((hi << 4) | lo);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(b);
+            i += 1;
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+/// Parses the query string into decoded `(key, value)` pairs (`+` as space, lenient `%XX`, lossy UTF-8).
+pub fn Url.query_pairs(self: &Self): ArrayList<QueryPair> {
+    var pairs = ArrayList<QueryPair>.new();
+    if let qv = self.query() {
+        let bytes = qv.bytes();
+        var start: usize = 0;
+        var i: usize = 0;
+        while (i <= bytes.len()) {
+            if (i == bytes.len() || bytes[i] == b'&') {
+                if (i > start) {
+                    let seg = bytes[start..i];
+                    var eq_at: usize? = null;
+                    var j: usize = 0;
+                    while (j < seg.len()) {
+                        if (seg[j] == b'=') {
+                            eq_at = j;
+                            break;
+                        }
+                        j += 1;
+                    }
+                    if let eq = eq_at {
+                        pairs.push(
+                            QueryPair {
+                                key: decode_query_component(seg[0..eq]),
+                                value: decode_query_component(seg[(eq + 1)..seg.len()]),
+                            }
+                        );
+                    } else {
+                        pairs.push(
+                            QueryPair {
+                                key: decode_query_component(seg),
+                                value: String.new(),
+                            }
+                        );
+                    }
+                }
+                start = i + 1;
+            }
+            i += 1;
+        }
+    }
+    return move pairs;
+}
+
+/// Equality check for `Url` based on normalized URL text.
+pub fn Url.Eq.eq(self: &Self, other: &Self): bool {
+    return self.raw == other.raw;
+}
+
+/// Feeds normalized URL text into `state`.
+pub fn Url.Hash.hash(self: &Self, state: &mut SipHash13) {
+    self.raw.hash(state);
+}
+
+fn percent_encode_view(input: StringView): String {
+    let bytes = input.bytes();
+    let hex = HEX_UPPER.bytes();
+    var out = ArrayList<u8>.with_capacity(bytes.len());
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        let b = bytes[i];
+        if (is_unreserved(b)) {
+            out.push(b);
+        } else {
+            out.push(b'%');
+            out.push(hex[((b >> 4) & 0x0F) as usize]);
+            out.push(hex[(b & 0x0F) as usize]);
+        }
+        i += 1;
+    }
+    match String.from_utf8(move out) {
+        ok(s) => {
+            return move s;
+        },
+        err(_) => {
+            assert(false, "unreachable: percent_encode produces ASCII");
+            return String.new();
+        },
+    }
+}
+
+fn percent_decode_view(input: StringView): ArrayList<u8> fails UrlError {
+    let bytes = input.bytes();
+    var out = ArrayList<u8>.with_capacity(bytes.len());
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        let b = bytes[i];
+        if (b == b'%') {
+            if (i + 2 >= bytes.len()) {
+                return err(UrlError.invalid_percent_encoding);
+            }
+            var hi: u8 = 0;
+            if let v = hex_val(bytes[i + 1]) {
+                hi = v;
+            } else {
+                return err(UrlError.invalid_percent_encoding);
+            }
+            var lo: u8 = 0;
+            if let v = hex_val(bytes[i + 2]) {
+                lo = v;
+            } else {
+                return err(UrlError.invalid_percent_encoding);
+            }
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    return ok(move out);
+}
+
+/// Percent-encodes `input` per RFC 3986 (unreserved `A-Z`, `a-z`, `0-9`, `-`, `.`, `_`, `~` unchanged; uppercase `%XX`).
+pub fn percent_encode<ref T: Text>(input: T): String {
+    return percent_encode_view(input.view());
+}
+
+/// Percent-decodes `%XX` escapes in `input` into raw bytes.
+///
+/// @fails Returns `UrlError.invalid_percent_encoding` on truncated or non-hex `%` escapes.
+pub fn percent_decode<ref T: Text>(input: T): ArrayList<u8> fails UrlError {
+    return percent_decode_view(input.view());
+}
+
+/// Percent-decodes `%XX` escapes in `input` and validates the result as UTF-8.
+///
+/// @fails Returns `UrlError.invalid_percent_encoding` on bad escapes or `UrlError.invalid_utf8` if decoded bytes are not valid UTF-8.
+pub fn percent_decode_str<ref T: Text>(input: T): String fails UrlError {
+    let decoded = try percent_decode_view(input.view());
+    match String.from_utf8(move decoded) {
+        ok(s) => {
+            return ok(move s);
+        },
+        err(_) => {
+            return err(UrlError.invalid_utf8);
+        },
+    }
+}

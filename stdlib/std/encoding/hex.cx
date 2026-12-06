@@ -1,0 +1,199 @@
+/// Hexadecimal (RFC 4648 base16) encoding and decoding.
+///
+/// Layer: coll.
+module std::encoding::hex;
+
+import std::collection::ArrayList;
+import std::fmt;
+import std::ops::Eq;
+import std::string::String;
+import std::string::StringView;
+import std::string::view::Text;
+
+const HEX_LOWER: StringView = "0123456789abcdef";
+const HEX_UPPER: StringView = "0123456789ABCDEF";
+
+/// Error returned when encoding to a caller buffer or decoding hexadecimal text fails.
+pub enum HexError impl Eq, fmt::Describe {
+    /// Hexadecimal input length is odd (must be a multiple of 2).
+    odd_length,
+    /// Input contains a byte outside `0-9`, `a-f`, `A-F`.
+    invalid_byte,
+    /// Destination buffer is too small for the encoded or decoded output.
+    buffer_too_small,
+}
+
+fn hex_err_id(e: HexError): u32 {
+    return match e {
+        .odd_length => 0,
+        .invalid_byte => 1,
+        .buffer_too_small => 2,
+    };
+}
+
+/// Equality check for `HexError`.
+pub fn HexError.Eq.eq(self: &Self, other: &Self): bool {
+    return hex_err_id(*self) == hex_err_id(*other);
+}
+
+/// Human-readable description of a `HexError`.
+pub fn HexError.description(self: &Self): StringView {
+    return match *self {
+        .odd_length => "odd hexadecimal input length",
+        .invalid_byte => "invalid hexadecimal byte",
+        .buffer_too_small => "destination buffer too small for hex operation",
+    };
+}
+
+fn nibble_val(b: u8): u8? {
+    if (b >= b'0' && b <= b'9') {
+        return b - b'0';
+    }
+    if (b >= b'a' && b <= b'f') {
+        return b - b'a' + 10;
+    }
+    if (b >= b'A' && b <= b'F') {
+        return b - b'A' + 10;
+    }
+    return null;
+}
+
+fn encode_with(src: Slice<u8>, alphabet: Slice<u8>): String {
+    if (src.len() == 0) {
+        return String.new();
+    }
+    var out = ArrayList<u8>.with_capacity(src.len() * 2);
+    var i: usize = 0;
+    while (i < src.len()) {
+        let b = src[i];
+        out.push(alphabet[((b >> 4) & 0x0F) as usize]);
+        out.push(alphabet[(b & 0x0F) as usize]);
+        i += 1;
+    }
+    match String.from_utf8(move out) {
+        ok(s) => {
+            return move s;
+        },
+        err(_) => {
+            assert(false, "unreachable: hex ASCII is valid UTF-8");
+            return String.new();
+        },
+    }
+}
+
+fn encode_to_with(src: Slice<u8>, dst: SliceMut<u8>, alphabet: Slice<u8>): usize fails HexError {
+    if (dst.len() / 2 < src.len()) {
+        return err(HexError.buffer_too_small);
+    }
+    var i: usize = 0;
+    while (i < src.len()) {
+        let b = src[i];
+        dst[i * 2] = alphabet[((b >> 4) & 0x0F) as usize];
+        dst[i * 2 + 1] = alphabet[(b & 0x0F) as usize];
+        i += 1;
+    }
+    return ok(src.len() * 2);
+}
+
+fn decode_view(src: StringView): ArrayList<u8> fails HexError {
+    let bytes = src.bytes();
+    let n = bytes.len();
+    if (n % 2 != 0) {
+        return err(HexError.odd_length);
+    }
+    if (n == 0) {
+        return ok(ArrayList<u8>.new());
+    }
+    var out = ArrayList<u8>.with_capacity(n / 2);
+    var i: usize = 0;
+    while (i < n) {
+        var hi: u8 = 0;
+        if let v = nibble_val(bytes[i]) {
+            hi = v;
+        } else {
+            return err(HexError.invalid_byte);
+        }
+        var lo: u8 = 0;
+        if let v = nibble_val(bytes[i + 1]) {
+            lo = v;
+        } else {
+            return err(HexError.invalid_byte);
+        }
+        out.push((hi << 4) | lo);
+        i += 2;
+    }
+    return ok(move out);
+}
+
+fn decode_view_to(src: StringView, dst: SliceMut<u8>): usize fails HexError {
+    let bytes = src.bytes();
+    let n = bytes.len();
+    if (n % 2 != 0) {
+        return err(HexError.odd_length);
+    }
+    let out_len = n / 2;
+    if (dst.len() < out_len) {
+        return err(HexError.buffer_too_small);
+    }
+    var i: usize = 0;
+    while (i < n) {
+        if (nibble_val(bytes[i]) == null || nibble_val(bytes[i + 1]) == null) {
+            return err(HexError.invalid_byte);
+        }
+        i += 2;
+    }
+    i = 0;
+    var j: usize = 0;
+    while (i < n) {
+        var hi: u8 = 0;
+        var lo: u8 = 0;
+        if let v = nibble_val(bytes[i]) {
+            hi = v;
+        }
+        if let v = nibble_val(bytes[i + 1]) {
+            lo = v;
+        }
+        dst[j] = (hi << 4) | lo;
+        i += 2;
+        j += 1;
+    }
+    return ok(out_len);
+}
+
+/// Encodes `src` as lowercase hexadecimal text (`0-9`, `a-f`).
+pub fn encode(src: Slice<u8>): String {
+    return encode_with(src, HEX_LOWER.bytes());
+}
+
+/// Encodes `src` as uppercase hexadecimal text (`0-9`, `A-F`).
+pub fn encode_upper(src: Slice<u8>): String {
+    return encode_with(src, HEX_UPPER.bytes());
+}
+
+/// Encodes `src` as lowercase hexadecimal bytes into `dst`, returning bytes written (`src.len() * 2`).
+///
+/// @fails Returns `HexError.buffer_too_small` if `dst.len() < src.len() * 2` or `src.len() > usize::MAX / 2`.
+pub fn encode_to(src: Slice<u8>, dst: SliceMut<u8>): usize fails HexError {
+    return encode_to_with(src, move dst, HEX_LOWER.bytes());
+}
+
+/// Encodes `src` as uppercase hexadecimal bytes into `dst`, returning bytes written (`src.len() * 2`).
+///
+/// @fails Returns `HexError.buffer_too_small` if `dst.len() < src.len() * 2` or `src.len() > usize::MAX / 2`.
+pub fn encode_upper_to(src: Slice<u8>, dst: SliceMut<u8>): usize fails HexError {
+    return encode_to_with(src, move dst, HEX_UPPER.bytes());
+}
+
+/// Decodes hexadecimal text `src` (accepting `0-9`, `a-f`, `A-F`) into bytes.
+///
+/// @fails Returns `HexError.odd_length` if `src` has an odd byte length, or `HexError.invalid_byte` on non-hex characters.
+pub fn decode<ref T: Text>(src: T): ArrayList<u8> fails HexError {
+    return decode_view(src.view());
+}
+
+/// Decodes hexadecimal text `src` into `dst`, returning the number of decoded bytes written.
+///
+/// @fails Returns `HexError.odd_length`, `HexError.buffer_too_small`, or `HexError.invalid_byte`.
+pub fn decode_to<ref T: Text>(src: T, dst: SliceMut<u8>): usize fails HexError {
+    return decode_view_to(src.view(), move dst);
+}

@@ -61587,6 +61587,323 @@ fn main(): i32 {{
             with self.subTest(mode=mode):
                 self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
 
+    def test_std_encoding_hex_and_url(self):
+        code = """module test_std_encoding_hex_and_url;
+import std::collection::ArrayList;
+import std::collection::Map;
+import std::encoding;
+import std::encoding::hex;
+import std::net;
+import std::net::url;
+import std::string::String;
+import std::string::StringView;
+
+fn eq_bytes(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) { return false; }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+fn hex_err_code(e: encoding::HexError): i32 {
+    return match e {
+        .odd_length => 1,
+        .invalid_byte => 2,
+        .buffer_too_small => 3,
+    };
+}
+
+fn url_err_code(e: net::UrlError): i32 {
+    return match e {
+        .empty => 1,
+        .invalid_scheme => 2,
+        .invalid_host => 3,
+        .invalid_port => 4,
+        .invalid_ipv6 => 5,
+        .relative_url_without_base => 6,
+        .invalid_percent_encoding => 7,
+        .invalid_utf8 => 8,
+    };
+}
+
+fn check_join(base: &url::Url, rel: StringView, want: StringView, code_err: i32): i32 {
+    let joined = match base.join(rel) {
+        ok(u) => move u,
+        err(_) => { return code_err; },
+    };
+    if (joined.as_str() != want) { return code_err; }
+    return 0;
+}
+
+fn main(): i32 {
+    // ---- std::encoding::hex ----
+    var empty_src: u8[0] = [];
+    if (hex::encode(&empty_src[..]) != "") { return 10; }
+    if (hex::encode_upper(&empty_src[..]) != "") { return 11; }
+    let empty_dec = match hex::decode("") { ok(v) => move v, err(_) => { return 12; } };
+    if (empty_dec.len() != 0) { return 13; }
+    var empty_dst: u8[0] = [];
+    let w0 = match hex::encode_to(&empty_src[..], &mut empty_dst[..]) { ok(n) => n, err(_) => { return 14; } };
+    if (w0 != 0) { return 15; }
+    let d0 = match hex::decode_to("", &mut empty_dst[..]) { ok(n) => n, err(_) => { return 16; } };
+    if (d0 != 0) { return 17; }
+
+    let sample: u8[4] = [0x00, 0x0F, 0xA5, 0xFF];
+    if (hex::encode(&sample[..]) != "000fa5ff") { return 20; }
+    if (hex::encode_upper(&sample[..]) != "000FA5FF") { return 21; }
+
+    let dec_mixed = match hex::decode("000fA5fF") { ok(v) => move v, err(_) => { return 22; } };
+    if (!eq_bytes(dec_mixed.as_slice(), &sample[..])) { return 23; }
+
+    // Full 0x00..=0xFF round-trip (allocating and buffer-based).
+    var all_bytes: u8[256] = [0; 256];
+    var bi: usize = 0;
+    while (bi < 256) {
+        all_bytes[bi] = bi as u8;
+        bi += 1;
+    }
+    let all_lo = hex::encode(&all_bytes[..]);
+    let all_hi = hex::encode_upper(&all_bytes[..]);
+    if (all_lo.len() != 512 || all_hi.len() != 512) { return 24; }
+    let dec_all_lo = match hex::decode(&all_lo) { ok(v) => move v, err(_) => { return 25; } };
+    let dec_all_hi = match hex::decode(&all_hi) { ok(v) => move v, err(_) => { return 26; } };
+    if (!eq_bytes(dec_all_lo.as_slice(), &all_bytes[..])) { return 27; }
+    if (!eq_bytes(dec_all_hi.as_slice(), &all_bytes[..])) { return 28; }
+
+    var enc_buf: u8[512] = [0; 512];
+    let n_enc_lo = match hex::encode_to(&all_bytes[..], &mut enc_buf[..]) { ok(n) => n, err(_) => { return 30; } };
+    if (n_enc_lo != 512) { return 31; }
+    var dec_buf: u8[256] = [0; 256];
+    let n_dec_lo = match hex::decode_to(all_lo.view(), &mut dec_buf[..]) { ok(n) => n, err(_) => { return 32; } };
+    if (n_dec_lo != 256 || !eq_bytes(&dec_buf[..], &all_bytes[..])) { return 33; }
+
+    let n_enc_hi = match hex::encode_upper_to(&all_bytes[..], &mut enc_buf[..]) { ok(n) => n, err(_) => { return 34; } };
+    if (n_enc_hi != 512) { return 35; }
+    var dec_buf2: u8[256] = [0; 256];
+    let n_dec_hi = match hex::decode_to(all_hi.view(), &mut dec_buf2[..]) { ok(n) => n, err(_) => { return 36; } };
+    if (n_dec_hi != 256 || !eq_bytes(&dec_buf2[..], &all_bytes[..])) { return 37; }
+
+    // Hex error cases + Eq + Describe.
+    if (hex::HexError.odd_length != hex::HexError.odd_length) { return 40; }
+    if (hex::HexError.odd_length == hex::HexError.invalid_byte) { return 41; }
+    if (hex::HexError.odd_length.description().is_empty()) { return 42; }
+    if (match hex::decode("abc") { ok(_) => 0, err(e) => hex_err_code(e), } != 1) { return 43; }
+    if (match hex::decode("0g") { ok(_) => 0, err(e) => hex_err_code(e), } != 2) { return 44; }
+    if (match hex::decode("a/") { ok(_) => 0, err(e) => hex_err_code(e), } != 2) { return 45; }
+    var small_enc: u8[7] = [0; 7];
+    if (match hex::encode_to(&sample[..], &mut small_enc[..]) { ok(_) => 0, err(e) => hex_err_code(e), } != 3) { return 46; }
+    if (match hex::encode_upper_to(&sample[..], &mut small_enc[..]) { ok(_) => 0, err(e) => hex_err_code(e), } != 3) { return 47; }
+    var small_dec: u8[3] = [0; 3];
+    if (match hex::decode_to("00010203", &mut small_dec[..]) { ok(_) => 0, err(e) => hex_err_code(e), } != 3) { return 48; }
+    if (match hex::decode_to("abc", &mut small_dec[..]) { ok(_) => 0, err(e) => hex_err_code(e), } != 1) { return 49; }
+    if (match hex::decode_to("0z", &mut small_dec[..]) { ok(_) => 0, err(e) => hex_err_code(e), } != 2) { return 50; }
+
+    // ---- std::net::url: Url.parse & accessors ----
+    let full = match net::Url.parse("HTTPS://alice:s3cr3t@Example.COM:8443/v1/items?a=1&msg=hello+world&k=%C3%A9&flag#sec1") {
+        ok(u) => move u,
+        err(_) => { return 100; },
+    };
+    if (full.scheme() != "https") { return 101; }
+    if let un = full.username() { if (un != "alice") { return 102; } } else { return 103; }
+    if let pw = full.password() { if (pw != "s3cr3t") { return 104; } } else { return 105; }
+    if let hs = full.host() { if (hs != "example.com") { return 106; } } else { return 107; }
+    if let pt = full.port() { if (pt != 8443) { return 108; } } else { return 109; }
+    if let pd = full.port_or_known_default() { if (pd != 8443) { return 110; } } else { return 111; }
+    if (full.path() != "/v1/items") { return 112; }
+    if let qv = full.query() { if (qv != "a=1&msg=hello+world&k=%C3%A9&flag") { return 113; } } else { return 114; }
+    if let fv = full.fragment() { if (fv != "sec1") { return 115; } } else { return 116; }
+    if (full.description() != full.as_str()) { return 117; }
+    if (full.as_str() != "https://alice:s3cr3t@example.com:8443/v1/items?a=1&msg=hello+world&k=%C3%A9&flag#sec1") { return 118; }
+
+    let qpairs = full.query_pairs();
+    if (qpairs.len() != 4) { return 120; }
+    if (qpairs[0].key != "a" || qpairs[0].value != "1") { return 121; }
+    if (qpairs[1].key != "msg" || qpairs[1].value != "hello world") { return 122; }
+    if (qpairs[2].key != "k" || qpairs[2].value != "\\u{00E9}") { return 123; }
+    if (qpairs[3].key != "flag" || qpairs[3].value != "") { return 124; }
+
+    // IPv6 host + port.
+    let v6u = match url::Url.parse("http://[::1]:8080/api") {
+        ok(u) => move u,
+        err(_) => { return 130; },
+    };
+    if let hs6 = v6u.host() { if (hs6 != "[::1]") { return 131; } } else { return 132; }
+    if let p6 = v6u.port() { if (p6 != 8080) { return 133; } } else { return 134; }
+    if (v6u.path() != "/api") { return 135; }
+
+    // file:///tmp/a and mailto:a@b.
+    let file_u = match url::Url.parse("file:///tmp/a") {
+        ok(u) => move u,
+        err(_) => { return 140; },
+    };
+    if (file_u.scheme() != "file") { return 141; }
+    if (file_u.host() != null) { return 142; }
+    if (file_u.port() != null) { return 143; }
+    if (file_u.port_or_known_default() != null) { return 144; }
+    if (file_u.path() != "/tmp/a") { return 145; }
+    if (file_u.as_str() != "file:///tmp/a") { return 146; }
+
+    let mail_u = match url::Url.parse("MAILTO:a@b") {
+        ok(u) => move u,
+        err(_) => { return 150; },
+    };
+    if (mail_u.scheme() != "mailto") { return 151; }
+    if (mail_u.username() != null || mail_u.password() != null || mail_u.host() != null) { return 152; }
+    if (mail_u.path() != "a@b") { return 153; }
+    if (mail_u.as_str() != "mailto:a@b") { return 154; }
+
+    // port_or_known_default across known schemes.
+    let u_http = match url::Url.parse("http://h") { ok(u) => move u, err(_) => { return 160; } };
+    let u_ws = match url::Url.parse("ws://h") { ok(u) => move u, err(_) => { return 161; } };
+    let u_wss = match url::Url.parse("wss://h") { ok(u) => move u, err(_) => { return 162; } };
+    let u_ftp = match url::Url.parse("ftp://h") { ok(u) => move u, err(_) => { return 163; } };
+    let u_pg = match url::Url.parse("postgres://h") { ok(u) => move u, err(_) => { return 164; } };
+    let u_pg2 = match url::Url.parse("postgresql://h") { ok(u) => move u, err(_) => { return 165; } };
+    let u_my = match url::Url.parse("mysql://h") { ok(u) => move u, err(_) => { return 166; } };
+    let u_ms = match url::Url.parse("mssql://h") { ok(u) => move u, err(_) => { return 167; } };
+    if (u_http.port() != null) { return 168; }
+    if let p = u_http.port_or_known_default() { if (p != 80) { return 168; } } else { return 168; }
+    if let p = u_ws.port_or_known_default() { if (p != 80) { return 169; } } else { return 169; }
+    if let p = u_wss.port_or_known_default() { if (p != 443) { return 170; } } else { return 170; }
+    if let p = u_ftp.port_or_known_default() { if (p != 21) { return 171; } } else { return 171; }
+    if let p = u_pg.port_or_known_default() { if (p != 5432) { return 172; } } else { return 172; }
+    if let p = u_pg2.port_or_known_default() { if (p != 5432) { return 172; } } else { return 172; }
+    if let p = u_my.port_or_known_default() { if (p != 3306) { return 173; } } else { return 173; }
+    if let p = u_ms.port_or_known_default() { if (p != 1433) { return 174; } } else { return 174; }
+
+    // Eq and Hash in Map<Url, i32>.
+    let k1 = match url::Url.parse("HTTP://Example.com/p") { ok(u) => move u, err(_) => { return 180; } };
+    let k2 = match url::Url.parse("http://example.com/p") { ok(u) => move u, err(_) => { return 181; } };
+    if (k1 != k2) { return 182; }
+    var url_map = Map<url::Url, i32>.new();
+    url_map.insert(move k1, 42);
+    if let found = url_map.get(&k2) {
+        if (*found != 42) { return 183; }
+    } else {
+        return 184;
+    }
+
+    // percent_encode / percent_decode / percent_decode_str.
+    let enc = url::percent_encode("hello world/a?b=c&d~._-!");
+    if (enc != "hello%20world%2Fa%3Fb%3Dc%26d~._-%21") { return 190; }
+    let dec_b = match url::percent_decode("a+b%20%2f%FF") { ok(v) => move v, err(_) => { return 191; } };
+    if (dec_b.len() != 6 || dec_b[0] != b'a' || dec_b[1] != b'+' || dec_b[2] != b'b' || dec_b[3] != b' ' || dec_b[4] != b'/' || dec_b[5] != 0xFF) { return 192; }
+    let dec_s = match url::percent_decode_str("caf%C3%A9%20%2B") { ok(s) => move s, err(_) => { return 193; } };
+    if (dec_s != "caf\\u{00E9} +") { return 194; }
+
+    // Lossy UTF-8 + lenient query_pairs.
+    let lossy_u = match url::Url.parse("http://example.com/?bad=%FF&raw=%ZZ") { ok(u) => move u, err(_) => { return 195; } };
+    let lpairs = lossy_u.query_pairs();
+    if (lpairs.len() != 2) { return 196; }
+    if (lpairs[0].key != "bad" || lpairs[0].value != "\\u{FFFD}") { return 197; }
+    if (lpairs[1].key != "raw" || lpairs[1].value != "%ZZ") { return 198; }
+
+    // ---- RFC 3986 section 5.4 relative resolution ----
+    let base = match url::Url.parse("http://a/b/c/d;p?q") { ok(u) => move u, err(_) => { return 200; } };
+    var jr = check_join(&base, "g:h", "g:h", 201);
+    if (jr != 0) { return jr; }
+    jr = check_join(&base, "g", "http://a/b/c/g", 202);
+    if (jr != 0) { return jr; }
+    jr = check_join(&base, "./g", "http://a/b/c/g", 203);
+    if (jr != 0) { return jr; }
+    jr = check_join(&base, "g/", "http://a/b/c/g/", 204);
+    if (jr != 0) { return jr; }
+    jr = check_join(&base, "/g", "http://a/g", 205);
+    if (jr != 0) { return jr; }
+    jr = check_join(&base, "//g", "http://g", 206);
+    if (jr != 0) { return jr; }
+    jr = check_join(&base, "?y", "http://a/b/c/d;p?y", 207);
+    if (jr != 0) { return jr; }
+    jr = check_join(&base, "g?y", "http://a/b/c/g?y", 208);
+    if (jr != 0) { return jr; }
+    jr = check_join(&base, "#s", "http://a/b/c/d;p?q#s", 209);
+    if (jr != 0) { return jr; }
+    jr = check_join(&base, "g#s", "http://a/b/c/g#s", 210);
+    if (jr != 0) { return jr; }
+    jr = check_join(&base, "", "http://a/b/c/d;p?q", 211);
+    if (jr != 0) { return jr; }
+    jr = check_join(&base, ".", "http://a/b/c/", 212);
+    if (jr != 0) { return jr; }
+    jr = check_join(&base, "./", "http://a/b/c/", 213);
+    if (jr != 0) { return jr; }
+    jr = check_join(&base, "..", "http://a/b/", 214);
+    if (jr != 0) { return jr; }
+    jr = check_join(&base, "../", "http://a/b/", 215);
+    if (jr != 0) { return jr; }
+    jr = check_join(&base, "../g", "http://a/b/g", 216);
+    if (jr != 0) { return jr; }
+    jr = check_join(&base, "../..", "http://a/", 217);
+    if (jr != 0) { return jr; }
+    jr = check_join(&base, "../../", "http://a/", 218);
+    if (jr != 0) { return jr; }
+    jr = check_join(&base, "../../g", "http://a/g", 219);
+    if (jr != 0) { return jr; }
+    jr = check_join(&base, "../../../g", "http://a/g", 220);
+    if (jr != 0) { return jr; }
+    jr = check_join(&base, "/./g", "http://a/g", 221);
+    if (jr != 0) { return jr; }
+    jr = check_join(&base, "/../g", "http://a/g", 222);
+    if (jr != 0) { return jr; }
+    let base_frag = match url::Url.parse("http://a/b/c/d;p?q#old") { ok(u) => move u, err(_) => { return 223; } };
+    jr = check_join(&base_frag, "", "http://a/b/c/d;p?q", 224);
+    if (jr != 0) { return jr; }
+
+    // ---- Negative URL error cases ----
+    if (match url::Url.parse("") { ok(_) => 0, err(e) => url_err_code(e), } != 1) { return 230; }
+    if (match url::Url.parse("/relative/path") { ok(_) => 0, err(e) => url_err_code(e), } != 6) { return 231; }
+    if (match url::Url.parse("relative") { ok(_) => 0, err(e) => url_err_code(e), } != 6) { return 232; }
+    if (match url::Url.parse("1http://example.com") { ok(_) => 0, err(e) => url_err_code(e), } != 2) { return 233; }
+    if (match url::Url.parse("://example.com") { ok(_) => 0, err(e) => url_err_code(e), } != 2) { return 234; }
+    if (match url::Url.parse("http://example.com/a b") { ok(_) => 0, err(e) => url_err_code(e), } != 2) { return 235; }
+    if (match url::Url.parse("http:///path") { ok(_) => 0, err(e) => url_err_code(e), } != 3) { return 236; }
+    if (match url::Url.parse("http://:80/path") { ok(_) => 0, err(e) => url_err_code(e), } != 3) { return 237; }
+    if (match url::Url.parse("http://::1/path") { ok(_) => 0, err(e) => url_err_code(e), } != 3) { return 238; }
+    if (match url::Url.parse("http://example.com:abc/a") { ok(_) => 0, err(e) => url_err_code(e), } != 4) { return 239; }
+    if (match url::Url.parse("http://example.com:65536/a") { ok(_) => 0, err(e) => url_err_code(e), } != 4) { return 240; }
+    if (match url::Url.parse("http://[]/a") { ok(_) => 0, err(e) => url_err_code(e), } != 5) { return 241; }
+    if (match url::Url.parse("http://[::1/a") { ok(_) => 0, err(e) => url_err_code(e), } != 5) { return 242; }
+    if (match url::Url.parse("http://[xyz]/a") { ok(_) => 0, err(e) => url_err_code(e), } != 5) { return 243; }
+    if (match url::percent_decode("%2") { ok(_) => 0, err(e) => url_err_code(e), } != 7) { return 244; }
+    if (match url::percent_decode("%ZZ") { ok(_) => 0, err(e) => url_err_code(e), } != 7) { return 245; }
+    if (match url::percent_decode_str("%FF%FE") { ok(_) => 0, err(e) => url_err_code(e), } != 8) { return 246; }
+
+    return 0;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
+        # Pay-for-what-you-use: importing only std::encoding::hex and std::net::url must not pull AWS-LC / SSL symbols.
+        pfwyu_src = self.fixture(
+            "module hex_url_pfwyu;\n"
+            "import std::encoding::hex;\n"
+            "import std::net::url;\n"
+            "fn main(): i32 {\n"
+            "    let h = hex::encode(\"abc\".bytes());\n"
+            "    if (h != \"616263\") { return 1; }\n"
+            "    match url::Url.parse(\"https://example.com/a\") {\n"
+            "        ok(u) => { if let p = u.port_or_known_default() { if (p != 443) { return 2; } } else { return 2; } },\n"
+            "        err(_) => { return 3; },\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n",
+            name="hex_url_pfwyu.cx",
+        )
+        ir_cache = pfwyu_src.with_name("hex_url_pfwyu_cache")
+        exe = ".exe" if os.name == "nt" else ""
+        pfwyu_exe = pfwyu_src.with_name(f"hex_url_pfwyu{exe}")
+        sr = self.invoke("build", pfwyu_src, "--opt-level=2", "--emit-llvm", "--cache-root", ir_cache, "-o", pfwyu_exe, "--format", "json")
+        self.assertEqual(sr.returncode, 0, self.envelope(sr))
+        ir_text = "\n".join(p.read_text(encoding="utf-8") for p in ir_cache.rglob("*.ll"))
+        self.assertNotIn("EVP_", ir_text)
+        self.assertNotIn("SSL_", ir_text)
+        self.assertNotIn("OPENSSL_", ir_text)
+        self.assertNotIn("aws_lc", ir_text)
+
     def test_std_http_percent_and_form_encode(self):
         code = """module test_std_http_percent_and_form_encode;
 import std::collection::ArrayList;
