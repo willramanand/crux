@@ -168,12 +168,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
 - `std::string::view` (7 items, `stdlib/std/string/view.cx`)
-- `std::sync` (14 items, `stdlib/std/sync.cx`)
+- `std::sync` (17 items, `stdlib/std/sync.cx`)
 - `std::sync::arc` (15 items, `stdlib/std/sync/arc.cx`)
 - `std::sync::barrier` (3 items, `stdlib/std/sync/barrier.cx`)
 - `std::sync::mpsc` (12 items, `stdlib/std/sync/mpsc.cx`)
 - `std::sync::mutex` (17 items, `stdlib/std/sync/mutex.cx`)
-- `std::sync::once` (6 items, `stdlib/std/sync/once.cx`)
+- `std::sync::once` (10 items, `stdlib/std/sync/once.cx`)
+- `std::sync::rwlock` (15 items, `stdlib/std/sync/rwlock.cx`)
 - `std::sys::vendor::argon2` (7 items, `stdlib/std/sys/vendor/argon2.cx`)
 - `std::sys::vendor::awslc` (38 items, `stdlib/std/sys/vendor/awslc.cx`)
 - `std::sys::vendor::blake3` (7 items, `stdlib/std/sys/vendor/blake3.cx`)
@@ -5522,6 +5523,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Mutex` | re-export | `pub import std::sync::mutex::Mutex` |  |
 | `MutexGuard` | re-export | `pub import std::sync::mutex::MutexGuard` |  |
 | `Condvar` | re-export | `pub import std::sync::mutex::Condvar` |  |
+| `RwLock` | re-export | `pub import std::sync::rwlock::RwLock` |  |
+| `RwLockReadGuard` | re-export | `pub import std::sync::rwlock::RwLockReadGuard` |  |
+| `RwLockWriteGuard` | re-export | `pub import std::sync::rwlock::RwLockWriteGuard` |  |
 | `Once` | re-export | `pub import std::sync::once::Once` |  |
 | `Barrier` | re-export | `pub import std::sync::barrier::Barrier` |  |
 | `Sender` | re-export | `pub import std::sync::mpsc::Sender` |  |
@@ -5608,7 +5612,31 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Once.is_completed` | fn | `pub fn Once.is_completed(self: &Self): bool` | True once a `get_or_init` has finished. |
 | `Once.get_or_init` | fn | `pub fn Once.get_or_init<F: FnOnce(): T>(self: &Self, f: F): &T from self` | The value: runs `f` to make it when no call has yet (other callers block meanwhile), else returns the stored one (`f` is dropped unrun). |
 | `Once.get` | fn | `pub fn Once.get(self: &Self): (&T)? from self` | The value when one is made, else null; never blocks or runs anything (Rust `OnceLock::get`). |
+| `Once.get_mut` | fn | `pub fn Once.get_mut(self: &mut Self): (&mut T)? from self` | The value, mutably, when one is made, else `null`: the `&mut` proves no other thread can reach the cell. |
+| `Once.get_or_try_init` | fn | `pub fn Once.get_or_try_init<E, F: FnOnce(): Result<T, E>>(self: &Self, f: F): &T fails E from self` | The value: runs `f` to make it when no call has succeeded yet (other callers block meanwhile). |
+| `Once.take` | fn | `pub fn Once.take(self: &mut Self): T?` | Removes the value when one is made and leaves the cell empty again, else `null`. |
+| `Once.into_inner` | fn | `pub fn Once.into_inner(self: Self): T?` | Unwraps the value when one is made, else `null`. |
 | `Once.set` | fn | `pub fn Once.set(self: &Self, value: T): T?` | Stores `value` when the cell is empty and returns null; else gives `value` back. |
+
+## `std::sync::rwlock`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `RwLock` | struct | `pub struct RwLock<linear T>` | A writer-fair reader-writer lock owning a `T`: many threads can read at once (`read`), or one thread can write exclusively (`write`). |
+| `RwLock.new` | fn | `pub fn RwLock.new(value: T): Self` | An unlocked reader-writer lock holding `value`. |
+| `RwLock.read` | fn | `pub fn RwLock.read(self: &Self): RwLockReadGuard<T> from self` | Blocks until a shared read lock is held; concurrent reads are allowed unless a writer holds the lock or is waiting. |
+| `RwLock.try_read` | fn | `pub fn RwLock.try_read(self: &Self): RwLockReadGuard<T>? from self` | Acquires a shared read lock if no writer holds it or is waiting, else `null` (never blocks). |
+| `RwLock.write` | fn | `pub fn RwLock.write(self: &Self): RwLockWriteGuard<T> from self` | Blocks until an exclusive write lock is held; no other reader or writer may hold the lock. |
+| `RwLock.try_write` | fn | `pub fn RwLock.try_write(self: &Self): RwLockWriteGuard<T>? from self` | Acquires an exclusive write lock if the lock is completely free now, else `null` (never blocks). |
+| `RwLock.with_read` | fn | `pub fn RwLock.with_read<R, F: FnOnce(&T): R>(self: &Self, f: F): R` | Runs `f` with a shared reference to the `T` under a read lock and returns what `f` returned. |
+| `RwLock.with_write` | fn | `pub fn RwLock.with_write<R, F: FnOnce(&mut T): R>(self: &Self, f: F): R` | Runs `f` with a mutable reference to the `T` under a write lock and returns what `f` returned. |
+| `RwLock.get_mut` | fn | `pub fn RwLock.get_mut(self: &mut Self): &mut T from self` | The `T`, mutably, without locking: the `&mut` proves no other thread can reach the lock. |
+| `RwLock.into_inner` | fn | `pub fn RwLock.into_inner(self: Self): T` | Unwraps the `T` (the owner has the lock exclusively). |
+| `RwLockReadGuard` | ref struct | `pub ref struct RwLockReadGuard<linear T>` | A held shared read lock on `RwLock`: `get` borrows `&T`; dropping the guard unlocks. |
+| `RwLockReadGuard.get` | fn | `pub fn RwLockReadGuard.get(self: &Self): &T from self` | The locked `T`, shared. |
+| `RwLockWriteGuard` | ref struct | `pub ref struct RwLockWriteGuard<linear T>` | A held exclusive write lock on `RwLock`: `get` / `get_mut` borrow `T`; dropping the guard unlocks. |
+| `RwLockWriteGuard.get` | fn | `pub fn RwLockWriteGuard.get(self: &Self): &T from self` | The locked `T`, shared. |
+| `RwLockWriteGuard.get_mut` | fn | `pub fn RwLockWriteGuard.get_mut(self: &mut Self): &mut T from self` | The locked `T`, mutably. |
 
 ## `std::sys::vendor::argon2`
 

@@ -1,0 +1,365 @@
+/// The `rwlock` leaf of `std::sync` (SO.1, docs/architecture/std-organization.md);
+/// users import it through the facade: `import std::sync::RwLock;`.
+module std::sync::rwlock;
+
+@target::os("windows")
+import std::sys::windows as sys;
+@target::family("posix")
+import std::sys::posix as sys;
+import std::atomic::Atomic;
+import std::memory::InteriorMut;
+import std::memory::Uninit;
+import std::sync::mutex::key;
+
+// State bits in `RwLock.state`.
+const WRITER_BIT: u32 = 2147483648; // 0x80000000
+
+const WRITERS_WAITING_BIT: u32 = 1073741824; // 0x40000000
+
+const READERS_WAITING_BIT: u32 = 536870912; // 0x20000000
+
+const READER_MASK: u32 = 536870911; // 0x1FFFFFFF
+
+// Relaxed re-reads of a contended lock before sleeping (matches Mutex).
+const SPINS: u32 = 100;
+
+/// Zero-sized marker whose `InteriorMut` blocks structural `Share` and `Transfer` on guards.
+struct GuardMarker {}
+
+/// A writer-fair reader-writer lock owning a `T`: many threads can read at once (`read`), or one
+/// thread can write exclusively (`write`). Readers do not barge past waiting writers.
+pub struct RwLock<linear T> {
+    state: Atomic<u32>;
+    writer_notify: Atomic<u32>;
+    waiting_writers: Atomic<u32>;
+    value: InteriorMut<T>;
+}
+
+/// Invariant: `value` is shared through `&T` by concurrent `RwLockReadGuard`s (needing `T: Share`)
+/// and accessed exclusively through `&mut T` by `RwLockWriteGuard` (needing `T: Transfer`), with
+/// acquire/release synchronization on `state` ordering every release before the next acquire.
+RwLock<T: Share + Transfer> impl unsafe Share;
+
+/// Invariant: the lock owns its `T` outright with no thread-bound state, so moving it moves a
+/// `Transfer` `T`.
+RwLock<T: Transfer> impl unsafe Transfer;
+
+/// An unlocked reader-writer lock holding `value`.
+pub fn RwLock.new(value: T): Self {
+    return RwLock<T> {
+        state: Atomic<u32>.new(0),
+        writer_notify: Atomic<u32>.new(0),
+        waiting_writers: Atomic<u32>.new(0),
+        value: InteriorMut<T>.new(move value)
+    };
+}
+
+/// Blocks until a shared read lock is held; concurrent reads are allowed unless a writer holds
+/// the lock or is waiting.
+pub fn RwLock.read(self: &Self): RwLockReadGuard<T> from self {
+    self.acquire_read();
+    return RwLockReadGuard<T> {
+        lock: self,
+        marker: InteriorMut<GuardMarker>.new(GuardMarker {})
+    };
+}
+
+/// Acquires a shared read lock if no writer holds it or is waiting, else `null` (never blocks).
+pub fn RwLock.try_read(self: &Self): RwLockReadGuard<T>? from self {
+    var s = self.state.load_explicit(.relaxed);
+    while (true) {
+        if ((s & (WRITER_BIT | WRITERS_WAITING_BIT)) != 0) {
+            return null;
+        }
+        assert((s & READER_MASK) < READER_MASK, "RwLock: reader count overflow");
+        match self.state.compare_exchange_weak_explicit(s, s + 1, .acquire, .relaxed) {
+            ok(_old) => {
+                return RwLockReadGuard<T> {
+                    lock: self,
+                    marker: InteriorMut<GuardMarker>.new(GuardMarker {})
+                };
+            },
+            err(cur) => {
+                s = cur;
+            },
+        }
+    }
+    return null;
+}
+
+/// Blocks until an exclusive write lock is held; no other reader or writer may hold the lock.
+pub fn RwLock.write(self: &Self): RwLockWriteGuard<T> from self {
+    self.acquire_write();
+    return RwLockWriteGuard<T> {
+        lock: self,
+        marker: InteriorMut<GuardMarker>.new(GuardMarker {})
+    };
+}
+
+/// Acquires an exclusive write lock if the lock is completely free now, else `null` (never
+/// blocks).
+pub fn RwLock.try_write(self: &Self): RwLockWriteGuard<T>? from self {
+    var s = self.state.load_explicit(.relaxed);
+    while (true) {
+        if ((s & (WRITER_BIT | READER_MASK)) != 0) {
+            return null;
+        }
+        match self.state.compare_exchange_weak_explicit(s, s | WRITER_BIT, .acquire, .relaxed) {
+            ok(_old) => {
+                return RwLockWriteGuard<T> {
+                    lock: self,
+                    marker: InteriorMut<GuardMarker>.new(GuardMarker {})
+                };
+            },
+            err(cur) => {
+                s = cur;
+            },
+        }
+    }
+    return null;
+}
+
+/// Runs `f` with a shared reference to the `T` under a read lock and returns what `f` returned.
+pub fn RwLock.with_read<R, F: FnOnce(&T): R>(self: &Self, f: F): R {
+    let guard = self.read();
+    let result = f(guard.get());
+    return move result;
+}
+
+/// Runs `f` with a mutable reference to the `T` under a write lock and returns what `f` returned.
+pub fn RwLock.with_write<R, F: FnOnce(&mut T): R>(self: &Self, f: F): R {
+    var guard = self.write();
+    let result = f(guard.get_mut());
+    return move result;
+}
+
+/// The `T`, mutably, without locking: the `&mut` proves no other thread can reach the lock.
+pub fn RwLock.get_mut(self: &mut Self): &mut T from self {
+    unsafe {
+        return &mut *self.value.get_ptr();
+    }
+}
+
+/// Unwraps the `T` (the owner has the lock exclusively).
+pub fn RwLock.into_inner(self: Self): T {
+    // The husk ends in a never-dropped slot: `forget` refuses a linear T (F-044).
+    var spent = Uninit<RwLock<T>>.new();
+    unsafe {
+        let value = (&raw self.value).read().into_inner();
+        spent.write(move self);
+        return move value;
+    }
+}
+
+/// Fast-path read lock, falling back to spin + futex wait when blocked by a writer.
+fn RwLock.acquire_read(self: &Self) {
+    let s = self.state.load_explicit(.relaxed);
+    if ((s & (WRITER_BIT | WRITERS_WAITING_BIT)) == 0) {
+        assert((s & READER_MASK) < READER_MASK, "RwLock: reader count overflow");
+        match self.state.compare_exchange_weak_explicit(s, s + 1, .acquire, .relaxed) {
+            ok(_old) => {
+                return;
+            },
+            err(_cur) => {}, // fallback: contended or concurrent reader retry in contended path
+        }
+    }
+    self.acquire_read_contended();
+}
+
+/// Spins briefly and then sets `READERS_WAITING_BIT` and waits on `self.state`.
+fn RwLock.acquire_read_contended(self: &Self) {
+    while (true) {
+        var s = self.state.load_explicit(.relaxed);
+        var spins: u32 = SPINS;
+        while (true) {
+            if ((s & (WRITER_BIT | WRITERS_WAITING_BIT)) == 0) {
+                assert((s & READER_MASK) < READER_MASK, "RwLock: reader count overflow");
+                match self.state.compare_exchange_weak_explicit(s, s + 1, .acquire, .relaxed) {
+                    ok(_old) => {
+                        return;
+                    },
+                    err(cur) => {
+                        s = cur;
+                        continue;
+                    },
+                }
+            }
+            if (spins == 0) {
+                break;
+            }
+            spins -= 1;
+            s = self.state.load_explicit(.relaxed);
+        }
+        if ((s & READERS_WAITING_BIT) == 0) {
+            match self.state.compare_exchange_weak_explicit(
+                s,
+                s | READERS_WAITING_BIT,
+                .relaxed,
+                .relaxed
+            ) {
+                ok(_old) => {
+                    s = s | READERS_WAITING_BIT;
+                },
+                err(_cur) => { // fallback: state changed; re-evaluate before sleeping
+                    continue;
+                },
+            }
+        }
+        sys::futex_wait(key(&self.state), s, sys::FUTEX_FOREVER);
+    }
+}
+
+/// Releases one read lock; wakes a waiting writer if this was the last reader and writers wait.
+fn RwLock.read_unlock(self: &Self) {
+    let prev = self.state.fetch_sub_wrapping_explicit(1, .release);
+    if ((prev & READER_MASK) == 1 && (prev & WRITERS_WAITING_BIT) != 0) {
+        let notify_word = key(&self.writer_notify);
+        self.writer_notify.fetch_add_wrapping_explicit(1, .release);
+        sys::futex_wake(notify_word);
+    }
+}
+
+/// Fast-path write lock, falling back to queued writer path when contended.
+fn RwLock.acquire_write(self: &Self) {
+    match self.state.compare_exchange_weak_explicit(0, WRITER_BIT, .acquire, .relaxed) {
+        ok(_old) => {},
+        err(_cur) => { // fallback: lock held or waiter bits set
+            self.acquire_write_contended();
+        },
+    }
+}
+
+/// Registers as a waiting writer, spins briefly, sets `WRITERS_WAITING_BIT`, and waits on
+/// `writer_notify` until `WRITER_BIT` is acquired.
+fn RwLock.acquire_write_contended(self: &Self) {
+    // Try once immediately before registering if only waiter bits were set.
+    var s = self.state.load_explicit(.relaxed);
+    if ((s & (WRITER_BIT | READER_MASK)) == 0) {
+        match self.state.compare_exchange_weak_explicit(s, s | WRITER_BIT, .acquire, .relaxed) {
+            ok(_old) => {
+                return;
+            },
+            err(_cur) => {}, // fallback: proceed to queued writer registration
+        }
+    }
+    discard self.waiting_writers.fetch_add_wrapping_explicit(1, .acq_rel);
+    while (true) {
+        s = self.state.load_explicit(.relaxed);
+        var spins: u32 = SPINS;
+        while (true) {
+            if ((s & (WRITER_BIT | READER_MASK)) == 0) {
+                match self.state.compare_exchange_weak_explicit(
+                    s,
+                    s | WRITER_BIT,
+                    .acquire,
+                    .relaxed
+                ) {
+                    ok(_old) => {
+                        discard self.waiting_writers.fetch_sub_wrapping_explicit(1, .acq_rel);
+                        return;
+                    },
+                    err(cur) => {
+                        s = cur;
+                        continue;
+                    },
+                }
+            }
+            if (spins == 0) {
+                break;
+            }
+            spins -= 1;
+            s = self.state.load_explicit(.relaxed);
+        }
+        // Load seq BEFORE setting WRITERS_WAITING_BIT and re-checking state so a concurrent
+        // unlock either increments writer_notify after this load or observes our waiting bit
+        // and updates state before our re-check.
+        let seq = self.writer_notify.load_explicit(.acquire);
+        s = self.state.load_explicit(.relaxed);
+        while ((s & (WRITER_BIT | READER_MASK)) != 0 && (s & WRITERS_WAITING_BIT) == 0) {
+            match self.state.compare_exchange_weak_explicit(
+                s,
+                s | WRITERS_WAITING_BIT,
+                .acq_rel,
+                .relaxed
+            ) {
+                ok(_old) => {
+                    s = s | WRITERS_WAITING_BIT;
+                    break;
+                },
+                err(cur) => {
+                    s = cur;
+                },
+            }
+        }
+        if ((s & (WRITER_BIT | READER_MASK)) == 0) {
+            continue;
+        }
+        sys::futex_wait(key(&self.writer_notify), seq, sys::FUTEX_FOREVER);
+    }
+}
+
+/// Releases the write lock, waking a waiting writer if any are queued or all waiting readers
+/// otherwise.
+fn RwLock.write_unlock(self: &Self) {
+    let state_word = key(&self.state);
+    let notify_word = key(&self.writer_notify);
+    if (self.waiting_writers.load_explicit(.acquire) != 0) {
+        discard self.state.fetch_and_explicit((~WRITER_BIT), .release);
+        self.writer_notify.fetch_add_wrapping_explicit(1, .release);
+        sys::futex_wake(notify_word);
+        return;
+    }
+    let prev = self.state.swap_explicit(0, .release);
+    if ((prev & WRITERS_WAITING_BIT) != 0) {
+        self.writer_notify.fetch_add_wrapping_explicit(1, .release);
+        sys::futex_wake(notify_word);
+    }
+    if ((prev & READERS_WAITING_BIT) != 0) {
+        sys::futex_wake_all(state_word);
+    }
+}
+
+/// A held shared read lock on `RwLock`: `get` borrows `&T`; dropping the guard unlocks.
+/// Neither `Share` nor `Transfer`.
+pub ref struct RwLockReadGuard<linear T> {
+    lock: &RwLock<T>;
+    marker: InteriorMut<GuardMarker>;
+}
+
+/// The locked `T`, shared.
+pub fn RwLockReadGuard.get(self: &Self): &T from self {
+    unsafe {
+        return &*self.lock.value.get_ptr();
+    }
+}
+
+/// Releases the read lock.
+drop fn RwLockReadGuard(self: &mut Self) {
+    self.lock.read_unlock();
+}
+
+/// A held exclusive write lock on `RwLock`: `get` / `get_mut` borrow `T`; dropping the guard
+/// unlocks. Neither `Share` nor `Transfer`.
+pub ref struct RwLockWriteGuard<linear T> {
+    lock: &RwLock<T>;
+    marker: InteriorMut<GuardMarker>;
+}
+
+/// The locked `T`, shared.
+pub fn RwLockWriteGuard.get(self: &Self): &T from self {
+    unsafe {
+        return &*self.lock.value.get_ptr();
+    }
+}
+
+/// The locked `T`, mutably.
+pub fn RwLockWriteGuard.get_mut(self: &mut Self): &mut T from self {
+    unsafe {
+        return &mut *self.lock.value.get_ptr();
+    }
+}
+
+/// Releases the write lock.
+drop fn RwLockWriteGuard(self: &mut Self) {
+    self.lock.write_unlock();
+}
