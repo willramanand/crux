@@ -875,7 +875,10 @@ fn parse_content_disposition(val: StringView): (String, String?) fails HttpError
 }
 
 fn MultipartState.parse_part_headers(self: &mut Self): Headers fails HttpError {
-    let max_hdr = self.limits.max_part_header_bytes;
+    var max_hdr = self.limits.max_part_header_bytes;
+    if (max_hdr > MULTIPART_BUF_CAP - 4) {
+        max_hdr = MULTIPART_BUF_CAP - 4;
+    }
     let sep: u8[4] = [13, 10, 13, 10];
     var hdr_end_rel: usize? = null;
 
@@ -919,7 +922,16 @@ fn MultipartState.parse_part_headers(self: &mut Self): Headers fails HttpError {
                 )
             );
         }
-        discard try self.fill_more();
+        let filled = try self.fill_more();
+        if (filled == 0 && !self.eof) {
+            self.phase = .failed;
+            return err(
+                HttpError.with_detail(
+                    .header_too_large,
+                    "multipart part headers exceed max_part_header_bytes"
+                )
+            );
+        }
     }
 
     var rel_len: usize = 0;

@@ -177,6 +177,30 @@ fn check_boundary_parsing(): bool {
     if (!is_boundary_err("multipart/form-data; boundary=a; boundary=b")) {
         return false;
     }
+    match http::parse_multipart_boundary(
+        "multipart/form-data; boundary2=\"xyz\"; boundary=\"abc\""
+    ) {
+        ok(b) => {
+            if (!eq_sv(b.view(), "abc")) {
+                return false;
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+    match http::parse_multipart_boundary(
+        "multipart/form-data; foo=\"a;boundary=bad\"; boundary=\"abc\""
+    ) {
+        ok(b) => {
+            if (!eq_sv(b.view(), "abc")) {
+                return false;
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
     return true;
 }
 
@@ -380,6 +404,27 @@ fn check_multipart_1byte_and_limits(): bool {
         return false;
     }
 
+    // 6. Unterminated part headers > 33 KiB with max_part_header_bytes=65536 must fail
+    // cleanly with .header_too_large instead of spinning at MULTIPART_BUF_CAP.
+    var lim_big_hdr = http::MultipartLimits.default();
+    lim_big_hdr.max_part_header_bytes = 65536;
+    var big_hdr_bytes = ArrayList<u8>.new();
+    big_hdr_bytes.extend_from_slice("--b\r\nX-Big: ".bytes());
+    var hi: usize = 0;
+    while (hi < 34000) {
+        big_hdr_bytes.push(97);
+        hi += 1;
+    }
+    var r6 = io::SliceReader.new(big_hdr_bytes.as_slice());
+    var mp6 = http::MultipartReader.new(&mut r6, "b", lim_big_hdr);
+    let hit_hdr_cap = match mp6.next_part() {
+        ok(_) => false,
+        err(e) => e.kind == .header_too_large,
+    };
+    if (!hit_hdr_cap) {
+        return false;
+    }
+
     return true;
 }
 
@@ -420,6 +465,7 @@ fn read_until_str(s: &mut tcp::TcpStream, needle: StringView, timeout_ms: u64): 
 fn check_expect_100_and_417(): bool {
     var limits = http::ServerLimits.default();
     limits.workers = 2;
+    limits.max_body_bytes = 512;
     limits.read_timeout = Duration.from_secs(5);
     var app = http::App.new().with_limits(limits);
 
@@ -448,10 +494,21 @@ fn check_expect_100_and_417(): bool {
     app.post(
         "/upload-expect",
         fn(ctx: &mut http::RequestContext): http::Response {
-            return match ctx.read_body() {
-                ok(b) => http::Response.text(200, String.from_utf8_lossy(b).view()),
-                err(e) => http::Response.problem(500, "Error", e.description()),
-            };
+            match ctx.read_body() {
+                ok(b) => {
+                    return http::Response.text(200, String.from_utf8_lossy(b).view());
+                },
+                err(e) => {
+                    if (e.kind == .body_too_large) {
+                        return http::Response.problem(
+                            413,
+                            "Payload Too Large",
+                            e.description()
+                        );
+                    }
+                    return http::Response.problem(500, "Error", e.description());
+                },
+            }
         }
     );
 
@@ -560,7 +617,7 @@ fn check_expect_100_and_417(): bool {
         }
     }
 
-    // 3. Expect: unknown -> immediate 417 Expectation Failed + Connection: close.
+    // 3. Expect: unknown and Expect: 100-continue, foo -> immediate 417 + Connection: close.
     {
         var c3 = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {
             ok(c) => move c,
@@ -578,6 +635,81 @@ fn check_expect_100_and_417(): bool {
         if (r417.view().find("417 Expectation Failed") == null || r417.view().find(
             "Connection: close"
         ) == null || !eof417) {
+            shutdown.shutdown();
+            discard (move h_srv).join();
+            return false;
+        }
+    }
+    {
+        var c4 = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {
+            ok(c) => move c,
+            err(_) => {
+                shutdown.shutdown();
+                discard (move h_srv).join();
+                return false;
+            },
+        };
+        discard io::write_all(
+            &mut c4,
+            "POST /upload-expect HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue, foo\r\nContent-Length: 5\r\n\r\n".bytes()
+        );
+        let (r417b, eof417b) = read_until_str(&mut c4, "", 2000);
+        if (r417b.view().find("417 Expectation Failed") == null || r417b.view().find(
+            "Connection: close"
+        ) == null || !eof417b) {
+            shutdown.shutdown();
+            discard (move h_srv).join();
+            return false;
+        }
+    }
+
+    // 4. HTTP/1.0 with Expect: 100-continue must NOT emit 100 Continue.
+    {
+        var c5 = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {
+            ok(c) => move c,
+            err(_) => {
+                shutdown.shutdown();
+                discard (move h_srv).join();
+                return false;
+            },
+        };
+        discard io::write_all(
+            &mut c5,
+            "POST /upload-expect HTTP/1.0\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\nhello".bytes()
+        );
+        let (r10, eof10) = read_until_str(&mut c5, "", 2000);
+        if (r10.view().find("100 Continue") != null || r10.view().find("200 OK") == null || r10.view().find(
+            "hello"
+        ) == null || !eof10) {
+            shutdown.shutdown();
+            discard (move h_srv).join();
+            return false;
+        }
+    }
+
+    // 5. H1Conn shard Content-Length > limits.max_body_bytes (512) with ctx.read_body() -> 413 Payload Too Large.
+    {
+        var c6 = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {
+            ok(c) => move c,
+            err(_) => {
+                shutdown.shutdown();
+                discard (move h_srv).join();
+                return false;
+            },
+        };
+        var big_body = String.from(
+            "POST /upload-expect HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1024\r\n\r\n"
+        );
+        var bi: usize = 0;
+        while (bi < 1024) {
+            big_body.push_str("x");
+            bi += 1;
+        }
+        discard io::write_all(&mut c6, big_body.view().bytes());
+        let (r413, eof413) = read_until_str(&mut c6, "", 2000);
+        if (r413.view().find("413 Payload Too Large") == null || r413.view().find(
+            "Connection: close"
+        ) == null || !eof413) {
             shutdown.shutdown();
             discard (move h_srv).join();
             return false;
