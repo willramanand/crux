@@ -1,0 +1,311 @@
+# Native wire drivers for std::sql: PostgreSQL -> MySQL -> SQL Server (TDS)
+
+Status: plan 2026-12-05. Precondition: `feat/odbc-proof` merged (all `file:line` below = that branch).
+Background: `sql-design-review.md` (R11 native PG, R13 link cost), `odbc-proof.md`, `sql-perf.md`.
+Rules assumed (no project CLAUDE.md): <= 8 steps / phase, velocity step gates (build + touched tests +
+1 test / feature), security review at each listed point, `[S]` = fully specified (cheap builder), `[O]` = judgement.
+
+## Problem
+
+- Server DBs reachable only via ODBC -> driver manager + vendor driver needed on host; driver quirks leak
+  (psqlODBC NUMERIC as text, Connector/ODBC HY000 errors + surrogate-split bug: odbc-proof.md impl notes).
+- Perf ceiling: ODBC per-cell `SQLGetData` -> row-wise scan 15-20% behind Rust odbc-api on PG / MySQL
+  (`benchmarks/sql_odbc/README.md`). Goal: match / beat tokio-postgres, sqlx, tiberius, pgx,
+  go-sql-driver/mysql, go-mssqldb; API ergonomics unchanged.
+- Missing vs best-in-class: pipelining, COPY / bulk copy, LISTEN/NOTIFY, async, driver-owned cancel semantics.
+
+## Approach
+
+**A1 Own Crux protocol code, AWS-LC for crypto / TLS.** Wire protocols = parsing + state machines -> Crux.
+Crypto / TLS stay wrapped AWS-LC (std rule: never own crypto / TLS). Clean-room from public specs only: PG
+docs ch. "Frontend/Backend Protocol", MySQL client/server protocol docs, [MS-TDS] (Open Specifications
+Promise). No GPL / LGPL source read (libmysqlclient, FreeTDS).
+Open call (default own code): wrap libpq / libmariadb / FreeTDS -> rejected: blocking-only, own buffers kill
+zero-copy ColReader, GPL / LGPL, 3 more vendored C libs.
+
+**A2 Sans-IO cores.** `pg/proto.cx`, `mysql/proto.cx`, `tds/proto.cx`: pure state machines,
+`feed(bytes) -> events` (row, done, error, auth step, notify), writers append to an out buffer. No sockets
+inside -> sync shell, async shell, fuzzers, scripted-server tests drive one core.
+
+**A3 Shared layer `std::sql::wire`.** Bounded framed buffers; `Transport` (tcp | tls); `Wait` (socket ready +
+deadline + cross-thread interrupt); `?` placeholder lexer; LRU statement cache; URL / keyword parser; `Secret`
+(cleansed on drop); `WireRows` (ColReader over receive buffer); cancel plumbing.
+
+**A4 Zero copy.** Cells read in place from receive buffer through ColReader (like SQLite `StmtCells`);
+`next_as<T>` -> `decode_reader_row` (`value.cx:1544`). Params encoded straight into the request through
+ParamSink (`value.cx:728`), no `SqlParam` copy (ODBC copies: `args_to_params`, `conn.cx:267`).
+
+**A5 Uniform cancel / timeout.** Owner thread blocks in `Wait`; `SqlCancel` or the deadline wakes it, the
+owner runs the protocol action (PG CancelRequest on a new conn, MySQL `KILL QUERY` on a side conn, TDS
+ATTENTION on the same socket). No cross-thread socket / TLS writes (an SSL object is single-threaded).
+
+**A6 Pay for what you use.** Native code is reached only from native constructors. The TLS arm of
+`Transport` = opaque stream + fn table set by the TLS constructor -> SQLite / ODBC-only binaries link no
+libssl. Size test per driver. (SQLite linked into every std::sql binary = R13, separate.)
+
+### Seams (feat/odbc-proof)
+
+- `conn.cx:41` `enum Backend {sqlite, odbc}` -> + `wire { conn: WireConn }`; `WireConn = enum {pg, mysql,
+  tds}` (`wire/conn.cx`); `WireConn.driver(): &mut WireDriver` (pub(std) interface) = one match, every
+  Connection method dispatches through it.
+- `conn.cx:1068` / `:1073` / `:1093` StmtBackend / RowsBackend / RowRefBackend -> + `wire` arm each.
+- `conn.cx:105` `connect_odbc` -> + `Connection.connect(url)` (`postgres[ql]://`, `mysql://`, `sqlserver://`)
+  + typed `connect_pg(&PgConfig)` / `connect_mysql` / `connect_tds`; driver extras via
+  `Connection.as_pg(): &mut PgConn?` (as_mysql / as_tds).
+- `conn.cx:214` `reset_for_reuse` -> driver tx state (PG ReadyForQuery I/T/E, MySQL SERVER_STATUS_IN_TRANS,
+  TDS tx descriptor); rollback if open, keep statement cache.
+- `value.cx:605` COL_* + `:615` ColReader -> + COL_BOOL / DATE / TIME / TIMESTAMP / DECIMAL / UUID + typed
+  getters (default impls; SQLite never yields them). `SqlCol.to_value` renders typed cells as canonical text =
+  same `SqlValue` ODBC yields -> conformance identical; `from_col` overrides (bool, Date, Time, Timestamp,
+  Decimal, Uuid) read binary directly.
+- `value.cx:728` ParamSink -> native impl; + typed methods (date / time / ts / decimal / uuid, default ->
+  `param_copied`).
+- `pool.cx:50` PoolBackend -> + `wire { cfg: WireConfig }`, `Pool.connect(url, cfg)`; `pool.cx:100` reset unchanged.
+- `control.cx:31` ControlTarget -> + `wire_wait` (WireInterrupt address); cancel = flag + wake.
+- `error.cx:13` SqlErrorKind + `server_error` (sqlstate / code / detail), `protocol_error` (malformed,
+  oversized, out-of-state server data; conn broken), `io_error` (socket / TLS / DNS). `error.cx:79` SqlCause +
+  `auth_failed` (PG 28P01 / 28000, MySQL 1045, TDS 18456). `error.cx:192` `odbc_cause` -> split into
+  `sqlstate_cause` + `native_cause(dialect, code)`, shared by ODBC + native.
+- `tls.cx:1495` `ClientContext.connect<S>`, `tls.cx:2046` `peer_cert_sha256` -> prereqs N0.3 / N0.4.
+
+### Sync + async
+
+Sync first: blocking shell = `Transport` + `Wait`, today's API, no runtime. Async = milestone A right after
+PG: `AsyncConnection` / `AsyncTx` / `AsyncRows` (same method names, `async fn`), `Pool.acquire_async`
+(waker queue, not Condvar), driving the same sans-IO core through `task::Operation`s. MySQL / TDS ship both
+shells. SQLite / ODBC async = worker-thread adapter (design-review R11), not here.
+Open call (default separate type): async methods on `Connection` -> rejected, SQLite / ODBC arms block the executor.
+
+### PostgreSQL (protocol 3.0; 3.2 negotiated on PG 18+)
+
+- Startup: SSLRequest, or direct TLS (PG 17+, `sslnegotiation=direct`, ALPN `postgresql`). StartupMessage:
+  user, database, application_name, client_encoding=UTF8, DateStyle=ISO, TimeZone=UTC, extra_float_digits=3.
+  Check server_encoding UTF8 + integer_datetimes. NegotiateProtocolVersion; BackendKeyData (3.2 key <= 256 B).
+- sslmode disable | prefer | require | verify-ca | verify-full; client cert via `tls::Identity`.
+  Open call (default): loopback / unix -> prefer, else verify-full (libpq's prefer default is MITM-able).
+- Auth: trust; cleartext (TLS only); md5 (legacy); SCRAM-SHA-256 (RFC 5802 / 7677) + -PLUS
+  (tls-server-end-point, RFC 5929). `require_auth` + `channel_binding` (prefer) like libpq. Checks: server
+  nonce extends client nonce, 4096 <= iterations <= 10M (CPU-DoS cap), server signature verified in constant
+  time, AuthenticationOk before SASLFinal refused. GSS / SSPI -> ODBC.
+- Query: simple Query for parameterless uncached SQL (DDL, scripts); extended (Parse / Describe / Bind /
+  Execute / Sync / Close) otherwise. `?` -> `$n`; lexer skips '..', E'..', "..", $tag$..$tag$, --, nested /* */;
+  `??` -> literal `?` (jsonb ops); SQL with `$n` and no `?` passes untouched.
+- Params: types from ParameterDescription; per param binary when a codec exists for the described OID, else
+  text; range checks (i64 -> int2 / int4). Results: per-column format codes from cached RowDescription.
+- Binary codecs: bool, int2/4/8, oid, float4/8, numeric (base 10000; NaN / +-Inf -> type_mismatch for Decimal),
+  text / varchar / bpchar / name / json / jsonb v1 / xml, bytea, date, time, timestamp, timestamptz (UTC us),
+  uuid. +-infinity -> type_mismatch. interval / timetz / enums / domains / arrays / ranges: text for now.
+- Stmt cache: per-conn LRU of named `cx<n>`, default 128 (0 = always unnamed). First use: Parse + Describe +
+  Sync (1 RTT); afterwards Bind + Execute + Sync as one write. Evicted names closed piggyback. 0A000 "cached
+  plan must not change result type" / 26000 -> evict, retry once outside tx.
+- Pipelining: core `Connection.batch(): SqlBatch` (pgx Batch analog): one write, ordered results, pipeline
+  error semantics (skip to Sync); SQLite / ODBC run it sequentially.
+- COPY: `PgConn.copy_in / copy_out` (text / binary, streaming) + core `Connection.bulk_insert<T>` (binary COPY;
+  other backends -> `insert_many`).
+- LISTEN / NOTIFY: `listen / unlisten / notify / wait_notification(timeout)`; bounded queue (1024 / 1 MiB) +
+  dropped counter.
+- Cancel / timeout: CancelRequest on a new conn (same TLS policy), drain to ReadyForQuery; 57014 -> cancelled
+  or timeout by who fired; cancel only while the tagged request is in flight (protocol race documented).
+- Errors: fields S V C M D H P n t c -> SqlError (sqlstate = C, detail = M + D + H, column = c); FATAL,
+  class 08, 57P01 -> broken. NoticeResponse -> optional handler, else dropped.
+- Out: replication, GSSENC, FunctionCall, logical decoding.
+
+### MySQL (8.0 / 8.4 / 9.x; MariaDB best effort)
+
+- Packets: 3-byte length + seq id, 16 MiB-1 split both ways, seq checked, reassembly capped (`max_packet` 64 MiB).
+- Handshake v10 caps: PROTOCOL_41, SECURE_CONNECTION, PLUGIN_AUTH(+LENENC), CONNECT_WITH_DB, CONNECT_ATTRS,
+  DEPRECATE_EOF, TRANSACTIONS, MULTI_RESULTS, PS_MULTI_RESULTS, SSL. LOCAL_FILES + MULTI_STATEMENTS never by default.
+  Open call (default on): FOUND_ROWS -> matched-row counts like the other backends (Go default off).
+- TLS: SSLRequest then TLS; ssl-mode DISABLED | PREFERRED | REQUIRED | VERIFY_CA | VERIFY_IDENTITY; default per PG rule.
+- Auth: caching_sha2_password (fast SHA-256 scramble; full = cleartext over TLS, else RSA-OAEP with a configured
+  server key; `allow_public_key_retrieval` off by default = MITM guard), mysql_native_password (SHA-1),
+  sha256_password, mysql_clear_password (TLS only). AuthSwitch <= 3. MariaDB ed25519 / parsec later;
+  Kerberos / LDAP-SASL / Windows plugins -> ODBC.
+- Commands: COM_QUERY (text rows, parameterless), COM_STMT_PREPARE / EXECUTE / CLOSE / RESET (binary rows),
+  PING, QUIT, INIT_DB. Pool return: ROLLBACK if in tx (no COM_RESET_CONNECTION: it drops the stmt cache).
+- Binary codecs: TINY..LONGLONG + UNSIGNED (u64 > i64 max -> narrowing_overflow, Decimal ok), INT24, YEAR,
+  FLOAT / DOUBLE, NEWDECIMAL (text), DATE / DATETIME / TIMESTAMP (0/4/7/11 B), TIME (negative or >= 24 h ->
+  type_mismatch for Time), VARCHAR / TEXT / JSON (charset != 63 -> UTF-8 checked text), BLOB / BINARY (63 ->
+  bytes), BIT (BIT(1) -> bool), ENUM / SET -> text. Session: collation 255 (utf8mb4_0900_ai_ci), `time_zone='+00:00'`.
+- Stmt cache LRU 64 (server-global `max_prepared_stmt_count`). `insert_returning_id` from OK packet.
+- Multi-results loop bounded by MAX_SKIPPED_RESULTS 4096 (as ODBC `odbc.cx:104`).
+- LOCAL INFILE request -> empty-packet refusal + `invalid_argument` (malicious-server file read).
+- Cancel / timeout: `KILL QUERY <id>` on a side conn (config + `Secret`); 1317 -> cancelled, 3024 -> timeout.
+- Errors: ERR code + `#`sqlstate + msg -> `native_cause`; 2006 / 2013 / 4031 -> broken.
+
+### SQL Server (TDS 7.4 + 8.0)
+
+- Packets: 8-byte header, EOM, size negotiated (4096 -> ENVCHANGE <= 32767), reassembly bounded.
+- PRELOGIN: VERSION, ENCRYPTION, INSTOPT, THREADID, MARS=0; option offsets / lengths checked.
+- TLS: 7.x = TLS records inside PRELOGIN packets during the handshake (sans-IO TlsSession, N0.4 -> just a
+  framing loop); 8.0 strict = TLS first, ALPN `tds/8.0`. encrypt strict | mandatory (default) | optional.
+  Open call (default refuse): ENCRYPT_OFF login-only TLS (mid-stream TLS drop, weak).
+  Open call (default no accept-any trust in std): `trust_server_certificate` = SHA-256 pin; the verify error
+  prints the cert hash to pin.
+- LOGIN7: UTF-16 fields, password obfuscation (TLS only), fODBC flag -> ANSI session = ODBC parity,
+  FeatureExt UTF8_SUPPORT. SQL auth now; Entra token / NTLM / Kerberos -> T3 follow-up or ODBC.
+- Requests: SQLBatch (no params); RPC `sp_executesql` with `?` -> `@Pn` + generated decl (bigint, float, bit,
+  nvarchar(4000|max), varbinary(8000|max), date, time(7), datetime2(7), decimal(p,s), uniqueidentifier);
+  prepared: `sp_prepexec` / `sp_execute` LRU 64 + `sp_unprepare` piggyback. ALL_HEADERS tx descriptor.
+- Tokens: COLMETADATA (<= 4096 cols), ROW, NBCROW, DONE / DONEPROC / DONEINPROC, ERROR, INFO, ENVCHANGE (db,
+  packet size, collation, tx begin / commit / rollback, routing <= 1 hop), LOGINACK, FEATUREEXTACK,
+  RETURNVALUE, RETURNSTATUS, ORDER; unknown token -> protocol_error.
+- Codecs: INTN, BITN, FLTN, MONEYN, DECIMALN / NUMERICN, DATEN, TIMEN, DATETIME2N, DATETIMEOFFSETN (-> UTC),
+  DATETIME, SMALLDATETIME, GUID (mixed endian), NVARCHAR / NCHAR / NTEXT / XML (UTF-16 -> UTF-8 per-row arena),
+  VARCHAR / CHAR / TEXT (UTF-8 collations + single-byte code page tables), VARBINARY / BINARY / IMAGE, PLP max
+  types (chunked, total capped); SQL_VARIANT / UDT / TVP -> type_mismatch.
+  Open call (default): DBCS code pages 932 / 936 / 949 / 950 -> type_mismatch with hint `CAST(.. AS NVARCHAR)`.
+- Tx: TM requests (BEGIN with isolation incl. snapshot, COMMIT, ROLLBACK); savepoints via `SAVE TRANSACTION`.
+- Cancel / timeout: ATTENTION -> read to DONE with DONE_ATTN (bounded). Bulk: INSERT BULK + BulkLoadBCP -> `bulk_insert<T>`.
+- Errors: number / class / state / msg; class >= 20 -> broken; `native_cause` (2627, 2601, 547, 515, 1205,
+  1222, 3960, 18456); sqlstate null.
+
+## Prerequisites (milestone N0)
+
+| need | for | where |
+|---|---|---|
+| MD5, SHA-1 (legacy-named) | PG md5, mysql_native | `std::crypto::legacy`; AWS-LC (`EVP_sha1` bound, MD5 via `bind.toml`) |
+| RSA-OAEP public-key encrypt (PEM SPKI) | caching_sha2 / sha256 full auth without TLS | `std::crypto::rsa` (encrypt only) |
+| Unicode NFKC + SASLprep (RFC 3454 / 4013) | SCRAM password prep | `std::string::unicode` + `std::crypto::saslprep` |
+| peer cert DER + signature hash | SCRAM-PLUS tls-server-end-point | `tls.cx` |
+| sans-IO `TlsSession` (feed / take ciphertext; TlsStream rebuilt on it, memory BIOs already there) | TDS 7.x TLS, async shells | `tls.cx` |
+| interruptible `Wait` (ready + deadline + cross-thread wake) | timeout / cancel | `std::net::wait` (poll / WSAPoll + eventfd / socket pair) |
+| connect timeout over all resolved addrs | `connect_timeout` | `tcp.cx:863` `resolve_host` + `tcp.cx:1578` |
+| Unix domain sockets | PG / MySQL local socket | `std::net::unix` (P3) |
+| async sockets on reactor | milestone A | `reactor.cx` (63-handle cap) + `poll.cx` Poller (AFD / epoll) |
+
+Have: SHA-256/384/512, HMAC, PBKDF2 (= SCRAM Hi), OS random, `constant_time_eq`, `cleanse`, ALPN, pinning, PEM CA.
+
+## Format bumps
+
+None. Std-only, no compiler change -> `crux-cache-5` stays; module interface hashes move by content;
+`capabilities` JSON / `crux.lock` untouched. AWS-LC `bind.toml` + regenerated `sys/vendor/awslc.cx` = vendored
+binding, not a stored format. Wire versions negotiated (PG 3.0 / 3.2, TDS 7.4 / 8.0). SqlErrorKind / SqlCause /
+ColReader changes land without compat shims (nothing frozen).
+
+## Security (server bytes = untrusted)
+
+- Every length / count checked against its cap and the remaining bytes before use; reservation <= 16 MiB hint,
+  growth only by bytes received (ODBC `MAX_RESERVE_HINT` pattern, `odbc.cx:110`). Malformed / out-of-state ->
+  `protocol_error`, conn broken, never panic.
+- Caps (config, defaults): value 1 GiB (PG field max), MySQL packet 64 MiB, columns 1664 PG / 4096 MySQL + TDS,
+  ParameterStatus 256, SCRAM iterations 10M, notify 1024 / 1 MiB, auth switches 3, routing hops 1, skipped results 4096.
+- Auth downgrade refusals (PG require_auth, early AuthOk, cleartext without TLS, MySQL key retrieval), TLS verify
+  by default, `Secret` cleansed, LOCAL INFILE refused, no MULTI_STATEMENTS, lexer never splices values into SQL.
+- Each mitigation = scripted-server test (bytes fed into the sans-IO core) or fuzz seed.
+- Review points: end of N0 (crypto, TlsSession, Wait), P1, P3, A, M1, M2, T1 (PRELOGIN TLS framing), T2.
+
+## File map
+
+| path | role |
+|---|---|
+| `stdlib/std/sql/wire/{buf,transport,sqltext,cache,url,secret,rows,conn}.cx` | shared layer, `WireDriver`, `WireConn`, `WireRows` |
+| `stdlib/std/sql/pg/{proto,auth,codec,conn,copy,notify}.cx` | PostgreSQL |
+| `stdlib/std/sql/mysql/{packet,proto,auth,codec,conn}.cx` | MySQL |
+| `stdlib/std/sql/tds/{packet,prelogin,login,token,codec,rpc,bulk,conn}.cx` | SQL Server |
+| `stdlib/std/sql/{conn,value,pool,control,error}.cx`, `sql.cx` | seams above, exports |
+| `stdlib/std/sql/async.cx` | AsyncConnection / AsyncTx / AsyncRows, `acquire_async` |
+| `stdlib/std/crypto/{legacy,rsa,saslprep}.cx`, `stdlib/std/string/unicode.cx` | prereq crypto / Unicode |
+| `stdlib/std/net/{tls,wait,unix,tcp}.cx`, `stdlib/std/task/reactor.cx` | TlsSession, Wait, unix, connect timeout, async sockets |
+| `third_party/vendor/aws-lc/bind.toml` | MD5, RSA, X509 sig symbols |
+| `tests/fixtures/sql_wire/*` | per-driver scripted-server tests, codec vectors |
+| `tests/fixtures/sql_conformance/{conformance,diff}.cx` | shared suite (+ native backends), ODBC-vs-native diff |
+| `tests/fuzz/sql_{pg,mysql,tds,sqltext}/main.cx` | `crux fuzz main::parse` targets |
+| `tests/sql_servers/*`, `scripts/sql_servers.py`, `tests/sql_backends.py`, `scripts/sql_wire_tap.py` | TLS certs, auth users, native URLs, corpus recorder |
+| `benchmarks/sql_remote/` (git mv of `sql_odbc`) | ODBC + native + Rust + Go twins |
+
+## Steps
+
+Gate shorthand: `G` = `python tests/test_compiler.py build/cruxc.exe <tmp> -k <k>`; live = after
+`python scripts/sql_servers.py up`. Bench = `python benchmarks/sql_remote/run.py --server <s>`, paired, quiet host.
+
+**N0 Prereqs** (review at end)
+- [ ] N0.1 [S] `bind.toml` MD5 / RSA / X509 sig; `crypto::legacy::{md5,sha1}`, `crypto::rsa` OAEP (SHA-1, SHA-256). Check: RFC 1321 / 3174 vectors, Wycheproof RSA-OAEP encrypt -> AWS-LC decrypt round trip.
+- [ ] N0.2 [O] `string::unicode` NFC / NFKC (tables generated from UCD 16.0 by committed script). Check: NormalizationTest.txt full pass.
+- [ ] N0.3 [S] `crypto::saslprep` (RFC 3454 tables B.1, C.*, RFC 4013) + ASCII fast path. Check: RFC 4013 section 3 examples.
+- [ ] N0.4 [O] `tls::TlsSession` sans-IO; TlsStream on top; `peer_cert_der`, `tls_server_end_point()`. Check: existing tls tests green + session echo + binding vectors (ECDSA-SHA256 / RSA-SHA384 certs).
+- [ ] N0.5 [O] `net::wait` (ready + deadline + interrupt) + `TcpStream.connect_host_timeout`. Check: cross-thread interrupt wakes < 50 ms; deadline -> timeout; unreachable addr falls through to the next.
+- [ ] N0.6 [O] sql seam: `WireDriver`, `wire` arms, ColReader kinds + `from_col` overrides, error kinds / cause, `Connection.connect(url)` skeleton, Transport fn table. Check: `G -k test_std_sql` green + fake in-memory WireDriver through Connection / Statement / Rows / Pool.
+- [ ] N0.7 [S] `wire::{buf,sqltext,cache,url,secret}`. Check: lexer table vectors (all quote / comment forms, `??`, `$n`), LRU unit, URL vectors; `tests/fuzz/sql_sqltext` builds + 60 s clean.
+- [ ] N0.8 [S] infra: compose TLS certs (made by `sql_servers.py`), PG hba users (scram / md5 / trust / password), MySQL users (caching_sha2 / native / TLS-required), native backends in `sql_backends.py` + conformance `connect()` via URL, `sql_wire_tap.py`. Check: `sql_servers.py status` shows TLS; native backends print SKIP cleanly.
+
+**P1 PG connect** (review at end)
+- [ ] P1.1 [O] `pg/proto` framing + all backend messages + startup machine. Check: protocol-doc vectors; `tests/fuzz/sql_pg` 60 s clean.
+- [ ] P1.2 [O] `pg/auth` trust / password / md5 / SCRAM(+PLUS) + policy. Check: RFC 7677 vector; scripted downgrade tests (early AuthOk, cleartext without TLS, bad server signature, iteration cap); live each hba user.
+- [ ] P1.3 [O] sync shell: Transport, sslmode + direct TLS, connect timeout, simple Query, ErrorResponse mapping, broken detection. Check: live `G -k conformance_pg_native` connect / constraint_errors / bad_sql pass.
+
+**P2 PG statements**
+- [ ] P2.1 [O] extended protocol, `?` -> `$n`, ParamSink encode, WireRows ColReader, Statement / Rows / next_ref / next_as. Check: live types / cursor_and_typed / large_values.
+- [ ] P2.2 [S] binary codecs listed above. Check: `tests/fixtures/sql_wire/pg_codec` byte vectors (numeric edge cases, +-infinity); live rich_types.
+- [ ] P2.3 [S] stmt cache + invalidation retry. Check: unit + live ALTER TABLE between runs + statement-cache case.
+- [ ] P2.4 [O] tx / begin_with / reset_for_reuse / timeout / SqlCancel / Pool. Check: full conformance PASS on pg_native.
+- [ ] P2.5 [S] `diff.cx` ODBC-vs-native type matrix + corpus record via `sql_wire_tap.py`. Check: diff zero rows; corpus committed.
+
+**P3 PG perf + extras** (review at end)
+- [ ] P3.1 [O] `git mv` bench -> `sql_remote`; Crux native + tokio-postgres (+ deadpool) + pgx twins; `scan_rich` workload. Check: `run.py --smoke` all impls; baseline recorded.
+- [ ] P3.2 [O] perf pass (buffer sizing, single-write Bind / Execute, allocation-free next_as). Check: A/B vs P3.1; target paired median >= 1.00 vs best twin on scan / select_pk / pool_read (accept >= 0.95), > Crux ODBC.
+- [ ] P3.3 [O] `SqlBatch` core API + PG pipeline. Check: batch case all backends; bench `batch` workload.
+- [ ] P3.4 [S] COPY + `bulk_insert<T>`. Check: live 100k rows; fuzz COPY states; bench `bulk`.
+- [ ] P3.5 [S] LISTEN / NOTIFY. Check: live two-conn test + queue-overflow counter test.
+- [ ] P3.6 [S] `net::unix` + `host=/path` URLs (Linux). Check: Linux live via container socket mount.
+
+**A Async** (review at end)
+- [ ] A1 [O] reactor sockets over Poller (lift 63 cap) + async TcpStream connect / read / write. Check: 1000 concurrent echo conns, one thread.
+- [ ] A2 [O] async TLS over TlsSession. Check: async client vs ServerContext echo.
+- [ ] A3 [O] `AsyncConnection` / `AsyncTx` / `AsyncRows` + PG async shell + `acquire_async`. Check: conformance subset async on pg_native; 1000 in-flight queries, one thread.
+- [ ] A4 [S] bench `concurrent` (256 in flight) vs tokio-postgres / pgx. Check: A/B recorded.
+
+**M1 MySQL connect** (review at end)
+- [ ] M1.1 [O] packets, handshake, caps, OK / ERR / EOF, auth switch. Check: vectors; `tests/fuzz/sql_mysql` 60 s clean.
+- [ ] M1.2 [O] auth plugins + RSA path + key-retrieval guard. Check: scramble vectors; scripted downgrade tests; live each user.
+- [ ] M1.3 [O] sync shell, ssl-mode, COM_QUERY text rows, multi-results bound, LOCAL INFILE refusal. Check: live connect / errors; scripted INFILE refusal.
+
+**M2 MySQL full** (review at end)
+- [ ] M2.1 [O] binary protocol + ParamSink + codecs + stmt cache. Check: live types / rich_types / large_values / cursor.
+- [ ] M2.2 [O] tx / reset / KILL QUERY timeout + cancel / Pool. Check: full conformance on mysql_native + diff.
+- [ ] M2.3 [S] async shell. Check: async conformance subset.
+- [ ] M2.4 [O] sqlx (+ `mysql` crate) + go-sql-driver/mysql twins; perf pass. Check: A/B, target as P3.2.
+- [ ] M2.5 [S] compression caps (zstd / zlib) if bench shows wins; `bulk_insert` multi-row. Check: A/B; live.
+- [ ] M2.6 [S] MariaDB 11 smoke container (best effort). Check: conformance run, skips listed.
+
+**T1 TDS connect** (review at end)
+- [ ] T1.1 [O] packets, PRELOGIN, LOGIN7, token framework. Check: [MS-TDS] section 4 example vectors; `tests/fuzz/sql_tds` 60 s clean.
+- [ ] T1.2 [O] TLS 7.x in-PRELOGIN + 8.0 strict, encrypt modes, pin hint. Check: live both modes; scripted framing tests.
+- [ ] T1.3 [O] sync shell, SQL auth, URL + ADO keyword parse, SQLBatch, core codecs, routing, class >= 20. Check: live connect / errors.
+
+**T2 TDS full** (review at end)
+- [ ] T2.1 [O] RPC sp_executesql + `@Pn` + prepexec cache + ALL_HEADERS. Check: live types / cursor / statement cache.
+- [ ] T2.2 [S] remaining codecs + code page tables + PLP. Check: byte vectors; live rich_types / large_values.
+- [ ] T2.3 [O] TM tx (incl. snapshot) / ATTENTION / Pool. Check: full conformance tds_native + diff.
+- [ ] T2.4 [S] async shell. Check: async subset.
+- [ ] T2.5 [O] tiberius (+ bb8) twin, go-mssqldb exists; perf pass. Check: A/B, target as P3.2.
+- [ ] T2.6 [S] BulkLoadBCP `bulk_insert`. Check: live 100k rows; bench `bulk`.
+
+**T3 follow-up (own doc):** Entra token (FEDAUTH), NTLMv2 (needs MD4 / HMAC-MD5), Kerberos, SQL Browser (UDP
+1434), named pipes, MARS, Always Encrypted; PG arrays / ranges / composite codecs; MySQL pipelining experiment.
+
+## Verification
+
+- Conformance: same `conformance.cx` with backends `pg_native` / `mysql_native` / `tds_native`
+  (`CRUX_SQL_CONN` = URL); every native case PASS or SKIP with reason, same as ODBC on that server.
+- Differential: `diff.cx` runs one type / edge matrix through ODBC and native on the same server -> rows must match.
+- Scripted-server tests: byte scripts fed into sans-IO cores (downgrade, malformed, oversized, out-of-state,
+  INFILE, routing loops); one per mitigation.
+- Fuzz: `crux fuzz main::parse` per core + lexer; seeds = `sql_wire_tap.py` recordings + spec examples;
+  60 s per step, 30 min per target nightly; crashers -> `tests/fuzz/regressions/`.
+- Server matrix nightly: PG 16 / 17 / 18, MySQL 8.0 / 8.4 / 9.x, SQL Server 2019 / 2022 (compose profiles).
+- Bench: `benchmarks/sql_remote` impls Crux ODBC, Crux native, Rust odbc-api, Rust native (tokio-postgres /
+  sqlx / tiberius), Go (pgx / go-sql-driver/mysql / go-mssqldb); workloads insert_bulk, insert_batch,
+  select_pk, scan, scan_rich, pool_read, batch, bulk, concurrent (A). Paired, interleaved, NOISY flags, results committed.
+- Link-size test: SQLite-only and ODBC-only binaries link no libssl / native driver symbols.
+
+## Risks / why ODBC stays
+
+- Breadth vs mature drivers -> conformance + diff + fuzz + server matrix; ODBC stays as the fallback per server.
+- Cancel races (PG cancel may hit the next query) -> request tagging + drain; documented.
+- MySQL KILL needs a second authenticated conn (latency, credentials in memory -> `Secret`).
+- TDS varchar legacy code pages, PRELOGIN TLS framing, server version drift (PG 3.2, MySQL 9 drops native password).
+- Licensing: specs only; MS-TDS under OSP; no GPL / LGPL code read.
+- ODBC keeps: Oracle, DB2, Informix, Snowflake, Teradata, Access, any ODBC-only DB; SQL Server Windows
+  integrated auth / Kerberos / interactive Entra, LocalDB + named pipes (the always-on test tier), Always
+  Encrypted; PG GSSAPI; MySQL Kerberos / LDAP-SASL / Windows plugins.
