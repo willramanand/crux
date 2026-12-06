@@ -43,13 +43,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::crypto::kdf` (18 items, `stdlib/std/crypto/kdf.cx`)
 - `std::crypto::legacy` (14 items, `stdlib/std/crypto/legacy.cx`)
 - `std::crypto::password` (6 items, `stdlib/std/crypto/password.cx`)
-- `std::crypto::rsa` (10 items, `stdlib/std/crypto/rsa.cx`)
+- `std::crypto::rsa` (14 items, `stdlib/std/crypto/rsa.cx`)
 - `std::crypto::saslprep` (5 items, `stdlib/std/crypto/saslprep.cx`)
 - `std::crypto::sha2` (28 items, `stdlib/std/crypto/sha2.cx`)
 - `std::crypto::sha3` (28 items, `stdlib/std/crypto/sha3.cx`)
 - `std::crypto::x25519` (13 items, `stdlib/std/crypto/x25519.cx`)
 - `std::dylib` (13 items, `stdlib/std/dylib.cx`)
 - `std::dylib::reload` (10 items, `stdlib/std/dylib/reload.cx`)
+- `std::encoding` (9 items, `stdlib/std/encoding.cx`)
+- `std::encoding::base64` (10 items, `stdlib/std/encoding/base64.cx`)
 - `std::env` (4 items, `stdlib/std/env.cx`)
 - `std::ffi` (36 items, `stdlib/std/ffi.cx`)
 - `std::ffi::cstr` (13 items, `stdlib/std/ffi/cstr.cx`)
@@ -60,7 +62,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::fs::watch` (13 items, `stdlib/std/fs/watch.cx`)
 - `std::hash` (27 items, `stdlib/std/hash.cx`)
 - `std::hint` (1 items, `stdlib/std/hint.cx`)
-- `std::http` (26 items, `stdlib/std/http.cx`)
+- `std::http` (28 items, `stdlib/std/http.cx`)
 - `std::http::controller` (45 items, `stdlib/std/http/controller.cx`)
 - `std::http::h2` (2 items, `stdlib/std/http/h2.cx`)
 - `std::http::h3` (36 items, `stdlib/std/http/h3.cx`)
@@ -68,7 +70,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::http::parser` (5 items, `stdlib/std/http/parser.cx`)
 - `std::http::qpack` (16 items, `stdlib/std/http/qpack.cx`)
 - `std::http::router` (66 items, `stdlib/std/http/router.cx`)
-- `std::http::types` (49 items, `stdlib/std/http/types.cx`)
+- `std::http::types` (51 items, `stdlib/std/http/types.cx`)
 - `std::io` (28 items, `stdlib/std/io.cx`)
 - `std::io::buffered` (35 items, `stdlib/std/io/buffered.cx`)
 - `std::io::error` (4 items, `stdlib/std/io/error.cx`)
@@ -1217,13 +1219,17 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `MAX_MODULUS_BITS:` | const | `pub const MAX_MODULUS_BITS: usize = 16384` | Largest accepted modulus size in bits. |
 | `MAX_PEM_BYTES:` | const | `pub const MAX_PEM_BYTES: usize = 16384` | Largest accepted PEM input in bytes. |
 | `OaepHash` | enum | `pub enum OaepHash` | Hash used for both the OAEP label hash and the MGF1 mask function. |
+| `RsaSigHash` | enum | `pub enum RsaSigHash` | Digest algorithm used for RSASSA-PKCS1-v1_5 (`RS256` / `RS384` / `RS512`) signature verification. |
 | `OaepHash.digest_len` | fn | `pub fn OaepHash.digest_len(self: &Self): usize` | Digest size in bytes of the OAEP hash (`hLen`). |
 | `RsaPublicKey` | struct | `pub struct RsaPublicKey impl unsafe Transfer, unsafe Share` | RSA public key parsed from a PEM `SubjectPublicKeyInfo` (`-----BEGIN PUBLIC KEY-----`). |
 | `RsaPublicKey.from_pem` | fn | `pub fn RsaPublicKey.from_pem(pem: Slice<u8>): Self fails Error` | Parses an RSA public key from PEM `SubjectPublicKeyInfo` bytes. |
+| `RsaPublicKey.from_components` | fn | `pub fn RsaPublicKey.from_components(n_be: Slice<u8>, e_be: Slice<u8>): Self fails Error` | Constructs an RSA public key from unsigned big-endian modulus `n_be` and exponent `e_be` (for example from a JWK). |
+| `RsaPublicKey.from_x509_der` | fn | `pub fn RsaPublicKey.from_x509_der(der: Slice<u8>): Self fails Error` | Parses an RSA public key from a DER-encoded X.509 certificate (for example a JWK `x5c` entry). |
 | `RsaPublicKey.bits` | fn | `pub fn RsaPublicKey.bits(self: &Self): usize` | Modulus size in bits. |
 | `RsaPublicKey.modulus_len` | fn | `pub fn RsaPublicKey.modulus_len(self: &Self): usize` | Modulus (and ciphertext) size in bytes (`k`). |
 | `RsaPublicKey.max_message_len` | fn | `pub fn RsaPublicKey.max_message_len(self: &Self, hash: OaepHash): usize` | Largest message `encrypt_oaep` accepts for `hash`: `k - 2 * hLen - 2` bytes, or 0 when the modulus is too small for that hash. |
 | `RsaPublicKey.encrypt_oaep` | fn | `pub fn RsaPublicKey.encrypt_oaep(self: &Self, hash: OaepHash, msg: Slice<u8>): ArrayList<u8> fails Error` | Encrypts `msg` with RSAES-OAEP (empty label; `hash` for both the label hash and MGF1) and returns the `modulus_len()`-byte ciphertext. |
+| `RsaPublicKey.verify_pkcs1v15` | fn | `pub fn RsaPublicKey.verify_pkcs1v15(self: &Self, hash: RsaSigHash, msg: Slice<u8>, sig: Slice<u8> ): bool fails Error` | Verifies an RSASSA-PKCS1-v1_5 (`RS256` / `RS384` / `RS512`) signature `sig` over `msg`. |
 
 ## `std::crypto::saslprep`
 
@@ -1351,6 +1357,35 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Reloadable.info` | fn | `pub fn Reloadable.info(self: &Self): ReloadInfo` | Returns the active guest's full `ReloadInfo`. |
 | `Reloadable.poll` | fn | `pub unsafe fn Reloadable.poll(self: &mut Self): ReloadOutcome? fails DylibError` | Polls for a newly published `.reload` stamp and swaps to the new guest if API and state layouts match (refusing state layout changes without migration). |
 | `Reloadable.poll_migrating` | fn | `pub unsafe fn Reloadable.poll_migrating(self: &mut Self, ctx: u8*, migrate: fn(&Api, &Api, &ReloadInfo, &ReloadInfo, u8*): bool ): ReloadOutcome? fails DylibError` | Polls for a newly published `.reload` stamp; if `state_layout` differs, invokes `migrate(old_fns, new_fns, old_info, new_info, ctx)` and commits the swap only when it returns `true`. |
+
+## `std::encoding`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Base64Error` | re-export | `pub import std::encoding::base64::Base64Error` |  |
+| `decode` | re-export | `pub import std::encoding::base64::decode` |  |
+| `decode_nopad` | re-export | `pub import std::encoding::base64::decode_nopad` |  |
+| `decode_url` | re-export | `pub import std::encoding::base64::decode_url` |  |
+| `decode_url_nopad` | re-export | `pub import std::encoding::base64::decode_url_nopad` |  |
+| `encode` | re-export | `pub import std::encoding::base64::encode` |  |
+| `encode_nopad` | re-export | `pub import std::encoding::base64::encode_nopad` |  |
+| `encode_url` | re-export | `pub import std::encoding::base64::encode_url` |  |
+| `encode_url_nopad` | re-export | `pub import std::encoding::base64::encode_url_nopad` |  |
+
+## `std::encoding::base64`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Base64Error` | enum | `pub enum Base64Error impl fmt::Describe` | Error returned when decoding Base64 or Base64URL input fails strict RFC 4648 validation. |
+| `Base64Error.description` | fn | `pub fn Base64Error.description(self: &Self): StringView` | Human-readable description of a `Base64Error`. |
+| `encode` | fn | `pub fn encode(src: Slice<u8>): String` | Encodes `src` using standard Base64 (RFC 4648 section 4) with `=` padding. |
+| `encode_nopad` | fn | `pub fn encode_nopad(src: Slice<u8>): String` | Encodes `src` using standard Base64 (RFC 4648 section 4) without `=` padding. |
+| `decode` | fn | `pub fn decode(src: StringView): ArrayList<u8> fails Base64Error` | Decodes `src` using strict padded standard Base64 (RFC 4648 section 4). |
+| `decode_nopad` | fn | `pub fn decode_nopad(src: StringView): ArrayList<u8> fails Base64Error` | Decodes `src` using strict unpadded standard Base64 (RFC 4648 section 4). |
+| `encode_url` | fn | `pub fn encode_url(src: Slice<u8>): String` | Encodes `src` using URL- and filename-safe Base64URL (RFC 4648 section 5) with `=` padding. |
+| `encode_url_nopad` | fn | `pub fn encode_url_nopad(src: Slice<u8>): String` | Encodes `src` using URL- and filename-safe Base64URL (RFC 4648 section 5) without `=` padding. |
+| `decode_url` | fn | `pub fn decode_url(src: StringView): ArrayList<u8> fails Base64Error` | Decodes `src` using strict padded Base64URL (RFC 4648 section 5). |
+| `decode_url_nopad` | fn | `pub fn decode_url_nopad(src: StringView): ArrayList<u8> fails Base64Error` | Decodes `src` using strict unpadded Base64URL (RFC 4648 section 5). |
 
 ## `std::env`
 
@@ -1606,7 +1641,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ServerLimits` | re-export | `pub import std::http::types::ServerLimits` |  |
 | `Status` | re-export | `pub import std::http::types::Status` |  |
 | `Uri` | re-export | `pub import std::http::types::Uri` |  |
+| `form_urlencode` | re-export | `pub import std::http::types::form_urlencode` |  |
 | `percent_decode` | re-export | `pub import std::http::types::percent_decode` |  |
+| `percent_encode` | re-export | `pub import std::http::types::percent_encode` |  |
 
 ## `std::http::controller`
 
@@ -1889,6 +1926,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Headers.remove` | fn | `pub fn Headers.remove(self: &mut Self, name: StringView)` | Removes all headers matching `name` (ASCII case-insensitive). |
 | `QueryParam` | struct | `pub struct QueryParam` | A decoded key/value pair (used for query parameters and matched route path parameters). |
 | `percent_decode` | fn | `pub fn percent_decode(raw: Slice<u8>, plus_as_space: bool): String fails HttpError` | Percent-decodes `raw` (treating `+` as space when `plus_as_space == true`), failing on invalid `%XX` or NUL. |
+| `percent_encode` | fn | `pub fn percent_encode(raw: StringView): String` | Percent-encodes `raw` per RFC 3986 (leaving `A-Z`, `a-z`, `0-9`, `-`, `.`, `_`, `~` unescaped, uppercase `%XX`). |
+| `form_urlencode` | fn | `pub fn form_urlencode(pairs: Slice<QueryParam>): String` | Encodes `pairs` as `application/x-www-form-urlencoded` (`&`-separated `key=value` pairs using RFC 3986 percent-encoding). |
 | `normalize_path` | fn | `pub fn normalize_path(raw: Slice<u8>): String fails HttpError` | Normalizes a raw origin-form path (design review M6): splits on raw `/` only, decodes each segment (keeping `%2F` / `%5C` / `%25` escaped), drops empty and `.` segments and resolves `..` (RFC 3986... |
 | `Uri` | struct | `pub struct Uri` | Parsed request target containing normalized path and decoded query parameters. |
 | `Uri.parse` | fn | `pub fn Uri.parse(target: StringView): Self fails HttpError` | Parses an HTTP request-target (`origin-form` `/a/b?x=1`, `*`, or `http(s)://host/path?x=1`). |

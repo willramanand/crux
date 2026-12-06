@@ -1,9 +1,6 @@
-/// RSA public-key encryption with OAEP (RFC 8017 section 7.1) over AWS-LC. Encrypt only: there is
-/// no private-key, decrypt, sign, or key-generation surface.
-///
-/// Used by wire protocols that send a password under the server's RSA key when no TLS is
-/// present (MySQL `caching_sha2_password` / `sha256_password` full authentication). OAEP with a
-/// SHA-1 hash and mask function exists for that compatibility only; prefer `OaepHash.sha256`.
+/// RSA public-key encryption with OAEP (RFC 8017 section 7.1) and RSASSA-PKCS1-v1_5 signature
+/// verification (`RS256` / `RS384` / `RS512`) over AWS-LC. Public-key only: there is no
+/// private-key, decrypt, sign, or key-generation surface.
 ///
 /// Layer: os.
 module std::crypto::rsa;
@@ -30,6 +27,16 @@ pub enum OaepHash {
     sha256,
 }
 
+/// Digest algorithm used for RSASSA-PKCS1-v1_5 (`RS256` / `RS384` / `RS512`) signature verification.
+pub enum RsaSigHash {
+    /// SHA-256 (`RS256`).
+    sha256,
+    /// SHA-384 (`RS384`).
+    sha384,
+    /// SHA-512 (`RS512`).
+    sha512,
+}
+
 /// Digest size in bytes of the OAEP hash (`hLen`).
 pub fn OaepHash.digest_len(self: &Self): usize {
     return match self {
@@ -45,6 +52,48 @@ fn evp_md(hash: OaepHash): (const sys::EVP_MD*)? {
             .sha256 => sys::EVP_sha256(),
         };
     }
+}
+
+fn sig_evp_md(hash: RsaSigHash): (const sys::EVP_MD*)? {
+    unsafe {
+        return match hash {
+            .sha256 => sys::EVP_sha256(),
+            .sha384 => sys::EVP_sha384(),
+            .sha512 => sys::EVP_sha512(),
+        };
+    }
+}
+
+fn strip_leading_zeros(s: Slice<u8>): Slice<u8> {
+    var i: usize = 0;
+    while (i < s.len() && s[i] == 0) {
+        i += 1;
+    }
+    return s[i..s.len()];
+}
+
+fn top_byte_bits(b: u8): usize {
+    var x = b;
+    var bits: usize = 0;
+    while (x > 0) {
+        bits += 1;
+        x = x >> 1;
+    }
+    return bits;
+}
+
+fn be_ge(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) {
+        return a.len() > b.len();
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) {
+            return a[i] > b[i];
+        }
+        i += 1;
+    }
+    return true;
 }
 
 extern C fn reject_pem_password(
@@ -107,6 +156,133 @@ pub fn RsaPublicKey.from_pem(pem: Slice<u8>): Self fails Error {
                 return ok(RsaPublicKey { pkey: pkey, bit_len: bits_c as usize }); // ffi: sign checked above
             }
         }
+        return err(Error.malformed);
+    }
+}
+
+/// Constructs an RSA public key from unsigned big-endian modulus `n_be` and exponent `e_be` (for example from a JWK).
+///
+/// Leading zero bytes are stripped before validation. Fails `Error.params_out_of_range` for empty
+/// `n` or `e`, `n` outside `1024..=MAX_MODULUS_BITS`, even `n`, `e < 3`, even `e`, `e` wider than
+/// 8 bytes after stripping leading zeros, or `e >= n`. Fails `Error.malformed` if AWS-LC key
+/// construction fails.
+pub fn RsaPublicKey.from_components(n_be: Slice<u8>, e_be: Slice<u8>): Self fails Error {
+    let n = strip_leading_zeros(n_be);
+    let e = strip_leading_zeros(e_be);
+    if (n.len() == 0 || e.len() == 0 || e.len() > 8) {
+        return err(Error.params_out_of_range);
+    }
+    let n_bits = (n.len() - 1) * 8 + top_byte_bits(n[0]);
+    if (n_bits < 1024 || n_bits > MAX_MODULUS_BITS) {
+        return err(Error.params_out_of_range);
+    }
+    if ((n[n.len() - 1] & 1) == 0) {
+        return err(Error.params_out_of_range);
+    }
+    if ((e[e.len() - 1] & 1) == 0 || (e.len() == 1 && e[0] < 3)) {
+        return err(Error.params_out_of_range);
+    }
+    if (be_ge(e, n)) {
+        return err(Error.params_out_of_range);
+    }
+    unsafe {
+        sys::CRYPTO_library_init();
+        sys::ERR_clear_error();
+        let n_bn_opt = sys::BN_bin2bn(&raw n[0], n.len(), null);
+        let e_bn_opt = sys::BN_bin2bn(&raw e[0], e.len(), null);
+        if (n_bn_opt == null || e_bn_opt == null) {
+            if (n_bn_opt != null) {
+                sys::BN_free(n_bn_opt);
+            }
+            if (e_bn_opt != null) {
+                sys::BN_free(e_bn_opt);
+            }
+            sys::ERR_clear_error();
+            return err(Error.malformed);
+        }
+        let rsa_opt = sys::RSA_new();
+        if (rsa_opt == null) {
+            sys::BN_free(n_bn_opt);
+            sys::BN_free(e_bn_opt);
+            sys::ERR_clear_error();
+            return err(Error.malformed);
+        }
+        if (sys::RSA_set0_key(rsa_opt, n_bn_opt, e_bn_opt, null) != 1) {
+            sys::BN_free(n_bn_opt);
+            sys::BN_free(e_bn_opt);
+            sys::RSA_free(rsa_opt);
+            sys::ERR_clear_error();
+            return err(Error.malformed);
+        }
+        let pkey_opt = sys::EVP_PKEY_new();
+        if (pkey_opt == null) {
+            sys::RSA_free(rsa_opt);
+            sys::ERR_clear_error();
+            return err(Error.malformed);
+        }
+        if (sys::EVP_PKEY_assign_RSA(pkey_opt, rsa_opt) != 1) {
+            sys::RSA_free(rsa_opt);
+            sys::EVP_PKEY_free(pkey_opt);
+            sys::ERR_clear_error();
+            return err(Error.malformed);
+        }
+        if let pkey = pkey_opt {
+            let bits_c = sys::EVP_PKEY_bits(pkey.cast_const());
+            if (bits_c < 1024 || (bits_c as usize) > MAX_MODULUS_BITS) { // ffi: sign checked first
+                sys::EVP_PKEY_free(pkey);
+                sys::ERR_clear_error();
+                return err(Error.params_out_of_range);
+            }
+            sys::ERR_clear_error();
+            return ok(RsaPublicKey { pkey: pkey, bit_len: bits_c as usize }); // ffi: sign checked above
+        }
+        return err(Error.malformed);
+    }
+}
+
+/// Parses an RSA public key from a DER-encoded X.509 certificate (for example a JWK `x5c` entry).
+///
+/// Fails `Error.params_out_of_range` for empty or oversized DER (`MAX_PEM_BYTES`) or a modulus
+/// outside `1024..=MAX_MODULUS_BITS`, `Error.malformed` when the DER does not parse as an X.509
+/// certificate, and `Error.unsupported` for a non-RSA subject public key.
+pub fn RsaPublicKey.from_x509_der(der: Slice<u8>): Self fails Error {
+    if (der.len() == 0 || der.len() > MAX_PEM_BYTES) {
+        return err(Error.params_out_of_range);
+    }
+    unsafe {
+        sys::CRYPTO_library_init();
+        sys::ERR_clear_error();
+        let start: const u8* = &raw der[0];
+        var cur: const u8* = start;
+        let x509_opt = sys::d2i_X509(
+            null,
+            (&raw mut cur).cast<(const u8*)>(),
+            der.len() as c_long // ffi: bounded by MAX_PEM_BYTES above
+        );
+        if let x509 = x509_opt {
+            if (cur != start.add(der.len())) {
+                sys::X509_free(x509);
+                sys::ERR_clear_error();
+                return err(Error.malformed);
+            }
+            let pkey_opt = sys::X509_get_pubkey(x509.cast_const());
+            sys::X509_free(x509);
+            sys::ERR_clear_error();
+            if let pkey = pkey_opt {
+                if (sys::EVP_PKEY_id(pkey.cast_const()) != EVP_PKEY_RSA) {
+                    sys::EVP_PKEY_free(pkey);
+                    return err(Error.unsupported);
+                }
+                let bits_c = sys::EVP_PKEY_bits(pkey.cast_const());
+                if (bits_c < 1024 || (bits_c as usize) > MAX_MODULUS_BITS) { // ffi: sign checked first
+                    sys::EVP_PKEY_free(pkey);
+                    return err(Error.params_out_of_range);
+                }
+                return ok(RsaPublicKey { pkey: pkey, bit_len: bits_c as usize }); // ffi: sign checked above
+            }
+            return err(Error.malformed);
+        }
+        sys::ERR_clear_error();
         return err(Error.malformed);
     }
 }
@@ -186,4 +362,54 @@ pub fn RsaPublicKey.encrypt_oaep(self: &Self, hash: OaepHash, msg: Slice<u8>): A
         i += 1;
     }
     return ok(move out);
+}
+
+/// Verifies an RSASSA-PKCS1-v1_5 (`RS256` / `RS384` / `RS512`) signature `sig` over `msg`.
+///
+/// Returns `ok(true)` if valid, `ok(false)` if `sig.len()` does not match `self.modulus_len()` or
+/// verification fails, and `err(Error.unsupported)` if AWS-LC rejects the verification context or
+/// parameters.
+pub fn RsaPublicKey.verify_pkcs1v15(
+    self: &Self,
+    hash: RsaSigHash,
+    msg: Slice<u8>,
+    sig: Slice<u8>
+): bool fails Error {
+    if (sig.len() == 0 || sig.len() != self.modulus_len()) {
+        return ok(false);
+    }
+    var empty: u8 = 0;
+    unsafe {
+        sys::CRYPTO_library_init();
+        sys::ERR_clear_error();
+        let mctx_opt = sys::EVP_MD_CTX_new();
+        if let mctx = mctx_opt {
+            let md = sig_evp_md(hash);
+            var msg_ptr: (const void*)? = (&raw empty).cast<void>();
+            if (msg.len() != 0) {
+                msg_ptr = (&raw msg[0]).cast<void>();
+            }
+            var init_ok = sys::EVP_DigestVerifyInit(mctx, null, md, null, self.pkey) == 1;
+            if (init_ok) {
+                init_ok = sys::EVP_DigestVerifyUpdate(mctx, msg_ptr, msg.len()) == 1;
+            }
+            if (!init_ok) {
+                sys::EVP_MD_CTX_free(mctx);
+                sys::ERR_clear_error();
+                return err(Error.unsupported);
+            }
+            let rc = sys::EVP_DigestVerifyFinal(mctx, &raw sig[0], sig.len());
+            sys::EVP_MD_CTX_free(mctx);
+            sys::ERR_clear_error();
+            if (rc == 1) {
+                return ok(true);
+            }
+            if (rc == 0) {
+                return ok(false);
+            }
+            return err(Error.unsupported);
+        }
+        sys::ERR_clear_error();
+        return err(Error.unsupported);
+    }
 }

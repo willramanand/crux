@@ -33,4 +33,6 @@ pub import std::http::types::QueryParam;
 pub import std::http::types::ServerLimits;
 pub import std::http::types::Status;
 pub import std::http::types::Uri;
+pub import std::http::types::form_urlencode;
 pub import std::http::types::percent_decode;
+pub import std::http::types::percent_encode;

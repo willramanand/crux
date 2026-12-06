@@ -485,6 +485,72 @@ pub fn percent_decode(raw: Slice<u8>, plus_as_space: bool): String fails HttpErr
     }
 }
 
+fn is_unreserved(b: u8): bool {
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 46 || b == 95 || b == 126;
+}
+
+fn hex_upper(nibble: u8): u8 {
+    if (nibble < 10) {
+        return 48 + nibble;
+    }
+    return 55 + nibble;
+}
+
+fn append_percent_encoded(raw: StringView, out: &mut ArrayList<u8>) {
+    let bytes = raw.bytes();
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        let b = bytes[i];
+        if (is_unreserved(b)) {
+            out.push(b);
+        } else {
+            out.push(37);
+            out.push(hex_upper((b >> 4) & 0x0F));
+            out.push(hex_upper(b & 0x0F));
+        }
+        i += 1;
+    }
+}
+
+/// Percent-encodes `raw` per RFC 3986 (leaving `A-Z`, `a-z`, `0-9`, `-`, `.`, `_`, `~` unescaped, uppercase `%XX`).
+pub fn percent_encode(raw: StringView): String {
+    var out = ArrayList<u8>.with_capacity(raw.byte_len());
+    append_percent_encoded(raw, &mut out);
+    match String.from_utf8(move out) {
+        ok(s) => {
+            return move s;
+        },
+        err(_) => {
+            assert(false, "unreachable: percent_encode produces ASCII");
+            return String.new();
+        },
+    }
+}
+
+/// Encodes `pairs` as `application/x-www-form-urlencoded` (`&`-separated `key=value` pairs using RFC 3986 percent-encoding).
+pub fn form_urlencode(pairs: Slice<QueryParam>): String {
+    var out = ArrayList<u8>.new();
+    var i: usize = 0;
+    while (i < pairs.len()) {
+        if (i > 0) {
+            out.push(38);
+        }
+        append_percent_encoded(pairs[i].key.view(), &mut out);
+        out.push(61);
+        append_percent_encoded(pairs[i].value.view(), &mut out);
+        i += 1;
+    }
+    match String.from_utf8(move out) {
+        ok(s) => {
+            return move s;
+        },
+        err(_) => {
+            assert(false, "unreachable: form_urlencode produces ASCII");
+            return String.new();
+        },
+    }
+}
+
 // Decodes one raw path segment except `%2F` (`/`), `%5C` (`\`) and `%25` (`%`), which stay
 // escaped (as `%2F` / `%5C` / `%25`) so the decoded path still splits into exactly the raw
 // segments, also for consumers that treat `\` as a separator (Windows file paths).
@@ -498,7 +564,9 @@ fn decode_path_segment(raw: Slice<u8>, out: &mut ArrayList<u8>) fails HttpError 
         if (b == 92) {
             // RFC 3986 has no raw `\` in a path, and Windows treats it as a separator: kept, it
             // would put `..\..\` traversal into Uri.path that the router never resolved.
-            return err(HttpError.with_detail(.invalid_uri, "unencoded backslash in request path"));
+            return err(
+                HttpError.with_detail(.invalid_uri, "unencoded backslash in request path")
+            );
         }
         if (b != 37) {
             out.push(b);
