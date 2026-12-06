@@ -2186,14 +2186,65 @@ pub fn TlsStream.session(self: &Self): &TlsSession from self {
     return &self.sess;
 }
 
+// Writes queued ciphertext straight from the output queue and drops only what the transport
+// accepted, so a transport error loses nothing: a later flush resends the rest.
 fn flush_wbio_impl<S: io::Read + io::Write>(self: &mut TlsStream<S>) fails io::Error {
     var tmp: u8[IO_CHUNK_BYTES] = [0; IO_CHUNK_BYTES];
+    let anchor: u8 = 0;
     while (true) {
-        let got = self.sess.take_output(&mut tmp[..]);
-        if (got == 0) {
+        var ptr: (const u8*)? = null;
+        var len: c_size = 0 as c_size;
+        unsafe {
+            if let wb = self.sess.wbio {
+                if (awslc::BIO_mem_contents(
+                    wb.cast_const(),
+                    (&raw mut ptr).cast<(const u8*)>(),
+                    &raw mut len
+                ) != 1) {
+                    return err(io::Error { kind: .other, code: 0 });
+                }
+            }
+        }
+        var want = len as usize;
+        if (want == 0) {
             return ok();
         }
-        try io::write_all(&mut self.inner, &tmp[0..got]);
+        if (want > IO_CHUNK_BYTES) {
+            want = IO_CHUNK_BYTES;
+        }
+        var n: usize = 0;
+        if let p = ptr {
+            unsafe {
+                let chunk = Slice.from_raw_parts(&anchor, p, want);
+                match self.inner.write(chunk) {
+                    ok(w) => {
+                        if (w == 0) {
+                            return err(io::Error { kind: .write_zero, code: 0 });
+                        }
+                        n = w;
+                    },
+                    err(e) => {
+                        match e.kind {
+                            .interrupted => {},
+                            _ => {
+                                return err(e);
+                            },
+                        }
+                    },
+                }
+            }
+        } else {
+            return err(io::Error { kind: .other, code: 0 });
+        }
+        if (n > want) {
+            return err(io::Error { kind: .other, code: 0 });
+        }
+        if (n == 0) {
+            continue;
+        }
+        if (self.sess.take_output(&mut tmp[0..n]) != n) {
+            return err(io::Error { kind: .other, code: 0 });
+        }
     }
 }
 
@@ -2351,7 +2402,10 @@ pub fn TlsStream.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error
     while (true) {
         match self.sess.write(bytes) {
             ok(n) => {
-                try flush_wbio_impl(self);
+                // The session took `n` plaintext bytes: report them even when the transport
+                // fails now (an error would make the caller resend them). Flushing is lossless,
+                // so the queued records go out on the next write / flush, which reports the error.
+                discard flush_wbio_impl(self);
                 return ok(n);
             },
             err(e) => {
@@ -2361,8 +2415,14 @@ pub fn TlsStream.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error
                 }
             },
         }
-        // Output is flushed after every write, so `would_block` here means the session needs input.
+        // `would_block`: either the output queue is full (an earlier flush failed) or the
+        // session needs input. Drain the queue first; read the transport only when nothing
+        // was queued, so a retry never blocks on (or eats) peer data it does not need.
+        let queued = self.sess.pending_output();
         try flush_wbio_impl(self);
+        if (queued > 0) {
+            continue;
+        }
         let fed = try fill_rbio_impl(self);
         if (!fed) {
             return err(io::Error { kind: .unexpected_eof, code: 0 });
