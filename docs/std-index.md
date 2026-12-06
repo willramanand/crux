@@ -13,8 +13,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::arch` (1 items, `stdlib/std/arch.cx`)
 - `std::atomic` (7 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
-- `std::collection` (70 items, `stdlib/std/collection.cx`)
-- `std::collection::array_list` (63 items, `stdlib/std/collection/array_list.cx`)
+- `std::collection` (71 items, `stdlib/std/collection.cx`)
+- `std::collection::array_list` (66 items, `stdlib/std/collection/array_list.cx`)
 - `std::collection::binary_heap` (29 items, `stdlib/std/collection/binary_heap.cx`)
 - `std::collection::bit_set` (39 items, `stdlib/std/collection/bit_set.cx`)
 - `std::collection::deque` (52 items, `stdlib/std/collection/deque.cx`)
@@ -54,7 +54,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::dylib::reload` (10 items, `stdlib/std/dylib/reload.cx`)
 - `std::encoding` (10 items, `stdlib/std/encoding.cx`)
 - `std::encoding::base64` (10 items, `stdlib/std/encoding/base64.cx`)
-- `std::encoding::hex` (9 items, `stdlib/std/encoding/hex.cx`)
+- `std::encoding::hex` (10 items, `stdlib/std/encoding/hex.cx`)
 - `std::env` (9 items, `stdlib/std/env.cx`)
 - `std::ffi` (36 items, `stdlib/std/ffi.cx`)
 - `std::ffi::cstr` (13 items, `stdlib/std/ffi/cstr.cx`)
@@ -118,7 +118,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::net::udp` (25 items, `stdlib/std/net/udp.cx`)
 - `std::net::url` (25 items, `stdlib/std/net/url.cx`)
 - `std::net::wait` (12 items, `stdlib/std/net/wait.cx`)
-- `std::ops` (36 items, `stdlib/std/ops.cx`)
+- `std::ops` (37 items, `stdlib/std/ops.cx`)
 - `std::option` (10 items, `stdlib/std/option.cx`)
 - `std::os` (6 items, `stdlib/std/os.cx`)
 - `std::os::signal` (10 items, `stdlib/std/os/signal.cx`)
@@ -163,7 +163,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sql::wire::secret` (11 items, `stdlib/std/sql/wire/secret.cx`)
 - `std::sql::wire::sqltext` (8 items, `stdlib/std/sql/wire/sqltext.cx`)
 - `std::sql::wire::url` (13 items, `stdlib/std/sql/wire/url.cx`)
-- `std::string` (97 items, `stdlib/std/string.cx`)
+- `std::string` (100 items, `stdlib/std/string.cx`)
 - `std::string::ascii` (14 items, `stdlib/std/string/ascii.cx`)
 - `std::string::float` (10 items, `stdlib/std/string/float.cx`)
 - `std::string::unicode` (15 items, `stdlib/std/string/unicode.cx`)
@@ -198,7 +198,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::time` (8 items, `stdlib/std/time.cx`)
 - `std::time::duration` (21 items, `stdlib/std/time/duration.cx`)
 - `std::time::instant` (8 items, `stdlib/std/time/instant.cx`)
-- `std::time::system` (44 items, `stdlib/std/time/system.cx`)
+- `std::time::system` (46 items, `stdlib/std/time/system.cx`)
 - `std::validate` (17 items, `stdlib/std/validate.cx`)
 
 ## `std::arch`
@@ -291,6 +291,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `OrderedSetUnion` | re-export | `pub import std::collection::ordered_set::OrderedSetUnion` |  |
 | `ArrayList` | re-export | `pub import std::collection::array_list::ArrayList` |  |
 | `ArrayListDrain` | re-export | `pub import std::collection::array_list::ArrayListDrain` |  |
+| `ArrayListIntoIter` | re-export | `pub import std::collection::array_list::ArrayListIntoIter` |  |
 | `try_extend_from_slice` | re-export | `pub import std::collection::array_list::try_extend_from_slice` |  |
 | `extend_from_slice` | re-export | `pub import std::collection::array_list::extend_from_slice` |  |
 | `InlineList` | re-export | `pub import std::collection::inline_list::InlineList` |  |
@@ -346,6 +347,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ArrayList.resize` | fn | `pub fn ArrayList<T: Copy>.resize(self: &mut Self, n: usize, value: T)` | `try_resize`; stops the program when the allocator fails (D830). |
 | `ArrayList.iter` | fn | `pub fn ArrayList<T>.iter(self: &Self): slice::SliceIter<T> from self` | Iterator over shared element references (`for (x in list.iter())`). |
 | `ArrayList.iter_mut` | fn | `pub fn ArrayList<T>.iter_mut(self: &mut Self): slice::SliceIterMut<T> from self` | Iterator over writable element references (`for (x in list.iter_mut())`). |
+| `ArrayListIntoIter` | struct | `pub struct ArrayListIntoIter<T> impl iter::Iterator` | Owning iterator consuming an `ArrayList<T>` and yielding its elements first to last (`ArrayList.into_iter`). |
+| `ArrayList.into_iter` | fn | `pub fn ArrayList<T>.into_iter(self: Self): ArrayListIntoIter<T>` | Consumes `self` and returns an owning iterator yielding its elements in order. |
+| `ArrayListIntoIter.next` | fn | `pub fn ArrayListIntoIter.next(self: &mut Self): T?` | Yields the next owned element, or `null` when all elements have been consumed. |
 | `ArrayList.drain` | fn | `pub fn ArrayList<T>.drain(self: &mut Self, range: ops::Range<usize>): ArrayListDrain<T> from self` | Removes the elements in `range` (`start..end`) and yields them in order (Rust `Vec::drain`). |
 | `ArrayListDrain` | ref struct | `pub ref struct ArrayListDrain<T> impl iter::Iterator` | Iterator removing and yielding a range of elements from an `ArrayList` (`ArrayList.drain`). |
 | `ArrayListDrain.next` | fn | `pub fn ArrayListDrain.next(self: &mut Self): T?` | Yields the next removed element in the drained range, or `null` when done. |
@@ -1457,6 +1461,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `HexError.Eq.eq` | fn | `pub fn HexError.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `HexError`. |
 | `HexError.description` | fn | `pub fn HexError.description(self: &Self): StringView` | Human-readable description of a `HexError`. |
 | `encode` | fn | `pub fn encode(src: Slice<u8>): String` | Encodes `src` as lowercase hexadecimal text (`0-9`, `a-f`). |
+| `encode_lower` | fn | `pub fn encode_lower(src: Slice<u8>): String` | Alias for `encode`: encodes `src` as lowercase hexadecimal text (`0-9`, `a-f`). |
 | `encode_upper` | fn | `pub fn encode_upper(src: Slice<u8>): String` | Encodes `src` as uppercase hexadecimal text (`0-9`, `A-F`). |
 | `encode_to` | fn | `pub fn encode_to(src: Slice<u8>, dst: SliceMut<u8>): usize fails HexError` | Encodes `src` as lowercase hexadecimal bytes into `dst`, returning bytes written (`src.len() * 2`). |
 | `encode_upper_to` | fn | `pub fn encode_upper_to(src: Slice<u8>, dst: SliceMut<u8>): usize fails HexError` | Encodes `src` as uppercase hexadecimal bytes into `dst`, returning bytes written (`src.len() * 2`). |
@@ -4053,6 +4058,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Ordering.then` | fn | `pub fn Ordering.then(self: Ordering, other: Ordering): Ordering` | Chains two comparisons lexicographically: `self` when non-equal, else `other` (Rust `Ordering::then`). |
 | `Ordering.then_with` | fn | `pub fn Ordering.then_with<F: Fn(): Ordering>(self: Ordering, f: F): Ordering` | Chains a lazy comparison: `self` when non-equal, else `f()` (Rust `Ordering::then_with`). |
 | `Order` | interface | `pub interface Order` | `a < b`, `a <= b`, `a > b`, `a >= b`. |
+| `sv::StringView.compare` | fn | `pub fn sv::StringView.compare(self: &sv::StringView, other: &sv::StringView): Ordering` | Lexicographical comparison on borrowed text views by unsigned UTF-8 bytes (Rust `str::cmp`). |
 | `Reverse` | struct | `pub struct Reverse<T>` | Wraps a value so its `Order` compares in reverse (turns max-heaps or ascending sorts into min-heaps or descending order, Rust `std::cmp::Reverse`). |
 | `Reverse.eq` | fn | `pub fn Reverse<T: Eq>.eq(self: &Self, other: &Self): bool` | `a == b` on wrapped values. |
 | `Reverse.compare` | fn | `pub fn Reverse<T: Eq + Order>.compare(self: &Self, other: &Self): Ordering` | Reversed comparison (`other` vs `self`). |
@@ -5379,7 +5385,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `ParseFloatError` | re-export | `pub import std::string::float::ParseFloatError` | Why decimal float parsing refused its text (`std::string::float`). |
-| `String` | struct | `pub struct String impl Eq, Eq<StringView>, Hash, fmt::Describe, Text` | Owned, growable, always well-formed UTF-8 text. |
+| `String` | struct | `pub struct String impl Eq, Eq<StringView>, ops::Order, Hash, fmt::Describe, Text` | Owned, growable, always well-formed UTF-8 text. |
 | `String.new` | fn | `pub fn String.new(): Self` | An empty string on the global heap. |
 | `String.using` | fn | `pub fn String.using(allocator: AllocRef): Self` | An empty string whose bytes come from `allocator`. |
 | `String.try_with_capacity` | fn | `pub fn String.try_with_capacity(bytes: usize): Self fails AllocError` | An empty string on the global heap with room for at least `bytes` bytes, or the allocator's error. |
@@ -5412,11 +5418,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `String.view` | fn | `pub fn String.view(self: &Self): StringView` | The text as a read-only view, borrowing the string (no copy). |
 | `String.description` | fn | `pub fn String.description(self: &Self): StringView` | The text as is: what a `$"{s}"` hole prints (`fmt::Describe`, SA.7). |
 | `String.Eq` | fn | `pub fn String.Eq<String>.eq(self: &Self, other: &Self): bool` | `a == b`: byte equality (no normalization, spec section 10). |
+| `String.compare` | fn | `pub fn String.compare(self: &Self, other: &Self): ops::Ordering` | Lexicographical comparison of UTF-8 bytes (Rust `String::cmp`). |
 | `String.Eq` | fn | `pub fn String.Eq<StringView>.eq(self: &Self, other: &StringView): bool` | `s == view`: byte equality with a view or literal (`s == "text"`). |
 | `sv::StringView.Eq` | fn | `pub fn sv::StringView.Eq<String>.eq(self: &sv::StringView, other: &String): bool` | `view == s`: byte equality between a view or literal and a `String` (`"text" == s`). |
 | `String.hash` | fn | `pub fn String.hash(self: &Self, state: &mut SipHash13)` | Feeds UTF-8 bytes via `SipHash13.write_str`, matching `StringView.hash`. |
 | `StringView.starts_with` | fn | `pub fn StringView.starts_with(self: Self, prefix: StringView): bool` | True when `self` begins with `prefix` (Rust `str::starts_with`, byte compare). |
 | `StringView.ends_with` | fn | `pub fn StringView.ends_with(self: Self, suffix: StringView): bool` | True when `self` ends with `suffix` (Rust `str::ends_with`, byte compare). |
+| `StringView.starts_with_ignore_ascii_case` | fn | `pub fn StringView.starts_with_ignore_ascii_case(self: Self, prefix: StringView): bool` | True when `self` begins with `prefix`, ignoring ASCII case (`A`..=`Z` vs `a`..=`z`). |
+| `StringView.ends_with_ignore_ascii_case` | fn | `pub fn StringView.ends_with_ignore_ascii_case(self: Self, suffix: StringView): bool` | True when `self` ends with `suffix`, ignoring ASCII case (`A`..=`Z` vs `a`..=`z`). |
 | `StringView.find` | fn | `pub fn StringView.find(self: Self, needle: StringView): usize?` | The byte offset of the first occurrence of `needle` in `self`, or `null` (Rust `str::find` with a `&str` pattern); an empty needle is found at 0. |
 | `Split` | ref struct | `pub ref struct Split impl iter::Iterator` | Iterator over the pieces of a text between separators (`split`); pieces borrow the text. |
 | `StringView.split` | fn | `pub fn StringView.split(self: Self, sep: StringView): Split from self, sep` | The pieces of `self` between non-overlapping occurrences of `sep`, left to right (Rust `str::split` with a `&str` pattern): `"a,b,,c"` splits on `","` into `a`, `b`, empty, `c`; text without `sep`... |
@@ -6291,8 +6300,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `DateTime.weekday` | fn | `pub fn DateTime.weekday(self: &Self): Weekday` | Returns the day of the week for `self`'s calendar date. |
 | `DateTime.day_of_year` | fn | `pub fn DateTime.day_of_year(self: &Self): u16` | Returns the 1-based ordinal day of the year (`1..=366`). |
 | `DateTime.to_system_time` | fn | `pub fn DateTime.to_system_time(self: &Self): SystemTime` | Converts this calendar date-time to its UTC instant as a `SystemTime`. |
+| `DateTime.format_iso_date` | fn | `pub fn DateTime.format_iso_date(self: &Self): String` | Formats the calendar date of this `DateTime` as an ISO-8601 `YYYY-MM-DD` string. |
 | `DateTime.format_rfc3339` | fn | `pub fn DateTime.format_rfc3339(self: &Self): String` | Formats this `DateTime` as an RFC 3339 string (for example `"2026-12-06T17:55:29Z"`). |
 | `SystemTime.format_rfc3339` | fn | `pub fn SystemTime.format_rfc3339(self: &Self): String` | Formats this timestamp in UTC as an RFC 3339 string. |
+| `DateTime.parse_iso_date` | fn | `pub fn DateTime.parse_iso_date(text: StringView): DateTime fails TimeParseError` | Parses a strict ISO-8601 calendar date (`YYYY-MM-DD`) into a UTC midnight `DateTime`. |
 | `DateTime.parse_rfc3339` | fn | `pub fn DateTime.parse_rfc3339(text: StringView): DateTime fails TimeParseError` | Parses a strict RFC 3339 date-time string into a `DateTime`. |
 | `SystemTime.parse_rfc3339` | fn | `pub fn SystemTime.parse_rfc3339(text: StringView): SystemTime fails TimeParseError` | Parses a strict RFC 3339 date-time string into a `SystemTime`. |
 

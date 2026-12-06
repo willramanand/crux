@@ -18,6 +18,7 @@ import std::fmt;
 import std::hash::Hash;
 import std::hash::SipHash13;
 import std::iter;
+import std::ops;
 import std::ops::Eq;
 import std::slice;
 import std::string::StringView;
@@ -32,7 +33,7 @@ import std::string::utf8;
 import std::string::utf8::Utf8Error;
 
 /// Owned, growable, always well-formed UTF-8 text. Invariant: `bytes` holds well-formed UTF-8.
-pub struct String impl Eq, Eq<StringView>, Hash, fmt::Describe, Text {
+pub struct String impl Eq, Eq<StringView>, ops::Order, Hash, fmt::Describe, Text {
     bytes: ArrayList<u8>;
 }
 
@@ -322,6 +323,13 @@ pub fn String.Eq<String>.eq(self: &Self, other: &Self): bool {
     return self.bytes.eq(&other.bytes);
 }
 
+/// Lexicographical comparison of UTF-8 bytes (Rust `String::cmp`).
+pub fn String.compare(self: &Self, other: &Self): ops::Ordering {
+    let a = self.view();
+    let b = other.view();
+    return a.compare(&b);
+}
+
 /// `s == view`: byte equality with a view or literal (`s == "text"`).
 pub fn String.Eq<StringView>.eq(self: &Self, other: &StringView): bool {
     return slice::eq<u8>(self.bytes.as_slice(), other.bytes());
@@ -370,6 +378,43 @@ pub fn StringView.starts_with(self: Self, prefix: StringView): bool {
 /// True when `self` ends with `suffix` (Rust `str::ends_with`, byte compare).
 pub fn StringView.ends_with(self: Self, suffix: StringView): bool {
     return slice::ends_with<u8>(self.bytes(), suffix.bytes());
+}
+
+fn bytes_eq_ignore_ascii_case(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (ascii::to_lower(a[i]) != ascii::to_lower(b[i])) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// True when `self` begins with `prefix`, ignoring ASCII case (`A`..=`Z` vs `a`..=`z`).
+pub fn StringView.starts_with_ignore_ascii_case(self: Self, prefix: StringView): bool {
+    let hay = self.bytes();
+    let want = prefix.bytes();
+    if (want.len() > hay.len()) {
+        return false;
+    }
+    return bytes_eq_ignore_ascii_case(hay[0..want.len()], want);
+}
+
+/// True when `self` ends with `suffix`, ignoring ASCII case (`A`..=`Z` vs `a`..=`z`).
+pub fn StringView.ends_with_ignore_ascii_case(self: Self, suffix: StringView): bool {
+    let hay = self.bytes();
+    let want = suffix.bytes();
+    if (want.len() > hay.len()) {
+        return false;
+    }
+    return bytes_eq_ignore_ascii_case(
+        hay[hay.len() - want.len()..hay.len()],
+        want
+    );
 }
 
 /// The byte offset of the first occurrence of `needle` in `self`, or `null` (Rust `str::find`
@@ -849,19 +894,7 @@ pub fn Chars.next(self: &mut Self): char? {
 
 /// True when `self` and `other` match byte-for-byte ignoring ASCII case (`A`..=`Z` vs `a`..=`z`).
 pub fn StringView.eq_ignore_ascii_case(self: Self, other: StringView): bool {
-    let a = self.bytes();
-    let b = other.bytes();
-    if (a.len() != b.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < a.len()) {
-        if (ascii::to_lower(a[i]) != ascii::to_lower(b[i])) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
+    return bytes_eq_ignore_ascii_case(self.bytes(), other.bytes());
 }
 
 /// Returns a new `String` with every non-overlapping occurrence of `from` replaced by `to`

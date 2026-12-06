@@ -619,6 +619,30 @@ fn push_padded_u64(out: &mut ArrayList<u8>, v: u64, width: usize) {
     }
 }
 
+fn push_iso_year(out: &mut ArrayList<u8>, year: i32) {
+    let y64 = year as i64;
+    if (y64 < 0) {
+        out.push(b'-');
+        push_padded_u64(out, (-y64) as u64, 4); // bounded: negated negative i32 widened to i64
+    } else {
+        push_padded_u64(out, y64 as u64, 4); // bounded: non-negative year widened to u64
+    }
+}
+
+/// Formats the calendar date of this `DateTime` as an ISO-8601 `YYYY-MM-DD` string.
+pub fn DateTime.format_iso_date(self: &Self): String {
+    var out = ArrayList<u8>.with_capacity(12);
+    push_iso_year(&mut out, self.year);
+    out.push(b'-');
+    push_padded_u64(&mut out, self.month as u64, 2);
+    out.push(b'-');
+    push_padded_u64(&mut out, self.day as u64, 2);
+    return match String.from_utf8(move out) {
+        ok(s) => move s,
+        err(_) => String.new(),
+    };
+}
+
 /// Formats this `DateTime` as an RFC 3339 string (for example `"2026-12-06T17:55:29Z"`).
 pub fn DateTime.format_rfc3339(self: &Self): String {
     var year = self.year;
@@ -642,13 +666,7 @@ pub fn DateTime.format_rfc3339(self: &Self): String {
     }
 
     var out = ArrayList<u8>.with_capacity(35);
-    let y64 = year as i64;
-    if (y64 < 0) {
-        out.push(b'-');
-        push_padded_u64(&mut out, (-y64) as u64, 4); // bounded: negated negative i32 widened to i64
-    } else {
-        push_padded_u64(&mut out, y64 as u64, 4); // bounded: non-negative year widened to u64
-    }
+    push_iso_year(&mut out, year);
     out.push(b'-');
     push_padded_u64(&mut out, month as u64, 2);
     out.push(b'-');
@@ -730,6 +748,48 @@ fn parse_u8_field(bytes: Slice<u8>, pos: &mut usize, sep: u8): u8 fails TimePars
     return err(.invalid_format);
 }
 
+struct ParsedYmd {
+    year: i32;
+    month: u8;
+    day: u8;
+}
+
+fn parse_ymd_fields(bytes: Slice<u8>, pos: &mut usize): ParsedYmd fails TimeParseError {
+    var year: i32 = 0;
+    if let y = parse_fixed_digits(bytes, pos, 4) {
+        year = y as i32; // bounded: 4 decimal digits 0..=9999
+    } else {
+        return err(.invalid_format);
+    }
+    if (*pos >= bytes.len() || bytes[*pos] != b'-') {
+        return err(.invalid_format);
+    }
+    *pos += 1;
+
+    let month = try parse_u8_field(bytes, pos, b'-');
+    let day = try parse_u8_field(bytes, pos, 0);
+    return ok(ParsedYmd { year: year, month: month, day: day });
+}
+
+/// Parses a strict ISO-8601 calendar date (`YYYY-MM-DD`) into a UTC midnight `DateTime`.
+/// @fails TimeParseError `invalid_format` on syntax errors or trailing bytes, `out_of_range` on
+/// invalid calendar month or day values.
+pub fn DateTime.parse_iso_date(text: StringView): DateTime fails TimeParseError {
+    let bytes = text.bytes();
+    if (bytes.len() != 10) {
+        return err(.invalid_format);
+    }
+    var pos: usize = 0;
+    let ymd = try parse_ymd_fields(bytes, &mut pos);
+    if (pos != bytes.len()) {
+        return err(.invalid_format);
+    }
+    if let dt = DateTime.from_ymd_hms(ymd.year, ymd.month, ymd.day, 0, 0, 0, 0) {
+        return ok(dt);
+    }
+    return err(.out_of_range);
+}
+
 /// Parses a strict RFC 3339 date-time string into a `DateTime`.
 /// @fails TimeParseError `invalid_format` on syntax errors or trailing bytes, `out_of_range` on
 /// invalid calendar, time-of-day, or UTC offset values.
@@ -738,19 +798,10 @@ pub fn DateTime.parse_rfc3339(text: StringView): DateTime fails TimeParseError {
     let len = bytes.len();
     var pos: usize = 0;
 
-    var year: i32 = 0;
-    if let y = parse_fixed_digits(bytes, &mut pos, 4) {
-        year = y as i32; // bounded: 4 decimal digits 0..=9999
-    } else {
-        return err(.invalid_format);
-    }
-    if (pos >= len || bytes[pos] != b'-') {
-        return err(.invalid_format);
-    }
-    pos += 1;
-
-    let month = try parse_u8_field(bytes, &mut pos, b'-');
-    let day = try parse_u8_field(bytes, &mut pos, 0);
+    let ymd = try parse_ymd_fields(bytes, &mut pos);
+    let year = ymd.year;
+    let month = ymd.month;
+    let day = ymd.day;
 
     if (pos >= len) {
         return err(.invalid_format);

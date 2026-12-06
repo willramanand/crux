@@ -256,6 +256,32 @@ pub interface Order {
     fn compare(self: &Self, other: &Self): Ordering;
 }
 
+sv::StringView impl Order;
+
+/// Lexicographical comparison on borrowed text views by unsigned UTF-8 bytes (Rust `str::cmp`).
+pub fn sv::StringView.compare(self: &sv::StringView, other: &sv::StringView): Ordering {
+    let a = (*self).bytes();
+    let b = (*other).bytes();
+    let n = if (a.len() < b.len()) { a.len() } else { b.len() };
+    var i: usize = 0;
+    while (i < n) {
+        if (a[i] < b[i]) {
+            return Ordering.less;
+        }
+        if (a[i] > b[i]) {
+            return Ordering.greater;
+        }
+        i += 1;
+    }
+    if (a.len() < b.len()) {
+        return Ordering.less;
+    }
+    if (a.len() > b.len()) {
+        return Ordering.greater;
+    }
+    return Ordering.equal;
+}
+
 /// Wraps a value so its `Order` compares in reverse (turns max-heaps or ascending sorts into
 /// min-heaps or descending order, Rust `std::cmp::Reverse`).
 pub struct Reverse<T> {

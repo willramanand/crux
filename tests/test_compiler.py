@@ -33943,6 +33943,251 @@ fn main(): i32 {
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn(needle, run.stderr)
 
+    def test_std_ergonomics_batch2(self):
+        program = textwrap.dedent("""\
+        module main;
+        import std::collection::ArrayList;
+        import std::collection::OrderedMap;
+        import std::encoding::hex;
+        import std::memory::AllocRef;
+        import std::memory::Heap;
+        import std::memory::testing::Counting;
+        import std::ops;
+        import std::ops::Ordering;
+        import std::slice;
+        import std::string;
+        import std::string::String;
+        import std::string::StringView;
+        import std::sync::AtomicShared;
+        import std::time::DateTime;
+        import std::time::TimeParseError;
+
+        struct Empty {}
+
+        fn generic_lt<ref T: ops::Eq + ops::Order>(a: &T, b: &T): bool {
+            return a < b;
+        }
+
+        fn expect_iso_err(text: StringView, expected: TimeParseError): bool {
+            return match DateTime.parse_iso_date(text) {
+                ok(_) => false,
+                err(e) => e == expected,
+            };
+        }
+
+        fn main(): i32 {
+            // 1. StringView ops::Order (unsigned UTF-8 byte lexicographical order)
+            let va: StringView = "alpha";
+            let vb: StringView = "alphabet";
+            let vc: StringView = "beta";
+            let ve: StringView = "";
+            if (ve.compare(&va) != Ordering.less || va.compare(&vb) != Ordering.less ||
+                vb.compare(&vc) != Ordering.less || vc.compare(&vb) != Ordering.greater ||
+                va.compare(&va) != Ordering.equal) {
+                return 1;
+            }
+            if (!generic_lt(&ve, &va) || !generic_lt(&va, &vb) || !generic_lt(&vb, &vc) || generic_lt(&vc, &vb)) {
+                return 2;
+            }
+            // Non-ASCII byte (0xC3) > 'z' (0x7A)
+            let v_utf8: StringView = "\\u{E9}";
+            let v_z: StringView = "z";
+            if (!generic_lt(&v_z, &v_utf8) || v_utf8.compare(&v_z) != Ordering.greater) {
+                return 3;
+            }
+
+            // Note: SliceMut<StringView>.sort() / .sort_by() are rejected with E0204 because
+            // std::slice's SliceMut<T>.sort/sort_by do not declare `<ref T>` yet, and direct
+            // `<`/`>` on non-generic StringView awaits `sv_order` in checker.cpp.
+
+            // 2. String ops::Order + SliceMut<String>.sort() + OrderedMap<String, i32>
+            let sa = String.from("alpha");
+            let sb = String.from("beta");
+            if (!(sa < sb) || !(sb > sa) || sa.compare(&sb) != Ordering.less || sb.compare(&sa) != Ordering.greater) {
+                return 6;
+            }
+            var strs = ArrayList<String>.new();
+            strs.push(String.from("pear"));
+            strs.push(String.from("apple"));
+            strs.push(String.from("orange"));
+            strs.push(String.from("banana"));
+            strs.as_mut_slice().sort();
+            if (strs[0] != "apple" || strs[1] != "banana" || strs[2] != "orange" || strs[3] != "pear") {
+                return 7;
+            }
+
+            var omap = OrderedMap<String, i32>.new();
+            discard omap.insert(String.from("charlie"), 3);
+            discard omap.insert(String.from("alpha"), 1);
+            discard omap.insert(String.from("bravo"), 2);
+            let k_bravo = String.from("bravo");
+            if (omap.get(&k_bravo) == null) {
+                return 8;
+            }
+            if let v = omap.get(&k_bravo) {
+                if (*v != 2) { return 9; }
+            }
+            var expected_key: i32 = 1;
+            for (entry in omap.iter()) {
+                if (*entry.1 != expected_key) { return 10; }
+                expected_key += 1;
+            }
+            if (expected_key != 4) { return 11; }
+
+            // 3. starts_with_ignore_ascii_case & ends_with_ignore_ascii_case
+            let hdr: StringView = "Content-Type";
+            if (!hdr.starts_with_ignore_ascii_case("") || !hdr.ends_with_ignore_ascii_case("")) {
+                return 12;
+            }
+            if (!"".starts_with_ignore_ascii_case("") || !"".ends_with_ignore_ascii_case("")) {
+                return 13;
+            }
+            if ("".starts_with_ignore_ascii_case("a") || "".ends_with_ignore_ascii_case("a")) {
+                return 14;
+            }
+            if (hdr.starts_with_ignore_ascii_case("Content-Type: extra") || hdr.ends_with_ignore_ascii_case("extra Content-Type")) {
+                return 15;
+            }
+            if (!hdr.starts_with_ignore_ascii_case("content-") || !hdr.starts_with_ignore_ascii_case("CONTENT-type")) {
+                return 16;
+            }
+            if (!"README.MD".ends_with_ignore_ascii_case(".md") || !"readme.md".ends_with_ignore_ascii_case(".MD")) {
+                return 17;
+            }
+            if (hdr.starts_with_ignore_ascii_case("xontent") || hdr.ends_with_ignore_ascii_case("typx")) {
+                return 18;
+            }
+            // Non-ASCII UTF-8 bytes remain untouched (U+00C9 vs U+00E9 do NOT match)
+            if ("\\u{C9}clair".starts_with_ignore_ascii_case("\\u{E9}clair")) {
+                return 19;
+            }
+            if (!"a\\u{E9}B".ends_with_ignore_ascii_case("\\u{E9}b")) {
+                return 20;
+            }
+
+            // 4. DateTime.format_iso_date & DateTime.parse_iso_date
+            let leap = match DateTime.parse_iso_date("2024-02-29") {
+                ok(dt) => dt,
+                err(_) => { return 21; },
+            };
+            if (leap.year != 2024 || leap.month != 2 || leap.day != 29 ||
+                leap.hour != 0 || leap.minute != 0 || leap.second != 0 ||
+                leap.nanosecond != 0 || leap.utc_offset_secs != 0) {
+                return 22;
+            }
+            if (leap.format_iso_date() != "2024-02-29") {
+                return 23;
+            }
+            if let small_dt = DateTime.from_ymd_hms(42, 1, 5, 12, 30, 0, 0) {
+                if (small_dt.format_iso_date() != "0042-01-05") { return 24; }
+            } else { return 25; }
+            if let neg_dt = DateTime.from_ymd_hms(-5, 3, 9, 0, 0, 0, 0) {
+                if (neg_dt.format_iso_date() != "-0005-03-09") { return 26; }
+            } else { return 27; }
+            if let big_dt = DateTime.from_ymd_hms(12345, 11, 22, 0, 0, 0, 0) {
+                if (big_dt.format_iso_date() != "12345-11-22") { return 28; }
+            } else { return 29; }
+            if let neg_big = DateTime.from_ymd_hms(-12345, 11, 22, 0, 0, 0, 0) {
+                if (neg_big.format_iso_date() != "-12345-11-22") { return 30; }
+            } else { return 31; }
+
+            if (!expect_iso_err("2025-02-29", TimeParseError.out_of_range)) { return 32; }
+            if (!expect_iso_err("2026-13-01", TimeParseError.out_of_range)) { return 33; }
+            if (!expect_iso_err("2026-00-01", TimeParseError.out_of_range)) { return 34; }
+            if (!expect_iso_err("2026-04-31", TimeParseError.out_of_range)) { return 35; }
+            if (!expect_iso_err("2026-12-06 ", TimeParseError.invalid_format)) { return 36; }
+            if (!expect_iso_err("2026-12-06T00:00:00Z", TimeParseError.invalid_format)) { return 37; }
+            if (!expect_iso_err("2026/12/06", TimeParseError.invalid_format)) { return 38; }
+            if (!expect_iso_err("2026-12/06", TimeParseError.invalid_format)) { return 39; }
+            if (!expect_iso_err("2026-12-6", TimeParseError.invalid_format)) { return 40; }
+            if (!expect_iso_err("202a-12-06", TimeParseError.invalid_format)) { return 41; }
+
+            // 5. hex::encode_lower
+            var empty_bytes: u8[0] = [];
+            if (hex::encode_lower(&empty_bytes[..]) != "") { return 42; }
+            let sample: u8[4] = [0x00, 0x0F, 0xA5, 0xFF];
+            if (hex::encode_lower(&sample[..]) != "000fa5ff") { return 43; }
+
+            // 6. ArrayList<T>.into_iter() with Counting allocator
+            let ctr = AtomicShared.new(Counting.new(Heap {}));
+            let cref = AllocRef.shared(ctr.clone());
+            {
+                // Full iteration of ArrayList<i32>
+                var nums = ArrayList<i32>.using(cref.clone());
+                nums.push(10);
+                nums.push(20);
+                nums.push(30);
+                var sum: i32 = 0;
+                for (x in (move nums).into_iter()) {
+                    sum += x;
+                }
+                if (sum != 60) { return 44; }
+
+                // Full iteration of ArrayList<String> (elements backed by cref too)
+                var words = ArrayList<String>.using(cref.clone());
+                var w1 = String.using(cref.clone());
+                w1.push_str("hello");
+                var w2 = String.using(cref.clone());
+                w2.push_str("world");
+                words.push(move w1);
+                words.push(move w2);
+                var joined = String.new();
+                for (w in (move words).into_iter()) {
+                    joined.push_str(&w);
+                }
+                if (joined != "helloworld") { return 45; }
+
+                // Partial consumption with early break: drops unconsumed Strings + frees list buffer
+                var partial = ArrayList<String>.using(cref.clone());
+                for (var i: i32 = 0; i < 5; i += 1) {
+                    var item = String.using(cref.clone());
+                    item.push_str("item-payload-for-heap-alloc");
+                    partial.push(move item);
+                }
+                var seen: i32 = 0;
+                for (item in (move partial).into_iter()) {
+                    if (item.len() == 0) { return 46; }
+                    seen += 1;
+                    if (seen == 2) {
+                        break;
+                    }
+                }
+                if (seen != 2) { return 46; }
+
+                // Empty ArrayList.into_iter() (unallocated & pre-allocated)
+                var empty_unalloc = ArrayList<String>.using(cref.clone());
+                for (x in (move empty_unalloc).into_iter()) {
+                    if (x.len() == 0) { return 47; }
+                    return 47;
+                }
+                var empty_alloc = ArrayList<String>.with_capacity_in(8, cref.clone());
+                for (x in (move empty_alloc).into_iter()) {
+                    if (x.len() == 0) { return 48; }
+                    return 48;
+                }
+
+                // ZST ArrayList.into_iter()
+                var zsts = ArrayList<Empty>.using(cref.clone());
+                zsts.push(Empty {});
+                zsts.push(Empty {});
+                var zcount: i32 = 0;
+                for (z in (move zsts).into_iter()) {
+                    discard move z;
+                    zcount += 1;
+                }
+                if (zcount != 2) { return 49; }
+            }
+            if (ctr.get().live_blocks() != 0) {
+                return 50;
+            }
+
+            return 0;
+        }
+        """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 0, mode=mode, build_timeout=60)
+
     def test_std_arraylist(self):
         # R5.4a (D830, D831): ArrayList<T> over AllocRef. Heap list grows from 0 (no alloc until
         # the first push); index / index_mut (generic owner Index); pop; views; ZST never
