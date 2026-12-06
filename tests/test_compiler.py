@@ -43610,6 +43610,525 @@ fn main(): i32 {
         run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 0, f"rc={run.returncode} {run.stdout} {run.stderr}")
 
+    def test_quic_timer_heap_expiry(self):
+        # http-perf §4.12 / Handoff 3 item 4: O(log N) indexed binary min-heap for QUIC timers.
+        # Verifies: (1) 24 connections with staggered deadlines in scrambled slot order expire in
+        # exact chronological order via `next_timeout` / `poll_transmit`; (2) re-arming the
+        # earliest connection immediately promotes the next-earliest in `next_timeout`; (3) closing
+        # / dropping the earliest connection promotes the next-earliest and drops to `null` when
+        # empty; (4) stateless-reset teardown via `handle_datagram` removes the slot from the heap.
+        src_text = """module quic_timer_heap;
+import std::collection::ArrayList;
+import std::net::addr as net;
+import std::net::quic;
+import std::string::StringView;
+import std::time::Duration;
+import std::time::Instant;
+
+fn pump_pair_addrs(
+    cli: &mut quic::Engine,
+    srv: &mut quic::Engine,
+    cli_ports: &ArrayList<u16>,
+    srv_addr: net::SocketAddr,
+    now: Instant
+) {
+    var tx = quic::Transmit.new();
+    var rounds: usize = 0;
+    while (rounds < 512) {
+        var moved = false;
+        while (cli.poll_transmit(now, &mut tx)) {
+            moved = true;
+            // All client connections share port 50000 in this in-memory test unless overridden.
+            let from = net::SocketAddr.v4(127, 0, 0, 1, (*cli_ports)[0]);
+            srv.handle_datagram(now, from, tx.payload.as_slice(), tx.ecn.as_u8());
+        }
+        while (srv.poll_transmit(now, &mut tx)) {
+            moved = true;
+            cli.handle_datagram(now, srv_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+        }
+        if (!moved) { break; }
+        rounds += 1;
+    }
+}
+
+fn pump_srv_first(
+    cli: &mut quic::Engine,
+    srv: &mut quic::Engine,
+    cli_ports: &ArrayList<u16>,
+    srv_addr: net::SocketAddr,
+    now: Instant
+) {
+    var tx = quic::Transmit.new();
+    var rounds: usize = 0;
+    while (rounds < 512) {
+        var moved = false;
+        while (srv.poll_transmit(now, &mut tx)) {
+            moved = true;
+            cli.handle_datagram(now, srv_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+        }
+        while (cli.poll_transmit(now, &mut tx)) {
+            moved = true;
+            let from = net::SocketAddr.v4(127, 0, 0, 1, (*cli_ports)[0]);
+            srv.handle_datagram(now, from, tx.payload.as_slice(), tx.ecn.as_u8());
+        }
+        if (!moved) { break; }
+        rounds += 1;
+    }
+}
+
+fn same_conn(a: quic::ConnId, b: quic::ConnId): bool {
+    return a.slot_index() == b.slot_index() && a.gen() == b.gen();
+}
+
+// Pumps `cli` and `srv` until neither has a timer earlier than `t0 + idle_floor_ms` (draining
+// delayed ACKs and any handshake/probe PTO timers). Returns the settled timestamp.
+fn settle_pair(
+    cli: &mut quic::Engine,
+    srv: &mut quic::Engine,
+    cli_ports: &ArrayList<u16>,
+    srv_addr: net::SocketAddr,
+    t0: Instant,
+    start: Instant,
+    idle_floor_ms: u64
+): Instant {
+    var now = start;
+    pump_pair_addrs(cli, srv, cli_ports, srv_addr, now);
+    var iter: usize = 0;
+    while (iter < 16) {
+        var next_dl: Instant? = null;
+        if let ds = srv.next_timeout() {
+            if (ds.duration_since(t0).as_millis() < idle_floor_ms) {
+                next_dl = ds;
+            }
+        }
+        if let dc = cli.next_timeout() {
+            if (dc.duration_since(t0).as_millis() < idle_floor_ms) {
+                if let cur = next_dl {
+                    if (dc.compare(&cur) == .less) {
+                        next_dl = dc;
+                    }
+                } else {
+                    next_dl = dc;
+                }
+            }
+        }
+        if let dl = next_dl {
+            var target = dl.checked_add(Duration.from_millis(1)) ?? dl;
+            if (target.compare(&now) != .greater) {
+                target = now.checked_add(Duration.from_millis(1)) ?? now;
+            }
+            now = target;
+            pump_srv_first(cli, srv, cli_ports, srv_addr, now);
+        } else {
+            break;
+        }
+        iter += 1;
+    }
+    return now;
+}
+
+fn check_staggered_24(): i32 fails quic::Error {
+    let names: StringView[1] = ["localhost"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpn: StringView[1] = ["heap"];
+
+    var slim = quic::TransportLimits.default();
+    slim.max_connections = 64;
+    slim.retry_threshold = 0;
+    slim.max_idle_timeout = Duration.from_millis(20000);
+    var scfg = try quic::ServerConfig.new(move id, &alpn[..]);
+    scfg.limits = slim;
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    scfg.local_addr = srv_addr;
+    var srv = try quic::Engine.server(move scfg);
+
+    var clim = quic::TransportLimits.default();
+    clim.max_connections = 64;
+    clim.max_idle_timeout = Duration.from_secs(60);
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+    ccfg.limits = clim;
+    ccfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    var cli = try quic::Engine.client(move ccfg);
+
+    if (srv.next_timeout() != null) { return ok(1); }
+    if (cli.next_timeout() != null) { return ok(2); }
+
+    var ports = ArrayList<u16>.new();
+    ports.push(50000);
+
+    let t0 = Instant.now();
+    let n_conns: usize = 24;
+    var cli_cids = ArrayList<quic::ConnId>.new();
+    var srv_cids = ArrayList<quic::ConnId>.new();
+
+    var i: usize = 0;
+    while (i < n_conns) {
+        let c = try cli.connect(t0, srv_addr, "localhost");
+        cli_cids.push(c);
+        pump_pair_addrs(&mut cli, &mut srv, &ports, srv_addr, t0);
+        var got_srv = false;
+        while (true) {
+            if let ev = srv.poll_event() {
+                if let .incoming { conn, remote: _ } = ev {
+                    srv_cids.push(conn);
+                    got_srv = true;
+                }
+            } else { break; }
+        }
+        if (!got_srv) { return ok(3); }
+        while (true) { if (cli.poll_event() == null) { break; } }
+        i += 1;
+    }
+    if (srv_cids.len() != n_conns) { return ok(4); }
+
+    // Drain delayed post-handshake ACKs/PTOs so only the 20s idle timeout remains armed.
+    discard settle_pair(&mut cli, &mut srv, &ports, srv_addr, t0, t0, 15000);
+    while (true) { if (srv.poll_event() == null) { break; } }
+    while (true) { if (cli.poll_event() == null) { break; } }
+
+    if let dl_init = srv.next_timeout() {
+        let ms_init = dl_init.duration_since(t0).as_millis();
+        if (ms_init < 19995 || ms_init > 20200) { return ok(5); }
+    } else {
+        return ok(6);
+    }
+
+    // Touch connections in scrambled order (7*s mod 24) at 300ms intervals and settle each one
+    // so only its idle timeout (~t_act + 20000ms) remains armed.
+    var perm = ArrayList<usize>.new();
+    var act_ms = ArrayList<u64>.new();
+    var settled_ms = ArrayList<u64>.new();
+    var s: usize = 0;
+    while (s < n_conns) {
+        perm.push((s * 7) % n_conns);
+        s += 1;
+    }
+
+    let one_byte: u8[1] = [0x41];
+    s = 0;
+    while (s < n_conns) {
+        let idx = perm[s];
+        let base_ms = ((s + 1) as u64) * 300;
+        let t_act = t0.checked_add(Duration.from_millis(base_ms)) ?? t0;
+        let sid = try cli.open_uni_stream(cli_cids[idx]);
+        discard try cli.write(cli_cids[idx], sid, &one_byte[..], true);
+        let t_done = settle_pair(&mut cli, &mut srv, &ports, srv_addr, t0, t_act, 15000);
+        let done_ms = t_done.duration_since(t0).as_millis();
+        if (done_ms >= base_ms + 200) { return ok(7); }
+        act_ms.push(base_ms);
+        settled_ms.push(done_ms);
+        while (true) { if (srv.poll_event() == null) { break; } }
+        while (true) { if (cli.poll_event() == null) { break; } }
+        s += 1;
+    }
+
+    // Earliest deadline on `srv` must be `perm[0]`.
+    if let dl0 = srv.next_timeout() {
+        let ms0 = dl0.duration_since(t0).as_millis();
+        if (ms0 < act_ms[0] + 19995 || ms0 > settled_ms[0] + 20005) { return ok(10); }
+    } else {
+        return ok(11);
+    }
+
+    // Re-arm `perm[0]` at t_rearm = t0 + 8000ms -> its deadline jumps to ~28000ms, so `next_timeout`
+    // must immediately advance to `perm[1]`.
+    let t_rearm = t0.checked_add(Duration.from_millis(8000)) ?? t0;
+    let rearm_sid = try cli.open_uni_stream(cli_cids[perm[0]]);
+    discard try cli.write(cli_cids[perm[0]], rearm_sid, &one_byte[..], true);
+    let t_rearm_done = settle_pair(&mut cli, &mut srv, &ports, srv_addr, t0, t_rearm, 15000);
+    let rearm_done_ms = t_rearm_done.duration_since(t0).as_millis();
+    while (true) { if (srv.poll_event() == null) { break; } }
+    while (true) { if (cli.poll_event() == null) { break; } }
+
+    if let dl1 = srv.next_timeout() {
+        let ms1 = dl1.duration_since(t0).as_millis();
+        if (ms1 < act_ms[1] + 19995 || ms1 > settled_ms[1] + 20005) { return ok(12); }
+    } else {
+        return ok(13);
+    }
+
+    // Connections `perm[1..23]` must now expire one-by-one in exact chronological order.
+    var tx = quic::Transmit.new();
+    s = 1;
+    while (s < n_conns) {
+        let exp_lo = act_ms[s] + 19995;
+        let exp_hi = settled_ms[s] + 20005;
+        var dl = t0;
+        if let d = srv.next_timeout() {
+            dl = d;
+        } else {
+            return ok(20);
+        }
+        let ms = dl.duration_since(t0).as_millis();
+        if (ms < exp_lo || ms > exp_hi) { return ok(21); }
+
+        // Just before deadline: nothing expires.
+        let t_before = t0.checked_add(Duration.from_millis(ms - 5)) ?? dl;
+        discard srv.poll_transmit(t_before, &mut tx);
+        if (srv.poll_event() != null) { return ok(22); }
+
+        // Just past deadline: ONLY `perm[s]` expires.
+        let t_after = dl.checked_add(Duration.from_millis(5)) ?? dl;
+        discard srv.poll_transmit(t_after, &mut tx);
+        var closed_cnt: usize = 0;
+        var matched = false;
+        while (true) {
+            if let ev = srv.poll_event() {
+                if let .closed { conn, reason } = ev {
+                    closed_cnt += 1;
+                    if (same_conn(conn, srv_cids[perm[s]]) && reason == quic::CloseReason.idle_timeout) {
+                        matched = true;
+                    }
+                }
+            } else { break; }
+        }
+        if (closed_cnt != 1 || !matched) { return ok(23); }
+
+        // Expired slot must now be stale.
+        match srv.open_bidi_stream(srv_cids[perm[s]]) {
+            ok(_) => { return ok(24); },
+            err(e) => { if (e.kind != .stale) { return ok(25); } },
+        }
+        s += 1;
+    }
+
+    // Only re-armed `perm[0]` remains (~28000..28200ms).
+    var last_dl = t0;
+    if let d = srv.next_timeout() {
+        last_dl = d;
+    } else {
+        return ok(26);
+    }
+    let last_ms = last_dl.duration_since(t0).as_millis();
+    if (last_ms < 27995 || last_ms > rearm_done_ms + 20005) { return ok(27); }
+
+    let t_end = last_dl.checked_add(Duration.from_millis(5)) ?? last_dl;
+    discard srv.poll_transmit(t_end, &mut tx);
+    var final_closed: usize = 0;
+    var final_matched = false;
+    while (true) {
+        if let ev = srv.poll_event() {
+            if let .closed { conn, reason: _ } = ev {
+                final_closed += 1;
+                if (same_conn(conn, srv_cids[perm[0]])) { final_matched = true; }
+            }
+        } else { break; }
+    }
+    if (final_closed != 1 || !final_matched) { return ok(28); }
+    if (srv.next_timeout() != null) { return ok(29); }
+    return ok(0);
+}
+
+fn check_close_and_stateless_reset_heap(): i32 fails quic::Error {
+    let names: StringView[1] = ["localhost"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpn: StringView[1] = ["heap-close"];
+
+    var slim = quic::TransportLimits.default();
+    slim.max_connections = 16;
+    slim.retry_threshold = 0;
+    slim.max_idle_timeout = Duration.from_secs(10);
+    var scfg = try quic::ServerConfig.new(move id, &alpn[..]);
+    scfg.limits = slim;
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    scfg.local_addr = srv_addr;
+    var srv = try quic::Engine.server(move scfg);
+
+    var clim = quic::TransportLimits.default();
+    clim.max_connections = 16;
+    clim.max_idle_timeout = Duration.from_secs(30);
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+    ccfg.limits = clim;
+    let cli_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    ccfg.local_addr = cli_addr;
+    var cli = try quic::Engine.client(move ccfg);
+
+    var ports = ArrayList<u16>.new();
+    ports.push(50000);
+
+    let t0 = Instant.now();
+    var cli_cids = ArrayList<quic::ConnId>.new();
+    var srv_cids = ArrayList<quic::ConnId>.new();
+    var i: usize = 0;
+    while (i < 4) {
+        let c = try cli.connect(t0, srv_addr, "localhost");
+        cli_cids.push(c);
+        pump_pair_addrs(&mut cli, &mut srv, &ports, srv_addr, t0);
+        while (true) {
+            if let ev = srv.poll_event() {
+                if let .incoming { conn, remote: _ } = ev { srv_cids.push(conn); }
+            } else { break; }
+        }
+        while (true) { if (cli.poll_event() == null) { break; } }
+        i += 1;
+    }
+
+    discard settle_pair(&mut cli, &mut srv, &ports, srv_addr, t0, t0, 8000);
+    while (true) { if (srv.poll_event() == null) { break; } }
+    while (true) { if (cli.poll_event() == null) { break; } }
+
+    // Stagger c0..c3 at 300ms..1200ms -> srv idle ~10300, 10600, 10900, 11200; cli ~30300..31200.
+    let one_byte: u8[1] = [0x5A];
+    var settled_c = ArrayList<u64>.new();
+    i = 0;
+    while (i < 4) {
+        let base_ms = ((i + 1) as u64) * 300;
+        let t_act = t0.checked_add(Duration.from_millis(base_ms)) ?? t0;
+        let sid = try cli.open_uni_stream(cli_cids[i]);
+        discard try cli.write(cli_cids[i], sid, &one_byte[..], true);
+        let t_done = settle_pair(&mut cli, &mut srv, &ports, srv_addr, t0, t_act, 8000);
+        settled_c.push(t_done.duration_since(t0).as_millis());
+        while (true) { if (srv.poll_event() == null) { break; } }
+        while (true) { if (cli.poll_event() == null) { break; } }
+        i += 1;
+    }
+
+    // Verify earliest on `srv` is c0 (~10300ms).
+    var dl0 = t0;
+    if let d0 = srv.next_timeout() {
+        dl0 = d0;
+        let ms0 = d0.duration_since(t0).as_millis();
+        if (ms0 < 10295 || ms0 > settled_c[0] + 10005) { return ok(40); }
+    } else { return ok(41); }
+
+    // `Engine.close` on `srv_cids[0]` sends CONNECTION_CLOSE and keeps the ngtcp2 idle/closing
+    // deadline (~10300ms); expiring past that deadline frees `srv_cids[0]` and immediately
+    // promotes `srv_cids[1]` (~10600ms) in `srv.next_timeout()`.
+    let t_close = t0.checked_add(Duration.from_millis(2000)) ?? t0;
+    try srv.close(t_close, srv_cids[0], 7);
+    var tx = quic::Transmit.new();
+    while (srv.poll_transmit(t_close, &mut tx)) {}
+    while (true) { if (srv.poll_event() == null) { break; } }
+
+    if let d0_after_close = srv.next_timeout() {
+        let ms0c = d0_after_close.duration_since(t0).as_millis();
+        if (ms0c < 10295 || ms0c > settled_c[0] + 10005) { return ok(42); }
+    } else { return ok(43); }
+
+    let t_drop0 = dl0.checked_add(Duration.from_millis(5)) ?? dl0;
+    discard srv.poll_transmit(t_drop0, &mut tx);
+    while (true) { if (srv.poll_event() == null) { break; } }
+
+    var dl1 = t0;
+    if let d1 = srv.next_timeout() {
+        dl1 = d1;
+        let ms1 = d1.duration_since(t0).as_millis();
+        if (ms1 < 10595 || ms1 > settled_c[1] + 10005) { return ok(44); }
+    } else { return ok(45); }
+
+    // Let `srv_cids[1]` expire via idle timeout -> freed from `srv`, promoting `srv_cids[2]` (~10900ms).
+    let t_drop1 = dl1.checked_add(Duration.from_millis(5)) ?? dl1;
+    discard srv.poll_transmit(t_drop1, &mut tx);
+    while (true) { if (srv.poll_event() == null) { break; } }
+    var dl2 = t0;
+    if let d2 = srv.next_timeout() {
+        dl2 = d2;
+        let ms2 = d2.duration_since(t0).as_millis();
+        if (ms2 < 10895 || ms2 > settled_c[2] + 10005) { return ok(46); }
+    } else { return ok(47); }
+
+    // Verify `cli.next_timeout()` is `cli_cids[0]` (negotiated idle timeout = min(10s, 30s) = 10s, so ~10300ms).
+    if let cd0 = cli.next_timeout() {
+        let cms0 = cd0.duration_since(t0).as_millis();
+        if (cms0 < 10295 || cms0 > settled_c[0] + 10005) { return ok(48); }
+    } else { return ok(49); }
+
+    // Now `srv_cids[0]` is gone; client (still at clock t_cli_sr0 = t0 + 2000ms) sending a 64B
+    // 1-RTT packet on `cli_cids[0]` triggers a stateless reset from `srv`, causing
+    // `cli.handle_datagram` to free `cli_cids[0]` from `cli`'s heap and immediately promote
+    // `cli_cids[1]`'s deadline (~10600ms).
+    let pad_sid0 = try cli.open_bidi_stream(cli_cids[0]);
+    var pad: u8[64] = [0x42; 64];
+    discard try cli.write(cli_cids[0], pad_sid0, &pad[..], false);
+    let t_sr0 = t_drop1.checked_add(Duration.from_millis(10)) ?? t_drop1;
+    let t_cli_sr0 = t0.checked_add(Duration.from_millis(2000)) ?? t0;
+    while (cli.poll_transmit(t_cli_sr0, &mut tx)) {
+        srv.handle_datagram(t_sr0, cli_addr, tx.payload.as_slice(), 0);
+        while (srv.poll_transmit(t_sr0, &mut tx)) {
+            cli.handle_datagram(t_cli_sr0, srv_addr, tx.payload.as_slice(), 0);
+        }
+    }
+    var saw_sr0 = false;
+    while (true) {
+        if let ev = cli.poll_event() {
+            if let .closed { conn, reason } = ev {
+                if (same_conn(conn, cli_cids[0]) && reason == quic::CloseReason.stateless_reset) {
+                    saw_sr0 = true;
+                }
+            }
+        } else { break; }
+    }
+    if (!saw_sr0) { return ok(50); }
+    if let cd1 = cli.next_timeout() {
+        let cms1 = cd1.duration_since(t0).as_millis();
+        if (cms1 < 10595 || cms1 > settled_c[1] + 10005) { return ok(51); }
+    } else { return ok(52); }
+
+    // Same for `cli_cids[1]` -> stateless reset promotes `cli_cids[2]` (~10900ms).
+    let pad_sid1 = try cli.open_bidi_stream(cli_cids[1]);
+    discard try cli.write(cli_cids[1], pad_sid1, &pad[..], false);
+    let t_sr1 = t_sr0.checked_add(Duration.from_millis(10)) ?? t_sr0;
+    let t_cli_sr1 = t0.checked_add(Duration.from_millis(2010)) ?? t0;
+    while (cli.poll_transmit(t_cli_sr1, &mut tx)) {
+        srv.handle_datagram(t_sr1, cli_addr, tx.payload.as_slice(), 0);
+        while (srv.poll_transmit(t_sr1, &mut tx)) {
+            cli.handle_datagram(t_cli_sr1, srv_addr, tx.payload.as_slice(), 0);
+        }
+    }
+    var saw_sr1 = false;
+    while (true) {
+        if let ev = cli.poll_event() {
+            if let .closed { conn, reason } = ev {
+                if (same_conn(conn, cli_cids[1]) && reason == quic::CloseReason.stateless_reset) {
+                    saw_sr1 = true;
+                }
+            }
+        } else { break; }
+    }
+    if (!saw_sr1) { return ok(53); }
+    if let cd2 = cli.next_timeout() {
+        let cms2 = cd2.duration_since(t0).as_millis();
+        if (cms2 < 10895 || cms2 > settled_c[2] + 10005) { return ok(54); }
+    } else { return ok(55); }
+
+    // Expire remaining server connections `srv_cids[2]` then `srv_cids[3]` and verify `srv.next_timeout()` becomes `null`.
+    let t_drop2 = dl2.checked_add(Duration.from_millis(5)) ?? dl2;
+    discard srv.poll_transmit(t_drop2, &mut tx);
+    while (true) { if (srv.poll_event() == null) { break; } }
+    var dl3 = t0;
+    if let d3 = srv.next_timeout() {
+        dl3 = d3;
+        let ms3 = d3.duration_since(t0).as_millis();
+        if (ms3 < 11195 || ms3 > settled_c[3] + 10005) { return ok(56); }
+    } else { return ok(57); }
+
+    let t_drop3 = dl3.checked_add(Duration.from_millis(5)) ?? dl3;
+    discard srv.poll_transmit(t_drop3, &mut tx);
+    if (srv.next_timeout() != null) { return ok(58); }
+
+    return ok(0);
+}
+
+fn main(): i32 {
+    match check_staggered_24() {
+        ok(rc) => { if (rc != 0) { return rc; } },
+        err(_) => { return 98; },
+    }
+    match check_close_and_stateless_reset_heap() {
+        ok(rc) => { return rc; },
+        err(_) => { return 99; },
+    }
+}
+"""
+        src = self.fixture(src_text, name="quic_timer_heap.cx")
+        exe = src.with_name("quic_timer_heap" + (".exe" if os.name == "nt" else ""))
+        res = self.invoke("build", src, "-o", exe, "--format", "json", timeout=120)
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 0, f"rc={run.returncode} {run.stdout} {run.stderr}")
+
     def test_quic_stop_sending_returns_stream_credit(self):
         # NC1 liveness: a stream the app stops reading (STOP_SENDING) with unread bytes must
         # still be freed, or its peer stream credit leaks and the peer is blocked forever

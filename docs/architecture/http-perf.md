@@ -796,6 +796,12 @@ table (65536, 10 s). Remaining variance tracks host load: under contention a pre
 looks "busy" > 1 ms and the monitor steals it (12-58 steals per 6 s run seen with ~1 µs
 handlers). Shards = CPUs - 1 (demux gets one CPU).
 
+### Handoff 4 (`perf/http4` + `perf/http5`, 2026-12-06)
+
+- **Done (`perf/http4`):** GSO/USO TX batching (`Engine.set_max_tx_segments`, `Endpoint` `TX_SEGMENTS = 32` via `UdpSocket.send_batch` in `flush_tx`, test `test_quic_tx_segments_coalesce`), QPACK Huffman response header encoding (`qpack::encode_field_section_huffman` in `start_h3_response` + Huffman fuzz tests), and two-tick preemption guard on h3 shard handoff (`H3ShardShared.busy_seq` + `armed_seq` in `h3_monitor`, restoring the 1 ms threshold without single-tick preemption steals).
+- **Done (`perf/http5`):** Replaced the O(conns) `expire_connections` and `next_timeout` linear scans in `stdlib/std/net/quic/engine.cx` with an O(log N) indexed binary min-heap per `EngineState` (`timer_heap: ArrayList<TimerEntry>`, `SlotEntry.heap_idx` + cached `expiry_ts`, O(1) `next_timeout` peek, O(1) `expire_connections` fast-path when empty or head > `now`, and `sync_slot_timer` across connect/spawn/datagram/poll_transmit/stream ops/migrate/close/free). Test: `test_quic_timer_heap_expiry`.
+- **Remaining from Handoff 3 Next:** batched RX on the demux (`recvmmsg` Linux; Windows URO/RIO), Linux `SO_REUSEPORT` eBPF CID-tag routing, then S8 / S9 / S10 and h2 on shards (S12 rest); rerun `run.py --protos h3` on a quiet host.
+
 ### Handoff 3 (`perf/http3`, 2026-12-05)
 
 - **Done:** S13 core: `Engine.split` (CID-routed shards, shared TLS ctx + `max_connections`
