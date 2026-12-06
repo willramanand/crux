@@ -37,6 +37,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::crypto::aead` (18 items, `stdlib/std/crypto/aead.cx`)
 - `std::crypto::blake2` (7 items, `stdlib/std/crypto/blake2.cx`)
 - `std::crypto::blake3` (14 items, `stdlib/std/crypto/blake3.cx`)
+- `std::crypto::ecdsa` (11 items, `stdlib/std/crypto/ecdsa.cx`)
 - `std::crypto::ed25519` (15 items, `stdlib/std/crypto/ed25519.cx`)
 - `std::crypto::error` (2 items, `stdlib/std/crypto/error.cx`)
 - `std::crypto::hkdf` (3 items, `stdlib/std/crypto/hkdf.cx`)
@@ -1129,6 +1130,22 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `blake3` | fn | `pub fn blake3(bytes: Slice<u8>): u8[32]` | Computes the one-shot 32-byte BLAKE3 digest of `bytes`. |
 | `keyed_hash` | fn | `pub fn keyed_hash(key: &u8[32], bytes: Slice<u8>): u8[32]` | Computes the one-shot 32-byte keyed BLAKE3 digest of `bytes` under `key`. |
 | `derive_key_bytes` | fn | `pub fn derive_key_bytes(context: StringView, material: Slice<u8>, out: SliceMut<u8>)` | Derives `out.len()` key bytes from `context` and input key material `material`. |
+
+## `std::crypto::ecdsa`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MAX_PEM_BYTES:` | const | `pub const MAX_PEM_BYTES: usize = 16384` | Largest accepted PEM or X.509 DER input in bytes. |
+| `P256_COORD_LEN:` | const | `pub const P256_COORD_LEN: usize = 32` | Length in bytes of a single P-256 coordinate or ECDSA scalar (`r` or `s`). |
+| `ES256_SIGNATURE_LEN:` | const | `pub const ES256_SIGNATURE_LEN: usize = 64` | Length in bytes of a raw IEEE P1363 / JWS `ES256` signature (`r \|\| s`). |
+| `P256_SEC1_UNCOMPRESSED_LEN:` | const | `pub const P256_SEC1_UNCOMPRESSED_LEN: usize = 65` | Length in bytes of an uncompressed SEC 1 P-256 public point (`0x04 \|\| x \|\| y`). |
+| `P256PublicKey` | struct | `pub struct P256PublicKey impl unsafe Transfer, unsafe Share` | NIST P-256 ECDSA public key for `ES256` (SHA-256) signature verification. |
+| `P256PublicKey.from_coordinates` | fn | `pub fn P256PublicKey.from_coordinates(x_be: Slice<u8>, y_be: Slice<u8>): Self fails Error` | Constructs a P-256 public key from 32-byte big-endian affine coordinates `(x, y)` (for example from a JWK `x` and `y`). |
+| `P256PublicKey.from_sec1` | fn | `pub fn P256PublicKey.from_sec1(bytes: Slice<u8>): Self fails Error` | Constructs a P-256 public key from an uncompressed SEC 1 point (`0x04 \|\| x \|\| y`, 65 bytes). |
+| `P256PublicKey.from_pem` | fn | `pub fn P256PublicKey.from_pem(pem: Slice<u8>): Self fails Error` | Parses a P-256 public key from PEM `SubjectPublicKeyInfo` (`-----BEGIN PUBLIC KEY-----`) bytes. |
+| `P256PublicKey.from_x509_der` | fn | `pub fn P256PublicKey.from_x509_der(der: Slice<u8>): Self fails Error` | Parses a P-256 public key from a DER-encoded X.509 certificate (for example a JWK `x5c` entry). |
+| `P256PublicKey.verify_asn1_der` | fn | `pub fn P256PublicKey.verify_asn1_der(self: &Self, msg: Slice<u8>, sig_der: Slice<u8>): bool fails Error` | Verifies an ASN.1 DER-encoded ECDSA SHA-256 signature (`SEQUENCE { INTEGER r, INTEGER s }`) over `msg`. |
+| `P256PublicKey.verify_es256` | fn | `pub fn P256PublicKey.verify_es256(self: &Self, msg: Slice<u8>, sig_rs: Slice<u8>): bool fails Error` | Verifies a raw 64-byte IEEE P1363 / JWS `ES256` signature (`r \|\| s`, each 32-byte big-endian) over `msg`. |
 
 ## `std::crypto::ed25519`
 
