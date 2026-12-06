@@ -1,5 +1,6 @@
-/// Declarative attribute-based HTTP controller routing, parameter binding, JSON request
-/// validation, and response/problem conversion built on `std::http::router` and `std::validate`.
+/// Declarative attribute-based HTTP controller routing, hierarchical controller groups
+/// (`ControllerGroup`), parameter binding, JSON request validation, and response/problem
+/// conversion built on `std::http::router` and `std::validate`.
 ///
 /// Layer: os.
 module std::http::controller;
@@ -912,8 +913,11 @@ pub fn bind_input<Input: meta::Record + Bindable>(ctx: &RequestContext): Input f
     return ok(move input);
 }
 
-fn prepare_controller_route<C: meta::Record, Input: meta::Record>(sub_path: StringView): RouteTemplate fails ConfigError {
-    let prefix = if let c_ann = meta::of<C>().annotation<Controller>() {
+fn prepare_controller_route_at<C: meta::Record, Input: meta::Record>(
+    group_prefix: StringView,
+    sub_path: StringView
+): RouteTemplate fails ConfigError {
+    let ctrl_prefix = if let c_ann = meta::of<C>().annotation<Controller>() {
         c_ann.prefix
     } else {
         return err(
@@ -924,31 +928,32 @@ fn prepare_controller_route<C: meta::Record, Input: meta::Record>(sub_path: Stri
             )
         );
     };
-    let full = RouteTemplate.join(prefix, sub_path);
+    let combined_prefix = if (group_prefix.byte_len() == 0) {
+        String.from(ctrl_prefix)
+    } else {
+        RouteTemplate.join(group_prefix, ctrl_prefix)
+    };
+    let full = RouteTemplate.join(combined_prefix.view(), sub_path);
     let tmpl = try RouteTemplate.parse(full.view());
     try validate_input_bindings<Input>(&tmpl, tmpl.pattern());
     return ok(move tmpl);
 }
 
-/// Mounts a controller endpoint without a JSON body using the fixed 5-stage pipeline:
-/// `PreAuth -> Bind (Input) -> Handler -> AfterHook`.
-///
-/// @fails Returns `ConfigError` on missing `@Controller`, route-check failure, duplicate route, or
-/// `@Path` mismatch with the URL template.
-pub fn mount<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, R: IntoResponse, F: Fn(
+fn mount_at<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, R: IntoResponse, F: Fn(
     &C,
     &mut RequestContext,
     Input
 ): R + Share + Transfer>(
     app: &mut App,
     ctrl: &AtomicShared<C>,
+    group_prefix: StringView,
     spec: EndpointSpec,
     handler: F
 ) fails ConfigError {
     let method = spec.method;
     let sub_path = String.from(spec.path.view());
     let route_meta = move spec.meta;
-    let tmpl = try prepare_controller_route<C, Input>(sub_path.view());
+    let tmpl = try prepare_controller_route_at<C, Input>(group_prefix, sub_path.view());
     let shared_ctrl = ctrl.clone();
 
     let wrapped = fn [move shared_ctrl, move handler](ctx: &mut RequestContext): Response {
@@ -966,6 +971,24 @@ pub fn mount<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable,
     };
 
     return app.route_with_meta(method, tmpl.pattern(), move route_meta, move wrapped);
+}
+
+/// Mounts a controller endpoint without a JSON body using the fixed 5-stage pipeline:
+/// `PreAuth -> Bind (Input) -> Handler -> AfterHook`.
+///
+/// @fails Returns `ConfigError` on missing `@Controller`, route-check failure, duplicate route, or
+/// `@Path` mismatch with the URL template.
+pub fn mount<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, R: IntoResponse, F: Fn(
+    &C,
+    &mut RequestContext,
+    Input
+): R + Share + Transfer>(
+    app: &mut App,
+    ctrl: &AtomicShared<C>,
+    spec: EndpointSpec,
+    handler: F
+) fails ConfigError {
+    return mount_at<C, Input, R, F>(app, ctrl, "", move spec, move handler);
 }
 
 fn decode_and_validate_json<B: meta::Record + Decode + Validate>(ctx: &mut RequestContext): B fails Response {
@@ -1023,12 +1046,7 @@ fn decode_and_validate_json<B: meta::Record + Decode + Validate>(ctx: &mut Reque
     return err(Response.problem(400, "Bad Request", "Missing JSON body"));
 }
 
-/// Mounts a controller endpoint with a typed JSON body `B: Decode + Validate` using the fixed 5-stage pipeline:
-/// `PreAuth -> Bind (Input, 415 Content-Type check before body read, read_body, JSON Decode) -> Validate -> Handler -> AfterHook`.
-///
-/// @fails Returns `ConfigError` on missing `@Controller`, route-check failure, duplicate route, or
-/// `@Path` mismatch with the URL template.
-pub fn mount_json<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, B: meta::Record + Decode + Validate, R: IntoResponse, F: Fn(
+fn mount_json_at<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, B: meta::Record + Decode + Validate, R: IntoResponse, F: Fn(
     &C,
     &mut RequestContext,
     Input,
@@ -1036,13 +1054,14 @@ pub fn mount_json<C: meta::Record + Share + Transfer, Input: meta::Record + Bind
 ): R + Share + Transfer>(
     app: &mut App,
     ctrl: &AtomicShared<C>,
+    group_prefix: StringView,
     spec: EndpointSpec,
     handler: F
 ) fails ConfigError {
     let method = spec.method;
     let sub_path = String.from(spec.path.view());
     let route_meta = move spec.meta;
-    let tmpl = try prepare_controller_route<C, Input>(sub_path.view());
+    let tmpl = try prepare_controller_route_at<C, Input>(group_prefix, sub_path.view());
     let shared_ctrl = ctrl.clone();
 
     let wrapped = fn [move shared_ctrl, move handler](ctx: &mut RequestContext): Response {
@@ -1068,6 +1087,51 @@ pub fn mount_json<C: meta::Record + Share + Transfer, Input: meta::Record + Bind
     return app.route_with_meta(method, tmpl.pattern(), move route_meta, move wrapped);
 }
 
+/// Mounts a controller endpoint with a typed JSON body `B: Decode + Validate` using the fixed 5-stage pipeline:
+/// `PreAuth -> Bind (Input, 415 Content-Type check before body read, read_body, JSON Decode) -> Validate -> Handler -> AfterHook`.
+///
+/// @fails Returns `ConfigError` on missing `@Controller`, route-check failure, duplicate route, or
+/// `@Path` mismatch with the URL template.
+pub fn mount_json<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, B: meta::Record + Decode + Validate, R: IntoResponse, F: Fn(
+    &C,
+    &mut RequestContext,
+    Input,
+    B
+): R + Share + Transfer>(
+    app: &mut App,
+    ctrl: &AtomicShared<C>,
+    spec: EndpointSpec,
+    handler: F
+) fails ConfigError {
+    return mount_json_at<C, Input, B, R, F>(app, ctrl, "", move spec, move handler);
+}
+
+fn mount_ctx_at<C: meta::Record + Share + Transfer, R: IntoResponse, F: Fn(
+    &C,
+    &mut RequestContext
+): R + Share + Transfer>(
+    app: &mut App,
+    ctrl: &AtomicShared<C>,
+    group_prefix: StringView,
+    spec: EndpointSpec,
+    handler: F
+) fails ConfigError {
+    let method = spec.method;
+    let sub_path = String.from(spec.path.view());
+    let route_meta = move spec.meta;
+    let tmpl = try prepare_controller_route_at<C, EmptyInput>(group_prefix, sub_path.view());
+    let shared_ctrl = ctrl.clone();
+
+    let wrapped = fn [move shared_ctrl, move handler](ctx: &mut RequestContext): Response {
+        ctx.last_stage = .handler;
+        ctx.handler_ran = true;
+        let result = handler(shared_ctrl.get(), ctx);
+        return (move result).into_response();
+    };
+
+    return app.route_with_meta(method, tmpl.pattern(), move route_meta, move wrapped);
+}
+
 /// Mounts a controller endpoint receiving only `(&C, &mut RequestContext)` without a bound
 /// `Input` struct (`PreAuth -> Handler -> AfterHook`).
 ///
@@ -1081,37 +1145,113 @@ pub fn mount_ctx<C: meta::Record + Share + Transfer, R: IntoResponse, F: Fn(
     spec: EndpointSpec,
     handler: F
 ) fails ConfigError {
-    let method = spec.method;
-    let sub_path = String.from(spec.path.view());
-    let route_meta = move spec.meta;
-    let tmpl = try prepare_controller_route<C, EmptyInput>(sub_path.view());
-    let shared_ctrl = ctrl.clone();
-
-    let wrapped = fn [move shared_ctrl, move handler](ctx: &mut RequestContext): Response {
-        ctx.last_stage = .handler;
-        ctx.handler_ran = true;
-        let result = handler(shared_ctrl.get(), ctx);
-        return (move result).into_response();
-    };
-
-    return app.route_with_meta(method, tmpl.pattern(), move route_meta, move wrapped);
+    return mount_ctx_at<C, R, F>(app, ctrl, "", move spec, move handler);
 }
 
-/// Discovers and registers every `@Route`, `@Endpoint`, `@Get`, `@Post`, `@Put`, `@Patch`, or
-/// `@Delete`-annotated method on `C` onto `app`, invoking `enrich(method_name, base_spec)` before
-/// mounting so callers can attach metadata tags, Stage 1 PreAuth policies, or Stage 5 after-hooks
-/// from custom method annotations.
-///
-/// Supported endpoint method signatures:
-/// - `fn(&C, &mut RequestContext): R` (`R: IntoResponse`)
-/// - `fn(&C, &mut RequestContext, Input): R` (`Input: meta::Record + Bindable`, `R: IntoResponse`)
-/// - `fn(&C, &mut RequestContext, Input, Body): R` (`Input: Bindable`, `Body: Decode + Validate`, `R: IntoResponse`)
-///
-/// @fails Returns `ConfigError` if `C` lacks `@Controller`, an endpoint method declares multiple
-/// route annotations or an unsupported signature/method string, or route registration fails.
-pub fn register_with<C: meta::Record + Share + Transfer, H: Fn(StringView, EndpointSpec): Result<EndpointSpec, ConfigError>>(
+struct GroupPolicyStop {
+    response: Response?;
+}
+
+type GroupPolicyFn = own Fn(&mut RequestContext): GroupPolicyStop;
+
+/// SAFETY: `GroupPolicy` is only constructed from `Share + Transfer` closures in
+/// `ControllerGroup.with_policy` and is only invoked via shared reference without mutation.
+struct GroupPolicy impl unsafe Share, unsafe Transfer {
+    run: GroupPolicyFn;
+}
+
+fn join_group_paths(prefix: StringView, sub_prefix: StringView): String {
+    if (prefix.byte_len() == 0 && sub_prefix.byte_len() == 0) {
+        return String.new();
+    }
+    return RouteTemplate.join(prefix, sub_prefix);
+}
+
+fn attach_group_policies(
+    spec: EndpointSpec,
+    policies: &ArrayList<AtomicShared<GroupPolicy>>
+): EndpointSpec {
+    var next = move spec;
+    var i: usize = 0;
+    while (i < policies.len()) {
+        let gp = policies[i].clone();
+        next.meta.add_policy(
+            fn [move gp](ctx: &mut RequestContext): Response? {
+                let stop = (gp.get().run)(ctx);
+                if let r = move stop.response {
+                    return move r;
+                }
+                return null;
+            }
+        );
+        i += 1;
+    }
+    return move next;
+}
+
+/// Hierarchical route prefix and Stage 1 `PreAuth` policy container shared across multiple
+/// controllers and nested sub-groups (`parent -> child -> endpoint`).
+pub struct ControllerGroup {
+    group_prefix: String;
+    group_policies: ArrayList<AtomicShared<GroupPolicy>>;
+}
+
+/// Creates a root `ControllerGroup` with an empty prefix (`""`) and no inherited policies.
+pub fn ControllerGroup.root(): Self {
+    return ControllerGroup {
+        group_prefix: String.new(),
+        group_policies: ArrayList<AtomicShared<GroupPolicy>>.new(),
+    };
+}
+
+/// Creates a `ControllerGroup` rooted at the normalized `prefix` with no inherited policies.
+pub fn ControllerGroup.new(prefix: StringView): Self {
+    return ControllerGroup {
+        group_prefix: join_group_paths("", prefix),
+        group_policies: ArrayList<AtomicShared<GroupPolicy>>.new(),
+    };
+}
+
+/// Returns the normalized route prefix of `self`.
+pub fn ControllerGroup.prefix(self: &Self): StringView from self {
+    return self.group_prefix.view();
+}
+
+/// Appends a Stage 1 `PreAuth` policy inherited by every endpoint registered through `self` or
+/// any child group derived from `self`.
+pub fn ControllerGroup.with_policy<F: Fn(&mut RequestContext): Response? + Share + Transfer>(
+    self: &mut Self,
+    policy: F
+) {
+    let boxed: GroupPolicyFn = new fn [move policy](ctx: &mut RequestContext): GroupPolicyStop {
+        if let r = policy(ctx) {
+            return GroupPolicyStop { response: move r };
+        }
+        return GroupPolicyStop { response: null };
+    };
+    self.group_policies.push(AtomicShared.new(GroupPolicy { run: move boxed }));
+}
+
+/// Creates a child `ControllerGroup` whose prefix is `self.prefix()` joined with `sub_prefix` and
+/// whose Stage 1 policies inherit all policies of `self` in order.
+pub fn ControllerGroup.group(self: &Self, sub_prefix: StringView): ControllerGroup {
+    var child_policies = ArrayList<AtomicShared<GroupPolicy>>.new();
+    var i: usize = 0;
+    while (i < self.group_policies.len()) {
+        child_policies.push(self.group_policies[i].clone());
+        i += 1;
+    }
+    return ControllerGroup {
+        group_prefix: join_group_paths(self.group_prefix.view(), sub_prefix),
+        group_policies: move child_policies,
+    };
+}
+
+fn register_with_group<C: meta::Record + Share + Transfer, H: Fn(StringView, EndpointSpec): Result<EndpointSpec, ConfigError>>(
     app: &mut App,
     ctrl: &AtomicShared<C>,
+    group_prefix: StringView,
+    group_policies: &ArrayList<AtomicShared<GroupPolicy>>,
     enrich: H
 ) fails ConfigError {
     if (!meta::of<C>().has<Controller>()) {
@@ -1164,15 +1304,17 @@ pub fn register_with<C: meta::Record + Share + Transfer, H: Fn(StringView, Endpo
             );
         }
         if let base = move base_opt {
-            var spec_opt: EndpointSpec? = try enrich(m.name(), move base);
+            let with_group = attach_group_policies(move base, group_policies);
+            var spec_opt: EndpointSpec? = try enrich(m.name(), move with_group);
             var matched = false;
             if (m.arity() == 2) {
                 const for <R: IntoResponse>(f in m.match_fn2<&C, &mut RequestContext>()) {
                     if let sp = memory::replace(&mut spec_opt, null) {
                         matched = true;
-                        try mount_ctx<C, R, fn(&C, &mut RequestContext): R>(
+                        try mount_ctx_at<C, R, fn(&C, &mut RequestContext): R>(
                             app,
                             ctrl,
+                            group_prefix,
                             move sp,
                             f
                         );
@@ -1182,9 +1324,10 @@ pub fn register_with<C: meta::Record + Share + Transfer, H: Fn(StringView, Endpo
                 const for <Input: meta::Record + Bindable, R: IntoResponse>(f in m.match_fn2<&C, &mut RequestContext>()) {
                     if let sp = memory::replace(&mut spec_opt, null) {
                         matched = true;
-                        try mount<C, Input, R, fn(&C, &mut RequestContext, Input): R>(
+                        try mount_at<C, Input, R, fn(&C, &mut RequestContext, Input): R>(
                             app,
                             ctrl,
+                            group_prefix,
                             move sp,
                             f
                         );
@@ -1194,12 +1337,12 @@ pub fn register_with<C: meta::Record + Share + Transfer, H: Fn(StringView, Endpo
                 const for <Input: meta::Record + Bindable, B: meta::Record + Decode + Validate, R: IntoResponse>(f in m.match_fn2<&C, &mut RequestContext>()) {
                     if let sp = memory::replace(&mut spec_opt, null) {
                         matched = true;
-                        try mount_json<C, Input, B, R, fn(&C, &mut RequestContext, Input, B): R>(
-                            app,
-                            ctrl,
-                            move sp,
-                            f
-                        );
+                        try mount_json_at<C, Input, B, R, fn(
+                            &C,
+                            &mut RequestContext,
+                            Input,
+                            B
+                        ): R>(app, ctrl, group_prefix, move sp, f);
                     }
                 }
             }
@@ -1215,6 +1358,72 @@ pub fn register_with<C: meta::Record + Share + Transfer, H: Fn(StringView, Endpo
         }
     }
     return ok();
+}
+
+/// Discovers and registers every `@Route`, `@Endpoint`, `@Get`, `@Post`, `@Put`, `@Patch`, or
+/// `@Delete`-annotated method on `C` under `self`, prepending `self.prefix()` before `@Controller.prefix`
+/// and attaching all inherited group Stage 1 policies before any policies added by `enrich`.
+///
+/// @fails Returns `ConfigError` if `C` lacks `@Controller`, an endpoint method declares multiple
+/// route annotations or an unsupported signature/method string, or route registration fails.
+pub fn ControllerGroup.register_with<C: meta::Record + Share + Transfer, H: Fn(
+    StringView,
+    EndpointSpec
+): Result<EndpointSpec, ConfigError>>(
+    self: &Self,
+    app: &mut App,
+    ctrl: &AtomicShared<C>,
+    enrich: H
+) fails ConfigError {
+    return register_with_group<C, H>(
+        app,
+        ctrl,
+        self.group_prefix.view(),
+        &self.group_policies,
+        move enrich
+    );
+}
+
+/// Discovers and registers every `@Route`, `@Endpoint`, `@Get`, `@Post`, `@Put`, `@Patch`, or
+/// `@Delete`-annotated method on `C` under `self`, inheriting `self.prefix()` and all Stage 1
+/// policies of `self`.
+///
+/// @fails Returns `ConfigError` if `C` lacks `@Controller`, an endpoint method declares multiple
+/// route annotations or an unsupported signature/method string, or route registration fails.
+pub fn ControllerGroup.register<C: meta::Record + Share + Transfer>(
+    self: &Self,
+    app: &mut App,
+    ctrl: &AtomicShared<C>
+) fails ConfigError {
+    return self.register_with<C, fn(StringView, EndpointSpec): Result<EndpointSpec, ConfigError>>(
+        app,
+        ctrl,
+        fn(name: StringView, spec: EndpointSpec): EndpointSpec fails ConfigError {
+            discard name;
+            return ok(move spec);
+        }
+    );
+}
+
+/// Discovers and registers every `@Route`, `@Endpoint`, `@Get`, `@Post`, `@Put`, `@Patch`, or
+/// `@Delete`-annotated method on `C` onto `app`, invoking `enrich(method_name, base_spec)` before
+/// mounting so callers can attach metadata tags, Stage 1 PreAuth policies, or Stage 5 after-hooks
+/// from custom method annotations.
+///
+/// Supported endpoint method signatures:
+/// - `fn(&C, &mut RequestContext): R` (`R: IntoResponse`)
+/// - `fn(&C, &mut RequestContext, Input): R` (`Input: meta::Record + Bindable`, `R: IntoResponse`)
+/// - `fn(&C, &mut RequestContext, Input, Body): R` (`Input: Bindable`, `Body: Decode + Validate`, `R: IntoResponse`)
+///
+/// @fails Returns `ConfigError` if `C` lacks `@Controller`, an endpoint method declares multiple
+/// route annotations or an unsupported signature/method string, or route registration fails.
+pub fn register_with<C: meta::Record + Share + Transfer, H: Fn(StringView, EndpointSpec): Result<EndpointSpec, ConfigError>>(
+    app: &mut App,
+    ctrl: &AtomicShared<C>,
+    enrich: H
+) fails ConfigError {
+    let empty_policies = ArrayList<AtomicShared<GroupPolicy>>.new();
+    return register_with_group<C, H>(app, ctrl, "", &empty_policies, move enrich);
 }
 
 /// Discovers and registers every `@Route`, `@Endpoint`, `@Get`, `@Post`, `@Put`, `@Patch`, or

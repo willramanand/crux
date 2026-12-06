@@ -1,5 +1,6 @@
-/// Standalone declarative and structural validation (`@validate::{Length, NonBlank, Range, FloatRange}`
-/// and `Validate` interface), usable in HTTP controllers, CLI importers, and unit tests.
+/// Standalone declarative and structural validation (`@validate::{Length, TrimmedLength, NonBlank,
+/// OneOf, Email, Positive, Range, FloatRange}` and `Validate` interface), usable in HTTP
+/// controllers, CLI importers, and unit tests.
 ///
 /// Layer: coll.
 module std::validate;
@@ -11,23 +12,53 @@ import std::io::error::Error as IoError;
 import std::json::writer::Format;
 import std::json::writer::WriteError;
 import std::json::writer::Writer;
+import std::math;
 import std::meta;
 import std::ops::Eq;
 import std::string::String;
 import std::string::StringView;
 
-/// Enforces minimum and maximum character length on a string field (`String`, `StringView`, or `String?`).
+/// Enforces minimum and maximum Unicode scalar length on a string field (`String`, `StringView`,
+/// `String?`, or `StringView?`).
 @meta::annotation("field")
 pub struct Length {
-    /// Minimum required character count (inclusive).
+    /// Minimum required scalar count (inclusive).
     pub min: usize;
-    /// Maximum allowed character count (inclusive).
+    /// Maximum allowed scalar count (inclusive).
     pub max: usize;
 }
 
-/// Rejects empty or whitespace-only string fields (`String`, `StringView`, or non-null `String?`).
+/// Enforces minimum and maximum Unicode scalar length after trimming leading and trailing
+/// whitespace on a string field (`String`, `StringView`, `String?`, or `StringView?`).
+@meta::annotation("field")
+pub struct TrimmedLength {
+    /// Minimum required trimmed scalar count (inclusive).
+    pub min: usize;
+    /// Maximum allowed trimmed scalar count (inclusive).
+    pub max: usize;
+}
+
+/// Rejects empty or whitespace-only string fields (`String`, `StringView`, `String?`, or `StringView?`).
 @meta::annotation("field")
 pub struct NonBlank {}
+
+/// Requires a string field (`String`, `StringView`, `String?`, or `StringView?`) to match one of
+/// the pipe-separated (`|`) candidate values in `values`.
+@meta::annotation("field")
+pub ref struct OneOf {
+    /// Pipe (`|`)-delimited allowed values (empty string rejects all values).
+    pub values: StringView;
+}
+
+/// Validates a pragmatic syntactic email address on a string field (`String`, `StringView`,
+/// `String?`, or `StringView?`).
+@meta::annotation("field")
+pub struct Email {}
+
+/// Requires a numeric field (signed/unsigned integers, `f32`/`f64`, or optional variants) to be
+/// strictly greater than zero (rejecting `0`, `-0.0`, negatives, `NaN`, and `Inf`).
+@meta::annotation("field")
+pub struct Positive {}
 
 /// Enforces inclusive integer bounds `[min, max]` on signed or unsigned integer fields and optional variants.
 @meta::annotation("field")
@@ -210,12 +241,7 @@ pub interface Validate {
     fn validate_struct(self: &Self, out: &mut ValidationErrors);
 }
 
-fn check_length_bytes(
-    raw: Slice<u8>,
-    field: StringView,
-    rule: Length,
-    out: &mut ValidationErrors
-) {
+fn scalar_count(raw: Slice<u8>): usize {
     var n: usize = 0;
     var i: usize = 0;
     while (i < raw.len()) {
@@ -224,9 +250,171 @@ fn check_length_bytes(
         }
         i += 1;
     }
+    return n;
+}
+
+fn check_length_bytes(
+    raw: Slice<u8>,
+    field: StringView,
+    rule: Length,
+    out: &mut ValidationErrors
+) {
+    let n = scalar_count(raw);
     if (n < rule.min || n > rule.max) {
         out.push(field, "length out of range");
     }
+}
+
+fn check_trimmed_length(
+    sv: StringView,
+    field: StringView,
+    rule: TrimmedLength,
+    out: &mut ValidationErrors
+) {
+    let n = scalar_count(sv.trim().bytes());
+    if (n < rule.min || n > rule.max) {
+        out.push(field, "trimmed length out of range");
+    }
+}
+
+fn matches_one_of(sv: StringView, values: StringView): bool {
+    let pat = values.bytes();
+    if (pat.len() == 0) {
+        return false;
+    }
+    let target = sv.bytes();
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i <= pat.len()) {
+        if (i == pat.len() || pat[i] == 124) {
+            let seg_len = i - start;
+            if (seg_len == target.len()) {
+                var eq = true;
+                var k: usize = 0;
+                while (k < seg_len) {
+                    if (pat[start + k] != target[k]) {
+                        eq = false;
+                        break;
+                    }
+                    k += 1;
+                }
+                if (eq) {
+                    return true;
+                }
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn is_ascii_alpha(b: u8): bool {
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122);
+}
+
+fn is_ascii_digit(b: u8): bool {
+    return b >= 48 && b <= 57;
+}
+
+fn is_email_local_atext(b: u8): bool {
+    if (is_ascii_alpha(b) || is_ascii_digit(b)) {
+        return true;
+    }
+    return b == 33 || b == 35 || b == 36 || b == 37 || b == 38 || b == 39 || b == 42 || b == 43 || b == 45 || b == 47 || b == 61 || b == 63 || b == 94 || b == 95 || b == 96 || b == 123 || b == 124 || b == 125 || b == 126;
+}
+
+fn is_valid_email_local(local: Slice<u8>): bool {
+    if (local.len() == 0 || local.len() > 64) {
+        return false;
+    }
+    if (local[0] == 46 || local[local.len() - 1] == 46) {
+        return false;
+    }
+    var prev_dot = false;
+    var i: usize = 0;
+    while (i < local.len()) {
+        let b = local[i];
+        if (b == 46) {
+            if (prev_dot) {
+                return false;
+            }
+            prev_dot = true;
+        } else if (is_email_local_atext(b)) {
+            prev_dot = false;
+        } else {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn is_valid_email_domain(domain: Slice<u8>): bool {
+    if (domain.len() < 3 || domain.len() > 253) {
+        return false;
+    }
+    var label_count: usize = 0;
+    var label_start: usize = 0;
+    var last_len: usize = 0;
+    var last_has_alpha = false;
+    var cur_has_alpha = false;
+    var i: usize = 0;
+    while (i <= domain.len()) {
+        if (i == domain.len() || domain[i] == 46) {
+            let label_len = i - label_start;
+            if (label_len == 0 || label_len > 63) {
+                return false;
+            }
+            if (domain[label_start] == 45 || domain[i - 1] == 45) {
+                return false;
+            }
+            label_count += 1;
+            last_len = label_len;
+            last_has_alpha = cur_has_alpha;
+            cur_has_alpha = false;
+            label_start = i + 1;
+        } else {
+            let b = domain[i];
+            if (is_ascii_alpha(b)) {
+                cur_has_alpha = true;
+            } else if (!is_ascii_digit(b) && b != 45) {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    return label_count >= 2 && last_len >= 2 && last_has_alpha;
+}
+
+fn is_valid_email(sv: StringView): bool {
+    let raw = sv.bytes();
+    if (raw.len() == 0 || raw.len() > 254) {
+        return false;
+    }
+    var at_pos: usize = 0;
+    var at_count: usize = 0;
+    var i: usize = 0;
+    while (i < raw.len()) {
+        let b = raw[i];
+        if (b <= 32 || b == 127) {
+            return false;
+        }
+        if (b == 64) {
+            at_pos = i;
+            at_count += 1;
+            if (at_count > 1) {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    if (at_count != 1) {
+        return false;
+    }
+    return is_valid_email_local(raw[0..at_pos]) && is_valid_email_domain(
+        raw[(at_pos + 1)..raw.len()]
+    );
 }
 
 fn check_signed_range(val: i64, field: StringView, rule: Range, out: &mut ValidationErrors) {
@@ -265,106 +453,145 @@ fn check_float_range(
     }
 }
 
+fn check_signed_positive(val: i64, field: StringView, out: &mut ValidationErrors) {
+    if (val <= 0) {
+        out.push(field, "must be positive");
+    }
+}
+
+fn check_unsigned_positive(val: u64, field: StringView, out: &mut ValidationErrors) {
+    if (val == 0) {
+        out.push(field, "must be positive");
+    }
+}
+
+fn check_float_positive(val: f64, field: StringView, out: &mut ValidationErrors) {
+    if (!(val > 0.0 && val.is_finite())) {
+        out.push(field, "must be positive");
+    }
+}
+
 /// Validates field-level `@validate::*` annotations on `v` without requiring `Validate` or HTTP.
-pub fn validate_fields<T: meta::Record>(v: &T): ValidationErrors {
+pub fn validate_fields<ref T: meta::Record>(v: &T): ValidationErrors {
     var out = ValidationErrors.new();
-    const for <F>(f in meta::fields<T>()) {
-        if let len_rule = f.annotation<Length>() {
-            if let sv = f.get_if<String>(v) {
-                check_length_bytes(sv.view().bytes(), f.name(), len_rule, &mut out);
-            }
-            if let svo = f.get_if<String?>(v) {
-                if let s = svo {
-                    check_length_bytes(
-                        s.view().bytes(),
-                        f.name(),
-                        len_rule,
-                        &mut out
-                    );
+    const for <ref F>(f in meta::fields<T>()) {
+        if (f.has<Length>() || f.has<TrimmedLength>() || f.has<NonBlank>() || f.has<OneOf>() || f.has<Email>()) {
+            var sv_opt: StringView? = null;
+            if let s = f.get_if<String>(v) {
+                sv_opt = s.view();
+            } else if let sv = f.get_if<StringView>(v) {
+                sv_opt = sv.view();
+            } else if let so = f.get_if<String?>(v) {
+                if let s = so {
+                    sv_opt = s.view();
+                }
+            } else if let svo = f.get_if<StringView?>(v) {
+                if let sv = svo {
+                    sv_opt = sv.view();
                 }
             }
-        }
-        if (f.has<NonBlank>()) {
-            if let sv = f.get_if<String>(v) {
-                if (is_blank_bytes(sv.view().bytes())) {
-                    out.push(f.name(), "must not be blank");
+            if let sv = sv_opt {
+                if let len_rule = f.annotation<Length>() {
+                    check_length_bytes(sv.bytes(), f.name(), len_rule, &mut out);
                 }
-            }
-            if let svo = f.get_if<String?>(v) {
-                if let s = svo {
-                    if (is_blank_bytes(s.view().bytes())) {
+                if let tl_rule = f.annotation<TrimmedLength>() {
+                    check_trimmed_length(sv, f.name(), tl_rule, &mut out);
+                }
+                if (f.has<NonBlank>()) {
+                    if (is_blank_bytes(sv.bytes())) {
                         out.push(f.name(), "must not be blank");
+                    }
+                }
+                if let oo_rule = f.annotation<OneOf>() {
+                    if (!matches_one_of(sv, oo_rule.values)) {
+                        out.push(f.name(), "value not in allowed set");
+                    }
+                }
+                if (f.has<Email>()) {
+                    if (!is_valid_email(sv)) {
+                        out.push(f.name(), "invalid email address");
                     }
                 }
             }
         }
-        if let r_rule = f.annotation<Range>() {
+        if (f.has<Range>() || f.has<Positive>()) {
+            var signed_opt: i64? = null;
+            var unsigned_opt: u64? = null;
             if let p = f.get_if<i8>(v) {
-                check_signed_range(*p, f.name(), r_rule, &mut out);
-            }
-            if let p = f.get_if<i16>(v) {
-                check_signed_range(*p, f.name(), r_rule, &mut out);
-            }
-            if let p = f.get_if<i32>(v) {
-                check_signed_range(*p, f.name(), r_rule, &mut out);
-            }
-            if let p = f.get_if<i64>(v) {
-                check_signed_range(*p, f.name(), r_rule, &mut out);
-            }
-            if let p = f.get_if<isize>(v) {
-                check_signed_range(*p as i64, f.name(), r_rule, &mut out);
-            }
-            if let p = f.get_if<u8>(v) {
-                check_unsigned_range(*p, f.name(), r_rule, &mut out);
-            }
-            if let p = f.get_if<u16>(v) {
-                check_unsigned_range(*p, f.name(), r_rule, &mut out);
-            }
-            if let p = f.get_if<u32>(v) {
-                check_unsigned_range(*p, f.name(), r_rule, &mut out);
-            }
-            if let p = f.get_if<u64>(v) {
-                check_unsigned_range(*p, f.name(), r_rule, &mut out);
-            }
-            if let p = f.get_if<usize>(v) {
-                check_unsigned_range(*p as u64, f.name(), r_rule, &mut out);
-            }
-            if let po = f.get_if<i32?>(v) {
+                signed_opt = *p;
+            } else if let p = f.get_if<i16>(v) {
+                signed_opt = *p;
+            } else if let p = f.get_if<i32>(v) {
+                signed_opt = *p;
+            } else if let p = f.get_if<i64>(v) {
+                signed_opt = *p;
+            } else if let p = f.get_if<isize>(v) {
+                signed_opt = *p as i64;
+            } else if let p = f.get_if<u8>(v) {
+                unsigned_opt = *p;
+            } else if let p = f.get_if<u16>(v) {
+                unsigned_opt = *p;
+            } else if let p = f.get_if<u32>(v) {
+                unsigned_opt = *p;
+            } else if let p = f.get_if<u64>(v) {
+                unsigned_opt = *p;
+            } else if let p = f.get_if<usize>(v) {
+                unsigned_opt = *p as u64;
+            } else if let po = f.get_if<i32?>(v) {
                 if let iv = *po {
-                    check_signed_range(iv, f.name(), r_rule, &mut out);
+                    signed_opt = iv;
                 }
-            }
-            if let po = f.get_if<i64?>(v) {
+            } else if let po = f.get_if<i64?>(v) {
                 if let lv = *po {
-                    check_signed_range(lv, f.name(), r_rule, &mut out);
+                    signed_opt = lv;
+                }
+            } else if let po = f.get_if<u32?>(v) {
+                if let uv = *po {
+                    unsigned_opt = uv;
+                }
+            } else if let po = f.get_if<u64?>(v) {
+                if let ulv = *po {
+                    unsigned_opt = ulv;
                 }
             }
-            if let po = f.get_if<u32?>(v) {
-                if let uv = *po {
+            if let sv = signed_opt {
+                if let r_rule = f.annotation<Range>() {
+                    check_signed_range(sv, f.name(), r_rule, &mut out);
+                }
+                if (f.has<Positive>()) {
+                    check_signed_positive(sv, f.name(), &mut out);
+                }
+            }
+            if let uv = unsigned_opt {
+                if let r_rule = f.annotation<Range>() {
                     check_unsigned_range(uv, f.name(), r_rule, &mut out);
                 }
-            }
-            if let po = f.get_if<u64?>(v) {
-                if let ulv = *po {
-                    check_unsigned_range(ulv, f.name(), r_rule, &mut out);
+                if (f.has<Positive>()) {
+                    check_unsigned_positive(uv, f.name(), &mut out);
                 }
             }
         }
-        if let f_rule = f.annotation<FloatRange>() {
+        if (f.has<FloatRange>() || f.has<Positive>()) {
+            var float_opt: f64? = null;
             if let p = f.get_if<f32>(v) {
-                check_float_range(*p as f64, f.name(), f_rule, &mut out);
-            }
-            if let p = f.get_if<f64>(v) {
-                check_float_range(*p, f.name(), f_rule, &mut out);
-            }
-            if let po = f.get_if<f32?>(v) {
+                float_opt = *p as f64;
+            } else if let p = f.get_if<f64>(v) {
+                float_opt = *p;
+            } else if let po = f.get_if<f32?>(v) {
                 if let fv = *po {
-                    check_float_range(fv as f64, f.name(), f_rule, &mut out);
+                    float_opt = fv as f64;
+                }
+            } else if let po = f.get_if<f64?>(v) {
+                if let dv = *po {
+                    float_opt = dv;
                 }
             }
-            if let po = f.get_if<f64?>(v) {
-                if let dv = *po {
-                    check_float_range(dv, f.name(), f_rule, &mut out);
+            if let fv = float_opt {
+                if let f_rule = f.annotation<FloatRange>() {
+                    check_float_range(fv, f.name(), f_rule, &mut out);
+                }
+                if (f.has<Positive>()) {
+                    check_float_positive(fv, f.name(), &mut out);
                 }
             }
         }
@@ -373,7 +600,7 @@ pub fn validate_fields<T: meta::Record>(v: &T): ValidationErrors {
 }
 
 /// Runs both field-level annotations (`validate_fields`) and struct-level `Validate.validate_struct`.
-pub fn validate<T: meta::Record + Validate>(v: &T): ValidationErrors {
+pub fn validate<ref T: meta::Record + Validate>(v: &T): ValidationErrors {
     var out = validate_fields<T>(v);
     v.validate_struct(&mut out);
     return move out;
