@@ -8,6 +8,11 @@
 /// Layer: os.
 module std::http;
 
+pub import std::http::client::Client;
+pub import std::http::client::ClientConfig;
+pub import std::http::client::ClientRequest;
+pub import std::http::client::ClientResponse;
+pub import std::http::client::RedirectPolicy;
 pub import std::http::message::ChunkPoll;
 pub import std::http::message::ChunkProducer;
 pub import std::http::message::Request;
