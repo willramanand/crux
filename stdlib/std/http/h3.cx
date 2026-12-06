@@ -1088,7 +1088,7 @@ fn start_h3_response(
     var mut_resp = move resp;
     let q_hdrs = build_h3_response_headers(&mut_resp);
     var encoded_hdrs = ArrayList<u8>.new();
-    qpack::encode_field_section(&mut encoded_hdrs, q_hdrs.as_slice());
+    qpack::encode_field_section_huffman(&mut encoded_hdrs, q_hdrs.as_slice());
 
     var head_frame = ArrayList<u8>.new();
     write_frame(&mut head_frame, FRAME_HEADERS, encoded_hdrs.as_slice());
