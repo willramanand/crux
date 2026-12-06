@@ -28,6 +28,7 @@ import std::sql::types::Decimal;
 import std::sql::types::Time;
 import std::sql::types::Timestamp;
 import std::sql::types::Uuid;
+import std::sql::value;
 import std::sql::value::COL_BLOB;
 import std::sql::value::COL_BOOL;
 import std::sql::value::COL_DATE;
@@ -43,6 +44,7 @@ import std::sql::value::ColReader;
 import std::sql::value::ParamSink;
 import std::sql::value::RowHeader;
 import std::sql::value::SqlParam;
+import std::sql::value::SqlValue;
 import std::sql::value::TxOptions;
 import std::sql::wire::conn::WireArgs;
 import std::sql::wire::conn::WireConn;
@@ -329,6 +331,10 @@ fn FakeCursor.cell(self: &Self, idx: usize): &FakeCell from self {
     return &self.rows[self.pos - 1][idx];
 }
 
+fn FakeCursor.col_typed_value(self: &Self, idx: usize): SqlValue {
+    return value::typed_cell_value(self, idx);
+}
+
 fn FakeCursor.col_type(self: &Self, idx: usize): i32 {
     match self.cell(idx) {
         .empty => {
@@ -580,29 +586,34 @@ fn FakeSink.param_copied(self: &mut Self, p: &SqlParam) {
     }
 }
 
-fn FakeSink.date(self: &mut Self, v: &Date) {
+fn FakeSink.date(self: &mut Self, v: &Date): bool {
     self.out.push_str(" date:");
     self.out.push_str(v.to_text().view());
+    return true;
 }
 
-fn FakeSink.time(self: &mut Self, v: &Time) {
+fn FakeSink.time(self: &mut Self, v: &Time): bool {
     self.out.push_str(" time:");
     self.out.push_str(v.to_text().view());
+    return true;
 }
 
-fn FakeSink.timestamp(self: &mut Self, v: &Timestamp) {
+fn FakeSink.timestamp(self: &mut Self, v: &Timestamp): bool {
     self.out.push_str(" timestamp:");
     self.out.push_str(v.to_text().view());
+    return true;
 }
 
-fn FakeSink.decimal(self: &mut Self, v: &Decimal) {
+fn FakeSink.decimal(self: &mut Self, v: &Decimal): bool {
     self.out.push_str(" decimal:");
     self.out.push_str(v.view());
+    return true;
 }
 
-fn FakeSink.uuid(self: &mut Self, v: &Uuid) {
+fn FakeSink.uuid(self: &mut Self, v: &Uuid): bool {
     self.out.push_str(" uuid:");
     self.out.push_str(v.to_text().view());
+    return true;
 }
 
 /// One fake connection: prepared statement texts by id (null once closed), the open cursor,
