@@ -94,12 +94,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::net::addr` (59 items, `stdlib/std/net/addr.cx`)
 - `std::net::quic` (19 items, `stdlib/std/net/quic.cx`)
 - `std::net::quic::endpoint` (18 items, `stdlib/std/net/quic/endpoint.cx`)
-- `std::net::quic::engine` (32 items, `stdlib/std/net/quic/engine.cx`)
+- `std::net::quic::engine` (33 items, `stdlib/std/net/quic/engine.cx`)
 - `std::net::quic::error` (25 items, `stdlib/std/net/quic/error.cx`)
 - `std::net::quic::tls` (18 items, `stdlib/std/net/quic/tls.cx`)
 - `std::net::tcp` (40 items, `stdlib/std/net/tcp.cx`)
 - `std::net::tls` (53 items, `stdlib/std/net/tls.cx`)
-- `std::net::udp` (24 items, `stdlib/std/net/udp.cx`)
+- `std::net::udp` (25 items, `stdlib/std/net/udp.cx`)
 - `std::net::wait` (12 items, `stdlib/std/net/wait.cx`)
 - `std::ops` (36 items, `stdlib/std/ops.cx`)
 - `std::option` (10 items, `stdlib/std/option.cx`)
@@ -3321,6 +3321,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Engine.set_local_addr` | fn | `pub fn Engine.set_local_addr(self: &mut Self, local: net::SocketAddr)` | Updates the local bound address advertised on new connections (used by `Endpoint.bind`). |
 | `Engine.connect` | fn | `pub fn Engine.connect<ref T: Text>(self: &mut Self, now: Instant, remote: net::SocketAddr, server_name: T ): ConnId fails Error` | Initiates an outbound QUIC connection to `remote` with SNI `server_name`. |
 | `Engine.handle_datagram` | fn | `pub fn Engine.handle_datagram(self: &mut Self, now: Instant, from: net::SocketAddr, bytes: Slice<u8>, ecn: u8 )` | Feeds an inbound UDP datagram into the QUIC engine. |
+| `Engine.set_max_tx_segments` | fn | `pub fn Engine.set_max_tx_segments(self: &mut Self, n: usize)` | Sets how many equal-size packets of one connection `poll_transmit` may coalesce into one `Transmit` (`segment_size` > 0) for a GSO / USO send (`udp::UdpSocket.send_batch`); clamped to 1..=32 (at mo... |
 | `Engine.poll_transmit` | fn | `pub fn Engine.poll_transmit(self: &mut Self, now: Instant, out: &mut Transmit): bool` | Polls the next outbound UDP packet (handshake, ACK, stream, datagram, or close) into `out`. |
 | `Engine.next_timeout` | fn | `pub fn Engine.next_timeout(self: &Self): Instant?` | Returns the earliest deadline at which `ngtcp2` requires `poll_transmit`/`handle_datagram`. |
 | `Engine.poll_event` | fn | `pub fn Engine.poll_event(self: &mut Self): Event?` | Pops the next QUIC connection, stream, datagram, or close event, or `null` if empty. |
@@ -3510,6 +3511,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `UdpSocket` | struct | `pub struct UdpSocket` | Non-blocking UDP socket with reactor integration, ECN/DF socket options, and GSO/USO batching. |
 | `UdpSocket` | struct | `pub struct UdpSocket` | Non-blocking UDP socket with reactor integration, ECN/DF socket options, and GSO/GRO support. |
 | `UdpSocket.gro_enabled` | fn | `pub fn UdpSocket.gro_enabled(self: &Self): bool` | True if kernel receive coalescing (GRO / URO) was successfully enabled on `self`. |
+| `UdpSocket.gso_enabled` | fn | `pub fn UdpSocket.gso_enabled(self: &Self): bool` | False once the kernel refused segmentation offload (GSO / USO) on `self`: `send_batch` then sends one datagram per segment. |
 | `UdpSocket.ecn_enabled` | fn | `pub fn UdpSocket.ecn_enabled(self: &Self): bool` | True if kernel ECN metadata reception was enabled on `self`. |
 | `UdpSocket.bind` | fn | `pub fn UdpSocket.bind(addr: SocketAddr, options: UdpOptions): Self fails io::Error` | Binds a non-blocking UDP socket to `addr` configured according to `options`. |
 | `UdpSocket.bind` | fn | `pub fn UdpSocket.bind(addr: SocketAddr, options: UdpOptions): Self fails io::Error` | Binds a non-blocking UDP socket to `addr` configured according to `options`. |

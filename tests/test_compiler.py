@@ -41963,6 +41963,146 @@ fn main(): i32 {
         run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 0, f"rc={run.returncode} {run.stdout} {run.stderr}")
 
+    def test_quic_tx_segments_coalesce(self):
+        # http-perf phase 4: with `set_max_tx_segments(n)` a bulk stream leaves `poll_transmit` as
+        # equal-size segments in one `Transmit` (one GSO / USO send); every segment but the last
+        # is exactly `segment_size`, each one is a whole QUIC packet (fed one by one, the peer gets
+        # every byte), and the default (1) never coalesces.
+        src_text = """module quic_tx_segments;
+import std::net::addr as net;
+import std::net::quic;
+import std::string::StringView;
+import std::time::Duration;
+import std::time::Instant;
+
+struct Stats {
+    transmits: usize;
+    coalesced: usize;
+    max_segments: usize;
+    bad: usize;
+}
+
+// Moves packets both ways; `srv`-bound batches are split into their segments.
+fn pump(cli: &mut quic::Engine, srv: &mut quic::Engine, now: Instant, st: &mut Stats) {
+    let cli_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var tx = quic::Transmit.new();
+    var rounds: usize = 0;
+    while (rounds < 4096) {
+        var moved = false;
+        while (cli.poll_transmit(now, &mut tx)) {
+            moved = true;
+            st.transmits += 1;
+            let p = tx.payload.as_slice();
+            let seg = tx.segment_size as usize;
+            if (seg == 0) {
+                srv.handle_datagram(now, cli_addr, p, tx.ecn.as_u8());
+                continue;
+            }
+            st.coalesced += 1;
+            if (p.len() <= seg) { st.bad += 1; }
+            var off: usize = 0;
+            var n: usize = 0;
+            while (off < p.len()) {
+                var end = off + seg;
+                if (end > p.len()) { end = p.len(); }
+                srv.handle_datagram(now, cli_addr, &p[off..end], tx.ecn.as_u8());
+                off = end;
+                n += 1;
+            }
+            if (n > st.max_segments) { st.max_segments = n; }
+        }
+        while (srv.poll_transmit(now, &mut tx)) {
+            moved = true;
+            if (tx.segment_size != 0) { st.bad += 1; }
+            cli.handle_datagram(now, srv_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+        }
+        if (!moved) { break; }
+        rounds += 1;
+    }
+}
+
+fn run(): i32 fails quic::Error {
+    let names: StringView[1] = ["localhost"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpn: StringView[1] = ["cairn-test"];
+    var scfg = try quic::ServerConfig.new(move id, &alpn[..]);
+    scfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var srv = try quic::Engine.server(move scfg);
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+    ccfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    var cli = try quic::Engine.client(move ccfg);
+    cli.set_max_tx_segments(16);
+    var st = Stats { transmits: 0, coalesced: 0, max_segments: 0, bad: 0 };
+    var now = Instant.now();
+    let cid = try cli.connect(now, net::SocketAddr.v4(127, 0, 0, 1, 4433), "localhost");
+    pump(&mut cli, &mut srv, now, &mut st);
+    var srv_cid = cid;
+    while (true) {
+        if let ev = srv.poll_event() {
+            if let .incoming { conn, remote: _ } = ev { srv_cid = conn; }
+        } else { break; }
+    }
+    while (true) {
+        if let _e = cli.poll_event() {} else { break; }
+    }
+    let total: usize = 60000;
+    var data: u8[60000] = [0; 60000];
+    var i: usize = 0;
+    while (i < total) {
+        data[i] = ((i *% 7 +% (i >> 9)) & 255) as u8;
+        i += 1;
+    }
+    let s = try cli.open_uni_stream(cid);
+    discard try cli.write(cid, s, &data[..], true);
+    var got: usize = 0;
+    var buf: u8[4096] = [0; 4096];
+    var mismatch = false;
+    var loops: usize = 0;
+    while (loops < 200 && got < total) {
+        now = now.checked_add(Duration.from_millis(5)) ?? now;
+        pump(&mut cli, &mut srv, now, &mut st);
+        while (true) {
+            if let ev = srv.poll_event() {
+                if let .readable { conn: _, stream } = ev {
+                    while (true) {
+                        let n = try srv.read(srv_cid, stream, &mut buf[..]);
+                        if (n == 0) { break; }
+                        var k: usize = 0;
+                        while (k < n) {
+                            if (got + k >= total || buf[k] != data[got + k]) { mismatch = true; }
+                            k += 1;
+                        }
+                        got += n;
+                    }
+                }
+            } else { break; }
+        }
+        loops += 1;
+    }
+    if (mismatch) { return ok(2); }
+    if (got != total) { return ok(3); }
+    if (st.bad != 0) { return ok(4); }
+    if (st.coalesced == 0 || st.max_segments < 2) { return ok(5); }
+    if (st.max_segments > 16) { return ok(6); }
+    return ok(0);
+}
+
+fn main(): i32 {
+    match run() {
+        ok(rc) => { return rc; },
+        err(_) => { return 99; },
+    }
+}
+"""
+        src = self.fixture(src_text, name="quic_tx_segments.cx")
+        exe = src.with_name("quic_tx_segments" + (".exe" if os.name == "nt" else ""))
+        res = self.invoke("build", src, "-o", exe, "--format", "json", timeout=120)
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 0, f"rc={run.returncode} {run.stdout} {run.stderr}")
+
     def test_quic_split_engine_routes_by_cid(self):
         # http-perf S13: `Engine.split(n)` shards one server socket. Every datagram of a connection
         # (handshake on the client's DCID, then server-issued CIDs, then a client migration to a

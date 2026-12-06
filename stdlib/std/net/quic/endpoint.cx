@@ -29,6 +29,8 @@ import std::time::Instant;
 
 const RX_BUF_CAP: usize = 65536;
 const IO_BATCH_CAP: usize = 128;
+// Packets per GSO / USO send (`Engine.set_max_tx_segments`).
+const TX_SEGMENTS: usize = 32;
 // Bytes queued per shard inbox before the demux drops datagrams for it (with `inbox_cap`, the
 // bound on a shard that stops draining; peers cannot grow it further).
 const SHARD_INBOX_MAX_BYTES: usize = 4194304;
@@ -156,6 +158,9 @@ pub fn Endpoint.bind(addr: net::SocketAddr, var engine: Engine): Self fails Erro
         },
     };
     engine.set_local_addr(bound);
+    // `flush_tx` sends coalesced packets with `send_batch` (GSO / USO, or one send per segment
+    // where the kernel refuses the offload).
+    engine.set_max_tx_segments(TX_SEGMENTS);
     var rx_buf = ArrayList<u8>.new();
     rx_buf.resize_zeroed(RX_BUF_CAP);
     return ok(
@@ -440,7 +445,17 @@ fn flush_tx(sock: &udp::UdpSocket, eng: &mut Engine, tx: &mut Transmit): bool fa
     var did = false;
     var n: usize = 0;
     while (n < IO_BATCH_CAP && eng.poll_transmit(Instant.now(), tx)) {
-        match sock.send_to_ecn(tx.payload.as_slice(), tx.to, tx.ecn) {
+        let sent = if (tx.segment_size > 0) {
+            sock.send_batch(&udp::Batch {
+                target: tx.to,
+                payload: tx.payload.as_slice(),
+                segment_size: tx.segment_size,
+                ecn: tx.ecn,
+            })
+        } else {
+            sock.send_to_ecn(tx.payload.as_slice(), tx.to, tx.ecn)
+        };
+        match sent {
             ok(_) => {
                 did = true;
                 n += 1;
