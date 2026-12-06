@@ -1,0 +1,175 @@
+/// Legacy hashes `MD5` (RFC 1321) and `SHA-1` (RFC 3174) over AWS-LC.
+///
+/// Both are broken for collision resistance. They exist only for wire-protocol compatibility
+/// (PostgreSQL `md5` password auth, MySQL `mysql_native_password`, RSA-OAEP with SHA-1 MGF).
+/// Never use them for signatures, integrity, password storage, or any new security design;
+/// use `std::crypto::sha2` or `std::crypto::sha3` instead.
+///
+/// Layer: os.
+module std::crypto::legacy;
+
+import std::io::error::Error as IoError;
+import std::io::stream::Write;
+import std::sys::vendor::awslc as sys;
+
+const EMPTY_BYTE: u8 = 0;
+
+fn data_ptr(bytes: Slice<u8>): (const void*)? {
+    if (bytes.len() == 0) {
+        unsafe {
+            return (&raw EMPTY_BYTE).cast<void>();
+        }
+    }
+    unsafe {
+        return (&raw bytes[0]).cast<void>();
+    }
+}
+
+fn data_u8_ptr(bytes: Slice<u8>): (const u8*)? {
+    if (bytes.len() == 0) {
+        unsafe {
+            return &raw EMPTY_BYTE;
+        }
+    }
+    unsafe {
+        return &raw bytes[0];
+    }
+}
+
+fn zero_md5_ctx(): sys::MD5_CTX {
+    return sys::md5_state_st { h: [0; 4], Nl: 0, Nh: 0, data: [0; 64], num: 0, };
+}
+
+fn zero_sha1_ctx(): sys::SHA_CTX {
+    return sys::sha_state_st { h: [0; 5], Nl: 0, Nh: 0, data: [0; 64], num: 0, };
+}
+
+/// Streaming MD5 hasher. Legacy: protocol compatibility only, not for security.
+pub struct Md5 impl Write {
+    ctx: sys::MD5_CTX;
+}
+
+/// Feeds `bytes` into the MD5 state (`std::io::Write`).
+pub fn Md5.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    self.update(bytes);
+    return ok(bytes.len());
+}
+
+/// Creates a fresh MD5 hasher.
+pub fn Md5.new(): Self {
+    var ctx = zero_md5_ctx();
+    unsafe {
+        sys::CRYPTO_library_init();
+        assert(sys::MD5_Init(&raw mut ctx) == 1, "MD5_Init failed");
+    }
+    return Md5 { ctx: ctx };
+}
+
+/// Feeds `bytes` into the hash state.
+pub fn Md5.update(self: &mut Self, bytes: Slice<u8>) {
+    unsafe {
+        assert(
+            sys::MD5_Update(&raw mut self.ctx, data_ptr(bytes), bytes.len()) == 1,
+            "MD5_Update failed"
+        );
+    }
+}
+
+/// Resets the hasher back to its initial state.
+pub fn Md5.reset(self: &mut Self) {
+    unsafe {
+        assert(sys::MD5_Init(&raw mut self.ctx) == 1, "MD5_Init failed");
+    }
+}
+
+/// Finalizes the digest, returns the 16-byte hash, and resets the hasher for reuse.
+pub fn Md5.finish(self: &mut Self): u8[16] {
+    var out: u8[16] = [0; 16];
+    unsafe {
+        assert(
+            sys::MD5_Final((&raw mut out[0]).cast<c_uchar>(), &raw mut self.ctx) == 1,
+            "MD5_Final failed"
+        );
+    }
+    self.reset();
+    return out;
+}
+
+/// Computes the one-shot MD5 digest of `bytes`. Legacy: protocol compatibility only.
+pub fn md5(bytes: Slice<u8>): u8[16] {
+    var out: u8[16] = [0; 16];
+    unsafe {
+        sys::CRYPTO_library_init();
+        discard sys::MD5(
+            data_u8_ptr(bytes),
+            bytes.len(),
+            (&raw mut out[0]).cast<c_uchar>()
+        );
+    }
+    return out;
+}
+
+/// Streaming SHA-1 hasher. Legacy: protocol compatibility only, not for security.
+pub struct Sha1 impl Write {
+    ctx: sys::SHA_CTX;
+}
+
+/// Feeds `bytes` into the SHA-1 state (`std::io::Write`).
+pub fn Sha1.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    self.update(bytes);
+    return ok(bytes.len());
+}
+
+/// Creates a fresh SHA-1 hasher.
+pub fn Sha1.new(): Self {
+    var ctx = zero_sha1_ctx();
+    unsafe {
+        sys::CRYPTO_library_init();
+        assert(sys::SHA1_Init(&raw mut ctx) == 1, "SHA1_Init failed");
+    }
+    return Sha1 { ctx: ctx };
+}
+
+/// Feeds `bytes` into the hash state.
+pub fn Sha1.update(self: &mut Self, bytes: Slice<u8>) {
+    unsafe {
+        assert(
+            sys::SHA1_Update(&raw mut self.ctx, data_ptr(bytes), bytes.len()) == 1,
+            "SHA1_Update failed"
+        );
+    }
+}
+
+/// Resets the hasher back to its initial state.
+pub fn Sha1.reset(self: &mut Self) {
+    unsafe {
+        assert(sys::SHA1_Init(&raw mut self.ctx) == 1, "SHA1_Init failed");
+    }
+}
+
+/// Finalizes the digest, returns the 20-byte hash, and resets the hasher for reuse.
+pub fn Sha1.finish(self: &mut Self): u8[20] {
+    var out: u8[20] = [0; 20];
+    unsafe {
+        assert(
+            sys::SHA1_Final((&raw mut out[0]).cast<c_uchar>(), &raw mut self.ctx) == 1,
+            "SHA1_Final failed"
+        );
+    }
+    self.reset();
+    return out;
+}
+
+/// Computes the one-shot SHA-1 digest of `bytes`. Legacy: protocol compatibility only.
+pub fn sha1(bytes: Slice<u8>): u8[20] {
+    var out: u8[20] = [0; 20];
+    unsafe {
+        sys::CRYPTO_library_init();
+        discard sys::SHA1(
+            data_u8_ptr(bytes),
+            bytes.len(),
+            (&raw mut out[0]).cast<c_uchar>()
+        );
+    }
+    return out;
+}

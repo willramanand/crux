@@ -1,0 +1,189 @@
+/// RSA public-key encryption with OAEP (RFC 8017 section 7.1) over AWS-LC. Encrypt only: there is
+/// no private-key, decrypt, sign, or key-generation surface.
+///
+/// Used by wire protocols that send a password under the server's RSA key when no TLS is
+/// present (MySQL `caching_sha2_password` / `sha256_password` full authentication). OAEP with a
+/// SHA-1 hash and mask function exists for that compatibility only; prefer `OaepHash.sha256`.
+///
+/// Layer: os.
+module std::crypto::rsa;
+
+import std::collection::ArrayList;
+import std::crypto::error::Error;
+import std::sys::vendor::awslc as sys;
+
+/// Largest accepted modulus size in bits.
+pub const MAX_MODULUS_BITS: usize = 16384;
+
+/// Largest accepted PEM input in bytes. A 16384-bit SPKI key is about 3 KiB of PEM.
+pub const MAX_PEM_BYTES: usize = 16384;
+
+const MAX_MODULUS_BYTES: usize = 2048;
+const RSA_PKCS1_OAEP_PADDING: c_int = 4;
+const EVP_PKEY_RSA: c_int = 6;
+
+/// Hash used for both the OAEP label hash and the MGF1 mask function.
+pub enum OaepHash {
+    /// SHA-1 (legacy, protocol compatibility only).
+    sha1,
+    /// SHA-256.
+    sha256,
+}
+
+/// Digest size in bytes of the OAEP hash (`hLen`).
+pub fn OaepHash.digest_len(self: &Self): usize {
+    return match self {
+        .sha1 => 20,
+        .sha256 => 32,
+    };
+}
+
+fn evp_md(hash: OaepHash): (const sys::EVP_MD*)? {
+    unsafe {
+        return match hash {
+            .sha1 => sys::EVP_sha1(),
+            .sha256 => sys::EVP_sha256(),
+        };
+    }
+}
+
+extern C fn reject_pem_password(
+    _buf: c_char*?,
+    _size: c_int,
+    _rwflag: c_int,
+    _u: void*?
+): c_int {
+    return -1;
+}
+
+/// RSA public key parsed from a PEM `SubjectPublicKeyInfo` (`-----BEGIN PUBLIC KEY-----`).
+///
+/// Holds only public material. Immutable after parsing, so it may be shared and sent across
+/// threads.
+pub struct RsaPublicKey impl unsafe Transfer, unsafe Share {
+    pkey: sys::EVP_PKEY*?;
+    bit_len: usize;
+}
+
+drop fn RsaPublicKey(self: &mut RsaPublicKey) {
+    unsafe {
+        if (self.pkey != null) {
+            sys::EVP_PKEY_free(self.pkey);
+            self.pkey = null;
+        }
+    }
+}
+
+/// Parses an RSA public key from PEM `SubjectPublicKeyInfo` bytes.
+///
+/// Fails `Error.params_out_of_range` for empty or oversized PEM (`MAX_PEM_BYTES`),
+/// `Error.malformed` when the PEM or its ASN.1 does not parse (AWS-LC also rejects a modulus
+/// over `MAX_MODULUS_BITS` here), and `Error.unsupported` for a non-RSA key.
+pub fn RsaPublicKey.from_pem(pem: Slice<u8>): Self fails Error {
+    if (pem.len() == 0 || pem.len() > MAX_PEM_BYTES) {
+        return err(Error.params_out_of_range);
+    }
+    unsafe {
+        sys::CRYPTO_library_init();
+        sys::ERR_clear_error();
+        let bio_opt = sys::BIO_new_mem_buf(
+            (&raw pem[0]).cast<void>(),
+            pem.len() as sys::ossl_ssize_t // ffi: bounded by MAX_PEM_BYTES above
+        );
+        if let bio = bio_opt {
+            let pkey_opt = sys::PEM_read_bio_PUBKEY(bio, null, reject_pem_password, null);
+            discard sys::BIO_free(bio);
+            sys::ERR_clear_error();
+            if let pkey = pkey_opt {
+                if (sys::EVP_PKEY_id(pkey.cast_const()) != EVP_PKEY_RSA) {
+                    sys::EVP_PKEY_free(pkey);
+                    return err(Error.unsupported);
+                }
+                let bits_c = sys::EVP_PKEY_bits(pkey.cast_const());
+                if (bits_c <= 0 || (bits_c as usize) > MAX_MODULUS_BITS) { // ffi: sign checked first
+                    sys::EVP_PKEY_free(pkey);
+                    return err(Error.params_out_of_range);
+                }
+                return ok(RsaPublicKey { pkey: pkey, bit_len: bits_c as usize }); // ffi: sign checked above
+            }
+        }
+        return err(Error.malformed);
+    }
+}
+
+/// Modulus size in bits.
+pub fn RsaPublicKey.bits(self: &Self): usize {
+    return self.bit_len;
+}
+
+/// Modulus (and ciphertext) size in bytes (`k`).
+pub fn RsaPublicKey.modulus_len(self: &Self): usize {
+    return (self.bit_len + 7) / 8;
+}
+
+/// Largest message `encrypt_oaep` accepts for `hash`: `k - 2 * hLen - 2` bytes, or 0 when the
+/// modulus is too small for that hash.
+pub fn RsaPublicKey.max_message_len(self: &Self, hash: OaepHash): usize {
+    let k = self.modulus_len();
+    let overhead = 2 * hash.digest_len() + 2;
+    if (k < overhead) {
+        return 0;
+    }
+    return k - overhead;
+}
+
+/// Encrypts `msg` with RSAES-OAEP (empty label; `hash` for both the label hash and MGF1) and
+/// returns the `modulus_len()`-byte ciphertext. Output is randomized per call.
+///
+/// Fails `Error.invalid_length` when `msg.len() > max_message_len(hash)` or the modulus is too
+/// small for `hash` (`k < 2 * hLen + 2`), and `Error.unsupported` when AWS-LC refuses the parameters. Never panics on caller input.
+pub fn RsaPublicKey.encrypt_oaep(self: &Self, hash: OaepHash, msg: Slice<u8>): ArrayList<u8> fails Error {
+    let k = self.modulus_len();
+    if (k > MAX_MODULUS_BYTES || k < 2 * hash.digest_len() + 2 || msg.len() > self.max_message_len(
+        hash
+    )) {
+        return err(Error.invalid_length);
+    }
+    var buf: u8[2048] = [0; 2048];
+    var out_len: c_size = k;
+    var empty: u8 = 0;
+    unsafe {
+        sys::CRYPTO_library_init();
+        sys::ERR_clear_error();
+        var done = false;
+        if let ctx = sys::EVP_PKEY_CTX_new(self.pkey, null) {
+            var in_ptr: (const u8*)? = &raw empty;
+            if (msg.len() != 0) {
+                in_ptr = &raw msg[0];
+            }
+            let md = evp_md(hash);
+            if (sys::EVP_PKEY_encrypt_init(ctx) == 1 && sys::EVP_PKEY_CTX_set_rsa_padding(
+                ctx,
+                RSA_PKCS1_OAEP_PADDING
+            ) == 1 && sys::EVP_PKEY_CTX_set_rsa_oaep_md(ctx, md) == 1 && sys::EVP_PKEY_CTX_set_rsa_mgf1_md(
+                ctx,
+                md
+            ) == 1) {
+                done = sys::EVP_PKEY_encrypt(
+                    ctx,
+                    &raw mut buf[0],
+                    &raw mut out_len,
+                    in_ptr,
+                    msg.len()
+                ) == 1;
+            }
+            sys::EVP_PKEY_CTX_free(ctx);
+        }
+        sys::ERR_clear_error();
+        if (!done || out_len != k) {
+            return err(Error.unsupported);
+        }
+    }
+    var out = ArrayList<u8>.with_capacity(k);
+    var i: usize = 0;
+    while (i < k) {
+        out.push(buf[i]);
+        i += 1;
+    }
+    return ok(move out);
+}

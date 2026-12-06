@@ -40938,6 +40938,322 @@ fn main(): i32 {
         self.assertIn("==== argon2 ====", pw_notices)
         self.assertIn("==== aws-lc ====", pw_notices)
 
+    def test_n01_crypto_legacy_rsa(self):
+        # N0.1 (sql-native-drivers.md): std::crypto::legacy (MD5 RFC 1321, SHA-1 RFC 3174 vectors,
+        # streaming + reset) and std::crypto::rsa (PEM SPKI parse, RSA-OAEP encrypt with SHA-1 and
+        # SHA-256, round trip through an AWS-LC private-key decrypt, size bounds, error variants).
+        import base64
+
+        keys = json.loads((ROOT / "tests/vectors/rsa_oaep_keys.json").read_text(encoding="utf-8"))
+
+        def cx_str(text: str) -> str:
+            return json.dumps(text)
+
+        def u8_arr(data: bytes) -> str:
+            return "[" + ", ".join(str(b) for b in data) + "]"
+
+        def der(tag: int, body: bytes) -> bytes:
+            n = len(body)
+            if n < 0x80:
+                head = bytes([tag, n])
+            else:
+                lb = n.to_bytes((n.bit_length() + 7) // 8, "big")
+                head = bytes([tag, 0x80 | len(lb)]) + lb
+            return head + body
+
+        def der_uint(v: int) -> bytes:
+            raw = v.to_bytes(v.bit_length() // 8 + 1, "big")  # leading zero byte keeps it positive
+            return der(0x02, raw)
+
+        def synthetic_spki_pem(bits: int, seed: int) -> str:
+            # An odd `bits`-bit modulus with e = 65537. The public operation needs no factorisation,
+            # so this exercises size bounds without generating a real key of that size.
+            rng = random.Random(seed)
+            n = (1 << (bits - 1)) | rng.getrandbits(bits - 1) | 1
+            alg = der(0x30, bytes.fromhex("06092a864886f70d010101") + bytes.fromhex("0500"))
+            spki = der(0x30, alg + der(0x03, b"\x00" + der(0x30, der_uint(n) + der_uint(65537))))
+            b64 = base64.b64encode(spki).decode("ascii")
+            lines = [b64[i:i + 64] for i in range(0, len(b64), 64)]
+            return "-----BEGIN PUBLIC KEY-----\n" + "\n".join(lines) + "\n-----END PUBLIC KEY-----\n"
+
+        legacy_body = []
+        md5_msgs = [
+            b"", b"a", b"abc", b"message digest", b"abcdefghijklmnopqrstuvwxyz",
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+            b"1234567890" * 8,
+        ]
+        for idx, msg in enumerate(md5_msgs):
+            want = hashlib.md5(msg).digest()
+            legacy_body.append(
+                f"    let md_{idx} = legacy::md5({cx_str(msg.decode())}.bytes());\n"
+                f"    let mw_{idx}: u8[16] = {u8_arr(want)};\n"
+                f"    if (!eq_arr(&md_{idx}[..], &mw_{idx}[..])) {{ return {10 + idx}; }}\n"
+            )
+        sha1_msgs = [
+            b"", b"abc", b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+            b"01234567012345670123456701234567012345670123456701234567012345670123456701234567" * 8,
+        ]
+        for idx, msg in enumerate(sha1_msgs):
+            want = hashlib.sha1(msg).digest()
+            legacy_body.append(
+                f"    let sd_{idx} = legacy::sha1({cx_str(msg.decode())}.bytes());\n"
+                f"    let sw_{idx}: u8[20] = {u8_arr(want)};\n"
+                f"    if (!eq_arr(&sd_{idx}[..], &sw_{idx}[..])) {{ return {30 + idx}; }}\n"
+            )
+        million = b"a" * 1_000_000
+        md5_million = hashlib.md5(million).digest()
+        sha1_million = hashlib.sha1(million).digest()
+        long_msg = b"The quick brown fox jumps over the lazy dog, again and again, to span blocks. " * 5
+        legacy_body.append(
+            "    var blk: u8[1000] = [97; 1000];\n"
+            "    var hm = legacy::Md5.new();\n"
+            "    var hs = legacy::Sha1.new();\n"
+            "    var rep: usize = 0;\n"
+            "    while (rep < 1000) { hm.update(&blk[..]); hs.update(&blk[..]); rep += 1; }\n"
+            f"    let mm: u8[16] = {u8_arr(md5_million)};\n"
+            f"    let sm: u8[20] = {u8_arr(sha1_million)};\n"
+            "    let gm = hm.finish();\n"
+            "    let gs = hs.finish();\n"
+            "    if (!eq_arr(&gm[..], &mm[..])) { return 50; }\n"
+            "    if (!eq_arr(&gs[..], &sm[..])) { return 51; }\n"
+            "    // finish() resets: the next digest is the empty-message digest.\n"
+            f"    let me: u8[16] = {u8_arr(hashlib.md5(b'').digest())};\n"
+            f"    let se: u8[20] = {u8_arr(hashlib.sha1(b'').digest())};\n"
+            "    let gm2 = hm.finish();\n"
+            "    let gs2 = hs.finish();\n"
+            "    if (!eq_arr(&gm2[..], &me[..])) { return 52; }\n"
+            "    if (!eq_arr(&gs2[..], &se[..])) { return 53; }\n"
+            f"    let big = {cx_str(long_msg.decode())}.bytes();\n"
+            f"    let bm: u8[16] = {u8_arr(hashlib.md5(long_msg).digest())};\n"
+            f"    let bs: u8[20] = {u8_arr(hashlib.sha1(long_msg).digest())};\n"
+            "    var off: usize = 0;\n"
+            "    while (off < big.len()) {\n"
+            "        var end = off + 7;\n"
+            "        if (end > big.len()) { end = big.len(); }\n"
+            "        hm.update(big[off..end]);\n"
+            "        hs.update(big[off..end]);\n"
+            "        off = end;\n"
+            "    }\n"
+            "    let gm3 = hm.finish();\n"
+            "    let gs3 = hs.finish();\n"
+            "    if (!eq_arr(&gm3[..], &bm[..])) { return 54; }\n"
+            "    if (!eq_arr(&gs3[..], &bs[..])) { return 55; }\n"
+            "    // reset() drops partial input.\n"
+            "    hm.update(\"junk\".bytes()); hm.reset(); hm.update(\"abc\".bytes());\n"
+            "    hs.update(\"junk\".bytes()); hs.reset(); hs.update(\"abc\".bytes());\n"
+            "    let gm4 = hm.finish();\n"
+            "    let gs4 = hs.finish();\n"
+            "    if (!eq_arr(&gm4[..], &mw_2[..])) { return 56; }\n"
+            "    if (!eq_arr(&gs4[..], &sw_1[..])) { return 57; }\n"
+        )
+
+        code = r"""module n01_crypto;
+import std::collection::ArrayList;
+import std::crypto::error::Error;
+import std::crypto::legacy;
+import std::crypto::rsa;
+import std::sys::vendor::awslc as sys;
+
+fn eq_arr(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) { return false; }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+fn err_id(e: Error): i32 {
+    return match e {
+        .invalid_length => 1,
+        .params_out_of_range => 4,
+        .malformed => 5,
+        .unsupported => 6,
+        _ => 99,
+    };
+}
+
+fn parse_err(pem: Slice<u8>): i32 {
+    return match rsa::RsaPublicKey.from_pem(pem) {
+        ok(_) => 0,
+        err(e) => err_id(e),
+    };
+}
+
+fn load_private(pem: Slice<u8>): sys::EVP_PKEY*? {
+    unsafe {
+        if let bio = sys::BIO_new_mem_buf((&raw pem[0]).cast<void>(), pem.len() as sys::ossl_ssize_t) {
+            let key = sys::PEM_read_bio_PrivateKey(bio, null, null, null);
+            discard sys::BIO_free(bio);
+            return key;
+        }
+    }
+    return null;
+}
+
+// RSA-OAEP decrypt through AWS-LC with the private key; -1 on any failure, else plaintext length.
+fn decrypt(pk: sys::EVP_PKEY*, hash: rsa::OaepHash, ct: Slice<u8>, out: SliceMut<u8>): i64 {
+    var n: c_size = out.len();
+    var good = false;
+    unsafe {
+        if let ctx = sys::EVP_PKEY_CTX_new(pk, null) {
+            let md = match hash {
+                .sha1 => sys::EVP_sha1(),
+                .sha256 => sys::EVP_sha256(),
+            };
+            if (sys::EVP_PKEY_decrypt_init(ctx) == 1
+                && sys::EVP_PKEY_CTX_set_rsa_padding(ctx, 4) == 1
+                && sys::EVP_PKEY_CTX_set_rsa_oaep_md(ctx, md) == 1
+                && sys::EVP_PKEY_CTX_set_rsa_mgf1_md(ctx, md) == 1) {
+                good = sys::EVP_PKEY_decrypt(ctx, &raw mut out[0], &raw mut n, &raw ct[0], ct.len()) == 1;
+            }
+            sys::EVP_PKEY_CTX_free(ctx);
+        }
+        sys::ERR_clear_error();
+    }
+    if (!good) { return -1; }
+    return n as i64;
+}
+
+fn fill(buf: &mut u8[2048], n: usize, salt: usize) {
+    var i: usize = 0;
+    while (i < n) {
+        buf[i] = ((i * 7 + salt) & 0xFF) as u8;
+        i += 1;
+    }
+}
+
+// Encrypt n bytes with `hash`, decrypt with AWS-LC using the same hash, compare. Returns 0 on success.
+fn roundtrip(key: &rsa::RsaPublicKey, pk: sys::EVP_PKEY*, hash: rsa::OaepHash, n: usize, base: i32): i32 {
+    var msg: u8[2048] = [0; 2048];
+    fill(&mut msg, n, 13);
+    let ct = match key.encrypt_oaep(hash, &msg[0..n]) {
+        ok(v) => move v,
+        err(_) => { return base; },
+    };
+    if (ct.len() != 256) { return base + 1; }
+    var out: u8[256] = [0; 256];
+    let m = decrypt(pk, hash, ct.as_slice(), &mut out[..]);
+    if (m != n as i64) { return base + 2; }
+    if (!eq_arr(&out[0..n], &msg[0..n])) { return base + 3; }
+    // Randomised padding: a second encryption of the same message differs.
+    let ct2 = match key.encrypt_oaep(hash, &msg[0..n]) {
+        ok(v) => move v,
+        err(_) => { return base + 4; },
+    };
+    if (eq_arr(ct.as_slice(), ct2.as_slice())) { return base + 5; }
+    // Decrypting with the other hash must fail.
+    let other = match hash {
+        .sha1 => rsa::OaepHash.sha256,
+        .sha256 => rsa::OaepHash.sha1,
+    };
+    if (decrypt(pk, other, ct.as_slice(), &mut out[..]) != -1) { return base + 6; }
+    return 0;
+}
+
+fn check_legacy(): i32 {
+@@LEGACY@@
+    return 0;
+}
+
+fn check_rsa(): i32 {
+    let pub_pem = @@PUB@@;
+    let priv_pem = @@PRIV@@;
+    let key = match rsa::RsaPublicKey.from_pem(pub_pem.bytes()) {
+        ok(k) => move k,
+        err(_) => { return 100; },
+    };
+    if (key.bits() != 2048 || key.modulus_len() != 256) { return 101; }
+    if (key.max_message_len(.sha1) != 214 || key.max_message_len(.sha256) != 190) { return 102; }
+    let pk_opt = load_private(priv_pem.bytes());
+    if (pk_opt == null) { return 103; }
+    if let pk = pk_opt {
+        var r: i32 = 0;
+        let sha1_lens: usize[5] = [0, 1, 20, 100, 214];
+        let sha256_lens: usize[5] = [0, 1, 32, 100, 190];
+        var li: usize = 0;
+        while (li < 5) {
+            r = roundtrip(&key, pk, .sha1, sha1_lens[li], 110 + (li as i32) * 10);
+            if (r != 0) { return r; }
+            r = roundtrip(&key, pk, .sha256, sha256_lens[li], 200 + (li as i32) * 10);
+            if (r != 0) { return r; }
+            li += 1;
+        }
+        // One byte over k - 2hLen - 2 is an error, never a panic.
+        var msg: u8[2048] = [0; 2048];
+        fill(&mut msg, 300, 5);
+        let over1 = match key.encrypt_oaep(.sha1, &msg[0..215]) { ok(_) => 0, err(e) => err_id(e), };
+        if (over1 != 1) { return 300; }
+        let over256 = match key.encrypt_oaep(.sha256, &msg[0..191]) { ok(_) => 0, err(e) => err_id(e), };
+        if (over256 != 1) { return 301; }
+        let huge = match key.encrypt_oaep(.sha256, &msg[0..300]) { ok(_) => 0, err(e) => err_id(e), };
+        if (huge != 1) { return 302; }
+        unsafe { sys::EVP_PKEY_free(pk); }
+    }
+
+    // PEM errors.
+    if (parse_err("".bytes()) != 4) { return 310; }
+    if (parse_err("not a pem".bytes()) != 5) { return 311; }
+    if (parse_err(pub_pem.bytes()[0..100]) != 5) { return 312; }
+    if (parse_err(priv_pem.bytes()) != 5) { return 313; }
+    let ec_pem = @@EC@@;
+    if (parse_err(ec_pem.bytes()) != 6) { return 314; }
+    let bad_label = @@BADLABEL@@;
+    if (parse_err(bad_label.bytes()) != 5) { return 315; }
+    var big = ArrayList<u8>.new();
+    var bi: usize = 0;
+    while (bi < 16385) { big.push(65); bi += 1; }
+    if (parse_err(big.as_slice()) != 4) { return 316; }
+
+    // Modulus bounds: 16384 bits works end to end; 16385 bits is rejected at parse; 512 bits parses
+    // at most and then refuses OAEP-SHA256 (needs k >= 66).
+    let k16384 = match rsa::RsaPublicKey.from_pem(@@K16384@@.bytes()) {
+        ok(k) => move k,
+        err(_) => { return 320; },
+    };
+    if (k16384.bits() != 16384 || k16384.modulus_len() != 2048) { return 321; }
+    if (k16384.max_message_len(.sha256) != 1982) { return 322; }
+    var big_msg: u8[2048] = [0; 2048];
+    fill(&mut big_msg, 1982, 3);
+    let big_ct = match k16384.encrypt_oaep(.sha256, &big_msg[0..1982]) {
+        ok(v) => move v,
+        err(_) => { return 323; },
+    };
+    if (big_ct.len() != 2048) { return 324; }
+    let big_over = match k16384.encrypt_oaep(.sha256, &big_msg[0..1983]) { ok(_) => 0, err(e) => err_id(e), };
+    if (big_over != 1) { return 325; }
+    if (parse_err(@@K16385@@.bytes()) != 5) { return 326; }
+    let small_pem = @@K512@@;
+    let small_ok = match rsa::RsaPublicKey.from_pem(small_pem.bytes()) {
+        err(_) => true,
+        ok(sk) => match sk.encrypt_oaep(.sha256, "".bytes()) { ok(_) => false, err(e) => err_id(e) == 1, },
+    };
+    if (!small_ok) { return 327; }
+    return 0;
+}
+
+fn main(): i32 {
+    var r = check_legacy();
+    if (r != 0) { return r; }
+    r = check_rsa();
+    return r;
+}
+"""
+        code = (
+            code.replace("@@LEGACY@@", "".join(legacy_body))
+            .replace("@@PUB@@", cx_str(keys["rsa2048_public_spki"]))
+            .replace("@@PRIV@@", cx_str(keys["rsa2048_private_pkcs8"]))
+            .replace("@@EC@@", cx_str(keys["p256_public_spki"]))
+            .replace("@@BADLABEL@@", cx_str(keys["rsa2048_public_spki"].replace("PUBLIC KEY", "PUBLIC KEZ")))
+            .replace("@@K16384@@", cx_str(synthetic_spki_pem(16384, 1)))
+            .replace("@@K16385@@", cx_str(synthetic_spki_pem(16385, 2)))
+            .replace("@@K512@@", cx_str(synthetic_spki_pem(512, 3)))
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
     def test_nc5_net_udp(self):
         # NC.5 (vortex-net-crypto.md): std::net::{addr, udp}, RFC 5952 differential vectors,
         # 10^6 parse fuzz, IPv4/IPv6/dual-stack loopback, OsReactor + drop-before-wake,
