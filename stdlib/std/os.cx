@@ -1,4 +1,8 @@
-/// OS objects a program waits on (r6a-os-interop.md `### R6a-3 os::WaitHandle`, D891-D893).
+/// OS objects a program waits on (r6a-os-interop.md `### R6a-3 os::WaitHandle`, D891-D893),
+/// process/console signals (`SignalListener`), and Windows-specific interop modules under
+/// `std::os::windows::*` (including `std::os::windows::service` for native Win32 SCM hosting,
+/// `com`, `ole`, and `bstr`; imported directly so only callers pay for their OS libraries).
+///
 /// `WaitHandle` owns one waitable OS object: a Win32 `HANDLE` (event, waitable timer, process,
 /// thread, DXGI frame-latency object) or a POSIX file descriptor (eventfd, pipe, timerfd,
 /// socket). `wait` blocks until it is signalled (ready to read) or the timeout runs out;

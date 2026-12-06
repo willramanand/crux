@@ -114,6 +114,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::os::windows::bstr` (14 items, `stdlib/std/os/windows/bstr.cx`)
 - `std::os::windows::com` (42 items, `stdlib/std/os/windows/com.cx`)
 - `std::os::windows::ole` (3 items, `stdlib/std/os/windows/ole.cx`)
+- `std::os::windows::service` (17 items, `stdlib/std/os/windows/service.cx`)
 - `std::panic` (3 items, `stdlib/std/panic.cx`)
 - `std::path` (53 items, `stdlib/std/path.cx`)
 - `std::process` (13 items, `stdlib/std/process.cx`)
@@ -132,16 +133,16 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::slice` (91 items, `stdlib/std/slice.cx`)
 - `std::slice::sort` (9 items, `stdlib/std/slice/sort.cx`)
 - `std::source` (10 items, `stdlib/std/source.cx`)
-- `std::sql` (62 items, `stdlib/std/sql.cx`)
-- `std::sql::conn` (97 items, `stdlib/std/sql/conn.cx`)
+- `std::sql` (63 items, `stdlib/std/sql.cx`)
+- `std::sql::conn` (114 items, `stdlib/std/sql/conn.cx`)
 - `std::sql::control` (3 items, `stdlib/std/sql/control.cx`)
 - `std::sql::dialect` (2 items, `stdlib/std/sql/dialect.cx`)
 - `std::sql::error` (18 items, `stdlib/std/sql/error.cx`)
-- `std::sql::odbc` (28 items, `stdlib/std/sql/odbc.cx`)
-- `std::sql::pool` (20 items, `stdlib/std/sql/pool.cx`)
-- `std::sql::sqlite` (52 items, `stdlib/std/sql/sqlite.cx`)
+- `std::sql::odbc` (32 items, `stdlib/std/sql/odbc.cx`)
+- `std::sql::pool` (29 items, `stdlib/std/sql/pool.cx`)
+- `std::sql::sqlite` (60 items, `stdlib/std/sql/sqlite.cx`)
 - `std::sql::table` (61 items, `stdlib/std/sql/table.cx`)
-- `std::sql::testing` (17 items, `stdlib/std/sql/testing.cx`)
+- `std::sql::testing` (18 items, `stdlib/std/sql/testing.cx`)
 - `std::sql::types` (26 items, `stdlib/std/sql/types.cx`)
 - `std::sql::value` (105 items, `stdlib/std/sql/value.cx`)
 - `std::sql::wire::buf` (79 items, `stdlib/std/sql/wire/buf.cx`)
@@ -3847,6 +3848,28 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `initialize` | fn | `pub fn initialize(): Apartment fails HResult` | Joins this thread to the multithreaded apartment (`CoInitializeEx(COINIT_MULTITHREADED)`); `S_FALSE` (already joined) succeeds too. |
 | `create_instance` | fn | `pub fn create_instance<U: Interface>(clsid: &Guid): Com<U> fails HResult` | Creates an in-process object of class `clsid` and asks it for interface `U` (`CoCreateInstance(CLSCTX_INPROC_SERVER)`); needs `initialize` on this thread. |
 
+## `std::os::windows::service`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `ServiceErrorKind:` | enum | `pub enum ServiceErrorKind: u8 impl Eq, fmt::Describe` | Category of Windows Service Control Manager / host failure. |
+| `ServiceErrorKind.eq` | fn | `pub fn ServiceErrorKind.eq(self: &Self, other: &Self): bool` | Returns `true` when both service error kinds are equal. |
+| `ServiceErrorKind.description` | fn | `pub fn ServiceErrorKind.description(self: &Self): StringView` | Human-readable summary of a `ServiceErrorKind`. |
+| `ServiceError` | struct | `pub struct ServiceError impl Eq, fmt::Describe` | Error returned by `run_service` and `run_service_or_console`. |
+| `ServiceError.of` | fn | `pub fn ServiceError.of(kind: ServiceErrorKind, code: u32, detail: StringView): ServiceError` | Constructs a `ServiceError` with `kind`, Win32 `code`, and diagnostic `detail`. |
+| `ServiceError.eq` | fn | `pub fn ServiceError.eq(self: &Self, other: &Self): bool` | Structural equality on `ServiceError`. |
+| `ServiceError.description` | fn | `pub fn ServiceError.description(self: &Self): StringView` | Human-readable description of a `ServiceError`. |
+| `ServiceStopToken` | struct | `pub struct ServiceStopToken impl unsafe Share, unsafe Transfer` | Cooperative stop signal passed to a Windows service entry point. |
+| `ServiceStopToken.new` | fn | `pub fn ServiceStopToken.new(): ServiceStopToken` | Creates a new unsignalled `ServiceStopToken`. |
+| `ServiceStopToken.clone` | fn | `pub fn ServiceStopToken.clone(self: &Self): ServiceStopToken` | Clones a handle referring to the same underlying stop state. |
+| `ServiceStopToken.is_stopped` | fn | `pub fn ServiceStopToken.is_stopped(self: &Self): bool` | Returns `true` once stop has been requested by SCM, Ctrl+C, or `request_stop()`. |
+| `ServiceStopToken.request_stop` | fn | `pub fn ServiceStopToken.request_stop(self: &Self)` | Requests stop, wakes all waiters in `.wait()` / `.wait_timeout()`, and runs registered `.on_stop()` callbacks once. |
+| `ServiceStopToken.wait` | fn | `pub fn ServiceStopToken.wait(self: &Self)` | Blocks the calling thread until `request_stop()` is signalled. |
+| `ServiceStopToken.wait_timeout` | fn | `pub fn ServiceStopToken.wait_timeout(self: &Self, timeout: Duration): bool` | Blocks up to `timeout` for stop to be signalled; returns `true` if stopped, `false` on timeout. |
+| `ServiceStopToken.on_stop` | fn | `pub fn ServiceStopToken.on_stop<F: FnOnce(): void + Transfer>(self: &Self, f: F)` | Registers a callback invoked when stop is requested (or immediately if already stopped). |
+| `run_service` | fn | `pub fn run_service(service_name: StringView, main_fn: fn(&ServiceStopToken): i32,): i32 fails ServiceError` | Connects to the Windows Service Control Manager (`StartServiceCtrlDispatcherW`), registers `service_name` with `RegisterServiceCtrlHandlerExW`, reports `SERVICE_RUNNING`, runs `main_fn(&stop_token)... |
+| `run_service_or_console` | fn | `pub fn run_service_or_console(service_name: StringView, console: bool, main_fn: fn(&ServiceStopToken): i32): i32 fails ServiceError` | Runs `main_fn(&stop_token)` interactively in console mode when `console == true` (hooking `Ctrl+C` / console close to `ServiceStopToken.request_stop()`), or via `run_service` when `console == false`. |
+
 ## `std::panic`
 
 | Item | Kind | Signature | Doc |
@@ -4297,6 +4320,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Tx` | re-export | `pub import std::sql::conn::Tx` |  |
 | `Pool` | re-export | `pub import std::sql::pool::Pool` |  |
 | `PoolConfig` | re-export | `pub import std::sql::pool::PoolConfig` |  |
+| `PoolMetrics` | re-export | `pub import std::sql::pool::PoolMetrics` |  |
 | `PooledConn` | re-export | `pub import std::sql::pool::PooledConn` |  |
 | `DeleteQuery` | re-export | `pub import std::sql::table::DeleteQuery` |  |
 | `SelectQuery` | re-export | `pub import std::sql::table::SelectQuery` |  |
@@ -4337,7 +4361,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Connection.cancel_handle` | fn | `pub fn Connection.cancel_handle(self: &mut Self): SqlCancel` | A `Share` handle that cancels the statement running on this connection from another thread; the cancelled call fails with cause `cancelled`. |
 | `Connection.last_insert_rowid` | fn | `pub fn Connection.last_insert_rowid(self: &Self): i64?` | Returns SQLite `last_insert_rowid()`, or `null` when backed by ODBC or a native driver. |
 | `Connection.in_transaction` | fn | `pub fn Connection.in_transaction(self: &Self): bool` | Returns `true` while the connection has an open transaction: SQLite asks the engine (`sqlite3_get_autocommit`, so raw `BEGIN` counts too); ODBC reports autocommit-off state set by `begin`. |
-| `Connection.is_broken` | fn | `pub fn Connection.is_broken(self: &Self): bool` | Returns `true` once the connection's transaction state is unknown (ODBC rollback or autocommit restore failed). |
+| `Connection.is_broken` | fn | `pub fn Connection.is_broken(self: &Self): bool` | Returns `true` once the connection is broken (explicitly marked broken, connection lost, or ODBC rollback / autocommit restore failed). |
+| `Connection.mark_broken` | fn | `pub fn Connection.mark_broken(self: &mut Self)` | Marks this connection as broken so `reset_for_reuse()` returns `false` and pools discard it rather than returning it to the idle queue. |
 | `Connection.reset_for_reuse` | fn | `pub fn Connection.reset_for_reuse(self: &mut Self): bool` | Prepares the connection for reuse by another owner (pool return): rolls back any open transaction. |
 | `Connection.exec_sv` | fn | `pub fn Connection.exec_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError` | Executes raw SQL (`exec_sv` conformance for `SqlExecutor`). |
 | `Connection.query_rows_sv` | fn | `pub fn Connection.query_rows_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Queries raw rows (`query_rows_sv` conformance for `SqlExecutor`). |
@@ -4346,18 +4371,24 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Connection.exec_stmt` | fn | `pub fn Connection.exec_stmt(self: &mut Self, stmt: &SqlStatement): u64 fails SqlError` | Executes an inspectable `SqlStatement` and returns affected rows. |
 | `Connection.query_rows` | fn | `pub fn Connection.query_rows<ref S: Text>(self: &mut Self, sql: S, params: Slice<SqlParam> ): ArrayList<Row> fails SqlError` | Executes a parameterized SQL query and returns raw `Row` values. |
 | `Connection.query` | fn | `pub fn Connection.query<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<T> fails SqlError` | Executes a parameterized SQL query and maps every row into struct `T` by field name / `@sql::Column`. |
+| `Connection.query_args` | fn | `pub fn Connection.query_args<T: meta::Record>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): ArrayList<T> fails SqlError` | Executes a SQL query with borrowed typed arguments (`params args: Slice<&SqlEncode>`) and maps every row into struct `T`. |
 | `Connection.find` | fn | `pub fn Connection.find<T: meta::Record>(self: &mut Self, pk: SqlParam): T? fails SqlError` | Looks up one row of `T` by its `@sql::PrimaryKey` (`null` if missing). |
 | `Connection.find_i64` | fn | `pub fn Connection.find_i64<T: meta::Record>(self: &mut Self, id: i64): T? fails SqlError` | Looks up one row of `T` by an `i64` `@sql::PrimaryKey` (`null` if missing). |
 | `Connection.query_one` | fn | `pub fn Connection.query_one<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T? fails SqlError` | Executes a query expecting 0 or 1 row (`null` if empty, `SqlErrorKind.multiple_rows` if >1 row). |
+| `Connection.query_one_args` | fn | `pub fn Connection.query_one_args<T: meta::Record>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): T? fails SqlError` | Executes a query with borrowed typed arguments expecting 0 or 1 row (`null` if empty, `SqlErrorKind.multiple_rows` if >1 row). |
 | `Connection.scalar` | fn | `pub fn Connection.scalar<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T fails SqlError` | Executes a single-column scalar query (0 rows -> `not_found`, >1 rows -> `multiple_rows`). |
+| `Connection.scalar_args` | fn | `pub fn Connection.scalar_args<T: SqlDecode>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): T fails SqlError` | Executes a single-column scalar query with borrowed typed arguments. |
 | `Connection.scalar_opt` | fn | `pub fn Connection.scalar_opt<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T? fails SqlError` | Executes an optional single-column scalar query (`null` if 0 rows or scalar value is `NULL`). |
+| `Connection.scalar_opt_args` | fn | `pub fn Connection.scalar_opt_args<T: SqlDecode>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): T? fails SqlError` | Executes an optional single-column scalar query with borrowed typed arguments. |
 | `Connection.insert_returning_id` | fn | `pub fn Connection.insert_returning_id(self: &mut Self, sql: StringView, params: Slice<SqlParam>, id_column: StringView): i64 fails SqlError` | Runs one `INSERT` (no trailing `;`, no `RETURNING` / `OUTPUT`) and returns the key the database generated for it, per dialect: SQLite `last_insert_rowid()`, PostgreSQL `RETURNING <id_column>`, SQL... |
+| `Connection.insert_returning_id_args` | fn | `pub fn Connection.insert_returning_id_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): i64 fails SqlError` | `Connection.insert_returning_id` with borrowed typed arguments (defaulting PostgreSQL `RETURNING` column to `"id"`). |
 | `insert_returning_id` | fn | `pub fn insert_returning_id<ref E: SqlExecutor>(conn: &mut E, sql: StringView, params: Slice<SqlParam>, id_column: StringView): i64 fails SqlError` | `Connection.insert_returning_id` over any executor (`Connection`, `Tx`, `Savepoint`). |
 | `Tx` | ref struct | `pub ref struct Tx impl SqlExecutor` | RAII database transaction handle borrowing its `Connection`. |
 | `Connection.begin` | fn | `pub fn Connection.begin(self: &mut Self): Tx fails SqlError from self` | Begins a new immediate/backend transaction borrowing `self`. |
 | `Connection.begin_deferred` | fn | `pub fn Connection.begin_deferred(self: &mut Self): Tx fails SqlError from self` | Begins a deferred read/write transaction borrowing `self` (`BEGIN DEFERRED` on SQLite). |
 | `Connection.begin_with` | fn | `pub fn Connection.begin_with(self: &mut Self, opts: &TxOptions): Tx fails SqlError from self` | Begins a transaction with an isolation level and / or read-only mode: `let tx = try db.begin_with(&TxOptions { isolation: .serializable, read_only: false });`. |
-| `Connection.transaction` | fn | `pub fn Connection.transaction<R>(self: &mut Self, f: fn(&mut Tx): Result<R, SqlError>): R fails SqlError` | Runs `f(&mut tx)` inside a transaction, committing on `ok` and rolling back on `err`. |
+| `Connection.transaction` | fn | `pub fn Connection.transaction<R, F: FnOnce(&mut Tx): Result<R, SqlError>>(self: &mut Self, f: F): R fails SqlError` | Runs `f(&mut tx)` inside a transaction, committing on `ok` and rolling back on `err`. |
+| `Connection.transaction_with` | fn | `pub fn Connection.transaction_with<R, F: FnOnce(&mut Tx): Result<R, SqlError>>(self: &mut Self, iso: IsolationLevel, f: F): R fails SqlError` | Runs `f(&mut tx)` inside a transaction at isolation level `iso`, committing on `ok` and rolling back on `err`. |
 | `Tx.commit` | fn | `pub fn Tx.commit(self: &mut Self) fails SqlError` | Commits this transaction explicitly. |
 | `Tx.rollback` | fn | `pub fn Tx.rollback(self: &mut Self) fails SqlError` | Rolls back this transaction explicitly. |
 | `Tx.is_active` | fn | `pub fn Tx.is_active(self: &Self): bool` | Returns `true` until this transaction has been committed or rolled back successfully. |
@@ -4368,12 +4399,17 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Tx.exec_args` | fn | `pub fn Tx.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): u64 fails SqlError` | `Connection.exec_args` inside this transaction. |
 | `Tx.exec_stmt` | fn | `pub fn Tx.exec_stmt(self: &mut Self, stmt: &SqlStatement): u64 fails SqlError` | Executes an inspectable `SqlStatement` inside this transaction. |
 | `Tx.query` | fn | `pub fn Tx.query<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<T> fails SqlError` | Executes a query inside this transaction and maps all rows to struct `T`. |
+| `Tx.query_args` | fn | `pub fn Tx.query_args<T: meta::Record>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): ArrayList<T> fails SqlError` | `Connection.query_args` inside this transaction. |
 | `Tx.find` | fn | `pub fn Tx.find<T: meta::Record>(self: &mut Self, pk: SqlParam): T? fails SqlError` | Looks up one row of `T` by its `@sql::PrimaryKey` inside this transaction (`null` if missing). |
 | `Tx.find_i64` | fn | `pub fn Tx.find_i64<T: meta::Record>(self: &mut Self, id: i64): T? fails SqlError` | Looks up one row of `T` by an `i64` `@sql::PrimaryKey` inside this transaction (`null` if missing). |
 | `Tx.query_one` | fn | `pub fn Tx.query_one<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T? fails SqlError` | Executes a query inside this transaction expecting 0 or 1 row (`null` on 0, error on >1). |
+| `Tx.query_one_args` | fn | `pub fn Tx.query_one_args<T: meta::Record>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): T? fails SqlError` | `Connection.query_one_args` inside this transaction. |
 | `Tx.scalar` | fn | `pub fn Tx.scalar<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T fails SqlError` | Executes a single-column scalar query inside this transaction. |
+| `Tx.scalar_args` | fn | `pub fn Tx.scalar_args<T: SqlDecode>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): T fails SqlError` | `Connection.scalar_args` inside this transaction. |
 | `Tx.scalar_opt` | fn | `pub fn Tx.scalar_opt<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T? fails SqlError` | Executes an optional scalar query inside this transaction. |
+| `Tx.scalar_opt_args` | fn | `pub fn Tx.scalar_opt_args<T: SqlDecode>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): T? fails SqlError` | `Connection.scalar_opt_args` inside this transaction. |
 | `Tx.insert_returning_id` | fn | `pub fn Tx.insert_returning_id(self: &mut Self, sql: StringView, params: Slice<SqlParam>, id_column: StringView): i64 fails SqlError` | `insert_returning_id` inside this transaction. |
+| `Tx.insert_returning_id_args` | fn | `pub fn Tx.insert_returning_id_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): i64 fails SqlError` | `Connection.insert_returning_id_args` inside this transaction. |
 | `Connection.insert_many` | fn | `pub fn Connection.insert_many<T: meta::Record>(self: &mut Self, values: Slice<T>): u64 fails SqlError` | Inserts every record of `values` into their `@sql::Table` with multi-row `INSERT`s (up to 1000 rows per statement, fewer where the dialect's parameter limit needs it; full chunks reuse one prepared... |
 | `Connection.insert_many_auto` | fn | `pub fn Connection.insert_many_auto<T: meta::Record>(self: &mut Self, values: Slice<T>): u64 fails SqlError` | `insert_many` that skips `@sql::AutoIncrement` fields so the database assigns keys. |
 | `Tx.insert_many` | fn | `pub fn Tx.insert_many<T: meta::Record>(self: &mut Self, values: Slice<T>): u64 fails SqlError` | `Connection.insert_many` inside this transaction. |
@@ -4415,9 +4451,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Savepoint.exec_args` | fn | `pub fn Savepoint.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): u64 fails SqlError` | `Connection.exec_args` inside this savepoint. |
 | `Savepoint.exec_stmt` | fn | `pub fn Savepoint.exec_stmt(self: &mut Self, stmt: &SqlStatement): u64 fails SqlError` | Executes an inspectable `SqlStatement` inside this savepoint. |
 | `Savepoint.query` | fn | `pub fn Savepoint.query<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): ArrayList<T> fails SqlError` | Executes a query inside this savepoint and maps all rows to struct `T`. |
+| `Savepoint.query_args` | fn | `pub fn Savepoint.query_args<T: meta::Record>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): ArrayList<T> fails SqlError` | `Connection.query_args` inside this savepoint. |
 | `Savepoint.query_one` | fn | `pub fn Savepoint.query_one<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): T? fails SqlError` | Executes a query inside this savepoint expecting 0 or 1 row (`null` on 0, `multiple_rows` on >1). |
+| `Savepoint.query_one_args` | fn | `pub fn Savepoint.query_one_args<T: meta::Record>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): T? fails SqlError` | `Connection.query_one_args` inside this savepoint. |
 | `Savepoint.scalar` | fn | `pub fn Savepoint.scalar<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): T fails SqlError` | Executes a single-column scalar query inside this savepoint. |
+| `Savepoint.scalar_args` | fn | `pub fn Savepoint.scalar_args<T: SqlDecode>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): T fails SqlError` | `Connection.scalar_args` inside this savepoint. |
 | `Savepoint.scalar_opt` | fn | `pub fn Savepoint.scalar_opt<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): T? fails SqlError` | Executes an optional scalar query inside this savepoint. |
+| `Savepoint.scalar_opt_args` | fn | `pub fn Savepoint.scalar_opt_args<T: SqlDecode>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): T? fails SqlError` | `Connection.scalar_opt_args` inside this savepoint. |
+| `Savepoint.insert_returning_id_args` | fn | `pub fn Savepoint.insert_returning_id_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): i64 fails SqlError` | `Connection.insert_returning_id_args` inside this savepoint. |
 
 ## `std::sql::control`
 
@@ -4482,9 +4523,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `OdbcStmt.exec` | fn | `pub fn OdbcStmt.exec(self: &mut Self, params: Slice<SqlParam>): u64 fails SqlError` | Executes this prepared ODBC statement and returns affected row count. |
 | `OdbcStmt.query_rows` | fn | `pub fn OdbcStmt.query_rows(self: &mut Self, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Executes this prepared ODBC statement and materializes all returned rows. |
 | `OdbcStmt.cursor` | fn | `pub fn OdbcStmt.cursor(self: &mut Self, params: Slice<SqlParam>): OdbcRows fails SqlError from self` | Executes this prepared ODBC statement with `params` and returns a streaming row cursor. |
+| `OdbcStmt.query_as` | fn | `pub fn OdbcStmt.query_as<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>): ArrayList<T> fails SqlError` | Executes this prepared ODBC statement and decodes every row into `T` using the reused per-cursor row buffer (no `ArrayList<Row>` allocated). |
+| `OdbcConn.query_as` | fn | `pub fn OdbcConn.query_as<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): ArrayList<T> fails SqlError` | `OdbcStmt.query_as` for a SQL string on this connection (respecting `is_cacheable_sql`). |
 | `OdbcRows.next` | fn | `pub fn OdbcRows.next(self: &mut Self): Row? fails SqlError` | Fetches the next row from this ODBC cursor, returning `null` after the last row. |
+| `OdbcRows.next_as` | fn | `pub fn OdbcRows.next_as<T: meta::Record>(self: &mut Self): T? fails SqlError` | Fetches the next row from this ODBC cursor and decodes it into `T` using the reused per-cursor row buffer (`next_into`) without allocating a `Row` per row (`null` when exhausted). |
 | `OdbcConn.in_transaction` | fn | `pub fn OdbcConn.in_transaction(self: &Self): bool` | Returns `true` while an explicit transaction is open (autocommit off). |
 | `OdbcConn.is_broken` | fn | `pub fn OdbcConn.is_broken(self: &Self): bool` | Returns `true` once the connection's transaction state is unknown (a `ROLLBACK` or autocommit restore failed). |
+| `OdbcConn.mark_broken` | fn | `pub fn OdbcConn.mark_broken(self: &mut Self)` | Marks this connection as broken so it refuses further statements and pools discard it on drop. |
 | `OdbcConn.begin_tx` | fn | `pub fn OdbcConn.begin_tx(self: &mut Self) fails SqlError` | Disables ODBC autocommit to start an explicit transaction. |
 | `OdbcConn.begin_tx_with` | fn | `pub fn OdbcConn.begin_tx_with(self: &mut Self, opts: &TxOptions) fails SqlError` | Begins a transaction with `opts` (see `TxOptions` for what each dialect does). |
 | `OdbcConn.commit_tx` | fn | `pub fn OdbcConn.commit_tx(self: &mut Self) fails SqlError` | Commits the current ODBC transaction, then re-enables autocommit. |
@@ -4495,7 +4540,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `PoolConfig` | struct | `pub struct PoolConfig` | Configuration options for `sql::Pool`. |
-| `PoolConfig.default` | fn | `pub fn PoolConfig.default(): PoolConfig` | Returns recommended default pool configuration (`max_size: 8`, `acquire_timeout: 5s`, `sqlite_busy_timeout_ms: 5000`, `sqlite_wal: true`). |
+| `PoolConfig.default` | fn | `pub fn PoolConfig.default(): PoolConfig` | Returns recommended default pool configuration (`max_size: 8`, `acquire_timeout: 5s`, `sqlite_busy_timeout_ms: 5000`, `sqlite_wal: true`, `min_idle: 0`, `max_lifetime: null`, `idle_timeout: null`,... |
+| `PoolMetrics` | struct | `pub struct PoolMetrics` | Point-in-time snapshot of `Pool` utilization and lifecycle counters. |
 | `Pool` | struct | `pub struct Pool impl unsafe Share, unsafe Transfer` | Thread-safe, clonable handle to a bounded pool of SQL `Connection`s. |
 | `PooledConn` | struct | `pub struct PooledConn impl SqlExecutor` | Checked-out connection lease returned by `Pool.acquire()`. |
 | `Pool.sqlite` | fn | `pub fn Pool.sqlite(path: StringView, cfg: PoolConfig): Pool fails SqlError` | Opens a thread-safe SQLite connection pool backed by database file `path`. |
@@ -4505,6 +4551,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Pool.connect` | fn | `pub fn Pool.connect(url: StringView, cfg: PoolConfig): Pool fails SqlError` | Opens a pool of native-driver connections to the server named by `url` (see `Connection.connect`). |
 | `Pool.clone` | fn | `pub fn Pool.clone(self: &Self): Pool` | Clones a handle pointing to the same underlying connection pool. |
 | `Pool.acquire` | fn | `pub fn Pool.acquire(self: &Self): PooledConn fails SqlError` | Acquires a pooled `Connection`, creating one up to `max_size` or waiting up to `acquire_timeout`. |
+| `Pool.metrics` | fn | `pub fn Pool.metrics(self: &Self): PoolMetrics` | Returns a point-in-time snapshot of pool utilization and lifecycle counters. |
 | `Pool.idle_count` | fn | `pub fn Pool.idle_count(self: &Self): usize` | Returns the number of currently idle connections buffered in the pool. |
 | `Pool.active_count` | fn | `pub fn Pool.active_count(self: &Self): usize` | Returns the number of connections currently checked out (`PooledConn` handles alive). |
 | `Pool.close` | fn | `pub fn Pool.close(self: &Self)` | Marks the pool closed, closes all currently idle connections, and wakes any waiting callers. |
@@ -4512,8 +4559,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `PooledConn.discard_conn` | fn | `pub fn PooledConn.discard_conn(self: &mut Self)` | Marks this lease to be closed rather than returned to the idle pool when dropped. |
 | `PooledConn.dialect` | fn | `pub fn PooledConn.dialect(self: &Self): Dialect` | Returns the active backend SQL dialect for this checked-out connection. |
 | `PooledConn.exec_sv` | fn | `pub fn PooledConn.exec_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError` | Executes a parameterized SQL statement on the checked-out connection. |
-| `PooledConn.exec_args` | fn | `pub fn PooledConn.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): u64 fails SqlError` | `Connection.exec_args` on the checked-out connection. |
+| `PooledConn.exec_args` | fn | `pub fn PooledConn.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): u64 fails SqlError` | `Connection.exec_args` on the checked-out connection. |
 | `PooledConn.query_rows_sv` | fn | `pub fn PooledConn.query_rows_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Queries raw `Row` objects on the checked-out connection. |
+| `PooledConn.query_args` | fn | `pub fn PooledConn.query_args<T: meta::Record>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): ArrayList<T> fails SqlError` | `Connection.query_args` on the checked-out connection. |
+| `PooledConn.query_one_args` | fn | `pub fn PooledConn.query_one_args<T: meta::Record>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): T? fails SqlError` | `Connection.query_one_args` on the checked-out connection. |
+| `PooledConn.scalar_args` | fn | `pub fn PooledConn.scalar_args<T: SqlDecode>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): T fails SqlError` | `Connection.scalar_args` on the checked-out connection. |
+| `PooledConn.scalar_opt_args` | fn | `pub fn PooledConn.scalar_opt_args<T: SqlDecode>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): T? fails SqlError` | `Connection.scalar_opt_args` on the checked-out connection. |
+| `PooledConn.insert_returning_id_args` | fn | `pub fn PooledConn.insert_returning_id_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): i64 fails SqlError` | `Connection.insert_returning_id_args` on the checked-out connection. |
+| `PooledConn.transaction` | fn | `pub fn PooledConn.transaction<R, F: FnOnce(&mut Tx): Result<R, SqlError>>(self: &mut Self, f: F): R fails SqlError` | `Connection.transaction` on the checked-out connection. |
+| `PooledConn.transaction_with` | fn | `pub fn PooledConn.transaction_with<R, F: FnOnce(&mut Tx): Result<R, SqlError>>(self: &mut Self, iso: IsolationLevel, f: F): R fails SqlError` | `Connection.transaction_with` on the checked-out connection. |
 
 ## `std::sql::sqlite`
 
@@ -4557,13 +4611,21 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SqliteRowRef.decode` | fn | `pub fn SqliteRowRef.decode<T: meta::Record>(self: &Self): T fails SqlError` | Decodes the row into `T` by field name straight from the row buffer (no owned `Row`). |
 | `SqliteRows.next_as` | fn | `pub fn SqliteRows.next_as<T: meta::Record>(self: &mut Self): T? fails SqlError` | Fetches the next row and decodes it into `T` straight from SQLite's row buffer (no owned `Row`); the field -> column map is cached on the statement. |
 | `SqliteStmt.query_as` | fn | `pub fn SqliteStmt.query_as<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>): ArrayList<T> fails SqlError` | Executes this statement and decodes every row into `T` while stepping (one value per row, no intermediate `Row`s). |
+| `SqliteStmt.query_as_args` | fn | `pub fn SqliteStmt.query_as_args<T: meta::Record>(self: &mut Self, args: Slice<&SqlEncode>): ArrayList<T> fails SqlError` | `SqliteStmt.query_as` with borrowed typed arguments (`SqlEncode.bind_to`, no `SqlParam` array). |
 | `SqliteStmt.query_one_as` | fn | `pub fn SqliteStmt.query_one_as<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>): T? fails SqlError` | Executes this statement expecting 0 or 1 row decoded as `T` (`null` on 0, `multiple_rows` >1). |
+| `SqliteStmt.query_one_as_args` | fn | `pub fn SqliteStmt.query_one_as_args<T: meta::Record>(self: &mut Self, args: Slice<&SqlEncode> ): T? fails SqlError` | `SqliteStmt.query_one_as` with borrowed typed arguments (`SqlEncode.bind_to`). |
 | `SqliteStmt.scalar` | fn | `pub fn SqliteStmt.scalar<T: SqlDecode>(self: &mut Self, params: Slice<SqlParam>): T fails SqlError` | Executes this statement expecting 1 row with 1 column decoded as `T` (`not_found` on 0 rows, `multiple_rows` on more rows or columns). |
+| `SqliteStmt.scalar_args` | fn | `pub fn SqliteStmt.scalar_args<T: SqlDecode>(self: &mut Self, args: Slice<&SqlEncode>): T fails SqlError` | `SqliteStmt.scalar` with borrowed typed arguments (`SqlEncode.bind_to`). |
 | `SqliteStmt.scalar_opt` | fn | `pub fn SqliteStmt.scalar_opt<T: SqlDecode>(self: &mut Self, params: Slice<SqlParam>): T? fails SqlError` | Executes this statement expecting 0 or 1 row with 1 nullable column (`null` on 0 rows or NULL). |
+| `SqliteStmt.scalar_opt_args` | fn | `pub fn SqliteStmt.scalar_opt_args<T: SqlDecode>(self: &mut Self, args: Slice<&SqlEncode>): T? fails SqlError` | `SqliteStmt.scalar_opt` with borrowed typed arguments (`SqlEncode.bind_to`). |
 | `SqliteConn.query_as` | fn | `pub fn SqliteConn.query_as<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): ArrayList<T> fails SqlError` | `SqliteStmt.query_as` on the cached statement for `sql` (one re-prepare retry on `SQLITE_SCHEMA`). |
+| `SqliteConn.query_as_args` | fn | `pub fn SqliteConn.query_as_args<T: meta::Record>(self: &mut Self, sql: StringView, args: Slice<&SqlEncode> ): ArrayList<T> fails SqlError` | `SqliteConn.query_as` with borrowed typed arguments (`SqlEncode.bind_to`). |
 | `SqliteConn.query_one_as` | fn | `pub fn SqliteConn.query_one_as<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): T? fails SqlError` | `SqliteStmt.query_one_as` on the cached statement for `sql` (one `SQLITE_SCHEMA` retry). |
+| `SqliteConn.query_one_as_args` | fn | `pub fn SqliteConn.query_one_as_args<T: meta::Record>(self: &mut Self, sql: StringView, args: Slice<&SqlEncode> ): T? fails SqlError` | `SqliteConn.query_one_as` with borrowed typed arguments (`SqlEncode.bind_to`). |
 | `SqliteConn.scalar` | fn | `pub fn SqliteConn.scalar<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): T fails SqlError` | `SqliteStmt.scalar` on the cached statement for `sql` (one `SQLITE_SCHEMA` retry). |
+| `SqliteConn.scalar_args` | fn | `pub fn SqliteConn.scalar_args<T: SqlDecode>(self: &mut Self, sql: StringView, args: Slice<&SqlEncode> ): T fails SqlError` | `SqliteConn.scalar` with borrowed typed arguments (`SqlEncode.bind_to`). |
 | `SqliteConn.scalar_opt` | fn | `pub fn SqliteConn.scalar_opt<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): T? fails SqlError` | `SqliteStmt.scalar_opt` on the cached statement for `sql` (one `SQLITE_SCHEMA` retry). |
+| `SqliteConn.scalar_opt_args` | fn | `pub fn SqliteConn.scalar_opt_args<T: SqlDecode>(self: &mut Self, sql: StringView, args: Slice<&SqlEncode> ): T? fails SqlError` | `SqliteConn.scalar_opt` with borrowed typed arguments (`SqlEncode.bind_to`). |
 | `SqliteConn.exec_raw` | fn | `pub fn SqliteConn.exec_raw(self: &mut Self, csql: &CString) fails SqlError` | Executes an unparameterized SQLite control command (`BEGIN IMMEDIATE`, `COMMIT`, `ROLLBACK`). |
 | `SqliteConn.begin_tx` | fn | `pub fn SqliteConn.begin_tx(self: &mut Self) fails SqlError` | Begins a write-safe SQLite transaction (`BEGIN IMMEDIATE`). |
 | `SqliteConn.begin_deferred_tx` | fn | `pub fn SqliteConn.begin_deferred_tx(self: &mut Self) fails SqlError` | Begins a read-deferred SQLite transaction (`BEGIN DEFERRED`). |
@@ -4653,10 +4715,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `FakeServer.clone` | fn | `pub fn FakeServer.clone(self: &Self): FakeServer` | Another handle to the same server. |
 | `FakeServer.on_exec` | fn | `pub fn FakeServer.on_exec(self: &Self, sql: StringView, affected: u64)` | `sql` affects `affected` rows. |
 | `FakeServer.on_query` | fn | `pub fn FakeServer.on_query(self: &Self, sql: StringView, result: FakeResult)` | `sql` returns `result`. |
-| `FakeServer.on_error` | fn | `pub fn FakeServer.on_error(self: &Self, sql: StringView, sqlstate: StringView, code: i32, message: StringView)` | `sql` fails with a server error: `sqlstate` (5 chars, or empty), the server's `code`, and `message` (classified like a native driver's error, `SqlError.cause`). |
+| `FakeServer.on_error` | fn | `pub fn FakeServer.on_error(self: &Self, sql: StringView, sqlstate: StringView, code: i32, message: StringView )` | `sql` fails with a server error: `sqlstate` (5 chars, or empty), the server's `code`, and `message` (classified like a native driver's error, `SqlError.cause`). |
 | `FakeServer.on_block` | fn | `pub fn FakeServer.on_block(self: &Self, sql: StringView)` | `sql` blocks until a `SqlCancel` cancels it (cause `cancelled`) or the connection's query timeout passes (cause `timeout`); 10 s without either fails it with cause `other`. |
 | `FakeServer.take_log` | fn | `pub fn FakeServer.take_log(self: &Self): String` | The request log since the last `take_log`, one request per line, and clears it. |
 | `FakeServer.connect_count` | fn | `pub fn FakeServer.connect_count(self: &Self): usize` | Connections made so far. |
+| `FakeServer.set_connect_error` | fn | `pub fn FakeServer.set_connect_error(self: &Self, message: StringView?)` | Configures subsequent `Pool` / `WireConnector` connects to fail with `message` (`null` clears). |
 | `FakeServer.connect` | fn | `pub fn FakeServer.connect(self: &Self): Connection` | A new connection to this server. |
 | `FakeServer.pool` | fn | `pub fn FakeServer.pool(self: &Self, cfg: PoolConfig): Pool fails SqlError` | A pool of connections to this server (`Pool.connect` with the fake as its driver). |
 

@@ -81,7 +81,12 @@ fn copy_date(d: &Date): Date {
 }
 
 fn copy_time(t: &Time): Time {
-    return Time { hour: t.hour, minute: t.minute, second: t.second, nanosecond: t.nanosecond };
+    return Time {
+        hour: t.hour,
+        minute: t.minute,
+        second: t.second,
+        nanosecond: t.nanosecond
+    };
 }
 
 fn FakeCell.copy(self: &Self): FakeCell {
@@ -113,7 +118,9 @@ fn FakeCell.copy(self: &Self): FakeCell {
             return FakeCell.time { v: copy_time(v) };
         },
         .timestamp { v } => {
-            return FakeCell.timestamp { v: Timestamp { date: copy_date(&v.date), time: copy_time(&v.time) } };
+            return FakeCell.timestamp {
+                v: Timestamp { date: copy_date(&v.date), time: copy_time(&v.time) }
+            };
         },
         .decimal { v } => {
             return FakeCell.decimal { v: v.clone() };
@@ -132,7 +139,10 @@ pub struct FakeResult {
 
 /// An empty result (no columns, no rows).
 pub fn FakeResult.new(): FakeResult {
-    return FakeResult { names: ArrayList<String>.new(), rows: ArrayList<ArrayList<FakeCell>>.new() };
+    return FakeResult {
+        names: ArrayList<String>.new(),
+        rows: ArrayList<ArrayList<FakeCell>>.new()
+    };
 }
 
 /// Appends a column named `name`.
@@ -190,6 +200,7 @@ struct FakeData {
     scripts: ArrayList<Script>;
     log: String;
     connects: usize;
+    connect_err: String?;
 }
 
 struct FakeShared {
@@ -210,9 +221,16 @@ pub struct FakeServer {
 
 /// A server speaking `dialect`, with no scripts.
 pub fn FakeServer.new(dialect: Dialect): FakeServer {
-    let data = FakeData { scripts: ArrayList<Script>.new(), log: String.new(), connects: 0 };
+    let data = FakeData {
+        scripts: ArrayList<Script>.new(),
+        log: String.new(),
+        connects: 0,
+        connect_err: null,
+    };
     return FakeServer {
-        shared: AtomicShared<FakeShared>.new(FakeShared { dialect: dialect, data: Mutex<FakeData>.new(move data) }),
+        shared: AtomicShared<FakeShared>.new(
+            FakeShared { dialect: dialect, data: Mutex<FakeData>.new(move data) }
+        ),
     };
 }
 
@@ -238,10 +256,20 @@ pub fn FakeServer.on_query(self: &Self, sql: StringView, result: FakeResult) {
 
 /// `sql` fails with a server error: `sqlstate` (5 chars, or empty), the server's `code`, and
 /// `message` (classified like a native driver's error, `SqlError.cause`).
-pub fn FakeServer.on_error(self: &Self, sql: StringView, sqlstate: StringView, code: i32, message: StringView) {
+pub fn FakeServer.on_error(
+    self: &Self,
+    sql: StringView,
+    sqlstate: StringView,
+    code: i32,
+    message: StringView
+) {
     self.script(
         sql,
-        Reply.fail { sqlstate: String.from(sqlstate), code: code, message: String.from(message) }
+        Reply.fail {
+            sqlstate: String.from(sqlstate),
+            code: code,
+            message: String.from(message)
+        }
     );
 }
 
@@ -264,6 +292,16 @@ pub fn FakeServer.take_log(self: &Self): String {
 pub fn FakeServer.connect_count(self: &Self): usize {
     var g = self.shared.get().data.lock();
     return g.get().connects;
+}
+
+/// Configures subsequent `Pool` / `WireConnector` connects to fail with `message` (`null` clears).
+pub fn FakeServer.set_connect_error(self: &Self, message: StringView?) {
+    var g = self.shared.get().data.lock();
+    if let msg = message {
+        g.get_mut().connect_err = String.from(msg);
+    } else {
+        g.get_mut().connect_err = null;
+    }
 }
 
 /// A new connection to this server.
@@ -297,9 +335,14 @@ fn open_fake(shared: &AtomicShared<FakeShared>): WireConn {
             shared: shared.clone(),
             dia: dialect,
             stmts: ArrayList<String?>.new(),
-            cur: FakeCursor { header: RowHeader.new(ArrayList<String>.new()), rows: ArrayList<ArrayList<FakeCell>>.new(), pos: 0 },
+            cur: FakeCursor {
+                header: RowHeader.new(ArrayList<String>.new()),
+                rows: ArrayList<ArrayList<FakeCell>>.new(),
+                pos: 0
+            },
             open: false,
             in_tx: false,
+            broken: false,
             ctl: QueryControl.new(),
             wire: Transport.of_stream(FakePipe { buf: ArrayList<u8>.new(), at: 0 }),
         }
@@ -316,6 +359,16 @@ FakeConnector impl unsafe Share;
 FakeConnector impl unsafe Transfer;
 
 fn FakeConnector.connect(self: &Self): WireConn fails SqlError {
+    var fail_msg: String? = null;
+    {
+        var g = self.shared.get().data.lock();
+        if let msg = &g.get().connect_err {
+            fail_msg = String.from(msg.view());
+        }
+    }
+    if let msg = move fail_msg {
+        return err(SqlError.with_detail(.io_error, 0, msg.view()));
+    }
     return ok(open_fake(&self.shared));
 }
 
@@ -468,9 +521,9 @@ fn FakeCursor.col_timestamp(self: &Self, idx: usize): Timestamp {
         _ => {
             assert(false, "FakeCursor: not a TIMESTAMP cell");
             return Timestamp {
-        date: Date { year: 1, month: 1, day: 1 },
-        time: Time { hour: 0, minute: 0, second: 0, nanosecond: 0 },
-    };
+                date: Date { year: 1, month: 1, day: 1 },
+                time: Time { hour: 0, minute: 0, second: 0, nanosecond: 0 },
+            };
         },
     }
 }
@@ -625,6 +678,7 @@ struct FakeDriver impl WireDriver {
     cur: FakeCursor;
     open: bool;
     in_tx: bool;
+    broken: bool;
     ctl: AtomicShared<QueryControl>;
     /// Requests reach the server as bytes through this.
     wire: Transport;
@@ -706,7 +760,9 @@ fn FakeDriver.request(self: &mut Self, verb: StringView, id: u32, args: &WireArg
     if let s = &self.stmts[id as usize] {
         sql = String.from(s.view());
     } else {
-        return err(SqlError.with_detail(.protocol_error, 0, "fake: statement already closed"));
+        return err(
+            SqlError.with_detail(.protocol_error, 0, "fake: statement already closed")
+        );
     }
     var sink = FakeSink { out: String.new() };
     try args.bind_all(&mut sink);
@@ -728,7 +784,16 @@ fn FakeDriver.request(self: &mut Self, verb: StringView, id: u32, args: &WireArg
                     return ok(Answer.rows { r: r.copy() });
                 },
                 .fail { sqlstate, code, message } => {
-                    return ok(Answer.fail { e: SqlError.server(self.dia, sqlstate.view(), *code, message.view()) });
+                    return ok(
+                        Answer.fail {
+                            e: SqlError.server(
+                                self.dia,
+                                sqlstate.view(),
+                                *code,
+                                message.view()
+                            )
+                        }
+                    );
                 },
                 .block => {
                     return ok(Answer.block);
@@ -739,7 +804,9 @@ fn FakeDriver.request(self: &mut Self, verb: StringView, id: u32, args: &WireArg
     }
     var msg = String.from("fake: no script for SQL: ");
     msg.push_str(sql.view());
-    return ok(Answer.fail { e: SqlError.server(self.dia, "42601", 0, msg.view()) });
+    return ok(
+        Answer.fail { e: SqlError.server(self.dia, "42601", 0, msg.view()) }
+    );
 }
 
 /// Blocks like a server call stuck in `Wait`, until cancel / timeout / 10 s.
@@ -750,14 +817,24 @@ fn FakeDriver.block(self: &mut Self): SqlError {
     var out = SqlError.with_detail(.server_error, 0, "fake: blocked call never released");
     while (true) {
         if (ctl.cancel_was_sent()) {
-            out = SqlError.server(self.dia, "57014", 0, "canceling statement due to user request");
+            out = SqlError.server(
+                self.dia,
+                "57014",
+                0,
+                "canceling statement due to user request"
+            );
             out.cause = .cancelled;
             break;
         }
         let limit = ctl.timeout_limit_ns();
         let spent = control::duration_ns(start.elapsed());
         if (limit != 0 && spent >= limit) {
-            out = SqlError.server(self.dia, "57014", 0, "canceling statement due to statement timeout");
+            out = SqlError.server(
+                self.dia,
+                "57014",
+                0,
+                "canceling statement due to statement timeout"
+            );
             out.cause = .timeout;
             break;
         }
@@ -774,7 +851,17 @@ fn FakeDriver.dialect(self: &Self): Dialect {
     return self.dia;
 }
 
+fn FakeDriver.note_error(self: &mut Self, e: SqlError): SqlError {
+    if (e.is_connection_lost()) {
+        self.broken = true;
+    }
+    return move e;
+}
+
 fn FakeDriver.prepare(self: &mut Self, sql: StringView): u32 fails SqlError {
+    if (self.broken) {
+        return err(SqlError.with_detail(.io_error, 0, "fake: connection is broken"));
+    }
     var line = String.from("prepare ");
     line.push_str(sql);
     self.log(line.view());
@@ -795,6 +882,9 @@ fn FakeDriver.close_stmt(self: &mut Self, id: u32) {
 }
 
 fn FakeDriver.execute(self: &mut Self, id: u32, args: &WireArgs): u64 fails SqlError {
+    if (self.broken) {
+        return err(SqlError.with_detail(.io_error, 0, "fake: connection is broken"));
+    }
     let answer = try self.request("exec", id, args);
     match move answer {
         .affected { n } => {
@@ -804,7 +894,7 @@ fn FakeDriver.execute(self: &mut Self, id: u32, args: &WireArgs): u64 fails SqlE
             return ok(r.rows.len() as u64);
         },
         .fail { e } => {
-            return err(move e);
+            return err(self.note_error(move e));
         },
         .block => {
             return err(self.block());
@@ -813,6 +903,9 @@ fn FakeDriver.execute(self: &mut Self, id: u32, args: &WireArgs): u64 fails SqlE
 }
 
 fn FakeDriver.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError {
+    if (self.broken) {
+        return err(SqlError.with_detail(.io_error, 0, "fake: connection is broken"));
+    }
     let answer = try self.request("query", id, args);
     match move answer {
         .affected { n: _ } => {
@@ -824,10 +917,14 @@ fn FakeDriver.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlEr
         },
         .rows { r } => {
             var res = move r;
-            self.cur = FakeCursor { header: RowHeader.new(move res.names), rows: move res.rows, pos: 0 };
+            self.cur = FakeCursor {
+                header: RowHeader.new(move res.names),
+                rows: move res.rows,
+                pos: 0
+            };
         },
         .fail { e } => {
-            return err(move e);
+            return err(self.note_error(move e));
         },
         .block => {
             return err(self.block());
@@ -862,7 +959,9 @@ fn FakeDriver.close_cursor(self: &mut Self) {
 
 fn FakeDriver.begin(self: &mut Self, opts: &TxOptions) fails SqlError {
     if (self.in_tx) {
-        return err(SqlError.server(self.dia, "25001", 0, "fake: transaction already open"));
+        return err(
+            SqlError.server(self.dia, "25001", 0, "fake: transaction already open")
+        );
     }
     var line = String.from("begin");
     if let iso = opts.isolation {
@@ -879,6 +978,32 @@ fn FakeDriver.begin(self: &mut Self, opts: &TxOptions) fails SqlError {
 
 fn FakeDriver.commit(self: &mut Self) fails SqlError {
     self.log("commit");
+    var fail_err: SqlError? = null;
+    {
+        var g = self.shared.get().data.lock();
+        let d = g.get();
+        var i: usize = 0;
+        while (i < d.scripts.len()) {
+            if (d.scripts[i].sql.view() == "COMMIT") {
+                match &d.scripts[i].reply {
+                    .fail { sqlstate, code, message } => {
+                        fail_err = SqlError.server(
+                            self.dia,
+                            sqlstate.view(),
+                            *code,
+                            message.view()
+                        );
+                        break;
+                    },
+                    _ => {},
+                }
+            }
+            i += 1;
+        }
+    }
+    if let e = move fail_err {
+        return err(self.note_error(move e));
+    }
     self.in_tx = false;
     return ok();
 }
@@ -894,7 +1019,7 @@ fn FakeDriver.in_transaction(self: &Self): bool {
 }
 
 fn FakeDriver.is_broken(self: &Self): bool {
-    return false;
+    return self.broken;
 }
 
 fn FakeDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError {

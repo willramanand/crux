@@ -1,0 +1,569 @@
+/// Native Windows Service Control Manager (SCM) host and cooperative stop token (`advapi32`).
+///
+/// Importing this module on Windows links `advapi32` automatically. Use `run_service` when
+/// launched by the Windows SCM, or `run_service_or_console` to support both SCM service mode and
+/// interactive console mode (with `Ctrl+C` / console-close mapped to `ServiceStopToken`).
+///
+/// Layer: os.
+@target::os("windows")
+module std::os::windows::service;
+
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::fmt;
+import std::memory::core as memory;
+import std::ops::Eq;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf16;
+import std::sync::AtomicShared;
+import std::sync::Condvar;
+import std::sync::Mutex;
+import std::sync::Once;
+import std::time::Duration;
+import std::time::Instant;
+
+const SERVICE_WIN32_OWN_PROCESS: u32 = 0x00000010;
+const SERVICE_STOPPED: u32 = 0x00000001;
+const SERVICE_START_PENDING: u32 = 0x00000002;
+const SERVICE_STOP_PENDING: u32 = 0x00000003;
+const SERVICE_RUNNING: u32 = 0x00000004;
+
+const SERVICE_ACCEPT_STOP: u32 = 0x00000001;
+const SERVICE_ACCEPT_SHUTDOWN: u32 = 0x00000004;
+
+const SERVICE_CONTROL_STOP: u32 = 0x00000001;
+const SERVICE_CONTROL_INTERROGATE: u32 = 0x00000004;
+const SERVICE_CONTROL_SHUTDOWN: u32 = 0x00000005;
+
+const NO_ERROR: u32 = 0;
+const ERROR_CALL_NOT_IMPLEMENTED: u32 = 120;
+const ERROR_SERVICE_ALREADY_RUNNING: u32 = 1056;
+const ERROR_FAILED_SERVICE_CONTROLLER_CONNECT: u32 = 1063;
+const ERROR_SERVICE_SPECIFIC_ERROR: u32 = 1066;
+
+c struct ServiceTableEntryW {
+    lp_service_name: (const u16*)?;
+    lp_service_proc: (extern C fn(u32, void*?))?;
+}
+
+c struct ServiceStatus {
+    dw_service_type: u32;
+    dw_current_state: u32;
+    dw_controls_accepted: u32;
+    dw_win32_exit_code: u32;
+    dw_service_specific_exit_code: u32;
+    dw_check_point: u32;
+    dw_wait_hint: u32;
+}
+
+extern C fn StartServiceCtrlDispatcherW(lpServiceStartTable: const ServiceTableEntryW*): c_int;
+extern C fn RegisterServiceCtrlHandlerExW(
+    lpServiceName: (const u16*)?,
+    lpHandlerProc: extern C fn(u32, u32, void*?, void*?): u32,
+    lpContext: void*?,
+): c_size;
+extern C fn SetServiceStatus(hServiceStatus: c_size, lpServiceStatus: const ServiceStatus*): c_int;
+extern C fn SetConsoleCtrlHandler(handler: extern C fn(u32): c_int, add: c_int): c_int;
+extern C fn GetLastError(): u32;
+
+/// Category of Windows Service Control Manager / host failure.
+pub enum ServiceErrorKind: u8 impl Eq, fmt::Describe {
+    /// Process was not started by the Windows Service Control Manager (`ERROR_FAILED_SERVICE_CONTROLLER_CONNECT`).
+    not_in_service_context = 0,
+    /// A `run_service` host is already active in this process.
+    already_running,
+    /// `RegisterServiceCtrlHandlerExW` failed or the service name is invalid.
+    register_failed,
+    /// Underlying Win32 SCM call failed (`ServiceError.code` carries `GetLastError()`).
+    os_error,
+}
+
+/// Returns `true` when both service error kinds are equal.
+pub fn ServiceErrorKind.eq(self: &Self, other: &Self): bool {
+    return self.raw() == other.raw();
+}
+
+/// Human-readable summary of a `ServiceErrorKind`.
+pub fn ServiceErrorKind.description(self: &Self): StringView {
+    return match *self {
+        .not_in_service_context => "process was not started by the Windows Service Control Manager",
+        .already_running => "Windows service host is already running in this process",
+        .register_failed => "failed to register Windows service control handler",
+        .os_error => "Windows service OS error",
+    };
+}
+
+/// Error returned by `run_service` and `run_service_or_console`.
+pub struct ServiceError impl Eq, fmt::Describe {
+    /// Portable failure category.
+    pub kind: ServiceErrorKind;
+    /// Win32 error code from `GetLastError()` (`0` when not from an OS call).
+    pub code: u32;
+    /// Diagnostic detail message.
+    pub detail: String;
+}
+
+/// Constructs a `ServiceError` with `kind`, Win32 `code`, and diagnostic `detail`.
+pub fn ServiceError.of(kind: ServiceErrorKind, code: u32, detail: StringView): ServiceError {
+    return ServiceError { kind: kind, code: code, detail: String.from(detail) };
+}
+
+/// Structural equality on `ServiceError`.
+pub fn ServiceError.eq(self: &Self, other: &Self): bool {
+    return self.kind == other.kind && self.code == other.code && self.detail == other.detail;
+}
+
+/// Human-readable description of a `ServiceError`.
+pub fn ServiceError.description(self: &Self): StringView {
+    if (!self.detail.is_empty()) {
+        return self.detail.view();
+    }
+    return self.kind.description();
+}
+
+struct StopCallback {
+    run: own FnOnce(): void;
+}
+
+/// SAFETY: `StopCallback` wraps an `F: FnOnce(): void + Transfer` boxed by `on_stop`.
+StopCallback impl unsafe Transfer;
+
+struct StopInner {
+    stopped: Atomic<bool>;
+    mu: Mutex<ArrayList<StopCallback>>;
+    cv: Condvar;
+}
+
+/// Invariant: `stopped` is atomic and `mu`/`cv` synchronize callback registration and waiting.
+StopInner impl unsafe Share, unsafe Transfer;
+
+/// Cooperative stop signal passed to a Windows service entry point.
+/// Share across threads via `.clone()`; bridge into HTTP servers with
+/// `stop.on_stop(fn [move shutdown]() { shutdown.shutdown(); })`.
+pub struct ServiceStopToken impl unsafe Share, unsafe Transfer {
+    inner: AtomicShared<StopInner>;
+}
+
+/// Creates a new unsignalled `ServiceStopToken`.
+pub fn ServiceStopToken.new(): ServiceStopToken {
+    return ServiceStopToken {
+        inner: AtomicShared.new(
+            StopInner {
+                stopped: Atomic<bool>.new(false),
+                mu: Mutex<ArrayList<StopCallback>>.new(ArrayList<StopCallback>.new()),
+                cv: Condvar.new(),
+            }
+        ),
+    };
+}
+
+/// Clones a handle referring to the same underlying stop state.
+pub fn ServiceStopToken.clone(self: &Self): ServiceStopToken {
+    return ServiceStopToken { inner: self.inner.clone() };
+}
+
+/// Returns `true` once stop has been requested by SCM, Ctrl+C, or `request_stop()`.
+pub fn ServiceStopToken.is_stopped(self: &Self): bool {
+    return self.inner.get().stopped.load_explicit(.acquire);
+}
+
+/// Requests stop, wakes all waiters in `.wait()` / `.wait_timeout()`, and runs registered
+/// `.on_stop()` callbacks once.
+pub fn ServiceStopToken.request_stop(self: &Self) {
+    let st = self.inner.get();
+    if (st.stopped.swap_explicit(true, .acq_rel)) {
+        return;
+    }
+    var drained = ArrayList<StopCallback>.new();
+    {
+        var guard = st.mu.lock();
+        let list = guard.get_mut();
+        while (!list.is_empty()) {
+            if let item = list.pop() {
+                drained.push(move item);
+            }
+        }
+        st.cv.notify_all();
+    }
+    while (!drained.is_empty()) {
+        if let item = drained.pop() {
+            let run = move item.run;
+            run();
+        }
+    }
+}
+
+/// Blocks the calling thread until `request_stop()` is signalled.
+pub fn ServiceStopToken.wait(self: &Self) {
+    let st = self.inner.get();
+    var guard = st.mu.lock();
+    while (!st.stopped.load_explicit(.acquire)) {
+        st.cv.wait(&mut guard);
+    }
+}
+
+/// Blocks up to `timeout` for stop to be signalled; returns `true` if stopped, `false` on timeout.
+pub fn ServiceStopToken.wait_timeout(self: &Self, timeout: Duration): bool {
+    let st = self.inner.get();
+    let started = Instant.now();
+    var guard = st.mu.lock();
+    while (!st.stopped.load_explicit(.acquire)) {
+        let elapsed = started.elapsed();
+        if (elapsed >= timeout) {
+            return false;
+        }
+        discard st.cv.wait_timeout(&mut guard, timeout - elapsed);
+    }
+    return true;
+}
+
+/// Registers a callback invoked when stop is requested (or immediately if already stopped).
+pub fn ServiceStopToken.on_stop<F: FnOnce(): void + Transfer>(self: &Self, f: F) {
+    let st = self.inner.get();
+    let boxed: own FnOnce(): void = new fn [move f]() {
+        f();
+    };
+    var pending: StopCallback? = StopCallback { run: move boxed };
+    {
+        var guard = st.mu.lock();
+        if (!st.stopped.load_explicit(.acquire)) {
+            if let item = move pending {
+                guard.get_mut().push(move item);
+            }
+            pending = null;
+        }
+    }
+    if let item = move pending {
+        let run = move item.run;
+        run();
+    }
+}
+
+struct ServiceStatusState {
+    handle: c_size;
+    stopped_reported: bool;
+}
+
+struct ServiceHostContext {
+    wname_ptr: (const u16*)?;
+    main_fn: fn(&ServiceStopToken): i32;
+    stop_token: ServiceStopToken;
+    status: Mutex<ServiceStatusState>;
+    exit_code: i32;
+    reg_error: ServiceError?;
+}
+
+static SERVICE_ACTIVE: Atomic<u64> = Atomic<u64>.new(0);
+static ACTIVE_HOST_PTR: Atomic<usize> = Atomic<usize>.new(0);
+static CONSOLE_HOST: Once<Mutex<ServiceStopToken?>> = Once.new();
+
+fn init_console_host(): Mutex<ServiceStopToken?> {
+    return Mutex<ServiceStopToken?>.new(null);
+}
+
+struct ActiveHostGuard {
+    armed: bool;
+}
+
+drop fn ActiveHostGuard(self: &mut ActiveHostGuard) {
+    if (self.armed) {
+        ACTIVE_HOST_PTR.store_explicit(0, .release);
+        SERVICE_ACTIVE.store_explicit(0, .release);
+        self.armed = false;
+    }
+}
+
+struct ConsoleCtrlGuard {
+    active: bool;
+    handler_installed: bool;
+}
+
+drop fn ConsoleCtrlGuard(self: &mut ConsoleCtrlGuard) {
+    if (self.handler_installed) {
+        unsafe {
+            discard SetConsoleCtrlHandler(console_ctrl_handler, 0);
+        }
+        self.handler_installed = false;
+    }
+    if (self.active) {
+        var guard = CONSOLE_HOST.get_or_init(init_console_host).lock();
+        *guard.get_mut() = null;
+        self.active = false;
+    }
+}
+
+extern C fn console_ctrl_handler(ctrl_type: u32): c_int {
+    if (ctrl_type == 0 || ctrl_type == 1 || ctrl_type == 2 || ctrl_type == 5 || ctrl_type == 6) {
+        var cloned: ServiceStopToken? = null;
+        {
+            var guard = CONSOLE_HOST.get_or_init(init_console_host).lock();
+            if let tok = guard.get() {
+                cloned = tok.clone();
+            }
+        }
+        if let tok = move cloned {
+            tok.request_stop();
+        }
+        return 1;
+    }
+    return 0;
+}
+
+fn report_status(
+    handle: c_size,
+    state: u32,
+    controls: u32,
+    win32_exit: u32,
+    svc_exit: u32,
+    checkpoint: u32,
+    wait_hint: u32,
+) {
+    if (handle == 0) {
+        return;
+    }
+    let st = ServiceStatus {
+        dw_service_type: SERVICE_WIN32_OWN_PROCESS,
+        dw_current_state: state,
+        dw_controls_accepted: controls,
+        dw_win32_exit_code: win32_exit,
+        dw_service_specific_exit_code: svc_exit,
+        dw_check_point: checkpoint,
+        dw_wait_hint: wait_hint,
+    };
+    unsafe {
+        discard SetServiceStatus(handle, &raw st);
+    }
+}
+
+extern C fn service_ctrl_handler(
+    control: u32,
+    event_type: u32,
+    event_data: void*?,
+    context: void*?,
+): u32 {
+    discard event_type;
+    discard event_data;
+    if (control == SERVICE_CONTROL_STOP || control == SERVICE_CONTROL_SHUTDOWN) {
+        if let raw_ctx = context {
+            unsafe {
+                let ctx = memory::transmute<ServiceHostContext*>(raw_ctx);
+                {
+                    var guard = (*ctx).status.lock();
+                    let st = guard.get();
+                    if (!st.stopped_reported) {
+                        report_status(
+                            st.handle,
+                            SERVICE_STOP_PENDING,
+                            0,
+                            NO_ERROR,
+                            0,
+                            1,
+                            5000
+                        );
+                    }
+                }
+                (*ctx).stop_token.request_stop();
+            }
+        }
+        return NO_ERROR;
+    }
+    if (control == SERVICE_CONTROL_INTERROGATE) {
+        return NO_ERROR;
+    }
+    return ERROR_CALL_NOT_IMPLEMENTED;
+}
+
+extern C fn service_main_entry(argc: u32, argv: void*?) {
+    discard argc;
+    discard argv;
+    let ptr = ACTIVE_HOST_PTR.load_explicit(.acquire);
+    if (ptr == 0) {
+        return;
+    }
+    unsafe {
+        let ctx = memory::transmute<ServiceHostContext*>(ptr);
+        let h = RegisterServiceCtrlHandlerExW(
+            (*ctx).wname_ptr,
+            service_ctrl_handler,
+            memory::transmute<void*?>(ptr),
+        );
+        if (h == 0) {
+            let code = GetLastError();
+            (*ctx).reg_error = ServiceError.of(
+                .register_failed,
+                code,
+                "RegisterServiceCtrlHandlerExW failed",
+            );
+            return;
+        }
+        {
+            var guard = (*ctx).status.lock();
+            let st = guard.get_mut();
+            st.handle = h;
+            report_status(h, SERVICE_START_PENDING, 0, NO_ERROR, 0, 1, 3000);
+            report_status(
+                h,
+                SERVICE_RUNNING,
+                SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN,
+                NO_ERROR,
+                0,
+                0,
+                0,
+            );
+        }
+        let code = ((*ctx).main_fn)(&(*ctx).stop_token);
+        (*ctx).exit_code = code;
+        let win_exit = if (code == 0) { NO_ERROR } else { ERROR_SERVICE_SPECIFIC_ERROR };
+        let svc_exit = if (code == 0) { 0 as u32 } else { code as u32 };
+        {
+            var guard = (*ctx).status.lock();
+            let st = guard.get_mut();
+            st.stopped_reported = true;
+            report_status(st.handle, SERVICE_STOPPED, 0, win_exit, svc_exit, 0, 0);
+        }
+    }
+}
+
+fn encode_wide_nul(name: StringView): ArrayList<u16> fails ServiceError {
+    if (name.byte_len() == 0) {
+        return err(
+            ServiceError.of(.register_failed, 0, "Windows service name cannot be empty")
+        );
+    }
+    let bytes = name.bytes();
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        if (bytes[i] == 0) {
+            return err(
+                ServiceError.of(.register_failed, 0, "Windows service name contains NUL")
+            );
+        }
+        i += 1;
+    }
+    var wide = ArrayList<u16>.new();
+    match utf16::from_wtf8(bytes, &mut wide) {
+        ok() => {},
+        err(_) => {
+            return err(
+                ServiceError.of(.register_failed, 0, "failed to encode service name as UTF-16")
+            );
+        },
+    }
+    wide.push(0);
+    return ok(move wide);
+}
+
+/// Connects to the Windows Service Control Manager (`StartServiceCtrlDispatcherW`), registers
+/// `service_name` with `RegisterServiceCtrlHandlerExW`, reports `SERVICE_RUNNING`, runs
+/// `main_fn(&stop_token)`, and reports `SERVICE_STOPPED` upon return.
+/// @fails ServiceError `.not_in_service_context` when started outside SCM, `.already_running`,
+/// `.register_failed`, or `.os_error`.
+pub fn run_service(service_name: StringView, main_fn: fn(&ServiceStopToken): i32,): i32 fails ServiceError {
+    match SERVICE_ACTIVE.compare_exchange(0 as u64, 1 as u64) {
+        ok(_) => {},
+        err(_) => {
+            return err(
+                ServiceError.of(
+                    .already_running,
+                    ERROR_SERVICE_ALREADY_RUNNING,
+                    "Windows service host is already running in this process",
+                )
+            );
+        },
+    }
+    var host_guard = ActiveHostGuard { armed: true };
+    let wname = try encode_wide_nul(service_name);
+    var ctx = ServiceHostContext {
+        wname_ptr: wname.as_slice().as_ptr(),
+        main_fn: main_fn,
+        stop_token: ServiceStopToken.new(),
+        status: Mutex<ServiceStatusState>.new(
+            ServiceStatusState { handle: 0, stopped_reported: false }
+        ),
+        exit_code: 0,
+        reg_error: null,
+    };
+    unsafe {
+        ACTIVE_HOST_PTR.store_explicit(memory::transmute<usize>(&raw mut ctx), .release);
+        let table: ServiceTableEntryW[2] = [
+            ServiceTableEntryW {
+                lp_service_name: wname.as_slice().as_ptr(),
+                lp_service_proc: service_main_entry,
+            },
+            ServiceTableEntryW { lp_service_name: null, lp_service_proc: null, },
+        ];
+        let ok_call = StartServiceCtrlDispatcherW(&raw table[0]);
+        if (ok_call == 0) {
+            let code = GetLastError();
+            discard move host_guard;
+            if let reg_err = move ctx.reg_error {
+                return err(move reg_err);
+            }
+            if (code == ERROR_FAILED_SERVICE_CONTROLLER_CONNECT) {
+                return err(
+                    ServiceError.of(
+                        .not_in_service_context,
+                        code,
+                        "process was not started by the Windows Service Control Manager",
+                    )
+                );
+            }
+            if (code == ERROR_SERVICE_ALREADY_RUNNING) {
+                return err(
+                    ServiceError.of(
+                        .already_running,
+                        code,
+                        "Windows service dispatcher is already initialized in this process",
+                    )
+                );
+            }
+            return err(
+                ServiceError.of(.os_error, code, "StartServiceCtrlDispatcherW failed")
+            );
+        }
+    }
+    discard move host_guard;
+    if let reg_err = move ctx.reg_error {
+        return err(move reg_err);
+    }
+    return ok(ctx.exit_code);
+}
+
+/// Runs `main_fn(&stop_token)` interactively in console mode when `console == true` (hooking
+/// `Ctrl+C` / console close to `ServiceStopToken.request_stop()`), or via `run_service` when
+/// `console == false`.
+/// @fails ServiceError as `run_service` when `console == false`.
+pub fn run_service_or_console(
+    service_name: StringView,
+    console: bool,
+    main_fn: fn(&ServiceStopToken): i32,
+): i32 fails ServiceError {
+    if (!console) {
+        return run_service(service_name, main_fn);
+    }
+    let token = ServiceStopToken.new();
+    {
+        var guard = CONSOLE_HOST.get_or_init(init_console_host).lock();
+        let slot = guard.get_mut();
+        if let _existing = slot {
+            return err(
+                ServiceError.of(
+                    .already_running,
+                    ERROR_SERVICE_ALREADY_RUNNING,
+                    "Windows console service host is already running in this process",
+                )
+            );
+        }
+        *slot = token.clone();
+    }
+    var ctrl_guard = ConsoleCtrlGuard { active: true, handler_installed: false };
+    unsafe {
+        if (SetConsoleCtrlHandler(console_ctrl_handler, 1) != 0) {
+            ctrl_guard.handler_installed = true;
+        }
+    }
+    let code = main_fn(&token);
+    discard move ctrl_guard;
+    return ok(code);
+}
