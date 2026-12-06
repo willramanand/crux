@@ -838,6 +838,14 @@ pub extern C fn EVP_AEAD_CTX_open(
     ad_len: c_size
 ): c_int;
 
+/// Binding of the C function `OBJ_find_sigid_algs`.
+@link::name("crux_aws_lc_5_12_OBJ_find_sigid_algs")
+pub extern C fn OBJ_find_sigid_algs(
+    sign_nid: c_int,
+    out_digest_nid: c_int*?,
+    out_pkey_nid: c_int*?
+): c_int;
+
 /// Binding of the C type `OPENSSL_STACK`.
 pub c opaque OPENSSL_STACK;
 
@@ -1129,6 +1137,10 @@ pub extern C fn X509_get_ext_d2i(
     out_critical: c_int*?,
     out_idx: c_int*?
 ): void*?;
+
+/// Binding of the C function `X509_get_signature_nid`.
+@link::name("crux_aws_lc_5_12_X509_get_signature_nid")
+pub extern C fn X509_get_signature_nid(x509: (const X509*)?): c_int;
 
 /// Binding of the C function `X509_verify`.
 @link::name("crux_aws_lc_5_12_X509_verify")

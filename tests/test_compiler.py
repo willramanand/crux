@@ -41634,6 +41634,558 @@ fn main(): i32 {
             with self.subTest(mode=mode):
                 self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
 
+    def test_n04_tls_session(self):
+        # N0.4 (sql-native-drivers.md): sans-IO tls::TlsSession pumped purely in memory (no
+        # sockets): handshake, >1 MiB echo both ways, input / output bounds, no plaintext before the
+        # handshake, garbage handshake input fails without panicking, pin mismatch, close_notify.
+        # RFC 5929 tls-server-end-point vectors (scripts/gen_tls_binding_vectors.py) checked against
+        # hashlib over the certificate DER here, then against TlsSession / tls_server_end_point.
+        import base64
+
+        vec = json.loads((ROOT / "tests/vectors/tls_server_end_point.json").read_text(encoding="utf-8"))
+        cases = {c["name"]: c for c in vec["cases"]}
+
+        def der_of(pem: str) -> bytes:
+            body = "".join(l for l in pem.splitlines() if l and not l.startswith("-----"))
+            return base64.b64decode(body)
+
+        for c in vec["cases"]:
+            if c["binding_hash"]:
+                self.assertEqual(hashlib.new(c["binding_hash"], der_of(c["cert_pem"])).hexdigest(), c["expected_hex"])
+        self.assertEqual(cases["rsa2048_sha1"]["binding_hash"], "sha256")  # RFC 5929: SHA-1 -> SHA-256
+
+        def cx_str(text: str) -> str:
+            return json.dumps(text)
+
+        def u8_arr(data: bytes) -> str:
+            return "[" + ", ".join(str(b) for b in data) + "]"
+
+        def typed_arr(data: bytes) -> str:
+            return f"u8[{len(data)}] = {u8_arr(data)}"
+
+        def exp(name: str) -> str:
+            raw = bytes.fromhex(cases[name]["expected_hex"])
+            return f"u8[{len(raw)}] = {u8_arr(raw)}"
+
+        code = r"""
+module t::n04_tls_session;
+import std::collection::ArrayList;
+import std::io;
+import std::net::tls;
+import std::string::StringView;
+
+const BIG: usize = 1200000;
+
+fn is_wb(e: &io::Error): bool {
+    return match e.kind { .would_block => true, _ => false, };
+}
+
+fn is_inv(e: &io::Error): bool {
+    return match e.kind { .invalid_input => true, _ => false, };
+}
+
+fn same(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) { return false; }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+// Moves queued ciphertext a -> b, never more than b accepts (nothing is lost).
+fn pump(a: &mut tls::TlsSession, b: &mut tls::TlsSession): bool {
+    var buf: u8[8192] = [0; 8192];
+    while (true) {
+        var want = b.input_room();
+        if (want > 8192) { want = 8192; }
+        if (want == 0) { return true; }
+        let n = a.take_output(&mut buf[0..want]);
+        if (n == 0) { return true; }
+        let f = match b.feed(&buf[0..n]) { ok(x) => x, err(_) => { return false; } };
+        if (f != n) { return false; }
+    }
+    return true;
+}
+
+fn handshake_pair(c: &mut tls::TlsSession, s: &mut tls::TlsSession): i32 {
+    var i: usize = 0;
+    while (i < 64) {
+        let cd = match c.handshake() { ok(d) => d, err(_) => { return 1; } };
+        if (!pump(c, s)) { return 2; }
+        let sd = match s.handshake() { ok(d) => d, err(_) => { return 3; } };
+        if (!pump(s, c)) { return 4; }
+        if (cd && sd) { return 0; }
+        i += 1;
+    }
+    return 5;
+}
+
+// Sends `data` a -> b through the bounded session buffers; b's plaintext lands in `got`.
+fn transfer(a: &mut tls::TlsSession, b: &mut tls::TlsSession, data: Slice<u8>, got: &mut ArrayList<u8>): i32 {
+    var sent: usize = 0;
+    var rounds: usize = 0;
+    var rbuf: u8[16384] = [0; 16384];
+    while (got.len() < data.len()) {
+        rounds += 1;
+        if (rounds > 100000) { return 1; }
+        if (sent < data.len()) {
+            match a.write(&data[sent..]) {
+                ok(n) => { sent += n; },
+                err(e) => { if (!is_wb(&e)) { return 2; } },
+            }
+        }
+        if (a.pending_output() > tls::MAX_SESSION_OUTPUT_BYTES + 65536) { return 3; }
+        if (!pump(a, b)) { return 4; }
+        var draining = true;
+        while (draining) {
+            match b.read(&mut rbuf[..]) {
+                ok(n) => {
+                    if (n == 0) { return 5; }
+                    var i: usize = 0;
+                    while (i < n) { got.push(rbuf[i]); i += 1; }
+                },
+                err(e) => {
+                    if (!is_wb(&e)) { return 6; }
+                    draining = false;
+                },
+            }
+        }
+    }
+    if (got.len() != data.len()) { return 7; }
+    return 0;
+}
+
+struct Pair {
+    c: tls::TlsSession;
+    s: tls::TlsSession;
+    der: ArrayList<u8>;
+}
+
+fn make_pair(cert_pem: StringView, key_pem: StringView, pin_ok: bool): Pair? {
+    let id = match tls::Identity.from_pem(cert_pem.bytes(), key_pem.bytes()) { ok(v) => move v, err(_) => { return null; } };
+    var der = ArrayList<u8>.new();
+    der.extend_from_slice(id.cert_der());
+    var pin = id.cert_hash();
+    if (!pin_ok) { pin = [0; 32]; }
+    let sctx = match tls::ServerContext.new(tls::ServerConfig.new(move id)) { ok(c) => move c, err(_) => { return null; } };
+    let cctx = match tls::ClientContext.new(tls::ClientConfig.new(tls::Trust.pinned_one(pin))) { ok(c) => move c, err(_) => { return null; } };
+    let srv = match sctx.new_session() { ok(s) => move s, err(_) => { return null; } };
+    let cli = match cctx.new_session("localhost") { ok(s) => move s, err(_) => { return null; } };
+    return Pair { c: move cli, s: move srv, der: move der };
+}
+
+fn run_case(cert_pem: StringView, key_pem: StringView, expected: Slice<u8>): i32 {
+    if let p_some = make_pair(cert_pem, key_pem, true) {
+        var p = move p_some;
+        let der = move p.der;
+        var c = move p.c;
+        var s = move p.s;
+        {
+            // No plaintext before the handshake.
+            var pb: u8[4] = [0; 4];
+            match c.read(&mut pb[..]) { ok(_) => { return 20; }, err(e) => { if (!is_inv(&e)) { return 21; } } }
+            match s.write("early".bytes()) { ok(_) => { return 22; }, err(e) => { if (!is_inv(&e)) { return 23; } } }
+            if (c.is_handshake_done() || !c.is_client() || s.is_client()) { return 24; }
+            let hs = handshake_pair(&mut c, &mut s);
+            if (hs != 0) { return 30 + hs; }
+            if (c.protocol_version() != "TLSv1.3") { return 40; }
+            // Peer certificate + channel binding.
+            if let pd = c.peer_cert_der() {
+                if (!same(pd, der.as_slice())) { return 41; }
+            } else { return 42; }
+            if (s.peer_cert_der() != null) { return 43; }
+            let cb = match c.tls_server_end_point() { ok(v) => move v, err(_) => { return 44; } };
+            if (!same(cb.as_slice(), expected)) { return 45; }
+            let cb2 = match tls::tls_server_end_point(der.as_slice()) { ok(v) => move v, err(_) => { return 46; } };
+            if (!same(cb2.as_slice(), expected)) { return 47; }
+            match s.tls_server_end_point() { ok(_) => { return 48; }, err(e) => { if (e.kind != .invalid_input) { return 49; } } }
+            // Echo > 1 MiB both ways (exercises both buffer bounds).
+            var data = ArrayList<u8>.new();
+            var i: usize = 0;
+            while (i < BIG) { data.push(((i * 31 + 7) % 251) as u8); i += 1; }
+            var at_srv = ArrayList<u8>.new();
+            let t1 = transfer(&mut c, &mut s, data.as_slice(), &mut at_srv);
+            if (t1 != 0) { return 50 + t1; }
+            var back = ArrayList<u8>.new();
+            let t2 = transfer(&mut s, &mut c, at_srv.as_slice(), &mut back);
+            if (t2 != 0) { return 60 + t2; }
+            if (!same(back.as_slice(), data.as_slice())) { return 68; }
+            // Output bound: a 3 MiB write without taking output stops at the cap.
+            var huge = ArrayList<u8>.new();
+            huge.resize(3 * 1048576, 1);
+            let w1 = match c.write(huge.as_slice()) { ok(n) => n, err(_) => { return 70; } };
+            if (w1 == 0 || w1 > tls::MAX_SESSION_OUTPUT_BYTES) { return 71; }
+            if (c.pending_output() > tls::MAX_SESSION_OUTPUT_BYTES + 65536) { return 72; }
+            match c.write(huge.as_slice()) { ok(_) => { return 73; }, err(e) => { if (!is_wb(&e)) { return 74; } } }
+            var drain = ArrayList<u8>.new();
+            let rest = c.pending_output();
+            drain.resize(rest, 0);
+            if (c.take_output(drain.as_mut_slice()) != rest || c.pending_output() != 0) { return 75; }
+            return 0;
+        }
+    }
+    return 99;
+}
+
+fn check_close_notify(): i32 {
+    if let p_some = make_pair(@@EC_CERT@@, @@EC_KEY@@, true) {
+        var p = move p_some;
+        var c = move p.c;
+        var s = move p.s;
+        {
+            if (handshake_pair(&mut c, &mut s) != 0) { return 2; }
+            let q = match c.shutdown() { ok(v) => v, err(_) => { return 3; } };
+            if (!q) { return 4; }
+            let q2 = match c.shutdown() { ok(v) => v, err(_) => { return 5; } };
+            if (!q2) { return 6; }
+            if (!pump(&mut c, &mut s)) { return 7; }
+            var b: u8[16] = [0; 16];
+            let n = match s.read(&mut b[..]) { ok(v) => v, err(_) => { return 8; } };
+            if (n != 0) { return 9; }
+            return 0;
+        }
+    }
+    return 10;
+}
+
+fn check_pin_mismatch(): i32 {
+    if let p_some = make_pair(@@EC_CERT@@, @@EC_KEY@@, false) {
+        var p = move p_some;
+        var c = move p.c;
+        var s = move p.s;
+        {
+            var i: usize = 0;
+            while (i < 16) {
+                match c.handshake() {
+                    ok(_) => {},
+                    err(e) => {
+                        if (e.kind != .pin_mismatch) { return 2; }
+                        // Failed stays failed; plaintext still refused.
+                        match c.handshake() { ok(_) => { return 3; }, err(_) => {} }
+                        match c.write("x".bytes()) { ok(_) => { return 4; }, err(_) => {} }
+                        return 0;
+                    },
+                }
+                if (!pump(&mut c, &mut s)) { return 5; }
+                match s.handshake() { ok(_) => {}, err(_) => {} }
+                if (!pump(&mut s, &mut c)) { return 6; }
+                i += 1;
+            }
+            return 7;
+        }
+    }
+    return 8;
+}
+
+fn check_input_bound(): i32 {
+    let id = match tls::Identity.from_pem(@@EC_CERT@@.bytes(), @@EC_KEY@@.bytes()) { ok(v) => move v, err(_) => { return 1; } };
+    let sctx = match tls::ServerContext.new(tls::ServerConfig.new(move id)) { ok(c) => move c, err(_) => { return 2; } };
+    var s = match sctx.new_session() { ok(v) => move v, err(_) => { return 3; } };
+    var junk = ArrayList<u8>.new();
+    junk.resize(65536, 0x16);
+    var total: usize = 0;
+    var i: usize = 0;
+    while (i < 40) {
+        let n = match s.feed(junk.as_slice()) { ok(v) => v, err(_) => { return 4; } };
+        total += n;
+        i += 1;
+    }
+    if (total != tls::MAX_SESSION_INPUT_BYTES || s.input_room() != 0) { return 5; }
+    let extra = match s.feed(junk.as_slice()) { ok(v) => v, err(_) => { return 6; } };
+    if (extra != 0) { return 6; }
+    match s.handshake() { ok(_) => { return 7; }, err(e) => { if (e.kind != .handshake_failed) { return 8; } } }
+    match s.handshake() { ok(_) => { return 9; }, err(_) => {} }
+    var b: u8[8] = [0; 8];
+    match s.read(&mut b[..]) { ok(_) => { return 10; }, err(e) => { if (!is_inv(&e)) { return 11; } } }
+    return 0;
+}
+
+fn check_vectors(): i32 {
+    let sha1_exp: @@RSA1_EXP@@;
+    let p384_exp: @@P384_EXP@@;
+    let rsa1_der: @@RSA1_DER@@;
+    let p384_der: @@P384_DER@@;
+    let ed_der: @@ED_DER@@;
+    let r1 = match tls::tls_server_end_point(&rsa1_der[..]) { ok(v) => move v, err(_) => { return 1; } };
+    if (!same(r1.as_slice(), &sha1_exp[..])) { return 2; }
+    let r2 = match tls::tls_server_end_point(&p384_der[..]) { ok(v) => move v, err(_) => { return 3; } };
+    if (!same(r2.as_slice(), &p384_exp[..])) { return 4; }
+    match tls::tls_server_end_point(&ed_der[..]) { ok(_) => { return 5; }, err(e) => { if (e.kind != .protocol) { return 6; } } }
+    match tls::tls_server_end_point("not a certificate".bytes()) { ok(_) => { return 7; }, err(e) => { if (e.kind != .invalid_input) { return 8; } } }
+    let empty: u8[0] = [];
+    match tls::tls_server_end_point(&empty[..]) { ok(_) => { return 9; }, err(e) => { if (e.kind != .invalid_input) { return 10; } } }
+    let trailing: @@P384_DER_TRAIL@@;
+    match tls::tls_server_end_point(&trailing[..]) { ok(_) => { return 11; }, err(e) => { if (e.kind != .invalid_input) { return 12; } } }
+    return 0;
+}
+
+fn main(): i32 {
+    let ec_exp: @@EC_EXP@@;
+    var r = run_case(@@EC_CERT@@, @@EC_KEY@@, &ec_exp[..]);
+    if (r != 0) { return r; }
+    let rsa_exp: @@RSA384_EXP@@;
+    r = run_case(@@RSA384_CERT@@, @@RSA384_KEY@@, &rsa_exp[..]);
+    if (r != 0) { return 100 + r; }
+    r = check_close_notify();
+    if (r != 0) { return 200 + r; }
+    r = check_pin_mismatch();
+    if (r != 0) { return 210 + r; }
+    r = check_input_bound();
+    if (r != 0) { return 220 + r; }
+    r = check_vectors();
+    if (r != 0) { return 240 + r; }
+    return 0;
+}
+"""
+        p384_der = der_of(cases["ecdsa_p384_sha512"]["cert_pem"])
+        code = (
+            code.replace("@@EC_CERT@@", cx_str(cases["ecdsa_p256_sha256"]["cert_pem"]))
+            .replace("@@EC_KEY@@", cx_str(cases["ecdsa_p256_sha256"]["key_pem"]))
+            .replace("@@EC_EXP@@", exp("ecdsa_p256_sha256"))
+            .replace("@@RSA384_CERT@@", cx_str(cases["rsa2048_sha384"]["cert_pem"]))
+            .replace("@@RSA384_KEY@@", cx_str(cases["rsa2048_sha384"]["key_pem"]))
+            .replace("@@RSA384_EXP@@", exp("rsa2048_sha384"))
+            .replace("@@RSA1_EXP@@", exp("rsa2048_sha1"))
+            .replace("@@P384_EXP@@", exp("ecdsa_p384_sha512"))
+            .replace("@@RSA1_DER@@", typed_arr(der_of(cases["rsa2048_sha1"]["cert_pem"])))
+            .replace("@@P384_DER@@", typed_arr(p384_der))
+            .replace("@@ED_DER@@", typed_arr(der_of(cases["ed25519"]["cert_pem"])))
+            .replace("@@P384_DER_TRAIL@@", f"u8[{len(p384_der) + 1}] = {u8_arr(p384_der + bytes([0]))}")
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
+    def test_n04_tls_stream_from_session(self):
+        # N0.4 review: TlsStream.from_session over a session whose handshake finished in memory
+        # (the TDS PRELOGIN path) and TlsStream.write after a transport write error.
+        # 1. Mock transport: the first write fails (timed_out). The stream must report the
+        #    plaintext it took, keep every queued record (lossless flush), and a retry facing a
+        #    full output queue must drain it instead of reading the transport (EOF here).
+        #    The server session then decrypts the exact byte stream.
+        # 2. Loopback TCP: handshake pumped in memory, then the server session writes "pre" in
+        #    memory without sending it; from_session flushes that leftover, then echo both ways
+        #    and close_notify.
+        vec = json.loads((ROOT / "tests/vectors/tls_server_end_point.json").read_text(encoding="utf-8"))
+        ec = next(c for c in vec["cases"] if c["name"] == "ecdsa_p256_sha256")
+        code = r"""
+module t::n04_tls_from_session;
+import std::collection::ArrayList;
+import std::io;
+import std::net;
+import std::net::tls;
+import std::string::StringView;
+import std::thread;
+
+const BIG: usize = 2500000;
+const ECHO: usize = 300000;
+
+struct Mock impl io::Read, io::Write {
+    pub sent: ArrayList<u8>;
+    pub fail_writes: usize;
+    pub reads: usize;
+}
+
+fn Mock.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error {
+    self.reads += 1;
+    return ok(0);
+}
+
+fn Mock.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error {
+    if (self.fail_writes > 0) {
+        self.fail_writes -= 1;
+        return err(io::Error { kind: .timed_out, code: 0 });
+    }
+    var n = bytes.len();
+    if (n > 1000) { n = 1000; }
+    self.sent.extend_from_slice(bytes[0..n]);
+    return ok(n);
+}
+
+fn same(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) { return false; }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+fn pattern(n: usize, salt: usize): ArrayList<u8> {
+    var d = ArrayList<u8>.new();
+    var i: usize = 0;
+    while (i < n) { d.push(((i * 31 + salt) % 251) as u8); i += 1; }
+    return move d;
+}
+
+fn pump(a: &mut tls::TlsSession, b: &mut tls::TlsSession): bool {
+    var buf: u8[8192] = [0; 8192];
+    while (true) {
+        var want = b.input_room();
+        if (want > 8192) { want = 8192; }
+        if (want == 0) { return true; }
+        let n = a.take_output(&mut buf[0..want]);
+        if (n == 0) { return true; }
+        let f = match b.feed(&buf[0..n]) { ok(x) => x, err(_) => { return false; } };
+        if (f != n) { return false; }
+    }
+    return true;
+}
+
+struct Pair {
+    c: tls::TlsSession;
+    s: tls::TlsSession;
+}
+
+// Handshake in memory; the server's final output (TLS 1.3 session tickets) stays queued.
+fn make_pair(): Pair? {
+    let id = match tls::Identity.from_pem(@@CERT@@.bytes(), @@KEY@@.bytes()) { ok(v) => move v, err(_) => { return null; } };
+    let pin = id.cert_hash();
+    let sctx = match tls::ServerContext.new(tls::ServerConfig.new(move id)) { ok(c) => move c, err(_) => { return null; } };
+    let cctx = match tls::ClientContext.new(tls::ClientConfig.new(tls::Trust.pinned_one(pin))) { ok(c) => move c, err(_) => { return null; } };
+    var s = match sctx.new_session() { ok(v) => move v, err(_) => { return null; } };
+    var c = match cctx.new_session("localhost") { ok(v) => move v, err(_) => { return null; } };
+    var i: usize = 0;
+    var done = false;
+    while (i < 64 && !done) {
+        let cd = match c.handshake() { ok(d) => d, err(_) => { return null; } };
+        if (!pump(&mut c, &mut s)) { return null; }
+        let sd = match s.handshake() { ok(d) => d, err(_) => { return null; } };
+        if (cd && sd) {
+            done = true;
+        } else {
+            if (!pump(&mut s, &mut c)) { return null; }
+        }
+        i += 1;
+    }
+    if (!done) { return null; }
+    return Pair { c: move c, s: move s };
+}
+
+fn check_write_after_flush_error(): i32 {
+    if let p_some = make_pair() {
+        var p = move p_some;
+        var s = move p.s;
+        if (!pump(&mut s, &mut p.c)) { return 1; }
+        let mock = Mock { sent: ArrayList<u8>.new(), fail_writes: 1, reads: 0 };
+        var cs = match tls::TlsStream<Mock>.from_session(move mock, move p.c) { ok(v) => move v, err(_) => { return 2; } };
+        let data = pattern(BIG, 7);
+        let w1 = match cs.write(data.as_slice()) { ok(n) => n, err(_) => { return 3; } };
+        if (w1 == 0) { return 4; }
+        if (cs.session().pending_output() == 0) { return 5; }   // the failed flush kept the records
+        var sent = w1;
+        var rounds: usize = 0;
+        while (sent < data.len()) {
+            rounds += 1;
+            if (rounds > 1000) { return 6; }
+            let n = match cs.write(data.as_slice()[sent..]) { ok(v) => v, err(_) => { return 7; } };
+            sent += n;
+        }
+        match cs.flush() { ok() => {}, err(_) => { return 8; } }
+        if (cs.session().pending_output() != 0) { return 9; }
+        if (cs.get_ref().reads != 0) { return 10; }    // never read the transport to write
+        // The server session decrypts the exact plaintext from the transport bytes.
+        let wire = cs.get_ref().sent.as_slice();
+        var got = ArrayList<u8>.new();
+        var rbuf: u8[16384] = [0; 16384];
+        var off: usize = 0;
+        var spins: usize = 0;
+        while (got.len() < data.len()) {
+            spins += 1;
+            if (spins > 1000000) { return 11; }
+            if (off < wire.len()) {
+                var end = off + s.input_room();
+                if (end > wire.len()) { end = wire.len(); }
+                let f = match s.feed(wire[off..end]) { ok(v) => v, err(_) => { return 12; } };
+                off += f;
+            }
+            var draining = true;
+            while (draining) {
+                match s.read(&mut rbuf[..]) {
+                    ok(n) => {
+                        if (n == 0) { return 13; }
+                        got.extend_from_slice(rbuf[0..n]);
+                    },
+                    err(e) => {
+                        match e.kind {
+                            .would_block => { draining = false; },
+                            _ => { return 14; },
+                        }
+                    },
+                }
+            }
+            if (off >= wire.len() && got.len() < data.len()) { return 15; }
+        }
+        if (!same(got.as_slice(), data.as_slice())) { return 16; }
+        return 0;
+    }
+    return 17;
+}
+
+fn check_from_session_tcp(): i32 {
+    if let p_some = make_pair() {
+        var p = move p_some;
+        // Leftover: plaintext the server wrote in memory (plus any tickets) not yet sent.
+        match p.s.write("pre".bytes()) { ok(n) => { if (n != 3) { return 13; } }, err(_) => { return 14; } }
+        if (p.s.pending_output() == 0) { return 1; }
+        let srv_sess = move p.s;
+        let cli_sess = move p.c;
+        let listener = match net::TcpListener.bind(net::SocketAddr.v4(127, 0, 0, 1, 0)) { ok(l) => move l, err(_) => { return 2; } };
+        let addr = match listener.local_addr() { ok(a) => a, err(_) => { return 3; } };
+        let h = thread::start(fn [move listener, move srv_sess] (): i32 {
+            let acc = match listener.accept() { ok(pr) => move pr, err(_) => { return 100; } };
+            var tcp = move acc.0;
+            var st = match tls::TlsStream<net::TcpStream>.from_session(move tcp, move srv_sess) { ok(v) => move v, err(_) => { return 101; } };
+            if (st.session().pending_output() != 0) { return 102; }
+            var got = ArrayList<u8>.new();
+            var buf: u8[8192] = [0; 8192];
+            while (got.len() < ECHO) {
+                let n = match st.read(&mut buf[..]) { ok(r) => r, err(_) => { return 103; } };
+                if (n == 0) { return 104; }
+                got.extend_from_slice(buf[0..n]);
+            }
+            match io::write_all(&mut st, got.as_slice()) { ok() => {}, err(_) => { return 105; } }
+            match st.shutdown() { ok() => {}, err(_) => { return 106; } }
+            return 0;
+        });
+        let tcp = match net::TcpStream.connect(addr) { ok(t) => move t, err(_) => { return 4; } };
+        var ct = match tls::TlsStream<net::TcpStream>.from_session(move tcp, move cli_sess) { ok(v) => move v, err(_) => { return 5; } };
+        let data = pattern(ECHO, 3);
+        match io::write_all(&mut ct, data.as_slice()) { ok() => {}, err(_) => { return 6; } }
+        var back = ArrayList<u8>.new();
+        var buf: u8[8192] = [0; 8192];
+        while (back.len() < ECHO + 3) {
+            let n = match ct.read(&mut buf[..]) { ok(r) => r, err(_) => { return 7; } };
+            if (n == 0) { return 8; }
+            back.extend_from_slice(buf[0..n]);
+        }
+        let bs = back.as_slice();
+        if (!same(bs[0..3], "pre".bytes()) || !same(bs[3..bs.len()], data.as_slice())) { return 9; }
+        let eof = match ct.read(&mut buf[..]) { ok(r) => r, err(_) => { return 10; } };
+        if (eof != 0) { return 11; }
+        let rc = (move h).join();
+        if (rc != 0) { return rc; }
+        return 0;
+    }
+    return 12;
+}
+
+fn main(): i32 {
+    var r = check_write_after_flush_error();
+    if (r != 0) { return r; }
+    r = check_from_session_tcp();
+    if (r != 0) { return 20 + r; }
+    return 0;
+}
+"""
+        code = code.replace("@@CERT@@", json.dumps(ec["cert_pem"])).replace("@@KEY@@", json.dumps(ec["key_pem"]))
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
     def test_nc5_net_udp(self):
         # NC.5 (vortex-net-crypto.md): std::net::{addr, udp}, RFC 5952 differential vectors,
         # 10^6 parse fuzz, IPv4/IPv6/dual-stack loopback, OsReactor + drop-before-wake,

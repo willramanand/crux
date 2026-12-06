@@ -28,6 +28,7 @@ headers = [
   "openssl/err.h",
   "openssl/md5.h",
   "openssl/rsa.h",
+  "openssl/obj.h",
 ]
 
 types = [
@@ -280,6 +281,8 @@ functions = [
   "i2d_PrivateKey",
   "X509_check_private_key",
   "X509_digest",
+  "X509_get_signature_nid",
+  "OBJ_find_sigid_algs",
   "BIO_new",
   "BIO_free",
   "BIO_s_mem",

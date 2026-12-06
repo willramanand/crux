@@ -99,7 +99,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::net::quic::error` (25 items, `stdlib/std/net/quic/error.cx`)
 - `std::net::quic::tls` (18 items, `stdlib/std/net/quic/tls.cx`)
 - `std::net::tcp` (40 items, `stdlib/std/net/tcp.cx`)
-- `std::net::tls` (53 items, `stdlib/std/net/tls.cx`)
+- `std::net::tls` (79 items, `stdlib/std/net/tls.cx`)
 - `std::net::udp` (24 items, `stdlib/std/net/udp.cx`)
 - `std::net::wait` (12 items, `stdlib/std/net/wait.cx`)
 - `std::ops` (36 items, `stdlib/std/ops.cx`)
@@ -3491,11 +3491,35 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ServerContext` | struct | `pub struct ServerContext impl unsafe Transfer, unsafe Share` | Reusable server-side TLS configuration context (`SSL_CTX`). |
 | `ServerContext.new` | fn | `pub fn ServerContext.new(config: ServerConfig): Self fails TlsError` | Builds a reusable `ServerContext` from `config`. |
 | `ServerContext.accept` | fn | `pub fn ServerContext.accept<S: io::Read + io::Write>(self: &Self, stream: S): TlsStream<S> fails TlsError` | Accepts an inbound TLS handshake over `stream`, returning a ready `TlsStream<S>`. |
+| `ServerContext.new_session` | fn | `pub fn ServerContext.new_session(self: &Self): TlsSession fails TlsError` | Creates a sans-IO server `TlsSession`: the caller moves ciphertext in and out itself (`feed` / `take_output`) and drives `handshake` until it returns `true`. |
 | `ClientContext` | struct | `pub struct ClientContext impl unsafe Transfer, unsafe Share` | Reusable client-side TLS configuration context (`SSL_CTX` + trust policy). |
 | `ClientContext.new` | fn | `pub fn ClientContext.new(config: ClientConfig): Self fails TlsError` | Builds a reusable `ClientContext` from `config`. |
 | `ClientContext.connect` | fn | `pub fn ClientContext.connect<S: io::Read + io::Write>(self: &Self, server_name: StringView, stream: S ): TlsStream<S> fails TlsError` | Wraps `stream` in TLS and performs a client handshake verifying `server_name` (hostname SNI or IP SAN). |
+| `ClientContext.new_session` | fn | `pub fn ClientContext.new_session(self: &Self, server_name: StringView): TlsSession fails TlsError` | Creates a sans-IO client `TlsSession` verifying `server_name` (hostname SNI or IP SAN): the caller moves ciphertext in and out itself (`feed` / `take_output`) and drives `handshake` until it return... |
 | `ClientContext.connect_tcp` | fn | `pub fn ClientContext.connect_tcp(self: &Self, host: StringView, port: u16): TlsStream<TcpStream> fails TlsError` | Connects via TCP to `host:port` and completes a TLS client handshake verifying `host`. |
-| `TlsStream` | struct | `pub struct TlsStream<S: io::Read + io::Write> impl io::Read, io::Write, io::Flush, unsafe Transfer` | Encrypted TLS stream wrapping an underlying byte stream `S: io::Read + io::Write`. |
+| `MAX_SESSION_INPUT_BYTES:` | const | `pub const MAX_SESSION_INPUT_BYTES: usize = 1048576` | Most ciphertext a `TlsSession` holds before `feed` stops accepting (about 60 full records). |
+| `MAX_SESSION_OUTPUT_BYTES:` | const | `pub const MAX_SESSION_OUTPUT_BYTES: usize = 1048576` | Most ciphertext a `TlsSession` queues for the transport. |
+| `TlsSession` | struct | `pub struct TlsSession impl unsafe Transfer` | Sans-IO TLS connection: owns the TLS state machine with no transport of its own. |
+| `TlsSession.is_client` | fn | `pub fn TlsSession.is_client(self: &Self): bool` | Returns whether this session runs the client side of the handshake. |
+| `TlsSession.is_handshake_done` | fn | `pub fn TlsSession.is_handshake_done(self: &Self): bool` | Returns whether the handshake completed; `read` / `write` work only after it has. |
+| `TlsSession.input_room` | fn | `pub fn TlsSession.input_room(self: &Self): usize` | Returns how many more ciphertext bytes `feed` accepts right now. |
+| `TlsSession.feed` | fn | `pub fn TlsSession.feed(self: &mut Self, ciphertext: Slice<u8>): usize fails TlsError` | Appends received ciphertext; returns how many bytes were taken (a prefix once the input buffer nears `MAX_SESSION_INPUT_BYTES`; `0` when full: drive `read` / `handshake` first). |
+| `TlsSession.pending_output` | fn | `pub fn TlsSession.pending_output(self: &Self): usize` | Returns how many ciphertext bytes wait in the output queue for `take_output`. |
+| `TlsSession.take_output` | fn | `pub fn TlsSession.take_output(self: &mut Self, out: SliceMut<u8>): usize` | Moves up to `out.len()` queued ciphertext bytes into `out`; returns the count (`0` = none). |
+| `TlsSession.handshake` | fn | `pub fn TlsSession.handshake(self: &mut Self): bool fails TlsError` | Advances the handshake with the input fed so far. |
+| `TlsSession.read` | fn | `pub fn TlsSession.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error` | Decrypts plaintext into `buf`. |
+| `TlsSession.write` | fn | `pub fn TlsSession.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error` | Encrypts a prefix of `bytes` into the output queue; returns how many plaintext bytes it took. |
+| `TlsSession.shutdown` | fn | `pub fn TlsSession.shutdown(self: &mut Self): bool fails TlsError` | Queues the TLS `close_notify` alert (take output to send it). |
+| `TlsSession.has_buffered_input` | fn | `pub fn TlsSession.has_buffered_input(self: &Self): bool` | Returns whether input is already buffered inside the session (decrypted plaintext or fed ciphertext not yet decrypted). |
+| `TlsSession.alpn_protocol` | fn | `pub fn TlsSession.alpn_protocol(self: &Self): String?` | Returns the negotiated ALPN protocol name, or `null` when none was negotiated. |
+| `TlsSession.protocol_version` | fn | `pub fn TlsSession.protocol_version(self: &Self): StringView` | Returns the negotiated TLS protocol version string (for example `"TLSv1.3"`). |
+| `TlsSession.peer_cert_der` | fn | `pub fn TlsSession.peer_cert_der(self: &Self): Slice<u8>? from self` | Returns the DER of the peer's leaf X.509 certificate, or `null` when the peer sent none (a server session without client auth, or before the handshake). |
+| `TlsSession.peer_cert_sha256` | fn | `pub fn TlsSession.peer_cert_sha256(self: &Self): u8[32]?` | Returns the SHA-256 hash of the peer's leaf X.509 certificate, if available. |
+| `TlsSession.tls_server_end_point` | fn | `pub fn TlsSession.tls_server_end_point(self: &Self): ArrayList<u8> fails TlsError` | RFC 5929 `tls-server-end-point` channel binding of the server certificate (SCRAM-PLUS): computed on a client session over the peer's leaf certificate. |
+| `tls_server_end_point` | fn | `pub fn tls_server_end_point(cert_der: Slice<u8>): ArrayList<u8> fails TlsError` | RFC 5929 section 4.1 `tls-server-end-point` of a DER X.509 certificate: its hash under the hash of the certificate's signature algorithm, with MD5 and SHA-1 upgraded to SHA-256. |
+| `TlsStream` | struct | `pub struct TlsStream<S: io::Read + io::Write> impl io::Read, io::Write, io::Flush, unsafe Transfer` | Encrypted TLS stream wrapping an underlying byte stream `S: io::Read + io::Write`: a `TlsSession` plus the blocking loop that moves its ciphertext over `S`. |
+| `TlsStream.from_session` | fn | `pub fn TlsStream.from_session(stream: S, session: TlsSession): Self fails TlsError` | Wraps `stream` around `session` and completes the session's handshake over it (a no-op when the handshake already finished elsewhere, e.g. |
+| `TlsStream.session` | fn | `pub fn TlsStream.session(self: &Self): &TlsSession from self` | Returns the sans-IO session under this stream. |
 | `TlsStream.has_buffered_input` | fn | `pub fn TlsStream.has_buffered_input(self: &Self): bool` | Returns whether input is already buffered inside the TLS layer (decrypted plaintext or received ciphertext not yet decrypted), so a `read` can progress without new transport bytes. |
 | `TlsStream.read` | fn | `pub fn TlsStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error` | Reads decrypted plaintext into `buf`; returns `0` cleanly on TLS `close_notify`. |
 | `TlsStream.write` | fn | `pub fn TlsStream.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error` | Encrypts and sends a prefix of `bytes`, flushing encrypted TLS records to the underlying stream. |
@@ -3504,6 +3528,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `TlsStream.alpn_protocol` | fn | `pub fn TlsStream.alpn_protocol(self: &Self): String?` | Returns the negotiated ALPN protocol name, or `null` when none was negotiated. |
 | `TlsStream.protocol_version` | fn | `pub fn TlsStream.protocol_version(self: &Self): StringView` | Returns the negotiated TLS protocol version string (for example `"TLSv1.3"`). |
 | `TlsStream.peer_cert_sha256` | fn | `pub fn TlsStream.peer_cert_sha256(self: &Self): u8[32]?` | Returns the SHA-256 hash of the peer's leaf X.509 certificate, if available. |
+| `TlsStream.peer_cert_der` | fn | `pub fn TlsStream.peer_cert_der(self: &Self): Slice<u8>? from self` | Returns the DER of the peer's leaf X.509 certificate, if available. |
+| `TlsStream.tls_server_end_point` | fn | `pub fn TlsStream.tls_server_end_point(self: &Self): ArrayList<u8> fails TlsError` | RFC 5929 `tls-server-end-point` of the peer certificate (client streams; see `TlsSession.tls_server_end_point`). |
 | `TlsStream.get_ref` | fn | `pub fn TlsStream.get_ref(self: &Self): &S from self` | Returns a shared reference to the underlying stream `S`. |
 | `TlsStream.get_mut` | fn | `pub fn TlsStream.get_mut(self: &mut Self): &mut S from self` | Returns a mutable reference to the underlying stream `S`. |
 
