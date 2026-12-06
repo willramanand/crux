@@ -38777,6 +38777,48 @@ fn main(): i32 {
                     if (dt.format_rfc3339() != "10000-01-02T03:04:05Z") { return 41; }
                 } else { return 42; }
 
+                // Manually constructed DateTime edge cases: nanosecond carry, sub-minute offset,
+                // invalid month in day_of_year, and extreme years including i32::MIN.
+                let carry_exact = DateTime {
+                    year: 2026, month: 12, day: 6, hour: 12, minute: 0, second: 0,
+                    nanosecond: 1000000000, utc_offset_secs: 0,
+                };
+                if (carry_exact.format_rfc3339() != "2026-12-06T12:00:01Z") { return 74; }
+                let carry_half = DateTime {
+                    year: 2026, month: 12, day: 6, hour: 12, minute: 0, second: 0,
+                    nanosecond: 1500000000, utc_offset_secs: 0,
+                };
+                if (carry_half.format_rfc3339() != "2026-12-06T12:00:01.5Z") { return 75; }
+                let carry_rollover = DateTime {
+                    year: 2026, month: 12, day: 31, hour: 23, minute: 59, second: 59,
+                    nanosecond: 1000000001, utc_offset_secs: 19800,
+                };
+                if (carry_rollover.format_rfc3339() != "2027-01-01T00:00:00.000000001+05:30") { return 76; }
+                let submin_neg = DateTime {
+                    year: 2026, month: 12, day: 6, hour: 12, minute: 0, second: 0,
+                    nanosecond: 0, utc_offset_secs: -30,
+                };
+                if (submin_neg.format_rfc3339() != "2026-12-06T12:00:00Z") { return 77; }
+                let submin_pos = DateTime {
+                    year: 2026, month: 12, day: 6, hour: 12, minute: 0, second: 0,
+                    nanosecond: 0, utc_offset_secs: 59,
+                };
+                if (submin_pos.format_rfc3339() != "2026-12-06T12:00:00Z") { return 78; }
+                let min_year = DateTime {
+                    year: -2147483648, month: 1, day: 1, hour: 0, minute: 0, second: 0,
+                    nanosecond: 0, utc_offset_secs: 0,
+                };
+                if (min_year.format_rfc3339() != "-2147483648-01-01T00:00:00Z") { return 79; }
+                let bad_m0 = DateTime {
+                    year: 2024, month: 0, day: 15, hour: 0, minute: 0, second: 0,
+                    nanosecond: 0, utc_offset_secs: 0,
+                };
+                let bad_m13 = DateTime {
+                    year: 2024, month: 13, day: 5, hour: 0, minute: 0, second: 0,
+                    nanosecond: 0, utc_offset_secs: 0,
+                };
+                if (bad_m0.day_of_year() != 15 || bad_m13.day_of_year() != 371) { return 80; }
+
                 // parse_rfc3339 valid cases & SystemTime round-trip
                 match DateTime.parse_rfc3339("2026-12-06T17:55:29Z") {
                     ok(dt) => {

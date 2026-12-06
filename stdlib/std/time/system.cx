@@ -621,8 +621,28 @@ fn push_padded_u64(out: &mut ArrayList<u8>, v: u64, width: usize) {
 
 /// Formats this `DateTime` as an RFC 3339 string (for example `"2026-12-06T17:55:29Z"`).
 pub fn DateTime.format_rfc3339(self: &Self): String {
+    var year = self.year;
+    var month = self.month;
+    var day = self.day;
+    var hour = self.hour;
+    var minute = self.minute;
+    var second = self.second;
+    var frac_nanos = self.nanosecond;
+    if (frac_nanos >= NANOS_PER_SEC_U32) {
+        let extra_secs = (frac_nanos / NANOS_PER_SEC_U32) as i64;
+        frac_nanos = frac_nanos % NANOS_PER_SEC_U32;
+        let local_secs = days_from_civil(year, month, day) * 86400 + (hour as i64) * 3600 + (minute as i64) * 60 + (second as i64) + extra_secs;
+        let norm = DateTime.from_unix_secs(local_secs, frac_nanos);
+        year = norm.year;
+        month = norm.month;
+        day = norm.day;
+        hour = norm.hour;
+        minute = norm.minute;
+        second = norm.second;
+    }
+
     var out = ArrayList<u8>.with_capacity(35);
-    let y64 = self.year as i64;
+    let y64 = year as i64;
     if (y64 < 0) {
         out.push(b'-');
         push_padded_u64(&mut out, (-y64) as u64, 4); // bounded: negated negative i32 widened to i64
@@ -630,17 +650,17 @@ pub fn DateTime.format_rfc3339(self: &Self): String {
         push_padded_u64(&mut out, y64 as u64, 4); // bounded: non-negative year widened to u64
     }
     out.push(b'-');
-    push_padded_u64(&mut out, self.month as u64, 2);
+    push_padded_u64(&mut out, month as u64, 2);
     out.push(b'-');
-    push_padded_u64(&mut out, self.day as u64, 2);
+    push_padded_u64(&mut out, day as u64, 2);
     out.push(b'T');
-    push_padded_u64(&mut out, self.hour as u64, 2);
+    push_padded_u64(&mut out, hour as u64, 2);
     out.push(b':');
-    push_padded_u64(&mut out, self.minute as u64, 2);
+    push_padded_u64(&mut out, minute as u64, 2);
     out.push(b':');
-    push_padded_u64(&mut out, self.second as u64, 2);
-    if (self.nanosecond > 0) {
-        var frac = self.nanosecond;
+    push_padded_u64(&mut out, second as u64, 2);
+    if (frac_nanos > 0) {
+        var frac = frac_nanos;
         var width: usize = 9;
         while (frac % 10 == 0) {
             frac /= 10;
@@ -649,18 +669,21 @@ pub fn DateTime.format_rfc3339(self: &Self): String {
         out.push(b'.');
         push_padded_u64(&mut out, frac as u64, width);
     }
-    if (self.utc_offset_secs == 0) {
+    let off = self.utc_offset_secs as i64;
+    let abs_off: u64 = if (off < 0) {
+        (-off) as u64 // bounded: negated negative i32 widened to i64
+    } else {
+        off as u64 // bounded: non-negative i32 widened to u64
+    };
+    let total_mins = abs_off / 60;
+    if (total_mins == 0) {
         out.push(b'Z');
     } else {
-        let off = self.utc_offset_secs as i64;
-        let abs_off: u64 = if (off < 0) {
+        if (off < 0) {
             out.push(b'-');
-            (-off) as u64 // bounded: negated negative i32 widened to i64
         } else {
             out.push(b'+');
-            off as u64 // bounded: positive i32 widened to u64
-        };
-        let total_mins = abs_off / 60;
+        }
         push_padded_u64(&mut out, total_mins / 60, 2);
         out.push(b':');
         push_padded_u64(&mut out, total_mins % 60, 2);
