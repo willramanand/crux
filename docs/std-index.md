@@ -127,7 +127,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::os::windows::ole` (3 items, `stdlib/std/os/windows/ole.cx`)
 - `std::os::windows::service` (17 items, `stdlib/std/os/windows/service.cx`)
 - `std::panic` (3 items, `stdlib/std/panic.cx`)
-- `std::path` (53 items, `stdlib/std/path.cx`)
+- `std::path` (58 items, `stdlib/std/path.cx`)
 - `std::process` (13 items, `stdlib/std/process.cx`)
 - `std::process::child` (20 items, `stdlib/std/process/child.cx`)
 - `std::process::command` (16 items, `stdlib/std/process/command.cx`)
@@ -4187,6 +4187,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `PathView.parent` | fn | `pub fn PathView.parent(self: &Self): PathView? from self` | The path without its final component (`null` for a root, a prefix or the empty path; the empty path for a single relative name). |
 | `PathView.extension` | fn | `pub fn PathView.extension(self: &Self): PathView? from self` | The part of `file_name` after its last `.` (`null` without a dot, or for a name whose only dot is the first byte, like `.bashrc`). |
 | `PathView.file_stem` | fn | `pub fn PathView.file_stem(self: &Self): PathView? from self` | `file_name` without its extension (and its dot). |
+| `PathView.starts_with` | fn | `pub fn PathView.starts_with<ref P: PathLike>(self: &Self, base: P): bool` | True when `base` is a component-wise prefix of this path (separators and Windows drive letters in prefixes are normalized; normal components compare byte-for-byte). |
+| `PathView.strip_prefix` | fn | `pub fn PathView.strip_prefix<ref P: PathLike>(self: &Self, base: P): PathView? from self` | Returns the suffix after removing `base` component-wise, or `null` when `base` is not a prefix of this path. |
 | `Path.from` | fn | `pub fn Path.from<ref T: Text>(text: T): Self` | An owned copy of `text` (any `Text`, D938; target style). |
 | `Path.from_os` | fn | `pub fn Path.from_os(os: OsString): Self` | Takes OS bytes as a path of the target's style. |
 | `PathView.to_path` | fn | `pub fn PathView.to_path(self: &Self): Path` | An owned copy. |
@@ -4196,6 +4198,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Path.as_os_str` | fn | `pub fn Path.as_os_str(self: &Self): OsStr from self` | A borrowed OS string. |
 | `Path.push` | fn | `pub fn Path.push<ref P: PathLike>(self: &mut Self, other: P)` | Appends `other` the way Rust's `PathBuf::push` does: an absolute `other` (or, on Windows, one with a prefix) replaces the path; a Windows `other` with a root but no prefix (`\x`) keeps only this pa... |
 | `PathView.join` | fn | `pub fn PathView.join<ref P: PathLike>(self: &Self, other: P): Path` | This path followed by `other` (see `Path.push`). |
+| `Path.pop` | fn | `pub fn Path.pop(self: &mut Self): bool` | Truncates `self` to `self.view().parent()`. |
+| `Path.set_file_name` | fn | `pub fn Path.set_file_name<ref P: PathLike>(self: &mut Self, file_name: P)` | Replaces `self.view().file_name()` with `file_name` (or pushes `file_name` when there is no current file name, matching Rust's `PathBuf::set_file_name`). |
+| `Path.set_extension` | fn | `pub fn Path.set_extension<ref P: PathLike>(self: &mut Self, extension: P): bool` | Replaces `self`'s extension with `extension` (matching Rust's `PathBuf::set_extension`), removing the extension and its dot when `extension` is empty. |
 | `PathView.normalize` | fn | `pub fn PathView.normalize(self: &Self): Path` | The lexical normal form: `.` dropped, `name/..` pairs removed, `..` at a root dropped, repeated separators collapsed, separators written as the style's own (`\` on Windows), no trailing separator. |
 
 ## `std::process`

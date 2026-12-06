@@ -30148,6 +30148,251 @@ fn main(): i32 {
                     "fn bad(): PathView { let s = String.from(\"a/b\"); "
                     "return PathView.posix(s.view()); }\nfn main() { let v = bad(); }\n", "E0204")
 
+    def test_std_path_ergonomics(self):
+        program = textwrap.dedent("""\
+            module main;
+            import std::path::Path;
+            import std::path::PathView;
+            import std::path::Style;
+            import std::string::StringView;
+
+            fn same(a: Slice<u8>, b: StringView): bool {
+                let t = b.bytes();
+                if (a.len() != t.len()) {
+                    return false;
+                }
+                for (var i: usize = 0; i < a.len(); i += 1) {
+                    if (a[i] != t[i]) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            fn is_win(s: Style): bool {
+                match (s) {
+                    .windows => { return true; },
+                    .posix => { return false; },
+                }
+            }
+
+            fn expect_strip(p: PathView, base: PathView, want: StringView): bool {
+                if let rest = p.strip_prefix(base) {
+                    return same(rest.as_bytes(), want) && is_win(rest.style()) == is_win(p.style());
+                }
+                return false;
+            }
+
+            fn expect_no_strip(p: PathView, base: PathView): bool {
+                if let _rest = p.strip_prefix(base) {
+                    return false;
+                }
+                return true;
+            }
+
+            fn test_pop(): i32 {
+                var p = PathView.posix("a/b/c").to_path();
+                if (!p.pop() || !same(p.as_bytes(), "a/b") || is_win(p.view().style())) { return 1; }
+                if (!p.pop() || !same(p.as_bytes(), "a")) { return 2; }
+                if (!p.pop() || !same(p.as_bytes(), "")) { return 3; }
+                if (p.pop() || !same(p.as_bytes(), "")) { return 4; }
+
+                var r = PathView.posix("/a/b/").to_path();
+                if (!r.pop() || !same(r.as_bytes(), "/a")) { return 5; }
+                if (!r.pop() || !same(r.as_bytes(), "/")) { return 6; }
+                if (r.pop() || !same(r.as_bytes(), "/")) { return 7; }
+
+                var w = PathView.windows("C:\\\\a\\\\b").to_path();
+                if (!w.pop() || !same(w.as_bytes(), "C:\\\\a") || !is_win(w.view().style())) { return 8; }
+                if (!w.pop() || !same(w.as_bytes(), "C:\\\\")) { return 9; }
+                if (w.pop() || !same(w.as_bytes(), "C:\\\\")) { return 10; }
+
+                var d = PathView.windows("C:a").to_path();
+                if (!d.pop() || !same(d.as_bytes(), "C:")) { return 11; }
+                if (d.pop() || !same(d.as_bytes(), "C:")) { return 12; }
+
+                var u = PathView.windows("\\\\\\\\server\\\\share\\\\x").to_path();
+                if (!u.pop() || !same(u.as_bytes(), "\\\\\\\\server\\\\share\\\\")) { return 13; }
+                if (u.pop() || !same(u.as_bytes(), "\\\\\\\\server\\\\share\\\\")) { return 14; }
+
+                var u0 = PathView.windows("\\\\\\\\server\\\\share").to_path();
+                if (u0.pop() || !same(u0.as_bytes(), "\\\\\\\\server\\\\share")) { return 15; }
+                return 0;
+            }
+
+            fn test_set_file_name(): i32 {
+                var p = PathView.posix("a/b.txt").to_path();
+                p.set_file_name(PathView.posix("c.md"));
+                if (!same(p.as_bytes(), "a/c.md") || is_win(p.view().style())) { return 20; }
+
+                var r = PathView.posix("/").to_path();
+                r.set_file_name(PathView.posix("bar"));
+                if (!same(r.as_bytes(), "/bar")) { return 21; }
+                r.set_file_name(PathView.posix("baz"));
+                if (!same(r.as_bytes(), "/baz")) { return 22; }
+
+                var s = PathView.posix("foo").to_path();
+                s.set_file_name(PathView.posix("bar"));
+                if (!same(s.as_bytes(), "bar")) { return 23; }
+
+                var e = PathView.posix("").to_path();
+                e.set_file_name(PathView.posix("bar"));
+                if (!same(e.as_bytes(), "bar")) { return 24; }
+
+                var tr = PathView.posix("a/b/").to_path();
+                tr.set_file_name(PathView.posix("c"));
+                if (!same(tr.as_bytes(), "a/c")) { return 25; }
+
+                var pd = PathView.posix("a/..").to_path();
+                pd.set_file_name(PathView.posix("c"));
+                if (!same(pd.as_bytes(), "a/../c")) { return 26; }
+
+                var w = PathView.windows("C:\\\\a\\\\b.txt").to_path();
+                w.set_file_name(PathView.windows("c.md"));
+                if (!same(w.as_bytes(), "C:\\\\a\\\\c.md") || !is_win(w.view().style())) { return 27; }
+
+                var wd = PathView.windows("C:").to_path();
+                wd.set_file_name(PathView.windows("x"));
+                if (!same(wd.as_bytes(), "C:x")) { return 28; }
+
+                var wr = PathView.windows("C:\\\\").to_path();
+                wr.set_file_name(PathView.windows("x"));
+                if (!same(wr.as_bytes(), "C:\\\\x")) { return 29; }
+                return 0;
+            }
+
+            fn test_set_extension(): i32 {
+                var p = PathView.posix("a/b").to_path();
+                if (!p.set_extension(PathView.posix("md")) || !same(p.as_bytes(), "a/b.md")) { return 40; }
+                if (!p.set_extension(PathView.posix("rs")) || !same(p.as_bytes(), "a/b.rs")) { return 41; }
+                if (!p.set_extension(PathView.posix("")) || !same(p.as_bytes(), "a/b")) { return 42; }
+                if (!p.set_extension(PathView.posix("")) || !same(p.as_bytes(), "a/b")) { return 43; }
+
+                var dot = PathView.posix(".bashrc").to_path();
+                if (!dot.set_extension(PathView.posix("bak")) || !same(dot.as_bytes(), ".bashrc.bak")) { return 44; }
+                if (!dot.set_extension(PathView.posix("")) || !same(dot.as_bytes(), ".bashrc")) { return 45; }
+
+                var multi = PathView.posix("foo.tar.gz").to_path();
+                if (!multi.set_extension(PathView.posix("bz2")) || !same(multi.as_bytes(), "foo.tar.bz2")) { return 46; }
+                if (!multi.set_extension(PathView.posix("")) || !same(multi.as_bytes(), "foo.tar")) { return 47; }
+
+                var tr = PathView.posix("a/b.txt/").to_path();
+                if (!tr.set_extension(PathView.posix("md")) || !same(tr.as_bytes(), "a/b.md")) { return 48; }
+
+                var td = PathView.posix("a/foo.").to_path();
+                if (!td.set_extension(PathView.posix("rs")) || !same(td.as_bytes(), "a/foo.rs")) { return 49; }
+
+                // Reject no-stem paths without mutating.
+                var root = PathView.posix("/").to_path();
+                if (root.set_extension(PathView.posix("md")) || !same(root.as_bytes(), "/")) { return 50; }
+                var emp = PathView.posix("").to_path();
+                if (emp.set_extension(PathView.posix("md")) || !same(emp.as_bytes(), "")) { return 51; }
+                var par = PathView.posix("..").to_path();
+                if (par.set_extension(PathView.posix("md")) || !same(par.as_bytes(), "..")) { return 52; }
+                var apar = PathView.posix("a/..").to_path();
+                if (apar.set_extension(PathView.posix("md")) || !same(apar.as_bytes(), "a/..")) { return 53; }
+                var cur = PathView.posix(".").to_path();
+                if (cur.set_extension(PathView.posix("md")) || !same(cur.as_bytes(), ".")) { return 54; }
+                var wroot = PathView.windows("C:\\\\").to_path();
+                if (wroot.set_extension(PathView.windows("md")) || !same(wroot.as_bytes(), "C:\\\\")) { return 55; }
+                var wunc = PathView.windows("\\\\\\\\server\\\\share").to_path();
+                if (wunc.set_extension(PathView.windows("md")) || !same(wunc.as_bytes(), "\\\\\\\\server\\\\share")) { return 56; }
+
+                // Reject separator in extension without mutating.
+                if (p.set_extension(PathView.posix("c/d")) || !same(p.as_bytes(), "a/b")) { return 57; }
+                var w = PathView.windows("C:\\\\a\\\\b.txt").to_path();
+                if (w.set_extension(PathView.windows("c/d")) || !same(w.as_bytes(), "C:\\\\a\\\\b.txt")) { return 58; }
+                if (w.set_extension(PathView.windows("c\\\\d")) || !same(w.as_bytes(), "C:\\\\a\\\\b.txt")) { return 59; }
+                if (!w.set_extension(PathView.windows("md")) || !same(w.as_bytes(), "C:\\\\a\\\\b.md") || !is_win(w.view().style())) { return 60; }
+                return 0;
+            }
+
+            fn test_prefix_posix(): i32 {
+                let p = PathView.posix("/a/b/c");
+                if (!p.starts_with(PathView.posix("/a/b")) || !expect_strip(p, PathView.posix("/a/b"), "c")) { return 70; }
+                if (!p.starts_with(PathView.posix("/")) || !expect_strip(p, PathView.posix("/"), "a/b/c")) { return 71; }
+                if (!p.starts_with(PathView.posix("/a/b/c")) || !expect_strip(p, PathView.posix("/a/b/c"), "")) { return 72; }
+                if (!p.starts_with("") || !expect_strip(p, PathView.posix(""), "/a/b/c")) { return 73; }
+                if (p.starts_with(PathView.posix("/a/b/c/d")) || !expect_no_strip(p, PathView.posix("/a/b/c/d"))) { return 74; }
+
+                let tr = PathView.posix("/a/b/");
+                if (!tr.starts_with(PathView.posix("/a/b")) || !expect_strip(tr, PathView.posix("/a/b"), "")) { return 75; }
+                if (!PathView.posix("/a/b").starts_with(PathView.posix("/a/b/")) || !expect_strip(PathView.posix("/a/b"), PathView.posix("/a/b/"), "")) { return 76; }
+                if (!expect_strip(PathView.posix("a/b/c/"), PathView.posix("a"), "b/c/")) { return 77; }
+
+                let partial = PathView.posix("a/bc");
+                if (partial.starts_with("a/b") || !expect_no_strip(partial, PathView.posix("a/b"))) { return 78; }
+
+                let inner_dot = PathView.posix("a/./b/c");
+                if (!inner_dot.starts_with("a/b") || !expect_strip(inner_dot, PathView.posix("a"), "b/c")) { return 79; }
+                if (!expect_strip(inner_dot, PathView.posix("a/b"), "c")) { return 80; }
+
+                let lead_dot = PathView.posix("./a/b");
+                if (!lead_dot.starts_with(".") || !expect_strip(lead_dot, PathView.posix("."), "a/b")) { return 81; }
+                if (lead_dot.starts_with("a") || PathView.posix("a/b").starts_with("./a")) { return 82; }
+
+                let emp = PathView.posix("");
+                if (!emp.starts_with("") || !expect_strip(emp, PathView.posix(""), "")) { return 83; }
+                if (emp.starts_with("a") || !expect_no_strip(emp, PathView.posix("a"))) { return 84; }
+
+                // PathLike ergonomics: bare StringView and &Path.
+                let owned = PathView.posix("a/b").to_path();
+                if (!PathView.posix("a/b/c").starts_with(&owned)) { return 85; }
+                if (!PathView.posix("a/b/c").starts_with("a/b")) { return 86; }
+                return 0;
+            }
+
+            fn test_prefix_windows(): i32 {
+                let w = PathView.windows("C:\\\\a\\\\b");
+                if (!w.starts_with(PathView.windows("C:/a")) || !expect_strip(w, PathView.windows("C:/a"), "b")) { return 90; }
+                if (!w.starts_with(PathView.windows("c:\\\\a")) || !expect_strip(w, PathView.windows("c:/a"), "b")) { return 91; }
+                if (!w.starts_with(PathView.windows("C:\\\\")) || !expect_strip(w, PathView.windows("C:/"), "a\\\\b")) { return 92; }
+                if (!w.starts_with(PathView.windows("C:")) || !expect_strip(w, PathView.windows("C:"), "\\\\a\\\\b")) { return 93; }
+                if (PathView.windows("C:\\\\Foo\\\\b").starts_with(PathView.windows("C:\\\\foo"))) { return 94; }
+
+                let disk_rel = PathView.windows("C:a\\\\b");
+                if (!disk_rel.starts_with(PathView.windows("c:")) || !expect_strip(disk_rel, PathView.windows("c:"), "a\\\\b")) { return 95; }
+
+                let unc = PathView.windows("\\\\\\\\server\\\\share\\\\a\\\\b");
+                if (!unc.starts_with(PathView.windows("//server/share/a")) || !expect_strip(unc, PathView.windows("//server/share/a"), "b")) { return 96; }
+                if (!unc.starts_with(PathView.windows("\\\\\\\\server\\\\share")) || !expect_strip(unc, PathView.windows("\\\\\\\\server\\\\share"), "a\\\\b")) { return 97; }
+                if (!expect_strip(PathView.windows("\\\\\\\\server\\\\share"), PathView.windows("\\\\\\\\server\\\\share\\\\"), "")) { return 98; }
+
+                let verb = PathView.windows("\\\\\\\\?\\\\C:\\\\a\\\\.\\\\b");
+                if (!verb.starts_with(PathView.windows("\\\\\\\\?\\\\c:\\\\a")) || !expect_strip(verb, PathView.windows("\\\\\\\\?\\\\c:\\\\a"), ".\\\\b")) { return 99; }
+                if (!verb.starts_with(PathView.windows("\\\\\\\\?\\\\C:\\\\a\\\\.")) || !expect_strip(verb, PathView.windows("\\\\\\\\?\\\\C:\\\\a\\\\."), "b")) { return 100; }
+                if (verb.starts_with(PathView.windows("C:\\\\a"))) { return 101; }
+
+                let dev = PathView.windows("\\\\\\\\.\\\\COM1\\\\a");
+                if (!dev.starts_with(PathView.windows("//./COM1")) || !expect_strip(dev, PathView.windows("//./COM1"), "a")) { return 102; }
+
+                let vunc = PathView.windows("\\\\\\\\?\\\\UNC\\\\srv\\\\shr\\\\x");
+                if (!vunc.starts_with(PathView.windows("\\\\\\\\?\\\\UNC\\\\srv\\\\shr")) || !expect_strip(vunc, PathView.windows("\\\\\\\\?\\\\UNC\\\\srv\\\\shr"), "\\\\x")) { return 103; }
+                if (!vunc.starts_with(PathView.windows("\\\\\\\\?\\\\UNC\\\\srv\\\\shr\\\\")) || !expect_strip(vunc, PathView.windows("\\\\\\\\?\\\\UNC\\\\srv\\\\shr\\\\"), "x")) { return 104; }
+                return 0;
+            }
+
+            fn main(): i32 {
+                var rc = test_pop();
+                if (rc != 0) { return rc; }
+                rc = test_set_file_name();
+                if (rc != 0) { return rc; }
+                rc = test_set_extension();
+                if (rc != 0) { return rc; }
+                rc = test_prefix_posix();
+                if (rc != 0) { return rc; }
+                rc = test_prefix_windows();
+                if (rc != 0) { return rc; }
+                return 0;
+            }
+            """)
+        self.native(program, exit_code=0)
+        # strip_prefix borrows self (`from self`), so a view of a dropped Path cannot escape.
+        self.reject("module main;\nimport std::path::Path;\nimport std::path::PathView;\n"
+                    "fn bad(): PathView? { let p = Path.from(\"a/b\"); "
+                    "let v = p.view(); return v.strip_prefix(\"a\"); }\n"
+                    "fn main() { let v = bad(); }\n", "E0204")
+
     def test_reference_meets_read_only_bound(self):
         # D-B8: `&T` / `&mut T` meets a bound when T does and every requirement reads through
         # `self: &Self` only, so `&String` is `Text` (D938) and `&Path` is `PathLike` without
