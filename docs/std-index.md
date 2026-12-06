@@ -136,7 +136,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sql::sqlite` (52 items, `stdlib/std/sql/sqlite.cx`)
 - `std::sql::table` (61 items, `stdlib/std/sql/table.cx`)
 - `std::sql::types` (26 items, `stdlib/std/sql/types.cx`)
-- `std::sql::value` (94 items, `stdlib/std/sql/value.cx`)
+- `std::sql::value` (105 items, `stdlib/std/sql/value.cx`)
 - `std::string` (51 items, `stdlib/std/string.cx`)
 - `std::string::ascii` (14 items, `stdlib/std/string/ascii.cx`)
 - `std::string::float` (10 items, `stdlib/std/string/float.cx`)
@@ -4540,6 +4540,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SqlCol.to_value` | fn | `pub fn SqlCol.to_value(self: &Self): SqlValue fails SqlError` | Owned copy of the cell (TEXT validated and copied once, BLOB copied once, numbers in place); the same value an owned `Row` holds for it. |
 | `SqlEncode` | interface | `pub interface SqlEncode` | Encodes a Clynx value into an owned `SqlParam`. |
 | `bool.from_sql` | fn | `pub fn bool.from_sql(val: &SqlValue): bool fails SqlError` | Decodes SQL `bool` or `0`/`1` integer into `bool`. |
+| `bool.from_col` | fn | `pub fn bool.from_col(col: &SqlCol): bool fails SqlError` | Decodes a BOOL cell in place; other cells as `from_sql`. |
 | `bool.to_sql_param` | fn | `pub fn bool.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `bool` as `SqlParam.bool_val`. |
 | `i8.from_sql` | fn | `pub fn i8.from_sql(val: &SqlValue): i8 fails SqlError` | Decodes `SqlValue` into `i8`. |
 | `i8.to_sql_param` | fn | `pub fn i8.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `i8` as `SqlParam.i64_val`. |
@@ -4584,16 +4585,26 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Option.to_sql_param` | fn | `pub fn Option<T: SqlEncode>.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `null` as `SqlParam.null_val` or delegates to inner `SqlEncode`. |
 | `decode_row` | fn | `pub fn decode_row<T: meta::Record>(row: &Row): T fails SqlError` | Maps columns of `row` directly into struct `T` by field name (or `@sql::Column` override). |
 | `types::Date.from_sql` | fn | `pub fn types::Date.from_sql(val: &SqlValue): Date fails SqlError` | Decodes `YYYY-MM-DD` text (SQLite text, ODBC `DATE` read as text). |
+| `types::Date.from_col` | fn | `pub fn types::Date.from_col(col: &SqlCol): Date fails SqlError` | Decodes a DATE cell in place; other cells as `from_sql`. |
+| `types::Date.bind_to` | fn | `pub fn types::Date.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds in place (`ParamSink.date`). |
 | `types::Date.to_sql_param` | fn | `pub fn types::Date.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes as `SqlParam.date_val`. |
 | `types::Time.from_sql` | fn | `pub fn types::Time.from_sql(val: &SqlValue): Time fails SqlError` | Decodes `HH:MM:SS[.f]` text. |
+| `types::Time.from_col` | fn | `pub fn types::Time.from_col(col: &SqlCol): Time fails SqlError` | Decodes a TIME cell in place; other cells as `from_sql`. |
+| `types::Time.bind_to` | fn | `pub fn types::Time.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds in place (`ParamSink.time`). |
 | `types::Time.to_sql_param` | fn | `pub fn types::Time.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes as `SqlParam.time_val`. |
 | `types::Timestamp.from_sql` | fn | `pub fn types::Timestamp.from_sql(val: &SqlValue): Timestamp fails SqlError` | Decodes zoneless `YYYY-MM-DD HH:MM:SS[.f]` text (`T` separator accepted). |
+| `types::Timestamp.from_col` | fn | `pub fn types::Timestamp.from_col(col: &SqlCol): Timestamp fails SqlError` | Decodes a TIMESTAMP cell in place; other cells as `from_sql`. |
+| `types::Timestamp.bind_to` | fn | `pub fn types::Timestamp.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds in place (`ParamSink.timestamp`). |
 | `types::Timestamp.to_sql_param` | fn | `pub fn types::Timestamp.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes as `SqlParam.timestamp_val`. |
 | `time_sys::DateTime.from_sql` | fn | `pub fn time_sys::DateTime.from_sql(val: &SqlValue): DateTime fails SqlError` | Decodes timestamp text: with a UTC offset (`+02:00`, `+02`, `Z`) the wall time and offset are kept; zoneless text is read as UTC. |
 | `time_sys::DateTime.to_sql_param` | fn | `pub fn time_sys::DateTime.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes the UTC instant as a zoneless `SqlParam.timestamp_val` (store UTC in `TIMESTAMP` / `DATETIME2` columns). |
 | `types::Decimal.from_sql` | fn | `pub fn types::Decimal.from_sql(val: &SqlValue): Decimal fails SqlError` | Decodes DECIMAL / NUMERIC text exactly; an INTEGER cell exactly; a REAL cell (SQLite stores NUMERIC-affinity values as REAL) through its shortest round-trip text. |
+| `types::Decimal.from_col` | fn | `pub fn types::Decimal.from_col(col: &SqlCol): Decimal fails SqlError` | Decodes a DECIMAL cell from its text in place (no `SqlValue`); other cells as `from_sql`. |
+| `types::Decimal.bind_to` | fn | `pub fn types::Decimal.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds in place (`ParamSink.decimal`). |
 | `types::Decimal.to_sql_param` | fn | `pub fn types::Decimal.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes as `SqlParam.decimal_val`. |
 | `types::Uuid.from_sql` | fn | `pub fn types::Uuid.from_sql(val: &SqlValue): Uuid fails SqlError` | Decodes UUID text (any case, hyphens / braces optional) or a 16-byte BLOB. |
+| `types::Uuid.from_col` | fn | `pub fn types::Uuid.from_col(col: &SqlCol): Uuid fails SqlError` | Decodes a UUID cell in place; other cells as `from_sql`. |
+| `types::Uuid.bind_to` | fn | `pub fn types::Uuid.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds in place (`ParamSink.uuid`). |
 | `types::Uuid.to_sql_param` | fn | `pub fn types::Uuid.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes as `SqlParam.uuid_val`. |
 
 ## `std::string`
