@@ -311,6 +311,12 @@ Gate shorthand: `G` = `python tests/test_compiler.py build/cruxc.exe <tmp> -k <k
   sqlx / tiberius), Go (pgx / go-sql-driver/mysql / go-mssqldb); workloads insert_bulk, insert_batch,
   select_pk, scan, scan_rich, pool_read, batch, bulk, concurrent (A). Paired, interleaved, NOISY flags, results committed.
 - Link-size test: SQLite-only and ODBC-only binaries link no libssl / native driver symbols.
+- N0.6 size finding (SQLite-only hello, same compiler, `_LINK_=/MAP`): main 1415168 / 1408000 B (debug /
+  release) -> N0.6 tip 1418752 / 1424896. Live `.text` +1 KiB (wire dispatch arms); the rest is `.rdata` of
+  dead code: COFF objects carry ~11 shared `.rdata` sections per CGU (no per-constant sections), so strings /
+  jump tables of unreferenced functions survive /OPT:REF (e.g. `connector_for_url` messages are in hello,
+  the function is not). Fix = compiler data sections for private constants (as `function_sections` does for
+  code, `src/codegen/emit.cpp`); until then every std module a program imports pays its constants.
 
 ## Risks / why ODBC stays
 
