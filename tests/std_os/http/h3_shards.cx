@@ -1,0 +1,153 @@
+// h3 shards (http-perf S13): the endpoint is split into per-CPU shards with inline handlers.
+// Checks: a slow handler does not stall another request on the same connection (so the same
+// shard: the monitor hands the shard to a spare runner); `max_connections` is one budget across
+// all shards (the third of three connections is refused, wherever it lands); shutdown still
+// drains, and the endpoint was really split (64 also covers the pooled fallback). Exit = bitmask.
+module test_h3_shards;
+
+import std::http;
+import std::http::h3;
+import std::net::addr as addr;
+import std::net::quic;
+import std::string::StringView;
+import std::sync;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+fn get(client: &mut h3::H3Client, path: StringView): bool {
+    let r = match http::Request.new(.get, path) {
+        ok(r) => move r,
+        err(_) => { return false; },
+    };
+    return match client.send(&r, Duration.from_secs(4)) {
+        ok(resp) => resp.status.code == 200,
+        err(_) => false,
+    };
+}
+
+fn main(): i32 {
+    let base = http::ServerLimits.default();
+    let limits = http::ServerLimits {
+        max_header_bytes: base.max_header_bytes,
+        max_header_count: base.max_header_count,
+        max_body_bytes: base.max_body_bytes,
+        read_timeout: base.read_timeout,
+        header_timeout: base.header_timeout,
+        workers: 4,
+        max_requests_per_conn: base.max_requests_per_conn,
+        max_connections: 2,
+    };
+    var app = http::App.new().with_limits(limits);
+    app.get("/ok", fn (ctx: &mut http::RequestContext): http::Response {
+        discard move ctx;
+        return http::Response.text(200, "ok");
+    });
+    app.get("/slow", fn (ctx: &mut http::RequestContext): http::Response {
+        discard move ctx;
+        thread::sleep(Duration.from_millis(1500));
+        return http::Response.text(200, "slow");
+    });
+    let hosts: StringView[1] = ["localhost"];
+    let ident = match quic::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => { return 100; },
+    };
+    let pin = ident.cert_hash();
+    let scfg = match h3::server_config(move ident) {
+        ok(c) => move c,
+        err(_) => { return 101; },
+    };
+    var ep = match quic::Endpoint.server(addr::SocketAddr.v4(127, 0, 0, 1, 0), move scfg) {
+        ok(e) => move e,
+        err(_) => { return 102; },
+    };
+    let port = match ep.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return 103; },
+    };
+    let shared_app = sync::AtomicShared.new(move app);
+    let shutdown = http::ShutdownToken.new();
+    let sa = shared_app.clone();
+    let stok = shutdown.clone();
+    let h_srv = thread::start(fn [move sa, move ep, move stok](): bool {
+        var srv_ep = move ep;
+        let drained = match h3::serve_endpoint_with_drain(&sa, &mut srv_ep, &stok, Duration.from_secs(5)) {
+            ok(d) => d,
+            err(_) => false,
+        };
+        // The shard path ran (not the pooled fallback): the endpoint stays split.
+        let was_split = srv_ep.engine().router().count() > 1;
+        return drained && was_split;
+    });
+    let srv = addr::SocketAddr.v4(127, 0, 0, 1, port);
+    var bad: i32 = 0;
+
+    // Handoff: /ok on the slow request's connection answers long before /slow does.
+    var c1 = match h3::H3Client.connect(srv, "localhost", quic::Trust.pinned_one(pin)) {
+        ok(c) => move c,
+        err(_) => { return 104; },
+    };
+    let slow_req = match http::Request.new(.get, "/slow") {
+        ok(r) => move r,
+        err(_) => { return 105; },
+    };
+    let slow_sid = match c1.start_request(&slow_req) {
+        ok(s) => s,
+        err(_) => { return 106; },
+    };
+    // Let /slow reach its handler before /ok is sent.
+    thread::sleep(Duration.from_millis(200));
+    let t0 = Instant.now();
+    if (!get(&mut c1, "/ok")) {
+        bad = bad | 1;
+    }
+    if (t0.elapsed() >= Duration.from_millis(900)) {
+        bad = bad | 2;
+    }
+    match c1.await_response(slow_sid, Duration.from_secs(4)) {
+        ok(resp) => {
+            if (resp.status.code != 200) {
+                bad = bad | 4;
+            }
+        },
+        err(_) => {
+            bad = bad | 4;
+        },
+    }
+
+    // One connection budget (2) across shards: c1 + c2 fit, c3 is refused.
+    var c2 = match h3::H3Client.connect(srv, "localhost", quic::Trust.pinned_one(pin)) {
+        ok(c) => move c,
+        err(_) => { return 107; },
+    };
+    if (!get(&mut c2, "/ok")) {
+        bad = bad | 8;
+    }
+    var refused = true;
+    match h3::H3Client.connect(srv, "localhost", quic::Trust.pinned_one(pin)) {
+        ok(c) => {
+            var c3 = move c;
+            if (get(&mut c3, "/ok")) {
+                refused = false;
+            }
+            c3.close();
+        },
+        err(_) => {},
+    }
+    if (!refused) {
+        bad = bad | 16;
+    }
+    // Still served after the refusal.
+    if (!get(&mut c2, "/ok")) {
+        bad = bad | 32;
+    }
+
+    shutdown.shutdown();
+    c1.close();
+    c2.close();
+    if (!(move h_srv).join()) {
+        bad = bad | 64;
+    }
+    return bad;
+}

@@ -92,9 +92,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::meta` (46 items, `stdlib/std/meta.cx`)
 - `std::net` (32 items, `stdlib/std/net.cx`)
 - `std::net::addr` (59 items, `stdlib/std/net/addr.cx`)
-- `std::net::quic` (18 items, `stdlib/std/net/quic.cx`)
-- `std::net::quic::endpoint` (14 items, `stdlib/std/net/quic/endpoint.cx`)
-- `std::net::quic::engine` (25 items, `stdlib/std/net/quic/engine.cx`)
+- `std::net::quic` (19 items, `stdlib/std/net/quic.cx`)
+- `std::net::quic::endpoint` (18 items, `stdlib/std/net/quic/endpoint.cx`)
+- `std::net::quic::engine` (32 items, `stdlib/std/net/quic/engine.cx`)
 - `std::net::quic::error` (25 items, `stdlib/std/net/quic/error.cx`)
 - `std::net::quic::tls` (18 items, `stdlib/std/net/quic/tls.cx`)
 - `std::net::tcp` (40 items, `stdlib/std/net/tcp.cx`)
@@ -3263,6 +3263,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `NextEvent` | re-export | `pub import std::net::quic::endpoint::NextEvent` |  |
 | `NextOutcome` | re-export | `pub import std::net::quic::endpoint::NextOutcome` |  |
 | `Engine` | re-export | `pub import std::net::quic::engine::Engine` |  |
+| `ShardRouter` | re-export | `pub import std::net::quic::engine::ShardRouter` |  |
 | `CloseReason` | re-export | `pub import std::net::quic::error::CloseReason` |  |
 | `ConnId` | re-export | `pub import std::net::quic::error::ConnId` |  |
 | `Error` | re-export | `pub import std::net::quic::error::Error` |  |
@@ -3284,6 +3285,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 |---|---|---|---|
 | `Endpoint` | struct | `pub struct Endpoint` | UDP socket + sans-IO QUIC `Engine` bound to a local socket address. |
 | `Endpoint.bind` | fn | `pub fn Endpoint.bind(addr: net::SocketAddr, var engine: Engine): Self fails Error` | Binds a non-blocking UDP socket on `addr` and pairs it with `engine`. |
+| `Endpoint.split` | fn | `pub fn Endpoint.split(self: &mut Self, count: usize, inbox_cap: usize): ArrayList<Endpoint> fails Error` | Splits a bound server endpoint into `count` shard endpoints that share its socket, so each can run on its own thread (`Engine.split` routes every connection to one shard). |
+| `Endpoint.dropped` | fn | `pub fn Endpoint.dropped(self: &Self): u64` | Datagrams dropped because a shard inbox was full: this shard's, or all shards' on the demux. |
+| `Endpoint.register` | fn | `pub fn Endpoint.register(self: &Self, poller: &mut poll::Poller) fails Error` | Registers this endpoint's packet source with `poller` for `pump_with`: the socket (READABLE, token 0) on a plain endpoint, the shard inbox's wake-up on a shard endpoint. |
+| `Endpoint.demux` | fn | `pub fn Endpoint.demux(self: &mut Self, max_wait: Duration): bool fails Error` | Demultiplexer step of a split endpoint: reads up to a batch of datagrams from the socket and queues each on the shard owning its connection ID, waking that shard. |
 | `Endpoint.server` | fn | `pub fn Endpoint.server(addr: net::SocketAddr, config: ServerConfig): Self fails Error` | Convenience constructor: creates a server `Engine` from `config` and binds it on `addr`. |
 | `Endpoint.client` | fn | `pub fn Endpoint.client(addr: net::SocketAddr, config: ClientConfig): Self fails Error` | Convenience constructor: creates a client `Engine` from `config` and binds it on `addr`. |
 | `Endpoint.local_addr` | fn | `pub fn Endpoint.local_addr(self: &Self): net::SocketAddr fails Error` | Returns the actual bound local UDP socket address. |
@@ -3304,8 +3309,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `CidKey.Eq.eq` | fn | `pub fn CidKey.Eq.eq(self: &Self, other: &Self): bool` | Two keys are equal when their lengths and bytes match. |
 | `CidKey.Hash.hash` | fn | `pub fn CidKey.Hash.hash(self: &Self, state: &mut SipHash13)` | Hashes the length and used bytes into the hasher state. |
 | `Engine` | struct | `pub struct Engine impl unsafe Transfer` | Sans-IO QUIC v1 state machine engine driving connections, streams, datagrams, and events. |
+| `ShardRouter` | struct | `pub struct ShardRouter` | Maps a datagram's destination connection ID to one shard of an `Engine.split`. |
+| `ShardRouter.single` | fn | `pub fn ShardRouter.single(): Self` | One shard: every datagram routes to shard 0. |
+| `ShardRouter.count` | fn | `pub fn ShardRouter.count(self: &Self): usize` | Number of shards (1 when not split). |
+| `ShardRouter.first_flight_key` | fn | `pub fn ShardRouter.first_flight_key(self: &Self, datagram: Slice<u8>): u64?` | Keyed hash of the client-chosen destination connection ID when `datagram` starts with a client's first-flight packet (QUIC v1 / v2 Initial or 0-RTT) whose DCID no shard issued, else null. |
+| `ShardRouter.route` | fn | `pub fn ShardRouter.route(self: &Self, datagram: Slice<u8>): usize` | The shard owning `datagram`: the issuer of its first packet's destination CID; other CIDs (a client's first flight, junk) by keyed hash. |
 | `Engine.server` | fn | `pub fn Engine.server(config: ServerConfig): Self fails Error` | Creates a sans-IO server QUIC `Engine` configured from `config`. |
 | `Engine.client` | fn | `pub fn Engine.client(config: ClientConfig): Self fails Error` | Creates a sans-IO client QUIC `Engine` configured from `config`. |
+| `Engine.split` | fn | `pub fn Engine.split(self: &mut Self, count: usize): ArrayList<Engine> fails Error` | Splits a server engine into `count` shard engines for one socket: each issues connection IDs that `router()` maps back to it, so a demultiplexer can feed every shard its own connections (one thread... |
+| `Engine.router` | fn | `pub fn Engine.router(self: &Self): ShardRouter` | The router of a split engine (`ShardRouter.single()` when not split). |
 | `Engine.set_local_addr` | fn | `pub fn Engine.set_local_addr(self: &mut Self, local: net::SocketAddr)` | Updates the local bound address advertised on new connections (used by `Endpoint.bind`). |
 | `Engine.connect` | fn | `pub fn Engine.connect<ref T: Text>(self: &mut Self, now: Instant, remote: net::SocketAddr, server_name: T ): ConnId fails Error` | Initiates an outbound QUIC connection to `remote` with SNI `server_name`. |
 | `Engine.handle_datagram` | fn | `pub fn Engine.handle_datagram(self: &mut Self, now: Instant, from: net::SocketAddr, bytes: Slice<u8>, ecn: u8 )` | Feeds an inbound UDP datagram into the QUIC engine. |

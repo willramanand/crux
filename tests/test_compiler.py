@@ -10897,6 +10897,35 @@ fn main():i32{
                 self.reject("module main;\n" + body + "\nfn main(): i32 { return 0; }\n", code,
                             "unsupported" if code == "E0901" else "error")
 
+    def test_constant_array_index_reads_shared_global(self):
+        # A runtime index into a composite `const` array reads its shared read-only global in place.
+        # Old code: each use copied the whole literal into an alloca first (memcpy of 16 KiB per
+        # qpack::huffman_decode call: 21% of the h3 event loop).
+        source = self.fixture("module ctab;\nconst TAB: u32[8] = [1, 2, 3, 4, 5, 6, 7, 8];\n"
+                              "const GRID: u32[3][2] = [[1, 2, 3], [4, 5, 6]];\n"
+                              "fn look(i: usize): u32 { return TAB[i]; }\n"
+                              "fn cell(r: usize, c: usize): u32 { return GRID[r][c]; }\n"
+                              "fn main(): i32 {\n    var s: u32 = 0;\n    var i: usize = 0;\n"
+                              "    while (i < 8) { s += look(i); i += 1; }\n"
+                              "    s += cell(1, 2);\n    if (s != 42) { return 1; }\n"
+                              "    return look(i) as i32;\n}\n")
+        executable = source.parent / ("ctab.exe" if os.name == "nt" else "ctab")
+        result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        run = subprocess.run([str(executable)], capture_output=True, text=True)
+        self.assertNotEqual(run.returncode, 0)  # look(8): P0006 out of bounds, not a stray read
+        self.assertIn("P0006", run.stderr)
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(executable)]
+        self.assertTrue(records)
+        ir = slot_ir(records[0].parent)
+        for name in ("look", "cell"):
+            with self.subTest(fn=name):
+                body = function_body(ir, "crux_fn_ctab$" + name)
+                self.assertNotIn("memcpy", body)
+                self.assertNotRegex(body, r"alloca \[")
+                self.assertRegex(body, r"getelementptr inbounds \[[^\n]*@\.array\.\d+")
+
     def test_qualified_composite_constant_member(self):
         # PF1.c debt (h7-rest): `m::C.field` (nested too) on another module's composite constant.
         # Old code: E0100 "unknown constant 'geo::ORIGIN.y'".
@@ -41934,6 +41963,371 @@ fn main(): i32 {
         run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 0, f"rc={run.returncode} {run.stdout} {run.stderr}")
 
+    def test_quic_split_engine_routes_by_cid(self):
+        # http-perf S13: `Engine.split(n)` shards one server socket. Every datagram of a connection
+        # (handshake on the client's DCID, then server-issued CIDs, then a client migration to a
+        # new port onto a fresh CID) must route to the one shard that owns it, else that shard
+        # answers with a stateless reset. `max_connections` stays one budget across shards.
+        src_text = """module quic_split;
+import std::collection::ArrayList;
+import std::net::addr as net;
+import std::net::quic;
+import std::string::StringView;
+import std::time::Duration;
+import std::time::Instant;
+
+const UNKNOWN: usize = 99;
+
+struct Routed {
+    strays: usize;
+    owner: usize;
+}
+
+// Counts client datagrams that routed to a shard other than the connection's first one.
+fn pump(cli: &mut quic::Engine, shards: &mut ArrayList<quic::Engine>, owner_in: usize,
+        cli_addr: net::SocketAddr, now: Instant): Routed {
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    let router = shards[0].router();
+    var tx = quic::Transmit.new();
+    var out = Routed { strays: 0, owner: owner_in };
+    var rounds: usize = 0;
+    while (rounds < 256) {
+        var moved = false;
+        while (cli.poll_transmit(now, &mut tx)) {
+            moved = true;
+            let k = router.route(tx.payload.as_slice());
+            if (out.owner == UNKNOWN) {
+                out.owner = k;
+            } else if (out.owner != k) {
+                out.strays += 1;
+            }
+            shards[k].handle_datagram(now, cli_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+        }
+        var i: usize = 0;
+        while (i < shards.len()) {
+            while (shards[i].poll_transmit(now, &mut tx)) {
+                moved = true;
+                cli.handle_datagram(now, srv_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+            }
+            i += 1;
+        }
+        if (!moved) { break; }
+        rounds += 1;
+    }
+    return out;
+}
+
+fn client(pin: u8[32], port: u16): quic::Engine fails quic::Error {
+    let alpn: StringView[1] = ["cairn-test"];
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+    ccfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, port);
+    return quic::Engine.client(move ccfg);
+}
+
+fn run(): i32 fails quic::Error {
+    let names: StringView[1] = ["localhost"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpn: StringView[1] = ["cairn-test"];
+    var scfg = try quic::ServerConfig.new(move id, &alpn[..]);
+    scfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    scfg.limits.max_connections = 2;
+    var tmpl = try quic::Engine.server(move scfg);
+    // One shard would issue untagged CIDs and leave the template splittable again.
+    match tmpl.split(1) { ok(_) => { return ok(52); }, err(_) => {} }
+    var shards = try tmpl.split(4);
+    if (shards.len() != 4 || tmpl.router().count() != 4) { return ok(2); }
+    // Bad splits: already split engines keep working; a client engine or a zero count refuses.
+    var probe = try client(pin, 50009);
+    match probe.split(2) { ok(_) => { return ok(3); }, err(_) => {} }
+    match tmpl.split(0) { ok(_) => { return ok(4); }, err(_) => {} }
+    // Splitting again (template or shard) would re-key CIDs already tagged for this split.
+    match tmpl.split(2) { ok(_) => { return ok(50); }, err(_) => {} }
+    match shards[0].split(2) { ok(_) => { return ok(51); }, err(_) => {} }
+
+    let t0 = Instant.now();
+    let a1 = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    var cli = try client(pin, 50000);
+    let cid = try cli.connect(t0, net::SocketAddr.v4(127, 0, 0, 1, 4433), "localhost");
+    let r1 = pump(&mut cli, &mut shards, UNKNOWN, a1, t0);
+    var strays = r1.strays;
+    let o = r1.owner;
+    if (o >= 4) { return ok(5); }
+    var srv_cid: quic::ConnId? = null;
+    var i: usize = 0;
+    while (i < 4) {
+        while (true) {
+            if let ev = shards[i].poll_event() {
+                if let .incoming { conn, remote: _ } = ev {
+                    if (i != o) { return ok(6); }
+                    srv_cid = conn;
+                }
+            } else { break; }
+        }
+        i += 1;
+    }
+    if (srv_cid == null) { return ok(7); }
+    let sc = srv_cid ?? cid;
+    var connected = false;
+    while (true) {
+        if let ev = cli.poll_event() {
+            if let .connected { conn: _ } = ev { connected = true; }
+        } else { break; }
+    }
+    if (!connected) { return ok(8); }
+
+    // Migrate the client to a new port: ngtcp2 switches to a server-issued spare CID.
+    let a2 = net::SocketAddr.v4(127, 0, 0, 1, 50001);
+    let t1 = t0.checked_add(Duration.from_millis(20)) ?? t0;
+    try cli.migrate(t1, cid, a2);
+    let s = try cli.open_uni_stream(cid);
+    discard try cli.write(cid, s, "hi".bytes(), true);
+    strays += pump(&mut cli, &mut shards, o, a2, t1).strays;
+    if (strays != 0) { return ok(10 + (strays as i32)); }
+    var buf: u8[16] = [0; 16];
+    var got = false;
+    while (true) {
+        if let ev = shards[o].poll_event() {
+            if let .readable { conn: _, stream } = ev {
+                let n = try shards[o].read(sc, stream, &mut buf[..]);
+                if (n == 2 && buf[0] == 104 && buf[1] == 105) { got = true; }
+            }
+        } else { break; }
+    }
+    if (!got) { return ok(9); }
+
+    // One max_connections budget (2) across all shards: the third client is refused.
+    var accepted: usize = 1;
+    for (j in 0..2) {
+        let port = 50100 + (j as u16);
+        let addr = net::SocketAddr.v4(127, 0, 0, 1, port);
+        var c = try client(pin, port);
+        discard try c.connect(t1, net::SocketAddr.v4(127, 0, 0, 1, 4433), "localhost");
+        let k = pump(&mut c, &mut shards, UNKNOWN, addr, t1).owner;
+        if (k >= 4) { return ok(40); }
+        while (true) {
+            if let ev = shards[k].poll_event() {
+                if let .incoming { conn: _, remote: _ } = ev { accepted += 1; }
+            } else { break; }
+        }
+    }
+    if (accepted != 2) { return ok(30 + (accepted as i32)); }
+    return ok(0);
+}
+
+fn main(): i32 {
+    match run() {
+        ok(rc) => { return rc; },
+        err(_) => { return 99; },
+    }
+}
+"""
+        src = self.fixture(src_text, name="quic_split.cx")
+        exe = src.with_name("quic_split" + (".exe" if os.name == "nt" else ""))
+        res = self.invoke("build", src, "-o", exe, "--format", "json", timeout=120)
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 0, f"rc={run.returncode} {run.stdout} {run.stderr}")
+
+    def test_quic_endpoint_split_demux(self):
+        # http-perf S13: a split endpoint demultiplexes one socket onto shard endpoints. A real
+        # connection completes through the demux; a shard that stops draining holds at most
+        # `inbox_cap` datagrams (the rest are dropped and counted, never queued without bound).
+        src_text = """module quic_split_demux;
+import std::collection::ArrayList;
+import std::net::addr as net;
+import std::net::quic;
+import std::net::udp as udp;
+import std::slice;
+import std::string::StringView;
+import std::task::reactor::OsReactor;
+import std::time::Duration;
+import std::time::Instant;
+
+fn pump_shards(shards: &mut ArrayList<quic::Endpoint>, buf: &mut u8[64], conns: &mut usize[3]): bool fails quic::Error {
+    var echoed = false;
+    var i: usize = 0;
+    while (i < shards.len()) {
+        discard try shards[i].pump_once(Duration.from_millis(0));
+        while (true) {
+            if let ev = shards[i].engine().poll_event() {
+                match ev {
+                    .readable { conn, stream } => {
+                        let n = try shards[i].engine().read(conn, stream, &mut buf[..]);
+                        if (n > 0) {
+                            discard try shards[i].engine().write(conn, stream, &buf[0..n], true);
+                            echoed = true;
+                        }
+                    },
+                    .incoming { conn: _, remote: _ } => { (*conns)[i] += 1; },
+                    _ => {},
+                }
+            } else { break; }
+        }
+        discard try shards[i].pump_once(Duration.from_millis(0));
+        i += 1;
+    }
+    return ok(echoed);
+}
+
+fn run(): i32 fails quic::Error {
+    let names: StringView[1] = ["127.0.0.1"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpn: StringView[1] = ["split-demux"];
+    let scfg = try quic::ServerConfig.new(move id, &alpn[..]);
+    var srv = try quic::Endpoint.server(net::SocketAddr.v4(127, 0, 0, 1, 0), move scfg);
+    let srv_addr = try srv.local_addr();
+    match srv.split(3, 0) { ok(_) => { return ok(2); }, err(_) => {} }
+    var shards = try srv.split(3, 4);
+    if (shards.len() != 3) { return ok(3); }
+    match srv.split(3, 4) { ok(_) => { return ok(4); }, err(_) => {} }
+    match shards[0].split(2, 4) { ok(_) => { return ok(5); }, err(_) => {} }
+    match shards[0].demux(Duration.from_millis(0)) { ok(_) => { return ok(6); }, err(_) => {} }
+    // `next` has no reactor path on a split endpoint: it fails at once instead of never waking.
+    var rx = match OsReactor.new() { ok(r) => move r, err(_) => { return ok(13); } };
+    match rx.block_on(shards[0].next()) {
+        ok(out) => { if let .event { event: _ } = out { return ok(14); } },
+        err(_) => {},
+    }
+    match rx.block_on(srv.next()) {
+        ok(out) => { if let .event { event: _ } = out { return ok(15); } },
+        err(_) => {},
+    }
+
+    // Echo over a real connection: client -> demux -> owning shard -> socket -> client.
+    let ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+    var cli = try quic::Endpoint.client(net::SocketAddr.v4(127, 0, 0, 1, 0), move ccfg);
+    let cid = try cli.engine().connect(Instant.now(), srv_addr, "127.0.0.1");
+    var buf: u8[64] = [0; 64];
+    var conns: usize[3] = [0; 3];
+    var sent = false;
+    var got = false;
+    var iter: usize = 0;
+    while (iter < 2000 && !got) {
+        discard try cli.pump_once(Duration.from_millis(0));
+        discard try srv.demux(Duration.from_millis(1));
+        discard try pump_shards(&mut shards, &mut buf, &mut conns);
+        discard try cli.pump_once(Duration.from_millis(0));
+        while (true) {
+            if let ev = cli.engine().poll_event() {
+                match ev {
+                    .connected { conn: _ } => {
+                        if (!sent) {
+                            let sid = try cli.engine().open_bidi_stream(cid);
+                            discard try cli.engine().write(cid, sid, "demux-ping".bytes(), true);
+                            sent = true;
+                        }
+                    },
+                    .readable { conn, stream } => {
+                        let n = try cli.engine().read(conn, stream, &mut buf[..]);
+                        if (n == 10 && slice::eq<u8>(&buf[0..10], "demux-ping".bytes())) {
+                            got = true;
+                        }
+                    },
+                    _ => {},
+                }
+            } else { break; }
+        }
+        iter += 1;
+    }
+    if (!got) { return ok(7); }
+    if (srv.dropped() != 0) { return ok(8); }
+    // Placement: new connections take the shards in turn (the clients' random DCIDs used to be
+    // hashed, which could stack them on one shard), and every later packet of each follows it.
+    var more = ArrayList<quic::Endpoint>.new();
+    var k: usize = 0;
+    while (k < 5) {
+        let c2 = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+        var e = try quic::Endpoint.client(net::SocketAddr.v4(127, 0, 0, 1, 0), move c2);
+        discard try e.engine().connect(Instant.now(), srv_addr, "127.0.0.1");
+        more.push(move e);
+        k += 1;
+    }
+    var up: usize = 0;
+    iter = 0;
+    while (iter < 2000 && up < 5) {
+        k = 0;
+        while (k < more.len()) {
+            discard try more[k].pump_once(Duration.from_millis(0));
+            k += 1;
+        }
+        discard try srv.demux(Duration.from_millis(1));
+        discard try pump_shards(&mut shards, &mut buf, &mut conns);
+        k = 0;
+        while (k < more.len()) {
+            discard try more[k].pump_once(Duration.from_millis(0));
+            while (true) {
+                if let ev = more[k].engine().poll_event() {
+                    if let .connected { conn: _ } = ev { up += 1; }
+                } else { break; }
+            }
+            k += 1;
+        }
+        iter += 1;
+    }
+    if (up != 5) { return ok(12); }
+    if (conns[0] != 2 || conns[1] != 2 || conns[2] != 2) {
+        return ok(40 + (conns[0] * 9 + conns[1] * 3 + conns[2]) as i32);
+    }
+    // Settle: the clients are no longer pumped; hand the shards what they already sent.
+    var quiet: usize = 0;
+    while (quiet < 5) {
+        if (!try srv.demux(Duration.from_millis(5))) { quiet += 1; }
+        discard try pump_shards(&mut shards, &mut buf, &mut conns);
+    }
+
+    // Bound: 20 undecodable datagrams all route to shard 0, which is not drained meanwhile.
+    let raw = match udp::UdpSocket.bind(net::SocketAddr.v4(127, 0, 0, 1, 0), udp::UdpOptions.default()) {
+        ok(s) => move s,
+        err(_) => { return ok(9); },
+    };
+    // Counts are relative: with inbox_cap 4 the handshakes above may already have dropped a
+    // datagram or two (the same bound at work).
+    let ds = srv.dropped();
+    let d0 = shards[0].dropped();
+    let d1 = shards[1].dropped();
+    let d2 = shards[2].dropped();
+    let junk: u8[10] = [0; 10];
+    k = 0;
+    while (k < 20) {
+        discard raw.send_to(&junk[..], srv_addr);
+        k += 1;
+    }
+    var idle: usize = 0;
+    while (idle < 50 && srv.dropped() - ds < 16) {
+        if (!try srv.demux(Duration.from_millis(5))) { idle += 1; }
+    }
+    if (srv.dropped() - ds != 16 || shards[0].dropped() - d0 != 16) {
+        return ok(20 + ((srv.dropped() - ds) as i32));
+    }
+    if (shards[1].dropped() != d1 || shards[2].dropped() != d2) { return ok(10); }
+    // Draining frees the inbox: the next datagram is queued, not dropped.
+    discard try shards[0].pump_once(Duration.from_millis(0));
+    discard raw.send_to(&junk[..], srv_addr);
+    idle = 0;
+    while (idle < 20) {
+        if (try srv.demux(Duration.from_millis(5))) { break; }
+        idle += 1;
+    }
+    if (srv.dropped() - ds != 16) { return ok(11); }
+    return ok(0);
+}
+
+fn main(): i32 {
+    match run() {
+        ok(rc) => { return rc; },
+        err(_) => { return 99; },
+    }
+}
+"""
+        src = self.fixture(src_text, name="quic_split_demux.cx")
+        exe = src.with_name("quic_split_demux" + (".exe" if os.name == "nt" else ""))
+        res = self.invoke("build", src, "-o", exe, "--format", "json", timeout=120)
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 0, f"rc={run.returncode} {run.stdout} {run.stderr}")
+
     def test_quic_stop_sending_returns_stream_credit(self):
         # NC1 liveness: a stream the app stops reading (STOP_SENDING) with unread bytes must
         # still be freed, or its peer stream credit leaks and the peer is blocked forever
@@ -55558,6 +55952,10 @@ fn main(): i32 {
     def test_http_h1_shards(self):
         """h1 shards: slow handler handoff, pipelining, buffered + chunked bodies, idle timeout (http-perf S5)."""
         self.run_std_os_http_program("h1_shards.cx")
+
+    def test_http3_shards(self):
+        """h3 shards: slow handler handoff on one connection, one max_connections budget across shards, drain (http-perf S13)."""
+        self.run_std_os_http_program("h3_shards.cx")
 
     def test_http3_truncated_frame_rejected(self):
         """h3: a request stream ending inside a frame is H3_FRAME_ERROR, never dispatched (RFC 9114 7.1)."""

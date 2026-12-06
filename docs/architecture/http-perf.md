@@ -681,6 +681,19 @@ Rules: instrumentation behind a debug counter struct, removed or compiled out af
   buffer, response `append_bytes`) → `extend_from_slice` (memcpy); keep-alive buffer compaction
   = in-place `copy_within` + `truncate` (was: new list per request); decoded body handed to the
   caller by `memory::swap` (was: second byte copy).
+- **P-h3 baseline profile (`perf/http3`, main 50e6a28).** wpr needs admin → own sampler
+  `scripts/win_sample_profile.py` (SuspendThread + GetThreadContext + stack copy, dbghelp
+  StackWalk64, llvm-symbolizer on `--release --debug=full` PDB; idle = wait-leaf frames). h3
+  plaintext, 4 conns x 16 streams, 62.7k rps while sampled; h3 loop thread 7.05 s CPU / 8 s,
+  workers ~0.5 s each → loop thread = whole bottleneck. Loop self time: `memcpy` 21% (all from
+  `qpack::huffman_decode`: PF1.c inlines composite `const` as its literal, so `HUFF_DFA[..]`
+  copied the 16 KiB table into an alloca per decode → compiler fix: index a constant literal's
+  shared global in place); `NtDeviceIoControlFile` 19.5% (sendmsg 13.7% incl. = one syscall per
+  packet, recv 6.1%); `NtAlertThreadByThreadIdEx` 19% (= `Condvar.notify_one` per request into
+  the worker pool, futex wake 20.7% incl.); heap ~15% (RtlAllocate/Free/SizeHeap). Inclusive:
+  `handle_bidi_stream_data` 37%, `process_req_stream_frames` 11%, `start_h3_response` 5.4%,
+  `handle_datagram` 3.9%, `poll_transmit` 3.8%, `Uri.parse` 3.1%. → order: Huffman copy, then
+  shards with inline handlers (kills notify), USO bursts (sendmsg count), O(conns) scans.
 
 ### Results (paired A/B, `run.py` median of per-repeat ratios [min-max])
 
@@ -732,6 +745,11 @@ cell); ratios are paired per repeat, so they hold better than absolute numbers.
 | | h1 plaintext | 1.01x | ≈1.00x | 1.02x | |
 | h2 no placeholder Request vs inline (host 17%) | h2 json | 1.11x | 0.80x (1.83 → 1.47 ms) | 0.80x | NOISY |
 | | h2 plaintext | 1.04x | 0.96x | 0.92x | NOISY |
+| const-array index in place vs main (5 rep, host 66% busy) | h3 plaintext | 1.09x [0.99-1.52] | 0.91x | 0.89x [0.73-0.94] | NOISY; Huffman table no longer copied per decode |
+| | h3 json | 1.08x [0.31-1.17] | 0.93x | 1.00x | NOISY |
+| S13 h3 shards (hash placement) vs pooled loop (5 rep) | h3 plaintext | bimodal: 204-216k or 8-12k | 1.2-1.5 ms or 85-125 ms | | NOISY; base 85k stable; good runs ≈ Rust 212k |
+| S13 + round-robin first-flight placement vs pooled (5 rep, host 40-100% busy: other agents' cruxc on ~13 cores) | h3 plaintext | 4.0x (median of paired ratios) [0.82-11] | 0.61x | 0.69x | NOISY: base itself fell 85k → 6-22k |
+| | h3 json | 1.39x [0.34-6.9] | 0.50x | 0.77x | NOISY |
 
 **h3 26 ms p99 root cause (2026-12-05):** not the timer. Server stats: lost = 0, no
 would-block, loop idle → the server owed nothing. Engine wrote one packet per stream
@@ -767,6 +785,39 @@ h1: beats both on throughput / CPU / RSS in every row; p99 ties except echo64k (
 slow50ms (3x: 2 ms handoff threshold). h2: ≈ Go, 0.41x Rust (thread per conn + nghttp2 copy
 path → S12 shard redesign). h3: 0.15x Rust, p99 26 ms (S2 measured 2 ms after the fine timer;
 the floor came back → check first in S13).
+
+**S13 bimodal collapse, diagnosed (2026-12-05):** not loss. Server inbox `dropped()` = 0 and
+quinn client stats `lost_packets` = 0 in slow runs; client RTT 8-16 ms vs 0.2 ms in fast ones.
+Per-shard connection counts showed the cause: the demux hashed the client's random Initial
+DCID, so 4 bench connections over 3 shards were 4/0/0 in some runs (= single-loop rate).
+Fix (548c37ba5): shard-issued CIDs carry a keyed tag (shard XOR SipHash(prefix), O(1) issue,
+no readable routing), and untagged first-flight DCIDs get the next shard in turn via a bounded
+table (65536, 10 s). Remaining variance tracks host load: under contention a preempted shard
+looks "busy" > 1 ms and the monitor steals it (12-58 steals per 6 s run seen with ~1 µs
+handlers). Shards = CPUs - 1 (demux gets one CPU).
+
+### Handoff 3 (`perf/http3`, 2026-12-05)
+
+- **Done:** S13 core: `Engine.split` (CID-routed shards, shared TLS ctx + `max_connections`
+  budget), `Endpoint.split` / `demux` (single RX demux thread → bounded per-shard inboxes,
+  shards send on the shared socket), tagged CIDs + round-robin placement, h3 serve on shards
+  with inline handlers + 1 ms handoff (h1 pattern), const-array lowering fix (Huffman table
+  copy per decode). Tests: `test_quic_split_engine_routes_by_cid` (migration stays on its
+  shard, budget across shards), `test_quic_endpoint_split_demux` (inbox bound, 2/2/2
+  placement), `h3_shards.cx` (handoff on one connection, budget, drain).
+- **Not measured cleanly:** host saturated by other agents during every A/B (even the pooled
+  base varied 6-85k). Good sharded runs hit 204-216k (≈ Rust 212k, > Go 129k). Rerun
+  `run.py --protos h3` vs Rust + Go on a quiet host before trusting any S13 number.
+- **Next:** (1) steal false positives under preemption: check the runner's thread CPU time /
+  a second sample before stealing, or raise the threshold only for h3; (2) GSO/USO TX bursts
+  in `flush_tx` (`udp send_batch` exists); (3) batched RX on the demux (recvmmsg Linux;
+  Windows: URO / RIO); (4) `expire_connections` / `next_timeout` are O(conns) per
+  `poll_transmit` → timer wheel; (5) QPACK Huffman encode; (6) Linux SO_REUSEPORT per-shard
+  sockets with the CID tag via eBPF reuseport select (skips the demux hop); then S8 / S9 /
+  S10, h2 on shards (S12 rest).
+- **Gotchas:** h3 test filter `-k http3` (not `-k h3`). `x as u32` on a u64 hash panics
+  (checked conversion): mask first. `test_std_string_split` fails on this host's run
+  ("unknown type 'slice'"), outside these changes.
 
 ### Handoff 2 (`perf/http2`, 2026-12-05)
 

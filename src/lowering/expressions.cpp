@@ -42,6 +42,19 @@ Addr Backend::address(const Expr& e) {
         return fn.field(base, e.field_indices[0]);
     }
     case Expr::Index: {
+        // PF1.c inlines a composite `const` as its literal: a constant literal base indexes its
+        // shared read-only global in place, no per-use copy of the whole array (a 16 KiB QPACK
+        // Huffman table was copied per decode).
+        const Expr* base = e.args[0].get();
+        if (base->kind == Expr::Temporary && !base->type.needs_cleanup()) {
+            base = base->args[0].get();
+        }
+        if (auto global = array_constant(*base)) {
+            const auto index = expression(*e.args[1]);
+            const auto length = fn.integer(types.i64(), std::to_string(base->type.length));
+            guard(fn.icmp(Pred::Uge, index, length), "P0006", e.span);
+            return fn.element(*global, index, true);
+        }
         auto [pointer, length] = array_storage(*e.args[0]);
         const auto index = expression(*e.args[1]); // a value: raw_place cleared
         auto outside = fn.icmp(Pred::Uge, index, length);
@@ -612,6 +625,23 @@ std::optional<Init> Backend::const_annotation_init(const Expr& e) {
     }
     return std::nullopt;
 }
+std::optional<Addr> Backend::array_constant(const Expr& e) {
+    if (e.kind != Expr::ArrayLiteral || e.args.empty()) {
+        return std::nullopt;
+    }
+    auto constant = constant_init(e);
+    if (!constant || constant->kind == Init::Kind::Zero) {
+        return std::nullopt;
+    }
+    auto text = ty(e.type) + ' ' + init_text(types, ir(e.type), *constant);
+    auto found = array_constants.find(text);
+    if (found == array_constants.end()) {
+        auto name = "@.array." + std::to_string(array_constants.size());
+        auto global = module.global(name, "private unnamed_addr constant", ir(e.type), *constant);
+        found = array_constants.emplace(text, global).first;
+    }
+    return found->second;
+}
 // Builds the memory-typed rvalue `e` in the fresh slot `dest`.
 void Backend::construct(const Expr& e, const Addr& dest) {
     if (e.type.string_view() && e.kind == Expr::Integer) {
@@ -658,20 +688,12 @@ void Backend::construct(const Expr& e, const Addr& dest) {
             return;
         }
         // A constant literal is one shared global copied in: no per-element stores.
-        if (auto constant = constant_init(e)) {
-            if (constant->kind == Init::Kind::Zero) {
-                zero(dest);
-                return;
-            }
-            auto text = ty(e.type) + ' ' + init_text(types, ir(e.type), *constant);
-            auto found = array_constants.find(text);
-            if (found == array_constants.end()) {
-                auto name = "@.array." + std::to_string(array_constants.size());
-                auto global =
-                    module.global(name, "private unnamed_addr constant", ir(e.type), *constant);
-                found = array_constants.emplace(text, global).first;
-            }
-            copy(dest, found->second);
+        if (auto global = array_constant(e)) {
+            copy(dest, *global);
+            return;
+        }
+        if (auto constant = constant_init(e); constant && constant->kind == Init::Kind::Zero) {
+            zero(dest);
             return;
         }
         for (size_t i = 0; i < e.args.size(); ++i) {
