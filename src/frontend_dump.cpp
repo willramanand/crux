@@ -218,6 +218,8 @@ const char* literal_name(Expr::Literal literal) {
         return "CText";
     case Expr::Literal::WText:
         return "WText";
+    case Expr::Literal::DirEntries:
+        return "DirEntries";
     }
     return "?";
 }

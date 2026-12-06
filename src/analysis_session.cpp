@@ -68,6 +68,7 @@ std::string loader_answer(const InputProbe& probe, const SourceProvider& sources
         }
         case InputProbe::WeaklyCanonical:
         case InputProbe::Directory:
+        case InputProbe::DirListing:
             return evaluate_probe(probe);
         }
     } catch (const std::exception&) {

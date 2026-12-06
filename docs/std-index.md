@@ -78,7 +78,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::http::parser` (6 items, `stdlib/std/http/parser.cx`)
 - `std::http::qpack` (16 items, `stdlib/std/http/qpack.cx`)
 - `std::http::router` (93 items, `stdlib/std/http/router.cx`)
-- `std::http::static_files` (11 items, `stdlib/std/http/static_files.cx`)
+- `std::http::static_files` (13 items, `stdlib/std/http/static_files.cx`)
 - `std::http::types` (51 items, `stdlib/std/http/types.cx`)
 - `std::io` (28 items, `stdlib/std/io.cx`)
 - `std::io::buffered` (35 items, `stdlib/std/io/buffered.cx`)
@@ -2130,10 +2130,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `StaticDir` | struct | `pub struct StaticDir impl unsafe Share, unsafe Transfer` | Filesystem-backed static directory and SPA server. |
 | `StaticDir.new` | fn | `pub fn StaticDir.new<ref P: PathLike>(root: P, cfg: StaticConfig): Self fails IoError` | Creates a `StaticDir` rooted at `root` (verified as a directory and canonicalized). |
 | `StaticDir.serve` | fn | `pub fn StaticDir.serve(self: &Self, req: &Request): Response` | Serves `req` (`GET` or `HEAD`) from `self.root` with path traversal guards, SPA fallback, `ETag`/`If-None-Match`, `Cache-Control`, and single byte `Range` support. |
-| `StaticAssets` | struct | `pub struct StaticAssets impl unsafe Share, unsafe Transfer` | In-memory / `@build::embed` static asset store with SPA fallback, `ETag`, `Cache-Control`, and `Range` support. |
+| `StaticAssets` | struct | `pub struct StaticAssets impl unsafe Share, unsafe Transfer` | In-memory / `@build::embed` / `@build::embed_dir` static asset store with SPA fallback, `ETag`, `Cache-Control`, and `Range` support. |
 | `StaticAssets.new` | fn | `pub fn StaticAssets.new(cfg: StaticConfig): Self` | Creates an empty `StaticAssets` store configured with `cfg`. |
 | `StaticAssets.add` | fn | `pub fn StaticAssets.add(self: &mut Self, path: StringView, bytes: Slice<u8>)` | Registers an asset at `path` by copying `bytes`. |
 | `StaticAssets.add_owned` | fn | `pub fn StaticAssets.add_owned(self: &mut Self, path: StringView, bytes: ArrayList<u8>)` | Registers an asset at `path` taking ownership of `bytes`. |
+| `StaticAssets.add_embedded` | fn | `pub fn StaticAssets.add_embedded(self: &mut Self, entries: Slice<(StringView, Slice<u8>)> )` | Registers all `(path, bytes)` entries (such as the slice returned by `@build::embed_dir`). |
+| `StaticAssets.from_embedded` | fn | `pub fn StaticAssets.from_embedded(cfg: StaticConfig, entries: Slice<(StringView, Slice<u8>)> ): Self` | Creates a `StaticAssets` store pre-populated with `entries` (such as from `@build::embed_dir`). |
 | `StaticAssets.serve` | fn | `pub fn StaticAssets.serve(self: &Self, req: &Request): Response` | Serves `req` (`GET` or `HEAD`) from `self` with path traversal guards, SPA fallback, `ETag`/`If-None-Match`, `Cache-Control`, and single byte `Range` support. |
 
 ## `std::http::types`

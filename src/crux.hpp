@@ -238,6 +238,12 @@ std::string source_size_limit_text();
 // bytes. The test-only CRUX_INTERNAL_EMBED_LIMIT (decimal bytes) lowers it, never raises it.
 constexpr size_t embed_size_representation_limit = size_t{UINT32_MAX};
 size_t embed_size_limit();
+// Bound on one `@build::embed_dir` directory: 64 MiB total bytes and 4096 files by default,
+// lowered (never raised) by test-only CRUX_INTERNAL_EMBED_DIR_LIMIT / CRUX_INTERNAL_EMBED_DIR_MAX_FILES.
+constexpr size_t embed_dir_size_ceiling = size_t{64} * 1024 * 1024;
+size_t embed_dir_size_limit();
+constexpr size_t embed_dir_file_ceiling = 4096;
+size_t embed_dir_file_limit();
 // Bound on project metadata: crux.toml, crux.lock and the compiler source plan. The lock and plan
 // are written by `crux` and grow with the package count (~250 B per package), so the bound sits
 // far above any real graph and is checked on write too: crux never writes what it would refuse.
@@ -1138,7 +1144,10 @@ inline bool stores_borrow(const Type& type) {
 inline bool static_text_result(const Type& type) {
     if ((type.form == Type::Named && type.ref_struct() && !type.traits->mutable_borrows) ||
         !type.contains_borrow() ||
-        (type.form == Type::SharedReference && type.element && !type.element->contains_borrow())) {
+        (type.form == Type::SharedReference && type.element &&
+         (type.element->form == Type::Array && type.element->length == Type::unsized
+              ? static_text_result(*type.element->element)
+              : !type.element->contains_borrow()))) {
         return true;
     }
     if (type.form != Type::Optional && type.form != Type::Result) {
@@ -1255,6 +1264,8 @@ struct Expr {
     // Bytes: `@build::embed("file")` typed `Slice<u8>`; `text` holds the file's bytes (L4).
     // CText / WText: `c"..."` / `w"..."` (R6a.9f) typed CStr / WStr; `text` holds the decoded
     // UTF-8 bytes without the NUL (lowering appends it; WText encodes UTF-16 there).
+    // DirEntries: `@build::embed_dir("dir")` typed `Slice<(StringView, Slice<u8>)>`; `args` holds
+    // pairs of (Text path, Bytes content) expressions populated by the loader.
     enum class Literal : uint8_t {
         Number,
         Char,
@@ -1262,7 +1273,8 @@ struct Expr {
         Text,
         Bytes,
         CText,
-        WText
+        WText,
+        DirEntries
     } literal = Literal::Number;
     // The `type_args` (below) were written before a later `.member` (`Pair<u8>.make()`): they
     // belong to the type, not to a generic method (`Holder.pick<i32>()`, D468).
@@ -1798,7 +1810,8 @@ struct Constant {
 inline const Expr* static_view_literal(const Constant& c) {
     const Expr& x = *c.expr;
     const bool view = x.literal == Expr::Literal::Bytes || x.literal == Expr::Literal::Text ||
-                      x.literal == Expr::Literal::CText || x.literal == Expr::Literal::WText;
+                      x.literal == Expr::Literal::CText || x.literal == Expr::Literal::WText ||
+                      x.literal == Expr::Literal::DirEntries;
     return x.kind == Expr::Integer && view ? &x : nullptr;
 }
 // PF1.c (P-007): a composite constant (`const ZERO: f32[4] = [0.0; 4]`, a struct literal of

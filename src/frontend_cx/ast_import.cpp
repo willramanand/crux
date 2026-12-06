@@ -31,7 +31,7 @@ template <> constexpr uint32_t enum_max<TargetPredicate::Kind>() {
     return TargetPredicate::Not;
 }
 template <> constexpr uint32_t enum_max<Expr::Literal>() {
-    return static_cast<uint32_t>(Expr::Literal::WText);
+    return static_cast<uint32_t>(Expr::Literal::DirEntries);
 }
 template <> constexpr uint32_t enum_max<Abi>() {
     return static_cast<uint32_t>(Abi::VectorCall);

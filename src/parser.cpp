@@ -603,17 +603,19 @@ class Parser {
         std::erase_if(condition_blocks, [&](const auto& site) { return site.start >= from; });
     }
     // L4 (core-ergonomics.md section 4, D641, D-C217): `@build::embed("path")` -> `Slice<u8>`,
-    // `@build::embed_text("path")` -> `StringView`, after `@` (taken). The only built-in
-    // directives allowed in expression position; the loader reads the file (load_program).
+    // `@build::embed_text("path")` -> `StringView`, `@build::embed_dir("path")` ->
+    // `Slice<(StringView, Slice<u8>)>`, after `@` (taken). The only built-in directives allowed in
+    // expression position; the loader reads the file / directory (load_program).
     std::unique_ptr<Expr> embedding(const Token& at_sign) {
         mark(at_sign, SyntaxLayout::Prefix);
         identifier(); // `build` (expr() checked it)
         need("::");
         auto name = identifier();
-        if (name.text != "embed" && name.text != "embed_text") {
+        if (name.text != "embed" && name.text != "embed_text" && name.text != "embed_dir") {
             s.fail("E0801",
                    "unknown built-in '@build::" + name.text +
-                       "' in an expression (only @build::embed / @build::embed_text)",
+                       "' in an expression (only @build::embed / @build::embed_text / "
+                       "@build::embed_dir)",
                    {at_sign.span.start, name.span.end});
         }
         const std::string spelled = "@build::" + name.text;
@@ -628,8 +630,15 @@ class Parser {
         need(")");
         auto e = std::make_unique<Expr>();
         e->kind = Expr::Integer;
-        e->literal = name.text == "embed" ? Expr::Literal::Bytes : Expr::Literal::Text;
-        text_literals |= e->literal == Expr::Literal::Text;
+        if (name.text == "embed_dir") {
+            e->literal = Expr::Literal::DirEntries;
+            text_literals = true;
+        } else if (name.text == "embed") {
+            e->literal = Expr::Literal::Bytes;
+        } else {
+            e->literal = Expr::Literal::Text;
+            text_literals = true;
+        }
         e->text = decode_text(s, path);
         e->embed_pending = true;
         embeds.push_back({e.get(), at_sign.span.start});

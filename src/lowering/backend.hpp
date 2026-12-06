@@ -152,6 +152,9 @@ class Backend {
     size_t reflect_ann_counter = 0;
     // R6a.9f `w"..."` literals by UTF-8 text: the UTF-16 global + its unit count.
     std::map<std::string, std::pair<Addr, size_t>> wide_constants;
+    // L4 `@build::embed_dir`: empty slice backing global + emitted array table counter.
+    std::optional<Addr> embed_dir_empty;
+    size_t embed_dir_constants = 0;
     // R4d d1: the `&T` -> `&I` vtables by symbol, each emitted once per module.
     std::map<std::string, Addr> vtables;
     // Module constants by link name: the CGU's own units' (internal), then imported ones copied
@@ -550,6 +553,7 @@ class Backend {
     Addr caller_location(const Expr& e);
     Value text_view(const std::string& bytes);
     Value wide_text_view(const std::string& bytes);
+    Value embed_dir_view(const Expr& e);
     const MatchSlot& match_slot(const Expr& e, const Enumeration& enumeration);
     // Branching values: a memory-typed result is written into `dest`; otherwise the SSA value
     // (a phi for `match` and `??`) is returned.

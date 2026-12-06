@@ -1119,7 +1119,7 @@ struct StaticAssetEntry {
     pub mime: String;
 }
 
-/// In-memory / `@build::embed` static asset store with SPA fallback, `ETag`, `Cache-Control`, and `Range` support.
+/// In-memory / `@build::embed` / `@build::embed_dir` static asset store with SPA fallback, `ETag`, `Cache-Control`, and `Range` support.
 pub struct StaticAssets impl unsafe Share, unsafe Transfer {
     cfg: StaticConfig;
     entries: Map<String, StaticAssetEntry>;
@@ -1159,6 +1159,29 @@ pub fn StaticAssets.add_owned(self: &mut Self, path: StringView, bytes: ArrayLis
         move key,
         StaticAssetEntry { data: move bytes, etag: move etag, mime: move mime }
     );
+}
+
+/// Registers all `(path, bytes)` entries (such as the slice returned by `@build::embed_dir`).
+pub fn StaticAssets.add_embedded(
+    self: &mut Self,
+    entries: Slice<(StringView, Slice<u8>)>
+) {
+    var i: usize = 0;
+    while (i < entries.len()) {
+        let entry = entries[i];
+        self.add(entry.0, entry.1);
+        i += 1;
+    }
+}
+
+/// Creates a `StaticAssets` store pre-populated with `entries` (such as from `@build::embed_dir`).
+pub fn StaticAssets.from_embedded(
+    cfg: StaticConfig,
+    entries: Slice<(StringView, Slice<u8>)>
+): Self {
+    var assets = StaticAssets.new(move cfg);
+    assets.add_embedded(entries);
+    return move assets;
 }
 
 fn join_index_key(base_url: StringView, index_file: StringView): String {

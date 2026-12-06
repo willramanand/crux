@@ -4981,22 +4981,59 @@ fn member_deref(f: &mut F, g: &G, v: &View, e: u32, k: u8, inspect: bool): Val {
                 pbuf2.extend_from_slice(f.pl_pool.as_slice()[pf..pf + pl]);
                 proj = projection_val(f, lv, pbuf2.as_slice(), ob, opt);
             } else if ((b & tb_borrow) != 0) {
-                var ok = false;
-                proj.refs = carried_refs_opt(f, p, &mut ok);
-                if (failed(f)) {
-                    pop_places(f, lo, pool);
-                    return empty_val();
-                }
-                if (!ok) {
-                    fail(
+                if (f.pl_kind[p] == root_text) {
+                    var bt_pref = ArrayList<u32>.new();
+                    var p_first = ArrayList<u32>.new();
+                    var p_len = ArrayList<u32>.new();
+                    var p_pool = ArrayList<u32>.new();
+                    var p_mut = ArrayList<u8>.new();
+                    collect_bt_paths(
                         f,
-                        902,
-                        m_member_carried,
-                        v.starts[e as usize],
-                        v.ends[e as usize]
+                        bt_of(v, e),
+                        &mut bt_pref,
+                        &mut p_first,
+                        &mut p_len,
+                        &mut p_pool,
+                        &mut p_mut
                     );
-                    pop_places(f, lo, pool);
-                    return empty_val();
+                    for (var k: usize = 0; k < p_len.len(); k += 1) {
+                        if (p_mut[k] != 0) {
+                            continue;
+                        }
+                        f.at_tmp.clear();
+                        let pf = p_first[k] as usize;
+                        let pl = p_len[k] as usize;
+                        f.at_tmp.extend_from_slice(p_pool.as_slice()[pf..pf + pl]);
+                        let tp = f.pl_kind.len();
+                        let tpool = f.pl_pool.len() as u32;
+                        push_place(f, root_text, 0, tpool, 0, 0, false, true);
+                        let id = borrow_at(f, v, e, tp, false, none, none, pl);
+                        let tpool_at = f.pl_first[tp] as usize;
+                        pop_places(f, tp, tpool_at);
+                        if (id == none) {
+                            pop_places(f, lo, pool);
+                            return empty_val();
+                        }
+                        proj.refs = bs_add(f, proj.refs, id as usize);
+                    }
+                } else {
+                    var ok = false;
+                    proj.refs = carried_refs_opt(f, p, &mut ok);
+                    if (failed(f)) {
+                        pop_places(f, lo, pool);
+                        return empty_val();
+                    }
+                    if (!ok) {
+                        fail(
+                            f,
+                            902,
+                            m_member_carried,
+                            v.starts[e as usize],
+                            v.ends[e as usize]
+                        );
+                        pop_places(f, lo, pool);
+                        return empty_val();
+                    }
                 }
             }
             if (!has_res) {

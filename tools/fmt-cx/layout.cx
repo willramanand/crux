@@ -739,8 +739,11 @@ fn type_atom(src: StringView, p: &mut Layout) {
     // type parameter `T` of the current fn (C++ `type_parameter_names`, c5 slice 2 D475).
     // GE.2: stop before `.{` so `self: &mut T.{...}` leaves `.{` for the receiver-view parser.
     let rv_brace = at(src, p, ".") && spells(src, following(src, p), "{");
-    if (rv_brace == false && single && (self_type || type_parameter(src, p, name)) &&
-        eat(src, p, ".")) {
+    if (rv_brace == false && single && (self_type || type_parameter(src, p, name)) && eat(
+        src,
+        p,
+        "."
+    )) {
         identifier(src, p);
     }
     if (rv_brace == false && at(src, p, ".")) {
@@ -938,7 +941,7 @@ const arg_tag_list: u32 = 12;
 // Registry row number (1-based) of `@space::name`, 0 when unknown (C++ E0801). Row n is the
 // n-th name here; `directive_row` holds its columns.
 fn directive(src: StringView, space: lex::Token, name: lex::Token): u32 {
-    let rows = " layout::align layout::packed layout::bits layout::gpu layout::vec layout::cb_element link::dllimport link::name build::embed build::embed_text runtime::lang_item runtime::builtin runtime::print codegen::target_feature runtime::panic meta::annotation meta::fields test::tag test::serial ".bytes();
+    let rows = " layout::align layout::packed layout::bits layout::gpu layout::vec layout::cb_element link::dllimport link::name build::embed build::embed_text runtime::lang_item runtime::builtin runtime::print codegen::target_feature runtime::panic meta::annotation meta::fields test::tag test::serial build::embed_dir ".bytes();
     let s = space.end - space.start;
     let n = name.end - name.start;
     var row: u32 = 0;
@@ -1249,11 +1252,7 @@ fn builtin_annotation(src: StringView, p: &mut Layout, space: lex::Token) {
         fail(p); // C++ E0802: the lang items (D780, SA.5 D785)
     } else if ((argument == arg_feature_list || argument == arg_target_list || argument == arg_tag_list) && text == false) {
         fail(p);
-    } else if (argument == arg_meta_fields && (text == false || lex::text_equals(
-        src,
-        arg,
-        "all"
-    ) == false)) {
+    } else if (argument == arg_meta_fields && (text == false || lex::text_equals(src, arg, "all") == false)) {
         fail(p);
     }
 }
@@ -1267,7 +1266,7 @@ fn row_bit(row: u32): u32 {
 // a row does not attach there, E0901 when it has no effect there yet); clears the stack.
 fn attach(p: &mut Layout, target: u32) {
     var row: u32 = 1;
-    while (row <= 19) {
+    while (row <= 20) {
         if ((p.directives & row_bit(row)) != 0) {
             let columns = directive_row(row);
             if ((columns & target & 4095) == 0 || ((columns >> 12) & target & 4095) == 0) {
@@ -1307,11 +1306,7 @@ fn directive_target(src: StringView, p: &mut Layout): u32 {
     }
     var t = skip_vis_cursor(src, p.tok);
     var second = lex::next(src, t.end);
-    if (spells(src, t, "reflect") && (spells(src, second, "struct") || spells(
-        src,
-        second,
-        "c"
-    ))) {
+    if (spells(src, t, "reflect") && (spells(src, second, "struct") || spells(src, second, "c"))) {
         t = second;
         second = lex::next(src, t.end);
     }
@@ -1396,14 +1391,18 @@ fn user_annotation_attachable(src: StringView, p: &mut Layout): bool {
     return spells(src, ft, "fn");
 }
 
-// `@build::embed("file")` / `@build::embed_text("file")` in an expression (C++
-// `Parser::embedding`, L4), at the `@`: one plain string literal, no options yet (E0901).
+// `@build::embed("file")` / `@build::embed_text("file")` / `@build::embed_dir("dir")` in an
+// expression (C++ `Parser::embedding`, L4), at the `@`: one plain string literal, no options yet (E0901).
 fn embedding(src: StringView, p: &mut Layout) {
     mark_here(p, prefix);
     take(src, p);
     identifier(src, p); // `build`
     need(src, p, "::");
-    if (at(src, p, "embed") == false && at(src, p, "embed_text") == false) {
+    if (at(src, p, "embed") == false && at(src, p, "embed_text") == false && at(
+        src,
+        p,
+        "embed_dir"
+    ) == false) {
         fail(p); // C++ E0801
         return;
     }
