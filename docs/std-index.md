@@ -142,6 +142,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::random::splitmix` (4 items, `stdlib/std/random/splitmix.cx`)
 - `std::random::xoshiro` (6 items, `stdlib/std/random/xoshiro.cx`)
 - `std::reflect` (44 items, `stdlib/std/reflect.cx`)
+- `std::regex` (22 items, `stdlib/std/regex.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
 - `std::slice` (91 items, `stdlib/std/slice.cx`)
 - `std::slice::sort` (9 items, `stdlib/std/slice/sort.cx`)
@@ -4549,6 +4550,33 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `TypeMap.insert` | fn | `pub fn TypeMap.insert(self: &mut Self, id: TypeId, value: V): V?` | Inserts `(id, value)`, returning the previous value if `id` was already present. |
 | `TypeMap.remove` | fn | `pub fn TypeMap.remove(self: &mut Self, id: TypeId): V?` | Removes `id` from the map, returning the removed value if present. |
 | `TypeMap.clear` | fn | `pub fn TypeMap.clear(self: &mut Self)` | Removes every entry while keeping allocated slot capacity. |
+
+## `std::regex`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `RegexError` | enum | `pub enum RegexError impl ops::Eq, fmt::Describe` | Why compiling a regular expression pattern failed. |
+| `RegexError.eq` | fn | `pub fn RegexError.eq(self: &Self, other: &Self): bool` | Equality check for `RegexError`. |
+| `RegexError.description` | fn | `pub fn RegexError.description(self: &Self): StringView` | Human-readable description of a `RegexError`. |
+| `Match` | struct | `pub struct Match impl ops::Eq` | A byte range `[start..end)` matched by a regular expression. |
+| `Match.eq` | fn | `pub fn Match.eq(self: &Self, other: &Self): bool` | Equality check for `Match`. |
+| `Match.len` | fn | `pub fn Match.len(self: &Self): usize` | Byte length of the matched span (`end - start`). |
+| `Match.is_empty` | fn | `pub fn Match.is_empty(self: &Self): bool` | True when the match is zero-width (`start == end`). |
+| `Match.as_str` | fn | `pub fn Match.as_str(self: &Self, text: StringView): StringView from text` | Returns the matched substring of `text` as a borrowed `StringView`. |
+| `Captures` | struct | `pub struct Captures` | Capture group matches for a single `Regex.captures` result. |
+| `Captures.len` | fn | `pub fn Captures.len(self: &Self): usize` | Number of capture groups in the pattern, including group 0 (the whole match). |
+| `Captures.get` | fn | `pub fn Captures.get(self: &Self, index: usize): Match?` | Returns the byte span for capture group `index` (0 for whole match), or `null` if `index` is out of range or that optional group did not participate in the match. |
+| `Captures.str_at` | fn | `pub fn Captures.str_at(self: &Self, index: usize, text: StringView): StringView? from text` | Returns the matched substring for capture group `index` in `text`, or `null`. |
+| `Regex` | struct | `pub struct Regex impl unsafe Transfer, unsafe Share` | A compiled linear-time regular expression program. |
+| `Regex.compile` | fn | `pub fn Regex.compile<ref T: Text>(pattern: T): Self fails RegexError` | Compiles `pattern` into a linear-time `Regex` automaton. |
+| `Regex.is_match` | fn | `pub fn Regex.is_match<ref T: Text>(self: &Self, text: T): bool` | Returns `true` if `text` contains any match for this regular expression. |
+| `Regex.find` | fn | `pub fn Regex.find<ref T: Text>(self: &Self, text: T): Match?` | Returns the leftmost-first match in `text`, or `null` if there is no match. |
+| `Regex.find_at` | fn | `pub fn Regex.find_at<ref T: Text>(self: &Self, text: T, start: usize): Match?` | Returns the leftmost-first match in `text` starting at or after byte offset `start`, or `null` if no match exists or `start` is not a valid UTF-8 scalar boundary. |
+| `Regex.find_all` | fn | `pub fn Regex.find_all<ref T: Text>(self: &Self, text: T): ArrayList<Match>` | Returns all non-overlapping leftmost-first matches in `text`. |
+| `Regex.captures` | fn | `pub fn Regex.captures<ref T: Text>(self: &Self, text: T): Captures?` | Returns the capture groups for the leftmost-first match in `text`, or `null`. |
+| `Regex.replace` | fn | `pub fn Regex.replace<ref T: Text, ref R: Text>(self: &Self, text: T, rep: R): String` | Replaces the first match in `text` with literal `rep` (returning an owned copy of `text` when there is no match). |
+| `Regex.replace_all` | fn | `pub fn Regex.replace_all<ref T: Text, ref R: Text>(self: &Self, text: T, rep: R): String` | Replaces all non-overlapping matches in `text` with literal `rep`. |
+| `Regex.split` | fn | `pub fn Regex.split<ref T: Text>(self: &Self, text: T): ArrayList<String>` | Splits `text` at every non-overlapping match of this regular expression. |
 
 ## `std::shared`
 

@@ -1,0 +1,1969 @@
+/// Linear-time Thompson NFA / PikeVM regular expression engine.
+///
+/// Layer: coll.
+module std::regex;
+
+import std::collection::ArrayList;
+import std::fmt;
+import std::memory;
+import std::ops;
+import std::string::String;
+import std::string::StringView;
+import std::string::ascii;
+import std::string::utf8;
+import std::string::view::Text;
+
+const MAX_NEST_DEPTH: usize = 64;
+const MAX_INSTS: usize = 16384;
+const MAX_CAPTURES: usize = 32;
+const MAX_REPEAT_EXPAND: usize = 1000;
+const UNSET: usize = ~(0 as usize);
+const UNPATCHED: usize = ~(0 as usize);
+const MAX_UNICODE: u32 = 0x10FFFF;
+
+/// Why compiling a regular expression pattern failed.
+pub enum RegexError impl ops::Eq, fmt::Describe {
+    /// The pattern was empty where a non-empty pattern was required.
+    empty_pattern,
+    /// Invalid regular expression syntax (such as a stray `)` or unsupported group form).
+    syntax,
+    /// A `(` group was never closed with `)`.
+    unclosed_group,
+    /// A `[...]` character class was never closed with `]`.
+    unclosed_class,
+    /// An invalid or incomplete `\` escape sequence.
+    invalid_escape,
+    /// A misplaced, doubled, or malformed quantifier (`*`, `+`, `?`, `{n,m}`).
+    invalid_quantifier,
+    /// An invalid character class range (`[z-a]`) or repeat bounds (`{2,1}`).
+    invalid_range,
+    /// The pattern exceeds nesting, repetition, capture-group, or instruction limits.
+    pattern_too_large,
+}
+
+/// Equality check for `RegexError`.
+pub fn RegexError.eq(self: &Self, other: &Self): bool {
+    return match (*self, *other) {
+        (.empty_pattern, .empty_pattern) => true,
+        (.syntax, .syntax) => true,
+        (.unclosed_group, .unclosed_group) => true,
+        (.unclosed_class, .unclosed_class) => true,
+        (.invalid_escape, .invalid_escape) => true,
+        (.invalid_quantifier, .invalid_quantifier) => true,
+        (.invalid_range, .invalid_range) => true,
+        (.pattern_too_large, .pattern_too_large) => true,
+        _ => false,
+    };
+}
+
+/// Human-readable description of a `RegexError`.
+pub fn RegexError.description(self: &Self): StringView {
+    return match *self {
+        .empty_pattern => "empty regular expression pattern",
+        .syntax => "invalid regular expression syntax",
+        .unclosed_group => "unclosed group in regular expression",
+        .unclosed_class => "unclosed character class in regular expression",
+        .invalid_escape => "invalid escape sequence in regular expression",
+        .invalid_quantifier => "invalid quantifier in regular expression",
+        .invalid_range => "invalid range in regular expression",
+        .pattern_too_large => "regular expression exceeds compiler limits",
+    };
+}
+
+/// A byte range `[start..end)` matched by a regular expression.
+pub struct Match impl ops::Eq {
+    /// Inclusive start byte offset in the searched text.
+    pub start: usize;
+    /// Exclusive end byte offset in the searched text.
+    pub end: usize;
+}
+
+/// Equality check for `Match`.
+pub fn Match.eq(self: &Self, other: &Self): bool {
+    return self.start == other.start && self.end == other.end;
+}
+
+/// Byte length of the matched span (`end - start`).
+pub fn Match.len(self: &Self): usize {
+    return self.end - self.start;
+}
+
+/// True when the match is zero-width (`start == end`).
+pub fn Match.is_empty(self: &Self): bool {
+    return self.end == self.start;
+}
+
+/// Returns the matched substring of `text` as a borrowed `StringView`.
+pub fn Match.as_str(self: &Self, text: StringView): StringView from text {
+    return text.slice(self.start, self.end);
+}
+
+/// Capture group matches for a single `Regex.captures` result.
+pub struct Captures {
+    slots: ArrayList<usize>;
+    groups: usize;
+}
+
+/// Number of capture groups in the pattern, including group 0 (the whole match).
+pub fn Captures.len(self: &Self): usize {
+    return self.groups;
+}
+
+/// Returns the byte span for capture group `index` (0 for whole match), or `null` if
+/// `index` is out of range or that optional group did not participate in the match.
+pub fn Captures.get(self: &Self, index: usize): Match? {
+    if (index >= self.groups) {
+        return null;
+    }
+    let s = self.slots[index * 2];
+    let e = self.slots[index * 2 + 1];
+    if (s == UNSET || e == UNSET) {
+        return null;
+    }
+    return Match { start: s, end: e };
+}
+
+/// Returns the matched substring for capture group `index` in `text`, or `null`.
+pub fn Captures.str_at(self: &Self, index: usize, text: StringView): StringView? from text {
+    if let m = self.get(index) {
+        return m.as_str(text);
+    }
+    return null;
+}
+
+// ---- Compiled NFA Bytecode ----
+
+struct CharRange {
+    lo: u32;
+    hi: u32;
+}
+
+enum InstKind {
+    match_end,
+    jmp,
+    split,
+    save,
+    any_char,
+    literal,
+    char_class,
+    assert_start,
+    assert_end,
+    assert_word,
+}
+
+struct Inst {
+    kind: InstKind;
+    out1: usize;
+    out2: usize;
+    cp: u32;
+    aux: usize;
+    neg: bool;
+}
+
+/// A compiled linear-time regular expression program.
+///
+/// Immutable after `compile`, owning only plain instruction/range buffers (`Share` + `Transfer`).
+pub struct Regex impl unsafe Transfer, unsafe Share {
+    insts: ArrayList<Inst>;
+    ranges: ArrayList<CharRange>;
+    num_groups: usize;
+}
+
+// ---- Parser & Compiler ----
+
+struct Flags {
+    i: bool;
+    m: bool;
+    s: bool;
+}
+
+struct PatchSlot {
+    inst: usize;
+    is_out2: bool;
+}
+
+struct Frag {
+    start: usize;
+    exits: ArrayList<PatchSlot>;
+}
+
+struct Quant {
+    min: usize;
+    max: usize;
+    unbounded: bool;
+    greedy: bool;
+}
+
+enum ClassTokenKind {
+    scalar,
+    shorthand_d,
+    shorthand_big_d,
+    shorthand_w,
+    shorthand_big_w,
+    shorthand_s,
+    shorthand_big_s,
+}
+
+struct ClassToken {
+    kind: ClassTokenKind;
+    cp: u32;
+}
+
+ref struct Compiler {
+    bytes: Slice<u8>;
+    pos: usize;
+    insts: ArrayList<Inst>;
+    ranges: ArrayList<CharRange>;
+    num_groups: usize;
+    depth: usize;
+    flags: Flags;
+}
+
+fn ascii_to_lower_cp(cp: u32): u32 {
+    if (cp >= 65 && cp <= 90) {
+        return cp + 32;
+    }
+    return cp;
+}
+
+fn hex_val(b: u8): u32? {
+    if (b >= b'0' && b <= b'9') {
+        return (b - b'0') as u32;
+    }
+    if (b >= b'a' && b <= b'f') {
+        return (b - b'a' + 10) as u32;
+    }
+    if (b >= b'A' && b <= b'F') {
+        return (b - b'A' + 10) as u32;
+    }
+    return null;
+}
+
+fn is_quant_start(b: u8): bool {
+    return b == b'*' || b == b'+' || b == b'?' || b == b'{';
+}
+
+fn is_escapable_punct(b: u8): bool {
+    return b == b'\\' || b == b'|' || b == b'(' || b == b')' || b == b'[' || b == b']' || b == b'{' || b == b'}' || b == b'*' || b == b'+' || b == b'?' || b == b'.' || b == b'^' || b == b'$' || b == b'-' || b == b'/';
+}
+
+fn Compiler.at_end(self: &Self): bool {
+    return self.pos >= self.bytes.len();
+}
+
+fn Compiler.peek_byte(self: &Self): u8 {
+    return self.bytes[self.pos];
+}
+
+fn Compiler.next_scalar(self: &mut Self): u32? {
+    if (self.pos >= self.bytes.len()) {
+        return null;
+    }
+    let b = self.bytes[self.pos];
+    if (b < 0x80) {
+        self.pos += 1;
+        return b as u32;
+    }
+    if let dec = utf8::decode_next(self.bytes, self.pos) {
+        self.pos += dec.length;
+        return dec.scalar as u32;
+    }
+    return null;
+}
+
+fn Compiler.emit(self: &mut Self, inst: Inst): usize fails RegexError {
+    if (self.insts.len() >= MAX_INSTS) {
+        return err(RegexError.pattern_too_large);
+    }
+    let idx = self.insts.len();
+    self.insts.push(inst);
+    return ok(idx);
+}
+
+fn Compiler.patch_slot(self: &mut Self, slot: PatchSlot, target: usize) {
+    if (slot.is_out2) {
+        self.insts[slot.inst].out2 = target;
+    } else {
+        self.insts[slot.inst].out1 = target;
+    }
+}
+
+fn Compiler.patch_all(self: &mut Self, exits: &ArrayList<PatchSlot>, target: usize) {
+    var i: usize = 0;
+    while (i < exits.len()) {
+        self.patch_slot(exits[i], target);
+        i += 1;
+    }
+}
+
+fn empty_frag(): Frag {
+    return Frag { start: UNPATCHED, exits: ArrayList<PatchSlot>.new() };
+}
+
+fn Compiler.concat_frags(self: &mut Self, a: Frag, b: Frag): Frag {
+    if (a.start == UNPATCHED) {
+        return move b;
+    }
+    if (b.start == UNPATCHED) {
+        return move a;
+    }
+    self.patch_all(&a.exits, b.start);
+    return Frag { start: a.start, exits: move b.exits };
+}
+
+fn Compiler.alt_frags(self: &mut Self, a: Frag, b: Frag): Frag fails RegexError {
+    if (a.start == UNPATCHED && b.start == UNPATCHED) {
+        return ok(empty_frag());
+    }
+    var exits = ArrayList<PatchSlot>.new();
+    if (a.start == UNPATCHED) {
+        let sp = try self.emit(
+            Inst {
+                kind: .split,
+                out1: UNPATCHED,
+                out2: b.start,
+                cp: 0,
+                aux: 0,
+                neg: false
+            }
+        );
+        exits.push(PatchSlot { inst: sp, is_out2: false });
+        var i: usize = 0;
+        while (i < b.exits.len()) {
+            exits.push(b.exits[i]);
+            i += 1;
+        }
+        return ok(Frag { start: sp, exits: move exits });
+    }
+    if (b.start == UNPATCHED) {
+        let sp = try self.emit(
+            Inst {
+                kind: .split,
+                out1: a.start,
+                out2: UNPATCHED,
+                cp: 0,
+                aux: 0,
+                neg: false
+            }
+        );
+        var i: usize = 0;
+        while (i < a.exits.len()) {
+            exits.push(a.exits[i]);
+            i += 1;
+        }
+        exits.push(PatchSlot { inst: sp, is_out2: true });
+        return ok(Frag { start: sp, exits: move exits });
+    }
+    let sp = try self.emit(
+        Inst {
+            kind: .split,
+            out1: a.start,
+            out2: b.start,
+            cp: 0,
+            aux: 0,
+            neg: false
+        }
+    );
+    var i: usize = 0;
+    while (i < a.exits.len()) {
+        exits.push(a.exits[i]);
+        i += 1;
+    }
+    var j: usize = 0;
+    while (j < b.exits.len()) {
+        exits.push(b.exits[j]);
+        j += 1;
+    }
+    return ok(Frag { start: sp, exits: move exits });
+}
+
+fn Compiler.clone_frag(self: &mut Self, base: usize, end: usize, src: &Frag): (usize, usize, Frag) fails RegexError {
+    if (src.start == UNPATCHED) {
+        return ok((self.insts.len(), self.insts.len(), empty_frag()));
+    }
+    let count = end - base;
+    if (self.insts.len() + count > MAX_INSTS) {
+        return err(RegexError.pattern_too_large);
+    }
+    let new_base = self.insts.len();
+    let delta = new_base - base;
+    var i: usize = 0;
+    while (i < count) {
+        var inst = self.insts[base + i];
+        if (inst.out1 != UNPATCHED) {
+            inst.out1 += delta;
+        }
+        if (inst.out2 != UNPATCHED) {
+            inst.out2 += delta;
+        }
+        self.insts.push(inst);
+        i += 1;
+    }
+    var exits = ArrayList<PatchSlot>.with_capacity(src.exits.len());
+    var j: usize = 0;
+    while (j < src.exits.len()) {
+        let p = src.exits[j];
+        exits.push(PatchSlot { inst: p.inst + delta, is_out2: p.is_out2 });
+        j += 1;
+    }
+    return ok(
+        (new_base, new_base + count, Frag { start: src.start + delta, exits: move exits })
+    );
+}
+
+fn Compiler.parse_hex_escape(self: &mut Self): u32 fails RegexError {
+    if (self.pos + 2 > self.bytes.len()) {
+        return err(RegexError.invalid_escape);
+    }
+    let d0 = hex_val(self.bytes[self.pos]);
+    let d1 = hex_val(self.bytes[self.pos + 1]);
+    if let v0 = d0 {
+        if let v1 = d1 {
+            self.pos += 2;
+            return ok((v0 << 4) | v1);
+        }
+    }
+    return err(RegexError.invalid_escape);
+}
+
+fn Compiler.parse_unicode_escape(self: &mut Self): u32 fails RegexError {
+    if (self.at_end() || self.peek_byte() != b'{') {
+        return err(RegexError.invalid_escape);
+    }
+    self.pos += 1;
+    var val: u32 = 0;
+    var digits: usize = 0;
+    while (!self.at_end()) {
+        let b = self.peek_byte();
+        if (b == b'}') {
+            self.pos += 1;
+            if (digits == 0 || val > MAX_UNICODE || (val >= 0xD800 && val <= 0xDFFF)) {
+                return err(RegexError.invalid_escape);
+            }
+            return ok(val);
+        }
+        if let d = hex_val(b) {
+            if (digits >= 6) {
+                return err(RegexError.invalid_escape);
+            }
+            val = (val << 4) | d;
+            digits += 1;
+            self.pos += 1;
+        } else {
+            return err(RegexError.invalid_escape);
+        }
+    }
+    return err(RegexError.invalid_escape);
+}
+
+fn Compiler.parse_class_escape(self: &mut Self): ClassToken fails RegexError {
+    if (self.at_end()) {
+        return err(RegexError.unclosed_class);
+    }
+    let b = self.peek_byte();
+    if (b < 0x80) {
+        self.pos += 1;
+        if (b == b'd') {
+            return ok(ClassToken { kind: .shorthand_d, cp: 0 });
+        }
+        if (b == b'D') {
+            return ok(ClassToken { kind: .shorthand_big_d, cp: 0 });
+        }
+        if (b == b'w') {
+            return ok(ClassToken { kind: .shorthand_w, cp: 0 });
+        }
+        if (b == b'W') {
+            return ok(ClassToken { kind: .shorthand_big_w, cp: 0 });
+        }
+        if (b == b's') {
+            return ok(ClassToken { kind: .shorthand_s, cp: 0 });
+        }
+        if (b == b'S') {
+            return ok(ClassToken { kind: .shorthand_big_s, cp: 0 });
+        }
+        if (b == b'n') {
+            return ok(ClassToken { kind: .scalar, cp: 10 });
+        }
+        if (b == b'r') {
+            return ok(ClassToken { kind: .scalar, cp: 13 });
+        }
+        if (b == b't') {
+            return ok(ClassToken { kind: .scalar, cp: 9 });
+        }
+        if (b == b'f') {
+            return ok(ClassToken { kind: .scalar, cp: 12 });
+        }
+        if (b == b'v') {
+            return ok(ClassToken { kind: .scalar, cp: 11 });
+        }
+        if (b == b'0') {
+            return ok(ClassToken { kind: .scalar, cp: 0 });
+        }
+        if (b == b'x') {
+            let v = try self.parse_hex_escape();
+            return ok(ClassToken { kind: .scalar, cp: v });
+        }
+        if (b == b'u') {
+            let v = try self.parse_unicode_escape();
+            return ok(ClassToken { kind: .scalar, cp: v });
+        }
+        if (is_escapable_punct(b)) {
+            return ok(ClassToken { kind: .scalar, cp: b as u32 });
+        }
+        return err(RegexError.invalid_escape);
+    }
+    return err(RegexError.invalid_escape);
+}
+
+fn push_ci_range(dst: &mut ArrayList<CharRange>, lo: u32, hi: u32, ci: bool) {
+    dst.push(CharRange { lo: lo, hi: hi });
+    if (!ci) {
+        return;
+    }
+    // Expand overlapping ASCII letter ranges so negation handles (?i)[^a] accurately.
+    let upper_lo = if (lo > 65) { lo } else { 65 as u32 };
+    let upper_hi = if (hi < 90) { hi } else { 90 as u32 };
+    if (upper_lo <= upper_hi) {
+        dst.push(CharRange { lo: upper_lo + 32, hi: upper_hi + 32 });
+    }
+    let lower_lo = if (lo > 97) { lo } else { 97 as u32 };
+    let lower_hi = if (hi < 122) { hi } else { 122 as u32 };
+    if (lower_lo <= lower_hi) {
+        dst.push(CharRange { lo: lower_lo - 32, hi: lower_hi - 32 });
+    }
+}
+
+fn push_shorthand_ranges(dst: &mut ArrayList<CharRange>, kind: ClassTokenKind) {
+    match kind {
+        .shorthand_d => {
+            dst.push(CharRange { lo: 48, hi: 57 });
+        },
+        .shorthand_big_d => {
+            dst.push(CharRange { lo: 0, hi: 47 });
+            dst.push(CharRange { lo: 58, hi: MAX_UNICODE });
+        },
+        .shorthand_w => {
+            dst.push(CharRange { lo: 48, hi: 57 });
+            dst.push(CharRange { lo: 65, hi: 90 });
+            dst.push(CharRange { lo: 95, hi: 95 });
+            dst.push(CharRange { lo: 97, hi: 122 });
+        },
+        .shorthand_big_w => {
+            dst.push(CharRange { lo: 0, hi: 47 });
+            dst.push(CharRange { lo: 58, hi: 64 });
+            dst.push(CharRange { lo: 91, hi: 94 });
+            dst.push(CharRange { lo: 96, hi: 96 });
+            dst.push(CharRange { lo: 123, hi: MAX_UNICODE });
+        },
+        .shorthand_s => {
+            dst.push(CharRange { lo: 9, hi: 13 });
+            dst.push(CharRange { lo: 32, hi: 32 });
+        },
+        .shorthand_big_s => {
+            dst.push(CharRange { lo: 0, hi: 8 });
+            dst.push(CharRange { lo: 14, hi: 31 });
+            dst.push(CharRange { lo: 33, hi: MAX_UNICODE });
+        },
+        .scalar => {},
+    }
+}
+
+fn sort_and_merge_ranges(local: &mut ArrayList<CharRange>) {
+    let n = local.len();
+    if (n <= 1) {
+        return;
+    }
+    // Insertion sort: character classes typically hold a small number of ranges.
+    var i: usize = 1;
+    while (i < n) {
+        let key = local[i];
+        var j = i;
+        while (j > 0) {
+            let prev = local[j - 1];
+            if (prev.lo < key.lo || (prev.lo == key.lo && prev.hi <= key.hi)) {
+                break;
+            }
+            local[j] = prev;
+            j -= 1;
+        }
+        local[j] = key;
+        i += 1;
+    }
+    var write: usize = 0;
+    var read: usize = 1;
+    while (read < n) {
+        let cur = local[read];
+        let prev = local[write];
+        if (cur.lo <= prev.hi + 1) {
+            if (cur.hi > prev.hi) {
+                local[write].hi = cur.hi;
+            }
+        } else {
+            write += 1;
+            local[write] = cur;
+        }
+        read += 1;
+    }
+    local.truncate(write + 1);
+}
+
+fn Compiler.emit_class(self: &mut Self, local: &mut ArrayList<CharRange>, negated: bool): Frag fails RegexError {
+    sort_and_merge_ranges(local);
+    let range_start = self.ranges.len();
+    let range_len = local.len();
+    var i: usize = 0;
+    while (i < range_len) {
+        self.ranges.push(local[i]);
+        i += 1;
+    }
+    let idx = try self.emit(
+        Inst {
+            kind: .char_class,
+            out1: UNPATCHED,
+            out2: UNPATCHED,
+            cp: range_len as u32,
+            aux: range_start,
+            neg: negated,
+        }
+    );
+    var exits = ArrayList<PatchSlot>.new();
+    exits.push(PatchSlot { inst: idx, is_out2: false });
+    return ok(Frag { start: idx, exits: move exits });
+}
+
+fn Compiler.parse_class_token(self: &mut Self): ClassToken fails RegexError {
+    if (self.at_end()) {
+        return err(RegexError.unclosed_class);
+    }
+    if (self.peek_byte() == b'\\') {
+        self.pos += 1;
+        return self.parse_class_escape();
+    }
+    if let cp = self.next_scalar() {
+        return ok(ClassToken { kind: .scalar, cp: cp });
+    }
+    return err(RegexError.unclosed_class);
+}
+
+fn Compiler.parse_char_class(self: &mut Self): Frag fails RegexError {
+    // Consume '['.
+    self.pos += 1;
+    var negated = false;
+    if (!self.at_end() && self.peek_byte() == b'^') {
+        negated = true;
+        self.pos += 1;
+    }
+    var local = ArrayList<CharRange>.new();
+    var first = true;
+    while (true) {
+        if (self.at_end()) {
+            return err(RegexError.unclosed_class);
+        }
+        let b = self.peek_byte();
+        if (b == b']' && !first) {
+            self.pos += 1;
+            break;
+        }
+        first = false;
+        let tok = try self.parse_class_token();
+        if (!self.at_end() && self.peek_byte() == b'-' && self.pos + 1 < self.bytes.len() && self.bytes[self.pos + 1] != b']') {
+            match tok.kind {
+                .scalar => {},
+                _ => {
+                    return err(RegexError.invalid_range);
+                },
+            }
+            // Consume '-'.
+            self.pos += 1;
+            let end_tok = try self.parse_class_token();
+            match end_tok.kind {
+                .scalar => {},
+                _ => {
+                    return err(RegexError.invalid_range);
+                },
+            }
+            if (tok.cp > end_tok.cp) {
+                return err(RegexError.invalid_range);
+            }
+            push_ci_range(&mut local, tok.cp, end_tok.cp, self.flags.i);
+        } else {
+            match tok.kind {
+                .scalar => {
+                    push_ci_range(&mut local, tok.cp, tok.cp, self.flags.i);
+                },
+                _ => {
+                    push_shorthand_ranges(&mut local, tok.kind);
+                },
+            }
+        }
+    }
+    return self.emit_class(&mut local, negated);
+}
+
+fn Compiler.emit_single_inst(self: &mut Self, inst: Inst): Frag fails RegexError {
+    let idx = try self.emit(inst);
+    var exits = ArrayList<PatchSlot>.new();
+    exits.push(PatchSlot { inst: idx, is_out2: false });
+    return ok(Frag { start: idx, exits: move exits });
+}
+
+fn Compiler.parse_outside_escape(self: &mut Self): Frag fails RegexError {
+    // Consume '\'.
+    self.pos += 1;
+    if (self.at_end()) {
+        return err(RegexError.invalid_escape);
+    }
+    let b = self.peek_byte();
+    if (b >= 0x80) {
+        return err(RegexError.invalid_escape);
+    }
+    self.pos += 1;
+    if (b == b'b') {
+        return self.emit_single_inst(
+            Inst {
+                kind: .assert_word,
+                out1: UNPATCHED,
+                out2: UNPATCHED,
+                cp: 0,
+                aux: 0,
+                neg: false
+            }
+        );
+    }
+    if (b == b'B') {
+        return self.emit_single_inst(
+            Inst {
+                kind: .assert_word,
+                out1: UNPATCHED,
+                out2: UNPATCHED,
+                cp: 0,
+                aux: 1,
+                neg: false
+            }
+        );
+    }
+    if (b == b'd' || b == b'D' || b == b'w' || b == b'W' || b == b's' || b == b'S') {
+        var local = ArrayList<CharRange>.new();
+        var neg = false;
+        if (b == b'd') {
+            push_shorthand_ranges(&mut local, .shorthand_d);
+        } else if (b == b'D') {
+            push_shorthand_ranges(&mut local, .shorthand_d);
+            neg = true;
+        } else if (b == b'w') {
+            push_shorthand_ranges(&mut local, .shorthand_w);
+        } else if (b == b'W') {
+            push_shorthand_ranges(&mut local, .shorthand_w);
+            neg = true;
+        } else if (b == b's') {
+            push_shorthand_ranges(&mut local, .shorthand_s);
+        } else {
+            push_shorthand_ranges(&mut local, .shorthand_s);
+            neg = true;
+        }
+        return self.emit_class(&mut local, neg);
+    }
+    var cp: u32 = 0;
+    if (b == b'n') {
+        cp = 10;
+    } else if (b == b'r') {
+        cp = 13;
+    } else if (b == b't') {
+        cp = 9;
+    } else if (b == b'f') {
+        cp = 12;
+    } else if (b == b'v') {
+        cp = 11;
+    } else if (b == b'0') {
+        cp = 0;
+    } else if (b == b'x') {
+        cp = try self.parse_hex_escape();
+    } else if (b == b'u') {
+        cp = try self.parse_unicode_escape();
+    } else if (is_escapable_punct(b)) {
+        cp = b as u32;
+    } else {
+        return err(RegexError.invalid_escape);
+    }
+    let ci_aux: usize = if (self.flags.i) { 1 } else { 0 };
+    return self.emit_single_inst(
+        Inst {
+            kind: .literal,
+            out1: UNPATCHED,
+            out2: UNPATCHED,
+            cp: cp,
+            aux: ci_aux,
+            neg: false
+        }
+    );
+}
+
+fn Compiler.parse_group(self: &mut Self): (bool, Frag) fails RegexError {
+    if (self.depth >= MAX_NEST_DEPTH) {
+        return err(RegexError.pattern_too_large);
+    }
+    self.depth += 1;
+    // Consume '('.
+    self.pos += 1;
+    let saved_flags = self.flags;
+    if (self.at_end()) {
+        self.depth -= 1;
+        return err(RegexError.unclosed_group);
+    }
+    if (self.peek_byte() == b'?') {
+        self.pos += 1;
+        if (self.at_end()) {
+            self.depth -= 1;
+            return err(RegexError.unclosed_group);
+        }
+        if (self.peek_byte() == b':') {
+            self.pos += 1;
+            let inner = try self.parse_alt();
+            if (self.at_end() || self.peek_byte() != b')') {
+                self.flags = saved_flags;
+                self.depth -= 1;
+                return err(RegexError.unclosed_group);
+            }
+            self.pos += 1;
+            self.flags = saved_flags;
+            self.depth -= 1;
+            return ok((true, move inner));
+        }
+        // Inline flags: (?ims-ims) or (?ims-ims:...)
+        var new_flags = self.flags;
+        var setting = true;
+        var saw_minus = false;
+        var saw_flag = false;
+        while (!self.at_end()) {
+            let fb = self.peek_byte();
+            if (fb == b'-') {
+                if (saw_minus) {
+                    self.depth -= 1;
+                    return err(RegexError.syntax);
+                }
+                saw_minus = true;
+                setting = false;
+                self.pos += 1;
+            } else if (fb == b'i') {
+                new_flags.i = setting;
+                saw_flag = true;
+                self.pos += 1;
+            } else if (fb == b'm') {
+                new_flags.m = setting;
+                saw_flag = true;
+                self.pos += 1;
+            } else if (fb == b's') {
+                new_flags.s = setting;
+                saw_flag = true;
+                self.pos += 1;
+            } else if (fb == b')') {
+                if (!saw_flag) {
+                    self.depth -= 1;
+                    return err(RegexError.syntax);
+                }
+                self.pos += 1;
+                self.flags = new_flags;
+                self.depth -= 1;
+                return ok((false, empty_frag()));
+            } else if (fb == b':') {
+                if (!saw_flag) {
+                    self.depth -= 1;
+                    return err(RegexError.syntax);
+                }
+                self.pos += 1;
+                self.flags = new_flags;
+                let inner = try self.parse_alt();
+                if (self.at_end() || self.peek_byte() != b')') {
+                    self.flags = saved_flags;
+                    self.depth -= 1;
+                    return err(RegexError.unclosed_group);
+                }
+                self.pos += 1;
+                self.flags = saved_flags;
+                self.depth -= 1;
+                return ok((true, move inner));
+            } else {
+                self.depth -= 1;
+                return err(RegexError.syntax);
+            }
+        }
+        self.depth -= 1;
+        return err(RegexError.unclosed_group);
+    }
+
+    // Capturing group (...)
+    if (self.num_groups >= MAX_CAPTURES) {
+        self.depth -= 1;
+        return err(RegexError.pattern_too_large);
+    }
+    let gid = self.num_groups;
+    self.num_groups += 1;
+    let open_save = try self.emit(
+        Inst {
+            kind: .save,
+            out1: UNPATCHED,
+            out2: UNPATCHED,
+            cp: 0,
+            aux: gid * 2,
+            neg: false
+        }
+    );
+    let inner = try self.parse_alt();
+    if (self.at_end() || self.peek_byte() != b')') {
+        self.flags = saved_flags;
+        self.depth -= 1;
+        return err(RegexError.unclosed_group);
+    }
+    self.pos += 1;
+    let close_save = try self.emit(
+        Inst {
+            kind: .save,
+            out1: UNPATCHED,
+            out2: UNPATCHED,
+            cp: 0,
+            aux: gid * 2 + 1,
+            neg: false,
+        }
+    );
+    if (inner.start == UNPATCHED) {
+        self.insts[open_save].out1 = close_save;
+    } else {
+        self.insts[open_save].out1 = inner.start;
+        self.patch_all(&inner.exits, close_save);
+    }
+    self.flags = saved_flags;
+    self.depth -= 1;
+    var exits = ArrayList<PatchSlot>.new();
+    exits.push(PatchSlot { inst: close_save, is_out2: false });
+    return ok((true, Frag { start: open_save, exits: move exits }));
+}
+
+fn Compiler.parse_brace_num(self: &mut Self): (usize, bool) fails RegexError {
+    var val: usize = 0;
+    var digits: usize = 0;
+    var too_large = false;
+    while (!self.at_end()) {
+        let b = self.peek_byte();
+        if (b >= b'0' && b <= b'9') {
+            digits += 1;
+            if (!too_large) {
+                let d = (b - b'0') as usize;
+                if (val > (MAX_REPEAT_EXPAND - d) / 10) {
+                    too_large = true;
+                } else {
+                    val = val * 10 + d;
+                }
+            }
+            self.pos += 1;
+        } else {
+            break;
+        }
+    }
+    if (digits == 0) {
+        return err(RegexError.invalid_quantifier);
+    }
+    return ok((val, too_large));
+}
+
+fn Compiler.parse_quantifier(self: &mut Self): Quant fails RegexError {
+    let b = self.peek_byte();
+    var min: usize = 0;
+    var max: usize = 0;
+    var unbounded = false;
+    if (b == b'*') {
+        self.pos += 1;
+        unbounded = true;
+    } else if (b == b'+') {
+        self.pos += 1;
+        min = 1;
+        unbounded = true;
+    } else if (b == b'?') {
+        self.pos += 1;
+        min = 0;
+        max = 1;
+    } else {
+        // '{'
+        self.pos += 1;
+        let (n, n_big) = try self.parse_brace_num();
+        if (self.at_end()) {
+            return err(RegexError.invalid_quantifier);
+        }
+        let sep = self.peek_byte();
+        if (sep == b'}') {
+            self.pos += 1;
+            if (n_big) {
+                return err(RegexError.pattern_too_large);
+            }
+            min = n;
+            max = n;
+        } else if (sep == b',') {
+            self.pos += 1;
+            if (self.at_end()) {
+                return err(RegexError.invalid_quantifier);
+            }
+            if (self.peek_byte() == b'}') {
+                self.pos += 1;
+                if (n_big) {
+                    return err(RegexError.pattern_too_large);
+                }
+                min = n;
+                unbounded = true;
+            } else {
+                let (m, m_big) = try self.parse_brace_num();
+                if (self.at_end() || self.peek_byte() != b'}') {
+                    return err(RegexError.invalid_quantifier);
+                }
+                self.pos += 1;
+                if (n_big || m_big) {
+                    return err(RegexError.pattern_too_large);
+                }
+                if (n > m) {
+                    return err(RegexError.invalid_range);
+                }
+                min = n;
+                max = m;
+            }
+        } else {
+            return err(RegexError.invalid_quantifier);
+        }
+    }
+    var greedy = true;
+    if (!self.at_end() && self.peek_byte() == b'?') {
+        greedy = false;
+        self.pos += 1;
+    }
+    if (!self.at_end() && is_quant_start(self.peek_byte())) {
+        return err(RegexError.invalid_quantifier);
+    }
+    return ok(Quant { min: min, max: max, unbounded: unbounded, greedy: greedy });
+}
+
+fn Compiler.wrap_star(self: &mut Self, frag: Frag, greedy: bool): Frag fails RegexError {
+    if (frag.start == UNPATCHED) {
+        return ok(empty_frag());
+    }
+    let sp = if (greedy) {
+        try self.emit(
+            Inst {
+                kind: .split,
+                out1: frag.start,
+                out2: UNPATCHED,
+                cp: 0,
+                aux: 0,
+                neg: false
+            }
+        )
+    } else {
+        try self.emit(
+            Inst {
+                kind: .split,
+                out1: UNPATCHED,
+                out2: frag.start,
+                cp: 0,
+                aux: 0,
+                neg: false
+            }
+        )
+    };
+    self.patch_all(&frag.exits, sp);
+    var exits = ArrayList<PatchSlot>.new();
+    exits.push(PatchSlot { inst: sp, is_out2: greedy });
+    return ok(Frag { start: sp, exits: move exits });
+}
+
+fn Compiler.wrap_plus(self: &mut Self, frag: Frag, greedy: bool): Frag fails RegexError {
+    if (frag.start == UNPATCHED) {
+        return ok(empty_frag());
+    }
+    let sp = if (greedy) {
+        try self.emit(
+            Inst {
+                kind: .split,
+                out1: frag.start,
+                out2: UNPATCHED,
+                cp: 0,
+                aux: 0,
+                neg: false
+            }
+        )
+    } else {
+        try self.emit(
+            Inst {
+                kind: .split,
+                out1: UNPATCHED,
+                out2: frag.start,
+                cp: 0,
+                aux: 0,
+                neg: false
+            }
+        )
+    };
+    self.patch_all(&frag.exits, sp);
+    var exits = ArrayList<PatchSlot>.new();
+    exits.push(PatchSlot { inst: sp, is_out2: greedy });
+    return ok(Frag { start: frag.start, exits: move exits });
+}
+
+fn Compiler.wrap_opt(self: &mut Self, frag: Frag, greedy: bool): Frag fails RegexError {
+    if (frag.start == UNPATCHED) {
+        return ok(empty_frag());
+    }
+    let sp = if (greedy) {
+        try self.emit(
+            Inst {
+                kind: .split,
+                out1: frag.start,
+                out2: UNPATCHED,
+                cp: 0,
+                aux: 0,
+                neg: false
+            }
+        )
+    } else {
+        try self.emit(
+            Inst {
+                kind: .split,
+                out1: UNPATCHED,
+                out2: frag.start,
+                cp: 0,
+                aux: 0,
+                neg: false
+            }
+        )
+    };
+    var exits = move frag.exits;
+    exits.push(PatchSlot { inst: sp, is_out2: greedy });
+    return ok(Frag { start: sp, exits: move exits });
+}
+
+fn Compiler.apply_quantifier(
+    self: &mut Self,
+    base: usize,
+    end: usize,
+    frag: Frag,
+    q: Quant
+): Frag fails RegexError {
+    if (frag.start == UNPATCHED) {
+        return ok(empty_frag());
+    }
+    if (q.unbounded) {
+        if (q.min == 0) {
+            return self.wrap_star(move frag, q.greedy);
+        }
+        if (q.min == 1) {
+            return self.wrap_plus(move frag, q.greedy);
+        }
+        // min >= 2: (min - 1) required copies + 1 plus-looped copy.
+        var cur_base = base;
+        var cur_end = end;
+        var cur = move frag;
+        var acc_start = cur.start;
+        var i: usize = 1;
+        while (i < q.min) {
+            let (nb, ne, nxt) = try self.clone_frag(cur_base, cur_end, &cur);
+            self.patch_all(&cur.exits, nxt.start);
+            cur_base = nb;
+            cur_end = ne;
+            cur = move nxt;
+            i += 1;
+        }
+        let tail = try self.wrap_plus(move cur, q.greedy);
+        return ok(Frag { start: acc_start, exits: move tail.exits });
+    }
+    // Bounded {min, max}
+    if (q.max == 0) {
+        self.insts.truncate(base);
+        return ok(empty_frag());
+    }
+    if (q.min == 1 && q.max == 1) {
+        return ok(move frag);
+    }
+    if (q.min == 0 && q.max == 1) {
+        return self.wrap_opt(move frag, q.greedy);
+    }
+    var cur_base = base;
+    var cur_end = end;
+    var cur = move frag;
+    var have_acc = false;
+    var acc = empty_frag();
+    var idx: usize = 0;
+    while (idx < q.max) {
+        var step_frag = empty_frag();
+        if (idx + 1 < q.max) {
+            let (nb, ne, nxt) = try self.clone_frag(cur_base, cur_end, &cur);
+            if (idx < q.min) {
+                step_frag = move cur;
+            } else {
+                step_frag = try self.wrap_opt(move cur, q.greedy);
+            }
+            cur_base = nb;
+            cur_end = ne;
+            cur = move nxt;
+        } else {
+            if (idx < q.min) {
+                step_frag = move cur;
+            } else {
+                step_frag = try self.wrap_opt(move cur, q.greedy);
+            }
+            cur = empty_frag();
+        }
+        if (!have_acc) {
+            acc = move step_frag;
+            have_acc = true;
+        } else {
+            let combined = self.concat_frags(move acc, move step_frag);
+            acc = move combined;
+        }
+        idx += 1;
+    }
+    return ok(move acc);
+}
+
+fn Compiler.parse_piece(self: &mut Self): Frag fails RegexError {
+    let base = self.insts.len();
+    var quantifiable = true;
+    var frag = empty_frag();
+    let b = self.peek_byte();
+    if (is_quant_start(b)) {
+        return err(RegexError.invalid_quantifier);
+    }
+    if (b == b'(') {
+        let (q_ok, f) = try self.parse_group();
+        quantifiable = q_ok;
+        frag = move f;
+    } else if (b == b'[') {
+        frag = try self.parse_char_class();
+    } else if (b == b'\\') {
+        frag = try self.parse_outside_escape();
+    } else if (b == b'.') {
+        self.pos += 1;
+        let dot_aux: usize = if (self.flags.s) { 1 } else { 0 };
+        frag = try self.emit_single_inst(
+            Inst {
+                kind: .any_char,
+                out1: UNPATCHED,
+                out2: UNPATCHED,
+                cp: 0,
+                aux: dot_aux,
+                neg: false
+            }
+        );
+    } else if (b == b'^') {
+        self.pos += 1;
+        let m_aux: usize = if (self.flags.m) { 1 } else { 0 };
+        frag = try self.emit_single_inst(
+            Inst {
+                kind: .assert_start,
+                out1: UNPATCHED,
+                out2: UNPATCHED,
+                cp: 0,
+                aux: m_aux,
+                neg: false
+            }
+        );
+    } else if (b == b'$') {
+        self.pos += 1;
+        let m_aux: usize = if (self.flags.m) { 1 } else { 0 };
+        frag = try self.emit_single_inst(
+            Inst {
+                kind: .assert_end,
+                out1: UNPATCHED,
+                out2: UNPATCHED,
+                cp: 0,
+                aux: m_aux,
+                neg: false
+            }
+        );
+    } else if (b == b']' || b == b'}') {
+        // Literal ']' or '}' outside class/quantifier.
+        self.pos += 1;
+        let ci_aux: usize = if (self.flags.i) { 1 } else { 0 };
+        frag = try self.emit_single_inst(
+            Inst {
+                kind: .literal,
+                out1: UNPATCHED,
+                out2: UNPATCHED,
+                cp: b as u32,
+                aux: ci_aux,
+                neg: false,
+            }
+        );
+    } else {
+        if let cp = self.next_scalar() {
+            let ci_aux: usize = if (self.flags.i) { 1 } else { 0 };
+            frag = try self.emit_single_inst(
+                Inst {
+                    kind: .literal,
+                    out1: UNPATCHED,
+                    out2: UNPATCHED,
+                    cp: cp,
+                    aux: ci_aux,
+                    neg: false
+                }
+            );
+        } else {
+            return err(RegexError.syntax);
+        }
+    }
+    let end = self.insts.len();
+    if (!self.at_end() && is_quant_start(self.peek_byte())) {
+        if (!quantifiable) {
+            return err(RegexError.invalid_quantifier);
+        }
+        let q = try self.parse_quantifier();
+        let quantified = try self.apply_quantifier(base, end, move frag, q);
+        frag = move quantified;
+    }
+    return ok(move frag);
+}
+
+fn Compiler.parse_concat(self: &mut Self): Frag fails RegexError {
+    var acc = empty_frag();
+    while (!self.at_end()) {
+        let b = self.peek_byte();
+        if (b == b'|' || b == b')') {
+            break;
+        }
+        let piece = try self.parse_piece();
+        let next_acc = self.concat_frags(move acc, move piece);
+        acc = move next_acc;
+    }
+    return ok(move acc);
+}
+
+fn Compiler.parse_alt(self: &mut Self): Frag fails RegexError {
+    var acc = try self.parse_concat();
+    while (!self.at_end() && self.peek_byte() == b'|') {
+        self.pos += 1;
+        let rhs = try self.parse_concat();
+        let next_acc = try self.alt_frags(move acc, move rhs);
+        acc = move next_acc;
+    }
+    return ok(move acc);
+}
+
+/// Compiles `pattern` into a linear-time `Regex` automaton.
+pub fn Regex.compile<ref T: Text>(pattern: T): Self fails RegexError {
+    return compile_view(pattern.view());
+}
+
+fn compile_view(pattern: StringView): Regex fails RegexError {
+    var comp = Compiler {
+        bytes: pattern.bytes(),
+        pos: 0,
+        insts: ArrayList<Inst>.new(),
+        ranges: ArrayList<CharRange>.new(),
+        num_groups: 1,
+        depth: 0,
+        flags: Flags { i: false, m: false, s: false },
+    };
+    let s0 = try comp.emit(
+        Inst { kind: .save, out1: UNPATCHED, out2: UNPATCHED, cp: 0, aux: 0, neg: false }
+    );
+    let body = try comp.parse_alt();
+    if (!comp.at_end()) {
+        // Stopped on an unmatched ')'.
+        return err(RegexError.syntax);
+    }
+    let s1 = try comp.emit(
+        Inst { kind: .save, out1: UNPATCHED, out2: UNPATCHED, cp: 0, aux: 1, neg: false }
+    );
+    let m = try comp.emit(
+        Inst {
+            kind: .match_end,
+            out1: UNPATCHED,
+            out2: UNPATCHED,
+            cp: 0,
+            aux: 0,
+            neg: false
+        }
+    );
+    if (body.start == UNPATCHED) {
+        comp.insts[s0].out1 = s1;
+    } else {
+        comp.insts[s0].out1 = body.start;
+        comp.patch_all(&body.exits, s1);
+    }
+    comp.insts[s1].out1 = m;
+    return ok(
+        Regex {
+            insts: move comp.insts,
+            ranges: move comp.ranges,
+            num_groups: comp.num_groups,
+        }
+    );
+}
+
+// ---- Linear-Time Execution Engine (Thompson NFA + PikeVM) ----
+
+fn is_word_byte(b: u8): bool {
+    return ascii::is_alphanumeric(b) || b == b'_';
+}
+
+fn check_word_boundary(bytes: Slice<u8>, pos: usize, negated: bool): bool {
+    let left = pos > 0 && is_word_byte(bytes[pos - 1]);
+    let right = pos < bytes.len() && is_word_byte(bytes[pos]);
+    let is_boundary = left != right;
+    if (negated) {
+        return !is_boundary;
+    }
+    return is_boundary;
+}
+
+fn class_matches(ranges: Slice<CharRange>, inst: Inst, ch: u32): bool {
+    let start = inst.aux;
+    let count = inst.cp as usize;
+    var hit = false;
+    if (count <= 8) {
+        var i: usize = 0;
+        while (i < count) {
+            let r = ranges[start + i];
+            if (ch < r.lo) {
+                break;
+            }
+            if (ch <= r.hi) {
+                hit = true;
+                break;
+            }
+            i += 1;
+        }
+    } else {
+        var lo: usize = 0;
+        var hi: usize = count;
+        while (lo < hi) {
+            let mid = lo + (hi - lo) / 2;
+            let r = ranges[start + mid];
+            if (ch < r.lo) {
+                hi = mid;
+            } else if (ch > r.hi) {
+                lo = mid + 1;
+            } else {
+                hit = true;
+                break;
+            }
+        }
+    }
+    if (inst.neg) {
+        return !hit;
+    }
+    return hit;
+}
+
+fn inst_matches_char(ranges: Slice<CharRange>, inst: Inst, ch: u32): bool {
+    return match inst.kind {
+        .any_char => inst.aux != 0 || ch != 10,
+        .literal => ch == inst.cp || (inst.aux != 0 && ascii_to_lower_cp(ch) == ascii_to_lower_cp(
+            inst.cp
+        )),
+        .char_class => class_matches(ranges, inst, ch),
+        _ => false,
+    };
+}
+
+fn decode_scalar_at(bytes: Slice<u8>, pos: usize): (u32, usize) {
+    let b = bytes[pos];
+    if (b < 0x80) {
+        return (b as u32, 1);
+    }
+    if let dec = utf8::decode_next(bytes, pos) {
+        return (dec.scalar as u32, dec.length);
+    }
+    return (0xFFFD, 1);
+}
+
+fn next_char_boundary(bytes: Slice<u8>, pos: usize): usize {
+    if (pos >= bytes.len()) {
+        return bytes.len();
+    }
+    let (_, step) = decode_scalar_at(bytes, pos);
+    return pos + step;
+}
+
+struct NfaThread {
+    pc: usize;
+    start: usize;
+}
+
+fn add_nfa_thread(
+    insts: Slice<Inst>,
+    list: &mut ArrayList<NfaThread>,
+    visited: SliceMut<usize>,
+    gen: usize,
+    work: &mut ArrayList<usize>,
+    start_pc: usize,
+    match_start: usize,
+    bytes: Slice<u8>,
+    at_pos: usize
+) {
+    work.clear();
+    work.push(start_pc);
+    while (work.len() > 0) {
+        if let pc = work.pop() {
+            if (visited[pc] == gen) {
+                continue;
+            }
+            visited[pc] = gen;
+            let inst = insts[pc];
+            match inst.kind {
+                .jmp => {
+                    work.push(inst.out1);
+                },
+                .save => {
+                    work.push(inst.out1);
+                },
+                .split => {
+                    // Push out2 first so out1 is popped first (leftmost-first priority).
+                    work.push(inst.out2);
+                    work.push(inst.out1);
+                },
+                .assert_start => {
+                    if (at_pos == 0 || (inst.aux != 0 && bytes[at_pos - 1] == b'\n')) {
+                        work.push(inst.out1);
+                    }
+                },
+                .assert_end => {
+                    if (at_pos == bytes.len() || (inst.aux != 0 && bytes[at_pos] == b'\n')) {
+                        work.push(inst.out1);
+                    }
+                },
+                .assert_word => {
+                    if (check_word_boundary(bytes, at_pos, inst.aux != 0)) {
+                        work.push(inst.out1);
+                    }
+                },
+                _ => {
+                    list.push(NfaThread { pc: pc, start: match_start });
+                },
+            }
+        }
+    }
+}
+
+fn Regex.find_nfa(self: &Self, text: StringView, start_at: usize, stop_on_first: bool): Match? {
+    if (!text.is_char_boundary(start_at)) {
+        return null;
+    }
+    let bytes = text.bytes();
+    let insts = self.insts.as_slice();
+    let ranges = self.ranges.as_slice();
+    var visited_buf = ArrayList<usize>.new();
+    visited_buf.resize_zeroed(insts.len());
+    let visited = visited_buf.as_mut_slice();
+    var curr = ArrayList<NfaThread>.new();
+    var next = ArrayList<NfaThread>.new();
+    var work = ArrayList<usize>.new();
+    var gen: usize = 1;
+    var pos = start_at;
+    var found = false;
+    var best_start: usize = 0;
+    var best_end: usize = 0;
+
+    while (true) {
+        if (!found) {
+            add_nfa_thread(insts, &mut curr, visited, gen, &mut work, 0, pos, bytes, pos);
+        }
+        if (curr.is_empty()) {
+            if (found || pos >= bytes.len()) {
+                break;
+            }
+            gen += 1;
+            pos = next_char_boundary(bytes, pos);
+            continue;
+        }
+        let has_char = pos < bytes.len();
+        var ch: u32 = 0;
+        var step: usize = 0;
+        if (has_char) {
+            let (c, s) = decode_scalar_at(bytes, pos);
+            ch = c;
+            step = s;
+        }
+        let next_pos = pos + step;
+        let next_gen = gen + 1;
+        var i: usize = 0;
+        while (i < curr.len()) {
+            let t = curr[i];
+            let inst = insts[t.pc];
+            match inst.kind {
+                .match_end => {
+                    best_start = t.start;
+                    best_end = pos;
+                    found = true;
+                    break;
+                },
+                _ => {
+                    if (has_char && inst_matches_char(ranges, inst, ch)) {
+                        add_nfa_thread(
+                            insts,
+                            &mut next,
+                            visited,
+                            next_gen,
+                            &mut work,
+                            inst.out1,
+                            t.start,
+                            bytes,
+                            next_pos
+                        );
+                    }
+                },
+            }
+            i += 1;
+        }
+        if (found && stop_on_first) {
+            return Match { start: best_start, end: best_end };
+        }
+        if (!has_char) {
+            break;
+        }
+        curr.clear();
+        memory::swap(&mut curr, &mut next);
+        gen = next_gen;
+        pos = next_pos;
+    }
+    if (found) {
+        return Match { start: best_start, end: best_end };
+    }
+    return null;
+}
+
+// ---- PikeVM Runner for Capture Groups ----
+
+struct PikeThread {
+    pc: usize;
+    save_idx: usize;
+}
+
+struct PikeWork {
+    pc: usize;
+    save_idx: usize;
+}
+
+fn alloc_save_copy(pool: &mut ArrayList<usize>, src_idx: usize, num_slots: usize): usize {
+    let dst = pool.len();
+    var k: usize = 0;
+    while (k < num_slots) {
+        pool.push(pool[src_idx + k]);
+        k += 1;
+    }
+    return dst;
+}
+
+fn alloc_fresh_saves(pool: &mut ArrayList<usize>, num_slots: usize): usize {
+    let dst = pool.len();
+    var k: usize = 0;
+    while (k < num_slots) {
+        pool.push(UNSET);
+        k += 1;
+    }
+    return dst;
+}
+
+fn add_pike_thread(
+    insts: Slice<Inst>,
+    list: &mut ArrayList<PikeThread>,
+    pool: &mut ArrayList<usize>,
+    visited: SliceMut<usize>,
+    gen: usize,
+    work: &mut ArrayList<PikeWork>,
+    start_pc: usize,
+    init_save_idx: usize,
+    num_slots: usize,
+    bytes: Slice<u8>,
+    at_pos: usize
+) {
+    work.clear();
+    work.push(PikeWork { pc: start_pc, save_idx: init_save_idx });
+    while (work.len() > 0) {
+        if let item = work.pop() {
+            let pc = item.pc;
+            if (visited[pc] == gen) {
+                continue;
+            }
+            visited[pc] = gen;
+            let inst = insts[pc];
+            match inst.kind {
+                .jmp => {
+                    work.push(PikeWork { pc: inst.out1, save_idx: item.save_idx });
+                },
+                .save => {
+                    pool[item.save_idx + inst.aux] = at_pos;
+                    work.push(PikeWork { pc: inst.out1, save_idx: item.save_idx });
+                },
+                .split => {
+                    let copy_idx = alloc_save_copy(pool, item.save_idx, num_slots);
+                    work.push(PikeWork { pc: inst.out2, save_idx: copy_idx });
+                    work.push(PikeWork { pc: inst.out1, save_idx: item.save_idx });
+                },
+                .assert_start => {
+                    if (at_pos == 0 || (inst.aux != 0 && bytes[at_pos - 1] == b'\n')) {
+                        work.push(PikeWork { pc: inst.out1, save_idx: item.save_idx });
+                    }
+                },
+                .assert_end => {
+                    if (at_pos == bytes.len() || (inst.aux != 0 && bytes[at_pos] == b'\n')) {
+                        work.push(PikeWork { pc: inst.out1, save_idx: item.save_idx });
+                    }
+                },
+                .assert_word => {
+                    if (check_word_boundary(bytes, at_pos, inst.aux != 0)) {
+                        work.push(PikeWork { pc: inst.out1, save_idx: item.save_idx });
+                    }
+                },
+                _ => {
+                    list.push(PikeThread { pc: pc, save_idx: item.save_idx });
+                },
+            }
+        }
+    }
+}
+
+fn Regex.captures_view(self: &Self, text: StringView): Captures? {
+    let bytes = text.bytes();
+    let insts = self.insts.as_slice();
+    let ranges = self.ranges.as_slice();
+    let num_slots = self.num_groups * 2;
+    var visited_buf = ArrayList<usize>.new();
+    visited_buf.resize_zeroed(insts.len());
+    let visited = visited_buf.as_mut_slice();
+
+    var curr = ArrayList<PikeThread>.new();
+    var next = ArrayList<PikeThread>.new();
+    var curr_pool = ArrayList<usize>.new();
+    var next_pool = ArrayList<usize>.new();
+    var work = ArrayList<PikeWork>.new();
+    var best = ArrayList<usize>.new();
+    best.resize(num_slots, UNSET);
+
+    var gen: usize = 1;
+    var pos: usize = 0;
+    var found = false;
+
+    while (true) {
+        if (!found) {
+            let fresh_idx = alloc_fresh_saves(&mut curr_pool, num_slots);
+            add_pike_thread(
+                insts,
+                &mut curr,
+                &mut curr_pool,
+                visited,
+                gen,
+                &mut work,
+                0,
+                fresh_idx,
+                num_slots,
+                bytes,
+                pos
+            );
+        }
+        if (curr.is_empty()) {
+            if (found || pos >= bytes.len()) {
+                break;
+            }
+            curr_pool.clear();
+            gen += 1;
+            pos = next_char_boundary(bytes, pos);
+            continue;
+        }
+        let has_char = pos < bytes.len();
+        var ch: u32 = 0;
+        var step: usize = 0;
+        if (has_char) {
+            let (c, s) = decode_scalar_at(bytes, pos);
+            ch = c;
+            step = s;
+        }
+        let next_pos = pos + step;
+        let next_gen = gen + 1;
+        var i: usize = 0;
+        while (i < curr.len()) {
+            let t = curr[i];
+            let inst = insts[t.pc];
+            match inst.kind {
+                .match_end => {
+                    var k: usize = 0;
+                    while (k < num_slots) {
+                        best[k] = curr_pool[t.save_idx + k];
+                        k += 1;
+                    }
+                    found = true;
+                    break;
+                },
+                _ => {
+                    if (has_char && inst_matches_char(ranges, inst, ch)) {
+                        let dst_idx = next_pool.len();
+                        var k: usize = 0;
+                        while (k < num_slots) {
+                            next_pool.push(curr_pool[t.save_idx + k]);
+                            k += 1;
+                        }
+                        add_pike_thread(
+                            insts,
+                            &mut next,
+                            &mut next_pool,
+                            visited,
+                            next_gen,
+                            &mut work,
+                            inst.out1,
+                            dst_idx,
+                            num_slots,
+                            bytes,
+                            next_pos
+                        );
+                    }
+                },
+            }
+            i += 1;
+        }
+        if (!has_char) {
+            break;
+        }
+        curr.clear();
+        curr_pool.clear();
+        memory::swap(&mut curr, &mut next);
+        memory::swap(&mut curr_pool, &mut next_pool);
+        gen = next_gen;
+        pos = next_pos;
+    }
+
+    if (found) {
+        return Captures { slots: move best, groups: self.num_groups };
+    }
+    return null;
+}
+
+// ---- Public Search & Replacement Methods ----
+
+/// Returns `true` if `text` contains any match for this regular expression.
+pub fn Regex.is_match<ref T: Text>(self: &Self, text: T): bool {
+    return self.find_nfa(text.view(), 0, true) != null;
+}
+
+/// Returns the leftmost-first match in `text`, or `null` if there is no match.
+pub fn Regex.find<ref T: Text>(self: &Self, text: T): Match? {
+    return self.find_nfa(text.view(), 0, false);
+}
+
+/// Returns the leftmost-first match in `text` starting at or after byte offset `start`,
+/// or `null` if no match exists or `start` is not a valid UTF-8 scalar boundary.
+pub fn Regex.find_at<ref T: Text>(self: &Self, text: T, start: usize): Match? {
+    return self.find_nfa(text.view(), start, false);
+}
+
+/// Returns all non-overlapping leftmost-first matches in `text`.
+pub fn Regex.find_all<ref T: Text>(self: &Self, text: T): ArrayList<Match> {
+    return self.find_all_view(text.view());
+}
+
+fn Regex.find_all_view(self: &Self, text: StringView): ArrayList<Match> {
+    var out = ArrayList<Match>.new();
+    let bytes = text.bytes();
+    var pos: usize = 0;
+    while (true) {
+        if let m = self.find_nfa(text, pos, false) {
+            let m_end = m.end;
+            let is_empty = m.start == m.end;
+            out.push(m);
+            if (is_empty) {
+                if (m_end >= bytes.len()) {
+                    break;
+                }
+                pos = next_char_boundary(bytes, m_end);
+            } else {
+                pos = m_end;
+            }
+        } else {
+            break;
+        }
+    }
+    return move out;
+}
+
+/// Returns the capture groups for the leftmost-first match in `text`, or `null`.
+pub fn Regex.captures<ref T: Text>(self: &Self, text: T): Captures? {
+    return self.captures_view(text.view());
+}
+
+/// Replaces the first match in `text` with literal `rep` (returning an owned copy of `text`
+/// when there is no match).
+pub fn Regex.replace<ref T: Text, ref R: Text>(self: &Self, text: T, rep: R): String {
+    return self.replace_view(text.view(), rep.view());
+}
+
+fn Regex.replace_view(self: &Self, text: StringView, rep: StringView): String {
+    if let m = self.find_nfa(text, 0, false) {
+        let len = text.byte_len();
+        var out = String.with_capacity(len + rep.byte_len());
+        out.push_str(text.slice(0, m.start));
+        out.push_str(rep);
+        out.push_str(text.slice(m.end, len));
+        return move out;
+    }
+    return String.from(text);
+}
+
+/// Replaces all non-overlapping matches in `text` with literal `rep`.
+pub fn Regex.replace_all<ref T: Text, ref R: Text>(self: &Self, text: T, rep: R): String {
+    return self.replace_all_view(text.view(), rep.view());
+}
+
+fn Regex.replace_all_view(self: &Self, text: StringView, rep: StringView): String {
+    let bytes = text.bytes();
+    let len = bytes.len();
+    var out = String.with_capacity(len);
+    var last: usize = 0;
+    var pos: usize = 0;
+    while (true) {
+        if let m = self.find_nfa(text, pos, false) {
+            if (m.start > last) {
+                out.push_str(text.slice(last, m.start));
+            }
+            out.push_str(rep);
+            last = m.end;
+            if (m.start == m.end) {
+                if (m.end >= len) {
+                    break;
+                }
+                pos = next_char_boundary(bytes, m.end);
+            } else {
+                pos = m.end;
+            }
+        } else {
+            break;
+        }
+    }
+    if (last < len) {
+        out.push_str(text.slice(last, len));
+    }
+    return move out;
+}
+
+/// Splits `text` at every non-overlapping match of this regular expression.
+pub fn Regex.split<ref T: Text>(self: &Self, text: T): ArrayList<String> {
+    return self.split_view(text.view());
+}
+
+fn Regex.split_view(self: &Self, text: StringView): ArrayList<String> {
+    let bytes = text.bytes();
+    let len = bytes.len();
+    var out = ArrayList<String>.new();
+    var last: usize = 0;
+    var pos: usize = 0;
+    while (true) {
+        if let m = self.find_nfa(text, pos, false) {
+            out.push(String.from(text.slice(last, m.start)));
+            last = m.end;
+            if (m.start == m.end) {
+                if (m.end >= len) {
+                    break;
+                }
+                pos = next_char_boundary(bytes, m.end);
+            } else {
+                pos = m.end;
+            }
+        } else {
+            break;
+        }
+    }
+    out.push(String.from(text.slice(last, len)));
+    return move out;
+}
