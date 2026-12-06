@@ -5,6 +5,7 @@ module std::sql::error;
 
 import std::fmt;
 import std::ops::Eq;
+import std::sql::dialect::Dialect;
 import std::string::String;
 import std::string::StringView;
 import std::string::view::Text;
@@ -47,6 +48,14 @@ pub enum SqlErrorKind: u8 {
     invalid_argument,
     /// Timed out waiting for an available connection from a `sql::Pool`.
     pool_timeout,
+    /// A native-driver server reported an error (`SqlError.sqlstate`, `code` = the server's
+    /// native error number where it has one, `detail` = its message).
+    server_error,
+    /// A native-driver server sent malformed, oversized or out-of-state data; the connection is
+    /// broken and must be dropped.
+    protocol_error,
+    /// Socket, TLS or name-resolution failure on a native-driver connection.
+    io_error,
 }
 
 /// Returns a stable human-readable summary for `kind`.
@@ -70,6 +79,9 @@ pub fn SqlErrorKind.summary(self: &Self): StringView {
         .transaction_closed => "transaction already committed or rolled back",
         .invalid_argument => "invalid SQL argument",
         .pool_timeout => "timed out waiting for a pooled database connection",
+        .server_error => "database server error",
+        .protocol_error => "malformed or unexpected data from the database server",
+        .io_error => "database connection I/O error",
     };
 }
 
@@ -108,6 +120,9 @@ pub enum SqlCause: u8 {
     /// Write attempted in a read-only transaction or database (SQLSTATE `25006`,
     /// `SQLITE_READONLY`).
     read_only,
+    /// Login rejected: bad user / password or authentication method (SQLSTATE `28000` /
+    /// `28P01`, MySQL 1045, SQL Server 18456).
+    auth_failed,
 }
 
 /// Rich SQL failure carrying portable `kind`, engine error `code`, and optional `detail`.
@@ -186,10 +201,11 @@ pub fn sqlite_cause(extended_code: i32): SqlCause {
     return .other;
 }
 
-/// Classifies an ODBC SQLSTATE plus driver native error number. Native numbers disambiguate the
-/// generic `23000` class used by SQL Server (2627/2601/515) and MySQL (1062/1451/1452/1048).
-/// SQL Server 547 covers both FOREIGN KEY and CHECK conflicts -> `constraint_violation`.
-pub fn odbc_cause(sqlstate: StringView, native: i32): SqlCause {
+/// Classifies a five-character SQLSTATE alone (PostgreSQL reports everything this way; ODBC and
+/// the MySQL / SQL Server wire drivers refine it with `native_cause`). Generic integrity states
+/// (class `23` without a finer code) give `constraint_violation`, `40001` gives
+/// `serialization_failure`; anything unknown gives `other`.
+pub fn sqlstate_cause(sqlstate: StringView): SqlCause {
     let s = sqlstate.bytes();
     if (s.len() != 5) {
         return .other;
@@ -210,10 +226,6 @@ pub fn odbc_cause(sqlstate: StringView, native: i32): SqlCause {
         return .deadlock;
     }
     if (sqlstate == "40001") {
-        // SQL Server and MySQL report deadlock victims as 40001.
-        if (native == 1205 || native == 1213) {
-            return .deadlock;
-        }
         return .serialization_failure;
     }
     if (sqlstate == "HYT00" || sqlstate == "HYT01") {
@@ -236,56 +248,122 @@ pub fn odbc_cause(sqlstate: StringView, native: i32): SqlCause {
     if (sqlstate == "57P01" || sqlstate == "57P02" || sqlstate == "57P03") {
         return .connection_lost;
     }
-    // MySQL client errors: server has gone away, lost connection during query.
-    if ((native == 2006 || native == 2013) && sqlstate == "HY000") {
-        return .connection_lost;
+    // invalid_authorization_specification (all), PostgreSQL invalid_password.
+    if (sqlstate == "28000" || sqlstate == "28P01") {
+        return .auth_failed;
     }
     if (s[0] == 0x32 && s[1] == 0x33) { // class 23: integrity constraint violation
-        if (native == 2627 || native == 2601 || native == 1062) {
-            return .unique_violation;
-        }
-        if (native == 1451 || native == 1452) {
-            return .foreign_key_violation;
-        }
-        if (native == 515 || native == 1048) {
-            return .not_null_violation;
-        }
         return .constraint_violation;
     }
-    // MySQL Connector/ODBC 9.x reports server errors as HY000; only the native number tells them
-    // apart: 1062 duplicate key, 1451 / 1452 foreign key, 1048 NULL into NOT NULL, 3819 CHECK,
-    // 1213 deadlock, 3024 / 1792 below.
-    if (sqlstate == "HY000") {
-        if (native == 1062) {
-            return .unique_violation;
-        }
-        if (native == 1451 || native == 1452) {
-            return .foreign_key_violation;
-        }
-        if (native == 1048) {
-            return .not_null_violation;
-        }
-        if (native == 3819) {
-            return .check_violation;
-        }
-        if (native == 1213) {
+    return .other;
+}
+
+/// Classifies a server's native error number for `dialect` (MySQL / SQL Server error numbers;
+/// PostgreSQL and SQLite have none here: `other`). SQL Server 547 covers both FOREIGN KEY and
+/// CHECK conflicts -> `constraint_violation`.
+pub fn native_cause(dialect: Dialect, code: i32): SqlCause {
+    match dialect {
+        .mssql => {
+            if (code == 2627 || code == 2601) {
+                return .unique_violation;
+            }
+            if (code == 547) {
+                return .constraint_violation;
+            }
+            if (code == 515) {
+                return .not_null_violation;
+            }
+            if (code == 1205) {
+                return .deadlock;
+            }
+            if (code == 1222) {
+                return .timeout;
+            }
+            if (code == 18456) {
+                return .auth_failed;
+            }
+        },
+        .mysql => {
+            if (code == 1062) {
+                return .unique_violation;
+            }
+            if (code == 1451 || code == 1452) {
+                return .foreign_key_violation;
+            }
+            if (code == 1048) {
+                return .not_null_violation;
+            }
+            if (code == 3819) {
+                return .check_violation;
+            }
+            if (code == 1213) {
+                return .deadlock;
+            }
+            // 1205 lock wait timeout; 3024 max_execution_time (statement timeout).
+            if (code == 1205 || code == 3024) {
+                return .timeout;
+            }
+            // 1792 ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION.
+            if (code == 1792) {
+                return .read_only;
+            }
+            // 1317 ER_QUERY_INTERRUPTED (KILL QUERY).
+            if (code == 1317) {
+                return .cancelled;
+            }
+            // Client errors: server has gone away, lost connection during query.
+            if (code == 2006 || code == 2013) {
+                return .connection_lost;
+            }
+            if (code == 1045) {
+                return .auth_failed;
+            }
+        },
+        .postgres => {},
+        .sqlite => {},
+    }
+    return .other;
+}
+
+/// Classifies an ODBC SQLSTATE plus driver native error number: `sqlstate_cause`, refined by
+/// `native_cause` where the SQLSTATE is generic. ODBC does not know the dialect while it
+/// connects, so the refinement is keyed by the SQLSTATE each driver uses: SQL Server and MySQL
+/// both report deadlock victims as `40001`; class `23` carries SQL Server (2627 / 2601 / 515) or
+/// MySQL (1062 / 1451 / 1452 / 1048) numbers; MySQL Connector/ODBC 9.x reports server errors as
+/// `HY000`, so there only the MySQL number tells them apart.
+pub fn odbc_cause(sqlstate: StringView, native: i32): SqlCause {
+    if (sqlstate.bytes().len() != 5) {
+        return .other;
+    }
+    let s = sqlstate_cause(sqlstate);
+    let mssql = native_cause(.mssql, native);
+    let mysql = native_cause(.mysql, native);
+    if (s == .serialization_failure) {
+        if (mssql == .deadlock || mysql == .deadlock) {
             return .deadlock;
         }
-        // max_execution_time (how the driver implements SQL_ATTR_QUERY_TIMEOUT for SELECT).
-        if (native == 3024) {
-            return .timeout;
-        }
-        // 1792 ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION.
-        if (native == 1792) {
-            return .read_only;
-        }
+        return s;
     }
-    // MySQL 1317 ER_QUERY_INTERRUPTED (SQLCancel -> KILL QUERY).
-    if (native == 1317 && (sqlstate == "70100" || sqlstate == "HY000")) {
+    if (s == .constraint_violation) {
+        if (mssql == .unique_violation || mssql == .not_null_violation) {
+            return mssql;
+        }
+        if (mysql == .unique_violation || mysql == .foreign_key_violation || mysql == .not_null_violation) {
+            return mysql;
+        }
+        return s;
+    }
+    if (s != .other) {
+        return s;
+    }
+    if (sqlstate == "HY000" && mysql != .other) {
+        return mysql;
+    }
+    if (sqlstate == "70100" && mysql == .cancelled) {
         return .cancelled;
     }
-    // Lock wait timeouts: SQL Server 1222 (HY000 / 42000-ish states), MySQL 1205 (HY000).
-    if (native == 1222 || (native == 1205 && sqlstate == "HY000")) {
+    // SQL Server lock request timeout, whatever SQLSTATE the driver pairs it with.
+    if (native == 1222) {
         return .timeout;
     }
     return .other;

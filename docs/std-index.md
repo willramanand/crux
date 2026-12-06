@@ -130,7 +130,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sql::conn` (96 items, `stdlib/std/sql/conn.cx`)
 - `std::sql::control` (3 items, `stdlib/std/sql/control.cx`)
 - `std::sql::dialect` (2 items, `stdlib/std/sql/dialect.cx`)
-- `std::sql::error` (16 items, `stdlib/std/sql/error.cx`)
+- `std::sql::error` (18 items, `stdlib/std/sql/error.cx`)
 - `std::sql::odbc` (28 items, `stdlib/std/sql/odbc.cx`)
 - `std::sql::pool` (19 items, `stdlib/std/sql/pool.cx`)
 - `std::sql::sqlite` (52 items, `stdlib/std/sql/sqlite.cx`)
@@ -4275,7 +4275,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SqlError.with_detail` | fn | `pub fn SqlError.with_detail<ref T: Text>(kind: SqlErrorKind, code: i32, detail: T): Self` | Constructs a `SqlError` with a native engine code and diagnostic detail. |
 | `SqlError.for_column` | fn | `pub fn SqlError.for_column<ref T: Text>(kind: SqlErrorKind, column: T): Self` | Constructs a column-scoped `SqlError` (`missing_column`, decode failures) naming `column`. |
 | `sqlite_cause` | fn | `pub fn sqlite_cause(extended_code: i32): SqlCause` | Classifies a SQLite extended result code (`sqlite3_extended_errcode`). |
-| `odbc_cause` | fn | `pub fn odbc_cause(sqlstate: StringView, native: i32): SqlCause` | Classifies an ODBC SQLSTATE plus driver native error number. |
+| `sqlstate_cause` | fn | `pub fn sqlstate_cause(sqlstate: StringView): SqlCause` | Classifies a five-character SQLSTATE alone (PostgreSQL reports everything this way; ODBC and the MySQL / SQL Server wire drivers refine it with `native_cause`). |
+| `native_cause` | fn | `pub fn native_cause(dialect: Dialect, code: i32): SqlCause` | Classifies a server's native error number for `dialect` (MySQL / SQL Server error numbers; PostgreSQL and SQLite have none here: `other`). |
+| `odbc_cause` | fn | `pub fn odbc_cause(sqlstate: StringView, native: i32): SqlCause` | Classifies an ODBC SQLSTATE plus driver native error number: `sqlstate_cause`, refined by `native_cause` where the SQLSTATE is generic. |
 | `SqlError.description` | fn | `pub fn SqlError.description(self: &Self): StringView` | Human-readable description for `$"{e}"` interpolation and `main fails SqlError`. |
 | `SqlError.sqlstate_is` | fn | `pub fn SqlError.sqlstate_is(self: &Self, state: StringView): bool` | True when the SQLSTATE equals `state` (always false when no SQLSTATE was reported). |
 | `SqlError.is_unique_violation` | fn | `pub fn SqlError.is_unique_violation(self: &Self): bool` | True for UNIQUE / PRIMARY KEY violations. |
