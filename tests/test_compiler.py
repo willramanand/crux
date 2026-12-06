@@ -26861,6 +26861,245 @@ pub const fn VertexLayout.of<T>(): VertexLayout {
         self.assertIn("P0009", run.stderr)
         self.assertIn("Counting: freed more blocks than are live", run.stderr)
 
+    def test_std_memory_cleansing_allocator(self):
+        # N0.3b: Cleansing<A> wipes every freed or relocated block with volatile zero stores +
+        # seq_cst compiler fence before releasing it to A, never delegates realloc directly to A,
+        # keeps blocks intact when realloc fails, and stays Layer: core (no AWS-LC dependency).
+        program = """module main;
+import std::atomic::Atomic;
+import std::crypto::saslprep;
+import std::memory;
+import std::memory::AllocError;
+import std::memory::Allocator;
+import std::memory::AllocRef;
+import std::memory::Cleansing;
+import std::memory::Heap;
+import std::memory::Layout;
+import std::memory::testing::Failing;
+import std::sync::AtomicShared;
+
+struct RecordingAlloc impl unsafe Allocator {
+    freed_blocks: Atomic<usize>;
+    freed_bytes: Atomic<usize>;
+    dirty_freed: Atomic<usize>;
+    realloc_calls: Atomic<usize>;
+}
+
+fn RecordingAlloc.new(): Self {
+    return RecordingAlloc {
+        freed_blocks: Atomic<usize>.new(0),
+        freed_bytes: Atomic<usize>.new(0),
+        dirty_freed: Atomic<usize>.new(0),
+        realloc_calls: Atomic<usize>.new(0),
+    };
+}
+
+fn RecordingAlloc.alloc(self: &Self, layout: Layout): u8* fails AllocError {
+    return Heap {}.alloc(layout);
+}
+
+unsafe fn RecordingAlloc.free(self: &Self, block: u8*, layout: Layout) {
+    unsafe {
+        var i: usize = 0;
+        while (i < layout.size()) {
+            if (block.add(i).read_volatile() != 0) {
+                discard self.dirty_freed.fetch_add_wrapping_explicit(1, .relaxed);
+            }
+            i += 1;
+        }
+        Heap {}.free(block, layout);
+    }
+    discard self.freed_blocks.fetch_add_wrapping_explicit(1, .relaxed);
+    discard self.freed_bytes.fetch_add_wrapping_explicit(layout.size(), .relaxed);
+}
+
+unsafe fn RecordingAlloc.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8* fails AllocError {
+    discard self.realloc_calls.fetch_add_wrapping_explicit(1, .relaxed);
+    unsafe {
+        return Heap {}.realloc(block, old, new_size);
+    }
+}
+
+fn fill_secret(p: u8*, len: usize, seed: u8) {
+    unsafe {
+        var i: usize = 0;
+        while (i < len) {
+            p.add(i).write((seed + ((i as u8) & 0x3F)) | 0x01);
+            i += 1;
+        }
+    }
+}
+
+fn check_prefix(p: u8*, len: usize, seed: u8): bool {
+    unsafe {
+        var i: usize = 0;
+        while (i < len) {
+            let want: u8 = (seed + ((i as u8) & 0x3F)) | 0x01;
+            if (p.add(i).read() != want) {
+                return false;
+            }
+            i += 1;
+        }
+    }
+    return true;
+}
+
+fn test_direct_and_realloc(): i32 fails AllocError {
+    let c = Cleansing<RecordingAlloc>.new(RecordingAlloc.new());
+
+    // (a) Direct alloc -> write secret -> free.
+    let l1 = try Layout.from_size_align(37, 8);
+    let p1 = try c.alloc(l1);
+    fill_secret(p1, 37, 0x41);
+    unsafe { c.free(p1, l1); }
+    if (c.inner().freed_blocks.load_explicit(.relaxed) != 1) { return ok(1); }
+    if (c.inner().freed_bytes.load_explicit(.relaxed) != 37) { return ok(2); }
+    if (c.inner().dirty_freed.load_explicit(.relaxed) != 0) { return ok(3); }
+
+    // (b) Realloc grow: old block wiped before free, prefix preserved.
+    let l2 = try Layout.from_size_align(16, 4);
+    let p2 = try c.alloc(l2);
+    fill_secret(p2, 16, 0x21);
+    unsafe {
+        let p2_big = try c.realloc(p2, l2, 96);
+        if (!check_prefix(p2_big, 16, 0x21)) { return ok(4); }
+        fill_secret(p2_big, 96, 0x51);
+
+        // (c) Realloc shrink: entire old 96-byte block (including 24..96 tail) wiped before free.
+        let l2_big = try Layout.from_size_align(96, 4);
+        let p2_small = try c.realloc(p2_big, l2_big, 24);
+        if (!check_prefix(p2_small, 24, 0x51)) { return ok(5); }
+
+        // Realloc to size 0: wipes old 24-byte block and returns a valid unique 0-size block.
+        let l2_small = try Layout.from_size_align(24, 4);
+        let p2_zero = try c.realloc(p2_small, l2_small, 0);
+        let l2_zero = try Layout.from_size_align(0, 4);
+        c.free(p2_zero, l2_zero);
+    }
+    if (c.inner().freed_blocks.load_explicit(.relaxed) != 5) { return ok(6); }
+    if (c.inner().dirty_freed.load_explicit(.relaxed) != 0) { return ok(7); }
+    if (c.inner().realloc_calls.load_explicit(.relaxed) != 0) { return ok(8); }
+
+    let inner = move c.into_inner();
+    if (inner.freed_blocks.load_explicit(.relaxed) != 5) { return ok(9); }
+
+    // (d) Realloc failure via Failing: request 0 succeeds (alloc), request 1 fails (realloc's alloc).
+    let cf = Cleansing<Failing<RecordingAlloc>>.new(Failing<RecordingAlloc>.new(RecordingAlloc.new(), 1));
+    let l3 = try Layout.from_size_align(32, 8);
+    let p3 = try cf.alloc(l3);
+    fill_secret(p3, 32, 0x33);
+    unsafe {
+        match cf.realloc(p3, l3, 128) {
+            ok(_) => { return ok(10); },
+            err(e) => {
+                match e {
+                    .out_of_memory => {},
+                    .invalid_layout => { return ok(11); },
+                }
+            },
+        }
+        // Original block must remain live and intact after failed realloc.
+        if (cf.inner().inner().freed_blocks.load_explicit(.relaxed) != 0) { return ok(12); }
+        if (!check_prefix(p3, 32, 0x33)) { return ok(13); }
+        cf.free(p3, l3);
+    }
+    if (cf.inner().inner().freed_blocks.load_explicit(.relaxed) != 1) { return ok(14); }
+    if (cf.inner().inner().dirty_freed.load_explicit(.relaxed) != 0) { return ok(15); }
+    return ok(0);
+}
+
+fn test_saslprep_cleansing(): i32 {
+    let shared = AtomicShared.new(Cleansing<RecordingAlloc>.new(RecordingAlloc.new()));
+    {
+        match saslprep::prepare_using("p\\u{00E9}ss\\u{AD}w\\u{2168}\\u{A0}rd", .postgres, AllocRef.shared(shared.clone())) {
+            ok(made) => {
+                if (made != "p\\u{00E9}sswIX rd") { return 20; }
+                // Temporary mapping + NFKC working buffers were already freed and wiped.
+                if (shared.get().inner().freed_blocks.load_explicit(.relaxed) == 0) { return 21; }
+                if (shared.get().inner().dirty_freed.load_explicit(.relaxed) != 0) { return 22; }
+            },
+            err(_e) => { return 23; },
+        }
+    }
+    // Dropping `made` also wipes the prepared password buffer.
+    if (shared.get().inner().dirty_freed.load_explicit(.relaxed) != 0) { return 24; }
+    if (shared.get().inner().realloc_calls.load_explicit(.relaxed) != 0) { return 25; }
+    if (shared.get().inner().freed_blocks.load_explicit(.relaxed) < 2) { return 26; }
+    return 0;
+}
+
+fn main(): i32 {
+    match test_direct_and_realloc() {
+        ok(rc) => { if (rc != 0) { return rc; } },
+        err(_) => { return 90; },
+    }
+    let rc2 = test_saslprep_cleansing();
+    if (rc2 != 0) { return rc2; }
+    return 42;
+}
+"""
+        EXE = ".exe" if os.name == "nt" else ""
+        source = self.fixture(program, name="cleansing_test.cx")
+        for fe in ("cxx", "clynx"):
+            for mode in ("debug", "release"):
+                with self.subTest(fe=fe, mode=mode):
+                    exe = source.parent / f"cleansing_{fe}_{mode}{EXE}"
+                    args = ["build", source, f"--frontend={fe}", "-o", exe, "--format", "json"]
+                    if mode == "release":
+                        args.append("--release")
+                    r = self.invoke(*args, timeout=60)
+                    self.assertEqual(r.returncode, 0, (fe, mode, self.envelope(r)))
+                    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10 * SCALE, check=False)
+                    self.assertEqual(run.returncode, 42, (fe, mode, run.returncode, run.stdout, run.stderr))
+
+        # Layer: core hygiene — minimal binary using std::memory::Cleansing must NOT link AWS-LC.
+        minimal = self.fixture(
+            "module cleansing_minimal;\n"
+            "import std::memory::AllocError;\n"
+            "import std::memory::Allocator;\n"
+            "import std::memory::Cleansing;\n"
+            "import std::memory::Heap;\n"
+            "import std::memory::Layout;\n"
+            "fn run(): i32 fails AllocError {\n"
+            "    let c = Cleansing.new(Heap {});\n"
+            "    let l = try Layout.from_size_align(16, 8);\n"
+            "    let p = try c.alloc(l);\n"
+            "    unsafe { p.write(99); c.free(p, l); }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    return match run() { ok(v) => v, err(_) => 1, };\n"
+            "}\n",
+            name="cleansing_minimal.cx",
+        )
+        min_cache = minimal.with_name("min_cache")
+        min_exe = minimal.with_name(f"cleansing_minimal{EXE}")
+        mr = self.invoke("build", minimal, "--opt-level=2", "--debug=full", "--emit-llvm",
+                         "--cache-root", min_cache, "-o", min_exe, "--format", "json", timeout=60)
+        self.assertEqual(mr.returncode, 0, self.envelope(mr))
+        mrun = subprocess.run([str(min_exe)], capture_output=True, text=True, timeout=10 * SCALE, check=False)
+        self.assertEqual(mrun.returncode, 0, mrun.stderr)
+        ir_text = "\n".join(p.read_text(encoding="utf-8") for p in min_cache.rglob("*.ll"))
+        self.assertNotIn("OPENSSL_cleanse", ir_text)
+        self.assertNotIn("aws_lc", ir_text)
+        self.assertIn("store volatile i8 0", ir_text)
+        notices = min_exe.parent / (min_exe.name + ".THIRD_PARTY_NOTICES.txt")
+        if notices.is_file():
+            self.assertNotIn("aws-lc", notices.read_text(encoding="utf-8").lower())
+        if os.name == "nt":
+            llvm_pdb = shutil.which("llvm-pdbutil") or r"C:\Program Files\LLVM\bin\llvm-pdbutil.exe"
+            min_pdb = min_exe.with_suffix(".pdb")
+            if Path(llvm_pdb).is_file() and min_pdb.is_file():
+                pubs = subprocess.check_output([llvm_pdb, "dump", "-publics", str(min_pdb)], text=True)
+                self.assertNotIn("OPENSSL_cleanse", pubs)
+                self.assertNotIn("aws_lc", pubs)
+        else:
+            llvm_nm = shutil.which("llvm-nm")
+            if llvm_nm:
+                syms = subprocess.run([llvm_nm, str(min_exe)], capture_output=True, text=True).stdout
+                self.assertNotIn("OPENSSL_cleanse", syms)
+                self.assertNotIn("aws_lc", syms)
+
     SHARED_PRELUDE = ('module main; import std::shared::Shared; import std::shared::Weak;'
                       ' import std::cell::Cell; ')
 

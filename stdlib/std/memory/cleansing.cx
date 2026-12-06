@@ -1,0 +1,100 @@
+/// Zeroing allocator wrapper (`Cleansing<A>`, N0.3b): wipes every freed or relocated block with
+/// volatile zero writes and a compiler fence before handing it back to `A`.
+///
+/// Use this to back `AllocRef` for secrets, password buffers, and stringprep / normalization
+/// working storage (for example `crypto::saslprep::prepare_using`) so intermediate copies and
+/// grown/shrunk buffers never linger in freed heap memory.
+///
+/// Layer: core (no `std::crypto` or AWS-LC dependency).
+module std::memory::cleansing;
+
+import std::atomic;
+import std::memory::core as memory;
+import std::memory::core::AllocError;
+import std::memory::core::Allocator;
+import std::memory::core::Layout;
+
+/// Allocator wrapper that zeroes every block before forwarding `free` or relocating in `realloc`.
+///
+/// `realloc` never delegates to `A.realloc`: if `A.realloc` relocated in place or moved the block
+/// itself, the old bytes would be released uncleansed. Instead `Cleansing.realloc` always
+/// allocates a fresh block from `A`, copies `min(old.size(), new_size)` bytes, wipes the old
+/// block, and frees it through `A.free`. On allocation or layout failure the old block stays live
+/// and untouched.
+///
+/// Unsafe impl: forwards allocation contracts to `A`, which must hold `Allocator` itself.
+/// `Share` + `Transfer` are inferred when `A` is `Share + Transfer` (no extra mutable state).
+pub struct Cleansing<A: Allocator> impl unsafe Allocator {
+    wrapped: A;
+}
+
+/// Wraps `inner` so every freed or relocated block is wiped before release.
+pub fn Cleansing.new(inner: A): Self {
+    return Cleansing<A> { wrapped: move inner };
+}
+
+/// The wrapped allocator.
+pub fn Cleansing.inner(self: &Self): &A from self {
+    return &self.wrapped;
+}
+
+/// Unwraps the inner allocator (the owner has it exclusively).
+pub fn Cleansing.into_inner(self: Self): A {
+    // Bitwise read + never-dropped Uninit husk, matching InteriorMut.into_inner (avoids E9000 on
+    // generic field move when `A` has a destructor, e.g. `Cleansing<AllocRef>`).
+    var spent = memory::Uninit<Cleansing<A>>.new();
+    unsafe {
+        let inner = (&raw self.wrapped).read();
+        spent.write(move self);
+        return move inner;
+    }
+}
+
+/// Scrubs `len` bytes at `block` with volatile byte stores and a `seq_cst` compiler fence so dead
+/// store elimination cannot remove the zeroing before `free`.
+unsafe fn cleanse_ptr(block: u8*, len: usize) {
+    unsafe {
+        var i: usize = 0;
+        while (i < len) {
+            block.add(i).write_volatile(0 as u8);
+            i += 1;
+        }
+    }
+    atomic::compiler_fence(.seq_cst);
+}
+
+/// Forwards `alloc` to the wrapped allocator.
+pub fn Cleansing.alloc(self: &Self, layout: Layout): u8* fails AllocError {
+    return self.wrapped.alloc(layout);
+}
+
+/// Wipes `layout.size()` bytes of `block` (when non-zero) and forwards `free` to `A`.
+pub unsafe fn Cleansing.free(self: &Self, block: u8*, layout: Layout) {
+    unsafe {
+        if (layout.size() > 0) {
+            cleanse_ptr(block, layout.size());
+        }
+        self.wrapped.free(block, layout);
+    }
+}
+
+/// Allocates a fresh block of `new_size` bytes from `A`, copies `min(old.size(), new_size)` bytes,
+/// wipes all `old.size()` bytes of `block`, and frees `block` through `A.free`.
+///
+/// On layout error or `A.alloc` failure, `block` remains live and untouched.
+pub unsafe fn Cleansing.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8* fails AllocError {
+    let resized = try Layout.from_size_align(new_size, old.align());
+    let fresh = try self.wrapped.alloc(resized);
+    let old_size = old.size();
+    let copy_len = if (old_size < new_size) { old_size } else { new_size };
+    unsafe {
+        if (copy_len > 0) {
+            memory::copy_nonoverlapping(block, fresh, copy_len);
+        }
+        if (old_size > 0) {
+            cleanse_ptr(block, old_size);
+        }
+        self.wrapped.free(block, old);
+    }
+    return ok(fresh);
+}
