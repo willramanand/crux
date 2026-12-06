@@ -31795,7 +31795,7 @@ fn gives(text: StringView, p: Profile, want: StringView): bool {
     };
 }
 
-// 0 prepared, 1 prohibited, 2 unassigned, 3 bidi, 4 out of memory.
+// 0 prepared, 1 prohibited, 2 unassigned, 3 bidi, 9 out of memory.
 fn kind(text: StringView, p: Profile): i32 {
     return match saslprep::prepare(text, p) {
         ok(_made) => 0,
@@ -31803,7 +31803,7 @@ fn kind(text: StringView, p: Profile): i32 {
             .prohibited => 1,
             .unassigned => 2,
             .bidi => 3,
-            .out_of_memory => 4,
+            .out_of_memory => 9,
         },
     };
 }
@@ -31819,7 +31819,8 @@ fn main(): i32 {
     if (kind("\u{627}1", .query) != 3) { return 7; }
     // Mapping: C.1.2 spaces to U+0020, B.1 to nothing, NFKC.
     if (!gives("a\u{A0}b\u{2003}c\u{3000}", .stored, "a b c ")) { return 10; }
-    if (!gives("\u{200B}\u{FEFF}\u{FE0F}", .stored, "")) { return 11; }
+    // U+200B is in C.1.2 and B.1: C.1.2 first, as PostgreSQL and libidn map it.
+    if (!gives("\u{AD}\u{FEFF}\u{FE0F}", .stored, "") || !gives("x\u{200B}y", .query, "x y")) { return 11; }
     if (!gives("\u{FB01}e\u{301}", .stored, "fi\u{E9}")) { return 12; }
     if (!gives("", .stored, "") || !gives("p@ss w0rd~", .stored, "p@ss w0rd~")) { return 13; }
     // Prohibited output: C.2.1 / C.2.2 controls, C.3 private use, C.4 non-character, C.5 surrogate code
@@ -31840,6 +31841,18 @@ fn main(): i32 {
     // Unassigned in Unicode 3.2: query passes them (normalized by today's NFKC), stored rejects them.
     if (!gives("\u{221}", .query, "\u{221}") || kind("\u{221}", .stored) != 2) { return 40; }
     if (!gives("x\u{1F600}", .query, "x\u{1F600}") || kind("x\u{1F600}", .stored) != 2) { return 41; }
+    // postgres (pg_saslprep): A.1 checked after NFKC, so U+2150 (Unicode 5.2) passes as "1/7" with U+2044
+    // while stored rejects it; empty after mapping is prohibited; every failure kind a driver falls back on.
+    if (!gives("\u{2150}", .postgres, "1\u{2044}7") || kind("\u{2150}", .stored) != 2) { return 48; }
+    if (!gives("\u{2150}", .query, "1\u{2044}7") || !gives("x\u{200B}y", .postgres, "x y")) { return 43; }
+    if (!gives("I\u{AD}X", .postgres, "IX") || !gives("pencil", .postgres, "pencil")) { return 44; }
+    if (kind("", .postgres) != 1 || kind("\u{AD}\u{FEFF}", .postgres) != 1 || !gives("\u{AD}", .stored, "")) {
+        return 45;
+    }
+    if (kind("\u{221}", .postgres) != 2 || kind("x\u{1F600}", .postgres) != 2) { return 46; }
+    if (kind("\u{7}", .postgres) != 1 || kind("\u{E000}", .postgres) != 1 || kind("\u{627}1", .postgres) != 3) {
+        return 47;
+    }
     // ASCII fast path: one allocation (the result), nothing live afterwards; the general path frees its
     // working buffers.
     let counter = AtomicShared.new(Counting<Heap>.new(Heap {}));

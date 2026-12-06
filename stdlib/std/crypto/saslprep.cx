@@ -1,12 +1,13 @@
 /// SASLprep (RFC 4013): the stringprep (RFC 3454) profile that prepares user names and passwords for SASL
 /// mechanisms such as SCRAM, so that equivalent spellings hash alike.
 ///
-/// `prepare` maps (B.1 characters such as SOFT HYPHEN removed, non-ASCII spaces to U+0020), normalizes to
-/// NFKC (`std::string::unicode`), then rejects prohibited output (tables C.1.2 - C.9: controls, private
-/// use, surrogates, non-characters, tagging and display-changing characters) and text that breaks the
+/// `prepare` maps (non-ASCII spaces, table C.1.2, to U+0020, then B.1 characters such as SOFT HYPHEN to
+/// nothing; U+200B, in both tables, becomes a space as in PostgreSQL and libidn), normalizes to NFKC
+/// (`std::string::unicode`), then rejects prohibited output (tables C.1.2 - C.9: controls, private use,
+/// surrogates, non-characters, tagging and display-changing characters) and text that breaks the
 /// bidirectional rule (RFC 3454 section 6). The `stored` profile also rejects code points unassigned in
-/// Unicode 3.2 (table A.1); `query` lets them through. Printable ASCII, the common case, skips all of it and
-/// is copied as is.
+/// Unicode 3.2 (table A.1); `query` lets them through; `postgres` reproduces PostgreSQL's `pg_saslprep`
+/// exactly (see `Profile.postgres`). Printable ASCII, the common case, skips all of it and is copied as is.
 ///
 /// Tables (`std::crypto::saslprep_tables`, about 5 KB) are generated from the RFC 3454 text by
 /// `scripts/gen_saslprep_tables.py`. Normalization uses Unicode 16.0 rather than stringprep's Unicode 3.2:
@@ -31,13 +32,36 @@ pub enum Profile {
     query,
     /// Strings kept for later (a password set on the server): unassigned code points are rejected.
     stored,
+    /// PostgreSQL SCRAM (`src/common/saslprep.c`, used by libpq and the server alike): unassigned code
+    /// points are rejected after NFKC, not before (a character assigned after Unicode 3.2 passes when its
+    /// NFKC form is assigned, as U+2150 becomes "1\u{2044}7"), and text that maps to nothing (an empty
+    /// password included) is `prohibited`. PostgreSQL does not treat any of these failures as an error:
+    /// on `prohibited`, `unassigned` or `bidi` (and on a password that is not UTF-8) the client hashes the
+    /// raw password bytes instead, and so must a driver. Only `out_of_memory` is a real error.
+    postgres,
+}
+
+// What each profile checks beyond the shared steps.
+struct Rules {
+    unassigned_input: bool;
+    unassigned_output: bool;
+    no_empty: bool;
+}
+
+fn rules(profile: Profile): Rules {
+    return match profile {
+        .query => Rules { unassigned_input: false, unassigned_output: false, no_empty: false },
+        .stored => Rules { unassigned_input: true, unassigned_output: true, no_empty: false },
+        .postgres => Rules { unassigned_input: false, unassigned_output: true, no_empty: true },
+    };
 }
 
 /// Why a string cannot be prepared. The offending code point is not reported: the text is often a secret.
 pub enum Error impl fmt::Describe {
     /// The prepared text holds a prohibited code point (RFC 4013 section 2.3).
     prohibited,
-    /// The text holds a code point unassigned in Unicode 3.2 (`stored` profile, RFC 3454 section 7).
+    /// The text holds a code point unassigned in Unicode 3.2 (`stored` and `postgres` profiles, RFC 3454
+    /// section 7).
     unassigned,
     /// The prepared text mixes left-to-right and right-to-left characters, or right-to-left text does not
     /// start and end with a right-to-left character (RFC 3454 section 6).
@@ -58,8 +82,8 @@ pub fn Error.description(self: &Self): StringView {
 
 /// `text` prepared by SASLprep under `profile`, as a new string on the global heap.
 ///
-/// @fails prohibited when the prepared text holds a prohibited code point.
-/// @fails unassigned when `profile` is `stored` and the text holds an unassigned code point.
+/// @fails prohibited when the prepared text holds a prohibited code point (`postgres`: or is empty).
+/// @fails unassigned when `profile` is `stored` or `postgres` and the text holds an unassigned code point.
 /// @fails bidi when the prepared text breaks the bidirectional rule.
 /// @fails out_of_memory when the allocator cannot hold the result or a working buffer.
 ///
@@ -87,8 +111,8 @@ pub fn prepare<ref T: Text>(text: T, profile: Profile): String fails Error {
 
 /// `prepare` with the result and the working buffers (freed before returning) from `allocator`.
 ///
-/// @fails prohibited when the prepared text holds a prohibited code point.
-/// @fails unassigned when `profile` is `stored` and the text holds an unassigned code point.
+/// @fails prohibited when the prepared text holds a prohibited code point (`postgres`: or is empty).
+/// @fails unassigned when `profile` is `stored` or `postgres` and the text holds an unassigned code point.
 /// @fails bidi when the prepared text breaks the bidirectional rule.
 /// @fails out_of_memory when `allocator` cannot hold the result or a working buffer.
 pub fn prepare_using<ref T: Text>(text: T, profile: Profile, allocator: AllocRef): String fails Error {
@@ -105,8 +129,12 @@ fn prepare_view(text: StringView, profile: Profile, allocator: AllocRef): String
         // ASCII controls are prohibited (table C.2.1) wherever they stand.
         return err(Error.prohibited);
     }
+    let r = rules(profile);
     if (i == b.len()) {
         // Printable ASCII: nothing maps, NFKC changes nothing, nothing is prohibited, no right-to-left.
+        if (b.len() == 0 && r.no_empty) {
+            return err(Error.prohibited);
+        }
         var copy = String.using(move allocator);
         match copy.try_push_str(text) {
             ok() => {},
@@ -116,11 +144,7 @@ fn prepare_view(text: StringView, profile: Profile, allocator: AllocRef): String
         }
         return ok(move copy);
     }
-    let stored = match profile {
-        .query => false,
-        .stored => true,
-    };
-    return match prepare_general(b, stored, move allocator) {
+    return match prepare_general(b, r, move allocator) {
         ok(made) => finish(move made),
         err(_e) => err(Error.out_of_memory), // fallback: error translated to domain error type
     };
@@ -139,9 +163,10 @@ fn finish(made: Prepared): String fails Error {
     return ok(move made.text);
 }
 
-fn prepare_general(b: Slice<u8>, stored: bool, allocator: AllocRef): Prepared fails AllocError {
-    // Step 1, mapping (RFC 4013 section 2.1, 2.2); A.1 is checked on the input so that code points
-    // assigned after Unicode 3.2 cannot slip through the newer NFKC.
+fn prepare_general(b: Slice<u8>, r: Rules, allocator: AllocRef): Prepared fails AllocError {
+    // Step 1, mapping (RFC 4013 section 2.1, 2.2): C.1.2 before B.1, as PostgreSQL and libidn order it.
+    // `stored` checks A.1 on the input so that code points assigned after Unicode 3.2 cannot slip through
+    // the newer NFKC; `postgres` checks only the output, as PostgreSQL does.
     var mapped = String.using(allocator.clone());
     try mapped.try_reserve(b.len());
     var at: usize = 0;
@@ -149,28 +174,30 @@ fn prepare_general(b: Slice<u8>, stored: bool, allocator: AllocRef): Prepared fa
         let s = next_scalar(b, at);
         at += s.length;
         let f = flags(s.value);
-        if (stored && (f & tbl::FLAG_UNASSIGNED) != 0) {
+        if (r.unassigned_input && (f & tbl::FLAG_UNASSIGNED) != 0) {
             return ok(Prepared { text: String.using(move allocator), problem: Error.unassigned });
-        }
-        if ((f & tbl::FLAG_MAP_NOTHING) != 0) {
-            continue;
         }
         if ((f & tbl::FLAG_SPACE) != 0) {
             try mapped.try_push(' ');
+        } else if ((f & tbl::FLAG_MAP_NOTHING) != 0) {
+            continue;
         } else if let c = char.from_u32(s.value) {
             try mapped.try_push(c);
         }
     }
+    if (r.no_empty && mapped.is_empty()) {
+        return ok(Prepared { text: String.using(move allocator), problem: Error.prohibited });
+    }
     // Step 2, normalization (RFC 4013 section 2.2): NFKC.
     let made = try unicode::try_normalize_using(mapped.view(), .nfkc, move allocator);
     // Steps 3 and 4: prohibited output, bidirectional rule.
-    let problem = check(made.view(), stored);
+    let problem = check(made.view(), r.unassigned_output);
     return ok(Prepared { text: move made, problem: problem });
 }
 
-// Prohibited output (C.1.2 - C.9), unassigned code points (stored) and the bidirectional rule (RFC 3454
-// section 6: no RandALCat with LCat; RandALCat text starts and ends with RandALCat).
-fn check(text: StringView, stored: bool): Error? {
+// Prohibited output (C.1.2 - C.9), unassigned code points (when `unassigned`) and the bidirectional rule
+// (RFC 3454 section 6: no RandALCat with LCat; RandALCat text starts and ends with RandALCat).
+fn check(text: StringView, unassigned: bool): Error? {
     let b = text.bytes();
     var randal = false;
     var lcat = false;
@@ -183,7 +210,7 @@ fn check(text: StringView, stored: bool): Error? {
         if ((f & tbl::FLAG_PROHIBITED) != 0) {
             return Error.prohibited;
         }
-        if (stored && (f & tbl::FLAG_UNASSIGNED) != 0) {
+        if (unassigned && (f & tbl::FLAG_UNASSIGNED) != 0) {
             return Error.unassigned;
         }
         let is_randal = (f & tbl::FLAG_RANDAL) != 0;
