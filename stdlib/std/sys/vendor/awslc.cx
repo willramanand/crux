@@ -362,6 +362,9 @@ pub type MD5_CTX = md5_state_st;
 /// Binding of the C type `stack_st_X509`.
 pub c opaque stack_st_X509;
 
+/// Binding of the C type `RSA`.
+pub c opaque RSA;
+
 /// Binding of the C type `SHA256_CTX`.
 pub type SHA256_CTX = sha256_state_st;
 
@@ -937,9 +940,39 @@ pub extern C fn EVP_PKEY_bits(pkey: (const EVP_PKEY*)?): c_int;
 @link::name("crux_aws_lc_5_12_EVP_PKEY_id")
 pub extern C fn EVP_PKEY_id(pkey: (const EVP_PKEY*)?): c_int;
 
+/// Binding of the C function `EVP_PKEY_assign_RSA`.
+@link::name("crux_aws_lc_5_12_EVP_PKEY_assign_RSA")
+pub extern C fn EVP_PKEY_assign_RSA(pkey: EVP_PKEY*?, key: RSA*?): c_int;
+
 /// Binding of the C function `EVP_PKEY_assign_EC_KEY`.
 @link::name("crux_aws_lc_5_12_EVP_PKEY_assign_EC_KEY")
 pub extern C fn EVP_PKEY_assign_EC_KEY(pkey: EVP_PKEY*?, key: EC_KEY*?): c_int;
+
+/// Binding of the C function `EVP_DigestVerifyInit`.
+@link::name("crux_aws_lc_5_12_EVP_DigestVerifyInit")
+pub extern C fn EVP_DigestVerifyInit(
+    ctx: EVP_MD_CTX*?,
+    pctx: EVP_PKEY_CTX**?,
+    type_: (const EVP_MD*)?,
+    e: ENGINE*?,
+    pkey: EVP_PKEY*?
+): c_int;
+
+/// Binding of the C function `EVP_DigestVerifyUpdate`.
+@link::name("crux_aws_lc_5_12_EVP_DigestVerifyUpdate")
+pub extern C fn EVP_DigestVerifyUpdate(
+    ctx: EVP_MD_CTX*?,
+    data: (const void*)?,
+    len: c_size
+): c_int;
+
+/// Binding of the C function `EVP_DigestVerifyFinal`.
+@link::name("crux_aws_lc_5_12_EVP_DigestVerifyFinal")
+pub extern C fn EVP_DigestVerifyFinal(
+    ctx: EVP_MD_CTX*?,
+    sig: (const u8*)?,
+    sig_len: c_size
+): c_int;
 
 /// Binding of the C function `PKCS5_PBKDF2_HMAC`.
 @link::name("crux_aws_lc_5_12_PKCS5_PBKDF2_HMAC")
@@ -1093,6 +1126,18 @@ pub extern C fn CRYPTO_BUFFER_data(buf: (const CRYPTO_BUFFER*)?): (const u8*)?;
 @link::name("crux_aws_lc_5_12_CRYPTO_BUFFER_len")
 pub extern C fn CRYPTO_BUFFER_len(buf: (const CRYPTO_BUFFER*)?): c_size;
 
+/// Binding of the C function `RSA_new`.
+@link::name("crux_aws_lc_5_12_RSA_new")
+pub extern C fn RSA_new(): RSA*?;
+
+/// Binding of the C function `RSA_free`.
+@link::name("crux_aws_lc_5_12_RSA_free")
+pub extern C fn RSA_free(rsa: RSA*?);
+
+/// Binding of the C function `RSA_set0_key`.
+@link::name("crux_aws_lc_5_12_RSA_set0_key")
+pub extern C fn RSA_set0_key(rsa: RSA*?, n: BIGNUM*?, e: BIGNUM*?, d: BIGNUM*?): c_int;
+
 /// Binding of the C function `X509_up_ref`.
 @link::name("crux_aws_lc_5_12_X509_up_ref")
 pub extern C fn X509_up_ref(x509: X509*?): c_int;
@@ -1116,6 +1161,10 @@ pub extern C fn X509_get_subject_name(x509: (const X509*)?): X509_NAME*?;
 /// Binding of the C function `X509_get0_pubkey`.
 @link::name("crux_aws_lc_5_12_X509_get0_pubkey")
 pub extern C fn X509_get0_pubkey(x509: (const X509*)?): EVP_PKEY*?;
+
+/// Binding of the C function `X509_get_pubkey`.
+@link::name("crux_aws_lc_5_12_X509_get_pubkey")
+pub extern C fn X509_get_pubkey(x509: (const X509*)?): EVP_PKEY*?;
 
 /// Binding of the C function `X509_check_private_key`.
 @link::name("crux_aws_lc_5_12_X509_check_private_key")

@@ -58567,6 +58567,445 @@ fn main(): i32 {
             self.assertTrue(e0205, (fe, data))
             self.assertIn("noncopyable field requires explicit", e0205[0]["message"], (fe, e0205))
 
+    def test_std_encoding_base64(self):
+        import base64
+
+        pkce_verifier = b"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        pkce_digest = hashlib.sha256(pkce_verifier).digest()
+        pkce_expected = base64.urlsafe_b64encode(pkce_digest).rstrip(b"=").decode("ascii")
+
+        code = f"""module test_std_encoding_base64;
+import std::collection::ArrayList;
+import std::crypto::sha2;
+import std::encoding;
+import std::encoding::base64;
+import std::string::String;
+import std::string::StringView;
+
+fn eq_bytes(a: Slice<u8>, b: Slice<u8>): bool {{
+    if (a.len() != b.len()) {{ return false; }}
+    var i: usize = 0;
+    while (i < a.len()) {{
+        if (a[i] != b[i]) {{ return false; }}
+        i += 1;
+    }}
+    return true;
+}}
+
+fn err_code(e: base64::Base64Error): i32 {{
+    return match e {{
+        .invalid_length => 1,
+        .invalid_byte => 2,
+        .invalid_padding => 3,
+        .non_canonical => 4,
+    }};
+}}
+
+fn check_std_vec(raw: StringView, want_pad: StringView, want_nopad: StringView, base: i32): i32 {{
+    let enc = base64::encode(raw.bytes());
+    if (enc != want_pad) {{ return base; }}
+    let enc_np = encoding::encode_nopad(raw.bytes());
+    if (enc_np != want_nopad) {{ return base + 1; }}
+    let dec = match base64::decode(want_pad) {{
+        ok(v) => move v,
+        err(_) => {{ return base + 2; }},
+    }};
+    if (!eq_bytes(dec.as_slice(), raw.bytes())) {{ return base + 3; }}
+    let dec_np = match base64::decode_nopad(want_nopad) {{
+        ok(v) => move v,
+        err(_) => {{ return base + 4; }},
+    }};
+    if (!eq_bytes(dec_np.as_slice(), raw.bytes())) {{ return base + 5; }}
+    return 0;
+}}
+
+fn main(): i32 {{
+    var r = check_std_vec("", "", "", 10);
+    if (r != 0) {{ return r; }}
+    r = check_std_vec("f", "Zg==", "Zg", 20);
+    if (r != 0) {{ return r; }}
+    r = check_std_vec("fo", "Zm8=", "Zm8", 30);
+    if (r != 0) {{ return r; }}
+    r = check_std_vec("foo", "Zm9v", "Zm9v", 40);
+    if (r != 0) {{ return r; }}
+    r = check_std_vec("foob", "Zm9vYg==", "Zm9vYg", 50);
+    if (r != 0) {{ return r; }}
+    r = check_std_vec("fooba", "Zm9vYmE=", "Zm9vYmE", 60);
+    if (r != 0) {{ return r; }}
+    r = check_std_vec("foobar", "Zm9vYmFy", "Zm9vYmFy", 70);
+    if (r != 0) {{ return r; }}
+
+    // Binary bytes distinguishing standard (+/) vs URL (-_) alphabets.
+    let bin1: u8[3] = [0xFB, 0xFF, 0xBF];
+    if (base64::encode(&bin1[..]) != "+/+/") {{ return 80; }}
+    if (base64::encode_url(&bin1[..]) != "-_-_") {{ return 81; }}
+    let d1 = match base64::decode_url("-_-_") {{ ok(v) => move v, err(_) => {{ return 82; }} }};
+    if (!eq_bytes(d1.as_slice(), &bin1[..])) {{ return 83; }}
+
+    let bin2: u8[2] = [0xFF, 0xEF];
+    if (base64::encode(&bin2[..]) != "/+8=") {{ return 84; }}
+    if (base64::encode_nopad(&bin2[..]) != "/+8") {{ return 85; }}
+    if (base64::encode_url(&bin2[..]) != "_-8=") {{ return 86; }}
+    if (base64::encode_url_nopad(&bin2[..]) != "_-8") {{ return 87; }}
+    let d2 = match base64::decode_url("_-8=") {{ ok(v) => move v, err(_) => {{ return 88; }} }};
+    if (!eq_bytes(d2.as_slice(), &bin2[..])) {{ return 89; }}
+    let d2np = match base64::decode_url_nopad("_-8") {{ ok(v) => move v, err(_) => {{ return 90; }} }};
+    if (!eq_bytes(d2np.as_slice(), &bin2[..])) {{ return 91; }}
+
+    // PKCE S256 vector (RFC 7636 Appendix B).
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    let digest = sha2::sha256(verifier.bytes());
+    let challenge = base64::encode_url_nopad(&digest[..]);
+    if (challenge != {json.dumps(pkce_expected)}) {{ return 95; }}
+
+    // Strict length validation.
+    if (match base64::decode("a") {{ ok(_) => 0, err(e) => err_code(e), }} != 1) {{ return 100; }}
+    if (match base64::decode("Zg") {{ ok(_) => 0, err(e) => err_code(e), }} != 1) {{ return 101; }}
+    if (match base64::decode("Zg==a") {{ ok(_) => 0, err(e) => err_code(e), }} != 1) {{ return 102; }}
+    if (match base64::decode_nopad("a") {{ ok(_) => 0, err(e) => err_code(e), }} != 1) {{ return 103; }}
+    if (match base64::decode_nopad("aaaaa") {{ ok(_) => 0, err(e) => err_code(e), }} != 1) {{ return 104; }}
+    if (match base64::decode_url("ab") {{ ok(_) => 0, err(e) => err_code(e), }} != 1) {{ return 105; }}
+    if (match base64::decode_url_nopad("a") {{ ok(_) => 0, err(e) => err_code(e), }} != 1) {{ return 106; }}
+
+    // Strict alphabet byte validation.
+    if (match base64::decode("Zm9!") {{ ok(_) => 0, err(e) => err_code(e), }} != 2) {{ return 110; }}
+    if (match base64::decode("Zm 9") {{ ok(_) => 0, err(e) => err_code(e), }} != 2) {{ return 111; }}
+    if (match base64::decode("-_-_") {{ ok(_) => 0, err(e) => err_code(e), }} != 2) {{ return 112; }}
+    if (match base64::decode_url("+/+/") {{ ok(_) => 0, err(e) => err_code(e), }} != 2) {{ return 113; }}
+
+    // Strict padding validation.
+    if (match base64::decode("====") {{ ok(_) => 0, err(e) => err_code(e), }} != 3) {{ return 120; }}
+    if (match base64::decode("a===") {{ ok(_) => 0, err(e) => err_code(e), }} != 3) {{ return 121; }}
+    if (match base64::decode("=aaa") {{ ok(_) => 0, err(e) => err_code(e), }} != 3) {{ return 122; }}
+    if (match base64::decode("aa=a") {{ ok(_) => 0, err(e) => err_code(e), }} != 3) {{ return 123; }}
+    if (match base64::decode("Zg==Zg==") {{ ok(_) => 0, err(e) => err_code(e), }} != 3) {{ return 124; }}
+    if (match base64::decode_nopad("Zg==") {{ ok(_) => 0, err(e) => err_code(e), }} != 3) {{ return 125; }}
+    if (match base64::decode_nopad("Zg=") {{ ok(_) => 0, err(e) => err_code(e), }} != 3) {{ return 126; }}
+    if (match base64::decode_url_nopad("_-8=") {{ ok(_) => 0, err(e) => err_code(e), }} != 3) {{ return 127; }}
+
+    // Strict canonical trailing bits validation (RFC 4648 section 3.5).
+    if (match base64::decode("Zh==") {{ ok(_) => 0, err(e) => err_code(e), }} != 4) {{ return 130; }}
+    if (match base64::decode("Zm9=") {{ ok(_) => 0, err(e) => err_code(e), }} != 4) {{ return 131; }}
+    if (match base64::decode_nopad("Zh") {{ ok(_) => 0, err(e) => err_code(e), }} != 4) {{ return 132; }}
+    if (match base64::decode_nopad("Zm9") {{ ok(_) => 0, err(e) => err_code(e), }} != 4) {{ return 133; }}
+    if (match base64::decode_url("Zh==") {{ ok(_) => 0, err(e) => err_code(e), }} != 4) {{ return 134; }}
+    if (match base64::decode_url_nopad("Zm9") {{ ok(_) => 0, err(e) => err_code(e), }} != 4) {{ return 135; }}
+
+    return 0;
+}}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
+    def test_std_http_percent_and_form_encode(self):
+        code = """module test_std_http_percent_and_form_encode;
+import std::collection::ArrayList;
+import std::http;
+import std::string::String;
+import std::string::StringView;
+
+fn main(): i32 {
+    let unreserved = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+    if (http::percent_encode(unreserved) != unreserved) { return 10; }
+    if (http::percent_encode("") != "") { return 11; }
+
+    let special = "a b+c/d?e=f&g%h#i:j@k!l$m'n(o)p*q,r;s[t]u";
+    let want_special = "a%20b%2Bc%2Fd%3Fe%3Df%26g%25h%23i%3Aj%40k%21l%24m%27n%28o%29p%2Aq%2Cr%3Bs%5Bt%5Du";
+    let enc_special = http::percent_encode(special);
+    if (enc_special != want_special) { return 12; }
+    let dec_special = match http::percent_decode(enc_special.view().bytes(), false) {
+        ok(s) => move s,
+        err(_) => { return 13; },
+    };
+    if (dec_special != special) { return 14; }
+
+    // UTF-8 multi-byte percent-encoding and round-trip.
+    let utf8 = "caf\\u{00E9} \\u{1F680}";
+    let enc_utf8 = http::percent_encode(utf8);
+    if (enc_utf8 != "caf%C3%A9%20%F0%9F%9A%80") { return 15; }
+    let dec_utf8 = match http::percent_decode(enc_utf8.view().bytes(), true) {
+        ok(s) => move s,
+        err(_) => { return 16; },
+    };
+    if (dec_utf8 != utf8) { return 17; }
+
+    // Empty form_urlencode.
+    var empty_pairs = ArrayList<http::QueryParam>.new();
+    if (http::form_urlencode(empty_pairs.as_slice()) != "") { return 20; }
+
+    // Form-urlencoded key=value pairs and round-trip via Uri.parse.
+    var pairs = ArrayList<http::QueryParam>.new();
+    pairs.push(http::QueryParam { key: String.from("grant_type"), value: String.from("authorization_code") });
+    pairs.push(http::QueryParam { key: String.from("client_id"), value: String.from("app 1") });
+    pairs.push(http::QueryParam { key: String.from("redirect_uri"), value: String.from("https://example.com/cb?a=1&b=2") });
+    pairs.push(http::QueryParam { key: String.from("empty"), value: String.from("") });
+    let encoded_form = http::form_urlencode(pairs.as_slice());
+    let want_form = "grant_type=authorization_code&client_id=app%201&redirect_uri=https%3A%2F%2Fexample.com%2Fcb%3Fa%3D1%26b%3D2&empty=";
+    if (encoded_form != want_form) { return 21; }
+
+    var uri_buf = String.from("/token?");
+    uri_buf.push_str(encoded_form.view());
+    let parsed = match http::Uri.parse(uri_buf.view()) {
+        ok(u) => move u,
+        err(_) => { return 22; },
+    };
+    if (parsed.query.len() != 4) { return 23; }
+    if let v0 = parsed.query_get("grant_type") {
+        if (v0 != "authorization_code") { return 24; }
+    } else { return 25; }
+    if let v1 = parsed.query_get("client_id") {
+        if (v1 != "app 1") { return 26; }
+    } else { return 27; }
+    if let v2 = parsed.query_get("redirect_uri") {
+        if (v2 != "https://example.com/cb?a=1&b=2") { return 28; }
+    } else { return 29; }
+    if let v3 = parsed.query_get("empty") {
+        if (v3 != "") { return 30; }
+    } else { return 31; }
+
+    return 0;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
+    def test_std_crypto_rsa_verify_jwk(self):
+        import base64
+
+        keys = json.loads((ROOT / "tests/vectors/rsa_oaep_keys.json").read_text(encoding="utf-8"))
+        certs = json.loads((ROOT / "tests/vectors/tls_server_end_point.json").read_text(encoding="utf-8"))
+        cert_cases = {c["name"]: c for c in certs["cases"]}
+
+        def pem_to_der(pem: str) -> bytes:
+            body = "".join(line for line in pem.splitlines() if line and not line.startswith("-----"))
+            return base64.b64decode(body)
+
+        def read_tlv(buf: bytes, pos: int) -> tuple[int, bytes, int]:
+            tag = buf[pos]
+            pos += 1
+            length = buf[pos]
+            pos += 1
+            if length & 0x80:
+                nbytes = length & 0x7F
+                length = int.from_bytes(buf[pos:pos + nbytes], "big")
+                pos += nbytes
+            return tag, buf[pos:pos + length], pos + length
+
+        def read_int(buf: bytes, pos: int) -> tuple[int, int]:
+            tag, body, end = read_tlv(buf, pos)
+            assert tag == 0x02
+            return int.from_bytes(body, "big"), end
+
+        def parse_pkcs8_rsa(pem: str) -> tuple[int, int, int]:
+            der = pem_to_der(pem)
+            tag, seq, _ = read_tlv(der, 0)
+            assert tag == 0x30
+            _, pos = read_int(seq, 0)
+            _, _, pos = read_tlv(seq, pos)  # algorithm identifier
+            tag, pk_octets, _ = read_tlv(seq, pos)
+            assert tag == 0x04
+            tag, rsa_seq, _ = read_tlv(pk_octets, 0)
+            assert tag == 0x30
+            _, p = read_int(rsa_seq, 0)
+            n_val, p = read_int(rsa_seq, p)
+            e_val, p = read_int(rsa_seq, p)
+            d_val, _ = read_int(rsa_seq, p)
+            return n_val, e_val, d_val
+
+        DIGEST_INFO = {
+            "sha256": (hashlib.sha256, bytes.fromhex("3031300d060960864801650304020105000420")),
+            "sha384": (hashlib.sha384, bytes.fromhex("3041300d060960864801650304020205000430")),
+            "sha512": (hashlib.sha512, bytes.fromhex("3051300d060960864801650304020305000440")),
+        }
+
+        def sign_pkcs1v15(n_val: int, d_val: int, alg: str, msg: bytes) -> bytes:
+            hasher, prefix = DIGEST_INFO[alg]
+            k = (n_val.bit_length() + 7) // 8
+            t = prefix + hasher(msg).digest()
+            ps = b"\xff" * (k - len(t) - 3)
+            em = b"\x00\x01" + ps + b"\x00" + t
+            return pow(int.from_bytes(em, "big"), d_val, n_val).to_bytes(k, "big")
+
+        def u8_arr(data: bytes) -> str:
+            return "[" + ", ".join(str(b) for b in data) + "]"
+
+        n1, e1, d1 = parse_pkcs8_rsa(keys["rsa2048_private_pkcs8"])
+        n1_be = n1.to_bytes((n1.bit_length() + 7) // 8, "big")
+        e1_be = e1.to_bytes((e1.bit_length() + 7) // 8, "big")
+
+        rsa_cert_case = cert_cases["rsa2048_sha384"]
+        n2, e2, d2 = parse_pkcs8_rsa(rsa_cert_case["key_pem"])
+        cert_der = pem_to_der(rsa_cert_case["cert_pem"])
+        ec_cert_der = pem_to_der(cert_cases["ecdsa_p256_sha256"]["cert_pem"])
+
+        msg = b"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0aG90aCJ9"
+        sig1_256 = sign_pkcs1v15(n1, d1, "sha256", msg)
+        sig1_384 = sign_pkcs1v15(n1, d1, "sha384", msg)
+        sig1_512 = sign_pkcs1v15(n1, d1, "sha512", msg)
+        sig1_empty = sign_pkcs1v15(n1, d1, "sha256", b"")
+
+        sig2_256 = sign_pkcs1v15(n2, d2, "sha256", msg)
+        sig2_384 = sign_pkcs1v15(n2, d2, "sha384", msg)
+        sig2_512 = sign_pkcs1v15(n2, d2, "sha512", msg)
+
+        code = f"""module test_std_crypto_rsa_verify_jwk;
+import std::collection::ArrayList;
+import std::crypto::error::Error;
+import std::crypto::rsa;
+
+fn err_id(e: Error): i32 {{
+    return match e {{
+        .invalid_length => 1,
+        .bad_signature => 2,
+        .authentication_failed => 3,
+        .params_out_of_range => 4,
+        .malformed => 5,
+        .unsupported => 6,
+        .entropy {{ error: _ }} => 7,
+    }};
+}}
+
+fn comp_err(n: Slice<u8>, e: Slice<u8>): i32 {{
+    return match rsa::RsaPublicKey.from_components(n, e) {{
+        ok(_) => 0,
+        err(er) => err_id(er),
+    }};
+}}
+
+fn der_err(der: Slice<u8>): i32 {{
+    return match rsa::RsaPublicKey.from_x509_der(der) {{
+        ok(_) => 0,
+        err(er) => err_id(er),
+    }};
+}}
+
+fn main(): i32 {{
+    let n1: u8[{len(n1_be)}] = {u8_arr(n1_be)};
+    let e1: u8[{len(e1_be)}] = {u8_arr(e1_be)};
+    let msg = {json.dumps(msg.decode("ascii"))}.bytes();
+    let bad_msg = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJldmlsIn0".bytes();
+
+    let s1_256: u8[{len(sig1_256)}] = {u8_arr(sig1_256)};
+    let s1_384: u8[{len(sig1_384)}] = {u8_arr(sig1_384)};
+    let s1_512: u8[{len(sig1_512)}] = {u8_arr(sig1_512)};
+    let s1_empty: u8[{len(sig1_empty)}] = {u8_arr(sig1_empty)};
+
+    // 1. JWK components import (including leading zero stripping).
+    let k1 = match rsa::RsaPublicKey.from_components(&n1[..], &e1[..]) {{
+        ok(k) => move k,
+        err(_) => {{ return 10; }},
+    }};
+    if (k1.bits() != 2048 || k1.modulus_len() != 256) {{ return 11; }}
+
+    var n1_padded = ArrayList<u8>.new();
+    n1_padded.push(0);
+    n1_padded.push(0);
+    n1_padded.extend_from_slice(&n1[..]);
+    var e1_padded = ArrayList<u8>.new();
+    e1_padded.push(0);
+    e1_padded.extend_from_slice(&e1[..]);
+    let k1_pad = match rsa::RsaPublicKey.from_components(n1_padded.as_slice(), e1_padded.as_slice()) {{
+        ok(k) => move k,
+        err(_) => {{ return 12; }},
+    }};
+    if (k1_pad.bits() != 2048) {{ return 13; }}
+
+    // Verify RS256 / RS384 / RS512 and empty message.
+    if (!match k1.verify_pkcs1v15(.sha256, msg, &s1_256[..]) {{ ok(b) => b, err(_) => false, }}) {{ return 20; }}
+    if (!match k1.verify_pkcs1v15(.sha384, msg, &s1_384[..]) {{ ok(b) => b, err(_) => false, }}) {{ return 21; }}
+    if (!match k1.verify_pkcs1v15(.sha512, msg, &s1_512[..]) {{ ok(b) => b, err(_) => false, }}) {{ return 22; }}
+    if (!match k1.verify_pkcs1v15(.sha256, "".bytes(), &s1_empty[..]) {{ ok(b) => b, err(_) => false, }}) {{ return 23; }}
+    if (!match k1_pad.verify_pkcs1v15(.sha256, msg, &s1_256[..]) {{ ok(b) => b, err(_) => false, }}) {{ return 24; }}
+
+    // Reject tampered message, tampered signature, wrong length, wrong hash.
+    if (match k1.verify_pkcs1v15(.sha256, bad_msg, &s1_256[..]) {{ ok(b) => b, err(_) => true, }}) {{ return 30; }}
+    var bad_sig: u8[{len(sig1_256)}] = s1_256;
+    bad_sig[10] = bad_sig[10] ^ 1;
+    if (match k1.verify_pkcs1v15(.sha256, msg, &bad_sig[..]) {{ ok(b) => b, err(_) => true, }}) {{ return 31; }}
+    if (match k1.verify_pkcs1v15(.sha256, msg, &s1_256[0..255]) {{ ok(b) => b, err(_) => true, }}) {{ return 32; }}
+    if (match k1.verify_pkcs1v15(.sha256, msg, "".bytes()) {{ ok(b) => b, err(_) => true, }}) {{ return 33; }}
+    if (match k1.verify_pkcs1v15(.sha384, msg, &s1_256[..]) {{ ok(b) => b, err(_) => true, }}) {{ return 34; }}
+    if (match k1.verify_pkcs1v15(.sha512, msg, &s1_256[..]) {{ ok(b) => b, err(_) => true, }}) {{ return 35; }}
+
+    // 2. X.509 DER import and verification.
+    let cert_der: u8[{len(cert_der)}] = {u8_arr(cert_der)};
+    let k2 = match rsa::RsaPublicKey.from_x509_der(&cert_der[..]) {{
+        ok(k) => move k,
+        err(_) => {{ return 40; }},
+    }};
+    if (k2.bits() != 2048) {{ return 41; }}
+    let s2_256: u8[{len(sig2_256)}] = {u8_arr(sig2_256)};
+    let s2_384: u8[{len(sig2_384)}] = {u8_arr(sig2_384)};
+    let s2_512: u8[{len(sig2_512)}] = {u8_arr(sig2_512)};
+    if (!match k2.verify_pkcs1v15(.sha256, msg, &s2_256[..]) {{ ok(b) => b, err(_) => false, }}) {{ return 42; }}
+    if (!match k2.verify_pkcs1v15(.sha384, msg, &s2_384[..]) {{ ok(b) => b, err(_) => false, }}) {{ return 43; }}
+    if (!match k2.verify_pkcs1v15(.sha512, msg, &s2_512[..]) {{ ok(b) => b, err(_) => false, }}) {{ return 44; }}
+    // Wrong key rejects k1's signature.
+    if (match k2.verify_pkcs1v15(.sha256, msg, &s1_256[..]) {{ ok(b) => b, err(_) => true, }}) {{ return 45; }}
+
+    // 3. Invalid components rejected.
+    let empty_b: u8[0] = [];
+    let zero_b: u8[4] = [0, 0, 0, 0];
+    if (comp_err(&empty_b[..], &e1[..]) != 4) {{ return 50; }}
+    if (comp_err(&zero_b[..], &e1[..]) != 4) {{ return 51; }}
+    if (comp_err(&n1[..], &empty_b[..]) != 4) {{ return 52; }}
+    if (comp_err(&n1[..], &zero_b[..]) != 4) {{ return 53; }}
+
+    // 1023-bit modulus rejected, 1024-bit odd modulus accepted, even modulus rejected.
+    var n1023: u8[128] = [0xFF; 128];
+    n1023[0] = 0x7F;
+    if (comp_err(&n1023[..], &e1[..]) != 4) {{ return 54; }}
+    var n1024: u8[128] = [0xFF; 128];
+    n1024[0] = 0x80;
+    if (comp_err(&n1024[..], &e1[..]) != 0) {{ return 55; }}
+    var n_even: u8[{len(n1_be)}] = n1;
+    n_even[n_even.len() - 1] = n_even[n_even.len() - 1] & 0xFE;
+    if (comp_err(&n_even[..], &e1[..]) != 4) {{ return 56; }}
+
+    // Oversized modulus (> 16384 bits) rejected.
+    var n16385 = ArrayList<u8>.new();
+    n16385.push(1);
+    var oi: usize = 0;
+    while (oi < 2048) {{ n16385.push(0xFF); oi += 1; }}
+    if (comp_err(n16385.as_slice(), &e1[..]) != 4) {{ return 57; }}
+
+    // Weak / even / oversized exponents rejected.
+    let e_one: u8[1] = [1];
+    let e_two: u8[1] = [2];
+    let e_four: u8[1] = [4];
+    let e_three: u8[1] = [3];
+    let e_nine_bytes: u8[9] = [1, 0, 0, 0, 0, 0, 0, 0, 1];
+    if (comp_err(&n1[..], &e_one[..]) != 4) {{ return 58; }}
+    if (comp_err(&n1[..], &e_two[..]) != 4) {{ return 59; }}
+    if (comp_err(&n1[..], &e_four[..]) != 4) {{ return 60; }}
+    if (comp_err(&n1[..], &e_nine_bytes[..]) != 4) {{ return 61; }}
+    if (comp_err(&n1[..], &e_three[..]) != 0) {{ return 62; }}
+
+    // 4. Invalid X.509 DER rejected.
+    if (der_err(&empty_b[..]) != 4) {{ return 70; }}
+    var too_big = ArrayList<u8>.new();
+    var ti: usize = 0;
+    while (ti < 16385) {{ too_big.push(0x30); ti += 1; }}
+    if (der_err(too_big.as_slice()) != 4) {{ return 71; }}
+    let junk: u8[8] = [1, 2, 3, 4, 5, 6, 7, 8];
+    if (der_err(&junk[..]) != 5) {{ return 72; }}
+    if (der_err(&cert_der[0..100]) != 5) {{ return 73; }}
+    var trailing = ArrayList<u8>.new();
+    trailing.extend_from_slice(&cert_der[..]);
+    trailing.push(0);
+    if (der_err(trailing.as_slice()) != 5) {{ return 74; }}
+    let ec_der: u8[{len(ec_cert_der)}] = {u8_arr(ec_cert_der)};
+    if (der_err(&ec_der[..]) != 6) {{ return 75; }}
+
+    return 0;
+}}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 
