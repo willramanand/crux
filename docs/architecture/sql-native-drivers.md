@@ -226,7 +226,7 @@ Gate shorthand: `G` = `python tests/test_compiler.py build/cruxc.exe <tmp> -k <k
 - [ ] N0.4 [O] `tls::TlsSession` sans-IO; TlsStream on top; `peer_cert_der`, `tls_server_end_point()`; `bind.toml` X509 signature-algorithm / hash accessors for the cert signature hash. Check: existing tls tests green + session echo + binding vectors (ECDSA-SHA256 / RSA-SHA384 certs).
 - [ ] N0.5 [O] `net::wait` (ready + deadline + interrupt) + `TcpStream.connect_host_timeout`. Check: cross-thread interrupt wakes < 50 ms; deadline -> timeout; unreachable addr falls through to the next.
 - [ ] N0.6 [O] sql seam: `WireDriver`, `wire` arms, ColReader kinds + `from_col` overrides, error kinds / cause, `Connection.connect(url)` skeleton, Transport fn table. Check: `G -k test_std_sql` green + fake in-memory WireDriver through Connection / Statement / Rows / Pool.
-- [ ] N0.7 [S] `wire::{buf,sqltext,cache,url,secret}`. Check: lexer table vectors (all quote / comment forms, `??`, `$n`), LRU unit, URL vectors; `tests/fuzz/sql_sqltext` builds + 60 s clean.
+- [x] N0.7 [S] `wire::{buf,sqltext,cache,url,secret}`. Check: lexer table vectors (all quote / comment forms, `??`, `$n`), LRU unit, URL vectors; `tests/fuzz/sql_sqltext` builds + 60 s clean.
 - [ ] N0.8 [S] infra: compose TLS certs (made by `sql_servers.py`), PG hba users (scram / md5 / trust / password), MySQL users (caching_sha2 / native / TLS-required), native backends in `sql_backends.py` + conformance `connect()` via URL, `sql_wire_tap.py`. Check: `sql_servers.py status` shows TLS; native backends print SKIP cleanly.
 
 **P1 PG connect** (review at end)

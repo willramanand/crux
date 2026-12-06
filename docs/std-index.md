@@ -136,6 +136,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sql::table` (61 items, `stdlib/std/sql/table.cx`)
 - `std::sql::types` (26 items, `stdlib/std/sql/types.cx`)
 - `std::sql::value` (95 items, `stdlib/std/sql/value.cx`)
+- `std::sql::wire::buf` (79 items, `stdlib/std/sql/wire/buf.cx`)
+- `std::sql::wire::cache` (11 items, `stdlib/std/sql/wire/cache.cx`)
+- `std::sql::wire::secret` (11 items, `stdlib/std/sql/wire/secret.cx`)
+- `std::sql::wire::sqltext` (8 items, `stdlib/std/sql/wire/sqltext.cx`)
+- `std::sql::wire::url` (13 items, `stdlib/std/sql/wire/url.cx`)
 - `std::string` (51 items, `stdlib/std/string.cx`)
 - `std::string::ascii` (14 items, `stdlib/std/string/ascii.cx`)
 - `std::string::float` (10 items, `stdlib/std/string/float.cx`)
@@ -4586,6 +4591,153 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `types::Decimal.to_sql_param` | fn | `pub fn types::Decimal.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes as `SqlParam.decimal_val`. |
 | `types::Uuid.from_sql` | fn | `pub fn types::Uuid.from_sql(val: &SqlValue): Uuid fails SqlError` | Decodes UUID text (any case, hyphens / braces optional) or a 16-byte BLOB. |
 | `types::Uuid.to_sql_param` | fn | `pub fn types::Uuid.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes as `SqlParam.uuid_val`. |
+
+## `std::sql::wire::buf`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MAX_RESERVE_HINT:` | const | `pub const MAX_RESERVE_HINT: usize = 16777216` | Largest up-front reservation a buffer takes from an untrusted size hint (16 MiB). |
+| `BufError` | enum | `pub enum BufError impl fmt::Describe` | Why a buffer operation was refused. |
+| `BufError.code` | fn | `pub fn BufError.code(self: &Self): u32` | Stable numeric id of `error` (tests and drivers compare it instead of matching). |
+| `BufError.description` | fn | `pub fn BufError.description(self: &Self): StringView` | Human-readable description of a buffer error. |
+| `clamp_reserve` | fn | `pub fn clamp_reserve(hint: usize, cap: usize): usize` | The reservation a buffer takes for an untrusted `hint` under `cap`: never above `MAX_RESERVE_HINT` or `cap`. |
+| `Reader` | ref struct | `pub ref struct Reader` | Checked cursor over a borrowed byte slice. |
+| `Reader.new` | fn | `pub fn Reader.new(data: Slice<u8>): Reader from data` | A cursor at the start of `data`. |
+| `Reader.remaining` | fn | `pub fn Reader.remaining(self: &Self): usize` | Bytes not yet consumed. |
+| `Reader.position` | fn | `pub fn Reader.position(self: &Self): usize` | Bytes consumed so far. |
+| `Reader.is_done` | fn | `pub fn Reader.is_done(self: &Self): bool` | True when every byte has been consumed. |
+| `Reader.rest` | fn | `pub fn Reader.rest(self: &Self): Slice<u8> from self.data` | The unread bytes, without consuming them. |
+| `Reader.take` | fn | `pub fn Reader.take(self: &mut Self, n: usize): Slice<u8> fails BufError from self.data` | Consumes and returns the next `n` bytes (borrowed from the underlying slice). |
+| `Reader.skip` | fn | `pub fn Reader.skip(self: &mut Self, n: usize) fails BufError` | Skips `n` bytes. |
+| `Reader.peek_u8` | fn | `pub fn Reader.peek_u8(self: &Self): u8 fails BufError` | The next byte without consuming it. |
+| `Reader.read_u8` | fn | `pub fn Reader.read_u8(self: &mut Self): u8 fails BufError` | Reads one byte. |
+| `Reader.read_u16_be` | fn | `pub fn Reader.read_u16_be(self: &mut Self): u16 fails BufError` | Reads a big-endian `u16`. |
+| `Reader.read_u16_le` | fn | `pub fn Reader.read_u16_le(self: &mut Self): u16 fails BufError` | Reads a little-endian `u16`. |
+| `Reader.read_u24_le` | fn | `pub fn Reader.read_u24_le(self: &mut Self): u32 fails BufError` | Reads a little-endian 24-bit unsigned integer (MySQL packet lengths). |
+| `Reader.read_u32_be` | fn | `pub fn Reader.read_u32_be(self: &mut Self): u32 fails BufError` | Reads a big-endian `u32`. |
+| `Reader.read_u32_le` | fn | `pub fn Reader.read_u32_le(self: &mut Self): u32 fails BufError` | Reads a little-endian `u32`. |
+| `Reader.read_u64_be` | fn | `pub fn Reader.read_u64_be(self: &mut Self): u64 fails BufError` | Reads a big-endian `u64`. |
+| `Reader.read_u64_le` | fn | `pub fn Reader.read_u64_le(self: &mut Self): u64 fails BufError` | Reads a little-endian `u64`. |
+| `Reader.read_i8` | fn | `pub fn Reader.read_i8(self: &mut Self): i8 fails BufError` | Reads one signed byte. |
+| `Reader.read_i16_be` | fn | `pub fn Reader.read_i16_be(self: &mut Self): i16 fails BufError` | Reads a big-endian `i16`. |
+| `Reader.read_i16_le` | fn | `pub fn Reader.read_i16_le(self: &mut Self): i16 fails BufError` | Reads a little-endian `i16`. |
+| `Reader.read_i32_be` | fn | `pub fn Reader.read_i32_be(self: &mut Self): i32 fails BufError` | Reads a big-endian `i32` (PostgreSQL lengths and counts). |
+| `Reader.read_i32_le` | fn | `pub fn Reader.read_i32_le(self: &mut Self): i32 fails BufError` | Reads a little-endian `i32`. |
+| `Reader.read_i64_be` | fn | `pub fn Reader.read_i64_be(self: &mut Self): i64 fails BufError` | Reads a big-endian `i64`. |
+| `Reader.read_i64_le` | fn | `pub fn Reader.read_i64_le(self: &mut Self): i64 fails BufError` | Reads a little-endian `i64`. |
+| `Reader.read_prefixed` | fn | `pub fn Reader.read_prefixed(self: &mut Self, width: usize, big_endian: bool): Slice<u8> fails BufError from self.data` | Reads a length prefix of `width` bytes (1, 2, 3, 4) in the given byte order, checks it against the bytes still unread, and returns the body that follows. |
+| `Reader.read_lp_u8` | fn | `pub fn Reader.read_lp_u8(self: &mut Self): Slice<u8> fails BufError from self.data` | One-byte length prefix then that many bytes (TDS `B_VARCHAR` byte counts, ...). |
+| `Reader.read_lp_u16_be` | fn | `pub fn Reader.read_lp_u16_be(self: &mut Self): Slice<u8> fails BufError from self.data` | Big-endian `u16` length prefix then that many bytes. |
+| `Reader.read_lp_u16_le` | fn | `pub fn Reader.read_lp_u16_le(self: &mut Self): Slice<u8> fails BufError from self.data` | Little-endian `u16` length prefix then that many bytes (TDS `US_VARCHAR`). |
+| `Reader.read_lp_u32_be` | fn | `pub fn Reader.read_lp_u32_be(self: &mut Self): Slice<u8> fails BufError from self.data` | Big-endian `u32` length prefix then that many bytes. |
+| `Reader.read_lp_u32_le` | fn | `pub fn Reader.read_lp_u32_le(self: &mut Self): Slice<u8> fails BufError from self.data` | Little-endian `u32` length prefix then that many bytes. |
+| `Reader.read_cstr` | fn | `pub fn Reader.read_cstr(self: &mut Self): Slice<u8> fails BufError from self.data` | Reads a NUL-terminated string (PostgreSQL `String`): returns the bytes before the NUL and consumes the NUL. |
+| `RecvBuf` | struct | `pub struct RecvBuf` | Receive buffer: bytes arrive with `feed`, complete frames are parsed from `unread`, then `consume` drops them. |
+| `RecvBuf.new` | fn | `pub fn RecvBuf.new(cap: usize): Self` | An empty buffer holding at most `cap` unread bytes. |
+| `RecvBuf.cap` | fn | `pub fn RecvBuf.cap(self: &Self): usize` | The cap on unread bytes. |
+| `RecvBuf.allocated` | fn | `pub fn RecvBuf.allocated(self: &Self): usize` | Bytes currently allocated for the buffer (diagnostics and tests: growth follows received bytes). |
+| `RecvBuf.len` | fn | `pub fn RecvBuf.len(self: &Self): usize` | Unread bytes held. |
+| `RecvBuf.is_empty` | fn | `pub fn RecvBuf.is_empty(self: &Self): bool` | True when no unread bytes are held. |
+| `RecvBuf.unread` | fn | `pub fn RecvBuf.unread(self: &Self): Slice<u8> from self` | The unread bytes. |
+| `RecvBuf.reader` | fn | `pub fn RecvBuf.reader(self: &Self): Reader from self` | A checked reader over the unread bytes. |
+| `RecvBuf.feed` | fn | `pub fn RecvBuf.feed(self: &mut Self, bytes: Slice<u8>) fails BufError` | Appends received bytes. |
+| `RecvBuf.reserve_hint` | fn | `pub fn RecvBuf.reserve_hint(self: &mut Self, frame_len: usize)` | Reserves room for a frame whose header claims `frame_len` bytes, but never more than `MAX_RESERVE_HINT` or the cap: the claim is untrusted, real growth follows real bytes. |
+| `RecvBuf.consume` | fn | `pub fn RecvBuf.consume(self: &mut Self, n: usize) fails BufError` | Drops the first `n` unread bytes. |
+| `RecvBuf.clear` | fn | `pub fn RecvBuf.clear(self: &mut Self)` | Drops everything held (the connection broke or reset). |
+| `WriteBuf` | struct | `pub struct WriteBuf` | Request buffer with a hard cap. |
+| `WriteBuf.new` | fn | `pub fn WriteBuf.new(cap: usize): Self` | An empty buffer that holds at most `cap` bytes. |
+| `WriteBuf.with_hint` | fn | `pub fn WriteBuf.with_hint(cap: usize, hint: usize): Self` | An empty buffer with a reservation for `hint` bytes, clamped to `MAX_RESERVE_HINT` and `cap`. |
+| `WriteBuf.cap` | fn | `pub fn WriteBuf.cap(self: &Self): usize` | The cap on bytes written. |
+| `WriteBuf.allocated` | fn | `pub fn WriteBuf.allocated(self: &Self): usize` | Bytes currently allocated for the buffer (diagnostics and tests: growth follows written bytes). |
+| `WriteBuf.len` | fn | `pub fn WriteBuf.len(self: &Self): usize` | Bytes written. |
+| `WriteBuf.is_empty` | fn | `pub fn WriteBuf.is_empty(self: &Self): bool` | True when nothing is written. |
+| `WriteBuf.as_slice` | fn | `pub fn WriteBuf.as_slice(self: &Self): Slice<u8> from self` | The bytes written. |
+| `WriteBuf.clear` | fn | `pub fn WriteBuf.clear(self: &mut Self)` | Drops every byte written (the allocation is kept for the next request). |
+| `WriteBuf.truncate` | fn | `pub fn WriteBuf.truncate(self: &mut Self, len: usize) fails BufError` | Cuts the buffer back to `len` bytes (abandon a half-built frame). |
+| `WriteBuf.put_bytes` | fn | `pub fn WriteBuf.put_bytes(self: &mut Self, bytes: Slice<u8>) fails BufError` | Appends `bytes`. |
+| `WriteBuf.put_u8` | fn | `pub fn WriteBuf.put_u8(self: &mut Self, v: u8) fails BufError` | Appends one byte. |
+| `WriteBuf.put_u16_be` | fn | `pub fn WriteBuf.put_u16_be(self: &mut Self, v: u16) fails BufError` | Appends a big-endian `u16`. |
+| `WriteBuf.put_u16_le` | fn | `pub fn WriteBuf.put_u16_le(self: &mut Self, v: u16) fails BufError` | Appends a little-endian `u16`. |
+| `WriteBuf.put_u24_le` | fn | `pub fn WriteBuf.put_u24_le(self: &mut Self, v: u32) fails BufError` | Appends the low 24 bits of `v` little-endian (MySQL packet lengths). |
+| `WriteBuf.put_u32_be` | fn | `pub fn WriteBuf.put_u32_be(self: &mut Self, v: u32) fails BufError` | Appends a big-endian `u32`. |
+| `WriteBuf.put_u32_le` | fn | `pub fn WriteBuf.put_u32_le(self: &mut Self, v: u32) fails BufError` | Appends a little-endian `u32`. |
+| `WriteBuf.put_u64_be` | fn | `pub fn WriteBuf.put_u64_be(self: &mut Self, v: u64) fails BufError` | Appends a big-endian `u64`. |
+| `WriteBuf.put_u64_le` | fn | `pub fn WriteBuf.put_u64_le(self: &mut Self, v: u64) fails BufError` | Appends a little-endian `u64`. |
+| `WriteBuf.put_i32_be` | fn | `pub fn WriteBuf.put_i32_be(self: &mut Self, v: i32) fails BufError` | Appends a big-endian `i32`. |
+| `WriteBuf.put_i32_le` | fn | `pub fn WriteBuf.put_i32_le(self: &mut Self, v: i32) fails BufError` | Appends a little-endian `i32`. |
+| `WriteBuf.put_i16_be` | fn | `pub fn WriteBuf.put_i16_be(self: &mut Self, v: i16) fails BufError` | Appends a big-endian `i16`. |
+| `WriteBuf.put_i64_le` | fn | `pub fn WriteBuf.put_i64_le(self: &mut Self, v: i64) fails BufError` | Appends a little-endian `i64`. |
+| `WriteBuf.put_i64_be` | fn | `pub fn WriteBuf.put_i64_be(self: &mut Self, v: i64) fails BufError` | Appends a big-endian `i64`. |
+| `WriteBuf.put_cstr` | fn | `pub fn WriteBuf.put_cstr(self: &mut Self, bytes: Slice<u8>) fails BufError` | Appends `bytes` then a NUL (PostgreSQL `String`). |
+| `WriteBuf.begin_len32_be` | fn | `pub fn WriteBuf.begin_len32_be(self: &mut Self): usize fails BufError` | Appends a 4-byte big-endian placeholder and returns its position for `patch_u32_be` / `finish_len32_be` (PostgreSQL message length). |
+| `WriteBuf.finish_len32_be` | fn | `pub fn WriteBuf.finish_len32_be(self: &mut Self, at: usize) fails BufError` | Fills the placeholder at `at` (from `begin_len32_be`) with the number of bytes from `at` to the end of the buffer, the placeholder included (PostgreSQL message length semantics). |
+| `WriteBuf.patch_u16_be` | fn | `pub fn WriteBuf.patch_u16_be(self: &mut Self, at: usize, v: u16) fails BufError` | Overwrites the 2 bytes at `at` with `v` big-endian (TDS packet length). |
+| `WriteBuf.patch_u24_le` | fn | `pub fn WriteBuf.patch_u24_le(self: &mut Self, at: usize, v: u32) fails BufError` | Overwrites the 3 bytes at `at` with the low 24 bits of `v` little-endian (MySQL packet length). |
+| `WriteBuf.patch_u32_be` | fn | `pub fn WriteBuf.patch_u32_be(self: &mut Self, at: usize, v: u32) fails BufError` | Overwrites the 4 bytes at `at` with `v` big-endian. |
+| `WriteBuf.patch_u32_le` | fn | `pub fn WriteBuf.patch_u32_le(self: &mut Self, at: usize, v: u32) fails BufError` | Overwrites the 4 bytes at `at` with `v` little-endian. |
+
+## `std::sql::wire::cache`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Evicted` | struct | `pub struct Evicted<V>` | An entry the cache dropped: the SQL text it was keyed by and its value. |
+| `StmtCache` | struct | `pub struct StmtCache<V>` | LRU cache from SQL text to a driver statement value `V`. |
+| `StmtCache.new` | fn | `pub fn StmtCache.new(capacity: usize): Self` | A cache of at most `capacity` statements; `0` disables caching. |
+| `StmtCache.capacity` | fn | `pub fn StmtCache.capacity(self: &Self): usize` | The configured capacity (`0` = disabled). |
+| `StmtCache.len` | fn | `pub fn StmtCache.len(self: &Self): usize` | Entries held. |
+| `StmtCache.is_empty` | fn | `pub fn StmtCache.is_empty(self: &Self): bool` | True when no entry is held. |
+| `StmtCache.contains` | fn | `pub fn StmtCache.contains(self: &Self, sql: StringView): bool` | True when `sql` is cached; does not count as a use. |
+| `StmtCache.get` | fn | `pub fn StmtCache.get(self: &mut Self, sql: StringView): &V? from self` | The cached value for `sql`, marking it most recently used. |
+| `StmtCache.insert` | fn | `pub fn StmtCache.insert(self: &mut Self, sql: StringView, value: V): Evicted<V>?` | Stores `value` for `sql` as most recently used and returns the entry this displaced, if any: the previous value of the same key, or the least recently used entry when the cache was full, or `value`... |
+| `StmtCache.remove` | fn | `pub fn StmtCache.remove(self: &mut Self, sql: StringView): V?` | Removes `sql` (the server invalidated the statement, or the driver is closing it) and returns its value for the driver to close. |
+| `StmtCache.drain` | fn | `pub fn StmtCache.drain(self: &mut Self): ArrayList<Evicted<V>>` | Removes every entry, least recently used first, for the driver to close (connection close, DDL invalidation, reconnect). |
+
+## `std::sql::wire::secret`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Secret` | struct | `pub struct Secret impl fmt::Describe` | Owned secret bytes, cleansed on drop. |
+| `Secret.empty` | fn | `pub fn Secret.empty(): Self` | An empty secret (no allocation). |
+| `Secret.from_bytes` | fn | `pub fn Secret.from_bytes(bytes: Slice<u8>): Self` | Copies `bytes` into a new secret. |
+| `Secret.from_text` | fn | `pub fn Secret.from_text<ref T: Text>(text: T): Self` | Copies the UTF-8 bytes of `text` into a new secret. |
+| `Secret.from_list` | fn | `pub fn Secret.from_list(bytes: ArrayList<u8>): Self` | Takes ownership of `bytes` without copying, so no second un-cleansed copy is left behind. |
+| `Secret.len` | fn | `pub fn Secret.len(self: &Self): usize` | Number of secret bytes (the length is not secret). |
+| `Secret.is_empty` | fn | `pub fn Secret.is_empty(self: &Self): bool` | True when the secret holds no bytes. |
+| `Secret.expose` | fn | `pub fn Secret.expose(self: &Self): Slice<u8> from self` | Borrows the secret bytes for the one call that needs them (hashing, writing to the wire). |
+| `Secret.matches` | fn | `pub fn Secret.matches(self: &Self, other: Slice<u8>): bool` | Compares with `other` in time independent of the byte contents (the lengths are public). |
+| `Secret.wipe` | fn | `pub fn Secret.wipe(self: &mut Self)` | Cleanses and empties the secret now instead of waiting for the drop. |
+| `Secret.description` | fn | `pub fn Secret.description(self: &Self): StringView` | Prints `"Secret(redacted)"`: the contents never reach logs, traces or error text. |
+
+## `std::sql::wire::sqltext`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MAX_PARAMS_16BIT:` | const | `pub const MAX_PARAMS_16BIT: usize = 65535` | Largest parameter count PostgreSQL and MySQL accept (a 16-bit count on the wire). |
+| `MAX_PARAMS_TDS:` | const | `pub const MAX_PARAMS_TDS: usize = 2100` | Largest parameter count SQL Server accepts per request. |
+| `ParamStyle` | enum | `pub enum ParamStyle` | Which marker syntax and lexical rules to apply. |
+| `SqlTextError` | enum | `pub enum SqlTextError impl fmt::Describe` | Why SQL text was refused. |
+| `SqlTextError.code` | fn | `pub fn SqlTextError.code(self: &Self): u32` | Stable numeric id of `error` (tests and drivers compare it instead of matching). |
+| `SqlTextError.description` | fn | `pub fn SqlTextError.description(self: &Self): StringView` | Human-readable description of a lexer error. |
+| `Rewritten` | struct | `pub struct Rewritten` | A rewritten statement and its parameter count. |
+| `rewrite` | fn | `pub fn rewrite(sql: StringView, style: ParamStyle, max_params: usize): Rewritten fails SqlTextError` | Rewrites the `?` placeholders of `sql` for `style` and counts the parameters (see the module doc for the skipped forms and the `??` / `$n` rules). |
+
+## `std::sql::wire::url`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MAX_URL_LEN:` | const | `pub const MAX_URL_LEN: usize = 65536` | Longest connection string accepted, in bytes. |
+| `MAX_URL_PARAMS:` | const | `pub const MAX_URL_PARAMS: usize = 128` | Most query / keyword parameters accepted. |
+| `Scheme` | enum | `pub enum Scheme` | Which database the connection string names. |
+| `Scheme.default_port` | fn | `pub fn Scheme.default_port(self: &Self): u16` | The server's standard TCP port for `scheme`. |
+| `UrlError` | enum | `pub enum UrlError impl fmt::Describe` | Why a connection string was refused. |
+| `UrlError.code` | fn | `pub fn UrlError.code(self: &Self): u32` | Stable numeric id of `error` (tests and drivers compare it instead of matching). |
+| `UrlError.description` | fn | `pub fn UrlError.description(self: &Self): StringView` | Human-readable description of a connection-string error. |
+| `Param` | struct | `pub struct Param` | One `key=value` parameter. |
+| `ConnParams` | struct | `pub struct ConnParams` | A parsed connection string. |
+| `ConnParams.param` | fn | `pub fn ConnParams.param(self: &Self, key: StringView): StringView? from self` | The value of parameter `key` (exact match; the last one wins when repeated). |
+| `parse_url` | fn | `pub fn parse_url(text: StringView): ConnParams fails UrlError` | Parses a `postgres[ql]://`, `mysql://` or `sqlserver://` URL. |
+| `parse_ado` | fn | `pub fn parse_ado(text: StringView): ConnParams fails UrlError` | Parses an ADO / ODBC-style keyword string for SQL Server: `Key=Value;Key=Value`. |
+| `parse` | fn | `pub fn parse(text: StringView): ConnParams fails UrlError` | Parses `text` as a URL when it holds `://`, otherwise as an ADO keyword string (SQL Server). |
 
 ## `std::string`
 
