@@ -1,0 +1,676 @@
+/// Bounded framed buffers for the native SQL drivers (`docs/architecture/sql-native-drivers.md`,
+/// A3 / Security): `Reader` (checked cursor over received bytes), `RecvBuf` (receive buffer that
+/// grows only by bytes actually received) and `WriteBuf` (request buffer with a hard cap).
+///
+/// Every server-supplied length or count is checked against the bytes that are really there
+/// before use; a violation is a `BufError`, never a panic and never an over-read. An up-front
+/// reservation taken from an untrusted length is clamped to `MAX_RESERVE_HINT` (the ODBC
+/// `MAX_RESERVE_HINT` pattern), so a lying frame header cannot make the driver allocate.
+/// Driver-internal: not re-exported by `std::sql`.
+///
+/// Layer: os.
+module std::sql::wire::buf;
+
+import std::collection::ArrayList;
+import std::fmt;
+import std::math;
+import std::string::StringView;
+
+/// Largest up-front reservation a buffer takes from an untrusted size hint (16 MiB).
+pub const MAX_RESERVE_HINT: usize = 16777216;
+
+/// Why a buffer operation was refused.
+pub enum BufError impl fmt::Describe {
+    /// A read, skip, patch or length prefix reached past the bytes that are present.
+    out_of_bounds,
+    /// The buffer's configured cap (or the allocator) refused more bytes.
+    too_large,
+    /// Bytes present but not valid for the requested shape (unsupported prefix width, interior
+    /// NUL in a C string, missing terminator).
+    malformed,
+}
+
+/// Stable numeric id of `error` (tests and drivers compare it instead of matching).
+pub fn BufError.code(self: &Self): u32 {
+    return match *self {
+        .out_of_bounds => 1,
+        .too_large => 2,
+        .malformed => 3,
+    };
+}
+
+/// Human-readable description of a buffer error.
+pub fn BufError.description(self: &Self): StringView {
+    return match *self {
+        .out_of_bounds => "read or write past the available bytes",
+        .too_large => "buffer cap exceeded",
+        .malformed => "malformed wire bytes",
+    };
+}
+
+/// The reservation a buffer takes for an untrusted `hint` under `cap`: never above
+/// `MAX_RESERVE_HINT` or `cap`.
+pub fn clamp_reserve(hint: usize, cap: usize): usize {
+    var n = hint;
+    if (n > MAX_RESERVE_HINT) {
+        n = MAX_RESERVE_HINT;
+    }
+    if (n > cap) {
+        n = cap;
+    }
+    return n;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reader
+// ---------------------------------------------------------------------------------------------
+
+/// Checked cursor over a borrowed byte slice. Every read fails with `BufError.out_of_bounds`
+/// instead of reading past the end; a failed read leaves the cursor where it was.
+pub ref struct Reader {
+    data: Slice<u8>;
+    pos: usize;
+}
+
+/// A cursor at the start of `data`.
+pub fn Reader.new(data: Slice<u8>): Reader from data {
+    return Reader { data: data, pos: 0 };
+}
+
+/// Bytes not yet consumed.
+pub fn Reader.remaining(self: &Self): usize {
+    return self.data.len() - self.pos;
+}
+
+/// Bytes consumed so far.
+pub fn Reader.position(self: &Self): usize {
+    return self.pos;
+}
+
+/// True when every byte has been consumed.
+pub fn Reader.is_done(self: &Self): bool {
+    return self.pos >= self.data.len();
+}
+
+/// The unread bytes, without consuming them.
+pub fn Reader.rest(self: &Self): Slice<u8> from self.data {
+    return self.data[self.pos..self.data.len()];
+}
+
+/// Consumes and returns the next `n` bytes (borrowed from the underlying slice).
+pub fn Reader.take(self: &mut Self, n: usize): Slice<u8> fails BufError from self.data {
+    if (n > self.data.len() - self.pos) {
+        return err(BufError.out_of_bounds);
+    }
+    let start = self.pos;
+    self.pos = start + n;
+    return ok(self.data[start..start + n]);
+}
+
+/// Skips `n` bytes.
+pub fn Reader.skip(self: &mut Self, n: usize) fails BufError {
+    if (n > self.data.len() - self.pos) {
+        return err(BufError.out_of_bounds);
+    }
+    self.pos += n;
+    return ok();
+}
+
+/// The next byte without consuming it.
+pub fn Reader.peek_u8(self: &Self): u8 fails BufError {
+    if (self.pos >= self.data.len()) {
+        return err(BufError.out_of_bounds);
+    }
+    return ok(self.data[self.pos]);
+}
+
+/// Reads an unsigned big-endian integer of `width` bytes (1 to 8).
+fn Reader.uint_be(self: &mut Self, width: usize): u64 fails BufError {
+    let bytes = try self.take(width);
+    var v: u64 = 0;
+    var i: usize = 0;
+    while (i < width) {
+        v = (v << 8) | (bytes[i] as u64);
+        i += 1;
+    }
+    return ok(v);
+}
+
+/// Reads an unsigned little-endian integer of `width` bytes (1 to 8).
+fn Reader.uint_le(self: &mut Self, width: usize): u64 fails BufError {
+    let bytes = try self.take(width);
+    var v: u64 = 0;
+    var i: usize = width;
+    while (i > 0) {
+        i -= 1;
+        v = (v << 8) | (bytes[i] as u64);
+    }
+    return ok(v);
+}
+
+/// Reads one byte.
+pub fn Reader.read_u8(self: &mut Self): u8 fails BufError {
+    let v = try self.uint_be(1);
+    return ok(v as u8); // bounded: read 1 byte
+}
+
+/// Reads a big-endian `u16`.
+pub fn Reader.read_u16_be(self: &mut Self): u16 fails BufError {
+    let v = try self.uint_be(2);
+    return ok(v as u16); // bounded: read 2 bytes
+}
+
+/// Reads a little-endian `u16`.
+pub fn Reader.read_u16_le(self: &mut Self): u16 fails BufError {
+    let v = try self.uint_le(2);
+    return ok(v as u16); // bounded: read 2 bytes
+}
+
+/// Reads a little-endian 24-bit unsigned integer (MySQL packet lengths).
+pub fn Reader.read_u24_le(self: &mut Self): u32 fails BufError {
+    let v = try self.uint_le(3);
+    return ok(v as u32); // bounded: read 3 bytes
+}
+
+/// Reads a big-endian `u32`.
+pub fn Reader.read_u32_be(self: &mut Self): u32 fails BufError {
+    let v = try self.uint_be(4);
+    return ok(v as u32); // bounded: read 4 bytes
+}
+
+/// Reads a little-endian `u32`.
+pub fn Reader.read_u32_le(self: &mut Self): u32 fails BufError {
+    let v = try self.uint_le(4);
+    return ok(v as u32); // bounded: read 4 bytes
+}
+
+/// Reads a big-endian `u64`.
+pub fn Reader.read_u64_be(self: &mut Self): u64 fails BufError {
+    return self.uint_be(8);
+}
+
+/// Reads a little-endian `u64`.
+pub fn Reader.read_u64_le(self: &mut Self): u64 fails BufError {
+    return self.uint_le(8);
+}
+
+/// Reads one signed byte.
+pub fn Reader.read_i8(self: &mut Self): i8 fails BufError {
+    let v = try self.read_u8();
+    return ok(v.cast_signed()); // bit reinterpret (std::math), never fails
+}
+
+/// Reads a big-endian `i16`.
+pub fn Reader.read_i16_be(self: &mut Self): i16 fails BufError {
+    let v = try self.read_u16_be();
+    return ok(v.cast_signed()); // bit reinterpret, never fails
+}
+
+/// Reads a little-endian `i16`.
+pub fn Reader.read_i16_le(self: &mut Self): i16 fails BufError {
+    let v = try self.read_u16_le();
+    return ok(v.cast_signed()); // bit reinterpret, never fails
+}
+
+/// Reads a big-endian `i32` (PostgreSQL lengths and counts).
+pub fn Reader.read_i32_be(self: &mut Self): i32 fails BufError {
+    let v = try self.read_u32_be();
+    return ok(v.cast_signed()); // bit reinterpret, never fails
+}
+
+/// Reads a little-endian `i32`.
+pub fn Reader.read_i32_le(self: &mut Self): i32 fails BufError {
+    let v = try self.read_u32_le();
+    return ok(v.cast_signed()); // bit reinterpret, never fails
+}
+
+/// Reads a big-endian `i64`.
+pub fn Reader.read_i64_be(self: &mut Self): i64 fails BufError {
+    let v = try self.read_u64_be();
+    return ok(v.cast_signed()); // bit reinterpret, never fails
+}
+
+/// Reads a little-endian `i64`.
+pub fn Reader.read_i64_le(self: &mut Self): i64 fails BufError {
+    let v = try self.read_u64_le();
+    return ok(v.cast_signed()); // bit reinterpret, never fails
+}
+
+/// Reads a length prefix of `width` bytes (1, 2, 3, 4) in the given byte order, checks it
+/// against the bytes still unread, and returns the body that follows. On failure the cursor is
+/// restored to where it was before the prefix.
+pub fn Reader.read_prefixed(self: &mut Self, width: usize, big_endian: bool): Slice<u8> fails BufError from self.data {
+    if (width < 1 || width > 4) {
+        return err(BufError.malformed);
+    }
+    let start = self.pos;
+    var len: u64 = 0;
+    if (big_endian) {
+        len = try self.uint_be(width);
+    } else {
+        len = try self.uint_le(width);
+    }
+    if (len > (self.data.len() - self.pos) as u64) {
+        self.pos = start;
+        return err(BufError.out_of_bounds);
+    }
+    return self.take(len as usize); // bounded: checked against the remaining bytes above
+}
+
+/// One-byte length prefix then that many bytes (TDS `B_VARCHAR` byte counts, ...).
+pub fn Reader.read_lp_u8(self: &mut Self): Slice<u8> fails BufError from self.data {
+    return self.read_prefixed(1, true);
+}
+
+/// Big-endian `u16` length prefix then that many bytes.
+pub fn Reader.read_lp_u16_be(self: &mut Self): Slice<u8> fails BufError from self.data {
+    return self.read_prefixed(2, true);
+}
+
+/// Little-endian `u16` length prefix then that many bytes (TDS `US_VARCHAR`).
+pub fn Reader.read_lp_u16_le(self: &mut Self): Slice<u8> fails BufError from self.data {
+    return self.read_prefixed(2, false);
+}
+
+/// Big-endian `u32` length prefix then that many bytes.
+pub fn Reader.read_lp_u32_be(self: &mut Self): Slice<u8> fails BufError from self.data {
+    return self.read_prefixed(4, true);
+}
+
+/// Little-endian `u32` length prefix then that many bytes.
+pub fn Reader.read_lp_u32_le(self: &mut Self): Slice<u8> fails BufError from self.data {
+    return self.read_prefixed(4, false);
+}
+
+/// Reads a NUL-terminated string (PostgreSQL `String`): returns the bytes before the NUL and
+/// consumes the NUL. `malformed` when no NUL is left in the unread bytes (cursor restored).
+pub fn Reader.read_cstr(self: &mut Self): Slice<u8> fails BufError from self.data {
+    var i = self.pos;
+    while (i < self.data.len()) {
+        if (self.data[i] == 0) {
+            let start = self.pos;
+            self.pos = i + 1;
+            return ok(self.data[start..i]);
+        }
+        i += 1;
+    }
+    return err(BufError.malformed);
+}
+
+// ---------------------------------------------------------------------------------------------
+// RecvBuf
+// ---------------------------------------------------------------------------------------------
+
+/// Receive buffer: bytes arrive with `feed`, complete frames are parsed from `unread`, then
+/// `consume` drops them. It grows only by bytes actually received and never past `cap`.
+pub struct RecvBuf {
+    data: ArrayList<u8>;
+    start: usize;
+    limit: usize;
+}
+
+/// An empty buffer holding at most `cap` unread bytes. Allocates nothing yet.
+pub fn RecvBuf.new(cap: usize): Self {
+    return RecvBuf { data: ArrayList<u8>.new(), start: 0, limit: cap };
+}
+
+/// The cap on unread bytes.
+pub fn RecvBuf.cap(self: &Self): usize {
+    return self.limit;
+}
+
+/// Bytes currently allocated for the buffer (diagnostics and tests: growth follows received bytes).
+pub fn RecvBuf.allocated(self: &Self): usize {
+    return self.data.capacity();
+}
+
+/// Unread bytes held.
+pub fn RecvBuf.len(self: &Self): usize {
+    return self.data.len() - self.start;
+}
+
+/// True when no unread bytes are held.
+pub fn RecvBuf.is_empty(self: &Self): bool {
+    return self.data.len() == self.start;
+}
+
+/// The unread bytes.
+pub fn RecvBuf.unread(self: &Self): Slice<u8> from self {
+    let all = self.data.as_slice();
+    return all[self.start..all.len()];
+}
+
+/// A checked reader over the unread bytes.
+pub fn RecvBuf.reader(self: &Self): Reader from self {
+    return Reader.new(self.unread());
+}
+
+/// Appends received bytes. `too_large` (nothing appended) when they would take the unread
+/// bytes past `cap`.
+pub fn RecvBuf.feed(self: &mut Self, bytes: Slice<u8>) fails BufError {
+    let held = self.data.len() - self.start;
+    if (bytes.len() > self.limit - held) {
+        return err(BufError.too_large);
+    }
+    if (self.start > 0 && self.start >= self.data.len() / 2) {
+        self.compact();
+    }
+    match self.data.try_extend_from_slice(bytes) {
+        ok() => {},
+        err(_) => { // fallback: error translated to domain error type
+            return err(BufError.too_large);
+        },
+    }
+    return ok();
+}
+
+/// Reserves room for a frame whose header claims `frame_len` bytes, but never more than
+/// `MAX_RESERVE_HINT` or the cap: the claim is untrusted, real growth follows real bytes.
+pub fn RecvBuf.reserve_hint(self: &mut Self, frame_len: usize) {
+    let held = self.data.len() - self.start;
+    let want = clamp_reserve(frame_len, self.limit - held);
+    // A failed reservation only loses the hint; `feed` still grows by real bytes.
+    discard self.data.try_reserve(want);
+}
+
+/// Drops the first `n` unread bytes. `out_of_bounds` when fewer are held.
+pub fn RecvBuf.consume(self: &mut Self, n: usize) fails BufError {
+    if (n > self.data.len() - self.start) {
+        return err(BufError.out_of_bounds);
+    }
+    self.start += n;
+    if (self.start == self.data.len()) {
+        self.data.clear();
+        self.start = 0;
+    }
+    return ok();
+}
+
+/// Moves the unread bytes to the front of the allocation.
+fn RecvBuf.compact(self: &mut Self) {
+    if (self.start == 0) {
+        return;
+    }
+    let held = self.data.len() - self.start;
+    if (held > 0) {
+        let all = self.data.as_mut_slice();
+        var i: usize = 0;
+        while (i < held) {
+            all[i] = all[self.start + i];
+            i += 1;
+        }
+    }
+    self.data.truncate(held);
+    self.start = 0;
+}
+
+/// Drops everything held (the connection broke or reset).
+pub fn RecvBuf.clear(self: &mut Self) {
+    self.data.clear();
+    self.start = 0;
+}
+
+// ---------------------------------------------------------------------------------------------
+// WriteBuf
+// ---------------------------------------------------------------------------------------------
+
+/// Request buffer with a hard cap. Every append checks the cap first (`too_large`, nothing
+/// appended); patches check the position against the bytes written (`out_of_bounds`).
+pub struct WriteBuf {
+    data: ArrayList<u8>;
+    limit: usize;
+}
+
+/// An empty buffer that holds at most `cap` bytes. Allocates nothing yet.
+pub fn WriteBuf.new(cap: usize): Self {
+    return WriteBuf { data: ArrayList<u8>.new(), limit: cap };
+}
+
+/// An empty buffer with a reservation for `hint` bytes, clamped to `MAX_RESERVE_HINT` and `cap`.
+pub fn WriteBuf.with_hint(cap: usize, hint: usize): Self {
+    var data = ArrayList<u8>.new();
+    // A failed reservation only loses the hint; appends still grow by real bytes.
+    discard data.try_reserve(clamp_reserve(hint, cap));
+    return WriteBuf { data: move data, limit: cap };
+}
+
+/// The cap on bytes written.
+pub fn WriteBuf.cap(self: &Self): usize {
+    return self.limit;
+}
+
+/// Bytes currently allocated for the buffer (diagnostics and tests: growth follows written bytes).
+pub fn WriteBuf.allocated(self: &Self): usize {
+    return self.data.capacity();
+}
+
+/// Bytes written.
+pub fn WriteBuf.len(self: &Self): usize {
+    return self.data.len();
+}
+
+/// True when nothing is written.
+pub fn WriteBuf.is_empty(self: &Self): bool {
+    return self.data.len() == 0;
+}
+
+/// The bytes written.
+pub fn WriteBuf.as_slice(self: &Self): Slice<u8> from self {
+    return self.data.as_slice();
+}
+
+/// Drops every byte written (the allocation is kept for the next request).
+pub fn WriteBuf.clear(self: &mut Self) {
+    self.data.clear();
+}
+
+/// Cuts the buffer back to `len` bytes (abandon a half-built frame). `out_of_bounds` when
+/// `len` is above the bytes written.
+pub fn WriteBuf.truncate(self: &mut Self, len: usize) fails BufError {
+    if (len > self.data.len()) {
+        return err(BufError.out_of_bounds);
+    }
+    self.data.truncate(len);
+    return ok();
+}
+
+fn WriteBuf.room(self: &Self, n: usize): bool {
+    return n <= self.limit - self.data.len();
+}
+
+/// Appends `bytes`.
+pub fn WriteBuf.put_bytes(self: &mut Self, bytes: Slice<u8>) fails BufError {
+    if (!self.room(bytes.len())) {
+        return err(BufError.too_large);
+    }
+    match self.data.try_extend_from_slice(bytes) {
+        ok() => {},
+        err(_) => { // fallback: error translated to domain error type
+            return err(BufError.too_large);
+        },
+    }
+    return ok();
+}
+
+/// Appends `width` bytes of `v` big-endian (the low `width` bytes of `v`).
+fn WriteBuf.put_uint_be(self: &mut Self, v: u64, width: usize) fails BufError {
+    if (!self.room(width)) {
+        return err(BufError.too_large);
+    }
+    var i: usize = width;
+    while (i > 0) {
+        i -= 1;
+        let b = ((v >> ((i * 8) as u64)) & 0xFF) as u8; // bounded: masked to one byte
+        match self.data.try_push(b) {
+            ok() => {},
+            err(_) => { // fallback: error translated to domain error type
+                return err(BufError.too_large);
+            },
+        }
+    }
+    return ok();
+}
+
+/// Appends `width` bytes of `v` little-endian (the low `width` bytes of `v`).
+fn WriteBuf.put_uint_le(self: &mut Self, v: u64, width: usize) fails BufError {
+    if (!self.room(width)) {
+        return err(BufError.too_large);
+    }
+    var i: usize = 0;
+    while (i < width) {
+        let b = ((v >> ((i * 8) as u64)) & 0xFF) as u8; // bounded: masked to one byte
+        match self.data.try_push(b) {
+            ok() => {},
+            err(_) => { // fallback: error translated to domain error type
+                return err(BufError.too_large);
+            },
+        }
+        i += 1;
+    }
+    return ok();
+}
+
+/// Appends one byte.
+pub fn WriteBuf.put_u8(self: &mut Self, v: u8) fails BufError {
+    return self.put_uint_be(v, 1);
+}
+
+/// Appends a big-endian `u16`.
+pub fn WriteBuf.put_u16_be(self: &mut Self, v: u16) fails BufError {
+    return self.put_uint_be(v, 2);
+}
+
+/// Appends a little-endian `u16`.
+pub fn WriteBuf.put_u16_le(self: &mut Self, v: u16) fails BufError {
+    return self.put_uint_le(v, 2);
+}
+
+/// Appends the low 24 bits of `v` little-endian (MySQL packet lengths). `malformed` when `v`
+/// does not fit in 24 bits.
+pub fn WriteBuf.put_u24_le(self: &mut Self, v: u32) fails BufError {
+    if (v > 0xFFFFFF) {
+        return err(BufError.malformed);
+    }
+    return self.put_uint_le(v, 3);
+}
+
+/// Appends a big-endian `u32`.
+pub fn WriteBuf.put_u32_be(self: &mut Self, v: u32) fails BufError {
+    return self.put_uint_be(v, 4);
+}
+
+/// Appends a little-endian `u32`.
+pub fn WriteBuf.put_u32_le(self: &mut Self, v: u32) fails BufError {
+    return self.put_uint_le(v, 4);
+}
+
+/// Appends a big-endian `u64`.
+pub fn WriteBuf.put_u64_be(self: &mut Self, v: u64) fails BufError {
+    return self.put_uint_be(v, 8);
+}
+
+/// Appends a little-endian `u64`.
+pub fn WriteBuf.put_u64_le(self: &mut Self, v: u64) fails BufError {
+    return self.put_uint_le(v, 8);
+}
+
+/// Appends a big-endian `i32`.
+pub fn WriteBuf.put_i32_be(self: &mut Self, v: i32) fails BufError {
+    return self.put_uint_be(v.cast_unsigned(), 4); // bit reinterpret, never fails
+}
+
+/// Appends a little-endian `i32`.
+pub fn WriteBuf.put_i32_le(self: &mut Self, v: i32) fails BufError {
+    return self.put_uint_le(v.cast_unsigned(), 4); // bit reinterpret, never fails
+}
+
+/// Appends a big-endian `i16`.
+pub fn WriteBuf.put_i16_be(self: &mut Self, v: i16) fails BufError {
+    return self.put_uint_be(v.cast_unsigned(), 2); // bit reinterpret, never fails
+}
+
+/// Appends a little-endian `i64`.
+pub fn WriteBuf.put_i64_le(self: &mut Self, v: i64) fails BufError {
+    return self.put_uint_le(v.cast_unsigned(), 8); // bit reinterpret, never fails
+}
+
+/// Appends a big-endian `i64`.
+pub fn WriteBuf.put_i64_be(self: &mut Self, v: i64) fails BufError {
+    return self.put_uint_be(v.cast_unsigned(), 8); // bit reinterpret, never fails
+}
+
+/// Appends `bytes` then a NUL (PostgreSQL `String`). `malformed` when `bytes` holds a NUL
+/// (the server would read a shorter string than was meant).
+pub fn WriteBuf.put_cstr(self: &mut Self, bytes: Slice<u8>) fails BufError {
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        if (bytes[i] == 0) {
+            return err(BufError.malformed);
+        }
+        i += 1;
+    }
+    if (!self.room(bytes.len() + 1)) {
+        return err(BufError.too_large);
+    }
+    try self.put_bytes(bytes);
+    return self.put_u8(0);
+}
+
+/// Appends a 4-byte big-endian placeholder and returns its position for `patch_u32_be` /
+/// `finish_len32_be` (PostgreSQL message length).
+pub fn WriteBuf.begin_len32_be(self: &mut Self): usize fails BufError {
+    let at = self.data.len();
+    try self.put_u32_be(0);
+    return ok(at);
+}
+
+/// Fills the placeholder at `at` (from `begin_len32_be`) with the number of bytes from `at` to
+/// the end of the buffer, the placeholder included (PostgreSQL message length semantics).
+pub fn WriteBuf.finish_len32_be(self: &mut Self, at: usize) fails BufError {
+    if (at > self.data.len() || self.data.len() - at < 4) {
+        return err(BufError.out_of_bounds);
+    }
+    let n = self.data.len() - at;
+    if (n > 0x7FFFFFFF) {
+        return err(BufError.too_large);
+    }
+    return self.patch_u32_be(at, n as u32); // bounded: checked above
+}
+
+fn WriteBuf.patch(self: &mut Self, at: usize, v: u64, width: usize, big_endian: bool) fails BufError {
+    if (at > self.data.len() || self.data.len() - at < width) {
+        return err(BufError.out_of_bounds);
+    }
+    let all = self.data.as_mut_slice();
+    var i: usize = 0;
+    while (i < width) {
+        let shift = if (big_endian) { (width - 1 - i) * 8 } else { i * 8 };
+        all[at + i] = ((v >> (shift as u64)) & 0xFF) as u8; // bounded: masked to one byte
+        i += 1;
+    }
+    return ok();
+}
+
+/// Overwrites the 2 bytes at `at` with `v` big-endian (TDS packet length).
+pub fn WriteBuf.patch_u16_be(self: &mut Self, at: usize, v: u16) fails BufError {
+    return self.patch(at, v, 2, true);
+}
+
+/// Overwrites the 3 bytes at `at` with the low 24 bits of `v` little-endian (MySQL packet
+/// length). `malformed` when `v` does not fit.
+pub fn WriteBuf.patch_u24_le(self: &mut Self, at: usize, v: u32) fails BufError {
+    if (v > 0xFFFFFF) {
+        return err(BufError.malformed);
+    }
+    return self.patch(at, v, 3, false);
+}
+
+/// Overwrites the 4 bytes at `at` with `v` big-endian.
+pub fn WriteBuf.patch_u32_be(self: &mut Self, at: usize, v: u32) fails BufError {
+    return self.patch(at, v, 4, true);
+}
+
+/// Overwrites the 4 bytes at `at` with `v` little-endian.
+pub fn WriteBuf.patch_u32_le(self: &mut Self, at: usize, v: u32) fails BufError {
+    return self.patch(at, v, 4, false);
+}
