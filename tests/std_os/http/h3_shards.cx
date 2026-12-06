@@ -76,12 +76,8 @@ fn main(): i32 {
             ok(d) => d,
             err(_) => false,
         };
-        // The shard path ran (not the pooled fallback): the endpoint stays split, so it refuses
-        // a second split.
-        let was_split = match srv_ep.split(2, 4) {
-            ok(_) => false,
-            err(_) => true,
-        };
+        // The shard path ran (not the pooled fallback): the endpoint stays split.
+        let was_split = srv_ep.engine().router().count() > 1;
         return drained && was_split;
     });
     let srv = addr::SocketAddr.v4(127, 0, 0, 1, port);
