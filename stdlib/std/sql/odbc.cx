@@ -7,12 +7,14 @@ module std::sql::odbc;
 import std::collection::ArrayList;
 import std::dylib::Library;
 import std::memory::core as memory;
+import std::meta;
 import std::sql::control;
 import std::sql::control::QueryControl;
 import std::sql::control::SqlCancel;
 import std::sql::error;
 import std::sql::error::SqlError;
 
+import std::sql::value::decode_row_take;
 import std::sql::value::Dialect;
 import std::sql::value::IsolationLevel;
 import std::sql::value::TxOptions;
@@ -1833,6 +1835,7 @@ pub ref struct OdbcRows {
     header: RowHeader;
     col_types: ArrayList<c_short>;
     done: bool;
+    buf: Row?;
 }
 
 drop fn OdbcRows(self: &mut OdbcRows) {
@@ -1852,22 +1855,40 @@ pub fn OdbcConn.prepare(self: &mut Self, sql: StringView): OdbcStmt fails SqlErr
     // DML / queries reuse the connection's statement cache (one prepared handle per SQL text),
     // so prepare-per-request code (a pooled handler) skips the server round trip like `exec` does.
     if (is_cacheable_sql(sql)) {
-        var guard = try self.take_stmt_for(sql);
-        let raw = guard.handle;
-        guard.handle = null;
-        return ok(
-            OdbcStmt {
-                conn: move self,
-                handle: raw,
-                cache_sql: String.from(sql),
-                failed: false
-            }
-        );
+        match self.take_stmt_for(sql) {
+            ok(guard_val) => {
+                var guard = move guard_val;
+                let raw = guard.handle;
+                guard.handle = null;
+                return ok(
+                    OdbcStmt {
+                        conn: move self,
+                        handle: raw,
+                        cache_sql: String.from(sql),
+                        failed: false
+                    }
+                );
+            },
+            err(e) => {
+                return err(self.note_error(move e));
+            },
+        }
     }
-    let raw = try prepare_stmt_handle(&*self, sql);
-    return ok(
-        OdbcStmt { conn: move self, handle: raw, cache_sql: String.new(), failed: false }
-    );
+    match prepare_stmt_handle(&*self, sql) {
+        ok(raw) => {
+            return ok(
+                OdbcStmt {
+                    conn: move self,
+                    handle: raw,
+                    cache_sql: String.new(),
+                    failed: false
+                }
+            );
+        },
+        err(e) => {
+            return err(self.note_error(move e));
+        },
+    }
 }
 
 /// Executes this prepared ODBC statement and returns affected row count.
@@ -1942,8 +1963,60 @@ pub fn OdbcStmt.cursor(self: &mut Self, params: Slice<SqlParam>): OdbcRows fails
             header: RowHeader.new(move col_names),
             col_types: move col_types,
             done: false,
+            buf: null,
         }
     );
+}
+
+/// Executes this prepared ODBC statement and decodes every row into `T` using the reused
+/// per-cursor row buffer (no `ArrayList<Row>` allocated).
+/// @fails SqlError on binding, execution, fetch, or decode failure.
+pub fn OdbcStmt.query_as<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>): ArrayList<T> fails SqlError {
+    if ((*self.conn).broken) {
+        return err(broken_error());
+    }
+    var out = ArrayList<T>.new();
+    var err_val: SqlError? = null;
+    {
+        var cur = try self.cursor(params);
+        while (true) {
+            match cur.next_as<T>() {
+                ok(opt) => {
+                    if let item = move opt {
+                        out.push(move item);
+                    } else {
+                        break;
+                    }
+                },
+                err(e) => {
+                    err_val = move e;
+                    break;
+                },
+            }
+        }
+    }
+    if let e = move err_val {
+        self.failed = true;
+        return err(move e);
+    }
+    return ok(move out);
+}
+
+/// `OdbcStmt.query_as` for a SQL string on this connection (respecting `is_cacheable_sql`).
+/// @fails SqlError on prepare, binding, execution, fetch, or decode failure.
+pub fn OdbcConn.query_as<T: meta::Record>(
+    self: &mut Self,
+    sql: StringView,
+    params: Slice<SqlParam>
+): ArrayList<T> fails SqlError {
+    if (self.broken) {
+        return err(broken_error());
+    }
+    if (!is_cacheable_sql(sql)) {
+        self.clear_stmt_cache();
+    }
+    var st = try self.prepare(sql);
+    return st.query_as<T>(params);
 }
 
 /// Fetches the next row from this ODBC cursor, returning `null` after the last row.
@@ -1957,6 +2030,27 @@ pub fn OdbcRows.next(self: &mut Self): Row? fails SqlError {
         return ok(move row);
     }
     return ok(null);
+}
+
+/// Fetches the next row from this ODBC cursor and decodes it into `T` using the reused
+/// per-cursor row buffer (`next_into`) without allocating a `Row` per row (`null` when exhausted).
+/// @fails SqlError on `SQLFetch`, `SQLGetData`, or row decode failure.
+pub fn OdbcRows.next_as<T: meta::Record>(self: &mut Self): T? fails SqlError {
+    if (self.done) {
+        return ok(null);
+    }
+    var row = if let prev = memory::replace(&mut self.buf, null) {
+        move prev
+    } else {
+        self.new_row()
+    };
+    if (!(try self.fetch_into(&mut row))) {
+        self.buf = move row;
+        return ok(null);
+    }
+    let item = try decode_row_take<T>(&mut row);
+    self.buf = move row;
+    return ok(move item);
 }
 
 /// An empty row for this result set, for `next_into`.
@@ -2004,7 +2098,8 @@ pub fn OdbcConn.is_broken(self: &Self): bool {
     return self.broken;
 }
 
-fn OdbcConn.mark_broken(self: &mut Self) {
+/// Marks this connection as broken so it refuses further statements and pools discard it on drop.
+pub fn OdbcConn.mark_broken(self: &mut Self) {
     self.broken = true;
     self.clear_stmt_cache();
 }

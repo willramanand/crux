@@ -20916,6 +20916,69 @@ fn main(): i32 {
         self.reject("module main; import std::os::WaitHandle;\n"
                     "fn main() { let h = WaitHandle.from_raw(5); }\n", "E0830")
 
+    def test_std_os_windows_service_api(self):
+        if os.name != "nt":
+            self.skipTest("Windows-only test")
+        EXE = ".exe"
+        code = (
+            "module t::win_service;\n"
+            "import std::http::ShutdownToken;\n"
+            "import std::os::windows::service as svc;\n"
+            "import std::thread;\n"
+            "import std::time::Duration;\n"
+            "\n"
+            "fn console_main(stop: &svc::ServiceStopToken): i32 {\n"
+            "    if (stop.is_stopped()) { return 1; }\n"
+            "    if (stop.wait_timeout(Duration.from_millis(5))) { return 2; }\n"
+            "    let http_stop = ShutdownToken.new();\n"
+            "    let http_bridge = http_stop.clone();\n"
+            "    stop.on_stop(fn [move http_bridge]() {\n"
+            "        http_bridge.shutdown();\n"
+            "    });\n"
+            "    let tok_thread = stop.clone();\n"
+            "    let h = thread::start(fn [move tok_thread](): i32 {\n"
+            "        thread::sleep(Duration.from_millis(15));\n"
+            "        tok_thread.request_stop();\n"
+            "        return 0;\n"
+            "    });\n"
+            "    stop.wait();\n"
+            "    discard (move h).join();\n"
+            "    if (!stop.is_stopped()) { return 3; }\n"
+            "    if (!http_stop.is_shutdown()) { return 4; }\n"
+            "    // Registering on_stop after stop was requested runs immediately.\n"
+            "    let late = ShutdownToken.new();\n"
+            "    let late_clone = late.clone();\n"
+            "    stop.on_stop(fn [move late_clone]() {\n"
+            "        late_clone.shutdown();\n"
+            "    });\n"
+            "    if (!late.is_shutdown()) { return 5; }\n"
+            "    return 42;\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            '    match svc::run_service("CruxTestService", console_main) {\n'
+            "        ok(_) => { return 10; },\n"
+            "        err(e) => {\n"
+            "            if (e.kind != .not_in_service_context) { return 11; }\n"
+            "        },\n"
+            "    }\n"
+            '    match svc::run_service_or_console("CruxTestService", true, console_main) {\n'
+            "        ok(rc) => {\n"
+            "            if (rc != 42) { return rc; }\n"
+            "        },\n"
+            "        err(_) => { return 12; },\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"win_svc_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
     def test_std_task_core(self):
         # R9 step 1 (docs/architecture/async.md 2.2): Poll / Waker / Context / Operation; a
         # hand-written counter leaf ready on its 3rd poll under block_on (busy-poll) and under a
@@ -54797,6 +54860,314 @@ fn main(): i32 {
             r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
             self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
+    def test_std_sql_pool_lifecycle_and_recovery(self):
+        EXE = ".exe" if os.name == "nt" else ""
+        db_path = RUN / "sql_pool_lifecycle.sqlite3"
+        db_str = db_path.as_posix().replace("\\", "\\\\").replace('"', '\\"')
+        bad_str = (RUN / "nonexistent_dir_w4" / "missing.sqlite3").as_posix().replace("\\", "\\\\").replace('"', '\\"')
+        code = (
+            "module t::sql_pool_lifecycle;\n"
+            "import std::sql;\n"
+            "import std::sql::testing::FakeServer;\n"
+            "import std::thread;\n"
+            "import std::time::Duration;\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            '    let db_path = "__DB__";\n'
+            '    let bad_path = "__BAD__";\n'
+            "    // 1. min_idle pre-warming + clamping + clean error on open failure.\n"
+            "    {\n"
+            "        var cfg = sql::PoolConfig.default();\n"
+            "        cfg.max_size = 5;\n"
+            "        cfg.min_idle = 3;\n"
+            "        let p = try sql::Pool.sqlite(db_path, move cfg);\n"
+            "        let m = p.metrics();\n"
+            "        if (m.idle != 3 || m.active != 0 || m.waiters != 0 || m.total_timeouts != 0 || m.total_evicted != 0) {\n"
+            "            return ok(1);\n"
+            "        }\n"
+            "        p.close();\n"
+            "    }\n"
+            "    {\n"
+            "        var cfg = sql::PoolConfig.default();\n"
+            "        cfg.max_size = 2;\n"
+            "        cfg.min_idle = 10;\n"
+            "        let p = try sql::Pool.sqlite(db_path, move cfg);\n"
+            "        if (p.idle_count() != 2) { return ok(2); }\n"
+            "        p.close();\n"
+            "    }\n"
+            "    {\n"
+            "        var cfg = sql::PoolConfig.default();\n"
+            "        cfg.max_size = 4;\n"
+            "        cfg.min_idle = 3;\n"
+            "        match sql::Pool.sqlite(bad_path, move cfg) {\n"
+            "            ok(_) => { return ok(3); },\n"
+            "            err(_) => {},\n"
+            "        }\n"
+            "    }\n"
+            "    // 2. max_lifetime eviction on acquire.\n"
+            "    {\n"
+            "        var cfg = sql::PoolConfig.default();\n"
+            "        cfg.max_size = 2;\n"
+            "        cfg.max_lifetime = Duration.from_millis(35);\n"
+            "        let p = try sql::Pool.sqlite(db_path, move cfg);\n"
+            "        thread::sleep(Duration.from_millis(60));\n"
+            "        {\n"
+            "            var lease = try p.acquire();\n"
+            "            if ((try lease.scalar_args<i64>(" + '"SELECT 1"' + ")) != 1) { return ok(4); }\n"
+            "        }\n"
+            "        if (p.metrics().total_evicted < 1) { return ok(5); }\n"
+            "        p.close();\n"
+            "    }\n"
+            "    // 3. idle_timeout eviction on acquire.\n"
+            "    {\n"
+            "        var cfg = sql::PoolConfig.default();\n"
+            "        cfg.max_size = 2;\n"
+            "        cfg.idle_timeout = Duration.from_millis(35);\n"
+            "        let p = try sql::Pool.sqlite(db_path, move cfg);\n"
+            "        {\n"
+            "            var l = try p.acquire();\n"
+            "            if ((try l.scalar_args<i64>(" + '"SELECT 2"' + ")) != 2) { return ok(6); }\n"
+            "        }\n"
+            "        thread::sleep(Duration.from_millis(60));\n"
+            "        {\n"
+            "            var l2 = try p.acquire();\n"
+            "            if ((try l2.scalar_args<i64>(" + '"SELECT 3"' + ")) != 3) { return ok(7); }\n"
+            "        }\n"
+            "        if (p.metrics().total_evicted < 1) { return ok(8); }\n"
+            "        p.close();\n"
+            "    }\n"
+            "    // 4. total_timeouts metric on acquire timeout.\n"
+            "    {\n"
+            "        var cfg = sql::PoolConfig.default();\n"
+            "        cfg.max_size = 1;\n"
+            "        cfg.acquire_timeout = Duration.from_millis(20);\n"
+            "        let p = try sql::Pool.sqlite_memory(move cfg);\n"
+            "        var held = try p.acquire();\n"
+            "        if (held.dialect() != .sqlite) { return ok(9); }\n"
+            "        match p.acquire() {\n"
+            "            ok(_) => { return ok(10); },\n"
+            "            err(e) => { if (e.kind != .pool_timeout) { return ok(11); } },\n"
+            "        }\n"
+            "        let m = p.metrics();\n"
+            "        if (m.active != 1 || m.total_timeouts != 1) { return ok(12); }\n"
+            "        discard move held;\n"
+            "        p.close();\n"
+            "    }\n"
+            "    // 5. mark_broken() discards pooled connection instead of returning it to idle.\n"
+            "    {\n"
+            "        var cfg = sql::PoolConfig.default();\n"
+            "        cfg.max_size = 2;\n"
+            "        let p = try sql::Pool.sqlite(db_path, move cfg);\n"
+            "        {\n"
+            "            var l = try p.acquire();\n"
+            "            if (l.conn().is_broken()) { return ok(13); }\n"
+            "            l.conn().mark_broken();\n"
+            "            if (!l.conn().is_broken()) { return ok(14); }\n"
+            "        }\n"
+            "        if (p.idle_count() != 0 || p.active_count() != 0) { return ok(15); }\n"
+            "        p.close();\n"
+            "    }\n"
+            "    // 6. FakeServer simulated connection_lost (08006) + test_on_acquire eviction.\n"
+            "    {\n"
+            "        let srv = FakeServer.new(.postgres);\n"
+            '        srv.on_error("SELECT dead", "08006", 0, "communication link failure");\n'
+            '        srv.on_error("SELECT 1", "08006", 0, "ping failed");\n'
+            "        var cfg = sql::PoolConfig.default();\n"
+            "        cfg.max_size = 2;\n"
+            "        cfg.test_on_acquire = true;\n"
+            "        let p = try srv.pool(move cfg);\n"
+            "        // Initial connection fails test_on_acquire SELECT 1 -> evicted, fresh connection opened.\n"
+            "        {\n"
+            "            var l = try p.acquire();\n"
+            "            if (p.metrics().total_evicted < 1) { return ok(16); }\n"
+            "            let empty: sql::SqlParam[0] = [];\n"
+            '            match l.query_rows_sv("SELECT dead", &empty) {\n'
+            "                ok(_) => { return ok(17); },\n"
+            "                err(e) => {\n"
+            "                    if (!e.is_connection_lost()) { return ok(18); }\n"
+            "                },\n"
+            "            }\n"
+            "            if (!l.conn().is_broken()) { return ok(19); }\n"
+            "        }\n"
+            "        // Broken connection must be discarded on drop, not returned to idle.\n"
+            "        if (p.idle_count() != 0 || p.active_count() != 0) { return ok(20); }\n"
+            "        p.close();\n"
+            "    }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        ).replace("__DB__", db_str).replace("__BAD__", bad_str)
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_pool_lifecycle_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+
+    def test_std_sql_query_args_and_transaction_closure(self):
+        EXE = ".exe" if os.name == "nt" else ""
+        code = (
+            "module t::sql_ergonomics;\n"
+            "import std::sql;\n"
+            "import std::string::String;\n"
+            "\n"
+            "struct Item {\n"
+            "    pub id: i64;\n"
+            "    pub name: String;\n"
+            "    pub score: f64;\n"
+            "}\n"
+            "\n"
+            "fn run_main(): i32 fails sql::SqlError {\n"
+            "    let empty: sql::SqlParam[0] = [];\n"
+            "    var db = try sql::Connection.open_sqlite_memory();\n"
+            '    discard try db.exec("CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, score REAL NOT NULL)", &empty);\n'
+            "\n"
+            "    // 1. Connection *_args helpers\n"
+            '    let s_alpha = "alpha";\n'
+            '    let s_beta = "beta";\n'
+            '    let s_none = "none";\n'
+            "    let sc_alpha = 10.5;\n"
+            "    let sc_beta = 20.0;\n"
+            "    let min_sc = 10.0;\n"
+            "    let id_one: i64 = 1;\n"
+            "    let id_miss: i64 = 999;\n"
+            '    let id1 = try db.insert_returning_id_args("INSERT INTO items (name, score) VALUES (?, ?)", &s_alpha, &sc_alpha);\n'
+            '    let id2 = try db.insert_returning_id_args("INSERT INTO items (name, score) VALUES (?, ?)", &s_beta, &sc_beta);\n'
+            "    if (id1 != 1 || id2 != 2) { return ok(1); }\n"
+            "\n"
+            '    let rows = try db.query_args<Item>("SELECT id, name, score FROM items WHERE score >= ? ORDER BY id", &min_sc);\n'
+            '    if (rows.len() != 2 || rows[0].name.view() != "alpha" || rows[1].name.view() != "beta") { return ok(2); }\n'
+            "\n"
+            '    if let found = try db.query_one_args<Item>("SELECT id, name, score FROM items WHERE name = ?", &s_alpha) {\n'
+            "        if (found.id != 1) { return ok(3); }\n"
+            "    } else {\n"
+            "        return ok(4);\n"
+            "    }\n"
+            '    let none_q = try db.query_one_args<Item>("SELECT id, name, score FROM items WHERE name = ?", &s_none);\n'
+            "    if (none_q != null) {\n"
+            "        return ok(5);\n"
+            "    }\n"
+            '    if ((try db.scalar_args<i64>("SELECT id FROM items WHERE name = ?", &s_beta)) != 2) { return ok(6); }\n'
+            '    let missing_s = try db.scalar_opt_args<String>("SELECT name FROM items WHERE id = ?", &id_miss);\n'
+            "    if (missing_s != null) { return ok(7); }\n"
+            '    if let s = try db.scalar_opt_args<String>("SELECT name FROM items WHERE id = ?", &id_one) {\n'
+            '        if (s.view() != "alpha") { return ok(8); }\n'
+            "    } else {\n"
+            "        return ok(9);\n"
+            "    }\n"
+            "\n"
+            "    // 2. Connection.transaction with capturing FnOnce closure (commit + rollback) & transaction_with\n"
+            '    let tag = String.from("gamma");\n'
+            "    let id3 = try db.transaction(fn [move tag](tx: &mut sql::Tx): Result<i64, sql::SqlError> {\n"
+            "        let sc3 = 30.0;\n"
+            '        let new_id = try tx.insert_returning_id_args("INSERT INTO items (name, score) VALUES (?, ?)", &tag, &sc3);\n'
+            '        let list = try tx.query_args<Item>("SELECT id, name, score FROM items WHERE id = ?", &new_id);\n'
+            "        if (list.len() != 1) { return err(sql::SqlError.of(.not_found)); }\n"
+            '        if let one = try tx.query_one_args<Item>("SELECT id, name, score FROM items WHERE id = ?", &new_id) {\n'
+            "            if (one.id != new_id) { return err(sql::SqlError.of(.not_found)); }\n"
+            "        }\n"
+            '        let sc = try tx.scalar_args<i64>("SELECT count(*) FROM items WHERE id <= ?", &new_id);\n'
+            "        if (sc != 3) { return err(sql::SqlError.of(.not_found)); }\n"
+            '        discard try tx.scalar_opt_args<String>("SELECT name FROM items WHERE id = ?", &new_id);\n'
+            "        return ok(new_id);\n"
+            "    });\n"
+            "    if (id3 != 3) { return ok(10); }\n"
+            "\n"
+            "    match db.transaction(fn(tx: &mut sql::Tx): Result<i64, sql::SqlError> {\n"
+            '        let rb = "rolled_back";\n'
+            "        let rb_sc = 99.0;\n"
+            '        discard try tx.exec_args("INSERT INTO items (name, score) VALUES (?, ?)", &rb, &rb_sc);\n'
+            "        return err(sql::SqlError.of(.invalid_argument));\n"
+            "    }) {\n"
+            "        ok(_) => { return ok(11); },\n"
+            "        err(e) => { if (e.kind != .invalid_argument) { return ok(12); } },\n"
+            "    }\n"
+            '    let rb_name = "rolled_back";\n'
+            '    let rb_check = try db.query_one_args<Item>("SELECT id, name, score FROM items WHERE name = ?", &rb_name);\n'
+            "    if (rb_check != null) {\n"
+            "        return ok(13);\n"
+            "    }\n"
+            "\n"
+            "    let id4 = try db.transaction_with(.serializable, fn(tx: &mut sql::Tx): Result<i64, sql::SqlError> {\n"
+            '        let d = "delta";\n'
+            "        let sc4 = 40.0;\n"
+            '        return tx.insert_returning_id_args("INSERT INTO items (name, score) VALUES (?, ?)", &d, &sc4);\n'
+            "    });\n"
+            "    if (id4 != 4) { return ok(14); }\n"
+            "\n"
+            "    // 3. Savepoint *_args\n"
+            "    {\n"
+            "        var tx = try db.begin();\n"
+            "        {\n"
+            '            var sp = try tx.savepoint("sp_ergo");\n'
+            '            let eps = "eps";\n'
+            "            let sc5 = 50.0;\n"
+            '            let id5 = try sp.insert_returning_id_args("INSERT INTO items (name, score) VALUES (?, ?)", &eps, &sc5);\n'
+            '            let sp_list = try sp.query_args<Item>("SELECT id, name, score FROM items WHERE id = ?", &id5);\n'
+            "            if (sp_list.len() != 1) { return ok(15); }\n"
+            '            let sp_one = try sp.query_one_args<Item>("SELECT id, name, score FROM items WHERE id = ?", &id5);\n'
+            "            if (sp_one == null) { return ok(16); }\n"
+            '            if ((try sp.scalar_args<i64>("SELECT id FROM items WHERE id = ?", &id5)) != id5) { return ok(17); }\n'
+            '            let sp_s = try sp.scalar_opt_args<String>("SELECT name FROM items WHERE id = ?", &id5);\n'
+            "            if (sp_s == null) { return ok(18); }\n"
+            "            try sp.release();\n"
+            "        }\n"
+            "        try tx.commit();\n"
+            "    }\n"
+            "\n"
+            "    // 4. PooledConn *_args + transaction\n"
+            "    {\n"
+            "        let pool = try sql::Pool.sqlite_memory(sql::PoolConfig.default());\n"
+            "        var lease = try pool.acquire();\n"
+            '        discard try lease.exec_sv("CREATE TABLE p (id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT)", &empty);\n'
+            '        let p1 = "p1";\n'
+            "        let p_two: i64 = 2;\n"
+            "        let p_three: i64 = 3;\n"
+            '        let pid = try lease.insert_returning_id_args("INSERT INTO p (v) VALUES (?)", &p1);\n'
+            "        if (pid != 1) { return ok(19); }\n"
+            '        if ((try lease.scalar_args<i64>("SELECT id FROM p WHERE v = ?", &p1)) != 1) { return ok(20); }\n'
+            '        let p1_name = try lease.scalar_opt_args<String>("SELECT v FROM p WHERE id = ?", &id_one);\n'
+            "        if (p1_name == null) { return ok(21); }\n"
+            "        let tid = try lease.transaction(fn(tx: &mut sql::Tx): Result<i64, sql::SqlError> {\n"
+            '            let p2 = "p2";\n'
+            '            return tx.insert_returning_id_args("INSERT INTO p (v) VALUES (?)", &p2);\n'
+            "        });\n"
+            "        if (tid != 2) { return ok(22); }\n"
+            "        let tid2 = try lease.transaction_with(.serializable, fn(tx: &mut sql::Tx): Result<i64, sql::SqlError> {\n"
+            '            let p3 = "p3";\n'
+            '            return tx.insert_returning_id_args("INSERT INTO p (v) VALUES (?)", &p3);\n'
+            "        });\n"
+            "        if (tid2 != 3) { return ok(23); }\n"
+            '        let p_rows = try lease.query_args<Item>("SELECT id, v AS name, 1.0 AS score FROM p WHERE id <= ? ORDER BY id", &p_three);\n'
+            "        if (p_rows.len() != 3) { return ok(24); }\n"
+            '        let p_one = try lease.query_one_args<Item>("SELECT id, v AS name, 1.0 AS score FROM p WHERE id = ?", &p_two);\n'
+            "        if (p_one == null) { return ok(25); }\n"
+            "    }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    match run_main() {\n"
+            "        ok(rc) => { return rc; },\n"
+            "        err(_) => { return 99; },\n"
+            "    }\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_ergo_{fe}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
             self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
 
     def test_std_sql_odbc_localdb_row_ref(self):

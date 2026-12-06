@@ -47,6 +47,7 @@ pub import std::sql::conn::Statement;
 pub import std::sql::conn::Tx;
 pub import std::sql::pool::Pool;
 pub import std::sql::pool::PoolConfig;
+pub import std::sql::pool::PoolMetrics;
 pub import std::sql::pool::PooledConn;
 pub import std::sql::table::DeleteQuery;
 pub import std::sql::table::SelectQuery;

@@ -1770,14 +1770,43 @@ pub fn SqliteRows.next_as<T: meta::Record>(self: &mut Self): T? fails SqlError {
     return ok(move item);
 }
 
+/// Binds either an owned `SqlParam` slice or borrowed `SqlEncode` arguments to `stmt`.
+ref enum SqliteArgs {
+    params { p: Slice<SqlParam> },
+    args { a: Slice<&SqlEncode> },
+}
+
+fn bind_input(db: sys::sqlite3*?, stmt: sys::sqlite3_stmt*?, input: &SqliteArgs) fails SqlError {
+    match input {
+        .params { p } => {
+            return bind_params(db, stmt, *p, true);
+        },
+        .args { a } => {
+            return bind_args(db, stmt, *a);
+        },
+    }
+}
+
 /// Executes this statement and decodes every row into `T` while stepping (one value per row,
 /// no intermediate `Row`s). Parameters stay borrowed for the call, so they bind without a copy.
 /// @fails SqlError when binding, stepping, or decoding fails.
 pub fn SqliteStmt.query_as<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>): ArrayList<T> fails SqlError {
+    let input = SqliteArgs.params { p: params };
+    return self.query_as_input<T>(&input);
+}
+
+/// `SqliteStmt.query_as` with borrowed typed arguments (`SqlEncode.bind_to`, no `SqlParam` array).
+/// @fails SqlError when binding, stepping, or decoding fails.
+pub fn SqliteStmt.query_as_args<T: meta::Record>(self: &mut Self, args: Slice<&SqlEncode>): ArrayList<T> fails SqlError {
+    let input = SqliteArgs.args { a: args };
+    return self.query_as_input<T>(&input);
+}
+
+fn SqliteStmt.query_as_input<T: meta::Record>(self: &mut Self, input: &SqliteArgs): ArrayList<T> fails SqlError {
     let db = (*self.conn).db;
     let st = self.stmt;
     ready_for_bind(st);
-    try bind_params(db, st, params, true);
+    try bind_input(db, st, input);
     var out = ArrayList<T>.new();
     var first = true;
     while (try step_row(db, st)) {
@@ -1800,13 +1829,13 @@ pub fn SqliteStmt.query_as<T: meta::Record>(self: &mut Self, params: Slice<SqlPa
     return ok(move out);
 }
 
-/// Binds `params` (borrowed for the call) and steps to the first row: `true` when positioned on
+/// Binds `input` (borrowed for the call) and steps to the first row: `true` when positioned on
 /// it, `false` for an empty result. `scalar` requires exactly one result column (`multiple_rows`).
-fn SqliteStmt.first_row(self: &mut Self, params: Slice<SqlParam>, scalar: bool): bool fails SqlError {
+fn SqliteStmt.first_row(self: &mut Self, input: &SqliteArgs, scalar: bool): bool fails SqlError {
     let db = (*self.conn).db;
     let st = self.stmt;
     ready_for_bind(st);
-    try bind_params(db, st, params, true);
+    try bind_input(db, st, input);
     if (!(try step_row(db, st))) {
         return ok(false);
     }
@@ -1846,7 +1875,22 @@ fn SqliteStmt.end_single(self: &mut Self): SqlError? {
 /// Executes this statement expecting 0 or 1 row decoded as `T` (`null` on 0, `multiple_rows` >1).
 /// @fails SqlError on execution, >1 rows, or decoding error.
 pub fn SqliteStmt.query_one_as<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>): T? fails SqlError {
-    if (!(try self.first_row(params, false))) {
+    let input = SqliteArgs.params { p: params };
+    return self.query_one_as_input<T>(&input);
+}
+
+/// `SqliteStmt.query_one_as` with borrowed typed arguments (`SqlEncode.bind_to`).
+/// @fails SqlError on execution, >1 rows, or decoding error.
+pub fn SqliteStmt.query_one_as_args<T: meta::Record>(
+    self: &mut Self,
+    args: Slice<&SqlEncode>
+): T? fails SqlError {
+    let input = SqliteArgs.args { a: args };
+    return self.query_one_as_input<T>(&input);
+}
+
+fn SqliteStmt.query_one_as_input<T: meta::Record>(self: &mut Self, input: &SqliteArgs): T? fails SqlError {
+    if (!(try self.first_row(input, false))) {
         return ok(null);
     }
     // `first_row` left the statement on a row with `meta` refreshed.
@@ -1871,7 +1915,19 @@ pub fn SqliteStmt.query_one_as<T: meta::Record>(self: &mut Self, params: Slice<S
 /// `multiple_rows` on more rows or columns).
 /// @fails SqlError on execution, wrong row / column count, or decoding error.
 pub fn SqliteStmt.scalar<T: SqlDecode>(self: &mut Self, params: Slice<SqlParam>): T fails SqlError {
-    if (!(try self.first_row(params, true))) {
+    let input = SqliteArgs.params { p: params };
+    return self.scalar_input<T>(&input);
+}
+
+/// `SqliteStmt.scalar` with borrowed typed arguments (`SqlEncode.bind_to`).
+/// @fails SqlError on execution, wrong row / column count, or decoding error.
+pub fn SqliteStmt.scalar_args<T: SqlDecode>(self: &mut Self, args: Slice<&SqlEncode>): T fails SqlError {
+    let input = SqliteArgs.args { a: args };
+    return self.scalar_input<T>(&input);
+}
+
+fn SqliteStmt.scalar_input<T: SqlDecode>(self: &mut Self, input: &SqliteArgs): T fails SqlError {
+    if (!(try self.first_row(input, true))) {
         return err(SqlError.of(.not_found));
     }
     // `first_row` left the statement on a row with exactly one column.
@@ -1897,7 +1953,19 @@ pub fn SqliteStmt.scalar<T: SqlDecode>(self: &mut Self, params: Slice<SqlParam>)
 /// Executes this statement expecting 0 or 1 row with 1 nullable column (`null` on 0 rows or NULL).
 /// @fails SqlError on execution, >1 rows / columns, or decoding error.
 pub fn SqliteStmt.scalar_opt<T: SqlDecode>(self: &mut Self, params: Slice<SqlParam>): T? fails SqlError {
-    if (!(try self.first_row(params, true))) {
+    let input = SqliteArgs.params { p: params };
+    return self.scalar_opt_input<T>(&input);
+}
+
+/// `SqliteStmt.scalar_opt` with borrowed typed arguments (`SqlEncode.bind_to`).
+/// @fails SqlError on execution, >1 rows / columns, or decoding error.
+pub fn SqliteStmt.scalar_opt_args<T: SqlDecode>(self: &mut Self, args: Slice<&SqlEncode>): T? fails SqlError {
+    let input = SqliteArgs.args { a: args };
+    return self.scalar_opt_input<T>(&input);
+}
+
+fn SqliteStmt.scalar_opt_input<T: SqlDecode>(self: &mut Self, input: &SqliteArgs): T? fails SqlError {
+    if (!(try self.first_row(input, true))) {
         return ok(null);
     }
     // `first_row` left the statement on a row with exactly one column.
@@ -1927,9 +1995,29 @@ pub fn SqliteConn.query_as<T: meta::Record>(
     sql: StringView,
     params: Slice<SqlParam>
 ): ArrayList<T> fails SqlError {
+    let input = SqliteArgs.params { p: params };
+    return self.query_as_input<T>(sql, &input);
+}
+
+/// `SqliteConn.query_as` with borrowed typed arguments (`SqlEncode.bind_to`).
+/// @fails SqlError when prepare, bind, execution, or decoding fails.
+pub fn SqliteConn.query_as_args<T: meta::Record>(
+    self: &mut Self,
+    sql: StringView,
+    args: Slice<&SqlEncode>
+): ArrayList<T> fails SqlError {
+    let input = SqliteArgs.args { a: args };
+    return self.query_as_input<T>(sql, &input);
+}
+
+fn SqliteConn.query_as_input<T: meta::Record>(
+    self: &mut Self,
+    sql: StringView,
+    input: &SqliteArgs
+): ArrayList<T> fails SqlError {
     {
         var st = try self.prepare(sql);
-        match st.query_as<T>(params) {
+        match st.query_as_input<T>(input) {
             ok(v) => {
                 return ok(move v);
             },
@@ -1942,7 +2030,7 @@ pub fn SqliteConn.query_as<T: meta::Record>(
     }
     self.clear_stmt_cache();
     var st = try self.prepare(sql);
-    return st.query_as<T>(params);
+    return st.query_as_input<T>(input);
 }
 
 /// `SqliteStmt.query_one_as` on the cached statement for `sql` (one `SQLITE_SCHEMA` retry).
@@ -1952,9 +2040,29 @@ pub fn SqliteConn.query_one_as<T: meta::Record>(
     sql: StringView,
     params: Slice<SqlParam>
 ): T? fails SqlError {
+    let input = SqliteArgs.params { p: params };
+    return self.query_one_as_input<T>(sql, &input);
+}
+
+/// `SqliteConn.query_one_as` with borrowed typed arguments (`SqlEncode.bind_to`).
+/// @fails SqlError when prepare, bind, execution, >1 rows, or decoding fails.
+pub fn SqliteConn.query_one_as_args<T: meta::Record>(
+    self: &mut Self,
+    sql: StringView,
+    args: Slice<&SqlEncode>
+): T? fails SqlError {
+    let input = SqliteArgs.args { a: args };
+    return self.query_one_as_input<T>(sql, &input);
+}
+
+fn SqliteConn.query_one_as_input<T: meta::Record>(
+    self: &mut Self,
+    sql: StringView,
+    input: &SqliteArgs
+): T? fails SqlError {
     {
         var st = try self.prepare(sql);
-        match st.query_one_as<T>(params) {
+        match st.query_one_as_input<T>(input) {
             ok(v) => {
                 return ok(move v);
             },
@@ -1967,7 +2075,7 @@ pub fn SqliteConn.query_one_as<T: meta::Record>(
     }
     self.clear_stmt_cache();
     var st = try self.prepare(sql);
-    return st.query_one_as<T>(params);
+    return st.query_one_as_input<T>(input);
 }
 
 /// `SqliteStmt.scalar` on the cached statement for `sql` (one `SQLITE_SCHEMA` retry).
@@ -1977,9 +2085,29 @@ pub fn SqliteConn.scalar<T: SqlDecode>(
     sql: StringView,
     params: Slice<SqlParam>
 ): T fails SqlError {
+    let input = SqliteArgs.params { p: params };
+    return self.scalar_input<T>(sql, &input);
+}
+
+/// `SqliteConn.scalar` with borrowed typed arguments (`SqlEncode.bind_to`).
+/// @fails SqlError when prepare, bind, execution, row / column count, or decoding fails.
+pub fn SqliteConn.scalar_args<T: SqlDecode>(
+    self: &mut Self,
+    sql: StringView,
+    args: Slice<&SqlEncode>
+): T fails SqlError {
+    let input = SqliteArgs.args { a: args };
+    return self.scalar_input<T>(sql, &input);
+}
+
+fn SqliteConn.scalar_input<T: SqlDecode>(
+    self: &mut Self,
+    sql: StringView,
+    input: &SqliteArgs
+): T fails SqlError {
     {
         var st = try self.prepare(sql);
-        match st.scalar<T>(params) {
+        match st.scalar_input<T>(input) {
             ok(v) => {
                 return ok(move v);
             },
@@ -1992,7 +2120,7 @@ pub fn SqliteConn.scalar<T: SqlDecode>(
     }
     self.clear_stmt_cache();
     var st = try self.prepare(sql);
-    return st.scalar<T>(params);
+    return st.scalar_input<T>(input);
 }
 
 /// `SqliteStmt.scalar_opt` on the cached statement for `sql` (one `SQLITE_SCHEMA` retry).
@@ -2002,9 +2130,29 @@ pub fn SqliteConn.scalar_opt<T: SqlDecode>(
     sql: StringView,
     params: Slice<SqlParam>
 ): T? fails SqlError {
+    let input = SqliteArgs.params { p: params };
+    return self.scalar_opt_input<T>(sql, &input);
+}
+
+/// `SqliteConn.scalar_opt` with borrowed typed arguments (`SqlEncode.bind_to`).
+/// @fails SqlError when prepare, bind, execution, row / column count, or decoding fails.
+pub fn SqliteConn.scalar_opt_args<T: SqlDecode>(
+    self: &mut Self,
+    sql: StringView,
+    args: Slice<&SqlEncode>
+): T? fails SqlError {
+    let input = SqliteArgs.args { a: args };
+    return self.scalar_opt_input<T>(sql, &input);
+}
+
+fn SqliteConn.scalar_opt_input<T: SqlDecode>(
+    self: &mut Self,
+    sql: StringView,
+    input: &SqliteArgs
+): T? fails SqlError {
     {
         var st = try self.prepare(sql);
-        match st.scalar_opt<T>(params) {
+        match st.scalar_opt_input<T>(input) {
             ok(v) => {
                 return ok(move v);
             },
@@ -2017,7 +2165,7 @@ pub fn SqliteConn.scalar_opt<T: SqlDecode>(
     }
     self.clear_stmt_cache();
     var st = try self.prepare(sql);
-    return st.scalar_opt<T>(params);
+    return st.scalar_opt_input<T>(input);
 }
 
 /// Executes an unparameterized SQLite control command (`BEGIN IMMEDIATE`, `COMMIT`, `ROLLBACK`).

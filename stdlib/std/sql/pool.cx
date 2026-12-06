@@ -7,14 +7,18 @@ module std::sql::pool;
 
 import std::collection::ArrayList;
 import std::memory::core as memory;
+import std::meta;
 
 import std::sql::conn::Connection;
 import std::sql::conn::SqlExecutor;
+import std::sql::conn::Tx;
 import std::sql::error::SqlError;
 import std::sql::error::SqlErrorKind;
 import std::sql::value::Dialect;
+import std::sql::value::IsolationLevel;
 import std::sql::value::Row;
 import std::sql::sqlite::SqliteOptions;
+import std::sql::value::SqlDecode;
 import std::sql::value::SqlEncode;
 import std::sql::value::SqlParam;
 import std::sql::wire::conn as wire;
@@ -37,17 +41,44 @@ pub struct PoolConfig {
     pub sqlite_busy_timeout_ms: i32;
     /// When true, newly opened file-backed SQLite connections enable `PRAGMA journal_mode=WAL;`.
     pub sqlite_wal: bool;
+    /// Minimum number of idle connections to pre-warm on construction (non-memory backends, clamped to `max_size`).
+    pub min_idle: usize;
+    /// Maximum lifetime of a pooled connection since creation (`null`: unlimited).
+    pub max_lifetime: Duration?;
+    /// Maximum duration a connection may remain idle before eviction on acquire (`null`: unlimited).
+    pub idle_timeout: Duration?;
+    /// When true, `Pool.acquire` runs a `SELECT 1` health check before handing out an idle connection.
+    pub test_on_acquire: bool;
 }
 
 /// Returns recommended default pool configuration (`max_size: 8`, `acquire_timeout: 5s`,
-/// `sqlite_busy_timeout_ms: 5000`, `sqlite_wal: true`).
+/// `sqlite_busy_timeout_ms: 5000`, `sqlite_wal: true`, `min_idle: 0`, `max_lifetime: null`,
+/// `idle_timeout: null`, `test_on_acquire: false`).
 pub fn PoolConfig.default(): PoolConfig {
     return PoolConfig {
         max_size: 8,
         acquire_timeout: Duration.from_secs(5),
         sqlite_busy_timeout_ms: 5000,
         sqlite_wal: true,
+        min_idle: 0,
+        max_lifetime: null,
+        idle_timeout: null,
+        test_on_acquire: false,
     };
+}
+
+/// Point-in-time snapshot of `Pool` utilization and lifecycle counters.
+pub struct PoolMetrics {
+    /// Number of connections currently checked out.
+    pub active: usize;
+    /// Number of connections currently sitting idle in the pool.
+    pub idle: usize;
+    /// Number of threads currently waiting in `Pool.acquire`.
+    pub waiters: usize;
+    /// Cumulative `Pool.acquire` calls that timed out.
+    pub total_timeouts: u64;
+    /// Cumulative idle or unhealthy connections evicted by the pool.
+    pub total_evicted: u64;
 }
 
 enum PoolBackend {
@@ -59,13 +90,21 @@ enum PoolBackend {
     wire { connector: WireConnector },
 }
 
+struct IdleConn {
+    conn: Connection;
+    created_at: Instant;
+    idle_since: Instant;
+}
+
 struct PoolState {
-    idle: ArrayList<Connection>;
+    idle: ArrayList<IdleConn>;
     in_use: usize;
     closed: bool;
     /// Threads blocked in `available.wait_timeout` (changed under the lock). Releases skip the
     /// futex wake when it is 0; a waiter bumps it before it unlocks, so no wake-up is lost.
     waiters: usize;
+    total_timeouts: u64;
+    total_evicted: u64;
 }
 
 struct PoolInner {
@@ -92,6 +131,7 @@ pub struct Pool impl unsafe Share, unsafe Transfer {
 pub struct PooledConn impl SqlExecutor {
     inner: AtomicShared<PoolInner>;
     raw_conn: Connection?;
+    created_at: Instant;
     discard_flag: bool;
 }
 
@@ -115,7 +155,13 @@ drop fn PooledConn(self: &mut PooledConn) {
     }
     if (!st.closed && !self.discard_flag) {
         if let c = move taken {
-            st.idle.push(move c);
+            st.idle.push(
+                IdleConn {
+                    conn: move c,
+                    created_at: self.created_at,
+                    idle_since: Instant.now()
+                }
+            );
         }
     }
     if (st.waiters > 0) {
@@ -159,13 +205,35 @@ fn open_pool_conn(backend: &PoolBackend, cfg: &PoolConfig): Connection fails Sql
 }
 
 fn build_pool(backend: PoolBackend, cfg: PoolConfig, max_connections: usize): Pool fails SqlError {
+    let is_mem = match &backend {
+        .sqlite_memory => true,
+        _ => false,
+    };
     let first = try open_pool_conn(&backend, &cfg);
-    var idle = ArrayList<Connection>.new();
-    idle.push(move first);
+    let now = Instant.now();
+    var idle = ArrayList<IdleConn>.new();
+    idle.push(IdleConn { conn: move first, created_at: now, idle_since: now });
+    if (!is_mem && cfg.min_idle > 1) {
+        let target = if (cfg.min_idle < max_connections) { cfg.min_idle } else { max_connections };
+        while (idle.len() < target) {
+            let c = try open_pool_conn(&backend, &cfg);
+            let t = Instant.now();
+            idle.push(IdleConn { conn: move c, created_at: t, idle_since: t });
+        }
+    }
     let inner = PoolInner {
         backend: move backend,
         cfg: cfg,
-        state: Mutex<PoolState>.new(PoolState { idle: move idle, in_use: 0, closed: false, waiters: 0 }),
+        state: Mutex<PoolState>.new(
+            PoolState {
+                idle: move idle,
+                in_use: 0,
+                closed: false,
+                waiters: 0,
+                total_timeouts: 0,
+                total_evicted: 0,
+            }
+        ),
         available: Condvar.new(),
     };
     return ok(
@@ -232,15 +300,50 @@ pub fn Pool.clone(self: &Self): Pool {
 }
 
 enum AcquireStep {
-    got { conn: Connection },
+    got { conn: Connection, created_at: Instant },
     open_new,
 }
 
-fn try_pop_or_reserve(inner: &PoolInner, max_connections: usize): AcquireStep fails SqlError {
+fn is_idle_expired(ic: &IdleConn, cfg: &PoolConfig, now: Instant): bool {
+    if let max_life = cfg.max_lifetime {
+        if (now.duration_since(ic.created_at) >= max_life) {
+            return true;
+        }
+    }
+    if let idle_max = cfg.idle_timeout {
+        if (now.duration_since(ic.idle_since) >= idle_max) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn evict_expired_idle(
+    st: &mut PoolState,
+    cfg: &PoolConfig,
+    evicted: &mut ArrayList<Connection>
+) {
+    if (st.idle.is_empty() || (cfg.max_lifetime == null && cfg.idle_timeout == null)) {
+        return;
+    }
+    let now = Instant.now();
+    var i: usize = st.idle.len();
+    while (i > 0) {
+        i -= 1;
+        if (is_idle_expired(&st.idle[i], cfg, now)) {
+            let dead = st.idle.remove(i);
+            st.total_evicted += 1;
+            evicted.push(move dead.conn);
+        }
+    }
+}
+
+fn try_pop_or_reserve(inner: &PoolInner, max_connections: usize, initial_started: Instant?): AcquireStep fails SqlError {
+    var evicted = ArrayList<Connection>.new();
     var guard = inner.state.lock();
     // The clock starts at the first wait: the fast path (idle connection or free slot) reads no
     // clock. Time spent taking the lock the first time is not counted against `acquire_timeout`.
-    var started: Instant? = null;
+    var started = initial_started;
     while (true) {
         let st = guard.get_mut();
         if (st.closed) {
@@ -248,10 +351,13 @@ fn try_pop_or_reserve(inner: &PoolInner, max_connections: usize): AcquireStep fa
                 SqlError.with_detail(.invalid_argument, 0, "connection pool is closed")
             );
         }
+        evict_expired_idle(st, &inner.cfg, &mut evicted);
         if (!st.idle.is_empty()) {
-            if let c = st.idle.pop() {
+            if let ic = st.idle.pop() {
                 st.in_use += 1;
-                return ok(AcquireStep.got { conn: move c });
+                return ok(
+                    AcquireStep.got { conn: move ic.conn, created_at: ic.created_at }
+                );
             }
         }
         if (st.in_use < max_connections) {
@@ -262,6 +368,7 @@ fn try_pop_or_reserve(inner: &PoolInner, max_connections: usize): AcquireStep fa
         if let t0 = started {
             let elapsed = t0.elapsed();
             if (elapsed >= rem) {
+                st.total_timeouts += 1;
                 return err(SqlError.of(.pool_timeout));
             }
             rem = rem - elapsed;
@@ -275,47 +382,96 @@ fn try_pop_or_reserve(inner: &PoolInner, max_connections: usize): AcquireStep fa
     return err(SqlError.of(.pool_timeout));
 }
 
+fn ping_conn(c: &mut Connection): bool {
+    let empty: SqlParam[0] = [];
+    match c.query_rows_sv("SELECT 1", &empty) {
+        ok(_) => {
+            return !c.is_broken();
+        },
+        err(_) => {
+            return false;
+        },
+    }
+}
+
 /// Acquires a pooled `Connection`, creating one up to `max_size` or waiting up to `acquire_timeout`.
 /// @fails SqlError with `pool_timeout` on timeout, `invalid_argument` if closed, or backend open error.
 pub fn Pool.acquire(self: &Self): PooledConn fails SqlError {
     let inner = self.inner.get();
-    let step = try try_pop_or_reserve(inner, self.max_connections);
-    match move step {
-        .got { conn } => {
-            return ok(
-                PooledConn {
-                    inner: self.inner.clone(),
-                    raw_conn: move conn,
-                    discard_flag: false,
-                }
-            );
-        },
-        .open_new => {
-            let res = open_pool_conn(&inner.backend, &inner.cfg);
-            match move res {
-                ok(c) => {
-                    return ok(
-                        PooledConn {
-                            inner: self.inner.clone(),
-                            raw_conn: move c,
-                            discard_flag: false,
-                        }
-                    );
-                },
-                err(e) => {
+    var started: Instant? = null;
+    while (true) {
+        let step = try try_pop_or_reserve(inner, self.max_connections, started);
+        match move step {
+            .got { conn, created_at } => {
+                var c = move conn;
+                if (c.is_broken() || (inner.cfg.test_on_acquire && !ping_conn(&mut c))) {
+                    discard move c;
                     var guard = inner.state.lock();
                     let st = guard.get_mut();
                     if (st.in_use > 0) {
                         st.in_use -= 1;
                     }
+                    st.total_evicted += 1;
                     if (st.waiters > 0) {
                         inner.available.notify_one();
                     }
-                    return err(move e);
-                },
-            }
-        },
+                    if (started == null) {
+                        started = Instant.now();
+                    }
+                    continue;
+                }
+                return ok(
+                    PooledConn {
+                        inner: self.inner.clone(),
+                        raw_conn: move c,
+                        created_at: created_at,
+                        discard_flag: false,
+                    }
+                );
+            },
+            .open_new => {
+                let res = open_pool_conn(&inner.backend, &inner.cfg);
+                match move res {
+                    ok(c) => {
+                        return ok(
+                            PooledConn {
+                                inner: self.inner.clone(),
+                                raw_conn: move c,
+                                created_at: Instant.now(),
+                                discard_flag: false,
+                            }
+                        );
+                    },
+                    err(e) => {
+                        var guard = inner.state.lock();
+                        let st = guard.get_mut();
+                        if (st.in_use > 0) {
+                            st.in_use -= 1;
+                        }
+                        if (st.waiters > 0) {
+                            inner.available.notify_one();
+                        }
+                        return err(move e);
+                    },
+                }
+            },
+        }
     }
+    return err(SqlError.of(.pool_timeout));
+}
+
+/// Returns a point-in-time snapshot of pool utilization and lifecycle counters.
+pub fn Pool.metrics(self: &Self): PoolMetrics {
+    let inner = self.inner.get();
+    var guard = inner.state.lock();
+    let st = guard.get();
+    return PoolMetrics {
+        active: st.in_use,
+        idle: st.idle.len(),
+        waiters: st.waiters,
+        total_timeouts: st.total_timeouts,
+        total_evicted: st.total_evicted,
+    };
 }
 
 /// Returns the number of currently idle connections buffered in the pool.
@@ -372,7 +528,11 @@ pub fn PooledConn.exec_sv(self: &mut Self, sql: StringView, params: Slice<SqlPar
 
 /// `Connection.exec_args` on the checked-out connection.
 /// @fails SqlError on SQL execution failure.
-pub fn PooledConn.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): u64 fails SqlError {
+pub fn PooledConn.exec_args(
+    self: &mut Self,
+    sql: StringView,
+    params args: Slice<&SqlEncode>
+): u64 fails SqlError {
     return self.conn().exec_args(sql, args);
 }
 
@@ -380,4 +540,73 @@ pub fn PooledConn.exec_args(self: &mut Self, sql: StringView, params args: Slice
 /// @fails SqlError on SQL execution or decode failure.
 pub fn PooledConn.query_rows_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError {
     return self.conn().query_rows_sv(sql, params);
+}
+
+/// `Connection.query_args` on the checked-out connection.
+/// @fails SqlError on SQL error, bind error, or row mapping failure.
+pub fn PooledConn.query_args<T: meta::Record>(
+    self: &mut Self,
+    sql: StringView,
+    params args: Slice<&SqlEncode>,
+): ArrayList<T> fails SqlError {
+    return self.conn().query_args<T>(sql, args);
+}
+
+/// `Connection.query_one_args` on the checked-out connection.
+/// @fails SqlError on SQL error, >1 rows returned, or row mapping failure.
+pub fn PooledConn.query_one_args<T: meta::Record>(
+    self: &mut Self,
+    sql: StringView,
+    params args: Slice<&SqlEncode>,
+): T? fails SqlError {
+    return self.conn().query_one_args<T>(sql, args);
+}
+
+/// `Connection.scalar_args` on the checked-out connection.
+/// @fails SqlError on SQL error, row count != 1, or decoding failure.
+pub fn PooledConn.scalar_args<T: SqlDecode>(
+    self: &mut Self,
+    sql: StringView,
+    params args: Slice<&SqlEncode>,
+): T fails SqlError {
+    return self.conn().scalar_args<T>(sql, args);
+}
+
+/// `Connection.scalar_opt_args` on the checked-out connection.
+/// @fails SqlError on SQL error, >1 rows returned, or decoding failure.
+pub fn PooledConn.scalar_opt_args<T: SqlDecode>(
+    self: &mut Self,
+    sql: StringView,
+    params args: Slice<&SqlEncode>,
+): T? fails SqlError {
+    return self.conn().scalar_opt_args<T>(sql, args);
+}
+
+/// `Connection.insert_returning_id_args` on the checked-out connection.
+/// @fails SqlError as `Connection.insert_returning_id_args`.
+pub fn PooledConn.insert_returning_id_args(
+    self: &mut Self,
+    sql: StringView,
+    params args: Slice<&SqlEncode>,
+): i64 fails SqlError {
+    return self.conn().insert_returning_id_args(sql, args);
+}
+
+/// `Connection.transaction` on the checked-out connection.
+/// @fails SqlError when beginning, running `f`, or committing fails.
+pub fn PooledConn.transaction<R, F: FnOnce(&mut Tx): Result<R, SqlError>>(
+    self: &mut Self,
+    f: F,
+): R fails SqlError {
+    return self.conn().transaction<R, F>(move f);
+}
+
+/// `Connection.transaction_with` on the checked-out connection.
+/// @fails SqlError when beginning, running `f`, or committing fails.
+pub fn PooledConn.transaction_with<R, F: FnOnce(&mut Tx): Result<R, SqlError>>(
+    self: &mut Self,
+    iso: IsolationLevel,
+    f: F,
+): R fails SqlError {
+    return self.conn().transaction_with<R, F>(iso, move f);
 }
