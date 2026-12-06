@@ -17,6 +17,8 @@ import std::memory::AllocRef;
 import std::path::Path;
 import std::path::PathLike;
 import std::path::PathView;
+import std::slice;
+import std::string::String;
 import std::string::StringView;
 import std::time::SystemTime;
 @target::os("windows")
@@ -63,7 +65,7 @@ pub fn OpenOptions.new(): Self {
 
 /// An open file. `read` / `write` are single OS calls (short counts possible: use
 /// `io::read_to_end` / `io::write_all`); the handle closes when the `File` is dropped.
-pub struct File impl io::Read, io::Write {
+pub struct File impl io::Read, io::Write, io::Seek {
     handle: usize;
 }
 
@@ -184,6 +186,81 @@ pub fn File.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error {
     }
 }
 
+/// Moves the file cursor to `pos` and returns the new byte offset from the start.
+pub fn File.seek(self: &mut Self, pos: io::SeekFrom): u64 fails io::Error {
+    var whence: i32 = 0;
+    var offset: i64 = 0;
+    match (pos) {
+        .start { offset: off } => {
+            if (off > 9223372036854775807) {
+                return err(invalid());
+            }
+            whence = 0;
+            offset = off as i64;
+        },
+        .current { offset: off } => {
+            whence = 1;
+            offset = off;
+        },
+        .end { offset: off } => {
+            whence = 2;
+            offset = off;
+        },
+    }
+    match sys::file_seek(self.handle, whence, offset) {
+        ok(n) => {
+            return ok(n);
+        },
+        err(code) => {
+            return err(io::Error.from_os(code));
+        },
+    }
+}
+
+/// Returns the current byte offset of the file cursor without moving it.
+pub fn File.stream_position(self: &mut Self): u64 fails io::Error {
+    return self.seek(io::SeekFrom.current { offset: 0 });
+}
+
+/// Flushes all modified file data and metadata to the underlying storage device.
+pub fn File.sync_all(self: &Self) fails io::Error {
+    match sys::file_sync_all(self.handle) {
+        ok() => {
+            return ok();
+        },
+        err(code) => {
+            return err(io::Error.from_os(code));
+        },
+    }
+}
+
+/// Flushes modified file data to the underlying storage device (metadata may lag).
+pub fn File.sync_data(self: &Self) fails io::Error {
+    match sys::file_sync_data(self.handle) {
+        ok() => {
+            return ok();
+        },
+        err(code) => {
+            return err(io::Error.from_os(code));
+        },
+    }
+}
+
+/// Truncates or extends the file to `size` bytes while preserving the current cursor position.
+pub fn File.set_len(self: &Self, size: u64) fails io::Error {
+    if (size > 9223372036854775807) {
+        return err(invalid());
+    }
+    match sys::file_set_len(self.handle, size) {
+        ok() => {
+            return ok();
+        },
+        err(code) => {
+            return err(io::Error.from_os(code));
+        },
+    }
+}
+
 drop fn File(self: &mut File) {
     sys::close_handle(self.handle);
 }
@@ -202,6 +279,20 @@ fn read_file_view(path: PathView, allocator: AllocRef): ArrayList<u8> fails io::
     return ok(move out);
 }
 
+/// Reads the entire contents of `path` as bytes using the global heap allocator.
+pub fn read_bytes<ref P: PathLike>(path: P): ArrayList<u8> fails io::Error {
+    return read_file_view(path.as_path_view(), AllocRef.heap());
+}
+
+/// Reads the entire contents of `path` as a UTF-8 `String` (`invalid_data` on invalid UTF-8).
+pub fn read_to_string<ref P: PathLike>(path: P): String fails io::Error {
+    let bytes = try read_file_view(path.as_path_view(), AllocRef.heap());
+    return match String.from_utf8(move bytes) {
+        ok(s) => ok(move s),
+        err(_e) => err(io::Error { kind: io::ErrorKind.invalid_data, code: 0 }),
+    };
+}
+
 /// Writes `bytes` as the whole file (created, or truncated first). Not atomic: a failure can
 /// leave a partial file; see `write_atomic`.
 pub fn write_file<ref P: PathLike>(path: P, bytes: Slice<u8>) fails io::Error {
@@ -212,6 +303,82 @@ fn write_file_view(path: PathView, bytes: Slice<u8>) fails io::Error {
     var file = try create_view(path);
     try io::write_all(&mut file, bytes);
     return ok();
+}
+
+/// Renames `from` to `to`, replacing an existing file at `to` when possible.
+pub fn rename<ref P: PathLike, ref Q: PathLike>(from: P, to: Q) fails io::Error {
+    return rename_view(from.as_path_view(), to.as_path_view());
+}
+
+fn rename_view(from: PathView, to: PathView) fails io::Error {
+    try check_path(from);
+    try check_path(to);
+    match sys::rename_replace(from.as_bytes(), to.as_bytes()) {
+        ok() => {
+            return ok();
+        },
+        err(code) => {
+            return err(fail_of(code));
+        },
+    }
+}
+
+/// Copies the contents of `from` to `to` (creating or truncating `to`), returning the number
+/// of bytes copied. Fails `invalid_input` if `from` and `to` resolve to the same canonical file.
+pub fn copy<ref P: PathLike, ref Q: PathLike>(from: P, to: Q): u64 fails io::Error {
+    return copy_view(from.as_path_view(), to.as_path_view());
+}
+
+fn copy_view(from: PathView, to: PathView): u64 fails io::Error {
+    try check_path(from);
+    try check_path(to);
+    var same = false;
+    match canonical_view(from) {
+        ok(cf) => {
+            match canonical_view(to) {
+                ok(ct) => {
+                    if (slice::eq<u8>(cf.as_bytes(), ct.as_bytes())) {
+                        same = true;
+                    }
+                },
+                err(_e) => {}, // fallback: destination may not exist yet
+            }
+        },
+        err(_e) => {}, // fallback: handled below by metadata/open
+    }
+    if (same) {
+        return err(invalid());
+    }
+    let meta = try metadata_view(from);
+    if (meta.is_dir()) {
+        return err(io::Error { kind: io::ErrorKind.is_a_directory, code: 0 });
+    }
+    var src = try open_view(from);
+    var dst = try create_view(to);
+    var buf: u8[65536] = [0; 65536];
+    var total: u64 = 0;
+    while (true) {
+        match src.read(&mut buf) {
+            ok(n) => {
+                if (n == 0) {
+                    return ok(total);
+                }
+                if (n > 65536) {
+                    return err(io::Error { kind: io::ErrorKind.other, code: 0 });
+                }
+                try io::write_all(&mut dst, buf[0..n]);
+                total += n as u64;
+            },
+            err(e) => {
+                match (e.kind) {
+                    .interrupted => {},
+                    _ => {
+                        return err(e);
+                    },
+                }
+            },
+        }
+    }
 }
 
 /// Deletes the file at `path`.
@@ -787,6 +954,103 @@ pub fn remove_dir<ref P: PathLike>(path: P) fails io::Error {
 fn remove_dir_view(path: PathView) fails io::Error {
     try check_path(path);
     match sys::remove_dir(path.as_bytes()) {
+        ok() => {
+            return ok();
+        },
+        err(code) => {
+            return err(fail_of(code));
+        },
+    }
+}
+
+const REMOVE_DIR_ALL_MAX_DEPTH: usize = 256;
+
+/// Recursively removes `path` and all of its contents, without following symbolic links or
+/// junctions (`symlink_metadata` is inspected at every step).
+pub fn remove_dir_all<ref P: PathLike>(path: P) fails io::Error {
+    return remove_dir_all_depth(path.as_path_view(), 0);
+}
+
+fn remove_dir_all_depth(path: PathView, depth: usize) fails io::Error {
+    try check_path(path);
+    let meta = try symlink_metadata_view(path);
+    if (meta.is_symlink()) {
+        @target::os("windows") {
+            match sys::stat_path(path.as_bytes(), false) {
+                ok(s) => {
+                    if ((s.mode & 16) != 0) {
+                        return remove_dir_view(path);
+                    }
+                },
+                err(code) => {
+                    return err(fail_of(code));
+                },
+            }
+        }
+        return remove_file_view(path);
+    }
+    if (!meta.is_dir()) {
+        return remove_file_view(path);
+    }
+    if (depth >= REMOVE_DIR_ALL_MAX_DEPTH) {
+        return err(invalid());
+    }
+    let entries = try read_dir_view(path);
+    for (i in 0..entries.len()) {
+        let child_view = PathView.with_style_bytes(
+            entries[i].name.as_bytes(),
+            path.style()
+        );
+        let child = path.join(child_view);
+        try remove_dir_all_depth(child.view(), depth + 1);
+    }
+    return remove_dir_view(path);
+}
+
+/// Reads the target of the symbolic link (or Windows junction) at `path`.
+pub fn read_link<ref P: PathLike>(path: P): Path fails io::Error {
+    return read_link_view(path.as_path_view());
+}
+
+fn read_link_view(path: PathView): Path fails io::Error {
+    try check_path(path);
+    var out = ArrayList<u8>.new();
+    match sys::read_link(path.as_bytes(), &mut out) {
+        ok() => {},
+        err(code) => {
+            return err(fail_of(code));
+        },
+    }
+    return ok(Path.from_os(OsString.from_bytes(move out)));
+}
+
+/// Creates a symbolic link at `link` pointing to `original` (intended for files).
+pub fn symlink_file<ref P: PathLike, ref Q: PathLike>(original: P, link: Q) fails io::Error {
+    return symlink_file_view(original.as_path_view(), link.as_path_view());
+}
+
+fn symlink_file_view(original: PathView, link: PathView) fails io::Error {
+    try check_path(original);
+    try check_path(link);
+    match sys::symlink_file(original.as_bytes(), link.as_bytes()) {
+        ok() => {
+            return ok();
+        },
+        err(code) => {
+            return err(fail_of(code));
+        },
+    }
+}
+
+/// Creates a symbolic link at `link` pointing to `original` (intended for directories).
+pub fn symlink_dir<ref P: PathLike, ref Q: PathLike>(original: P, link: Q) fails io::Error {
+    return symlink_dir_view(original.as_path_view(), link.as_path_view());
+}
+
+fn symlink_dir_view(original: PathView, link: PathView) fails io::Error {
+    try check_path(original);
+    try check_path(link);
+    match sys::symlink_dir(original.as_bytes(), link.as_bytes()) {
         ok() => {
             return ok();
         },

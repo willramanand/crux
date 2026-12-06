@@ -42,6 +42,8 @@ extern C fn ExitProcess(code: c_int);
 extern C fn GetCommandLineW(): (const u16*)?;
 extern C fn GetEnvironmentVariableW(name: const u16*, buffer: u16*, size: u32): u32;
 extern C fn GetCurrentDirectoryW(size: u32, buffer: u16*): u32;
+extern C fn SetCurrentDirectoryW(path: const u16*): c_int;
+extern C fn GetTempPathW(size: u32, buffer: u16*): u32;
 extern C fn CreateFileW(
     name: const u16*,
     access: u32,
@@ -52,6 +54,20 @@ extern C fn CreateFileW(
     template: c_size
 ): c_size;
 extern C fn CloseHandle(handle: c_size): c_int;
+extern C fn SetFilePointerEx(handle: c_size, distance: i64, new_pointer: i64*, method: u32): c_int;
+extern C fn FlushFileBuffers(handle: c_size): c_int;
+extern C fn SetEndOfFile(handle: c_size): c_int;
+extern C fn DeviceIoControl(
+    device: c_size,
+    code: u32,
+    in_buf: u8*?,
+    in_size: u32,
+    out_buf: u8*,
+    out_size: u32,
+    returned: u32*,
+    overlapped: u8*?
+): c_int;
+extern C fn CreateSymbolicLinkW(link_name: const u16*, target_name: const u16*, flags: u32): u8;
 extern C fn DeleteFileW(name: const u16*): c_int;
 extern C fn MoveFileExW(from: const u16*, to: const u16*, flags: u32): c_int;
 extern C fn QueryPerformanceCounter(count: i64*): c_int;
@@ -375,6 +391,163 @@ pub(std) fn current_dir(out: &mut ArrayList<u8>) fails i32 {
             return err(win32_code(ERROR_INSUFFICIENT_BUFFER));
         }
         size = grow_to(size, got);
+    }
+}
+
+/// Appends all environment variable key/value pairs (WTF-8) to `out_keys` and `out_vals`.
+/// Skips Windows hidden drive-directory entries whose names start with `=`.
+pub(std) fn env_vars(
+    out_keys: &mut ArrayList<OsString>,
+    out_vals: &mut ArrayList<OsString>
+) fails i32 {
+    var raw_env: (const u16*)? = null;
+    // SAFETY: paired with FreeEnvironmentStringsW below on all exit paths.
+    unsafe {
+        raw_env = GetEnvironmentStringsW();
+    }
+    if let base = raw_env {
+        var pos: usize = 0;
+        var failed: i32 = 0;
+        while (true) {
+            var u: u16 = 0;
+            // SAFETY: environment block is double-NUL terminated.
+            unsafe {
+                u = base.add(pos).read();
+            }
+            if (u == 0) {
+                break;
+            }
+            var k16 = ArrayList<u16>.new();
+            var v16 = ArrayList<u16>.new();
+            var eq_seen = false;
+            var hidden = false;
+            var idx: usize = 0;
+            while (true) {
+                // SAFETY: reading within NUL-terminated entry.
+                unsafe {
+                    u = base.add(pos).read();
+                }
+                pos += 1;
+                if (u == 0) {
+                    break;
+                }
+                if (idx == 0 && u == 61) {
+                    hidden = true;
+                } else if (!hidden) {
+                    if (!eq_seen && u == 61) {
+                        eq_seen = true;
+                    } else if (!eq_seen) {
+                        match k16.try_push(u) {
+                            ok() => {},
+                            err(_e) => { // fallback: error translated to domain error type
+                                failed = NO_MEMORY;
+                            },
+                        }
+                    } else {
+                        match v16.try_push(u) {
+                            ok() => {},
+                            err(_e) => { // fallback: error translated to domain error type
+                                failed = NO_MEMORY;
+                            },
+                        }
+                    }
+                }
+                if (failed != 0) {
+                    break;
+                }
+                idx += 1;
+            }
+            if (failed != 0) {
+                break;
+            }
+            if (!hidden && eq_seen && k16.len() > 0) {
+                var k8 = ArrayList<u8>.new();
+                var v8 = ArrayList<u8>.new();
+                if (!put_wtf8(k16.as_slice(), &mut k8) || !put_wtf8(v16.as_slice(), &mut v8)) {
+                    failed = NO_MEMORY;
+                    break;
+                }
+                let pushed_k = match out_keys.try_push(OsString.from_bytes(move k8)) {
+                    ok() => true,
+                    err(_e) => false, // fallback: error translated to domain error type
+                };
+                if (
+                    !pushed_k || !match out_vals.try_push(OsString.from_bytes(move v8)) {
+                        ok() => true,
+                        err(_e) => false, // fallback: error translated to domain error type
+                    }
+                ) {
+                    failed = NO_MEMORY;
+                    break;
+                }
+            }
+        }
+        // SAFETY: `base` came from GetEnvironmentStringsW and is freed once here.
+        unsafe {
+            FreeEnvironmentStringsW(base);
+        }
+        if (failed != 0) {
+            return err(failed);
+        }
+    }
+    return ok();
+}
+
+/// Changes the current working directory to `path` (WTF-8, NUL-free).
+pub(std) fn set_current_dir(path: Slice<u8>) fails i32 {
+    var wide = ArrayList<u16>.new();
+    if (!wide_path_nul(path, &mut wide)) {
+        return err(NO_MEMORY);
+    }
+    var status: c_int = 0;
+    var code: u32 = 0;
+    let name: Slice<u16> = wide.as_slice();
+    // SAFETY: `wide` is NUL-terminated and outlives the call.
+    unsafe {
+        status = SetCurrentDirectoryW(name.as_ptr());
+        if (status == 0) {
+            code = GetLastError();
+        }
+    }
+    if (status == 0) {
+        return err(win32_code(code));
+    }
+    return ok();
+}
+
+/// Appends the temporary directory path (WTF-8) to `out`.
+pub(std) fn temp_dir(out: &mut ArrayList<u8>) fails i32 {
+    var buf = ArrayList<u16>.new();
+    var size: u32 = 260;
+    var tries: u32 = 0;
+    while (true) {
+        if (!zeroed(&mut buf, size)) {
+            return err(NO_MEMORY);
+        }
+        var got: u32 = 0;
+        var code: u32 = 0;
+        let into: SliceMut<u16> = buf.as_mut_slice();
+        // SAFETY: `buf` holds `size` writable units.
+        unsafe {
+            got = GetTempPathW(size, into.as_mut_ptr());
+            if (got == 0) {
+                code = GetLastError();
+            }
+        }
+        if (got == 0) {
+            return err(win32_code(code));
+        }
+        if (got < size) {
+            if (!put_wtf8(buf.as_slice()[0..got as usize], out)) {
+                return err(NO_MEMORY);
+            }
+            return ok();
+        }
+        tries = tries + 1;
+        if (tries == GROW_TRIES) {
+            return err(win32_code(ERROR_INSUFFICIENT_BUFFER));
+        }
+        size = grow_to(size, got + 1);
     }
 }
 
@@ -1079,6 +1252,300 @@ pub(std) fn set_permissions(handle: usize, mode: u32) fails i32 {
         return err(win32_code(code));
     }
     return ok();
+}
+
+const FILE_BEGIN: u32 = 0;
+const FILE_CURRENT: u32 = 1;
+const FILE_END: u32 = 2;
+const FSCTL_GET_REPARSE_POINT: u32 = 589992;
+const IO_REPARSE_TAG_SYMLINK: u32 = 2684354572;
+const IO_REPARSE_TAG_MOUNT_POINT: u32 = 2684354563;
+const ERROR_NOT_A_REPARSE_POINT: u32 = 4390;
+const ERROR_INVALID_REPARSE_DATA: u32 = 4392;
+const SYMBOLIC_LINK_FLAG_DIRECTORY: u32 = 1;
+const SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE: u32 = 2;
+
+@layout::align(8)
+struct Info16384 {
+    bytes: u8[16384];
+}
+
+fn le16(b: Slice<u8>, at: usize): u16 {
+    return (b[at] as u16) | ((b[at + 1] as u16) << 8);
+}
+
+fn is_ascii_alpha_u16(u: u16): bool {
+    return (u >= 65 && u <= 90) || (u >= 97 && u <= 122);
+}
+
+fn is_unc_prefix_u16(u: Slice<u16>): bool {
+    if (u.len() < 4) {
+        return false;
+    }
+    return (u[0] == 85 || u[0] == 117) && (u[1] == 78 || u[1] == 110) && (u[2] == 67 || u[2] == 99) && u[3] == 92;
+}
+
+/// Seeks file `handle` (`whence`: 0=start, 1=current, 2=end) by `offset` and returns the new
+/// byte position.
+pub(std) fn file_seek(handle: usize, whence: i32, offset: i64): u64 fails i32 {
+    if (whence < 0 || whence > 2 || (whence == 0 && offset < 0)) {
+        return err(win32_code(ERROR_INVALID_PARAMETER));
+    }
+    var new_pos: i64 = 0;
+    var status: c_int = 0;
+    var code: u32 = 0;
+    // SAFETY: `new_pos` is a live local; SetFilePointerEx writes 8 bytes into it.
+    unsafe {
+        status = SetFilePointerEx(handle, offset, &raw mut new_pos, whence as u32);
+        if (status == 0) {
+            code = GetLastError();
+        }
+    }
+    if (status == 0) {
+        return err(win32_code(code));
+    }
+    if (new_pos < 0) {
+        return err(win32_code(ERROR_INVALID_PARAMETER));
+    }
+    return ok(new_pos as u64);
+}
+
+/// Flushes file data and metadata for `handle` to disk (`FlushFileBuffers`).
+pub(std) fn file_sync_all(handle: usize) fails i32 {
+    var status: c_int = 0;
+    var code: u32 = 0;
+    // SAFETY: caller owns `handle`.
+    unsafe {
+        status = FlushFileBuffers(handle);
+        if (status == 0) {
+            code = GetLastError();
+        }
+    }
+    if (status == 0) {
+        return err(win32_code(code));
+    }
+    return ok();
+}
+
+/// Flushes file data for `handle` to disk (`FlushFileBuffers` on Windows).
+pub(std) fn file_sync_data(handle: usize) fails i32 {
+    return file_sync_all(handle);
+}
+
+/// Truncates or extends `handle` to `size` bytes while preserving the current file cursor.
+pub(std) fn file_set_len(handle: usize, size: u64) fails i32 {
+    if (size > 9223372036854775807) {
+        return err(win32_code(ERROR_INVALID_PARAMETER));
+    }
+    var saved: i64 = 0;
+    var status: c_int = 0;
+    var code: u32 = 0;
+    // SAFETY: `saved` is a live local.
+    unsafe {
+        status = SetFilePointerEx(handle, 0, &raw mut saved, FILE_CURRENT);
+        if (status == 0) {
+            code = GetLastError();
+        }
+    }
+    if (status == 0) {
+        return err(win32_code(code));
+    }
+    var dummy: i64 = 0;
+    // SAFETY: `dummy` is a live local; `size` was bounds-checked against i64::MAX.
+    unsafe {
+        status = SetFilePointerEx(handle, size as i64, &raw mut dummy, FILE_BEGIN);
+        if (status == 0) {
+            code = GetLastError();
+        }
+    }
+    if (status == 0) {
+        unsafe {
+            SetFilePointerEx(handle, saved, &raw mut dummy, FILE_BEGIN);
+        }
+        return err(win32_code(code));
+    }
+    // SAFETY: caller owns `handle` and cursor sits at `size`.
+    unsafe {
+        status = SetEndOfFile(handle);
+        if (status == 0) {
+            code = GetLastError();
+        }
+    }
+    var restore_status: c_int = 0;
+    var restore_code: u32 = 0;
+    // SAFETY: best-effort cursor restore before returning.
+    unsafe {
+        restore_status = SetFilePointerEx(handle, saved, &raw mut dummy, FILE_BEGIN);
+        if (restore_status == 0) {
+            restore_code = GetLastError();
+        }
+    }
+    if (status == 0) {
+        return err(win32_code(code));
+    }
+    if (restore_status == 0) {
+        return err(win32_code(restore_code));
+    }
+    return ok();
+}
+
+/// Appends the target of the symbolic link or junction at `path` (WTF-8) to `out`.
+pub(std) fn read_link(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32 {
+    var wide = ArrayList<u16>.new();
+    if (!wide_path_nul(path, &mut wide)) {
+        return err(NO_MEMORY);
+    }
+    var handle: c_size = 0;
+    var code: u32 = 0;
+    let name: Slice<u16> = wide.as_slice();
+    // SAFETY: `wide` is NUL-terminated; access 0 with OPEN_REPARSE_POINT | BACKUP_SEMANTICS.
+    unsafe {
+        handle = CreateFileW(name.as_ptr(), 0, 7, 0, 3, 33554432 | 2097152, 0);
+        if (handle as usize == INVALID_HANDLE) {
+            code = GetLastError();
+        }
+    }
+    if (handle as usize == INVALID_HANDLE) {
+        return err(win32_code(code));
+    }
+    var buf = Info16384 { bytes: [0; 16384] };
+    var returned: u32 = 0;
+    var status: c_int = 0;
+    {
+        let into: SliceMut<u8> = &mut buf.bytes;
+        // SAFETY: `buf` is 8-aligned and 16384 bytes (MAXIMUM_REPARSE_DATA_BUFFER_SIZE).
+        unsafe {
+            status = DeviceIoControl(
+                handle,
+                FSCTL_GET_REPARSE_POINT,
+                null,
+                0,
+                into.as_mut_ptr(),
+                16384,
+                &raw mut returned,
+                null
+            );
+            if (status == 0) {
+                code = GetLastError();
+            }
+        }
+    }
+    close_handle(handle as usize);
+    if (status == 0) {
+        return err(win32_code(code));
+    }
+    let ret_len = returned as usize;
+    if (ret_len < 8 || ret_len > 16384) {
+        return err(win32_code(ERROR_INVALID_REPARSE_DATA));
+    }
+    let v: Slice<u8> = (&buf.bytes)[0..ret_len];
+    let tag = le32(v, 0);
+    var path_base: usize = 0;
+    if (tag == IO_REPARSE_TAG_SYMLINK) {
+        path_base = 20;
+    } else if (tag == IO_REPARSE_TAG_MOUNT_POINT) {
+        path_base = 16;
+    } else {
+        return err(win32_code(ERROR_NOT_A_REPARSE_POINT));
+    }
+    if (ret_len < path_base) {
+        return err(win32_code(ERROR_INVALID_REPARSE_DATA));
+    }
+    let sub_off = le16(v, 8) as usize;
+    let sub_len = le16(v, 10) as usize;
+    if ((sub_off % 2) != 0 || (sub_len % 2) != 0 || sub_off > ret_len - path_base || sub_len > ret_len - path_base - sub_off) {
+        return err(win32_code(ERROR_INVALID_REPARSE_DATA));
+    }
+    let unit_count = sub_len / 2;
+    var units = ArrayList<u16>.new();
+    match units.try_reserve(unit_count) {
+        ok() => {},
+        err(_e) => { // fallback: error translated to domain error type
+            return err(NO_MEMORY);
+        },
+    }
+    for (i in 0..unit_count) {
+        units.push_within_capacity(le16(v, path_base + sub_off + 2 * i));
+    }
+    let u = units.as_slice();
+    if (u.len() >= 4 && u[0] == 92 && u[1] == 63 && u[2] == 63 && u[3] == 92) {
+        let rest = u[4..u.len()];
+        if (is_unc_prefix_u16(rest)) {
+            let p1 = match out.try_push(92) {
+                ok() => true,
+                err(_e) => false, // fallback: error translated to domain error type
+            };
+            let p2 = p1 && match out.try_push(92) {
+                ok() => true,
+                err(_e) => false, // fallback: error translated to domain error type
+            };
+            if (!p2 || !put_wtf8(rest[4..rest.len()], out)) {
+                return err(NO_MEMORY);
+            }
+            return ok();
+        }
+        if (rest.len() >= 2 && is_ascii_alpha_u16(rest[0]) && rest[1] == 58) {
+            if (!put_wtf8(rest, out)) {
+                return err(NO_MEMORY);
+            }
+            return ok();
+        }
+    }
+    if (!put_wtf8(u, out)) {
+        return err(NO_MEMORY);
+    }
+    return ok();
+}
+
+fn create_symlink_w(original: Slice<u8>, link: Slice<u8>, dir_flag: u32) fails i32 {
+    var wide_orig = ArrayList<u16>.new();
+    var wide_link = ArrayList<u16>.new();
+    if (
+        !put_wide(original, &mut wide_orig) || !match wide_orig.try_push(0) {
+            ok() => true,
+            err(_e) => false, // fallback: error translated to domain error type
+        } || !wide_path_nul(link, &mut wide_link)
+    ) {
+        return err(NO_MEMORY);
+    }
+    let orig_s: Slice<u16> = wide_orig.as_slice();
+    let link_s: Slice<u16> = wide_link.as_slice();
+    var ok_s: u8 = 0;
+    var code: u32 = 0;
+    // SAFETY: both slices are NUL-terminated and outlive the call.
+    unsafe {
+        ok_s = CreateSymbolicLinkW(
+            link_s.as_ptr(),
+            orig_s.as_ptr(),
+            dir_flag | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
+        );
+        if (ok_s == 0) {
+            code = GetLastError();
+        }
+    }
+    if (ok_s == 0 && code == ERROR_INVALID_PARAMETER) {
+        // Older Windows (< 10 1703) rejects ALLOW_UNPRIVILEGED_CREATE with ERROR_INVALID_PARAMETER.
+        unsafe {
+            ok_s = CreateSymbolicLinkW(link_s.as_ptr(), orig_s.as_ptr(), dir_flag);
+            if (ok_s == 0) {
+                code = GetLastError();
+            }
+        }
+    }
+    if (ok_s == 0) {
+        return err(win32_code(code));
+    }
+    return ok();
+}
+
+/// Creates a file symbolic link at `link` pointing to `original`.
+pub(std) fn symlink_file(original: Slice<u8>, link: Slice<u8>) fails i32 {
+    return create_symlink_w(original, link, 0);
+}
+
+/// Creates a directory symbolic link at `link` pointing to `original`.
+pub(std) fn symlink_dir(original: Slice<u8>, link: Slice<u8>) fails i32 {
+    return create_symlink_w(original, link, SYMBOLIC_LINK_FLAG_DIRECTORY);
 }
 
 // A Win32 error code as i32 (all fit; anything larger keeps its bits as a negative).

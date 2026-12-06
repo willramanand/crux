@@ -18,6 +18,8 @@ pub import std::io::error::Error;
 pub import std::io::stream::Read;
 pub import std::io::stream::Write;
 pub import std::io::stream::Flush;
+pub import std::io::stream::SeekFrom;
+pub import std::io::stream::Seek;
 pub import std::io::stream::SliceReader;
 pub import std::io::stream::WriteRef;
 pub import std::io::stream::ReadRef;

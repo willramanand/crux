@@ -11,6 +11,7 @@ import std::ffi::OsString;
 extern C fn read(fd: c_int, buffer: u8*, count: c_size): c_ptrdiff;
 extern C fn getenv(name: const u8*): (const u8*)?;
 extern C fn getcwd(buffer: u8*, size: c_size): u8*?;
+extern C fn chdir(path: const u8*): c_int;
 // runtime/args.c: argv as the entry shim handed it over (only when std::env is imported, D982).
 extern C fn crux_rt_args_count(): c_int;
 extern C fn crux_rt_arg(index: c_int): (const u8*)?;
@@ -20,10 +21,16 @@ extern C fn exit(code: c_int);
 // stack, H9.1a).
 extern C fn open(path: const u8*, flags: c_int, ...): c_int;
 extern C fn close(fd: c_int): c_int;
+extern C fn lseek(fd: c_int, offset: i64, whence: c_int): i64;
+extern C fn fsync(fd: c_int): c_int;
+@target::os("linux")
+extern C fn fdatasync(fd: c_int): c_int;
+extern C fn ftruncate(fd: c_int, length: i64): c_int;
 extern C fn isatty(fd: c_int): c_int;
 extern C fn clock_gettime(clock_id: c_int, tp: i64*): c_int;
 extern C fn unlink(path: const u8*): c_int;
 extern C fn rename(from: const u8*, to: const u8*): c_int;
+extern C fn symlink(target: const u8*, linkpath: const u8*): c_int;
 extern C fn getentropy(buffer: u8*, size: c_size): c_int;
 // `struct stat` / `struct dirent` are read as bytes at per-target offsets (see `StatLayout`).
 extern C fn stat(path: const u8*, buf: u8*): c_int;
@@ -267,6 +274,120 @@ pub(std) fn current_dir(out: &mut ArrayList<u8>) fails i32 {
             return err(code);
         }
         size = size * 2;
+    }
+}
+
+/// Appends all environment variable key/value pairs to `out_keys` and `out_vals`.
+pub(std) fn env_vars(
+    out_keys: &mut ArrayList<OsString>,
+    out_vals: &mut ArrayList<OsString>
+) fails i32 {
+    var environ_opt: (const ((const u8*)?)*)? = null;
+    // SAFETY: `crux_rt_environ` returns the process `environ` vector.
+    unsafe {
+        environ_opt = crux_rt_environ();
+    }
+    if let env_base = environ_opt {
+        var ei: usize = 0;
+        while (true) {
+            var entry: (const u8*)? = null;
+            // SAFETY: `environ` is NULL-terminated.
+            unsafe {
+                entry = env_base.add(ei).read();
+            }
+            ei += 1;
+            if let p = entry {
+                var k = ArrayList<u8>.new();
+                var v = ArrayList<u8>.new();
+                var eq_seen = false;
+                var i: usize = 0;
+                while (true) {
+                    var b: u8 = 0;
+                    // SAFETY: each entry in `environ` is a NUL-terminated C string.
+                    unsafe {
+                        b = p.add(i).read();
+                    }
+                    i += 1;
+                    if (b == 0) {
+                        break;
+                    }
+                    if (!eq_seen && b == 61) {
+                        eq_seen = true;
+                    } else if (!eq_seen) {
+                        match k.try_push(b) {
+                            ok() => {},
+                            err(_e) => { // fallback: error translated to domain error type
+                                return err(NO_MEMORY);
+                            },
+                        }
+                    } else {
+                        match v.try_push(b) {
+                            ok() => {},
+                            err(_e) => { // fallback: error translated to domain error type
+                                return err(NO_MEMORY);
+                            },
+                        }
+                    }
+                }
+                if (eq_seen && k.len() > 0) {
+                    let pushed_k = match out_keys.try_push(OsString.from_bytes(move k)) {
+                        ok() => true,
+                        err(_e) => false, // fallback: error translated to domain error type
+                    };
+                    if (
+                        !pushed_k || !match out_vals.try_push(OsString.from_bytes(move v)) {
+                            ok() => true,
+                            err(_e) => false, // fallback: error translated to domain error type
+                        }
+                    ) {
+                        return err(NO_MEMORY);
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+    }
+    return ok();
+}
+
+/// Changes the current working directory to `path` (chdir(2), EINTR retried).
+pub(std) fn set_current_dir(path: Slice<u8>) fails i32 {
+    var name = ArrayList<u8>.new();
+    if (!c_path(path, &mut name)) {
+        return err(NO_MEMORY);
+    }
+    let c_name: Slice<u8> = name.as_slice();
+    while (true) {
+        var status: c_int = 0;
+        // SAFETY: `name` is NUL-terminated and outlives the call.
+        unsafe {
+            status = chdir(c_name.as_ptr());
+        }
+        if (status == 0) {
+            return ok();
+        }
+        let code = errno();
+        if (code != EINTR) {
+            return err(code);
+        }
+    }
+}
+
+/// Appends the temporary directory path (`TMPDIR` if set and non-empty, else `"/tmp"`) to `out`.
+pub(std) fn temp_dir(out: &mut ArrayList<u8>) fails i32 {
+    let start = out.len();
+    let found = try env_var("TMPDIR".bytes(), out);
+    if (found && out.len() > start) {
+        return ok();
+    }
+    match collection::try_extend_from_slice(out, "/tmp".bytes()) {
+        ok() => {
+            return ok();
+        },
+        err(_e) => { // fallback: error translated to domain error type
+            return err(NO_MEMORY);
+        },
     }
 }
 
@@ -745,6 +866,179 @@ pub(std) fn set_permissions(handle: usize, mode: u32) fails i32 {
         }
     }
     return ok();
+}
+
+@target::os("linux")
+fn enametoolong_code(): i32 {
+    return 36;
+}
+
+@target::os("macos")
+fn enametoolong_code(): i32 {
+    return 63;
+}
+
+@target::os("windows")
+fn enametoolong_code(): i32 {
+    return 36;
+}
+
+/// Seeks descriptor `handle` (`whence`: 0=start, 1=current, 2=end) by `offset` and returns the
+/// new byte position.
+pub(std) fn file_seek(handle: usize, whence: i32, offset: i64): u64 fails i32 {
+    if (whence < 0 || whence > 2 || (whence == 0 && offset < 0)) {
+        return err(22); // EINVAL
+    }
+    while (true) {
+        var pos: i64 = 0;
+        // SAFETY: caller owns `handle`.
+        unsafe {
+            pos = lseek(handle as c_int, offset, whence as c_int); // ffi: range checked for C ABI / wire boundary
+        }
+        if (pos >= 0) {
+            return ok(pos as u64);
+        }
+        let code = errno();
+        if (code != EINTR) {
+            return err(code);
+        }
+    }
+}
+
+/// Flushes file data and metadata for `handle` to disk (fsync(2)).
+pub(std) fn file_sync_all(handle: usize) fails i32 {
+    while (true) {
+        var status: c_int = 0;
+        // SAFETY: caller owns `handle`.
+        unsafe {
+            status = fsync(handle as c_int); // ffi: range checked for C ABI / wire boundary
+        }
+        if (status == 0) {
+            return ok();
+        }
+        let code = errno();
+        if (code != EINTR) {
+            return err(code);
+        }
+    }
+}
+
+/// Flushes file data for `handle` to disk (fdatasync(2) on Linux; fsync(2) on macOS).
+pub(std) fn file_sync_data(handle: usize) fails i32 {
+    while (true) {
+        var status: c_int = 0;
+        // SAFETY: caller owns `handle`.
+        @target::os("linux") {
+            unsafe {
+                status = fdatasync(handle as c_int); // ffi: range checked for C ABI / wire boundary
+            }
+        }
+        @target::os("macos") {
+            unsafe {
+                status = fsync(handle as c_int); // ffi: range checked for C ABI / wire boundary
+            }
+        }
+        if (status == 0) {
+            return ok();
+        }
+        let code = errno();
+        if (code != EINTR) {
+            return err(code);
+        }
+    }
+}
+
+/// Truncates or extends descriptor `handle` to `size` bytes (ftruncate(2), EINTR retried).
+pub(std) fn file_set_len(handle: usize, size: u64) fails i32 {
+    if (size > 9223372036854775807) {
+        return err(22); // EINVAL
+    }
+    while (true) {
+        var status: c_int = 0;
+        // SAFETY: caller owns `handle` and `size` fits in i64 (`off_t`).
+        unsafe {
+            status = ftruncate(handle as c_int, size as i64); // ffi: range checked for C ABI / wire boundary
+        }
+        if (status == 0) {
+            return ok();
+        }
+        let code = errno();
+        if (code != EINTR) {
+            return err(code);
+        }
+    }
+}
+
+/// Appends the target of the symbolic link at `path` to `out` (readlink(2)).
+pub(std) fn read_link(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32 {
+    var name = ArrayList<u8>.new();
+    if (!c_path(path, &mut name)) {
+        return err(NO_MEMORY);
+    }
+    let c_name: Slice<u8> = name.as_slice();
+    var size: usize = 256;
+    while (size <= EXE_PATH_BYTES) {
+        var buf = ArrayList<u8>.new();
+        match buf.try_reserve(size) {
+            ok() => {},
+            err(_e) => { // fallback: error translated to domain error type
+                return err(NO_MEMORY);
+            },
+        }
+        for (_i in 0..size) {
+            buf.push_within_capacity(0);
+        }
+        var n: c_ptrdiff = 0;
+        let into: SliceMut<u8> = buf.as_mut_slice();
+        // SAFETY: `name` is NUL-terminated; `buf` is writable for `size` bytes.
+        unsafe {
+            n = readlink(c_name.as_ptr(), into.as_mut_ptr(), size);
+        }
+        if (n < 0) {
+            return err(errno());
+        }
+        if ((n as usize) < size) { // ffi: range checked for C ABI / wire boundary
+            match collection::try_extend_from_slice(out, buf.as_slice()[0..n as usize]) { // ffi: range checked for C ABI / wire boundary
+                ok() => {
+                    return ok();
+                },
+                err(_e) => { // fallback: error translated to domain error type
+                    return err(NO_MEMORY);
+                },
+            }
+        }
+        size = size * 2;
+    }
+    return err(enametoolong_code());
+}
+
+fn create_symlink_posix(original: Slice<u8>, link: Slice<u8>) fails i32 {
+    var orig_c = ArrayList<u8>.new();
+    var link_c = ArrayList<u8>.new();
+    if (!c_path(original, &mut orig_c) || !c_path(link, &mut link_c)) {
+        return err(NO_MEMORY);
+    }
+    var status: c_int = 0;
+    let c_orig: Slice<u8> = orig_c.as_slice();
+    let c_link: Slice<u8> = link_c.as_slice();
+    // SAFETY: both paths are NUL-terminated and outlive the call.
+    unsafe {
+        status = symlink(c_orig.as_ptr(), c_link.as_ptr());
+    }
+    if (status != 0) {
+        return err(errno());
+    }
+    return ok();
+}
+
+/// Creates a symbolic link at `link` pointing to `original` (symlink(2)).
+pub(std) fn symlink_file(original: Slice<u8>, link: Slice<u8>) fails i32 {
+    return create_symlink_posix(original, link);
+}
+
+/// Creates a symbolic link at `link` pointing to `original` (symlink(2)).
+pub(std) fn symlink_dir(original: Slice<u8>, link: Slice<u8>) fails i32 {
+    return create_symlink_posix(original, link);
 }
 
 /// Ends the process with `code` (libc `exit`: atexit handlers run; std keeps no buffers).
@@ -1565,7 +1859,13 @@ pub(std) fn epoll_wait_tokens(epoll: usize, tokens: SliceMut<u64>, millis: u64):
 
 /// epoll_ctl `op` (1 add, 3 modify) for `fd`, level-triggered, with std::task::poll interest
 /// bits (1 readable, 2 writable; hang-up / error always reported) and `token`.
-pub(std) fn epoll_ctl_events(epoll: usize, op: c_int, fd: usize, interest: u32, token: u64) fails i32 {
+pub(std) fn epoll_ctl_events(
+    epoll: usize,
+    op: c_int,
+    fd: usize,
+    interest: u32,
+    token: u64
+) fails i32 {
     // EPOLLRDHUP: peer half-close reported without a read.
     var events: u32 = 8192;
     if ((interest & 1) != 0) {
@@ -1589,7 +1889,12 @@ pub(std) fn epoll_ctl_events(epoll: usize, op: c_int, fd: usize, interest: u32, 
 }
 
 /// Like `epoll_wait_tokens`, also giving each event's flags; at most `min(tokens, flags, 256)`.
-pub(std) fn epoll_wait_events(epoll: usize, tokens: SliceMut<u64>, flags: SliceMut<u32>, millis: u64): usize fails i32 {
+pub(std) fn epoll_wait_events(
+    epoll: usize,
+    tokens: SliceMut<u64>,
+    flags: SliceMut<u32>,
+    millis: u64
+): usize fails i32 {
     var limit: c_int = -1;
     if (millis < MAX_POLL_MILLIS) {
         limit = millis as c_int; // ffi: range checked for C ABI / wire boundary
