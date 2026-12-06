@@ -31702,7 +31702,7 @@ fn main(): i32 {
         # N0.2: quick-check fast path. Through a Counting allocator: text already in the form (ASCII in all
         # four forms, precomposed NFC) costs exactly one allocation per normalize (the result copy, no
         # working buffer), the empty text none; text that changes costs the result + the working buffer.
-        # is_* / quick_check take no allocator (answered by the scan). A hostile run of 60000 combining
+        # is_* / quick_check take no allocator, so they are not measured here. A hostile run of 60000 combining
         # marks in reverse ccc order sorts in linear time (counting sort) and comes out ordered; Hangul
         # composes / decomposes algorithmically; the stable prefix is kept as is. O0 + O2.
         program = r"""

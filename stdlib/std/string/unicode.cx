@@ -1,9 +1,11 @@
 /// Unicode normalization (UAX #15, Unicode 16.0): NFC, NFD, NFKC, NFKD, plus quick checks.
 ///
-/// `unicode::nfkc("\u{FB01}")` (LATIN SMALL LIGATURE FI) is `"fi"`; `unicode::is_nfc(text)` asks without copying. Text already in the
-/// requested form (all ASCII, for one) is found by the quick-check scan: `is_*` then allocate nothing and the
-/// normalizing functions make exactly one copy. Otherwise only the part after the last stable code point
-/// before the first change is decomposed, reordered and (NFC / NFKC) recomposed.
+/// `unicode::nfkc("\u{FB01}")` (LATIN SMALL LIGATURE FI) is `"fi"`. The quick-check scan settles most text
+/// without copying: when it answers yes or no (all ASCII, for one), `is_*` allocate nothing and the
+/// normalizing functions make exactly one copy for text already in the form. A maybe (NFC / NFKC: a mark
+/// that may compose, as in `"x\u{301}"`) makes `is_*` normalize the tail after the last stable code point
+/// and compare, which allocates. Otherwise only the part after the last stable code point before the first
+/// change is decomposed, reordered and (NFC / NFKC) recomposed.
 ///
 /// Work is linear in the text: long runs of combining marks are ordered by a counting sort, not an
 /// insertion sort, so hostile input cannot make it quadratic. The tables (`std::string::unicode_tables`,
@@ -232,8 +234,8 @@ pub fn try_normalize<ref T: Text>(text: T, form: Form): String fails AllocError 
     return try_normalize_view(text.view(), form, AllocRef.heap());
 }
 
-/// `try_normalize` with the result and the working buffer (4 bytes per code point after the stable
-/// prefix, freed before returning) from `allocator`.
+/// `try_normalize` with the result and the working buffer (reserved at 4 bytes per input byte after the
+/// stable prefix, growing if decompositions need more; freed before returning) from `allocator`.
 /// @fails out_of_memory when the allocator cannot hold the result or the working buffer.
 /// @fails invalid_layout when a buffer size overflows `usize`.
 pub fn try_normalize_using<ref T: Text>(text: T, form: Form, allocator: AllocRef): String fails AllocError {
