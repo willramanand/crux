@@ -605,6 +605,72 @@ fn normalize_dot_segments(raw_path: StringView): String {
     return String.from_utf8_lossy(out.as_slice());
 }
 
+fn has_scheme_prefix(lb: Slice<u8>): usize? {
+    if (lb.len() == 0) {
+        return null;
+    }
+    let b0 = lb[0];
+    let is_alpha0 = (b0 >= 65 && b0 <= 90) || (b0 >= 97 && b0 <= 122);
+    if (!is_alpha0) {
+        return null;
+    }
+    var i: usize = 1;
+    while (i < lb.len()) {
+        let b = lb[i];
+        if (b == 58) {
+            return i;
+        }
+        if (b == 47 || b == 63 || b == 35) {
+            return null;
+        }
+        let ok_s = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 43 || b == 45 || b == 46;
+        if (!ok_s) {
+            return null;
+        }
+        i += 1;
+    }
+    return null;
+}
+
+fn append_normalized_path_and_query(
+    out: &mut String,
+    base_prefix: Slice<u8>,
+    tail: Slice<u8>
+) {
+    var rel_path_end = tail.len();
+    var has_q_or_frag = false;
+    var i: usize = 0;
+    while (i < tail.len()) {
+        if (tail[i] == 63 || tail[i] == 35) {
+            rel_path_end = i;
+            has_q_or_frag = true;
+            break;
+        }
+        i += 1;
+    }
+    var combined = ArrayList<u8>.new();
+    combined.extend_from_slice(base_prefix);
+    combined.extend_from_slice(tail[0..rel_path_end]);
+    let combined_sv = String.from_utf8_lossy(combined.as_slice());
+    let norm = normalize_dot_segments(combined_sv.view());
+    out.push_str(norm.view());
+    if (has_q_or_frag) {
+        var frag_at = tail.len();
+        i = rel_path_end;
+        while (i < tail.len()) {
+            if (tail[i] == 35) {
+                frag_at = i;
+                break;
+            }
+            i += 1;
+        }
+        if (frag_at > rel_path_end) {
+            let q_sv = String.from_utf8_lossy(tail[rel_path_end..frag_at]);
+            out.push_str(q_sv.view());
+        }
+    }
+}
+
 fn resolve_location(base: &ParsedUrl, location: StringView): String fails HttpError {
     let lb = location.bytes();
     if (lb.len() == 0) {
@@ -623,11 +689,19 @@ fn resolve_location(base: &ParsedUrl, location: StringView): String fails HttpEr
         }
         i += 1;
     }
-    if ((lb.len() >= 7 && slice_ascii_icase(lb[0..7], "http://")) || (lb.len() >= 8 && slice_ascii_icase(
-        lb[0..8],
-        "https://"
-    ))) {
-        return ok(String.from(location));
+    if let colon_at = has_scheme_prefix(lb) {
+        if ((colon_at == 4 && lb.len() >= 7 && slice_ascii_icase(lb[0..7], "http://")) || (colon_at == 5 && lb.len() >= 8 && slice_ascii_icase(
+            lb[0..8],
+            "https://"
+        ))) {
+            return ok(String.from(location));
+        }
+        return err(
+            HttpError.with_detail(
+                .invalid_uri,
+                "redirect Location must use http:// or https:// scheme"
+            )
+        );
     }
     if (lb.len() >= 2 && lb[0] == 47 && lb[1] == 47) {
         var out = String.from((*base).scheme.view());
@@ -639,12 +713,22 @@ fn resolve_location(base: &ParsedUrl, location: StringView): String fails HttpEr
     out.push_str("://");
     out.push_str((*base).authority.view());
     if (lb[0] == 47) {
-        out.push_str(location);
+        var empty_prefix: u8[0] = [];
+        append_normalized_path_and_query(&mut out, &empty_prefix[..], lb);
         return ok(move out);
     }
     if (lb[0] == 63) {
         out.push_str(path_part((*base).path_and_query.view()));
-        out.push_str(location);
+        var frag_at = lb.len();
+        i = 0;
+        while (i < lb.len()) {
+            if (lb[i] == 35) {
+                frag_at = i;
+                break;
+            }
+            i += 1;
+        }
+        out.push_str(String.from_utf8_lossy(lb[0..frag_at]).view());
         return ok(move out);
     }
     if (lb[0] == 35) {
@@ -662,38 +746,7 @@ fn resolve_location(base: &ParsedUrl, location: StringView): String fails HttpEr
         }
         i += 1;
     }
-    var rel_path_end = lb.len();
-    var has_q_or_frag = false;
-    i = 0;
-    while (i < lb.len()) {
-        if (lb[i] == 63 || lb[i] == 35) {
-            rel_path_end = i;
-            has_q_or_frag = true;
-            break;
-        }
-        i += 1;
-    }
-    var combined = ArrayList<u8>.new();
-    combined.extend_from_slice(pb[0..(last_slash + 1)]);
-    combined.extend_from_slice(lb[0..rel_path_end]);
-    let combined_sv = String.from_utf8_lossy(combined.as_slice());
-    let norm = normalize_dot_segments(combined_sv.view());
-    out.push_str(norm.view());
-    if (has_q_or_frag) {
-        var frag_at = lb.len();
-        i = rel_path_end;
-        while (i < lb.len()) {
-            if (lb[i] == 35) {
-                frag_at = i;
-                break;
-            }
-            i += 1;
-        }
-        if (frag_at > rel_path_end) {
-            let q_sv = String.from_utf8_lossy(lb[rel_path_end..frag_at]);
-            out.push_str(q_sv.view());
-        }
-    }
+    append_normalized_path_and_query(&mut out, pb[0..(last_slash + 1)], lb);
     return ok(move out);
 }
 
@@ -898,6 +951,10 @@ fn h1_flush_header(st: &mut H1RespState): bool {
         st.error_kind = .invalid_header;
         st.error_detail = String.from("invalid bytes in HTTP response header");
         return false;
+    }
+    if (st.headers_complete) {
+        // Drop HTTP/1.1 chunked trailers after enforcing header limits and syntax (matches HTTP/2).
+        return true;
     }
     match st.headers.append(name_str.view(), val_str.view()) {
         ok() => {
@@ -1333,6 +1390,7 @@ struct H2ClientState {
     rst_error: u32;
     saw_goaway: bool;
     goaway_last_stream_id: i32;
+    saw_stream_progress: bool;
     err_kind: HttpErrorKind?;
     err_detail: String;
 }
@@ -1362,6 +1420,7 @@ fn H2ClientState.reset_for_stream(
     self.close_error = 0;
     self.saw_rst = false;
     self.rst_error = 0;
+    self.saw_stream_progress = false;
     self.err_kind = null;
     self.err_detail.clear();
 }
@@ -1435,6 +1494,7 @@ extern C fn h2_cli_on_begin_headers(
                 let ftype = (*fp).hd.type_ as c_uint;
                 let sid = (*fp).hd.stream_id;
                 if (ftype == nghttp2::nghttp2_frame_type.NGHTTP2_HEADERS.raw() && sid == st.active_stream_id) {
+                    st.saw_stream_progress = true;
                     if (st.is_informational) {
                         st.saw_status = false;
                         st.status_code = 0;
@@ -1471,6 +1531,7 @@ extern C fn h2_cli_on_header(
                 if (ftype != nghttp2::nghttp2_frame_type.NGHTTP2_HEADERS.raw() || sid != st.active_stream_id) {
                     return 0;
                 }
+                st.saw_stream_progress = true;
                 if (st.err_kind != null) {
                     return nghttp2::nghttp2_error.NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE.raw();
                 }
@@ -1552,6 +1613,7 @@ extern C fn h2_cli_on_data_chunk_recv(
             if (stream_id != st.active_stream_id) {
                 return 0;
             }
+            st.saw_stream_progress = true;
             if (st.err_kind != null) {
                 return nghttp2::nghttp2_error.NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE.raw();
             }
@@ -1757,6 +1819,7 @@ fn H2Conn.new(tls: tls::TlsStream<TcpStream>, cfg: &ClientConfig): Self fails Ht
         rst_error: 0,
         saw_goaway: false,
         goaway_last_stream_id: 2147483647,
+        saw_stream_progress: false,
         err_kind: null,
         err_detail: String.new(),
     };
@@ -2052,7 +2115,6 @@ fn H2Conn.send_request(
         if (n == 0) {
             break;
         }
-        *saw_any_resp_byte = true;
         var off: usize = 0;
         while (off < n) {
             var consumed: nghttp2::nghttp2_ssize = 0 as nghttp2::nghttp2_ssize;
@@ -2065,6 +2127,9 @@ fn H2Conn.send_request(
             }
             let ci = consumed as isize;
             if (ci < 0) {
+                if (self.state.saw_stream_progress) {
+                    *saw_any_resp_byte = true;
+                }
                 self.state.req_body.clear();
                 return err(HttpError.with_detail(.protocol, "HTTP/2 protocol error"));
             }
@@ -2072,6 +2137,9 @@ fn H2Conn.send_request(
                 break;
             }
             off += ci as usize; // ffi: range checked for C ABI / wire boundary
+        }
+        if (self.state.saw_stream_progress) {
+            *saw_any_resp_byte = true;
         }
         if let ek = self.state.err_kind {
             self.state.req_body.clear();
