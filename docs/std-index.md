@@ -161,13 +161,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sql::wire::secret` (11 items, `stdlib/std/sql/wire/secret.cx`)
 - `std::sql::wire::sqltext` (8 items, `stdlib/std/sql/wire/sqltext.cx`)
 - `std::sql::wire::url` (13 items, `stdlib/std/sql/wire/url.cx`)
-- `std::string` (51 items, `stdlib/std/string.cx`)
+- `std::string` (97 items, `stdlib/std/string.cx`)
 - `std::string::ascii` (14 items, `stdlib/std/string/ascii.cx`)
 - `std::string::float` (10 items, `stdlib/std/string/float.cx`)
 - `std::string::unicode` (15 items, `stdlib/std/string/unicode.cx`)
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
-- `std::string::view` (6 items, `stdlib/std/string/view.cx`)
+- `std::string::view` (7 items, `stdlib/std/string/view.cx`)
 - `std::sync` (14 items, `stdlib/std/sync.cx`)
 - `std::sync::arc` (15 items, `stdlib/std/sync/arc.cx`)
 - `std::sync::barrier` (3 items, `stdlib/std/sync/barrier.cx`)
@@ -5319,6 +5319,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `String.is_empty` | fn | `pub fn String.is_empty(self: &Self): bool` | True when the string holds no bytes. |
 | `String.capacity` | fn | `pub fn String.capacity(self: &Self): usize` | Bytes the string can hold before it next allocates. |
 | `String.clear` | fn | `pub fn String.clear(self: &mut Self)` | Removes all text, keeping the allocation. |
+| `String.truncate` | fn | `pub fn String.truncate(self: &mut Self, new_len: usize)` | Shortens this `String` to at most `new_len` bytes, keeping its capacity; panics if `new_len < len()` and `new_len` is not a UTF-8 scalar boundary. |
+| `String.pop` | fn | `pub fn String.pop(self: &mut Self): char?` | Removes the last Unicode scalar and returns it, or `null` when empty. |
+| `String.shrink_to_fit` | fn | `pub fn String.shrink_to_fit(self: &mut Self)` | Shrinks capacity to match the current byte length. |
+| `String.as_bytes` | fn | `pub fn String.as_bytes(self: &Self): Slice<u8> from self` | Returns a read-only byte slice of the UTF-8 contents, borrowing `self`. |
+| `String.into_bytes` | fn | `pub fn String.into_bytes(self: Self): ArrayList<u8>` | Consumes this `String` and returns its underlying `ArrayList<u8>` buffer. |
+| `String.make_ascii_lowercase` | fn | `pub fn String.make_ascii_lowercase(self: &mut Self)` | Converts ASCII uppercase letters (`A`..=`Z`) to lowercase in place. |
+| `String.make_ascii_uppercase` | fn | `pub fn String.make_ascii_uppercase(self: &mut Self)` | Converts ASCII lowercase letters (`a`..=`z`) to uppercase in place. |
 | `String.try_reserve` | fn | `pub fn String.try_reserve(self: &mut Self, additional: usize) fails AllocError` | Makes room for at least `additional` more bytes. |
 | `String.reserve` | fn | `pub fn String.reserve(self: &mut Self, additional: usize)` | `try_reserve`; stops the program when the allocator fails. |
 | `String.try_push` | fn | `pub fn String.try_push(self: &mut Self, c: char) fails AllocError` | Appends the UTF-8 encoding of `c`. |
@@ -5340,6 +5347,45 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Split` | ref struct | `pub ref struct Split impl iter::Iterator` | Iterator over the pieces of a text between separators (`split`); pieces borrow the text. |
 | `StringView.split` | fn | `pub fn StringView.split(self: Self, sep: StringView): Split from self, sep` | The pieces of `self` between non-overlapping occurrences of `sep`, left to right (Rust `str::split` with a `&str` pattern): `"a,b,,c"` splits on `","` into `a`, `b`, empty, `c`; text without `sep`... |
 | `Split.next` | fn | `pub fn Split.next(self: &mut Self): StringView? from self.rest` | The next piece, or `null` after the last one. |
+| `StringView.is_char_boundary` | fn | `pub fn StringView.is_char_boundary(self: Self, index: usize): bool` | True when `index` lies on a UTF-8 scalar boundary (including `0` and `byte_len()`). |
+| `StringView.get` | fn | `pub fn StringView.get(self: Self, start: usize, end: usize): StringView? from self` | Returns the subview `start..end`, or `null` when out of bounds or not on scalar boundaries. |
+| `StringView.slice` | fn | `pub fn StringView.slice(self: Self, start: usize, end: usize): StringView from self` | Returns the subview `start..end`; panics unless `start <= end <= byte_len()` and both endpoints lie on UTF-8 scalar boundaries. |
+| `StringView.split_at` | fn | `pub fn StringView.split_at(self: Self, mid: usize): (StringView, StringView) from self` | Splits `self` at byte offset `mid` into `(0..mid, mid..byte_len())`; panics unless `mid <= byte_len()` and `mid` lies on a UTF-8 scalar boundary. |
+| `StringView.trim_start` | fn | `pub fn StringView.trim_start(self: Self): StringView from self` | Returns a subview with leading Unicode whitespace (`White_Space`) removed. |
+| `StringView.trim_end` | fn | `pub fn StringView.trim_end(self: Self): StringView from self` | Returns a subview with trailing Unicode whitespace (`White_Space`) removed. |
+| `StringView.trim` | fn | `pub fn StringView.trim(self: Self): StringView from self` | Returns a subview with leading and trailing Unicode whitespace removed. |
+| `StringView.trim_ascii_start` | fn | `pub fn StringView.trim_ascii_start(self: Self): StringView from self` | Returns a subview with leading ASCII whitespace (`ascii::is_whitespace`) removed. |
+| `StringView.trim_ascii_end` | fn | `pub fn StringView.trim_ascii_end(self: Self): StringView from self` | Returns a subview with trailing ASCII whitespace (`ascii::is_whitespace`) removed. |
+| `StringView.trim_ascii` | fn | `pub fn StringView.trim_ascii(self: Self): StringView from self` | Returns a subview with leading and trailing ASCII whitespace removed. |
+| `StringView.strip_prefix` | fn | `pub fn StringView.strip_prefix(self: Self, prefix: StringView): StringView? from self` | Returns the subview after `prefix` when `self.starts_with(prefix)`, else `null`. |
+| `StringView.strip_suffix` | fn | `pub fn StringView.strip_suffix(self: Self, suffix: StringView): StringView? from self` | Returns the subview before `suffix` when `self.ends_with(suffix)`, else `null`. |
+| `StringView.contains` | fn | `pub fn StringView.contains(self: Self, needle: StringView): bool` | True when `needle` occurs anywhere in `self` (an empty needle always matches). |
+| `StringView.rfind` | fn | `pub fn StringView.rfind(self: Self, needle: StringView): usize?` | The byte offset of the last occurrence of `needle` in `self`, or `null` (Rust `str::rfind`); an empty needle is found at `byte_len()`. |
+| `StringView.split_once` | fn | `pub fn StringView.split_once(self: Self, sep: StringView): (StringView, StringView)? from self` | Splits `self` on the first occurrence of `sep`, returning `(before, after)`, or `null` if `sep` is not found (Rust `str::split_once`). |
+| `StringView.rsplit_once` | fn | `pub fn StringView.rsplit_once(self: Self, sep: StringView): (StringView, StringView)? from self` | Splits `self` on the last occurrence of `sep`, returning `(before, after)`, or `null` if `sep` is not found (Rust `str::rsplit_once`). |
+| `Lines` | ref struct | `pub ref struct Lines impl iter::Iterator` | Iterator over the lines of a text (`StringView.lines`); lines borrow the text. |
+| `StringView.lines` | fn | `pub fn StringView.lines(self: Self): Lines from self` | Iterator over the lines of `self` (splitting on `\n` or `\r\n`, Rust `str::lines` semantics). |
+| `Lines.next` | fn | `pub fn Lines.next(self: &mut Self): StringView? from self.rest` | The next line, or `null` after the last one. |
+| `SplitWhitespace` | ref struct | `pub ref struct SplitWhitespace impl iter::Iterator` | Iterator over non-empty substrings separated by Unicode whitespace (`White_Space`). |
+| `StringView.split_whitespace` | fn | `pub fn StringView.split_whitespace(self: Self): SplitWhitespace from self` | Iterator over the whitespace-delimited tokens of `self` (Unicode `White_Space`). |
+| `SplitWhitespace.next` | fn | `pub fn SplitWhitespace.next(self: &mut Self): StringView? from self.rest` | The next non-whitespace token, or `null` when none remain. |
+| `SplitAsciiWhitespace` | ref struct | `pub ref struct SplitAsciiWhitespace impl iter::Iterator` | Iterator over non-empty substrings separated by ASCII whitespace (`ascii::is_whitespace`). |
+| `StringView.split_ascii_whitespace` | fn | `pub fn StringView.split_ascii_whitespace(self: Self): SplitAsciiWhitespace from self` | Iterator over the ASCII-whitespace-delimited tokens of `self`. |
+| `SplitAsciiWhitespace.next` | fn | `pub fn SplitAsciiWhitespace.next(self: &mut Self): StringView? from self.rest` | The next non-ASCII-whitespace token, or `null` when none remain. |
+| `Chars` | ref struct | `pub ref struct Chars impl iter::Iterator` | Iterator over the Unicode scalar values (`char`) of a `StringView` (`StringView.chars`). |
+| `StringView.chars` | fn | `pub fn StringView.chars(self: Self): Chars from self` | Iterator over the Unicode scalar values of `self`. |
+| `Chars.next` | fn | `pub fn Chars.next(self: &mut Self): char?` | The next Unicode scalar value, or `null` at the end. |
+| `StringView.eq_ignore_ascii_case` | fn | `pub fn StringView.eq_ignore_ascii_case(self: Self, other: StringView): bool` | True when `self` and `other` match byte-for-byte ignoring ASCII case (`A`..=`Z` vs `a`..=`z`). |
+| `StringView.try_replace` | fn | `pub fn StringView.try_replace(self: Self, from: StringView, to: StringView): String fails AllocError` | Returns a new `String` with every non-overlapping occurrence of `from` replaced by `to` (Rust `str::replace` semantics, including empty `from`), or `AllocError`. |
+| `StringView.replace` | fn | `pub fn StringView.replace(self: Self, from: StringView, to: StringView): String` | `try_replace`; stops the program when the allocator fails. |
+| `StringView.try_to_ascii_lowercase` | fn | `pub fn StringView.try_to_ascii_lowercase(self: Self): String fails AllocError` | Returns an owned ASCII-lowercased copy of `self`, or `AllocError`. |
+| `StringView.to_ascii_lowercase` | fn | `pub fn StringView.to_ascii_lowercase(self: Self): String` | `try_to_ascii_lowercase`; stops the program when the allocator fails. |
+| `StringView.try_to_ascii_uppercase` | fn | `pub fn StringView.try_to_ascii_uppercase(self: Self): String fails AllocError` | Returns an owned ASCII-uppercased copy of `self`, or `AllocError`. |
+| `StringView.to_ascii_uppercase` | fn | `pub fn StringView.to_ascii_uppercase(self: Self): String` | `try_to_ascii_uppercase`; stops the program when the allocator fails. |
+| `StringView.try_repeat` | fn | `pub fn StringView.try_repeat(self: Self, n: usize): String fails AllocError` | Returns a new `String` repeating `self` `n` times, or `AllocError` on overflow or OOM. |
+| `StringView.repeat` | fn | `pub fn StringView.repeat(self: Self, n: usize): String` | `try_repeat`; stops the program when the allocator fails or byte count overflows. |
+| `try_join` | fn | `pub fn try_join(parts: Slice<StringView>, sep: StringView): String fails AllocError` | Joins `parts` with `sep` between adjacent items into a new `String`, or `AllocError`. |
+| `join` | fn | `pub fn join(parts: Slice<StringView>, sep: StringView): String` | `try_join`; stops the program when the allocator fails or byte count overflows. |
 | `ParseIntError` | enum | `pub enum ParseIntError` | Why `StringView.parse` refused its text (Rust `IntErrorKind`). |
 | `Parse` | interface | `pub interface Parse` | A type `StringView.parse<T>()` reads from text (integers, `f32`, `f64`). |
 | `StringView.parse` | fn | `pub fn StringView.parse<T: Parse>(self: Self): T fails T.Error` | `self` as a `T` (`"42".parse<u32>()`, `"1.5".parse<f64>()`): strict decimal syntax; no whitespace or underscores. |
@@ -5463,6 +5509,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `StringView.bytes` | fn | `pub fn StringView.bytes(self: Self): Slice<u8>` | The text's UTF-8 bytes, borrowing what the view borrows. |
 | `StringView.byte` | fn | `pub fn StringView.byte(self: Self, i: usize): u8` | The UTF-8 byte at byte offset `i` (bounds-checked: past the end panics). |
 | `StringView.byte_len` | fn | `pub fn StringView.byte_len(self: Self): usize` | The text's length in bytes (not scalars). |
+| `StringView.is_empty` | fn | `pub fn StringView.is_empty(self: Self): bool` | True when the text is empty (`byte_len() == 0`). |
 | `Text` | interface | `pub interface Text` | Anything that reads as borrowed UTF-8 text: `StringView` and `std::string::String` (D938). |
 | `StringView.view` | fn | `pub fn StringView.view(self: &Self): StringView from self` | Itself. |
 

@@ -32968,6 +32968,245 @@ fn main(): i32 {
             with self.subTest(mode=mode):
                 self.native(program, 42, mode=mode)
 
+    def test_std_string_ergonomics(self):
+        # StringView leaf `is_empty` works with ZERO imports (view.cx stays a leaf).
+        self.native(
+            'module main; fn main(): i32 { if (!"".is_empty() || "x".is_empty()) { return 1; } return 42; }',
+            42,
+        )
+        # Comprehensive runtime coverage of all StringView & String ergonomics methods.
+        program = textwrap.dedent("""\
+        module main;
+        import std::collection::ArrayList;
+        import std::memory::AllocError;
+        import std::slice;
+        import std::string;
+        import std::string::String;
+        import std::string::StringView;
+
+        fn opt_usize(v: usize?): i64 {
+            if let x = v { return x as i64; }
+            return -1;
+        }
+
+        fn join_lines(s: StringView): String {
+            var out = String.new();
+            var first = true;
+            for (line in s.lines()) {
+                if (!first) { out.push('|'); }
+                first = false;
+                out.push_str(line);
+            }
+            return move out;
+        }
+
+        fn join_ws(s: StringView): String {
+            var out = String.new();
+            var first = true;
+            for (tok in s.split_whitespace()) {
+                if (!first) { out.push('|'); }
+                first = false;
+                out.push_str(tok);
+            }
+            return move out;
+        }
+
+        fn join_ascii_ws(s: StringView): String {
+            var out = String.new();
+            var first = true;
+            for (tok in s.split_ascii_whitespace()) {
+                if (!first) { out.push('|'); }
+                first = false;
+                out.push_str(tok);
+            }
+            return move out;
+        }
+
+        fn main(): i32 {
+            // 1. is_empty & is_char_boundary & get & slice & split_at (1, 2, 3, 4-byte UTF-8)
+            // "a" (0..1), U+00E9 (1..3), U+4E2D (3..6), U+1F600 (6..10)
+            let multi = "a\\u{E9}\\u{4E2D}\\u{1F600}";
+            if (!"".is_empty() || multi.is_empty() || multi.byte_len() != 10) { return 1; }
+            if (!multi.is_char_boundary(0) || !multi.is_char_boundary(1) || multi.is_char_boundary(2)
+                || !multi.is_char_boundary(3) || multi.is_char_boundary(4) || multi.is_char_boundary(5)
+                || !multi.is_char_boundary(6) || multi.is_char_boundary(7) || multi.is_char_boundary(8)
+                || multi.is_char_boundary(9) || !multi.is_char_boundary(10) || multi.is_char_boundary(11)) {
+                return 2;
+            }
+            if (multi.get(2, 6) != null || multi.get(1, 5) != null || multi.get(6, 3) != null || multi.get(0, 11) != null) {
+                return 3;
+            }
+            if let g = multi.get(1, 6) {
+                if (g != "\\u{E9}\\u{4E2D}") { return 4; }
+            } else { return 5; }
+            if (multi.slice(0, 0) != "" || multi.slice(3, 10) != "\\u{4E2D}\\u{1F600}") { return 6; }
+            let pair0 = multi.split_at(0);
+            let pair1 = multi.split_at(3);
+            let pair2 = multi.split_at(10);
+            if (pair0.0 != "" || pair0.1 != multi) { return 7; }
+            if (pair1.0 != "a\\u{E9}" || pair1.1 != "\\u{4E2D}\\u{1F600}") { return 8; }
+            if (pair2.0 != multi || pair2.1 != "") { return 9; }
+
+            // 2. trim_start / trim_end / trim vs trim_ascii_start / trim_ascii_end / trim_ascii
+            let uni_ws = "\\u{00A0}\\u{2003}\\t\\u{000B}hi\\u{3000}\\r\\n\\u{00A0}";
+            if (uni_ws.trim_start() != "hi\\u{3000}\\r\\n\\u{00A0}") { return 10; }
+            if (uni_ws.trim_end() != "\\u{00A0}\\u{2003}\\t\\u{000B}hi") { return 11; }
+            if (uni_ws.trim() != "hi") { return 12; }
+            let only_uni = "\\u{00A0}\\u{2003}\\u{3000}";
+            if (only_uni.trim() != "" || only_uni.trim_start() != "" || only_uni.trim_end() != "") { return 13; }
+            let ascii_ws = " \\t\\n\\u{000C}\\rhi\\u{00A0} \\r\\n";
+            if (ascii_ws.trim_ascii_start() != "hi\\u{00A0} \\r\\n") { return 14; }
+            if (ascii_ws.trim_ascii_end() != " \\t\\n\\u{000C}\\rhi\\u{00A0}") { return 15; }
+            if (ascii_ws.trim_ascii() != "hi\\u{00A0}") { return 16; }
+            if ("\\u{000B}x\\u{3000}".trim_ascii() != "\\u{000B}x\\u{3000}") { return 17; }
+            if ("\\u{000B}x\\u{3000}".trim() != "x") { return 18; }
+
+            // 3. strip_prefix / strip_suffix
+            if let p = "prefix::body".strip_prefix("prefix::") {
+                if (p != "body") { return 20; }
+            } else { return 21; }
+            if ("prefix::body".strip_prefix("other") != null) { return 22; }
+            if let p = "abc".strip_prefix("") {
+                if (p != "abc") { return 23; }
+            } else { return 24; }
+            if let sfx = "file\\u{E9}.cx".strip_suffix(".cx") {
+                if (sfx != "file\\u{E9}") { return 25; }
+            } else { return 26; }
+            if ("file.cx".strip_suffix(".rs") != null) { return 27; }
+
+            // 4. contains / rfind / split_once / rsplit_once
+            if (!"hello world".contains("wor") || "hello".contains("xyz") || !"".contains("")) { return 30; }
+            if (opt_usize("ababa".rfind("aba")) != 2 || opt_usize("ababa".rfind("z")) != -1
+                || opt_usize("abc".rfind("")) != 3 || opt_usize("".rfind("")) != 0
+                || opt_usize("h\\u{E9}l\\u{E9}o".rfind("\\u{E9}")) != 4) {
+                return 31;
+            }
+            if let sp = "a=b=c".split_once("=") {
+                if (sp.0 != "a" || sp.1 != "b=c") { return 32; }
+            } else { return 33; }
+            if let sp = "abc".split_once("") {
+                if (sp.0 != "" || sp.1 != "abc") { return 34; }
+            } else { return 35; }
+            if ("abc".split_once("z") != null) { return 36; }
+            if let rsp = "a=b=c".rsplit_once("=") {
+                if (rsp.0 != "a=b" || rsp.1 != "c") { return 37; }
+            } else { return 38; }
+            if let rsp = "abc".rsplit_once("") {
+                if (rsp.0 != "abc" || rsp.1 != "") { return 39; }
+            } else { return 40; }
+            if ("abc".rsplit_once("z") != null) { return 41; }
+
+            // 5. lines
+            if (join_lines("") != "") { return 45; }
+            if (join_lines("a\\nb\\nc") != "a|b|c") { return 46; }
+            if (join_lines("a\\r\\nb\\r\\n") != "a|b") { return 47; }
+            if (join_lines("a\\n\\n") != "a|") { return 48; }
+            if (join_lines("\\r\\n") != "") { return 49; }
+            if (join_lines("a\\rb\\r") != "a\\rb\\r") { return 50; }
+
+            // 6. split_whitespace / split_ascii_whitespace / chars / eq_ignore_ascii_case
+            if (join_ws("  \\u{00A0}one\\u{2003}\\ttwo\\u{3000}three  ") != "one|two|three") { return 51; }
+            if (join_ws(" \\u{00A0}\\u{3000}") != "") { return 52; }
+            if (join_ascii_ws("  one\\u{00A0}two\\t\\nthree ") != "one\\u{00A0}two|three") { return 53; }
+            var ch_count: usize = 0;
+            var ch_sum: u32 = 0;
+            for (c in multi.chars()) {
+                ch_count += 1;
+                ch_sum += c as u32;
+            }
+            if (ch_count != 4 || ch_sum != (0x61 + 0xE9 + 0x4E2D + 0x1F600)) { return 54; }
+            var empty_ch: usize = 0;
+            for (_c in "".chars()) { empty_ch += 1; }
+            if (empty_ch != 0) { return 55; }
+            if (!"AbC\\u{E9}".eq_ignore_ascii_case("aBc\\u{E9}")
+                || "AbC".eq_ignore_ascii_case("ab")
+                || "AbC\\u{E9}".eq_ignore_ascii_case("abc\\u{C9}")) {
+                return 56;
+            }
+
+            // 7. replace / to_ascii_lowercase / to_ascii_uppercase / repeat / join (+ try_ twins)
+            if ("foo bar foo".replace("foo", "baz") != "baz bar baz") { return 60; }
+            if ("aaa".replace("aa", "b") != "ba") { return 61; }
+            if ("".replace("", "x") != "x") { return 62; }
+            if ("ab".replace("", "-") != "-a-b-") { return 63; }
+            if ("a\\u{E9}".replace("", "-") != "-a-\\u{E9}-") { return 64; }
+            if ("HeLLo \\u{E9}!".to_ascii_lowercase() != "hello \\u{E9}!") { return 65; }
+            if ("HeLLo \\u{E9}!".to_ascii_uppercase() != "HELLO \\u{E9}!") { return 66; }
+            if ("ab".repeat(0) != "" || "ab".repeat(3) != "ababab" || "".repeat(100) != "") { return 67; }
+            let max_u = ~(0 as usize);
+            let rep_ovf = match "ab".try_repeat(max_u) {
+                ok(_) => false,
+                err(e) => match e { .invalid_layout => true, .out_of_memory => false, },
+            };
+            if (!rep_ovf) { return 68; }
+            let parts: StringView[3] = ["alpha", "beta\\u{E9}", "gamma"];
+            if (string::join(&parts, "::") != "alpha::beta\\u{E9}::gamma") { return 69; }
+            let empty_parts = (&parts)[0..0];
+            if (string::join(empty_parts, ",") != "") { return 70; }
+            let one_part = (&parts)[0..1];
+            if (string::join(one_part, ",") != "alpha") { return 71; }
+            let try_rep = match "a_b".try_replace("_", "::") { ok(v) => move v, err(_) => String.new(), };
+            let try_lo = match "Ab\\u{E9}".try_to_ascii_lowercase() { ok(v) => move v, err(_) => String.new(), };
+            let try_up = match "Ab\\u{E9}".try_to_ascii_uppercase() { ok(v) => move v, err(_) => String.new(), };
+            let try_jn = match string::try_join(&parts, "/") { ok(v) => move v, err(_) => String.new(), };
+            if (try_rep != "a::b" || try_lo != "ab\\u{E9}" || try_up != "AB\\u{E9}"
+                || try_jn != "alpha/beta\\u{E9}/gamma") {
+                return 72;
+            }
+
+            // 8. String owned-buffer methods: truncate, pop, shrink_to_fit, as_bytes, into_bytes, make_ascii_*
+            var s = String.with_capacity(64);
+            s.push_str("A\\u{E9}b\\u{4E2D}\\u{1F600}");
+            s.make_ascii_lowercase();
+            if (s != "a\\u{E9}b\\u{4E2D}\\u{1F600}") { return 75; }
+            s.make_ascii_uppercase();
+            if (s != "A\\u{E9}B\\u{4E2D}\\u{1F600}") { return 76; }
+            if (!slice::eq<u8>(s.as_bytes(), "A\\u{E9}B\\u{4E2D}\\u{1F600}".bytes())) { return 77; }
+            if ((s.pop() ?? 'x') != '\\u{1F600}' || s != "A\\u{E9}B\\u{4E2D}") { return 78; }
+            if ((s.pop() ?? 'x') != '\\u{4E2D}' || s != "A\\u{E9}B") { return 79; }
+            s.truncate(100);
+            if (s != "A\\u{E9}B") { return 80; }
+            s.truncate(3);
+            if (s != "A\\u{E9}") { return 81; }
+            s.shrink_to_fit();
+            if (s.capacity() != 3 || s != "A\\u{E9}") { return 82; }
+            let raw = (move s).into_bytes();
+            if (raw.len() != 3 || raw[0] != b'A' || raw[1] != 0xC3 || raw[2] != 0xA9) { return 83; }
+            var s2 = String.from("x");
+            if ((s2.pop() ?? '?') != 'x' || s2.pop() != null) { return 84; }
+            s2.shrink_to_fit();
+            if (s2.capacity() != 0) { return 85; }
+
+            return 42;
+        }
+        """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
+        # Negative checks: slicing / splitting / truncating inside a mid-scalar panics.
+        panic_cases = [
+            ("slice", 'let v = "a\\u{E9}".slice(0, 2); discard v.byte_len();',
+             "StringView.slice: invalid range or non-boundary index"),
+            ("split_at", 'let p = "a\\u{E9}".split_at(2); discard p.0.byte_len();',
+             "StringView.split_at: invalid or non-boundary index"),
+            ("truncate", 'var s = String.from("a\\u{E9}"); s.truncate(2);',
+             "String.truncate: index is not a UTF-8 scalar boundary"),
+        ]
+        for label, stmt, needle in panic_cases:
+            with self.subTest(panic=label):
+                source = self.fixture(
+                    "module main; import std::string; import std::string::String;\n"
+                    f"fn main(): i32 {{ {stmt} return 0; }}\n"
+                )
+                executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+                result = self.invoke("build", source, "-o", executable, "--format", "json")
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(executable)], capture_output=True, text=True,
+                                     timeout=10 * SCALE)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(needle, run.stderr)
+
     def test_std_arraylist(self):
         # R5.4a (D830, D831): ArrayList<T> over AllocRef. Heap list grows from 0 (no alloc until
         # the first push); index / index_mut (generic owner Index); pop; views; ZST never

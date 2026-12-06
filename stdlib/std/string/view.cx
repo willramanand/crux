@@ -30,6 +30,11 @@ pub fn StringView.byte_len(self: Self): usize {
     return self.data.len();
 }
 
+/// True when the text is empty (`byte_len() == 0`).
+pub fn StringView.is_empty(self: Self): bool {
+    return self.data.len() == 0;
+}
+
 /// Anything that reads as borrowed UTF-8 text: `StringView` and `std::string::String` (D938).
 /// A parameter that only reads text takes `<ref T: Text>`, so `f("lit")`, `f(view)` and
 /// `f(&string)` all work without `.view()` (a `&T` meets the bound, D-B8). Such a fn is a
