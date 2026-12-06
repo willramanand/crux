@@ -60740,6 +60740,404 @@ fn main(): i32 {{
             with self.subTest(mode=mode):
                 self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
 
+    def test_std_crypto_ecdsa_es256(self):
+        import base64
+
+        keys = json.loads((ROOT / "tests/vectors/rsa_oaep_keys.json").read_text(encoding="utf-8"))
+        certs = json.loads((ROOT / "tests/vectors/tls_server_end_point.json").read_text(encoding="utf-8"))
+        cert_cases = {c["name"]: c for c in certs["cases"]}
+
+        def pem_to_der(pem: str) -> bytes:
+            body = "".join(line for line in pem.splitlines() if line and not line.startswith("-----"))
+            return base64.b64decode(body)
+
+        def der_to_spki_pem(spki_der: bytes) -> bytes:
+            b64 = base64.b64encode(spki_der).decode("ascii")
+            lines = [b64[i:i + 64] for i in range(0, len(b64), 64)]
+            return ("-----BEGIN PUBLIC KEY-----\n" + "\n".join(lines) + "\n-----END PUBLIC KEY-----\n").encode("ascii")
+
+        def read_tlv(buf: bytes, pos: int) -> tuple[int, bytes, int]:
+            tag = buf[pos]
+            pos += 1
+            length = buf[pos]
+            pos += 1
+            if length & 0x80:
+                nbytes = length & 0x7F
+                length = int.from_bytes(buf[pos:pos + nbytes], "big")
+                pos += nbytes
+            return tag, buf[pos:pos + length], pos + length
+
+        def extract_spki_der_from_cert(cert_der: bytes) -> bytes:
+            tag, cert_seq, _ = read_tlv(cert_der, 0)
+            assert tag == 0x30
+            tag, tbs_seq, _ = read_tlv(cert_seq, 0)
+            assert tag == 0x30
+            pos = 0
+            if tbs_seq[pos] == 0xA0:  # optional [0] version
+                _, _, pos = read_tlv(tbs_seq, pos)
+            for _ in range(5):  # serial, sigalg, issuer, validity, subject
+                _, _, pos = read_tlv(tbs_seq, pos)
+            spki_start = pos
+            tag, _, spki_end = read_tlv(tbs_seq, pos)
+            assert tag == 0x30
+            return tbs_seq[spki_start:spki_end]
+
+        def u8_arr(data: bytes) -> str:
+            return "[" + ", ".join(str(b) for b in data) + "]"
+
+        # Minimal pure-Python P-256 signer for deterministic edge-case vectors.
+        p256_p = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
+        p256_a = p256_p - 3
+        p256_n = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+        p256_g = (
+            0x6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296,
+            0x4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5,
+        )
+
+        def ec_add(p1, p2):
+            if p1 is None:
+                return p2
+            if p2 is None:
+                return p1
+            x1, y1 = p1
+            x2, y2 = p2
+            if x1 == x2:
+                if (y1 + y2) % p256_p == 0:
+                    return None
+                m = (3 * x1 * x1 + p256_a) * pow(2 * y1, -1, p256_p) % p256_p
+            else:
+                m = (y2 - y1) * pow(x2 - x1, -1, p256_p) % p256_p
+            x3 = (m * m - x1 - x2) % p256_p
+            return (x3, (m * (x1 - x3) - y1) % p256_p)
+
+        def ec_mul(k, pt):
+            res = None
+            cur = pt
+            while k:
+                if k & 1:
+                    res = ec_add(res, cur)
+                cur = ec_add(cur, cur)
+                k >>= 1
+            return res
+
+        def der_int(val: int) -> bytes:
+            raw = val.to_bytes((val.bit_length() + 7) // 8 or 1, "big")
+            if raw[0] & 0x80:
+                raw = b"\x00" + raw
+            return bytes([0x02, len(raw)]) + raw
+
+        def sign_p256(d_val: int, k_val: int, msg: bytes) -> tuple[bytes, bytes]:
+            z = int.from_bytes(hashlib.sha256(msg).digest(), "big")
+            pt = ec_mul(k_val, p256_g)
+            assert pt is not None
+            r = pt[0] % p256_n
+            s = (pow(k_val, -1, p256_n) * (z + r * d_val)) % p256_n
+            assert r != 0 and s != 0
+            rs = r.to_bytes(32, "big") + s.to_bytes(32, "big")
+            body = der_int(r) + der_int(s)
+            der = bytes([0x30, len(body)]) + body
+            return rs, der
+
+        p256_case = cert_cases["ecdsa_p256_sha256"]
+        p256_cert_der = pem_to_der(p256_case["cert_pem"])
+        p256_spki_pem = der_to_spki_pem(extract_spki_der_from_cert(p256_cert_der))
+        p256_key_der = pem_to_der(p256_case["key_pem"])
+        d_idx = p256_key_der.index(b"\x04\x20")
+        p256_d = int.from_bytes(p256_key_der[d_idx + 2:d_idx + 34], "big")
+        pub_idx = p256_key_der.index(b"\x04\xe7\xd3\xe5")
+        p256_sec1 = p256_key_der[pub_idx:pub_idx + 65]
+        p256_x = p256_sec1[1:33]
+        p256_y = p256_sec1[33:65]
+
+        msg_hello = b"hello es256"
+        sig_hi_rs, sig_hi_der = sign_p256(p256_d, 4, msg_hello)       # r[0] >= 0x80 and s[0] >= 0x80
+        sig_lzr_rs, sig_lzr_der = sign_p256(p256_d, 379, msg_hello)   # r[0] == 0x00
+        sig_lzs_rs, sig_lzs_der = sign_p256(p256_d, 195, msg_hello)   # s[0] == 0x00
+        sig_empty_rs, sig_empty_der = sign_p256(p256_d, 7, b"")
+        assert sig_hi_rs[0] >= 0x80 and sig_hi_rs[32] >= 0x80
+        assert sig_lzr_rs[0] == 0x00 and sig_lzs_rs[32] == 0x00
+
+        p384_cert_der = pem_to_der(cert_cases["ecdsa_p384_sha512"]["cert_pem"])
+        p384_spki_pem = der_to_spki_pem(extract_spki_der_from_cert(p384_cert_der))
+        rsa_cert_der = pem_to_der(cert_cases["rsa2048_sha384"]["cert_pem"])
+        rsa_spki_pem = keys["rsa2048_public_spki"].encode("ascii")
+        ed_cert_der = pem_to_der(cert_cases["ed25519"]["cert_pem"])
+        unrelated_p256_pem = keys["p256_public_spki"].encode("ascii")
+
+        code = f"""module test_std_crypto_ecdsa_es256;
+import std::collection::ArrayList;
+import std::crypto::ecdsa;
+import std::crypto::error::Error;
+import std::encoding::base64;
+
+fn err_id(e: Error): i32 {{
+    return match e {{
+        .invalid_length => 1,
+        .bad_signature => 2,
+        .authentication_failed => 3,
+        .params_out_of_range => 4,
+        .malformed => 5,
+        .unsupported => 6,
+        .entropy {{ error: _ }} => 7,
+    }};
+}}
+
+fn coord_err(x: Slice<u8>, y: Slice<u8>): i32 {{
+    return match ecdsa::P256PublicKey.from_coordinates(x, y) {{
+        ok(_) => 0,
+        err(e) => err_id(e),
+    }};
+}}
+
+fn sec1_err(b: Slice<u8>): i32 {{
+    return match ecdsa::P256PublicKey.from_sec1(b) {{
+        ok(_) => 0,
+        err(e) => err_id(e),
+    }};
+}}
+
+fn pem_err(p: Slice<u8>): i32 {{
+    return match ecdsa::P256PublicKey.from_pem(p) {{
+        ok(_) => 0,
+        err(e) => err_id(e),
+    }};
+}}
+
+fn der_err(d: Slice<u8>): i32 {{
+    return match ecdsa::P256PublicKey.from_x509_der(d) {{
+        ok(_) => 0,
+        err(e) => err_id(e),
+    }};
+}}
+
+fn main(): i32 {{
+    // 1. RFC 7515 Appendix A.3.1 official JWS ES256 test vector.
+    let rfc_x = match base64::decode_url_nopad("f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU") {{
+        ok(v) => move v,
+        err(_) => {{ return 10; }},
+    }};
+    let rfc_y = match base64::decode_url_nopad("x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0") {{
+        ok(v) => move v,
+        err(_) => {{ return 11; }},
+    }};
+    let rfc_sig = match base64::decode_url_nopad("DtEhU3ljbEg8L38VWAfUAqOyKAM6-Xx-F4GawxaepmXFCgfTjDxw5djxLa8ISlSApmWQxfKTUJqPP3-Kg6NU1Q") {{
+        ok(v) => move v,
+        err(_) => {{ return 12; }},
+    }};
+    let rfc_msg = "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ".bytes();
+    let rfc_bad_msg = "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJldmlsIn0".bytes();
+    let rfc_key = match ecdsa::P256PublicKey.from_coordinates(rfc_x.as_slice(), rfc_y.as_slice()) {{
+        ok(k) => move k,
+        err(_) => {{ return 13; }},
+    }};
+    if (!match rfc_key.verify_es256(rfc_msg, rfc_sig.as_slice()) {{ ok(b) => b, err(_) => false, }}) {{ return 14; }}
+    if (match rfc_key.verify_es256(rfc_bad_msg, rfc_sig.as_slice()) {{ ok(b) => b, err(_) => true, }}) {{ return 15; }}
+    var rfc_bad_sig = ArrayList<u8>.new();
+    rfc_bad_sig.extend_from_slice(rfc_sig.as_slice());
+    rfc_bad_sig[0] = rfc_bad_sig[0] ^ 0x01;
+    if (match rfc_key.verify_es256(rfc_msg, rfc_bad_sig.as_slice()) {{ ok(b) => b, err(_) => true, }}) {{ return 16; }}
+
+    // 2. All four constructors on P-256 keypair.
+    let x_bytes: u8[32] = {u8_arr(p256_x)};
+    let y_bytes: u8[32] = {u8_arr(p256_y)};
+    let sec1_bytes: u8[65] = {u8_arr(p256_sec1)};
+    let spki_pem: u8[{len(p256_spki_pem)}] = {u8_arr(p256_spki_pem)};
+    let cert_der: u8[{len(p256_cert_der)}] = {u8_arr(p256_cert_der)};
+
+    let k_coord = match ecdsa::P256PublicKey.from_coordinates(&x_bytes[..], &y_bytes[..]) {{
+        ok(k) => move k,
+        err(_) => {{ return 20; }},
+    }};
+    let k_sec1 = match ecdsa::P256PublicKey.from_sec1(&sec1_bytes[..]) {{
+        ok(k) => move k,
+        err(_) => {{ return 21; }},
+    }};
+    let k_pem = match ecdsa::P256PublicKey.from_pem(&spki_pem[..]) {{
+        ok(k) => move k,
+        err(_) => {{ return 22; }},
+    }};
+    let k_x509 = match ecdsa::P256PublicKey.from_x509_der(&cert_der[..]) {{
+        ok(k) => move k,
+        err(_) => {{ return 23; }},
+    }};
+
+    let msg = "hello es256".bytes();
+    let s_hi_rs: u8[64] = {u8_arr(sig_hi_rs)};
+    let s_hi_der: u8[{len(sig_hi_der)}] = {u8_arr(sig_hi_der)};
+    let s_lzr_rs: u8[64] = {u8_arr(sig_lzr_rs)};
+    let s_lzr_der: u8[{len(sig_lzr_der)}] = {u8_arr(sig_lzr_der)};
+    let s_lzs_rs: u8[64] = {u8_arr(sig_lzs_rs)};
+    let s_lzs_der: u8[{len(sig_lzs_der)}] = {u8_arr(sig_lzs_der)};
+    let s_empty_rs: u8[64] = {u8_arr(sig_empty_rs)};
+    let s_empty_der: u8[{len(sig_empty_der)}] = {u8_arr(sig_empty_der)};
+
+    // Verify high-bit r/s, leading-zero r, leading-zero s, and empty message across all keys.
+    if (!match k_coord.verify_es256(msg, &s_hi_rs[..]) {{ ok(b) => b, err(_) => false, }}) {{ return 30; }}
+    if (!match k_sec1.verify_es256(msg, &s_lzr_rs[..]) {{ ok(b) => b, err(_) => false, }}) {{ return 31; }}
+    if (!match k_pem.verify_es256(msg, &s_lzs_rs[..]) {{ ok(b) => b, err(_) => false, }}) {{ return 32; }}
+    if (!match k_x509.verify_es256("".bytes(), &s_empty_rs[..]) {{ ok(b) => b, err(_) => false, }}) {{ return 33; }}
+
+    if (!match k_coord.verify_asn1_der(msg, &s_hi_der[..]) {{ ok(b) => b, err(_) => false, }}) {{ return 34; }}
+    if (!match k_sec1.verify_asn1_der(msg, &s_lzr_der[..]) {{ ok(b) => b, err(_) => false, }}) {{ return 35; }}
+    if (!match k_pem.verify_asn1_der(msg, &s_lzs_der[..]) {{ ok(b) => b, err(_) => false, }}) {{ return 36; }}
+    if (!match k_x509.verify_asn1_der("".bytes(), &s_empty_der[..]) {{ ok(b) => b, err(_) => false, }}) {{ return 37; }}
+
+    // Wrong key rejects valid signature.
+    let other_pem: u8[{len(unrelated_p256_pem)}] = {u8_arr(unrelated_p256_pem)};
+    let k_other = match ecdsa::P256PublicKey.from_pem(&other_pem[..]) {{
+        ok(k) => move k,
+        err(_) => {{ return 38; }},
+    }};
+    if (match k_other.verify_es256(msg, &s_hi_rs[..]) {{ ok(b) => b, err(_) => true, }}) {{ return 39; }}
+
+    // 3. Negative verification cases (all must return ok(false), not err).
+    if (match k_coord.verify_es256("tampered".bytes(), &s_hi_rs[..]) {{ ok(b) => b, err(_) => true, }}) {{ return 40; }}
+    var flipped_rs: u8[64] = s_hi_rs;
+    flipped_rs[33] = flipped_rs[33] ^ 0x01;
+    if (match k_coord.verify_es256(msg, &flipped_rs[..]) {{ ok(b) => b, err(_) => true, }}) {{ return 41; }}
+    var flipped_der: u8[{len(sig_hi_der)}] = s_hi_der;
+    flipped_der[{len(sig_hi_der) - 1}] = flipped_der[{len(sig_hi_der) - 1}] ^ 0x01;
+    if (match k_coord.verify_asn1_der(msg, &flipped_der[..]) {{ ok(b) => b, err(_) => true, }}) {{ return 42; }}
+
+    // Wrong lengths.
+    if (match k_coord.verify_es256(msg, "".bytes()) {{ ok(b) => b, err(_) => true, }}) {{ return 43; }}
+    if (match k_coord.verify_es256(msg, &s_hi_rs[0..63]) {{ ok(b) => b, err(_) => true, }}) {{ return 44; }}
+    var sig65: u8[65] = [0; 65];
+    var i65: usize = 0;
+    while (i65 < 64) {{ sig65[i65] = s_hi_rs[i65]; i65 += 1; }}
+    if (match k_coord.verify_es256(msg, &sig65[..]) {{ ok(b) => b, err(_) => true, }}) {{ return 45; }}
+    if (match k_coord.verify_asn1_der(msg, "".bytes()) {{ ok(b) => b, err(_) => true, }}) {{ return 46; }}
+    var der129: u8[129] = [0x30; 129];
+    if (match k_coord.verify_asn1_der(msg, &der129[..]) {{ ok(b) => b, err(_) => true, }}) {{ return 47; }}
+
+    // r == 0, s == 0, r == n, s == n, r > n, s > n.
+    var r_zero: u8[64] = s_hi_rs;
+    var zi: usize = 0;
+    while (zi < 32) {{ r_zero[zi] = 0; zi += 1; }}
+    if (match k_coord.verify_es256(msg, &r_zero[..]) {{ ok(b) => b, err(_) => true, }}) {{ return 48; }}
+
+    var s_zero: u8[64] = s_hi_rs;
+    zi = 32;
+    while (zi < 64) {{ s_zero[zi] = 0; zi += 1; }}
+    if (match k_coord.verify_es256(msg, &s_zero[..]) {{ ok(b) => b, err(_) => true, }}) {{ return 49; }}
+
+    let p256_n: u8[32] = [
+        0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xBC, 0xE6, 0xFA, 0xAD, 0xA7, 0x17, 0x9E, 0x84,
+        0xF3, 0xB9, 0xCA, 0xC2, 0xFC, 0x63, 0x25, 0x51
+    ];
+    var r_eq_n: u8[64] = s_hi_rs;
+    zi = 0;
+    while (zi < 32) {{ r_eq_n[zi] = p256_n[zi]; zi += 1; }}
+    if (match k_coord.verify_es256(msg, &r_eq_n[..]) {{ ok(b) => b, err(_) => true, }}) {{ return 50; }}
+    r_eq_n[31] = r_eq_n[31] + 1;
+    if (match k_coord.verify_es256(msg, &r_eq_n[..]) {{ ok(b) => b, err(_) => true, }}) {{ return 51; }}
+
+    var s_eq_n: u8[64] = s_hi_rs;
+    zi = 0;
+    while (zi < 32) {{ s_eq_n[32 + zi] = p256_n[zi]; zi += 1; }}
+    if (match k_coord.verify_es256(msg, &s_eq_n[..]) {{ ok(b) => b, err(_) => true, }}) {{ return 52; }}
+    s_eq_n[63] = s_eq_n[63] + 1;
+    if (match k_coord.verify_es256(msg, &s_eq_n[..]) {{ ok(b) => b, err(_) => true, }}) {{ return 53; }}
+
+    // Malformed DER signatures must return ok(false), NOT err(...).
+    let mal_der1: u8[2] = [0x30, 0x00];
+    let mal_der2: u8[2] = [0xFF, 0xFF];
+    if (match k_coord.verify_asn1_der(msg, &mal_der1[..]) {{ ok(b) => b, err(_) => true, }}) {{ return 54; }}
+    if (match k_coord.verify_asn1_der(msg, &mal_der2[..]) {{ ok(b) => b, err(_) => true, }}) {{ return 55; }}
+
+    // 4. Invalid key constructions.
+    let empty_b: u8[0] = [];
+    if (coord_err(&x_bytes[0..31], &y_bytes[..]) != 1) {{ return 60; }}
+    if (coord_err(&x_bytes[..], &y_bytes[0..31]) != 1) {{ return 61; }}
+    var y_bad: u8[32] = y_bytes;
+    y_bad[31] = y_bad[31] ^ 0x01;
+    if (coord_err(&x_bytes[..], &y_bad[..]) != 5) {{ return 62; }}
+    let zeros32: u8[32] = [0; 32];
+    if (coord_err(&zeros32[..], &zeros32[..]) != 5) {{ return 63; }}
+
+    if (sec1_err(&sec1_bytes[0..64]) != 1) {{ return 64; }}
+    var sec1_66: u8[66] = [0x04; 66];
+    if (sec1_err(&sec1_66[..]) != 1) {{ return 65; }}
+    var sec1_bad_prefix: u8[65] = sec1_bytes;
+    sec1_bad_prefix[0] = 0x02;
+    if (sec1_err(&sec1_bad_prefix[..]) != 5) {{ return 66; }}
+    var sec1_off_curve: u8[65] = sec1_bytes;
+    sec1_off_curve[64] = sec1_off_curve[64] ^ 0x01;
+    if (sec1_err(&sec1_off_curve[..]) != 5) {{ return 67; }}
+
+    // PEM validation: empty, oversized, junk, P-384, RSA.
+    if (pem_err(&empty_b[..]) != 4) {{ return 70; }}
+    var too_big = ArrayList<u8>.new();
+    var bi: usize = 0;
+    while (bi < 16385) {{ too_big.push(0x41); bi += 1; }}
+    if (pem_err(too_big.as_slice()) != 4) {{ return 71; }}
+    let junk: u8[8] = [1, 2, 3, 4, 5, 6, 7, 8];
+    if (pem_err(&junk[..]) != 5) {{ return 72; }}
+    let p384_pem: u8[{len(p384_spki_pem)}] = {u8_arr(p384_spki_pem)};
+    let rsa_pem: u8[{len(rsa_spki_pem)}] = {u8_arr(rsa_spki_pem)};
+    if (pem_err(&p384_pem[..]) != 6) {{ return 73; }}
+    if (pem_err(&rsa_pem[..]) != 6) {{ return 74; }}
+
+    // X.509 DER validation: empty, oversized, junk, truncated, trailing byte, P-384, RSA, Ed25519.
+    if (der_err(&empty_b[..]) != 4) {{ return 80; }}
+    if (der_err(too_big.as_slice()) != 4) {{ return 81; }}
+    if (der_err(&junk[..]) != 5) {{ return 82; }}
+    if (der_err(&cert_der[0..100]) != 5) {{ return 83; }}
+    var trailing = ArrayList<u8>.new();
+    trailing.extend_from_slice(&cert_der[..]);
+    trailing.push(0);
+    if (der_err(trailing.as_slice()) != 5) {{ return 84; }}
+    let p384_der: u8[{len(p384_cert_der)}] = {u8_arr(p384_cert_der)};
+    let rsa_der: u8[{len(rsa_cert_der)}] = {u8_arr(rsa_cert_der)};
+    let ed_der: u8[{len(ed_cert_der)}] = {u8_arr(ed_cert_der)};
+    if (der_err(&p384_der[..]) != 6) {{ return 85; }}
+    if (der_err(&rsa_der[..]) != 6) {{ return 86; }}
+    if (der_err(&ed_der[..]) != 6) {{ return 87; }}
+
+    return 0;
+}}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
+        # Pay-for-what-you-use: importing `std::crypto` must not expose `ecdsa`, and a
+        # `std::crypto::sha2`-only program must not link or emit ECDSA symbols.
+        no_ecdsa_src = self.fixture(
+            "module test_no_ecdsa_reexport;\n"
+            "import std::crypto;\n"
+            "fn main(): i32 {\n"
+            "    let _n = crypto::ecdsa::P256_COORD_LEN;\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        no_ecdsa_res = self.invoke("check", no_ecdsa_src, "--format", "json")
+        no_ecdsa_json = self.envelope(no_ecdsa_res)
+        self.assertNotEqual(no_ecdsa_res.returncode, 0, no_ecdsa_json)
+        self.assertTrue(any(d.get("code", "").startswith("E") for d in no_ecdsa_json.get("diagnostics", [])), no_ecdsa_json)
+
+        sha2_only = self.fixture(
+            "module sha2_only_no_ecdsa;\n"
+            "import std::crypto::sha2;\n"
+            "fn main(): i32 {\n"
+            "    let d = sha2::sha256(\"abc\".bytes());\n"
+            "    if (d[0] == 0xba) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            name="sha2_only_no_ecdsa.cx",
+        )
+        ir_cache = sha2_only.with_name("ecdsa_pfwyu_cache")
+        exe = ".exe" if os.name == "nt" else ""
+        sha2_exe = sha2_only.with_name(f"sha2_only_no_ecdsa{exe}")
+        sr = self.invoke("build", sha2_only, "--opt-level=2", "--emit-llvm", "--cache-root", ir_cache, "-o", sha2_exe, "--format", "json")
+        self.assertEqual(sr.returncode, 0, self.envelope(sr))
+        ir_text = "\n".join(p.read_text(encoding="utf-8") for p in ir_cache.rglob("*.ll"))
+        self.assertNotIn("EC_KEY_set_public_key_affine_coordinates", ir_text)
+        self.assertNotIn("EVP_PKEY_get0_EC_KEY", ir_text)
+        self.assertNotIn("std__crypto__ecdsa", ir_text)
+
     def test_std_http_server_events_and_json_logger(self):
         log_path = (RUN / "w7_obs.log").resolve().as_posix()
         code = (
