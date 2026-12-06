@@ -87,6 +87,9 @@ Open call (default separate type): async methods on `Connection` -> rejected, SQ
   (tls-server-end-point, RFC 5929). `require_auth` + `channel_binding` (prefer) like libpq. Checks: server
   nonce extends client nonce, 4096 <= iterations <= 10M (CPU-DoS cap), server signature verified in constant
   time, AuthenticationOk before SASLFinal refused. GSS / SSPI -> ODBC.
+- SCRAM password prep: `saslprep::prepare_using(pw, .postgres, ...)`. Like libpq, on `prohibited` /
+  `unassigned` / `bidi`, or a password that is not UTF-8, send the raw password bytes. Only `out_of_memory`
+  is an error.
 - Query: simple Query for parameterless uncached SQL (DDL, scripts); extended (Parse / Describe / Bind /
   Execute / Sync / Close) otherwise. `?` -> `$n`; lexer skips '..', E'..', "..", $tag$..$tag$, --, nested /* */;
   `??` -> literal `?` (jsonb ops); SQL with `$n` and no `?` passes untouched.
@@ -223,6 +226,9 @@ Gate shorthand: `G` = `python tests/test_compiler.py build/cruxc.exe <tmp> -k <k
 - [ ] N0.1 [S] `bind.toml` MD5 / RSA / X509 sig; `crypto::legacy::{md5,sha1}`, `crypto::rsa` OAEP (SHA-1, SHA-256). Check: RFC 1321 / 3174 vectors, Wycheproof RSA-OAEP encrypt -> AWS-LC decrypt round trip.
 - [x] N0.2 [O] `string::unicode` NFC / NFKC (tables generated from UCD 16.0 by committed script). Check: NormalizationTest.txt full pass.
 - [x] N0.3 [S] `crypto::saslprep` (RFC 3454 tables B.1, C.*, RFC 4013) + ASCII fast path. Check: RFC 4013 section 3 examples.
+- [ ] N0.3b [S] `memory::Cleansing<A>` allocator wrapper that zeroes every block on free / realloc, for
+  password buffers through `saslprep::prepare_using` (and the unicode working buffers it reaches). Check: freed
+  block reads zero through a recording inner allocator; SCRAM path allocates only through it.
 - [ ] N0.4 [O] `tls::TlsSession` sans-IO; TlsStream on top; `peer_cert_der`, `tls_server_end_point()`. Check: existing tls tests green + session echo + binding vectors (ECDSA-SHA256 / RSA-SHA384 certs).
 - [ ] N0.5 [O] `net::wait` (ready + deadline + interrupt) + `TcpStream.connect_host_timeout`. Check: cross-thread interrupt wakes < 50 ms; deadline -> timeout; unreachable addr falls through to the next.
 - [ ] N0.6 [O] sql seam: `WireDriver`, `wire` arms, ColReader kinds + `from_col` overrides, error kinds / cause, `Connection.connect(url)` skeleton, Transport fn table. Check: `G -k test_std_sql` green + fake in-memory WireDriver through Connection / Statement / Rows / Pool.
