@@ -14,6 +14,7 @@ import std::string;
 import std::string::String;
 import std::string::float;
 import std::string::StringView;
+import std::string::utf8;
 import std::string::view as sv;
 import std::string::view::Text;
 import std::sync::arc::AtomicShared;
@@ -220,6 +221,11 @@ pub fn SqlParam.clone_param(self: &Self): SqlParam {
     }
 }
 
+/// Clones a `SqlParam`.
+pub fn SqlParam.clone(self: &Self): SqlParam {
+    return self.clone_param();
+}
+
 /// Returns a SQL `NULL` parameter.
 pub fn SqlParam.null_param(): SqlParam {
     return SqlParam.null_val;
@@ -230,9 +236,25 @@ pub fn SqlParam.of_bool(v: bool): SqlParam {
     return SqlParam.bool_val { v: v };
 }
 
+/// Returns a boolean parameter, or `null_param()` when `v` is `null`.
+pub fn SqlParam.of_opt_bool(v: bool?): SqlParam {
+    if let val = v {
+        return SqlParam.of_bool(val);
+    }
+    return SqlParam.null_param();
+}
+
 /// Returns an `i32` integer parameter.
 pub fn SqlParam.of_i32(v: i32): SqlParam {
     return SqlParam.i64_val { v: v as i64 };
+}
+
+/// Returns an `i32` integer parameter, or `null_param()` when `v` is `null`.
+pub fn SqlParam.of_opt_i32(v: i32?): SqlParam {
+    if let val = v {
+        return SqlParam.of_i32(val);
+    }
+    return SqlParam.null_param();
 }
 
 /// Returns an `i64` integer parameter.
@@ -240,9 +262,25 @@ pub fn SqlParam.of_i64(v: i64): SqlParam {
     return SqlParam.i64_val { v: v };
 }
 
+/// Returns an `i64` integer parameter, or `null_param()` when `v` is `null`.
+pub fn SqlParam.of_opt_i64(v: i64?): SqlParam {
+    if let val = v {
+        return SqlParam.of_i64(val);
+    }
+    return SqlParam.null_param();
+}
+
 /// Returns an `f64` floating-point parameter.
 pub fn SqlParam.of_f64(v: f64): SqlParam {
     return SqlParam.f64_val { v: v };
+}
+
+/// Returns an `f64` floating-point parameter, or `null_param()` when `v` is `null`.
+pub fn SqlParam.of_opt_f64(v: f64?): SqlParam {
+    if let val = v {
+        return SqlParam.of_f64(val);
+    }
+    return SqlParam.null_param();
 }
 
 /// Returns an owned UTF-8 text parameter copied from any `Text`.
@@ -250,11 +288,391 @@ pub fn SqlParam.of_text<ref T: Text>(text: T): SqlParam {
     return SqlParam.text_val { v: String.from(text.view()) };
 }
 
+/// Returns an owned UTF-8 text parameter from `text`, or `null_param()` when `text` is `null`.
+pub fn SqlParam.of_opt_text(text: StringView?): SqlParam {
+    if let v = text {
+        return SqlParam.of_text(v);
+    }
+    return SqlParam.null_param();
+}
+
+/// Returns an owned UTF-8 text parameter from optional `&String`, or `null_param()` when `null`.
+pub fn SqlParam.of_opt_string(text: &String?): SqlParam {
+    if let v = text {
+        return SqlParam.of_text(v.view());
+    }
+    return SqlParam.null_param();
+}
+
 /// Returns an owned binary `BLOB` parameter copied from `bytes`.
 pub fn SqlParam.of_bytes(bytes: Slice<u8>): SqlParam {
     var copy = ArrayList<u8>.new();
     copy.extend_from_slice(bytes);
     return SqlParam.bytes_val { v: move copy };
+}
+
+/// Returns an owned binary `BLOB` parameter copied from `bytes`, or `null_param()` when `null`.
+pub fn SqlParam.of_opt_bytes(bytes: Slice<u8>?): SqlParam {
+    if let v = bytes {
+        return SqlParam.of_bytes(v);
+    }
+    return SqlParam.null_param();
+}
+
+fn bytes_eq(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Escapes `%`, `_`, and `escape` in `text` for use in a SQL `LIKE ... ESCAPE` pattern by
+/// prefixing each match with the UTF-8 encoding of `escape`.
+pub fn escape_like<ref T: Text>(text: T, escape: char): String {
+    var esc_buf: u8[4] = [0; 4];
+    let esc_len = utf8::encode(escape, (&mut esc_buf)[0..4]);
+    let esc_bytes = (&esc_buf)[0..esc_len];
+    let src = text.view().bytes();
+    let n = src.len();
+    var out = ArrayList<u8>.with_capacity(n);
+    var i: usize = 0;
+    while (i < n) {
+        let b = src[i];
+        if (b == b'%' || b == b'_') {
+            out.extend_from_slice(esc_bytes);
+            out.push(b);
+            i += 1;
+        } else if (i + esc_len <= n && bytes_eq(src[i..i + esc_len], esc_bytes)) {
+            out.extend_from_slice(esc_bytes);
+            out.extend_from_slice(esc_bytes);
+            i += esc_len;
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    match String.from_utf8(move out) {
+        ok(s) => {
+            return move s;
+        },
+        err(_) => { // fallback: `src` and `esc_bytes` are both valid UTF-8
+            return String.new();
+        },
+    }
+}
+
+/// Escapes `%`, `_`, and `\` in `text` for use in a SQL `LIKE ... ESCAPE '\'` pattern.
+pub fn escape_like_default<ref T: Text>(text: T): String {
+    return escape_like(text.view(), '\\');
+}
+
+/// Named SQL parameter (`@name`) for `bind_named` and `*_named` helpers.
+pub struct NamedParam {
+    /// Parameter name without the leading `@`.
+    pub name: String;
+    /// Bound SQL parameter value.
+    pub value: SqlParam;
+}
+
+/// Creates a `NamedParam` from `name` and an owned `SqlParam`.
+pub fn NamedParam.new<ref T: Text>(name: T, value: SqlParam): Self {
+    return NamedParam { name: String.from(name.view()), value: move value };
+}
+
+/// Creates a `NamedParam` by encoding `value` through `SqlEncode`.
+/// @fails SqlError if encoding `value` fails.
+pub fn NamedParam.of<ref T: Text, ref V: SqlEncode>(name: T, value: &V): Self fails SqlError {
+    let p = try value.to_sql_param();
+    return ok(NamedParam { name: String.from(name.view()), value: move p });
+}
+
+/// Clones a `NamedParam`.
+pub fn NamedParam.clone_entry(self: &Self): NamedParam {
+    return NamedParam {
+        name: String.from(self.name.view()),
+        value: self.value.clone_param(),
+    };
+}
+
+const MAX_NAMED_PARAMS: usize = 65535;
+
+fn is_named_digit(b: u8): bool {
+    return b >= b'0' && b <= b'9';
+}
+
+fn is_named_ident_start(b: u8): bool {
+    return (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || b == b'_';
+}
+
+fn is_named_ident_cont(b: u8): bool {
+    return is_named_ident_start(b) || is_named_digit(b);
+}
+
+fn is_sql_ident_byte(b: u8): bool {
+    return is_named_ident_cont(b) || b == b'$' || b >= 128;
+}
+
+fn is_tag_start(b: u8): bool {
+    return is_named_ident_start(b) || b >= 128;
+}
+
+fn is_tag_byte(b: u8): bool {
+    return is_tag_start(b) || is_named_digit(b);
+}
+
+fn skip_sql_quoted(src: Slice<u8>, from: usize, quote: u8, backslash: bool): usize? {
+    let n = src.len();
+    var i = from;
+    while (i < n) {
+        let b = src[i];
+        if (backslash && b == 92) {
+            i += 2;
+        } else if (b == quote) {
+            if (i + 1 < n && src[i + 1] == quote) {
+                i += 2;
+            } else {
+                return i + 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    return null;
+}
+
+fn skip_sql_line(src: Slice<u8>, from: usize): usize {
+    let n = src.len();
+    var i = from;
+    while (i < n && src[i] != 10 && src[i] != 13) {
+        i += 1;
+    }
+    return i;
+}
+
+fn skip_sql_block(src: Slice<u8>, from: usize): usize? {
+    let n = src.len();
+    var depth: usize = 1;
+    var i = from;
+    while (i < n) {
+        if (src[i] == 42 && i + 1 < n && src[i + 1] == 47) {
+            depth -= 1;
+            i += 2;
+            if (depth == 0) {
+                return i;
+            }
+        } else if (src[i] == 47 && i + 1 < n && src[i + 1] == 42) {
+            depth += 1;
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    return null;
+}
+
+fn dollar_tag_end(src: Slice<u8>, at: usize): usize? {
+    let n = src.len();
+    var j = at + 1;
+    if (j < n && is_tag_start(src[j])) {
+        j += 1;
+        while (j < n && is_tag_byte(src[j])) {
+            j += 1;
+        }
+    }
+    if (j < n && src[j] == 36) {
+        return j;
+    }
+    return null;
+}
+
+fn skip_dollar_body(src: Slice<u8>, from: usize, at: usize, close: usize): usize? {
+    let n = src.len();
+    let width = close - at + 1;
+    var i = from;
+    while (i + width <= n) {
+        if (bytes_eq(src[i..i + width], src[at..at + width])) {
+            return i + width;
+        }
+        i += 1;
+    }
+    return null;
+}
+
+fn find_named_param(params: Slice<NamedParam>, name: Slice<u8>): usize? {
+    var i: usize = 0;
+    while (i < params.len()) {
+        if (bytes_eq(params[i].name.view().bytes(), name)) {
+            return i;
+        }
+        i += 1;
+    }
+    return null;
+}
+
+/// Rewrites named `@param` placeholders outside SQL quotes and comments into positional `?`
+/// placeholders and binds matching values from `params` in placeholder order. Repeated `@name`
+/// occurrences clone the matching parameter; `@@sysvar` and bare `@` are left verbatim.
+/// @fails SqlError `invalid_argument` on embedded NUL, unterminated quote/comment, missing parameter,
+/// or parameter count exceeding 65535.
+pub fn bind_named<ref T: Text>(sql: T, params: Slice<NamedParam>): SqlStatement fails SqlError {
+    let view = sql.view();
+    let src = view.bytes();
+    let n = src.len();
+    if (src.contains(&0)) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "SQL text contains a NUL byte")
+        );
+    }
+    var out = ArrayList<u8>.with_capacity(n);
+    var out_params = ArrayList<SqlParam>.new();
+    var flushed: usize = 0;
+    var i: usize = 0;
+    while (i < n) {
+        let b = src[i];
+        if (b == 39) {
+            let is_e = i > 0 && (src[i - 1] == b'E' || src[i - 1] == b'e') && (i == 1 || !is_sql_ident_byte(
+                src[i - 2]
+            ));
+            if let end = skip_sql_quoted(src, i + 1, 39, is_e) {
+                i = end;
+            } else {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "unterminated quoted string in SQL text"
+                    )
+                );
+            }
+        } else if (b == 34) {
+            if let end = skip_sql_quoted(src, i + 1, 34, false) {
+                i = end;
+            } else {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "unterminated quoted identifier in SQL text"
+                    )
+                );
+            }
+        } else if (b == 96) {
+            if let end = skip_sql_quoted(src, i + 1, 96, false) {
+                i = end;
+            } else {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "unterminated backtick identifier in SQL text"
+                    )
+                );
+            }
+        } else if (b == 91) {
+            if let end = skip_sql_quoted(src, i + 1, 93, false) {
+                i = end;
+            } else {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "unterminated bracketed identifier in SQL text"
+                    )
+                );
+            }
+        } else if (b == 45 && i + 1 < n && src[i + 1] == 45) {
+            i = skip_sql_line(src, i + 2);
+        } else if (b == 47 && i + 1 < n && src[i + 1] == 42) {
+            if let end = skip_sql_block(src, i + 2) {
+                i = end;
+            } else {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "unterminated block comment in SQL text"
+                    )
+                );
+            }
+        } else if (b == 36) {
+            if (i > 0 && is_sql_ident_byte(src[i - 1])) {
+                i += 1;
+            } else if let close = dollar_tag_end(src, i) {
+                if let end = skip_dollar_body(src, close + 1, i, close) {
+                    i = end;
+                } else {
+                    return err(
+                        SqlError.with_detail(
+                            .invalid_argument,
+                            0,
+                            "unterminated dollar-quoted string in SQL text"
+                        )
+                    );
+                }
+            } else {
+                i += 1;
+            }
+        } else if (b == 64) {
+            if (i + 1 < n && src[i + 1] == 64) {
+                i += 2;
+            } else if (i > 0 && (is_sql_ident_byte(src[i - 1]) || src[i - 1] == 64)) {
+                i += 1;
+            } else if (i + 1 < n && is_named_ident_start(src[i + 1])) {
+                var j = i + 2;
+                while (j < n && is_named_ident_cont(src[j])) {
+                    j += 1;
+                }
+                let ident = src[i + 1..j];
+                if let found = find_named_param(params, ident) {
+                    if (out_params.len() >= MAX_NAMED_PARAMS) {
+                        return err(
+                            SqlError.with_detail(
+                                .invalid_argument,
+                                0,
+                                "too many parameters in SQL text"
+                            )
+                        );
+                    }
+                    out.extend_from_slice(src[flushed..i]);
+                    out.push(b'?');
+                    out_params.push(params[found].value.clone_param());
+                    flushed = j;
+                    i = j;
+                } else {
+                    var detail = String.from("missing named SQL parameter: @");
+                    detail.push_str(String.from_utf8_lossy(ident).view());
+                    return err(
+                        SqlError.with_detail(.invalid_argument, 0, detail.view())
+                    );
+                }
+            } else {
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out.extend_from_slice(src[flushed..n]);
+    let out_sql = match String.from_utf8(move out) {
+        ok(s) => move s,
+        err(_) => {
+            return err(
+                SqlError.with_detail(
+                    .invalid_argument,
+                    0,
+                    "rewritten SQL text is not valid UTF-8"
+                )
+            );
+        },
+    };
+    return ok(SqlStatement { sql: move out_sql, params: move out_params });
 }
 
 /// Inspectable parameterized SQL statement emitted by helpers or handed to `exec_stmt`.
@@ -1377,12 +1795,23 @@ pub fn SqlParam.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
 }
 
 Option<T: SqlEncode> impl SqlEncode;
-/// Encodes `null` as `SqlParam.null_val` or delegates to inner `SqlEncode`.
+/// Binds `null` in place via `sink.null_value()`, or delegates to inner `SqlEncode.bind_to`.
+/// @fails SqlError when encoding the present value fails.
+pub fn Option<T: SqlEncode>.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+    if let inner = self {
+        return inner.bind_to(sink);
+    }
+    sink.null_value();
+    return ok();
+}
+
+/// Encodes `null` as `SqlParam.null_param()` or delegates to inner `SqlEncode`.
+/// @fails SqlError when encoding the present value fails.
 pub fn Option<T: SqlEncode>.to_sql_param(self: &Self): SqlParam fails SqlError {
     if let inner = self {
         return ok(try inner.to_sql_param());
     }
-    return ok(SqlParam.null_val);
+    return ok(SqlParam.null_param());
 }
 
 type BytePtr = u8*;
@@ -1700,7 +2129,9 @@ pub fn types::Date.from_col(col: &SqlCol): Date fails SqlError {
 /// @fails never.
 pub fn types::Date.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
     if (!sink.date(self)) {
-        let p = SqlParam.date_val { v: Date { year: self.year, month: self.month, day: self.day } };
+        let p = SqlParam.date_val {
+            v: Date { year: self.year, month: self.month, day: self.day }
+        };
         sink.param_copied(&p);
     }
     return ok();

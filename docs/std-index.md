@@ -146,8 +146,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::slice` (91 items, `stdlib/std/slice.cx`)
 - `std::slice::sort` (9 items, `stdlib/std/slice/sort.cx`)
 - `std::source` (10 items, `stdlib/std/source.cx`)
-- `std::sql` (63 items, `stdlib/std/sql.cx`)
-- `std::sql::conn` (114 items, `stdlib/std/sql/conn.cx`)
+- `std::sql` (67 items, `stdlib/std/sql.cx`)
+- `std::sql::conn` (132 items, `stdlib/std/sql/conn.cx`)
 - `std::sql::control` (3 items, `stdlib/std/sql/control.cx`)
 - `std::sql::dialect` (2 items, `stdlib/std/sql/dialect.cx`)
 - `std::sql::error` (18 items, `stdlib/std/sql/error.cx`)
@@ -157,7 +157,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sql::table` (61 items, `stdlib/std/sql/table.cx`)
 - `std::sql::testing` (18 items, `stdlib/std/sql/testing.cx`)
 - `std::sql::types` (26 items, `stdlib/std/sql/types.cx`)
-- `std::sql::value` (105 items, `stdlib/std/sql/value.cx`)
+- `std::sql::value` (121 items, `stdlib/std/sql/value.cx`)
 - `std::sql::wire::buf` (79 items, `stdlib/std/sql/wire/buf.cx`)
 - `std::sql::wire::cache` (11 items, `stdlib/std/sql/wire/cache.cx`)
 - `std::sql::wire::secret` (11 items, `stdlib/std/sql/wire/secret.cx`)
@@ -4662,6 +4662,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `IsolationLevel` | re-export | `pub import std::sql::value::IsolationLevel` |  |
 | `TxOptions` | re-export | `pub import std::sql::value::TxOptions` |  |
 | `NamedCell` | re-export | `pub import std::sql::value::NamedCell` |  |
+| `NamedParam` | re-export | `pub import std::sql::value::NamedParam` |  |
 | `PrimaryKey` | re-export | `pub import std::sql::value::PrimaryKey` |  |
 | `Row` | re-export | `pub import std::sql::value::Row` |  |
 | `SqlBytes` | re-export | `pub import std::sql::value::SqlBytes` |  |
@@ -4671,8 +4672,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SqlStatement` | re-export | `pub import std::sql::value::SqlStatement` |  |
 | `SqlValue` | re-export | `pub import std::sql::value::SqlValue` |  |
 | `Table` | re-export | `pub import std::sql::value::Table` |  |
+| `bind_named` | re-export | `pub import std::sql::value::bind_named` |  |
 | `decode_enum` | re-export | `pub import std::sql::value::decode_enum` |  |
 | `decode_row` | re-export | `pub import std::sql::value::decode_row` |  |
+| `escape_like` | re-export | `pub import std::sql::value::escape_like` |  |
+| `escape_like_default` | re-export | `pub import std::sql::value::escape_like_default` |  |
 | `SqliteConn` | re-export | `pub import std::sql::sqlite::SqliteConn` |  |
 | `SqliteOptions` | re-export | `pub import std::sql::sqlite::SqliteOptions` |  |
 | `SqliteSync` | re-export | `pub import std::sql::sqlite::SqliteSync` |  |
@@ -4749,6 +4753,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Connection.scalar_args` | fn | `pub fn Connection.scalar_args<T: SqlDecode>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): T fails SqlError` | Executes a single-column scalar query with borrowed typed arguments. |
 | `Connection.scalar_opt` | fn | `pub fn Connection.scalar_opt<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T? fails SqlError` | Executes an optional single-column scalar query (`null` if 0 rows or scalar value is `NULL`). |
 | `Connection.scalar_opt_args` | fn | `pub fn Connection.scalar_opt_args<T: SqlDecode>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): T? fails SqlError` | Executes an optional single-column scalar query with borrowed typed arguments. |
+| `Connection.query_column` | fn | `pub fn Connection.query_column<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<T> fails SqlError` | Executes a SQL query and decodes column 0 of every returned row into `T`. |
+| `Connection.query_column_args` | fn | `pub fn Connection.query_column_args<T: SqlDecode>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): ArrayList<T> fails SqlError` | Executes a SQL query with borrowed typed arguments and decodes column 0 of every returned row into `T`. |
+| `Connection.exec_named` | fn | `pub fn Connection.exec_named<ref S: Text>(self: &mut Self, sql: S, params: Slice<NamedParam>): u64 fails SqlError` | Executes a SQL statement using named `@param` placeholders and returns affected rows. |
+| `Connection.query_named` | fn | `pub fn Connection.query_named<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<NamedParam>): ArrayList<T> fails SqlError` | Executes a query using named `@param` placeholders and maps every row into struct `T`. |
+| `Connection.query_one_named` | fn | `pub fn Connection.query_one_named<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<NamedParam>): T? fails SqlError` | Executes a query using named `@param` placeholders expecting 0 or 1 row (`null` if empty). |
+| `Connection.scalar_named` | fn | `pub fn Connection.scalar_named<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<NamedParam>): T fails SqlError` | Executes a single-column scalar query using named `@param` placeholders. |
+| `Connection.query_column_named` | fn | `pub fn Connection.query_column_named<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<NamedParam>): ArrayList<T> fails SqlError` | Executes a query using named `@param` placeholders and decodes column 0 of every row as `T`. |
 | `Connection.insert_returning_id` | fn | `pub fn Connection.insert_returning_id(self: &mut Self, sql: StringView, params: Slice<SqlParam>, id_column: StringView): i64 fails SqlError` | Runs one `INSERT` (no trailing `;`, no `RETURNING` / `OUTPUT`) and returns the key the database generated for it, per dialect: SQLite `last_insert_rowid()`, PostgreSQL `RETURNING <id_column>`, SQL... |
 | `Connection.insert_returning_id_args` | fn | `pub fn Connection.insert_returning_id_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): i64 fails SqlError` | `Connection.insert_returning_id` with borrowed typed arguments (defaulting PostgreSQL `RETURNING` column to `"id"`). |
 | `insert_returning_id` | fn | `pub fn insert_returning_id<ref E: SqlExecutor>(conn: &mut E, sql: StringView, params: Slice<SqlParam>, id_column: StringView): i64 fails SqlError` | `Connection.insert_returning_id` over any executor (`Connection`, `Tx`, `Savepoint`). |
@@ -4777,6 +4788,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Tx.scalar_args` | fn | `pub fn Tx.scalar_args<T: SqlDecode>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): T fails SqlError` | `Connection.scalar_args` inside this transaction. |
 | `Tx.scalar_opt` | fn | `pub fn Tx.scalar_opt<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T? fails SqlError` | Executes an optional scalar query inside this transaction. |
 | `Tx.scalar_opt_args` | fn | `pub fn Tx.scalar_opt_args<T: SqlDecode>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): T? fails SqlError` | `Connection.scalar_opt_args` inside this transaction. |
+| `Tx.query_column` | fn | `pub fn Tx.query_column<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<T> fails SqlError` | `Connection.query_column` inside this transaction. |
+| `Tx.query_column_args` | fn | `pub fn Tx.query_column_args<T: SqlDecode>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): ArrayList<T> fails SqlError` | `Connection.query_column_args` inside this transaction. |
+| `Tx.exec_named` | fn | `pub fn Tx.exec_named<ref S: Text>(self: &mut Self, sql: S, params: Slice<NamedParam>,): u64 fails SqlError` | `Connection.exec_named` inside this transaction. |
+| `Tx.query_named` | fn | `pub fn Tx.query_named<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<NamedParam>): ArrayList<T> fails SqlError` | `Connection.query_named` inside this transaction. |
+| `Tx.query_one_named` | fn | `pub fn Tx.query_one_named<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<NamedParam>): T? fails SqlError` | `Connection.query_one_named` inside this transaction. |
+| `Tx.scalar_named` | fn | `pub fn Tx.scalar_named<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<NamedParam>): T fails SqlError` | `Connection.scalar_named` inside this transaction. |
+| `Tx.query_column_named` | fn | `pub fn Tx.query_column_named<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<NamedParam>): ArrayList<T> fails SqlError` | `Connection.query_column_named` inside this transaction. |
 | `Tx.insert_returning_id` | fn | `pub fn Tx.insert_returning_id(self: &mut Self, sql: StringView, params: Slice<SqlParam>, id_column: StringView): i64 fails SqlError` | `insert_returning_id` inside this transaction. |
 | `Tx.insert_returning_id_args` | fn | `pub fn Tx.insert_returning_id_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): i64 fails SqlError` | `Connection.insert_returning_id_args` inside this transaction. |
 | `Connection.insert_many` | fn | `pub fn Connection.insert_many<T: meta::Record>(self: &mut Self, values: Slice<T>): u64 fails SqlError` | Inserts every record of `values` into their `@sql::Table` with multi-row `INSERT`s (up to 1000 rows per statement, fewer where the dialect's parameter limit needs it; full chunks reuse one prepared... |
@@ -4795,6 +4813,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Statement.query_one` | fn | `pub fn Statement.query_one<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>): T? fails SqlError` | Executes this prepared statement expecting 0 or 1 row (`null` on 0, `multiple_rows` on >1). |
 | `Statement.scalar` | fn | `pub fn Statement.scalar<T: SqlDecode>(self: &mut Self, params: Slice<SqlParam>): T fails SqlError` | Executes this prepared statement expecting 1 row with 1 column decoded as `T`. |
 | `Statement.scalar_opt` | fn | `pub fn Statement.scalar_opt<T: SqlDecode>(self: &mut Self, params: Slice<SqlParam>): T? fails SqlError` | Executes this prepared statement expecting 0 or 1 row with 1 nullable column decoded as `T?`. |
+| `Statement.query_column` | fn | `pub fn Statement.query_column<T: SqlDecode>(self: &mut Self, params: Slice<SqlParam>,): ArrayList<T> fails SqlError` | Executes this prepared statement and decodes column 0 of every returned row as `T`. |
+| `Statement.query_column_args` | fn | `pub fn Statement.query_column_args<T: SqlDecode>(self: &mut Self, params args: Slice<&SqlEncode>): ArrayList<T> fails SqlError` | Executes this prepared statement with borrowed typed arguments and decodes column 0 of every returned row as `T`. |
 | `Statement.cursor` | fn | `pub fn Statement.cursor(self: &mut Self, params: Slice<SqlParam>): Rows fails SqlError from self` | Binds `params` and opens a streaming `Rows` cursor borrowing `self`. |
 | `Rows.next` | fn | `pub fn Rows.next(self: &mut Self): Row? fails SqlError` | Fetches the next row from the streaming cursor (`null` when exhausted). |
 | `Rows.next_as` | fn | `pub fn Rows.next_as<T: meta::Record>(self: &mut Self): T? fails SqlError` | Fetches the next row from the streaming cursor and decodes it directly into `T`. |
@@ -4827,6 +4847,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Savepoint.scalar_args` | fn | `pub fn Savepoint.scalar_args<T: SqlDecode>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): T fails SqlError` | `Connection.scalar_args` inside this savepoint. |
 | `Savepoint.scalar_opt` | fn | `pub fn Savepoint.scalar_opt<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): T? fails SqlError` | Executes an optional scalar query inside this savepoint. |
 | `Savepoint.scalar_opt_args` | fn | `pub fn Savepoint.scalar_opt_args<T: SqlDecode>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): T? fails SqlError` | `Connection.scalar_opt_args` inside this savepoint. |
+| `Savepoint.query_column` | fn | `pub fn Savepoint.query_column<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): ArrayList<T> fails SqlError` | `Connection.query_column` inside this savepoint. |
+| `Savepoint.query_column_args` | fn | `pub fn Savepoint.query_column_args<T: SqlDecode>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): ArrayList<T> fails SqlError` | `Connection.query_column_args` inside this savepoint. |
 | `Savepoint.insert_returning_id_args` | fn | `pub fn Savepoint.insert_returning_id_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): i64 fails SqlError` | `Connection.insert_returning_id_args` inside this savepoint. |
 
 ## `std::sql::control`
@@ -5141,13 +5163,28 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SqlParam` | enum | `pub enum SqlParam impl SqlEncode` | Owned parameter value bound cleanly to `?` placeholders across SQLite and ODBC. |
 | `SqlParam.typed_text` | fn | `pub fn SqlParam.typed_text(self: &Self): String?` | Canonical text of a date / time / timestamp / decimal / UUID parameter (how SQLite stores it and ODBC sends time, decimal and UUID values); `null` for the other variants. |
 | `SqlParam.clone_param` | fn | `pub fn SqlParam.clone_param(self: &Self): SqlParam` | Clones a `SqlParam`. |
+| `SqlParam.clone` | fn | `pub fn SqlParam.clone(self: &Self): SqlParam` | Clones a `SqlParam`. |
 | `SqlParam.null_param` | fn | `pub fn SqlParam.null_param(): SqlParam` | Returns a SQL `NULL` parameter. |
 | `SqlParam.of_bool` | fn | `pub fn SqlParam.of_bool(v: bool): SqlParam` | Returns a boolean parameter. |
+| `SqlParam.of_opt_bool` | fn | `pub fn SqlParam.of_opt_bool(v: bool?): SqlParam` | Returns a boolean parameter, or `null_param()` when `v` is `null`. |
 | `SqlParam.of_i32` | fn | `pub fn SqlParam.of_i32(v: i32): SqlParam` | Returns an `i32` integer parameter. |
+| `SqlParam.of_opt_i32` | fn | `pub fn SqlParam.of_opt_i32(v: i32?): SqlParam` | Returns an `i32` integer parameter, or `null_param()` when `v` is `null`. |
 | `SqlParam.of_i64` | fn | `pub fn SqlParam.of_i64(v: i64): SqlParam` | Returns an `i64` integer parameter. |
+| `SqlParam.of_opt_i64` | fn | `pub fn SqlParam.of_opt_i64(v: i64?): SqlParam` | Returns an `i64` integer parameter, or `null_param()` when `v` is `null`. |
 | `SqlParam.of_f64` | fn | `pub fn SqlParam.of_f64(v: f64): SqlParam` | Returns an `f64` floating-point parameter. |
+| `SqlParam.of_opt_f64` | fn | `pub fn SqlParam.of_opt_f64(v: f64?): SqlParam` | Returns an `f64` floating-point parameter, or `null_param()` when `v` is `null`. |
 | `SqlParam.of_text` | fn | `pub fn SqlParam.of_text<ref T: Text>(text: T): SqlParam` | Returns an owned UTF-8 text parameter copied from any `Text`. |
+| `SqlParam.of_opt_text` | fn | `pub fn SqlParam.of_opt_text(text: StringView?): SqlParam` | Returns an owned UTF-8 text parameter from `text`, or `null_param()` when `text` is `null`. |
+| `SqlParam.of_opt_string` | fn | `pub fn SqlParam.of_opt_string(text: &String?): SqlParam` | Returns an owned UTF-8 text parameter from optional `&String`, or `null_param()` when `null`. |
 | `SqlParam.of_bytes` | fn | `pub fn SqlParam.of_bytes(bytes: Slice<u8>): SqlParam` | Returns an owned binary `BLOB` parameter copied from `bytes`. |
+| `SqlParam.of_opt_bytes` | fn | `pub fn SqlParam.of_opt_bytes(bytes: Slice<u8>?): SqlParam` | Returns an owned binary `BLOB` parameter copied from `bytes`, or `null_param()` when `null`. |
+| `escape_like` | fn | `pub fn escape_like<ref T: Text>(text: T, escape: char): String` | Escapes `%`, `_`, and `escape` in `text` for use in a SQL `LIKE ... |
+| `escape_like_default` | fn | `pub fn escape_like_default<ref T: Text>(text: T): String` | Escapes `%`, `_`, and `\` in `text` for use in a SQL `LIKE ... |
+| `NamedParam` | struct | `pub struct NamedParam` | Named SQL parameter (`@name`) for `bind_named` and `*_named` helpers. |
+| `NamedParam.new` | fn | `pub fn NamedParam.new<ref T: Text>(name: T, value: SqlParam): Self` | Creates a `NamedParam` from `name` and an owned `SqlParam`. |
+| `NamedParam.of` | fn | `pub fn NamedParam.of<ref T: Text, ref V: SqlEncode>(name: T, value: &V): Self fails SqlError` | Creates a `NamedParam` by encoding `value` through `SqlEncode`. |
+| `NamedParam.clone_entry` | fn | `pub fn NamedParam.clone_entry(self: &Self): NamedParam` | Clones a `NamedParam`. |
+| `bind_named` | fn | `pub fn bind_named<ref T: Text>(sql: T, params: Slice<NamedParam>): SqlStatement fails SqlError` | Rewrites named `@param` placeholders outside SQL quotes and comments into positional `?` placeholders and binds matching values from `params` in placeholder order. |
 | `SqlStatement` | struct | `pub struct SqlStatement` | Inspectable parameterized SQL statement emitted by helpers or handed to `exec_stmt`. |
 | `NamedCell` | struct | `pub struct NamedCell` | Single named column cell inside a `Row`. |
 | `Row` | struct | `pub struct Row` | A single database result row holding column names and normalized `SqlValue` cells. |
@@ -5208,7 +5245,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `sv::StringView.bind_to` | fn | `pub fn sv::StringView.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds the text in place without a copy (borrowed for the call). |
 | `SqlParam.to_sql_param` | fn | `pub fn SqlParam.to_sql_param(self: &Self): SqlParam fails SqlError` | A copy of this parameter. |
 | `SqlParam.bind_to` | fn | `pub fn SqlParam.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds the parameter's payload in place (text / bytes borrowed for the call). |
-| `Option.to_sql_param` | fn | `pub fn Option<T: SqlEncode>.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `null` as `SqlParam.null_val` or delegates to inner `SqlEncode`. |
+| `Option.bind_to` | fn | `pub fn Option<T: SqlEncode>.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds `null` in place via `sink.null_value()`, or delegates to inner `SqlEncode.bind_to`. |
+| `Option.to_sql_param` | fn | `pub fn Option<T: SqlEncode>.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `null` as `SqlParam.null_param()` or delegates to inner `SqlEncode`. |
 | `decode_row` | fn | `pub fn decode_row<T: meta::Record>(row: &Row): T fails SqlError` | Maps columns of `row` directly into struct `T` by field name (or `@sql::Column` override). |
 | `types::Date.from_sql` | fn | `pub fn types::Date.from_sql(val: &SqlValue): Date fails SqlError` | Decodes `YYYY-MM-DD` text (SQLite text, ODBC `DATE` read as text). |
 | `types::Date.from_col` | fn | `pub fn types::Date.from_col(col: &SqlCol): Date fails SqlError` | Decodes a DATE cell in place; other cells as `from_sql`. |
