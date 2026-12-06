@@ -106,6 +106,7 @@ struct H2ConnState {
     outbound_bodies: ArrayList<own H2OutboundBody>;
     // Batches left to fan out across std::jobs before inline dispatch is tried again.
     fanout_left: u32;
+    max_conc: usize;
 }
 
 unsafe fn string_from_c_slice(ptr: (const u8*)?, len: usize): String? {
@@ -1043,12 +1044,15 @@ fn dispatch_h2_batch_seq<F: Fn(Request): Response>(
 type H2TaskFn = own FnOnce(): void;
 type H2TaskSlot = H2TaskFn?;
 
+const H2_POOL_MAX_PENDING: usize = 4096;
+
 struct H2TaskQueue {
     pending: ArrayList<H2TaskSlot>;
     next_pending: usize;
     idle_workers: usize;
     total_workers: usize;
     max_workers: usize;
+    max_pending: usize;
 }
 
 /// Shared task queue and worker pool for non-blocking HTTP/2 handler execution.
@@ -1096,7 +1100,7 @@ fn h2_worker_loop(pool_sh: AtomicShared<H2TaskPool>): i32 {
     return 0;
 }
 
-fn h2_pool_submit<F: FnOnce(): void + Transfer>(task: F) {
+fn h2_pool_submit<F: FnOnce(): void + Transfer>(task: F): bool {
     let pool_sh = H2_SHARED_POOL.get_or_init(
         fn(): AtomicShared<H2TaskPool> {
             var max_w = thread::available_parallelism() * 8;
@@ -1112,6 +1116,7 @@ fn h2_pool_submit<F: FnOnce(): void + Transfer>(task: F) {
                             idle_workers: 0,
                             total_workers: 0,
                             max_workers: max_w,
+                            max_pending: H2_POOL_MAX_PENDING,
                         }
                     ),
                     ready: Condvar.new(),
@@ -1124,14 +1129,34 @@ fn h2_pool_submit<F: FnOnce(): void + Transfer>(task: F) {
         task();
     };
     var need_spawn = false;
+    var accepted = true;
     {
         var guard = pool.queue.lock();
         let q = guard.get_mut();
-        q.pending.push(move boxed);
-        if (q.idle_workers == 0 && q.total_workers < q.max_workers) {
-            q.total_workers += 1;
-            need_spawn = true;
+        if (q.next_pending > 0 && q.pending.len() >= q.max_pending) {
+            let rem = q.pending.len() - q.next_pending;
+            var wi: usize = 0;
+            while (wi < rem) {
+                q.pending[wi] = memory::replace(&mut q.pending[q.next_pending + wi], null);
+                wi += 1;
+            }
+            while (q.pending.len() > rem) {
+                discard q.pending.pop();
+            }
+            q.next_pending = 0;
         }
+        if (q.pending.len() - q.next_pending >= q.max_pending) {
+            accepted = false;
+        } else {
+            q.pending.push(move boxed);
+            if (q.idle_workers == 0 && q.total_workers < q.max_workers) {
+                q.total_workers += 1;
+                need_spawn = true;
+            }
+        }
+    }
+    if (!accepted) {
+        return false;
     }
     pool.ready.notify_one();
     if (need_spawn) {
@@ -1142,6 +1167,7 @@ fn h2_pool_submit<F: FnOnce(): void + Transfer>(task: F) {
             }
         );
     }
+    return true;
 }
 
 struct H2CompletedResp {
@@ -1182,23 +1208,52 @@ fn dispatch_h2_batch_async<S: io::Read + io::Write, F: Fn(Request): Response + S
             let err_resp = error_response_for_h2(item.err_status, item.err_detail.view());
             submit_h2_response(session, &mut *state, sid, move err_resp, is_h);
         } else if let req = memory::replace(&mut item.req, null) {
-            let d_ref = (*dispatch_sh).clone();
-            let q_ref = (*done_sh).clone();
-            discard (*done_sh).get().inflight.fetch_add_wrapping_explicit(1, .acq_rel);
-            submitted += 1;
-            h2_pool_submit(
-                fn [move d_ref, move q_ref, move sid, move is_h, move req](): void {
-                    let resp = (*d_ref.get())(move req);
-                    {
-                        var g = q_ref.get().items.lock();
-                        g.get_mut().push(
-                            H2CompletedResp { stream_id: sid, is_head: is_h, resp: move resp, }
+            let cur_inflight = (*done_sh).get().inflight.load_explicit(.acquire);
+            if (cur_inflight >= (*state).max_conc) {
+                discard move req;
+                unsafe {
+                    discard nghttp2::nghttp2_submit_rst_stream(
+                        session,
+                        nghttp2::nghttp2_flag.NGHTTP2_FLAG_NONE.raw() as u8, // ffi: range checked for C ABI / wire boundary
+                        sid,
+                        nghttp2::nghttp2_error_code.NGHTTP2_REFUSED_STREAM.raw()
+                    );
+                }
+            } else {
+                let d_ref = (*dispatch_sh).clone();
+                let q_ref = (*done_sh).clone();
+                discard (*done_sh).get().inflight.fetch_add_wrapping_explicit(1, .acq_rel);
+                let ok_sub = h2_pool_submit(
+                    fn [move d_ref, move q_ref, move sid, move is_h, move req](): void {
+                        let resp = (*d_ref.get())(move req);
+                        {
+                            var g = q_ref.get().items.lock();
+                            g.get_mut().push(
+                                H2CompletedResp {
+                                    stream_id: sid,
+                                    is_head: is_h,
+                                    resp: move resp,
+                                }
+                            );
+                            discard q_ref.get().inflight.fetch_sub_wrapping_explicit(1, .acq_rel);
+                        }
+                        q_ref.get().ready.notify_one();
+                    }
+                );
+                if (ok_sub) {
+                    submitted += 1;
+                } else {
+                    discard (*done_sh).get().inflight.fetch_sub_wrapping_explicit(1, .acq_rel);
+                    unsafe {
+                        discard nghttp2::nghttp2_submit_rst_stream(
+                            session,
+                            nghttp2::nghttp2_flag.NGHTTP2_FLAG_NONE.raw() as u8, // ffi: range checked for C ABI / wire boundary
+                            sid,
+                            nghttp2::nghttp2_error_code.NGHTTP2_REFUSED_STREAM.raw()
                         );
                     }
-                    discard q_ref.get().inflight.fetch_sub_wrapping_explicit(1, .acq_rel);
-                    q_ref.get().ready.notify_one();
                 }
-            );
+            }
         }
         qi += 1;
     }
@@ -1230,11 +1285,13 @@ fn drain_h2_async_done(
 ): bool {
     let st = (*done_sh).get();
     var ready = ArrayList<H2CompletedResp>.new();
+    var still_inflight = false;
     {
         var g = st.items.lock();
         if (!g.get().is_empty()) {
             ready = memory::replace(g.get_mut(), ArrayList<H2CompletedResp>.new());
         }
+        still_inflight = st.inflight.load_explicit(.acquire) > 0;
     }
     var i: usize = 0;
     while (i < ready.len()) {
@@ -1249,7 +1306,15 @@ fn drain_h2_async_done(
         );
         i += 1;
     }
-    return st.inflight.load_explicit(.acquire) > 0;
+    return still_inflight;
+}
+
+fn wait_h2_async_done(done_sh: &AtomicShared<H2AsyncDone>, timeout: Duration) {
+    let st = (*done_sh).get();
+    var g = st.items.lock();
+    if (g.get().is_empty() && st.inflight.load_explicit(.acquire) > 0) {
+        discard st.ready.wait_timeout(&mut g, timeout);
+    }
 }
 
 // Queues the graceful-shutdown GOAWAY (NO_ERROR, last processed stream id).
@@ -1272,17 +1337,19 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
     &mut H2ConnState,
     &mut S,
     &R
-): void, P: FnMut(nghttp2::nghttp2_session*?, &mut H2ConnState): bool>(
+): void, P: FnMut(nghttp2::nghttp2_session*?, &mut H2ConnState): bool, W: FnMut(Duration): void>(
     stream: &mut S,
     limits: ServerLimits,
     remote_addr: StringView,
     is_shutdown: G,
     input_ready: R,
     dispatch_batch: D,
-    drain_ready: P
+    drain_ready: P,
+    wait_inflight: W
 ) {
     var dispatch_fn = move dispatch_batch;
     var drain_fn = move drain_ready;
+    var wait_fn = move wait_inflight;
     var cbs: nghttp2::nghttp2_session_callbacks*? = null;
     unsafe {
         if (nghttp2::nghttp2_session_callbacks_new(
@@ -1307,6 +1374,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
         completed: ArrayList<H2ReadyRequest>.new(),
         outbound_bodies: ArrayList<own H2OutboundBody>.new(),
         fanout_left: 0,
+        max_conc: 100,
     };
     var state_ptr: void*? = null;
     unsafe {
@@ -1334,6 +1402,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
     if (limits.max_requests_per_conn > 0 && limits.max_requests_per_conn < 100) {
         max_conc = limits.max_requests_per_conn as u32; // ffi: range checked for C ABI / wire boundary
     }
+    (*state).max_conc = max_conc as usize; // ffi: range checked for C ABI / wire boundary
     var max_hdr_list: u32 = 65536;
     if (limits.max_header_bytes > 0 && limits.max_header_bytes < 4294967295) {
         max_hdr_list = limits.max_header_bytes as u32; // ffi: range checked for C ABI / wire boundary
@@ -1376,6 +1445,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
     // streams. The deadline is checked on every iteration, so a peer that keeps sending (PING,
     // WINDOW_UPDATE) cannot hold the thread past it.
     var goaway_sent = false;
+    var peer_eof = false;
     var drain_deadline: Instant? = null;
     var rbuf: u8[8192] = [0; 8192];
     var out_buf = ArrayList<u8>.new();
@@ -1410,7 +1480,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
         if (flush_failed) {
             break;
         }
-        if (more_out && !input_ready(stream)) {
+        if (more_out && (peer_eof || !input_ready(stream))) {
             // Output still pending (bounded flush): run the shutdown / deadline checks above and
             // flush again, without blocking on a read the peer may never answer during a bulk send.
             // Input already waiting (RST_STREAM, WINDOW_UPDATE, PING, new requests) is read first:
@@ -1425,8 +1495,25 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
             want_r = nghttp2::nghttp2_session_want_read(session);
             want_w = nghttp2::nghttp2_session_want_write(session);
         }
-        if (want_r == 0 && want_w == 0 && !inflight) {
+        let deferred = has_deferred_body(&*state);
+        if (!inflight && want_w == 0 && !deferred && (peer_eof || want_r == 0)) {
             break;
+        }
+
+        if (peer_eof) {
+            if (inflight) {
+                wait_fn(Duration.from_millis(25));
+                continue;
+            }
+            if (deferred) {
+                thread::sleep(Duration.from_millis(1));
+                continue;
+            }
+            if (!goaway_sent && !is_shutdown() && !more_out && last_activity.elapsed() >= limits.read_timeout) {
+                break;
+            }
+            thread::sleep(Duration.from_millis(1));
+            continue;
         }
 
         // Each read waits at most the transport's own read timeout (callers set it to
@@ -1435,7 +1522,11 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
         match (*stream).read(&mut rbuf[..]) {
             ok(n) => {
                 if (n == 0) {
-                    break;
+                    if (!inflight && !deferred && want_w == 0) {
+                        break;
+                    }
+                    peer_eof = true;
+                    continue;
                 }
                 last_activity = Instant.now();
                 var off: usize = 0;
@@ -1536,14 +1627,19 @@ pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn():
         },
         fn(_session: nghttp2::nghttp2_session*?, _state: &mut H2ConnState): bool {
             return false;
-        }
+        },
+        fn(_timeout: Duration): void {}
     );
 }
 
 /// Serves multiplexed HTTP/2 (`h2`) streams with thread-safe `dispatch`, dispatching requests
 /// concurrently on a worker pool without blocking the connection I/O loop, so slow handlers on one
 /// stream never stall fast streams on the same connection.
-/// `input_ready` as in `serve_h2_conn`.
+///
+/// As in `serve_h2_conn`, callers must configure a short socket `read_timeout` (for example `25ms`)
+/// on `stream` so completed worker responses are drained and flushed promptly while the peer sends
+/// no further frames; `limits.read_timeout` still bounds idle connections when nothing is in flight.
+/// `input_ready` behaves as in `serve_h2_conn`.
 pub fn serve_h2_conn_shared<S: io::Read + io::Write, F: Fn(Request): Response + Share + Transfer, G: Fn(): bool, R: Fn(
     &mut S
 ): bool>(
@@ -1565,6 +1661,7 @@ pub fn serve_h2_conn_shared<S: io::Read + io::Write, F: Fn(Request): Response + 
     let d_sub = dispatch_sh.clone();
     let q_sub = done_sh.clone();
     let q_drain = done_sh.clone();
+    let q_wait = done_sh.clone();
     serve_h2_conn_core(
         stream,
         limits,
@@ -1581,6 +1678,9 @@ pub fn serve_h2_conn_shared<S: io::Read + io::Write, F: Fn(Request): Response + 
         },
         fn [move q_drain](session: nghttp2::nghttp2_session*?, state: &mut H2ConnState): bool {
             return drain_h2_async_done(session, state, &q_drain);
+        },
+        fn [move q_wait](timeout: Duration): void {
+            wait_h2_async_done(&q_wait, timeout);
         }
     );
 }

@@ -4,6 +4,7 @@
 /// Layer: os.
 module std::http::message;
 
+import std::atomic as atomic;
 import std::atomic::Atomic;
 import std::collection::ArrayList;
 import std::fs::File;
@@ -660,6 +661,7 @@ fn http_date_now_bytes(out: &mut u8[29]) {
         let v1 = c.w1.load_explicit(.acquire);
         let v2 = c.w2.load_explicit(.acquire);
         let v3 = c.w3.load_explicit(.acquire);
+        atomic::fence(.acquire);
         let q2 = c.seq.load_explicit(.acquire);
         if (q1 == q2) {
             unpack_date_word(v0, out, 0, 8);
@@ -684,6 +686,7 @@ fn http_date_now_bytes(out: &mut u8[29]) {
     let v3 = pack_date_word(&*out, 24, 5);
     let cur = c.seq.load_explicit(.relaxed);
     c.seq.store_explicit(cur + 1, .seq_cst);
+    atomic::fence(.release);
     c.w0.store_explicit(v0, .release);
     c.w1.store_explicit(v1, .release);
     c.w2.store_explicit(v2, .release);

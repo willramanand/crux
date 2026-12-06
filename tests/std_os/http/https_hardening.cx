@@ -9,6 +9,7 @@ module test_https_hardening;
 
 import std::collection::ArrayList;
 import std::http;
+import std::http::h2;
 import std::io;
 import std::memory::core as memory;
 import std::net::addr as addr;
@@ -976,6 +977,278 @@ fn check_tls_handshake_and_idle_timeouts(): bool {
     return hs_closed && hs_ms < 1500 && got_pong && idle_closed && idle_ms < 1500;
 }
 
+fn check_body_min_rate_408(): bool {
+    var limits = http::ServerLimits.default();
+    limits.body_min_rate = 500;
+    limits.header_timeout = Duration.from_secs(5);
+    limits.read_timeout = Duration.from_secs(10);
+    limits.idle_timeout = Duration.from_secs(10);
+    var app = http::App.new().with_limits(limits);
+    app.post(
+        "/upload",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            discard move ctx;
+            return http::Response.text(200, "ok");
+        }
+    );
+
+    let ip = match addr::IpAddr.parse("127.0.0.1") {
+        ok(x) => x,
+        err(_) => {
+            return false;
+        }
+    };
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.new(ip, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            return false;
+        }
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return false;
+        }
+    };
+    let shared_app = sync::AtomicShared.new(move app);
+    let tok = http::ShutdownToken.new();
+    let sa = shared_app.clone();
+    let stok = tok.clone();
+    let h_srv = thread::start(
+        fn [move sa, move listener, move stok](): bool {
+            return http::App.serve_with_drain(
+                &sa,
+                &listener,
+                &stok,
+                Duration.from_secs(5)
+            );
+        }
+    );
+
+    var c = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {
+        ok(s) => move s,
+        err(_) => {
+            tok.shutdown();
+            discard (move h_srv).join();
+            return false;
+        }
+    };
+    discard c.set_read_timeout(Duration.from_millis(400));
+    discard io::write_all(
+        &mut c,
+        "POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4096\r\n\r\na".bytes()
+    );
+
+    var raw = ArrayList<u8>.new();
+    var buf: u8[1024] = [0; 1024];
+    let t0 = Instant.now();
+    var write_open = true;
+    while (t0.elapsed() < Duration.from_secs(9)) {
+        match c.read(&mut buf[..]) {
+            ok(n) => {
+                if (n == 0) {
+                    break;
+                }
+                raw.extend_from_slice((&buf)[0..n]);
+                let cur = String.from_utf8_lossy(raw.as_slice());
+                if (cur.view().find("408 Request Timeout") != null) {
+                    break;
+                }
+            },
+            err(e) => {
+                let is_wait = match e.kind {
+                    .timed_out => true,
+                    .would_block => true,
+                    _ => false,
+                };
+                if (!is_wait) {
+                    break;
+                }
+            },
+        }
+        if (write_open) {
+            match io::write_all(&mut c, "a".bytes()) {
+                ok() => {},
+                err(_) => {
+                    write_open = false;
+                },
+            }
+        }
+    }
+    let elapsed_ms = t0.elapsed().as_millis();
+    discard move c;
+    tok.shutdown();
+    discard (move h_srv).join();
+
+    let resp_txt = String.from_utf8_lossy(raw.as_slice());
+    return resp_txt.view().find("408 Request Timeout") != null && elapsed_ms >= 4800 && elapsed_ms < 8500;
+}
+
+fn tcp_ready(s: &mut tcp::TcpStream): bool {
+    return match s.read_ready() {
+        ok(r) => r,
+        err(_) => true,
+    };
+}
+
+fn check_h2_peer_half_close_slow_stream(): bool {
+    let ip = match addr::IpAddr.parse("127.0.0.1") {
+        ok(x) => x,
+        err(_) => {
+            return false;
+        }
+    };
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.new(ip, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            return false;
+        }
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return false;
+        }
+    };
+    let tok = http::ShutdownToken.new();
+    let stok = tok.clone();
+    let h_srv = thread::start(
+        fn [move listener, move stok](): bool {
+            var acc = match listener.accept() {
+                ok(a) => move a,
+                err(_) => {
+                    return false;
+                }
+            };
+            var conn = move acc.0;
+            discard conn.set_read_timeout(Duration.from_millis(25));
+            let tok_i = stok.clone();
+            h2::serve_h2_conn_shared(
+                &mut conn,
+                http::ServerLimits.default(),
+                "127.0.0.1:0",
+                fn [move tok_i](): bool {
+                    return tok_i.is_shutdown();
+                },
+                tcp_ready,
+                fn(req: http::Request): http::Response {
+                    discard move req;
+                    thread::sleep(Duration.from_millis(250));
+                    return http::Response.text(200, "half-close-ok");
+                }
+            );
+            return true;
+        }
+    );
+
+    var c = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {
+        ok(s) => move s,
+        err(_) => {
+            tok.shutdown();
+            discard (move h_srv).join();
+            return false;
+        }
+    };
+    discard c.set_read_timeout(Duration.from_millis(50));
+
+    var cbs: nghttp2::nghttp2_session_callbacks*? = null;
+    var sess: nghttp2::nghttp2_session*? = null;
+    var cst = new H2Cli { streams: ArrayList<H2StreamRec>.new() };
+    unsafe {
+        discard nghttp2::nghttp2_session_callbacks_new(
+            (&raw mut cbs).cast<nghttp2::nghttp2_session_callbacks*>()
+        );
+        nghttp2::nghttp2_session_callbacks_set_on_header_callback(cbs, on_hdr);
+        nghttp2::nghttp2_session_callbacks_set_on_data_chunk_recv_callback(cbs, on_data);
+        nghttp2::nghttp2_session_callbacks_set_on_stream_close_callback(cbs, on_close);
+        var cbs_c: (const nghttp2::nghttp2_session_callbacks*)? = null;
+        if let cp = cbs {
+            cbs_c = cp.cast_const();
+        }
+        discard nghttp2::nghttp2_session_client_new(
+            (&raw mut sess).cast<nghttp2::nghttp2_session*>(),
+            cbs_c,
+            memory::transmute<void*>(&raw *cst)
+        );
+        nghttp2::nghttp2_session_callbacks_del(cbs);
+        var iv: nghttp2::nghttp2_settings_entry[1] = [
+            nghttp2::nghttp2_settings_entry {
+                settings_id: nghttp2::nghttp2_settings_id.NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS.raw() as i32,
+                value: 100,
+            }
+        ];
+        discard nghttp2::nghttp2_submit_settings(
+            sess,
+            nghttp2::nghttp2_flag.NGHTTP2_FLAG_NONE.raw() as u8,
+            &raw iv[0],
+            1 as c_size
+        );
+    }
+
+    let sid = submit_get(sess, &mut *cst, "/slow-half");
+    discard cli_flush(sess, &mut c);
+    // Let the server read the request and launch the slow worker, then half-close our write half!
+    thread::sleep(Duration.from_millis(40));
+    discard c.shutdown(.write);
+
+    var rbuf: u8[4096] = [0; 4096];
+    var got_closed = false;
+    let t_wait = Instant.now();
+    while (!got_closed && t_wait.elapsed() < Duration.from_secs(4)) {
+        if let idx = find_s(&mut *cst, sid) {
+            if (cst.streams[idx].closed) {
+                got_closed = true;
+                break;
+            }
+        }
+        match c.read(&mut rbuf[..]) {
+            ok(n) => {
+                if (n == 0) {
+                    break;
+                }
+                unsafe {
+                    discard nghttp2::nghttp2_session_mem_recv2(
+                        sess,
+                        &raw rbuf[0],
+                        n as c_size
+                    );
+                }
+            },
+            err(e) => {
+                let is_w = match e.kind {
+                    .timed_out => true,
+                    .would_block => true,
+                    _ => false,
+                };
+                if (!is_w) {
+                    break;
+                }
+            },
+        }
+    }
+    if (!got_closed) {
+        if let idx = find_s(&mut *cst, sid) {
+            got_closed = cst.streams[idx].closed;
+        }
+    }
+
+    var body_ok = false;
+    if let idx = find_s(&mut *cst, sid) {
+        let b = String.from_utf8_lossy(cst.streams[idx].body.as_slice());
+        body_ok = eq_sv(cst.streams[idx].status.view(), "200") && eq_sv(
+            b.view(),
+            "half-close-ok"
+        );
+    }
+    unsafe {
+        nghttp2::nghttp2_session_del(sess);
+    }
+    discard move c;
+    tok.shutdown();
+    discard (move h_srv).join();
+    return got_closed && body_ok;
+}
+
 fn main(): i32 {
     var bad: i32 = 0;
     if (!check_fail_fast_routes()) {
@@ -989,6 +1262,12 @@ fn main(): i32 {
     }
     if (!check_tls_handshake_and_idle_timeouts()) {
         bad = bad | 8;
+    }
+    if (!check_body_min_rate_408()) {
+        bad = bad | 16;
+    }
+    if (!check_h2_peer_half_close_slow_stream()) {
+        bad = bad | 32;
     }
     return bad;
 }

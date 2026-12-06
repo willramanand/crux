@@ -27,6 +27,8 @@ drop fn DropProbe(self: &mut DropProbe) {
     discard self.counter.get().fetch_add_wrapping_explicit(1, .acq_rel);
 }
 
+struct Marker {}
+
 fn eq_sv(a: StringView, b: StringView): bool {
     return a.byte_len() == b.byte_len() && a.starts_with(b);
 }
@@ -43,6 +45,30 @@ fn check_extensions_and_drop(): bool {
         var ctx = http::RequestContext.from_request(move req, 1024);
         ctx.set<Principal>(Principal { id: 7, role: String.from("viewer") });
         ctx.set<DropProbe>(DropProbe { counter: drops.clone() });
+        if (drops.get().load_explicit(.acquire) != 0) {
+            return false;
+        }
+        // Overwriting an existing typed extension must drop the previous value immediately.
+        ctx.set<DropProbe>(DropProbe { counter: drops.clone() });
+        if (drops.get().load_explicit(.acquire) != 1) {
+            return false;
+        }
+
+        // ZST typed extension set / get / get_mut / remove + drop on cleanup.
+        ctx.set<Marker>(Marker {});
+        if (ctx.get<Marker>() == null) {
+            return false;
+        }
+        if (ctx.get_mut<Marker>() == null) {
+            return false;
+        }
+        if (ctx.remove<Marker>() == null) {
+            return false;
+        }
+        if (ctx.get<Marker>() != null) {
+            return false;
+        }
+        ctx.set<Marker>(Marker {});
 
         if let p = ctx.get<Principal>() {
             if (p.id != 7 || !eq_sv(p.role.view(), "viewer")) {
@@ -73,12 +99,12 @@ fn check_extensions_and_drop(): bool {
         if (ctx.remove<Principal>() != null) {
             return false;
         }
-        if (drops.get().load_explicit(.acquire) != 0) {
+        if (drops.get().load_explicit(.acquire) != 1) {
             return false;
         }
     }
-    // DropProbe remained in ctx.extensions and must have been dropped when ctx dropped.
-    return drops.get().load_explicit(.acquire) == 1;
+    // Second DropProbe remained in ctx.extensions and must have been dropped when ctx dropped.
+    return drops.get().load_explicit(.acquire) == 2;
 }
 
 fn check_onion_middleware_and_security_cors(): bool {
