@@ -1710,7 +1710,8 @@ fn deliver_response(
 
 // Per-shard datagram backlog the demux may queue ahead of the shard.
 const H3_SHARD_INBOX: usize = 4096;
-// A handler still running after this long gets its shard handed to a spare runner.
+// A handler still running after this long (confirmed across two monitor ticks) gets its shard
+// handed to a spare runner.
 const H3_HANDOFF_US: u64 = 1000;
 // A spare runner with no handed-off shard for this long exits.
 const H3_SPARE_IDLE_MS: u64 = 30000;
@@ -1757,6 +1758,9 @@ struct H3ShardShared {
     park: AtomicShared<H3MonitorPark>;
     // Microseconds since `epoch` + 1 when the core was parked for a handler, 0 when not parked.
     busy_since: Atomic<u64>;
+    // Monotonically incremented on every handler dispatch (never 0) so the monitor can tell
+    // one stalled handler apart from a sequence of fast ones or a single-tick preemption blip.
+    busy_seq: Atomic<u64>;
     epoch: Instant;
     // Responses of handlers whose runner lost the core meanwhile.
     done: Mutex<ArrayList<H3DoneItem>>;
@@ -1872,6 +1876,11 @@ fn h3_drive(s: &H3ShardShared, core_in: own H3Core): bool {
                 discard s.owed.fetch_add_wrapping(1);
                 {
                     var g = s.slot.lock();
+                    var seq = s.busy_seq.load_explicit(.relaxed) +% 1;
+                    if (seq == 0) {
+                        seq = 1;
+                    }
+                    s.busy_seq.store_explicit(seq, .release);
                     s.busy_since.store(s.epoch.elapsed().as_micros() + 1);
                     *g.get_mut() = move core;
                 }
@@ -1959,34 +1968,50 @@ fn h3_runner(sh: AtomicShared<H3ShardShared>, first: (own H3Core)?): i32 {
     return 0;
 }
 
-// Monitor: hands a core parked longer than H3_HANDOFF_US to a spare runner.
+// Monitor: hands a core parked longer than H3_HANDOFF_US (and confirmed across two monitor ticks
+// in the same handler invocation) to a spare runner.
 fn h3_monitor(shards: ArrayList<AtomicShared<H3ShardShared>>, park_sh: AtomicShared<H3MonitorPark>): i32 {
     let park = park_sh.get();
+    var armed_seq = ArrayList<u64>.new();
+    var k: usize = 0;
+    while (k < shards.len()) {
+        armed_seq.push(0);
+        k += 1;
+    }
     while (true) {
         var all_done = true;
         var any_busy = false;
         var i: usize = 0;
         while (i < shards.len()) {
-            let s = shards[i].get();
+            let idx = i;
+            let s = shards[idx].get();
             i += 1;
             if (!s.finished.load_explicit(.acquire)) {
                 all_done = false;
             }
             let since = s.busy_since.load_explicit(.acquire);
-            if (since != 0) {
-                any_busy = true;
+            if (since == 0) {
+                armed_seq[idx] = 0;
+                continue;
             }
-            if (since == 0 || s.epoch.elapsed().as_micros() + 1 < since + H3_HANDOFF_US) {
+            any_busy = true;
+            let seq = s.busy_seq.load_explicit(.acquire);
+            if (s.epoch.elapsed().as_micros() + 1 < since + H3_HANDOFF_US) {
+                continue;
+            }
+            if (armed_seq[idx] != seq) {
+                armed_seq[idx] = seq;
                 continue;
             }
             var stolen: (own H3Core)? = null;
             {
                 var g = s.slot.lock();
-                if (s.busy_since.load_explicit(.acquire) == since) {
+                if (s.busy_since.load_explicit(.acquire) == since && s.busy_seq.load_explicit(.acquire) == seq) {
                     stolen = memory::replace(g.get_mut(), null);
                     s.busy_since.store_explicit(0, .release);
                 }
             }
+            armed_seq[idx] = 0;
             if let core = move stolen {
                 var need_spawn = false;
                 {
@@ -2109,6 +2134,7 @@ fn serve_h3_sharded(
             slot: Mutex.new(null),
             park: park.clone(),
             busy_since: Atomic<u64>.new(0),
+            busy_seq: Atomic<u64>.new(0),
             epoch: Instant.now(),
             done: Mutex.new(ArrayList<H3DoneItem>.new()),
             owed: Atomic<usize>.new(0),
