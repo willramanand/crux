@@ -19,8 +19,11 @@
 /// error. Unterminated quotes or comments are errors, never guesses. MySQL has no `?` operator and
 /// its server reads every unquoted `?` as a marker, so `??` is refused there.
 ///
-/// A server running with `NO_BACKSLASH_ESCAPES` or `standard_conforming_strings = off` lexes
-/// strings differently; the drivers pin those modes at connect time.
+/// PostgreSQL strings assume `standard_conforming_strings = on` (the driver's Startup sets it and
+/// treats a flip back to `off` as a broken connection). MySQL's server flag `NO_BACKSLASH_ESCAPES`
+/// (read from the server status bits) is the `backslash_escapes` argument: `false` makes a
+/// backslash an ordinary byte inside `'..'` and `".."`. MySQL executable comments (`/*! .. */`)
+/// are code, so a `?` inside one is a placeholder.
 /// Driver-internal: not re-exported by `std::sql`.
 ///
 /// Layer: os.
@@ -236,12 +239,23 @@ fn push_decimal(out: &mut ArrayList<u8>, v: usize) {
 
 /// Rewrites the `?` placeholders of `sql` for `style` and counts the parameters (see the module
 /// doc for the skipped forms and the `??` / `$n` rules). `max_params` bounds the count
-/// (`MAX_PARAMS_16BIT` for PostgreSQL / MySQL, `MAX_PARAMS_TDS` for SQL Server).
-pub fn rewrite(sql: StringView, style: ParamStyle, max_params: usize): Rewritten fails SqlTextError {
+/// (`MAX_PARAMS_16BIT` for PostgreSQL / MySQL, `MAX_PARAMS_TDS` for SQL Server; larger values are
+/// clamped to `MAX_PARAMS_16BIT`). `backslash_escapes` is MySQL's "no `NO_BACKSLASH_ESCAPES`" and
+/// is ignored for the other styles.
+pub fn rewrite(
+    sql: StringView,
+    style: ParamStyle,
+    max_params: usize,
+    backslash_escapes: bool
+): Rewritten fails SqlTextError {
     let src = sql.bytes();
     let n = src.len();
     if (src.contains(&0)) {
         return err(SqlTextError.embedded_nul);
+    }
+    var cap = max_params;
+    if (cap > MAX_PARAMS_16BIT) {
+        cap = MAX_PARAMS_16BIT; // so `v * 10 + digit` below cannot overflow
     }
     var pg = false;
     var tds = false;
@@ -261,12 +275,15 @@ pub fn rewrite(sql: StringView, style: ParamStyle, max_params: usize): Rewritten
     var flushed: usize = 0;
     var marks: usize = 0;
     var native_max: usize = 0;
+    var native_seen = false;
+    var in_exec = false; // inside a MySQL `/*! .. */` executable comment (code)
+    let my_backslash = my && backslash_escapes;
     var i: usize = 0;
     while (i < n) {
         let b = src[i];
         if (b == 39) {
-            // '..': PostgreSQL E'..' takes backslash escapes, MySQL always does.
-            var backslash = my;
+            // '..': PostgreSQL E'..' takes backslash escapes, MySQL does unless NO_BACKSLASH_ESCAPES.
+            var backslash = my_backslash;
             if (pg && i > 0 && (src[i - 1] == 69 || src[i - 1] == 101)) {
                 backslash = i == 1 || !is_ident_byte(src[i - 2]);
             }
@@ -276,7 +293,7 @@ pub fn rewrite(sql: StringView, style: ParamStyle, max_params: usize): Rewritten
                 return err(SqlTextError.unterminated_quote);
             }
         } else if (b == 34) {
-            if let end = skip_quoted(src, i + 1, 34, my) {
+            if let end = skip_quoted(src, i + 1, 34, my_backslash) {
                 i = end;
             } else {
                 return err(SqlTextError.unterminated_quote);
@@ -302,6 +319,13 @@ pub fn rewrite(sql: StringView, style: ParamStyle, max_params: usize): Rewritten
             }
         } else if (b == 35 && my) {
             i = skip_line(src, i + 1);
+        } else if (b == 47 && my && !in_exec && i + 2 < n && src[i + 1] == 42 && src[i + 2] == 33) {
+            // `/*! .. */` (and `/*!50000 .. */`) runs as SQL: lex its body as code.
+            in_exec = true;
+            i += 3;
+        } else if (b == 42 && in_exec && i + 1 < n && src[i + 1] == 47) {
+            in_exec = false;
+            i += 2;
         } else if (b == 47 && i + 1 < n && src[i + 1] == 42) {
             if let end = skip_block(src, i + 2, !my) {
                 i = end;
@@ -317,11 +341,12 @@ pub fn rewrite(sql: StringView, style: ParamStyle, max_params: usize): Rewritten
                 var j = i + 1;
                 while (j < n && is_digit(src[j])) {
                     v = v * 10 + ((src[j] - 48) as usize);
-                    if (v > max_params) {
+                    if (v > cap) {
                         return err(SqlTextError.too_many_params);
                     }
                     j += 1;
                 }
+                native_seen = true; // `$0` counts too: it is a native marker the server will judge
                 if (v > native_max) {
                     native_max = v;
                 }
@@ -346,7 +371,7 @@ pub fn rewrite(sql: StringView, style: ParamStyle, max_params: usize): Rewritten
                 i += 2;
             } else {
                 marks += 1;
-                if (marks > max_params) {
+                if (marks > cap) {
                     return err(SqlTextError.too_many_params);
                 }
                 if (!my) {
@@ -374,8 +399,11 @@ pub fn rewrite(sql: StringView, style: ParamStyle, max_params: usize): Rewritten
             i += 1;
         }
     }
-    if (pg && marks > 0 && native_max > 0) {
+    if (pg && marks > 0 && native_seen) {
         return err(SqlTextError.mixed_placeholders);
+    }
+    if (in_exec) {
+        return err(SqlTextError.unterminated_comment);
     }
     out.extend_from_slice(src[flushed..n]);
     var count = marks;

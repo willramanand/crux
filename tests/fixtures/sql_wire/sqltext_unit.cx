@@ -24,18 +24,32 @@ fn T.record(self: &mut Self, good: bool, sql: StringView) {
     }
 }
 
-fn rewrote(sql: StringView, style: ParamStyle, want: StringView, params: usize): bool {
-    return match sqltext::rewrite(sql, style, 65535) {
+fn rewrote_bs(
+    sql: StringView,
+    style: ParamStyle,
+    want: StringView,
+    params: usize,
+    backslash: bool
+): bool {
+    return match sqltext::rewrite(sql, style, 65535, backslash) {
         ok(r) => r.sql.view() == want && r.params == params,
         err(_) => false,
     };
 }
 
-fn refused(sql: StringView, style: ParamStyle, max: usize, code: u32): bool {
-    return match sqltext::rewrite(sql, style, max) {
+fn rewrote(sql: StringView, style: ParamStyle, want: StringView, params: usize): bool {
+    return rewrote_bs(sql, style, want, params, true);
+}
+
+fn refused_bs(sql: StringView, style: ParamStyle, max: usize, code: u32, backslash: bool): bool {
+    return match sqltext::rewrite(sql, style, max, backslash) {
         ok(_) => false,
         err(e) => e.code() == code,
     };
+}
+
+fn refused(sql: StringView, style: ParamStyle, max: usize, code: u32): bool {
+    return refused_bs(sql, style, max, code, true);
 }
 
 fn pg_ok(t: &mut T, sql: StringView, want: StringView, params: usize) {
@@ -235,8 +249,61 @@ fn mysql(t: &mut T) {
     my_err(t, "select /* x", 2);
 }
 
+fn mysql_modes(t: &mut T) {
+    // NO_BACKSLASH_ESCAPES (backslash_escapes = false): a backslash is an ordinary byte.
+    t.record(
+        refused("select 'a\\', ?", ParamStyle.mysql, 65535, 1),
+        "backslash on: quote stays open"
+    );
+    t.record(
+        rewrote_bs("select 'a\\', ?", ParamStyle.mysql, "select 'a\\', ?", 1, false),
+        "backslash off: quote closes"
+    );
+    t.record(
+        rewrote_bs("select \"a\\\", ?", ParamStyle.mysql, "select \"a\\\", ?", 1, false),
+        "backslash off: double quote closes"
+    );
+    t.record(
+        rewrote_bs("select 'a\\'?', ?", ParamStyle.mysql, "select 'a\\'?', ?", 1, true),
+        "backslash on: escaped quote"
+    );
+    t.record(
+        refused_bs("select 'a\\'?', ?", ParamStyle.mysql, 65535, 1, false),
+        "backslash off: later quote opens"
+    );
+    // The knob does not touch the other styles.
+    t.record(
+        rewrote_bs("select 'a\\', ?", ParamStyle.postgres, "select 'a\\', $1", 1, false),
+        "pg ignores the knob"
+    );
+    t.record(
+        rewrote_bs("select 'a\\', ?", ParamStyle.postgres, "select 'a\\', $1", 1, true),
+        "pg standard string"
+    );
+    // Executable comments are code; plain and hint comments are not.
+    my_ok(t, "select /*! ? */ ?", "select /*! ? */ ?", 2);
+    my_ok(t, "select /*!50000 ?, ? */ ?", "select /*!50000 ?, ? */ ?", 3);
+    my_ok(t, "select /*! '?' */ ?", "select /*! '?' */ ?", 1);
+    my_ok(t, "select /*+ ? */ ?", "select /*+ ? */ ?", 1);
+    my_ok(t, "select /*! 1 */ /* ? */ ?", "select /*! 1 */ /* ? */ ?", 1);
+    my_err(t, "select /*! ? ", 2);
+    my_err(t, "select /*! ?? */", 6);
+    pg_ok(t, "select /*! ? */ ?", "select /*! ? */ $1", 1);
+    // `$0` is a native marker: it blocks mixing, and counts as none.
+    pg_ok(t, "select $0", "select $0", 0);
+    pg_err(t, "select $0, ?", 3);
+    pg_err(t, "select ?, $0", 3);
+    // A huge cap is clamped, so a huge `$n` cannot overflow the digit accumulator.
+    t.record(
+        refused("select $99999999999999999999999", ParamStyle.postgres, 0xFFFFFFFFFFFFFFFF, 4),
+        "huge cap, huge $n"
+    );
+    t.record(rewrote("select ?", ParamStyle.postgres, "select $1", 1), "plain");
+}
+
 fn main(): i32 {
     var t = T { n: 0, first: 0 };
+    mysql_modes(&mut t);
     postgres(&mut t);
     postgres_native_and_escape(&mut t);
     postgres_unterminated(&mut t);

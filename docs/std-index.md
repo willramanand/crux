@@ -4719,7 +4719,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SqlTextError.code` | fn | `pub fn SqlTextError.code(self: &Self): u32` | Stable numeric id of `error` (tests and drivers compare it instead of matching). |
 | `SqlTextError.description` | fn | `pub fn SqlTextError.description(self: &Self): StringView` | Human-readable description of a lexer error. |
 | `Rewritten` | struct | `pub struct Rewritten` | A rewritten statement and its parameter count. |
-| `rewrite` | fn | `pub fn rewrite(sql: StringView, style: ParamStyle, max_params: usize): Rewritten fails SqlTextError` | Rewrites the `?` placeholders of `sql` for `style` and counts the parameters (see the module doc for the skipped forms and the `??` / `$n` rules). |
+| `rewrite` | fn | `pub fn rewrite(sql: StringView, style: ParamStyle, max_params: usize, backslash_escapes: bool ): Rewritten fails SqlTextError` | Rewrites the `?` placeholders of `sql` for `style` and counts the parameters (see the module doc for the skipped forms and the `??` / `$n` rules). |
 
 ## `std::sql::wire::url`
 
@@ -4737,7 +4737,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ConnParams.param` | fn | `pub fn ConnParams.param(self: &Self, key: StringView): StringView? from self` | The value of parameter `key` (exact match; the last one wins when repeated). |
 | `parse_url` | fn | `pub fn parse_url(text: StringView): ConnParams fails UrlError` | Parses a `postgres[ql]://`, `mysql://` or `sqlserver://` URL. |
 | `parse_ado` | fn | `pub fn parse_ado(text: StringView): ConnParams fails UrlError` | Parses an ADO / ODBC-style keyword string for SQL Server: `Key=Value;Key=Value`. |
-| `parse` | fn | `pub fn parse(text: StringView): ConnParams fails UrlError` | Parses `text` as a URL when it holds `://`, otherwise as an ADO keyword string (SQL Server). |
+| `parse` | fn | `pub fn parse(text: StringView): ConnParams fails UrlError` | Parses `text` as a URL when it starts with `scheme://` (only scheme bytes before the first `://`), otherwise as an ADO keyword string (SQL Server). |
 
 ## `std::string`
 

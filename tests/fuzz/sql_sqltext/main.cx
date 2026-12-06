@@ -49,12 +49,13 @@ fn run_style(
     style: ParamStyle,
     cap: usize,
     passthrough: bool,
-    rewrites_once: bool
+    rewrites_once: bool,
+    backslash: bool
 ) {
-    match sqltext::rewrite(sql, style, cap) {
+    match sqltext::rewrite(sql, style, cap, backslash) {
         ok(first) => {
             check_ok(sql, cap, &first, passthrough);
-            match sqltext::rewrite(sql, style, cap) {
+            match sqltext::rewrite(sql, style, cap, backslash) {
                 ok(second) => {
                     assert(first.params == second.params, "param count not deterministic");
                     assert(
@@ -71,7 +72,7 @@ fn run_style(
             }
             if (rewrites_once && !first.sql.view().bytes().contains(&63)) {
                 // No `?` left: the PostgreSQL text is already native and rewrites to itself.
-                match sqltext::rewrite(first.sql.view(), style, cap) {
+                match sqltext::rewrite(first.sql.view(), style, cap, backslash) {
                     ok(again) => {
                         assert(
                             again.params == first.params,
@@ -105,12 +106,15 @@ pub fn parse(data: Slice<u8>) {
     let caps: usize[4] = [0, 3, 64, sqltext::MAX_PARAMS_16BIT];
     var i: usize = 0;
     while (i < caps.len()) {
-        run_style(sql, ParamStyle.postgres, caps[i], false, true);
-        run_style(sql, ParamStyle.tds, caps[i], false, false);
-        run_style(sql, ParamStyle.mysql, caps[i], true, false);
+        run_style(sql, ParamStyle.postgres, caps[i], false, true, true);
+        run_style(sql, ParamStyle.tds, caps[i], false, false, true);
+        run_style(sql, ParamStyle.mysql, caps[i], true, false, true);
+        run_style(sql, ParamStyle.mysql, caps[i], true, false, false);
         i += 1;
     }
-    run_style(sql, ParamStyle.tds, sqltext::MAX_PARAMS_TDS, false, false);
+    run_style(sql, ParamStyle.tds, sqltext::MAX_PARAMS_TDS, false, false, true);
+    // A cap far over the 16-bit limit is clamped, never overflows.
+    run_style(sql, ParamStyle.postgres, 0xFFFFFFFFFFFFFFFF, false, true, true);
 }
 
 fn main(): i32 {
