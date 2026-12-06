@@ -1,0 +1,1 @@
+SELECT a ?? b, c ? d, ??, ? FROM t WHERE j ?| ARRAY['x'] AND k = ?

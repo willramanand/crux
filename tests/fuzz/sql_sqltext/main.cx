@@ -1,0 +1,134 @@
+// N0.7: std::sql::wire::sqltext fuzz target (`crux fuzz main::parse`, tests/test_project.py
+// test_sql_sqltext_fuzz_target). Every UTF-8 input is rewritten for each placeholder style under
+// several parameter caps and the result is checked for the lexer's promises: it never panics, the
+// parameter count stays under the cap, the output stays valid UTF-8 and is deterministic, text
+// without a `?` passes through untouched, MySQL (count only) never changes the text, and a
+// PostgreSQL rewrite that left no `?` behind rewrites to itself. `main` replays the files named
+// on the command line (the seed corpus in `seeds/` without a fuzzer build).
+module main;
+
+import std::env;
+import std::fs;
+import std::memory::AllocRef;
+import std::sql::wire::sqltext;
+import std::sql::wire::sqltext::ParamStyle;
+import std::sql::wire::sqltext::Rewritten;
+import std::string::StringView;
+import std::string::utf8;
+
+fn same_bytes(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn check_ok(sql: StringView, cap: usize, out: &Rewritten, passthrough: bool) {
+    let input = sql.bytes();
+    let text = out.sql.view().bytes();
+    assert(out.params <= cap, "parameter count over the cap");
+    assert(utf8::validate(text), "rewritten text is not UTF-8");
+    assert(
+        text.len() <= input.len() + 7 * out.params,
+        "rewrite grew by more than the markers"
+    );
+    if (!input.contains(&63) || passthrough) {
+        assert(same_bytes(text, input), "text changed where only `?` may change");
+    }
+}
+
+fn run_style(
+    sql: StringView,
+    style: ParamStyle,
+    cap: usize,
+    passthrough: bool,
+    rewrites_once: bool
+) {
+    match sqltext::rewrite(sql, style, cap) {
+        ok(first) => {
+            check_ok(sql, cap, &first, passthrough);
+            match sqltext::rewrite(sql, style, cap) {
+                ok(second) => {
+                    assert(first.params == second.params, "param count not deterministic");
+                    assert(
+                        same_bytes(
+                            first.sql.view().bytes(),
+                            second.sql.view().bytes()
+                        ),
+                        "text not deterministic"
+                    );
+                },
+                err(_) => { // fallback: any failure here is the bug being asserted
+                    assert(false, "second rewrite failed where the first succeeded");
+                },
+            }
+            if (rewrites_once && !first.sql.view().bytes().contains(&63)) {
+                // No `?` left: the PostgreSQL text is already native and rewrites to itself.
+                match sqltext::rewrite(first.sql.view(), style, cap) {
+                    ok(again) => {
+                        assert(
+                            again.params == first.params,
+                            "native text recounted differently"
+                        );
+                        assert(
+                            same_bytes(
+                                again.sql.view().bytes(),
+                                first.sql.view().bytes()
+                            ),
+                            "native text changed"
+                        );
+                    },
+                    err(_) => { // fallback: any failure here is the bug being asserted
+                        assert(false, "native PostgreSQL text refused");
+                    },
+                }
+            }
+        },
+        err(_) => {}, // fallback: a refused statement is a valid outcome; nothing to check
+    }
+}
+
+pub fn parse(data: Slice<u8>) {
+    let sql = match utf8::view(data) {
+        ok(v) => v,
+        err(_) => {
+            return;
+        }, // fallback: not UTF-8 is not SQL text
+    };
+    let caps: usize[4] = [0, 3, 64, sqltext::MAX_PARAMS_16BIT];
+    var i: usize = 0;
+    while (i < caps.len()) {
+        run_style(sql, ParamStyle.postgres, caps[i], false, true);
+        run_style(sql, ParamStyle.tds, caps[i], false, false);
+        run_style(sql, ParamStyle.mysql, caps[i], true, false);
+        i += 1;
+    }
+    run_style(sql, ParamStyle.tds, sqltext::MAX_PARAMS_TDS, false, false);
+}
+
+fn main(): i32 {
+    let args = env::args();
+    for (i in 1..args.len()) {
+        let path = match args[i].to_str() {
+            ok(p) => p,
+            err(_) => {
+                return 2;
+            }, // fallback: error translated to an exit code
+        };
+        let data = match fs::read_file(path, AllocRef.heap()) {
+            ok(d) => move d,
+            err(_) => {
+                return 3;
+            }, // fallback: error translated to an exit code
+        };
+        parse(data.as_slice());
+    }
+    return 0;
+}

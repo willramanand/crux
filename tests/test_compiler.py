@@ -50519,6 +50519,36 @@ fn main(): i32 {
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60 * SCALE, check=False)
             self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
 
+    def sql_wire_fixture(self, name):
+        # N0.7 wire utilities (std::sql::wire::*): a pure fixture whose exit code is the index of
+        # the first failed check (tests/fixtures/sql_wire/<name>.cx); built with both frontends.
+        EXE = ".exe" if os.name == "nt" else ""
+        source = ROOT / "tests" / "fixtures" / "sql_wire" / f"{name}.cx"
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_wire_{name}_{fe}{EXE}"
+            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
+
+    def test_std_sql_wire_sqltext(self):
+        # `?` -> `$n` / `@Pn` / count lexer: every quote and comment form, `??`, native `$n`,
+        # unterminated quote / comment errors, parameter caps.
+        self.sql_wire_fixture("sqltext_unit")
+
+    def test_std_sql_wire_buf(self):
+        # Bounded framed buffers (out-of-bounds is an error, never a panic; caps; reservation
+        # clamp; length prefixes checked against the remaining bytes) and Secret redaction / wipe.
+        self.sql_wire_fixture("buf_unit")
+
+    def test_std_sql_wire_cache(self):
+        # LRU statement cache: capacity 0, eviction order, get() touches, replace / remove / drain.
+        self.sql_wire_fixture("cache_unit")
+
+    def test_std_sql_wire_url(self):
+        # postgres:// mysql:// sqlserver:// URLs and ADO strings: valid, malformed, bounded.
+        self.sql_wire_fixture("url_unit")
+
     def test_std_sql_odbc_wide_text(self):
         # R6 (sql-design-review M2): UTF-8 <-> UTF-16 helpers behind the ODBC *W calls. Pure; no
         # driver needed.
