@@ -192,10 +192,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::task::timer` (3 items, `stdlib/std/task/timer.cx`)
 - `std::test` (4 items, `stdlib/std/test.cx`)
 - `std::thread` (23 items, `stdlib/std/thread.cx`)
-- `std::time` (4 items, `stdlib/std/time.cx`)
+- `std::time` (8 items, `stdlib/std/time.cx`)
 - `std::time::duration` (21 items, `stdlib/std/time/duration.cx`)
 - `std::time::instant` (8 items, `stdlib/std/time/instant.cx`)
-- `std::time::system` (24 items, `stdlib/std/time/system.cx`)
+- `std::time::system` (44 items, `stdlib/std/time/system.cx`)
 - `std::validate` (17 items, `stdlib/std/validate.cx`)
 
 ## `std::arch`
@@ -6102,6 +6102,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Instant` | re-export | `pub import std::time::instant::Instant` |  |
 | `DateTime` | re-export | `pub import std::time::system::DateTime` |  |
 | `SystemTime` | re-export | `pub import std::time::system::SystemTime` |  |
+| `TimeParseError` | re-export | `pub import std::time::system::TimeParseError` |  |
+| `Weekday` | re-export | `pub import std::time::system::Weekday` |  |
+| `days_in_month` | re-export | `pub import std::time::system::days_in_month` |  |
+| `is_leap_year` | re-export | `pub import std::time::system::is_leap_year` |  |
 
 ## `std::time::duration`
 
@@ -6170,6 +6174,26 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `DateTime.eq` | fn | `pub fn DateTime.eq(self: &Self, other: &DateTime): bool` | Equality check between two `DateTime` values. |
 | `DateTime.compare` | fn | `pub fn DateTime.compare(self: &Self, other: &Self): ops::Ordering` | Chronological ordering comparison between two `DateTime` values. |
 | `DateTime.hash` | fn | `pub fn DateTime.hash(self: &Self, state: &mut hash::SipHash13)` | Feeds the `DateTime` fields into `state`. |
+| `Weekday` | enum | `pub enum Weekday impl ops::Eq, fmt::Describe` | Day of the week (`monday` through `sunday`). |
+| `Weekday.number_from_monday` | fn | `pub fn Weekday.number_from_monday(self: Self): u8` | 1-based day number starting at Monday (`monday = 1` ..= `sunday = 7`). |
+| `Weekday.number_from_sunday` | fn | `pub fn Weekday.number_from_sunday(self: Self): u8` | 1-based day number starting at Sunday (`sunday = 1`, `monday = 2` ..= `saturday = 7`). |
+| `Weekday.eq` | fn | `pub fn Weekday.eq(self: &Self, other: &Self): bool` | Equality check between two weekdays. |
+| `Weekday.description` | fn | `pub fn Weekday.description(self: &Self): StringView` | English weekday name (`"Monday"` ..= `"Sunday"`) for `fmt::Describe`. |
+| `TimeParseError` | enum | `pub enum TimeParseError impl ops::Eq, fmt::Describe` | Error returned when parsing an RFC 3339 date-time string fails. |
+| `TimeParseError.eq` | fn | `pub fn TimeParseError.eq(self: &Self, other: &Self): bool` | Equality check between two `TimeParseError` values. |
+| `TimeParseError.description` | fn | `pub fn TimeParseError.description(self: &Self): StringView` | Human-readable error message for `fmt::Describe`. |
+| `is_leap_year` | fn | `pub fn is_leap_year(year: i32): bool` | Returns `true` if `year` is a leap year in the proleptic Gregorian calendar. |
+| `days_in_month` | fn | `pub fn days_in_month(year: i32, month: u8): u8` | Returns the number of days in `month` (`1..=12`) of `year`, or `0` when `month` is invalid. |
+| `DateTime.is_leap_year` | fn | `pub fn DateTime.is_leap_year(self: &Self): bool` | Returns `true` if `self.year` is a leap year in the proleptic Gregorian calendar. |
+| `DateTime.from_ymd_hms` | fn | `pub fn DateTime.from_ymd_hms(year: i32, month: u8, day: u8, hour: u8, minute: u8, second: u8, nanosecond: u32): DateTime?` | Constructs a UTC `DateTime` (`utc_offset_secs = 0`) if all calendar and time fields are valid. |
+| `DateTime.from_ymd_hms_offset` | fn | `pub fn DateTime.from_ymd_hms_offset(year: i32, month: u8, day: u8, hour: u8, minute: u8, second: u8, nanosecond: u32, utc_offset_secs: i32): DateTime?` | Constructs a `DateTime` with `utc_offset_secs` (`-86340..=86340`) if all fields are valid. |
+| `DateTime.weekday` | fn | `pub fn DateTime.weekday(self: &Self): Weekday` | Returns the day of the week for `self`'s calendar date. |
+| `DateTime.day_of_year` | fn | `pub fn DateTime.day_of_year(self: &Self): u16` | Returns the 1-based ordinal day of the year (`1..=366`). |
+| `DateTime.to_system_time` | fn | `pub fn DateTime.to_system_time(self: &Self): SystemTime` | Converts this calendar date-time to its UTC instant as a `SystemTime`. |
+| `DateTime.format_rfc3339` | fn | `pub fn DateTime.format_rfc3339(self: &Self): String` | Formats this `DateTime` as an RFC 3339 string (for example `"2026-12-06T17:55:29Z"`). |
+| `SystemTime.format_rfc3339` | fn | `pub fn SystemTime.format_rfc3339(self: &Self): String` | Formats this timestamp in UTC as an RFC 3339 string. |
+| `DateTime.parse_rfc3339` | fn | `pub fn DateTime.parse_rfc3339(text: StringView): DateTime fails TimeParseError` | Parses a strict RFC 3339 date-time string into a `DateTime`. |
+| `SystemTime.parse_rfc3339` | fn | `pub fn SystemTime.parse_rfc3339(text: StringView): SystemTime fails TimeParseError` | Parses a strict RFC 3339 date-time string into a `SystemTime`. |
 
 ## `std::validate`
 

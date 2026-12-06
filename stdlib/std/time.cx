@@ -7,3 +7,7 @@ pub import std::time::duration::Duration;
 pub import std::time::instant::Instant;
 pub import std::time::system::DateTime;
 pub import std::time::system::SystemTime;
+pub import std::time::system::TimeParseError;
+pub import std::time::system::Weekday;
+pub import std::time::system::days_in_month;
+pub import std::time::system::is_leap_year;
