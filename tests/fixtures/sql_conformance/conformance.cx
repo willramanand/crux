@@ -1,6 +1,7 @@
 // std::sql backend conformance suite (docs/architecture/odbc-proof.md): one program, every backend.
-// Env: CRUX_SQL_BACKEND = sqlite | mssql | postgres | mysql, CRUX_SQL_CONN = ODBC connection string
-// (sqlite: database file path). Prints `PASS <case>` / `FAIL <case>: <why>` / `SKIP <case>: <why>`;
+// Env: CRUX_SQL_BACKEND = sqlite | mssql | postgres | mysql | pg_native | mysql_native | tds_native,
+// CRUX_SQL_CONN = ODBC connection string or native URL (postgres://, mysql://, sqlserver://;
+// sqlite: database file path). Prints `PASS <case>` / `FAIL <case>: <why>` / `SKIP <case>: <why>`;
 // exit code = number of failed cases. Driven by tests/test_compiler.py test_std_sql_conformance_*.
 module t::sql_conformance;
 
@@ -21,6 +22,34 @@ struct Ctx {
     backend: String;
     conn_str: String;
     dialect: sql::Dialect;
+    native: bool;
+}
+
+fn starts_with_ci(s: StringView, prefix: StringView): bool {
+    let a = s.bytes();
+    let b = prefix.bytes();
+    if (a.len() < b.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < b.len()) {
+        var ch = a[i];
+        if (ch >= 65 && ch <= 90) {
+            ch += 32;
+        }
+        if (ch != b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn is_native_url(conn_str: StringView): bool {
+    return starts_with_ci(conn_str, "postgres://") || starts_with_ci(conn_str, "postgresql://") || starts_with_ci(
+        conn_str,
+        "mysql://"
+    ) || starts_with_ci(conn_str, "sqlserver://");
 }
 
 fn Ctx.is_sqlite(self: &Self): bool {
@@ -33,6 +62,9 @@ fn connect(ctx: &Ctx): sql::Connection fails sql::SqlError {
         try c.set_busy_timeout_ms(5000);
         return ok(move c);
     }
+    if (ctx.native) {
+        return sql::Connection.connect(ctx.conn_str.view());
+    }
     return sql::Connection.connect_odbc(ctx.conn_str.view(), ctx.dialect);
 }
 
@@ -42,6 +74,9 @@ fn pool_of(ctx: &Ctx, max_size: usize): sql::Pool fails sql::SqlError {
     cfg.acquire_timeout = time::Duration.from_secs(30);
     if (ctx.is_sqlite()) {
         return sql::Pool.sqlite(ctx.conn_str.view(), cfg);
+    }
+    if (ctx.native) {
+        return sql::Pool.connect(ctx.conn_str.view(), cfg);
     }
     return sql::Pool.odbc(ctx.conn_str.view(), ctx.dialect, cfg);
 }
@@ -181,7 +216,12 @@ fn is_engine_error(e: &sql::SqlError): bool {
     return e.kind == .odbc_error || e.kind == .sqlite_error;
 }
 
-fn report(failures: &mut i32, name: StringView, r: Result<i32, sql::SqlError>) {
+fn report(
+    ctx: &Ctx,
+    failures: &mut i32,
+    name: StringView,
+    r: Result<i32, sql::SqlError>
+) {
     match move r {
         ok(code) => {
             if (code == 0) {
@@ -194,8 +234,12 @@ fn report(failures: &mut i32, name: StringView, r: Result<i32, sql::SqlError>) {
             }
         },
         err(e) => {
-            *failures += 1;
-            discard stdio::println($"FAIL {name}: error {e}");
+            if (ctx.native && e.kind == .driver_unavailable) {
+                discard stdio::println($"SKIP {name}: driver_unavailable ({e.description()})");
+            } else {
+                *failures += 1;
+                discard stdio::println($"FAIL {name}: error {e}");
+            }
         },
     }
 }
@@ -227,7 +271,7 @@ fn case_connect(ctx: &Ctx): i32 fails sql::SqlError {
     if ((try c.scalar<i64>("SELECT 1", &empty)) != 1) {
         return ok(2);
     }
-    if (!ctx.is_sqlite()) {
+    if (!ctx.is_sqlite() && !ctx.native) {
         let auto_c = try sql::Connection.connect_odbc_auto(ctx.conn_str.view());
         if (auto_c.dialect() != ctx.dialect) {
             return ok(3);
@@ -1907,69 +1951,86 @@ fn want(only: &String, name: StringView): bool {
 fn main(): i32 {
     let backend = env_text("CRUX_SQL_BACKEND");
     let conn_str = env_text("CRUX_SQL_CONN");
-    let dialect: sql::Dialect = if (backend.view() == "mssql") {
+    let dialect: sql::Dialect = if (backend.view() == "mssql" || backend.view() == "tds_native" || starts_with_ci(
+        conn_str.view(),
+        "sqlserver://"
+    )) {
         .mssql
-    } else if (backend.view() == "postgres") {
+    } else if (backend.view() == "postgres" || backend.view() == "pg_native" || starts_with_ci(
+        conn_str.view(),
+        "postgres://"
+    ) || starts_with_ci(conn_str.view(), "postgresql://")) {
         .postgres
-    } else if (backend.view() == "mysql") {
+    } else if (backend.view() == "mysql" || backend.view() == "mysql_native" || starts_with_ci(
+        conn_str.view(),
+        "mysql://"
+    )) {
         .mysql
     } else {
         .sqlite
     };
-    let ctx = Ctx { backend: move backend, conn_str: move conn_str, dialect: dialect };
+    let native = backend.view() == "pg_native" || backend.view() == "mysql_native" || backend.view() == "tds_native" || is_native_url(
+        conn_str.view()
+    );
+    let ctx = Ctx {
+        backend: move backend,
+        conn_str: move conn_str,
+        dialect: dialect,
+        native: native
+    };
     // CRUX_SQL_CASE=<name> runs one case (debugging); empty runs all.
     let only = env_text("CRUX_SQL_CASE");
     var failures: i32 = 0;
     if (want(&only, "connect")) {
-        report(&mut failures, "connect", case_connect(&ctx));
+        report(&ctx, &mut failures, "connect", case_connect(&ctx));
     }
     if (want(&only, "types")) {
-        report(&mut failures, "types", case_types(&ctx));
+        report(&ctx, &mut failures, "types", case_types(&ctx));
     }
     if (want(&only, "rich_types")) {
-        report(&mut failures, "rich_types", case_rich_types(&ctx));
+        report(&ctx, &mut failures, "rich_types", case_rich_types(&ctx));
     }
     if (want(&only, "insert_ids")) {
-        report(&mut failures, "insert_ids", case_insert_ids(&ctx));
+        report(&ctx, &mut failures, "insert_ids", case_insert_ids(&ctx));
     }
     if (want(&only, "large_values")) {
-        report(&mut failures, "large_values", case_large_values(&ctx));
+        report(&ctx, &mut failures, "large_values", case_large_values(&ctx));
     }
     if (want(&only, "transactions")) {
-        report(&mut failures, "transactions", case_transactions(&ctx));
+        report(&ctx, &mut failures, "transactions", case_transactions(&ctx));
     }
     if (want(&only, "constraint_errors")) {
-        report(&mut failures, "constraint_errors", case_constraint_errors(&ctx));
+        report(&ctx, &mut failures, "constraint_errors", case_constraint_errors(&ctx));
     }
     if (want(&only, "bad_sql_and_params")) {
-        report(&mut failures, "bad_sql_and_params", case_bad_sql_and_params(&ctx));
+        report(&ctx, &mut failures, "bad_sql_and_params", case_bad_sql_and_params(&ctx));
     }
     if (want(&only, "lock_timeout")) {
-        report(&mut failures, "lock_timeout", case_lock_timeout(&ctx));
+        report(&ctx, &mut failures, "lock_timeout", case_lock_timeout(&ctx));
     }
     if (want(&only, "batch_insert")) {
-        report(&mut failures, "batch_insert", case_batch_insert(&ctx));
+        report(&ctx, &mut failures, "batch_insert", case_batch_insert(&ctx));
     }
     if (want(&only, "tx_options")) {
-        report(&mut failures, "tx_options", case_tx_options(&ctx));
+        report(&ctx, &mut failures, "tx_options", case_tx_options(&ctx));
     }
     if (want(&only, "timeout_cancel")) {
-        report(&mut failures, "timeout_cancel", case_timeout_cancel(&ctx));
+        report(&ctx, &mut failures, "timeout_cancel", case_timeout_cancel(&ctx));
     }
     if (want(&only, "deadlock")) {
-        report(&mut failures, "deadlock", case_deadlock(&ctx));
+        report(&ctx, &mut failures, "deadlock", case_deadlock(&ctx));
     }
     if (want(&only, "pool_soak")) {
-        report(&mut failures, "pool_soak", case_pool_soak(&ctx));
+        report(&ctx, &mut failures, "pool_soak", case_pool_soak(&ctx));
     }
     if (want(&only, "pool_reset")) {
-        report(&mut failures, "pool_reset", case_pool_reset(&ctx));
+        report(&ctx, &mut failures, "pool_reset", case_pool_reset(&ctx));
     }
     if (want(&only, "connection_killed")) {
-        report(&mut failures, "connection_killed", case_connection_killed(&ctx));
+        report(&ctx, &mut failures, "connection_killed", case_connection_killed(&ctx));
     }
     if (want(&only, "cursor_and_typed")) {
-        report(&mut failures, "cursor_and_typed", case_cursor_and_typed(&ctx));
+        report(&ctx, &mut failures, "cursor_and_typed", case_cursor_and_typed(&ctx));
     }
     return failures;
 }

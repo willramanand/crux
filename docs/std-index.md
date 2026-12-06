@@ -85,9 +85,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::json::writer` (27 items, `stdlib/std/json/writer.cx`)
 - `std::math` (183 items, `stdlib/std/math.cx`)
 - `std::math::linalg` (405 items, `stdlib/std/math/linalg.cx`)
-- `std::memory` (29 items, `stdlib/std/memory.cx`)
+- `std::memory` (30 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (8 items, `stdlib/std/memory/alloc_ref.cx`)
 - `std::memory::arena` (12 items, `stdlib/std/memory/arena.cx`)
+- `std::memory::cleansing` (7 items, `stdlib/std/memory/cleansing.cx`)
 - `std::memory::core` (43 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
 - `std::meta` (46 items, `stdlib/std/meta.cx`)
@@ -3002,6 +3003,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Heap` | re-export | `pub import std::memory::core::Heap` |  |
 | `AllocRef` | re-export | `pub import std::memory::alloc_ref::AllocRef` |  |
 | `Arena` | re-export | `pub import std::memory::arena::Arena` |  |
+| `Cleansing` | re-export | `pub import std::memory::cleansing::Cleansing` |  |
 | `size_of` | re-export | `pub import std::memory::core::size_of` |  |
 | `align_of` | re-export | `pub import std::memory::core::align_of` |  |
 | `offset_of` | re-export | `pub import std::memory::core::offset_of` |  |
@@ -3051,6 +3053,18 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ArenaList.push` | fn | `pub fn ArenaList.push(self: &mut Self, value: T)` | Appends `value`; the list then carries the loans `value` carries. |
 | `ArenaList.get` | fn | `pub fn ArenaList.get(self: &Self, i: usize): &T? from self` | The element `i` places after the oldest one not yet taken, or `null` past the end. |
 | `ArenaList.pop_front` | fn | `pub fn ArenaList.pop_front(self: &mut Self): T? from self` | Moves the oldest element out (first pushed, first taken), or `null` when none is left. |
+
+## `std::memory::cleansing`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Cleansing` | struct | `pub struct Cleansing<A: Allocator> impl unsafe Allocator` | Allocator wrapper that zeroes every block before forwarding `free` or relocating in `realloc`. |
+| `Cleansing.new` | fn | `pub fn Cleansing.new(inner: A): Self` | Wraps `inner` so every freed or relocated block is wiped before release. |
+| `Cleansing.inner` | fn | `pub fn Cleansing.inner(self: &Self): &A from self` | The wrapped allocator. |
+| `Cleansing.into_inner` | fn | `pub fn Cleansing.into_inner(self: Self): A` | Unwraps the inner allocator (the owner has it exclusively). |
+| `Cleansing.alloc` | fn | `pub fn Cleansing.alloc(self: &Self, layout: Layout): u8* fails AllocError` | Forwards `alloc` to the wrapped allocator. |
+| `Cleansing.free` | fn | `pub unsafe fn Cleansing.free(self: &Self, block: u8*, layout: Layout)` | Wipes `layout.size()` bytes of `block` (when non-zero) and forwards `free` to `A`. |
+| `Cleansing.realloc` | fn | `pub unsafe fn Cleansing.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8* fails AllocError` | Allocates a fresh block of `new_size` bytes from `A`, copies `min(old.size(), new_size)` bytes, wipes all `old.size()` bytes of `block`, and frees `block` through `A.free`. |
 
 ## `std::memory::core`
 

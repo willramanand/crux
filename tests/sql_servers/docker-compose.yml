@@ -1,5 +1,7 @@
-# Throwaway server databases for the std::sql ODBC conformance tests (tests/test_compiler.py
-# test_std_sql_conformance_*) and benchmarks/sql. Start / stop: `python scripts/sql_servers.py up|down|status`.
+# Throwaway server databases for the std::sql ODBC & native conformance tests
+# (tests/test_compiler.py test_std_sql_conformance_*) and benchmarks/sql.
+# Start / stop: `python scripts/sql_servers.py up|down|status` (generates test-only TLS certs in
+# tests/sql_servers/certs/ before starting).
 #
 # TEST-ONLY credentials: the passwords below are public dev defaults for disposable local
 # containers bound to 127.0.0.1. Never reuse them anywhere else.
@@ -16,7 +18,12 @@ services:
       POSTGRES_DB: crux
     ports:
       - "127.0.0.1:55432:5432"
-    command: ["postgres", "-c", "max_connections=200", "-c", "fsync=off", "-c", "synchronous_commit=off"]
+    command: ["postgres", "-c", "max_connections=200", "-c", "fsync=off", "-c", "synchronous_commit=off",
+              "-c", "ssl=on", "-c", "ssl_cert_file=server.crt", "-c", "ssl_key_file=server.key",
+              "-c", "ssl_ca_file=ca.crt"]
+    volumes:
+      - ./pg-init:/docker-entrypoint-initdb.d:ro
+      - ./certs:/certs-src:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U crux -d crux"]
       interval: 2s
@@ -34,9 +41,11 @@ services:
       - "127.0.0.1:53306:3306"
     # mysql_native_password: MariaDB Connector/ODBC without TLS cannot finish caching_sha2 auth.
     command: ["--mysql-native-password=ON", "--max-connections=200", "--character-set-server=utf8mb4",
-              "--collation-server=utf8mb4_0900_ai_ci", "--innodb-flush-log-at-trx-commit=2"]
+              "--collation-server=utf8mb4_0900_ai_ci", "--innodb-flush-log-at-trx-commit=2",
+              "--ssl-ca=/certs/ca.crt", "--ssl-cert=/certs/server.crt", "--ssl-key=/certs/server.key"]
     volumes:
       - ./mysql-init:/docker-entrypoint-initdb.d:ro
+      - ./certs:/certs:ro
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -ucrux -pcrux_test_pw_1 --silent"]
       interval: 2s
@@ -51,6 +60,9 @@ services:
       MSSQL_PID: Developer
     ports:
       - "127.0.0.1:51433:1433"
+    volumes:
+      - ./mssql/mssql.conf:/var/opt/mssql/mssql.conf:ro
+      - ./certs:/certs:ro
     healthcheck:
       test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Crux_test_pw_1 -Q 'SELECT 1' -b -o /dev/null"]
       interval: 3s

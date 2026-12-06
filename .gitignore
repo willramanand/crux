@@ -1,6 +1,7 @@
 /build*/
 /.cairn/
 /.codex-attachments/
+/tests/sql_servers/certs/
 *.obj
 *.o
 *.exe

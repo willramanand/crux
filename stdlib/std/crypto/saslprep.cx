@@ -13,7 +13,9 @@
 /// `scripts/gen_saslprep_tables.py`. Normalization uses Unicode 16.0 rather than stringprep's Unicode 3.2:
 /// by the Unicode stability policy the two agree on every string the A.1 check admits, apart from the five
 /// CJK compatibility ideographs corrected in Unicode 4.0 (U+2F868, U+2F874, U+2F91F, U+2F95F, U+2F9BF).
-/// The intermediate copies hold the secret and are freed, not wiped.
+/// The intermediate copies hold the secret; pass an `AllocRef` backed by `std::memory::Cleansing<Heap>`
+/// (for example `AllocRef.shared(AtomicShared.new(Cleansing.new(Heap {})))`) to `prepare_using` to
+/// wipe intermediate working buffers and password copies on every free and realloc.
 /// Layer: core.
 module std::crypto::saslprep;
 
