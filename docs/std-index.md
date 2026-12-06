@@ -60,7 +60,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::fs::watch` (13 items, `stdlib/std/fs/watch.cx`)
 - `std::hash` (27 items, `stdlib/std/hash.cx`)
 - `std::hint` (1 items, `stdlib/std/hint.cx`)
-- `std::http` (26 items, `stdlib/std/http.cx`)
+- `std::http` (31 items, `stdlib/std/http.cx`)
+- `std::http::client` (24 items, `stdlib/std/http/client.cx`)
 - `std::http::controller` (45 items, `stdlib/std/http/controller.cx`)
 - `std::http::h2` (2 items, `stdlib/std/http/h2.cx`)
 - `std::http::h3` (36 items, `stdlib/std/http/h3.cx`)
@@ -1581,6 +1582,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `Client` | re-export | `pub import std::http::client::Client` |  |
+| `ClientConfig` | re-export | `pub import std::http::client::ClientConfig` |  |
+| `ClientRequest` | re-export | `pub import std::http::client::ClientRequest` |  |
+| `ClientResponse` | re-export | `pub import std::http::client::ClientResponse` |  |
+| `RedirectPolicy` | re-export | `pub import std::http::client::RedirectPolicy` |  |
 | `ChunkPoll` | re-export | `pub import std::http::message::ChunkPoll` |  |
 | `ChunkProducer` | re-export | `pub import std::http::message::ChunkProducer` |  |
 | `Request` | re-export | `pub import std::http::message::Request` |  |
@@ -1607,6 +1613,35 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Status` | re-export | `pub import std::http::types::Status` |  |
 | `Uri` | re-export | `pub import std::http::types::Uri` |  |
 | `percent_decode` | re-export | `pub import std::http::types::percent_decode` |  |
+
+## `std::http::client`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `RedirectPolicy` | enum | `pub enum RedirectPolicy` | Redirect-following behavior for `Client`. |
+| `ClientConfig` | struct | `pub struct ClientConfig` | Configuration knobs and safety limits for `Client`. |
+| `ClientConfig.default` | fn | `pub fn ClientConfig.default(): Self` | Returns default `ClientConfig` (`10s` connect, `30s` read, `60s` total, `16 MiB` max body, `64 KiB` / `128` headers, `follow_strip_auth { max_hops: 10 }`, `allow_http2: true`, `max_idle_per_host: 8`). |
+| `ClientRequest` | struct | `pub struct ClientRequest` | Outbound HTTP request built and dispatched via `Client.send`. |
+| `ClientRequest.new` | fn | `pub fn ClientRequest.new(method: Method, url: StringView): Self` | Constructs an outbound `ClientRequest` for `method` and `url`. |
+| `ClientRequest.get` | fn | `pub fn ClientRequest.get(url: StringView): Self` | Constructs a `GET` `ClientRequest` for `url`. |
+| `ClientRequest.post` | fn | `pub fn ClientRequest.post(url: StringView): Self` | Constructs a `POST` `ClientRequest` for `url`. |
+| `ClientRequest.header` | fn | `pub fn ClientRequest.header(self: Self, name: StringView, val: StringView): Self fails HttpError` | Sets or replaces header `(name, val)` on the request. |
+| `ClientRequest.bearer_auth` | fn | `pub fn ClientRequest.bearer_auth(self: Self, token: StringView): Self fails HttpError` | Sets `Authorization: Bearer <token>` on the request. |
+| `ClientRequest.body_bytes` | fn | `pub fn ClientRequest.body_bytes(self: Self, data: Slice<u8>): Self` | Replaces the request body with `data`. |
+| `ClientRequest.body_text` | fn | `pub fn ClientRequest.body_text(self: Self, text: StringView): Self` | Replaces the request body with UTF-8 `text`. |
+| `ClientRequest.body_json` | fn | `pub fn ClientRequest.body_json<T: json::Encode>(self: Self, val: &T): Self` | Encodes `val` as compact JSON and sets `Content-Type: application/json`. |
+| `ClientRequest.body_raw_form` | fn | `pub fn ClientRequest.body_raw_form(self: Self, form_body: StringView): Self` | Sets the request body to pre-encoded `form_body` and sets `Content-Type: application/x-www-form-urlencoded`. |
+| `ClientResponse` | struct | `pub struct ClientResponse` | HTTP response returned by `Client.send` and its convenience helpers. |
+| `ClientResponse.text` | fn | `pub fn ClientResponse.text(self: &Self): StringView fails HttpError from self` | Borrows the response body as a validated UTF-8 `StringView`. |
+| `ClientResponse.json` | fn | `pub fn ClientResponse.json<T: json::Decode>(self: &Self): T fails json::Error` | Decodes the JSON response body into `T`. |
+| `Client` | struct | `pub struct Client impl unsafe Share, unsafe Transfer` | Reusable, thread-safe outbound HTTP/1.1 + HTTP/2 client with connection pooling and redirect support. |
+| `Client.new` | fn | `pub fn Client.new(): Self fails tls::TlsError` | Creates a `Client` using `ClientConfig.default()` and OS root certificates (`ALPN ["h2", "http/1.1"]`). |
+| `Client.with_config` | fn | `pub fn Client.with_config(cfg: ClientConfig): Self fails tls::TlsError` | Creates a `Client` with `cfg` and OS root certificates. |
+| `Client.with_tls` | fn | `pub fn Client.with_tls(cfg: ClientConfig, tls_cfg: tls::ClientConfig): Self fails tls::TlsError` | Creates a `Client` with `cfg` and custom `tls_cfg` (for custom CAs, certificate pinning, or TLS bounds). |
+| `Client.send` | fn | `pub fn Client.send(self: &Self, req: ClientRequest): ClientResponse fails HttpError` | Sends `req`, following redirects per `ClientConfig.redirect` and enforcing all timeouts and limits. |
+| `Client.get` | fn | `pub fn Client.get(self: &Self, url: StringView): ClientResponse fails HttpError` | Sends an HTTP `GET` request to `url`. |
+| `Client.post_bytes` | fn | `pub fn Client.post_bytes(self: &Self, url: StringView, content_type: StringView, body: Slice<u8> ): ClientResponse fails HttpError` | Sends an HTTP `POST` request to `url` with `Content-Type: content_type` and raw `body` bytes. |
+| `Client.post_json` | fn | `pub fn Client.post_json<T: json::Encode>(self: &Self, url: StringView, val: &T): ClientResponse fails HttpError` | Sends an HTTP `POST` request to `url` with JSON-encoded `val` and `Content-Type: application/json`. |
 
 ## `std::http::controller`
 
