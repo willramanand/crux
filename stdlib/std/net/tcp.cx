@@ -1594,7 +1594,8 @@ pub fn TcpStream.connect_addrs_timeout(addrs: Slice<SocketAddr>, timeout: Durati
 }
 
 /// Resolves `host` and connects like `connect_addrs_timeout` to the resolved addresses on
-/// `port`; resolution time counts against `timeout`.
+/// `port`. The DNS lookup itself (blocking `getaddrinfo`) is not bounded by `timeout`; the
+/// time it takes is subtracted from what the connects get. (A bounded resolver is a later step.)
 ///
 /// @fails Returns `io::Error` if DNS resolution fails or every address fails / the overall
 /// deadline passes (`timed_out`).
