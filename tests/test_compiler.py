@@ -52183,6 +52183,30 @@ fn main(): i32 {
     def test_std_sql_conformance_mysql(self):
         self.sql_conformance("mysql")
 
+    def test_std_sql_conformance_native_skip(self):
+        # N0.8: conformance.cx routes postgres://, mysql://, sqlserver:// URLs to
+        # Connection.connect(url) and prints SKIP cleanly on driver_unavailable until P1/M1/T1 land.
+        EXE = ".exe" if os.name == "nt" else ""
+        source = ROOT / "tests" / "fixtures" / "sql_conformance" / "conformance.cx"
+        for fe in ("cxx", "clynx"):
+            exe = CompilerTests._SQL_CONFORMANCE_EXES.get(fe)
+            if exe is None:
+                exe = RUN / f"sql_conformance_{fe}{EXE}"
+                r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=120)
+                self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+                CompilerTests._SQL_CONFORMANCE_EXES[fe] = exe
+            for backend, url in (
+                ("pg_native", "postgres://crux:crux_test_pw_1@127.0.0.1:55432/crux"),
+                ("mysql_native", "mysql://crux:crux_test_pw_1@127.0.0.1:53306/crux"),
+                ("tds_native", "sqlserver://sa:Crux_test_pw_1@127.0.0.1:51433/tempdb"),
+            ):
+                with self.subTest(fe=fe, backend=backend):
+                    env = dict(os.environ, CRUX_SQL_BACKEND=backend, CRUX_SQL_CONN=url, CRUX_SQL_CASE="connect")
+                    run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
+                                         timeout=60 * SCALE, check=False)
+                    self.assertEqual(run.returncode, 0, (fe, backend, run.stdout, run.stderr))
+                    self.assertIn("SKIP connect: driver_unavailable", run.stdout, (fe, backend))
+
     def test_std_sql_types_parse(self):
         # Date / Time / Timestamp / DateTime offsets / Decimal / Uuid text parsing, canonical text
         # and SqlDecode cell edges (tests/fixtures/sql_conformance/types_unit.cx); exit = failed check.

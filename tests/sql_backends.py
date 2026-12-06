@@ -1,5 +1,6 @@
-"""Live std::sql backends for tests and benchmarks: ODBC connection strings per backend, or None plus
-the reason it is unavailable (no ODBC driver registered, container not running, not Windows).
+"""Live std::sql backends for tests and benchmarks: ODBC connection strings and native wire URLs
+per backend, or None plus the reason it is unavailable (no ODBC driver registered, container not
+running, not Windows).
 
 Server databases come from tests/sql_servers/docker-compose.yml (`python scripts/sql_servers.py up`).
 Nothing here starts containers: the default suite never needs Docker, and every live test skips with
@@ -14,13 +15,29 @@ import socket
 import subprocess
 
 COMPOSE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sql_servers", "docker-compose.yml")
+CERTS_DIR = os.path.join(os.path.dirname(COMPOSE_FILE), "certs")
+CA_CERT = os.path.join(CERTS_DIR, "ca.crt")
 
 # Fixed host ports from docker-compose.yml.
 PORTS = {"postgres": 55432, "mysql": 53306, "mssql": 51433}
 
+# Native wire driver backends (N0.8): use URLs directly without an ODBC driver.
+NATIVE_BACKENDS = ("pg_native", "mysql_native", "tds_native")
+
+# Map backend name -> compose service name (when backed by a container).
+SERVER_OF = {
+    "mssql": "mssql",
+    "postgres": "postgres",
+    "mysql": "mysql",
+    "pg_native": "postgres",
+    "mysql_native": "mysql",
+    "tds_native": "mssql",
+}
+
 # Backends of the conformance suite, in run order. `sqlite` needs nothing; `mssql_localdb` needs
-# Windows + SQL Server LocalDB; the rest need a container plus the matching ODBC driver.
-BACKENDS = ("sqlite", "mssql_localdb", "mssql", "postgres", "mysql")
+# Windows + SQL Server LocalDB; ODBC server backends need a container plus the matching ODBC driver;
+# `*_native` backends need only the container (URL connection, no ODBC driver required).
+BACKENDS = ("sqlite", "mssql_localdb", "mssql", "postgres", "mysql", "pg_native", "mysql_native", "tds_native")
 
 # Preferred ODBC driver names per server, best first (64-bit names as registered on Windows).
 DRIVERS = {
@@ -117,13 +134,22 @@ def localdb_conn_str():
 
 
 def conn_str(backend):
-    """(connection string, None) for `backend`, or (None, reason) when it is unavailable.
+    """(connection string or native URL, None) for `backend`, or (None, reason) when it is unavailable.
     `sqlite` returns ("", None): the suite opens an in-memory database."""
     if backend == "sqlite":
         return "", None
     if backend == "mssql_localdb":
         s = localdb_conn_str()
         return (s, None) if s else (None, "needs Windows + SQL Server LocalDB + ODBC Driver 17/18 for SQL Server")
+    if backend in NATIVE_BACKENDS:
+        server = SERVER_OF[backend]
+        if not port_open(PORTS[server]):
+            return None, f"{server} container not running (python scripts/sql_servers.py up)"
+        if backend == "pg_native":
+            return f"postgres://crux:crux_test_pw_1@127.0.0.1:{PORTS['postgres']}/crux", None
+        if backend == "mysql_native":
+            return f"mysql://crux:crux_test_pw_1@127.0.0.1:{PORTS['mysql']}/crux", None
+        return f"sqlserver://sa:Crux_test_pw_1@127.0.0.1:{PORTS['mssql']}/tempdb", None
     server = backend
     driver = pick_driver(server)
     if driver is None:
