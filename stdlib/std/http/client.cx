@@ -10,9 +10,11 @@ import std::http::types::Headers;
 import std::http::types::HttpError;
 import std::http::types::HttpErrorKind;
 import std::http::types::Method;
+import std::http::types::QueryParam;
 import std::http::types::Status;
 import std::http::types::eq_ascii_icase;
 import std::http::types::eq_sv;
+import std::http::types::form_urlencode;
 import std::http::types::is_valid_header_name;
 import std::http::types::is_valid_header_value;
 import std::io;
@@ -177,6 +179,12 @@ pub fn ClientRequest.body_raw_form(self: Self, form_body: StringView): Self {
     next.body.extend_from_slice(form_body.bytes());
     discard next.headers.set("Content-Type", "application/x-www-form-urlencoded");
     return move next;
+}
+
+/// URL-encodes `pairs` as `application/x-www-form-urlencoded` and sets the request body and `Content-Type`.
+pub fn ClientRequest.body_form(self: Self, pairs: Slice<QueryParam>): Self {
+    let encoded = form_urlencode(pairs);
+    return (move self).body_raw_form(encoded.view());
 }
 
 /// HTTP response returned by `Client.send` and its convenience helpers.

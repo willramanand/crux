@@ -62,17 +62,18 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::fs::watch` (13 items, `stdlib/std/fs/watch.cx`)
 - `std::hash` (27 items, `stdlib/std/hash.cx`)
 - `std::hint` (1 items, `stdlib/std/hint.cx`)
-- `std::http` (44 items, `stdlib/std/http.cx`)
-- `std::http::client` (24 items, `stdlib/std/http/client.cx`)
+- `std::http` (50 items, `stdlib/std/http.cx`)
+- `std::http::client` (25 items, `stdlib/std/http/client.cx`)
 - `std::http::controller` (45 items, `stdlib/std/http/controller.cx`)
 - `std::http::cookie` (14 items, `stdlib/std/http/cookie.cx`)
 - `std::http::h2` (2 items, `stdlib/std/http/h2.cx`)
 - `std::http::h3` (36 items, `stdlib/std/http/h3.cx`)
 - `std::http::message` (33 items, `stdlib/std/http/message.cx`)
 - `std::http::middleware` (6 items, `stdlib/std/http/middleware.cx`)
-- `std::http::parser` (5 items, `stdlib/std/http/parser.cx`)
+- `std::http::multipart` (17 items, `stdlib/std/http/multipart.cx`)
+- `std::http::parser` (6 items, `stdlib/std/http/parser.cx`)
 - `std::http::qpack` (16 items, `stdlib/std/http/qpack.cx`)
-- `std::http::router` (85 items, `stdlib/std/http/router.cx`)
+- `std::http::router` (91 items, `stdlib/std/http/router.cx`)
 - `std::http::types` (51 items, `stdlib/std/http/types.cx`)
 - `std::io` (28 items, `stdlib/std/io.cx`)
 - `std::io::buffered` (35 items, `stdlib/std/io/buffered.cx`)
@@ -1638,9 +1639,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SecurityHeadersConfig` | re-export | `pub import std::http::middleware::SecurityHeadersConfig` |  |
 | `apply_cors` | re-export | `pub import std::http::middleware::apply_cors` |  |
 | `apply_security_headers` | re-export | `pub import std::http::middleware::apply_security_headers` |  |
+| `MultipartLimits` | re-export | `pub import std::http::multipart::MultipartLimits` |  |
+| `MultipartPart` | re-export | `pub import std::http::multipart::MultipartPart` |  |
+| `MultipartReader` | re-export | `pub import std::http::multipart::MultipartReader` |  |
+| `parse_multipart_boundary` | re-export | `pub import std::http::multipart::parse_multipart_boundary` |  |
+| `sanitize_filename` | re-export | `pub import std::http::multipart::sanitize_filename` |  |
 | `HttpReader` | re-export | `pub import std::http::parser::HttpReader` |  |
 | `ParsedHead` | re-export | `pub import std::http::parser::ParsedHead` |  |
 | `App` | re-export | `pub import std::http::router::App` |  |
+| `BodyStream` | re-export | `pub import std::http::router::BodyStream` |  |
 | `ConfigError` | re-export | `pub import std::http::router::ConfigError` |  |
 | `ConfigErrorKind` | re-export | `pub import std::http::router::ConfigErrorKind` |  |
 | `MiddlewareFn` | re-export | `pub import std::http::router::MiddlewareFn` |  |
@@ -1682,6 +1689,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ClientRequest.body_text` | fn | `pub fn ClientRequest.body_text(self: Self, text: StringView): Self` | Replaces the request body with UTF-8 `text`. |
 | `ClientRequest.body_json` | fn | `pub fn ClientRequest.body_json<T: json::Encode>(self: Self, val: &T): Self` | Encodes `val` as compact JSON and sets `Content-Type: application/json`. |
 | `ClientRequest.body_raw_form` | fn | `pub fn ClientRequest.body_raw_form(self: Self, form_body: StringView): Self` | Sets the request body to pre-encoded `form_body` and sets `Content-Type: application/x-www-form-urlencoded`. |
+| `ClientRequest.body_form` | fn | `pub fn ClientRequest.body_form(self: Self, pairs: Slice<QueryParam>): Self` | URL-encodes `pairs` as `application/x-www-form-urlencoded` and sets the request body and `Content-Type`. |
 | `ClientResponse` | struct | `pub struct ClientResponse` | HTTP response returned by `Client.send` and its convenience helpers. |
 | `ClientResponse.text` | fn | `pub fn ClientResponse.text(self: &Self): StringView fails HttpError from self` | Borrows the response body as a validated UTF-8 `StringView`. |
 | `ClientResponse.json` | fn | `pub fn ClientResponse.json<T: json::Decode>(self: &Self): T fails json::Error` | Decodes the JSON response body into `T`. |
@@ -1860,6 +1868,28 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `CorsConfig.default` | fn | `pub fn CorsConfig.default(): Self` | Returns a restrictive default `CorsConfig` with no origins allowed. |
 | `apply_cors` | fn | `pub fn apply_cors(req: &Request, resp: &mut Response, cfg: &CorsConfig)` | Applies CORS headers onto `resp` according to `req`'s `Origin` header and `cfg`. |
 
+## `std::http::multipart`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `parse_multipart_boundary` | fn | `pub fn parse_multipart_boundary(content_type: StringView): String fails HttpError` | Validates that `content_type` has media type `multipart/form-data` (ASCII case-insensitive) and extracts its `boundary` parameter (quoted or unquoted, RFC 2046 length `1..=70`, rejecting CR/LF/NUL/... |
+| `sanitize_filename` | fn | `pub fn sanitize_filename(raw: StringView): String` | Sanitizes an untrusted multipart `filename` for safe local storage across POSIX and Windows. |
+| `MultipartLimits` | struct | `pub struct MultipartLimits` | Resource limits protecting the streaming `multipart/form-data` parser. |
+| `MultipartLimits.default` | fn | `pub fn MultipartLimits.default(): Self` | Default `MultipartLimits` (`64` parts, `16 KiB` part headers, `1 MiB` buffered field, `64 MiB` total). |
+| `MultipartReader` | ref struct | `pub ref struct MultipartReader<ref R: io::Read>` | Streaming `multipart/form-data` reader operating in O(1) memory over a fixed ~32 KiB sliding window. |
+| `MultipartReader.new` | fn | `pub fn MultipartReader.new(reader: &mut R, boundary: StringView, limits: MultipartLimits): Self from reader` | Creates a streaming `MultipartReader` over `reader` using `boundary` and `limits`. |
+| `MultipartReader.next_part` | fn | `pub fn MultipartReader.next_part(self: &mut Self): MultipartPart? fails HttpError from self` | Advances to the next multipart part, draining any unread bytes of the previous part if needed, and returns `null` at the closing `--boundary--`. |
+| `MultipartPart` | ref struct | `pub ref struct MultipartPart impl io::Read` | A single streaming `multipart/form-data` part yielded by `MultipartReader.next_part()`. |
+| `MultipartPart.name` | fn | `pub fn MultipartPart.name(self: &Self): StringView from self` | Returns the part's form field `name` from `Content-Disposition`. |
+| `MultipartPart.filename` | fn | `pub fn MultipartPart.filename(self: &Self): StringView? from self` | Returns the raw `filename` from `Content-Disposition`, or `null` if absent. |
+| `MultipartPart.sanitized_filename` | fn | `pub fn MultipartPart.sanitized_filename(self: &Self): StringView? from self` | Returns the sanitized filename (`sanitize_filename`) if `filename` was present, or `null`. |
+| `MultipartPart.content_type` | fn | `pub fn MultipartPart.content_type(self: &Self): StringView? from self` | Returns the part's `Content-Type` header value if present, or `null`. |
+| `MultipartPart.headers` | fn | `pub fn MultipartPart.headers(self: &Self): &Headers from self` | Returns the parsed headers for this part. |
+| `MultipartPart.read_chunk` | fn | `pub fn MultipartPart.read_chunk(self: &mut Self, buf: SliceMut<u8>): usize fails HttpError` | Reads the next chunk of this part's body into `buf` (`0` at the next boundary). |
+| `MultipartPart.read` | fn | `pub fn MultipartPart.read(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` | Implements `std::io::Read` for streaming this part's payload into files, hashers, or buffers. |
+| `MultipartPart.read_to_bytes` | fn | `pub fn MultipartPart.read_to_bytes(self: &mut Self, max_bytes: usize): ArrayList<u8> fails HttpError` | Reads the entire part body into memory, enforcing `min(max_bytes, limits.max_field_bytes)`. |
+| `MultipartPart.read_to_string` | fn | `pub fn MultipartPart.read_to_string(self: &mut Self, max_bytes: usize): String fails HttpError` | Reads the entire part body as a validated UTF-8 `String`, enforcing `min(max_bytes, limits.max_field_bytes)`. |
+
 ## `std::http::parser`
 
 | Item | Kind | Signature | Doc |
@@ -1868,6 +1898,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `HttpReader` | struct | `pub struct HttpReader` | Reusable incremental HTTP/1.1 connection reader supporting keep-alive pipelining and lazy bodies. |
 | `HttpReader.new` | fn | `pub fn HttpReader.new(limits: ServerLimits): Self` | Creates a fresh strict HTTP/1.1 `HttpReader` configured with `limits`. |
 | `HttpReader.read_head` | fn | `pub fn HttpReader.read_head<ref S: io::Read>(self: &mut Self, stream: &mut S, limits: ServerLimits, remote_addr: StringView ): ParsedHead? fails HttpError` | Reads and parses only the HTTP/1.1 request line and headers from `stream`, stopping right after `\r\n\r\n` so policy/content-type checks execute before reading any body bytes. |
+| `HttpReader.read_body_chunk` | fn | `pub fn HttpReader.read_body_chunk<ref S: io::Read>(self: &mut Self, stream: &mut S, out: SliceMut<u8>, max_total: usize ): usize fails HttpError` | Decodes the next chunk of the request body incrementally into `out` (`0` at end of body), enforcing `max_total`, `limits.read_timeout`, and `limits.body_min_rate` without buffering the entire paylo... |
 | `HttpReader.read_body` | fn | `pub fn HttpReader.read_body<ref S: io::Read>(self: &mut Self, stream: &mut S, dst: &mut ArrayList<u8>, max_body_bytes: usize ) fails HttpError` | Decodes the remaining request body (content-length or chunked) into `dst`, enforcing `max_body_bytes` and preserving any trailing pipelined bytes for subsequent keep-alive requests. |
 
 ## `std::http::qpack`
@@ -1915,7 +1946,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `MiddlewareFn` | type | `pub type MiddlewareFn = own Fn(&mut RequestContext, &mut Next): Response` | Composable onion middleware callback receiving `(ctx, next)` and returning a `Response`. |
 | `RequestContext` | struct | `pub struct RequestContext` | Per-request mutable execution state passed through middleware, Stage 1 policies, handlers, and after-hooks. |
 | `RequestContext.from_request` | fn | `pub fn RequestContext.from_request(req: Request, max_body_bytes: usize): Self` | Creates a `RequestContext` from an already-populated `Request` (used by `app.dispatch`). |
+| `BodyStream` | ref struct | `pub ref struct BodyStream impl io::Read` | Pull-based streaming request body reader borrowing `&mut RequestContext`. |
+| `BodyStream.bytes_read` | fn | `pub fn BodyStream.bytes_read(self: &Self): usize` | Returns the total number of decoded body bytes read through this stream so far. |
+| `BodyStream.read_chunk` | fn | `pub fn BodyStream.read_chunk(self: &mut Self, buf: SliceMut<u8>): usize fails HttpError` | Reads the next chunk of decoded request body bytes into `buf` (`0` on EOF), enforcing `max_bytes`. |
+| `BodyStream.read` | fn | `pub fn BodyStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` | Implements `std::io::Read`, mapping `HttpError` to `std::io::Error`. |
 | `RequestContext.read_body` | fn | `pub fn RequestContext.read_body(self: &mut Self): Slice<u8> fails HttpError from self` | Lazily decodes and returns the request body bytes on first call, enforcing `ServerLimits.max_body_bytes`. |
+| `RequestContext.body_stream` | fn | `pub fn RequestContext.body_stream(self: &mut Self): BodyStream fails HttpError from self` | Returns a pull-based `BodyStream` enforcing `ServerLimits.max_body_bytes`. |
+| `RequestContext.body_stream_with_limit` | fn | `pub fn RequestContext.body_stream_with_limit(self: &mut Self, max_bytes: usize): BodyStream fails HttpError from self` | Returns a pull-based `BodyStream` enforcing an explicit per-route `max_bytes` limit (allowing streaming uploads larger than `ServerLimits.max_body_bytes` over HTTP/1.1). |
 | `RequestContext.route_tag` | fn | `pub fn RequestContext.route_tag(self: &Self, key: StringView): StringView? from self` | Returns the matched route metadata tag value for `key`, or `null` if unset. |
 | `RequestContext.set_item` | fn | `pub fn RequestContext.set_item(self: &mut Self, key: StringView, value: StringView)` | Stores or replaces request-scoped item `(key, value)`. |
 | `RequestContext.get_item` | fn | `pub fn RequestContext.get_item(self: &Self, key: StringView): StringView? from self` | Returns request-scoped item `key`, or `null` if unset. |

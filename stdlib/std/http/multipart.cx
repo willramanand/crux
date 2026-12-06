@@ -1,0 +1,1279 @@
+/// Streaming `multipart/form-data` parser (RFC 7578 / RFC 2046) with a fixed ~32 KiB sliding
+/// window buffer, strict boundary/header validation, and cross-platform filename sanitization.
+///
+/// Layer: os.
+module std::http::multipart;
+
+import std::collection::ArrayList;
+import std::http::types::Headers;
+import std::http::types::HttpError;
+import std::http::types::eq_ascii_icase;
+import std::http::types::is_valid_header_name;
+import std::http::types::is_valid_header_value;
+import std::io;
+import std::io::error::Error as IoError;
+import std::io::error::ErrorKind as IoErrorKind;
+import std::memory::core as memory;
+import std::slice;
+import std::string::String;
+import std::string::StringView;
+
+const MULTIPART_BUF_CAP: usize = 32768;
+const MULTIPART_READ_CHUNK: usize = 8192;
+const MAX_TRANSPORT_PADDING: usize = 256;
+const MAX_PART_HEADERS: usize = 64;
+
+fn is_ows(b: u8): bool {
+    return b == 32 || b == 9;
+}
+
+fn trim_ows_bounds(b: Slice<u8>, start_in: usize, end_in: usize): (usize, usize) {
+    var start = start_in;
+    var end = end_in;
+    while (start < end && is_ows(b[start])) {
+        start += 1;
+    }
+    while (end > start && is_ows(b[end - 1])) {
+        end -= 1;
+    }
+    return (start, end);
+}
+
+fn is_valid_boundary_bytes(raw: Slice<u8>): bool {
+    if (raw.len() == 0 || raw.len() > 70) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < raw.len()) {
+        let b = raw[i];
+        if (b < 32 || b == 127) {
+            return false;
+        }
+        i += 1;
+    }
+    // RFC 2046 §5.1.1: boundary must not end with a space.
+    if (raw[raw.len() - 1] == 32) {
+        return false;
+    }
+    return true;
+}
+
+fn unquote_param_value(raw: Slice<u8>, allow_ws: bool, only_quote_escape: bool): String fails HttpError {
+    if (raw.len() >= 2 && raw[0] == 34) {
+        if (raw[raw.len() - 1] != 34) {
+            return err(
+                HttpError.with_detail(.invalid_request, "unterminated quoted parameter")
+            );
+        }
+        var out = ArrayList<u8>.new();
+        var i: usize = 1;
+        let last = raw.len() - 1;
+        while (i < last) {
+            let b = raw[i];
+            if (b == 0 || b == 10 || b == 13 || (b < 32 && b != 9) || b == 127) {
+                return err(
+                    HttpError.with_detail(.invalid_request, "control byte in parameter value")
+                );
+            }
+            if (b == 92) {
+                if (i + 1 >= last) {
+                    if (only_quote_escape) {
+                        out.push(b);
+                        i += 1;
+                        continue;
+                    }
+                    return err(
+                        HttpError.with_detail(
+                            .invalid_request,
+                            "dangling escape in quoted string"
+                        )
+                    );
+                }
+                let esc = raw[i + 1];
+                if (esc == 0 || esc == 10 || esc == 13 || (esc < 32 && esc != 9) || esc == 127) {
+                    return err(
+                        HttpError.with_detail(.invalid_request, "control byte in quoted escape")
+                    );
+                }
+                if (only_quote_escape && esc != 34) {
+                    out.push(b);
+                    i += 1;
+                } else {
+                    out.push(esc);
+                    i += 2;
+                }
+            } else if (b == 34) {
+                return err(
+                    HttpError.with_detail(
+                        .invalid_request,
+                        "unescaped quote in quoted parameter"
+                    )
+                );
+            } else {
+                out.push(b);
+                i += 1;
+            }
+        }
+        match String.from_utf8(move out) {
+            ok(s) => {
+                return ok(move s);
+            },
+            err(_) => {
+                return err(
+                    HttpError.with_detail(.invalid_request, "non-UTF-8 parameter value")
+                );
+            },
+        }
+    }
+    var out = ArrayList<u8>.new();
+    var i: usize = 0;
+    while (i < raw.len()) {
+        let b = raw[i];
+        if (b == 0 || b == 10 || b == 13 || b < 32 || b == 127 || b == 34 || b == 59) {
+            return err(
+                HttpError.with_detail(.invalid_request, "invalid byte in parameter value")
+            );
+        }
+        if (!allow_ws && is_ows(b)) {
+            return err(
+                HttpError.with_detail(
+                    .invalid_request,
+                    "unexpected whitespace in unquoted parameter"
+                )
+            );
+        }
+        out.push(b);
+        i += 1;
+    }
+    match String.from_utf8(move out) {
+        ok(s) => {
+            return ok(move s);
+        },
+        err(_) => {
+            return err(HttpError.with_detail(.invalid_request, "non-UTF-8 parameter value"));
+        },
+    }
+}
+
+fn find_param_sep(b: Slice<u8>, start: usize): usize {
+    var in_quote = false;
+    var i = start;
+    while (i < b.len()) {
+        let ch = b[i];
+        if (ch == 92 && in_quote && i + 1 < b.len()) {
+            i += 2;
+            continue;
+        }
+        if (ch == 34) {
+            in_quote = !in_quote;
+        } else if (ch == 59 && !in_quote) {
+            return i;
+        }
+        i += 1;
+    }
+    return b.len();
+}
+
+/// Validates that `content_type` has media type `multipart/form-data` (ASCII case-insensitive)
+/// and extracts its `boundary` parameter (quoted or unquoted, RFC 2046 length `1..=70`,
+/// rejecting CR/LF/NUL/control bytes).
+///
+/// @fails Returns `HttpError` (`.unsupported_media_type` if not `multipart/form-data`, or `.invalid_request` on malformed/missing boundary).
+pub fn parse_multipart_boundary(content_type: StringView): String fails HttpError {
+    let b = content_type.bytes();
+    var i: usize = 0;
+    while (i < b.len()) {
+        let ch = b[i];
+        if (ch == 0 || ch == 10 || ch == 13 || (ch < 32 && ch != 9) || ch == 127) {
+            return err(
+                HttpError.with_detail(.invalid_header, "control byte in Content-Type header")
+            );
+        }
+        i += 1;
+    }
+
+    let first_semi = find_param_sep(b, 0);
+    let (mt_s, mt_e) = trim_ows_bounds(b, 0, first_semi);
+    unsafe {
+        let media_type = StringView.from_utf8_unchecked(b[mt_s..mt_e]);
+        if (!eq_ascii_icase(media_type, "multipart/form-data")) {
+            return err(
+                HttpError.with_detail(
+                    .unsupported_media_type,
+                    "expected Content-Type: multipart/form-data"
+                )
+            );
+        }
+    }
+
+    var boundary_out: String? = null;
+    var pos = first_semi;
+    while (pos < b.len()) {
+        pos += 1;
+        let next_semi = find_param_sep(b, pos);
+        let (ps, pe) = trim_ows_bounds(b, pos, next_semi);
+        if (ps < pe) {
+            var eq_idx: usize? = null;
+            var k = ps;
+            while (k < pe) {
+                if (b[k] == 61) {
+                    eq_idx = k;
+                    break;
+                }
+                k += 1;
+            }
+            if let eq = eq_idx {
+                let (ns, ne) = trim_ows_bounds(b, ps, eq);
+                let (vs, ve) = trim_ows_bounds(b, eq + 1, pe);
+                unsafe {
+                    let pname = StringView.from_utf8_unchecked(b[ns..ne]);
+                    if (eq_ascii_icase(pname, "boundary")) {
+                        if (boundary_out != null) {
+                            return err(
+                                HttpError.with_detail(
+                                    .invalid_request,
+                                    "duplicate multipart boundary parameter"
+                                )
+                            );
+                        }
+                        let val_s = try unquote_param_value(b[vs..ve], false, false);
+                        if (!is_valid_boundary_bytes(val_s.view().bytes())) {
+                            return err(
+                                HttpError.with_detail(
+                                    .invalid_request,
+                                    "invalid multipart boundary parameter"
+                                )
+                            );
+                        }
+                        boundary_out = move val_s;
+                    }
+                }
+            } else {
+                return err(
+                    HttpError.with_detail(
+                        .invalid_request,
+                        "malformed parameter in multipart Content-Type"
+                    )
+                );
+            }
+        }
+        pos = next_semi;
+    }
+
+    if let b_str = move boundary_out {
+        return ok(move b_str);
+    }
+    return err(
+        HttpError.with_detail(.invalid_request, "missing multipart boundary parameter")
+    );
+}
+
+fn is_illegal_win_char(b: u8): bool {
+    return b == 60 || b == 62 || b == 58 || b == 34 || b == 47 || b == 92 || b == 124 || b == 63 || b == 42;
+}
+
+fn is_windows_reserved_stem(stem: Slice<u8>): bool {
+    var end = stem.len();
+    while (end > 0 && stem[end - 1] == 32) {
+        end -= 1;
+    }
+    let s = stem[0..end];
+    if (s.len() < 3 || s.len() > 4) {
+        return false;
+    }
+    var buf: u8[4] = [0; 4];
+    var i: usize = 0;
+    while (i < s.len()) {
+        var c = s[i];
+        if (c >= 97 && c <= 122) {
+            c = c - 32;
+        }
+        buf[i] = c;
+        i += 1;
+    }
+    if (s.len() == 3) {
+        let is_con = buf[0] == 67 && buf[1] == 79 && buf[2] == 78;
+        let is_prn = buf[0] == 80 && buf[1] == 82 && buf[2] == 78;
+        let is_aux = buf[0] == 65 && buf[1] == 85 && buf[2] == 88;
+        let is_nul = buf[0] == 78 && buf[1] == 85 && buf[2] == 76;
+        return is_con || is_prn || is_aux || is_nul;
+    }
+    let is_com = buf[0] == 67 && buf[1] == 79 && buf[2] == 77;
+    let is_lpt = buf[0] == 76 && buf[1] == 80 && buf[2] == 84;
+    return (is_com || is_lpt) && buf[3] >= 49 && buf[3] <= 57;
+}
+
+/// Sanitizes an untrusted multipart `filename` for safe local storage across POSIX and Windows.
+///
+/// Strips directory prefixes (`/` and `\`), strips `..`, removes control bytes and illegal
+/// Windows characters (`< > : " / \ | ? *`), trims leading/trailing dots and spaces, neutralizes
+/// Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`,
+/// case-insensitive even before `.ext`), and falls back to `"upload"` when empty.
+pub fn sanitize_filename(raw: StringView): String {
+    let b = raw.bytes();
+    var base_start: usize = 0;
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (b[i] == 47 || b[i] == 92) {
+            base_start = i + 1;
+        }
+        i += 1;
+    }
+
+    var filtered = ArrayList<u8>.new();
+    filtered.reserve(b.len() - base_start);
+    i = base_start;
+    while (i < b.len()) {
+        let ch = b[i];
+        if (ch >= 32 && ch != 127 && !is_illegal_win_char(ch)) {
+            filtered.push(ch);
+        }
+        i += 1;
+    }
+
+    // Strip any ".." sequences repeatedly so traversal patterns cannot survive.
+    while (true) {
+        var next = ArrayList<u8>.new();
+        next.reserve(filtered.len());
+        var stripped = false;
+        var k: usize = 0;
+        let fl = filtered.as_slice();
+        while (k < fl.len()) {
+            if (k + 1 < fl.len() && fl[k] == 46 && fl[k + 1] == 46) {
+                k += 2;
+                stripped = true;
+            } else {
+                next.push(fl[k]);
+                k += 1;
+            }
+        }
+        filtered = move next;
+        if (!stripped) {
+            break;
+        }
+    }
+
+    let fb = filtered.as_slice();
+    var start: usize = 0;
+    var end = fb.len();
+    while (start < end && (fb[start] == 46 || fb[start] == 32)) {
+        start += 1;
+    }
+    while (end > start && (fb[end - 1] == 46 || fb[end - 1] == 32)) {
+        end -= 1;
+    }
+    if (start >= end) {
+        return String.from("upload");
+    }
+
+    var clean_str = String.from_utf8_lossy(fb[start..end]);
+    let cb = clean_str.view().bytes();
+    var stem_end = cb.len();
+    i = 0;
+    while (i < cb.len()) {
+        if (cb[i] == 46) {
+            stem_end = i;
+            break;
+        }
+        i += 1;
+    }
+    if (is_windows_reserved_stem(cb[0..stem_end])) {
+        var out = String.from("_");
+        out.push_str(clean_str.view());
+        return move out;
+    }
+    return move clean_str;
+}
+
+/// Resource limits protecting the streaming `multipart/form-data` parser.
+pub struct MultipartLimits {
+    /// Maximum number of parts accepted per multipart message (default 64).
+    pub max_parts: usize;
+    /// Maximum header block size per part in bytes (default 16 KiB).
+    pub max_part_header_bytes: usize;
+    /// Maximum bytes buffered in memory by `read_to_bytes` / `read_to_string` per field (default 1 MiB).
+    pub max_field_bytes: usize;
+    /// Maximum cumulative part payload bytes streamed across the whole multipart message (default 64 MiB).
+    pub max_total_bytes: usize;
+}
+
+/// Default `MultipartLimits` (`64` parts, `16 KiB` part headers, `1 MiB` buffered field, `64 MiB` total).
+pub fn MultipartLimits.default(): Self {
+    return MultipartLimits {
+        max_parts: 64,
+        max_part_header_bytes: 16384,
+        max_field_bytes: 1048576,
+        max_total_bytes: 67108864,
+    };
+}
+
+enum MultipartPhase: u8 {
+    preamble = 0,
+    part_headers,
+    part_body,
+    done,
+    failed,
+}
+
+enum BoundaryMatch {
+    not_a_boundary,
+    need_more,
+    next_part { pub end_pos: usize },
+    close { pub end_pos: usize },
+    truncated,
+}
+
+fn find_subslice(hay: Slice<u8>, needle: Slice<u8>, start: usize): usize? {
+    if (needle.len() == 0 || start + needle.len() > hay.len()) {
+        return null;
+    }
+    let limit = hay.len() - needle.len();
+    let first = needle[0];
+    var i = start;
+    while (i <= limit) {
+        if (hay[i] == first) {
+            var matched = true;
+            var j: usize = 1;
+            while (j < needle.len()) {
+                if (hay[i + j] != needle[j]) {
+                    matched = false;
+                    break;
+                }
+                j += 1;
+            }
+            if (matched) {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    return null;
+}
+
+fn io_to_http_error(e: IoError): HttpError {
+    return match e.kind {
+        .timed_out => HttpError.with_detail(.timeout, "multipart read timed out"),
+        .message_too_long => HttpError.of(.body_too_large),
+        .invalid_data => HttpError.with_detail(
+            .invalid_request,
+            "invalid multipart request stream"
+        ),
+        _ => HttpError.from_io(e),
+    };
+}
+
+fn http_to_io_error(he: &HttpError): IoError {
+    let kind = match (*he).kind {
+        .timeout => IoErrorKind.timed_out,
+        .body_too_large => IoErrorKind.message_too_long,
+        .invalid_request => IoErrorKind.invalid_data,
+        .invalid_header => IoErrorKind.invalid_data,
+        .header_too_large => IoErrorKind.invalid_data,
+        .unsupported_media_type => IoErrorKind.invalid_data,
+        .protocol => IoErrorKind.invalid_data,
+        .invalid_uri => IoErrorKind.invalid_data,
+        .io => IoErrorKind.other,
+    };
+    return IoError { kind: kind, code: 0 };
+}
+
+struct RawIfaceParts {
+    data: u8*;
+    table: usize*;
+}
+
+type DynIoRead = &mut io::Read;
+
+struct RawReadAdapter impl io::Read {
+    data: u8*;
+    table: usize*;
+}
+
+fn RawReadAdapter.read(self: &mut Self, buf: SliceMut<u8>): usize fails IoError {
+    var got: usize = 0;
+    var err_val: IoError? = null;
+    unsafe {
+        let parts = RawIfaceParts { data: self.data, table: self.table };
+        match memory::transmute<DynIoRead>(move parts).read(buf) {
+            ok(n) => {
+                got = n;
+            },
+            err(e) => {
+                err_val = e;
+            },
+        }
+    }
+    if let e = err_val {
+        return err(e);
+    }
+    return ok(got);
+}
+
+struct MultipartState {
+    raw: RawReadAdapter;
+    limits: MultipartLimits;
+    dash_boundary: ArrayList<u8>;
+    crlf_boundary: ArrayList<u8>;
+    valid_boundary: bool;
+    buf: ArrayList<u8>;
+    pos: usize;
+    eof: bool;
+    phase: MultipartPhase;
+    parts_seen: usize;
+    total_bytes: usize;
+    preamble_bytes: usize;
+}
+
+fn MultipartState.compact(self: &mut Self) {
+    if (self.pos == 0) {
+        return;
+    }
+    if (self.pos >= self.buf.len()) {
+        self.buf.clear();
+        self.pos = 0;
+        return;
+    }
+    let rem = self.buf.len() - self.pos;
+    let len = self.buf.len();
+    slice::copy_within(self.buf.as_mut_slice(), self.pos, len, 0);
+    self.buf.truncate(rem);
+    self.pos = 0;
+}
+
+fn MultipartState.fill_more(self: &mut Self): usize fails HttpError {
+    if (self.eof) {
+        return ok(0);
+    }
+    self.compact();
+    if (self.buf.len() >= MULTIPART_BUF_CAP) {
+        return ok(0);
+    }
+    var want = MULTIPART_BUF_CAP - self.buf.len();
+    if (want > MULTIPART_READ_CHUNK) {
+        want = MULTIPART_READ_CHUNK;
+    }
+    var tmp: u8[MULTIPART_READ_CHUNK] = [0; MULTIPART_READ_CHUNK];
+    var r = RawReadAdapter { data: self.raw.data, table: self.raw.table };
+    match r.read(&mut tmp[0..want]) {
+        ok(n) => {
+            if (n == 0) {
+                self.eof = true;
+                return ok(0);
+            }
+            self.buf.extend_from_slice((&tmp)[0..n]);
+            return ok(n);
+        },
+        err(e) => {
+            self.phase = .failed;
+            return err(io_to_http_error(e));
+        },
+    }
+}
+
+fn MultipartState.match_boundary_suffix(self: &Self, after_boundary: usize): BoundaryMatch {
+    let b = self.buf.as_slice();
+    if (after_boundary < b.len() && b[after_boundary] == 45) {
+        if (after_boundary + 1 < b.len()) {
+            if (b[after_boundary + 1] == 45) {
+                return .close { end_pos: after_boundary + 2 };
+            }
+            return .not_a_boundary;
+        }
+        return if (self.eof) { .truncated } else { .need_more };
+    }
+
+    var k = after_boundary;
+    while (k < b.len() && is_ows(b[k])) {
+        if (k - after_boundary >= MAX_TRANSPORT_PADDING) {
+            return .not_a_boundary;
+        }
+        k += 1;
+    }
+    if (k >= b.len()) {
+        return if (self.eof) { .truncated } else { .need_more };
+    }
+    if (b[k] == 13) {
+        if (k + 1 < b.len()) {
+            if (b[k + 1] == 10) {
+                return .next_part { end_pos: k + 2 };
+            }
+            return .not_a_boundary;
+        }
+        return if (self.eof) { .truncated } else { .need_more };
+    }
+    return .not_a_boundary;
+}
+
+fn MultipartState.consume_preamble(self: &mut Self) fails HttpError {
+    let d_len = self.dash_boundary.len();
+    let cd_len = self.crlf_boundary.len();
+    let max_preamble = self.limits.max_part_header_bytes + 65536;
+
+    while (self.phase == .preamble) {
+        let avail = self.buf.len() - self.pos;
+        if (self.preamble_bytes == 0 && avail >= d_len && slice::starts_with(
+            self.buf.as_slice()[self.pos..self.buf.len()],
+            self.dash_boundary.as_slice()
+        )) {
+            match self.match_boundary_suffix(self.pos + d_len) {
+                .next_part { end_pos } => {
+                    self.pos = end_pos;
+                    self.phase = .part_headers;
+                    return ok();
+                },
+                .close { end_pos } => {
+                    self.pos = end_pos;
+                    self.phase = .done;
+                    return ok();
+                },
+                .need_more => {
+                    discard try self.fill_more();
+                    continue;
+                },
+                .truncated => {
+                    self.phase = .failed;
+                    return err(
+                        HttpError.with_detail(.invalid_request, "truncated multipart boundary")
+                    );
+                },
+                .not_a_boundary => {
+                    self.pos += 1;
+                    self.preamble_bytes += 1;
+                    continue;
+                },
+            }
+        }
+
+        if let idx = find_subslice(
+            self.buf.as_slice(),
+            self.crlf_boundary.as_slice(),
+            self.pos
+        ) {
+            let skip = idx - self.pos;
+            if (self.preamble_bytes + skip > max_preamble) {
+                self.phase = .failed;
+                return err(
+                    HttpError.with_detail(.invalid_request, "multipart preamble exceeds limit")
+                );
+            }
+            self.preamble_bytes += skip;
+            self.pos = idx;
+            match self.match_boundary_suffix(self.pos + cd_len) {
+                .next_part { end_pos } => {
+                    self.pos = end_pos;
+                    self.phase = .part_headers;
+                    return ok();
+                },
+                .close { end_pos } => {
+                    self.pos = end_pos;
+                    self.phase = .done;
+                    return ok();
+                },
+                .need_more => {
+                    discard try self.fill_more();
+                    continue;
+                },
+                .truncated => {
+                    self.phase = .failed;
+                    return err(
+                        HttpError.with_detail(.invalid_request, "truncated multipart boundary")
+                    );
+                },
+                .not_a_boundary => {
+                    self.pos += 1;
+                    self.preamble_bytes += 1;
+                    continue;
+                },
+            }
+        }
+
+        if (self.eof) {
+            self.phase = .failed;
+            return err(
+                HttpError.with_detail(.invalid_request, "missing initial multipart boundary")
+            );
+        }
+        if (avail >= cd_len) {
+            let drop_n = avail - (cd_len - 1);
+            if (self.preamble_bytes + drop_n > max_preamble) {
+                self.phase = .failed;
+                return err(
+                    HttpError.with_detail(.invalid_request, "multipart preamble exceeds limit")
+                );
+            }
+            self.pos += drop_n;
+            self.preamble_bytes += drop_n;
+        }
+        discard try self.fill_more();
+    }
+    return ok();
+}
+
+fn MultipartState.read_part_chunk(self: &mut Self, out: SliceMut<u8>): usize fails HttpError {
+    if (out.len() == 0 || self.phase != .part_body) {
+        return ok(0);
+    }
+    let cd_len = self.crlf_boundary.len();
+
+    while (true) {
+        if let idx = find_subslice(
+            self.buf.as_slice(),
+            self.crlf_boundary.as_slice(),
+            self.pos
+        ) {
+            if (idx > self.pos) {
+                let before = idx - self.pos;
+                let take = if (before < out.len()) { before } else { out.len() };
+                if (take > self.limits.max_total_bytes || self.total_bytes > self.limits.max_total_bytes - take) {
+                    self.phase = .failed;
+                    return err(
+                        HttpError.with_detail(
+                            .body_too_large,
+                            "multipart body exceeds max_total_bytes"
+                        )
+                    );
+                }
+                slice::copy_from(
+                    out[0..take],
+                    self.buf.as_slice()[self.pos..(self.pos + take)]
+                );
+                self.pos += take;
+                self.total_bytes += take;
+                return ok(take);
+            }
+
+            match self.match_boundary_suffix(self.pos + cd_len) {
+                .close { end_pos } => {
+                    self.pos = end_pos;
+                    self.phase = .done;
+                    return ok(0);
+                },
+                .next_part { end_pos } => {
+                    self.pos = end_pos;
+                    self.phase = .part_headers;
+                    return ok(0);
+                },
+                .truncated => {
+                    self.phase = .failed;
+                    return err(
+                        HttpError.with_detail(.invalid_request, "truncated multipart boundary")
+                    );
+                },
+                .need_more => {
+                    discard try self.fill_more();
+                    continue;
+                },
+                .not_a_boundary => {
+                    if (self.total_bytes + 1 > self.limits.max_total_bytes) {
+                        self.phase = .failed;
+                        return err(
+                            HttpError.with_detail(
+                                .body_too_large,
+                                "multipart body exceeds max_total_bytes"
+                            )
+                        );
+                    }
+                    out[0] = self.buf[self.pos];
+                    self.pos += 1;
+                    self.total_bytes += 1;
+                    return ok(1);
+                },
+            }
+        }
+
+        if (self.eof) {
+            self.phase = .failed;
+            return err(
+                HttpError.with_detail(
+                    .invalid_request,
+                    "unexpected EOF before multipart closing boundary"
+                )
+            );
+        }
+
+        let avail = self.buf.len() - self.pos;
+        if (avail >= cd_len) {
+            let safe = avail - (cd_len - 1);
+            let take = if (safe < out.len()) { safe } else { out.len() };
+            if (take > self.limits.max_total_bytes || self.total_bytes > self.limits.max_total_bytes - take) {
+                self.phase = .failed;
+                return err(
+                    HttpError.with_detail(
+                        .body_too_large,
+                        "multipart body exceeds max_total_bytes"
+                    )
+                );
+            }
+            slice::copy_from(
+                out[0..take],
+                self.buf.as_slice()[self.pos..(self.pos + take)]
+            );
+            self.pos += take;
+            self.total_bytes += take;
+            return ok(take);
+        }
+
+        discard try self.fill_more();
+    }
+}
+
+fn parse_content_disposition(val: StringView): (String, String?) fails HttpError {
+    let b = val.bytes();
+    let first_semi = find_param_sep(b, 0);
+    let (ds, de) = trim_ows_bounds(b, 0, first_semi);
+    unsafe {
+        let disp = StringView.from_utf8_unchecked(b[ds..de]);
+        if (!eq_ascii_icase(disp, "form-data")) {
+            return err(
+                HttpError.with_detail(.invalid_request, "Content-Disposition must be form-data")
+            );
+        }
+    }
+
+    var part_name: String? = null;
+    var file_name: String? = null;
+    var pos = first_semi;
+    while (pos < b.len()) {
+        pos += 1;
+        let next_semi = find_param_sep(b, pos);
+        let (ps, pe) = trim_ows_bounds(b, pos, next_semi);
+        if (ps < pe) {
+            var eq_idx: usize? = null;
+            var k = ps;
+            while (k < pe) {
+                if (b[k] == 61) {
+                    eq_idx = k;
+                    break;
+                }
+                k += 1;
+            }
+            if let eq = eq_idx {
+                let (ns, ne) = trim_ows_bounds(b, ps, eq);
+                let (vs, ve) = trim_ows_bounds(b, eq + 1, pe);
+                unsafe {
+                    let pname = StringView.from_utf8_unchecked(b[ns..ne]);
+                    if (eq_ascii_icase(pname, "name")) {
+                        part_name = try unquote_param_value(b[vs..ve], true, true);
+                    } else if (eq_ascii_icase(pname, "filename")) {
+                        file_name = try unquote_param_value(b[vs..ve], true, true);
+                    }
+                }
+            }
+        }
+        pos = next_semi;
+    }
+
+    if let nm = move part_name {
+        return ok((move nm, move file_name));
+    }
+    return err(
+        HttpError.with_detail(
+            .invalid_request,
+            "multipart part missing Content-Disposition name"
+        )
+    );
+}
+
+fn MultipartState.parse_part_headers(self: &mut Self): Headers fails HttpError {
+    let max_hdr = self.limits.max_part_header_bytes;
+    let sep: u8[4] = [13, 10, 13, 10];
+    var hdr_end_rel: usize? = null;
+
+    while (hdr_end_rel == null) {
+        let avail = self.buf.len() - self.pos;
+        if (avail >= 2 && self.buf[self.pos] == 13 && self.buf[self.pos + 1] == 10) {
+            self.phase = .failed;
+            return err(
+                HttpError.with_detail(.invalid_header, "multipart part missing headers")
+            );
+        }
+        if let found = find_subslice(self.buf.as_slice(), &sep[..], self.pos) {
+            let rel = found - self.pos;
+            if (rel + 2 > max_hdr) {
+                self.phase = .failed;
+                return err(
+                    HttpError.with_detail(
+                        .header_too_large,
+                        "multipart part headers exceed max_part_header_bytes"
+                    )
+                );
+            }
+            hdr_end_rel = rel;
+            break;
+        }
+        if (avail > max_hdr + 4) {
+            self.phase = .failed;
+            return err(
+                HttpError.with_detail(
+                    .header_too_large,
+                    "multipart part headers exceed max_part_header_bytes"
+                )
+            );
+        }
+        if (self.eof) {
+            self.phase = .failed;
+            return err(
+                HttpError.with_detail(
+                    .invalid_request,
+                    "unexpected EOF in multipart part headers"
+                )
+            );
+        }
+        discard try self.fill_more();
+    }
+
+    var rel_len: usize = 0;
+    if let r = hdr_end_rel {
+        rel_len = r;
+    }
+    var hdr_bytes = ArrayList<u8>.new();
+    hdr_bytes.reserve(rel_len);
+    hdr_bytes.extend_from_slice(
+        self.buf.as_slice()[self.pos..(self.pos + rel_len)]
+    );
+    self.pos += rel_len + 4;
+
+    var headers = Headers.new();
+    let hb = hdr_bytes.as_slice();
+    var line_start: usize = 0;
+    var i: usize = 0;
+    var h_count: usize = 0;
+    while (i <= hb.len()) {
+        let at_end = i == hb.len();
+        let is_crlf = !at_end && hb[i] == 13 && i + 1 < hb.len() && hb[i + 1] == 10;
+        if (!at_end && !is_crlf) {
+            if (hb[i] == 10 || hb[i] == 13) {
+                self.phase = .failed;
+                return err(
+                    HttpError.with_detail(.invalid_header, "bare CR/LF in multipart part header")
+                );
+            }
+            i += 1;
+            continue;
+        }
+        if (i > line_start) {
+            h_count += 1;
+            if (h_count > MAX_PART_HEADERS) {
+                self.phase = .failed;
+                return err(
+                    HttpError.with_detail(.header_too_large, "too many multipart part headers")
+                );
+            }
+            let line = hb[line_start..i];
+            var colon_idx: usize? = null;
+            var k: usize = 0;
+            while (k < line.len()) {
+                if (line[k] == 58) {
+                    colon_idx = k;
+                    break;
+                }
+                k += 1;
+            }
+            if let col = colon_idx {
+                let (vs, ve) = trim_ows_bounds(line, col + 1, line.len());
+                var name_str = String.new();
+                var val_str = String.new();
+                var n_list = ArrayList<u8>.new();
+                n_list.extend_from_slice(line[0..col]);
+                match String.from_utf8(move n_list) {
+                    ok(s) => {
+                        name_str = move s;
+                    },
+                    err(_) => {
+                        self.phase = .failed;
+                        return err(
+                            HttpError.with_detail(
+                                .invalid_header,
+                                "non-UTF-8 multipart header name"
+                            )
+                        );
+                    },
+                }
+                var v_list = ArrayList<u8>.new();
+                v_list.extend_from_slice(line[vs..ve]);
+                match String.from_utf8(move v_list) {
+                    ok(s) => {
+                        val_str = move s;
+                    },
+                    err(_) => {
+                        self.phase = .failed;
+                        return err(
+                            HttpError.with_detail(
+                                .invalid_header,
+                                "non-UTF-8 multipart header value"
+                            )
+                        );
+                    },
+                }
+                if (!is_valid_header_name(name_str.view()) || !is_valid_header_value(
+                    val_str.view()
+                )) {
+                    self.phase = .failed;
+                    return err(
+                        HttpError.with_detail(.invalid_header, "invalid multipart part header")
+                    );
+                }
+                try headers.append(name_str.view(), val_str.view());
+            } else {
+                self.phase = .failed;
+                return err(
+                    HttpError.with_detail(
+                        .invalid_header,
+                        "missing ':' in multipart part header"
+                    )
+                );
+            }
+        }
+        if (is_crlf) {
+            i += 2;
+        } else {
+            i += 1;
+        }
+        line_start = i;
+    }
+    return ok(move headers);
+}
+
+/// Streaming `multipart/form-data` reader operating in O(1) memory over a fixed ~32 KiB sliding window.
+pub ref struct MultipartReader<ref R: io::Read> {
+    state: MultipartState;
+    _marker: R*?;
+}
+
+/// Creates a streaming `MultipartReader` over `reader` using `boundary` and `limits`.
+pub fn MultipartReader.new(reader: &mut R, boundary: StringView, limits: MultipartLimits): Self from reader {
+    var dummy_u8: u8 = 0;
+    var dummy_usize: usize = 0;
+    var r_data: u8* = &raw mut dummy_u8;
+    var r_table: usize* = &raw mut dummy_usize;
+    unsafe {
+        let dyn_r: DynIoRead = move reader;
+        let parts = memory::transmute<RawIfaceParts>(move dyn_r);
+        r_data = parts.data;
+        r_table = parts.table;
+    }
+
+    let b_bytes = boundary.bytes();
+    let valid = is_valid_boundary_bytes(b_bytes);
+    var dash_b = ArrayList<u8>.new();
+    dash_b.reserve(2 + b_bytes.len());
+    dash_b.push(45);
+    dash_b.push(45);
+    dash_b.extend_from_slice(b_bytes);
+
+    var crlf_b = ArrayList<u8>.new();
+    crlf_b.reserve(4 + b_bytes.len());
+    crlf_b.push(13);
+    crlf_b.push(10);
+    crlf_b.push(45);
+    crlf_b.push(45);
+    crlf_b.extend_from_slice(b_bytes);
+
+    var buf = ArrayList<u8>.new();
+    buf.reserve(MULTIPART_BUF_CAP);
+
+    return MultipartReader<R> {
+        state: MultipartState {
+            raw: RawReadAdapter { data: r_data, table: r_table },
+            limits: limits,
+            dash_boundary: move dash_b,
+            crlf_boundary: move crlf_b,
+            valid_boundary: valid,
+            buf: move buf,
+            pos: 0,
+            eof: false,
+            phase: .preamble,
+            parts_seen: 0,
+            total_bytes: 0,
+            preamble_bytes: 0,
+        },
+        _marker: null,
+    };
+}
+
+/// Advances to the next multipart part, draining any unread bytes of the previous part if needed,
+/// and returns `null` at the closing `--boundary--`.
+///
+/// @fails Returns `HttpError` on invalid boundary, malformed/oversized headers, truncation, or limit violations.
+pub fn MultipartReader.next_part(self: &mut Self): MultipartPart? fails HttpError from self {
+    if (!self.state.valid_boundary) {
+        self.state.phase = .failed;
+        return err(HttpError.with_detail(.invalid_request, "invalid multipart boundary"));
+    }
+    if (self.state.phase == .failed) {
+        return err(
+            HttpError.with_detail(.invalid_request, "multipart parser in failed state")
+        );
+    }
+    if (self.state.phase == .done) {
+        return ok(null);
+    }
+    if (self.state.phase == .part_body) {
+        var scratch: u8[4096] = [0; 4096];
+        while (try self.state.read_part_chunk(&mut scratch[..]) > 0) {}
+        if (self.state.phase == .done) {
+            return ok(null);
+        }
+    }
+    if (self.state.phase == .preamble) {
+        try self.state.consume_preamble();
+        if (self.state.phase == .done) {
+            return ok(null);
+        }
+    }
+
+    self.state.parts_seen += 1;
+    if (self.state.parts_seen > self.state.limits.max_parts) {
+        self.state.phase = .failed;
+        return err(
+            HttpError.with_detail(.invalid_request, "multipart part count exceeds max_parts")
+        );
+    }
+
+    let headers = try self.state.parse_part_headers();
+    var cd_val: StringView? = null;
+    if let cd = headers.get("content-disposition") {
+        cd_val = cd;
+    } else {
+        self.state.phase = .failed;
+        return err(
+            HttpError.with_detail(.invalid_request, "multipart part missing Content-Disposition")
+        );
+    }
+    var cd_str = String.new();
+    if let cd = cd_val {
+        cd_str = String.from(cd);
+    }
+    let (name_s, file_opt) = match parse_content_disposition(cd_str.view()) {
+        ok(pair) => move pair,
+        err(e) => {
+            self.state.phase = .failed;
+            return err(move e);
+        },
+    };
+    var san_opt: String? = null;
+    if let raw_fn = &file_opt {
+        san_opt = sanitize_filename((*raw_fn).view());
+    }
+    var ct_opt: String? = null;
+    if let ct = headers.get("content-type") {
+        ct_opt = String.from(ct);
+    }
+    self.state.phase = .part_body;
+    return ok(
+        MultipartPart {
+            state: &mut self.state,
+            name_val: move name_s,
+            filename_val: move file_opt,
+            sanitized_val: move san_opt,
+            content_type_val: move ct_opt,
+            headers_val: move headers,
+        }
+    );
+}
+
+/// A single streaming `multipart/form-data` part yielded by `MultipartReader.next_part()`.
+pub ref struct MultipartPart impl io::Read {
+    state: &mut MultipartState;
+    name_val: String;
+    filename_val: String?;
+    sanitized_val: String?;
+    content_type_val: String?;
+    headers_val: Headers;
+}
+
+/// Returns the part's form field `name` from `Content-Disposition`.
+pub fn MultipartPart.name(self: &Self): StringView from self {
+    return self.name_val.view();
+}
+
+/// Returns the raw `filename` from `Content-Disposition`, or `null` if absent.
+pub fn MultipartPart.filename(self: &Self): StringView? from self {
+    if let f = &self.filename_val {
+        return (*f).view();
+    }
+    return null;
+}
+
+/// Returns the sanitized filename (`sanitize_filename`) if `filename` was present, or `null`.
+pub fn MultipartPart.sanitized_filename(self: &Self): StringView? from self {
+    if let f = &self.sanitized_val {
+        return (*f).view();
+    }
+    return null;
+}
+
+/// Returns the part's `Content-Type` header value if present, or `null`.
+pub fn MultipartPart.content_type(self: &Self): StringView? from self {
+    if let ct = &self.content_type_val {
+        return (*ct).view();
+    }
+    return null;
+}
+
+/// Returns the parsed headers for this part.
+pub fn MultipartPart.headers(self: &Self): &Headers from self {
+    return &self.headers_val;
+}
+
+/// Reads the next chunk of this part's body into `buf` (`0` at the next boundary).
+///
+/// @fails Returns `HttpError` on truncation, `max_total_bytes` overflow, or underlying read error.
+pub fn MultipartPart.read_chunk(self: &mut Self, buf: SliceMut<u8>): usize fails HttpError {
+    return (*self.state).read_part_chunk(buf);
+}
+
+/// Implements `std::io::Read` for streaming this part's payload into files, hashers, or buffers.
+pub fn MultipartPart.read(self: &mut Self, buf: SliceMut<u8>): usize fails IoError {
+    match (*self.state).read_part_chunk(buf) {
+        ok(n) => {
+            return ok(n);
+        },
+        err(he) => {
+            return err(http_to_io_error(&he));
+        },
+    }
+}
+
+/// Reads the entire part body into memory, enforcing `min(max_bytes, limits.max_field_bytes)`.
+///
+/// @fails Returns `HttpError` (`.body_too_large` if size exceeds limit, or framing/IO error).
+pub fn MultipartPart.read_to_bytes(self: &mut Self, max_bytes: usize): ArrayList<u8> fails HttpError {
+    var cap = (*self.state).limits.max_field_bytes;
+    if (max_bytes < cap) {
+        cap = max_bytes;
+    }
+    var out = ArrayList<u8>.new();
+    var tmp: u8[4096] = [0; 4096];
+    while (true) {
+        let n = try self.read_chunk(&mut tmp[..]);
+        if (n == 0) {
+            break;
+        }
+        if (n > cap || out.len() > cap - n) {
+            (*self.state).phase = .failed;
+            return err(
+                HttpError.with_detail(.body_too_large, "multipart field exceeds max_field_bytes")
+            );
+        }
+        out.extend_from_slice((&tmp)[0..n]);
+    }
+    return ok(move out);
+}
+
+/// Reads the entire part body as a validated UTF-8 `String`, enforcing `min(max_bytes, limits.max_field_bytes)`.
+///
+/// @fails Returns `HttpError` on limit violation, invalid UTF-8, or framing/IO error.
+pub fn MultipartPart.read_to_string(self: &mut Self, max_bytes: usize): String fails HttpError {
+    let bytes = try self.read_to_bytes(max_bytes);
+    match String.from_utf8(move bytes) {
+        ok(s) => {
+            return ok(move s);
+        },
+        err(_) => {
+            return err(
+                HttpError.with_detail(.invalid_request, "multipart field is not valid UTF-8")
+            );
+        },
+    }
+}

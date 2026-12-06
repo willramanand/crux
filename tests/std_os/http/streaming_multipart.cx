@@ -1,0 +1,1106 @@
+// P1.2 Pull-based BodyStream, Expect: 100-continue / 417, streaming multipart/form-data (50 MiB),
+// filename sanitization, 1-byte split-boundary reader, HTTP/2 BodyStream, and ClientRequest.body_form.
+// Exit = bitmask.
+module test_streaming_multipart;
+
+import std::collection::ArrayList;
+import std::crypto::sha2;
+import std::env;
+import std::fs;
+import std::http;
+import std::io;
+import std::net::addr as addr;
+import std::net::tcp;
+import std::net::tls;
+import std::path;
+import std::path::Path;
+import std::string::String;
+import std::string::StringView;
+import std::sync;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+fn eq_sv(a: StringView, b: StringView): bool {
+    return a.byte_len() == b.byte_len() && a.starts_with(b);
+}
+
+fn hex_digest(digest: u8[32]): String {
+    let hex = "0123456789abcdef".bytes();
+    var out = ArrayList<u8>.new();
+    out.reserve(64);
+    var i: usize = 0;
+    while (i < 32) {
+        let b = digest[i];
+        out.push(hex[(b >> 4) as usize]);
+        out.push(hex[(b & 0x0F) as usize]);
+        i += 1;
+    }
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+fn push_u64_dec(dst: &mut String, v_in: u64) {
+    if (v_in == 0) {
+        dst.push_str("0");
+        return;
+    }
+    var digits: u8[24] = [0; 24];
+    var count: usize = 0;
+    var v = v_in;
+    while (v > 0) {
+        digits[count] = 48 + ((v % 10) as u8);
+        v = v / 10;
+        count += 1;
+    }
+    var out = ArrayList<u8>.new();
+    while (count > 0) {
+        count -= 1;
+        out.push(digits[count]);
+    }
+    dst.push_str(String.from_utf8_lossy(out.as_slice()).view());
+}
+
+fn temp_upload_path(): Path {
+    match env::current_exe() {
+        ok(exe) => {
+            let pv = exe.as_path_view();
+            if let parent = pv.parent() {
+                return parent.join("w6_50mib_upload.bin");
+            }
+        },
+        err(_) => {},
+    }
+    return Path.from<StringView>("w6_50mib_upload.bin");
+}
+
+struct OneByteReader impl io::Read {
+    data: ArrayList<u8>;
+    pos: usize;
+}
+
+fn OneByteReader.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error {
+    if (buf.len() == 0 || self.pos >= self.data.len()) {
+        return ok(0);
+    }
+    buf[0] = self.data[self.pos];
+    self.pos += 1;
+    return ok(1);
+}
+
+fn check_sanitize_filename(): bool {
+    if (!eq_sv(http::sanitize_filename("../../etc/passwd").view(), "passwd")) {
+        return false;
+    }
+    if (!eq_sv(http::sanitize_filename("C:\\dir\\CON.txt").view(), "_CON.txt")) {
+        return false;
+    }
+    if (!eq_sv(http::sanitize_filename("nul").view(), "_nul")) {
+        return false;
+    }
+    if (!eq_sv(http::sanitize_filename("\u{0000}bad\n").view(), "bad")) {
+        return false;
+    }
+    if (!eq_sv(http::sanitize_filename("...").view(), "upload")) {
+        return false;
+    }
+    if (!eq_sv(http::sanitize_filename("COM1").view(), "_COM1")) {
+        return false;
+    }
+    if (!eq_sv(http::sanitize_filename("lpt9.tar.gz").view(), "_lpt9.tar.gz")) {
+        return false;
+    }
+    if (!eq_sv(
+        http::sanitize_filename("/dir/a<b>c:d\"e|f?g*h.txt").view(),
+        "abcdefgh.txt"
+    )) {
+        return false;
+    }
+    if (!eq_sv(http::sanitize_filename("  ..foo..  ").view(), "foo")) {
+        return false;
+    }
+    if (!eq_sv(http::sanitize_filename("").view(), "upload")) {
+        return false;
+    }
+    return true;
+}
+
+fn is_boundary_err(ct: StringView): bool {
+    return match http::parse_multipart_boundary(ct) {
+        ok(_) => false,
+        err(_) => true,
+    };
+}
+
+fn check_boundary_parsing(): bool {
+    match http::parse_multipart_boundary("multipart/form-data; boundary=abc123") {
+        ok(b) => {
+            if (!eq_sv(b.view(), "abc123")) {
+                return false;
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+    match http::parse_multipart_boundary(
+        "MULTIPART/FORM-DATA; charset=utf-8; Boundary=\"----WebKit7MA4YWxk\""
+    ) {
+        ok(b) => {
+            if (!eq_sv(b.view(), "----WebKit7MA4YWxk")) {
+                return false;
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+    if (!is_boundary_err("text/plain; boundary=abc")) {
+        return false;
+    }
+    if (!is_boundary_err("multipart/form-data")) {
+        return false;
+    }
+    if (!is_boundary_err("multipart/form-data; boundary=\"\"")) {
+        return false;
+    }
+    if (!is_boundary_err("multipart/form-data; boundary=\"abc \"")) {
+        return false;
+    }
+    // 71 characters (> RFC 2046 limit 70).
+    let over70 = "multipart/form-data; boundary=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    if (!is_boundary_err(over70)) {
+        return false;
+    }
+    if (!is_boundary_err("multipart/form-data; boundary=a\r\nb")) {
+        return false;
+    }
+    if (!is_boundary_err("multipart/form-data; boundary=a; boundary=b")) {
+        return false;
+    }
+    return true;
+}
+
+fn make_reader_bytes(s: StringView): OneByteReader {
+    var list = ArrayList<u8>.new();
+    list.extend_from_slice(s.bytes());
+    return OneByteReader { data: move list, pos: 0 };
+}
+
+fn check_multipart_1byte_and_limits(): bool {
+    // 1. 1-byte split-boundary reader with preamble, transport padding, skipped part body,
+    // false boundary prefix ("\r\n--b123extra\r\n"), trailing "\r\n" in payload, and sanitized filename.
+    let payload = "preamble ignored\r\n--b123  \t \r\nContent-Disposition: form-data; name=\"skip\"\r\n\r\nskipped-body-bytes\r\n--b123\r\nContent-Disposition: form-data; name=\"file\"; filename=\"C:\\dir\\CON.txt\"\r\nContent-Type: application/octet-stream\r\n\r\nhead\r\n--b123extra\r\ntail\r\n\r\n--b123--\r\nepilogue";
+    var r1 = make_reader_bytes(payload);
+    var mp1 = http::MultipartReader.new(&mut r1, "b123", http::MultipartLimits.default());
+
+    // Part 1: read only 4 bytes then immediately call next_part() (must drain remainder cleanly).
+    {
+        let p1_opt = match mp1.next_part() {
+            ok(p) => move p,
+            err(_) => {
+                return false;
+            },
+        };
+        if let p1 = move p1_opt {
+            var part1 = move p1;
+            if (!eq_sv(part1.name(), "skip") || part1.filename() != null) {
+                return false;
+            }
+            var head4: u8[4] = [0; 4];
+            let got = match part1.read(&mut head4[..]) {
+                ok(n) => n,
+                err(_) => {
+                    return false;
+                },
+            };
+            if (got == 0 || head4[0] != 115) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+
+    // Part 2: binary part containing false boundary prefix + trailing CRLF.
+    {
+        let p2_opt = match mp1.next_part() {
+            ok(p) => move p,
+            err(_) => {
+                return false;
+            },
+        };
+        if let p2 = move p2_opt {
+            var part2 = move p2;
+            if (!eq_sv(part2.name(), "file")) {
+                return false;
+            }
+            if let rf = part2.filename() {
+                if (!eq_sv(rf, "C:\\dir\\CON.txt")) {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+            if let sf = part2.sanitized_filename() {
+                if (!eq_sv(sf, "_CON.txt")) {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+            if let ct = part2.content_type() {
+                if (!eq_sv(ct, "application/octet-stream")) {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+            let body2 = match part2.read_to_string(4096) {
+                ok(s) => move s,
+                err(_) => {
+                    return false;
+                },
+            };
+            if (!eq_sv(body2.view(), "head\r\n--b123extra\r\ntail\r\n")) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+
+    // EOF (null) after closing boundary.
+    match mp1.next_part() {
+        ok(none_p) => {
+            if (none_p != null) {
+                return false;
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+
+    // 2. max_parts rejection.
+    var lim_parts = http::MultipartLimits.default();
+    lim_parts.max_parts = 1;
+    var r2 = make_reader_bytes(
+        "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--b\r\nContent-Disposition: form-data; name=\"c\"\r\n\r\n2\r\n--b--\r\n"
+    );
+    var mp2 = http::MultipartReader.new(&mut r2, "b", lim_parts);
+    match mp2.next_part() {
+        ok(p) => {
+            if (p == null) {
+                return false;
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+    let hit_max_parts = match mp2.next_part() {
+        ok(_) => false,
+        err(_) => true,
+    };
+    if (!hit_max_parts) {
+        return false;
+    }
+
+    // 3. max_total_bytes rejection.
+    var lim_total = http::MultipartLimits.default();
+    lim_total.max_total_bytes = 5;
+    var r3 = make_reader_bytes(
+        "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n123456\r\n--b--\r\n"
+    );
+    var mp3 = http::MultipartReader.new(&mut r3, "b", lim_total);
+    var hit_max_total = false;
+    match mp3.next_part() {
+        ok(p_opt) => {
+            if let p = move p_opt {
+                var part = move p;
+                match part.read_to_bytes(1024) {
+                    ok(_) => {},
+                    err(e) => {
+                        hit_max_total = e.kind == .body_too_large;
+                    },
+                }
+            }
+        },
+        err(_) => {},
+    }
+    if (!hit_max_total) {
+        return false;
+    }
+
+    // 4. max_field_bytes rejection.
+    var lim_field = http::MultipartLimits.default();
+    lim_field.max_field_bytes = 4;
+    var r4 = make_reader_bytes(
+        "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n12345\r\n--b--\r\n"
+    );
+    var mp4 = http::MultipartReader.new(&mut r4, "b", lim_field);
+    var hit_max_field = false;
+    match mp4.next_part() {
+        ok(p_opt) => {
+            if let p = move p_opt {
+                var part = move p;
+                match part.read_to_string(1024) {
+                    ok(_) => {},
+                    err(e) => {
+                        hit_max_field = e.kind == .body_too_large;
+                    },
+                }
+            }
+        },
+        err(_) => {},
+    }
+    if (!hit_max_field) {
+        return false;
+    }
+
+    // 5. Truncated stream rejection (missing closing boundary).
+    var r5 = make_reader_bytes("--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nabc");
+    var mp5 = http::MultipartReader.new(&mut r5, "b", http::MultipartLimits.default());
+    var hit_trunc = false;
+    match mp5.next_part() {
+        ok(p_opt) => {
+            if let p = move p_opt {
+                var part = move p;
+                match part.read_to_bytes(1024) {
+                    ok(_) => {},
+                    err(_) => {
+                        hit_trunc = true;
+                    },
+                }
+            }
+        },
+        err(_) => {},
+    }
+    if (!hit_trunc) {
+        return false;
+    }
+
+    return true;
+}
+
+fn read_until_str(s: &mut tcp::TcpStream, needle: StringView, timeout_ms: u64): (String, bool) {
+    var out = ArrayList<u8>.new();
+    var buf: u8[4096] = [0; 4096];
+    let t0 = Instant.now();
+    var saw_eof = false;
+    discard s.set_read_timeout(Duration.from_millis(100));
+    while (t0.elapsed().as_millis() < timeout_ms) {
+        let cur = String.from_utf8_lossy(out.as_slice());
+        if (needle.byte_len() > 0 && cur.view().find(needle) != null) {
+            return (move cur, saw_eof);
+        }
+        match s.read(&mut buf[..]) {
+            ok(n) => {
+                if (n == 0) {
+                    saw_eof = true;
+                    break;
+                }
+                out.extend_from_slice((&buf)[0..n]);
+            },
+            err(e) => {
+                let wait = match e.kind {
+                    .timed_out => true,
+                    .would_block => true,
+                    _ => false,
+                };
+                if (!wait) {
+                    break;
+                }
+            },
+        }
+    }
+    return (String.from_utf8_lossy(out.as_slice()), saw_eof);
+}
+
+fn check_expect_100_and_417(): bool {
+    var limits = http::ServerLimits.default();
+    limits.workers = 2;
+    limits.read_timeout = Duration.from_secs(5);
+    var app = http::App.new().with_limits(limits);
+
+    var priv_meta = http::RouteMeta.new();
+    priv_meta.add_policy(
+        fn(ctx: &mut http::RequestContext): http::Response? {
+            discard move ctx;
+            return http::Response.problem(403, "Forbidden", "unauthorized expect route");
+        }
+    );
+    match app.route_with_meta(
+        .post,
+        "/private",
+        move priv_meta,
+        fn(ctx: &mut http::RequestContext): http::Response {
+            discard move ctx;
+            return http::Response.text(200, "should-not-run");
+        }
+    ) {
+        ok() => {},
+        err(_) => {
+            return false;
+        },
+    }
+
+    app.post(
+        "/upload-expect",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            return match ctx.read_body() {
+                ok(b) => http::Response.text(200, String.from_utf8_lossy(b).view()),
+                err(e) => http::Response.problem(500, "Error", e.description()),
+            };
+        }
+    );
+
+    app.get(
+        "/ping",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            discard move ctx;
+            return http::Response.text(200, "pong");
+        }
+    );
+
+    let ip = match addr::IpAddr.parse("127.0.0.1") {
+        ok(x) => x,
+        err(_) => {
+            return false;
+        },
+    };
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.new(ip, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            return false;
+        },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return false;
+        },
+    };
+    let shared_app = sync::AtomicShared.new(move app);
+    let shutdown = http::ShutdownToken.new();
+    let sa = shared_app.clone();
+    let stok = shutdown.clone();
+    let h_srv = thread::start(
+        fn [move sa, move listener, move stok](): bool {
+            return http::App.serve_with_drain(
+                &sa,
+                &listener,
+                &stok,
+                Duration.from_secs(3)
+            );
+        }
+    );
+
+    // 1. Expect: 100-continue on /private -> 403, NO 100 Continue, Connection: close, EOF.
+    {
+        var c1 = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {
+            ok(c) => move c,
+            err(_) => {
+                shutdown.shutdown();
+                discard (move h_srv).join();
+                return false;
+            },
+        };
+        discard io::write_all(
+            &mut c1,
+            "POST /private HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 1024\r\n\r\n".bytes()
+        );
+        let (r1, eof1) = read_until_str(&mut c1, "", 2000);
+        if (r1.view().find("100 Continue") != null || r1.view().find("403 Forbidden") == null || r1.view().find(
+            "Connection: close"
+        ) == null || !eof1) {
+            shutdown.shutdown();
+            discard (move h_srv).join();
+            return false;
+        }
+    }
+
+    // 2. Expect: 100-continue (with whitespace/mixed case) on /upload-expect -> sends 100 Continue,
+    // then client sends body, gets 200 + body, then keep-alive GET /ping succeeds!
+    {
+        var c2 = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {
+            ok(c) => move c,
+            err(_) => {
+                shutdown.shutdown();
+                discard (move h_srv).join();
+                return false;
+            },
+        };
+        discard io::write_all(
+            &mut c2,
+            "POST /upload-expect HTTP/1.1\r\nHost: localhost\r\nExpect:   100-Continue \r\nContent-Length: 18\r\n\r\n".bytes()
+        );
+        let (r100, eof100) = read_until_str(&mut c2, "HTTP/1.1 100 Continue\r\n\r\n", 2000);
+        if (eof100 || r100.view().find("HTTP/1.1 100 Continue\r\n\r\n") == null) {
+            shutdown.shutdown();
+            discard (move h_srv).join();
+            return false;
+        }
+        discard io::write_all(&mut c2, "hello-100-continue".bytes());
+        let (r200, _) = read_until_str(&mut c2, "hello-100-continue", 2000);
+        if (r200.view().find("200 OK") == null || r200.view().find("hello-100-continue") == null) {
+            shutdown.shutdown();
+            discard (move h_srv).join();
+            return false;
+        }
+        discard io::write_all(
+            &mut c2,
+            "GET /ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".bytes()
+        );
+        let (rping, _) = read_until_str(&mut c2, "pong", 2000);
+        if (rping.view().find("200 OK") == null || rping.view().find("pong") == null) {
+            shutdown.shutdown();
+            discard (move h_srv).join();
+            return false;
+        }
+    }
+
+    // 3. Expect: unknown -> immediate 417 Expectation Failed + Connection: close.
+    {
+        var c3 = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {
+            ok(c) => move c,
+            err(_) => {
+                shutdown.shutdown();
+                discard (move h_srv).join();
+                return false;
+            },
+        };
+        discard io::write_all(
+            &mut c3,
+            "POST /upload-expect HTTP/1.1\r\nHost: localhost\r\nExpect: unknown\r\nContent-Length: 5\r\n\r\n".bytes()
+        );
+        let (r417, eof417) = read_until_str(&mut c3, "", 2000);
+        if (r417.view().find("417 Expectation Failed") == null || r417.view().find(
+            "Connection: close"
+        ) == null || !eof417) {
+            shutdown.shutdown();
+            discard (move h_srv).join();
+            return false;
+        }
+    }
+
+    shutdown.shutdown();
+    return (move h_srv).join();
+}
+
+fn check_50mib_streaming_multipart(): bool {
+    var limits = http::ServerLimits.default();
+    limits.workers = 2;
+    // Keep max_body_bytes at default 1 MiB to prove body_stream_with_limit bypasses it without buffering.
+    limits.read_timeout = Duration.from_secs(30);
+    limits.write_timeout = Duration.from_secs(30);
+    var app = http::App.new().with_limits(limits);
+
+    let out_path = temp_upload_path();
+    app.post(
+        "/upload-50m",
+        fn [move out_path](ctx: &mut http::RequestContext): http::Response {
+            var ct_val = String.new();
+            if let ct = ctx.req.content_type() {
+                ct_val = String.from(ct);
+            } else {
+                return http::Response.problem(400, "Bad Request", "missing content-type");
+            }
+            let boundary = match http::parse_multipart_boundary(ct_val.view()) {
+                ok(b) => move b,
+                err(e) => {
+                    return http::Response.problem(400, "Bad Request", e.description());
+                },
+            };
+            var bs = match ctx.body_stream_with_limit(64 * 1024 * 1024) {
+                ok(s) => move s,
+                err(e) => {
+                    return http::Response.problem(500, "Stream Error", e.description());
+                },
+            };
+            var mp = http::MultipartReader.new(
+                &mut bs,
+                boundary.view(),
+                http::MultipartLimits.default()
+            );
+
+            var meta_str = String.new();
+            var file_bytes: u64 = 0;
+            var file_hash_hex = String.new();
+            var san_name = String.new();
+
+            while (true) {
+                let p_opt = match mp.next_part() {
+                    ok(p) => move p,
+                    err(e) => {
+                        return http::Response.problem(
+                            400,
+                            "Multipart Error",
+                            e.description()
+                        );
+                    },
+                };
+                if let p = move p_opt {
+                    var part = move p;
+                    if (eq_sv(part.name(), "meta")) {
+                        meta_str = match part.read_to_string(4096) {
+                            ok(s) => move s,
+                            err(e) => {
+                                return http::Response.problem(
+                                    400,
+                                    "Meta Error",
+                                    e.description()
+                                );
+                            },
+                        };
+                    } else if (eq_sv(part.name(), "bigfile")) {
+                        if let sn = part.sanitized_filename() {
+                            san_name = String.from(sn);
+                        }
+                        var f = match fs::File.create(&out_path) {
+                            ok(h) => move h,
+                            err(_) => {
+                                return http::Response.problem(500, "IO", "create failed");
+                            },
+                        };
+                        var hasher = sha2::Sha256.new();
+                        var chunk: u8[32768] = [0; 32768];
+                        while (true) {
+                            let n = match part.read(&mut chunk[..]) {
+                                ok(got) => got,
+                                err(e) => {
+                                    return http::Response.problem(
+                                        400,
+                                        "Read Error",
+                                        e.description()
+                                    );
+                                },
+                            };
+                            if (n == 0) {
+                                break;
+                            }
+                            match io::write_all(&mut f, (&chunk)[0..n]) {
+                                ok() => {},
+                                err(_) => {
+                                    return http::Response.problem(500, "IO", "write failed");
+                                },
+                            }
+                            hasher.update((&chunk)[0..n]);
+                            file_bytes += n as u64;
+                        }
+                        file_hash_hex = hex_digest(hasher.finish());
+                    }
+                } else {
+                    break;
+                }
+            }
+
+            var out = String.from(meta_str.view());
+            out.push_str("|");
+            out.push_str(san_name.view());
+            out.push_str("|");
+            push_u64_dec(&mut out, file_bytes);
+            out.push_str("|");
+            out.push_str(file_hash_hex.view());
+            return http::Response.text(200, out.view());
+        }
+    );
+
+    app.get(
+        "/ping",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            discard move ctx;
+            return http::Response.text(200, "pong");
+        }
+    );
+
+    let ip = match addr::IpAddr.parse("127.0.0.1") {
+        ok(x) => x,
+        err(_) => {
+            return false;
+        },
+    };
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.new(ip, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            return false;
+        },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return false;
+        },
+    };
+    let shared_app = sync::AtomicShared.new(move app);
+    let shutdown = http::ShutdownToken.new();
+    let sa = shared_app.clone();
+    let stok = shutdown.clone();
+    let h_srv = thread::start(
+        fn [move sa, move listener, move stok](): bool {
+            return http::App.serve_with_drain(
+                &sa,
+                &listener,
+                &stok,
+                Duration.from_secs(10)
+            );
+        }
+    );
+
+    let boundary = "----ThothStreamBoundary50M";
+    let prefix = "------ThothStreamBoundary50M\r\nContent-Disposition: form-data; name=\"meta\"\r\n\r\nok-meta\r\n------ThothStreamBoundary50M\r\nContent-Disposition: form-data; name=\"bigfile\"; filename=\"../../tmp/CON.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n";
+    let suffix = "\r\n------ThothStreamBoundary50M--\r\n";
+    let total_payload: usize = 52428800; // 50 MiB
+    let total_len: u64 = (prefix.byte_len() + total_payload + suffix.byte_len()) as u64;
+
+    var cli = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {
+        ok(c) => move c,
+        err(_) => {
+            shutdown.shutdown();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    discard cli.set_write_timeout(Duration.from_secs(30));
+
+    var req_head = String.from(
+        "POST /upload-50m HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary="
+    );
+    req_head.push_str(boundary);
+    req_head.push_str("\r\nContent-Length: ");
+    push_u64_dec(&mut req_head, total_len);
+    req_head.push_str("\r\n\r\n");
+
+    match io::write_all(&mut cli, req_head.view().bytes()) {
+        ok() => {},
+        err(_) => {
+            shutdown.shutdown();
+            discard (move h_srv).join();
+            return false;
+        },
+    }
+    match io::write_all(&mut cli, prefix.bytes()) {
+        ok() => {},
+        err(_) => {
+            shutdown.shutdown();
+            discard (move h_srv).join();
+            return false;
+        },
+    }
+
+    var cli_hasher = sha2::Sha256.new();
+    var pattern: u8[65536] = [0; 65536];
+    var pi: usize = 0;
+    while (pi < 65536) {
+        pattern[pi] = ((pi * 31 + 17) % 251) as u8;
+        pi += 1;
+    }
+    var sent: usize = 0;
+    while (sent < total_payload) {
+        var step = total_payload - sent;
+        if (step > 65536) {
+            step = 65536;
+        }
+        // Vary the first byte per chunk so blocks aren't identical.
+        pattern[0] = ((sent / 65536) % 251) as u8;
+        match io::write_all(&mut cli, (&pattern)[0..step]) {
+            ok() => {},
+            err(_) => {
+                shutdown.shutdown();
+                discard (move h_srv).join();
+                return false;
+            },
+        }
+        cli_hasher.update((&pattern)[0..step]);
+        sent += step;
+    }
+    match io::write_all(&mut cli, suffix.bytes()) {
+        ok() => {},
+        err(_) => {
+            shutdown.shutdown();
+            discard (move h_srv).join();
+            return false;
+        },
+    }
+
+    let expected_hex = hex_digest(cli_hasher.finish());
+    var expected_body = String.from("ok-meta|_CON.bin|52428800|");
+    expected_body.push_str(expected_hex.view());
+
+    let (resp_str, _) = read_until_str(&mut cli, expected_body.view(), 30000);
+    if (resp_str.view().find("200 OK") == null || resp_str.view().find(expected_body.view()) == null) {
+        discard fs::remove_file(&temp_upload_path());
+        shutdown.shutdown();
+        discard (move h_srv).join();
+        return false;
+    }
+
+    // Verify keep-alive connection stays usable after streaming 50 MiB upload.
+    discard io::write_all(
+        &mut cli,
+        "GET /ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".bytes()
+    );
+    let (ping_str, _) = read_until_str(&mut cli, "pong", 3000);
+
+    // Check temp file size on disk, then clean it up.
+    let disk_ok = match fs::metadata(&temp_upload_path()) {
+        ok(meta) => meta.size == 52428800,
+        err(_) => false,
+    };
+    discard fs::remove_file(&temp_upload_path());
+
+    shutdown.shutdown();
+    let drained = (move h_srv).join();
+    return drained && disk_ok && ping_str.view().find("pong") != null;
+}
+
+fn check_h2_body_stream_and_body_form(): bool {
+    let hosts: StringView[1] = ["localhost"];
+    let ident = match tls::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            return false;
+        },
+    };
+    let pin = ident.cert_hash();
+    let alpns: StringView[2] = ["h2", "http/1.1"];
+    let scfg = match tls::ServerConfig.new(move ident).with_alpn(&alpns[..]) {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        },
+    };
+    let sctx = match tls::ServerContext.new(move scfg) {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        },
+    };
+
+    var app = http::App.new();
+    app.post(
+        "/h2-stream",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            var bs = match ctx.body_stream() {
+                ok(s) => move s,
+                err(e) => {
+                    return http::Response.problem(400, "Stream Error", e.description());
+                },
+            };
+            var collected = ArrayList<u8>.new();
+            var small: u8[7] = [0; 7];
+            while (true) {
+                let n = match bs.read(&mut small[..]) {
+                    ok(got) => got,
+                    err(_) => {
+                        return http::Response.problem(500, "IO", "stream read failed");
+                    },
+                };
+                if (n == 0) {
+                    break;
+                }
+                collected.extend_from_slice((&small)[0..n]);
+            }
+            var out = String.new();
+            push_u64_dec(&mut out, bs.bytes_read() as u64);
+            out.push_str(":");
+            out.push_str(String.from_utf8_lossy(collected.as_slice()).view());
+            return http::Response.text(200, out.view());
+        }
+    );
+
+    app.post(
+        "/form",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            if let ct = ctx.req.content_type() {
+                if (!eq_sv(ct, "application/x-www-form-urlencoded")) {
+                    return http::Response.problem(415, "Unsupported Media Type", ct);
+                }
+            } else {
+                return http::Response.problem(415, "Unsupported Media Type", "missing");
+            }
+            let raw = match ctx.read_body() {
+                ok(b) => b,
+                err(e) => {
+                    return http::Response.problem(400, "Bad Request", e.description());
+                },
+            };
+            var uri_s = String.from("/?");
+            uri_s.push_str(String.from_utf8_lossy(raw).view());
+            let parsed = match http::Uri.parse(uri_s.view()) {
+                ok(u) => move u,
+                err(e) => {
+                    return http::Response.problem(400, "Bad Request", e.description());
+                },
+            };
+            var out = String.new();
+            if let a = parsed.query_get("grant_type") {
+                out.push_str(a);
+            }
+            out.push_str("|");
+            if let b = parsed.query_get("scope") {
+                out.push_str(b);
+            }
+            return http::Response.text(200, out.view());
+        }
+    );
+
+    let ip = match addr::IpAddr.parse("127.0.0.1") {
+        ok(x) => x,
+        err(_) => {
+            return false;
+        },
+    };
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.new(ip, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            return false;
+        },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return false;
+        },
+    };
+    let shared_app = sync::AtomicShared.new(move app);
+    let shared_tls = sync::AtomicShared.new(move sctx);
+    let shutdown = http::ShutdownToken.new();
+    let sa = shared_app.clone();
+    let stls = shared_tls.clone();
+    let stok = shutdown.clone();
+    let h_srv = thread::start(
+        fn [move sa, move listener, move stls, move stok](): bool {
+            return http::App.serve_tls_with_drain(
+                &sa,
+                &listener,
+                &stls,
+                &stok,
+                Duration.from_secs(5)
+            );
+        }
+    );
+
+    let trust = tls::Trust.pinned_one(pin);
+    let c_alpns: StringView[2] = ["h2", "http/1.1"];
+    let tcfg = match tls::ClientConfig.new(move trust).with_alpn(&c_alpns[..]) {
+        ok(c) => move c,
+        err(_) => {
+            shutdown.shutdown();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    let c_h2 = match http::Client.with_tls(http::ClientConfig.default(), move tcfg) {
+        ok(c) => move c,
+        err(_) => {
+            shutdown.shutdown();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+
+    var url1 = String.from("https://localhost:");
+    push_u64_dec(&mut url1, port as u64);
+    url1.push_str("/h2-stream");
+    let r1 = match c_h2.send(
+        http::ClientRequest.post(url1.view()).body_text("streaming-over-http2-payload")
+    ) {
+        ok(r) => move r,
+        err(_) => {
+            shutdown.shutdown();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    if (r1.status.code != 200 || !eq_sv(r1.http_version.view(), "HTTP/2")) {
+        shutdown.shutdown();
+        discard (move h_srv).join();
+        return false;
+    }
+    let t1 = match r1.text() {
+        ok(s) => s,
+        err(_) => {
+            shutdown.shutdown();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    if (!eq_sv(t1, "28:streaming-over-http2-payload")) {
+        shutdown.shutdown();
+        discard (move h_srv).join();
+        return false;
+    }
+
+    var pairs = ArrayList<http::QueryParam>.new();
+    pairs.push(
+        http::QueryParam {
+            key: String.from("grant_type"),
+            value: String.from("client_credentials"),
+        }
+    );
+    pairs.push(
+        http::QueryParam {
+            key: String.from("scope"),
+            value: String.from("read write+all")
+        }
+    );
+
+    var url2 = String.from("https://localhost:");
+    push_u64_dec(&mut url2, port as u64);
+    url2.push_str("/form");
+    let r2 = match c_h2.send(
+        http::ClientRequest.post(url2.view()).body_form(pairs.as_slice())
+    ) {
+        ok(r) => move r,
+        err(_) => {
+            shutdown.shutdown();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    if (r2.status.code != 200) {
+        shutdown.shutdown();
+        discard (move h_srv).join();
+        return false;
+    }
+    let t2 = match r2.text() {
+        ok(s) => s,
+        err(_) => {
+            shutdown.shutdown();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    if (!eq_sv(t2, "client_credentials|read write+all")) {
+        shutdown.shutdown();
+        discard (move h_srv).join();
+        return false;
+    }
+
+    shutdown.shutdown();
+    return (move h_srv).join();
+}
+
+fn main(): i32 {
+    var bad: i32 = 0;
+    if (!check_sanitize_filename()) {
+        bad = bad | 1;
+    }
+    if (!check_boundary_parsing()) {
+        bad = bad | 2;
+    }
+    if (!check_multipart_1byte_and_limits()) {
+        bad = bad | 4;
+    }
+    if (!check_expect_100_and_417()) {
+        bad = bad | 8;
+    }
+    if (!check_50mib_streaming_multipart()) {
+        bad = bad | 16;
+    }
+    if (!check_h2_body_stream_and_body_form()) {
+        bad = bad | 32;
+    }
+    return bad;
+}
