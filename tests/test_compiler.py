@@ -38904,6 +38904,265 @@ fn main(): i32 {
                 checked = self.invoke("check", src, "--target", target, "--format", "json")
                 self.assertEqual(checked.returncode, 0, self.envelope(checked))
 
+    def test_std_time_rfc3339(self):
+        program = textwrap.dedent("""\
+            module main;
+            import std::fmt;
+            import std::string::String;
+            import std::string::StringView;
+            import std::time;
+            import std::time::DateTime;
+            import std::time::SystemTime;
+            import std::time::TimeParseError;
+            import std::time::Weekday;
+
+            fn expect_parse_err(text: StringView, expected: TimeParseError): bool {
+                return match DateTime.parse_rfc3339(text) {
+                    ok(_) => false,
+                    err(e) => e == expected,
+                };
+            }
+
+            fn expect_sys_err(text: StringView, expected: TimeParseError): bool {
+                return match SystemTime.parse_rfc3339(text) {
+                    ok(_) => false,
+                    err(e) => e == expected,
+                };
+            }
+
+            fn main(): i32 {
+                // Re-exports & leap year / days_in_month
+                if (time::is_leap_year(1900) || !time::is_leap_year(2000) ||
+                    !time::is_leap_year(2024) || time::is_leap_year(2026)) {
+                    return 1;
+                }
+                if (!time::is_leap_year(0) || !time::is_leap_year(-4) ||
+                    time::is_leap_year(-100) || !time::is_leap_year(-400) ||
+                    !time::is_leap_year(-2147483648)) {
+                    return 2;
+                }
+                if (time::days_in_month(2024, 0) != 0 || time::days_in_month(2024, 13) != 0 ||
+                    time::days_in_month(2024, 2) != 29 || time::days_in_month(1900, 2) != 28 ||
+                    time::days_in_month(2026, 2) != 28 || time::days_in_month(2026, 1) != 31 ||
+                    time::days_in_month(2026, 4) != 30 || time::days_in_month(2026, 6) != 30 ||
+                    time::days_in_month(2026, 9) != 30 || time::days_in_month(2026, 11) != 30 ||
+                    time::days_in_month(2026, 12) != 31) {
+                    return 3;
+                }
+
+                // Weekday numbers, Eq, and fmt::Describe
+                if (Weekday.monday.number_from_monday() != 1 || Weekday.sunday.number_from_monday() != 7 ||
+                    Weekday.sunday.number_from_sunday() != 1 || Weekday.saturday.number_from_sunday() != 7 ||
+                    Weekday.monday.number_from_sunday() != 2) {
+                    return 4;
+                }
+                let fri = Weekday.friday;
+                let sun = Weekday.sunday;
+                if (Weekday.thursday != Weekday.thursday || Weekday.monday == Weekday.tuesday ||
+                    fri.description() != "Friday" || sun.description() != "Sunday") {
+                    return 5;
+                }
+                var buf_mem: u8[64] = [0; 64];
+                var buf = fmt::Buffer.over(&mut buf_mem);
+                let wd = Weekday.wednesday;
+                let pe = TimeParseError.invalid_format;
+                match buf.try_write($"{wd}:{pe}") {
+                    ok() => {},
+                    err(_) => { return 6; },
+                }
+                if (buf.len() == 0) {
+                    return 7;
+                }
+
+                // DateTime.from_ymd_hms & from_ymd_hms_offset
+                if let leap_dt = DateTime.from_ymd_hms(2024, 2, 29, 23, 59, 59, 999999999) {
+                    if (!leap_dt.is_leap_year() || leap_dt.utc_offset_secs != 0 ||
+                        leap_dt.day_of_year() != 60) {
+                        return 8;
+                    }
+                } else {
+                    return 9;
+                }
+                if let off_dt = DateTime.from_ymd_hms_offset(2026, 12, 6, 17, 55, 29, 0, -86340) {
+                    if (off_dt.is_leap_year() || off_dt.utc_offset_secs != -86340) {
+                        return 10;
+                    }
+                } else {
+                    return 11;
+                }
+                if let _bad = DateTime.from_ymd_hms(2025, 2, 29, 0, 0, 0, 0) { return 12; }
+                if let _bad = DateTime.from_ymd_hms(2025, 0, 1, 0, 0, 0, 0) { return 13; }
+                if let _bad = DateTime.from_ymd_hms(2025, 13, 1, 0, 0, 0, 0) { return 14; }
+                if let _bad = DateTime.from_ymd_hms(2025, 4, 31, 0, 0, 0, 0) { return 15; }
+                if let _bad = DateTime.from_ymd_hms(2025, 1, 1, 24, 0, 0, 0) { return 16; }
+                if let _bad = DateTime.from_ymd_hms(2025, 1, 1, 0, 60, 0, 0) { return 17; }
+                if let _bad = DateTime.from_ymd_hms(2025, 1, 1, 0, 0, 60, 0) { return 18; }
+                if let _bad = DateTime.from_ymd_hms(2025, 1, 1, 0, 0, 0, 1000000000) { return 19; }
+                if let _bad = DateTime.from_ymd_hms_offset(2025, 1, 1, 0, 0, 0, 0, 86341) { return 20; }
+                if let _bad = DateTime.from_ymd_hms_offset(2025, 1, 1, 0, 0, 0, 0, -86341) { return 21; }
+
+                // weekday & day_of_year
+                let d_1970 = DateTime.from_unix_secs(0, 0);
+                let d_1969 = DateTime.from_unix_secs(-86400, 0);
+                let d_2000 = DateTime.from_ymd_hms(2000, 1, 1, 0, 0, 0, 0);
+                let d_2026 = DateTime.from_ymd_hms(2026, 12, 6, 0, 0, 0, 0);
+                let d_2024_end = DateTime.from_ymd_hms(2024, 12, 31, 0, 0, 0, 0);
+                let d_2025_end = DateTime.from_ymd_hms(2025, 12, 31, 0, 0, 0, 0);
+                if (d_1970.weekday() != Weekday.thursday || d_1969.weekday() != Weekday.wednesday) {
+                    return 22;
+                }
+                if let dt = d_2000 {
+                    if (dt.weekday() != Weekday.saturday || dt.day_of_year() != 1) { return 23; }
+                } else { return 24; }
+                if let dt = d_2026 {
+                    if (dt.weekday() != Weekday.sunday) { return 25; }
+                } else { return 26; }
+                if let dt = d_2024_end {
+                    if (dt.day_of_year() != 366) { return 27; }
+                } else { return 28; }
+                if let dt = d_2025_end {
+                    if (dt.day_of_year() != 365) { return 29; }
+                } else { return 30; }
+
+                // format_rfc3339
+                if (d_1970.format_rfc3339() != "1970-01-01T00:00:00Z") { return 31; }
+                if (SystemTime.unix_epoch().format_rfc3339() != "1970-01-01T00:00:00Z") { return 32; }
+                if let dt = DateTime.from_ymd_hms_offset(2026, 12, 6, 17, 55, 29, 500000000, 19800) {
+                    if (dt.format_rfc3339() != "2026-12-06T17:55:29.5+05:30") { return 33; }
+                } else { return 34; }
+                if let dt = DateTime.from_ymd_hms_offset(2026, 3, 4, 5, 6, 7, 123000000, -14400) {
+                    if (dt.format_rfc3339() != "2026-03-04T05:06:07.123-04:00") { return 35; }
+                } else { return 36; }
+                if let dt = DateTime.from_ymd_hms(42, 1, 2, 3, 4, 5, 1) {
+                    if (dt.format_rfc3339() != "0042-01-02T03:04:05.000000001Z") { return 37; }
+                } else { return 38; }
+                if let dt = DateTime.from_ymd_hms(-5, 1, 2, 3, 4, 5, 0) {
+                    if (dt.format_rfc3339() != "-0005-01-02T03:04:05Z") { return 39; }
+                } else { return 40; }
+                if let dt = DateTime.from_ymd_hms(10000, 1, 2, 3, 4, 5, 0) {
+                    if (dt.format_rfc3339() != "10000-01-02T03:04:05Z") { return 41; }
+                } else { return 42; }
+
+                // Manually constructed DateTime edge cases: nanosecond carry, sub-minute offset,
+                // invalid month in day_of_year, and extreme years including i32::MIN.
+                let carry_exact = DateTime {
+                    year: 2026, month: 12, day: 6, hour: 12, minute: 0, second: 0,
+                    nanosecond: 1000000000, utc_offset_secs: 0,
+                };
+                if (carry_exact.format_rfc3339() != "2026-12-06T12:00:01Z") { return 74; }
+                let carry_half = DateTime {
+                    year: 2026, month: 12, day: 6, hour: 12, minute: 0, second: 0,
+                    nanosecond: 1500000000, utc_offset_secs: 0,
+                };
+                if (carry_half.format_rfc3339() != "2026-12-06T12:00:01.5Z") { return 75; }
+                let carry_rollover = DateTime {
+                    year: 2026, month: 12, day: 31, hour: 23, minute: 59, second: 59,
+                    nanosecond: 1000000001, utc_offset_secs: 19800,
+                };
+                if (carry_rollover.format_rfc3339() != "2027-01-01T00:00:00.000000001+05:30") { return 76; }
+                let submin_neg = DateTime {
+                    year: 2026, month: 12, day: 6, hour: 12, minute: 0, second: 0,
+                    nanosecond: 0, utc_offset_secs: -30,
+                };
+                if (submin_neg.format_rfc3339() != "2026-12-06T12:00:00Z") { return 77; }
+                let submin_pos = DateTime {
+                    year: 2026, month: 12, day: 6, hour: 12, minute: 0, second: 0,
+                    nanosecond: 0, utc_offset_secs: 59,
+                };
+                if (submin_pos.format_rfc3339() != "2026-12-06T12:00:00Z") { return 78; }
+                let min_year = DateTime {
+                    year: -2147483648, month: 1, day: 1, hour: 0, minute: 0, second: 0,
+                    nanosecond: 0, utc_offset_secs: 0,
+                };
+                if (min_year.format_rfc3339() != "-2147483648-01-01T00:00:00Z") { return 79; }
+                let bad_m0 = DateTime {
+                    year: 2024, month: 0, day: 15, hour: 0, minute: 0, second: 0,
+                    nanosecond: 0, utc_offset_secs: 0,
+                };
+                let bad_m13 = DateTime {
+                    year: 2024, month: 13, day: 5, hour: 0, minute: 0, second: 0,
+                    nanosecond: 0, utc_offset_secs: 0,
+                };
+                if (bad_m0.day_of_year() != 15 || bad_m13.day_of_year() != 371) { return 80; }
+
+                // parse_rfc3339 valid cases & SystemTime round-trip
+                match DateTime.parse_rfc3339("2026-12-06T17:55:29Z") {
+                    ok(dt) => {
+                        if (dt.year != 2026 || dt.month != 12 || dt.day != 6 ||
+                            dt.hour != 17 || dt.minute != 55 || dt.second != 29 ||
+                            dt.nanosecond != 0 || dt.utc_offset_secs != 0 ||
+                            dt.format_rfc3339() != "2026-12-06T17:55:29Z") {
+                            return 43;
+                        }
+                    },
+                    err(_) => { return 44; },
+                }
+                match DateTime.parse_rfc3339("2026-12-06t17:55:29.5z") {
+                    ok(dt) => {
+                        if (dt.nanosecond != 500000000 || dt.utc_offset_secs != 0) { return 45; }
+                    },
+                    err(_) => { return 46; },
+                }
+                match DateTime.parse_rfc3339("2026-12-06 17:55:29.001-00:00") {
+                    ok(dt) => {
+                        if (dt.nanosecond != 1000000 || dt.utc_offset_secs != 0) { return 47; }
+                    },
+                    err(_) => { return 48; },
+                }
+                match DateTime.parse_rfc3339("2026-12-06T17:55:29.000000001+05:30") {
+                    ok(dt) => {
+                        if (dt.nanosecond != 1 || dt.utc_offset_secs != 19800) { return 49; }
+                    },
+                    err(_) => { return 50; }
+                }
+                match DateTime.parse_rfc3339("2026-12-06T17:55:29.123456789987-04:00") {
+                    ok(dt) => {
+                        if (dt.nanosecond != 123456789 || dt.utc_offset_secs != -14400) { return 51; }
+                    },
+                    err(_) => { return 52; }
+                }
+                match SystemTime.parse_rfc3339("2026-12-06T12:00:00+02:00") {
+                    ok(st) => {
+                        let formatted = st.format_rfc3339();
+                        if (formatted != "2026-12-06T10:00:00Z") { return 53; }
+                        match SystemTime.parse_rfc3339(formatted.view()) {
+                            ok(rt) => { if (rt != st) { return 54; } },
+                            err(_) => { return 55; },
+                        }
+                    },
+                    err(_) => { return 56; },
+                }
+
+                // parse_rfc3339 negative cases
+                if (!expect_parse_err("", TimeParseError.invalid_format)) { return 57; }
+                if (!expect_parse_err("2026-12-06T12:00:00Zextra", TimeParseError.invalid_format)) { return 58; }
+                if (!expect_parse_err("2026-12-06T12:00:00Z ", TimeParseError.invalid_format)) { return 59; }
+                if (!expect_parse_err("2026-12-06X12:00:00Z", TimeParseError.invalid_format)) { return 60; }
+                if (!expect_parse_err("2026-12-06T12:00:00.Z", TimeParseError.invalid_format)) { return 61; }
+                if (!expect_parse_err("2026-12-06T12:00:00.", TimeParseError.invalid_format)) { return 62; }
+                if (!expect_parse_err("2026-12-06T12:00:00", TimeParseError.invalid_format)) { return 63; }
+                if (!expect_parse_err("2026-12-06T12:00:00+0530", TimeParseError.invalid_format)) { return 64; }
+                if (!expect_parse_err("2026-12-06T12:00:00.1aZ", TimeParseError.invalid_format)) { return 65; }
+                if (!expect_parse_err("2025-02-29T00:00:00Z", TimeParseError.out_of_range)) { return 66; }
+                if (!expect_parse_err("2025-13-01T00:00:00Z", TimeParseError.out_of_range)) { return 67; }
+                if (!expect_parse_err("2025-01-01T24:00:00Z", TimeParseError.out_of_range)) { return 68; }
+                if (!expect_parse_err("2025-01-01T00:60:00Z", TimeParseError.out_of_range)) { return 69; }
+                if (!expect_parse_err("2025-01-01T00:00:60Z", TimeParseError.out_of_range)) { return 70; }
+                if (!expect_parse_err("2025-01-01T00:00:00+25:00", TimeParseError.out_of_range)) { return 71; }
+                if (!expect_parse_err("2025-01-01T00:00:00-00:60", TimeParseError.out_of_range)) { return 72; }
+                if (!expect_sys_err("2025-02-29T00:00:00Z", TimeParseError.out_of_range)) { return 73; }
+                return 0;
+            }
+            """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+        src = self.fixture(program)
+        for target in ("windows-x64", "linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                checked = self.invoke("check", src, "--target", target, "--format", "json")
+                self.assertEqual(checked.returncode, 0, self.envelope(checked))
+
     def test_vg_g2a_std_random_core(self):
         # Reference sequence check for SplitMix64 and Xoshiro256** (including jump) plus distributions.
         def sm_mix(x):
