@@ -17,6 +17,14 @@ import std::string::StringView;
 import std::string::view as sv;
 import std::string::view::Text;
 import std::sync::arc::AtomicShared;
+import std::sql::types;
+import std::sql::types::Date;
+import std::sql::types::Decimal;
+import std::sql::types::Time;
+import std::sql::types::Timestamp;
+import std::sql::types::Uuid;
+import std::time::system as time_sys;
+import std::time::DateTime;
 
 /// Target SQL dialect controlling identifier quoting and pagination SQL generation.
 pub enum Dialect: u8 {
@@ -28,6 +36,52 @@ pub enum Dialect: u8 {
     postgres,
     /// MySQL / MariaDB via ODBC (`` `ident` ``, `LIMIT ? OFFSET ?`).
     mysql,
+}
+
+/// Transaction isolation level (`TxOptions.isolation`).
+pub enum IsolationLevel: u8 {
+    /// Dirty reads allowed.
+    read_uncommitted = 0,
+    /// Only committed data is read (the server default on SQL Server and PostgreSQL).
+    read_committed,
+    /// Rows once read do not change (the MySQL / InnoDB default).
+    repeatable_read,
+    /// As if transactions ran one after another.
+    serializable,
+    /// Reads see one consistent snapshot: SQL Server `SNAPSHOT` (database needs
+    /// `ALLOW_SNAPSHOT_ISOLATION ON`), PostgreSQL `REPEATABLE READ` (a snapshot there), SQLite
+    /// (always). MySQL: `unsupported_dialect_feature`.
+    snapshot,
+}
+
+/// Options for `Connection.begin_with`: `var o = TxOptions.default(); o.read_only = true;`.
+///
+/// SQLite runs every transaction serializable, so any `isolation` is met; `read_only` uses
+/// `BEGIN DEFERRED` + `PRAGMA query_only` (writes fail with cause `read_only`). ODBC: SQL Server
+/// sets `SQL_ATTR_TXN_ISOLATION` (restored after the transaction) and treats `read_only` as a
+/// driver hint (`SQL_ATTR_ACCESS_MODE`, not enforced by SQL Server); PostgreSQL and MySQL run
+/// `SET TRANSACTION ... [READ ONLY]` as the transaction's first statement (enforced).
+pub struct TxOptions {
+    /// Isolation level (`null`: the connection's current level).
+    pub isolation: IsolationLevel?;
+    /// Reject writes inside the transaction where the backend enforces it.
+    pub read_only: bool;
+}
+
+/// Server-default isolation, read-write.
+pub fn TxOptions.default(): TxOptions {
+    return TxOptions { isolation: null, read_only: false };
+}
+
+/// SQL keywords of `level` for `SET TRANSACTION ISOLATION LEVEL` (snapshot excluded).
+pub(std) fn IsolationLevel.sql_name(self: &Self): StringView {
+    return match *self {
+        .read_uncommitted => "READ UNCOMMITTED",
+        .read_committed => "READ COMMITTED",
+        .repeatable_read => "REPEATABLE READ",
+        .serializable => "SERIALIZABLE",
+        .snapshot => "SNAPSHOT",
+    };
 }
 
 /// Quotes a SQL identifier (`table` or `column`) according to `self`, escaping embedded quotes.
@@ -134,6 +188,41 @@ pub enum SqlParam impl SqlEncode {
     text_val { pub v: String },
     /// Bind raw bytes.
     bytes_val { pub v: ArrayList<u8> },
+    /// Bind a calendar date (ODBC `SQL_TYPE_DATE`; SQLite text `YYYY-MM-DD`).
+    date_val { pub v: Date },
+    /// Bind a time of day (typed text `HH:MM:SS[.f]` on every backend).
+    time_val { pub v: Time },
+    /// Bind a zoneless timestamp (ODBC `SQL_TYPE_TIMESTAMP`; SQLite text `YYYY-MM-DD HH:MM:SS[.f]`).
+    timestamp_val { pub v: Timestamp },
+    /// Bind an exact decimal (ODBC `SQL_NUMERIC` from its text; SQLite text).
+    decimal_val { pub v: Decimal },
+    /// Bind a UUID (ODBC `SQL_GUID` from its text; SQLite lowercase hyphenated text).
+    uuid_val { pub v: Uuid },
+}
+
+/// Canonical text of a date / time / timestamp / decimal / UUID parameter (how SQLite stores
+/// it and ODBC sends time, decimal and UUID values); `null` for the other variants.
+pub fn SqlParam.typed_text(self: &Self): String? {
+    match self {
+        .date_val { v } => {
+            return v.to_text();
+        },
+        .time_val { v } => {
+            return v.to_text();
+        },
+        .timestamp_val { v } => {
+            return v.to_text();
+        },
+        .decimal_val { v } => {
+            return String.from(v.view());
+        },
+        .uuid_val { v } => {
+            return v.to_text();
+        },
+        _ => {
+            return null;
+        },
+    }
 }
 
 /// Clones a `SqlParam`.
@@ -158,6 +247,23 @@ pub fn SqlParam.clone_param(self: &Self): SqlParam {
             var copy = ArrayList<u8>.new();
             copy.extend_from_slice(v.as_slice());
             return SqlParam.bytes_val { v: move copy };
+        },
+        .date_val { v } => {
+            return SqlParam.date_val {
+                v: Date { year: v.year, month: v.month, day: v.day }
+            };
+        },
+        .time_val { v } => {
+            return SqlParam.time_val { v: copy_time(v) };
+        },
+        .timestamp_val { v } => {
+            return SqlParam.timestamp_val { v: copy_timestamp(v) };
+        },
+        .decimal_val { v } => {
+            return SqlParam.decimal_val { v: v.clone() };
+        },
+        .uuid_val { v } => {
+            return SqlParam.uuid_val { v: Uuid { bytes: v.bytes } };
         },
     }
 }
@@ -253,7 +359,10 @@ pub struct Row {
 
 /// Creates an empty `Row`.
 pub fn Row.new(): Row {
-    return Row { names: RowNames.owned { v: ArrayList<String>.new() }, vals: ArrayList<SqlValue>.new() };
+    return Row {
+        names: RowNames.owned { v: ArrayList<String>.new() },
+        vals: ArrayList<SqlValue>.new()
+    };
 }
 
 /// An empty row sharing `header`'s names, with room for every column's value.
@@ -631,6 +740,79 @@ pub(std) interface ParamSink {
     fn param_copied(self: &mut Self, p: &SqlParam);
 }
 
+/// An exact integer written as text: optional `-`, digits, optionally `.` + only zeros
+/// (`"42"`, `"-7"`, `"12.000"`). How PostgreSQL / MySQL NUMERIC / DECIMAL results (`SUM` of an
+/// integer column) reach the ODBC backend, which keeps them as exact text; integer decoding
+/// accepts them, as the drivers' own C-type conversion and Go's `database/sql` do.
+struct IntText {
+    neg: bool;
+    mag: u64;
+}
+
+fn integral_text(t: StringView): IntText? {
+    let b = t.bytes();
+    var i: usize = 0;
+    var neg = false;
+    if (i < b.len() && (b[i] == 45 || b[i] == 43)) {
+        neg = b[i] == 45;
+        i += 1;
+    }
+    let start = i;
+    var mag: u64 = 0;
+    while (i < b.len() && b[i] >= 48 && b[i] <= 57) {
+        let d = (b[i] - 48) as u64;
+        // Past u64: saturate (every caller's range is below it, so it reports overflow).
+        mag = if (mag > (18446744073709551615 - d) / 10) {
+            18446744073709551615
+        } else {
+            mag * 10 + d
+        };
+        i += 1;
+    }
+    if (i == start) {
+        return null;
+    }
+    if (i < b.len() && b[i] == 46) {
+        i += 1;
+        while (i < b.len() && b[i] == 48) {
+            i += 1;
+        }
+    }
+    if (i != b.len()) {
+        return null;
+    }
+    return IntText { neg: neg && mag != 0, mag: mag };
+}
+
+/// `integral_text` narrowed to [min, max]; type_mismatch when not an exact integer.
+fn text_signed_range(t: StringView, min: i64, max: i64): i64 fails SqlError {
+    if let it = integral_text(t) {
+        if (it.neg) {
+            // -mag >= min  <=>  mag - 1 <= -(min + 1)
+            let lim = (0 - (min + 1)) as u64; // ffi: range checked for C ABI / wire boundary
+            if (min >= 0 || it.mag - 1 > lim) {
+                return err(SqlError.of(.narrowing_overflow));
+            }
+            return ok(0 - ((it.mag - 1) as i64) - 1); // ffi: range checked for C ABI / wire boundary
+        }
+        if (it.mag > (max as u64)) { // ffi: range checked for C ABI / wire boundary
+            return err(SqlError.of(.narrowing_overflow));
+        }
+        return ok(it.mag as i64); // ffi: range checked for C ABI / wire boundary
+    }
+    return err(SqlError.of(.type_mismatch));
+}
+
+/// `integral_text` narrowed to [0, max]; type_mismatch when not an exact integer.
+fn text_unsigned_range(t: StringView, max: u64): u64 fails SqlError {
+    if let it = integral_text(t) {
+        if (it.neg || it.mag > max) {
+            return err(SqlError.of(.narrowing_overflow));
+        }
+        return ok(it.mag);
+    }
+    return err(SqlError.of(.type_mismatch));
+}
 
 fn decode_signed_range(val: &SqlValue, min: i64, max: i64): i64 fails SqlError {
     match val {
@@ -653,8 +835,8 @@ fn decode_signed_range(val: &SqlValue, min: i64, max: i64): i64 fails SqlError {
         .f64_val { v: _ } => {
             return err(SqlError.of(.type_mismatch));
         },
-        .text_val { v: _ } => {
-            return err(SqlError.of(.type_mismatch));
+        .text_val { v } => {
+            return text_signed_range(v.view(), min, max);
         },
         .bytes_val { v: _ } => {
             return err(SqlError.of(.type_mismatch));
@@ -683,8 +865,8 @@ fn decode_unsigned_range(val: &SqlValue, max: u64): u64 fails SqlError {
         .f64_val { v: _ } => {
             return err(SqlError.of(.type_mismatch));
         },
-        .text_val { v: _ } => {
-            return err(SqlError.of(.type_mismatch));
+        .text_val { v } => {
+            return text_unsigned_range(v.view(), max);
         },
         .bytes_val { v: _ } => {
             return err(SqlError.of(.type_mismatch));
@@ -773,7 +955,11 @@ pub fn i64.from_sql(val: &SqlValue): i64 fails SqlError {
         .bool_val { v } => ok(if (*v) { 1 } else { 0 }),
         .null_val => err(SqlError.of(.unexpected_null)),
         .f64_val { v: _ } => err(SqlError.of(.type_mismatch)),
-        .text_val { v: _ } => err(SqlError.of(.type_mismatch)),
+        .text_val { v } => text_signed_range(
+            v.view(),
+            -9223372036854775807 - 1,
+            9223372036854775807
+        ),
         .bytes_val { v: _ } => err(SqlError.of(.type_mismatch)),
     };
 }
@@ -856,7 +1042,13 @@ pub fn u64.from_sql(val: &SqlValue): u64 fails SqlError {
 /// the wrapped value would round-trip as a different number).
 pub fn u64.to_sql_param(self: &Self): SqlParam fails SqlError {
     if (*self > 9223372036854775807) {
-        return err(SqlError.with_detail(.narrowing_overflow, 0, "u64 value above i64::MAX has no SQL integer encoding"));
+        return err(
+            SqlError.with_detail(
+                .narrowing_overflow,
+                0,
+                "u64 value above i64::MAX has no SQL integer encoding"
+            )
+        );
     }
     return ok(SqlParam.i64_val { v: *self as i64 }); // ffi: range checked above
 }
@@ -894,8 +1086,12 @@ pub fn f64.from_col(col: &SqlCol): f64 fails SqlError {
 /// can keep text); decode them as `f64` when the whole text is a number.
 fn decode_numeric_text(text: StringView): f64 fails SqlError {
     match float::parse_f64(text) {
-        ok(x) => { return ok(x); },
-        err(_) => { return err(SqlError.of(.type_mismatch)); },
+        ok(x) => {
+            return ok(x);
+        },
+        err(_) => {
+            return err(SqlError.of(.type_mismatch));
+        },
     }
 }
 /// Binds in place (no `SqlParam`).
@@ -1089,6 +1285,9 @@ pub fn SqlParam.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
         .bytes_val { v } => {
             sink.blob(v.as_slice());
         },
+        _ => {
+            sink.param_copied(self);
+        },
     }
     return ok();
 }
@@ -1227,7 +1426,9 @@ pub(std) fn decode_row_take<T: meta::Record>(row: &mut Row): T fails SqlError {
                     ok(v) => {
                         unsafe {
                             let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
-                            let fp = memory::transmute<FieldPtr<String>>(base.add(f.offset()));
+                            let fp = memory::transmute<FieldPtr<String>>(
+                                base.add(f.offset())
+                            );
                             fp.write(move v);
                         }
                         init_count += 1;
@@ -1241,7 +1442,9 @@ pub(std) fn decode_row_take<T: meta::Record>(row: &mut Row): T fails SqlError {
                     ok(v) => {
                         unsafe {
                             let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
-                            let fp = memory::transmute<FieldPtr<SqlBytes>>(base.add(f.offset()));
+                            let fp = memory::transmute<FieldPtr<SqlBytes>>(
+                                base.add(f.offset())
+                            );
                             fp.write(move v);
                         }
                         init_count += 1;
@@ -1377,4 +1580,172 @@ pub(std) fn decode_reader_row<T: meta::Record>(rd: &ColReader, map: Slice<usize>
     unsafe {
         return ok(slot.assume_init());
     }
+}
+
+/// The text of a TEXT cell; NULL -> `unexpected_null`, other cells -> `type_mismatch`.
+fn text_of(val: &SqlValue): StringView fails SqlError from val {
+    match val {
+        .text_val { v } => {
+            return ok(v.view());
+        },
+        _ => {
+            return err(cell_mismatch(val));
+        },
+    }
+}
+
+types::Date impl SqlDecode, SqlEncode;
+/// Decodes `YYYY-MM-DD` text (SQLite text, ODBC `DATE` read as text).
+/// @fails SqlError `type_mismatch` for other cells or text, `unexpected_null` for NULL.
+pub fn types::Date.from_sql(val: &SqlValue): Date fails SqlError {
+    return Date.parse(try text_of(val));
+}
+
+/// Encodes as `SqlParam.date_val`.
+/// @fails never.
+pub fn types::Date.to_sql_param(self: &Self): SqlParam fails SqlError {
+    return ok(
+        SqlParam.date_val {
+            v: Date { year: self.year, month: self.month, day: self.day }
+        }
+    );
+}
+
+types::Time impl SqlDecode, SqlEncode;
+/// Decodes `HH:MM:SS[.f]` text.
+/// @fails SqlError `type_mismatch` for other cells or text, `unexpected_null` for NULL.
+pub fn types::Time.from_sql(val: &SqlValue): Time fails SqlError {
+    return Time.parse(try text_of(val));
+}
+
+/// Encodes as `SqlParam.time_val`.
+/// @fails never.
+pub fn types::Time.to_sql_param(self: &Self): SqlParam fails SqlError {
+    return ok(SqlParam.time_val { v: copy_time(self) });
+}
+
+fn copy_time(t: &Time): Time {
+    return Time {
+        hour: t.hour,
+        minute: t.minute,
+        second: t.second,
+        nanosecond: t.nanosecond
+    };
+}
+
+fn copy_timestamp(t: &Timestamp): Timestamp {
+    return Timestamp {
+        date: Date { year: t.date.year, month: t.date.month, day: t.date.day },
+        time: copy_time(&t.time),
+    };
+}
+
+types::Timestamp impl SqlDecode, SqlEncode;
+/// Decodes zoneless `YYYY-MM-DD HH:MM:SS[.f]` text (`T` separator accepted).
+/// @fails SqlError `type_mismatch` for other cells, other text or text with a UTC offset.
+pub fn types::Timestamp.from_sql(val: &SqlValue): Timestamp fails SqlError {
+    return Timestamp.parse(try text_of(val));
+}
+
+/// Encodes as `SqlParam.timestamp_val`.
+/// @fails never.
+pub fn types::Timestamp.to_sql_param(self: &Self): SqlParam fails SqlError {
+    return ok(SqlParam.timestamp_val { v: copy_timestamp(self) });
+}
+
+time_sys::DateTime impl SqlDecode, SqlEncode;
+/// Decodes timestamp text: with a UTC offset (`+02:00`, `+02`, `Z`) the wall time and offset are
+/// kept; zoneless text is read as UTC.
+/// @fails SqlError `type_mismatch` for other cells or text, `unexpected_null` for NULL.
+pub fn time_sys::DateTime.from_sql(val: &SqlValue): DateTime fails SqlError {
+    let z = try types::parse_zoned(try text_of(val));
+    let ts = z.stamp;
+    let off = z.offset_secs;
+    return ok(
+        DateTime {
+            year: ts.date.year,
+            month: ts.date.month,
+            day: ts.date.day,
+            hour: ts.time.hour,
+            minute: ts.time.minute,
+            second: ts.time.second,
+            nanosecond: ts.time.nanosecond,
+            utc_offset_secs: off,
+        }
+    );
+}
+
+/// Encodes the UTC instant as a zoneless `SqlParam.timestamp_val` (store UTC in `TIMESTAMP` /
+/// `DATETIME2` columns).
+/// @fails SqlError `invalid_argument` when the UTC date falls outside years `1..=9999` or a field
+/// is out of range.
+pub fn time_sys::DateTime.to_sql_param(self: &Self): SqlParam fails SqlError {
+    let utc = DateTime.from_unix_secs(self.to_unix_secs(), self.nanosecond);
+    let d = try Date.new(utc.year, utc.month, utc.day);
+    let t = try Time.new(utc.hour, utc.minute, utc.second, self.nanosecond);
+    return ok(SqlParam.timestamp_val { v: Timestamp { date: d, time: t } });
+}
+
+types::Decimal impl SqlDecode, SqlEncode;
+/// Decodes DECIMAL / NUMERIC text exactly; an INTEGER cell exactly; a REAL cell (SQLite stores
+/// NUMERIC-affinity values as REAL) through its shortest round-trip text.
+/// @fails SqlError `type_mismatch` for other cells, non-numeric text or a non-finite REAL.
+pub fn types::Decimal.from_sql(val: &SqlValue): Decimal fails SqlError {
+    match val {
+        .text_val { v } => {
+            return Decimal.parse(v.view());
+        },
+        .i64_val { v } => {
+            return ok(Decimal.from_i64(*v));
+        },
+        .f64_val { v } => {
+            let bits = memory::bitcast<u64>(*v);
+            if ((bits & 0x7FF0000000000000) == 0x7FF0000000000000) {
+                return err(SqlError.of(.type_mismatch));
+            }
+            var buf: u8[32] = [0; 32];
+            let n = float::format_f64(*v, (&mut buf)[0..32]);
+            let text = String.from_utf8_lossy((&buf)[0..n]);
+            return Decimal.parse(text.view());
+        },
+        _ => {
+            return err(cell_mismatch(val));
+        },
+    }
+}
+
+/// Encodes as `SqlParam.decimal_val`.
+/// @fails never.
+pub fn types::Decimal.to_sql_param(self: &Self): SqlParam fails SqlError {
+    return ok(SqlParam.decimal_val { v: self.clone() });
+}
+
+types::Uuid impl SqlDecode, SqlEncode;
+/// Decodes UUID text (any case, hyphens / braces optional) or a 16-byte BLOB.
+/// @fails SqlError `type_mismatch` for other cells, other text or a BLOB of another length.
+pub fn types::Uuid.from_sql(val: &SqlValue): Uuid fails SqlError {
+    match val {
+        .text_val { v } => {
+            return Uuid.parse(v.view());
+        },
+        .bytes_val { v } => {
+            if (v.len() != 16) {
+                return err(SqlError.of(.type_mismatch));
+            }
+            var b: u8[16] = [0; 16];
+            for (var i: usize = 0; i < 16; i += 1) {
+                b[i] = v[i];
+            }
+            return ok(Uuid { bytes: b });
+        },
+        _ => {
+            return err(cell_mismatch(val));
+        },
+    }
+}
+
+/// Encodes as `SqlParam.uuid_val`.
+/// @fails never.
+pub fn types::Uuid.to_sql_param(self: &Self): SqlParam fails SqlError {
+    return ok(SqlParam.uuid_val { v: Uuid { bytes: self.bytes } });
 }

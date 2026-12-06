@@ -27,6 +27,7 @@ import ctest_shard
 from ctest_shard import load_tests  # noqa: F401  (CRUX_TEST_SHARD=i/n: ctest shards, T2 D-T2.2)
 from host_timing import SCALE  # hang guards x shared-host load (D337)
 from schema_check import validate
+import sql_backends
 from legacy_syntax import canonical_source
 from work_dir import work_dir
 
@@ -90,37 +91,11 @@ def function_body(ir, function):
     return body[:body.index("\n}\n")]
 
 
-_LOCALDB_CONN_STR = []
-
-
 def localdb_odbc_conn_str():
     """ODBC connection string for the local SQL Server LocalDB default instance, or None when this host
     lacks Windows, LocalDB, or a registered "ODBC Driver 18/17 for SQL Server" (std::sql live tests skip).
-    Starts the instance once (no install)."""
-    if _LOCALDB_CONN_STR:
-        return _LOCALDB_CONN_STR[0]
-    found = None
-    if os.name == "nt" and shutil.which("sqllocaldb"):
-        import winreg
-        driver = None
-        for name in ("ODBC Driver 18 for SQL Server", "ODBC Driver 17 for SQL Server"):
-            try:
-                winreg.CloseKey(winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\ODBC\ODBCINST.INI\{name}"))
-                driver = name
-                break
-            except OSError:
-                continue
-        if driver:
-            try:
-                started = subprocess.run(["sqllocaldb", "start", "MSSQLLocalDB"], capture_output=True, text=True,
-                                         timeout=120, check=False)
-                if started.returncode == 0:
-                    found = (f"Driver={{{driver}}};Server=(localdb)\\MSSQLLocalDB;Trusted_Connection=yes;"
-                             "TrustServerCertificate=yes;")
-            except (OSError, subprocess.TimeoutExpired):
-                found = None
-    _LOCALDB_CONN_STR.append(found)
-    return found
+    Starts the instance once (no install). See tests/sql_backends.py for the container backends."""
+    return sql_backends.localdb_conn_str()
 
 
 def children_cpu_seconds():
@@ -50148,6 +50123,86 @@ fn main(): i32 {
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
             self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
 
+    _SQL_CONFORMANCE_EXES = {}
+
+    def sql_conformance(self, backend):
+        # ODBC proof (docs/architecture/odbc-proof.md): one program, tests/fixtures/sql_conformance/
+        # conformance.cx, run per backend (types, tx, error kinds, bad SQL, lock timeout, deadlock,
+        # pool soak, killed connection, cursors). Server backends need `python scripts/sql_servers.py
+        # up` + the ODBC driver; absent ones skip with the reason, so Docker is never required.
+        conn_str, reason = sql_backends.conn_str(backend)
+        if conn_str is None:
+            self.skipTest(reason)
+        env = dict(os.environ)
+        if backend == "sqlite":
+            folder = RUN / "sql_conformance_sqlite"
+            folder.mkdir(exist_ok=True)
+            conn_str = str(folder / "conf.db")
+            env["CRUX_SQL_BACKEND"] = "sqlite"
+        elif backend in ("mssql", "mssql_localdb"):
+            conn_str += ("Database=tempdb;" if backend == "mssql_localdb" else "") + "ConnectRetryCount=0;"
+            env["CRUX_SQL_BACKEND"] = "mssql"
+        else:
+            env["CRUX_SQL_BACKEND"] = backend
+        env["CRUX_SQL_CONN"] = conn_str
+        EXE = ".exe" if os.name == "nt" else ""
+        source = ROOT / "tests" / "fixtures" / "sql_conformance" / "conformance.cx"
+        for fe in ("cxx", "clynx"):
+            exe = CompilerTests._SQL_CONFORMANCE_EXES.get(fe)
+            if exe is None:
+                exe = RUN / f"sql_conformance_{fe}{EXE}"
+                r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=120)
+                self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+                CompilerTests._SQL_CONFORMANCE_EXES[fe] = exe
+            if backend == "sqlite":
+                for suffix in ("", "-wal", "-shm", "-journal"):
+                    Path(conn_str + suffix).unlink(missing_ok=True)
+            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
+                                 timeout=240 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (backend, fe, run.stdout, run.stderr[-2000:]))
+            self.assertIn("PASS cursor_and_typed", run.stdout, (backend, fe))
+
+    def test_std_sql_conformance_sqlite(self):
+        self.sql_conformance("sqlite")
+        # Release build too: the SQLite timeout once read its control block through a pointer to a
+        # const array temporary, which only release builds clobbered (timeout reported as cancel).
+        folder = RUN / "sql_conformance_sqlite"
+        db = folder / "conf_rel.db"
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            Path(str(db) + suffix).unlink(missing_ok=True)
+        exe = RUN / ("sql_conformance_release" + (".exe" if os.name == "nt" else ""))
+        source = ROOT / "tests" / "fixtures" / "sql_conformance" / "conformance.cx"
+        r = self.invoke("build", source, "--release", "-o", exe, "--format", "json", timeout=240)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        env = dict(os.environ, CRUX_SQL_BACKEND="sqlite", CRUX_SQL_CONN=str(db), CRUX_SQL_CASE="timeout_cancel")
+        run = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=120 * SCALE, check=False)
+        self.assertEqual(run.returncode, 0, (run.stdout, run.stderr[-2000:]))
+        self.assertIn("PASS timeout_cancel", run.stdout)
+
+    def test_std_sql_conformance_mssql_localdb(self):
+        self.sql_conformance("mssql_localdb")
+
+    def test_std_sql_conformance_mssql(self):
+        self.sql_conformance("mssql")
+
+    def test_std_sql_conformance_postgres(self):
+        self.sql_conformance("postgres")
+
+    def test_std_sql_conformance_mysql(self):
+        self.sql_conformance("mysql")
+
+    def test_std_sql_types_parse(self):
+        # Date / Time / Timestamp / DateTime offsets / Decimal / Uuid text parsing, canonical text
+        # and SqlDecode cell edges (tests/fixtures/sql_conformance/types_unit.cx); exit = failed check.
+        EXE = ".exe" if os.name == "nt" else ""
+        source = ROOT / "tests" / "fixtures" / "sql_conformance" / "types_unit.cx"
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_types_unit_{fe}{EXE}"
+            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=120)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
+
     def test_std_sql_odbc_wide_text(self):
         # R6 (sql-design-review M2): UTF-8 <-> UTF-16 helpers behind the ODBC *W calls. Pure; no
         # driver needed.
@@ -50233,6 +50288,7 @@ fn main(): i32 {
             "import std::collection::ArrayList;\n"
             "import std::sql;\n"
             "import std::string::String;\n"
+            "import std::time;\n"
             "\n"
             "fn text_at(rows: &ArrayList<sql::Row>, r: usize, c: usize): String {\n"
             "    match rows[r].get_at(c) {\n"
@@ -50325,6 +50381,57 @@ fn main(): i32 {
             "    }\n"
             "    let good: sql::SqlParam[3] = [sql::SqlParam.of_i64(5), sql::SqlParam.of_text(\"y\"), sql::SqlParam.null_param()];\n"
             "    if ((try c.exec(\"INSERT INTO ##crux_r6_u (id, k, s) VALUES (?, ?, ?)\", &good)) != 1) { return ok(13); }\n"
+            "\n"
+            "    // 7. Explicit prepare shares the cache: a dropped DML statement is kept and reused, a failed one is not.\n"
+            "    discard try c.exec(\"CREATE TABLE ##crux_r6_w (x INT NOT NULL)\", &empty);\n"
+            "    if (c.cached_stmt_count() != 0) { return ok(16); }\n"
+            "    for (var i: i64 = 0; i < 3; i += 1) {\n"
+            "        let px: sql::SqlParam[1] = [sql::SqlParam.of_i64(i)];\n"
+            "        var st = try c.prepare(\"INSERT INTO ##crux_r6_w (x) VALUES (?)\");\n"
+            "        if ((try st.exec(&px)) != 1) { return ok(17); }\n"
+            "    }\n"
+            "    if (c.cached_stmt_count() != 1) { return ok(18); }\n"
+            "    {\n"
+            "        let pn: sql::SqlParam[1] = [sql::SqlParam.null_param()];\n"
+            "        var st = try c.prepare(\"INSERT INTO ##crux_r6_w (x) VALUES (?)\");\n"
+            "        match st.exec(&pn) {\n"
+            "            ok(_) => { return ok(19); },\n"
+            "            err(_) => {},\n"
+            "        }\n"
+            "    }\n"
+            "    if (c.cached_stmt_count() != 0) { return ok(20); }\n"
+            "    {\n"
+            "        var st = try c.prepare(\"SELECT CAST(COUNT(*) AS BIGINT) FROM ##crux_r6_w\");\n"
+            "        let cr = try st.query_rows(&empty);\n"
+            "        match cr[0].get_at(0) {\n"
+            "            .i64_val { v } => { if (*v != 3) { return ok(21); } },\n"
+            "            _ => { return ok(22); },\n"
+            "        }\n"
+            "    }\n"
+            "    if (c.cached_stmt_count() != 1) { return ok(23); }\n"
+            "    discard try c.exec(\"DROP TABLE ##crux_r6_w\", &empty);\n"
+            "\n"
+            "    // 8. Server-controlled sizes / counts stay bounded. Row-count results before the first\n"
+            "    //    result set are skipped up to a cap (MAX_SKIPPED_RESULTS = 4096), then refused.\n"
+            "    let few = \"SET NOCOUNT OFF; DECLARE @t TABLE (x INT); INSERT INTO @t VALUES (1); DECLARE @i INT = 0; WHILE @i < 100 BEGIN UPDATE @t SET x = x + 1; SET @i += 1; END; SELECT x FROM @t\";\n"
+            "    let fr = try c.query_rows(few, &empty);\n"
+            "    if (fr.len() != 1) { return ok(24); }\n"
+            "    let many = \"SET NOCOUNT OFF; DECLARE @t TABLE (x INT); INSERT INTO @t VALUES (1); DECLARE @i INT = 0; WHILE @i < 5000 BEGIN UPDATE @t SET x = x + 1; SET @i += 1; END; SELECT x FROM @t\";\n"
+            "    match c.query_rows(many, &empty) {\n"
+            "        ok(_) => { return ok(25); },\n"
+            "        err(e) => { if (e.kind != .odbc_error) { return ok(26); } },\n"
+            "    }\n"
+            "    //    A value larger than the reservation cap (16 MiB) still reads whole: the claimed\n"
+            "    //    length only hints the reservation, growth follows the bytes delivered.\n"
+            "    let big = try c.query_rows(\"SELECT CAST(DATALENGTH(CAST(REPLICATE(CAST('ab' AS VARCHAR(MAX)), 10000000) AS VARBINARY(MAX))) AS BIGINT), CAST(REPLICATE(CAST('ab' AS VARCHAR(MAX)), 10000000) AS VARBINARY(MAX))\", &empty);\n"
+            "    match big[0].get_at(1) {\n"
+            "        .bytes_val { v } => { if (v.len() != 20000000) { return ok(27); } },\n"
+            "        _ => { return ok(28); },\n"
+            "    }\n"
+            "    //    A timeout beyond u32 seconds clamps instead of wrapping; statements still run.\n"
+            "    try c.set_query_timeout(time::Duration.from_secs(10000000000));\n"
+            "    if ((try c.query_rows(\"SELECT 1\", &empty)).len() != 1) { return ok(29); }\n"
+            "    try c.set_query_timeout(null);\n"
             "    return ok(0);\n"
             "}\n"
             "\n"
@@ -50398,6 +50505,12 @@ fn main(): i32 {
             "    if (error::odbc_cause(\"HYT00\", 0) != .timeout) { return 57; }\n"
             "    if (error::odbc_cause(\"HY000\", 1205) != .timeout) { return 58; }\n"
             "    if (error::odbc_cause(\"42S02\", 208) != .other) { return 59; }\n"
+            "    if (error::odbc_cause(\"55P03\", 0) != .timeout) { return 167; }\n"
+            "    if (error::odbc_cause(\"57014\", 0) != .timeout) { return 168; }\n"
+            "    if (error::odbc_cause(\"57P01\", 0) != .connection_lost) { return 169; }\n"
+            "    if (error::odbc_cause(\"HY000\", 2013) != .connection_lost) { return 170; }\n"
+            "    if (error::odbc_cause(\"HY000\", 2006) != .connection_lost) { return 171; }\n"
+            "    if (error::odbc_cause(\"42000\", 2013) != .other) { return 172; }\n"
             "    if (error::odbc_cause(\"2350\", 0) != .other) { return 60; }\n"
             "    if (error::sqlite_cause(517) != .busy) { return 61; }\n"
             "    if (error::sqlite_cause(262) != .locked) { return 62; }\n"

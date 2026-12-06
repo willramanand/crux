@@ -8,6 +8,7 @@ module std::sql::conn;
 import std::collection::ArrayList;
 import std::meta;
 import std::path::PathLike;
+import std::sql::control::SqlCancel;
 import std::sql::error::SqlError;
 import std::sql::error::SqlErrorKind;
 import std::sql::odbc::OdbcConn;
@@ -18,6 +19,7 @@ import std::sql::sqlite::SqliteOptions;
 import std::sql::sqlite::SqliteRowRef;
 import std::sql::sqlite::SqliteRows;
 import std::sql::sqlite::SqliteStmt;
+import std::sql::value::AutoIncrement;
 import std::sql::value::Column;
 import std::sql::value::Dialect;
 import std::sql::value::PrimaryKey;
@@ -28,11 +30,13 @@ import std::sql::value::SqlParam;
 import std::sql::value::SqlValue;
 import std::sql::value::SqlStatement;
 import std::sql::value::Table;
+import std::sql::value::TxOptions;
 import std::sql::value::decode_row;
 import std::sql::value::decode_row_take;
 import std::string::String;
 import std::string::StringView;
 import std::string::view::Text;
+import std::time::Duration;
 
 enum Backend {
     sqlite { conn: SqliteConn },
@@ -135,6 +139,37 @@ pub fn Connection.set_busy_timeout_ms(self: &mut Self, ms: i32) fails SqlError {
     }
 }
 
+/// Limits each later statement call to `timeout` (`null`: none); past it the call fails with
+/// cause `timeout` and the connection stays usable. The limit is per call, not per statement:
+/// SQLite gives every step (one row of a cursor) and every exec the whole limit, checked each
+/// 1000 VM steps, so time spent between steps does not count; ODBC sets
+/// `SQL_ATTR_QUERY_TIMEOUT` (whole seconds, rounded up), enforced by the driver. Cleared when a
+/// pooled connection goes back to its pool.
+/// @fails SqlError when the backend rejects the setting.
+pub fn Connection.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError {
+    match &mut self.backend {
+        .sqlite { conn } => {
+            return conn.set_query_timeout(timeout);
+        },
+        .odbc { conn } => {
+            return conn.set_query_timeout(timeout);
+        },
+    }
+}
+
+/// A `Share` handle that cancels the statement running on this connection from another
+/// thread; the cancelled call fails with cause `cancelled`.
+pub fn Connection.cancel_handle(self: &mut Self): SqlCancel {
+    match &mut self.backend {
+        .sqlite { conn } => {
+            return conn.cancel_handle();
+        },
+        .odbc { conn } => {
+            return conn.cancel_handle();
+        },
+    }
+}
+
 /// Returns SQLite `last_insert_rowid()`, or `null` when backed by ODBC.
 pub fn Connection.last_insert_rowid(self: &Self): i64? {
     match &self.backend {
@@ -177,6 +212,16 @@ pub fn Connection.is_broken(self: &Self): bool {
 /// transaction. Returns `false` when the connection must be discarded instead (broken, or the
 /// transaction could not be closed).
 pub fn Connection.reset_for_reuse(self: &mut Self): bool {
+    // A pooled connection must not carry the last borrower's timeout, nor stay reachable by
+    // the SqlCancel handles it handed out.
+    match &mut self.backend {
+        .sqlite { conn } => {
+            conn.reset_controls();
+        },
+        .odbc { conn } => {
+            conn.reset_controls();
+        },
+    }
     if (self.is_broken()) {
         return false;
     }
@@ -233,7 +278,11 @@ fn args_to_params(args: Slice<&SqlEncode>): ArrayList<SqlParam> fails SqlError {
 /// On SQLite each argument binds in place (`SqlEncode.bind_to`: numbers direct, `String` /
 /// `StringView` / `SqlBytes` borrowed without a copy). Returns affected rows.
 /// @fails SqlError when prepare, bind, or execution fails.
-pub fn Connection.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): u64 fails SqlError {
+pub fn Connection.exec_args(
+    self: &mut Self,
+    sql: StringView,
+    params args: Slice<&SqlEncode>
+): u64 fails SqlError {
     match &mut self.backend {
         .sqlite { conn } => {
             return conn.exec_args(sql, args);
@@ -455,6 +504,113 @@ pub fn Connection.scalar_opt<T: SqlDecode>(
     }
 }
 
+/// Runs one `INSERT` (no trailing `;`, no `RETURNING` / `OUTPUT`) and returns the key the
+/// database generated for it, per dialect: SQLite `last_insert_rowid()`, PostgreSQL
+/// `RETURNING <id_column>`, SQL Server `SCOPE_IDENTITY()` in the same batch (so triggers'
+/// inserts do not leak in), MySQL `LAST_INSERT_ID()`. `id_column` names the key column
+/// (used by PostgreSQL only; a plain identifier). An `INSERT` that inserts no row (`INSERT OR
+/// IGNORE` of a duplicate, an empty `INSERT ... SELECT`) fails with `unexpected_null` on every
+/// dialect rather than return an earlier insert's key. MySQL: on a table without
+/// `AUTO_INCREMENT`, `LAST_INSERT_ID()` keeps the connection's previous generated value, so the
+/// result is stale there; use it with auto-increment keys only.
+/// @fails SqlError `invalid_argument` for an `id_column` that is not a plain identifier,
+/// `unexpected_null` when the table has no generated key or no row was inserted, or the
+/// statement's own error.
+pub fn Connection.insert_returning_id(
+    self: &mut Self,
+    sql: StringView,
+    params: Slice<SqlParam>,
+    id_column: StringView,
+): i64 fails SqlError {
+    return insert_returning_id(self, sql, params, id_column);
+}
+
+fn is_plain_identifier(name: StringView): bool {
+    let b = name.bytes();
+    if (b.is_empty() || b.len() > 128 || (b[0] >= b'0' && b[0] <= b'9')) {
+        return false;
+    }
+    for (var i: usize = 0; i < b.len(); i += 1) {
+        let ch = b[i];
+        let ok_ch = (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || (ch >= b'0' && ch <= b'9') || ch == b'_';
+        if (!ok_ch) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// `sql` without trailing whitespace / `;` (it gets a clause or statement appended); the cut is
+/// ASCII only, so the copy stays valid UTF-8.
+fn trim_statement_end(sql: StringView): String {
+    let b = sql.bytes();
+    var end = b.len();
+    while (end > 0 && (b[end - 1] == b';' || b[end - 1] == b' ' || b[end - 1] == b'\t' || b[end - 1] == b'\r' || b[end - 1] == b'\n')) {
+        end -= 1;
+    }
+    return String.from_utf8_lossy(b[0..end]);
+}
+
+fn no_row_inserted(): SqlError {
+    return SqlError.with_detail(
+        .unexpected_null,
+        0,
+        "the INSERT inserted no row, so there is no generated id"
+    );
+}
+
+/// `Connection.insert_returning_id` over any executor (`Connection`, `Tx`, `Savepoint`).
+/// @fails SqlError as `Connection.insert_returning_id`.
+pub fn insert_returning_id<ref E: SqlExecutor>(
+    conn: &mut E,
+    sql: StringView,
+    params: Slice<SqlParam>,
+    id_column: StringView,
+): i64 fails SqlError {
+    if (!is_plain_identifier(id_column)) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "id_column must be a plain identifier")
+        );
+    }
+    let empty: SqlParam[0] = [];
+    match conn.dialect() {
+        .sqlite => {
+            // last_insert_rowid() keeps the previous insert's id when this one inserted nothing.
+            if ((try conn.exec_sv(sql, params)) == 0) {
+                return err(no_row_inserted());
+            }
+            let rows = try conn.query_rows_sv("SELECT last_insert_rowid()", &empty);
+            return scalar_from_rows<i64>(&rows);
+        },
+        .mysql => {
+            // LAST_INSERT_ID() likewise keeps the previous value after a 0-row INSERT.
+            if ((try conn.exec_sv(sql, params)) == 0) {
+                return err(no_row_inserted());
+            }
+            let rows = try conn.query_rows_sv("SELECT CAST(LAST_INSERT_ID() AS SIGNED)", &empty);
+            return scalar_from_rows<i64>(&rows);
+        },
+        .postgres => {
+            var q = trim_statement_end(sql);
+            q.push_str(" RETURNING ");
+            q.push_str(id_column);
+            let rows = try conn.query_rows_sv(q.view(), params);
+            if (rows.is_empty()) {
+                return err(no_row_inserted());
+            }
+            return scalar_from_rows<i64>(&rows);
+        },
+        .mssql => {
+            // One batch: SCOPE_IDENTITY() sees this INSERT only. The INSERT's row count comes
+            // back first; the ODBC reader skips to the SELECT's result set.
+            var q = trim_statement_end(sql);
+            q.push_str("; SELECT CAST(SCOPE_IDENTITY() AS BIGINT)");
+            let rows = try conn.query_rows_sv(q.view(), params);
+            return scalar_from_rows<i64>(&rows);
+        },
+    }
+}
+
 fn backend_begin(conn: &mut Connection) fails SqlError {
     match &mut conn.backend {
         .sqlite { conn: sc } => {
@@ -473,6 +629,17 @@ fn backend_begin_deferred(conn: &mut Connection) fails SqlError {
         },
         .odbc { conn: oc } => {
             return oc.begin_tx();
+        },
+    }
+}
+
+fn backend_begin_with(conn: &mut Connection, opts: &TxOptions) fails SqlError {
+    match &mut conn.backend {
+        .sqlite { conn: sc } => {
+            return sc.begin_tx_with(opts);
+        },
+        .odbc { conn: oc } => {
+            return oc.begin_tx_with(opts);
         },
     }
 }
@@ -529,6 +696,15 @@ pub fn Connection.begin_deferred(self: &mut Self): Tx fails SqlError from self {
     return ok(Tx { conn: move self, active: true });
 }
 
+/// Begins a transaction with an isolation level and / or read-only mode:
+/// `let tx = try db.begin_with(&TxOptions { isolation: .serializable, read_only: false });`.
+/// Options last only for this transaction. See `TxOptions` for per-backend behaviour.
+/// @fails SqlError when the backend rejects an option or cannot start the transaction.
+pub fn Connection.begin_with(self: &mut Self, opts: &TxOptions): Tx fails SqlError from self {
+    try backend_begin_with(self, opts);
+    return ok(Tx { conn: move self, active: true });
+}
+
 /// Runs `f(&mut tx)` inside a transaction, committing on `ok` and rolling back on `err`.
 /// @fails SqlError when beginning, running `f`, or committing fails.
 pub fn Connection.transaction<R>(self: &mut Self, f: fn(&mut Tx): Result<R, SqlError>): R fails SqlError {
@@ -580,6 +756,15 @@ pub fn Tx.exec_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u6
         return err(SqlError.of(.transaction_closed));
     }
     return (*self.conn).exec_sv(sql, params);
+}
+
+/// The connection behind an open transaction.
+/// @fails SqlError `transaction_closed` after commit / rollback.
+pub(std) fn Tx.live_conn(self: &mut Self): &mut Connection fails SqlError from self {
+    if (!self.active) {
+        return err(SqlError.of(.transaction_closed));
+    }
+    return ok(&mut *self.conn);
 }
 
 /// Queries raw rows inside this transaction (`SqlExecutor` conformance).
@@ -676,6 +861,208 @@ pub fn Tx.scalar_opt<T: SqlDecode>(
         return err(SqlError.of(.transaction_closed));
     }
     return (*self.conn).scalar_opt<T>(sql, params);
+}
+
+/// `insert_returning_id` inside this transaction.
+/// @fails SqlError if the transaction is closed, or as `insert_returning_id`.
+pub fn Tx.insert_returning_id(
+    self: &mut Self,
+    sql: StringView,
+    params: Slice<SqlParam>,
+    id_column: StringView,
+): i64 fails SqlError {
+    if (!self.active) {
+        return err(SqlError.of(.transaction_closed));
+    }
+    return insert_returning_id(&mut *self.conn, sql, params, id_column);
+}
+
+/// Rows per multi-row `INSERT` for `ncols` parameters per row: SQL Server allows 1000 rows per
+/// `VALUES` list and 2100 parameters per statement; SQLite's default variable limit is 32766;
+/// PostgreSQL and MySQL take 65535. Never 0.
+fn batch_rows(dialect: Dialect, ncols: usize): usize {
+    let max_params: usize = match dialect {
+        .mssql => 2000,
+        .sqlite => 32766,
+        .postgres => 65535,
+        .mysql => 65535,
+    };
+    var n = max_params / ncols;
+    if (n > 1000) {
+        n = 1000;
+    }
+    if (n == 0) {
+        n = 1;
+    }
+    return n;
+}
+
+/// `INSERT INTO <table> (<cols>) VALUES ` and the column count of `T` (auto-increment fields
+/// left out when `skip_auto_inc`).
+struct InsertHead {
+    prefix: String;
+    ncols: usize;
+}
+
+fn insert_head<T: meta::Record>(dialect: Dialect, skip_auto_inc: bool): InsertHead fails SqlError {
+    var tbl: StringView = "";
+    if let ta = meta::of<T>().annotation<Table>() {
+        tbl = ta.name;
+    } else {
+        return err(SqlError.of(.missing_table_metadata));
+    }
+    var sql = String.from("INSERT INTO ");
+    sql.push_str(dialect.quote_ident(tbl).view());
+    sql.push_str(" (");
+    var count: usize = 0;
+    const for <F: SqlEncode>(f in meta::fields<T>()) {
+        if (!skip_auto_inc || !f.has<AutoIncrement>()) {
+            var cname = f.name();
+            if let ca = f.annotation<Column>() {
+                cname = ca.name;
+            }
+            if (count > 0) {
+                sql.push_str(", ");
+            }
+            sql.push_str(dialect.quote_ident(cname).view());
+            count += 1;
+        }
+    }
+    if (count == 0) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "record has no insertable fields")
+        );
+    }
+    sql.push_str(") VALUES ");
+    return ok(InsertHead { prefix: move sql, ncols: count });
+}
+
+fn push_insert_params<T: meta::Record>(
+    value: &T,
+    skip_auto_inc: bool,
+    params: &mut ArrayList<SqlParam>
+) fails SqlError {
+    const for <F: SqlEncode>(f in meta::fields<T>()) {
+        if (!skip_auto_inc || !f.has<AutoIncrement>()) {
+            params.push(try f.get(value).to_sql_param());
+        }
+    }
+    return ok();
+}
+
+/// Chunked multi-row `INSERT` state: the SQL for the current chunk size and its parameters.
+struct InsertBatch {
+    head: InsertHead;
+    row_sql: String;
+    per: usize;
+    skip_auto_inc: bool;
+    sql: String;
+    sql_rows: usize;
+    params: ArrayList<SqlParam>;
+}
+
+fn InsertBatch.new<T: meta::Record>(dialect: Dialect, skip_auto_inc: bool): InsertBatch fails SqlError {
+    if (meta::has_hidden<T>()) {
+        return err(SqlError.of(.missing_table_metadata));
+    }
+    let head = try insert_head<T>(dialect, skip_auto_inc);
+    let per = batch_rows(dialect, head.ncols);
+    var row_sql = String.from("(");
+    var c: usize = 0;
+    while (c < head.ncols) {
+        if (c > 0) {
+            row_sql.push_str(", ");
+        }
+        row_sql.push_str("?");
+        c += 1;
+    }
+    row_sql.push_str(")");
+    return ok(
+        InsertBatch {
+            head: move head,
+            row_sql: move row_sql,
+            per: per,
+            skip_auto_inc: skip_auto_inc,
+            sql: String.new(),
+            sql_rows: 0,
+            params: ArrayList<SqlParam>.new(),
+        }
+    );
+}
+
+/// Starts a chunk of at most `left` rows; returns its row count.
+fn InsertBatch.begin_chunk(self: &mut Self, left: usize): usize {
+    let n = if (left < self.per) { left } else { self.per };
+    // Full chunks share one SQL text, so backends reuse the prepared statement.
+    if (n != self.sql_rows) {
+        self.sql = String.from(self.head.prefix.view());
+        var r: usize = 0;
+        while (r < n) {
+            if (r > 0) {
+                self.sql.push_str(", ");
+            }
+            self.sql.push_str(self.row_sql.view());
+            r += 1;
+        }
+        self.sql_rows = n;
+    }
+    self.params.clear();
+    return n;
+}
+
+fn InsertBatch.push_row<T: meta::Record>(self: &mut Self, value: &T) fails SqlError {
+    return push_insert_params<T>(value, self.skip_auto_inc, &mut self.params);
+}
+
+/// Runs `values` as chunked multi-row `INSERT`s on `conn`.
+fn insert_many_on<T: meta::Record>(
+    conn: &mut Connection,
+    values: Slice<T>,
+    skip_auto_inc: bool
+): u64 fails SqlError {
+    var b = try InsertBatch.new<T>(conn.dialect(), skip_auto_inc);
+    var total: u64 = 0;
+    var start: usize = 0;
+    while (start < values.len()) {
+        let n = b.begin_chunk(values.len() - start);
+        var i = start;
+        while (i < start + n) {
+            try b.push_row<T>(&values[i]);
+            i += 1;
+        }
+        total += try conn.exec_sv(b.sql.view(), b.params.as_slice());
+        start += n;
+    }
+    return ok(total);
+}
+
+/// Inserts every record of `values` into their `@sql::Table` with multi-row `INSERT`s (up to
+/// 1000 rows per statement, fewer where the dialect's parameter limit needs it; full chunks
+/// reuse one prepared statement) and returns the affected row count:
+/// `db.insert_many(rows.as_slice())`. Not atomic by itself: use `Tx.insert_many` for
+/// all-or-nothing.
+/// @fails SqlError on missing metadata, invalid record, or backend execution failure (rows of
+/// earlier statements stay inserted outside a transaction).
+pub fn Connection.insert_many<T: meta::Record>(self: &mut Self, values: Slice<T>): u64 fails SqlError {
+    return insert_many_on<T>(self, values, false);
+}
+
+/// `insert_many` that skips `@sql::AutoIncrement` fields so the database assigns keys.
+/// @fails SqlError as `insert_many`.
+pub fn Connection.insert_many_auto<T: meta::Record>(self: &mut Self, values: Slice<T>): u64 fails SqlError {
+    return insert_many_on<T>(self, values, true);
+}
+
+/// `Connection.insert_many` inside this transaction.
+/// @fails SqlError if the transaction is closed, or as `Connection.insert_many`.
+pub fn Tx.insert_many<T: meta::Record>(self: &mut Self, values: Slice<T>): u64 fails SqlError {
+    return insert_many_on<T>(try self.live_conn(), values, false);
+}
+
+/// `Connection.insert_many_auto` inside this transaction.
+/// @fails SqlError if the transaction is closed, or as `Connection.insert_many`.
+pub fn Tx.insert_many_auto<T: meta::Record>(self: &mut Self, values: Slice<T>): u64 fails SqlError {
+    return insert_many_on<T>(try self.live_conn(), values, true);
 }
 
 ref enum StmtBackend {
@@ -1233,7 +1620,11 @@ pub fn Savepoint.exec<ref S: Text>(self: &mut Self, sql: S, params: Slice<SqlPar
 
 /// `Connection.exec_args` inside this savepoint.
 /// @fails SqlError if the savepoint is closed or execution fails.
-pub fn Savepoint.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode>): u64 fails SqlError {
+pub fn Savepoint.exec_args(
+    self: &mut Self,
+    sql: StringView,
+    params args: Slice<&SqlEncode>
+): u64 fails SqlError {
     if (!self.active) {
         return err(SqlError.of(.transaction_closed));
     }

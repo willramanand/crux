@@ -1,0 +1,58 @@
+# Throwaway server databases for the std::sql ODBC conformance tests (tests/test_compiler.py
+# test_std_sql_conformance_*) and benchmarks/sql. Start / stop: `python scripts/sql_servers.py up|down|status`.
+#
+# TEST-ONLY credentials: the passwords below are public dev defaults for disposable local
+# containers bound to 127.0.0.1. Never reuse them anywhere else.
+#
+# Host ports are fixed and non-default so a developer's own server on 5432 / 3306 / 1433 is never hit.
+name: crux-sql-test
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: crux
+      POSTGRES_PASSWORD: crux_test_pw_1  # test-only
+      POSTGRES_DB: crux
+    ports:
+      - "127.0.0.1:55432:5432"
+    command: ["postgres", "-c", "max_connections=200", "-c", "fsync=off", "-c", "synchronous_commit=off"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U crux -d crux"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: crux_test_root_1  # test-only
+      MYSQL_USER: crux
+      MYSQL_PASSWORD: crux_test_pw_1  # test-only
+      MYSQL_DATABASE: crux
+    ports:
+      - "127.0.0.1:53306:3306"
+    # mysql_native_password: MariaDB Connector/ODBC without TLS cannot finish caching_sha2 auth.
+    command: ["--mysql-native-password=ON", "--max-connections=200", "--character-set-server=utf8mb4",
+              "--collation-server=utf8mb4_0900_ai_ci", "--innodb-flush-log-at-trx-commit=2"]
+    volumes:
+      - ./mysql-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -ucrux -pcrux_test_pw_1 --silent"]
+      interval: 2s
+      timeout: 3s
+      retries: 90
+
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "Crux_test_pw_1"  # test-only
+      MSSQL_PID: Developer
+    ports:
+      - "127.0.0.1:51433:1433"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Crux_test_pw_1 -Q 'SELECT 1' -b -o /dev/null"]
+      interval: 3s
+      timeout: 5s
+      retries: 80

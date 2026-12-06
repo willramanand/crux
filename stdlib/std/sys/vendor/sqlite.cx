@@ -44,9 +44,31 @@ pub extern C fn sqlite3_last_insert_rowid(arg0: sqlite3*?): sqlite3_int64;
 @link::name("crux_sqlite_3_54_sqlite3_changes64")
 pub extern C fn sqlite3_changes64(arg0: sqlite3*?): sqlite3_int64;
 
+/// Binding of the C function `sqlite3_interrupt`.
+@link::name("crux_sqlite_3_54_sqlite3_interrupt")
+pub extern C fn sqlite3_interrupt(arg0: sqlite3*?);
+
 /// Binding of the C function `sqlite3_busy_timeout`.
 @link::name("crux_sqlite_3_54_sqlite3_busy_timeout")
 pub extern C fn sqlite3_busy_timeout(arg0: sqlite3*?, ms: c_int): c_int;
+
+/// Binding of the C function `sqlite3_trace_v2`.
+@link::name("crux_sqlite_3_54_sqlite3_trace_v2")
+pub extern C fn sqlite3_trace_v2(
+    arg0: sqlite3*?,
+    uMask: c_uint,
+    xCallback: (extern C fn(c_uint, void*?, void*?, void*?): c_int)?,
+    pCtx: void*?
+): c_int;
+
+/// Binding of the C function `sqlite3_progress_handler`.
+@link::name("crux_sqlite_3_54_sqlite3_progress_handler")
+pub extern C fn sqlite3_progress_handler(
+    arg0: sqlite3*?,
+    arg1: c_int,
+    arg2: (extern C fn(void*?): c_int)?,
+    arg3: void*?
+);
 
 /// Binding of the C function `sqlite3_open_v2`.
 @link::name("crux_sqlite_3_54_sqlite3_open_v2")
@@ -81,6 +103,10 @@ pub extern C fn sqlite3_prepare_v2(
     ppStmt: sqlite3_stmt**?,
     pzTail: (const c_char*)*?
 ): c_int;
+
+/// Binding of the C function `sqlite3_stmt_busy`.
+@link::name("crux_sqlite_3_54_sqlite3_stmt_busy")
+pub extern C fn sqlite3_stmt_busy(arg0: sqlite3_stmt*?): c_int;
 
 /// Binding of the C function `sqlite3_bind_blob64`.
 @link::name("crux_sqlite_3_54_sqlite3_bind_blob64")
@@ -167,13 +193,18 @@ pub extern C fn sqlite3_finalize(pStmt: sqlite3_stmt*?): c_int;
 @link::name("crux_sqlite_3_54_sqlite3_reset")
 pub extern C fn sqlite3_reset(pStmt: sqlite3_stmt*?): c_int;
 
-/// Binding of the C function `sqlite3_stmt_status`.
-@link::name("crux_sqlite_3_54_sqlite3_stmt_status")
-pub extern C fn sqlite3_stmt_status(arg0: sqlite3_stmt*?, op: c_int, resetFlg: c_int): c_int;
+/// Binding of the C function `sqlite3_get_clientdata`.
+@link::name("crux_sqlite_3_54_sqlite3_get_clientdata")
+pub extern C fn sqlite3_get_clientdata(arg0: sqlite3*?, arg1: (const c_char*)?): void*?;
 
-/// Binding of the C function `sqlite3_stmt_busy`.
-@link::name("crux_sqlite_3_54_sqlite3_stmt_busy")
-pub extern C fn sqlite3_stmt_busy(arg0: sqlite3_stmt*?): c_int;
+/// Binding of the C function `sqlite3_set_clientdata`.
+@link::name("crux_sqlite_3_54_sqlite3_set_clientdata")
+pub extern C fn sqlite3_set_clientdata(
+    arg0: sqlite3*?,
+    arg1: (const c_char*)?,
+    arg2: void*?,
+    arg3: (extern C fn(void*?))?
+): c_int;
 
 /// Binding of the C type `sqlite3_destructor_type`.
 pub type sqlite3_destructor_type = extern C fn(void*?);
@@ -181,6 +212,10 @@ pub type sqlite3_destructor_type = extern C fn(void*?);
 /// Binding of the C function `sqlite3_get_autocommit`.
 @link::name("crux_sqlite_3_54_sqlite3_get_autocommit")
 pub extern C fn sqlite3_get_autocommit(arg0: sqlite3*?): c_int;
+
+/// Binding of the C function `sqlite3_stmt_status`.
+@link::name("crux_sqlite_3_54_sqlite3_stmt_status")
+pub extern C fn sqlite3_stmt_status(arg0: sqlite3_stmt*?, op: c_int, resetFlg: c_int): c_int;
 
 /// Binding of the C constant `SQLITE_OK`.
 pub const SQLITE_OK: c_int = 0;
@@ -193,6 +228,9 @@ pub const SQLITE_BUSY: c_int = 5;
 
 /// Binding of the C constant `SQLITE_LOCKED`.
 pub const SQLITE_LOCKED: c_int = 6;
+
+/// Binding of the C constant `SQLITE_INTERRUPT`.
+pub const SQLITE_INTERRUPT: c_int = 9;
 
 /// Binding of the C constant `SQLITE_ROW`.
 pub const SQLITE_ROW: c_int = 100;
@@ -217,6 +255,9 @@ pub const SQLITE_OPEN_NOMUTEX: c_int = 32768;
 
 /// Binding of the C constant `SQLITE_OPEN_FULLMUTEX`.
 pub const SQLITE_OPEN_FULLMUTEX: c_int = 65536;
+
+/// Binding of the C constant `SQLITE_TRACE_STMT`.
+pub const SQLITE_TRACE_STMT: c_int = 1;
 
 /// Binding of the C constant `SQLITE_INTEGER`.
 pub const SQLITE_INTEGER: c_int = 1;

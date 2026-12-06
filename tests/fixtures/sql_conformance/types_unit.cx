@@ -1,0 +1,154 @@
+// std::sql::types parsers / formatters and their SqlDecode edges (docs/architecture/odbc-proof.md).
+// Exit code = first failed check (0 = all pass). Driven by tests/test_compiler.py
+// test_std_sql_types_parse.
+module t::sql_types_unit;
+
+import std::sql;
+import std::sql::value;
+import std::sql::value::SqlValue;
+import std::string::String;
+import std::string::StringView;
+import std::time;
+
+fn is_err<T>(r: Result<T, sql::SqlError>): bool {
+    match move r {
+        ok(_) => { return false; },
+        err(e) => { return e.kind == .type_mismatch || e.kind == .invalid_argument; },
+    }
+}
+
+fn is_overflow<T>(r: Result<T, sql::SqlError>): bool {
+    match move r {
+        ok(_) => { return false; },
+        err(e) => { return e.kind == .narrowing_overflow; },
+    }
+}
+
+fn dec_text(s: StringView, want: StringView): bool {
+    match sql::Decimal.parse(s) {
+        ok(d) => { return d.view() == want; },
+        err(_) => { return false; },
+    }
+}
+
+fn decode_as<T: value::SqlDecode>(v: &SqlValue): T fails sql::SqlError {
+    return T.from_sql(v);
+}
+
+fn decode_dt(v: &SqlValue): time::DateTime fails sql::SqlError {
+    return decode_as<time::DateTime>(v);
+}
+
+fn text_is(s: String, want: StringView): bool {
+    return s.view() == want;
+}
+
+fn dec_is(d: sql::Decimal, want: StringView): bool {
+    return d.view() == want;
+}
+
+fn text_cell(s: StringView): SqlValue {
+    return SqlValue.text_val { v: String.from(s) };
+}
+
+fn run(): i32 fails sql::SqlError {
+    // ---- Date ----
+    let d = try sql::Date.parse("2024-02-29");
+    if (d.year != 2024 || d.month != 2 || d.day != 29) { return ok(1); }
+    if (!is_err(sql::Date.parse("2023-02-29"))) { return ok(2); }
+    if (!is_err(sql::Date.parse("2024-13-01"))) { return ok(3); }
+    if (!is_err(sql::Date.parse("0000-01-01"))) { return ok(4); }
+    if (!is_err(sql::Date.parse("2024-1-01"))) { return ok(5); }
+    if (!is_err(sql::Date.parse("2024-01-01x"))) { return ok(6); }
+    if (!is_err(sql::Date.parse(""))) { return ok(7); }
+    if (!text_is((try sql::Date.new(1, 1, 1)).to_text(), "0001-01-01")) { return ok(8); }
+    if (!is_err(sql::Date.new(2100, 2, 29))) { return ok(9); }
+    if (!text_is((try sql::Date.new(2000, 2, 29)).to_text(), "2000-02-29")) { return ok(10); }
+    // ---- Time ----
+    let t = try sql::Time.parse("23:59:59.123456789");
+    if (t.hour != 23 || t.second != 59 || t.nanosecond != 123456789) { return ok(20); }
+    if ((try sql::Time.parse("01:02:03.5")).nanosecond != 500000000) { return ok(21); }
+    if (!is_err(sql::Time.parse("24:00:00"))) { return ok(22); }
+    if (!is_err(sql::Time.parse("12:00:00.1234567890"))) { return ok(23); }
+    if (!is_err(sql::Time.parse("12:60:00"))) { return ok(24); }
+    if (!is_err(sql::Time.parse("12:00:00."))) { return ok(25); }
+    if (!text_is((try sql::Time.new(1, 2, 3, 500000000)).to_text(), "01:02:03.5")) { return ok(26); }
+    if (!text_is((try sql::Time.new(0, 0, 0, 0)).to_text(), "00:00:00")) { return ok(27); }
+    if (!is_err(sql::Time.new(0, 0, 0, 1000000000))) { return ok(28); }
+    // ---- Timestamp ----
+    let ts = try sql::Timestamp.parse("2024-01-02T03:04:05.000100");
+    if (!text_is(ts.to_text(), "2024-01-02 03:04:05.0001")) { return ok(30); }
+    if (!is_err(sql::Timestamp.parse("2024-01-02 03:04:05+02:00"))) { return ok(31); }
+    if (!is_err(sql::Timestamp.parse("2024-01-02Z03:04:05"))) { return ok(32); }
+    if (!is_err(sql::Timestamp.parse("2024-01-02 03:04"))) { return ok(33); }
+    // ---- DateTime decode: offsets kept, zoneless = UTC ----
+    let z = try decode_dt(&text_cell("2024-01-02 03:04:05.25 +05:30"));
+    if (z.utc_offset_secs != 19800 || z.hour != 3 || z.nanosecond != 250000000) { return ok(40); }
+    let zn = try decode_dt(&text_cell("2024-01-02 03:04:05-08"));
+    if (zn.utc_offset_secs != -28800) { return ok(41); }
+    let zz = try decode_dt(&text_cell("2024-01-02T03:04:05Z"));
+    if (zz.utc_offset_secs != 0) { return ok(42); }
+    let naive = try decode_dt(&text_cell("2024-01-02 03:04:05"));
+    if (naive.utc_offset_secs != 0 || naive.hour != 3) { return ok(43); }
+    if (!is_err(decode_dt(&text_cell("2024-01-02 03:04:05+25:00")))) { return ok(44); }
+    if (!is_err(decode_dt(&text_cell("2024-01-02 03:04:05+0")))) { return ok(45); }
+    // ---- Decimal ----
+    if (!dec_text("-0", "0") || !dec_text("-0.00", "0.00")) { return ok(50); }
+    if (!dec_text("007.50", "7.50") || !dec_text(".5", "0.5") || !dec_text("5.", "5")) { return ok(51); }
+    if (!dec_text("1e3", "1000") || !dec_text("1.5e-3", "0.0015") || !dec_text("+12.5E1", "125")) { return ok(52); }
+    if (!dec_text("123456789012345678901234567890.0123456789", "123456789012345678901234567890.0123456789")) {
+        return ok(53);
+    }
+    if (!is_err(sql::Decimal.parse("")) || !is_err(sql::Decimal.parse("-")) || !is_err(sql::Decimal.parse("."))) {
+        return ok(54);
+    }
+    if (!is_err(sql::Decimal.parse("1.2.3")) || !is_err(sql::Decimal.parse("NaN")) || !is_err(sql::Decimal.parse("1e"))) {
+        return ok(55);
+    }
+    if (!is_err(sql::Decimal.parse("1e999999")) || !is_err(sql::Decimal.parse("1,5"))) { return ok(56); }
+    let a = try sql::Decimal.parse("1.50");
+    let b = try sql::Decimal.parse("1.5");
+    if (!a.eq(&b) || a.scale() != 2 || a.precision() != 3) { return ok(57); }
+    let small = try sql::Decimal.parse("-0.0001");
+    if (small.precision() != 4 || small.scale() != 4) { return ok(58); }
+    if (a.eq(&(try sql::Decimal.parse("-1.5")))) { return ok(59); }
+    if (!dec_is(sql::Decimal.from_i64(-9223372036854775807 - 1), "-9223372036854775808")) { return ok(60); }
+    if (!dec_is((try decode_as<sql::Decimal>(&SqlValue.f64_val { v: 0.1 })), "0.1")) { return ok(61); }
+    if (!is_err(decode_as<sql::Decimal>(&SqlValue.f64_val { v: 1.0 / 0.0 }))) { return ok(62); }
+    if (!dec_is((try decode_as<sql::Decimal>(&SqlValue.i64_val { v: 42 })), "42")) { return ok(63); }
+    // ---- Uuid ----
+    let u = try sql::Uuid.parse("{6F9619FF-8B86-D011-B42D-00C04FC964FF}");
+    if (!text_is(u.to_text(), "6f9619ff-8b86-d011-b42d-00c04fc964ff")) { return ok(70); }
+    if (!u.eq(&(try sql::Uuid.parse("6f9619ff8b86d011b42d00c04fc964ff")))) { return ok(71); }
+    if (!is_err(sql::Uuid.parse("6f9619ff-8b86-d011-b42d-00c04fc964f"))) { return ok(72); }
+    if (!is_err(sql::Uuid.parse("6f9619ff-8b86-d011-b42d-00c04fc964fg"))) { return ok(73); }
+    if (!is_err(sql::Uuid.parse("6f9619ff8-b86-d011-b42d-00c04fc964ff"))) { return ok(74); }
+    if (!is_err(sql::Uuid.parse("{6f9619ff-8b86-d011-b42d-00c04fc964ff"))) { return ok(75); }
+    // ---- cell kinds ----
+    if (!is_err(decode_as<sql::Date>(&SqlValue.i64_val { v: 1 }))) { return ok(80); }
+    match decode_as<sql::Date>(&SqlValue.null_val) {
+        ok(_) => { return ok(81); },
+        err(e) => { if (e.kind != .unexpected_null) { return ok(82); } },
+    }
+    // Exact integer text (PostgreSQL / MySQL NUMERIC via ODBC) decodes into integers.
+    if ((try decode_as<i64>(&SqlValue.text_val { v: String.from("12.000") })) != 12) { return ok(83); }
+    if ((try decode_as<i64>(&SqlValue.text_val { v: String.from("-9223372036854775808") })) != -9223372036854775807 - 1) { return ok(84); }
+    if ((try decode_as<i32>(&SqlValue.text_val { v: String.from("-2147483648") })) != -2147483648) { return ok(85); }
+    if ((try decode_as<u64>(&SqlValue.text_val { v: String.from("+7") })) != 7) { return ok(86); }
+    if (!is_overflow(decode_as<i64>(&SqlValue.text_val { v: String.from("9223372036854775808") }))) { return ok(87); }
+    if (!is_overflow(decode_as<i64>(&SqlValue.text_val { v: String.from("99999999999999999999999") }))) { return ok(88); }
+    if (!is_overflow(decode_as<i32>(&SqlValue.text_val { v: String.from("3000000000") }))) { return ok(89); }
+    if (!is_overflow(decode_as<u64>(&SqlValue.text_val { v: String.from("-1") }))) { return ok(90); }
+    if (!is_err(decode_as<i64>(&SqlValue.text_val { v: String.from("1.5") }))) { return ok(91); }
+    if (!is_err(decode_as<i64>(&SqlValue.text_val { v: String.from(" 1") }))) { return ok(92); }
+    if (!is_err(decode_as<i64>(&SqlValue.text_val { v: String.from("-") }))) { return ok(93); }
+    if (!is_err(decode_as<i64>(&SqlValue.text_val { v: String.from("1e3") }))) { return ok(94); }
+    return ok(0);
+}
+
+fn main(): i32 {
+    match run() {
+        ok(rc) => { return rc; },
+        err(_) => { return 99; },
+    }
+}

@@ -1,0 +1,465 @@
+// std::sql ODBC bench twin (SQL Server, PostgreSQL, MySQL). Driven by ../run.py; the Rust (../rust,
+// odbc-api over the same ODBC driver) and Go (../go, go-mssqldb native TDS, SQL Server only) twins
+// take the same arguments, run the same SQL on the same server and print the same
+// `ok workload=.. ops=.. ns=.. check=..` line.
+//
+// Usage: sql_odbc_bench <workload> <n> <setup_rows> <threads>   (ODBC connection string in
+//        $SQL_BENCH_CONN; $SQL_BENCH_DIALECT = mssql (default) | postgres | mysql)
+// Table crux_odbc_bench(id BIGINT PK, i BIGINT, s NVARCHAR(64), r FLOAT, b VARBINARY(32)) (each
+// server's equivalent types); row k
+// (1-based): i = k * 7, s = "sqlbench-text-payload-" + two-digit (k % 16), r = k * 0.5, b = 32 bytes.
+module sql_odbc_bench;
+
+import std::collection::ArrayList;
+import std::env;
+import std::ffi::OsString;
+import std::fmt::Buffer;
+import std::io;
+import std::slice;
+import std::sql;
+import std::string::String;
+import std::string::StringView;
+import std::thread;
+import std::time::Instant;
+
+const TEXT_COUNT: usize = 16;
+
+// Per-server DDL and server-side generation of setup rows 1..=N (same SQL in every twin):
+// SETUP_HEAD + N + SETUP_TAIL.
+const MSSQL_DROP: StringView = "IF OBJECT_ID(N'crux_odbc_bench', N'U') IS NOT NULL DROP TABLE crux_odbc_bench";
+const MSSQL_CREATE: StringView = "CREATE TABLE crux_odbc_bench (id BIGINT NOT NULL PRIMARY KEY, i BIGINT NOT NULL, s NVARCHAR(64) NOT NULL, r FLOAT NOT NULL, b VARBINARY(32) NOT NULL)";
+const MSSQL_SETUP_HEAD: StringView = "INSERT INTO crux_odbc_bench (id, i, s, r, b) SELECT n, n * 7, CONCAT(N'sqlbench-text-payload-', RIGHT(CONCAT('0', n % 16), 2)), n * 0.5, CAST(REPLICATE(CHAR(65 + n % 16), 32) AS VARBINARY(32)) FROM (SELECT TOP (";
+const MSSQL_SETUP_TAIL: StringView = ") ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_objects a CROSS JOIN sys.all_objects b) x";
+const PG_DROP: StringView = "DROP TABLE IF EXISTS crux_odbc_bench";
+const PG_CREATE: StringView = "CREATE TABLE crux_odbc_bench (id BIGINT NOT NULL PRIMARY KEY, i BIGINT NOT NULL, s VARCHAR(64) NOT NULL, r DOUBLE PRECISION NOT NULL, b BYTEA NOT NULL)";
+const PG_SETUP_HEAD: StringView = "INSERT INTO crux_odbc_bench (id, i, s, r, b) SELECT n, n * 7, 'sqlbench-text-payload-' || LPAD((n % 16)::text, 2, '0'), n * 0.5, decode(repeat(chr(65 + (n % 16)::int), 32), 'escape') FROM generate_series(1, ";
+const PG_SETUP_TAIL: StringView = ") AS g(n)";
+const MYSQL_DROP: StringView = "DROP TABLE IF EXISTS crux_odbc_bench";
+const MYSQL_CREATE: StringView = "CREATE TABLE crux_odbc_bench (id BIGINT NOT NULL PRIMARY KEY, i BIGINT NOT NULL, s VARCHAR(64) NOT NULL, r DOUBLE NOT NULL, b VARBINARY(32) NOT NULL)";
+const MYSQL_SETUP_PRE: StringView = "SET SESSION cte_max_recursion_depth = 100000000";
+const MYSQL_SETUP_HEAD: StringView = "INSERT INTO crux_odbc_bench (id, i, s, r, b) WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ";
+const MYSQL_SETUP_TAIL: StringView = ") SELECT n, n * 7, CONCAT('sqlbench-text-payload-', LPAD(n % 16, 2, '0')), n * 0.5, CAST(REPEAT(CHAR(65 + n % 16), 32) AS BINARY(32)) FROM seq";
+
+struct Rec {
+    pub id: i64;
+    pub i: i64;
+    pub s: String;
+    pub r: f64;
+    pub b: sql::SqlBytes;
+}
+
+@sql::Table { name: "crux_odbc_bench" }
+struct BenchRow {
+    pub id: i64;
+    pub i: i64;
+    pub s: String;
+    pub r: f64;
+    pub b: sql::SqlBytes;
+}
+
+struct Data {
+    texts: ArrayList<String>;
+    blobs: ArrayList<sql::SqlBytes>;
+}
+
+fn make_data(): Data {
+    var texts = ArrayList<String>.new();
+    var blobs = ArrayList<sql::SqlBytes>.new();
+    var k: usize = 0;
+    while (k < TEXT_COUNT) {
+        var s = String.from("sqlbench-text-payload-");
+        s.push(char.from_u32((48 + k / 10) as u32) ?? '0');
+        s.push(char.from_u32((48 + k % 10) as u32) ?? '0');
+        texts.push(move s);
+        var b = ArrayList<u8>.new();
+        var j: usize = 0;
+        while (j < 32) {
+            b.push(((k * 16 + j) & 255) as u8);
+            j += 1;
+        }
+        blobs.push(sql::SqlBytes { data: move b });
+        k += 1;
+    }
+    return Data { texts: move texts, blobs: move blobs };
+}
+
+fn parse_u64(b: Slice<u8>): u64 {
+    var v: u64 = 0;
+    var i: usize = 0;
+    while (i < b.len()) {
+        let c = b[i];
+        if (c < 48 || c > 57) {
+            return 0;
+        }
+        v = v * 10 + ((c - 48) as u64);
+        i += 1;
+    }
+    return v;
+}
+
+fn u64_text(v: u64): String {
+    var digits: u8[20] = [0; 20];
+    var n: usize = 0;
+    var x = v;
+    while (true) {
+        digits[n] = (48 + x % 10) as u8;
+        n += 1;
+        x = x / 10;
+        if (x == 0) {
+            break;
+        }
+    }
+    var out = String.new();
+    while (n > 0) {
+        n -= 1;
+        out.push(char.from_u32(digits[n] as u32) ?? '0');
+    }
+    return move out;
+}
+
+fn copy_bytes(b: &sql::SqlBytes): sql::SqlBytes {
+    var d = ArrayList<u8>.new();
+    var j: usize = 0;
+    while (j < b.data.len()) {
+        d.push(b.data[j]);
+        j += 1;
+    }
+    return sql::SqlBytes { data: move d };
+}
+
+fn now_ns(t0: &Instant): u64 {
+    return t0.elapsed().as_nanos() ?? 0;
+}
+
+fn report(workload: StringView, ops: u64, ns: u64, check: u64) {
+    var line: u8[256] = [0; 256];
+    var buf = Buffer.over(&mut line);
+    discard buf.try_write($"ok workload={workload} ops={ops} ns={ns} check={check}\n");
+    var out = io::stdout();
+    discard io::write_all(&mut out, buf.as_bytes());
+    discard out.flush();
+}
+
+/// `$SQL_BENCH_DIALECT`: `postgres` / `mysql`, anything else SQL Server.
+fn dialect(): sql::Dialect {
+    var d = sql::Dialect.mssql;
+    match env::var_os("SQL_BENCH_DIALECT") {
+        ok(v) => {
+            if let s = &v {
+                let b = s.as_bytes();
+                if (slice::eq<u8>(b, "postgres".bytes())) {
+                    d = .postgres;
+                } else if (slice::eq<u8>(b, "mysql".bytes())) {
+                    d = .mysql;
+                }
+            }
+        },
+        err(_) => {},
+    }
+    return d;
+}
+
+fn connect(cs: StringView): sql::Connection fails sql::SqlError {
+    return sql::Connection.connect_odbc(cs, dialect());
+}
+
+/// Fresh empty table, then `rows` setup rows generated on the server (untimed).
+fn reset_table(db: &mut sql::Connection, rows: u64) fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    let d = dialect();
+    let (drop_sql, create_sql, head, tail) = match d {
+        .postgres => (PG_DROP, PG_CREATE, PG_SETUP_HEAD, PG_SETUP_TAIL),
+        .mysql => (MYSQL_DROP, MYSQL_CREATE, MYSQL_SETUP_HEAD, MYSQL_SETUP_TAIL),
+        _ => (MSSQL_DROP, MSSQL_CREATE, MSSQL_SETUP_HEAD, MSSQL_SETUP_TAIL),
+    };
+    discard try db.exec(drop_sql, &empty);
+    discard try db.exec(create_sql, &empty);
+    if (rows > 0) {
+        if (d == .mysql) {
+            discard try db.exec(MYSQL_SETUP_PRE, &empty);
+        }
+        var sql = String.from(head);
+        sql.push_str(u64_text(rows).view());
+        sql.push_str(tail);
+        discard try db.exec(sql.view(), &empty);
+    }
+    return ok();
+}
+
+fn pk_of(op: u64, rows: u64): i64 {
+    return ((op *% 2654435761) % rows + 1) as i64;
+}
+
+/// `n` INSERTs in one transaction through one prepared statement (one round trip per row).
+fn w_insert_bulk(cs: StringView, n: u64) fails sql::SqlError {
+    let data = make_data();
+    var db = try connect(cs);
+    try reset_table(&mut db, 0);
+    let t0 = Instant.now();
+    {
+        var tx = try db.begin();
+        {
+            var st = try tx.prepare(
+                "INSERT INTO crux_odbc_bench (id, i, s, r, b) VALUES (?, ?, ?, ?, ?)"
+            );
+            var k: u64 = 1;
+            while (k <= n) {
+                let m = (k % 16) as usize;
+                let id = k as i64;
+                let i = (k * 7) as i64;
+                let r = (k as f64) * 0.5;
+                discard try st.exec_args(
+                    &id,
+                    &i,
+                    &data.texts[m],
+                    &r,
+                    &data.blobs[m]
+                );
+                k += 1;
+            }
+        }
+        try tx.commit();
+    }
+    let ns = now_ns(&t0);
+    let empty: sql::SqlParam[0] = [];
+    let cnt = try db.scalar<i64>("SELECT COUNT(*) FROM crux_odbc_bench", &empty);
+    report("insert_bulk", n, ns, cnt as u64);
+    return ok();
+}
+
+/// Same rows through `Tx.insert_many` (multi-row INSERT chunks); Crux only.
+fn w_insert_batch(cs: StringView, n: u64) fails sql::SqlError {
+    let data = make_data();
+    var db = try connect(cs);
+    try reset_table(&mut db, 0);
+    var rows = ArrayList<BenchRow>.new();
+    var k: u64 = 1;
+    while (k <= n) {
+        let m = (k % 16) as usize;
+        rows.push(
+            BenchRow {
+                id: k as i64,
+                i: (k * 7) as i64,
+                s: String.from(data.texts[m].view()),
+                r: (k as f64) * 0.5,
+                b: copy_bytes(&data.blobs[m]),
+            }
+        );
+        k += 1;
+    }
+    let t0 = Instant.now();
+    {
+        var tx = try db.begin();
+        discard try tx.insert_many(rows.as_slice());
+        try tx.commit();
+    }
+    let ns = now_ns(&t0);
+    let empty: sql::SqlParam[0] = [];
+    let cnt = try db.scalar<i64>("SELECT COUNT(*) FROM crux_odbc_bench", &empty);
+    report("insert_batch", n, ns, cnt as u64);
+    return ok();
+}
+
+/// Point lookups, prepared once, typed getters on the borrowed row.
+fn w_select_pk(cs: StringView, n: u64, rows: u64) fails sql::SqlError {
+    var db = try connect(cs);
+    try reset_table(&mut db, rows);
+    var check: u64 = 0;
+    let t0 = Instant.now();
+    {
+        var st = try db.prepare("SELECT i, s, r, b FROM crux_odbc_bench WHERE id = ?");
+        var op: u64 = 0;
+        while (op < n) {
+            let p: sql::SqlParam[1] = [sql::SqlParam.of_i64(pk_of(op, rows))];
+            var cur = try st.cursor(&p);
+            if let row = try cur.next_ref() {
+                let i = try row.get<i64>(0);
+                let s = try row.get<String>(1);
+                let r = try row.get<f64>(2);
+                let b = try row.get<sql::SqlBytes>(3);
+                check = check +% (i as u64) +% (s.len() as u64) +% (r as u64) +% (b.data.len() as u64);
+            }
+            op += 1;
+        }
+    }
+    let ns = now_ns(&t0);
+    report("select_pk", n, ns, check);
+    return ok();
+}
+
+fn rec_check(acc: u64, r: &Rec): u64 {
+    return acc +% (r.id as u64) +% (r.i as u64) +% (r.s.len() as u64) +% (r.r as u64) +% (r.b.data.len() as u64);
+}
+
+/// Full scan into a list of structs via typed getters.
+fn w_scan(cs: StringView, rows: u64) fails sql::SqlError {
+    var db = try connect(cs);
+    try reset_table(&mut db, rows);
+    var out = ArrayList<Rec>.new();
+    let t0 = Instant.now();
+    {
+        var st = try db.prepare("SELECT id, i, s, r, b FROM crux_odbc_bench");
+        let empty: sql::SqlParam[0] = [];
+        var cur = try st.cursor(&empty);
+        while (true) {
+            if let row = try cur.next_ref() {
+                out.push(
+                    Rec {
+                        id: try row.get<i64>(0),
+                        i: try row.get<i64>(1),
+                        s: try row.get<String>(2),
+                        r: try row.get<f64>(3),
+                        b: try row.get<sql::SqlBytes>(4),
+                    }
+                );
+            } else {
+                break;
+            }
+        }
+    }
+    let ns = now_ns(&t0);
+    var check: u64 = 0;
+    var k: usize = 0;
+    while (k < out.len()) {
+        check = rec_check(check, &out[k]);
+        k += 1;
+    }
+    report("scan", out.len() as u64, ns, check);
+    return ok();
+}
+
+/// One reader thread: `ops` point lookups, one pool acquire per lookup (like a request handler).
+fn pool_worker_run(pool: &sql::Pool, tid: u64, ops: u64, rows: u64): u64 fails sql::SqlError {
+    var check: u64 = 0;
+    var op: u64 = 0;
+    while (op < ops) {
+        let id = pk_of(op *% 31 +% tid *% 1000003, rows);
+        let p: sql::SqlParam[1] = [sql::SqlParam.of_i64(id)];
+        var pc = try pool.acquire();
+        var st = try pc.conn().prepare("SELECT i, s, r, b FROM crux_odbc_bench WHERE id = ?");
+        var cur = try st.cursor(&p);
+        if let row = try cur.next_ref() {
+            let i = try row.get<i64>(0);
+            let s = try row.get<String>(1);
+            let r = try row.get<f64>(2);
+            let b = try row.get<sql::SqlBytes>(3);
+            check = check +% (i as u64) +% (s.len() as u64) +% (r as u64) +% (b.data.len() as u64);
+        }
+        op += 1;
+    }
+    return ok(check);
+}
+
+/// Thread body: the checksum, or 0 on any SQL error (a real checksum is never 0 here).
+fn pool_worker(pool: sql::Pool, tid: u64, ops: u64, rows: u64): u64 {
+    return match pool_worker_run(&pool, tid, ops, rows) {
+        ok(c) => c,
+        err(_) => 0, // fallback: 0 = failed; w_pool_read turns it into exit 1
+    };
+}
+
+fn w_pool_read(cs: StringView, n: u64, rows: u64, threads: u64) fails sql::SqlError {
+    {
+        var db = try connect(cs);
+        try reset_table(&mut db, rows);
+    }
+    var cfg = sql::PoolConfig.default();
+    cfg.max_size = threads as usize;
+    let pool = try sql::Pool.odbc(cs, dialect(), cfg);
+    // Warm: open every pooled connection before the clock starts (as the twins do).
+    {
+        var held = ArrayList<sql::PooledConn>.new();
+        var w: u64 = 0;
+        while (w < threads) {
+            held.push(try pool.acquire());
+            w += 1;
+        }
+    }
+    let per = n / threads;
+    let t0 = Instant.now();
+    var handles: ArrayList<thread::JoinHandle<u64>> = ArrayList.new();
+    var t: u64 = 0;
+    while (t < threads) {
+        let p = pool.clone();
+        let h = thread::start(
+            fn [move p, move t, move per, move rows](): u64 {
+                return pool_worker(move p, t, per, rows);
+            }
+        );
+        handles.push(move h);
+        t += 1;
+    }
+    var check: u64 = 0;
+    var failed = false;
+    while (handles.len() > 0) {
+        if let h = handles.pop() {
+            let c = (move h).join();
+            if (c == 0) {
+                failed = true;
+            }
+            check = check +% c;
+        }
+    }
+    let ns = now_ns(&t0);
+    if (failed) {
+        return err(sql::SqlError.of(.not_found));
+    }
+    report("pool_read", per * threads, ns, check);
+    return ok();
+}
+
+fn run(args: &ArrayList<OsString>, cs: StringView): i32 fails sql::SqlError {
+    if (args.len() < 5) {
+        return ok(2);
+    }
+    let w = args[1].as_bytes();
+    let n = parse_u64(args[2].as_bytes());
+    let rows = parse_u64(args[3].as_bytes());
+    let threads = parse_u64(args[4].as_bytes());
+    if (slice::eq<u8>(w, "insert_bulk".bytes())) {
+        try w_insert_bulk(cs, n);
+    } else if (slice::eq<u8>(w, "insert_batch".bytes())) {
+        try w_insert_batch(cs, n);
+    } else if (slice::eq<u8>(w, "select_pk".bytes())) {
+        try w_select_pk(cs, n, rows);
+    } else if (slice::eq<u8>(w, "scan".bytes())) {
+        try w_scan(cs, rows);
+    } else if (slice::eq<u8>(w, "pool_read".bytes())) {
+        if (threads == 0) {
+            return ok(2);
+        }
+        try w_pool_read(cs, n, rows, threads);
+    } else {
+        return ok(3);
+    }
+    return ok(0);
+}
+
+fn main(): i32 {
+    let args = env::args();
+    var cs = String.new();
+    match env::var_os("SQL_BENCH_CONN") {
+        ok(v) => {
+            if let s = &v {
+                cs = s.to_string_lossy();
+            }
+        },
+        err(_) => {},
+    }
+    if (args.len() < 2 || cs.is_empty()) {
+        return 2;
+    }
+    match run(&args, cs.view()) {
+        ok(rc) => {
+            return rc;
+        },
+        err(e) => {
+            var line: u8[1024] = [0; 1024];
+            var buf = Buffer.over(&mut line);
+            discard buf.try_write($"sql error: {e}\n");
+            var errout = io::stderr();
+            discard io::write_all(&mut errout, buf.as_bytes());
+            return 1;
+        },
+    }
+}
