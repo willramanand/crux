@@ -68,7 +68,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::http` (57 items, `stdlib/std/http.cx`)
 - `std::http::client` (25 items, `stdlib/std/http/client.cx`)
 - `std::http::compress` (3 items, `stdlib/std/http/compress.cx`)
-- `std::http::controller` (83 items, `stdlib/std/http/controller.cx`)
+- `std::http::controller` (91 items, `stdlib/std/http/controller.cx`)
 - `std::http::cookie` (14 items, `stdlib/std/http/cookie.cx`)
 - `std::http::events` (6 items, `stdlib/std/http/events.cx`)
 - `std::http::h2` (4 items, `stdlib/std/http/h2.cx`)
@@ -199,7 +199,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::time::duration` (21 items, `stdlib/std/time/duration.cx`)
 - `std::time::instant` (8 items, `stdlib/std/time/instant.cx`)
 - `std::time::system` (44 items, `stdlib/std/time/system.cx`)
-- `std::validate` (17 items, `stdlib/std/validate.cx`)
+- `std::validate` (21 items, `stdlib/std/validate.cx`)
 
 ## `std::arch`
 
@@ -1891,6 +1891,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `mount` | fn | `pub fn mount<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, R: IntoResponse, F: Fn(&C, &mut RequestContext, Input ): R + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>, spec: EndpointSpec, handler: F ) fails ConfigError` | Mounts a controller endpoint without a JSON body using the fixed 5-stage pipeline: `PreAuth -> Bind (Input) -> Handler -> AfterHook`. |
 | `mount_json` | fn | `pub fn mount_json<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, B: meta::Record + Decode + Validate, R: IntoResponse, F: Fn(&C, &mut RequestContext, Input, B ): R + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>, spec: EndpointSpec, handler: F ) fails ConfigError` | Mounts a controller endpoint with a typed JSON body `B: Decode + Validate` using the fixed 5-stage pipeline: `PreAuth -> Bind (Input, 415 Content-Type check before body read, read_body, JSON Decode... |
 | `mount_ctx` | fn | `pub fn mount_ctx<C: meta::Record + Share + Transfer, R: IntoResponse, F: Fn(&C, &mut RequestContext ): R + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>, spec: EndpointSpec, handler: F ) fails ConfigError` | Mounts a controller endpoint receiving only `(&C, &mut RequestContext)` without a bound `Input` struct (`PreAuth -> Handler -> AfterHook`). |
+| `ControllerGroup` | struct | `pub struct ControllerGroup` | Hierarchical route prefix and Stage 1 `PreAuth` policy container shared across multiple controllers and nested sub-groups (`parent -> child -> endpoint`). |
+| `ControllerGroup.root` | fn | `pub fn ControllerGroup.root(): Self` | Creates a root `ControllerGroup` with an empty prefix (`""`) and no inherited policies. |
+| `ControllerGroup.new` | fn | `pub fn ControllerGroup.new(prefix: StringView): Self` | Creates a `ControllerGroup` rooted at the normalized `prefix` with no inherited policies. |
+| `ControllerGroup.prefix` | fn | `pub fn ControllerGroup.prefix(self: &Self): StringView from self` | Returns the normalized route prefix of `self`. |
+| `ControllerGroup.with_policy` | fn | `pub fn ControllerGroup.with_policy<F: Fn(&mut RequestContext): Response? + Share + Transfer>(self: &mut Self, policy: F )` | Appends a Stage 1 `PreAuth` policy inherited by every endpoint registered through `self` or any child group derived from `self`. |
+| `ControllerGroup.group` | fn | `pub fn ControllerGroup.group(self: &Self, sub_prefix: StringView): ControllerGroup` | Creates a child `ControllerGroup` whose prefix is `self.prefix()` joined with `sub_prefix` and whose Stage 1 policies inherit all policies of `self` in order. |
+| `ControllerGroup.register_with` | fn | `pub fn ControllerGroup.register_with<C: meta::Record + Share + Transfer, H: Fn(StringView, EndpointSpec ): Result<EndpointSpec, ConfigError>>(self: &Self, app: &mut App, ctrl: &AtomicShared<C>, enrich: H ) fails ConfigError` | Discovers and registers every `@Route`, `@Endpoint`, `@Get`, `@Post`, `@Put`, `@Patch`, or `@Delete`-annotated method on `C` under `self`, prepending `self.prefix()` before `@Controller.prefix` and... |
+| `ControllerGroup.register` | fn | `pub fn ControllerGroup.register<C: meta::Record + Share + Transfer>(self: &Self, app: &mut App, ctrl: &AtomicShared<C> ) fails ConfigError` | Discovers and registers every `@Route`, `@Endpoint`, `@Get`, `@Post`, `@Put`, `@Patch`, or `@Delete`-annotated method on `C` under `self`, inheriting `self.prefix()` and all Stage 1 policies of `se... |
 | `register_with` | fn | `pub fn register_with<C: meta::Record + Share + Transfer, H: Fn(StringView, EndpointSpec): Result<EndpointSpec, ConfigError>>(app: &mut App, ctrl: &AtomicShared<C>, enrich: H ) fails ConfigError` | Discovers and registers every `@Route`, `@Endpoint`, `@Get`, `@Post`, `@Put`, `@Patch`, or `@Delete`-annotated method on `C` onto `app`, invoking `enrich(method_name, base_spec)` before mounting so... |
 | `register` | fn | `pub fn register<C: meta::Record + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>) fails ConfigError` | Discovers and registers every `@Route`, `@Endpoint`, `@Get`, `@Post`, `@Put`, `@Patch`, or `@Delete`-annotated method on `C` onto `app`. |
 
@@ -6300,8 +6308,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `Length` | struct | `pub struct Length` | Enforces minimum and maximum character length on a string field (`String`, `StringView`, or `String?`). |
-| `NonBlank` | struct | `pub struct NonBlank` | Rejects empty or whitespace-only string fields (`String`, `StringView`, or non-null `String?`). |
+| `Length` | struct | `pub struct Length` | Enforces minimum and maximum Unicode scalar length on a string field (`String`, `StringView`, `String?`, or `StringView?`). |
+| `TrimmedLength` | struct | `pub struct TrimmedLength` | Enforces minimum and maximum Unicode scalar length after trimming leading and trailing whitespace on a string field (`String`, `StringView`, `String?`, or `StringView?`). |
+| `NonBlank` | struct | `pub struct NonBlank` | Rejects empty or whitespace-only string fields (`String`, `StringView`, `String?`, or `StringView?`). |
+| `OneOf` | ref struct | `pub ref struct OneOf` | Requires a string field (`String`, `StringView`, `String?`, or `StringView?`) to match one of the pipe-separated (`\|`) candidate values in `values`. |
+| `Email` | struct | `pub struct Email` | Validates a pragmatic syntactic email address on a string field (`String`, `StringView`, `String?`, or `StringView?`). |
+| `Positive` | struct | `pub struct Positive` | Requires a numeric field (signed/unsigned integers, `f32`/`f64`, or optional variants) to be strictly greater than zero (rejecting `0`, `-0.0`, negatives, `NaN`, and `Inf`). |
 | `Range` | struct | `pub struct Range` | Enforces inclusive integer bounds `[min, max]` on signed or unsigned integer fields and optional variants. |
 | `FloatRange` | struct | `pub struct FloatRange` | Enforces finite inclusive floating-point bounds `[min, max]` on `f32`/`f64` fields (rejects NaN/Inf). |
 | `ValidationIssue` | struct | `pub struct ValidationIssue impl Eq` | A single validation failure associated with a field or rule name. |
@@ -6315,5 +6327,5 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ValidationErrors.description` | fn | `pub fn ValidationErrors.description(self: &Self): StringView` | Human-readable summary for `fmt::Describe`. |
 | `ValidationErrors.to_problem_json` | fn | `pub fn ValidationErrors.to_problem_json(self: &Self): String` | Serializes all accumulated issues as an RFC 7807 Problem Details JSON object (`type`, `title`, `status: 400`, and field-grouped `errors` map). |
 | `Validate` | interface | `pub interface Validate` | Struct-level multi-field validation hook implemented by domain models and DTOs. |
-| `validate_fields` | fn | `pub fn validate_fields<T: meta::Record>(v: &T): ValidationErrors` | Validates field-level `@validate::*` annotations on `v` without requiring `Validate` or HTTP. |
-| `validate` | fn | `pub fn validate<T: meta::Record + Validate>(v: &T): ValidationErrors` | Runs both field-level annotations (`validate_fields`) and struct-level `Validate.validate_struct`. |
+| `validate_fields` | fn | `pub fn validate_fields<ref T: meta::Record>(v: &T): ValidationErrors` | Validates field-level `@validate::*` annotations on `v` without requiring `Validate` or HTTP. |
+| `validate` | fn | `pub fn validate<ref T: meta::Record + Validate>(v: &T): ValidationErrors` | Runs both field-level annotations (`validate_fields`) and struct-level `Validate.validate_struct`. |
