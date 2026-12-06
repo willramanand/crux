@@ -37,6 +37,10 @@ pub ref struct Member {
 @meta::annotation("field")
 pub struct Skip {}
 
+/// Omits a struct or enum-variant field from JSON encoding when its value encodes as `null` (such as an absent `T?`).
+@meta::annotation("field")
+pub struct SkipIfNull {}
+
 /// Marks a missing non-optional field to be populated with its `Decode.default_json` value.
 @meta::annotation("field")
 pub struct Default {}
@@ -372,8 +376,12 @@ pub interface Decode {
 }
 
 /// Typed JSON encoder. Structs implementing `Encode` without custom methods derive a
-/// `const for` object serializer honoring `@json::{Member, Skip}`.
+/// `const for` object serializer honoring `@json::{Member, Skip, SkipIfNull}`.
 pub interface Encode {
+    fn is_null_json(self: &Self): bool {
+        return false;
+    }
+
     fn encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError> {
         // UA2: checked per conformance; skipping a hidden field would drop data silently.
         static_assert(
@@ -383,12 +391,15 @@ pub interface Encode {
         try w.begin_object();
         const for <F: Encode>(f in meta::fields<Self>()) {
             if (!f.has<Skip>()) {
-                var wire_name = f.name();
-                if let m = f.annotation<Member>() {
-                    wire_name = m.name;
+                let val = f.get(self);
+                if (!(f.has<SkipIfNull>() && (*val).is_null_json())) {
+                    var wire_name = f.name();
+                    if let m = f.annotation<Member>() {
+                        wire_name = m.name;
+                    }
+                    try w.key_view(wire_name);
+                    try (*val).encode_json(w);
                 }
-                try w.key_view(wire_name);
-                try (*f.get(self)).encode_json(w);
             }
         }
         return w.end_object();
@@ -712,6 +723,13 @@ pub fn Option<T: Decode>.decode_json(r: &mut Reader): Self fails Error {
 }
 
 Option<T: Encode> impl Encode;
+/// Reports whether this optional value is absent (`null`).
+pub fn Option<T: Encode>.is_null_json(self: &Self): bool {
+    if let _inner = self {
+        return false;
+    }
+    return true;
+}
 /// Writes the inner value, or null when absent.
 pub fn Option<T: Encode>.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError> {
     if let inner = self {
@@ -721,8 +739,8 @@ pub fn Option<T: Encode>.encode_json(self: &Self, w: &mut Writer) fails WriteErr
 }
 
 /// Serializes an enum value using `meta::variants<E>()`: unit variants become strings (`"variant"`),
-/// and payload variants become single-key objects (`{"variant":{...}}`), honoring `@json::Member`
-/// and `@json::Skip`.
+/// and payload variants become single-key objects (`{"variant":{...}}`), honoring `@json::Member`,
+/// `@json::Skip`, and `@json::SkipIfNull`.
 pub fn encode_enum<E: meta::Enum>(value: &E, w: &mut Writer) fails WriteError<IoError> {
     const for (v in meta::variants<E>()) {
         if (v.is(value)) {
@@ -744,13 +762,15 @@ pub fn encode_enum<E: meta::Enum>(value: &E, w: &mut Writer) fails WriteError<Io
             try w.begin_object();
             const for <F: Encode>(f in v.fields()) {
                 if (!f.has<Skip>()) {
-                    var fname = f.name();
-                    if let fm = f.annotation<Member>() {
-                        fname = fm.name;
-                    }
-                    try w.key_view(fname);
                     if let pf = f.get_in(value) {
-                        try (*pf).encode_json(w);
+                        if (!(f.has<SkipIfNull>() && (*pf).is_null_json())) {
+                            var fname = f.name();
+                            if let fm = f.annotation<Member>() {
+                                fname = fm.name;
+                            }
+                            try w.key_view(fname);
+                            try (*pf).encode_json(w);
+                        }
                     }
                 }
             }

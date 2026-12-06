@@ -87,12 +87,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::io::stream` (20 items, `stdlib/std/io/stream.cx`)
 - `std::iter` (98 items, `stdlib/std/iter.cx`)
 - `std::jobs` (9 items, `stdlib/std/jobs.cx`)
-- `std::json` (39 items, `stdlib/std/json.cx`)
+- `std::json` (40 items, `stdlib/std/json.cx`)
 - `std::json::document` (27 items, `stdlib/std/json/document.cx`)
 - `std::json::error` (13 items, `stdlib/std/json/error.cx`)
 - `std::json::file` (4 items, `stdlib/std/json/file.cx`)
 - `std::json::reader` (23 items, `stdlib/std/json/reader.cx`)
-- `std::json::typed` (64 items, `stdlib/std/json/typed.cx`)
+- `std::json::typed` (66 items, `stdlib/std/json/typed.cx`)
 - `std::json::writer` (27 items, `stdlib/std/json/writer.cx`)
 - `std::log` (3 items, `stdlib/std/log.cx`)
 - `std::log::json_logger` (16 items, `stdlib/std/log/json_logger.cx`)
@@ -2486,6 +2486,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `to_string` | re-export | `pub import std::json::writer::to_string` |  |
 | `Member` | re-export | `pub import std::json::typed::Member` |  |
 | `Skip` | re-export | `pub import std::json::typed::Skip` |  |
+| `SkipIfNull` | re-export | `pub import std::json::typed::SkipIfNull` |  |
 | `Default` | re-export | `pub import std::json::typed::Default` |  |
 | `DenyUnknown` | re-export | `pub import std::json::typed::DenyUnknown` |  |
 | `Decode` | re-export | `pub import std::json::typed::Decode` |  |
@@ -2593,6 +2594,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 |---|---|---|---|
 | `Member` | ref struct | `pub ref struct Member` | Overrides the JSON member or variant wire name for a field or enum variant. |
 | `Skip` | struct | `pub struct Skip` | Omits a struct field from JSON encoding and populates it with `Default` during decoding. |
+| `SkipIfNull` | struct | `pub struct SkipIfNull` | Omits a struct or enum-variant field from JSON encoding when its value encodes as `null` (such as an absent `T?`). |
 | `Default` | struct | `pub struct Default` | Marks a missing non-optional field to be populated with its `Decode.default_json` value. |
 | `DenyUnknown` | struct | `pub struct DenyUnknown` | Rejects unknown JSON object keys on the annotated struct with `ErrorKind.unknown_field`. |
 | `Decode` | interface | `pub interface Decode` | Typed JSON decoder. |
@@ -2645,8 +2647,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Option.is_optional_json` | fn | `pub fn Option<T: Decode>.is_optional_json(): bool` | Reports that this type may be absent in JSON. |
 | `Option.default_json` | fn | `pub fn Option<T: Decode>.default_json(r: &Reader): Self fails Error` | Returns null when a JSON member is absent. |
 | `Option.decode_json` | fn | `pub fn Option<T: Decode>.decode_json(r: &mut Reader): Self fails Error` | Decodes null as absent, otherwise the inner value. |
+| `Option.is_null_json` | fn | `pub fn Option<T: Encode>.is_null_json(self: &Self): bool` | Reports whether this optional value is absent (`null`). |
 | `Option.encode_json` | fn | `pub fn Option<T: Encode>.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError>` | Writes the inner value, or null when absent. |
-| `encode_enum` | fn | `pub fn encode_enum<E: meta::Enum>(value: &E, w: &mut Writer) fails WriteError<IoError>` | Serializes an enum value using `meta::variants<E>()`: unit variants become strings (`"variant"`), and payload variants become single-key objects (`{"variant":{...}}`), honoring `@json::Member` and... |
+| `encode_enum` | fn | `pub fn encode_enum<E: meta::Enum>(value: &E, w: &mut Writer) fails WriteError<IoError>` | Serializes an enum value using `meta::variants<E>()`: unit variants become strings (`"variant"`), and payload variants become single-key objects (`{"variant":{...}}`), honoring `@json::Member`, `@j... |
 | `decode_value` | fn | `pub fn decode_value<T: Decode>(r: &mut Reader): T fails Error` | Decodes `T` from an active streaming `Reader` (useful inside custom `Decode` implementations). |
 | `decode_bytes` | fn | `pub fn decode_bytes<T: Decode>(bytes: Slice<u8>, options: &Options): T fails Error` | Decodes `T` directly from raw UTF-8 JSON bytes using custom `options`, rejecting trailing content. |
 | `decode_with` | fn | `pub fn decode_with<T: Decode>(text: StringView, options: &Options): T fails Error` | Decodes `T` from a `StringView` (or string literal) using custom `options`. |
