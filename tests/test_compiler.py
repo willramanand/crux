@@ -26037,7 +26037,7 @@ pub const fn VertexLayout.of<T>(): VertexLayout {
         rows={row['name']:row for row in caps['builtin_annotations']}
         self.assertEqual(set(rows),{'target::os','target::arch','target::family','layout::align','layout::packed',
                                     'layout::bits','layout::gpu','layout::vec','layout::cb_element',
-                                    'build::embed','build::embed_text',  # L4: expression directives
+                                    'build::embed','build::embed_text','build::embed_dir',  # L4: expression directives
                                     'link::dllimport','link::name',  # R6a.7 slice 4 (D-C241), R6a.8
                                     'runtime::lang_item',  # D780: shipped std's StringView
                                     'runtime::builtin','runtime::print',  # SA.6 slice 3 (D-C296), slice 2 (D-C295)
@@ -26051,7 +26051,7 @@ pub const fn VertexLayout.of<T>(): VertexLayout {
         self.assertEqual({name for name,row in rows.items() if row['effective']},
                          {'target::os','target::arch','target::family','layout::align',
                           'layout::packed','layout::bits','layout::gpu','layout::vec',
-                          'build::embed','build::embed_text',
+                          'build::embed','build::embed_text','build::embed_dir',
                           'link::dllimport','link::name','runtime::lang_item',
                           'runtime::builtin','runtime::print','runtime::panic',
                           'meta::annotation','meta::fields','codegen::target_feature',
@@ -60091,6 +60091,324 @@ fn main(): i32 {
             self.assertEqual(run.returncode, 0, ("static_spa_compress.cx", run.returncode, run.stdout, run.stderr))
         finally:
             shutil.rmtree(sym_base, ignore_errors=True)
+
+    def test_embed_dir_basic_and_static_assets(self):
+        """@build::embed_dir across cxx and clynx frontends: nested, binary NUL, sorted order,
+        fn return, module const, empty dir, StaticAssets.from_embedded, and fmt-cx."""
+        EXE = ".exe" if os.name == "nt" else ""
+        src_cx = (
+            "module main;\n\n"
+            "import std::http;\n"
+            "import std::string::String;\n"
+            "import std::string::StringView;\n\n"
+            "const DIST_CONST: Slice<(StringView, Slice<u8>)> = @build::embed_dir(\"dist\");\n\n"
+            "fn load_dist(): Slice<(StringView, Slice<u8>)> {\n"
+            "    return @build::embed_dir(\"dist\");\n"
+            "}\n\n"
+            "fn eq_sv(a: StringView, b: StringView): bool {\n"
+            "    return a.byte_len() == b.byte_len() && a.starts_with(b);\n"
+            "}\n\n"
+            "fn eq_bytes(a: Slice<u8>, b: Slice<u8>): bool {\n"
+            "    if (a.len() != b.len()) {\n"
+            "        return false;\n"
+            "    }\n"
+            "    var i: usize = 0;\n"
+            "    while (i < a.len()) {\n"
+            "        if (a[i] != b[i]) {\n"
+            "            return false;\n"
+            "        }\n"
+            "        i += 1;\n"
+            "    }\n"
+            "    return true;\n"
+            "}\n\n"
+            "fn main(): i32 {\n"
+            "    let inferred = @build::embed_dir(\"dist\");\n"
+            "    let empty = @build::embed_dir(\"empty\");\n"
+            "    let from_fn = load_dist();\n"
+            "    if (empty.len() != 0) {\n"
+            "        return 1;\n"
+            "    }\n"
+            "    if (inferred.len() != 5 || from_fn.len() != 5 || DIST_CONST.len() != 5) {\n"
+            "        return 2;\n"
+            "    }\n"
+            "    // Bytewise UTF-8 sorted order: '.' (46) < '/' (47), so a.txt < a/b.txt.\n"
+            "    if (!eq_sv(inferred[0].0, \"a.txt\") || !eq_sv(inferred[1].0, \"a/b.txt\")) {\n"
+            "        return 3;\n"
+            "    }\n"
+            "    if (!eq_sv(inferred[2].0, \"assets/app-abc.js\") || !eq_sv(inferred[3].0, \"assets/logo.bin\")) {\n"
+            "        return 4;\n"
+            "    }\n"
+            "    if (!eq_sv(inferred[4].0, \"index.html\")) {\n"
+            "        return 5;\n"
+            "    }\n"
+            "    let bin = DIST_CONST[3].1;\n"
+            "    if (bin.len() != 4 || bin[0] != 0 || bin[1] != 255 || bin[2] != 0 || bin[3] != 42) {\n"
+            "        return 6;\n"
+            "    }\n"
+            "    var cfg = http::StaticConfig.default();\n"
+            "    cfg.spa_fallback = true;\n"
+            "    let assets = http::StaticAssets.from_embedded(move cfg, from_fn);\n"
+            "    let req_root = match http::Request.new(.get, \"/\") {\n"
+            "        ok(r) => move r,\n"
+            "        err(_) => {\n"
+            "            return 7;\n"
+            "        },\n"
+            "    };\n"
+            "    let resp_root = assets.serve(&req_root);\n"
+            "    if (resp_root.status.code != 200 || !eq_bytes(resp_root.body_bytes(), \"<h1>hi</h1>\".bytes())) {\n"
+            "        return 8;\n"
+            "    }\n"
+            "    var etag_val = String.new();\n"
+            "    if let et = resp_root.headers.get(\"ETag\") {\n"
+            "        etag_val = String.from(et);\n"
+            "    } else {\n"
+            "        return 9;\n"
+            "    }\n"
+            "    let req_inm = match http::Request.new(.get, \"/\") {\n"
+            "        ok(r) => match (move r).with_header(\"If-None-Match\", etag_val.view()) {\n"
+            "            ok(r2) => move r2,\n"
+            "            err(_) => {\n"
+            "                return 10;\n"
+            "            },\n"
+            "        },\n"
+            "        err(_) => {\n"
+            "            return 11;\n"
+            "        },\n"
+            "    };\n"
+            "    let resp_inm = assets.serve(&req_inm);\n"
+            "    if (resp_inm.status.code != 304) {\n"
+            "        return 12;\n"
+            "    }\n"
+            "    let req_js = match http::Request.new(.get, \"/assets/app-abc.js\") {\n"
+            "        ok(r) => move r,\n"
+            "        err(_) => {\n"
+            "            return 13;\n"
+            "        },\n"
+            "    };\n"
+            "    let resp_js = assets.serve(&req_js);\n"
+            "    if (resp_js.status.code != 200 || !eq_bytes(resp_js.body_bytes(), \"console.log(1)\".bytes())) {\n"
+            "        return 14;\n"
+            "    }\n"
+            "    if let cc = resp_js.headers.get(\"Cache-Control\") {\n"
+            "        if (!eq_sv(cc, \"public, max-age=31536000, immutable\")) {\n"
+            "            return 15;\n"
+            "        }\n"
+            "    } else {\n"
+            "        return 16;\n"
+            "    }\n"
+            "    let req_range = match http::Request.new(.get, \"/assets/app-abc.js\") {\n"
+            "        ok(r) => match (move r).with_header(\"Range\", \"bytes=0-6\") {\n"
+            "            ok(r2) => move r2,\n"
+            "            err(_) => {\n"
+            "                return 17;\n"
+            "            },\n"
+            "        },\n"
+            "        err(_) => {\n"
+            "            return 18;\n"
+            "        },\n"
+            "    };\n"
+            "    let resp_range = assets.serve(&req_range);\n"
+            "    if (resp_range.status.code != 206 || !eq_bytes(resp_range.body_bytes(), \"console\".bytes())) {\n"
+            "        return 19;\n"
+            "    }\n"
+            "    let req_spa = match http::Request.new(.get, \"/dashboard/users\") {\n"
+            "        ok(r) => move r,\n"
+            "        err(_) => {\n"
+            "            return 20;\n"
+            "        },\n"
+            "    };\n"
+            "    let resp_spa = assets.serve(&req_spa);\n"
+            "    if (resp_spa.status.code != 200 || !eq_bytes(resp_spa.body_bytes(), \"<h1>hi</h1>\".bytes())) {\n"
+            "        return 21;\n"
+            "    }\n"
+            "    let req_bin = match http::Request.new(.get, \"/assets/logo.bin\") {\n"
+            "        ok(r) => move r,\n"
+            "        err(_) => {\n"
+            "            return 22;\n"
+            "        },\n"
+            "    };\n"
+            "    let resp_bin = assets.serve(&req_bin);\n"
+            "    if (resp_bin.status.code != 200 || resp_bin.body_bytes().len() != 4 || resp_bin.body_bytes()[0] != 0 || resp_bin.body_bytes()[2] != 0) {\n"
+            "        return 23;\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        fmt_bin = COMPILER.parent / ("fmt-cx" + EXE)
+        for frontend in ("cxx", "crux"):
+            with self.subTest(frontend=frontend):
+                source = self.fixture(src_cx)
+                pkg = source.parent
+                (pkg / "empty").mkdir(exist_ok=True)
+                (pkg / "dist/a").mkdir(parents=True, exist_ok=True)
+                (pkg / "dist/assets").mkdir(parents=True, exist_ok=True)
+                (pkg / "dist/a.txt").write_text("A", encoding="utf-8")
+                (pkg / "dist/a/b.txt").write_text("B", encoding="utf-8")
+                (pkg / "dist/index.html").write_text("<h1>hi</h1>", encoding="utf-8")
+                (pkg / "dist/assets/app-abc.js").write_text("console.log(1)", encoding="utf-8")
+                (pkg / "dist/assets/logo.bin").write_bytes(bytes([0, 255, 0, 42]))
+                exe = pkg / ("app_" + frontend + EXE)
+                r = self.invoke("build", source, "-o", exe, "--format", "json",
+                                env={"CRUX_FRONTEND": frontend}, timeout=90)
+                self.assertEqual(r.returncode, 0, self.envelope(r))
+                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+                self.assertEqual(run.returncode, 0, (frontend, run.returncode, run.stdout, run.stderr))
+                if frontend == "cxx" and fmt_bin.exists():
+                    fmt_apply = subprocess.run([str(fmt_bin), str(source)],
+                                               capture_output=True, text=True, timeout=20)
+                    self.assertEqual(fmt_apply.returncode, 0, fmt_apply.stdout + fmt_apply.stderr)
+                    self.assertIn('@build::embed_dir("dist")', source.read_text(encoding="utf-8"))
+                    fmt = subprocess.run([str(fmt_bin), "--check", str(source)],
+                                         capture_output=True, text=True, timeout=20)
+                    self.assertEqual(fmt.returncode, 0, fmt.stdout + fmt.stderr)
+
+    def test_embed_dir_security_and_limits(self):
+        """@build::embed_dir rejects escapes/bad paths (E0890), missing/non-dir (E0891),
+        and file/total/count bounds (E0892)."""
+        for bad_call, code in [
+            ('@build::embed_dir("")', "E0890"),
+            ('@build::embed_dir("../outside")', "E0890"),
+            ('@build::embed_dir("/etc")', "E0890"),
+            ('@build::embed_dir("dist\\\\sub")', "E0890"),
+            ('@build::embed_dir("dist:stream")', "E0890"),
+            ('@build::embed_dir("dist.")', "E0890"),
+            ('@build::embed_dir("NUL")', "E0890"),
+            ('@build::embed_dir("missing_dir")', "E0891"),
+            ('@build::embed_dir("plain.txt")', "E0891"),
+        ]:
+            with self.subTest(bad_call=bad_call):
+                source = self.fixture(f"module bad;\nfn main(): i32 {{ let d = {bad_call}; return d.len() as i32; }}\n")
+                (source.parent / "plain.txt").write_text("hello", encoding="utf-8")
+                (source.parent.parent / "outside").mkdir(exist_ok=True)
+                (source.parent.parent / "outside/secret.txt").write_text("secret", encoding="utf-8")
+                r = self.invoke("check", source, "--format", "json")
+                data = self.envelope(r)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(code, [d["code"] for d in data["diagnostics"]], data)
+
+        # Symlink escape inside directory -> E0890.
+        sym_src = self.fixture('module sym;\nfn main(): i32 { let d = @build::embed_dir("dist"); return d.len() as i32; }\n')
+        (sym_src.parent / "dist").mkdir()
+        out_secret = sym_src.parent.parent / "sym_outside_secret.txt"
+        out_secret.write_text("secret", encoding="utf-8")
+        try:
+            os.symlink(out_secret, sym_src.parent / "dist/escape.txt")
+        except (OSError, NotImplementedError):
+            pass
+        else:
+            r = self.invoke("check", sym_src, "--format", "json")
+            data = self.envelope(r)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("E0890", [d["code"] for d in data["diagnostics"]], data)
+
+        # Symlink cycle inside directory -> E0890.
+        cyc_src = self.fixture('module cyc;\nfn main(): i32 { let d = @build::embed_dir("dist"); return d.len() as i32; }\n')
+        (cyc_src.parent / "dist/sub").mkdir(parents=True)
+        try:
+            os.symlink(cyc_src.parent / "dist", cyc_src.parent / "dist/sub/loop")
+        except (OSError, NotImplementedError):
+            pass
+        else:
+            r = self.invoke("check", cyc_src, "--format", "json")
+            data = self.envelope(r)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("E0890", [d["code"] for d in data["diagnostics"]], data)
+
+        # Broken symlink inside directory -> E0891.
+        brk_src = self.fixture('module brk;\nfn main(): i32 { let d = @build::embed_dir("dist"); return d.len() as i32; }\n')
+        (brk_src.parent / "dist").mkdir()
+        try:
+            os.symlink(brk_src.parent / "dist/does_not_exist.txt", brk_src.parent / "dist/broken.txt")
+        except (OSError, NotImplementedError):
+            pass
+        else:
+            r = self.invoke("check", brk_src, "--format", "json")
+            data = self.envelope(r)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("E0891", [d["code"] for d in data["diagnostics"]], data)
+
+        # Hard link inside directory -> E0890.
+        hl_src = self.fixture('module hl;\nfn main(): i32 { let d = @build::embed_dir("dist"); return d.len() as i32; }\n')
+        (hl_src.parent / "dist").mkdir()
+        hl_target = hl_src.parent.parent / "hl_outside_secret.txt"
+        hl_target.write_text("secret", encoding="utf-8")
+        try:
+            os.link(hl_target, hl_src.parent / "dist/hl.txt")
+        except OSError:
+            pass
+        else:
+            r = self.invoke("check", hl_src, "--format", "json")
+            data = self.envelope(r)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("E0890", [d["code"] for d in data["diagnostics"]], data)
+
+        # E0892 limits: per-file, total directory bytes, max files.
+        lim_src = self.fixture('module lim;\nfn main(): i32 { let d = @build::embed_dir("dist"); return d.len() as i32; }\n')
+        (lim_src.parent / "dist").mkdir()
+        (lim_src.parent / "dist/a.bin").write_bytes(b"1234")
+        (lim_src.parent / "dist/b.bin").write_bytes(b"5678")
+        (lim_src.parent / "dist/c.bin").write_bytes(b"90")
+        for env_key, env_val in [
+            ("CRUX_INTERNAL_EMBED_LIMIT", "3"),
+            ("CRUX_INTERNAL_EMBED_DIR_LIMIT", "8"),
+            ("CRUX_INTERNAL_EMBED_DIR_MAX_FILES", "2"),
+        ]:
+            with self.subTest(limit=env_key):
+                r = self.invoke("check", lim_src, "--format", "json", env={env_key: env_val})
+                data = self.envelope(r)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("E0892", [d["code"] for d in data["diagnostics"]], data)
+
+    def test_embed_dir_cache_invalidation(self):
+        """@build::embed_dir no-op manifest invalidates on file edit, add, and delete."""
+        EXE = ".exe" if os.name == "nt" else ""
+        source = self.fixture(
+            "module cache_dir;\n"
+            "fn main(): i32 {\n"
+            "    let d = @build::embed_dir(\"dist\");\n"
+            "    var total: usize = d.len() * 100;\n"
+            "    var i: usize = 0;\n"
+            "    while (i < d.len()) {\n"
+            "        total += d[i].1.len();\n"
+            "        i += 1;\n"
+            "    }\n"
+            "    return total as i32;\n"
+            "}\n"
+        )
+        dist = source.parent / "dist"
+        (dist / "sub").mkdir(parents=True)
+        (dist / "a.txt").write_bytes(b"ab")
+        exe = source.parent / ("app" + EXE)
+        timing = source.parent / "timings.json"
+
+        def build():
+            r = self.invoke("build", source, "-o", exe, "--timings", timing, "--format", "json")
+            self.assertEqual(r.returncode, 0, self.envelope(r))
+            return json.loads(timing.read_text())
+
+        def run_code():
+            return subprocess.run([str(exe)], timeout=30).returncode
+
+        # 1. Cold build -> 1 file, 2 bytes => 102.
+        self.assertFalse(build()["cache_hit"])
+        self.assertEqual(run_code(), 102)
+        # 2. Warm no-op build.
+        self.assertTrue(build()["cache_hit"])
+        # 3. Edit existing file -> rebuilds, 1 file, 5 bytes => 105.
+        (dist / "a.txt").write_bytes(b"abcde")
+        self.assertFalse(build()["cache_hit"])
+        self.assertEqual(run_code(), 105)
+        self.assertTrue(build()["cache_hit"])
+        # 4. Add a new file in nested subdir -> rebuilds, 2 files, 8 bytes => 208.
+        (dist / "sub/b.txt").write_bytes(b"xyz")
+        self.assertFalse(build()["cache_hit"])
+        self.assertEqual(run_code(), 208)
+        self.assertTrue(build()["cache_hit"])
+        # 5. Delete file -> rebuilds, 1 file, 5 bytes => 105.
+        (dist / "sub/b.txt").unlink()
+        self.assertFalse(build()["cache_hit"])
+        self.assertEqual(run_code(), 105)
+        self.assertTrue(build()["cache_hit"])
 
     def test_std_http_streaming_multipart_and_100_continue(self):
         """Pull-based BodyStream, Expect: 100-continue / 417, 50 MiB streaming multipart/form-data, filename sanitization, HTTP/2 BodyStream, and ClientRequest.body_form."""

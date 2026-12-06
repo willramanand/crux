@@ -672,7 +672,7 @@ class BodyWriter {
                 (e.literal == Expr::Literal::Text || e.literal == Expr::Literal::CText ||
                  e.literal == Expr::Literal::WText) &&
                 e.type.ref_struct();
-            if (e.literal == Expr::Literal::Bytes) {
+            if (e.literal == Expr::Literal::Bytes || e.literal == Expr::Literal::DirEntries) {
                 put(CxfTag_literal, 1);
             } else if (lang_text) {
                 put(CxfTag_literal, 2);
@@ -785,9 +785,11 @@ class BodyWriter {
                 }
             }
         }
-        for (const auto& arg : e.args) {
-            const uint32_t arg_id = expr_or_none(arg);
-            put(CxfTag_args, arg_id);
+        if (e.kind != Expr::Integer) {
+            for (const auto& arg : e.args) {
+                const uint32_t arg_id = expr_or_none(arg);
+                put(CxfTag_args, arg_id);
+            }
         }
         for (const auto& arm : e.arms) {
             const uint32_t arm_id = arm ? this->arm(*arm) : 0;

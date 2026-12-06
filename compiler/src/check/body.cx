@@ -125,6 +125,7 @@ const lit_text: u32 = 3;
 const lit_bytes: u32 = 4;
 const lit_c_text: u32 = 5;
 const lit_w_text: u32 = 6;
+const lit_dir_entries: u32 = 7;
 
 // Constant kinds: none, integer (value in n_const), float (value not kept: no c2 diagnostic
 // reads it), integer whose value is unknown (a float compare's bool: only compares / logic /
@@ -4993,8 +4994,11 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
     }
     if (k == e_integer) {
         let l = literal(v, e);
-        if (l != lit_number && l != lit_char && l != lit_byte && l != lit_text && l != lit_bytes && l != lit_c_text && l != lit_w_text) {
+        if (l != lit_number && l != lit_char && l != lit_byte && l != lit_text && l != lit_bytes && l != lit_c_text && l != lit_w_text && l != lit_dir_entries) {
             return punt(b, "text-literal".bytes());
+        }
+        if (l == lit_dir_entries) {
+            args = view::count(v, e, CxfTag.args);
         }
     } else if (k == e_name) {
         let name = text(b, cx, v, e);
@@ -12144,6 +12148,9 @@ fn hoist_visit(
     }
     let borrows = k == e_borrow;
     var n = arg_count(b, cx, v, e);
+    if (k == e_integer) {
+        n = 0;
+    }
     if (n > 1 && assert_node(b, cx, v, e, k)) {
         n = 1;
     }
@@ -13847,7 +13854,7 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         return;
     }
     let lit = if (k == e_integer) { literal(v, e) } else { lit_number };
-    if (k == e_integer && (lit == lit_text || lit == lit_bytes || lit == lit_c_text || lit == lit_w_text)) {
+    if (k == e_integer && (lit == lit_text || lit == lit_bytes || lit == lit_c_text || lit == lit_w_text || lit == lit_dir_entries)) {
         let t = literal_text_code(b, cx, lit);
         if (t == t_none) {
             punt(b, "text-literal".bytes());
@@ -27172,6 +27179,21 @@ fn literal_text_code(b: &mut B, cx: &mut C, l: u32): u32 {
         let sl = declare::make_type(cx, table::k_shared, arr, 0);
         return code_of(b, cx, sl);
     }
+    if (l == lit_dir_entries) {
+        let sv_nid = declare::find_name(cx, "std.string.view.StringView".bytes());
+        if (sv_nid == 0) {
+            return t_none;
+        }
+        let sv_id = declare::make_type(cx, table::k_struct, sv_nid, 0);
+        let u8_id = declare::scalar_type(cx, "u8".bytes());
+        let u8_arr = declare::make_type(cx, table::k_array, u8_id, table::unsized);
+        let bytes_id = declare::make_type(cx, table::k_shared, u8_arr, 0);
+        let elems: u32[2] = [sv_id, bytes_id];
+        let pair_id = declare::make_tuple_type(cx, elems[..]);
+        let pair_arr = declare::make_type(cx, table::k_array, pair_id, table::unsized);
+        let sl = declare::make_type(cx, table::k_shared, pair_arr, 0);
+        return code_of(b, cx, sl);
+    }
     let qname = if (l == lit_c_text) {
         "std.ffi.cstr.CStr".bytes()
     } else {
@@ -27254,7 +27276,7 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
             return t_char;
         } else if (l == lit_byte) {
             return t_u8;
-        } else if (l == lit_text || l == lit_bytes || l == lit_c_text || l == lit_w_text) {
+        } else if (l == lit_text || l == lit_bytes || l == lit_c_text || l == lit_w_text || l == lit_dir_entries) {
             return literal_text_code(b, cx, l);
         }
         return t_none;
@@ -27949,6 +27971,9 @@ fn dump_expr(b: &mut B, cx: &mut C, v: &View, e: u32, depth: u32) {
         expr_line(b, cx, v, e, d, k, t, et);
     }
     var n = arg_count(b, cx, v, e);
+    if (k == e_integer) {
+        n = 0;
+    }
     if (live(b, e) && b.n_arg_lim[e as usize] != 0) {
         let lim = (b.n_arg_lim[e as usize] - 1) as u32;
         if (lim < n) {

@@ -24,7 +24,7 @@ constexpr unsigned record = Struct | CStruct | CUnion;
 // on struct since H3.2a, c struct since H3.2b, bits on c struct fields since H3.3a (native +
 // packed H3.3b, checker), gpu (std140 / std430 / scalar) + vec H3.4a, hlsl_cbuffer + cb_element
 // H3.4b.
-constexpr std::array<Entry, 22> table = {{
+constexpr std::array<Entry, 23> table = {{
     {"target",
      "os",
      Declaration,
@@ -92,9 +92,10 @@ constexpr std::array<Entry, 22> table = {{
      "extern / export C fn, extern C let / var, c struct fields",
      CFunction | Static | CField,
      {}},
-    // L4: compile-time file embed (core-ergonomics.md section 4); expression position only.
+    // L4: compile-time file / directory embed (core-ergonomics.md section 4); expression position only.
     {"build", "embed", Expression, Argument::EmbedPath, {}, "expressions", Expression, {}},
     {"build", "embed_text", Expression, Argument::EmbedPath, {}, "expressions", Expression, {}},
+    {"build", "embed_dir", Expression, Argument::EmbedPath, {}, "expressions", Expression, {}},
     // StringView to std source slice 2c (D780): a shipped-std struct the compiler names (the
     // type of a text literal); the checker refuses it outside shipped std (E0801).
     {"runtime",

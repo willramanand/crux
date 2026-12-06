@@ -318,6 +318,44 @@ Value Backend::wide_text_view(const std::string& bytes) {
                           found->second.first.value(types), 0);
     return fn.insert(view, fn.integer(types.i64(), std::to_string(found->second.second)), 1);
 }
+Value Backend::embed_dir_view(const Expr& e) {
+    const size_t count = e.args.size() / 2;
+    if (count == 0) {
+        if (!embed_dir_empty) {
+            embed_dir_empty = module.global("@.embed_dir.empty", "private unnamed_addr constant",
+                                            types.i8(), Init::integer("0"));
+        }
+        auto view = fn.insert(fn.poison(types.literal({types.ptr(), types.i64()}, true)),
+                              embed_dir_empty->value(types), 0);
+        return fn.insert(view, fn.integer(types.i64(), "0"), 1);
+    }
+    const Type& elem_type = *e.type.element->element;
+    const auto elem_ir = ir(elem_type);
+    const auto* elem_fields = types.fields(elem_ir);
+    const auto sv_ir = elem_fields->at(0);
+    const auto sv_slice_ir = types.fields(sv_ir)->at(0);
+    const auto bytes_ir = elem_fields->at(1);
+    std::vector<Init> entries;
+    entries.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        const std::string& path = e.args[2 * i]->text;
+        const std::string& bytes = e.args[2 * i + 1]->text;
+        const auto path_sym = text_global_name(path);
+        const auto bytes_sym = text_global_name(bytes);
+        auto sv_init = Init::record(
+            sv_ir, {Init::record(sv_slice_ir, {Init::address(path_sym),
+                                               Init::integer(std::to_string(path.size()))})});
+        auto bytes_init = Init::record(
+            bytes_ir, {Init::address(bytes_sym), Init::integer(std::to_string(bytes.size()))});
+        entries.push_back(Init::record(elem_ir, {std::move(sv_init), std::move(bytes_init)}));
+    }
+    auto name = "@.embed_dir." + std::to_string(embed_dir_constants++);
+    auto global = module.global(name, "private unnamed_addr constant", types.array(count, elem_ir),
+                                Init::array(elem_ir, std::move(entries)));
+    auto view = fn.insert(fn.poison(types.literal({types.ptr(), types.i64()}, true)),
+                          global.value(types), 0);
+    return fn.insert(view, fn.integer(types.i64(), std::to_string(count)), 1);
+}
 Addr Backend::type_label(const Type& type) {
     auto found = type_labels.find(type.name);
     if (found != type_labels.end()) {

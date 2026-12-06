@@ -945,6 +945,44 @@ std::string probe_path_bytes(const fs::path& path) {
     const auto text = path.u8string();
     return {reinterpret_cast<const char*>(text.data()), text.size()};
 }
+std::string directory_listing_probe(const fs::path& dir) {
+    std::error_code ec;
+    fs::directory_iterator it(dir, ec);
+    if (ec) {
+        return "!";
+    }
+    std::vector<std::string> items;
+    for (; it != fs::directory_iterator(); it.increment(ec)) {
+        if (ec) {
+            return "!";
+        }
+        std::error_code st_ec;
+        const auto st = it->symlink_status(st_ec);
+        char tag = 'o';
+        if (!st_ec) {
+            if (fs::is_symlink(st)) {
+                tag = 's';
+            } else if (fs::is_directory(st)) {
+                tag = 'd';
+            } else if (fs::is_regular_file(st)) {
+                tag = 'f';
+            }
+        }
+        std::string key = probe_path_bytes(it->path().filename());
+        key.push_back('\0');
+        key.push_back(tag);
+        items.push_back(std::move(key));
+    }
+    if (items.empty()) {
+        return "!empty";
+    }
+    std::sort(items.begin(), items.end());
+    Hasher hasher;
+    for (const auto& item : items) {
+        field(hasher, item);
+    }
+    return hasher.hex_digest();
+}
 std::string evaluate_probe(const InputProbe& probe) {
     try {
         const fs::path path(
@@ -978,6 +1016,9 @@ std::string evaluate_probe(const InputProbe& probe) {
             const bool value = fs::equivalent(path, other, error);
             return flag(value);
         }
+        case InputProbe::DirListing: {
+            return directory_listing_probe(path);
+        }
         }
     } catch (const std::exception&) {
         // A path the host cannot represent: never equal to a recorded result ("0", "1", "!" or
@@ -1003,7 +1044,7 @@ void put_field(std::string& out, std::string_view bytes) {
 bool probe_kind(char c) {
     return c == InputProbe::Exists || c == InputProbe::Regular || c == InputProbe::Directory ||
            c == InputProbe::Canonical || c == InputProbe::WeaklyCanonical ||
-           c == InputProbe::Equivalent;
+           c == InputProbe::Equivalent || c == InputProbe::DirListing;
 }
 // Strict reader over the authenticated body: every token is consumed exactly or the whole
 // manifest is refused.

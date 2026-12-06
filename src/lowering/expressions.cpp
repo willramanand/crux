@@ -1129,6 +1129,9 @@ Value Backend::expression_value(const Expr& e) {
         // L4: `@build::embed` bytes share the static text constant ({ptr, len} like StringView).
         return text_view(e.text);
     }
+    if (e.kind == Expr::Integer && e.literal == Expr::Literal::DirEntries) {
+        return embed_dir_view(e);
+    }
     switch (e.kind) {
     case Expr::Await:
         throw std::logic_error("internal error: await outside its suspension statement");

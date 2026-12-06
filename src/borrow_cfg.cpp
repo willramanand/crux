@@ -111,6 +111,9 @@ class Builder {
                 add(symbol);
             }
         }
+        if (e.kind == Expr::Integer) {
+            return;
+        }
         for (const auto& arg : e.args) {
             if (arg) {
                 referent_roots(*arg, out);
@@ -330,6 +333,10 @@ class Builder {
                     }
                 }
             });
+            emit({Instruction::Evaluate, -1, &e});
+            return;
+        }
+        if (e.kind == Expr::Integer) {
             emit({Instruction::Evaluate, -1, &e});
             return;
         }
@@ -644,6 +651,9 @@ class ForwardBuilder {
     // expression are walked too: their payload bindings close with the arm, their temporaries
     // with this scope.
     void temporaries(const Expr& e) {
+        if (e.kind == Expr::Integer) {
+            return;
+        }
         for (const auto& arg : e.args) {
             temporaries(*arg);
         }

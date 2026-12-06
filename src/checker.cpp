@@ -2225,7 +2225,8 @@ LengthFold fold_length_node(Program& program, Unit& unit, const Expr& e, const L
     switch (e.kind) {
     case Expr::Integer: {
         if (e.literal == Expr::Literal::Text || e.literal == Expr::Literal::Bytes ||
-            e.literal == Expr::Literal::CText || e.literal == Expr::Literal::WText) {
+            e.literal == Expr::Literal::CText || e.literal == Expr::Literal::WText ||
+            e.literal == Expr::Literal::DirEntries) {
             source.fail("E0102", "an array length must be an integer, not a string literal",
                         e.span);
         }
@@ -3110,9 +3111,18 @@ crux::E crux::clone_constant_expr(const Expr& e, Span span) {
 }
 namespace crux {
 namespace {
+Type make_tuple(Program& program, Unit* use, std::vector<Type> elements, Span span);
 // L4: the type of `@build::embed(...)`: a shared view of static bytes.
 Type embed_bytes_type() {
     return Type::compose(Type::SharedReference, Type::array(Type{"u8"}, Type::unsized));
+}
+// L4: the type of `@build::embed_dir(...)`: `Slice<(StringView, Slice<u8>)>`.
+Type embed_dir_type(Program& program, Unit& unit, Span span) {
+    const Type sv = string_view_type(program);
+    const Type bytes = embed_bytes_type();
+    const Type pair = program.navigating ? Type::tuple({sv, bytes})
+                                         : make_tuple(program, &unit, {sv, bytes}, span);
+    return Type::compose(Type::SharedReference, Type::array(pair, Type::unsized));
 }
 Unit& owner_unit(Program& program, const Module& module) {
     for (auto& unit : program.units) {
@@ -18055,6 +18065,9 @@ class Checker {
         if (e->kind == Expr::Integer && e->literal == Expr::Literal::Bytes) {
             return embed_bytes_type();
         }
+        if (e->kind == Expr::Integer && e->literal == Expr::Literal::DirEntries) {
+            return embed_dir_type(program, unit, e->span);
+        }
         if (e->kind == Expr::Integer && e->literal == Expr::Literal::CText) {
             return lang_item_type(program, Type::cstr_name);
         }
@@ -19393,11 +19406,19 @@ class Checker {
         case Expr::Integer:
             if (e->embed_pending) {
                 // Only load_program reads embed files; a bare parse + check never does.
-                s.fail("E0891", "@build::embed file not read here (no package load)", e->span);
+                s.fail("E0891",
+                       e->literal == Expr::Literal::DirEntries
+                           ? "@build::embed_dir directory not read here (no package load)"
+                           : "@build::embed file not read here (no package load)",
+                       e->span);
             }
             if (e->literal == Expr::Literal::Bytes) {
                 // L4: `@build::embed` bytes are a static read-only `Slice<u8>` view.
                 e->type = embed_bytes_type();
+            } else if (e->literal == Expr::Literal::DirEntries) {
+                // L4: `@build::embed_dir` entries are a static read-only
+                // `Slice<(StringView, Slice<u8>)>` view.
+                e->type = embed_dir_type(program, unit, e->span);
             } else if (e->literal == Expr::Literal::Text) {
                 // A string literal is a static view: typed without importing StringView.
                 e->type = string_view_type(program);
@@ -23081,6 +23102,13 @@ class Checker {
         e.kind = Expr::Integer;
         e.literal = literal.literal;
         e.text = literal.text;
+        e.args.clear();
+        if (literal.literal == Expr::Literal::DirEntries) {
+            e.args.reserve(literal.args.size());
+            for (const auto& arg : literal.args) {
+                e.args.push_back(clone_constant_expr(*arg, e.span));
+            }
+        }
         e.embed_pending = literal.embed_pending;
         e.type = c.type;
         e.module_segments = 0;
@@ -25860,7 +25888,18 @@ class Phases {
                           f.name == "ArenaList.get")) ||
                         (unit->shipped_std && unit->module.name == "std.meta" && f.builtin &&
                          f.name.starts_with("Field."));
-                    if (references_borrowing(f.result) && !sealed_carrier) {
+                    bool has_borrowed_input = false;
+                    for (const auto& parameter : f.parameters) {
+                        if (parameter.type.contains_borrow()) {
+                            has_borrowed_input = true;
+                            break;
+                        }
+                    }
+                    const bool static_slice_result =
+                        !has_borrowed_input && f.result.slice() &&
+                        !references_borrowing(*f.result.element);
+                    if (references_borrowing(f.result) && !sealed_carrier &&
+                        !static_slice_result) {
                         unit->source->fail("E0902",
                                            "returning a reference to a ref struct is not "
                                            "supported yet",
@@ -31011,6 +31050,14 @@ static void composite_constant_text(const Expr& e, std::ostringstream& out) {
 static std::string constant_value_text(const Constant& c) {
     std::ostringstream out;
     if (static_view_literal(c)) { // RF1.c: the bytes enter the hash, not the text
+        if (c.expr->literal == Expr::Literal::DirEntries) {
+            out << display_type(c.type) << "=dir" << c.expr->args.size();
+            for (const auto& arg : c.expr->args) {
+                const auto [low, high] = fnv_pair(arg->text);
+                out << ':' << arg->text.size() << ':' << low << ':' << high;
+            }
+            return out.str();
+        }
         const auto [low, high] = fnv_pair(c.expr->text);
         out << display_type(c.type) << "=view" << static_cast<int>(c.expr->literal) << ':'
             << c.expr->text.size() << ':' << low << ':' << high;

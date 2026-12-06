@@ -2331,6 +2331,9 @@ struct BodyBuilder {
             e->type = call_callee->result;
         }
         for (size_t i = 0; i < e->args.size(); ++i) {
+            if (e->kind == Expr::Integer && e->literal == Expr::Literal::DirEntries) {
+                continue;
+            }
             Type child_hint;
             if ((e->kind == Expr::Unary && e->text == "-") ||
                 (e->kind == Expr::Binary && e->text != "==" && e->text != "!=" && e->text != "<" &&
@@ -3106,6 +3109,13 @@ struct BodyBuilder {
             }
         }
         finalize_expr(*e, orig);
+        if (e->kind == Expr::Integer && e->literal == Expr::Literal::DirEntries &&
+            e->args.empty() && orig) {
+            e->args.reserve(orig->args.size());
+            for (const auto& arg : orig->args) {
+                e->args.push_back(clone_expr(arg.get()));
+            }
+        }
         wrap_missing_presents(e);
         return e;
     }
@@ -3848,7 +3858,10 @@ bool is_simple_const_expr(const Expr* e) {
     if (!e) {
         return true;
     }
-    if (e->kind == Expr::Integer || e->kind == Expr::Float || e->kind == Expr::Boolean) {
+    if (e->kind == Expr::Integer) {
+        return e->literal != Expr::Literal::DirEntries;
+    }
+    if (e->kind == Expr::Float || e->kind == Expr::Boolean) {
         return true;
     }
     if (e->kind == Expr::Unary && e->text == "-" && e->args.size() == 1 && e->args[0]) {

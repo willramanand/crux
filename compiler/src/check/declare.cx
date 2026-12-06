@@ -11195,7 +11195,19 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
         c.names.bytes_of(c.module_name),
         "std.meta".bytes()
     ) && flag(v, node, CxfTag.builtin) && has_prefix(name, "Field.");
-    if (references_borrowing(c, result) && !carrier && !meta_field_builtin) {
+    var has_borrowed_input = false;
+    for (var pi: usize = 0; pi < c.s.p_type.len(); pi += 1) {
+        if (contains_borrow(c, c.s.p_type[pi])) {
+            has_borrowed_input = true;
+            break;
+        }
+    }
+    let rk = c.types.kind(result);
+    let rop = if (has_element(c, result)) { c.types.operand(result) } else { 0 };
+    let static_slice_result = !has_borrowed_input && rk == table::k_shared && rop != 0 && c.types.kind(
+        rop
+    ) == table::k_array && c.types.second(rop) == table::unsized && !references_borrowing(c, rop);
+    if (references_borrowing(c, result) && !carrier && !meta_field_builtin && !static_slice_result) {
         return sig_span_fail(
             c,
             "E0902",
@@ -16111,8 +16123,13 @@ fn static_text(c: &mut C, t: u32): u8 {
         return 1;
     }
     let operand = c.types.operand(t);
-    if (k == table::k_shared && !contains_borrow(c, operand)) {
-        return 1;
+    if (k == table::k_shared) {
+        if (!contains_borrow(c, operand)) {
+            return 1;
+        }
+        if (c.types.kind(operand) == table::k_array && c.types.second(operand) == table::unsized) {
+            return static_text(c, c.types.operand(operand));
+        }
     }
     if (k != table::k_optional && k != table::k_result) {
         return 0;

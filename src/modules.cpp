@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -438,20 +439,24 @@ class Loader final : public LoadHost {
             if (!e.embed_pending) {
                 continue;
             }
-            const bool resolved = recover(source, [&] { embed_file(unit, e); });
+            const bool resolved = recover(source, [&] {
+                if (e.literal == Expr::Literal::DirEntries) {
+                    embed_dir(unit, e);
+                } else {
+                    embed_file(unit, e);
+                }
+            });
             if (!resolved) {
                 e.embed_pending = false; // reported; checked on as empty content
                 e.text.clear();
+                e.args.clear();
             }
         }
     }
-    void embed_file(Unit& unit, Expr& e) {
-        auto& source = *unit.source;
-        const std::string written = e.text;
-        const std::string spelled =
-            e.literal == Expr::Literal::Bytes ? "@build::embed" : "@build::embed_text";
+    static void validate_embed_path(Source& source, const std::string& spelled,
+                                    const std::string& written, Span span) {
         const auto refuse = [&](const std::string& why) {
-            source.fail("E0890", spelled + " path '" + written + "' refused: " + why, e.span);
+            source.fail("E0890", spelled + " path '" + written + "' refused: " + why, span);
         };
         if (written.empty()) {
             refuse("the path is empty");
@@ -487,6 +492,16 @@ class Loader final : public LoadHost {
             }
             at = end + 1;
         }
+    }
+    void embed_file(Unit& unit, Expr& e) {
+        auto& source = *unit.source;
+        const std::string written = e.text;
+        const std::string spelled =
+            e.literal == Expr::Literal::Bytes ? "@build::embed" : "@build::embed_text";
+        const auto refuse = [&](const std::string& why) {
+            source.fail("E0890", spelled + " path '" + written + "' refused: " + why, e.span);
+        };
+        validate_embed_path(source, spelled, written, e.span);
         std::error_code error;
         const auto allowed = fs::canonical(embed_root(unit), error);
         if (error) {
@@ -548,6 +563,170 @@ class Loader final : public LoadHost {
         }
         unit.embedded.push_back({path.string(), read.text});
         e.text = std::move(read.text);
+        e.embed_pending = false;
+    }
+    void embed_dir(Unit& unit, Expr& e) {
+        auto& source = *unit.source;
+        const std::string written = e.text;
+        const std::string spelled = "@build::embed_dir";
+        const auto refuse = [&](const std::string& why) {
+            source.fail("E0890", spelled + " path '" + written + "' refused: " + why, e.span);
+        };
+        validate_embed_path(source, spelled, written, e.span);
+        std::error_code error;
+        const auto allowed = fs::canonical(embed_root(unit), error);
+        if (error) {
+            source.fail("E0891", "cannot resolve the package root for " + spelled, e.span);
+        }
+        const auto joined = fs::path(source.path).parent_path() /
+                            fs::path(std::u8string(reinterpret_cast<const char8_t*>(written.data()),
+                                                   written.size()));
+        const auto dir_path = fs::canonical(joined, error);
+        if (error) {
+            std::error_code lexical;
+            const auto weak = fs::weakly_canonical(joined, lexical);
+            if (!lexical && !within_root(weak, allowed)) {
+                refuse("it resolves outside the package root");
+            }
+            source.fail("E0891", "cannot find directory '" + written + "' for " + spelled, e.span);
+        }
+        note(InputProbe::Canonical, joined, probe_path_bytes(dir_path));
+        if (!within_root(dir_path, allowed)) {
+            refuse("it resolves outside the package root (symlink or junction escape)");
+        }
+        const bool is_dir = fs::is_directory(dir_path, error);
+        note(InputProbe::Directory, dir_path, is_dir && !error);
+        if (error || !is_dir) {
+            source.fail("E0891", "'" + written + "' is not a directory (" + spelled + ")", e.span);
+        }
+        struct CollectedEntry {
+            std::string rel_path;
+            std::string canon_path;
+            std::string bytes;
+        };
+        std::set<std::string> visited_dirs;
+        visited_dirs.insert(probe_path_bytes(dir_path));
+        std::vector<CollectedEntry> collected;
+        size_t total_bytes = 0;
+        const size_t max_files = embed_dir_file_limit();
+        const size_t max_total = embed_dir_size_limit();
+        const size_t max_file = embed_size_limit();
+        auto walk = [&](auto& self, const fs::path& cur_dir, const std::string& rel_prefix) -> void {
+            note(InputProbe::DirListing, cur_dir, directory_listing_probe(cur_dir));
+            std::error_code dir_ec;
+            fs::directory_iterator it(cur_dir, dir_ec);
+            if (dir_ec) {
+                source.fail("E0891", "cannot read directory '" + written + "' (" + spelled + ")",
+                            e.span);
+            }
+            std::vector<std::pair<std::string, fs::path>> children;
+            for (; it != fs::directory_iterator(); it.increment(dir_ec)) {
+                if (dir_ec) {
+                    source.fail("E0891",
+                                "cannot read directory '" + written + "' (" + spelled + ")", e.span);
+                }
+                const auto entry_path = it->path();
+                const std::string name = probe_path_bytes(entry_path.filename());
+                const auto utf8 = crux_utf8_validate(
+                    reinterpret_cast<const unsigned char*>(name.data()), name.size());
+                if (!utf8.valid) {
+                    refuse("entry filename is not valid UTF-8");
+                }
+                for (const char c : name) {
+                    const auto byte = static_cast<unsigned char>(c);
+                    if (byte < 0x20 || byte == 0x7f || c == '/') {
+                        refuse("invalid character in entry filename '" + name + "'");
+                    }
+                }
+                children.emplace_back(name, entry_path);
+            }
+            std::sort(children.begin(), children.end(),
+                      [](const auto& a, const auto& b) { return a.first < b.first; });
+            for (const auto& [name, entry_path] : children) {
+                const std::string rel = rel_prefix + name;
+                std::error_code ce;
+                const auto canon = fs::canonical(entry_path, ce);
+                note(InputProbe::Canonical, entry_path,
+                     ce ? std::string("!") : probe_path_bytes(canon));
+                if (ce) {
+                    source.fail("E0891", "cannot resolve '" + rel + "' (" + spelled + ")", e.span);
+                }
+                if (!within_root(canon, allowed)) {
+                    refuse("'" + rel +
+                           "' resolves outside the package root (symlink or junction escape)");
+                }
+                std::error_code st_ec;
+                const bool child_dir = fs::is_directory(canon, st_ec);
+                if (!st_ec && child_dir) {
+                    const std::string key = probe_path_bytes(canon);
+                    if (!visited_dirs.insert(key).second) {
+                        refuse("symlink cycle at '" + rel + "'");
+                    }
+                    self(self, canon, rel + "/");
+                    continue;
+                }
+                const bool child_reg = fs::is_regular_file(canon, st_ec);
+                if (st_ec || !child_reg) {
+                    source.fail("E0891",
+                                "'" + rel + "' is not a regular file or directory (" + spelled +
+                                    ")",
+                                e.span);
+                }
+                if (collected.size() >= max_files) {
+                    source.fail("E0892",
+                                "'" + written + "' exceeds the embed_dir file limit of " +
+                                    std::to_string(max_files) + " files (" + spelled + ")",
+                                e.span);
+                }
+                auto read = read_bounded_confined(canon, max_file, allowed);
+                if (read.status == BoundedRead::Outside) {
+                    refuse("'" + rel +
+                           "' resolves outside the package root (a link swapped in after the "
+                           "check)");
+                }
+                if (read.status == BoundedRead::HardLink) {
+                    refuse("'" + rel + "' has more than one name (hard link)");
+                }
+                if (read.status == BoundedRead::TooLarge) {
+                    source.fail("E0892",
+                                "'" + rel + "' exceeds the embed limit of " +
+                                    std::to_string(max_file) + " bytes (" + spelled + ")",
+                                e.span);
+                }
+                if (read.status != BoundedRead::Ok) {
+                    source.fail("E0891", "cannot read '" + rel + "' (" + spelled + ")", e.span);
+                }
+                if (read.text.size() > max_total - total_bytes) {
+                    source.fail("E0892",
+                                "'" + written + "' exceeds the embed_dir limit of " +
+                                    std::to_string(max_total) + " bytes (" + spelled + ")",
+                                e.span);
+                }
+                total_bytes += read.text.size();
+                collected.push_back({rel, canon.string(), std::move(read.text)});
+            }
+        };
+        walk(walk, dir_path, "");
+        std::sort(collected.begin(), collected.end(),
+                  [](const auto& a, const auto& b) { return a.rel_path < b.rel_path; });
+        e.args.clear();
+        e.args.reserve(collected.size() * 2);
+        for (auto& item : collected) {
+            unit.embedded.push_back({item.canon_path, item.bytes});
+            auto path_expr = std::make_unique<Expr>();
+            path_expr->kind = Expr::Integer;
+            path_expr->literal = Expr::Literal::Text;
+            path_expr->text = std::move(item.rel_path);
+            path_expr->span = e.span;
+            auto bytes_expr = std::make_unique<Expr>();
+            bytes_expr->kind = Expr::Integer;
+            bytes_expr->literal = Expr::Literal::Bytes;
+            bytes_expr->text = std::move(item.bytes);
+            bytes_expr->span = e.span;
+            e.args.push_back(std::move(path_expr));
+            e.args.push_back(std::move(bytes_expr));
+        }
+        e.text.clear();
         e.embed_pending = false;
     }
     struct Request {

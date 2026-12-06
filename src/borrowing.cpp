@@ -1561,6 +1561,9 @@ class MayDefs {
             return joined;
         }
         default: {
+            if (e.kind == Expr::Integer) {
+                return -1;
+            }
             const bool call = e.kind == Expr::Call || e.kind == Expr::MethodCall;
             int32_t joined = -1;
             for (const auto& arg : e.args) {
@@ -5564,7 +5567,9 @@ class BorrowChecker {
             (e.literal == Expr::Literal::Text || e.literal == Expr::Literal::CText ||
              e.literal == Expr::Literal::WText) &&
             e.type.ref_struct();
-        if (e.kind == Expr::Integer && (e.literal == Expr::Literal::Bytes || lang_text)) {
+        if (e.kind == Expr::Integer &&
+            (e.literal == Expr::Literal::Bytes || e.literal == Expr::Literal::DirEntries ||
+             lang_text)) {
             // L4: `@build::embed` bytes: a shared loan on the static-text root (program
             // lifetime, never written); a text literal's StringView alike (D427, D776), the
             // loan at its one field (`data`, D781: an ordinary ref struct value). SA.5: a
@@ -5956,7 +5961,24 @@ class BorrowChecker {
                         // R4b b7: through a `&R` parameter, the field's carried loans (D745).
                         std::optional<std::vector<Reference>> carried;
                         if (e.type.contains_borrow() && !local) {
-                            carried = carried_references(state, place.path, {}, e.type);
+                            if (static_text_root(place.path.root)) {
+                                std::vector<std::pair<Projection, Type::Form>> paths;
+                                borrow_paths(e.type, {}, paths);
+                                const Access text{
+                                    {global_root(static_text_name), {}}, {}, false, true};
+                                std::vector<Reference> static_refs;
+                                for (const auto& [at, kind] : paths) {
+                                    if (kind == Type::MutableReference) {
+                                        continue;
+                                    }
+                                    auto r = borrow(e, text, false, state);
+                                    r.at = at;
+                                    static_refs.push_back(std::move(r));
+                                }
+                                carried = std::move(static_refs);
+                            } else {
+                                carried = carried_references(state, place.path, {}, e.type);
+                            }
                         }
                         if (e.type.contains_borrow() && !carried &&
                             (!local || obligation_prefix(place.path.fields) != place.path.fields)) {

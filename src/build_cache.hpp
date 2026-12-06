@@ -224,7 +224,8 @@ struct InputProbe {
         Directory = 'd',
         Canonical = 'c',
         WeaklyCanonical = 'w',
-        Equivalent = 'q' // path and other name the same file
+        Equivalent = 'q', // path and other name the same file
+        DirListing = 'l'  // sorted immediate entries + type tags digest of directory
     };
     Kind kind = Exists;
     // Paths as UTF-8 bytes (probe_path_bytes); `other` only for Equivalent.
@@ -235,6 +236,8 @@ struct InputProbe {
     bool operator==(const InputProbe&) const = default;
 };
 std::string probe_path_bytes(const std::filesystem::path& path);
+// Deterministic digest of immediate directory entries + type tags ("!empty" when empty, "!" on error).
+std::string directory_listing_probe(const std::filesystem::path& dir);
 // The probe's result now (same encoding as InputProbe::result); never throws on the filesystem.
 std::string evaluate_probe(const InputProbe& probe);
 
