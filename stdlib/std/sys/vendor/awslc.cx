@@ -254,6 +254,9 @@ pub type EVP_AEAD_CTX = evp_aead_ctx_st;
 /// Binding of the C type `EVP_CIPHER`.
 pub type EVP_CIPHER = evp_cipher_st;
 
+/// Binding of the C type `EVP_PKEY_CTX`.
+pub type EVP_PKEY_CTX = evp_pkey_ctx_st;
+
 /// Binding of the C type `EVP_PKEY`.
 pub type EVP_PKEY = evp_pkey_st;
 
@@ -353,6 +356,9 @@ pub c struct hmac_ctx_st {
 /// Binding of the C type `HMAC_CTX`.
 pub type HMAC_CTX = hmac_ctx_st;
 
+/// Binding of the C type `MD5_CTX`.
+pub type MD5_CTX = md5_state_st;
+
 /// Binding of the C type `stack_st_X509`.
 pub c opaque stack_st_X509;
 
@@ -361,6 +367,9 @@ pub type SHA256_CTX = sha256_state_st;
 
 /// Binding of the C type `SHA512_CTX`.
 pub type SHA512_CTX = sha512_state_st;
+
+/// Binding of the C type `SHA_CTX`.
+pub type SHA_CTX = sha_state_st;
 
 /// Binding of the C type `SSL_CIPHER`.
 pub c opaque SSL_CIPHER;
@@ -416,6 +425,22 @@ pub extern C fn ERR_error_string_n(packed_error: u32, buf: c_char*?, len: c_size
 /// Binding of the C function `ERR_clear_error`.
 @link::name("crux_aws_lc_5_12_ERR_clear_error")
 pub extern C fn ERR_clear_error();
+
+/// Binding of the C function `SHA1_Init`.
+@link::name("crux_aws_lc_5_12_SHA1_Init")
+pub extern C fn SHA1_Init(sha: SHA_CTX*?): c_int;
+
+/// Binding of the C function `SHA1_Update`.
+@link::name("crux_aws_lc_5_12_SHA1_Update")
+pub extern C fn SHA1_Update(sha: SHA_CTX*?, data: (const void*)?, len: c_size): c_int;
+
+/// Binding of the C function `SHA1_Final`.
+@link::name("crux_aws_lc_5_12_SHA1_Final")
+pub extern C fn SHA1_Final(out: c_uchar*?, sha: SHA_CTX*?): c_int;
+
+/// Binding of the C function `SHA1`.
+@link::name("crux_aws_lc_5_12_SHA1")
+pub extern C fn SHA1(data: (const u8*)?, len: c_size, out: c_uchar*?): u8*?;
 
 /// Binding of the C function `SHA256_Init`.
 @link::name("crux_aws_lc_5_12_SHA256_Init")
@@ -611,6 +636,22 @@ pub extern C fn BLAKE2B256_Final(out: c_uchar*?, b2b: BLAKE2B_CTX*?);
 /// Binding of the C function `BLAKE2B256`.
 @link::name("crux_aws_lc_5_12_BLAKE2B256")
 pub extern C fn BLAKE2B256(data: (const u8*)?, len: c_size, out: c_uchar*?);
+
+/// Binding of the C function `MD5_Init`.
+@link::name("crux_aws_lc_5_12_MD5_Init")
+pub extern C fn MD5_Init(md5: MD5_CTX*?): c_int;
+
+/// Binding of the C function `MD5_Update`.
+@link::name("crux_aws_lc_5_12_MD5_Update")
+pub extern C fn MD5_Update(md5: MD5_CTX*?, data: (const void*)?, len: c_size): c_int;
+
+/// Binding of the C function `MD5_Final`.
+@link::name("crux_aws_lc_5_12_MD5_Final")
+pub extern C fn MD5_Final(out: c_uchar*?, md5: MD5_CTX*?): c_int;
+
+/// Binding of the C function `MD5`.
+@link::name("crux_aws_lc_5_12_MD5")
+pub extern C fn MD5(data: (const u8*)?, len: c_size, out: c_uchar*?): u8*?;
 
 /// Binding of the C function `HMAC`.
 @link::name("crux_aws_lc_5_12_HMAC")
@@ -880,6 +921,14 @@ pub extern C fn EVP_PKEY_new(): EVP_PKEY*?;
 @link::name("crux_aws_lc_5_12_EVP_PKEY_free")
 pub extern C fn EVP_PKEY_free(pkey: EVP_PKEY*?);
 
+/// Binding of the C function `EVP_PKEY_bits`.
+@link::name("crux_aws_lc_5_12_EVP_PKEY_bits")
+pub extern C fn EVP_PKEY_bits(pkey: (const EVP_PKEY*)?): c_int;
+
+/// Binding of the C function `EVP_PKEY_id`.
+@link::name("crux_aws_lc_5_12_EVP_PKEY_id")
+pub extern C fn EVP_PKEY_id(pkey: (const EVP_PKEY*)?): c_int;
+
 /// Binding of the C function `EVP_PKEY_assign_EC_KEY`.
 @link::name("crux_aws_lc_5_12_EVP_PKEY_assign_EC_KEY")
 pub extern C fn EVP_PKEY_assign_EC_KEY(pkey: EVP_PKEY*?, key: EC_KEY*?): c_int;
@@ -911,6 +960,54 @@ pub extern C fn EVP_PBE_scrypt(
     out_key: u8*?,
     key_len: c_size
 ): c_int;
+
+/// Binding of the C function `EVP_PKEY_CTX_new`.
+@link::name("crux_aws_lc_5_12_EVP_PKEY_CTX_new")
+pub extern C fn EVP_PKEY_CTX_new(pkey: EVP_PKEY*?, e: ENGINE*?): EVP_PKEY_CTX*?;
+
+/// Binding of the C function `EVP_PKEY_CTX_free`.
+@link::name("crux_aws_lc_5_12_EVP_PKEY_CTX_free")
+pub extern C fn EVP_PKEY_CTX_free(ctx: EVP_PKEY_CTX*?);
+
+/// Binding of the C function `EVP_PKEY_encrypt_init`.
+@link::name("crux_aws_lc_5_12_EVP_PKEY_encrypt_init")
+pub extern C fn EVP_PKEY_encrypt_init(ctx: EVP_PKEY_CTX*?): c_int;
+
+/// Binding of the C function `EVP_PKEY_encrypt`.
+@link::name("crux_aws_lc_5_12_EVP_PKEY_encrypt")
+pub extern C fn EVP_PKEY_encrypt(
+    ctx: EVP_PKEY_CTX*?,
+    out: u8*?,
+    out_len: c_size*?,
+    in: (const u8*)?,
+    in_len: c_size
+): c_int;
+
+/// Binding of the C function `EVP_PKEY_decrypt_init`.
+@link::name("crux_aws_lc_5_12_EVP_PKEY_decrypt_init")
+pub extern C fn EVP_PKEY_decrypt_init(ctx: EVP_PKEY_CTX*?): c_int;
+
+/// Binding of the C function `EVP_PKEY_decrypt`.
+@link::name("crux_aws_lc_5_12_EVP_PKEY_decrypt")
+pub extern C fn EVP_PKEY_decrypt(
+    ctx: EVP_PKEY_CTX*?,
+    out: u8*?,
+    out_len: c_size*?,
+    in: (const u8*)?,
+    in_len: c_size
+): c_int;
+
+/// Binding of the C function `EVP_PKEY_CTX_set_rsa_padding`.
+@link::name("crux_aws_lc_5_12_EVP_PKEY_CTX_set_rsa_padding")
+pub extern C fn EVP_PKEY_CTX_set_rsa_padding(ctx: EVP_PKEY_CTX*?, padding: c_int): c_int;
+
+/// Binding of the C function `EVP_PKEY_CTX_set_rsa_oaep_md`.
+@link::name("crux_aws_lc_5_12_EVP_PKEY_CTX_set_rsa_oaep_md")
+pub extern C fn EVP_PKEY_CTX_set_rsa_oaep_md(ctx: EVP_PKEY_CTX*?, md: (const EVP_MD*)?): c_int;
+
+/// Binding of the C function `EVP_PKEY_CTX_set_rsa_mgf1_md`.
+@link::name("crux_aws_lc_5_12_EVP_PKEY_CTX_set_rsa_mgf1_md")
+pub extern C fn EVP_PKEY_CTX_set_rsa_mgf1_md(ctx: EVP_PKEY_CTX*?, md: (const EVP_MD*)?): c_int;
 
 /// Binding of the C function `i2d_PrivateKey`.
 @link::name("crux_aws_lc_5_12_i2d_PrivateKey")
@@ -1175,6 +1272,15 @@ pub extern C fn PEM_write_bio_PrivateKey(
     cb: (extern C fn(c_char*?, c_int, c_int, void*?): c_int)?,
     u: void*?
 ): c_int;
+
+/// Binding of the C function `PEM_read_bio_PUBKEY`.
+@link::name("crux_aws_lc_5_12_PEM_read_bio_PUBKEY")
+pub extern C fn PEM_read_bio_PUBKEY(
+    bp: BIO*?,
+    x: EVP_PKEY**?,
+    cb: (extern C fn(c_char*?, c_int, c_int, void*?): c_int)?,
+    u: void*?
+): EVP_PKEY*?;
 
 /// Binding of the C function `TLS_method`.
 @link::name("crux_aws_lc_5_12_TLS_method")
