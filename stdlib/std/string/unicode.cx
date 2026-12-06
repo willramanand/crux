@@ -1,0 +1,542 @@
+/// Unicode normalization (UAX #15, Unicode 16.0): NFC, NFD, NFKC, NFKD, plus quick checks.
+///
+/// `unicode::nfkc("\u{FB01}")` (LATIN SMALL LIGATURE FI) is `"fi"`. The quick-check scan settles most text
+/// without copying: when it answers yes or no (all ASCII, for one), `is_*` allocate nothing and the
+/// normalizing functions make exactly one copy for text already in the form. A maybe (NFC / NFKC: a mark
+/// that may compose, as in `"x\u{301}"`) makes `is_*` normalize the tail after the last stable code point
+/// and compare, which allocates. Otherwise only the part after the last stable code point before the first
+/// change is decomposed, reordered and (NFC / NFKC) recomposed.
+///
+/// Work is linear in the text: long runs of combining marks are ordered by a counting sort, not an
+/// insertion sort, so hostile input cannot make it quadratic. The tables (`std::string::unicode_tables`,
+/// generated from the UCD by `scripts/gen_unicode_tables.py`, about 86 KB) are linked only by programs that
+/// import this module.
+module std::string::unicode;
+
+import std::collection::ArrayList;
+import std::memory::AllocError;
+import std::memory::AllocRef;
+import std::slice;
+import std::string::String;
+import std::string::StringView;
+import std::string::unicode_tables as tbl;
+import std::string::view::Text;
+
+/// A Unicode normalization form (UAX #15 section 1.2).
+pub enum Form {
+    /// Canonical decomposition, then canonical composition.
+    nfc,
+    /// Canonical decomposition.
+    nfd,
+    /// Compatibility decomposition, then canonical composition (SASLprep, identifiers).
+    nfkc,
+    /// Compatibility decomposition.
+    nfkd,
+}
+
+/// The answer of the quick-check algorithm (UAX #15 section 9).
+pub enum QuickCheck {
+    /// The text is in the form.
+    yes,
+    /// The text is not in the form.
+    no,
+    /// Undecided without normalizing (NFC / NFKC only); `is_normalized` settles it.
+    maybe,
+}
+
+// Hangul syllable arithmetic (Unicode section 3.12).
+const S_BASE: u32 = 0xAC00;
+const L_BASE: u32 = 0x1100;
+const V_BASE: u32 = 0x1161;
+const T_BASE: u32 = 0x11A7;
+const L_COUNT: u32 = 19;
+const V_COUNT: u32 = 21;
+const T_COUNT: u32 = 28;
+const N_COUNT: u32 = 588;
+const S_COUNT: u32 = 11172;
+
+// Buffer entries hold `ccc << 24 | code point`.
+const SCALAR_MASK: u32 = 0x1FFFFF;
+// Longest run of combining marks ordered by insertion sort; longer runs use a counting sort.
+const SHORT_RUN: usize = 32;
+
+// What one form checks and does.
+struct Mode {
+    no: u8;
+    maybe: u8;
+    compat: bool;
+    compose: bool;
+}
+
+fn mode(form: Form): Mode {
+    return match form {
+        .nfc => Mode { no: tbl::FLAG_NFC_NO, maybe: tbl::FLAG_NFC_MAYBE, compat: false, compose: true },
+        .nfd => Mode { no: tbl::FLAG_NFD_NO, maybe: 0, compat: false, compose: false },
+        .nfkc => Mode { no: tbl::FLAG_NFKC_NO, maybe: tbl::FLAG_NFKC_MAYBE, compat: true, compose: true },
+        .nfkd => Mode { no: tbl::FLAG_NFKD_NO, maybe: 0, compat: true, compose: false },
+    };
+}
+
+// The little-endian u16 at element `i` of a table blob.
+fn u16_at(data: Slice<u8>, i: usize): u32 {
+    return (data[2 * i] as u32) | ((data[2 * i + 1] as u32) << 8);
+}
+
+fn u32_at(data: Slice<u8>, i: usize): u32 {
+    return u16_at(data, 2 * i) | (u16_at(data, 2 * i + 1) << 16);
+}
+
+fn u64_at(data: Slice<u8>, i: usize): u64 {
+    return (u32_at(data, 2 * i) as u64) | ((u32_at(data, 2 * i + 1) as u64) << 32);
+}
+
+fn prop(cp: u32): usize {
+    if (cp >= tbl::PROP_LIMIT) {
+        return 0;
+    }
+    let block = tbl::prop_index()[(cp >> tbl::PROP_SHIFT) as usize] as usize;
+    let low = (cp & ((1 << tbl::PROP_SHIFT) - 1)) as usize;
+    return tbl::prop_blocks()[(block << (tbl::PROP_SHIFT as usize)) | low];
+}
+
+fn ccc(cp: u32): u32 {
+    return tbl::prop_ccc()[prop(cp)];
+}
+
+// One scalar of well-formed UTF-8 and its length.
+struct Scalar {
+    value: u32;
+    length: usize;
+}
+
+// Decodes the scalar at `at` of well-formed UTF-8 (the StringView invariant: no checks needed).
+fn next_scalar(b: Slice<u8>, at: usize): Scalar {
+    let lead = b[at] as u32;
+    if (lead < 0x80) {
+        return Scalar { value: lead, length: 1 };
+    }
+    if (lead < 0xE0) {
+        return Scalar { value: ((lead & 0x1F) << 6) | ((b[at + 1] & 0x3F) as u32), length: 2 };
+    }
+    if (lead < 0xF0) {
+        let v = ((lead & 0x0F) << 12) | (((b[at + 1] & 0x3F) as u32) << 6) | ((b[at + 2] & 0x3F) as u32);
+        return Scalar { value: v, length: 3 };
+    }
+    let v = ((lead & 0x07) << 18) | (((b[at + 1] & 0x3F) as u32) << 12) | (((b[at + 2] & 0x3F) as u32) << 6)
+        | ((b[at + 3] & 0x3F) as u32);
+    return Scalar { value: v, length: 4 };
+}
+
+// Quick-check scan: the answer, and when it is not `yes`, the byte offset of the last stable code point
+// (ccc 0, quick check Yes) at or before the first code point that is not: everything before that offset
+// is already in the form and nothing after it interacts with it.
+struct Scan {
+    answer: QuickCheck;
+    stable: usize;
+}
+
+fn scan(text: StringView, m: Mode): Scan {
+    let b = text.bytes();
+    let n = b.len();
+    var at: usize = 0;
+    var stable: usize = 0;
+    var last_ccc: u32 = 0;
+    var maybe = false;
+    while (at < n) {
+        if (b[at] < 0x80) {
+            // ASCII: ccc 0, every quick check Yes.
+            if (!maybe) {
+                stable = at;
+            }
+            last_ccc = 0;
+            at += 1;
+        } else {
+            let s = next_scalar(b, at);
+            let p = prop(s.value);
+            let cc = tbl::prop_ccc()[p] as u32;
+            let flags = tbl::prop_flags()[p];
+            if ((last_ccc > cc && cc != 0) || (flags & m.no) != 0) {
+                return Scan { answer: .no, stable: stable };
+            }
+            if ((flags & m.maybe) != 0) {
+                maybe = true;
+            } else if (cc == 0 && !maybe) {
+                stable = at;
+            }
+            last_ccc = cc;
+            at += s.length;
+        }
+    }
+    if (maybe) {
+        return Scan { answer: .maybe, stable: stable };
+    }
+    return Scan { answer: .yes, stable: n };
+}
+
+/// The quick-check answer for `text` in `form` (UAX #15 section 9). Allocation-free; `maybe` only for NFC /
+/// NFKC.
+pub fn quick_check<ref T: Text>(text: T, form: Form): QuickCheck {
+    return scan(text.view(), mode(form)).answer;
+}
+
+/// True when `text` is in `form`. Allocation-free unless the quick check says `maybe`; then the text from
+/// the last stable code point on is normalized and compared (stops the program when the allocator fails).
+pub fn is_normalized<ref T: Text>(text: T, form: Form): bool {
+    return is_normalized_view(text.view(), form);
+}
+
+fn is_normalized_view(text: StringView, form: Form): bool {
+    let m = mode(form);
+    let found = scan(text, m);
+    return match found.answer {
+        .yes => true,
+        .no => false,
+        .maybe => same_after(text, found.stable, m),
+    };
+}
+
+fn same_after(text: StringView, from: usize, m: Mode): bool {
+    let rest = text.bytes()[from..text.byte_len()];
+    var made = String.new();
+    let done = match push_rest(&mut made, rest, m) {
+        ok() => true,
+        err(_e) => false, // fallback: any allocation failure stops the program below
+    };
+    assert(done, "unicode: allocation failed");
+    return slice::eq<u8>(made.view().bytes(), rest);
+}
+
+/// True when `text` is in NFC.
+pub fn is_nfc<ref T: Text>(text: T): bool {
+    return is_normalized_view(text.view(), .nfc);
+}
+
+/// True when `text` is in NFD.
+pub fn is_nfd<ref T: Text>(text: T): bool {
+    return is_normalized_view(text.view(), .nfd);
+}
+
+/// True when `text` is in NFKC.
+pub fn is_nfkc<ref T: Text>(text: T): bool {
+    return is_normalized_view(text.view(), .nfkc);
+}
+
+/// True when `text` is in NFKD.
+pub fn is_nfkd<ref T: Text>(text: T): bool {
+    return is_normalized_view(text.view(), .nfkd);
+}
+
+/// `text` in `form` as a new string on the global heap, or the allocator's error. Text already in the form
+/// is copied as is (one allocation; none when empty).
+/// @fails out_of_memory when the allocator cannot hold the result or the working buffer.
+/// @fails invalid_layout when a buffer size overflows `usize`.
+pub fn try_normalize<ref T: Text>(text: T, form: Form): String fails AllocError {
+    return try_normalize_view(text.view(), form, AllocRef.heap());
+}
+
+/// `try_normalize` with the result and the working buffer (reserved at 4 bytes per input byte after the
+/// stable prefix, growing if decompositions need more; freed before returning) from `allocator`.
+/// @fails out_of_memory when the allocator cannot hold the result or the working buffer.
+/// @fails invalid_layout when a buffer size overflows `usize`.
+pub fn try_normalize_using<ref T: Text>(text: T, form: Form, allocator: AllocRef): String fails AllocError {
+    return try_normalize_view(text.view(), form, move allocator);
+}
+
+fn try_normalize_view(text: StringView, form: Form, allocator: AllocRef): String fails AllocError {
+    let m = mode(form);
+    let found = scan(text, m);
+    var made = String.using(move allocator);
+    let b = text.bytes();
+    try made.try_reserve(b.len());
+    // SAFETY: `stable` is a scalar boundary of well-formed UTF-8 (the scan only stops at one).
+    unsafe {
+        try made.try_push_str(StringView.from_utf8_unchecked(b[0..found.stable]));
+    }
+    if (found.stable < b.len()) {
+        try push_rest(&mut made, b[found.stable..b.len()], m);
+    }
+    return ok(move made);
+}
+
+/// `try_normalize`; stops the program when the allocator fails.
+pub fn normalize<ref T: Text>(text: T, form: Form): String {
+    return normalize_view(text.view(), form);
+}
+
+fn normalize_view(text: StringView, form: Form): String {
+    return match try_normalize_view(text, form, AllocRef.heap()) {
+        ok(made) => move made,
+        err(_e) => fail_alloc(), // fallback: any allocation failure stops the program
+    };
+}
+
+fn fail_alloc(): String {
+    assert(false, "unicode: allocation failed");
+    return String.new();
+}
+
+/// `text` in NFC (canonical composition) on the global heap.
+///
+/// @example run expect-exit=0
+/// ```crux
+/// module demo;
+///
+/// import std::string::unicode;
+///
+/// fn main(): i32 {
+///     // "e" + COMBINING ACUTE ACCENT composes to U+00E9.
+///     let made = unicode::nfc("e\u{301}");
+///     if (made == "\u{E9}" && unicode::is_nfc("plain ascii")) {
+///         return 0;
+///     }
+///     return 1;
+/// }
+/// ```
+pub fn nfc<ref T: Text>(text: T): String {
+    return normalize_view(text.view(), .nfc);
+}
+
+/// `text` in NFD (canonical decomposition) on the global heap.
+pub fn nfd<ref T: Text>(text: T): String {
+    return normalize_view(text.view(), .nfd);
+}
+
+/// `text` in NFKC (compatibility decomposition, canonical composition) on the global heap.
+///
+/// @example run expect-exit=0
+/// ```crux
+/// module demo;
+///
+/// import std::string::unicode;
+///
+/// fn main(): i32 {
+///     // LATIN SMALL LIGATURE FI and FULLWIDTH DIGIT ONE fold to plain letters and digits.
+///     if (unicode::nfkc("\u{FB01}\u{FF11}") == "fi1") {
+///         return 0;
+///     }
+///     return 1;
+/// }
+/// ```
+pub fn nfkc<ref T: Text>(text: T): String {
+    return normalize_view(text.view(), .nfkc);
+}
+
+/// `text` in NFKD (compatibility decomposition) on the global heap.
+pub fn nfkd<ref T: Text>(text: T): String {
+    return normalize_view(text.view(), .nfkd);
+}
+
+// Normalizes `rest` (well-formed UTF-8 starting at a stable code point) and appends it to `out`. The
+// working buffer comes from `out`'s allocator.
+fn push_rest(out: &mut String, rest: Slice<u8>, m: Mode) fails AllocError {
+    var buf = ArrayList<u32>.using(out.allocator().clone());
+    try buf.try_reserve(rest.len());
+    var at: usize = 0;
+    while (at < rest.len()) {
+        let s = next_scalar(rest, at);
+        try decompose(&mut buf, s.value, m.compat);
+        at += s.length;
+    }
+    try reorder(&mut buf);
+    if (m.compose) {
+        compose(&mut buf);
+    }
+    var i: usize = 0;
+    while (i < buf.len()) {
+        if let c = char.from_u32(buf[i] & SCALAR_MASK) {
+            try out.try_push(c);
+        }
+        i += 1;
+    }
+    return ok();
+}
+
+fn push_entry(buf: &mut ArrayList<u32>, cp: u32) fails AllocError {
+    return buf.try_push((ccc(cp) << 24) | cp);
+}
+
+// Appends the full decomposition of `cp` (itself when it has none).
+fn decompose(buf: &mut ArrayList<u32>, cp: u32, compat: bool) fails AllocError {
+    if (cp >= S_BASE && cp < S_BASE + S_COUNT) {
+        let index = cp - S_BASE;
+        try buf.try_push(L_BASE + index / N_COUNT);
+        try buf.try_push(V_BASE + (index % N_COUNT) / T_COUNT);
+        let t = index % T_COUNT;
+        if (t != 0) {
+            try buf.try_push(T_BASE + t);
+        }
+        return ok();
+    }
+    if (cp >= tbl::DECOMP_LIMIT) {
+        return push_entry(buf, cp);
+    }
+    let block = tbl::decomp_index()[(cp >> tbl::DECOMP_SHIFT) as usize] as usize;
+    let low = (cp & ((1 << tbl::DECOMP_SHIFT) - 1)) as usize;
+    let off = u16_at(tbl::decomp_blocks(), (block << (tbl::DECOMP_SHIFT as usize)) | low) as usize;
+    if (off == 0) {
+        return push_entry(buf, cp);
+    }
+    let pool = tbl::decomp_pool();
+    let head = u16_at(pool, off) as usize;
+    let canon = head & 15;
+    let extra = head >> 4;
+    var start = off + 1;
+    var count = canon;
+    if (compat && extra != 0) {
+        start = off + 1 + canon;
+        count = extra;
+    }
+    if (count == 0) {
+        // A compatibility-only mapping under a canonical form.
+        return push_entry(buf, cp);
+    }
+    var i = start;
+    while (i < start + count) {
+        var unit = u16_at(pool, i);
+        if (unit >= 0xD800 && unit < 0xDC00) {
+            i += 1;
+            unit = 0x10000 + ((unit - 0xD800) << 10) + (u16_at(pool, i) - 0xDC00);
+        }
+        try push_entry(buf, unit);
+        i += 1;
+    }
+    return ok();
+}
+
+// Canonical ordering (Unicode section 3.11): each run of non-starters stably sorted by ccc.
+fn reorder(buf: &mut ArrayList<u32>) fails AllocError {
+    let n = buf.len();
+    var i: usize = 0;
+    while (i < n) {
+        if ((buf[i] >> 24) == 0) {
+            i += 1;
+        } else {
+            var end = i + 1;
+            while (end < n && (buf[end] >> 24) != 0) {
+                end += 1;
+            }
+            if (end - i <= SHORT_RUN) {
+                insertion_sort(buf, i, end);
+            } else {
+                try counting_sort(buf, i, end);
+            }
+            i = end;
+        }
+    }
+    return ok();
+}
+
+fn insertion_sort(buf: &mut ArrayList<u32>, start: usize, end: usize) {
+    var i = start + 1;
+    while (i < end) {
+        let entry = buf[i];
+        let key = entry >> 24;
+        var j = i;
+        while (j > start && (buf[j - 1] >> 24) > key) {
+            buf[j] = buf[j - 1];
+            j -= 1;
+        }
+        buf[j] = entry;
+        i += 1;
+    }
+}
+
+// Stable counting sort by ccc (1..=254) of buf[start..end]: linear in the run length.
+fn counting_sort(buf: &mut ArrayList<u32>, start: usize, end: usize) fails AllocError {
+    var place: usize[256] = [0; 256];
+    var i = start;
+    while (i < end) {
+        place[(buf[i] >> 24) as usize] += 1;
+        i += 1;
+    }
+    var total: usize = 0;
+    var k: usize = 0;
+    while (k < 256) {
+        let count = place[k];
+        place[k] = total;
+        total += count;
+        k += 1;
+    }
+    var sorted = ArrayList<u32>.using(buf.allocator().clone());
+    try sorted.try_resize(end - start, 0);
+    i = start;
+    while (i < end) {
+        let key = (buf[i] >> 24) as usize;
+        sorted[place[key]] = buf[i];
+        place[key] += 1;
+        i += 1;
+    }
+    i = 0;
+    while (i < end - start) {
+        buf[start + i] = sorted[i];
+        i += 1;
+    }
+    return ok();
+}
+
+// The primary composite of `a` + `b`, Hangul included.
+fn compose_pair(a: u32, b: u32): u32? {
+    if (a >= L_BASE && a < L_BASE + L_COUNT && b >= V_BASE && b < V_BASE + V_COUNT) {
+        return S_BASE + ((a - L_BASE) * V_COUNT + (b - V_BASE)) * T_COUNT;
+    }
+    if (a >= S_BASE && a < S_BASE + S_COUNT && (a - S_BASE) % T_COUNT == 0 && b > T_BASE
+        && b < T_BASE + T_COUNT) {
+        return a + (b - T_BASE);
+    }
+    let key = ((a as u64) << 21) | (b as u64);
+    var low: usize = 0;
+    var high: usize = tbl::COMPOSE_COUNT;
+    let keys = tbl::compose_keys();
+    while (low < high) {
+        let mid = low + (high - low) / 2;
+        let probe = u64_at(keys, mid);
+        if (probe == key) {
+            return u32_at(tbl::compose_values(), mid);
+        }
+        if (probe < key) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    return null;
+}
+
+// Canonical composition (UAX #15 section 3.11 / Unicode D117) in place over ordered entries.
+fn compose(buf: &mut ArrayList<u32>) {
+    let n = buf.len();
+    var w: usize = 0;
+    var starter: usize = 0;
+    var has_starter = false;
+    // True while nothing was kept since the starter; else `last_ccc` is the last kept mark's class.
+    var adjacent = false;
+    var last_ccc: u32 = 0;
+    var i: usize = 0;
+    while (i < n) {
+        let entry = buf[i];
+        let cp = entry & SCALAR_MASK;
+        let cc = entry >> 24;
+        var merged = false;
+        if (has_starter && (adjacent || last_ccc < cc)) {
+            if let made = compose_pair(buf[starter] & SCALAR_MASK, cp) {
+                buf[starter] = (ccc(made) << 24) | made;
+                merged = true;
+            }
+        }
+        if (!merged) {
+            if (cc == 0) {
+                has_starter = true;
+                starter = w;
+                adjacent = true;
+                last_ccc = 0;
+            } else {
+                adjacent = false;
+                last_ccc = cc;
+            }
+            buf[w] = entry;
+            w += 1;
+        }
+        i += 1;
+    }
+    buf.truncate(w);
+}

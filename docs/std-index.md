@@ -44,6 +44,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::crypto::legacy` (14 items, `stdlib/std/crypto/legacy.cx`)
 - `std::crypto::password` (6 items, `stdlib/std/crypto/password.cx`)
 - `std::crypto::rsa` (10 items, `stdlib/std/crypto/rsa.cx`)
+- `std::crypto::saslprep` (5 items, `stdlib/std/crypto/saslprep.cx`)
 - `std::crypto::sha2` (28 items, `stdlib/std/crypto/sha2.cx`)
 - `std::crypto::sha3` (28 items, `stdlib/std/crypto/sha3.cx`)
 - `std::crypto::x25519` (13 items, `stdlib/std/crypto/x25519.cx`)
@@ -140,6 +141,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::string` (51 items, `stdlib/std/string.cx`)
 - `std::string::ascii` (14 items, `stdlib/std/string/ascii.cx`)
 - `std::string::float` (10 items, `stdlib/std/string/float.cx`)
+- `std::string::unicode` (15 items, `stdlib/std/string/unicode.cx`)
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
 - `std::string::view` (6 items, `stdlib/std/string/view.cx`)
@@ -1214,6 +1216,16 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `RsaPublicKey.modulus_len` | fn | `pub fn RsaPublicKey.modulus_len(self: &Self): usize` | Modulus (and ciphertext) size in bytes (`k`). |
 | `RsaPublicKey.max_message_len` | fn | `pub fn RsaPublicKey.max_message_len(self: &Self, hash: OaepHash): usize` | Largest message `encrypt_oaep` accepts for `hash`: `k - 2 * hLen - 2` bytes, or 0 when the modulus is too small for that hash. |
 | `RsaPublicKey.encrypt_oaep` | fn | `pub fn RsaPublicKey.encrypt_oaep(self: &Self, hash: OaepHash, msg: Slice<u8>): ArrayList<u8> fails Error` | Encrypts `msg` with RSAES-OAEP (empty label; `hash` for both the label hash and MGF1) and returns the `modulus_len()`-byte ciphertext. |
+
+## `std::crypto::saslprep`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Profile` | enum | `pub enum Profile` | Which stringprep profile to apply (RFC 3454 section 7). |
+| `Error` | enum | `pub enum Error impl fmt::Describe` | Why a string cannot be prepared. |
+| `Error.description` | fn | `pub fn Error.description(self: &Self): StringView` | Human-readable description of a SASLprep error. |
+| `prepare` | fn | `pub fn prepare<ref T: Text>(text: T, profile: Profile): String fails Error` | `text` prepared by SASLprep under `profile`, as a new string on the global heap. |
+| `prepare_using` | fn | `pub fn prepare_using<ref T: Text>(text: T, profile: Profile, allocator: AllocRef): String fails Error` | `prepare` with the result and the working buffers (freed before returning) from `allocator`. |
 
 ## `std::crypto::sha2`
 
@@ -4712,6 +4724,26 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `fixed_len_bound` | fn | `pub fn fixed_len_bound(digits: usize): usize` | The most bytes `format_f64_fixed` / `format_f32_fixed` write for `digits` fraction digits: sign, 309 integer digits, point, the fraction. |
 | `format_f64_fixed` | fn | `pub fn format_f64_fixed(value: f64, digits: usize, out: SliceMut<u8>): usize` | Formats finite `value` in fixed notation with exactly `digits` fraction digits (no point when `digits` is 0), rounded half to even on the exact binary value like C `printf("%.*f")`, Rust `{:.N}` an... |
 | `format_f32_fixed` | fn | `pub fn format_f32_fixed(value: f32, digits: usize, out: SliceMut<u8>): usize` | `format_f64_fixed` on the exact value of an `f32` (`0.1f32` at 9 -> `"0.100000001"`). |
+
+## `std::string::unicode`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Form` | enum | `pub enum Form` | A Unicode normalization form (UAX #15 section 1.2). |
+| `QuickCheck` | enum | `pub enum QuickCheck` | The answer of the quick-check algorithm (UAX #15 section 9). |
+| `quick_check` | fn | `pub fn quick_check<ref T: Text>(text: T, form: Form): QuickCheck` | The quick-check answer for `text` in `form` (UAX #15 section 9). |
+| `is_normalized` | fn | `pub fn is_normalized<ref T: Text>(text: T, form: Form): bool` | True when `text` is in `form`. |
+| `is_nfc` | fn | `pub fn is_nfc<ref T: Text>(text: T): bool` | True when `text` is in NFC. |
+| `is_nfd` | fn | `pub fn is_nfd<ref T: Text>(text: T): bool` | True when `text` is in NFD. |
+| `is_nfkc` | fn | `pub fn is_nfkc<ref T: Text>(text: T): bool` | True when `text` is in NFKC. |
+| `is_nfkd` | fn | `pub fn is_nfkd<ref T: Text>(text: T): bool` | True when `text` is in NFKD. |
+| `try_normalize` | fn | `pub fn try_normalize<ref T: Text>(text: T, form: Form): String fails AllocError` | `text` in `form` as a new string on the global heap, or the allocator's error. |
+| `try_normalize_using` | fn | `pub fn try_normalize_using<ref T: Text>(text: T, form: Form, allocator: AllocRef): String fails AllocError` | `try_normalize` with the result and the working buffer (reserved at 4 bytes per input byte after the stable prefix, growing if decompositions need more; freed before returning) from `allocator`. |
+| `normalize` | fn | `pub fn normalize<ref T: Text>(text: T, form: Form): String` | `try_normalize`; stops the program when the allocator fails. |
+| `nfc` | fn | `pub fn nfc<ref T: Text>(text: T): String` | `text` in NFC (canonical composition) on the global heap. |
+| `nfd` | fn | `pub fn nfd<ref T: Text>(text: T): String` | `text` in NFD (canonical decomposition) on the global heap. |
+| `nfkc` | fn | `pub fn nfkc<ref T: Text>(text: T): String` | `text` in NFKC (compatibility decomposition, canonical composition) on the global heap. |
+| `nfkd` | fn | `pub fn nfkd<ref T: Text>(text: T): String` | `text` in NFKD (compatibility decomposition) on the global heap. |
 
 ## `std::string::utf16`
 

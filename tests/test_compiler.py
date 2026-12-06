@@ -1,6 +1,7 @@
 import copy
 import decimal
 import functools
+import gzip
 import hashlib
 import json
 import locale
@@ -31557,6 +31558,356 @@ fn main(): i32 {
         # lossless round trip of unpaired surrogates, WTF-8 rejects (split pair, overlong,
         # > U+10FFFF), NUL-terminated wide buffer. O0 + O2.
         program = textwrap.dedent(self.UTF16_PROGRAM)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
+    UNICODE_CONFORMANCE_PROGRAM = r"""
+module main;
+
+import std::collection::ArrayList;
+import std::fs;
+import std::io;
+import std::memory::AllocRef;
+import std::string::String;
+import std::string::StringView;
+import std::string::unicode;
+import std::string::unicode::Form;
+import std::string::unicode::QuickCheck;
+
+fn hex(b: u8): u32 {
+    if (b >= 0x30 && b <= 0x39) { return (b - 0x30) as u32; }
+    if (b >= 0x41 && b <= 0x46) { return (b - 0x41 + 10) as u32; }
+    return (b - 0x61 + 10) as u32;
+}
+
+// Parses the space-separated hex column at `at` up to ';' into `out`; returns the offset after ';'.
+// `first` = the scalar when the column holds exactly one, else 0xFFFFFFFF.
+fn column(b: Slice<u8>, at: usize, out: &mut String, first: &mut u32): usize {
+    var i = at;
+    var value: u32 = 0;
+    var digits = 0;
+    var count = 0;
+    while (b[i] != 0x3B) {
+        if (b[i] == 0x20) {
+            if (digits > 0) {
+                if let c = char.from_u32(value) { out.push(c); }
+                if (count == 0) { *first = value; }
+                count += 1;
+            }
+            value = 0;
+            digits = 0;
+        } else {
+            value = value * 16 + hex(b[i]);
+            digits += 1;
+        }
+        i += 1;
+    }
+    if (digits > 0) {
+        if let c = char.from_u32(value) { out.push(c); }
+        if (count == 0) { *first = value; }
+        count += 1;
+    }
+    if (count != 1) { *first = 0xFFFFFFFF; }
+    return i + 1;
+}
+
+fn same(a: &String, b: &String): bool {
+    return a.view() == b.view();
+}
+
+// form(x) == want; is_normalized(x, form) == (x == want); quick_check agrees when it decides.
+fn check(x: &String, form: Form, want: &String): bool {
+    let made = unicode::normalize(x, form);
+    if (!same(&made, want)) { return false; }
+    let normal = same(x, want);
+    if (unicode::is_normalized(x, form) != normal) { return false; }
+    return match unicode::quick_check(x, form) {
+        .yes => normal,
+        .no => !normal,
+        .maybe => true,
+    };
+}
+
+fn run(path: StringView): i32 {
+    let data = match fs::read_file(path, AllocRef.heap()) {
+        ok(d) => move d,
+        err(e) => { return -1; },
+    };
+    let b = data.as_slice();
+    var listed = ArrayList<u8>.new();
+    listed.resize(0x110000, 0);
+    var at: usize = 0;
+    var line = 1;
+    var part1 = false;
+    var cases = 0;
+    var failures = 0;
+    while (at < b.len()) {
+        var end = at;
+        while (end < b.len() && b[end] != 0x0A) { end += 1; }
+        if (end > at && b[at] == 0x40) {
+            part1 = end - at >= 6 && b[at + 5] == 0x31;
+        } else if (end > at && b[at] != 0x23) {
+            var c: String[5] = [String.new(), String.new(), String.new(), String.new(), String.new()];
+            var single: u32 = 0;
+            var p = at;
+            var k: usize = 0;
+            while (k < 5) {
+                var first: u32 = 0;
+                p = column(b, p, &mut c[k], &mut first);
+                if (k == 0) { single = first; }
+                k += 1;
+            }
+            if (part1 && single != 0xFFFFFFFF) { listed[single as usize] = 1; }
+            // c2 == NFC(c1..c3), c4 == NFC(c4, c5); c3 == NFD(c1..c3), c5 == NFD(c4, c5);
+            // c4 == NFKC(c1..c5); c5 == NFKD(c1..c5).
+            var ok = true;
+            k = 0;
+            while (k < 3) {
+                ok = ok && check(&c[k], .nfc, &c[1]) && check(&c[k], .nfd, &c[2]);
+                k += 1;
+            }
+            ok = ok && check(&c[3], .nfc, &c[3]) && check(&c[4], .nfc, &c[3]);
+            ok = ok && check(&c[3], .nfd, &c[4]) && check(&c[4], .nfd, &c[4]);
+            k = 0;
+            while (k < 5) {
+                ok = ok && check(&c[k], .nfkc, &c[3]) && check(&c[k], .nfkd, &c[4]);
+                k += 1;
+            }
+            cases += 1;
+            if (!ok) {
+                failures += 1;
+                if (failures <= 10) { discard io::println($"FAIL line {line}"); }
+            }
+        }
+        at = end + 1;
+        line += 1;
+    }
+    // Part 1 complement: every scalar not listed there is invariant under all four forms.
+    var cp: u32 = 0;
+    var singles = 0;
+    while (cp < 0x110000) {
+        if (listed[cp as usize] == 0) {
+            if let ch = char.from_u32(cp) {
+                var x = String.new();
+                x.push(ch);
+                if (!(check(&x, .nfc, &x) && check(&x, .nfd, &x) && check(&x, .nfkc, &x)
+                    && check(&x, .nfkd, &x))) {
+                    failures += 1;
+                    if (failures <= 10) { discard io::println($"FAIL scalar {cp}"); }
+                }
+                singles += 1;
+            }
+        }
+        cp += 1;
+    }
+    discard io::println($"cases {cases} singles {singles} failures {failures}");
+    if (cases < 19000 || singles < 1000000) { return 100; }
+    return failures;
+}
+
+fn main(): i32 {
+    return run("NORMALIZATION_TEST");
+}
+"""
+
+    def test_unicode_normalization_conformance(self):
+        # N0.2: std::string::unicode against the whole UCD 16.0 NormalizationTest.txt (committed gzipped,
+        # tests/fixtures/unicode; scripts/gen_unicode_tables.py --test-fixture): every Part 0-3 line's
+        # NFC / NFD / NFKC / NFKD invariants, is_normalized and decided quick_check answers agree with them,
+        # and every scalar outside Part 1 is invariant under all four forms. O0 + O2.
+        fixture = ROOT / "tests" / "fixtures" / "unicode" / "NormalizationTest-16.0.0.txt.gz"
+        data = gzip.decompress(fixture.read_bytes())
+        self.assertTrue(data.startswith(b"# NormalizationTest-16.0.0.txt"))
+        target = RUN / "NormalizationTest.txt"
+        target.write_bytes(data)
+        program = self.UNICODE_CONFORMANCE_PROGRAM.replace("NORMALIZATION_TEST", target.as_posix())
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                run = self.native(program, 0, mode=mode, build_timeout=60, run_timeout=60)
+                self.assertIn("failures 0", run.stdout)
+
+    def test_unicode_normalization_fast_path(self):
+        # N0.2: quick-check fast path. Through a Counting allocator: text already in the form (ASCII in all
+        # four forms, precomposed NFC) costs exactly one allocation per normalize (the result copy, no
+        # working buffer), the empty text none; text that changes costs the result + the working buffer.
+        # is_* / quick_check take no allocator, so they are not measured here. A hostile run of 60000 combining
+        # marks in reverse ccc order sorts in linear time (counting sort) and comes out ordered; Hangul
+        # composes / decomposes algorithmically; the stable prefix is kept as is. O0 + O2.
+        program = r"""
+module main;
+import std::memory::AllocRef;
+import std::memory::Heap;
+import std::memory::testing::Counting;
+import std::string::String;
+import std::string::StringView;
+import std::string::unicode;
+import std::string::unicode::Form;
+import std::sync::AtomicShared;
+
+fn copies(c: &AtomicShared<Counting<Heap>>, text: StringView, form: Form): bool {
+    return match unicode::try_normalize_using(text, form, AllocRef.shared(c.clone())) {
+        ok(made) => made == text,
+        err(_e) => false,
+    };
+}
+
+fn main(): i32 {
+    let counter = AtomicShared.new(Counting<Heap>.new(Heap {}));
+    var i = 0;
+    while (i < 1000) {
+        if (!unicode::is_nfc("plain ascii text") || !unicode::is_nfkc("plain ascii text")) { return 1; }
+        if (!unicode::is_nfd("plain ascii text") || !unicode::is_nfkd("plain ascii text")) { return 2; }
+        if (!unicode::is_nfc("caf\u{E9} \u{D55C}\u{AE00}") || unicode::is_nfkc("\u{FB01}")) { return 3; }
+        if (!copies(&counter, "plain ascii text", .nfc) || !copies(&counter, "plain ascii text", .nfd)) {
+            return 4;
+        }
+        if (!copies(&counter, "plain ascii text", .nfkc) || !copies(&counter, "plain ascii text", .nfkd)) {
+            return 5;
+        }
+        if (!copies(&counter, "caf\u{E9} \u{D55C}\u{AE00}", .nfc) || !copies(&counter, "", .nfkc)) { return 6; }
+        i += 1;
+    }
+    if (counter.get().allocations() != 5000 || counter.get().live_blocks() != 0) { return 7; }
+    match unicode::try_normalize_using("cafe\u{301}", .nfc, AllocRef.shared(counter.clone())) {
+        ok(made) => { if (made != "caf\u{E9}") { return 8; } },
+        err(_e) => { return 9; },
+    }
+    if (counter.get().allocations() != 5002 || counter.get().live_blocks() != 0) { return 10; }
+    if (unicode::nfc("\u{1100}\u{1161}\u{11A8}") != "\u{AC01}") { return 11; }
+    if (unicode::nfd("\u{AC01}") != "\u{1100}\u{1161}\u{11A8}") { return 12; }
+    if (unicode::nfc("ab\u{E9}e\u{301}") != "ab\u{E9}\u{E9}") { return 13; }
+    var hostile = String.new();
+    hostile.push('a');
+    var k = 0;
+    while (k < 20000) {
+        hostile.push_str("\u{301}\u{323}\u{334}");
+        k += 1;
+    }
+    let sorted = unicode::nfd(&hostile);
+    let b = sorted.view().bytes();
+    if (b.len() != 1 + 60000 * 2 || b[0] != 0x61) { return 14; }
+    // Stable by ccc: 20000 x U+0334 (ccc 1), 20000 x U+0323 (220), 20000 x U+0301 (230).
+    var at: usize = 0;
+    while (at < 60000) {
+        var want: u8 = 0xB4;
+        if (at >= 40000) { want = 0x81; } else if (at >= 20000) { want = 0xA3; }
+        if (b[1 + at * 2] != 0xCC || b[2 + at * 2] != want) { return 15; }
+        at += 1;
+    }
+    return 42;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
+    def test_saslprep_rfc4013(self):
+        # N0.3: SASLprep. RFC 4013 section 3 examples (return codes 1-7), mapping (B.1 to nothing, C.1.2 to
+        # space), each prohibited table C.2.1 - C.9, the RFC 3454 section 6 bidi rule, unassigned (A.1)
+        # code points passing `query` but not `stored`, and the printable-ASCII fast path costing exactly
+        # one allocation (the copy) through a Counting allocator. O0 + O2.
+        program = r"""
+module main;
+import std::crypto::saslprep;
+import std::crypto::saslprep::Profile;
+import std::memory::AllocRef;
+import std::memory::Heap;
+import std::memory::testing::Counting;
+import std::string::StringView;
+import std::sync::AtomicShared;
+
+fn gives(text: StringView, p: Profile, want: StringView): bool {
+    return match saslprep::prepare(text, p) {
+        ok(made) => made == want,
+        err(_e) => false,
+    };
+}
+
+// 0 prepared, 1 prohibited, 2 unassigned, 3 bidi, 9 out of memory.
+fn kind(text: StringView, p: Profile): i32 {
+    return match saslprep::prepare(text, p) {
+        ok(_made) => 0,
+        err(e) => match e {
+            .prohibited => 1,
+            .unassigned => 2,
+            .bidi => 3,
+            .out_of_memory => 9,
+        },
+    };
+}
+
+fn main(): i32 {
+    // RFC 4013 section 3.
+    if (!gives("I\u{AD}X", .stored, "IX")) { return 1; }
+    if (!gives("user", .stored, "user")) { return 2; }
+    if (!gives("USER", .stored, "USER")) { return 3; }
+    if (!gives("\u{AA}", .stored, "a")) { return 4; }
+    if (!gives("\u{2168}", .stored, "IX")) { return 5; }
+    if (kind("\u{7}", .query) != 1) { return 6; }
+    if (kind("\u{627}1", .query) != 3) { return 7; }
+    // Mapping: C.1.2 spaces to U+0020, B.1 to nothing, NFKC.
+    if (!gives("a\u{A0}b\u{2003}c\u{3000}", .stored, "a b c ")) { return 10; }
+    // U+200B is in C.1.2 and B.1: C.1.2 first, as PostgreSQL and libidn map it.
+    if (!gives("\u{AD}\u{FEFF}\u{FE0F}", .stored, "") || !gives("x\u{200B}y", .query, "x y")) { return 11; }
+    if (!gives("\u{FB01}e\u{301}", .stored, "fi\u{E9}")) { return 12; }
+    if (!gives("", .stored, "") || !gives("p@ss w0rd~", .stored, "p@ss w0rd~")) { return 13; }
+    // Prohibited output: C.2.1 / C.2.2 controls, C.3 private use, C.4 non-character, C.5 surrogate code
+    // points cannot occur in UTF-8, C.6, C.7, C.8, C.9; ASCII and non-ASCII paths both.
+    if (kind("ab\u{7F}", .query) != 1 || kind("\u{E9}\u{1F}", .query) != 1) { return 20; }
+    if (kind("\u{80}", .query) != 1 || kind("\u{1D173}", .query) != 1) { return 21; }
+    if (kind("\u{E000}", .query) != 1 || kind("\u{10FFFD}", .query) != 1) { return 22; }
+    if (kind("\u{FDD0}", .query) != 1 || kind("\u{FFFF}", .query) != 1) { return 23; }
+    if (kind("\u{FFF9}", .query) != 1 || kind("\u{2FF0}", .query) != 1) { return 24; }
+    if (kind("a\u{200E}", .query) != 1 || kind("\u{202E}x", .query) != 1) { return 25; }
+    if (kind("\u{E0001}", .query) != 1 || kind("x\u{E0041}", .query) != 1) { return 26; }
+    // Bidi: RandALCat only, or with neutral digits inside, is fine; with LCat, or not at both ends, is not.
+    if (!gives("\u{627}\u{628}", .stored, "\u{627}\u{628}") || !gives("\u{5D0}1\u{5D1}", .query, "\u{5D0}1\u{5D1}")) {
+        return 30;
+    }
+    if (kind("\u{627}a\u{628}", .query) != 3 || kind("1\u{627}", .query) != 3) { return 31; }
+    if (kind("\u{5D0}x", .query) != 3 || kind("a\u{5D0}b", .query) != 3) { return 32; }
+    // Unassigned in Unicode 3.2: query passes them (normalized by today's NFKC), stored rejects them.
+    if (!gives("\u{221}", .query, "\u{221}") || kind("\u{221}", .stored) != 2) { return 40; }
+    if (!gives("x\u{1F600}", .query, "x\u{1F600}") || kind("x\u{1F600}", .stored) != 2) { return 41; }
+    // postgres (pg_saslprep): prohibited / A.1 / bidi checked on the mapped text before NFKC, so U+2150
+    // (Unicode 5.2, in A.1) is unassigned and the driver falls back to the raw bytes; U+0340 (C.8, NFKC
+    // U+0300) is prohibited; U+0627 U+FE71 passes bidi though its NFKC form ends in U+064B (not RandALCat).
+    // Empty after mapping is prohibited; every failure kind a driver falls back on is reached.
+    if (kind("\u{2150}", .postgres) != 2 || kind("\u{2150}", .stored) != 2) { return 48; }
+    if (kind("\u{340}", .postgres) != 1 || !gives("\u{340}", .query, "\u{300}")) { return 49; }
+    if (!gives("\u{627}\u{FE71}", .postgres, "\u{627}\u{640}\u{64B}") || kind("\u{627}\u{FE71}", .query) != 3) {
+        return 56;
+    }
+    if (!gives("\u{2150}", .query, "1\u{2044}7") || !gives("x\u{200B}y", .postgres, "x y")) { return 43; }
+    if (!gives("I\u{AD}X", .postgres, "IX") || !gives("pencil", .postgres, "pencil")) { return 44; }
+    if (kind("", .postgres) != 1 || kind("\u{AD}\u{FEFF}", .postgres) != 1 || !gives("\u{AD}", .stored, "")) {
+        return 45;
+    }
+    if (kind("\u{221}", .postgres) != 2 || kind("x\u{1F600}", .postgres) != 2) { return 46; }
+    if (kind("\u{7}", .postgres) != 1 || kind("\u{E000}", .postgres) != 1 || kind("\u{627}1", .postgres) != 3) {
+        return 47;
+    }
+    // ASCII fast path: one allocation (the result), nothing live afterwards; the general path frees its
+    // working buffers.
+    let counter = AtomicShared.new(Counting<Heap>.new(Heap {}));
+    var i = 0;
+    while (i < 1000) {
+        match saslprep::prepare_using("pencil and paper", .stored, AllocRef.shared(counter.clone())) {
+            ok(made) => { if (made != "pencil and paper") { return 50; } },
+            err(_e) => { return 51; },
+        }
+        i += 1;
+    }
+    if (counter.get().allocations() != 1000 || counter.get().live_blocks() != 0) { return 52; }
+    match saslprep::prepare_using("I\u{AD}X", .stored, AllocRef.shared(counter.clone())) {
+        ok(made) => { if (made != "IX") { return 53; } },
+        err(_e) => { return 54; },
+    }
+    if (counter.get().live_blocks() != 0) { return 55; }
+    return 42;
+}
+"""
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(program, 42, mode=mode)
