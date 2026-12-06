@@ -1,0 +1,47 @@
+# Allow-list for `scripts/gen_vendor_bindings.py` (`std::sys::vendor::zlib`).
+module = "std::sys::vendor::zlib"
+out = "stdlib/std/sys/vendor/zlib.cx"
+headers = ["zlib-ng.h"]
+
+constants = [
+  "MAX_MEM_LEVEL",
+  "MIN_WBITS",
+  "MAX_WBITS",
+  "Z_NO_FLUSH",
+  "Z_SYNC_FLUSH",
+  "Z_FINISH",
+  "Z_OK",
+  "Z_STREAM_END",
+  "Z_NEED_DICT",
+  "Z_ERRNO",
+  "Z_STREAM_ERROR",
+  "Z_DATA_ERROR",
+  "Z_MEM_ERROR",
+  "Z_BUF_ERROR",
+  "Z_VERSION_ERROR",
+  "Z_NO_COMPRESSION",
+  "Z_BEST_SPEED",
+  "Z_BEST_COMPRESSION",
+  "Z_DEFAULT_COMPRESSION",
+  "Z_DEFAULT_STRATEGY",
+  "Z_DEFLATED",
+]
+
+types = [
+  "alloc_func",
+  "free_func",
+  "internal_state",
+  "zng_stream_s",
+  "zng_stream",
+]
+
+functions = [
+  "zlibng_version",
+  "zng_deflateInit2",
+  "zng_deflate",
+  "zng_deflateEnd",
+  "zng_deflateBound",
+  "zng_inflateInit2",
+  "zng_inflate",
+  "zng_inflateEnd",
+]

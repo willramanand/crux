@@ -1,0 +1,1093 @@
+// P1.1 StaticDir, StaticAssets, SPA fallback, ETag/If-None-Match, Cache-Control, Range,
+// path traversal rejection, HEAD, and HTTP compression (zstd/gzip/deflate) over h2 & h1.1.
+// Exit = bitmask.
+module test_static_spa_compress;
+
+import std::collection::ArrayList;
+import std::compress::Limits;
+import std::compress::gzip;
+import std::compress::zstd;
+import std::env;
+import std::fs;
+import std::http;
+import std::io;
+import std::net::addr as addr;
+import std::net::tcp;
+import std::net::tls;
+import std::path::Path;
+import std::string::String;
+import std::string::StringView;
+import std::sync;
+import std::thread;
+import std::time::Duration;
+
+fn eq_sv(a: StringView, b: StringView): bool {
+    return a.byte_len() == b.byte_len() && a.starts_with(b);
+}
+
+fn eq_bytes(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn repeat_slice(pat: Slice<u8>, reps: usize): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    var i: usize = 0;
+    while (i < reps) {
+        out.extend_from_slice(pat);
+        i += 1;
+    }
+    return move out;
+}
+
+fn repeat_bytes(pat: StringView, reps: usize): ArrayList<u8> {
+    return repeat_slice(pat.bytes(), reps);
+}
+
+fn send_raw_h1(cli_ctx: &tls::ClientContext, port: u16, raw_req: StringView): String {
+    var ts = match (*cli_ctx).connect_tcp("localhost", port) {
+        ok(s) => move s,
+        err(_) => {
+            return String.new();
+        },
+    };
+    discard io::write_all(&mut ts, raw_req.bytes());
+    var raw = ArrayList<u8>.new();
+    var buf: u8[4096] = [0; 4096];
+    while (true) {
+        match ts.read(&mut buf[..]) {
+            ok(n) => {
+                if (n == 0) {
+                    break;
+                }
+                raw.extend_from_slice((&buf)[0..n]);
+            },
+            err(_) => {
+                break;
+            },
+        }
+    }
+    discard ts.shutdown();
+    return String.from_utf8_lossy(raw.as_slice());
+}
+
+fn check_static_assets(
+    index_bytes: Slice<u8>,
+    js_bytes: Slice<u8>,
+    css_bytes: Slice<u8>,
+    png_bytes: Slice<u8>,
+    woff2_bytes: Slice<u8>,
+    wasm_bytes: Slice<u8>
+): bool {
+    var cfg = http::StaticConfig.default();
+    cfg.spa_fallback = true;
+    var assets = http::StaticAssets.new(move cfg);
+    assets.add("/index.html", index_bytes);
+    assets.add("/assets/app.js", js_bytes);
+    assets.add("/assets/style.css", css_bytes);
+    assets.add("/assets/logo.png", png_bytes);
+    assets.add("/assets/font.woff2", woff2_bytes);
+    assets.add("/assets/mod.wasm", wasm_bytes);
+    assets.add("/range.bin", "0123456789ABCDEF".bytes());
+
+    // 1) MIME types check.
+    if (!eq_sv(http::mime_for_path("/a/b.html"), "text/html; charset=utf-8")) {
+        return false;
+    }
+    if (!eq_sv(http::mime_for_path("/a/b.js"), "text/javascript; charset=utf-8")) {
+        return false;
+    }
+    if (!eq_sv(http::mime_for_path("/a/b.css"), "text/css; charset=utf-8")) {
+        return false;
+    }
+    if (!eq_sv(http::mime_for_path("/a/b.png"), "image/png")) {
+        return false;
+    }
+    if (!eq_sv(http::mime_for_path("/a/b.woff2"), "font/woff2")) {
+        return false;
+    }
+    if (!eq_sv(http::mime_for_path("/a/b.wasm"), "application/wasm")) {
+        return false;
+    }
+    if (!eq_sv(http::mime_for_path("/a/noext"), "application/octet-stream")) {
+        return false;
+    }
+
+    // 2) Root / -> index.html, no-cache, ETag, Accept-Ranges.
+    let req_root = match http::Request.new(.get, "/") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_root = assets.serve(&req_root);
+    if (resp_root.status.code != 200 || !eq_bytes(resp_root.body_bytes(), index_bytes)) {
+        return false;
+    }
+    if let ct = resp_root.headers.get("Content-Type") {
+        if (!eq_sv(ct, "text/html; charset=utf-8")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if let cc = resp_root.headers.get("Cache-Control") {
+        if (!eq_sv(cc, "no-cache")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    var etag_val = String.new();
+    if let et = resp_root.headers.get("ETag") {
+        etag_val = String.from(et);
+    } else {
+        return false;
+    }
+
+    // 3) If-None-Match (exact + weak W/ tag + comma list) -> 304.
+    var weak_etag = String.from("W/");
+    weak_etag.push_str(etag_val.view());
+    let req_inm = match http::Request.new(.get, "/") {
+        ok(r) => match (move r).with_header("If-None-Match", weak_etag.view()) {
+            ok(r2) => move r2,
+            err(_) => {
+                return false;
+            },
+        },
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_inm = assets.serve(&req_inm);
+    if (resp_inm.status.code != 304 || resp_inm.body_bytes().len() != 0) {
+        return false;
+    }
+
+    // 4) Immutable Cache-Control on /assets/app.js.
+    let req_js = match http::Request.new(.get, "/assets/app.js") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_js = assets.serve(&req_js);
+    if (resp_js.status.code != 200) {
+        return false;
+    }
+    if let cc = resp_js.headers.get("Cache-Control") {
+        if (!eq_sv(cc, "public, max-age=31536000, immutable")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    // 5) Range 206 & 416.
+    let req_r1 = match http::Request.new(.get, "/range.bin") {
+        ok(r) => match (move r).with_header("Range", "bytes=0-3") {
+            ok(r2) => move r2,
+            err(_) => {
+                return false;
+            },
+        },
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_r1 = assets.serve(&req_r1);
+    if (resp_r1.status.code != 206 || !eq_bytes(resp_r1.body_bytes(), "0123".bytes())) {
+        return false;
+    }
+    if let cr = resp_r1.headers.get("Content-Range") {
+        if (!eq_sv(cr, "bytes 0-3/16")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    let req_r2 = match http::Request.new(.get, "/range.bin") {
+        ok(r) => match (move r).with_header("Range", "bytes=-4") {
+            ok(r2) => move r2,
+            err(_) => {
+                return false;
+            },
+        },
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_r2 = assets.serve(&req_r2);
+    if (resp_r2.status.code != 206 || !eq_bytes(resp_r2.body_bytes(), "CDEF".bytes())) {
+        return false;
+    }
+    if let cr = resp_r2.headers.get("Content-Range") {
+        if (!eq_sv(cr, "bytes 12-15/16")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    let req_r416 = match http::Request.new(.get, "/range.bin") {
+        ok(r) => match (move r).with_header("Range", "bytes=99-") {
+            ok(r2) => move r2,
+            err(_) => {
+                return false;
+            },
+        },
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_r416 = assets.serve(&req_r416);
+    if (resp_r416.status.code != 416) {
+        return false;
+    }
+    if let cr = resp_r416.headers.get("Content-Range") {
+        if (!eq_sv(cr, "bytes */16")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    // 6) SPA fallback vs /api/* and /assets/*.js 404.
+    let req_spa = match http::Request.new(.get, "/accounts/1042") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_spa = assets.serve(&req_spa);
+    if (resp_spa.status.code != 200 || !eq_bytes(resp_spa.body_bytes(), index_bytes)) {
+        return false;
+    }
+    let req_api = match http::Request.new(.get, "/api/v1/missing") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (assets.serve(&req_api).status.code != 404) {
+        return false;
+    }
+    let req_miss_js = match http::Request.new(.get, "/assets/missing.js") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (assets.serve(&req_miss_js).status.code != 404) {
+        return false;
+    }
+
+    // 7) Path traversal rejected, HEAD omits body, POST -> 405.
+    let req_trav1 = match http::Request.new(.get, "/../secret.txt") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let c_t1 = assets.serve(&req_trav1).status.code;
+    if (c_t1 != 400 && c_t1 != 404) {
+        return false;
+    }
+    let req_trav2 = match http::Request.new(.get, "/%2e%2e/secret.txt") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let c_t2 = assets.serve(&req_trav2).status.code;
+    if (c_t2 != 400 && c_t2 != 404) {
+        return false;
+    }
+
+    let req_head = match http::Request.new(.head, "/assets/app.js") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_head = assets.serve(&req_head);
+    if (resp_head.status.code != 200 || resp_head.body_bytes().len() != 0) {
+        return false;
+    }
+    if (resp_head.headers.get("Content-Length") == null || resp_head.headers.get("ETag") == null || resp_head.headers.get(
+        "Accept-Ranges"
+    ) == null) {
+        return false;
+    }
+
+    let req_post = match http::Request.new(.post, "/index.html") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_post = assets.serve(&req_post);
+    if (resp_post.status.code != 405 || resp_post.headers.get("Allow") == null) {
+        return false;
+    }
+    return true;
+}
+
+fn run_client_checks(
+    base_url: StringView,
+    allow_h2: bool,
+    pin: u8[32],
+    index_bytes: Slice<u8>,
+    js_bytes: Slice<u8>,
+    css_bytes: Slice<u8>,
+    png_bytes: Slice<u8>,
+    wasm_bytes: Slice<u8>
+): bool {
+    var ccfg = http::ClientConfig.default();
+    ccfg.allow_http2 = allow_h2;
+    let tcfg = tls::ClientConfig.new(tls::Trust.pinned_one(pin));
+    let client = match http::Client.with_tls(ccfg, move tcfg) {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        },
+    };
+
+    var url = String.new();
+    // 1) index.html with Accept-Encoding: zstd, gzip -> zstd + weak ETag + Vary: Accept-Encoding.
+    url = String.from(base_url);
+    url.push_str("/index.html");
+    let r_idx = match http::ClientRequest.get(url.view()).header("Accept-Encoding", "zstd, gzip") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_idx = match client.send(move r_idx) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (resp_idx.status.code != 200) {
+        return false;
+    }
+    if let ce = resp_idx.headers.get("content-encoding") {
+        if (!eq_sv(ce, "zstd")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if let vary = resp_idx.headers.get("vary") {
+        if (!eq_sv(vary, "Accept-Encoding")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if let cc = resp_idx.headers.get("cache-control") {
+        if (!eq_sv(cc, "no-cache")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if let ct = resp_idx.headers.get("content-type") {
+        if (!eq_sv(ct, "text/html; charset=utf-8")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    var weak_etag = String.new();
+    if let et = resp_idx.headers.get("etag") {
+        if (!et.starts_with("W/\"")) {
+            return false;
+        }
+        weak_etag = String.from(et);
+    } else {
+        return false;
+    }
+    var dec_z = ArrayList<u8>.new();
+    match zstd::decompress_to(resp_idx.body.as_slice(), &mut dec_z, Limits.new()) {
+        ok() => {},
+        err(_) => {
+            return false;
+        },
+    }
+    if (!eq_bytes(dec_z.as_slice(), index_bytes)) {
+        return false;
+    }
+
+    // 2) If-None-Match using weakened ETag W/"..." -> 304 Not Modified.
+    let r_304 = match http::ClientRequest.get(url.view()).header(
+        "If-None-Match",
+        weak_etag.view()
+    ) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_304 = match client.send(move r_304) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (resp_304.status.code != 304 || resp_304.body.len() != 0) {
+        return false;
+    }
+
+    // 3) /assets/app.js with gzip + immutable Cache-Control.
+    url = String.from(base_url);
+    url.push_str("/assets/app.js");
+    let r_js = match http::ClientRequest.get(url.view()).header("Accept-Encoding", "gzip") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_js = match client.send(move r_js) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (resp_js.status.code != 200) {
+        return false;
+    }
+    if let ce = resp_js.headers.get("content-encoding") {
+        if (!eq_sv(ce, "gzip")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if let cc = resp_js.headers.get("cache-control") {
+        if (!eq_sv(cc, "public, max-age=31536000, immutable")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    let dec_js = match gzip::gzip_decompress(resp_js.body.as_slice(), 1048576) {
+        ok(v) => move v,
+        err(_) => {
+            return false;
+        },
+    };
+    if (!eq_bytes(dec_js.as_slice(), js_bytes)) {
+        return false;
+    }
+
+    // 4) /assets/style.css with q=0 exclusion on zstd, higher q on deflate than gzip -> deflate.
+    url = String.from(base_url);
+    url.push_str("/assets/style.css");
+    let r_css = match http::ClientRequest.get(url.view()).header(
+        "Accept-Encoding",
+        "zstd;q=0, gzip;q=0.4, deflate;q=0.9"
+    ) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_css = match client.send(move r_css) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (resp_css.status.code != 200) {
+        return false;
+    }
+    if let ce = resp_css.headers.get("content-encoding") {
+        if (!eq_sv(ce, "deflate")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    let dec_css = match gzip::deflate_decompress(resp_css.body.as_slice(), 1048576) {
+        ok(v) => move v,
+        err(_) => {
+            return false;
+        },
+    };
+    if (!eq_bytes(dec_css.as_slice(), css_bytes)) {
+        return false;
+    }
+
+    // 5) PNG skipped by compression, Vary absent, exact bytes.
+    url = String.from(base_url);
+    url.push_str("/assets/logo.png");
+    let r_png = match http::ClientRequest.get(url.view()).header("Accept-Encoding", "zstd, gzip") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_png = match client.send(move r_png) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (resp_png.status.code != 200 || resp_png.headers.get("content-encoding") != null || !eq_bytes(
+        resp_png.body.as_slice(),
+        png_bytes
+    )) {
+        return false;
+    }
+    if let ct = resp_png.headers.get("content-type") {
+        if (!eq_sv(ct, "image/png")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    // 6) woff2 skipped, wasm compressed.
+    url = String.from(base_url);
+    url.push_str("/assets/font.woff2");
+    let r_woff = match http::ClientRequest.get(url.view()).header("Accept-Encoding", "zstd, gzip") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_woff = match client.send(move r_woff) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (resp_woff.status.code != 200 || resp_woff.headers.get("content-encoding") != null) {
+        return false;
+    }
+    if let ct = resp_woff.headers.get("content-type") {
+        if (!eq_sv(ct, "font/woff2")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    url = String.from(base_url);
+    url.push_str("/assets/mod.wasm");
+    let r_wasm = match http::ClientRequest.get(url.view()).header("Accept-Encoding", "gzip") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_wasm = match client.send(move r_wasm) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (resp_wasm.status.code != 200) {
+        return false;
+    }
+    if let ce = resp_wasm.headers.get("content-encoding") {
+        if (!eq_sv(ce, "gzip")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    let dec_wasm = match gzip::gzip_decompress(resp_wasm.body.as_slice(), 1048576) {
+        ok(v) => move v,
+        err(_) => {
+            return false;
+        },
+    };
+    if (!eq_bytes(dec_wasm.as_slice(), wasm_bytes)) {
+        return false;
+    }
+
+    // 7) No Accept-Encoding header -> uncompressed, Vary: Accept-Encoding still present.
+    url = String.from(base_url);
+    url.push_str("/index.html");
+    let resp_plain = match client.get(url.view()) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (resp_plain.status.code != 200 || resp_plain.headers.get("content-encoding") != null || !eq_bytes(
+        resp_plain.body.as_slice(),
+        index_bytes
+    )) {
+        return false;
+    }
+    if let vary = resp_plain.headers.get("vary") {
+        if (!eq_sv(vary, "Accept-Encoding")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    // 8) Range 206 & 416.
+    url = String.from(base_url);
+    url.push_str("/range.bin");
+    let r_rng1 = match http::ClientRequest.get(url.view()).header("Range", "bytes=0-3") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_rng1 = match client.send(move r_rng1) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (resp_rng1.status.code != 206 || !eq_bytes(
+        resp_rng1.body.as_slice(),
+        "0123".bytes()
+    )) {
+        return false;
+    }
+    let r_rng2 = match http::ClientRequest.get(url.view()).header("Range", "bytes=-4") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_rng2 = match client.send(move r_rng2) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (resp_rng2.status.code != 206 || !eq_bytes(
+        resp_rng2.body.as_slice(),
+        "CDEF".bytes()
+    )) {
+        return false;
+    }
+    let r_rng416 = match http::ClientRequest.get(url.view()).header("Range", "bytes=50-60") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_rng416 = match client.send(move r_rng416) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (resp_rng416.status.code != 416) {
+        return false;
+    }
+
+    // 9) SPA fallback /accounts/1042 -> 200 index.html; /api/v1/missing -> 404; /assets/missing.js -> 404.
+    url = String.from(base_url);
+    url.push_str("/accounts/1042");
+    let resp_spa = match client.get(url.view()) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (resp_spa.status.code != 200 || !eq_bytes(resp_spa.body.as_slice(), index_bytes)) {
+        return false;
+    }
+    url = String.from(base_url);
+    url.push_str("/api/v1/missing");
+    let resp_api = match client.get(url.view()) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (resp_api.status.code != 404) {
+        return false;
+    }
+    url = String.from(base_url);
+    url.push_str("/assets/missing.js");
+    let resp_mjs = match client.get(url.view()) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (resp_mjs.status.code != 404) {
+        return false;
+    }
+
+    // 10) HEAD omits body while preserving Content-Length.
+    url = String.from(base_url);
+    url.push_str("/index.html");
+    let r_head = http::ClientRequest.new(.head, url.view());
+    let resp_head = match client.send(move r_head) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (resp_head.status.code != 200 || resp_head.body.len() != 0) {
+        return false;
+    }
+    if (resp_head.headers.get("content-length") == null) {
+        return false;
+    }
+    return true;
+}
+
+fn cleanup_tree(root: &Path) {
+    let dist = (*root).view().join("dist");
+    let assets = dist.view().join("assets");
+    discard fs::remove_file(assets.view().join("app.js"));
+    discard fs::remove_file(assets.view().join("style.css"));
+    discard fs::remove_file(assets.view().join("logo.png"));
+    discard fs::remove_file(assets.view().join("font.woff2"));
+    discard fs::remove_file(assets.view().join("mod.wasm"));
+    discard fs::remove_dir(move assets);
+    discard fs::remove_file(dist.view().join("index.html"));
+    discard fs::remove_file(dist.view().join("range.bin"));
+    discard fs::remove_dir(move dist);
+    discard fs::remove_file((*root).view().join("secret.txt"));
+    discard fs::remove_dir(root);
+}
+
+fn main(): i32 {
+    var exe_dir = Path.from(".");
+    match env::current_exe() {
+        ok(p) => {
+            let ep = Path.from_os(move p);
+            let epv = ep.view();
+            if let par = epv.parent() {
+                exe_dir = par.to_path();
+            }
+        },
+        err(_) => {},
+    }
+    let work_root = exe_dir.view().join("thoth_static_dist_test");
+    cleanup_tree(&work_root);
+    let dist_dir = work_root.view().join("dist");
+    let assets_dir = dist_dir.view().join("assets");
+    match fs::create_dir_all(&assets_dir) {
+        ok() => {},
+        err(_) => {
+            return 1;
+        },
+    }
+
+    let index_buf = repeat_bytes(
+        "<!doctype html><html><body><div id=\"app\">Cairn Thoth SPA</div></body></html>\n",
+        8
+    );
+    let js_buf = repeat_bytes("export function hello() { return 'thoth-static-asset'; }\n", 12);
+    let css_buf = repeat_bytes("body { margin: 0; font-family: system-ui, sans-serif; }\n", 12);
+    let png_hdr: u8[16] = [
+        0x89,
+        0x50,
+        0x4E,
+        0x47,
+        0x0D,
+        0x0A,
+        0x1A,
+        0x0A,
+        0x46,
+        0x41,
+        0x4B,
+        0x45,
+        0x50,
+        0x4E,
+        0x47,
+        0x30
+    ];
+    let png_buf = repeat_slice(&png_hdr, 20);
+    let woff2_buf = repeat_bytes("wOF2FONTBINARYDATA0000", 20);
+    let wasm_hdr: u8[16] = [
+        0x00,
+        0x61,
+        0x73,
+        0x6D,
+        0x01,
+        0x00,
+        0x00,
+        0x00,
+        0x57,
+        0x41,
+        0x53,
+        0x4D,
+        0x44,
+        0x41,
+        0x54,
+        0x41
+    ];
+    let wasm_buf = repeat_slice(&wasm_hdr, 20);
+
+    match fs::write_file(work_root.view().join("secret.txt"), "TOP_SECRET".bytes()) {
+        ok() => {},
+        err(_) => {
+            return 2;
+        },
+    }
+    match fs::write_file(dist_dir.view().join("index.html"), index_buf.as_slice()) {
+        ok() => {},
+        err(_) => {
+            return 2;
+        },
+    }
+    match fs::write_file(
+        dist_dir.view().join("range.bin"),
+        "0123456789ABCDEF".bytes()
+    ) {
+        ok() => {},
+        err(_) => {
+            return 2;
+        },
+    }
+    match fs::write_file(assets_dir.view().join("app.js"), js_buf.as_slice()) {
+        ok() => {},
+        err(_) => {
+            return 2;
+        },
+    }
+    match fs::write_file(assets_dir.view().join("style.css"), css_buf.as_slice()) {
+        ok() => {},
+        err(_) => {
+            return 2;
+        },
+    }
+    match fs::write_file(assets_dir.view().join("logo.png"), png_buf.as_slice()) {
+        ok() => {},
+        err(_) => {
+            return 2;
+        },
+    }
+    match fs::write_file(assets_dir.view().join("font.woff2"), woff2_buf.as_slice()) {
+        ok() => {},
+        err(_) => {
+            return 2;
+        },
+    }
+    match fs::write_file(assets_dir.view().join("mod.wasm"), wasm_buf.as_slice()) {
+        ok() => {},
+        err(_) => {
+            return 2;
+        },
+    }
+
+    var bad: i32 = 0;
+    if (!check_static_assets(
+        index_buf.as_slice(),
+        js_buf.as_slice(),
+        css_buf.as_slice(),
+        png_buf.as_slice(),
+        woff2_buf.as_slice(),
+        wasm_buf.as_slice()
+    )) {
+        bad = bad | 4;
+    }
+
+    var scfg = http::StaticConfig.default();
+    scfg.spa_fallback = true;
+    let sdir = match http::StaticDir.new(&dist_dir, move scfg) {
+        ok(d) => move d,
+        err(_) => {
+            cleanup_tree(&work_root);
+            return 8;
+        },
+    };
+    let ccfg = http::CompressConfig.default();
+
+    var app = http::App.new();
+    app.get(
+        "/api/v1/ping",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            discard move ctx;
+            return http::Response.json_raw(200, "{\"ok\":true}");
+        }
+    );
+    app.use_middleware(
+        fn [move sdir, move ccfg](ctx: &mut http::RequestContext, next: &mut http::Next): http::Response {
+            var resp = next.run(ctx);
+            if (resp.status.code == 404 && !ctx.req.uri.path.view().starts_with("/api/")) {
+                resp = sdir.serve(&ctx.req);
+            }
+            http::compress_response(&ctx.req, &mut resp, &ccfg);
+            return move resp;
+        }
+    );
+
+    let hosts: StringView[1] = ["localhost"];
+    let ident = match tls::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            cleanup_tree(&work_root);
+            return 16;
+        },
+    };
+    let pin = ident.cert_hash();
+    let srv_alpns: StringView[2] = ["h2", "http/1.1"];
+    let tls_scfg = match tls::ServerConfig.new(move ident).with_alpn(&srv_alpns[..]) {
+        ok(c) => move c,
+        err(_) => {
+            cleanup_tree(&work_root);
+            return 16;
+        },
+    };
+    let srv_ctx = match tls::ServerContext.new(move tls_scfg) {
+        ok(c) => move c,
+        err(_) => {
+            cleanup_tree(&work_root);
+            return 16;
+        },
+    };
+    let ip = match addr::IpAddr.parse("127.0.0.1") {
+        ok(x) => x,
+        err(_) => {
+            cleanup_tree(&work_root);
+            return 16;
+        },
+    };
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.new(ip, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            cleanup_tree(&work_root);
+            return 16;
+        },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            cleanup_tree(&work_root);
+            return 16;
+        },
+    };
+
+    let shared_app = sync::AtomicShared.new(move app);
+    let shared_tls = sync::AtomicShared.new(move srv_ctx);
+    let shutdown = http::ShutdownToken.new();
+    let sa = shared_app.clone();
+    let stls = shared_tls.clone();
+    let stok = shutdown.clone();
+    let h_srv = thread::start(
+        fn [move sa, move stls, move listener, move stok](): bool {
+            return http::App.serve_tls_with_drain(
+                &sa,
+                &listener,
+                &stls,
+                &stok,
+                Duration.from_secs(5)
+            );
+        }
+    );
+
+    var base_url = String.from("https://localhost:");
+    // Format port
+    var p_digits: u8[8] = [0; 8];
+    var pc: usize = 0;
+    var pv = port as u32;
+    while (pv > 0) {
+        p_digits[pc] = 48 + ((pv % 10) as u8);
+        pv /= 10;
+        pc += 1;
+    }
+    while (pc > 0) {
+        pc -= 1;
+        if let ch = char.from_u32(p_digits[pc] as u32) {
+            base_url.push(ch);
+        }
+    }
+
+    if (!run_client_checks(
+        base_url.view(),
+        true,
+        pin,
+        index_buf.as_slice(),
+        js_buf.as_slice(),
+        css_buf.as_slice(),
+        png_buf.as_slice(),
+        wasm_buf.as_slice()
+    )) {
+        bad = bad | 32;
+    }
+
+    if (!run_client_checks(
+        base_url.view(),
+        false,
+        pin,
+        index_buf.as_slice(),
+        js_buf.as_slice(),
+        css_buf.as_slice(),
+        png_buf.as_slice(),
+        wasm_buf.as_slice()
+    )) {
+        bad = bad | 64;
+    }
+
+    // Raw TLS HTTP/1.1 path traversal & HEAD body omission wire check.
+    let h1_a: StringView[1] = ["http/1.1"];
+    let raw_tcfg = match tls::ClientConfig.new(tls::Trust.pinned_one(pin)).with_alpn(&h1_a[..]) {
+        ok(c) => move c,
+        err(_) => {
+            shutdown.shutdown();
+            discard (move h_srv).join();
+            cleanup_tree(&work_root);
+            return bad | 128;
+        },
+    };
+    let raw_cli = match tls::ClientContext.new(move raw_tcfg) {
+        ok(c) => move c,
+        err(_) => {
+            shutdown.shutdown();
+            discard (move h_srv).join();
+            cleanup_tree(&work_root);
+            return bad | 128;
+        },
+    };
+    let trav1_resp = send_raw_h1(
+        &raw_cli,
+        port,
+        "GET /../secret.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    );
+    if ((trav1_resp.view().find("400 ") == null && trav1_resp.view().find("404 ") == null) || trav1_resp.view().find(
+        "TOP_SECRET"
+    ) != null) {
+        bad = bad | 256;
+    }
+    let trav2_resp = send_raw_h1(
+        &raw_cli,
+        port,
+        "GET /%2e%2e/secret.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    );
+    if ((trav2_resp.view().find("400 ") == null && trav2_resp.view().find("404 ") == null) || trav2_resp.view().find(
+        "TOP_SECRET"
+    ) != null) {
+        bad = bad | 512;
+    }
+    let head_resp = send_raw_h1(
+        &raw_cli,
+        port,
+        "HEAD /index.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    );
+    if (head_resp.view().find("200 OK") == null || head_resp.view().find("Cairn Thoth SPA") != null) {
+        bad = bad | 1024;
+    }
+
+    shutdown.shutdown();
+    discard (move h_srv).join();
+    cleanup_tree(&work_root);
+    return bad;
+}

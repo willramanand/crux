@@ -1,0 +1,443 @@
+/// HTTP response compression middleware helper (`zstd`, `gzip`, `deflate`) with
+/// RFC 9110 `Accept-Encoding` q-value negotiation, `Vary: Accept-Encoding`, and ETag weakening.
+///
+/// Layer: os.
+module std::http::compress;
+
+import std::collection::ArrayList;
+import std::compress::gzip;
+import std::compress::zstd;
+import std::http::message::Request;
+import std::http::message::Response;
+import std::http::message::ResponseBody;
+import std::http::types::eq_ascii_icase;
+import std::string::String;
+import std::string::StringView;
+
+/// Configuration for `compress_response`.
+pub struct CompressConfig {
+    /// Minimum response body size in bytes before compression is attempted (default `256`).
+    pub min_bytes: usize;
+    /// Enables `zstd` (`Content-Encoding: zstd`, default `true`).
+    pub enable_zstd: bool;
+    /// Enables `gzip` (`Content-Encoding: gzip`, default `true`).
+    pub enable_gzip: bool;
+    /// Enables `deflate` (`Content-Encoding: deflate`, default `true`).
+    pub enable_deflate: bool;
+    /// Zstandard compression level passed to `std::compress::zstd` (default `3`).
+    pub zstd_level: i32;
+    /// Gzip/deflate compression level passed to `std::compress::gzip` (default `6`).
+    pub gzip_level: i32;
+}
+
+/// Returns the default `CompressConfig` (`min_bytes = 256`, `zstd = 3`, `gzip = 6`, all codecs enabled).
+pub fn CompressConfig.default(): Self {
+    return CompressConfig {
+        min_bytes: 256,
+        enable_zstd: true,
+        enable_gzip: true,
+        enable_deflate: true,
+        zstd_level: 3,
+        gzip_level: 6,
+    };
+}
+
+fn is_ows(b: u8): bool {
+    return b == 32 || b == 9;
+}
+
+fn trim_ows(s: Slice<u8>): Slice<u8> {
+    var start: usize = 0;
+    var end = s.len();
+    while (start < end && is_ows(s[start])) {
+        start += 1;
+    }
+    while (end > start && is_ows(s[end - 1])) {
+        end -= 1;
+    }
+    return s[start..end];
+}
+
+fn eq_bytes_icase(a: Slice<u8>, b: StringView): bool {
+    let bb = b.bytes();
+    if (a.len() != bb.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        var ca = a[i];
+        var cb = bb[i];
+        if (ca >= 65 && ca <= 90) {
+            ca += 32;
+        }
+        if (cb >= 65 && cb <= 90) {
+            cb += 32;
+        }
+        if (ca != cb) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn starts_with_icase(hay: Slice<u8>, prefix: StringView): bool {
+    let pb = prefix.bytes();
+    if (hay.len() < pb.len()) {
+        return false;
+    }
+    return eq_bytes_icase(hay[0..pb.len()], prefix);
+}
+
+fn extract_media_type(ct: StringView): Slice<u8> {
+    let raw = ct.bytes();
+    var semi = raw.len();
+    var i: usize = 0;
+    while (i < raw.len()) {
+        if (raw[i] == 59) {
+            semi = i;
+            break;
+        }
+        i += 1;
+    }
+    return trim_ows(raw[0..semi]);
+}
+
+fn is_compressible_mime(ct_opt: StringView?): bool {
+    var media: Slice<u8> = "".bytes();
+    if let ct = ct_opt {
+        media = extract_media_type(ct);
+    } else {
+        return false;
+    }
+    if (media.len() == 0) {
+        return false;
+    }
+    if (starts_with_icase(media, "image/")) {
+        return eq_bytes_icase(media, "image/svg+xml");
+    }
+    if (starts_with_icase(media, "font/") || starts_with_icase(media, "audio/") || starts_with_icase(
+        media,
+        "video/"
+    )) {
+        return false;
+    }
+    if (eq_bytes_icase(media, "application/zip") || eq_bytes_icase(
+        media,
+        "application/x-zip-compressed"
+    ) || eq_bytes_icase(media, "application/gzip") || eq_bytes_icase(media, "application/x-gzip") || eq_bytes_icase(
+        media,
+        "application/zstd"
+    ) || eq_bytes_icase(media, "application/x-zstd") || eq_bytes_icase(media, "application/pdf")) {
+        return false;
+    }
+    return true;
+}
+
+fn ensure_vary_accept_encoding(resp: &mut Response) {
+    let hdrs = (*resp).headers.as_slice();
+    var vary_count: usize = 0;
+    var first_val = String.new();
+    var i: usize = 0;
+    while (i < hdrs.len()) {
+        if (eq_ascii_icase(hdrs[i].name.view(), "vary")) {
+            let val = hdrs[i].value.view().bytes();
+            var start: usize = 0;
+            var pos: usize = 0;
+            while (pos <= val.len()) {
+                if (pos == val.len() || val[pos] == 44) {
+                    let tok = trim_ows(val[start..pos]);
+                    if ((tok.len() == 1 && tok[0] == 42) || eq_bytes_icase(tok, "accept-encoding")) {
+                        return;
+                    }
+                    start = pos + 1;
+                }
+                pos += 1;
+            }
+            if (vary_count == 0) {
+                first_val = String.from(hdrs[i].value.view());
+            }
+            vary_count += 1;
+        }
+        i += 1;
+    }
+    if (vary_count == 0) {
+        discard (*resp).headers.set("Vary", "Accept-Encoding");
+    } else if (vary_count == 1 && !first_val.is_empty()) {
+        var merged = ArrayList<u8>.new();
+        merged.extend_from_slice(first_val.view().bytes());
+        merged.extend_from_slice(", Accept-Encoding".bytes());
+        let ms = String.from_utf8_lossy(merged.as_slice());
+        discard (*resp).headers.set("Vary", ms.view());
+    } else {
+        discard (*resp).headers.append("Vary", "Accept-Encoding");
+    }
+}
+
+fn parse_q_milli(val: Slice<u8>): i32? {
+    let s = trim_ows(val);
+    if (s.len() == 0) {
+        return null;
+    }
+    if (s[0] == 49) {
+        if (s.len() == 1) {
+            return 1000;
+        }
+        if (s[1] != 46 || s.len() > 5) {
+            return null;
+        }
+        var i: usize = 2;
+        while (i < s.len()) {
+            if (s[i] != 48) {
+                return null;
+            }
+            i += 1;
+        }
+        return 1000;
+    }
+    if (s[0] == 48) {
+        if (s.len() == 1) {
+            return 0;
+        }
+        if (s[1] != 46 || s.len() > 5) {
+            return null;
+        }
+        var weight: i32 = 100;
+        var acc: i32 = 0;
+        var i: usize = 2;
+        while (i < s.len()) {
+            let b = s[i];
+            if (b < 48 || b > 57) {
+                return null;
+            }
+            acc += ((b - 48) as i32) * weight;
+            weight /= 10;
+            i += 1;
+        }
+        return acc;
+    }
+    return null;
+}
+
+enum ChosenEncoding {
+    none,
+    zstd,
+    gzip,
+    deflate,
+}
+
+fn negotiate_encoding(req: &Request, cfg: &CompressConfig): ChosenEncoding {
+    var q_zstd: i32 = -1;
+    var q_gzip: i32 = -1;
+    var q_deflate: i32 = -1;
+    var q_star: i32 = -1;
+
+    let hdrs = (*req).headers.as_slice();
+    var hi: usize = 0;
+    while (hi < hdrs.len()) {
+        if (eq_ascii_icase(hdrs[hi].name.view(), "accept-encoding")) {
+            let raw = hdrs[hi].value.view().bytes();
+            var start: usize = 0;
+            var pos: usize = 0;
+            while (pos <= raw.len()) {
+                if (pos == raw.len() || raw[pos] == 44) {
+                    let item = trim_ows(raw[start..pos]);
+                    if (item.len() > 0) {
+                        var semi = item.len();
+                        var k: usize = 0;
+                        while (k < item.len()) {
+                            if (item[k] == 59) {
+                                semi = k;
+                                break;
+                            }
+                            k += 1;
+                        }
+                        let coding = trim_ows(item[0..semi]);
+                        var q_val: i32 = 1000;
+                        var q_valid = true;
+                        if (semi < item.len()) {
+                            var p_start = semi + 1;
+                            var p_pos = semi + 1;
+                            while (p_pos <= item.len()) {
+                                if (p_pos == item.len() || item[p_pos] == 59) {
+                                    let param = trim_ows(item[p_start..p_pos]);
+                                    var eq_at: usize = param.len();
+                                    var m: usize = 0;
+                                    while (m < param.len()) {
+                                        if (param[m] == 61) {
+                                            eq_at = m;
+                                            break;
+                                        }
+                                        m += 1;
+                                    }
+                                    if (eq_at < param.len()) {
+                                        let pname = trim_ows(param[0..eq_at]);
+                                        if (eq_bytes_icase(pname, "q")) {
+                                            if let qm = parse_q_milli(
+                                                param[(eq_at + 1)..param.len()]
+                                            ) {
+                                                q_val = qm;
+                                            } else {
+                                                q_valid = false;
+                                            }
+                                        }
+                                    }
+                                    p_start = p_pos + 1;
+                                }
+                                p_pos += 1;
+                            }
+                        }
+                        if (q_valid && coding.len() > 0) {
+                            if (eq_bytes_icase(coding, "zstd")) {
+                                q_zstd = q_val;
+                            } else if (eq_bytes_icase(coding, "gzip") || eq_bytes_icase(
+                                coding,
+                                "x-gzip"
+                            )) {
+                                q_gzip = q_val;
+                            } else if (eq_bytes_icase(coding, "deflate")) {
+                                q_deflate = q_val;
+                            } else if (coding.len() == 1 && coding[0] == 42) {
+                                q_star = q_val;
+                            }
+                        }
+                    }
+                    start = pos + 1;
+                }
+                pos += 1;
+            }
+        }
+        hi += 1;
+    }
+
+    let eff_zstd = if (!(*cfg).enable_zstd) {
+        0
+    } else if (q_zstd >= 0) {
+        q_zstd
+    } else if (q_star >= 0) {
+        q_star
+    } else {
+        0
+    };
+    let eff_gzip = if (!(*cfg).enable_gzip) {
+        0
+    } else if (q_gzip >= 0) {
+        q_gzip
+    } else if (q_star >= 0) {
+        q_star
+    } else {
+        0
+    };
+    let eff_deflate = if (!(*cfg).enable_deflate) {
+        0
+    } else if (q_deflate >= 0) {
+        q_deflate
+    } else if (q_star >= 0) {
+        q_star
+    } else {
+        0
+    };
+
+    var best_q: i32 = 0;
+    var best = ChosenEncoding.none;
+    if (eff_zstd > best_q) {
+        best_q = eff_zstd;
+        best = .zstd;
+    }
+    if (eff_gzip > best_q) {
+        best_q = eff_gzip;
+        best = .gzip;
+    }
+    if (eff_deflate > best_q) {
+        best = .deflate;
+    }
+    return best;
+}
+
+fn weaken_etag_if_strong(resp: &mut Response) {
+    if let cur = (*resp).headers.get("etag") {
+        let bytes = cur.bytes();
+        if (bytes.len() >= 2 && bytes[0] == 34) {
+            var weak = ArrayList<u8>.new();
+            weak.extend_from_slice("W/".bytes());
+            weak.extend_from_slice(bytes);
+            let ws = String.from_utf8_lossy(weak.as_slice());
+            discard (*resp).headers.set("ETag", ws.view());
+        }
+    }
+}
+
+/// Negotiates `Accept-Encoding` and compresses eligible in-memory `Response` bodies using `zstd`,
+/// `gzip`, or `deflate`, adding `Vary: Accept-Encoding` and weakening strong `ETag`s.
+pub fn compress_response(req: &Request, resp: &mut Response, cfg: &CompressConfig) {
+    let code = (*resp).status.code;
+    if (code < 200 || code == 204 || code == 304 || code == 206) {
+        return;
+    }
+    if ((*resp).headers.contains("content-encoding")) {
+        return;
+    }
+    let body_len = match &(*resp).body {
+        .bytes { data } => (*data).len(),
+        _ => {
+            return;
+        },
+    };
+    if (body_len < (*cfg).min_bytes) {
+        return;
+    }
+    if (!is_compressible_mime((*resp).headers.get("content-type"))) {
+        return;
+    }
+
+    ensure_vary_accept_encoding(resp);
+
+    let chosen = negotiate_encoding(req, cfg);
+    let src = (*resp).body_bytes();
+    var compressed = ArrayList<u8>.new();
+    var enc_name: StringView = "";
+    match chosen {
+        .none => {
+            return;
+        },
+        .zstd => {
+            match zstd::compress_to(src, &mut compressed, (*cfg).zstd_level) {
+                ok() => {
+                    enc_name = "zstd";
+                },
+                err(_) => {
+                    return;
+                },
+            }
+        },
+        .gzip => {
+            match gzip::gzip_compress(src, (*cfg).gzip_level) {
+                ok(out) => {
+                    compressed = move out;
+                    enc_name = "gzip";
+                },
+                err(_) => {
+                    return;
+                },
+            }
+        },
+        .deflate => {
+            match gzip::deflate_compress(src, (*cfg).gzip_level) {
+                ok(out) => {
+                    compressed = move out;
+                    enc_name = "deflate";
+                },
+                err(_) => {
+                    return;
+                },
+            }
+        },
+    }
+
+    if (compressed.len() >= body_len) {
+        return;
+    }
+    (*resp).body = ResponseBody.bytes { data: move compressed };
+    discard (*resp).headers.set("Content-Encoding", enc_name);
+    weaken_etag_if_strong(resp);
+}
