@@ -181,7 +181,7 @@ pub fn Endpoint.bind(addr: net::SocketAddr, var engine: Engine): Self fails Erro
 /// that new datagrams for it are dropped and counted (`dropped`), as a full socket buffer
 /// would. A shard endpoint supports `pump`, `pump_once` and `pump_with` (after `register`), not
 /// `next`. Fails with `invalid_input` if `self` is already split or a shard, `inbox_cap` is 0,
-/// or `Engine.split` refuses.
+/// or `Engine.split` refuses (`count` outside 2..=256 included).
 pub fn Endpoint.split(self: &mut Self, count: usize, inbox_cap: usize): ArrayList<Endpoint> fails Error {
     if (self.inbox != null || !self.outs.is_empty() || inbox_cap == 0) {
         return err(Error.new(.invalid_input));

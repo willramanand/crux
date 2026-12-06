@@ -1397,11 +1397,12 @@ pub fn Engine.client(config: ClientConfig): Self fails Error {
 /// and one `max_connections` budget; `retry_threshold` applies per shard, divided by `count`.
 /// `self` stays a template without connections whose `router()` reports the split. Fails with `invalid_input`
 /// on a client engine, an engine with connections, an already split engine or one of its
-/// shards, or `count` outside 1..=256.
+/// shards, or `count` outside 2..=256 (one shard would issue untagged CIDs and could be split
+/// again).
 pub fn Engine.split(self: &mut Self, count: usize): ArrayList<Engine> fails Error {
     let st = &mut *self.state;
     // An already split engine (template or shard) refuses: its CIDs are tagged for one split.
-    if (!st.is_server || st.active_count != 0 || count == 0 || count > 256 || st.router.n > 1 || st.shard_conns != null) {
+    if (!st.is_server || st.active_count != 0 || count < 2 || count > 256 || st.router.n > 1 || st.shard_conns != null) {
         return err(Error.new(.invalid_input));
     }
     var keys: u8[16] = [0; 16];

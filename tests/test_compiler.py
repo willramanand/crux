@@ -41742,6 +41742,8 @@ fn run(): i32 fails quic::Error {
     scfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
     scfg.limits.max_connections = 2;
     var tmpl = try quic::Engine.server(move scfg);
+    // One shard would issue untagged CIDs and leave the template splittable again.
+    match tmpl.split(1) { ok(_) => { return ok(52); }, err(_) => {} }
     var shards = try tmpl.split(4);
     if (shards.len() != 4 || tmpl.router().count() != 4) { return ok(2); }
     // Bad splits: already split engines keep working; a client engine or a zero count refuses.
