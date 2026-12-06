@@ -222,7 +222,7 @@ Gate shorthand: `G` = `python tests/test_compiler.py build/cruxc.exe <tmp> -k <k
 **N0 Prereqs** (review at end)
 - [ ] N0.1 [S] `bind.toml` MD5 / RSA / X509 sig; `crypto::legacy::{md5,sha1}`, `crypto::rsa` OAEP (SHA-1, SHA-256). Check: RFC 1321 / 3174 vectors, Wycheproof RSA-OAEP encrypt -> AWS-LC decrypt round trip.
 - [x] N0.2 [O] `string::unicode` NFC / NFKC (tables generated from UCD 16.0 by committed script). Check: NormalizationTest.txt full pass.
-- [ ] N0.3 [S] `crypto::saslprep` (RFC 3454 tables B.1, C.*, RFC 4013) + ASCII fast path. Check: RFC 4013 section 3 examples.
+- [x] N0.3 [S] `crypto::saslprep` (RFC 3454 tables B.1, C.*, RFC 4013) + ASCII fast path. Check: RFC 4013 section 3 examples.
 - [ ] N0.4 [O] `tls::TlsSession` sans-IO; TlsStream on top; `peer_cert_der`, `tls_server_end_point()`. Check: existing tls tests green + session echo + binding vectors (ECDSA-SHA256 / RSA-SHA384 certs).
 - [ ] N0.5 [O] `net::wait` (ready + deadline + interrupt) + `TcpStream.connect_host_timeout`. Check: cross-thread interrupt wakes < 50 ms; deadline -> timeout; unreachable addr falls through to the next.
 - [ ] N0.6 [O] sql seam: `WireDriver`, `wire` arms, ColReader kinds + `from_col` overrides, error kinds / cause, `Connection.connect(url)` skeleton, Transport fn table. Check: `G -k test_std_sql` green + fake in-memory WireDriver through Connection / Statement / Rows / Pool.

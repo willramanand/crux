@@ -31773,6 +31773,97 @@ fn main(): i32 {
             with self.subTest(mode=mode):
                 self.native(program, 42, mode=mode)
 
+    def test_saslprep_rfc4013(self):
+        # N0.3: SASLprep. RFC 4013 section 3 examples (return codes 1-7), mapping (B.1 to nothing, C.1.2 to
+        # space), each prohibited table C.2.1 - C.9, the RFC 3454 section 6 bidi rule, unassigned (A.1)
+        # code points passing `query` but not `stored`, and the printable-ASCII fast path costing exactly
+        # one allocation (the copy) through a Counting allocator. O0 + O2.
+        program = r"""
+module main;
+import std::crypto::saslprep;
+import std::crypto::saslprep::Profile;
+import std::memory::AllocRef;
+import std::memory::Heap;
+import std::memory::testing::Counting;
+import std::string::StringView;
+import std::sync::AtomicShared;
+
+fn gives(text: StringView, p: Profile, want: StringView): bool {
+    return match saslprep::prepare(text, p) {
+        ok(made) => made == want,
+        err(_e) => false,
+    };
+}
+
+// 0 prepared, 1 prohibited, 2 unassigned, 3 bidi, 4 out of memory.
+fn kind(text: StringView, p: Profile): i32 {
+    return match saslprep::prepare(text, p) {
+        ok(_made) => 0,
+        err(e) => match e {
+            .prohibited => 1,
+            .unassigned => 2,
+            .bidi => 3,
+            .out_of_memory => 4,
+        },
+    };
+}
+
+fn main(): i32 {
+    // RFC 4013 section 3.
+    if (!gives("I\u{AD}X", .stored, "IX")) { return 1; }
+    if (!gives("user", .stored, "user")) { return 2; }
+    if (!gives("USER", .stored, "USER")) { return 3; }
+    if (!gives("\u{AA}", .stored, "a")) { return 4; }
+    if (!gives("\u{2168}", .stored, "IX")) { return 5; }
+    if (kind("\u{7}", .query) != 1) { return 6; }
+    if (kind("\u{627}1", .query) != 3) { return 7; }
+    // Mapping: C.1.2 spaces to U+0020, B.1 to nothing, NFKC.
+    if (!gives("a\u{A0}b\u{2003}c\u{3000}", .stored, "a b c ")) { return 10; }
+    if (!gives("\u{200B}\u{FEFF}\u{FE0F}", .stored, "")) { return 11; }
+    if (!gives("\u{FB01}e\u{301}", .stored, "fi\u{E9}")) { return 12; }
+    if (!gives("", .stored, "") || !gives("p@ss w0rd~", .stored, "p@ss w0rd~")) { return 13; }
+    // Prohibited output: C.2.1 / C.2.2 controls, C.3 private use, C.4 non-character, C.5 surrogate code
+    // points cannot occur in UTF-8, C.6, C.7, C.8, C.9; ASCII and non-ASCII paths both.
+    if (kind("ab\u{7F}", .query) != 1 || kind("\u{E9}\u{1F}", .query) != 1) { return 20; }
+    if (kind("\u{80}", .query) != 1 || kind("\u{1D173}", .query) != 1) { return 21; }
+    if (kind("\u{E000}", .query) != 1 || kind("\u{10FFFD}", .query) != 1) { return 22; }
+    if (kind("\u{FDD0}", .query) != 1 || kind("\u{FFFF}", .query) != 1) { return 23; }
+    if (kind("\u{FFF9}", .query) != 1 || kind("\u{2FF0}", .query) != 1) { return 24; }
+    if (kind("a\u{200E}", .query) != 1 || kind("\u{202E}x", .query) != 1) { return 25; }
+    if (kind("\u{E0001}", .query) != 1 || kind("x\u{E0041}", .query) != 1) { return 26; }
+    // Bidi: RandALCat only, or with neutral digits inside, is fine; with LCat, or not at both ends, is not.
+    if (!gives("\u{627}\u{628}", .stored, "\u{627}\u{628}") || !gives("\u{5D0}1\u{5D1}", .query, "\u{5D0}1\u{5D1}")) {
+        return 30;
+    }
+    if (kind("\u{627}a\u{628}", .query) != 3 || kind("1\u{627}", .query) != 3) { return 31; }
+    if (kind("\u{5D0}x", .query) != 3 || kind("a\u{5D0}b", .query) != 3) { return 32; }
+    // Unassigned in Unicode 3.2: query passes them (normalized by today's NFKC), stored rejects them.
+    if (!gives("\u{221}", .query, "\u{221}") || kind("\u{221}", .stored) != 2) { return 40; }
+    if (!gives("x\u{1F600}", .query, "x\u{1F600}") || kind("x\u{1F600}", .stored) != 2) { return 41; }
+    // ASCII fast path: one allocation (the result), nothing live afterwards; the general path frees its
+    // working buffers.
+    let counter = AtomicShared.new(Counting<Heap>.new(Heap {}));
+    var i = 0;
+    while (i < 1000) {
+        match saslprep::prepare_using("pencil and paper", .stored, AllocRef.shared(counter.clone())) {
+            ok(made) => { if (made != "pencil and paper") { return 50; } },
+            err(_e) => { return 51; },
+        }
+        i += 1;
+    }
+    if (counter.get().allocations() != 1000 || counter.get().live_blocks() != 0) { return 52; }
+    match saslprep::prepare_using("I\u{AD}X", .stored, AllocRef.shared(counter.clone())) {
+        ok(made) => { if (made != "IX") { return 53; } },
+        err(_e) => { return 54; },
+    }
+    if (counter.get().live_blocks() != 0) { return 55; }
+    return 42;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
     def test_io_split_write_pipe(self):
         # R6a.2b: a non-console stdout (a pipe) keeps WriteFile bytes: a UTF-8 sequence split
         # across two writes reaches the pipe unchanged (no conversion, nothing held).

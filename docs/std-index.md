@@ -42,6 +42,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::crypto::hmac` (11 items, `stdlib/std/crypto/hmac.cx`)
 - `std::crypto::kdf` (18 items, `stdlib/std/crypto/kdf.cx`)
 - `std::crypto::password` (6 items, `stdlib/std/crypto/password.cx`)
+- `std::crypto::saslprep` (5 items, `stdlib/std/crypto/saslprep.cx`)
 - `std::crypto::sha2` (28 items, `stdlib/std/crypto/sha2.cx`)
 - `std::crypto::sha3` (28 items, `stdlib/std/crypto/sha3.cx`)
 - `std::crypto::x25519` (13 items, `stdlib/std/crypto/x25519.cx`)
@@ -1178,6 +1179,16 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `hash_with_salt` | fn | `pub fn hash_with_salt(variant: Argon2, password: Slice<u8>, salt: Slice<u8>, params: Params, out: &mut String ) fails Error` | Deterministic variant of `hash` accepting an explicit caller-supplied `salt` (8..=64 bytes). |
 | `verify` | fn | `pub fn verify<ref T: Text>(password: Slice<u8>, phc: T, caps: Params) fails Error` | Verifies `password` against a bounded PHC string `phc` (accepts any `Text`) without exceeding `caps`. |
 | `verify_using` | fn | `pub fn verify_using<ref T: Text>(password: Slice<u8>, phc: T, caps: Params, allocator: AllocRef ) fails Error` | Like `verify`, routing libargon2's working-memory allocations through `allocator` so callers or tests (for example with `std::memory::testing::Counting`) can enforce zero allocation on over-cap rej... |
+
+## `std::crypto::saslprep`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Profile` | enum | `pub enum Profile` | Which stringprep profile to apply (RFC 3454 section 7). |
+| `Error` | enum | `pub enum Error impl fmt::Describe` | Why a string cannot be prepared. |
+| `Error.description` | fn | `pub fn Error.description(self: &Self): StringView` | Human-readable description of a SASLprep error. |
+| `prepare` | fn | `pub fn prepare<ref T: Text>(text: T, profile: Profile): String fails Error` | `text` prepared by SASLprep under `profile`, as a new string on the global heap. |
+| `prepare_using` | fn | `pub fn prepare_using<ref T: Text>(text: T, profile: Profile, allocator: AllocRef): String fails Error` | `prepare` with the result and the working buffers (freed before returning) from `allocator`. |
 
 ## `std::crypto::sha2`
 
@@ -4655,7 +4666,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `is_nfkc` | fn | `pub fn is_nfkc<ref T: Text>(text: T): bool` | True when `text` is in NFKC. |
 | `is_nfkd` | fn | `pub fn is_nfkd<ref T: Text>(text: T): bool` | True when `text` is in NFKD. |
 | `try_normalize` | fn | `pub fn try_normalize<ref T: Text>(text: T, form: Form): String fails AllocError` | `text` in `form` as a new string on the global heap, or the allocator's error. |
-| `try_normalize_using` | fn | `pub fn try_normalize_using<ref T: Text>(text: T, form: Form, allocator: AllocRef): String fails AllocError` | `try_normalize` with the result and the working buffer (4 bytes per code point after the stable prefix, freed before returning) from `allocator`. |
+| `try_normalize_using` | fn | `pub fn try_normalize_using<ref T: Text>(text: T, form: Form, allocator: AllocRef): String fails AllocError` | `try_normalize` with the result and the working buffer (reserved at 4 bytes per input byte after the stable prefix, growing if decompositions need more; freed before returning) from `allocator`. |
 | `normalize` | fn | `pub fn normalize<ref T: Text>(text: T, form: Form): String` | `try_normalize`; stops the program when the allocator fails. |
 | `nfc` | fn | `pub fn nfc<ref T: Text>(text: T): String` | `text` in NFC (canonical composition) on the global heap. |
 | `nfd` | fn | `pub fn nfd<ref T: Text>(text: T): String` | `text` in NFD (canonical decomposition) on the global heap. |
