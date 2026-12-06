@@ -5,6 +5,7 @@
 /// Layer: os.
 module std::net::udp;
 
+import std::atomic::Atomic;
 import std::io;
 import std::memory;
 import std::net::addr::IpAddr;
@@ -613,6 +614,8 @@ pub struct UdpSocket {
     dual_stack: bool;
     ecn_ok: bool;
     gro_ok: bool;
+    // Set once the kernel refused segmentation offload: later batches go straight to the loop.
+    seg_off: Atomic<bool>;
 }
 
 @target::os("windows")
@@ -634,11 +637,19 @@ pub struct UdpSocket {
     dual_stack: bool;
     ecn_ok: bool;
     gro_ok: bool;
+    // Set once the kernel refused segmentation offload: later batches go straight to the loop.
+    seg_off: Atomic<bool>;
 }
 
 /// True if kernel receive coalescing (GRO / URO) was successfully enabled on `self`.
 pub fn UdpSocket.gro_enabled(self: &Self): bool {
     return self.gro_ok;
+}
+
+/// False once the kernel refused segmentation offload (GSO / USO) on `self`: `send_batch` then
+/// sends one datagram per segment. True before the first `send_batch` that needed it.
+pub fn UdpSocket.gso_enabled(self: &Self): bool {
+    return !self.seg_off.load_explicit(.relaxed);
 }
 
 /// True if kernel ECN metadata reception was enabled on `self`.
@@ -824,6 +835,7 @@ pub fn UdpSocket.bind(addr: SocketAddr, options: UdpOptions): Self fails io::Err
             dual_stack: is_v6 && options.dual_stack,
             ecn_ok: caps.ecn_ok,
             gro_ok: caps.gro_ok,
+            seg_off: Atomic<bool>.new(false),
         }
     );
 }
@@ -934,6 +946,7 @@ pub fn UdpSocket.bind(addr: SocketAddr, options: UdpOptions): Self fails io::Err
             dual_stack: is_v6 && options.dual_stack,
             ecn_ok: caps.ecn_ok,
             gro_ok: caps.gro_ok,
+            seg_off: Atomic<bool>.new(false),
         }
     );
 }
@@ -1207,7 +1220,7 @@ fn win_send_batch_impl(self: &UdpSocket, batch: &Batch): usize fails io::Error {
         lvl = WIN_IPPROTO_IPV6;
         tp = WIN_IPV6_ECN;
     }
-    let want_uso = batch.segment_size > 0 && batch.payload.len() > (batch.segment_size as usize);
+    let want_uso = batch.segment_size > 0 && batch.payload.len() > (batch.segment_size as usize) && !self.seg_off.load_explicit(.relaxed);
     if (want_uso) {
         if let sfn = self.send_msg_fn {
             var ctrl: u8[64] = [0; 64];
@@ -1238,6 +1251,7 @@ fn win_send_batch_impl(self: &UdpSocket, batch: &Batch): usize fails io::Error {
                     if (e.code != WIN_WSAEINVAL && e.code != WIN_WSAEOPNOTSUPP) {
                         return err(e);
                     }
+                    self.seg_off.store_explicit(true, .relaxed);
                 },
             }
         }
@@ -1271,7 +1285,8 @@ fn posix_send_batch_impl(self: &UdpSocket, batch: &Batch): usize fails io::Error
     if (ecn_val != 0) {
         posix_append_cmsg_i32(&mut ctrl, &mut coff, lvl, tp, ecn_val);
     }
-    let want_gso = batch.segment_size > 0 && batch.payload.len() > (batch.segment_size as usize);
+    let segmented = batch.segment_size > 0 && batch.payload.len() > (batch.segment_size as usize);
+    let want_gso = segmented && !self.seg_off.load_explicit(.relaxed);
     if (want_gso) {
         posix_append_cmsg_u16(
             &mut ctrl,
@@ -1281,15 +1296,18 @@ fn posix_send_batch_impl(self: &UdpSocket, batch: &Batch): usize fails io::Error
             batch.segment_size
         );
     }
-    match posix_sendmsg_raw(fd, &sa, salen, batch.payload, &mut ctrl, coff) {
-        ok(sent) => {
-            return ok(sent);
-        },
-        err(e) => {
-            if (!want_gso || (e.code != LINUX_EINVAL && e.code != LINUX_EOPNOTSUPP && e.code != LINUX_EIO)) {
-                return err(e);
-            }
-        },
+    if (want_gso || !segmented) {
+        match posix_sendmsg_raw(fd, &sa, salen, batch.payload, &mut ctrl, coff) {
+            ok(sent) => {
+                return ok(sent);
+            },
+            err(e) => {
+                if (!want_gso || (e.code != LINUX_EINVAL && e.code != LINUX_EOPNOTSUPP && e.code != LINUX_EIO)) {
+                    return err(e);
+                }
+                self.seg_off.store_explicit(true, .relaxed);
+            },
+        }
     }
     let step = batch.segment_size as usize;
     var offset: usize = 0;

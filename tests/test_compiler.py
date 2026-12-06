@@ -42866,6 +42866,146 @@ fn main(): i32 {
         run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 0, f"rc={run.returncode} {run.stdout} {run.stderr}")
 
+    def test_quic_tx_segments_coalesce(self):
+        # http-perf phase 4: with `set_max_tx_segments(n)` a bulk stream leaves `poll_transmit` as
+        # equal-size segments in one `Transmit` (one GSO / USO send); every segment but the last
+        # is exactly `segment_size`, each one is a whole QUIC packet (fed one by one, the peer gets
+        # every byte), and the default (1) never coalesces.
+        src_text = """module quic_tx_segments;
+import std::net::addr as net;
+import std::net::quic;
+import std::string::StringView;
+import std::time::Duration;
+import std::time::Instant;
+
+struct Stats {
+    transmits: usize;
+    coalesced: usize;
+    max_segments: usize;
+    bad: usize;
+}
+
+// Moves packets both ways; `srv`-bound batches are split into their segments.
+fn pump(cli: &mut quic::Engine, srv: &mut quic::Engine, now: Instant, st: &mut Stats) {
+    let cli_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var tx = quic::Transmit.new();
+    var rounds: usize = 0;
+    while (rounds < 4096) {
+        var moved = false;
+        while (cli.poll_transmit(now, &mut tx)) {
+            moved = true;
+            st.transmits += 1;
+            let p = tx.payload.as_slice();
+            let seg = tx.segment_size as usize;
+            if (seg == 0) {
+                srv.handle_datagram(now, cli_addr, p, tx.ecn.as_u8());
+                continue;
+            }
+            st.coalesced += 1;
+            if (p.len() <= seg) { st.bad += 1; }
+            var off: usize = 0;
+            var n: usize = 0;
+            while (off < p.len()) {
+                var end = off + seg;
+                if (end > p.len()) { end = p.len(); }
+                srv.handle_datagram(now, cli_addr, &p[off..end], tx.ecn.as_u8());
+                off = end;
+                n += 1;
+            }
+            if (n > st.max_segments) { st.max_segments = n; }
+        }
+        while (srv.poll_transmit(now, &mut tx)) {
+            moved = true;
+            if (tx.segment_size != 0) { st.bad += 1; }
+            cli.handle_datagram(now, srv_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+        }
+        if (!moved) { break; }
+        rounds += 1;
+    }
+}
+
+fn run(): i32 fails quic::Error {
+    let names: StringView[1] = ["localhost"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpn: StringView[1] = ["cairn-test"];
+    var scfg = try quic::ServerConfig.new(move id, &alpn[..]);
+    scfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var srv = try quic::Engine.server(move scfg);
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+    ccfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    var cli = try quic::Engine.client(move ccfg);
+    cli.set_max_tx_segments(16);
+    var st = Stats { transmits: 0, coalesced: 0, max_segments: 0, bad: 0 };
+    var now = Instant.now();
+    let cid = try cli.connect(now, net::SocketAddr.v4(127, 0, 0, 1, 4433), "localhost");
+    pump(&mut cli, &mut srv, now, &mut st);
+    var srv_cid = cid;
+    while (true) {
+        if let ev = srv.poll_event() {
+            if let .incoming { conn, remote: _ } = ev { srv_cid = conn; }
+        } else { break; }
+    }
+    while (true) {
+        if let _e = cli.poll_event() {} else { break; }
+    }
+    let total: usize = 60000;
+    var data: u8[60000] = [0; 60000];
+    var i: usize = 0;
+    while (i < total) {
+        data[i] = ((i *% 7 +% (i >> 9)) & 255) as u8;
+        i += 1;
+    }
+    let s = try cli.open_uni_stream(cid);
+    discard try cli.write(cid, s, &data[..], true);
+    var got: usize = 0;
+    var buf: u8[4096] = [0; 4096];
+    var mismatch = false;
+    var loops: usize = 0;
+    while (loops < 200 && got < total) {
+        now = now.checked_add(Duration.from_millis(5)) ?? now;
+        pump(&mut cli, &mut srv, now, &mut st);
+        while (true) {
+            if let ev = srv.poll_event() {
+                if let .readable { conn: _, stream } = ev {
+                    while (true) {
+                        let n = try srv.read(srv_cid, stream, &mut buf[..]);
+                        if (n == 0) { break; }
+                        var k: usize = 0;
+                        while (k < n) {
+                            if (got + k >= total || buf[k] != data[got + k]) { mismatch = true; }
+                            k += 1;
+                        }
+                        got += n;
+                    }
+                }
+            } else { break; }
+        }
+        loops += 1;
+    }
+    if (mismatch) { return ok(2); }
+    if (got != total) { return ok(3); }
+    if (st.bad != 0) { return ok(4); }
+    if (st.coalesced == 0 || st.max_segments < 2) { return ok(5); }
+    if (st.max_segments > 16) { return ok(6); }
+    return ok(0);
+}
+
+fn main(): i32 {
+    match run() {
+        ok(rc) => { return rc; },
+        err(_) => { return 99; },
+    }
+}
+"""
+        src = self.fixture(src_text, name="quic_tx_segments.cx")
+        exe = src.with_name("quic_tx_segments" + (".exe" if os.name == "nt" else ""))
+        res = self.invoke("build", src, "-o", exe, "--format", "json", timeout=120)
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 0, f"rc={run.returncode} {run.stdout} {run.stderr}")
+
     def test_quic_split_engine_routes_by_cid(self):
         # http-perf S13: `Engine.split(n)` shards one server socket. Every datagram of a connection
         # (handshake on the client's DCID, then server-issued CIDs, then a client migration to a
@@ -56733,6 +56873,191 @@ fn main(): i32 {
             self.assertIn("nghttp2", ntext)
             self.assertIn("llhttp", ntext)
             self.assertIn("aws-lc", ntext)
+
+    def test_http_qpack_huffman_vectors_fuzz(self):
+        # http-perf phase 4: the QPACK Huffman coder against the RFC 7541 Appendix C.4 / C.6
+        # Huffman strings (Appendix B code), the EOS / padding rules of RFC 7541 §5.2, the
+        # `max_out` bound, and a seeded fuzz of the decoder: random and bit-flipped input never
+        # decodes past `max_out`, fails only with `.huffman` / `.limit_exceeded`, and every input
+        # it accepts is the canonical encoding of its output (encode(decode(x)) == x).
+        vectors = [
+            ("www.example.com", "f1e3c2e5f23a6ba0ab90f4ff"),
+            ("no-cache", "a8eb10649cbf"),
+            ("custom-key", "25a849e95ba97d7f"),
+            ("custom-value", "25a849e95bb8e8b4bf"),
+            ("302", "6402"),
+            ("private", "aec3771a4b"),
+            ("Mon, 21 Oct 2013 20:13:21 GMT", "d07abe941054d444a8200595040b8166e082a62d1bff"),
+            ("https://www.example.com", "9d29ad171863c78f0b97c8e9ae82ae43d3"),
+            ("307", "640eff"),
+            ("Mon, 21 Oct 2013 20:13:22 GMT", "d07abe941054d444a8200595040b8166e084a62d1bff"),
+            ("gzip", "9bd9ab"),
+            ("foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1",
+             "94e7821dd7f2e6c7b335dfdfcd5b3960d5af27087f3672c1ab270fb5291f9587316065c003ed4ee5b1063d5007"),
+        ]
+        checks = []
+        for i, (text, hexs) in enumerate(vectors):
+            raw = bytes.fromhex(hexs)
+            arr = ", ".join(f"0x{b:02x}" for b in raw)
+            checks.append(f"    let v{i}: u8[{len(raw)}] = [{arr}];\n"
+                          f"    if (!check_vec(\"{text}\".bytes(), &v{i}[..])) {{ return {10 + i}; }}\n")
+        src_text = """module qpack_huffman;
+import std::collection::ArrayList;
+import std::http::qpack;
+
+fn eq_bytes(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) { return false; }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+fn check_vec(text: Slice<u8>, want: Slice<u8>): bool {
+    let enc = qpack::huffman_encode(text);
+    if (!eq_bytes(enc.as_slice(), want)) { return false; }
+    match qpack::huffman_decode(want, text.len()) {
+        ok(d) => { if (!eq_bytes(d.as_slice(), text)) { return false; } },
+        err(_) => { return false; },
+    }
+    if (text.len() > 0) {
+        match qpack::huffman_decode(want, text.len() - 1) {
+            ok(_) => { return false; },
+            err(k) => { if (k != qpack::QpackErrorKind.limit_exceeded) { return false; } },
+        }
+    }
+    return true;
+}
+
+fn next(s: &mut u64): u64 {
+    var x = *s;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *s = x;
+    return x;
+}
+
+fn must_fail(src: Slice<u8>): bool {
+    match qpack::huffman_decode(src, 64) {
+        ok(_) => { return false; },
+        err(k) => { return k == qpack::QpackErrorKind.huffman; },
+    }
+}
+
+/// One fuzz input: 0 = rejected, 1 = accepted and canonical, 2 = property broken.
+fn fuzz_one(src: Slice<u8>, max_out: usize): i32 {
+    match qpack::huffman_decode(src, max_out) {
+        ok(d) => {
+            if (d.len() > max_out) { return 2; }
+            let re = qpack::huffman_encode(d.as_slice());
+            if (!eq_bytes(re.as_slice(), src)) { return 2; }
+            return 1;
+        },
+        err(k) => {
+            if (k != qpack::QpackErrorKind.huffman && k != qpack::QpackErrorKind.limit_exceeded) { return 2; }
+            return 0;
+        },
+    }
+}
+
+fn main(): i32 {
+""" + "".join(checks) + """
+    // RFC 7541 §5.2: padding is the most significant bits of EOS (all ones), at most 7 bits;
+    // a decoded EOS is an error.
+    let empty: u8[0] = [];
+    match qpack::huffman_decode(&empty[..], 0) {
+        ok(d) => { if (d.len() != 0) { return 30; } },
+        err(_) => { return 30; },
+    }
+    let a_ok: u8[1] = [0x1f];          // 'a' = 00011, padding 111
+    match qpack::huffman_decode(&a_ok[..], 4) {
+        ok(d) => { if (d.len() != 1 || d[0] != 0x61) { return 31; } },
+        err(_) => { return 31; },
+    }
+    let a_zero_pad: u8[1] = [0x18];    // 00011 000: padding not EOS prefix
+    if (!must_fail(&a_zero_pad[..])) { return 32; }
+    let a_long_pad: u8[2] = [0x1f, 0xff];  // 11 bits of padding
+    if (!must_fail(&a_long_pad[..])) { return 33; }
+    let only_pad: u8[1] = [0xff];      // 8 bits of padding, no symbol
+    if (!must_fail(&only_pad[..])) { return 34; }
+    let eos: u8[4] = [0xff, 0xff, 0xff, 0xfc];  // EOS (30 ones) + 2 bits: EOS decoded
+    if (!must_fail(&eos[..])) { return 35; }
+    let eos_pad: u8[4] = [0xff, 0xff, 0xff, 0xff];
+    if (!must_fail(&eos_pad[..])) { return 36; }
+
+    // Every byte value round-trips, alone and in a run.
+    var b: usize = 0;
+    while (b < 256) {
+        let one: u8[1] = [b as u8];
+        let e1 = qpack::huffman_encode(&one[..]);
+        match qpack::huffman_decode(e1.as_slice(), 1) {
+            ok(d) => { if (d.len() != 1 || d[0] != (b as u8)) { return 40; } },
+            err(_) => { return 40; },
+        }
+        b += 1;
+    }
+
+    // Fuzz: round trips of random strings, then the decoder on random and mutated input.
+    var seed: u64 = 0x9e3779b97f4a7c15;
+    var accepted: usize = 0;
+    var iter: usize = 0;
+    while (iter < 20000) {
+        var s = ArrayList<u8>.new();
+        let n = (next(&mut seed) % 48) as usize;
+        let ascii = (next(&mut seed) & 1) == 0;
+        var j: usize = 0;
+        while (j < n) {
+            let r = next(&mut seed);
+            s.push(if (ascii) { (0x20 + r % 95) as u8 } else { (r & 0xff) as u8 });
+            j += 1;
+        }
+        let enc = qpack::huffman_encode(s.as_slice());
+        match qpack::huffman_decode(enc.as_slice(), n) {
+            ok(d) => { if (!eq_bytes(d.as_slice(), s.as_slice())) { return 50; } },
+            err(_) => { return 50; },
+        }
+        // Flip one bit of the valid encoding, or drop / append a byte.
+        var m = ArrayList<u8>.new();
+        m.extend_from_slice(enc.as_slice());
+        let op = next(&mut seed) % 4;
+        if (op == 0 && m.len() > 0) {
+            let bit = (next(&mut seed) % ((m.len() * 8) as u64)) as usize;
+            m[bit / 8] = m[bit / 8] ^ ((1 as u8) << ((bit % 8) as u8));
+        } else if (op == 1 && m.len() > 0) {
+            discard m.pop();
+        } else if (op == 2) {
+            m.push((next(&mut seed) & 0xff) as u8);
+        }
+        let max_out = (next(&mut seed) % 64) as usize;
+        let r1 = fuzz_one(m.as_slice(), max_out);
+        if (r1 == 2) { return 51; }
+        // Pure random bytes, biased toward all-ones runs (long codes, EOS, padding).
+        var rnd = ArrayList<u8>.new();
+        let rn = (next(&mut seed) % 12) as usize;
+        var k: usize = 0;
+        while (k < rn) {
+            let r = next(&mut seed);
+            rnd.push(if ((r >> 40) % 3 == 0) { 0xff } else { (r & 0xff) as u8 });
+            k += 1;
+        }
+        let r2 = fuzz_one(rnd.as_slice(), 64);
+        if (r2 == 2) { return 52; }
+        if (r1 == 1) { accepted += 1; }
+        iter += 1;
+    }
+    if (accepted < 1000) { return 53; }  // the mutated corpus does reach the accept path
+    return 0;
+}
+"""
+        src = self.fixture(src_text, name="qpack_huffman.cx")
+        exe = src.with_name("qpack_huffman" + (".exe" if os.name == "nt" else ""))
+        res = self.invoke("build", src, "-o", exe, "--format", "json", timeout=120)
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 0, f"rc={run.returncode} {run.stdout} {run.stderr}")
 
     def test_http3_quic_qpack_and_multiplex(self):
         dl_file = (RUN / "h3_download.txt").as_posix()

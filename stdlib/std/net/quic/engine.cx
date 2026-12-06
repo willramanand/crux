@@ -29,6 +29,7 @@ import std::net::quic::tls::classify_close_reason;
 import std::net::udp as udp;
 import std::ops::Eq;
 import std::random::os as os_rand;
+import std::slice;
 import std::string::StringView;
 import std::string::view::Text;
 import std::sync::AtomicShared;
@@ -44,6 +45,11 @@ const TX_PACKET_CAP: usize = 1452;
 const MAX_DGRAM_PAYLOAD: usize = 1200;
 const MAX_INBOUND_DGRAMS: usize = 256;
 const MAX_RAW_TX_QUEUE: usize = 256;
+// GSO / USO batch bound: 32 x 1452 B stays under the 64 KiB per-send limit of both kernels.
+const MAX_TX_SEGMENTS: usize = 32;
+// Only a full-size first packet starts a batch (smaller ones mean the connection has little more
+// to send, and would cap the later segments at their size).
+const GSO_MIN_SEGMENT: usize = 1200;
 const RETRY_TOKEN_LIFETIME_NS: u64 = 10000000000;
 
 struct RawTx {
@@ -214,6 +220,12 @@ struct EngineState impl unsafe Transfer {
     pub events: ArrayList<Event>;
     pub event_head: usize;
     pub tx_cursor: usize;
+    // `set_max_tx_segments` (1 = no coalescing).
+    pub max_tx_segments: usize;
+    // A packet `batch_slot_segments` could not coalesce (other path / ECN): sent next.
+    pub carry: ArrayList<u8>;
+    pub carry_to: net::SocketAddr;
+    pub carry_ecn: u8;
 }
 
 drop fn EngineState(self: &mut EngineState) {
@@ -1376,6 +1388,10 @@ fn new_engine(
         events: ArrayList<Event>.new(),
         event_head: 0,
         tx_cursor: 0,
+        max_tx_segments: 1,
+        carry: ArrayList<u8>.new(),
+        carry_to: local_addr,
+        carry_ecn: 0,
     };
     return Engine { state: move st };
 }
@@ -1435,6 +1451,7 @@ pub fn Engine.split(self: &mut Self, count: usize): ArrayList<Engine> fails Erro
             st.stateless_reset_secret
         );
         e.state.router = router;
+        e.state.max_tx_segments = st.max_tx_segments;
         e.state.shard_index = i as u32;
         e.state.shard_conns = budget.clone();
         out.push(move e);
@@ -2161,33 +2178,45 @@ fn fill_transmit_from_buf(
     discard collection::try_extend_from_slice(&mut out.payload, buf);
 }
 
-fn try_poll_slot_transmit(
+// Destination + ECN of one packet written by `try_poll_slot_packet`.
+struct TxSeg {
+    to: net::SocketAddr;
+    ecn: u8;
+}
+
+// Writes the next packet of slot `idx` (at most `cap` bytes) into `pkt`; returns its length (0 if
+// the slot has nothing to send) and a fatal ngtcp2 code (0 if none).
+fn try_poll_slot_packet(
     st: &mut EngineState,
     idx: usize,
     ts: ngtcp2::ngtcp2_tstamp,
-    out: &mut Transmit
-): (bool, c_int) {
+    pkt: &mut u8[TX_PACKET_CAP],
+    cap: usize,
+    seg: &mut TxSeg
+): (usize, c_int) {
     var fatal_rc: c_int = 0;
-    var produced = false;
+    let produced: usize = 0;
     if let slot = &mut st.slots[idx].slot {
         if (!slot.active || slot.conn == null) {
-            return (false, 0);
+            return (0, 0);
         }
         if (slot.close_pkt.len() > 0) {
-            fill_transmit_from_buf(out, slot.remote, 0, slot.close_pkt.as_slice());
+            let n = slot.close_pkt.len();
+            slice::copy_from(pkt[0..n], slot.close_pkt.as_slice());
+            seg.to = slot.remote;
+            seg.ecn = 0;
             slot.close_pkt.clear();
-            return (true, 0);
+            return (n, 0);
         }
         var local_u = memory::c_zeroed<ngtcp2::ngtcp2_sockaddr_union>();
         var remote_u = memory::c_zeroed<ngtcp2::ngtcp2_sockaddr_union>();
         var path = make_ng_path(slot.local, slot.remote, &mut local_u, &mut remote_u);
         var pi = ngtcp2::ngtcp2_pkt_info { ecn: 0 };
-        var pkt: u8[TX_PACKET_CAP] = [0; TX_PACKET_CAP];
         let pkt_ptr = &raw mut pkt[0];
-        let pkt_cap = TX_PACKET_CAP as c_size;
+        let pkt_cap = cap as c_size;
 
         if (!slot.closing && slot.handshake_done) {
-            while (slot.dgram_out.len() > 0 && !produced) {
+            while (slot.dgram_out.len() > 0) {
                 var accepted: c_int = 0;
                 var nwrite: ngtcp2::ngtcp2_ssize = 0;
                 if let conn = slot.conn {
@@ -2218,17 +2247,12 @@ fn try_poll_slot_transmit(
                     discard slot.dgram_out.remove(0);
                 }
                 if (nwrite > 0) {
-                    var raddr = slot.remote;
+                    seg.to = slot.remote;
                     if let a = path.remote.addr {
-                        raddr = read_ng_sockaddr(a.cast_const(), path.remote.addrlen);
+                        seg.to = read_ng_sockaddr(a.cast_const(), path.remote.addrlen);
                     }
-                    fill_transmit_from_buf(
-                        out,
-                        raddr,
-                        pi.ecn,
-                        &pkt[0..(nwrite as usize)] // ffi: range checked for C ABI / wire boundary
-                    );
-                    return (true, 0);
+                    seg.ecn = pi.ecn;
+                    return (nwrite as usize, 0); // ffi: range checked for C ABI / wire boundary
                 }
                 if (nwrite < 0 && nwrite != (ngtcp2::NGTCP2_ERR_WRITE_MORE as ngtcp2::ngtcp2_ssize)) {
                     fatal_rc = nwrite as c_int; // ffi: range checked for C ABI / wire boundary
@@ -2252,12 +2276,12 @@ fn try_poll_slot_transmit(
                     break;
                 }
                 if (nw > 0) {
-                    var raddr = slot.remote;
+                    seg.to = slot.remote;
                     if let a = path.remote.addr {
-                        raddr = read_ng_sockaddr(a.cast_const(), path.remote.addrlen);
+                        seg.to = read_ng_sockaddr(a.cast_const(), path.remote.addrlen);
                     }
-                    fill_transmit_from_buf(out, raddr, pi.ecn, &pkt[0..(nw as usize)]); // ffi: range checked for C ABI / wire boundary
-                    return (true, 0);
+                    seg.ecn = pi.ecn;
+                    return (nw as usize, 0); // ffi: range checked for C ABI / wire boundary
                 }
                 si += 1;
             }
@@ -2277,17 +2301,12 @@ fn try_poll_slot_transmit(
                         ts
                     );
                     if (nw > 0) {
-                        var raddr = slot.remote;
+                        seg.to = slot.remote;
                         if let a = path.remote.addr {
-                            raddr = read_ng_sockaddr(a.cast_const(), path.remote.addrlen);
+                            seg.to = read_ng_sockaddr(a.cast_const(), path.remote.addrlen);
                         }
-                        fill_transmit_from_buf(
-                            out,
-                            raddr,
-                            pi.ecn,
-                            &pkt[0..(nw as usize)] // ffi: range checked for C ABI / wire boundary
-                        );
-                        return (true, 0);
+                        seg.ecn = pi.ecn;
+                        return (nw as usize, 0); // ffi: range checked for C ABI / wire boundary
                     }
                     if (nw < 0 && nw != (ngtcp2::NGTCP2_ERR_WRITE_MORE as ngtcp2::ngtcp2_ssize)) {
                         fatal_rc = nw as c_int; // ffi: range checked for C ABI / wire boundary
@@ -2299,10 +2318,74 @@ fn try_poll_slot_transmit(
     return (produced, fatal_rc);
 }
 
+// After a full-size first packet of slot `idx` is in `out`, appends that connection's next
+// packets as equal-size segments (each written with at most `seg_len` bytes, so every one but
+// the last is exactly `seg_len`) until `max_tx_segments`, a short packet, or nothing to send.
+// A packet for another path / ECN mark waits in `carry` for the next `poll_transmit`.
+fn batch_slot_segments(
+    st: &mut EngineState,
+    idx: usize,
+    ts: ngtcp2::ngtcp2_tstamp,
+    out: &mut Transmit,
+    pkt: &mut u8[TX_PACKET_CAP],
+    seg_len: usize
+) {
+    var count: usize = 1;
+    var seg = TxSeg { to: out.to, ecn: 0 };
+    let ecn0 = out.ecn.as_u8();
+    while (count < st.max_tx_segments) {
+        let (n, fatal_rc) = try_poll_slot_packet(st, idx, ts, pkt, seg_len, &mut seg);
+        if (fatal_rc != 0) {
+            // Sends what is batched; the close packet goes out on the next poll.
+            handle_conn_fatal(st, idx, fatal_rc, ts);
+            break;
+        }
+        if (n == 0) {
+            break;
+        }
+        if (seg.to != out.to || seg.ecn != ecn0) {
+            st.carry.clear();
+            st.carry.extend_from_slice(&pkt[0..n]);
+            st.carry_to = seg.to;
+            st.carry_ecn = seg.ecn;
+            break;
+        }
+        out.payload.extend_from_slice(&pkt[0..n]);
+        count += 1;
+        if (n < seg_len) {
+            break;
+        }
+    }
+    if (count > 1) {
+        out.segment_size = seg_len as u16; // bounded: seg_len <= TX_PACKET_CAP
+    }
+}
+
+/// Sets how many equal-size packets of one connection `poll_transmit` may coalesce into one
+/// `Transmit` (`segment_size` > 0) for a GSO / USO send (`udp::UdpSocket.send_batch`); clamped
+/// to 1..=32 (at most 46 KiB per batch). Default 1: one datagram per `Transmit`.
+pub fn Engine.set_max_tx_segments(self: &mut Self, n: usize) {
+    var v = n;
+    if (v < 1) {
+        v = 1;
+    }
+    if (v > MAX_TX_SEGMENTS) {
+        v = MAX_TX_SEGMENTS;
+    }
+    self.state.max_tx_segments = v;
+}
+
 /// Polls the next outbound UDP packet (handshake, ACK, stream, datagram, or close) into `out`.
+/// With `set_max_tx_segments` above 1, `out` may hold several packets of one connection as
+/// equal-size segments (`segment_size`, last one possibly shorter).
 pub fn Engine.poll_transmit(self: &mut Self, now: Instant, out: &mut Transmit): bool {
     let st = &mut *self.state;
     expire_connections(st, now);
+    if (st.carry.len() > 0) {
+        fill_transmit_from_buf(out, st.carry_to, st.carry_ecn, st.carry.as_slice());
+        st.carry.clear();
+        return true;
+    }
     if (st.pending_raw_tx.len() > 0) {
         let item = st.pending_raw_tx.remove(0);
         fill_transmit_from_buf(out, item.to, 0, item.payload.as_slice());
@@ -2313,10 +2396,19 @@ pub fn Engine.poll_transmit(self: &mut Self, now: Instant, out: &mut Transmit): 
     }
     let ts = state_to_ts(st, now);
     let total = st.slots.len();
+    var pkt: u8[TX_PACKET_CAP] = [0; TX_PACKET_CAP];
+    var seg = TxSeg { to: out.to, ecn: 0 };
     var step: usize = 0;
     while (step < total) {
         let idx = (st.tx_cursor + step) % total;
-        let (ok_tx, fatal_rc) = try_poll_slot_transmit(st, idx, ts, out);
+        let (n, fatal_rc) = try_poll_slot_packet(st, idx, ts, &mut pkt, TX_PACKET_CAP, &mut seg);
+        let ok_tx = n > 0;
+        if (ok_tx) {
+            fill_transmit_from_buf(out, seg.to, seg.ecn, &pkt[0..n]);
+            if (st.max_tx_segments > 1 && n >= GSO_MIN_SEGMENT) {
+                batch_slot_segments(st, idx, ts, out, &mut pkt, n);
+            }
+        }
         if (fatal_rc == 0) {
             if let slot = &mut st.slots[idx].slot {
                 reap_closed_streams(&mut **slot);
