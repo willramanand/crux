@@ -139,7 +139,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sql::pool` (29 items, `stdlib/std/sql/pool.cx`)
 - `std::sql::sqlite` (60 items, `stdlib/std/sql/sqlite.cx`)
 - `std::sql::table` (61 items, `stdlib/std/sql/table.cx`)
-- `std::sql::testing` (17 items, `stdlib/std/sql/testing.cx`)
+- `std::sql::testing` (18 items, `stdlib/std/sql/testing.cx`)
 - `std::sql::types` (26 items, `stdlib/std/sql/types.cx`)
 - `std::sql::value` (105 items, `stdlib/std/sql/value.cx`)
 - `std::sql::wire::buf` (79 items, `stdlib/std/sql/wire/buf.cx`)
@@ -4645,6 +4645,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `FakeServer.on_block` | fn | `pub fn FakeServer.on_block(self: &Self, sql: StringView)` | `sql` blocks until a `SqlCancel` cancels it (cause `cancelled`) or the connection's query timeout passes (cause `timeout`); 10 s without either fails it with cause `other`. |
 | `FakeServer.take_log` | fn | `pub fn FakeServer.take_log(self: &Self): String` | The request log since the last `take_log`, one request per line, and clears it. |
 | `FakeServer.connect_count` | fn | `pub fn FakeServer.connect_count(self: &Self): usize` | Connections made so far. |
+| `FakeServer.set_connect_error` | fn | `pub fn FakeServer.set_connect_error(self: &Self, message: StringView?)` | Configures subsequent `Pool` / `WireConnector` connects to fail with `message` (`null` clears). |
 | `FakeServer.connect` | fn | `pub fn FakeServer.connect(self: &Self): Connection` | A new connection to this server. |
 | `FakeServer.pool` | fn | `pub fn FakeServer.pool(self: &Self, cfg: PoolConfig): Pool fails SqlError` | A pool of connections to this server (`Pool.connect` with the fake as its driver). |
 

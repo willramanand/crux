@@ -200,6 +200,7 @@ struct FakeData {
     scripts: ArrayList<Script>;
     log: String;
     connects: usize;
+    connect_err: String?;
 }
 
 struct FakeShared {
@@ -223,7 +224,8 @@ pub fn FakeServer.new(dialect: Dialect): FakeServer {
     let data = FakeData {
         scripts: ArrayList<Script>.new(),
         log: String.new(),
-        connects: 0
+        connects: 0,
+        connect_err: null,
     };
     return FakeServer {
         shared: AtomicShared<FakeShared>.new(
@@ -292,6 +294,16 @@ pub fn FakeServer.connect_count(self: &Self): usize {
     return g.get().connects;
 }
 
+/// Configures subsequent `Pool` / `WireConnector` connects to fail with `message` (`null` clears).
+pub fn FakeServer.set_connect_error(self: &Self, message: StringView?) {
+    var g = self.shared.get().data.lock();
+    if let msg = message {
+        g.get_mut().connect_err = String.from(msg);
+    } else {
+        g.get_mut().connect_err = null;
+    }
+}
+
 /// A new connection to this server.
 pub fn FakeServer.connect(self: &Self): Connection {
     return Connection.from_wire(open_fake(&self.shared));
@@ -347,6 +359,16 @@ FakeConnector impl unsafe Share;
 FakeConnector impl unsafe Transfer;
 
 fn FakeConnector.connect(self: &Self): WireConn fails SqlError {
+    var fail_msg: String? = null;
+    {
+        var g = self.shared.get().data.lock();
+        if let msg = &g.get().connect_err {
+            fail_msg = String.from(msg.view());
+        }
+    }
+    if let msg = move fail_msg {
+        return err(SqlError.with_detail(.io_error, 0, msg.view()));
+    }
     return ok(open_fake(&self.shared));
 }
 
@@ -956,6 +978,32 @@ fn FakeDriver.begin(self: &mut Self, opts: &TxOptions) fails SqlError {
 
 fn FakeDriver.commit(self: &mut Self) fails SqlError {
     self.log("commit");
+    var fail_err: SqlError? = null;
+    {
+        var g = self.shared.get().data.lock();
+        let d = g.get();
+        var i: usize = 0;
+        while (i < d.scripts.len()) {
+            if (d.scripts[i].sql.view() == "COMMIT") {
+                match &d.scripts[i].reply {
+                    .fail { sqlstate, code, message } => {
+                        fail_err = SqlError.server(
+                            self.dia,
+                            sqlstate.view(),
+                            *code,
+                            message.view()
+                        );
+                        break;
+                    },
+                    _ => {},
+                }
+            }
+            i += 1;
+        }
+    }
+    if let e = move fail_err {
+        return err(self.note_error(move e));
+    }
     self.in_tx = false;
     return ok();
 }

@@ -19,6 +19,7 @@ import std::string::utf16;
 import std::sync::AtomicShared;
 import std::sync::Condvar;
 import std::sync::Mutex;
+import std::sync::Once;
 import std::time::Duration;
 import std::time::Instant;
 
@@ -239,18 +240,27 @@ pub fn ServiceStopToken.on_stop<F: FnOnce(): void + Transfer>(self: &Self, f: F)
     }
 }
 
+struct ServiceStatusState {
+    handle: c_size;
+    stopped_reported: bool;
+}
+
 struct ServiceHostContext {
     wname_ptr: (const u16*)?;
     main_fn: fn(&ServiceStopToken): i32;
     stop_token: ServiceStopToken;
-    status_handle: c_size;
+    status: Mutex<ServiceStatusState>;
     exit_code: i32;
     reg_error: ServiceError?;
 }
 
 static SERVICE_ACTIVE: Atomic<u64> = Atomic<u64>.new(0);
 static ACTIVE_HOST_PTR: Atomic<usize> = Atomic<usize>.new(0);
-static CONSOLE_STOP_PTR: Atomic<usize> = Atomic<usize>.new(0);
+static CONSOLE_HOST: Once<Mutex<ServiceStopToken?>> = Once.new();
+
+fn init_console_host(): Mutex<ServiceStopToken?> {
+    return Mutex<ServiceStopToken?>.new(null);
+}
 
 struct ActiveHostGuard {
     armed: bool;
@@ -265,27 +275,35 @@ drop fn ActiveHostGuard(self: &mut ActiveHostGuard) {
 }
 
 struct ConsoleCtrlGuard {
-    installed: bool;
+    active: bool;
+    handler_installed: bool;
 }
 
 drop fn ConsoleCtrlGuard(self: &mut ConsoleCtrlGuard) {
-    if (self.installed) {
+    if (self.handler_installed) {
         unsafe {
             discard SetConsoleCtrlHandler(console_ctrl_handler, 0);
         }
-        CONSOLE_STOP_PTR.store_explicit(0, .release);
-        self.installed = false;
+        self.handler_installed = false;
+    }
+    if (self.active) {
+        var guard = CONSOLE_HOST.get_or_init(init_console_host).lock();
+        *guard.get_mut() = null;
+        self.active = false;
     }
 }
 
 extern C fn console_ctrl_handler(ctrl_type: u32): c_int {
     if (ctrl_type == 0 || ctrl_type == 1 || ctrl_type == 2 || ctrl_type == 5 || ctrl_type == 6) {
-        let p = CONSOLE_STOP_PTR.load_explicit(.acquire);
-        if (p != 0) {
-            unsafe {
-                let tok = memory::transmute<const ServiceStopToken*>(p);
-                (*tok).request_stop();
+        var cloned: ServiceStopToken? = null;
+        {
+            var guard = CONSOLE_HOST.get_or_init(init_console_host).lock();
+            if let tok = guard.get() {
+                cloned = tok.clone();
             }
+        }
+        if let tok = move cloned {
+            tok.request_stop();
         }
         return 1;
     }
@@ -330,15 +348,21 @@ extern C fn service_ctrl_handler(
         if let raw_ctx = context {
             unsafe {
                 let ctx = memory::transmute<ServiceHostContext*>(raw_ctx);
-                report_status(
-                    (*ctx).status_handle,
-                    SERVICE_STOP_PENDING,
-                    0,
-                    NO_ERROR,
-                    0,
-                    1,
-                    5000
-                );
+                {
+                    var guard = (*ctx).status.lock();
+                    let st = guard.get();
+                    if (!st.stopped_reported) {
+                        report_status(
+                            st.handle,
+                            SERVICE_STOP_PENDING,
+                            0,
+                            NO_ERROR,
+                            0,
+                            1,
+                            5000
+                        );
+                    }
+                }
                 (*ctx).stop_token.request_stop();
             }
         }
@@ -373,22 +397,31 @@ extern C fn service_main_entry(argc: u32, argv: void*?) {
             );
             return;
         }
-        (*ctx).status_handle = h;
-        report_status(h, SERVICE_START_PENDING, 0, NO_ERROR, 0, 1, 3000);
-        report_status(
-            h,
-            SERVICE_RUNNING,
-            SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN,
-            NO_ERROR,
-            0,
-            0,
-            0,
-        );
+        {
+            var guard = (*ctx).status.lock();
+            let st = guard.get_mut();
+            st.handle = h;
+            report_status(h, SERVICE_START_PENDING, 0, NO_ERROR, 0, 1, 3000);
+            report_status(
+                h,
+                SERVICE_RUNNING,
+                SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN,
+                NO_ERROR,
+                0,
+                0,
+                0,
+            );
+        }
         let code = ((*ctx).main_fn)(&(*ctx).stop_token);
         (*ctx).exit_code = code;
         let win_exit = if (code == 0) { NO_ERROR } else { ERROR_SERVICE_SPECIFIC_ERROR };
         let svc_exit = if (code == 0) { 0 as u32 } else { code as u32 };
-        report_status(h, SERVICE_STOPPED, 0, win_exit, svc_exit, 0, 0);
+        {
+            var guard = (*ctx).status.lock();
+            let st = guard.get_mut();
+            st.stopped_reported = true;
+            report_status(st.handle, SERVICE_STOPPED, 0, win_exit, svc_exit, 0, 0);
+        }
     }
 }
 
@@ -445,7 +478,9 @@ pub fn run_service(service_name: StringView, main_fn: fn(&ServiceStopToken): i32
         wname_ptr: wname.as_slice().as_ptr(),
         main_fn: main_fn,
         stop_token: ServiceStopToken.new(),
-        status_handle: 0,
+        status: Mutex<ServiceStatusState>.new(
+            ServiceStatusState { handle: 0, stopped_reported: false }
+        ),
         exit_code: 0,
         reg_error: null,
     };
@@ -474,6 +509,15 @@ pub fn run_service(service_name: StringView, main_fn: fn(&ServiceStopToken): i32
                     )
                 );
             }
+            if (code == ERROR_SERVICE_ALREADY_RUNNING) {
+                return err(
+                    ServiceError.of(
+                        .already_running,
+                        code,
+                        "Windows service dispatcher is already initialized in this process",
+                    )
+                );
+            }
             return err(
                 ServiceError.of(.os_error, code, "StartServiceCtrlDispatcherW failed")
             );
@@ -499,13 +543,24 @@ pub fn run_service_or_console(
         return run_service(service_name, main_fn);
     }
     let token = ServiceStopToken.new();
-    var ctrl_guard = ConsoleCtrlGuard { installed: false };
+    {
+        var guard = CONSOLE_HOST.get_or_init(init_console_host).lock();
+        let slot = guard.get_mut();
+        if let _existing = slot {
+            return err(
+                ServiceError.of(
+                    .already_running,
+                    ERROR_SERVICE_ALREADY_RUNNING,
+                    "Windows console service host is already running in this process",
+                )
+            );
+        }
+        *slot = token.clone();
+    }
+    var ctrl_guard = ConsoleCtrlGuard { active: true, handler_installed: false };
     unsafe {
-        CONSOLE_STOP_PTR.store_explicit(memory::transmute<usize>(&raw token), .release);
         if (SetConsoleCtrlHandler(console_ctrl_handler, 1) != 0) {
-            ctrl_guard.installed = true;
-        } else {
-            CONSOLE_STOP_PTR.store_explicit(0, .release);
+            ctrl_guard.handler_installed = true;
         }
     }
     let code = main_fn(&token);
