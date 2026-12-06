@@ -17,6 +17,7 @@ import std::string::StringView;
 import std::string::view as sv;
 import std::string::view::Text;
 import std::sync::arc::AtomicShared;
+pub import std::sql::dialect::Dialect;
 import std::sql::types;
 import std::sql::types::Date;
 import std::sql::types::Decimal;
@@ -25,18 +26,6 @@ import std::sql::types::Timestamp;
 import std::sql::types::Uuid;
 import std::time::system as time_sys;
 import std::time::DateTime;
-
-/// Target SQL dialect controlling identifier quoting and pagination SQL generation.
-pub enum Dialect: u8 {
-    /// Embedded SQLite3 (`"ident"`, `LIMIT ? OFFSET ?`).
-    sqlite = 0,
-    /// Microsoft SQL Server via ODBC (`[ident]`, `ORDER BY ... OFFSET ? ROWS FETCH NEXT ? ROWS ONLY`).
-    mssql,
-    /// PostgreSQL via ODBC (`"ident"`, `LIMIT ? OFFSET ?`).
-    postgres,
-    /// MySQL / MariaDB via ODBC (`` `ident` ``, `LIMIT ? OFFSET ?`).
-    mysql,
-}
 
 /// Transaction isolation level (`TxOptions.isolation`).
 pub enum IsolationLevel: u8 {
@@ -82,43 +71,6 @@ pub(std) fn IsolationLevel.sql_name(self: &Self): StringView {
         .serializable => "SERIALIZABLE",
         .snapshot => "SNAPSHOT",
     };
-}
-
-/// Quotes a SQL identifier (`table` or `column`) according to `self`, escaping embedded quotes.
-pub fn Dialect.quote_ident(self: &Self, name: StringView): String {
-    let qbyte: u8 = match *self {
-        .mssql => b']',
-        .mysql => b'`',
-        .sqlite => b'"',
-        .postgres => b'"',
-    };
-    let open_byte: u8 = match *self {
-        .mssql => b'[',
-        .mysql => b'`',
-        .sqlite => b'"',
-        .postgres => b'"',
-    };
-    var buf = ArrayList<u8>.new();
-    buf.push(open_byte);
-    let src = name.bytes();
-    var i: usize = 0;
-    while (i < src.len()) {
-        let b = src[i];
-        if (b == qbyte) {
-            buf.push(qbyte);
-        }
-        buf.push(b);
-        i += 1;
-    }
-    buf.push(qbyte);
-    match String.from_utf8(move buf) {
-        ok(s) => {
-            return move s;
-        },
-        err(_) => { // fallback: error translated to domain error type
-            return String.new();
-        },
-    }
 }
 
 /// Marks a struct with its SQL table name (`@sql::Table { name: "players" }`).
@@ -602,12 +554,19 @@ pub interface SqlDecode {
     }
 }
 
-/// Storage class of a backend cell (`ColReader.col_type`), SQLite's codes.
+/// Storage class of a backend cell (`ColReader.col_type`): SQLite's codes (1-5), then the typed
+/// cells only native wire drivers yield (they read them from the binary row, no text round trip).
 pub(std) const COL_INTEGER: i32 = 1;
 pub(std) const COL_FLOAT: i32 = 2;
 pub(std) const COL_TEXT: i32 = 3;
 pub(std) const COL_BLOB: i32 = 4;
 pub(std) const COL_NULL: i32 = 5;
+pub(std) const COL_BOOL: i32 = 6;
+pub(std) const COL_DATE: i32 = 7;
+pub(std) const COL_TIME: i32 = 8;
+pub(std) const COL_TIMESTAMP: i32 = 9;
+pub(std) const COL_DECIMAL: i32 = 10;
+pub(std) const COL_UUID: i32 = 11;
 
 /// A backend result row read in place (SQLite statement on a row). Kept as an interface so this
 /// module never imports a vendored backend: an ODBC-only program links no SQLite.
@@ -624,6 +583,86 @@ pub(std) interface ColReader {
     fn col_text(self: &Self, idx: usize): StringView fails SqlError from self;
     /// Bytes of column `idx` (caller checked `COL_BLOB`), no copy.
     fn col_blob(self: &Self, idx: usize): Slice<u8> from self;
+    /// Column `idx` (a typed kind, `COL_BOOL` ..= `COL_UUID`) as the `SqlValue` ODBC yields for it;
+    /// readers that yield typed cells implement it as `typed_cell_value(self, idx)`. Readers that
+    /// never yield the typed kinds (SQLite) keep this and the getters below as defaults, which are
+    /// unreachable through a correct caller and link none of the rendering.
+    fn col_typed_value(self: &Self, idx: usize): SqlValue {
+        discard idx;
+        no_typed_cells();
+        return SqlValue.null_val;
+    }
+    /// Column `idx` as `bool` (caller checked `COL_BOOL`).
+    fn col_bool(self: &Self, idx: usize): bool {
+        discard idx;
+        no_typed_cells();
+        return false;
+    }
+    /// Column `idx` as a `Date` (caller checked `COL_DATE`).
+    fn col_date(self: &Self, idx: usize): Date {
+        discard idx;
+        no_typed_cells();
+        return Date { year: 1, month: 1, day: 1 };
+    }
+    /// Column `idx` as a `Time` (caller checked `COL_TIME`).
+    fn col_time(self: &Self, idx: usize): Time {
+        discard idx;
+        no_typed_cells();
+        return Time { hour: 0, minute: 0, second: 0, nanosecond: 0 };
+    }
+    /// Column `idx` as a zoneless `Timestamp` (caller checked `COL_TIMESTAMP`).
+    fn col_timestamp(self: &Self, idx: usize): Timestamp {
+        discard idx;
+        no_typed_cells();
+        return Timestamp {
+            date: Date { year: 1, month: 1, day: 1 },
+            time: Time { hour: 0, minute: 0, second: 0, nanosecond: 0 },
+        };
+    }
+    /// Canonical decimal text of column `idx` (caller checked `COL_DECIMAL`; what
+    /// `Decimal.parse` accepts, e.g. `-12.50`), no copy.
+    fn col_decimal(self: &Self, idx: usize): StringView from self {
+        discard idx;
+        no_typed_cells();
+        return "";
+    }
+    /// Column `idx` as a `Uuid` (caller checked `COL_UUID`).
+    fn col_uuid(self: &Self, idx: usize): Uuid {
+        discard idx;
+        no_typed_cells();
+        return Uuid { bytes: [0; 16] };
+    }
+}
+
+/// The trap behind the typed `ColReader` defaults.
+fn no_typed_cells() {
+    assert(false, "ColReader: this reader yields no typed cells");
+}
+
+/// Typed cell `idx` of `r` as the `SqlValue` ODBC yields for the same column, so both backends
+/// materialize identical rows: BOOL -> `bool_val`, DATE / TIME / TIMESTAMP / UUID -> their
+/// canonical text (`Date.to_text` ...), DECIMAL -> its text.
+pub(std) fn typed_cell_value(r: &ColReader, idx: usize): SqlValue {
+    let ty = r.col_type(idx);
+    if (ty == COL_BOOL) {
+        return SqlValue.bool_val { v: r.col_bool(idx) };
+    }
+    if (ty == COL_DATE) {
+        return SqlValue.text_val { v: r.col_date(idx).to_text() };
+    }
+    if (ty == COL_TIME) {
+        return SqlValue.text_val { v: r.col_time(idx).to_text() };
+    }
+    if (ty == COL_TIMESTAMP) {
+        return SqlValue.text_val { v: r.col_timestamp(idx).to_text() };
+    }
+    if (ty == COL_DECIMAL) {
+        return SqlValue.text_val { v: String.from(r.col_decimal(idx)) };
+    }
+    if (ty == COL_UUID) {
+        return SqlValue.text_val { v: r.col_uuid(idx).to_text() };
+    }
+    return SqlValue.null_val;
 }
 
 /// Borrowed handle to one cell of the current result row, handed to `SqlDecode.from_col` (valid
@@ -677,7 +716,10 @@ pub fn SqlCol.is_null(self: &Self): bool {
 }
 
 /// Owned copy of the cell (TEXT validated and copied once, BLOB copied once, numbers in place);
-/// the same value an owned `Row` holds for it.
+/// the same value an owned `Row` holds for it. Typed native cells become the `SqlValue` ODBC
+/// yields for the same column, so both backends materialize identical rows: BOOL ->
+/// `bool_val`, DATE / TIME / TIMESTAMP / UUID -> their canonical text (`Date.to_text` ...),
+/// DECIMAL -> its text.
 /// @fails SqlError `sqlite_error` when a TEXT cell is not valid UTF-8.
 pub fn SqlCol.to_value(self: &Self): SqlValue fails SqlError {
     if let v = self.val {
@@ -700,6 +742,9 @@ pub fn SqlCol.to_value(self: &Self): SqlValue fails SqlError {
             var out = ArrayList<u8>.with_capacity(b.len());
             out.extend_from_slice(b);
             return ok(SqlValue.bytes_val { v: move out });
+        }
+        if (ty >= COL_BOOL && ty <= COL_UUID) {
+            return ok(r.col_typed_value(self.idx));
         }
     }
     return ok(SqlValue.null_val);
@@ -738,6 +783,34 @@ pub(std) interface ParamSink {
     fn blob(self: &mut Self, v: Slice<u8>);
     /// Binds an owned value that dies before the step (TEXT / BLOB copied).
     fn param_copied(self: &mut Self, p: &SqlParam);
+    /// Binds a DATE in place and returns true (native wire sinks encode it straight into the
+    /// request). The default returns false: the caller then binds the `SqlParam` through
+    /// `param_copied` (SQLite / ODBC keep their own copy of typed values), so sinks that keep the
+    /// defaults link none of the conversions.
+    fn date(self: &mut Self, v: &Date): bool {
+        discard v;
+        return false;
+    }
+    /// Binds a TIME in place (as `date`).
+    fn time(self: &mut Self, v: &Time): bool {
+        discard v;
+        return false;
+    }
+    /// Binds a zoneless TIMESTAMP in place (as `date`).
+    fn timestamp(self: &mut Self, v: &Timestamp): bool {
+        discard v;
+        return false;
+    }
+    /// Binds an exact DECIMAL in place (as `date`).
+    fn decimal(self: &mut Self, v: &Decimal): bool {
+        discard v;
+        return false;
+    }
+    /// Binds a UUID in place (as `date`).
+    fn uuid(self: &mut Self, v: &Uuid): bool {
+        discard v;
+        return false;
+    }
 }
 
 /// An exact integer written as text: optional `-`, digits, optionally `.` + only zeros
@@ -905,6 +978,17 @@ pub fn bool.from_sql(val: &SqlValue): bool fails SqlError {
         },
     }
 }
+/// Decodes a BOOL cell in place; other cells as `from_sql`.
+/// @fails SqlError like `from_sql`.
+pub fn bool.from_col(col: &SqlCol): bool fails SqlError {
+    if let r = col.src {
+        if (r.col_type(col.idx) == COL_BOOL) {
+            return ok(r.col_bool(col.idx));
+        }
+    }
+    return from_col_value<bool>(col);
+}
+
 /// Encodes `bool` as `SqlParam.bool_val`.
 pub fn bool.to_sql_param(self: &Self): SqlParam fails SqlError {
     return ok(SqlParam.bool_val { v: *self });
@@ -1601,6 +1685,27 @@ pub fn types::Date.from_sql(val: &SqlValue): Date fails SqlError {
     return Date.parse(try text_of(val));
 }
 
+/// Decodes a DATE cell in place; other cells as `from_sql`.
+/// @fails SqlError like `from_sql`.
+pub fn types::Date.from_col(col: &SqlCol): Date fails SqlError {
+    if let r = col.src {
+        if (r.col_type(col.idx) == COL_DATE) {
+            return ok(r.col_date(col.idx));
+        }
+    }
+    return from_col_value<Date>(col);
+}
+
+/// Binds in place (`ParamSink.date`).
+/// @fails never.
+pub fn types::Date.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+    if (!sink.date(self)) {
+        let p = SqlParam.date_val { v: Date { year: self.year, month: self.month, day: self.day } };
+        sink.param_copied(&p);
+    }
+    return ok();
+}
+
 /// Encodes as `SqlParam.date_val`.
 /// @fails never.
 pub fn types::Date.to_sql_param(self: &Self): SqlParam fails SqlError {
@@ -1616,6 +1721,27 @@ types::Time impl SqlDecode, SqlEncode;
 /// @fails SqlError `type_mismatch` for other cells or text, `unexpected_null` for NULL.
 pub fn types::Time.from_sql(val: &SqlValue): Time fails SqlError {
     return Time.parse(try text_of(val));
+}
+
+/// Decodes a TIME cell in place; other cells as `from_sql`.
+/// @fails SqlError like `from_sql`.
+pub fn types::Time.from_col(col: &SqlCol): Time fails SqlError {
+    if let r = col.src {
+        if (r.col_type(col.idx) == COL_TIME) {
+            return ok(r.col_time(col.idx));
+        }
+    }
+    return from_col_value<Time>(col);
+}
+
+/// Binds in place (`ParamSink.time`).
+/// @fails never.
+pub fn types::Time.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+    if (!sink.time(self)) {
+        let p = SqlParam.time_val { v: copy_time(self) };
+        sink.param_copied(&p);
+    }
+    return ok();
 }
 
 /// Encodes as `SqlParam.time_val`.
@@ -1645,6 +1771,27 @@ types::Timestamp impl SqlDecode, SqlEncode;
 /// @fails SqlError `type_mismatch` for other cells, other text or text with a UTC offset.
 pub fn types::Timestamp.from_sql(val: &SqlValue): Timestamp fails SqlError {
     return Timestamp.parse(try text_of(val));
+}
+
+/// Decodes a TIMESTAMP cell in place; other cells as `from_sql`.
+/// @fails SqlError like `from_sql`.
+pub fn types::Timestamp.from_col(col: &SqlCol): Timestamp fails SqlError {
+    if let r = col.src {
+        if (r.col_type(col.idx) == COL_TIMESTAMP) {
+            return ok(r.col_timestamp(col.idx));
+        }
+    }
+    return from_col_value<Timestamp>(col);
+}
+
+/// Binds in place (`ParamSink.timestamp`).
+/// @fails never.
+pub fn types::Timestamp.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+    if (!sink.timestamp(self)) {
+        let p = SqlParam.timestamp_val { v: copy_timestamp(self) };
+        sink.param_copied(&p);
+    }
+    return ok();
 }
 
 /// Encodes as `SqlParam.timestamp_val`.
@@ -1714,6 +1861,27 @@ pub fn types::Decimal.from_sql(val: &SqlValue): Decimal fails SqlError {
     }
 }
 
+/// Decodes a DECIMAL cell from its text in place (no `SqlValue`); other cells as `from_sql`.
+/// @fails SqlError like `from_sql`.
+pub fn types::Decimal.from_col(col: &SqlCol): Decimal fails SqlError {
+    if let r = col.src {
+        if (r.col_type(col.idx) == COL_DECIMAL) {
+            return Decimal.parse(r.col_decimal(col.idx));
+        }
+    }
+    return from_col_value<Decimal>(col);
+}
+
+/// Binds in place (`ParamSink.decimal`).
+/// @fails never.
+pub fn types::Decimal.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+    if (!sink.decimal(self)) {
+        let p = SqlParam.decimal_val { v: self.clone() };
+        sink.param_copied(&p);
+    }
+    return ok();
+}
+
 /// Encodes as `SqlParam.decimal_val`.
 /// @fails never.
 pub fn types::Decimal.to_sql_param(self: &Self): SqlParam fails SqlError {
@@ -1742,6 +1910,27 @@ pub fn types::Uuid.from_sql(val: &SqlValue): Uuid fails SqlError {
             return err(cell_mismatch(val));
         },
     }
+}
+
+/// Decodes a UUID cell in place; other cells as `from_sql`.
+/// @fails SqlError like `from_sql`.
+pub fn types::Uuid.from_col(col: &SqlCol): Uuid fails SqlError {
+    if let r = col.src {
+        if (r.col_type(col.idx) == COL_UUID) {
+            return ok(r.col_uuid(col.idx));
+        }
+    }
+    return from_col_value<Uuid>(col);
+}
+
+/// Binds in place (`ParamSink.uuid`).
+/// @fails never.
+pub fn types::Uuid.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+    if (!sink.uuid(self)) {
+        let p = SqlParam.uuid_val { v: Uuid { bytes: self.bytes } };
+        sink.param_copied(&p);
+    }
+    return ok();
 }
 
 /// Encodes as `SqlParam.uuid_val`.

@@ -129,15 +129,17 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::slice::sort` (9 items, `stdlib/std/slice/sort.cx`)
 - `std::source` (10 items, `stdlib/std/source.cx`)
 - `std::sql` (62 items, `stdlib/std/sql.cx`)
-- `std::sql::conn` (96 items, `stdlib/std/sql/conn.cx`)
+- `std::sql::conn` (97 items, `stdlib/std/sql/conn.cx`)
 - `std::sql::control` (3 items, `stdlib/std/sql/control.cx`)
-- `std::sql::error` (16 items, `stdlib/std/sql/error.cx`)
+- `std::sql::dialect` (2 items, `stdlib/std/sql/dialect.cx`)
+- `std::sql::error` (18 items, `stdlib/std/sql/error.cx`)
 - `std::sql::odbc` (28 items, `stdlib/std/sql/odbc.cx`)
-- `std::sql::pool` (19 items, `stdlib/std/sql/pool.cx`)
+- `std::sql::pool` (20 items, `stdlib/std/sql/pool.cx`)
 - `std::sql::sqlite` (52 items, `stdlib/std/sql/sqlite.cx`)
 - `std::sql::table` (61 items, `stdlib/std/sql/table.cx`)
+- `std::sql::testing` (17 items, `stdlib/std/sql/testing.cx`)
 - `std::sql::types` (26 items, `stdlib/std/sql/types.cx`)
-- `std::sql::value` (95 items, `stdlib/std/sql/value.cx`)
+- `std::sql::value` (105 items, `stdlib/std/sql/value.cx`)
 - `std::string` (51 items, `stdlib/std/string.cx`)
 - `std::string::ascii` (14 items, `stdlib/std/string/ascii.cx`)
 - `std::string::float` (10 items, `stdlib/std/string/float.cx`)
@@ -4225,7 +4227,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `SqlExecutor` | interface | `pub interface SqlExecutor` | Shared execution contract implemented by `Connection`, `Tx`, and `Savepoint`. |
-| `Connection` | struct | `pub struct Connection impl SqlExecutor, unsafe Transfer` | Unified database connection over embedded SQLite3 or dynamic ODBC (SQL Server, PostgreSQL, MySQL). |
+| `Connection` | struct | `pub struct Connection impl SqlExecutor, unsafe Transfer` | Unified database connection over embedded SQLite3, dynamic ODBC (SQL Server, PostgreSQL, MySQL), or a native wire driver. |
 | `Connection.open_sqlite_memory` | fn | `pub fn Connection.open_sqlite_memory(): Connection fails SqlError` | Opens a fresh isolated in-memory SQLite3 database. |
 | `Connection.open_sqlite` | fn | `pub fn Connection.open_sqlite<ref P: PathLike>(path: P): Connection fails SqlError` | Opens or creates a SQLite3 database file at `path`. |
 | `Connection.open_sqlite_with` | fn | `pub fn Connection.open_sqlite_with<ref P: PathLike>(path: P, opts: &SqliteOptions): Connection fails SqlError` | Opens (or, unless `opts.read_only`, creates) the SQLite3 database file at `path` with `opts`: `var o = SqliteOptions.default(); o.wal = true; o.synchronous = .normal;` then `Connection.open_sqlite_... |
@@ -4233,11 +4235,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Connection.open_sqlite_readonly` | fn | `pub fn Connection.open_sqlite_readonly<ref P: PathLike>(path: P): Connection fails SqlError` | Opens an existing SQLite3 database file at `path` in read-only mode. |
 | `Connection.connect_odbc` | fn | `pub fn Connection.connect_odbc<ref S: Text>(conn_str: S, dialect: Dialect): Connection fails SqlError` | Connects to SQL Server, PostgreSQL, MySQL, or another ODBC 3.8 driver at `conn_str`. |
 | `Connection.connect_odbc_auto` | fn | `pub fn Connection.connect_odbc_auto<ref S: Text>(conn_str: S): Connection fails SqlError` | Connects like `connect_odbc` and detects the dialect from the server's `SQL_DBMS_NAME`. |
+| `Connection.connect` | fn | `pub fn Connection.connect<ref S: Text>(url: S): Connection fails SqlError` | Connects to the server named by `url` with its native driver: `postgres://` / `postgresql://`, `mysql://`, `sqlserver://` (scheme case-insensitive). |
 | `Connection.dialect` | fn | `pub fn Connection.dialect(self: &Self): Dialect` | Returns the active SQL dialect (`sqlite`, `mssql`, `postgres`, or `mysql`). |
-| `Connection.set_busy_timeout_ms` | fn | `pub fn Connection.set_busy_timeout_ms(self: &mut Self, ms: i32) fails SqlError` | Configures SQLite's lock-wait timeout in milliseconds; no-op for ODBC connections. |
+| `Connection.set_busy_timeout_ms` | fn | `pub fn Connection.set_busy_timeout_ms(self: &mut Self, ms: i32) fails SqlError` | Configures SQLite's lock-wait timeout in milliseconds; no-op for ODBC and native connections. |
 | `Connection.set_query_timeout` | fn | `pub fn Connection.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` | Limits each later statement call to `timeout` (`null`: none); past it the call fails with cause `timeout` and the connection stays usable. |
 | `Connection.cancel_handle` | fn | `pub fn Connection.cancel_handle(self: &mut Self): SqlCancel` | A `Share` handle that cancels the statement running on this connection from another thread; the cancelled call fails with cause `cancelled`. |
-| `Connection.last_insert_rowid` | fn | `pub fn Connection.last_insert_rowid(self: &Self): i64?` | Returns SQLite `last_insert_rowid()`, or `null` when backed by ODBC. |
+| `Connection.last_insert_rowid` | fn | `pub fn Connection.last_insert_rowid(self: &Self): i64?` | Returns SQLite `last_insert_rowid()`, or `null` when backed by ODBC or a native driver. |
 | `Connection.in_transaction` | fn | `pub fn Connection.in_transaction(self: &Self): bool` | Returns `true` while the connection has an open transaction: SQLite asks the engine (`sqlite3_get_autocommit`, so raw `BEGIN` counts too); ODBC reports autocommit-off state set by `begin`. |
 | `Connection.is_broken` | fn | `pub fn Connection.is_broken(self: &Self): bool` | Returns `true` once the connection's transaction state is unknown (ODBC rollback or autocommit restore failed). |
 | `Connection.reset_for_reuse` | fn | `pub fn Connection.reset_for_reuse(self: &mut Self): bool` | Prepares the connection for reuse by another owner (pool return): rolls back any open transaction. |
@@ -4329,6 +4332,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SqlCancel.cancel` | fn | `pub fn SqlCancel.cancel(self: &Self)` | Cancels the statement running on the connection now (no-op when none runs). |
 | `SqlCancel.clone` | fn | `pub fn SqlCancel.clone(self: &Self): SqlCancel` | Another handle to the same connection. |
 
+## `std::sql::dialect`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Dialect:` | enum | `pub enum Dialect: u8` | Target SQL dialect controlling identifier quoting and pagination SQL generation. |
+| `Dialect.quote_ident` | fn | `pub fn Dialect.quote_ident(self: &Self, name: StringView): String` | Quotes a SQL identifier (`table` or `column`) according to `self`, escaping embedded quotes. |
+
 ## `std::sql::error`
 
 | Item | Kind | Signature | Doc |
@@ -4341,7 +4351,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SqlError.with_detail` | fn | `pub fn SqlError.with_detail<ref T: Text>(kind: SqlErrorKind, code: i32, detail: T): Self` | Constructs a `SqlError` with a native engine code and diagnostic detail. |
 | `SqlError.for_column` | fn | `pub fn SqlError.for_column<ref T: Text>(kind: SqlErrorKind, column: T): Self` | Constructs a column-scoped `SqlError` (`missing_column`, decode failures) naming `column`. |
 | `sqlite_cause` | fn | `pub fn sqlite_cause(extended_code: i32): SqlCause` | Classifies a SQLite extended result code (`sqlite3_extended_errcode`). |
-| `odbc_cause` | fn | `pub fn odbc_cause(sqlstate: StringView, native: i32): SqlCause` | Classifies an ODBC SQLSTATE plus driver native error number. |
+| `sqlstate_cause` | fn | `pub fn sqlstate_cause(sqlstate: StringView): SqlCause` | Classifies a five-character SQLSTATE alone (PostgreSQL reports everything this way; ODBC and the MySQL / SQL Server wire drivers refine it with `native_cause`). |
+| `native_cause` | fn | `pub fn native_cause(dialect: Dialect, code: i32): SqlCause` | Classifies a server's native error number for `dialect` (MySQL / SQL Server error numbers; PostgreSQL and SQLite have none here: `other`). |
+| `odbc_cause` | fn | `pub fn odbc_cause(sqlstate: StringView, native: i32): SqlCause` | Classifies an ODBC SQLSTATE plus driver native error number: `sqlstate_cause`, refined by `native_cause` where the SQLSTATE is generic. |
 | `SqlError.description` | fn | `pub fn SqlError.description(self: &Self): StringView` | Human-readable description for `$"{e}"` interpolation and `main fails SqlError`. |
 | `SqlError.sqlstate_is` | fn | `pub fn SqlError.sqlstate_is(self: &Self, state: StringView): bool` | True when the SQLSTATE equals `state` (always false when no SQLSTATE was reported). |
 | `SqlError.is_unique_violation` | fn | `pub fn SqlError.is_unique_violation(self: &Self): bool` | True for UNIQUE / PRIMARY KEY violations. |
@@ -4395,6 +4407,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Pool.sqlite_memory` | fn | `pub fn Pool.sqlite_memory(cfg: PoolConfig): Pool fails SqlError` | Opens an in-memory SQLite connection pool backed by a single shared `:memory:` database. |
 | `Pool.odbc` | fn | `pub fn Pool.odbc(conn_str: StringView, dialect: Dialect, cfg: PoolConfig): Pool fails SqlError` | Opens a thread-safe ODBC connection pool for `conn_str` and `dialect`. |
 | `Pool.odbc_auto` | fn | `pub fn Pool.odbc_auto(conn_str: StringView, cfg: PoolConfig): Pool fails SqlError` | Opens an ODBC connection pool for `conn_str` whose dialect is detected from the server's `SQL_DBMS_NAME` (see `Connection.connect_odbc_auto`). |
+| `Pool.connect` | fn | `pub fn Pool.connect(url: StringView, cfg: PoolConfig): Pool fails SqlError` | Opens a pool of native-driver connections to the server named by `url` (see `Connection.connect`). |
 | `Pool.clone` | fn | `pub fn Pool.clone(self: &Self): Pool` | Clones a handle pointing to the same underlying connection pool. |
 | `Pool.acquire` | fn | `pub fn Pool.acquire(self: &Self): PooledConn fails SqlError` | Acquires a pooled `Connection`, creating one up to `max_size` or waiting up to `acquire_timeout`. |
 | `Pool.idle_count` | fn | `pub fn Pool.idle_count(self: &Self): usize` | Returns the number of currently idle connections buffered in the pool. |
@@ -4530,6 +4543,28 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `insert` | fn | `pub fn insert<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, value: &T): u64 fails SqlError` | Inserts all fields of `value` into its `@sql::Table` and returns the affected row count (`1`). |
 | `insert_auto` | fn | `pub fn insert_auto<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, value: &T): u64 fails SqlError` | Inserts `value` into its `@sql::Table`, skipping `@sql::AutoIncrement` fields so the database assigns keys. |
 
+## `std::sql::testing`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `FakeCell` | enum | `pub enum FakeCell` | One cell of a scripted result row: every kind a native driver yields. |
+| `FakeResult` | struct | `pub struct FakeResult` | A scripted result set: `var r = FakeResult.new(); r.col("id"); r.row(); r.cell(.int { v: 1 });`. |
+| `FakeResult.new` | fn | `pub fn FakeResult.new(): FakeResult` | An empty result (no columns, no rows). |
+| `FakeResult.col` | fn | `pub fn FakeResult.col(self: &mut Self, name: StringView)` | Appends a column named `name`. |
+| `FakeResult.row` | fn | `pub fn FakeResult.row(self: &mut Self)` | Starts a new row; `cell` fills it left to right. |
+| `FakeResult.cell` | fn | `pub fn FakeResult.cell(self: &mut Self, c: FakeCell)` | Appends `c` to the last row (panics before the first `row`). |
+| `FakeServer` | struct | `pub struct FakeServer` | An in-memory server of one dialect, shared by every connection made from it (clone the handle to share it further). |
+| `FakeServer.new` | fn | `pub fn FakeServer.new(dialect: Dialect): FakeServer` | A server speaking `dialect`, with no scripts. |
+| `FakeServer.clone` | fn | `pub fn FakeServer.clone(self: &Self): FakeServer` | Another handle to the same server. |
+| `FakeServer.on_exec` | fn | `pub fn FakeServer.on_exec(self: &Self, sql: StringView, affected: u64)` | `sql` affects `affected` rows. |
+| `FakeServer.on_query` | fn | `pub fn FakeServer.on_query(self: &Self, sql: StringView, result: FakeResult)` | `sql` returns `result`. |
+| `FakeServer.on_error` | fn | `pub fn FakeServer.on_error(self: &Self, sql: StringView, sqlstate: StringView, code: i32, message: StringView)` | `sql` fails with a server error: `sqlstate` (5 chars, or empty), the server's `code`, and `message` (classified like a native driver's error, `SqlError.cause`). |
+| `FakeServer.on_block` | fn | `pub fn FakeServer.on_block(self: &Self, sql: StringView)` | `sql` blocks until a `SqlCancel` cancels it (cause `cancelled`) or the connection's query timeout passes (cause `timeout`); 10 s without either fails it with cause `other`. |
+| `FakeServer.take_log` | fn | `pub fn FakeServer.take_log(self: &Self): String` | The request log since the last `take_log`, one request per line, and clears it. |
+| `FakeServer.connect_count` | fn | `pub fn FakeServer.connect_count(self: &Self): usize` | Connections made so far. |
+| `FakeServer.connect` | fn | `pub fn FakeServer.connect(self: &Self): Connection` | A new connection to this server. |
+| `FakeServer.pool` | fn | `pub fn FakeServer.pool(self: &Self, cfg: PoolConfig): Pool fails SqlError` | A pool of connections to this server (`Pool.connect` with the fake as its driver). |
+
 ## `std::sql::types`
 
 | Item | Kind | Signature | Doc |
@@ -4565,11 +4600,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `Dialect:` | enum | `pub enum Dialect: u8` | Target SQL dialect controlling identifier quoting and pagination SQL generation. |
+| `Dialect` | re-export | `pub import std::sql::dialect::Dialect` |  |
 | `IsolationLevel:` | enum | `pub enum IsolationLevel: u8` | Transaction isolation level (`TxOptions.isolation`). |
 | `TxOptions` | struct | `pub struct TxOptions` | Options for `Connection.begin_with`: `var o = TxOptions.default(); o.read_only = true;`. |
 | `TxOptions.default` | fn | `pub fn TxOptions.default(): TxOptions` | Server-default isolation, read-write. |
-| `Dialect.quote_ident` | fn | `pub fn Dialect.quote_ident(self: &Self, name: StringView): String` | Quotes a SQL identifier (`table` or `column`) according to `self`, escaping embedded quotes. |
 | `Table` | ref struct | `pub ref struct Table` | Marks a struct with its SQL table name (`@sql::Table { name: "players" }`). |
 | `PrimaryKey` | struct | `pub struct PrimaryKey` | Marks the primary-key field on a `@sql::Table` struct (`@sql::PrimaryKey`). |
 | `Column` | ref struct | `pub ref struct Column` | Overrides the SQL column name for a struct field (`@sql::Column { name: "motd" }`). |
@@ -4605,6 +4639,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SqlCol.to_value` | fn | `pub fn SqlCol.to_value(self: &Self): SqlValue fails SqlError` | Owned copy of the cell (TEXT validated and copied once, BLOB copied once, numbers in place); the same value an owned `Row` holds for it. |
 | `SqlEncode` | interface | `pub interface SqlEncode` | Encodes a Clynx value into an owned `SqlParam`. |
 | `bool.from_sql` | fn | `pub fn bool.from_sql(val: &SqlValue): bool fails SqlError` | Decodes SQL `bool` or `0`/`1` integer into `bool`. |
+| `bool.from_col` | fn | `pub fn bool.from_col(col: &SqlCol): bool fails SqlError` | Decodes a BOOL cell in place; other cells as `from_sql`. |
 | `bool.to_sql_param` | fn | `pub fn bool.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `bool` as `SqlParam.bool_val`. |
 | `i8.from_sql` | fn | `pub fn i8.from_sql(val: &SqlValue): i8 fails SqlError` | Decodes `SqlValue` into `i8`. |
 | `i8.to_sql_param` | fn | `pub fn i8.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `i8` as `SqlParam.i64_val`. |
@@ -4649,16 +4684,26 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Option.to_sql_param` | fn | `pub fn Option<T: SqlEncode>.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `null` as `SqlParam.null_val` or delegates to inner `SqlEncode`. |
 | `decode_row` | fn | `pub fn decode_row<T: meta::Record>(row: &Row): T fails SqlError` | Maps columns of `row` directly into struct `T` by field name (or `@sql::Column` override). |
 | `types::Date.from_sql` | fn | `pub fn types::Date.from_sql(val: &SqlValue): Date fails SqlError` | Decodes `YYYY-MM-DD` text (SQLite text, ODBC `DATE` read as text). |
+| `types::Date.from_col` | fn | `pub fn types::Date.from_col(col: &SqlCol): Date fails SqlError` | Decodes a DATE cell in place; other cells as `from_sql`. |
+| `types::Date.bind_to` | fn | `pub fn types::Date.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds in place (`ParamSink.date`). |
 | `types::Date.to_sql_param` | fn | `pub fn types::Date.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes as `SqlParam.date_val`. |
 | `types::Time.from_sql` | fn | `pub fn types::Time.from_sql(val: &SqlValue): Time fails SqlError` | Decodes `HH:MM:SS[.f]` text. |
+| `types::Time.from_col` | fn | `pub fn types::Time.from_col(col: &SqlCol): Time fails SqlError` | Decodes a TIME cell in place; other cells as `from_sql`. |
+| `types::Time.bind_to` | fn | `pub fn types::Time.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds in place (`ParamSink.time`). |
 | `types::Time.to_sql_param` | fn | `pub fn types::Time.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes as `SqlParam.time_val`. |
 | `types::Timestamp.from_sql` | fn | `pub fn types::Timestamp.from_sql(val: &SqlValue): Timestamp fails SqlError` | Decodes zoneless `YYYY-MM-DD HH:MM:SS[.f]` text (`T` separator accepted). |
+| `types::Timestamp.from_col` | fn | `pub fn types::Timestamp.from_col(col: &SqlCol): Timestamp fails SqlError` | Decodes a TIMESTAMP cell in place; other cells as `from_sql`. |
+| `types::Timestamp.bind_to` | fn | `pub fn types::Timestamp.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds in place (`ParamSink.timestamp`). |
 | `types::Timestamp.to_sql_param` | fn | `pub fn types::Timestamp.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes as `SqlParam.timestamp_val`. |
 | `time_sys::DateTime.from_sql` | fn | `pub fn time_sys::DateTime.from_sql(val: &SqlValue): DateTime fails SqlError` | Decodes timestamp text: with a UTC offset (`+02:00`, `+02`, `Z`) the wall time and offset are kept; zoneless text is read as UTC. |
 | `time_sys::DateTime.to_sql_param` | fn | `pub fn time_sys::DateTime.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes the UTC instant as a zoneless `SqlParam.timestamp_val` (store UTC in `TIMESTAMP` / `DATETIME2` columns). |
 | `types::Decimal.from_sql` | fn | `pub fn types::Decimal.from_sql(val: &SqlValue): Decimal fails SqlError` | Decodes DECIMAL / NUMERIC text exactly; an INTEGER cell exactly; a REAL cell (SQLite stores NUMERIC-affinity values as REAL) through its shortest round-trip text. |
+| `types::Decimal.from_col` | fn | `pub fn types::Decimal.from_col(col: &SqlCol): Decimal fails SqlError` | Decodes a DECIMAL cell from its text in place (no `SqlValue`); other cells as `from_sql`. |
+| `types::Decimal.bind_to` | fn | `pub fn types::Decimal.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds in place (`ParamSink.decimal`). |
 | `types::Decimal.to_sql_param` | fn | `pub fn types::Decimal.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes as `SqlParam.decimal_val`. |
 | `types::Uuid.from_sql` | fn | `pub fn types::Uuid.from_sql(val: &SqlValue): Uuid fails SqlError` | Decodes UUID text (any case, hyphens / braces optional) or a 16-byte BLOB. |
+| `types::Uuid.from_col` | fn | `pub fn types::Uuid.from_col(col: &SqlCol): Uuid fails SqlError` | Decodes a UUID cell in place; other cells as `from_sql`. |
+| `types::Uuid.bind_to` | fn | `pub fn types::Uuid.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds in place (`ParamSink.uuid`). |
 | `types::Uuid.to_sql_param` | fn | `pub fn types::Uuid.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes as `SqlParam.uuid_val`. |
 
 ## `std::string`

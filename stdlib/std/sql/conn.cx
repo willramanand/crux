@@ -33,6 +33,12 @@ import std::sql::value::Table;
 import std::sql::value::TxOptions;
 import std::sql::value::decode_row;
 import std::sql::value::decode_row_take;
+import std::sql::wire::conn as wire;
+import std::sql::wire::conn::WireArgs;
+import std::sql::wire::conn::WireConn;
+import std::sql::wire::conn::WireRowRef;
+import std::sql::wire::conn::WireRows;
+import std::sql::wire::conn::WireStmt;
 import std::string::String;
 import std::string::StringView;
 import std::string::view::Text;
@@ -41,6 +47,8 @@ import std::time::Duration;
 enum Backend {
     sqlite { conn: SqliteConn },
     odbc { conn: OdbcConn },
+    /// A native wire driver (PostgreSQL, MySQL, SQL Server), erased behind `WireDriver`.
+    wire { conn: WireConn },
 }
 
 /// Shared execution contract implemented by `Connection`, `Tx`, and `Savepoint`.
@@ -54,10 +62,11 @@ pub interface SqlExecutor {
     fn query_rows_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError;
 }
 
-/// Unified database connection over embedded SQLite3 or dynamic ODBC (SQL Server, PostgreSQL, MySQL).
+/// Unified database connection over embedded SQLite3, dynamic ODBC (SQL Server, PostgreSQL,
+/// MySQL), or a native wire driver.
 ///
 /// SAFETY: `Connection` owns its underlying `SqliteConn` (`SQLITE_OPEN_NOMUTEX`, see its invariant:
-/// not `Share`, so only one thread at a time) or `OdbcConn`
+/// not `Share`, so only one thread at a time), `OdbcConn` or `WireConn` (`Transfer`)
 /// exclusively (`&mut self`), so transferring ownership across threads or pooling is race-free.
 pub struct Connection impl SqlExecutor, unsafe Transfer {
     backend: Backend;
@@ -114,6 +123,22 @@ pub fn Connection.connect_odbc_auto<ref S: Text>(conn_str: S): Connection fails 
     return ok(Connection { backend: Backend.odbc { conn: move c } });
 }
 
+/// Connects to the server named by `url` with its native driver: `postgres://` /
+/// `postgresql://`, `mysql://`, `sqlserver://` (scheme case-insensitive). The native drivers are
+/// not built yet: a known scheme fails with `driver_unavailable` (use `connect_odbc` meanwhile).
+/// @fails SqlError `driver_unavailable` for a known scheme, `invalid_argument` for another URL,
+/// or the driver's connect / authentication error.
+pub fn Connection.connect<ref S: Text>(url: S): Connection fails SqlError {
+    let connector = try wire::connector_for_url(url.view());
+    let c = try connector.connect();
+    return ok(Connection.from_wire(move c));
+}
+
+/// A connection over an already connected native driver.
+pub(std) fn Connection.from_wire(conn: WireConn): Connection {
+    return Connection { backend: Backend.wire { conn: move conn } };
+}
+
 /// Returns the active SQL dialect (`sqlite`, `mssql`, `postgres`, or `mysql`).
 pub fn Connection.dialect(self: &Self): Dialect {
     match &self.backend {
@@ -123,10 +148,13 @@ pub fn Connection.dialect(self: &Self): Dialect {
         .odbc { conn } => {
             return conn.dialect();
         },
+        .wire { conn } => {
+            return conn.driver_ref().dialect();
+        },
     }
 }
 
-/// Configures SQLite's lock-wait timeout in milliseconds; no-op for ODBC connections.
+/// Configures SQLite's lock-wait timeout in milliseconds; no-op for ODBC and native connections.
 /// @fails SqlError when SQLite rejects the timeout value.
 pub fn Connection.set_busy_timeout_ms(self: &mut Self, ms: i32) fails SqlError {
     match &mut self.backend {
@@ -134,6 +162,9 @@ pub fn Connection.set_busy_timeout_ms(self: &mut Self, ms: i32) fails SqlError {
             return conn.set_busy_timeout_ms(ms);
         },
         .odbc { conn: _ } => {
+            return ok();
+        },
+        .wire { conn: _ } => {
             return ok();
         },
     }
@@ -154,6 +185,9 @@ pub fn Connection.set_query_timeout(self: &mut Self, timeout: Duration?) fails S
         .odbc { conn } => {
             return conn.set_query_timeout(timeout);
         },
+        .wire { conn } => {
+            return conn.driver().set_query_timeout(timeout);
+        },
     }
 }
 
@@ -167,16 +201,22 @@ pub fn Connection.cancel_handle(self: &mut Self): SqlCancel {
         .odbc { conn } => {
             return conn.cancel_handle();
         },
+        .wire { conn } => {
+            return conn.driver().cancel_handle();
+        },
     }
 }
 
-/// Returns SQLite `last_insert_rowid()`, or `null` when backed by ODBC.
+/// Returns SQLite `last_insert_rowid()`, or `null` when backed by ODBC or a native driver.
 pub fn Connection.last_insert_rowid(self: &Self): i64? {
     match &self.backend {
         .sqlite { conn } => {
             return conn.last_insert_rowid();
         },
         .odbc { conn: _ } => {
+            return null;
+        },
+        .wire { conn: _ } => {
             return null;
         },
     }
@@ -192,6 +232,9 @@ pub fn Connection.in_transaction(self: &Self): bool {
         .odbc { conn } => {
             return conn.in_transaction();
         },
+        .wire { conn } => {
+            return conn.driver_ref().in_transaction();
+        },
     }
 }
 
@@ -204,6 +247,9 @@ pub fn Connection.is_broken(self: &Self): bool {
         },
         .odbc { conn } => {
             return conn.is_broken();
+        },
+        .wire { conn } => {
+            return conn.driver_ref().is_broken();
         },
     }
 }
@@ -220,6 +266,9 @@ pub fn Connection.reset_for_reuse(self: &mut Self): bool {
         },
         .odbc { conn } => {
             conn.reset_controls();
+        },
+        .wire { conn } => {
+            conn.driver().reset_controls();
         },
     }
     if (self.is_broken()) {
@@ -241,6 +290,11 @@ pub fn Connection.exec_sv(self: &mut Self, sql: StringView, params: Slice<SqlPar
         .odbc { conn } => {
             return conn.exec(sql, params);
         },
+        .wire { conn } => {
+            var st = try WireStmt.prepare(conn, sql);
+            let a = WireArgs.params { p: params };
+            return st.exec(&a);
+        },
     }
 }
 
@@ -253,6 +307,11 @@ pub fn Connection.query_rows_sv(self: &mut Self, sql: StringView, params: Slice<
         },
         .odbc { conn } => {
             return conn.query_rows(sql, params);
+        },
+        .wire { conn } => {
+            var st = try WireStmt.prepare(conn, sql);
+            let a = WireArgs.params { p: params };
+            return st.query_rows(&a);
         },
     }
 }
@@ -290,6 +349,11 @@ pub fn Connection.exec_args(
         .odbc { conn } => {
             let p = try args_to_params(args);
             return conn.exec(sql, p.as_slice());
+        },
+        .wire { conn } => {
+            var st = try WireStmt.prepare(conn, sql);
+            let a = WireArgs.args { a: args };
+            return st.exec(&a);
         },
     }
 }
@@ -380,6 +444,11 @@ pub fn Connection.query<T: meta::Record>(
             var rows = try conn.query_rows(sql, params);
             return records_from_rows<T>(&mut rows);
         },
+        .wire { conn } => {
+            var st = try WireStmt.prepare(conn, sql);
+            let a = WireArgs.params { p: params };
+            return st.query_as<T>(&a);
+        },
     }
 }
 
@@ -465,6 +534,11 @@ pub fn Connection.query_one<T: meta::Record>(
             var rows = try conn.query_rows(sql, params);
             return one_from_rows<T>(&mut rows);
         },
+        .wire { conn } => {
+            var st = try WireStmt.prepare(conn, sql);
+            let a = WireArgs.params { p: params };
+            return st.query_one_as<T>(&a);
+        },
     }
 }
 
@@ -483,6 +557,11 @@ pub fn Connection.scalar<T: SqlDecode>(
             let rows = try conn.query_rows(sql, params);
             return scalar_from_rows<T>(&rows);
         },
+        .wire { conn } => {
+            var st = try WireStmt.prepare(conn, sql);
+            let a = WireArgs.params { p: params };
+            return st.scalar<T>(&a);
+        },
     }
 }
 
@@ -500,6 +579,11 @@ pub fn Connection.scalar_opt<T: SqlDecode>(
         .odbc { conn } => {
             let rows = try conn.query_rows(sql, params);
             return scalar_opt_from_rows<T>(&rows);
+        },
+        .wire { conn } => {
+            var st = try WireStmt.prepare(conn, sql);
+            let a = WireArgs.params { p: params };
+            return st.scalar_opt<T>(&a);
         },
     }
 }
@@ -619,6 +703,10 @@ fn backend_begin(conn: &mut Connection) fails SqlError {
         .odbc { conn: oc } => {
             return oc.begin_tx();
         },
+        .wire { conn: wc } => {
+            let o = TxOptions.default();
+            return wc.driver().begin(&o);
+        },
     }
 }
 
@@ -629,6 +717,10 @@ fn backend_begin_deferred(conn: &mut Connection) fails SqlError {
         },
         .odbc { conn: oc } => {
             return oc.begin_tx();
+        },
+        .wire { conn: wc } => {
+            let o = TxOptions.default();
+            return wc.driver().begin(&o);
         },
     }
 }
@@ -641,6 +733,9 @@ fn backend_begin_with(conn: &mut Connection, opts: &TxOptions) fails SqlError {
         .odbc { conn: oc } => {
             return oc.begin_tx_with(opts);
         },
+        .wire { conn: wc } => {
+            return wc.driver().begin(opts);
+        },
     }
 }
 
@@ -652,6 +747,9 @@ fn backend_commit(conn: &mut Connection) fails SqlError {
         .odbc { conn: oc } => {
             return oc.commit_tx();
         },
+        .wire { conn: wc } => {
+            return wc.driver().commit();
+        },
     }
 }
 
@@ -662,6 +760,9 @@ fn backend_rollback(conn: &mut Connection) fails SqlError {
         },
         .odbc { conn: oc } => {
             return oc.rollback_tx();
+        },
+        .wire { conn: wc } => {
+            return wc.driver().rollback();
         },
     }
 }
@@ -1068,11 +1169,13 @@ pub fn Tx.insert_many_auto<T: meta::Record>(self: &mut Self, values: Slice<T>): 
 ref enum StmtBackend {
     sqlite { stmt: SqliteStmt },
     odbc { stmt: OdbcStmt },
+    wire { stmt: WireStmt },
 }
 
 ref enum RowsBackend {
     sqlite { rows: SqliteRows },
     odbc { rows: OdbcRows },
+    wire { rows: WireRows },
 }
 
 /// Reusable compiled SQL statement borrowing its `Connection`, `Tx`, or `Savepoint`.
@@ -1093,11 +1196,12 @@ pub ref struct Rows {
 ref enum RowRefBackend {
     sqlite { r: SqliteRowRef },
     owned { row: &Row },
+    wire { r: WireRowRef },
 }
 
 /// Borrowed view of the current row of a `Rows` cursor, from `Rows.next_ref`. It borrows the
 /// cursor, so the cursor cannot advance while the view or any `text` / `bytes` slice taken from it
-/// lives (compile error, not a runtime check). On SQLite nothing is copied per row: `text` and
+/// lives (compile error, not a runtime check). On SQLite and native drivers nothing is copied per row: `text` and
 /// `bytes` point into SQLite's row buffer, numbers are read in place. Use `to_row` / `decode` for
 /// an owned copy.
 pub ref struct RowRef {
@@ -1115,6 +1219,10 @@ pub fn Connection.prepare(self: &mut Self, sql: StringView): Statement fails Sql
         .odbc { conn: oc } => {
             let st = try oc.prepare(sql);
             return ok(Statement { backend: StmtBackend.odbc { stmt: move st } });
+        },
+        .wire { conn: wc } => {
+            let st = try WireStmt.prepare(wc, sql);
+            return ok(Statement { backend: StmtBackend.wire { stmt: move st } });
         },
     }
 }
@@ -1138,6 +1246,10 @@ pub fn Statement.exec(self: &mut Self, params: Slice<SqlParam>): u64 fails SqlEr
         .odbc { stmt: st } => {
             return st.exec(params);
         },
+        .wire { stmt: st } => {
+            let a = WireArgs.params { p: params };
+            return st.exec(&a);
+        },
     }
 }
 
@@ -1153,6 +1265,10 @@ pub fn Statement.exec_args(self: &mut Self, params args: Slice<&SqlEncode>): u64
             let p = try args_to_params(args);
             return st.exec(p.as_slice());
         },
+        .wire { stmt: st } => {
+            let a = WireArgs.args { a: args };
+            return st.exec(&a);
+        },
     }
 }
 
@@ -1165,6 +1281,10 @@ pub fn Statement.query_rows(self: &mut Self, params: Slice<SqlParam>): ArrayList
         },
         .odbc { stmt: st } => {
             return st.query_rows(params);
+        },
+        .wire { stmt: st } => {
+            let a = WireArgs.params { p: params };
+            return st.query_rows(&a);
         },
     }
 }
@@ -1180,6 +1300,10 @@ pub fn Statement.query<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>
             var rows = try st.query_rows(params);
             return records_from_rows<T>(&mut rows);
         },
+        .wire { stmt: st } => {
+            let a = WireArgs.params { p: params };
+            return st.query_as<T>(&a);
+        },
     }
 }
 
@@ -1193,6 +1317,10 @@ pub fn Statement.query_one<T: meta::Record>(self: &mut Self, params: Slice<SqlPa
         .odbc { stmt: st } => {
             var rows = try st.query_rows(params);
             return one_from_rows<T>(&mut rows);
+        },
+        .wire { stmt: st } => {
+            let a = WireArgs.params { p: params };
+            return st.query_one_as<T>(&a);
         },
     }
 }
@@ -1208,6 +1336,10 @@ pub fn Statement.scalar<T: SqlDecode>(self: &mut Self, params: Slice<SqlParam>):
             let rows = try st.query_rows(params);
             return scalar_from_rows<T>(&rows);
         },
+        .wire { stmt: st } => {
+            let a = WireArgs.params { p: params };
+            return st.scalar<T>(&a);
+        },
     }
 }
 
@@ -1221,6 +1353,10 @@ pub fn Statement.scalar_opt<T: SqlDecode>(self: &mut Self, params: Slice<SqlPara
         .odbc { stmt: st } => {
             let rows = try st.query_rows(params);
             return scalar_opt_from_rows<T>(&rows);
+        },
+        .wire { stmt: st } => {
+            let a = WireArgs.params { p: params };
+            return st.scalar_opt<T>(&a);
         },
     }
 }
@@ -1237,6 +1373,11 @@ pub fn Statement.cursor(self: &mut Self, params: Slice<SqlParam>): Rows fails Sq
             let r = try st.cursor(params);
             return ok(Rows { backend: RowsBackend.odbc { rows: move r }, buf: null });
         },
+        .wire { stmt: st } => {
+            let a = WireArgs.params { p: params };
+            let r = try st.cursor(&a);
+            return ok(Rows { backend: RowsBackend.wire { rows: move r }, buf: null });
+        },
     }
 }
 
@@ -1248,6 +1389,9 @@ pub fn Rows.next(self: &mut Self): Row? fails SqlError {
             return r.next();
         },
         .odbc { rows: r } => {
+            return r.next();
+        },
+        .wire { rows: r } => {
             return r.next();
         },
     }
@@ -1267,6 +1411,9 @@ pub fn Rows.next_as<T: meta::Record>(self: &mut Self): T? fails SqlError {
                 return ok(move item);
             }
             return ok(null);
+        },
+        .wire { rows: r } => {
+            return r.next_as<T>();
         },
     }
 }
@@ -1294,6 +1441,12 @@ pub fn Rows.next_ref(self: &mut Self): RowRef? fails SqlError from self {
                 }
                 self.buf = move row;
             }
+        },
+        .wire { rows: r } => {
+            if let v = try r.next_ref() {
+                return ok(RowRef { backend: RowRefBackend.wire { r: move v } });
+            }
+            return ok(null);
         },
     }
     if let row = &self.buf {
@@ -1326,6 +1479,9 @@ pub fn RowRef.len(self: &Self): usize {
         .owned { row } => {
             return row.len();
         },
+        .wire { r } => {
+            return r.len();
+        },
     }
 }
 
@@ -1337,6 +1493,9 @@ pub fn RowRef.name(self: &Self, idx: usize): StringView from self {
         },
         .owned { row } => {
             return row.col_name(idx);
+        },
+        .wire { r } => {
+            return r.name(idx);
         },
     }
 }
@@ -1359,6 +1518,9 @@ pub fn RowRef.is_null(self: &Self, idx: usize): bool {
                     return false;
                 },
             }
+        },
+        .wire { r } => {
+            return r.is_null(idx);
         },
     }
 }
@@ -1385,6 +1547,9 @@ pub fn RowRef.text(self: &Self, idx: usize): StringView fails SqlError from self
                 },
             }
         },
+        .wire { r } => {
+            return r.text(idx);
+        },
     }
 }
 
@@ -1410,6 +1575,9 @@ pub fn RowRef.bytes(self: &Self, idx: usize): Slice<u8> fails SqlError from self
                 },
             }
         },
+        .wire { r } => {
+            return r.bytes(idx);
+        },
     }
 }
 
@@ -1426,6 +1594,9 @@ pub fn RowRef.get<T: SqlDecode>(self: &Self, idx: usize): T fails SqlError {
             }
             return T.from_sql(row.get_at(idx));
         },
+        .wire { r } => {
+            return r.get<T>(idx);
+        },
     }
 }
 
@@ -1439,6 +1610,9 @@ pub fn RowRef.to_row(self: &Self): Row fails SqlError {
         .owned { row } => {
             return ok(row.copy());
         },
+        .wire { r } => {
+            return r.to_row();
+        },
     }
 }
 
@@ -1451,6 +1625,9 @@ pub fn RowRef.decode<T: meta::Record>(self: &Self): T fails SqlError {
         },
         .owned { row } => {
             return decode_row<T>(*row);
+        },
+        .wire { r } => {
+            return r.decode<T>();
         },
     }
 }

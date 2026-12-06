@@ -45,9 +45,11 @@ libssl. Size test per driver. (SQLite linked into every std::sql binary = R13, s
 
 ### Seams (feat/odbc-proof)
 
-- `conn.cx:41` `enum Backend {sqlite, odbc}` -> + `wire { conn: WireConn }`; `WireConn = enum {pg, mysql,
-  tds}` (`wire/conn.cx`); `WireConn.driver(): &mut WireDriver` (pub(std) interface) = one match, every
-  Connection method dispatches through it.
+- `conn.cx:41` `enum Backend {sqlite, odbc}` -> + `wire { conn: WireConn }`; `WireConn` (`wire/conn.cx`) =
+  type-erased owner (heap block + `WireDriver` vtable + release thunk, `wire/boxed.cx`), not `enum {pg, mysql,
+  tds}`: an enum would name every driver -> each Connection method's wire arm would link all three (A6
+  breach). `WireConn.driver(): &mut WireDriver` (pub(std) interface); every Connection method dispatches
+  through it (`WireStmt` / `WireRows` / `WireRowRef` in `wire/conn.cx`).
 - `conn.cx:1068` / `:1073` / `:1093` StmtBackend / RowsBackend / RowRefBackend -> + `wire` arm each.
 - `conn.cx:105` `connect_odbc` -> + `Connection.connect(url)` (`postgres[ql]://`, `mysql://`, `sqlserver://`)
   + typed `connect_pg(&PgConfig)` / `connect_mysql` / `connect_tds`; driver extras via
@@ -60,8 +62,18 @@ libssl. Size test per driver. (SQLite linked into every std::sql binary = R13, s
   Decimal, Uuid) read binary directly.
 - `value.cx:728` ParamSink -> native impl; + typed methods (date / time / ts / decimal / uuid, default ->
   `param_copied`).
-- `pool.cx:50` PoolBackend -> + `wire { cfg: WireConfig }`, `Pool.connect(url, cfg)`; `pool.cx:100` reset unchanged.
-- `control.cx:31` ControlTarget -> + `wire_wait` (WireInterrupt address); cancel = flag + wake.
+- `pool.cx:50` PoolBackend -> + `wire { connector: WireConnector }` (erased `WireConnect`, made once from the
+  URL / config by the driver; no shared `WireConfig` type), `Pool.connect(url, cfg)`; `pool.cx:100` reset unchanged.
+- `control.cx:31` ControlTarget -> + `wire_wait` (wait context address) + `wire_wake` (`WireWakeFn`);
+  `begin_wire_call` / `end_wire_call` bracket a blocking call; cancel = `cancel_sent` flag + wake; the owner
+  runs the protocol cancel (A5). `timeout_limit_ns()` reads the limit.
+- `wire/transport.cx` `Transport { tcp { TcpStream }, stream { StreamBox } }`: stream arm = erased
+  `WireStream` owner (vtable = the fn table) set by its constructor (TLS in N0.4 / P1.3) -> no TLS symbol unless built.
+- Test double: `std::sql::testing.FakeServer` (public, like `std::memory::testing`; not re-exported from
+  `sql.cx`): scripted in-memory `WireDriver` (exec / query / error / block scripts, request log) whose requests
+  cross `Transport.stream` over an in-memory pipe. Real `Connection` / `Pool` on the wire backend.
+  `Connection.connect(url)` until the drivers land: known schemes -> `driver_unavailable` ("not built yet; use
+  connect_odbc"), other -> `invalid_argument`.
 - `error.cx:13` SqlErrorKind + `server_error` (sqlstate / code / detail), `protocol_error` (malformed,
   oversized, out-of-state server data; conn broken), `io_error` (socket / TLS / DNS). `error.cx:79` SqlCause +
   `auth_failed` (PG 28P01 / 28000, MySQL 1045, TDS 18456). `error.cx:192` `odbc_cause` -> split into
@@ -202,7 +214,8 @@ ColReader changes land without compat shims (nothing frozen).
 
 | path | role |
 |---|---|
-| `stdlib/std/sql/wire/{buf,transport,sqltext,cache,url,secret,rows,conn}.cx` | shared layer, `WireDriver`, `WireConn`, `WireRows` |
+| `stdlib/std/sql/wire/{boxed,buf,transport,sqltext,cache,url,secret,conn}.cx` | shared layer, `WireDriver`, `WireConn`, `WireRows` |
+| `stdlib/std/sql/testing.cx` | `FakeServer` test double (in-memory `WireDriver`) |
 | `stdlib/std/sql/pg/{proto,auth,codec,conn,copy,notify}.cx` | PostgreSQL |
 | `stdlib/std/sql/mysql/{packet,proto,auth,codec,conn}.cx` | MySQL |
 | `stdlib/std/sql/tds/{packet,prelogin,login,token,codec,rpc,bulk,conn}.cx` | SQL Server |
@@ -231,7 +244,7 @@ Gate shorthand: `G` = `python tests/test_compiler.py build/cruxc.exe <tmp> -k <k
   block reads zero through a recording inner allocator; SCRAM path allocates only through it.
 - [x] N0.4 [O] `tls::TlsSession` sans-IO; TlsStream on top; `peer_cert_der`, `tls_server_end_point()`; `bind.toml` X509 signature-algorithm / hash accessors for the cert signature hash. Check: existing tls tests green + session echo + binding vectors (ECDSA-SHA256 / RSA-SHA384 certs). Done: `ServerContext.new_session` / `ClientContext.new_session(name)` -> feed / take_output / handshake / read / write / shutdown; in + out ciphertext capped 1 MiB each (`MAX_SESSION_*_BYTES`), plaintext refused before handshake; `TlsStream.from_session(stream, session)` (TDS 7.x: PRELOGIN handshake, then stream). Binding: client session or `tls::tls_server_end_point(der)`; Ed25519 / RSA-PSS -> `protocol` error (no single hash). Vectors: `scripts/gen_tls_binding_vectors.py` -> `tests/vectors/tls_server_end_point.json`.
 - [x] N0.5 [O] `net::wait` (ready + deadline + interrupt) + `TcpStream.connect_host_timeout`. Check: cross-thread interrupt wakes < 50 ms; deadline -> timeout; unreachable addr falls through to the next.
-- [ ] N0.6 [O] sql seam: `WireDriver`, `wire` arms, ColReader kinds + `from_col` overrides, error kinds / cause, `Connection.connect(url)` skeleton, Transport fn table. Check: `G -k test_std_sql` green + fake in-memory WireDriver through Connection / Statement / Rows / Pool.
+- [x] N0.6 [O] sql seam: `WireDriver`, `wire` arms, ColReader kinds + `from_col` overrides, error kinds / cause, `Connection.connect(url)` skeleton, Transport fn table. Check: `G -k test_std_sql` green + fake in-memory WireDriver through Connection / Statement / Rows / Pool.
 - [ ] N0.7 [S] `wire::{buf,sqltext,cache,url,secret}`. Check: lexer table vectors (all quote / comment forms, `??`, `$n`), LRU unit, URL vectors; `tests/fuzz/sql_sqltext` builds + 60 s clean.
 - [ ] N0.8 [S] infra: compose TLS certs (made by `sql_servers.py`), PG hba users (scram / md5 / trust / password), MySQL users (caching_sha2 / native / TLS-required), native backends in `sql_backends.py` + conformance `connect()` via URL, `sql_wire_tap.py`. Check: `sql_servers.py status` shows TLS; native backends print SKIP cleanly.
 
@@ -304,6 +317,12 @@ Gate shorthand: `G` = `python tests/test_compiler.py build/cruxc.exe <tmp> -k <k
   sqlx / tiberius), Go (pgx / go-sql-driver/mysql / go-mssqldb); workloads insert_bulk, insert_batch,
   select_pk, scan, scan_rich, pool_read, batch, bulk, concurrent (A). Paired, interleaved, NOISY flags, results committed.
 - Link-size test: SQLite-only and ODBC-only binaries link no libssl / native driver symbols.
+- N0.6 size finding (SQLite-only hello, same compiler, `_LINK_=/MAP`): main 1415168 / 1408000 B (debug /
+  release) -> N0.6 tip 1418752 / 1424896. Live `.text` +1 KiB (wire dispatch arms); the rest is `.rdata` of
+  dead code: COFF objects carry ~11 shared `.rdata` sections per CGU (no per-constant sections), so strings /
+  jump tables of unreferenced functions survive /OPT:REF (e.g. `connector_for_url` messages are in hello,
+  the function is not). Fix = compiler data sections for private constants (as `function_sections` does for
+  code, `src/codegen/emit.cpp`); until then every std module a program imports pays its constants.
 
 ## Risks / why ODBC stays
 

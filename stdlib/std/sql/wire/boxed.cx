@@ -1,0 +1,43 @@
+/// Type-erased owners for the native-driver seam: a value moved into a heap block plus the vtable
+/// of one interface it implements, released through a per-type thunk. `WireConn`,
+/// `WireConnector` and `Transport.stream` are built on it, so code that never names a native
+/// driver (or a TLS stream) links none of it (A6, docs/architecture/sql-native-drivers.md).
+///
+/// Layer: os.
+module std::sql::wire::boxed;
+
+import std::memory::core as memory;
+
+/// The two words of an interface reference (data first, then the vtable).
+pub(std) struct RawParts {
+    pub data: u8*;
+    pub table: usize*;
+}
+
+/// Spellings for `transmute` type arguments (fmt-cx cannot parse pointer / function type
+/// arguments yet).
+pub(std) type BoxPtr<T> = T*;
+/// Drops and frees a block made by `box_value<T>` (`release_boxed<T>`).
+pub(std) type ReleaseFn = fn(u8*);
+
+/// Moves `v` into a fresh heap block (at least one byte, so the address is unique).
+pub(std) fn box_value<T>(v: T): u8* {
+    let size = if (memory::size_of<T>() == 0) { 1 as usize } else { memory::size_of<T>() };
+    if let raw = memory::alloc(size, memory::align_of<T>()) {
+        unsafe {
+            memory::transmute<BoxPtr<T>>(raw).write(move v);
+        }
+        return raw;
+    }
+    assert(false, "std::sql::wire: out of memory");
+    while (true) {}
+}
+
+/// Drops the `T` boxed at `raw` by `box_value<T>` and frees its block.
+pub(std) fn release_boxed<T>(raw: u8*) {
+    let size = if (memory::size_of<T>() == 0) { 1 as usize } else { memory::size_of<T>() };
+    unsafe {
+        let _gone = memory::transmute<BoxPtr<T>>(raw).read();
+        memory::free(raw, size, memory::align_of<T>());
+    }
+}

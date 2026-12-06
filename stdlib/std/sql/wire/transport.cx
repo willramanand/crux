@@ -1,0 +1,113 @@
+/// The byte stream under a native SQL driver (A3 / A6, docs/architecture/sql-native-drivers.md).
+///
+/// `Transport` is plain TCP or an opaque `WireStream`: the stream arm holds an erased owner whose
+/// vtable is the fn table its constructor supplies (a TLS session over TCP from the TLS
+/// constructor, an in-memory pipe in `std::sql::testing`). Nothing here names TLS, so a binary
+/// that never builds a TLS stream links no TLS code.
+///
+/// Layer: os.
+module std::sql::wire::transport;
+
+import std::io;
+import std::memory::core as memory;
+import std::net::tcp::TcpStream;
+import std::sql::wire::boxed::box_value;
+import std::sql::wire::boxed::BoxPtr;
+import std::sql::wire::boxed::RawParts;
+import std::sql::wire::boxed::release_boxed;
+import std::sql::wire::boxed::ReleaseFn;
+
+/// A byte stream a driver reads and writes through `Transport.stream`.
+pub(std) interface WireStream {
+    /// Reads at most `buf.len()` bytes; 0 = end of stream.
+    fn read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error;
+    /// Writes a prefix of `bytes`; returns its length.
+    fn write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error;
+}
+
+/// Spelling for `transmute` type arguments (fmt-cx cannot parse reference type arguments yet).
+type DynStreamMut = &mut WireStream;
+
+/// An owned `WireStream`.
+///
+/// Invariant (what every unsafe block below relies on): `data` is the heap block `box_value<S>`
+/// made for the stream `S` given to `new`, owned by this `StreamBox` alone; `table` is the
+/// `&WireStream` vtable of `S`; `release` is `release_boxed<S>`.
+pub(std) struct StreamBox {
+    data: u8*;
+    table: usize*;
+    release: ReleaseFn;
+}
+
+/// SAFETY: `new` takes `S: Transfer`, and nothing else reaches the block.
+StreamBox impl unsafe Transfer;
+
+pub(std) fn StreamBox.new<S: WireStream + Transfer>(stream: S): StreamBox {
+    let raw = box_value<S>(move stream);
+    unsafe {
+        let typed = memory::transmute<BoxPtr<S>>(raw);
+        let erased: &mut WireStream = &mut *typed;
+        let parts = memory::transmute<RawParts>(move erased);
+        let rel: ReleaseFn = release_boxed<S>;
+        return StreamBox { data: parts.data, table: parts.table, release: rel };
+    }
+}
+
+pub(std) fn StreamBox.get(self: &mut Self): &mut WireStream from self {
+    unsafe {
+        return memory::transmute<DynStreamMut>(RawParts { data: self.data, table: self.table });
+    }
+}
+
+drop fn StreamBox(self: &mut StreamBox) {
+    let f = self.release;
+    f(self.data);
+}
+
+/// The connection's byte stream.
+pub(std) enum Transport {
+    tcp { pub s: TcpStream },
+    stream { pub b: StreamBox },
+}
+
+/// A transport over `stream` (TLS session, test pipe).
+pub(std) fn Transport.of_stream<S: WireStream + Transfer>(stream: S): Transport {
+    return Transport.stream { b: StreamBox.new(move stream) };
+}
+
+/// Reads at most `buf.len()` bytes; 0 = end of stream.
+pub(std) fn Transport.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error {
+    match self {
+        .tcp { s } => {
+            return s.read(buf);
+        },
+        .stream { b } => {
+            return b.get().read(buf);
+        },
+    }
+}
+
+fn Transport.write_some(self: &mut Self, bytes: Slice<u8>): usize fails io::Error {
+    match self {
+        .tcp { s } => {
+            return s.write(bytes);
+        },
+        .stream { b } => {
+            return b.get().write(bytes);
+        },
+    }
+}
+
+/// Writes all of `bytes`.
+/// @fails io::Error from the stream, `write_zero` when it accepts nothing.
+pub(std) fn Transport.write_all(self: &mut Self, bytes: Slice<u8>) fails io::Error {
+    var at: usize = 0;
+    while (at < bytes.len()) {
+        let n = try self.write_some(bytes[at..bytes.len()]);
+        if (n == 0) {
+            return err(io::Error { kind: io::ErrorKind.write_zero, code: 0 });
+        }
+        at += n;
+    }
+    return ok();
+}
