@@ -79,7 +79,9 @@ Open call (default separate type): async methods on `Connection` -> rejected, SQ
 ### PostgreSQL (protocol 3.0; 3.2 negotiated on PG 18+)
 
 - Startup: SSLRequest, or direct TLS (PG 17+, `sslnegotiation=direct`, ALPN `postgresql`). StartupMessage:
-  user, database, application_name, client_encoding=UTF8, DateStyle=ISO, TimeZone=UTC, extra_float_digits=3.
+  user, database, application_name, client_encoding=UTF8, DateStyle=ISO, TimeZone=UTC, extra_float_digits=3,
+  standard_conforming_strings=on (the `?` lexer assumes plain '..' keeps backslashes literal; the driver watches
+  ParameterStatus and marks the connection broken if the value ever flips to off).
   Check server_encoding UTF8 + integer_datetimes. NegotiateProtocolVersion; BackendKeyData (3.2 key <= 256 B).
 - sslmode disable | prefer | require | verify-ca | verify-full; client cert via `tls::Identity`.
   Open call (default): loopback / unix -> prefer, else verify-full (libpq's prefer default is MITM-able).
@@ -121,6 +123,10 @@ Open call (default separate type): async methods on `Connection` -> rejected, SQ
   server key; `allow_public_key_retrieval` off by default = MITM guard), mysql_native_password (SHA-1),
   sha256_password, mysql_clear_password (TLS only). AuthSwitch <= 3. MariaDB ed25519 / parsec later;
   Kerberos / LDAP-SASL / Windows plugins -> ODBC.
+- SQL text: `sqltext::rewrite` takes a `backslash_escapes` flag, fed from the server status bit
+  SERVER_STATUS_NO_BACKSLASH_ESCAPES (handshake / OK / EOF packets; re-read after every packet, so a
+  `SET sql_mode` mid-session changes the next statement's lexing). `/*! .. */` executable comments are code
+  (a `?` inside is a placeholder); `??` is refused (no `?` operator).
 - Commands: COM_QUERY (text rows, parameterless), COM_STMT_PREPARE / EXECUTE / CLOSE / RESET (binary rows),
   PING, QUIT, INIT_DB. Pool return: ROLLBACK if in tx (no COM_RESET_CONNECTION: it drops the stmt cache).
 - Binary codecs: TINY..LONGLONG + UNSIGNED (u64 > i64 max -> narrowing_overflow, Decimal ok), INT24, YEAR,
