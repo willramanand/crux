@@ -1,0 +1,994 @@
+// P0.5 Direct HTTPS Hardening:
+// 1. Cached RFC 9110 IMF-fixdate Date header on h1 & h2 (and preserving explicit Date).
+// 2. Fail-fast route validation in App.try_serve / try_serve_tls / try_serve_tls_with_drain.
+// 3. Slow h2 stream does NOT block fast h2 stream on the same TLS socket.
+// 4. ReloadableTls serves cert A, then cert B after reload().
+// 5. Static 503 Service Unavailable on plain TCP max_connections saturation.
+// Exit = bitmask.
+module test_https_hardening;
+
+import std::collection::ArrayList;
+import std::http;
+import std::io;
+import std::memory::core as memory;
+import std::net::addr as addr;
+import std::net::tcp;
+import std::net::tls;
+import std::string::String;
+import std::string::StringView;
+import std::sync;
+import std::sys::vendor::nghttp2;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+fn eq_sv(a: StringView, b: StringView): bool {
+    return a.byte_len() == b.byte_len() && a.starts_with(b);
+}
+
+fn is_imf_fixdate(v: StringView): bool {
+    // e.g. "Sun, 06 Dec 2026 01:37:05 GMT" (29 bytes)
+    let b = v.bytes();
+    if (b.len() != 29) {
+        return false;
+    }
+    if (b[3] != 44 || b[4] != 32 || b[7] != 32 || b[11] != 32 || b[16] != 32) {
+        return false;
+    }
+    if (b[19] != 58 || b[22] != 58 || b[25] != 32) {
+        return false;
+    }
+    return v.ends_with(" GMT");
+}
+
+struct H2StreamRec {
+    sid: i32;
+    status: String;
+    date: String;
+    body: ArrayList<u8>;
+    closed: bool;
+    done_at: Instant?;
+}
+
+struct H2Cli {
+    streams: ArrayList<H2StreamRec>;
+}
+
+fn find_s(st: &mut H2Cli, sid: i32): usize? {
+    var i: usize = 0;
+    while (i < st.streams.len()) {
+        if (st.streams[i].sid == sid) {
+            return i;
+        }
+        i += 1;
+    }
+    return null;
+}
+
+unsafe fn str_from_raw(p: (const u8*)?, n: usize): String {
+    var out = ArrayList<u8>.new();
+    if (n > 0) {
+        if let ptr = p {
+            unsafe {
+                var i: usize = 0;
+                while (i < n) {
+                    out.push(*ptr.add(i));
+                    i += 1;
+                }
+            }
+        }
+    }
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+fn cli_state(user_data: void*?): H2Cli*? {
+    if let ud = user_data {
+        unsafe {
+            return memory::transmute<H2Cli*>(ud);
+        }
+    }
+    return null;
+}
+
+extern C fn on_hdr(
+    session: nghttp2::nghttp2_session*?,
+    frame: (const nghttp2::nghttp2_frame*)?,
+    name: (const u8*)?,
+    namelen: c_size,
+    value: (const u8*)?,
+    valuelen: c_size,
+    flags: u8,
+    user_data: void*?
+): c_int {
+    discard session;
+    discard flags;
+    if let sp = cli_state(user_data) {
+        if let fp = frame {
+            unsafe {
+                let st = &mut *sp;
+                let sid = (*fp).hd.stream_id;
+                if let idx = find_s(st, sid) {
+                    let nm = str_from_raw(name, namelen as usize);
+                    let vl = str_from_raw(value, valuelen as usize);
+                    if (eq_sv(nm.view(), ":status")) {
+                        (*st).streams[idx].status = move vl;
+                    } else if (eq_sv(nm.view(), "date")) {
+                        (*st).streams[idx].date = move vl;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+extern C fn on_data(
+    session: nghttp2::nghttp2_session*?,
+    flags: u8,
+    stream_id: i32,
+    data: (const u8*)?,
+    len: c_size,
+    user_data: void*?
+): c_int {
+    discard session;
+    discard flags;
+    if let sp = cli_state(user_data) {
+        unsafe {
+            let st = &mut *sp;
+            if let idx = find_s(st, stream_id) {
+                if let dp = data {
+                    var i: usize = 0;
+                    while (i < (len as usize)) {
+                        (*st).streams[idx].body.push(*dp.add(i));
+                        i += 1;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+extern C fn on_close(
+    session: nghttp2::nghttp2_session*?,
+    stream_id: i32,
+    error_code: u32,
+    user_data: void*?
+): c_int {
+    discard session;
+    discard error_code;
+    if let sp = cli_state(user_data) {
+        unsafe {
+            let st = &mut *sp;
+            if let idx = find_s(st, stream_id) {
+                (*st).streams[idx].closed = true;
+                (*st).streams[idx].done_at = Instant.now();
+            }
+        }
+    }
+    return 0;
+}
+
+fn cli_nv(n: StringView, v: StringView): nghttp2::nghttp2_nv {
+    let nb = n.bytes();
+    let vb = v.bytes();
+    unsafe {
+        return nghttp2::nghttp2_nv {
+            name: memory::transmute<u8*>(&raw nb[0]),
+            value: memory::transmute<u8*>(&raw vb[0]),
+            namelen: nb.len() as c_size,
+            valuelen: vb.len() as c_size,
+            flags: nghttp2::nghttp2_nv_flag.NGHTTP2_NV_FLAG_NONE.raw() as u8,
+        };
+    }
+}
+
+fn submit_get(sess: nghttp2::nghttp2_session*?, st: &mut H2Cli, path: StringView): i32 {
+    var hdrs: nghttp2::nghttp2_nv[4] = [
+        cli_nv(":method", "GET"),
+        cli_nv(":scheme", "https"),
+        cli_nv(":authority", "localhost"),
+        cli_nv(":path", path)
+    ];
+    var sid: i32 = -1;
+    unsafe {
+        sid = nghttp2::nghttp2_submit_request2(
+            sess,
+            null,
+            &raw hdrs[0],
+            4 as c_size,
+            null,
+            null
+        );
+    }
+    if (sid > 0) {
+        st.streams.push(
+            H2StreamRec {
+                sid: sid,
+                status: String.new(),
+                date: String.new(),
+                body: ArrayList<u8>.new(),
+                closed: false,
+                done_at: null,
+            }
+        );
+    }
+    return sid;
+}
+
+fn cli_flush<S: io::Write>(session: nghttp2::nghttp2_session*?, s: &mut S): bool {
+    while (true) {
+        var dp: (const u8*)? = null;
+        var n: nghttp2::nghttp2_ssize = 0 as nghttp2::nghttp2_ssize;
+        unsafe {
+            n = nghttp2::nghttp2_session_mem_send2(
+                session,
+                (&raw mut dp).cast<const u8*>()
+            );
+        }
+        let ni = n as isize;
+        if (ni < 0) {
+            return false;
+        }
+        if (ni == 0) {
+            break;
+        }
+        if let p = dp {
+            unsafe {
+                let anchor: u8 = 0;
+                let sl = Slice.from_raw_parts(&anchor, p, ni as usize);
+                match io::write_all(s, sl) {
+                    ok() => {},
+                    err(_) => {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+fn check_fail_fast_routes(): bool {
+    var bad_app = http::App.new();
+    bad_app.get(
+        "missing_slash",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            discard move ctx;
+            return http::Response.text(200, "x");
+        }
+    );
+    let shared_bad = sync::AtomicShared.new(move bad_app);
+    let tok = http::ShutdownToken.new();
+    let ip = match addr::IpAddr.parse("127.0.0.1") {
+        ok(x) => x,
+        err(_) => {
+            return false;
+        }
+    };
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.new(ip, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            return false;
+        }
+    };
+    let r1 = match http::App.try_serve(&shared_bad, &listener, &tok) {
+        ok(_) => false,
+        err(_) => true,
+    };
+    let hosts: StringView[1] = ["localhost"];
+    let ident = match tls::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            return false;
+        }
+    };
+    let scfg = tls::ServerConfig.new(move ident);
+    let sctx = match tls::ServerContext.new(move scfg) {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        }
+    };
+    let shared_tls = sync::AtomicShared.new(move sctx);
+    let r2 = match http::App.try_serve_tls(&shared_bad, &listener, &shared_tls, &tok) {
+        ok(_) => false,
+        err(_) => true,
+    };
+    let r3 = match http::App.try_serve_tls_with_drain(
+        &shared_bad,
+        &listener,
+        &shared_tls,
+        &tok,
+        Duration.from_secs(1)
+    ) {
+        ok(_) => false,
+        err(_) => true,
+    };
+    return r1 && r2 && r3;
+}
+
+fn check_h1_date_and_h2_nonblocking_and_reload(): bool {
+    var app = http::App.new();
+    app.get(
+        "/fast",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            discard move ctx;
+            return http::Response.text(200, "fast");
+        }
+    );
+    app.get(
+        "/custom_date",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            discard move ctx;
+            var r = http::Response.text(200, "custom");
+            discard r.headers.set("Date", "Wed, 21 Oct 2015 07:28:00 GMT");
+            return move r;
+        }
+    );
+    app.get(
+        "/slow",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            discard move ctx;
+            thread::sleep(Duration.from_millis(600));
+            return http::Response.text(200, "slow");
+        }
+    );
+
+    let hosts: StringView[1] = ["localhost"];
+    let ident_a = match tls::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            return false;
+        }
+    };
+    let pin_a = ident_a.cert_hash();
+    let ident_b = match tls::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            return false;
+        }
+    };
+    let pin_b = ident_b.cert_hash();
+
+    let alpns: StringView[2] = ["h2", "http/1.1"];
+    let scfg_a = match tls::ServerConfig.new(move ident_a).with_alpn(&alpns[..]) {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        }
+    };
+    let ctx_a = match tls::ServerContext.new(move scfg_a) {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        }
+    };
+    let scfg_b = match tls::ServerConfig.new(move ident_b).with_alpn(&alpns[..]) {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        }
+    };
+    let ctx_b = match tls::ServerContext.new(move scfg_b) {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        }
+    };
+
+    let tls_holder = http::ReloadableTls.new(move ctx_a);
+    let ip = match addr::IpAddr.parse("127.0.0.1") {
+        ok(x) => x,
+        err(_) => {
+            return false;
+        }
+    };
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.new(ip, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            return false;
+        }
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return false;
+        }
+    };
+
+    let shared_app = sync::AtomicShared.new(move app);
+    let shutdown = http::ShutdownToken.new();
+    let sa = shared_app.clone();
+    let th = tls_holder.clone();
+    let stok = shutdown.clone();
+    let h_srv = thread::start(
+        fn [move sa, move th, move listener, move stok](): bool {
+            return http::App.serve_tls_reloadable(
+                &sa,
+                &listener,
+                &th,
+                &stok,
+                Duration.from_secs(5)
+            );
+        }
+    );
+
+    // 1. h1 Date header (auto + preserved custom Date) using cert A.
+    var h1_date_ok = false;
+    {
+        let h1_a: StringView[1] = ["http/1.1"];
+        let ccfg_a = match tls::ClientConfig.new(tls::Trust.pinned_one(pin_a)).with_alpn(
+            &h1_a[..]
+        ) {
+            ok(c) => move c,
+            err(_) => {
+                return false;
+            }
+        };
+        let cli_a = match tls::ClientContext.new(move ccfg_a) {
+            ok(c) => move c,
+            err(_) => {
+                return false;
+            }
+        };
+        var ts = match cli_a.connect_tcp("localhost", port) {
+            ok(s) => move s,
+            err(_) => {
+                return false;
+            }
+        };
+        discard io::write_all(
+            &mut ts,
+            "GET /fast HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".bytes()
+        );
+        var raw = ArrayList<u8>.new();
+        var buf: u8[2048] = [0; 2048];
+        while (true) {
+            match ts.read(&mut buf[..]) {
+                ok(n) => {
+                    if (n == 0) {
+                        break;
+                    }
+                    raw.extend_from_slice((&buf)[0..n]);
+                },
+                err(_) => {
+                    break;
+                },
+            }
+        }
+        discard ts.shutdown();
+        let text = String.from_utf8_lossy(raw.as_slice());
+        if let pos = text.view().find("Date: ") {
+            let line_start = pos + 6;
+            if (line_start + 29 <= text.view().byte_len()) {
+                let dstr = text.view()[line_start..(line_start + 29)];
+                h1_date_ok = is_imf_fixdate(dstr);
+            }
+        }
+        // Also check custom Date preservation.
+        var ts_c = match cli_a.connect_tcp("localhost", port) {
+            ok(s) => move s,
+            err(_) => {
+                return false;
+            }
+        };
+        discard io::write_all(
+            &mut ts_c,
+            "GET /custom_date HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".bytes()
+        );
+        var raw_c = ArrayList<u8>.new();
+        while (true) {
+            match ts_c.read(&mut buf[..]) {
+                ok(n) => {
+                    if (n == 0) {
+                        break;
+                    }
+                    raw_c.extend_from_slice((&buf)[0..n]);
+                },
+                err(_) => {
+                    break;
+                },
+            }
+        }
+        discard ts_c.shutdown();
+        let text_c = String.from_utf8_lossy(raw_c.as_slice());
+        h1_date_ok = h1_date_ok && text_c.view().find("Date: Wed, 21 Oct 2015 07:28:00 GMT\r\n") != null;
+    }
+
+    // 2. h2 Date header + slow stream 1 must NOT block fast stream 3 on the same TLS socket!
+    var h2_ok = false;
+    {
+        let h2_a: StringView[1] = ["h2"];
+        let ccfg_a = match tls::ClientConfig.new(tls::Trust.pinned_one(pin_a)).with_alpn(
+            &h2_a[..]
+        ) {
+            ok(c) => move c,
+            err(_) => {
+                return false;
+            }
+        };
+        let cli_a = match tls::ClientContext.new(move ccfg_a) {
+            ok(c) => move c,
+            err(_) => {
+                return false;
+            }
+        };
+        var ts = match cli_a.connect_tcp("localhost", port) {
+            ok(s) => move s,
+            err(_) => {
+                return false;
+            }
+        };
+        discard ts.get_ref().set_read_timeout(Duration.from_millis(50));
+        var cbs: nghttp2::nghttp2_session_callbacks*? = null;
+        var sess: nghttp2::nghttp2_session*? = null;
+        var cst = new H2Cli { streams: ArrayList<H2StreamRec>.new() };
+        unsafe {
+            discard nghttp2::nghttp2_session_callbacks_new(
+                (&raw mut cbs).cast<nghttp2::nghttp2_session_callbacks*>()
+            );
+            nghttp2::nghttp2_session_callbacks_set_on_header_callback(cbs, on_hdr);
+            nghttp2::nghttp2_session_callbacks_set_on_data_chunk_recv_callback(cbs, on_data);
+            nghttp2::nghttp2_session_callbacks_set_on_stream_close_callback(cbs, on_close);
+            var cbs_c: (const nghttp2::nghttp2_session_callbacks*)? = null;
+            if let cp = cbs {
+                cbs_c = cp.cast_const();
+            }
+            discard nghttp2::nghttp2_session_client_new(
+                (&raw mut sess).cast<nghttp2::nghttp2_session*>(),
+                cbs_c,
+                memory::transmute<void*>(&raw *cst)
+            );
+            nghttp2::nghttp2_session_callbacks_del(cbs);
+            var iv: nghttp2::nghttp2_settings_entry[1] = [
+                nghttp2::nghttp2_settings_entry {
+                    settings_id: nghttp2::nghttp2_settings_id.NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS.raw() as i32,
+                    value: 100,
+                }
+            ];
+            discard nghttp2::nghttp2_submit_settings(
+                sess,
+                nghttp2::nghttp2_flag.NGHTTP2_FLAG_NONE.raw() as u8,
+                &raw iv[0],
+                1 as c_size
+            );
+        }
+
+        // Send stream 1 (/slow) FIRST, wait 30ms so server has dispatched /slow, THEN send stream 3 (/fast).
+        let s_slow = submit_get(sess, &mut *cst, "/slow");
+        discard cli_flush(sess, &mut ts);
+        thread::sleep(Duration.from_millis(30));
+        let t_fast_sent = Instant.now();
+        let s_fast = submit_get(sess, &mut *cst, "/fast");
+        discard cli_flush(sess, &mut ts);
+
+        var rbuf: u8[8192] = [0; 8192];
+        var fast_done_ms: u64 = 99999;
+        var fast_closed = false;
+        var slow_closed = false;
+        let t_loop = Instant.now();
+        while (!(fast_closed && slow_closed) && t_loop.elapsed() < Duration.from_secs(5)) {
+            discard cli_flush(sess, &mut ts);
+            if (!fast_closed) {
+                if let idx_f = find_s(&mut *cst, s_fast) {
+                    if (cst.streams[idx_f].closed) {
+                        fast_closed = true;
+                        fast_done_ms = t_fast_sent.elapsed().as_millis();
+                    }
+                }
+            }
+            if (!slow_closed) {
+                if let idx_s = find_s(&mut *cst, s_slow) {
+                    if (cst.streams[idx_s].closed) {
+                        slow_closed = true;
+                    }
+                }
+            }
+            if (fast_closed && slow_closed) {
+                break;
+            }
+            match ts.read(&mut rbuf[..]) {
+                ok(n) => {
+                    if (n == 0) {
+                        break;
+                    }
+                    unsafe {
+                        discard nghttp2::nghttp2_session_mem_recv2(
+                            sess,
+                            &raw rbuf[0],
+                            n as c_size
+                        );
+                    }
+                },
+                err(e) => {
+                    let is_w = match e.kind {
+                        .timed_out => true,
+                        .would_block => true,
+                        _ => false,
+                    };
+                    if (!is_w) {
+                        break;
+                    }
+                },
+            }
+        }
+        unsafe {
+            nghttp2::nghttp2_session_del(sess);
+        }
+        discard ts.shutdown();
+        var fast_body_ok = false;
+        var fast_date_ok = false;
+        if let idx_f = find_s(&mut *cst, s_fast) {
+            let b_f = String.from_utf8_lossy(cst.streams[idx_f].body.as_slice());
+            fast_body_ok = eq_sv(b_f.view(), "fast") && eq_sv(
+                cst.streams[idx_f].status.view(),
+                "200"
+            );
+            fast_date_ok = is_imf_fixdate(cst.streams[idx_f].date.view());
+        }
+        var slow_body_ok = false;
+        if let idx_s = find_s(&mut *cst, s_slow) {
+            let b_s = String.from_utf8_lossy(cst.streams[idx_s].body.as_slice());
+            slow_body_ok = eq_sv(b_s.view(), "slow") && eq_sv(
+                cst.streams[idx_s].status.view(),
+                "200"
+            );
+        }
+        // Fast stream must finish well before the 600ms slow stream!
+        h2_ok = fast_closed && slow_closed && fast_done_ms < 350 && fast_body_ok && fast_date_ok && slow_body_ok;
+    }
+
+    // 3. Reload TLS certificate to cert B: pin_b succeeds, pin_a fails.
+    tls_holder.reload(move ctx_b);
+    var reload_ok = false;
+    {
+        let h1_a: StringView[1] = ["http/1.1"];
+        let ccfg_old = match tls::ClientConfig.new(tls::Trust.pinned_one(pin_a)).with_alpn(
+            &h1_a[..]
+        ) {
+            ok(c) => move c,
+            err(_) => {
+                return false;
+            }
+        };
+        let cli_old = match tls::ClientContext.new(move ccfg_old) {
+            ok(c) => move c,
+            err(_) => {
+                return false;
+            }
+        };
+        let old_rejected = match cli_old.connect_tcp("localhost", port) {
+            ok(_) => false,
+            err(_) => true,
+        };
+        let ccfg_new = match tls::ClientConfig.new(tls::Trust.pinned_one(pin_b)).with_alpn(
+            &h1_a[..]
+        ) {
+            ok(c) => move c,
+            err(_) => {
+                return false;
+            }
+        };
+        let cli_new = match tls::ClientContext.new(move ccfg_new) {
+            ok(c) => move c,
+            err(_) => {
+                return false;
+            }
+        };
+        var new_ok = false;
+        match cli_new.connect_tcp("localhost", port) {
+            ok(s) => {
+                var ts_b = move s;
+                discard io::write_all(
+                    &mut ts_b,
+                    "GET /fast HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".bytes()
+                );
+                var raw = ArrayList<u8>.new();
+                var buf: u8[1024] = [0; 1024];
+                while (true) {
+                    match ts_b.read(&mut buf[..]) {
+                        ok(n) => {
+                            if (n == 0) {
+                                break;
+                            }
+                            raw.extend_from_slice((&buf)[0..n]);
+                        },
+                        err(_) => {
+                            break;
+                        },
+                    }
+                }
+                discard ts_b.shutdown();
+                let txt = String.from_utf8_lossy(raw.as_slice());
+                new_ok = txt.view().find("200 OK") != null && txt.view().find("fast") != null;
+            },
+            err(_) => {},
+        }
+        reload_ok = old_rejected && new_ok;
+    }
+
+    shutdown.shutdown();
+    discard (move h_srv).join();
+    return h1_date_ok && h2_ok && reload_ok;
+}
+
+fn check_plain_saturation_503(): bool {
+    var limits = http::ServerLimits.default();
+    if (limits.max_connections != 4096) {
+        return false;
+    }
+    limits.max_connections = 1;
+    var app = http::App.new().with_limits(limits);
+    app.get(
+        "/ok",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            discard move ctx;
+            return http::Response.text(200, "ok");
+        }
+    );
+
+    let ip = match addr::IpAddr.parse("127.0.0.1") {
+        ok(x) => x,
+        err(_) => {
+            return false;
+        }
+    };
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.new(ip, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            return false;
+        }
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return false;
+        }
+    };
+    let shared_app = sync::AtomicShared.new(move app);
+    let tok = http::ShutdownToken.new();
+    let sa = shared_app.clone();
+    let stok = tok.clone();
+    let h_srv = thread::start(
+        fn [move sa, move listener, move stok](): bool {
+            return http::App.serve_with_drain(
+                &sa,
+                &listener,
+                &stok,
+                Duration.from_secs(5)
+            );
+        }
+    );
+
+    var c1 = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {
+        ok(s) => move s,
+        err(_) => {
+            return false;
+        }
+    };
+    discard c1.set_read_timeout(Duration.from_secs(2));
+    discard io::write_all(
+        &mut c1,
+        "GET /ok HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n".bytes()
+    );
+    var buf1: u8[1024] = [0; 1024];
+    var got1 = ArrayList<u8>.new();
+    let t0 = Instant.now();
+    while (t0.elapsed() < Duration.from_secs(2)) {
+        match c1.read(&mut buf1[..]) {
+            ok(n) => {
+                if (n == 0) {
+                    break;
+                }
+                got1.extend_from_slice((&buf1)[0..n]);
+                let s1 = String.from_utf8_lossy(got1.as_slice());
+                if (s1.view().find("\r\n\r\nok") != null) {
+                    break;
+                }
+            },
+            err(_) => {
+                break;
+            },
+        }
+    }
+
+    var c2 = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {
+        ok(s) => move s,
+        err(_) => {
+            return false;
+        }
+    };
+    discard c2.set_read_timeout(Duration.from_secs(2));
+    var got2 = ArrayList<u8>.new();
+    while (true) {
+        match c2.read(&mut buf1[..]) {
+            ok(n) => {
+                if (n == 0) {
+                    break;
+                }
+                got2.extend_from_slice((&buf1)[0..n]);
+            },
+            err(_) => {
+                break;
+            },
+        }
+    }
+    discard move c2;
+    discard move c1;
+    tok.shutdown();
+    discard (move h_srv).join();
+
+    let s2 = String.from_utf8_lossy(got2.as_slice());
+    return eq_sv(
+        s2.view(),
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+}
+
+fn check_tls_handshake_and_idle_timeouts(): bool {
+    var limits = http::ServerLimits.default();
+    limits.handshake_timeout = Duration.from_millis(200);
+    limits.idle_timeout = Duration.from_millis(200);
+    limits.read_timeout = Duration.from_secs(5);
+    var app = http::App.new().with_limits(limits);
+    app.get(
+        "/ping",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            discard move ctx;
+            return http::Response.text(200, "pong");
+        }
+    );
+
+    let hosts: StringView[1] = ["localhost"];
+    let ident = match tls::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            return false;
+        }
+    };
+    let pin = ident.cert_hash();
+    let alpns: StringView[1] = ["http/1.1"];
+    let scfg = match tls::ServerConfig.new(move ident).with_alpn(&alpns[..]) {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        }
+    };
+    let sctx = match tls::ServerContext.new(move scfg) {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        }
+    };
+    let shared_tls = sync::AtomicShared.new(move sctx);
+    let ip = match addr::IpAddr.parse("127.0.0.1") {
+        ok(x) => x,
+        err(_) => {
+            return false;
+        }
+    };
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.new(ip, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            return false;
+        }
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return false;
+        }
+    };
+    let shared_app = sync::AtomicShared.new(move app);
+    let tok = http::ShutdownToken.new();
+    let sa = shared_app.clone();
+    let stls = shared_tls.clone();
+    let stok = tok.clone();
+    let h_srv = thread::start(
+        fn [move sa, move stls, move listener, move stok](): bool {
+            return http::App.serve_tls_with_drain(
+                &sa,
+                &listener,
+                &stls,
+                &stok,
+                Duration.from_secs(5)
+            );
+        }
+    );
+
+    // 1) Silent TCP client never sends ClientHello -> closed after handshake_timeout (~200ms).
+    var raw_silent = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {
+        ok(s) => move s,
+        err(_) => {
+            return false;
+        }
+    };
+    discard raw_silent.set_read_timeout(Duration.from_secs(2));
+    var b: u8[64] = [0; 64];
+    let t_hs = Instant.now();
+    var hs_closed = false;
+    while (t_hs.elapsed() < Duration.from_secs(2)) {
+        match raw_silent.read(&mut b[..]) {
+            ok(n) => {
+                if (n == 0) {
+                    hs_closed = true;
+                    break;
+                }
+            },
+            err(_) => {
+                hs_closed = true;
+                break;
+            },
+        }
+    }
+    let hs_ms = t_hs.elapsed().as_millis();
+    discard move raw_silent;
+
+    // 2) Keep-alive TLS h1 client sits idle -> closed after idle_timeout (~200ms, well below read_timeout 5s).
+    let ccfg = match tls::ClientConfig.new(tls::Trust.pinned_one(pin)).with_alpn(&alpns[..]) {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        }
+    };
+    let cli = match tls::ClientContext.new(move ccfg) {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        }
+    };
+    var ts = match cli.connect_tcp("localhost", port) {
+        ok(s) => move s,
+        err(_) => {
+            return false;
+        }
+    };
+    discard ts.get_mut().set_read_timeout(Duration.from_secs(2));
+    discard io::write_all(&mut ts, "GET /ping HTTP/1.1\r\nHost: localhost\r\n\r\n".bytes());
+    var rbuf: u8[512] = [0; 512];
+    var got_pong = false;
+    var idle_closed = false;
+    let t_idle = Instant.now();
+    while (t_idle.elapsed() < Duration.from_secs(3)) {
+        match ts.read(&mut rbuf[..]) {
+            ok(n) => {
+                if (n == 0) {
+                    idle_closed = true;
+                    break;
+                }
+                let s = String.from_utf8_lossy((&rbuf)[0..n]);
+                if (s.view().find("pong") != null) {
+                    got_pong = true;
+                }
+            },
+            err(_) => {
+                idle_closed = true;
+                break;
+            },
+        }
+    }
+    let idle_ms = t_idle.elapsed().as_millis();
+    discard ts.shutdown();
+
+    tok.shutdown();
+    discard (move h_srv).join();
+    return hs_closed && hs_ms < 1500 && got_pong && idle_closed && idle_ms < 1500;
+}
+
+fn main(): i32 {
+    var bad: i32 = 0;
+    if (!check_fail_fast_routes()) {
+        bad = bad | 1;
+    }
+    if (!check_h1_date_and_h2_nonblocking_and_reload()) {
+        bad = bad | 2;
+    }
+    if (!check_plain_saturation_503()) {
+        bad = bad | 4;
+    }
+    if (!check_tls_handshake_and_idle_timeouts()) {
+        bad = bad | 8;
+    }
+    return bad;
+}

@@ -48,7 +48,13 @@ fn push_str(dst: &mut ArrayList<u8>, s: StringView) {
     dst.extend_from_slice(s.bytes());
 }
 
-fn h2_frame(dst: &mut ArrayList<u8>, ftype: u8, flags: u8, sid: u32, payload: Slice<u8>) {
+fn h2_frame(
+    dst: &mut ArrayList<u8>,
+    ftype: u8,
+    flags: u8,
+    sid: u32,
+    payload: Slice<u8>
+) {
     let n = payload.len();
     dst.push(((n >> 16) & 255) as u8);
     dst.push(((n >> 8) & 255) as u8);
@@ -101,7 +107,9 @@ fn read_exact(s: &mut tcp::TcpStream, dst: &mut ArrayList<u8>, n: usize): bool {
                 dst.extend_from_slice((&buf)[0..k]);
                 got += k;
             },
-            err(_) => { return false; },
+            err(_) => {
+                return false;
+            },
         }
     }
     return true;
@@ -172,11 +180,15 @@ fn handler(req: http::Request): http::Response {
     }
     if (sv_eq(path, "/sse")) {
         var polls: u64 = 0;
-        return http::Response.chunked(200, "text/event-stream", new fn [move polls](buf: &mut ArrayList<u8>): http::ChunkPoll {
-            discard move buf;
-            polls += 1;
-            return http::ChunkPoll.pending;
-        });
+        return http::Response.chunked(
+            200,
+            "text/event-stream",
+            new fn [move polls](buf: &mut ArrayList<u8>): http::ChunkPoll {
+                discard move buf;
+                polls += 1;
+                return http::ChunkPoll.pending;
+            }
+        );
     }
     if (sv_eq(path, "/aged")) {
         STOP.store_explicit(1, .release);
@@ -186,34 +198,42 @@ fn handler(req: http::Request): http::Response {
     if (sv_eq(path, "/trickle")) {
         let t0 = Instant.now();
         var sent: u64 = 0;
-        return http::Response.chunked(200, "text/plain", new fn [move t0, move sent](buf: &mut ArrayList<u8>): http::ChunkPoll {
-            if (t0.elapsed() < Duration.from_millis(100 * (sent + 1))) {
-                return http::ChunkPoll.pending;
+        return http::Response.chunked(
+            200,
+            "text/plain",
+            new fn [move t0, move sent](buf: &mut ArrayList<u8>): http::ChunkPoll {
+                if (t0.elapsed() < Duration.from_millis(100 * (sent + 1))) {
+                    return http::ChunkPoll.pending;
+                }
+                var i: usize = 0;
+                while (i < 100) {
+                    buf.push(0x74);
+                    i += 1;
+                }
+                sent += 1;
+                if (sent == 10) {
+                    return http::ChunkPoll.done;
+                }
+                return http::ChunkPoll.ready;
             }
-            var i: usize = 0;
-            while (i < 100) {
-                buf.push(0x74);
-                i += 1;
-            }
-            sent += 1;
-            if (sent == 10) {
-                return http::ChunkPoll.done;
-            }
-            return http::ChunkPoll.ready;
-        });
+        );
     }
     if (sv_eq(path, "/firehose")) {
         var polls: u64 = 0;
-        return http::Response.chunked(200, "application/octet-stream", new fn [move polls](buf: &mut ArrayList<u8>): http::ChunkPoll {
-            polls += 1;
-            discard FIRE.fetch_add_wrapping_explicit(1, .relaxed);
-            var i: usize = 0;
-            while (i < 16384) {
-                buf.push(0x66);
-                i += 1;
+        return http::Response.chunked(
+            200,
+            "application/octet-stream",
+            new fn [move polls](buf: &mut ArrayList<u8>): http::ChunkPoll {
+                polls += 1;
+                discard FIRE.fetch_add_wrapping_explicit(1, .relaxed);
+                var i: usize = 0;
+                while (i < 16384) {
+                    buf.push(0x66);
+                    i += 1;
+                }
+                return http::ChunkPoll.ready;
             }
-            return http::ChunkPoll.ready;
-        });
+        );
     }
     if (sv_eq(path, "/big")) {
         return http::Response.text(200, big_body().view());
@@ -225,8 +245,9 @@ fn handler(req: http::Request): http::Response {
         // loaded host only delays the round instead of letting handlers finish before the rest
         // start.
         let t = Instant.now();
-        while (NAP_MAX.load_explicit(.acquire) < NAP_TARGET.load_explicit(.acquire)
-            && t.elapsed() < Duration.from_millis(NAP_WAIT_MS)) {
+        while (NAP_MAX.load_explicit(.acquire) < NAP_TARGET.load_explicit(.acquire) && t.elapsed() < Duration.from_millis(
+            NAP_WAIT_MS
+        )) {
             thread::sleep(Duration.from_millis(2));
         }
         // Always far past the inline budget (500 us), so the dispatcher treats it as slow.
@@ -248,7 +269,9 @@ static NAP_TARGET: Atomic<u32> = Atomic.new(0);
 fn serve_one_shared(listener: tcp::TcpListener): bool {
     let accepted = match listener.accept() {
         ok(p) => move p,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     var st = move accepted.0;
     discard st.set_read_timeout(Duration.from_millis(20));
@@ -257,10 +280,10 @@ fn serve_one_shared(listener: tcp::TcpListener): bool {
         &mut st,
         http::ServerLimits.default(),
         "peer",
-        fn (): bool {
+        fn(): bool {
             return STOP.load_explicit(.acquire) == 1;
         },
-        fn (sk: &mut tcp::TcpStream): bool {
+        fn(sk: &mut tcp::TcpStream): bool {
             return match sk.read_ready() {
                 ok(r) => r,
                 err(_) => true,
@@ -283,7 +306,9 @@ fn nap_round(s: &mut tcp::TcpStream, first: u32, n: u32): u64? {
     let t0 = Instant.now();
     match io::write_all(s, wire.as_slice()) {
         ok() => {},
-        err(_) => { return null; },
+        err(_) => {
+            return null;
+        },
     }
     var ended: u32 = 0;
     while (ended < n) {
@@ -316,18 +341,26 @@ fn check_blocking_batch_fans_out(): bool {
     let n = par as u32;
     let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
         ok(l) => move l,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     let port = match listener.local_addr() {
         ok(a) => a.port,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
-    let h_srv = thread::start(fn [move listener](): bool {
-        return serve_one_shared(move listener);
-    });
+    let h_srv = thread::start(
+        fn [move listener](): bool {
+            return serve_one_shared(move listener);
+        }
+    );
     var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     discard s.set_read_timeout(Duration.from_secs(5));
     var wire = ArrayList<u8>.new();
@@ -335,7 +368,9 @@ fn check_blocking_batch_fans_out(): bool {
     var ok_all = true;
     match io::write_all(&mut s, wire.as_slice()) {
         ok() => {},
-        err(_) => { ok_all = false; },
+        err(_) => {
+            ok_all = false;
+        },
     }
     var r1: u64 = 0;
     var r2: u64 = 0;
@@ -344,13 +379,21 @@ fn check_blocking_batch_fans_out(): bool {
     if (ok_all) {
         NAP_MAX.store_explicit(0, .release);
         NAP_TARGET.store_explicit(n - 1, .release);
-        if let t = nap_round(&mut s, 1, n) { r1 = t; } else { ok_all = false; }
+        if let t = nap_round(&mut s, 1, n) {
+            r1 = t;
+        } else {
+            ok_all = false;
+        }
         m1 = NAP_MAX.load_explicit(.acquire);
     }
     if (ok_all) {
         NAP_MAX.store_explicit(0, .release);
         NAP_TARGET.store_explicit(n, .release);
-        if let t = nap_round(&mut s, 17, n) { r2 = t; } else { ok_all = false; }
+        if let t = nap_round(&mut s, 17, n) {
+            r2 = t;
+        } else {
+            ok_all = false;
+        }
         m2 = NAP_MAX.load_explicit(.acquire);
     }
     STOP.store_explicit(1, .release);
@@ -373,10 +416,16 @@ fn serve_one_with(listener: tcp::TcpListener, limits: http::ServerLimits): bool 
 }
 
 // `sock_timeout` = the transport read timeout (the server's poll slice).
-fn serve_one_sock(listener: tcp::TcpListener, limits: http::ServerLimits, sock_timeout: Duration): bool {
+fn serve_one_sock(
+    listener: tcp::TcpListener,
+    limits: http::ServerLimits,
+    sock_timeout: Duration
+): bool {
     let accepted = match listener.accept() {
         ok(p) => move p,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     var st = move accepted.0;
     discard st.set_read_timeout(sock_timeout);
@@ -385,10 +434,10 @@ fn serve_one_sock(listener: tcp::TcpListener, limits: http::ServerLimits, sock_t
         &mut st,
         limits,
         "peer",
-        fn (): bool {
+        fn(): bool {
             return STOP.load_explicit(.acquire) == 1;
         },
-        fn (sk: &mut tcp::TcpStream): bool {
+        fn(sk: &mut tcp::TcpStream): bool {
             return match sk.read_ready() {
                 ok(r) => r,
                 err(_) => true,
@@ -419,18 +468,26 @@ fn ack_settings(s: &mut tcp::TcpStream, f: &Frame) {
 fn check_reset_not_dispatched(): bool {
     let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
         ok(l) => move l,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     let port = match listener.local_addr() {
         ok(a) => a.port,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
-    let h_srv = thread::start(fn [move listener](): bool {
-        return serve_one(move listener);
-    });
+    let h_srv = thread::start(
+        fn [move listener](): bool {
+            return serve_one(move listener);
+        }
+    );
     var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     discard s.set_read_timeout(Duration.from_secs(5));
     var wire = ArrayList<u8>.new();
@@ -441,7 +498,9 @@ fn check_reset_not_dispatched(): bool {
     get_headers(&mut wire, 3, "/count");
     match io::write_all(&mut s, wire.as_slice()) {
         ok() => {},
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     }
     var body = ArrayList<u8>.new();
     var done = false;
@@ -470,18 +529,26 @@ fn check_reset_not_dispatched(): bool {
 fn check_shutdown_drains(): bool {
     let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
         ok(l) => move l,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     let port = match listener.local_addr() {
         ok(a) => a.port,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
-    let h_srv = thread::start(fn [move listener](): bool {
-        return serve_one(move listener);
-    });
+    let h_srv = thread::start(
+        fn [move listener](): bool {
+            return serve_one(move listener);
+        }
+    );
     var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     discard s.set_read_timeout(Duration.from_secs(5));
     var wire = ArrayList<u8>.new();
@@ -489,7 +556,9 @@ fn check_shutdown_drains(): bool {
     get_headers(&mut wire, 1, "/big");
     match io::write_all(&mut s, wire.as_slice()) {
         ok() => {},
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     }
     var got: usize = 0;
     var ended = false;
@@ -535,31 +604,30 @@ fn check_shutdown_drains(): bool {
 fn check_shutdown_ends_pending_stream(): bool {
     let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
         ok(l) => move l,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     let port = match listener.local_addr() {
         ok(a) => a.port,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
-    let base = http::ServerLimits.default();
-    let limits = http::ServerLimits {
-        max_header_bytes: base.max_header_bytes,
-        max_header_count: base.max_header_count,
-        max_body_bytes: base.max_body_bytes,
-        read_timeout: Duration.from_millis(500),
-        header_timeout: base.header_timeout,
-        workers: base.workers,
-        max_requests_per_conn: base.max_requests_per_conn,
-        max_connections: base.max_connections,
-    };
-    let h_srv = thread::start(fn [move listener, move limits](): bool {
-        let r = serve_one_with(move listener, limits);
-        DONE.store_explicit(1, .release);
-        return r;
-    });
+    var limits = http::ServerLimits.default();
+    limits.read_timeout = Duration.from_millis(500);
+    let h_srv = thread::start(
+        fn [move listener, move limits](): bool {
+            let r = serve_one_with(move listener, limits);
+            DONE.store_explicit(1, .release);
+            return r;
+        }
+    );
     var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     discard s.set_read_timeout(Duration.from_millis(100));
     var wire = ArrayList<u8>.new();
@@ -567,7 +635,9 @@ fn check_shutdown_ends_pending_stream(): bool {
     get_headers(&mut wire, 1, "/sse");
     match io::write_all(&mut s, wire.as_slice()) {
         ok() => {},
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     }
     // Wait for the response HEADERS so the stream is open and its body deferred.
     var saw_headers = false;
@@ -591,17 +661,9 @@ fn check_shutdown_ends_pending_stream(): bool {
 }
 
 fn fast_limits(): http::ServerLimits {
-    let base = http::ServerLimits.default();
-    return http::ServerLimits {
-        max_header_bytes: base.max_header_bytes,
-        max_header_count: base.max_header_count,
-        max_body_bytes: base.max_body_bytes,
-        read_timeout: Duration.from_millis(500),
-        header_timeout: base.header_timeout,
-        workers: base.workers,
-        max_requests_per_conn: base.max_requests_per_conn,
-        max_connections: base.max_connections,
-    };
+    var limits = http::ServerLimits.default();
+    limits.read_timeout = Duration.from_millis(500);
+    return limits;
 }
 
 // Case 4: read timeout 500 ms; PINGs keep the connection busy for 800 ms, then /aged starts
@@ -611,18 +673,26 @@ fn fast_limits(): http::ServerLimits {
 fn check_aged_conn_drains(): bool {
     let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
         ok(l) => move l,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     let port = match listener.local_addr() {
         ok(a) => a.port,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
-    let h_srv = thread::start(fn [move listener](): bool {
-        return serve_one_with(move listener, fast_limits());
-    });
+    let h_srv = thread::start(
+        fn [move listener](): bool {
+            return serve_one_with(move listener, fast_limits());
+        }
+    );
     var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     discard s.set_read_timeout(Duration.from_secs(5));
     var wire = ArrayList<u8>.new();
@@ -641,7 +711,9 @@ fn check_aged_conn_drains(): bool {
     get_headers(&mut req, 1, "/aged");
     match io::write_all(&mut s, req.as_slice()) {
         ok() => {},
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     }
     var got: usize = 0;
     var ended = false;
@@ -685,18 +757,26 @@ fn check_aged_conn_drains(): bool {
 fn check_silent_peer_trickle_drains(): bool {
     let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
         ok(l) => move l,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     let port = match listener.local_addr() {
         ok(a) => a.port,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
-    let h_srv = thread::start(fn [move listener](): bool {
-        return serve_one_with(move listener, fast_limits());
-    });
+    let h_srv = thread::start(
+        fn [move listener](): bool {
+            return serve_one_with(move listener, fast_limits());
+        }
+    );
     var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     discard s.set_read_timeout(Duration.from_millis(20));
     var wire = ArrayList<u8>.new();
@@ -704,7 +784,9 @@ fn check_silent_peer_trickle_drains(): bool {
     get_headers(&mut wire, 1, "/trickle");
     match io::write_all(&mut s, wire.as_slice()) {
         ok() => {},
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     }
     // Read raw bytes (short timeout so shutdown starts on time) and parse whole frames from them.
     let t0 = Instant.now();
@@ -778,20 +860,32 @@ fn check_ping_flood_hits_deadline(): bool {
     DONE.store_explicit(0, .release);
     let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
         ok(l) => move l,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     let port = match listener.local_addr() {
         ok(a) => a.port,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
-    let h_srv = thread::start(fn [move listener](): bool {
-        let r = serve_one_sock(move listener, fast_limits(), Duration.from_millis(100));
-        DONE.store_explicit(1, .release);
-        return r;
-    });
+    let h_srv = thread::start(
+        fn [move listener](): bool {
+            let r = serve_one_sock(
+                move listener,
+                fast_limits(),
+                Duration.from_millis(100)
+            );
+            DONE.store_explicit(1, .release);
+            return r;
+        }
+    );
     var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     discard s.set_read_timeout(Duration.from_millis(100));
     var wire = ArrayList<u8>.new();
@@ -799,7 +893,9 @@ fn check_ping_flood_hits_deadline(): bool {
     get_headers(&mut wire, 1, "/sse");
     match io::write_all(&mut s, wire.as_slice()) {
         ok() => {},
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     }
     var saw_headers = false;
     let t0 = Instant.now();
@@ -836,20 +932,28 @@ fn check_firehose_hits_deadline(): bool {
     DONE.store_explicit(0, .release);
     let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
         ok(l) => move l,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     let port = match listener.local_addr() {
         ok(a) => a.port,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
-    let h_srv = thread::start(fn [move listener](): bool {
-        let r = serve_one_with(move listener, fast_limits());
-        DONE.store_explicit(1, .release);
-        return r;
-    });
+    let h_srv = thread::start(
+        fn [move listener](): bool {
+            let r = serve_one_with(move listener, fast_limits());
+            DONE.store_explicit(1, .release);
+            return r;
+        }
+    );
     var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     discard s.set_read_timeout(Duration.from_millis(20));
     var wire = ArrayList<u8>.new();
@@ -866,7 +970,9 @@ fn check_firehose_hits_deadline(): bool {
     get_headers(&mut wire, 1, "/firehose");
     match io::write_all(&mut s, wire.as_slice()) {
         ok() => {},
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     }
     // Streaming frame scan: only headers are inspected, payloads are skipped.
     var rb: u8[65536] = [0; 65536];
@@ -960,20 +1066,28 @@ fn check_firehose_hits_deadline(): bool {
 fn check_windows_and_body_bound(): bool {
     let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
         ok(l) => move l,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     let port = match listener.local_addr() {
         ok(a) => a.port,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     var limits = http::ServerLimits.default();
     limits.max_body_bytes = 1024;
-    let h_srv = thread::start(fn [move listener, move limits](): bool {
-        return serve_one_with(move listener, limits);
-    });
+    let h_srv = thread::start(
+        fn [move listener, move limits](): bool {
+            return serve_one_with(move listener, limits);
+        }
+    );
     var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     discard s.set_read_timeout(Duration.from_secs(5));
     let hits0 = HITS.load_explicit(.relaxed);
@@ -1005,7 +1119,9 @@ fn check_windows_and_body_bound(): bool {
     get_headers(&mut wire, 3, "/count");
     match io::write_all(&mut s, wire.as_slice()) {
         ok() => {},
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     }
     var stream_win: u32 = 0;
     var conn_inc: u32 = 0;
@@ -1047,8 +1163,9 @@ fn check_windows_and_body_bound(): bool {
     discard move s;
     discard (move h_srv).join();
     STOP.store_explicit(0, .release);
-    return stream_win == 1048576 && conn_inc == 2097152 - 65535 && refused && done
-        && body.len() > 0 && HITS.load_explicit(.relaxed) == hits0;
+    return stream_win == 1048576 && conn_inc == 2097152 - 65535 && refused && done && body.len() > 0 && HITS.load_explicit(
+        .relaxed
+    ) == hits0;
 }
 
 // Case 9: /firehose with 2^31-1 windows; after >= 1 MiB the client sends RST_STREAM(CANCEL) on
@@ -1058,19 +1175,27 @@ fn check_windows_and_body_bound(): bool {
 fn check_reset_mid_bulk_send(): bool {
     let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
         ok(l) => move l,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     let port = match listener.local_addr() {
         ok(a) => a.port,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     // Default limits: the idle cut (read_timeout) must not end the connection mid-check.
-    let h_srv = thread::start(fn [move listener](): bool {
-        return serve_one(move listener);
-    });
+    let h_srv = thread::start(
+        fn [move listener](): bool {
+            return serve_one(move listener);
+        }
+    );
     var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     discard s.set_read_timeout(Duration.from_millis(20));
     var wire = ArrayList<u8>.new();
@@ -1086,7 +1211,9 @@ fn check_reset_mid_bulk_send(): bool {
     get_headers(&mut wire, 1, "/firehose");
     match io::write_all(&mut s, wire.as_slice()) {
         ok() => {},
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     }
     var rb: u8[65536] = [0; 65536];
     var hdr: u8[9] = [0; 9];
@@ -1190,7 +1317,9 @@ fn check_reset_mid_bulk_send(): bool {
 fn serve_one_probe_true(listener: tcp::TcpListener): bool {
     let accepted = match listener.accept() {
         ok(p) => move p,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     var st = move accepted.0;
     discard st.set_read_timeout(Duration.from_millis(20));
@@ -1199,10 +1328,10 @@ fn serve_one_probe_true(listener: tcp::TcpListener): bool {
         &mut st,
         fast_limits(),
         "peer",
-        fn (): bool {
+        fn(): bool {
             return STOP.load_explicit(.acquire) == 1;
         },
-        fn (sk: &mut tcp::TcpStream): bool {
+        fn(sk: &mut tcp::TcpStream): bool {
             discard move sk;
             return true;
         },
@@ -1218,18 +1347,26 @@ fn serve_one_probe_true(listener: tcp::TcpListener): bool {
 fn check_pending_output_not_idle_cut(): bool {
     let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
         ok(l) => move l,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     let port = match listener.local_addr() {
         ok(a) => a.port,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
-    let h_srv = thread::start(fn [move listener](): bool {
-        return serve_one_probe_true(move listener);
-    });
+    let h_srv = thread::start(
+        fn [move listener](): bool {
+            return serve_one_probe_true(move listener);
+        }
+    );
     var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     };
     discard s.set_read_timeout(Duration.from_millis(20));
     var wire = ArrayList<u8>.new();
@@ -1245,7 +1382,9 @@ fn check_pending_output_not_idle_cut(): bool {
     get_headers(&mut wire, 1, "/firehose");
     match io::write_all(&mut s, wire.as_slice()) {
         ok() => {},
-        err(_) => { return false; },
+        err(_) => {
+            return false;
+        },
     }
     var rb: u8[65536] = [0; 65536];
     var total: usize = 0;

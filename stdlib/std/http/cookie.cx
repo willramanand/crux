@@ -1,0 +1,360 @@
+/// RFC 6265 HTTP cookie parsing (`Cookie`, `parse_cookie_header`) and validated `Set-Cookie`
+/// response header builder (`SetCookie`, `SameSite`).
+///
+/// Layer: os.
+module std::http::cookie;
+
+import std::collection::ArrayList;
+import std::http::types::HttpError;
+import std::http::types::is_valid_header_name;
+import std::string::String;
+import std::string::StringView;
+
+/// A parsed `Cookie` request name/value pair.
+pub struct Cookie {
+    /// Cookie name token.
+    pub name: String;
+    /// Cookie value (surrounding double quotes stripped when matched).
+    pub value: String;
+}
+
+/// RFC 6265 `SameSite` cookie attribute values.
+pub enum SameSite: u8 {
+    strict = 0,
+    lax,
+    none,
+}
+
+/// Returns the wire attribute value (`"Strict"`, `"Lax"`, or `"None"`).
+pub fn SameSite.as_str(self: &Self): StringView {
+    return match *self {
+        .strict => "Strict",
+        .lax => "Lax",
+        .none => "None",
+    };
+}
+
+/// Builder for RFC 6265 `Set-Cookie` response headers with strict attribute validation.
+pub struct SetCookie {
+    /// Cookie name token.
+    pub name: String;
+    /// Cookie value (validated against RFC 6265 `cookie-octet`s).
+    pub value: String;
+    path_val: String?;
+    domain_val: String?;
+    max_age_val: i64?;
+    expires_val: String?;
+    http_only_val: bool;
+    secure_val: bool;
+    same_site_val: SameSite?;
+}
+
+fn is_ows(b: u8): bool {
+    return b == 32 || b == 9;
+}
+
+// RFC 6265 §4.1.1 cookie-octet: US-ASCII excluding CTLs, whitespace, DQUOTE, comma, `;`, `\`.
+fn is_cookie_octet(b: u8): bool {
+    if (b == 33) {
+        return true;
+    }
+    if (b >= 35 && b <= 43) {
+        return true;
+    }
+    if (b >= 45 && b <= 58) {
+        return true;
+    }
+    if (b >= 60 && b <= 91) {
+        return true;
+    }
+    if (b >= 93 && b <= 126) {
+        return true;
+    }
+    return false;
+}
+
+fn is_valid_cookie_value(raw: Slice<u8>): bool {
+    var i: usize = 0;
+    while (i < raw.len()) {
+        if (!is_cookie_octet(raw[i])) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn is_valid_attr_value(raw: Slice<u8>, allow_ws_and_comma: bool): bool {
+    if (raw.len() == 0) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < raw.len()) {
+        let b = raw[i];
+        if (b == 0 || b == 10 || b == 13 || b == 59 || b < 32 || b == 127) {
+            return false;
+        }
+        if (!allow_ws_and_comma && (b == 32 || b == 9 || b == 44)) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+const COOKIE_I64_MAX: i64 = 9223372036854775807;
+const COOKIE_I64_MIN: i64 = -9223372036854775808;
+
+fn push_i64_dec(dst: &mut ArrayList<u8>, value: i64) {
+    var v = value;
+    if (v < 0) {
+        dst.push(45);
+        // Avoid signed overflow on I64_MIN by printing via u64 magnitude.
+        let mag: u64 = if (v == COOKIE_I64_MIN) {
+            (COOKIE_I64_MAX as u64) + 1
+        } else {
+            (-v) as u64
+        };
+        var digits: u8[24] = [0; 24];
+        var count: usize = 0;
+        var m = mag;
+        while (m > 0) {
+            digits[count] = 48 + ((m % 10) as u8);
+            m = m / 10;
+            count += 1;
+        }
+        while (count > 0) {
+            count -= 1;
+            dst.push(digits[count]);
+        }
+        return;
+    }
+    if (v == 0) {
+        dst.push(48);
+        return;
+    }
+    var digits: u8[24] = [0; 24];
+    var count: usize = 0;
+    while (v > 0) {
+        digits[count] = 48 + ((v % 10) as u8);
+        v = v / 10;
+        count += 1;
+    }
+    while (count > 0) {
+        count -= 1;
+        dst.push(digits[count]);
+    }
+}
+
+fn sv_from_ascii_slice(raw: Slice<u8>): StringView {
+    // Callers pass slices split on ASCII delimiters from a valid `StringView`.
+    unsafe {
+        return StringView.from_utf8_unchecked(raw);
+    }
+}
+
+/// Finds the `(name, value)` byte ranges of a single `Cookie` segment, returning `null` if malformed.
+pub(std) fn parse_cookie_pair_bounds(raw: Slice<u8>, seg_start: usize, seg_end: usize): (usize, usize, usize, usize)? {
+    var s = seg_start;
+    var e = seg_end;
+    while (s < e && is_ows(raw[s])) {
+        s += 1;
+    }
+    while (e > s && is_ows(raw[e - 1])) {
+        e -= 1;
+    }
+    if (s >= e) {
+        return null;
+    }
+    var eq_at: usize = e;
+    var i = s;
+    while (i < e) {
+        if (raw[i] == 61) {
+            eq_at = i;
+            break;
+        }
+        i += 1;
+    }
+    if (eq_at == e) {
+        return null;
+    }
+    var name_end = eq_at;
+    while (name_end > s && is_ows(raw[name_end - 1])) {
+        name_end -= 1;
+    }
+    let name_sv = sv_from_ascii_slice(raw[s..name_end]);
+    if (!is_valid_header_name(name_sv)) {
+        return null;
+    }
+    var vs = eq_at + 1;
+    var ve = e;
+    while (vs < ve && is_ows(raw[vs])) {
+        vs += 1;
+    }
+    while (ve > vs && is_ows(raw[ve - 1])) {
+        ve -= 1;
+    }
+    if (ve - vs >= 2 && raw[vs] == 34 && raw[ve - 1] == 34) {
+        vs += 1;
+        ve -= 1;
+    } else {
+        // Reject unmatched quotes inside unquoted cookie values.
+        var q = vs;
+        while (q < ve) {
+            if (raw[q] == 34) {
+                return null;
+            }
+            q += 1;
+        }
+    }
+    var vi = vs;
+    while (vi < ve) {
+        let b = raw[vi];
+        if (b < 32 || b == 127 || b == 34 || b == 59) {
+            return null;
+        }
+        vi += 1;
+    }
+    return (s, name_end, vs, ve);
+}
+
+/// Parses an RFC 6265 `Cookie` header value into `Cookie` entries, trimming OWS, stripping
+/// matching surrounding `"..."`, and skipping malformed segments.
+pub fn parse_cookie_header(header_val: StringView): ArrayList<Cookie> {
+    var out = ArrayList<Cookie>.new();
+    let raw = header_val.bytes();
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i <= raw.len()) {
+        if (i == raw.len() || raw[i] == 59) {
+            if let bounds = parse_cookie_pair_bounds(raw, start, i) {
+                let nm = sv_from_ascii_slice(raw[bounds.0..bounds.1]);
+                let vl = sv_from_ascii_slice(raw[bounds.2..bounds.3]);
+                out.push(Cookie { name: String.from(nm), value: String.from(vl) });
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    return move out;
+}
+
+/// Creates a `SetCookie` builder for `(name, value)`.
+pub fn SetCookie.new(name: StringView, value: StringView): Self {
+    return SetCookie {
+        name: String.from(name),
+        value: String.from(value),
+        path_val: null,
+        domain_val: null,
+        max_age_val: null,
+        expires_val: null,
+        http_only_val: false,
+        secure_val: false,
+        same_site_val: null,
+    };
+}
+
+/// Sets the `Path` attribute on `self`.
+pub fn SetCookie.path(self: Self, path: StringView): Self {
+    var next = move self;
+    next.path_val = String.from(path);
+    return move next;
+}
+
+/// Sets the `Domain` attribute on `self`.
+pub fn SetCookie.domain(self: Self, domain: StringView): Self {
+    var next = move self;
+    next.domain_val = String.from(domain);
+    return move next;
+}
+
+/// Sets the `Max-Age` attribute on `self`.
+pub fn SetCookie.max_age(self: Self, max_age: i64): Self {
+    var next = move self;
+    next.max_age_val = max_age;
+    return move next;
+}
+
+/// Sets the `Expires` HTTP-date attribute on `self`.
+pub fn SetCookie.expires(self: Self, expires: StringView): Self {
+    var next = move self;
+    next.expires_val = String.from(expires);
+    return move next;
+}
+
+/// Sets the `HttpOnly` flag on `self`.
+pub fn SetCookie.http_only(self: Self, http_only: bool): Self {
+    var next = move self;
+    next.http_only_val = http_only;
+    return move next;
+}
+
+/// Sets the `Secure` flag on `self`.
+pub fn SetCookie.secure(self: Self, secure: bool): Self {
+    var next = move self;
+    next.secure_val = secure;
+    return move next;
+}
+
+/// Sets the `SameSite` attribute on `self`.
+pub fn SetCookie.same_site(self: Self, same_site: SameSite): Self {
+    var next = move self;
+    next.same_site_val = same_site;
+    return move next;
+}
+
+/// Validates and serializes `self` into an RFC 6265 `Set-Cookie` header value.
+///
+/// @fails Returns `HttpError` if `name`, `value`, or any attribute contains invalid, `;`, CR/LF, or control bytes.
+pub fn SetCookie.to_header_value(self: &Self): String fails HttpError {
+    if (!is_valid_header_name(self.name.view())) {
+        return err(HttpError.with_detail(.invalid_header, "invalid Set-Cookie name"));
+    }
+    if (!is_valid_cookie_value(self.value.view().bytes())) {
+        return err(HttpError.with_detail(.invalid_header, "invalid Set-Cookie value"));
+    }
+    var buf = ArrayList<u8>.new();
+    buf.extend_from_slice(self.name.view().bytes());
+    buf.push(61);
+    buf.extend_from_slice(self.value.view().bytes());
+
+    if let exp = &self.expires_val {
+        let raw = (*exp).view().bytes();
+        if (!is_valid_attr_value(raw, true)) {
+            return err(HttpError.with_detail(.invalid_header, "invalid Set-Cookie Expires"));
+        }
+        buf.extend_from_slice("; Expires=".bytes());
+        buf.extend_from_slice(raw);
+    }
+    if let ma = self.max_age_val {
+        buf.extend_from_slice("; Max-Age=".bytes());
+        push_i64_dec(&mut buf, ma);
+    }
+    if let dom = &self.domain_val {
+        let raw = (*dom).view().bytes();
+        if (!is_valid_attr_value(raw, false)) {
+            return err(HttpError.with_detail(.invalid_header, "invalid Set-Cookie Domain"));
+        }
+        buf.extend_from_slice("; Domain=".bytes());
+        buf.extend_from_slice(raw);
+    }
+    if let p = &self.path_val {
+        let raw = (*p).view().bytes();
+        if (!is_valid_attr_value(raw, false)) {
+            return err(HttpError.with_detail(.invalid_header, "invalid Set-Cookie Path"));
+        }
+        buf.extend_from_slice("; Path=".bytes());
+        buf.extend_from_slice(raw);
+    }
+    if (self.secure_val) {
+        buf.extend_from_slice("; Secure".bytes());
+    }
+    if (self.http_only_val) {
+        buf.extend_from_slice("; HttpOnly".bytes());
+    }
+    if let ss = self.same_site_val {
+        buf.extend_from_slice("; SameSite=".bytes());
+        buf.extend_from_slice(ss.as_str().bytes());
+    }
+    return ok(String.from_utf8_lossy(buf.as_slice()));
+}

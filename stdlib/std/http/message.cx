@@ -4,8 +4,13 @@
 /// Layer: os.
 module std::http::message;
 
+import std::atomic::Atomic;
 import std::collection::ArrayList;
 import std::fs::File;
+import std::http::cookie::Cookie;
+import std::http::cookie::SetCookie;
+import std::http::cookie::parse_cookie_header;
+import std::http::cookie::parse_cookie_pair_bounds;
 
 import std::http::types::Headers;
 import std::http::types::HttpError;
@@ -26,8 +31,12 @@ import std::json::typed::encode;
 import std::json::writer::Format;
 import std::json::writer::WriteError;
 import std::json::writer::Writer;
+import std::sync::Mutex;
+import std::sync::Once;
 import std::thread;
 import std::time::Duration;
+import std::time::system::DateTime;
+import std::time::system::SystemTime;
 import std::string::String;
 import std::string::StringView;
 
@@ -187,6 +196,63 @@ pub fn Request.header(self: &Self, name: StringView): StringView? from self {
 /// Returns the `Content-Type` header value, or `null`.
 pub fn Request.content_type(self: &Self): StringView? from self {
     return self.headers.get("content-type");
+}
+
+/// Parses and returns all cookies across all `Cookie` request headers in order.
+pub fn Request.cookies(self: &Self): ArrayList<Cookie> {
+    var out = ArrayList<Cookie>.new();
+    let hdrs = self.headers.as_slice();
+    var i: usize = 0;
+    while (i < hdrs.len()) {
+        if (eq_ascii_icase(hdrs[i].name.view(), "cookie")) {
+            var parsed = parse_cookie_header(hdrs[i].value.view());
+            var k: usize = 0;
+            while (k < parsed.len()) {
+                out.push(
+                    Cookie {
+                        name: String.from(parsed[k].name.view()),
+                        value: String.from(parsed[k].value.view()),
+                    }
+                );
+                k += 1;
+            }
+        }
+        i += 1;
+    }
+    return move out;
+}
+
+/// Returns the first cookie value matching `name` across all `Cookie` headers, or `null`.
+pub fn Request.cookie(self: &Self, name: StringView): StringView? from self {
+    let hdrs = self.headers.as_slice();
+    var hi: usize = 0;
+    while (hi < hdrs.len()) {
+        if (eq_ascii_icase(hdrs[hi].name.view(), "cookie")) {
+            let raw = hdrs[hi].value.view().bytes();
+            var start: usize = 0;
+            var pos: usize = 0;
+            while (pos <= raw.len()) {
+                if (pos == raw.len() || raw[pos] == 59) {
+                    if let bounds = parse_cookie_pair_bounds(raw, start, pos) {
+                        unsafe {
+                            let c_name = StringView.from_utf8_unchecked(
+                                raw[bounds.0..bounds.1]
+                            );
+                            if (eq_sv(c_name, name)) {
+                                return StringView.from_utf8_unchecked(
+                                    raw[bounds.2..bounds.3]
+                                );
+                            }
+                        }
+                    }
+                    start = pos + 1;
+                }
+                pos += 1;
+            }
+        }
+        hi += 1;
+    }
+    return null;
 }
 
 fn eq_bytes_ascii_icase(a: Slice<u8>, b: StringView): bool {
@@ -452,6 +518,14 @@ pub fn Response.with_header(self: Self, name: StringView, value: StringView): Se
     return ok(move next);
 }
 
+/// Appends a validated `Set-Cookie` header to `self`.
+///
+/// @fails Returns `HttpError` if `cookie` fails validation.
+pub fn Response.set_cookie(self: &mut Self, cookie: &SetCookie) fails HttpError {
+    let header_val = try (*cookie).to_header_value();
+    return self.headers.append("Set-Cookie", header_val.view());
+}
+
 /// Returns in-memory response body bytes (empty slice for `.empty` or streamed `.file`).
 pub fn Response.body_bytes(self: &Self): Slice<u8> from self {
     match &self.body {
@@ -480,6 +554,159 @@ fn next_stream_chunk(produce: &mut ChunkProducer, buf: &mut ArrayList<u8>): Chun
     return (*produce)(buf);
 }
 
+struct DateCache {
+    seq: Atomic<u64>;
+    sec: Atomic<i64>;
+    w0: Atomic<u64>;
+    w1: Atomic<u64>;
+    w2: Atomic<u64>;
+    w3: Atomic<u64>;
+    mu: Mutex<i64>;
+}
+
+static HTTP_DATE_CACHE: Once<DateCache> = Once.new();
+
+/// Formats `secs` (Unix seconds) into RFC 9110 IMF-fixdate (`Sun, 06 Dec 2026 01:37:05 GMT`).
+pub(std) fn format_imf_fixdate(secs: i64, out: &mut u8[29]) {
+    let dt = DateTime.from_unix_secs(secs, 0);
+    var days = secs / 86400;
+    if (secs % 86400 < 0) {
+        days -= 1;
+    }
+    var wday = (days + 4) % 7;
+    if (wday < 0) {
+        wday += 7;
+    }
+    let wnames = "SunMonTueWedThuFriSat".bytes();
+    let wi = (wday as usize) * 3;
+    (*out)[0] = wnames[wi];
+    (*out)[1] = wnames[wi + 1];
+    (*out)[2] = wnames[wi + 2];
+    (*out)[3] = 44;
+    (*out)[4] = 32;
+    (*out)[5] = 48 + (dt.day / 10);
+    (*out)[6] = 48 + (dt.day % 10);
+    (*out)[7] = 32;
+    let mnames = "JanFebMarAprMayJunJulAugSepOctNovDec".bytes();
+    var mi: usize = 0;
+    if (dt.month >= 1 && dt.month <= 12) {
+        mi = ((dt.month - 1) as usize) * 3;
+    }
+    (*out)[8] = mnames[mi];
+    (*out)[9] = mnames[mi + 1];
+    (*out)[10] = mnames[mi + 2];
+    (*out)[11] = 32;
+    var y = dt.year;
+    if (y < 0) {
+        y = 0;
+    } else if (y > 9999) {
+        y = 9999;
+    }
+    (*out)[12] = 48 + ((y / 1000) as u8);
+    (*out)[13] = 48 + (((y / 100) % 10) as u8);
+    (*out)[14] = 48 + (((y / 10) % 10) as u8);
+    (*out)[15] = 48 + ((y % 10) as u8);
+    (*out)[16] = 32;
+    (*out)[17] = 48 + (dt.hour / 10);
+    (*out)[18] = 48 + (dt.hour % 10);
+    (*out)[19] = 58;
+    (*out)[20] = 48 + (dt.minute / 10);
+    (*out)[21] = 48 + (dt.minute % 10);
+    (*out)[22] = 58;
+    (*out)[23] = 48 + (dt.second / 10);
+    (*out)[24] = 48 + (dt.second % 10);
+    (*out)[25] = 32;
+    (*out)[26] = 71;
+    (*out)[27] = 77;
+    (*out)[28] = 84;
+}
+
+fn pack_date_word(buf: &u8[29], off: usize, count: usize): u64 {
+    var acc: u64 = 0;
+    var i: usize = 0;
+    while (i < count) {
+        acc = acc | (((*buf)[off + i] as u64) << (i * 8));
+        i += 1;
+    }
+    return acc;
+}
+
+fn unpack_date_word(word: u64, out: &mut u8[29], off: usize, count: usize) {
+    var i: usize = 0;
+    while (i < count) {
+        (*out)[off + i] = ((word >> (i * 8)) & 255) as u8;
+        i += 1;
+    }
+}
+
+fn http_date_now_bytes(out: &mut u8[29]) {
+    let now_secs = SystemTime.now().unix_secs();
+    let c = HTTP_DATE_CACHE.get_or_init(
+        fn(): DateCache {
+            return DateCache {
+                seq: Atomic<u64>.new(0),
+                sec: Atomic<i64>.new(-9223372036854775807 - 1),
+                w0: Atomic<u64>.new(0),
+                w1: Atomic<u64>.new(0),
+                w2: Atomic<u64>.new(0),
+                w3: Atomic<u64>.new(0),
+                mu: Mutex<i64>.new(-9223372036854775807 - 1),
+            };
+        }
+    );
+    let q1 = c.seq.load_explicit(.acquire);
+    if ((q1 & 1) == 0 && c.sec.load_explicit(.relaxed) == now_secs) {
+        let v0 = c.w0.load_explicit(.acquire);
+        let v1 = c.w1.load_explicit(.acquire);
+        let v2 = c.w2.load_explicit(.acquire);
+        let v3 = c.w3.load_explicit(.acquire);
+        let q2 = c.seq.load_explicit(.acquire);
+        if (q1 == q2) {
+            unpack_date_word(v0, out, 0, 8);
+            unpack_date_word(v1, out, 8, 8);
+            unpack_date_word(v2, out, 16, 8);
+            unpack_date_word(v3, out, 24, 5);
+            return;
+        }
+    }
+    var g = c.mu.lock();
+    if (*g.get() == now_secs) {
+        unpack_date_word(c.w0.load_explicit(.relaxed), out, 0, 8);
+        unpack_date_word(c.w1.load_explicit(.relaxed), out, 8, 8);
+        unpack_date_word(c.w2.load_explicit(.relaxed), out, 16, 8);
+        unpack_date_word(c.w3.load_explicit(.relaxed), out, 24, 5);
+        return;
+    }
+    format_imf_fixdate(now_secs, out);
+    let v0 = pack_date_word(&*out, 0, 8);
+    let v1 = pack_date_word(&*out, 8, 8);
+    let v2 = pack_date_word(&*out, 16, 8);
+    let v3 = pack_date_word(&*out, 24, 5);
+    let cur = c.seq.load_explicit(.relaxed);
+    c.seq.store_explicit(cur + 1, .seq_cst);
+    c.w0.store_explicit(v0, .release);
+    c.w1.store_explicit(v1, .release);
+    c.w2.store_explicit(v2, .release);
+    c.w3.store_explicit(v3, .release);
+    c.sec.store_explicit(now_secs, .release);
+    c.seq.store_explicit(cur + 2, .release);
+    *g.get_mut() = now_secs;
+}
+
+/// Appends the current cached RFC 9110 IMF-fixdate `Date` header value to `dst`.
+pub(std) fn append_http_date_now(dst: &mut ArrayList<u8>) {
+    var buf: u8[29] = [0; 29];
+    http_date_now_bytes(&mut buf);
+    dst.extend_from_slice((&buf)[0..29]);
+}
+
+/// Returns the current cached RFC 9110 IMF-fixdate `Date` header value.
+pub(std) fn http_date_now_string(): String {
+    var buf: u8[29] = [0; 29];
+    http_date_now_bytes(&mut buf);
+    return String.from_utf8_lossy((&buf)[0..29]);
+}
+
 // Pause between polls of a `.pending` producer on the blocking HTTP/1.1 writer.
 const H1_PENDING_POLL_MS: u64 = 1;
 
@@ -501,6 +728,7 @@ pub fn Response.write_to<ref W: io::Write>(
     append_bytes(&mut head, "\r\n".bytes());
 
     let hdrs = self.headers.as_slice();
+    var has_date = false;
     var i: usize = 0;
     while (i < hdrs.len()) {
         let nm = hdrs[i].name.view();
@@ -509,12 +737,20 @@ pub fn Response.write_to<ref W: io::Write>(
             nm,
             "connection"
         ) && is_valid_header_name(nm) && is_valid_header_value(vl)) {
+            if (eq_ascii_icase(nm, "date")) {
+                has_date = true;
+            }
             append_bytes(&mut head, nm.bytes());
             append_bytes(&mut head, ": ".bytes());
             append_bytes(&mut head, vl.bytes());
             append_bytes(&mut head, "\r\n".bytes());
         }
         i += 1;
+    }
+    if (!has_date) {
+        append_bytes(&mut head, "Date: ".bytes());
+        append_http_date_now(&mut head);
+        append_bytes(&mut head, "\r\n".bytes());
     }
 
     let no_body_status = self.status.code == 204 || self.status.code == 304 || (self.status.code >= 100 && self.status.code < 200);

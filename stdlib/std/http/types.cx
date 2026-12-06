@@ -498,7 +498,9 @@ fn decode_path_segment(raw: Slice<u8>, out: &mut ArrayList<u8>) fails HttpError 
         if (b == 92) {
             // RFC 3986 has no raw `\` in a path, and Windows treats it as a separator: kept, it
             // would put `..\..\` traversal into Uri.path that the router never resolved.
-            return err(HttpError.with_detail(.invalid_uri, "unencoded backslash in request path"));
+            return err(
+                HttpError.with_detail(.invalid_uri, "unencoded backslash in request path")
+            );
         }
         if (b != 37) {
             out.push(b);
@@ -796,16 +798,24 @@ pub struct ServerLimits {
     /// headers); a client trickling header bytes (slowloris) gets 408 and is closed even if
     /// each byte beats `read_timeout` (default 10s). Overshoot is at most one `read_timeout`.
     pub header_timeout: Duration;
+    /// Maximum duration allowed for a TLS handshake to complete (default 10s).
+    pub handshake_timeout: Duration;
+    /// Maximum idle keep-alive wait between requests (default 60s).
+    pub idle_timeout: Duration;
+    /// Write timeout enforced on client socket writes (default 15s).
+    pub write_timeout: Duration;
+    /// Minimum request body transfer rate in bytes/sec after a 5s grace period (default 240; 0 disables).
+    pub body_min_rate: usize;
     /// Maximum pipelined/keep-alive requests served on a single connection (default 100).
     pub max_requests_per_conn: usize;
-    /// Maximum simultaneous connections accepted by concurrent `App.serve*` loops (default 256; 0 = unlimited).
+    /// Maximum simultaneous connections accepted by concurrent `App.serve*` loops (default 4096; 0 = unlimited).
     pub max_connections: usize;
     /// Event-loop threads serving plain HTTP/1.1 (default 0 = one per logical CPU). Set it to
     /// the CPUs the process may use when its affinity is narrower than the machine.
     pub workers: usize;
 }
 
-/// Default hardened `ServerLimits` (`16 KiB` headers, `100` header fields, `1 MiB` body, `15s` read / `10s` header timeout, `100` keep-alive requests, `256` max concurrent connections, one h1 worker per CPU).
+/// Default hardened `ServerLimits` (`16 KiB` headers, `100` header fields, `1 MiB` body, `15s` read / `10s` header / `10s` handshake / `60s` idle / `15s` write timeout, `240 B/s` min body rate, `100` keep-alive requests, `4096` max concurrent connections, one h1 worker per CPU).
 pub fn ServerLimits.default(): Self {
     return ServerLimits {
         max_header_bytes: 16384,
@@ -813,8 +823,12 @@ pub fn ServerLimits.default(): Self {
         max_body_bytes: 1048576,
         read_timeout: Duration.from_secs(15),
         header_timeout: Duration.from_secs(10),
+        handshake_timeout: Duration.from_secs(10),
+        idle_timeout: Duration.from_secs(60),
+        write_timeout: Duration.from_secs(15),
+        body_min_rate: 240,
         max_requests_per_conn: 100,
-        max_connections: 256,
+        max_connections: 4096,
         workers: 0,
     };
 }

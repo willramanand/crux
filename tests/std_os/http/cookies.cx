@@ -1,0 +1,561 @@
+// P0.4 Cookie parsing, SetCookie builder, injection rejection, and multiple Set-Cookie headers
+// over HTTP/1.1 and HTTP/2. Exit = bitmask.
+module test_cookies;
+
+import std::collection::ArrayList;
+import std::http;
+import std::io;
+import std::memory::core as memory;
+import std::net::addr as addr;
+import std::net::tcp;
+import std::net::tls;
+import std::string::String;
+import std::string::StringView;
+import std::sync;
+import std::sys::vendor::nghttp2;
+import std::thread;
+import std::time::Duration;
+
+fn eq_sv(a: StringView, b: StringView): bool {
+    return a.byte_len() == b.byte_len() && a.starts_with(b);
+}
+
+fn check_unit_parsing(): bool {
+    let parsed = http::parse_cookie_header(
+        "a=1; b=\"two\"; bad_no_eq; ; =empty_name; c=val=with=eq;  d = \"\" ; bad\"q=1"
+    );
+    if (parsed.len() != 4) {
+        return false;
+    }
+    if (!eq_sv(parsed[0].name.view(), "a") || !eq_sv(parsed[0].value.view(), "1")) {
+        return false;
+    }
+    if (!eq_sv(parsed[1].name.view(), "b") || !eq_sv(parsed[1].value.view(), "two")) {
+        return false;
+    }
+    if (!eq_sv(parsed[2].name.view(), "c") || !eq_sv(
+        parsed[2].value.view(),
+        "val=with=eq"
+    )) {
+        return false;
+    }
+    if (!eq_sv(parsed[3].name.view(), "d") || !eq_sv(parsed[3].value.view(), "")) {
+        return false;
+    }
+
+    var req = match http::Request.new(.get, "/") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    discard req.headers.append("Cookie", "sid=\"s_123\"; theme=dark");
+    discard req.headers.append("Cookie", "lang=en");
+    if let sid = req.cookie("sid") {
+        if (!eq_sv(sid, "s_123")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if let th = req.cookie("theme") {
+        if (!eq_sv(th, "dark")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if let ln = req.cookie("lang") {
+        if (!eq_sv(ln, "en")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if (req.cookie("missing") != null) {
+        return false;
+    }
+    let all = req.cookies();
+    if (all.len() != 3) {
+        return false;
+    }
+    return true;
+}
+
+fn check_set_cookie_builder_and_rejection(): bool {
+    let sc = http::SetCookie.new("sid", "tok_123").path("/app").domain("example.com").max_age(3600).expires(
+        "Sun, 06 Dec 2026 01:37:05 GMT"
+    ).http_only(true).secure(true).same_site(.strict);
+    let hdr = match sc.to_header_value() {
+        ok(v) => move v,
+        err(_) => {
+            return false;
+        },
+    };
+    let expected = "sid=tok_123; Expires=Sun, 06 Dec 2026 01:37:05 GMT; Max-Age=3600; Domain=example.com; Path=/app; Secure; HttpOnly; SameSite=Strict";
+    if (!eq_sv(hdr.view(), expected)) {
+        return false;
+    }
+
+    let sc_lax = http::SetCookie.new("prefs", "v1").same_site(.lax);
+    match sc_lax.to_header_value() {
+        ok(v) => {
+            if (!eq_sv(v.view(), "prefs=v1; SameSite=Lax")) {
+                return false;
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+    let sc_none = http::SetCookie.new("x", "y").same_site(.none);
+    match sc_none.to_header_value() {
+        ok(v) => {
+            if (!eq_sv(v.view(), "x=y; SameSite=None")) {
+                return false;
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+
+    // Injection / invalid token rejections.
+    if (is_ok_hdr(http::SetCookie.new("", "v"))) {
+        return false;
+    }
+    if (is_ok_hdr(http::SetCookie.new("bad;name", "v"))) {
+        return false;
+    }
+    if (is_ok_hdr(http::SetCookie.new("ok", "a; Path=/evil"))) {
+        return false;
+    }
+    if (is_ok_hdr(http::SetCookie.new("ok", "a\r\nX-Inject: 1"))) {
+        return false;
+    }
+    if (is_ok_hdr(http::SetCookie.new("ok", "a\nb"))) {
+        return false;
+    }
+    if (is_ok_hdr(http::SetCookie.new("ok", "a").path("/ok; HttpOnly"))) {
+        return false;
+    }
+    if (is_ok_hdr(http::SetCookie.new("ok", "a").domain("ex.com\r\n"))) {
+        return false;
+    }
+    if (is_ok_hdr(
+        http::SetCookie.new("ok", "a").expires("Sun, 06 Dec 2026 01:37:05 GMT; Secure")
+    )) {
+        return false;
+    }
+    return true;
+}
+
+fn is_ok_hdr(c: http::SetCookie): bool {
+    return match c.to_header_value() {
+        ok(_) => true,
+        err(_) => false,
+    };
+}
+
+struct H2CookieCli {
+    set_cookies: ArrayList<String>;
+    body: ArrayList<u8>;
+    closed: bool;
+}
+
+unsafe fn str_from_raw(p: (const u8*)?, n: usize): String {
+    var out = ArrayList<u8>.new();
+    if (n > 0) {
+        if let ptr = p {
+            unsafe {
+                var i: usize = 0;
+                while (i < n) {
+                    out.push(*ptr.add(i));
+                    i += 1;
+                }
+            }
+        }
+    }
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+fn cli_state(user_data: void*?): H2CookieCli*? {
+    if let ud = user_data {
+        unsafe {
+            return memory::transmute<H2CookieCli*>(ud);
+        }
+    }
+    return null;
+}
+
+extern C fn cli_on_header(
+    session: nghttp2::nghttp2_session*?,
+    frame: (const nghttp2::nghttp2_frame*)?,
+    name: (const u8*)?,
+    namelen: c_size,
+    value: (const u8*)?,
+    valuelen: c_size,
+    flags: u8,
+    user_data: void*?
+): c_int {
+    discard session;
+    discard frame;
+    discard flags;
+    if let sp = cli_state(user_data) {
+        unsafe {
+            let st = &mut *sp;
+            let nm = str_from_raw(name, namelen as usize);
+            let vl = str_from_raw(value, valuelen as usize);
+            if (eq_sv(nm.view(), "set-cookie")) {
+                (*st).set_cookies.push(move vl);
+            }
+        }
+    }
+    return 0;
+}
+
+extern C fn cli_on_data(
+    session: nghttp2::nghttp2_session*?,
+    flags: u8,
+    stream_id: i32,
+    data: (const u8*)?,
+    len: c_size,
+    user_data: void*?
+): c_int {
+    discard session;
+    discard flags;
+    discard stream_id;
+    if let sp = cli_state(user_data) {
+        unsafe {
+            let st = &mut *sp;
+            if let dp = data {
+                var i: usize = 0;
+                while (i < (len as usize)) {
+                    (*st).body.push(*dp.add(i));
+                    i += 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+extern C fn cli_on_close(
+    session: nghttp2::nghttp2_session*?,
+    stream_id: i32,
+    error_code: u32,
+    user_data: void*?
+): c_int {
+    discard session;
+    discard stream_id;
+    discard error_code;
+    if let sp = cli_state(user_data) {
+        unsafe {
+            let st = &mut *sp;
+            (*st).closed = true;
+        }
+    }
+    return 0;
+}
+
+fn cli_nv(n: StringView, v: StringView): nghttp2::nghttp2_nv {
+    let nb = n.bytes();
+    let vb = v.bytes();
+    unsafe {
+        return nghttp2::nghttp2_nv {
+            name: memory::transmute<u8*>(&raw nb[0]),
+            value: memory::transmute<u8*>(&raw vb[0]),
+            namelen: nb.len() as c_size,
+            valuelen: vb.len() as c_size,
+            flags: nghttp2::nghttp2_nv_flag.NGHTTP2_NV_FLAG_NONE.raw() as u8,
+        };
+    }
+}
+
+fn cli_flush<S: io::Write>(session: nghttp2::nghttp2_session*?, s: &mut S): bool {
+    while (true) {
+        var dp: (const u8*)? = null;
+        var n: nghttp2::nghttp2_ssize = 0 as nghttp2::nghttp2_ssize;
+        unsafe {
+            n = nghttp2::nghttp2_session_mem_send2(
+                session,
+                (&raw mut dp).cast<const u8*>()
+            );
+        }
+        let ni = n as isize;
+        if (ni < 0) {
+            return false;
+        }
+        if (ni == 0) {
+            break;
+        }
+        if let p = dp {
+            unsafe {
+                let anchor: u8 = 0;
+                let sl = Slice.from_raw_parts(&anchor, p, ni as usize);
+                match io::write_all(s, sl) {
+                    ok() => {},
+                    err(_) => {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+fn check_wire_h1_and_h2(): bool {
+    var app = http::App.new();
+    app.get(
+        "/login",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            var who = String.from("anon");
+            if let u = ctx.req.cookie("user") {
+                who = String.from(u);
+            }
+            var resp = http::Response.text(200, who.view());
+            let c1 = http::SetCookie.new("sid", "s999").path("/").http_only(true).same_site(.lax);
+            let c2 = http::SetCookie.new("csrf", "c777").path("/").secure(true);
+            discard resp.set_cookie(&c1);
+            discard resp.set_cookie(&c2);
+            return move resp;
+        }
+    );
+
+    let hosts: StringView[1] = ["localhost"];
+    let ident = match tls::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            return false;
+        }
+    };
+    let pin = ident.cert_hash();
+    let alpns: StringView[2] = ["h2", "http/1.1"];
+    let scfg = match tls::ServerConfig.new(move ident).with_alpn(&alpns[..]) {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        }
+    };
+    let srv_ctx = match tls::ServerContext.new(move scfg) {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        }
+    };
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            return false;
+        }
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return false;
+        }
+    };
+
+    let shared_app = sync::AtomicShared.new(move app);
+    let shared_tls = sync::AtomicShared.new(move srv_ctx);
+    let shutdown = http::ShutdownToken.new();
+    let sa = shared_app.clone();
+    let stls = shared_tls.clone();
+    let stok = shutdown.clone();
+    let h_srv = thread::start(
+        fn [move sa, move stls, move listener, move stok](): bool {
+            return http::App.serve_tls_with_drain(
+                &sa,
+                &listener,
+                &stls,
+                &stok,
+                Duration.from_secs(5)
+            );
+        }
+    );
+
+    // 1) HTTP/1.1 over TLS: multiple Set-Cookie headers + request Cookie parsing.
+    var h1_ok = false;
+    {
+        let h1_a: StringView[1] = ["http/1.1"];
+        let ccfg = match tls::ClientConfig.new(tls::Trust.pinned_one(pin)).with_alpn(&h1_a[..]) {
+            ok(c) => move c,
+            err(_) => {
+                return false;
+            }
+        };
+        let cli = match tls::ClientContext.new(move ccfg) {
+            ok(c) => move c,
+            err(_) => {
+                return false;
+            }
+        };
+        var ts = match cli.connect_tcp("localhost", port) {
+            ok(s) => move s,
+            err(_) => {
+                return false;
+            }
+        };
+        discard io::write_all(
+            &mut ts,
+            "GET /login HTTP/1.1\r\nHost: localhost\r\nCookie: user=\"alice\"\r\nConnection: close\r\n\r\n".bytes()
+        );
+        var raw = ArrayList<u8>.new();
+        var buf: u8[2048] = [0; 2048];
+        while (true) {
+            match ts.read(&mut buf[..]) {
+                ok(n) => {
+                    if (n == 0) {
+                        break;
+                    }
+                    raw.extend_from_slice((&buf)[0..n]);
+                },
+                err(_) => {
+                    break;
+                },
+            }
+        }
+        discard ts.shutdown();
+        let text = String.from_utf8_lossy(raw.as_slice());
+        let v = text.view();
+        h1_ok = v.find("200 OK") != null && v.find(
+            "Set-Cookie: sid=s999; Path=/; HttpOnly; SameSite=Lax\r\n"
+        ) != null && v.find("Set-Cookie: csrf=c777; Path=/; Secure\r\n") != null && v.find(
+            "\r\n\r\nalice"
+        ) != null;
+    }
+
+    // 2) HTTP/2 over TLS: multiple set-cookie headers + request cookie parsing.
+    var h2_ok = false;
+    {
+        let h2_a: StringView[1] = ["h2"];
+        let ccfg = match tls::ClientConfig.new(tls::Trust.pinned_one(pin)).with_alpn(&h2_a[..]) {
+            ok(c) => move c,
+            err(_) => {
+                return false;
+            }
+        };
+        let cli = match tls::ClientContext.new(move ccfg) {
+            ok(c) => move c,
+            err(_) => {
+                return false;
+            }
+        };
+        var ts = match cli.connect_tcp("localhost", port) {
+            ok(s) => move s,
+            err(_) => {
+                return false;
+            }
+        };
+        var cbs: nghttp2::nghttp2_session_callbacks*? = null;
+        var sess: nghttp2::nghttp2_session*? = null;
+        var cst = new H2CookieCli {
+            set_cookies: ArrayList<String>.new(),
+            body: ArrayList<u8>.new(),
+            closed: false,
+        };
+        unsafe {
+            discard nghttp2::nghttp2_session_callbacks_new(
+                (&raw mut cbs).cast<nghttp2::nghttp2_session_callbacks*>()
+            );
+            nghttp2::nghttp2_session_callbacks_set_on_header_callback(cbs, cli_on_header);
+            nghttp2::nghttp2_session_callbacks_set_on_data_chunk_recv_callback(cbs, cli_on_data);
+            nghttp2::nghttp2_session_callbacks_set_on_stream_close_callback(cbs, cli_on_close);
+            var cbs_c: (const nghttp2::nghttp2_session_callbacks*)? = null;
+            if let cp = cbs {
+                cbs_c = cp.cast_const();
+            }
+            discard nghttp2::nghttp2_session_client_new(
+                (&raw mut sess).cast<nghttp2::nghttp2_session*>(),
+                cbs_c,
+                memory::transmute<void*>(&raw *cst)
+            );
+            nghttp2::nghttp2_session_callbacks_del(cbs);
+            var iv: nghttp2::nghttp2_settings_entry[1] = [
+                nghttp2::nghttp2_settings_entry {
+                    settings_id: nghttp2::nghttp2_settings_id.NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS.raw() as i32,
+                    value: 100,
+                }
+            ];
+            discard nghttp2::nghttp2_submit_settings(
+                sess,
+                nghttp2::nghttp2_flag.NGHTTP2_FLAG_NONE.raw() as u8,
+                &raw iv[0],
+                1 as c_size
+            );
+            var hdrs: nghttp2::nghttp2_nv[5] = [
+                cli_nv(":method", "GET"),
+                cli_nv(":scheme", "https"),
+                cli_nv(":authority", "localhost"),
+                cli_nv(":path", "/login"),
+                cli_nv("cookie", "user=bob; extra=1")
+            ];
+            discard nghttp2::nghttp2_submit_request2(
+                sess,
+                null,
+                &raw hdrs[0],
+                5 as c_size,
+                null,
+                null
+            );
+        }
+        var rbuf: u8[8192] = [0; 8192];
+        var spins: i32 = 0;
+        while (!cst.closed && spins < 200) {
+            spins += 1;
+            if (!cli_flush(sess, &mut ts)) {
+                break;
+            }
+            if (cst.closed) {
+                break;
+            }
+            match ts.read(&mut rbuf[..]) {
+                ok(n) => {
+                    if (n == 0) {
+                        break;
+                    }
+                    unsafe {
+                        discard nghttp2::nghttp2_session_mem_recv2(
+                            sess,
+                            &raw rbuf[0],
+                            n as c_size
+                        );
+                    }
+                },
+                err(_) => {
+                    break;
+                },
+            }
+        }
+        unsafe {
+            nghttp2::nghttp2_session_del(sess);
+        }
+        discard ts.shutdown();
+        let body_s = String.from_utf8_lossy(cst.body.as_slice());
+        if (cst.closed && cst.set_cookies.len() == 2 && eq_sv(body_s.view(), "bob")) {
+            h2_ok = eq_sv(
+                cst.set_cookies[0].view(),
+                "sid=s999; Path=/; HttpOnly; SameSite=Lax"
+            ) && eq_sv(cst.set_cookies[1].view(), "csrf=c777; Path=/; Secure");
+        }
+    }
+
+    shutdown.shutdown();
+    discard (move h_srv).join();
+    return h1_ok && h2_ok;
+}
+
+fn main(): i32 {
+    var bad: i32 = 0;
+    if (!check_unit_parsing()) {
+        bad = bad | 1;
+    }
+    if (!check_set_cookie_builder_and_rejection()) {
+        bad = bad | 2;
+    }
+    if (!check_wire_h1_and_h2()) {
+        bad = bad | 4;
+    }
+    return bad;
+}
