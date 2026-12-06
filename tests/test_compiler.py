@@ -31841,9 +31841,15 @@ fn main(): i32 {
     // Unassigned in Unicode 3.2: query passes them (normalized by today's NFKC), stored rejects them.
     if (!gives("\u{221}", .query, "\u{221}") || kind("\u{221}", .stored) != 2) { return 40; }
     if (!gives("x\u{1F600}", .query, "x\u{1F600}") || kind("x\u{1F600}", .stored) != 2) { return 41; }
-    // postgres (pg_saslprep): A.1 checked after NFKC, so U+2150 (Unicode 5.2) passes as "1/7" with U+2044
-    // while stored rejects it; empty after mapping is prohibited; every failure kind a driver falls back on.
-    if (!gives("\u{2150}", .postgres, "1\u{2044}7") || kind("\u{2150}", .stored) != 2) { return 48; }
+    // postgres (pg_saslprep): prohibited / A.1 / bidi checked on the mapped text before NFKC, so U+2150
+    // (Unicode 5.2, in A.1) is unassigned and the driver falls back to the raw bytes; U+0340 (C.8, NFKC
+    // U+0300) is prohibited; U+0627 U+FE71 passes bidi though its NFKC form ends in U+064B (not RandALCat).
+    // Empty after mapping is prohibited; every failure kind a driver falls back on is reached.
+    if (kind("\u{2150}", .postgres) != 2 || kind("\u{2150}", .stored) != 2) { return 48; }
+    if (kind("\u{340}", .postgres) != 1 || !gives("\u{340}", .query, "\u{300}")) { return 49; }
+    if (!gives("\u{627}\u{FE71}", .postgres, "\u{627}\u{640}\u{64B}") || kind("\u{627}\u{FE71}", .query) != 3) {
+        return 56;
+    }
     if (!gives("\u{2150}", .query, "1\u{2044}7") || !gives("x\u{200B}y", .postgres, "x y")) { return 43; }
     if (!gives("I\u{AD}X", .postgres, "IX") || !gives("pencil", .postgres, "pencil")) { return 44; }
     if (kind("", .postgres) != 1 || kind("\u{AD}\u{FEFF}", .postgres) != 1 || !gives("\u{AD}", .stored, "")) {
