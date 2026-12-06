@@ -36,6 +36,12 @@ const X509_V_ERR_HOSTNAME_MISMATCH: c_long = 62;
 const X509_V_ERR_IP_ADDRESS_MISMATCH: c_long = 64;
 const X509_V_FLAG_PARTIAL_CHAIN: c_ulong = 0x80000;
 const NID_X9_62_PRIME256V1: c_int = 415;
+const NID_MD5: c_int = 4;
+const NID_SHA1: c_int = 64;
+const NID_SHA256: c_int = 672;
+const NID_SHA384: c_int = 673;
+const NID_SHA512: c_int = 674;
+const NID_SHA224: c_int = 675;
 const NID_SUBJECT_ALT_NAME: c_int = 85;
 const NID_BASIC_CONSTRAINTS: c_int = 87;
 const NID_KEY_USAGE: c_int = 83;
@@ -1204,6 +1210,15 @@ pub fn ServerContext.new(config: ServerConfig): Self fails TlsError {
 ///
 /// @fails Returns `TlsError` if the TLS handshake or ALPN negotiation fails.
 pub fn ServerContext.accept<S: io::Read + io::Write>(self: &Self, stream: S): TlsStream<S> fails TlsError {
+    let session = try self.new_session();
+    return TlsStream<S>.from_session(move stream, move session);
+}
+
+/// Creates a sans-IO server `TlsSession`: the caller moves ciphertext in and out itself
+/// (`feed` / `take_output`) and drives `handshake` until it returns `true`.
+///
+/// @fails Returns `TlsError` if AWS-LC cannot allocate the session.
+pub fn ServerContext.new_session(self: &Self): TlsSession fails TlsError {
     var st = new TlsConnState {
         pins: PinList { hashes: ArrayList<u8[32]>.new() },
         pin_failed: false,
@@ -1234,16 +1249,19 @@ pub fn ServerContext.accept<S: io::Read + io::Write>(self: &Self, stream: S): Tl
                     );
                     awslc::SSL_set_accept_state(ssl);
                     awslc::SSL_set_bio(ssl, rbio, wbio);
-                    var tls_stream = TlsStream<S> {
-                        inner: move stream,
-                        ssl: ssl,
-                        rbio: rbio,
-                        wbio: wbio,
-                        state: move st,
-                        shutdown_sent: false,
-                    };
-                    try tls_stream.do_handshake(false, self.has_alpn);
-                    return ok(move tls_stream);
+                    return ok(
+                        TlsSession {
+                            ssl: ssl,
+                            rbio: rbio,
+                            wbio: wbio,
+                            state: move st,
+                            client_side: false,
+                            expect_alpn: self.has_alpn,
+                            handshake_done: false,
+                            failed: false,
+                            shutdown_sent: false,
+                        }
+                    );
                 }
             }
             awslc::SSL_free(ssl);
@@ -1497,6 +1515,16 @@ pub fn ClientContext.connect<S: io::Read + io::Write>(
     server_name: StringView,
     stream: S
 ): TlsStream<S> fails TlsError {
+    let session = try self.new_session(server_name);
+    return TlsStream<S>.from_session(move stream, move session);
+}
+
+/// Creates a sans-IO client `TlsSession` verifying `server_name` (hostname SNI or IP SAN): the
+/// caller moves ciphertext in and out itself (`feed` / `take_output`) and drives `handshake`
+/// until it returns `true`.
+///
+/// @fails Returns `TlsError` if `server_name` is invalid or AWS-LC cannot allocate the session.
+pub fn ClientContext.new_session(self: &Self, server_name: StringView): TlsSession fails TlsError {
     if (server_name.byte_len() == 0) {
         return err(TlsError.with_detail(.invalid_input, "server_name cannot be empty"));
     }
@@ -1580,16 +1608,19 @@ pub fn ClientContext.connect<S: io::Read + io::Write>(
                         }
                     }
                     awslc::SSL_set_bio(ssl, rbio, wbio);
-                    var tls_stream = TlsStream<S> {
-                        inner: move stream,
-                        ssl: ssl,
-                        rbio: rbio,
-                        wbio: wbio,
-                        state: move st,
-                        shutdown_sent: false,
-                    };
-                    try tls_stream.do_handshake(true, self.has_alpn);
-                    return ok(move tls_stream);
+                    return ok(
+                        TlsSession {
+                            ssl: ssl,
+                            rbio: rbio,
+                            wbio: wbio,
+                            state: move st,
+                            client_side: true,
+                            expect_alpn: self.has_alpn,
+                            handshake_done: false,
+                            failed: false,
+                            shutdown_sent: false,
+                        }
+                    );
                 }
             }
             awslc::SSL_free(ssl);
@@ -1618,17 +1649,34 @@ pub fn ClientContext.connect_tcp(self: &Self, host: StringView, port: u16): TlsS
     return err(TlsError.of(.internal));
 }
 
-/// Encrypted TLS stream wrapping an underlying byte stream `S: io::Read + io::Write`.
-pub struct TlsStream<S: io::Read + io::Write> impl io::Read, io::Write, io::Flush, unsafe Transfer {
-    inner: S;
+/// Most ciphertext a `TlsSession` holds before `feed` stops accepting (about 60 full records).
+/// `feed` takes a prefix once the input buffer is near this size; the caller drives `read` /
+/// `handshake` to drain it first.
+pub const MAX_SESSION_INPUT_BYTES: usize = 1048576;
+/// Most ciphertext a `TlsSession` queues for the transport. `write` takes a smaller prefix (or
+/// fails with `would_block`) once output queued but not yet taken reaches this size.
+pub const MAX_SESSION_OUTPUT_BYTES: usize = 1048576;
+
+/// Sans-IO TLS connection: owns the TLS state machine with no transport of its own.
+///
+/// The caller moves ciphertext between the session and any transport (socket, TDS PRELOGIN
+/// packets, an async reactor): `feed` received bytes in, `take_output` bytes to send out. Drive
+/// `handshake` until it returns `true` (take output after every call; when it returns `false`, feed
+/// more input), then exchange plaintext with `read` / `write`. Plaintext is refused until the
+/// handshake completes. `TlsStream` is this session plus a blocking transport loop.
+pub struct TlsSession impl unsafe Transfer {
     ssl: awslc::SSL*?;
     rbio: awslc::BIO*?;
     wbio: awslc::BIO*?;
     state: own TlsConnState;
+    client_side: bool;
+    expect_alpn: bool;
+    handshake_done: bool;
+    failed: bool;
     shutdown_sent: bool;
 }
 
-drop fn TlsStream(self: &mut TlsStream<S>) {
+drop fn TlsSession(self: &mut TlsSession) {
     unsafe {
         if (self.ssl != null) {
             awslc::SSL_free(self.ssl);
@@ -1639,36 +1687,513 @@ drop fn TlsStream(self: &mut TlsStream<S>) {
     }
 }
 
+fn session_would_block(): io::Error {
+    return io::Error { kind: .would_block, code: 0 };
+}
+
+/// Returns whether this session runs the client side of the handshake.
+pub fn TlsSession.is_client(self: &Self): bool {
+    return self.client_side;
+}
+
+/// Returns whether the handshake completed; `read` / `write` work only after it has.
+pub fn TlsSession.is_handshake_done(self: &Self): bool {
+    return self.handshake_done;
+}
+
+/// Returns how many more ciphertext bytes `feed` accepts right now.
+pub fn TlsSession.input_room(self: &Self): usize {
+    var pending: usize = 0;
+    unsafe {
+        if let rb = self.rbio {
+            pending = awslc::BIO_pending(rb.cast_const()) as usize;
+        } else {
+            return 0;
+        }
+    }
+    if (pending >= MAX_SESSION_INPUT_BYTES) {
+        return 0;
+    }
+    return MAX_SESSION_INPUT_BYTES - pending;
+}
+
+/// Appends received ciphertext; returns how many bytes were taken (a prefix once the input
+/// buffer nears `MAX_SESSION_INPUT_BYTES`; `0` when full: drive `read` / `handshake` first).
+///
+/// @fails Returns `TlsError` (`closed`) after the session was released, `internal` if AWS-LC
+/// cannot grow the buffer.
+pub fn TlsSession.feed(self: &mut Self, ciphertext: Slice<u8>): usize fails TlsError {
+    if (self.rbio == null) {
+        return err(TlsError.of(.closed));
+    }
+    var n = ciphertext.len();
+    let room = self.input_room();
+    if (n > room) {
+        n = room;
+    }
+    if (n == 0) {
+        return ok(0);
+    }
+    var put: c_int = 0;
+    unsafe {
+        if let rb = self.rbio {
+            put = awslc::BIO_write(
+                rb,
+                (&raw ciphertext[0]).cast<void>(),
+                n as c_int // ffi: n <= MAX_SESSION_INPUT_BYTES
+            );
+        }
+    }
+    if (put <= 0 || (put as usize) != n) { // ffi: range checked for C ABI / wire boundary
+        return err(TlsError.with_detail(.internal, "TLS input buffer write failed"));
+    }
+    return ok(n);
+}
+
+/// Returns how many ciphertext bytes wait in the output queue for `take_output`.
+pub fn TlsSession.pending_output(self: &Self): usize {
+    unsafe {
+        if let wb = self.wbio {
+            return awslc::BIO_pending(wb.cast_const()) as usize;
+        }
+    }
+    return 0;
+}
+
+/// Moves up to `out.len()` queued ciphertext bytes into `out`; returns the count (`0` = none).
+pub fn TlsSession.take_output(self: &mut Self, out: SliceMut<u8>): usize {
+    var want = self.pending_output();
+    if (want > out.len()) {
+        want = out.len();
+    }
+    if (want > 1073741824) {
+        want = 1073741824;
+    }
+    if (want == 0) {
+        return 0;
+    }
+    var got: c_int = 0;
+    unsafe {
+        if let wb = self.wbio {
+            got = awslc::BIO_read(
+                wb,
+                (&raw mut out[0]).cast<void>(),
+                want as c_int // ffi: want <= 1 GiB
+            );
+        }
+    }
+    if (got <= 0) {
+        return 0;
+    }
+    return got as usize; // ffi: range checked for C ABI / wire boundary
+}
+
+/// Advances the handshake with the input fed so far. Returns `true` once complete, `false` when
+/// it needs more input (take output first: the peer may wait for it). Idempotent once complete.
+///
+/// @fails Returns `TlsError` when verification, ALPN or the handshake fails; the session stays
+/// failed and an alert may wait in `take_output`.
+pub fn TlsSession.handshake(self: &mut Self): bool fails TlsError {
+    if (self.handshake_done) {
+        return ok(true);
+    }
+    if (self.failed) {
+        return err(TlsError.with_detail(.handshake_failed, "TLS session already failed"));
+    }
+    var rc: c_int = 0;
+    var err_code: c_int = 0;
+    unsafe {
+        if let ssl = self.ssl {
+            rc = awslc::SSL_do_handshake(ssl);
+            if (rc <= 0) {
+                err_code = awslc::SSL_get_error(ssl.cast_const(), rc);
+            }
+        } else {
+            return err(TlsError.of(.closed));
+        }
+    }
+    if (rc == 1) {
+        self.handshake_done = true;
+        return ok(true);
+    }
+    if (err_code == SSL_ERROR_WANT_READ || err_code == SSL_ERROR_WANT_WRITE) {
+        return ok(false);
+    }
+    self.failed = true;
+    if let ssl = self.ssl {
+        return err(
+            classify_handshake_failure(
+                ssl,
+                &*self.state,
+                self.client_side,
+                self.expect_alpn
+            )
+        );
+    }
+    return err(TlsError.of(.handshake_failed));
+}
+
+/// Decrypts plaintext into `buf`. Returns `0` on the peer's `close_notify` (or an empty `buf`).
+///
+/// @fails Returns `io::Error`: `would_block` when it needs more input (take output, feed, retry),
+/// `invalid_input` before the handshake completed, `invalid_data` on a bad record or alert.
+pub fn TlsSession.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error {
+    if (buf.len() == 0) {
+        return ok(0);
+    }
+    if (!self.handshake_done || self.failed) {
+        return err(io::Error { kind: .invalid_input, code: 0 });
+    }
+    var count = buf.len();
+    if (count > 1073741824) {
+        count = 1073741824;
+    }
+    var rc: c_int = 0;
+    var err_code: c_int = 0;
+    unsafe {
+        if let ssl = self.ssl {
+            rc = awslc::SSL_read(
+                ssl,
+                (&raw mut buf[0]).cast<void>(),
+                count as c_int // ffi: range checked for C ABI / wire boundary
+            );
+            if (rc <= 0) {
+                err_code = awslc::SSL_get_error(ssl.cast_const(), rc);
+            }
+        } else {
+            return ok(0);
+        }
+    }
+    if (rc > 0) {
+        return ok(rc as usize); // ffi: range checked for C ABI / wire boundary
+    }
+    if (err_code == SSL_ERROR_ZERO_RETURN) {
+        return ok(0);
+    }
+    if (err_code == SSL_ERROR_WANT_READ || err_code == SSL_ERROR_WANT_WRITE) {
+        return err(session_would_block());
+    }
+    unsafe {
+        awslc::ERR_clear_error();
+    }
+    return err(io::Error { kind: .invalid_data, code: 0 });
+}
+
+/// Encrypts a prefix of `bytes` into the output queue; returns how many plaintext bytes it took.
+/// Takes less once queued output nears `MAX_SESSION_OUTPUT_BYTES`.
+///
+/// @fails Returns `io::Error`: `would_block` when the output queue is full or the session needs
+/// input first, `invalid_input` before the handshake completed, `broken_pipe` once released,
+/// `other` when encryption fails.
+pub fn TlsSession.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error {
+    if (bytes.len() == 0) {
+        return ok(0);
+    }
+    if (!self.handshake_done || self.failed) {
+        return err(io::Error { kind: .invalid_input, code: 0 });
+    }
+    let queued = self.pending_output();
+    if (queued >= MAX_SESSION_OUTPUT_BYTES) {
+        return err(session_would_block());
+    }
+    var count = bytes.len();
+    if (count > MAX_SESSION_OUTPUT_BYTES - queued) {
+        count = MAX_SESSION_OUTPUT_BYTES - queued;
+    }
+    var rc: c_int = 0;
+    var err_code: c_int = 0;
+    unsafe {
+        if let ssl = self.ssl {
+            rc = awslc::SSL_write(
+                ssl,
+                (&raw bytes[0]).cast<void>(),
+                count as c_int // ffi: count <= MAX_SESSION_OUTPUT_BYTES
+            );
+            if (rc <= 0) {
+                err_code = awslc::SSL_get_error(ssl.cast_const(), rc);
+            }
+        } else {
+            return err(io::Error { kind: .broken_pipe, code: 0 });
+        }
+    }
+    if (rc > 0) {
+        return ok(rc as usize); // ffi: range checked for C ABI / wire boundary
+    }
+    if (err_code == SSL_ERROR_WANT_READ || err_code == SSL_ERROR_WANT_WRITE) {
+        return err(session_would_block());
+    }
+    unsafe {
+        awslc::ERR_clear_error();
+    }
+    return err(io::Error { kind: .other, code: 0 });
+}
+
+/// Queues the TLS `close_notify` alert (take output to send it). Returns `true` once queued,
+/// `false` when the session needs input first. Idempotent once queued.
+///
+/// @fails Returns `TlsError` (`closed` once released, `protocol` when AWS-LC refuses).
+pub fn TlsSession.shutdown(self: &mut Self): bool fails TlsError {
+    if (self.shutdown_sent) {
+        return ok(true);
+    }
+    var rc: c_int = 0;
+    var err_code: c_int = 0;
+    unsafe {
+        if let ssl = self.ssl {
+            rc = awslc::SSL_shutdown(ssl);
+            if (rc < 0) {
+                err_code = awslc::SSL_get_error(ssl.cast_const(), rc);
+            }
+        } else {
+            return err(TlsError.of(.closed));
+        }
+    }
+    if (rc >= 0) {
+        self.shutdown_sent = true;
+        return ok(true);
+    }
+    if (err_code == SSL_ERROR_WANT_READ || err_code == SSL_ERROR_WANT_WRITE) {
+        return ok(false);
+    }
+    let msg = drain_awslc_error();
+    if (!msg.is_empty()) {
+        return err(TlsError { kind: .protocol, io_kind: null, detail: move msg });
+    }
+    return err(TlsError.of(.protocol));
+}
+
+/// Returns whether input is already buffered inside the session (decrypted plaintext or fed
+/// ciphertext not yet decrypted). A hint: a partial record also counts.
+pub fn TlsSession.has_buffered_input(self: &Self): bool {
+    var n: c_int = 0;
+    var raw: c_size = 0 as c_size;
+    unsafe {
+        if let ssl = self.ssl {
+            n = awslc::SSL_pending(ssl.cast_const());
+        }
+        if let rb = self.rbio {
+            raw = awslc::BIO_pending(rb.cast_const());
+        }
+    }
+    return n > 0 || raw > (0 as c_size);
+}
+
+/// Returns the negotiated ALPN protocol name, or `null` when none was negotiated.
+pub fn TlsSession.alpn_protocol(self: &Self): String? {
+    unsafe {
+        if let ssl = self.ssl {
+            var ptr: (const u8*)? = null;
+            var len: c_uint = 0;
+            awslc::SSL_get0_alpn_selected(
+                ssl.cast_const(),
+                (&raw mut ptr).cast<(const u8*)>(),
+                &raw mut len
+            );
+            if (ptr != null && len > 0) {
+                if let p = ptr {
+                    var bytes = ArrayList<u8>.new();
+                    bytes.reserve(len as usize);
+                    var i: usize = 0;
+                    while (i < (len as usize)) {
+                        bytes.push(*p.add(i));
+                        i += 1;
+                    }
+                    return String.from_utf8_lossy(bytes.as_slice());
+                }
+            }
+        }
+    }
+    return null;
+}
+
+/// Returns the negotiated TLS protocol version string (for example `"TLSv1.3"`).
+pub fn TlsSession.protocol_version(self: &Self): StringView {
+    unsafe {
+        if let ssl = self.ssl {
+            let ver = awslc::SSL_version(ssl.cast_const());
+            if (ver == (TLS1_3_VERSION as c_int)) {
+                return "TLSv1.3";
+            }
+            if (ver == (TLS1_2_VERSION as c_int)) {
+                return "TLSv1.2";
+            }
+        }
+    }
+    return "unknown";
+}
+
+/// Returns the DER of the peer's leaf X.509 certificate, or `null` when the peer sent none
+/// (a server session without client auth, or before the handshake).
+pub fn TlsSession.peer_cert_der(self: &Self): Slice<u8>? from self {
+    unsafe {
+        if let ssl = self.ssl {
+            if let chain = awslc::SSL_get0_peer_certificates(ssl.cast_const()) {
+                let sk = chain.cast<awslc::OPENSSL_STACK>();
+                if (awslc::OPENSSL_sk_num(sk) > 0) {
+                    if let leaf_raw = awslc::OPENSSL_sk_value(sk, 0) {
+                        let leaf = leaf_raw.cast<awslc::CRYPTO_BUFFER>().cast_const();
+                        let dlen = awslc::CRYPTO_BUFFER_len(leaf) as usize;
+                        if let dptr = awslc::CRYPTO_BUFFER_data(leaf) {
+                            if (dlen > 0) {
+                                let der: Slice<u8> = Slice.from_raw_parts(self, dptr, dlen);
+                                return der;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return null;
+}
+
+/// Returns the SHA-256 hash of the peer's leaf X.509 certificate, if available.
+pub fn TlsSession.peer_cert_sha256(self: &Self): u8[32]? {
+    if let der = self.peer_cert_der() {
+        return sha2::sha256(der);
+    }
+    return null;
+}
+
+/// RFC 5929 `tls-server-end-point` channel binding of the server certificate (SCRAM-PLUS):
+/// computed on a client session over the peer's leaf certificate. A server uses
+/// `tls_server_end_point(identity.cert_der())`.
+///
+/// @fails Returns `TlsError`: `invalid_input` on a server session, `protocol` when no peer
+/// certificate is known or its signature algorithm names no single hash (Ed25519, RSA-PSS).
+pub fn TlsSession.tls_server_end_point(self: &Self): ArrayList<u8> fails TlsError {
+    if (!self.client_side) {
+        return err(
+            TlsError.with_detail(
+                .invalid_input,
+                "tls-server-end-point binds the server certificate: use the server identity"
+            )
+        );
+    }
+    if let der = self.peer_cert_der() {
+        return tls_server_end_point(der);
+    }
+    return err(TlsError.with_detail(.protocol, "no peer certificate"));
+}
+
+/// RFC 5929 section 4.1 `tls-server-end-point` of a DER X.509 certificate: its hash under the
+/// hash of the certificate's signature algorithm, with MD5 and SHA-1 upgraded to SHA-256.
+///
+/// @fails Returns `TlsError`: `invalid_input` for malformed DER, `protocol` when the signature
+/// algorithm names no single hash (Ed25519, RSA-PSS) or an unsupported one.
+pub fn tls_server_end_point(cert_der: Slice<u8>): ArrayList<u8> fails TlsError {
+    if (cert_der.len() == 0 || cert_der.len() > MAX_IDENTITY_BYTES) {
+        return err(
+            TlsError.with_detail(.invalid_input, "certificate DER empty or too large")
+        );
+    }
+    var sig_nid: c_int = 0;
+    unsafe {
+        discard awslc::CRYPTO_library_init();
+        awslc::ERR_clear_error();
+        let start: const u8* = &raw cert_der[0];
+        var cur: const u8* = start;
+        if let x = awslc::d2i_X509(
+            null,
+            (&raw mut cur).cast<(const u8*)>(),
+            cert_der.len() as c_long // ffi: len <= MAX_IDENTITY_BYTES
+        ) {
+            sig_nid = awslc::X509_get_signature_nid(x.cast_const());
+            awslc::X509_free(x);
+            if (cur != start.add(cert_der.len())) {
+                return err(
+                    TlsError.with_detail(.invalid_input, "trailing bytes after certificate DER")
+                );
+            }
+        } else {
+            awslc::ERR_clear_error();
+            return err(TlsError.with_detail(.invalid_input, "malformed certificate DER"));
+        }
+    }
+    var digest_nid: c_int = 0;
+    var pkey_nid: c_int = 0;
+    var found: c_int = 0;
+    unsafe {
+        found = awslc::OBJ_find_sigid_algs(sig_nid, &raw mut digest_nid, &raw mut pkey_nid);
+    }
+    var md: (const awslc::EVP_MD*)? = null;
+    var md_len: usize = 0;
+    if (found == 1) {
+        unsafe {
+            if (digest_nid == NID_MD5 || digest_nid == NID_SHA1 || digest_nid == NID_SHA256) {
+                md = awslc::EVP_sha256();
+                md_len = 32;
+            } else if (digest_nid == NID_SHA384) {
+                md = awslc::EVP_sha384();
+                md_len = 48;
+            } else if (digest_nid == NID_SHA512) {
+                md = awslc::EVP_sha512();
+                md_len = 64;
+            } else if (digest_nid == NID_SHA224) {
+                md = awslc::EVP_sha224();
+                md_len = 28;
+            }
+        }
+    }
+    if (md == null) {
+        return err(
+            TlsError.with_detail(
+                .protocol,
+                "certificate signature algorithm has no tls-server-end-point hash"
+            )
+        );
+    }
+    var out: u8[64] = [0; 64];
+    var out_len: c_uint = 0;
+    var rc: c_int = 0;
+    unsafe {
+        rc = awslc::EVP_Digest(
+            (&raw cert_der[0]).cast<void>(),
+            cert_der.len(),
+            &raw mut out[0],
+            &raw mut out_len,
+            md,
+            null
+        );
+    }
+    if (rc != 1 || (out_len as usize) != md_len) {
+        return err(TlsError.of(.internal));
+    }
+    var res = ArrayList<u8>.new();
+    append_bytes(&mut res, &out[0..md_len]);
+    return ok(move res);
+}
+
+/// Encrypted TLS stream wrapping an underlying byte stream `S: io::Read + io::Write`: a
+/// `TlsSession` plus the blocking loop that moves its ciphertext over `S`.
+pub struct TlsStream<S: io::Read + io::Write> impl io::Read, io::Write, io::Flush, unsafe Transfer {
+    inner: S;
+    sess: TlsSession;
+}
+
+/// Wraps `stream` around `session` and completes the session's handshake over it (a no-op when
+/// the handshake already finished elsewhere, e.g. inside TDS PRELOGIN packets).
+///
+/// @fails Returns `TlsError` if the TLS handshake or ALPN negotiation fails.
+pub fn TlsStream.from_session(stream: S, session: TlsSession): Self fails TlsError {
+    var tls_stream = TlsStream<S> { inner: move stream, sess: move session };
+    try tls_stream.do_handshake();
+    return ok(move tls_stream);
+}
+
+/// Returns the sans-IO session under this stream.
+pub fn TlsStream.session(self: &Self): &TlsSession from self {
+    return &self.sess;
+}
+
 fn flush_wbio_impl<S: io::Read + io::Write>(self: &mut TlsStream<S>) fails io::Error {
     var tmp: u8[IO_CHUNK_BYTES] = [0; IO_CHUNK_BYTES];
     while (true) {
-        var pending: usize = 0;
-        unsafe {
-            if let wb = self.wbio {
-                pending = awslc::BIO_pending(wb.cast_const()) as usize;
-            }
-        }
-        if (pending == 0) {
+        let got = self.sess.take_output(&mut tmp[..]);
+        if (got == 0) {
             return ok();
         }
-        var want = pending;
-        if (want > IO_CHUNK_BYTES) {
-            want = IO_CHUNK_BYTES;
-        }
-        var got: c_int = 0;
-        unsafe {
-            if let wb = self.wbio {
-                got = awslc::BIO_read(
-                    wb,
-                    (&raw mut tmp[0]).cast<void>(),
-                    want as c_int // ffi: range checked for C ABI / wire boundary
-                );
-            }
-        }
-        if (got <= 0) {
-            return ok();
-        }
-        try io::write_all(&mut self.inner, &tmp[0..(got as usize)]); // ffi: range checked for C ABI / wire boundary
+        try io::write_all(&mut self.inner, &tmp[0..got]);
     }
 }
 
@@ -1678,24 +2203,25 @@ fn fill_rbio_impl<S: io::Read + io::Write>(self: &mut TlsStream<S>): bool fails 
     if (n == 0) {
         return ok(false);
     }
-    var off: usize = 0;
-    while (off < n) {
-        var put: c_int = 0;
-        unsafe {
-            if let rb = self.rbio {
-                put = awslc::BIO_write(
-                    rb,
-                    (&raw tmp[off]).cast<void>(),
-                    (n - off) as c_int // ffi: range checked for C ABI / wire boundary
-                );
-            }
-        }
-        if (put <= 0) {
+    // The session asks for input only after consuming what it holds (at most one partial
+    // record), so a chunk always fits under MAX_SESSION_INPUT_BYTES.
+    let fed = match self.sess.feed(&tmp[0..n]) {
+        ok(f) => f,
+        err(_) => {
             return err(io::Error { kind: .other, code: 0 });
-        }
-        off += put as usize; // ffi: range checked for C ABI / wire boundary
+        },
+    };
+    if (fed != n) {
+        return err(io::Error { kind: .other, code: 0 });
     }
     return ok(true);
+}
+
+fn is_would_block(e: &io::Error): bool {
+    return match e.kind {
+        .would_block => true,
+        _ => false,
+    };
 }
 
 fn classify_handshake_failure(
@@ -1744,68 +2270,40 @@ fn classify_handshake_failure(
     return TlsError.of(.handshake_failed);
 }
 
-fn TlsStream.do_handshake(self: &mut TlsStream<S>, is_client: bool, expect_alpn: bool) fails TlsError {
+fn TlsStream.do_handshake(self: &mut TlsStream<S>) fails TlsError {
     while (true) {
-        var rc: c_int = 0;
-        var err_code: c_int = 0;
-        unsafe {
-            if let ssl = self.ssl {
-                rc = awslc::SSL_do_handshake(ssl);
-                if (rc <= 0) {
-                    err_code = awslc::SSL_get_error(ssl.cast_const(), rc);
+        match self.sess.handshake() {
+            ok(done) => {
+                match flush_wbio_impl(self) {
+                    ok() => {},
+                    err(e) => {
+                        return err(tls_err_from_io(e));
+                    },
                 }
-            } else {
-                return err(TlsError.of(.closed));
-            }
-        }
-        if (rc == 1) {
-            match flush_wbio_impl(self) {
-                ok() => {
+                if (done) {
                     return ok();
-                },
-                err(e) => {
-                    return err(tls_err_from_io(e));
-                },
-            }
-        }
-        if (err_code == SSL_ERROR_WANT_WRITE) {
-            match flush_wbio_impl(self) {
-                ok() => {},
-                err(e) => {
-                    return err(tls_err_from_io(e));
-                },
-            }
-        } else if (err_code == SSL_ERROR_WANT_READ) {
-            match flush_wbio_impl(self) {
-                ok() => {},
-                err(e) => {
-                    return err(tls_err_from_io(e));
-                },
-            }
-            match fill_rbio_impl(self) {
-                ok(fed) => {
-                    if (!fed) {
-                        return err(
-                            TlsError {
-                                kind: .handshake_failed,
-                                io_kind: .unexpected_eof,
-                                detail: String.from("unexpected EOF during TLS handshake"),
-                            }
-                        );
-                    }
-                },
-                err(e) => {
-                    return err(tls_err_from_io(e));
-                },
-            }
-        } else {
-            discard flush_wbio_impl(self);
-            if let ssl = self.ssl {
-                return err(
-                    classify_handshake_failure(ssl, &*self.state, is_client, expect_alpn)
-                );
-            }
-            return err(TlsError.of(.handshake_failed));
+                }
+                match fill_rbio_impl(self) {
+                    ok(fed) => {
+                        if (!fed) {
+                            return err(
+                                TlsError {
+                                    kind: .handshake_failed,
+                                    io_kind: .unexpected_eof,
+                                    detail: String.from("unexpected EOF during TLS handshake"),
+                                }
+                            );
+                        }
+                    },
+                    err(e) => {
+                        return err(tls_err_from_io(e));
+                    },
+                }
+            },
+            err(e) => {
+                discard flush_wbio_impl(self);
+                return err(move e);
+            },
         }
     }
 }
@@ -1816,68 +2314,32 @@ fn TlsStream.do_handshake(self: &mut TlsStream<S>, is_client: bool, expect_alpn:
 /// not a promise: a partial record or a record with no application data (e.g. KeyUpdate) also
 /// counts, and the `read` then waits for more transport bytes up to its own timeout.
 pub fn TlsStream.has_buffered_input(self: &Self): bool {
-    var n: c_int = 0;
-    var raw: c_size = 0 as c_size;
-    unsafe {
-        if let ssl = self.ssl {
-            n = awslc::SSL_pending(ssl.cast_const());
-        }
-        if let rb = self.rbio {
-            raw = awslc::BIO_pending(rb.cast_const());
-        }
-    }
-    return n > 0 || raw > (0 as c_size);
+    return self.sess.has_buffered_input();
 }
 
 /// Reads decrypted plaintext into `buf`; returns `0` cleanly on TLS `close_notify`.
 ///
 /// @fails Returns `io::Error` if underlying stream I/O fails, decryption fails, or TCP closes without `close_notify`.
 pub fn TlsStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error {
-    if (buf.len() == 0) {
-        return ok(0);
-    }
-    var count = buf.len();
-    if (count > 1073741824) {
-        count = 1073741824;
-    }
     while (true) {
-        var rc: c_int = 0;
-        var err_code: c_int = 0;
-        unsafe {
-            if let ssl = self.ssl {
-                rc = awslc::SSL_read(
-                    ssl,
-                    (&raw mut buf[0]).cast<void>(),
-                    count as c_int // ffi: range checked for C ABI / wire boundary
-                );
-                if (rc <= 0) {
-                    err_code = awslc::SSL_get_error(ssl.cast_const(), rc);
+        match self.sess.read(buf) {
+            ok(n) => {
+                if (n == 0) {
+                    discard flush_wbio_impl(self);
                 }
-            } else {
-                return ok(0);
-            }
+                return ok(n);
+            },
+            err(e) => {
+                if (!is_would_block(&e)) {
+                    discard flush_wbio_impl(self);
+                    return err(e);
+                }
+            },
         }
-        if (rc > 0) {
-            return ok(rc as usize); // ffi: range checked for C ABI / wire boundary
-        }
-        if (err_code == SSL_ERROR_ZERO_RETURN) {
-            discard flush_wbio_impl(self);
-            return ok(0);
-        }
-        if (err_code == SSL_ERROR_WANT_WRITE) {
-            try flush_wbio_impl(self);
-        } else if (err_code == SSL_ERROR_WANT_READ) {
-            try flush_wbio_impl(self);
-            let fed = try fill_rbio_impl(self);
-            if (!fed) {
-                return err(io::Error { kind: .unexpected_eof, code: 0 });
-            }
-        } else {
-            discard flush_wbio_impl(self);
-            unsafe {
-                awslc::ERR_clear_error();
-            }
-            return err(io::Error { kind: .invalid_data, code: 0 });
+        try flush_wbio_impl(self);
+        let fed = try fill_rbio_impl(self);
+        if (!fed) {
+            return err(io::Error { kind: .unexpected_eof, code: 0 });
         }
     }
 }
@@ -1886,48 +2348,24 @@ pub fn TlsStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error
 ///
 /// @fails Returns `io::Error` if encryption or underlying stream writes fail.
 pub fn TlsStream.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error {
-    if (bytes.len() == 0) {
-        return ok(0);
-    }
-    var count = bytes.len();
-    if (count > 1073741824) {
-        count = 1073741824;
-    }
     while (true) {
-        var rc: c_int = 0;
-        var err_code: c_int = 0;
-        unsafe {
-            if let ssl = self.ssl {
-                rc = awslc::SSL_write(
-                    ssl,
-                    (&raw bytes[0]).cast<void>(),
-                    count as c_int // ffi: range checked for C ABI / wire boundary
-                );
-                if (rc <= 0) {
-                    err_code = awslc::SSL_get_error(ssl.cast_const(), rc);
+        match self.sess.write(bytes) {
+            ok(n) => {
+                try flush_wbio_impl(self);
+                return ok(n);
+            },
+            err(e) => {
+                if (!is_would_block(&e)) {
+                    discard flush_wbio_impl(self);
+                    return err(e);
                 }
-            } else {
-                return err(io::Error { kind: .broken_pipe, code: 0 });
-            }
+            },
         }
-        if (rc > 0) {
-            try flush_wbio_impl(self);
-            return ok(rc as usize); // ffi: range checked for C ABI / wire boundary
-        }
-        if (err_code == SSL_ERROR_WANT_WRITE) {
-            try flush_wbio_impl(self);
-        } else if (err_code == SSL_ERROR_WANT_READ) {
-            try flush_wbio_impl(self);
-            let fed = try fill_rbio_impl(self);
-            if (!fed) {
-                return err(io::Error { kind: .unexpected_eof, code: 0 });
-            }
-        } else {
-            discard flush_wbio_impl(self);
-            unsafe {
-                awslc::ERR_clear_error();
-            }
-            return err(io::Error { kind: .other, code: 0 });
+        // Output is flushed after every write, so `would_block` here means the session needs input.
+        try flush_wbio_impl(self);
+        let fed = try fill_rbio_impl(self);
+        if (!fed) {
+            return err(io::Error { kind: .unexpected_eof, code: 0 });
         }
     }
 }
@@ -1943,21 +2381,24 @@ pub fn TlsStream.flush(self: &mut Self) fails io::Error {
 ///
 /// @fails Returns `TlsError` if writing the shutdown alert fails.
 pub fn TlsStream.shutdown(self: &mut Self) fails TlsError {
-    if (self.shutdown_sent) {
+    if (self.sess.shutdown_sent) {
         return ok();
     }
     while (true) {
-        var rc: c_int = 0;
-        var err_code: c_int = 0;
-        unsafe {
-            if let ssl = self.ssl {
-                rc = awslc::SSL_shutdown(ssl);
-                if (rc < 0) {
-                    err_code = awslc::SSL_get_error(ssl.cast_const(), rc);
+        var queued = false;
+        match self.sess.shutdown() {
+            ok(q) => {
+                queued = q;
+            },
+            err(e) => {
+                match flush_wbio_impl(self) {
+                    ok() => {},
+                    err(fe) => {
+                        return err(tls_err_from_io(fe));
+                    },
                 }
-            } else {
-                return err(TlsError.of(.closed));
-            }
+                return err(move e);
+            },
         }
         match flush_wbio_impl(self) {
             ok() => {},
@@ -1965,105 +2406,49 @@ pub fn TlsStream.shutdown(self: &mut Self) fails TlsError {
                 return err(tls_err_from_io(e));
             },
         }
-        if (rc >= 0) {
-            self.shutdown_sent = true;
+        if (queued) {
             return ok();
         }
-        if (err_code == SSL_ERROR_WANT_WRITE) {
-            match flush_wbio_impl(self) {
-                ok() => {},
-                err(e) => {
-                    return err(tls_err_from_io(e));
-                },
-            }
-        } else if (err_code == SSL_ERROR_WANT_READ) {
-            match fill_rbio_impl(self) {
-                ok(fed) => {
-                    if (!fed) {
-                        self.shutdown_sent = true;
-                        return ok();
-                    }
-                },
-                err(e) => {
-                    return err(tls_err_from_io(e));
-                },
-            }
-        } else {
-            let msg = drain_awslc_error();
-            if (!msg.is_empty()) {
-                return err(TlsError { kind: .protocol, io_kind: null, detail: move msg });
-            }
-            return err(TlsError.of(.protocol));
+        match fill_rbio_impl(self) {
+            ok(fed) => {
+                if (!fed) {
+                    self.sess.shutdown_sent = true;
+                    return ok();
+                }
+            },
+            err(e) => {
+                return err(tls_err_from_io(e));
+            },
         }
     }
 }
 
 /// Returns the negotiated ALPN protocol name, or `null` when none was negotiated.
 pub fn TlsStream.alpn_protocol(self: &Self): String? {
-    unsafe {
-        if let ssl = self.ssl {
-            var ptr: (const u8*)? = null;
-            var len: c_uint = 0;
-            awslc::SSL_get0_alpn_selected(
-                ssl.cast_const(),
-                (&raw mut ptr).cast<(const u8*)>(),
-                &raw mut len
-            );
-            if (ptr != null && len > 0) {
-                if let p = ptr {
-                    var bytes = ArrayList<u8>.new();
-                    bytes.reserve(len as usize);
-                    var i: usize = 0;
-                    while (i < (len as usize)) {
-                        bytes.push(*p.add(i));
-                        i += 1;
-                    }
-                    return String.from_utf8_lossy(bytes.as_slice());
-                }
-            }
-        }
-    }
-    return null;
+    return self.sess.alpn_protocol();
 }
 
 /// Returns the negotiated TLS protocol version string (for example `"TLSv1.3"`).
 pub fn TlsStream.protocol_version(self: &Self): StringView {
-    unsafe {
-        if let ssl = self.ssl {
-            let ver = awslc::SSL_version(ssl.cast_const());
-            if (ver == (TLS1_3_VERSION as c_int)) {
-                return "TLSv1.3";
-            }
-            if (ver == (TLS1_2_VERSION as c_int)) {
-                return "TLSv1.2";
-            }
-        }
-    }
-    return "unknown";
+    return self.sess.protocol_version();
 }
 
 /// Returns the SHA-256 hash of the peer's leaf X.509 certificate, if available.
 pub fn TlsStream.peer_cert_sha256(self: &Self): u8[32]? {
-    unsafe {
-        if let ssl = self.ssl {
-            if let chain = awslc::SSL_get0_peer_certificates(ssl.cast_const()) {
-                let sk = chain.cast<awslc::OPENSSL_STACK>();
-                if (awslc::OPENSSL_sk_num(sk) > 0) {
-                    if let leaf_raw = awslc::OPENSSL_sk_value(sk, 0) {
-                        let leaf = leaf_raw.cast<awslc::CRYPTO_BUFFER>().cast_const();
-                        let dptr = awslc::CRYPTO_BUFFER_data(leaf);
-                        let dlen = awslc::CRYPTO_BUFFER_len(leaf) as usize;
-                        if (dptr != null && dlen > 0) {
-                            var digest: u8[32] = [0; 32];
-                            discard awslc::SHA256(dptr, dlen, &raw mut digest[0]);
-                            return digest;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    return null;
+    return self.sess.peer_cert_sha256();
+}
+
+/// Returns the DER of the peer's leaf X.509 certificate, if available.
+pub fn TlsStream.peer_cert_der(self: &Self): Slice<u8>? from self {
+    return self.sess.peer_cert_der();
+}
+
+/// RFC 5929 `tls-server-end-point` of the peer certificate (client streams; see
+/// `TlsSession.tls_server_end_point`).
+///
+/// @fails Returns `TlsError` as `TlsSession.tls_server_end_point` does.
+pub fn TlsStream.tls_server_end_point(self: &Self): ArrayList<u8> fails TlsError {
+    return self.sess.tls_server_end_point();
 }
 
 /// Returns a shared reference to the underlying stream `S`.
