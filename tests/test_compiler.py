@@ -1,6 +1,7 @@
 import copy
 import decimal
 import functools
+import gzip
 import hashlib
 import json
 import locale
@@ -31528,6 +31529,246 @@ fn main(): i32 {
         # lossless round trip of unpaired surrogates, WTF-8 rejects (split pair, overlong,
         # > U+10FFFF), NUL-terminated wide buffer. O0 + O2.
         program = textwrap.dedent(self.UTF16_PROGRAM)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
+    UNICODE_CONFORMANCE_PROGRAM = r"""
+module main;
+
+import std::collection::ArrayList;
+import std::fs;
+import std::io;
+import std::memory::AllocRef;
+import std::string::String;
+import std::string::StringView;
+import std::string::unicode;
+import std::string::unicode::Form;
+import std::string::unicode::QuickCheck;
+
+fn hex(b: u8): u32 {
+    if (b >= 0x30 && b <= 0x39) { return (b - 0x30) as u32; }
+    if (b >= 0x41 && b <= 0x46) { return (b - 0x41 + 10) as u32; }
+    return (b - 0x61 + 10) as u32;
+}
+
+// Parses the space-separated hex column at `at` up to ';' into `out`; returns the offset after ';'.
+// `first` = the scalar when the column holds exactly one, else 0xFFFFFFFF.
+fn column(b: Slice<u8>, at: usize, out: &mut String, first: &mut u32): usize {
+    var i = at;
+    var value: u32 = 0;
+    var digits = 0;
+    var count = 0;
+    while (b[i] != 0x3B) {
+        if (b[i] == 0x20) {
+            if (digits > 0) {
+                if let c = char.from_u32(value) { out.push(c); }
+                if (count == 0) { *first = value; }
+                count += 1;
+            }
+            value = 0;
+            digits = 0;
+        } else {
+            value = value * 16 + hex(b[i]);
+            digits += 1;
+        }
+        i += 1;
+    }
+    if (digits > 0) {
+        if let c = char.from_u32(value) { out.push(c); }
+        if (count == 0) { *first = value; }
+        count += 1;
+    }
+    if (count != 1) { *first = 0xFFFFFFFF; }
+    return i + 1;
+}
+
+fn same(a: &String, b: &String): bool {
+    return a.view() == b.view();
+}
+
+// form(x) == want; is_normalized(x, form) == (x == want); quick_check agrees when it decides.
+fn check(x: &String, form: Form, want: &String): bool {
+    let made = unicode::normalize(x, form);
+    if (!same(&made, want)) { return false; }
+    let normal = same(x, want);
+    if (unicode::is_normalized(x, form) != normal) { return false; }
+    return match unicode::quick_check(x, form) {
+        .yes => normal,
+        .no => !normal,
+        .maybe => true,
+    };
+}
+
+fn run(path: StringView): i32 {
+    let data = match fs::read_file(path, AllocRef.heap()) {
+        ok(d) => move d,
+        err(e) => { return -1; },
+    };
+    let b = data.as_slice();
+    var listed = ArrayList<u8>.new();
+    listed.resize(0x110000, 0);
+    var at: usize = 0;
+    var line = 1;
+    var part1 = false;
+    var cases = 0;
+    var failures = 0;
+    while (at < b.len()) {
+        var end = at;
+        while (end < b.len() && b[end] != 0x0A) { end += 1; }
+        if (end > at && b[at] == 0x40) {
+            part1 = end - at >= 6 && b[at + 5] == 0x31;
+        } else if (end > at && b[at] != 0x23) {
+            var c: String[5] = [String.new(), String.new(), String.new(), String.new(), String.new()];
+            var single: u32 = 0;
+            var p = at;
+            var k: usize = 0;
+            while (k < 5) {
+                var first: u32 = 0;
+                p = column(b, p, &mut c[k], &mut first);
+                if (k == 0) { single = first; }
+                k += 1;
+            }
+            if (part1 && single != 0xFFFFFFFF) { listed[single as usize] = 1; }
+            // c2 == NFC(c1..c3), c4 == NFC(c4, c5); c3 == NFD(c1..c3), c5 == NFD(c4, c5);
+            // c4 == NFKC(c1..c5); c5 == NFKD(c1..c5).
+            var ok = true;
+            k = 0;
+            while (k < 3) {
+                ok = ok && check(&c[k], .nfc, &c[1]) && check(&c[k], .nfd, &c[2]);
+                k += 1;
+            }
+            ok = ok && check(&c[3], .nfc, &c[3]) && check(&c[4], .nfc, &c[3]);
+            ok = ok && check(&c[3], .nfd, &c[4]) && check(&c[4], .nfd, &c[4]);
+            k = 0;
+            while (k < 5) {
+                ok = ok && check(&c[k], .nfkc, &c[3]) && check(&c[k], .nfkd, &c[4]);
+                k += 1;
+            }
+            cases += 1;
+            if (!ok) {
+                failures += 1;
+                if (failures <= 10) { discard io::println($"FAIL line {line}"); }
+            }
+        }
+        at = end + 1;
+        line += 1;
+    }
+    // Part 1 complement: every scalar not listed there is invariant under all four forms.
+    var cp: u32 = 0;
+    var singles = 0;
+    while (cp < 0x110000) {
+        if (listed[cp as usize] == 0) {
+            if let ch = char.from_u32(cp) {
+                var x = String.new();
+                x.push(ch);
+                if (!(check(&x, .nfc, &x) && check(&x, .nfd, &x) && check(&x, .nfkc, &x)
+                    && check(&x, .nfkd, &x))) {
+                    failures += 1;
+                    if (failures <= 10) { discard io::println($"FAIL scalar {cp}"); }
+                }
+                singles += 1;
+            }
+        }
+        cp += 1;
+    }
+    discard io::println($"cases {cases} singles {singles} failures {failures}");
+    if (cases < 19000 || singles < 1000000) { return 100; }
+    return failures;
+}
+
+fn main(): i32 {
+    return run("NORMALIZATION_TEST");
+}
+"""
+
+    def test_unicode_normalization_conformance(self):
+        # N0.2: std::string::unicode against the whole UCD 16.0 NormalizationTest.txt (committed gzipped,
+        # tests/fixtures/unicode; scripts/gen_unicode_tables.py --test-fixture): every Part 0-3 line's
+        # NFC / NFD / NFKC / NFKD invariants, is_normalized and decided quick_check answers agree with them,
+        # and every scalar outside Part 1 is invariant under all four forms. O0 + O2.
+        fixture = ROOT / "tests" / "fixtures" / "unicode" / "NormalizationTest-16.0.0.txt.gz"
+        data = gzip.decompress(fixture.read_bytes())
+        self.assertTrue(data.startswith(b"# NormalizationTest-16.0.0.txt"))
+        target = RUN / "NormalizationTest.txt"
+        target.write_bytes(data)
+        program = self.UNICODE_CONFORMANCE_PROGRAM.replace("NORMALIZATION_TEST", target.as_posix())
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                run = self.native(program, 0, mode=mode, build_timeout=60, run_timeout=60)
+                self.assertIn("failures 0", run.stdout)
+
+    def test_unicode_normalization_fast_path(self):
+        # N0.2: quick-check fast path. Through a Counting allocator: text already in the form (ASCII in all
+        # four forms, precomposed NFC) costs exactly one allocation per normalize (the result copy, no
+        # working buffer), the empty text none; text that changes costs the result + the working buffer.
+        # is_* / quick_check take no allocator (answered by the scan). A hostile run of 60000 combining
+        # marks in reverse ccc order sorts in linear time (counting sort) and comes out ordered; Hangul
+        # composes / decomposes algorithmically; the stable prefix is kept as is. O0 + O2.
+        program = r"""
+module main;
+import std::memory::AllocRef;
+import std::memory::Heap;
+import std::memory::testing::Counting;
+import std::string::String;
+import std::string::StringView;
+import std::string::unicode;
+import std::string::unicode::Form;
+import std::sync::AtomicShared;
+
+fn copies(c: &AtomicShared<Counting<Heap>>, text: StringView, form: Form): bool {
+    return match unicode::try_normalize_using(text, form, AllocRef.shared(c.clone())) {
+        ok(made) => made == text,
+        err(_e) => false,
+    };
+}
+
+fn main(): i32 {
+    let counter = AtomicShared.new(Counting<Heap>.new(Heap {}));
+    var i = 0;
+    while (i < 1000) {
+        if (!unicode::is_nfc("plain ascii text") || !unicode::is_nfkc("plain ascii text")) { return 1; }
+        if (!unicode::is_nfd("plain ascii text") || !unicode::is_nfkd("plain ascii text")) { return 2; }
+        if (!unicode::is_nfc("caf\u{E9} \u{D55C}\u{AE00}") || unicode::is_nfkc("\u{FB01}")) { return 3; }
+        if (!copies(&counter, "plain ascii text", .nfc) || !copies(&counter, "plain ascii text", .nfd)) {
+            return 4;
+        }
+        if (!copies(&counter, "plain ascii text", .nfkc) || !copies(&counter, "plain ascii text", .nfkd)) {
+            return 5;
+        }
+        if (!copies(&counter, "caf\u{E9} \u{D55C}\u{AE00}", .nfc) || !copies(&counter, "", .nfkc)) { return 6; }
+        i += 1;
+    }
+    if (counter.get().allocations() != 5000 || counter.get().live_blocks() != 0) { return 7; }
+    match unicode::try_normalize_using("cafe\u{301}", .nfc, AllocRef.shared(counter.clone())) {
+        ok(made) => { if (made != "caf\u{E9}") { return 8; } },
+        err(_e) => { return 9; },
+    }
+    if (counter.get().allocations() != 5002 || counter.get().live_blocks() != 0) { return 10; }
+    if (unicode::nfc("\u{1100}\u{1161}\u{11A8}") != "\u{AC01}") { return 11; }
+    if (unicode::nfd("\u{AC01}") != "\u{1100}\u{1161}\u{11A8}") { return 12; }
+    if (unicode::nfc("ab\u{E9}e\u{301}") != "ab\u{E9}\u{E9}") { return 13; }
+    var hostile = String.new();
+    hostile.push('a');
+    var k = 0;
+    while (k < 20000) {
+        hostile.push_str("\u{301}\u{323}\u{334}");
+        k += 1;
+    }
+    let sorted = unicode::nfd(&hostile);
+    let b = sorted.view().bytes();
+    if (b.len() != 1 + 60000 * 2 || b[0] != 0x61) { return 14; }
+    // Stable by ccc: 20000 x U+0334 (ccc 1), 20000 x U+0323 (220), 20000 x U+0301 (230).
+    var at: usize = 0;
+    while (at < 60000) {
+        var want: u8 = 0xB4;
+        if (at >= 40000) { want = 0x81; } else if (at >= 20000) { want = 0xA3; }
+        if (b[1 + at * 2] != 0xCC || b[2 + at * 2] != want) { return 15; }
+        at += 1;
+    }
+    return 42;
+}
+"""
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(program, 42, mode=mode)
