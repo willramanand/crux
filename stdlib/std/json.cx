@@ -33,6 +33,7 @@ pub import std::json::writer::to_string;
 
 pub import std::json::typed::Member;
 pub import std::json::typed::Skip;
+pub import std::json::typed::SkipIfNull;
 pub import std::json::typed::Default;
 pub import std::json::typed::DenyUnknown;
 pub import std::json::typed::Decode;

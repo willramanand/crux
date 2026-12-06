@@ -49226,6 +49226,159 @@ fn main(): i32 {
                 f'{fname}: {diags}',
             )
 
+    def test_std_json_skip_if_null(self):
+        main_src = (
+            'module main;\n'
+            'import std::collection::ArrayList;\n'
+            'import std::io;\n'
+            'import std::json as json;\n'
+            'import std::json::SkipIfNull;\n'
+            'import std::string::String;\n'
+            '\n'
+            'struct Inner impl json::Decode, json::Encode {\n'
+            '    pub v: i32;\n'
+            '}\n'
+            '\n'
+            'struct WithNulls impl json::Decode, json::Encode {\n'
+            '    pub keep_null: i32?;\n'
+            '    @json::SkipIfNull\n'
+            '    pub opt_i32: i32?;\n'
+            '    @json::SkipIfNull\n'
+            '    pub opt_str: String?;\n'
+            '    @json::SkipIfNull\n'
+            '    pub opt_inner: Inner?;\n'
+            '    @json::SkipIfNull\n'
+            '    pub opt_list: ArrayList<i32>?;\n'
+            '    @json::Member { name: "renamed" }\n'
+            '    @json::SkipIfNull\n'
+            '    pub aliased: String?;\n'
+            '    @json::SkipIfNull\n'
+            '    pub non_opt: i32;\n'
+            '}\n'
+            '\n'
+            'struct AllSkipped impl json::Decode, json::Encode {\n'
+            '    @json::SkipIfNull\n'
+            '    pub a: i32?;\n'
+            '    @json::SkipIfNull\n'
+            '    pub b: String?;\n'
+            '}\n'
+            '\n'
+            'enum Patch impl json::Encode {\n'
+            '    empty,\n'
+            '    update {\n'
+            '        @json::SkipIfNull pub name: String?,\n'
+            '        @json::Member { name: "count_val" } @json::SkipIfNull pub count: i32?,\n'
+            '        @json::Skip pub secret: i32\n'
+            '    },\n'
+            '}\n'
+            'fn Patch.encode_json(self: &Self, w: &mut json::Writer) fails json::WriteError<io::Error> {\n'
+            '    return json::encode_enum(self, w);\n'
+            '}\n'
+            '\n'
+            'fn check_all(): i32 fails json::Error {\n'
+            '    let _facade_check = SkipIfNull {};\n'
+            '    // 1. Absent SkipIfNull fields omitted; non-SkipIfNull option emits null; non-optional SkipIfNull emits value\n'
+            '    let absent = WithNulls {\n'
+            '        keep_null: null,\n'
+            '        opt_i32: null,\n'
+            '        opt_str: null,\n'
+            '        opt_inner: null,\n'
+            '        opt_list: null,\n'
+            '        aliased: null,\n'
+            '        non_opt: 0,\n'
+            '    };\n'
+            '    let absent_json = json::encode(&absent, json::Format.compact());\n'
+            '    if (absent_json != "{\\"keep_null\\":null,\\"non_opt\\":0}") { return ok(1); }\n'
+            '    let absent_rt = try json::decode<WithNulls>(absent_json.view());\n'
+            '    if (absent_rt.keep_null != null || absent_rt.opt_i32 != null || absent_rt.opt_str != null) { return ok(2); }\n'
+            '    if (absent_rt.opt_inner != null || absent_rt.opt_list != null || absent_rt.aliased != null) { return ok(3); }\n'
+            '    if (absent_rt.non_opt != 0) { return ok(4); }\n'
+            '\n'
+            '    // 2. Present SkipIfNull fields emit key+value (including @Member rename) and round-trip\n'
+            '    var xs = ArrayList<i32>.new();\n'
+            '    xs.push(1);\n'
+            '    xs.push(2);\n'
+            '    let present = WithNulls {\n'
+            '        keep_null: 7,\n'
+            '        opt_i32: 42,\n'
+            '        opt_str: String.from("hi"),\n'
+            '        opt_inner: Inner { v: 9 },\n'
+            '        opt_list: move xs,\n'
+            '        aliased: String.from("alias"),\n'
+            '        non_opt: 0,\n'
+            '    };\n'
+            '    let present_json = json::encode(&present, json::Format.compact());\n'
+            '    let want_present = "{\\"keep_null\\":7,\\"opt_i32\\":42,\\"opt_str\\":\\"hi\\",\\"opt_inner\\":{\\"v\\":9},\\"opt_list\\":[1,2],\\"renamed\\":\\"alias\\",\\"non_opt\\":0}";\n'
+            '    if (present_json != want_present) { return ok(5); }\n'
+            '    let present_rt = try json::decode<WithNulls>(present_json.view());\n'
+            '    if let k = present_rt.keep_null { if (k != 7) { return ok(6); } } else { return ok(6); }\n'
+            '    if let oi = present_rt.opt_i32 { if (oi != 42) { return ok(7); } } else { return ok(7); }\n'
+            '    if let os = &present_rt.opt_str { if (*os != "hi") { return ok(8); } } else { return ok(8); }\n'
+            '    if let oin = present_rt.opt_inner { if (oin.v != 9) { return ok(9); } } else { return ok(9); }\n'
+            '    if let ol = &present_rt.opt_list { if (ol.len() != 2 || (*ol)[0] != 1 || (*ol)[1] != 2) { return ok(10); } } else { return ok(10); }\n'
+            '    if let al = &present_rt.aliased { if (*al != "alias") { return ok(11); } } else { return ok(11); }\n'
+            '    if (present_rt.non_opt != 0) { return ok(12); }\n'
+            '\n'
+            '    // 3. Struct where all fields are SkipIfNull and null serializes as {}\n'
+            '    let empty_obj = AllSkipped { a: null, b: null };\n'
+            '    let empty_json = json::encode(&empty_obj, json::Format.compact());\n'
+            '    if (empty_json != "{}") { return ok(13); }\n'
+            '    let empty_rt = try json::decode<AllSkipped>(empty_json.view());\n'
+            '    if (empty_rt.a != null || empty_rt.b != null) { return ok(14); }\n'
+            '\n'
+            '    // 4. Enum payload variant with SkipIfNull (all null -> {"update":{}}, partial present, unit variant)\n'
+            '    let p_unit = Patch.empty;\n'
+            '    if (json::encode(&p_unit, json::Format.compact()) != "\\"empty\\"") { return ok(15); }\n'
+            '    let p_all_null = Patch.update { name: null, count: null, secret: 99 };\n'
+            '    if (json::encode(&p_all_null, json::Format.compact()) != "{\\"update\\":{}}") { return ok(16); }\n'
+            '    let p_name = Patch.update { name: String.from("ok"), count: null, secret: 99 };\n'
+            '    if (json::encode(&p_name, json::Format.compact()) != "{\\"update\\":{\\"name\\":\\"ok\\"}}") { return ok(17); }\n'
+            '    let p_count = Patch.update { name: null, count: 5, secret: 99 };\n'
+            '    if (json::encode(&p_count, json::Format.compact()) != "{\\"update\\":{\\"count_val\\":5}}") { return ok(18); }\n'
+            '\n'
+            '    return ok(0);\n'
+            '}\n'
+            '\n'
+            'fn main(): i32 {\n'
+            '    match check_all() {\n'
+            '        ok(rc) => { return rc; },\n'
+            '        err(_e) => { return 99; },\n'
+            '    }\n'
+            '}\n'
+        )
+        source = self.fixture(main_src)
+        for frontend in ('cxx', 'crux'):
+            with self.subTest(frontend=frontend):
+                exe = WORK / f'skip_if_null_{frontend}.exe'
+                cache = WORK / f'skip_if_null_cache_{frontend}'
+                if cache.exists():
+                    shutil.rmtree(cache)
+                res = self.invoke(
+                    'build',
+                    source,
+                    f'--frontend={frontend}',
+                    '-o',
+                    exe,
+                    '--cache-root',
+                    cache,
+                    '--format',
+                    'json',
+                    timeout=60,
+                )
+                self.assertEqual(res.returncode, 0, self.envelope(res))
+                run = subprocess.run(
+                    [str(exe)],
+                    capture_output=True,
+                    text=True,
+                    encoding='utf-8',
+                    errors='replace',
+                )
+                self.assertEqual(
+                    run.returncode,
+                    0,
+                    f'skip_if_null {frontend} rc={run.returncode}\n{run.stdout}\n{run.stderr}',
+                )
+
     def test_r10_ir_attributes_and_cold_panics(self):
         # R10.1 / R10.2: reference, Indirect/sret & split slice parameter attributes, exclusions
         # (raw ptrs, fat interface refs, interior-mut slices, C ABI), cold/nounwind/noreturn
