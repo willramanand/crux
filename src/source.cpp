@@ -1281,8 +1281,9 @@ Type Type::make_array(Type element, uint64_t length, std::string length_text) {
     result.form = Array;
     result.length = length;
     result.length_text = std::move(length_text);
-    const auto& count = result.length_text.empty() && length != unsized ? std::to_string(length)
-                                                                        : result.length_text;
+    const std::string count = result.length_text.empty() && length != unsized
+                                  ? std::to_string(length)
+                                  : result.length_text.str();
     result.name = (element.form == Optional || element.reference() || element.form == Owner ||
                            element.form == FnPointer
                        ? '(' + element.name + ')'

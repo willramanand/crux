@@ -51,6 +51,9 @@ struct Counters {
     // P2 b7: instance definitions the partition placed across all CGUs (= instances when each
     // has one owner CGU; more with CRUX_INTERNAL_INSTANCES=copies, one per using CGU).
     uint64_t instances_placed = 0;
+    // Phase 5A: CGUs emitted via the fast non-LLVM x86_64 backend vs LLVM this build.
+    uint64_t fast_cgus = 0;
+    uint64_t llvm_cgus = 0;
     void count_ir(const std::string& ir);
 };
 // The --timings report (schema 0.2): stages, counters, cache hit, LLVM mapped. P2 a0
@@ -131,6 +134,12 @@ void check_cache_links(const std::filesystem::path& cache_root, const std::files
 // non-empty, else `cxx`. Read by cruxc (where `--frontend=` overrides it) and by the crux driver,
 // whose spawned cruxc inherits the variable; values other than cxx / crux are E0005 in cruxc.
 std::string frontend_from_environment();
+// Phase 5A: codegen backend from CLYNX_BACKEND / CRUX_BACKEND, else `auto`.
+std::string backend_from_environment();
+// Resolves the canonical backend cache key (`fast` vs `llvm`) for a build configuration.
+std::string resolve_backend_key(std::string_view backend, const std::string& option,
+                                std::string_view debug, bool sanitized, std::string_view library,
+                                const TargetDescription& target, bool emit_llvm = false);
 struct NoopRequest {
     std::string source_path;                 // absolute, lexically normal
     std::filesystem::path module_root;       // as resolved by cruxc
@@ -167,6 +176,8 @@ struct NoopRequest {
     bool link_cpp = false;
     // R10.3: `thin` when ThinLTO is active; empty = off (existing manifests stay valid).
     std::string lto;
+    // Phase 5A: resolved backend key (`fast` vs `llvm`).
+    std::string backend;
 };
 // RF2.a2 / RF2.b1: the sanitize-key part of a library build, the same in cruxc and the driver's
 // in-process check: `library=<kind>`, then ` header=<path>` when a header is emitted.

@@ -82,6 +82,11 @@ class Writer {
             put(tag, intern(s));
         }
     }
+    void str(uint32_t tag, CompactString& s) {
+        if (!s.empty()) {
+            put(tag, intern(s.str()));
+        }
+    }
     void opt_str(uint32_t tag, std::optional<std::string>& s) {
         if (s) {
             put(tag, intern(*s));
@@ -143,7 +148,17 @@ class Writer {
             put(tag, type_node(t));
         }
     }
+    void type(uint32_t tag, CompactType& t) {
+        if (t.present() && !plain_type(t.get())) {
+            put(tag, type_node(t.get()));
+        }
+    }
     void opt_type(uint32_t tag, std::optional<Type>& t) {
+        if (t) {
+            put(tag, type_node(*t));
+        }
+    }
+    void opt_type(uint32_t tag, OptionalType& t) {
         if (t) {
             put(tag, type_node(*t));
         }

@@ -77,14 +77,16 @@ std::string Timings::json(bool llvm_loaded) const {
         << ",\"link_input_bytes\":" << c.link_input_bytes
         << ",\"units_summarized\":" << c.units_summarized
         << ",\"bodies_unparsed\":" << c.bodies_unparsed
-        << ",\"instances_placed\":" << c.instances_placed;
+        << ",\"instances_placed\":" << c.instances_placed
+        << ",\"fast_cgus\":" << c.fast_cgus
+        << ",\"llvm_cgus\":" << c.llvm_cgus;
     return out.str() + "}}\n";
 }
 
 bool Timings::nested_stage(const std::string& name) {
     return name.find('.') != std::string::npos || name == "llvm_ir" ||
            name == "object_generation" || name == "llvm_passes" || name == "llvm_mc_emit" ||
-           name == "sink_check";
+           name == "fast_x64" || name == "sink_check";
 }
 
 std::string Timings::driver_origin(std::chrono::steady_clock::time_point start) {
@@ -336,6 +338,9 @@ std::vector<std::string> noop_context_fields(const NoopRequest& request, StatInd
     if (!request.lto.empty()) {
         fields.push_back("lto=" + request.lto);
     }
+    if (!request.backend.empty()) {
+        fields.push_back("backend=" + request.backend);
+    }
     if (const auto* plan = request.source_plan) {
         fields.push_back(plan->identity);
         fields.push_back(plan->entry_package);
@@ -516,6 +521,30 @@ std::string sanitizers_json(const TargetDescription& target) {
 std::string frontend_from_environment() {
     auto value = clynx_env("FRONTEND");
     return value && !value->empty() ? *value : std::string("cxx");
+}
+
+std::string backend_from_environment() {
+    auto value = clynx_env("BACKEND");
+    return value && !value->empty() ? *value : std::string("auto");
+}
+
+std::string resolve_backend_key(std::string_view backend, const std::string& option,
+                                std::string_view debug, bool sanitized, std::string_view library,
+                                const TargetDescription& target, bool emit_llvm) {
+    if (backend == "llvm" || option != "-O0" || debug != "none" || sanitized || emit_llvm) {
+        return "llvm";
+    }
+    if (std::string_view(target.arch) != "x86_64") {
+        return "llvm";
+    }
+    const std::string_view os(target.os);
+    if (os != "windows" && os != "linux") {
+        return "llvm";
+    }
+    if (library == "shared" || library == "reloadable") {
+        return "llvm";
+    }
+    return "fast";
 }
 
 bool incremental_disabled_by_environment() {

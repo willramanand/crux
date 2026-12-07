@@ -1713,8 +1713,8 @@ noop_in_process(const fs::path& compiler, const std::string& plan_text,
                 const std::string& jobs, const std::string& borrow_scale,
                 const crux::TargetDescription& target, bool json, const std::string& library,
                 const std::string& header, const std::vector<std::string>& link_archives,
-                bool link_cpp, const std::string& lto, bool& checked_miss, bool explain_cache,
-                std::string& explain_text) {
+                bool link_cpp, const std::string& lto, const std::string& backend_key,
+                bool& checked_miss, bool explain_cache, std::string& explain_text) {
     checked_miss = false;
     explain_text.clear();
     try {
@@ -1748,6 +1748,7 @@ noop_in_process(const fs::path& compiler, const std::string& plan_text,
         request.link_archives = link_archives;
         request.link_cpp = link_cpp;
         request.lto = lto;
+        request.backend = backend_key;
         request.jobs = jobs.empty() ? 0 : crux::parse_count(jobs).value_or(0);
         if (!borrow_scale.empty()) {
             const auto scale = crux::parse_count(borrow_scale);
@@ -2056,7 +2057,8 @@ int run_project(int argc, char** argv) {
                     cache_dir, build_dir, copy_to;
         std::vector<std::string> test_excludes, test_include_tags, test_exclude_tags;
         std::string opt_level; // P2 a6 (D-P2.35): `--opt-level=0|1|2|3`; wins over the manifest
-        std::string lto;       // R10.3: `--lto=off|thin`; wins over the manifest
+        std::string lto;     // R10.3: `--lto=off|thin`; wins over the manifest
+        std::string backend; // Phase 5A: `--backend=auto|fast|llvm`
         std::string git_url, git_rev; // crux add --git URL --rev HASH (PK.1)
         // RF2.d.5 (F-040): forwarded to cruxc; the flags win over `[lib]` deny-panic-from /
         // panic-allowlist.
@@ -2163,6 +2165,11 @@ int run_project(int argc, char** argv) {
                 lto = arg.substr(6);
                 if (lto != "off" && lto != "thin") {
                     throw cp::Error("PKG0001", "--lto takes off or thin");
+                }
+            } else if (arg.starts_with("--backend=")) {
+                backend = arg.substr(10);
+                if (backend != "auto" && backend != "fast" && backend != "llvm") {
+                    throw cp::Error("PKG0001", "--backend takes auto, fast or llvm");
                 }
             } else if (arg.starts_with("--sanitize=")) {
                 // H1.5 slice 5c (D515): a cruxc set name or `none` (off); wins over the
@@ -2454,7 +2461,8 @@ int run_project(int argc, char** argv) {
              ((!profile.empty() || !requested_features.empty() || no_default_features ||
                all_features) &&
               report.command == "clean") ||
-             ((!debug.empty() || !sanitize.empty() || !opt_level.empty() || !lto.empty()) &&
+             ((!debug.empty() || !sanitize.empty() || !opt_level.empty() || !lto.empty() ||
+               !backend.empty()) &&
               !executable_command && report.command != "test" && !bench_cmd && !fuzz)) ||
             ((bench_dev || !bench_save.empty() || !bench_ab.empty() || bench_max_ratio) &&
              !bench_cmd) ||
@@ -2983,13 +2991,22 @@ int run_project(int argc, char** argv) {
             auto phase_start = std::chrono::steady_clock::now();
             bool noop_missed = false;
             std::string noop_explain;
+            const std::string effective_backend_arg =
+                !backend.empty() ? backend : crux::backend_from_environment();
+            if (effective_backend_arg != "auto" && effective_backend_arg != "fast" &&
+                effective_backend_arg != "llvm") {
+                throw cp::Error("PKG0001", "--backend takes auto, fast or llvm");
+            }
+            const std::string effective_backend_key = crux::resolve_backend_key(
+                effective_backend_arg, crux::opt_option(opt), debug_level, !sanitize_set.empty(),
+                library_kind, *selected, false);
             if (!checking && !panic_gated && !no_incremental && !verify_incremental) {
                 if (auto hit = noop_in_process(
                         compiler, plan_text, entry.entry, cache_root, destination, report_path,
                         crux::opt_option(opt), debug_level, sanitize_key, jobs, borrow_scale,
                         *selected, report.json, library_kind, header, link_archives,
-                        cs_build.used_cpp, effective_lto, noop_missed, explain_cache,
-                        noop_explain)) {
+                        cs_build.used_cpp, effective_lto, effective_backend_key, noop_missed,
+                        explain_cache, noop_explain)) {
                     out.compiler = std::move(hit->output);
                     out.phases.push_back({"input_manifest", elapsed(phase_start), true});
                     destination = hit->executable;
@@ -3032,6 +3049,9 @@ int run_project(int argc, char** argv) {
                 }
                 if (!effective_lto.empty() && !checking) {
                     command.push_back("--lto=" + effective_lto);
+                }
+                if (!backend.empty() && !checking) {
+                    command.push_back("--backend=" + backend);
                 }
                 if (!cpu.empty()) {
                     command.push_back("--cpu=" + cpu); // H5.2

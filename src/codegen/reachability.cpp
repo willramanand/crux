@@ -100,6 +100,18 @@ std::optional<std::string_view> parse_len_str(std::string_view& bytes, size_t li
 
 template <class OnName>
 bool collect_concrete_nominals_impl(const Type& t, OnName&& on_name) {
+    // Fast-path primitive leaf types (i32, u64, bool, void, ...): never in structures/enumerations.
+    if (t.form == Type::Named && !t.element && !t.error && !t.params) {
+        const std::string_view sv = t.name.str();
+        if (sv.empty() || (sv[0] != '(' && sv.find('.') == std::string_view::npos)) {
+            return false;
+        }
+        if (!(t.traits && t.traits->parametric)) {
+            on_name(sv);
+            return false;
+        }
+        return true;
+    }
     bool parametric = t.form == Type::Parameter || (t.traits && t.traits->parametric) ||
                       (t.form == Type::Array && t.length_expr != nullptr);
     if (t.element && collect_concrete_nominals_impl(*t.element, on_name)) {
@@ -179,7 +191,9 @@ template <class OnExpr, class OnStmt, class OnType>
 void walk_reach_expr_impl(const Expr& e, OnExpr&& on_expr, OnStmt&& on_stmt, OnType&& on_type) {
     on_expr(e);
     on_type(e.type);
-    on_type(e.cast_type);
+    if (e.cast_type.present()) {
+        on_type(e.cast_type.get());
+    }
     if (e.bound_arguments) {
         for (const auto& arg : *e.bound_arguments) {
             on_type(arg);
@@ -546,6 +560,12 @@ Reachability compute_reachability(const Program& program, Partition& partition,
     }
 
     std::unordered_map<const Function*, size_t> fn_unit;
+    size_t est_fns = 0;
+    for (const auto& u : program.units) {
+        est_fns += u->module.functions.size() + u->module.synthesized_methods.size();
+    }
+    fn_unit.reserve(est_fns);
+    reach.reachable_functions.reserve(est_fns);
     for (size_t u = 0; u < program.units.size(); ++u) {
         for (const auto& f : program.units[u]->module.functions) {
             fn_unit.emplace(&f, u);
@@ -574,10 +594,13 @@ Reachability compute_reachability(const Program& program, Partition& partition,
     };
 
     std::vector<const Function*> fn_worklist;
+    fn_worklist.reserve(std::min<size_t>(est_fns, 1024));
     std::vector<InstReq> inst_worklist;
-    std::vector<std::string> nominal_worklist;
+    std::vector<std::string_view> nominal_worklist;
+    nominal_worklist.reserve(256);
     std::unordered_set<const Constant*> seen_constants;
-    std::unordered_set<std::string, StringHash, std::equal_to<>> seen_nominals;
+    std::unordered_set<std::string_view> seen_nominals;
+    seen_nominals.reserve(256);
     std::unordered_set<std::string> seen_inst_keys;
 
     // For summary-eligible non-root units (dependencies/stdlib in per-unit non-library builds):
@@ -586,7 +609,7 @@ Reachability compute_reachability(const Program& program, Partition& partition,
     // or trigger SummaryStale.
     const bool summary_eligible_units =
         !opts.whole_program && !opts.library && opts.fuzz_target.empty();
-    std::vector<bool> unit_expanded(program.units.size(), false);
+    std::vector<uint8_t> unit_expanded(program.units.size(), 0);
     std::function<void(size_t)> mark_unit_live_if_summary_eligible;
 
     auto mark_fn = [&](const Function* f) {
@@ -602,9 +625,8 @@ Reachability compute_reachability(const Program& program, Partition& partition,
     };
 
     auto mark_nominal_name = [&](std::string_view name) {
-        if (!name.empty() && name != "void" && !seen_nominals.contains(name)) {
-            nominal_worklist.emplace_back(name);
-            seen_nominals.emplace(name);
+        if (!name.empty() && name != "void" && seen_nominals.insert(name).second) {
+            nominal_worklist.push_back(name);
         }
     };
 
@@ -811,8 +833,8 @@ Reachability compute_reachability(const Program& program, Partition& partition,
             fn_worklist.pop_back();
             const size_t unit_idx = require_fn_unit(f);
             const Function* walked = f;
-            if (!f->summary_skipped && f->body && contains_const_for(*f->body) &&
-                expander.expand_concrete) {
+            if (program.has_const_for && !f->summary_skipped && f->body &&
+                contains_const_for(*f->body) && expander.expand_concrete) {
                 const Function*& exp = reach.expanded_non_generic[f];
                 if (!exp) {
                     exp = expander.expand_concrete(*f, unit_idx);
@@ -831,7 +853,7 @@ Reachability compute_reachability(const Program& program, Partition& partition,
             walk_function_body(*walked, unit_idx);
         }
         while (!nominal_worklist.empty()) {
-            const std::string name = std::move(nominal_worklist.back());
+            const std::string_view name = nominal_worklist.back();
             nominal_worklist.pop_back();
             if (program.structures) {
                 if (const auto s_it = program.structures->find(name);
@@ -842,7 +864,7 @@ Reachability compute_reachability(const Program& program, Partition& partition,
                     }
                     if (s->instance_of && s->instance_of->destructor && !s->poisoned &&
                         std::ranges::none_of(s->instance_args, type_mentions_any_parameter)) {
-                        if (reach.reachable_generic_destructors.insert(name).second) {
+                        if (reach.reachable_generic_destructors.emplace(name).second) {
                             auto call = std::make_shared<InstanceCall>();
                             call->generic = s->instance_of->destructor;
                             call->args = s->instance_args;
@@ -881,7 +903,7 @@ Reachability compute_reachability(const Program& program, Partition& partition,
                     }
                     if (en->instance_of && en->instance_of->destructor && !en->poisoned &&
                         std::ranges::none_of(en->instance_args, type_mentions_any_parameter)) {
-                        if (reach.reachable_generic_destructors.insert(name).second) {
+                        if (reach.reachable_generic_destructors.emplace(name).second) {
                             auto call = std::make_shared<InstanceCall>();
                             call->generic = en->instance_of->destructor;
                             call->args = en->instance_args;

@@ -25,8 +25,8 @@ namespace {
 // build (the dev / gate host; other layouts skip the pin): a size change fails here, so the new
 // field gets copied (or knowingly skipped) and the size updated.
 #if defined(_MSVC_STL_VERSION) && defined(_WIN64) && _ITERATOR_DEBUG_LEVEL == 2
-static_assert(sizeof(Expr) == 992, "Expr changed: copy the new field in Instantiator::clone");
-static_assert(sizeof(Stmt) == 728, "Stmt changed: copy the new field in Instantiator::clone");
+static_assert(sizeof(Expr) == 672, "Expr changed: copy the new field in Instantiator::clone");
+static_assert(sizeof(Stmt) == 368, "Stmt changed: copy the new field in Instantiator::clone");
 // H7.4 slice 2: inherited_target_features is checker-only (skipped). R9 s5: async_function /
 // async_op / async_poll are set per instance by async_instance (async_body on its poll).
 // P2 b4 slice 2: lazy_body / body_portable are skipped (a generic body is never lazy).
@@ -34,7 +34,7 @@ static_assert(sizeof(Stmt) == 728, "Stmt changed: copy the new field in Instanti
 // UA.1: user_annotations (+32 bytes) copied in create().
 // test_serial / test_tags (+32 bytes) are only on non-generic `test` declarations (skipped).
 // GE.2: receiver_view_* + exported/inferred_receiver_view copied in create() (+128 bytes).
-static_assert(sizeof(Function) == 2232,
+static_assert(sizeof(Function) == 1512,
               "Function changed: copy the new field in Instantiator::create if the borrow "
               "check or lowering reads it on instances");
 #endif
@@ -2183,7 +2183,7 @@ class Instantiator {
             c->instance_call = call;
             queue_callee(call, e.span);
         } else if (e.link_name.starts_with("crux_bound$") && e.kind == Expr::Call &&
-                   e.cast_type.form == Type::Parameter) {
+                   e.cast_type->form == Type::Parameter) {
             // R4-1 (D946): `T.name(..)` names its Self type (cast_type) instead of a receiver:
             // the instance's T picks the concrete fn, a direct call (no table).
             Expr probe;

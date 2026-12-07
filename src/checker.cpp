@@ -1,5 +1,6 @@
 #include "annotations.hpp"
 #include "arch_intrinsics.hpp"
+#include "codegen/pool.hpp"
 #include "const_eval.hpp"
 #include "crux.hpp"
 #include "hash.hpp"
@@ -28,6 +29,114 @@
 #include <vector>
 
 namespace crux {
+struct CheckIndex {
+    struct PairSvHash {
+        size_t operator()(const std::pair<std::string_view, std::string_view>& p) const noexcept {
+            return std::hash<std::string_view>{}(p.first) ^
+                   (std::hash<std::string_view>{}(p.second) * 0x9e3779b97f4a7c15ULL);
+        }
+    };
+    struct ModuleFnIndex {
+        StringUnorderedMap<std::vector<Function*>> by_name;
+        StringUnorderedMap<std::vector<Function*>> impl_by_method;
+    };
+    struct FnRange {
+        const Function* begin;
+        const Function* end;
+        const Unit* unit;
+    };
+    StringUnorderedMap<std::vector<Unit*>> units_by_name;
+    std::unordered_map<const Module*, Unit*> module_to_unit;
+    std::vector<FnRange> fn_ranges;
+    std::unordered_map<const Module*, ModuleFnIndex> mod_fns;
+    std::unordered_set<std::pair<std::string_view, std::string_view>, PairSvHash>
+        conformance_target_method;
+    bool body_indexes_ready = false;
+
+    void build_units(Program& program) {
+        units_by_name.clear();
+        module_to_unit.clear();
+        fn_ranges.clear();
+        units_by_name.reserve(program.units.size());
+        module_to_unit.reserve(program.units.size());
+        fn_ranges.reserve(program.units.size());
+        for (auto& u : program.units) {
+            units_by_name[u->module.name].push_back(u.get());
+            module_to_unit.emplace(&u->module, u.get());
+            if (!u->module.functions.empty()) {
+                fn_ranges.push_back({u->module.functions.data(),
+                                     u->module.functions.data() + u->module.functions.size(),
+                                     u.get()});
+            }
+        }
+        std::sort(fn_ranges.begin(), fn_ranges.end(), [](const FnRange& a, const FnRange& b) {
+            return std::less<const Function*>{}(a.begin, b.begin);
+        });
+    }
+    void build_body_indexes(Program& program) {
+        mod_fns.clear();
+        mod_fns.reserve(program.units.size());
+        for (auto& u : program.units) {
+            ModuleFnIndex idx;
+            const size_t n = u->module.functions.size() + u->module.synthesized_methods.size();
+            idx.by_name.reserve(n);
+            auto add_fn = [&](Function& f) {
+                idx.by_name[f.name].push_back(&f);
+                if (f.conformance_statement) {
+                    const auto dot = f.name.rfind('.');
+                    const std::string_view bare = dot == std::string::npos
+                                                      ? std::string_view(f.name)
+                                                      : std::string_view(f.name).substr(dot + 1);
+                    auto it = idx.impl_by_method.find(bare);
+                    if (it == idx.impl_by_method.end()) {
+                        it = idx.impl_by_method.emplace(std::string(bare), std::vector<Function*>{})
+                                 .first;
+                    }
+                    it->second.push_back(&f);
+                }
+            };
+            for (auto& f : u->module.functions) {
+                add_fn(f);
+            }
+            for (auto& fp : u->module.synthesized_methods) {
+                if (fp) {
+                    add_fn(*fp);
+                }
+            }
+            mod_fns.emplace(&u->module, std::move(idx));
+        }
+        conformance_target_method.clear();
+        conformance_target_method.reserve(program.conformance_methods.size());
+        for (const auto& [key, _] : program.conformance_methods) {
+            conformance_target_method.emplace(std::string_view(std::get<1>(key)),
+                                              std::string_view(std::get<3>(key)));
+        }
+        body_indexes_ready = true;
+    }
+    static bool in_module_functions(const Module& m, const Function* f) noexcept {
+        if (m.functions.empty()) {
+            return false;
+        }
+        constexpr std::less<const Function*> ptr_less{};
+        return !ptr_less(f, m.functions.data()) &&
+               ptr_less(f, m.functions.data() + m.functions.size());
+    }
+    const Unit* unit_for_fn(const Function* f) const {
+        constexpr std::less<const Function*> ptr_less{};
+        auto it = std::upper_bound(
+            fn_ranges.begin(), fn_ranges.end(), f,
+            [](const Function* ptr, const FnRange& r) {
+                return std::less<const Function*>{}(ptr, r.begin);
+            });
+        if (it != fn_ranges.begin()) {
+            --it;
+            if (!ptr_less(f, it->begin) && ptr_less(f, it->end)) {
+                return it->unit;
+            }
+        }
+        return nullptr;
+    }
+};
 namespace {
 // P2 b4: grows whenever a body check reports in `source` or adds program-wide state (counted
 // creations / lookups in body_effects, plus every registry a body may add to). Memos are left
@@ -235,10 +344,19 @@ std::optional<std::pair<Module*, std::string>> module_member(Program& program, U
         root != std::string::npos && builtin != unit.builtin_types.end()) {
         const std::string_view internal = builtin->second;
         const auto dot = internal.rfind('.');
-        for (auto& candidate : program.units) {
-            if (candidate->module.name == internal.substr(0, dot)) {
-                return std::pair{&candidate->module,
+        const std::string_view mod_name = internal.substr(0, dot);
+        if (program.check_index) {
+            if (auto found = program.check_index->units_by_name.find(mod_name);
+                found != program.check_index->units_by_name.end() && !found->second.empty()) {
+                return std::pair{&found->second.front()->module,
                                  std::string(internal.substr(dot + 1)) + name.substr(root)};
+            }
+        } else {
+            for (auto& candidate : program.units) {
+                if (candidate->module.name == mod_name) {
+                    return std::pair{&candidate->module,
+                                     std::string(internal.substr(dot + 1)) + name.substr(root)};
+                }
             }
         }
     }
@@ -287,12 +405,27 @@ const Interface* interface_of(const Program& program, const Type& referent) {
     if (dot == std::string::npos) {
         return nullptr;
     }
+    const std::string_view mod_name = std::string_view(name).substr(0, dot);
+    const std::string_view iface_name = std::string_view(name).substr(dot + 1);
+    if (program.check_index) {
+        if (auto found = program.check_index->units_by_name.find(mod_name);
+            found != program.check_index->units_by_name.end()) {
+            for (const Unit* u : found->second) {
+                for (const auto& candidate : u->module.interfaces) {
+                    if (candidate.name == iface_name) {
+                        return &candidate;
+                    }
+                }
+            }
+        }
+        return nullptr;
+    }
     for (const auto& u : program.units) {
-        if (u->module.name != std::string_view(name).substr(0, dot)) {
+        if (u->module.name != mod_name) {
             continue;
         }
         for (const auto& candidate : u->module.interfaces) {
-            if (candidate.name == std::string_view(name).substr(dot + 1)) {
+            if (candidate.name == iface_name) {
                 return &candidate;
             }
         }
@@ -300,6 +433,10 @@ const Interface* interface_of(const Program& program, const Type& referent) {
     return nullptr;
 }
 Unit* unit_of(Program& program, const Module& module) {
+    if (program.check_index) {
+        auto it = program.check_index->module_to_unit.find(&module);
+        return it != program.check_index->module_to_unit.end() ? it->second : nullptr;
+    }
     for (auto& u : program.units) {
         if (&u->module == &module) {
             return u.get();
@@ -335,7 +472,8 @@ std::optional<std::string> spelling_key(Program& program, Unit& unit, const Type
         }
         if (type.form == Type::Array) {
             text += '[' +
-                    (type.length_text.empty() ? std::to_string(type.length) : type.length_text) +
+                    (type.length_text.empty() ? std::to_string(type.length)
+                                              : type.length_text.str()) +
                     ']';
         }
         return text + ')';
@@ -379,6 +517,10 @@ std::optional<std::string> spelling_key(Program& program, Unit& unit, const Type
 // SO.2 D939: a `pub(std)` member of `target` named from a unit outside the shipped std.
 // D1106: a `pub(pkg)` member of `target` named from a unit of another package.
 static const Unit* unit_of(const Program& program, const Module& module) {
+    if (program.check_index) {
+        auto it = program.check_index->module_to_unit.find(&module);
+        return it != program.check_index->module_to_unit.end() ? it->second : nullptr;
+    }
     for (const auto& unit : program.units) {
         if (&unit->module == &module) {
             return unit.get();
@@ -401,6 +543,13 @@ static void refuse_package_internal(const Program& program, const Unit& from, co
 static bool package_hidden(const Program& program, const Unit& from, const Field& field,
                            const std::string& module_name) {
     if (!field.package_only || module_name == from.module.name) {
+        return false;
+    }
+    if (program.check_index) {
+        if (auto found = program.check_index->units_by_name.find(module_name);
+            found != program.check_index->units_by_name.end() && !found->second.empty()) {
+            return !same_package(*found->second.front(), from);
+        }
         return false;
     }
     for (const auto& unit : program.units) {
@@ -6320,7 +6469,7 @@ namespace {
 // A parameter-free type answers from its memoized TypeFacts; a type naming a parameter is
 // walked each time, since the same spelling `T` names other parameters elsewhere.
 bool holds_linear_parameter(const Program& program, const Type& type,
-                            std::unordered_set<std::string>& seen) {
+                            std::optional<std::unordered_set<std::string_view>>& seen) {
     if (type.pointer() || type.reference()) {
         return false;
     }
@@ -6348,7 +6497,13 @@ bool holds_linear_parameter(const Program& program, const Type& type,
         return true;
     }
     if (type.form != Type::Named || !type.traits || !type.traits->parametric ||
-        type.traits->never_drops || !seen.insert(type.name.str()).second) {
+        type.traits->never_drops) {
+        return false;
+    }
+    if (!seen) {
+        seen.emplace();
+    }
+    if (!seen->insert(type.name.str()).second) {
         return false;
     }
     // D869: a `<linear T>` argument makes the instance linear, field or no field.
@@ -6396,7 +6551,7 @@ bool holds_linear_parameter(const Program& program, const Type& type,
     return false;
 }
 bool holds_linear_parameter(const Program& program, const Type& type) {
-    std::unordered_set<std::string> seen;
+    std::optional<std::unordered_set<std::string_view>> seen;
     return holds_linear_parameter(program, type, seen);
 }
 // E0901 for an array whose element holds a `<linear T>` parameter, anywhere inside `type`.
@@ -6747,7 +6902,7 @@ std::string const_for_bound_miss(const Program& program, const GenericParam& par
     if (param.enum_bound && !is_meta_enum(program, field_type)) {
         return "type " + shown + " does not implement meta::Enum";
     }
-    if (std::unordered_set<std::string> seen;
+    if (std::optional<std::unordered_set<std::string_view>> seen;
         !param.linear && holds_linear_parameter(program, field_type, seen)) {
         return "type " + shown + " is linear, which '" + param.name + "' does not admit";
     }
@@ -7060,13 +7215,114 @@ void resolve_bounds_in(Program& program, Unit& unit, std::vector<GenericParam>& 
         }
     }
 }
+struct ExpectedType {
+    const Type* ptr = nullptr;
+    constexpr ExpectedType() noexcept : ptr(nullptr) {}
+    constexpr ExpectedType(std::nullopt_t) noexcept : ptr(nullptr) {}
+    constexpr ExpectedType(const Type* p) noexcept : ptr(p) {}
+    constexpr ExpectedType(const Type& t) noexcept : ptr(&t) {}
+    ExpectedType(const std::optional<Type>& o) noexcept : ptr(o ? &*o : nullptr) {}
+    ExpectedType(const OptionalType& o) noexcept : ptr(o ? &*o : nullptr) {}
+    constexpr explicit operator bool() const noexcept {
+        return ptr != nullptr;
+    }
+    constexpr bool has_value() const noexcept {
+        return ptr != nullptr;
+    }
+    constexpr const Type& operator*() const noexcept {
+        return *ptr;
+    }
+    constexpr const Type* operator->() const noexcept {
+        return ptr;
+    }
+    const Type& value_or(const Type& fallback) const noexcept {
+        return ptr ? *ptr : fallback;
+    }
+    operator std::optional<Type>() const {
+        return ptr ? std::optional<Type>(*ptr) : std::nullopt;
+    }
+};
 class Checker {
     Source& s;
     Module& module;
     Unit& unit;
     Program& program;
     StringUnorderedMap<Function*> functions;
-    std::vector<StringUnorderedMap<Binding>> scopes{1};
+    struct ScopeStack {
+        std::vector<StringUnorderedMap<Binding>> pool{1};
+        size_t active = 1;
+        size_t size() const noexcept {
+            return active;
+        }
+        StringUnorderedMap<Binding>& front() noexcept {
+            return pool[0];
+        }
+        const StringUnorderedMap<Binding>& front() const noexcept {
+            return pool[0];
+        }
+        StringUnorderedMap<Binding>& back() noexcept {
+            return pool[active - 1];
+        }
+        const StringUnorderedMap<Binding>& back() const noexcept {
+            return pool[active - 1];
+        }
+        StringUnorderedMap<Binding>& operator[](size_t i) noexcept {
+            return pool[i];
+        }
+        const StringUnorderedMap<Binding>& operator[](size_t i) const noexcept {
+            return pool[i];
+        }
+        void emplace_back() {
+            if (active == pool.size()) {
+                pool.emplace_back();
+            }
+            ++active;
+        }
+        void pop_back() {
+            --active;
+            if (!pool[active].empty()) {
+                pool[active].clear();
+            }
+        }
+        auto rbegin() noexcept {
+            return std::make_reverse_iterator(pool.begin() + static_cast<std::ptrdiff_t>(active));
+        }
+        auto rend() noexcept {
+            return pool.rend();
+        }
+        auto rbegin() const noexcept {
+            return std::make_reverse_iterator(pool.cbegin() + static_cast<std::ptrdiff_t>(active));
+        }
+        auto rend() const noexcept {
+            return pool.crend();
+        }
+    };
+    ScopeStack scopes;
+    std::vector<Module*> cached_reexport_homes_;
+    bool cached_reexport_homes_ready_ = false;
+    const std::vector<Module*>& reexport_homes() {
+        if (!cached_reexport_homes_ready_) {
+            cached_reexport_homes_.push_back(&module);
+            auto add_unique = [&](Module* m) {
+                if (std::ranges::find(cached_reexport_homes_, m) == cached_reexport_homes_.end()) {
+                    cached_reexport_homes_.push_back(m);
+                }
+            };
+            for (const auto& [alias, index] : unit.imports) {
+                add_unique(&program.units[index]->module);
+                for (const auto& [sym_name, sym] : program.units[index]->imported_symbols) {
+                    if (sym.reexported) {
+                        add_unique(&program.units[sym.unit]->module);
+                    }
+                }
+            }
+            for (const auto& [sym_name, sym] : unit.imported_symbols) {
+                add_unique(&program.units[sym.unit]->module);
+            }
+            cached_reexport_homes_ready_ = true;
+        }
+        return cached_reexport_homes_;
+    }
     // D1106: a `pub(pkg)` method whose module belongs to another package than this unit's.
     bool foreign_package_only(const Function& f, const Module& home) const {
         if (!f.package_only) {
@@ -7696,7 +7952,7 @@ class Checker {
         return found->second;
     }
     std::optional<std::pair<Enumeration*, size_t>> variant_named(const std::string& name, Span span,
-                                                                 std::optional<Type> expected = {},
+                                                                 ExpectedType expected = {},
                                                                  const Expr* path = nullptr) {
         auto dot = name.find_last_of('.');
         if (dot == std::string::npos) {
@@ -10103,11 +10359,14 @@ class Checker {
         }
         Function* match = nullptr;
         const Module* match_home = nullptr;
+        const auto* ci =
+            program.check_index && program.check_index->body_indexes_ready ? program.check_index
+                                                                           : nullptr;
         for (auto* home : homes) {
-            for (auto& f : home->functions) {
+            auto visit = [&](Function& f) {
                 if (f.name != name || f.receiver || &f == match ||
                     (home != &module && !f.public_symbol)) {
-                    continue;
+                    return;
                 }
                 if (match) {
                     s.fail("E0101",
@@ -10117,6 +10376,22 @@ class Checker {
                 }
                 match = &f;
                 match_home = home;
+            };
+            if (ci) {
+                if (auto mit = ci->mod_fns.find(home); mit != ci->mod_fns.end()) {
+                    if (auto fit = mit->second.by_name.find(name);
+                        fit != mit->second.by_name.end()) {
+                        for (Function* f : fit->second) {
+                            if (CheckIndex::in_module_functions(*home, f)) {
+                                visit(*f);
+                            }
+                        }
+                    }
+                }
+            } else {
+                for (auto& f : home->functions) {
+                    visit(f);
+                }
             }
         }
         return match;
@@ -10175,6 +10450,29 @@ class Checker {
             } else {
                 resolve_type(program, unit, Type{prefix}, span);
             }
+        }
+        if (!keyed && program.check_index && program.check_index->body_indexes_ready) {
+            if (auto mit = program.check_index->mod_fns.find(target);
+                mit != program.check_index->mod_fns.end()) {
+                if (auto fit = mit->second.by_name.find(member);
+                    fit != mit->second.by_name.end()) {
+                    for (Function* fp : fit->second) {
+                        // Only match functions from target->functions (not synthesized_methods),
+                        // preserving exact find_function semantics.
+                        if (CheckIndex::in_module_functions(*target, fp)) {
+                            if (target != &module && !fp->public_symbol) {
+                                s.fail("E0111",
+                                       "function '" + name + "' is private to module " +
+                                           target->name,
+                                       span);
+                            }
+                            refuse_std_internal(program, unit, *target, fp->name, name, span);
+                            return usable(fp);
+                        }
+                    }
+                }
+            }
+            return nullptr;
         }
         for (auto& f : target->functions) {
             if (keyed ? &f == keyed : f.name == member) {
@@ -11349,7 +11647,8 @@ class Checker {
             }
             // D-C216 / D824: a Linear argument needs a `<linear P>` parameter; a plain one may
             // drop or leak it (`Shared.new(move v)` with a `<linear T>` v).
-            if (std::unordered_set<std::string> seen; !p.linear && holds_linear(argument, seen)) {
+            if (std::optional<std::unordered_set<std::string_view>> seen;
+            !p.linear && holds_linear(argument, seen)) {
                 s.fail("E0102",
                        "type " + display_type(argument) + " is linear, but '" + p.name + "' in '" +
                            e->text + "' does not admit linear types (declare `<linear " + p.name +
@@ -11444,83 +11743,119 @@ class Checker {
     // impl in the interface's or the type's module), never other modules; two matches = E0101.
     Function* impl_method(const Type& type, const std::string& name, Span span,
                           bool allow_miss = false) {
-        std::vector<Module*> homes{&module};
+        const auto& base_homes = reexport_homes();
+        std::vector<Module*> extra_homes;
+        const std::vector<Module*>* homes_ptr = &base_homes;
         if (auto e = program.enumerations->find(type.name); e != program.enumerations->end()) {
             if (e->second->module_name != module.name && !e->second->public_symbol) {
                 s.fail("E0111", "containing type is private to module " + e->second->module_name,
                        span);
             }
-            for (const auto& u : program.units) {
-                if (u->module.name == e->second->module_name) {
-                    homes.push_back(&u->module);
+            std::vector<Module*> enum_homes;
+            const auto add_enum_home = [&](Module* m) {
+                if (m != &module && std::ranges::find(enum_homes, m) == enum_homes.end()) {
+                    enum_homes.push_back(m);
+                }
+            };
+            if (program.check_index) {
+                if (auto found = program.check_index->units_by_name.find(e->second->module_name);
+                    found != program.check_index->units_by_name.end()) {
+                    for (Unit* u : found->second) {
+                        add_enum_home(&u->module);
+                    }
+                }
+            } else {
+                for (const auto& u : program.units) {
+                    if (u->module.name == e->second->module_name) {
+                        add_enum_home(&u->module);
+                    }
                 }
             }
-        }
-        for (const auto& [alias, index] : unit.imports) {
-            homes.push_back(&program.units[index]->module);
-            for (const auto& [sym_name, sym] : program.units[index]->imported_symbols) {
-                if (sym.reexported) {
-                    homes.push_back(&program.units[sym.unit]->module);
+            const bool already_first =
+                enum_homes.empty() ||
+                (enum_homes.size() == 1 && base_homes.size() >= 2 &&
+                 base_homes[1] == enum_homes[0]);
+            if (!already_first) {
+                extra_homes.reserve(base_homes.size() + enum_homes.size());
+                extra_homes.push_back(&module);
+                for (Module* m : enum_homes) {
+                    extra_homes.push_back(m);
                 }
+                for (Module* h : base_homes) {
+                    if (std::ranges::find(extra_homes, h) == extra_homes.end()) {
+                        extra_homes.push_back(h);
+                    }
+                }
+                homes_ptr = &extra_homes;
             }
         }
-        for (const auto& [sym_name, sym] : unit.imported_symbols) {
-            homes.push_back(&program.units[sym.unit]->module);
-        }
-        std::vector<Module*> unique_homes;
-        for (Module* h : homes) {
-            if (std::ranges::find(unique_homes, h) == unique_homes.end()) {
-                unique_homes.push_back(h);
-            }
-        }
-        homes = std::move(unique_homes);
+        const auto& homes = *homes_ptr;
         Function* match = nullptr;
         const Module* match_home = nullptr;
         // IS1 A6 slice 3: a statement's qualified members answer `v.m()` like find_method's
         // (D719): only with no plain match, one key -> it, several -> E0416.
         std::vector<Function*> qualified;
         const Module* qualified_home = nullptr;
+        const auto* ci =
+            program.check_index && program.check_index->body_indexes_ready ? program.check_index
+                                                                           : nullptr;
         for (auto* home : homes) {
-            auto scan_impl = [&](auto& list) {
-                for (auto& item : list) {
-                    Function& g = [&]() -> Function& {
-                        if constexpr (std::is_same_v<std::decay_t<decltype(item)>, Function>) {
-                            return item;
-                        } else {
-                            return *item;
-                        }
-                    }();
-                    const bool target_match =
-                        g.method_type &&
-                        (*g.method_type == type ||
-                         (type.form == Type::Optional && g.method_type->form == Type::Optional &&
-                          g.owner_generics == 1) ||
-                         (type.form == Type::Result && g.method_type->form == Type::Result &&
-                          g.owner_generics == 2));
-                    if (!g.conformance_statement || !target_match ||
-                        g.name.substr(g.name.rfind('.') + 1) != name || &g == match) {
-                        continue;
-                    }
-                    if (g.conformance_qualifier) {
-                        if (std::ranges::find(qualified, &g) == qualified.end()) {
-                            qualified.push_back(&g);
-                            qualified_home = qualified_home ? qualified_home : home;
-                        }
-                        continue;
-                    }
-                    if (match) {
-                        s.fail("E0101",
-                               "method '" + name + "' of " + display_type(type) +
-                                   " is ambiguous: impls in modules " + match_home->name + " and " +
-                                   home->name,
-                               span);
-                    }
-                    match = &g;
-                    match_home = home;
+            auto visit_fn = [&](Function& g) {
+                const bool target_match =
+                    g.method_type &&
+                    (*g.method_type == type ||
+                     (type.form == Type::Optional && g.method_type->form == Type::Optional &&
+                      g.owner_generics == 1) ||
+                     (type.form == Type::Result && g.method_type->form == Type::Result &&
+                      g.owner_generics == 2));
+                if (!g.conformance_statement || !target_match || &g == match) {
+                    return;
                 }
+                if (g.conformance_qualifier) {
+                    if (std::ranges::find(qualified, &g) == qualified.end()) {
+                        qualified.push_back(&g);
+                        qualified_home = qualified_home ? qualified_home : home;
+                    }
+                    return;
+                }
+                if (match) {
+                    s.fail("E0101",
+                           "method '" + name + "' of " + display_type(type) +
+                               " is ambiguous: impls in modules " + match_home->name + " and " +
+                               home->name,
+                           span);
+                }
+                match = &g;
+                match_home = home;
             };
-            scan_impl(home->functions);
-            scan_impl(home->synthesized_methods);
+            if (ci) {
+                if (auto mit = ci->mod_fns.find(home); mit != ci->mod_fns.end()) {
+                    if (auto fit = mit->second.impl_by_method.find(name);
+                        fit != mit->second.impl_by_method.end()) {
+                        for (Function* g : fit->second) {
+                            visit_fn(*g);
+                        }
+                    }
+                }
+            } else {
+                auto scan_impl = [&](auto& list) {
+                    for (auto& item : list) {
+                        Function& g = [&]() -> Function& {
+                            if constexpr (std::is_same_v<std::decay_t<decltype(item)>, Function>) {
+                                return item;
+                            } else {
+                                return *item;
+                            }
+                        }();
+                        if (g.conformance_statement &&
+                            std::string_view(g.name).substr(g.name.rfind('.') + 1) == name) {
+                            visit_fn(g);
+                        }
+                    }
+                };
+                scan_impl(home->functions);
+                scan_impl(home->synthesized_methods);
+            }
         }
         if (!match && !qualified.empty() && qualified_home) {
             if (auto* f = qualified_candidate(qualified, *qualified_home, display_type(type), name,
@@ -11551,50 +11886,74 @@ class Checker {
         }
         const auto* named = e->second->instance_of ? e->second->instance_of : e->second;
         const auto qualified_name = named->name + '.' + name;
-        for (const auto& target : program.units) {
-            if (target->module.name != named->module_name) {
-                continue;
-            }
+        const auto* ci = program.check_index;
+        auto check_target = [&](Unit* target) -> Function* {
             std::vector<Function*> qualified;
             Function* direct = nullptr;
-            auto scan_enum = [&](auto& list) {
-                for (auto& item : list) {
-                    Function& f = [&]() -> Function& {
-                        if constexpr (std::is_same_v<std::decay_t<decltype(item)>, Function>) {
-                            return item;
-                        } else {
-                            return *item;
-                        }
-                    }();
-                    // An instance also takes its template's impl methods (local only, D479).
-                    if ((f.conformance_statement && !e->second->instance_of) ||
-                        f.name != qualified_name) {
-                        continue;
-                    }
-                    if (e->second->module_name != module.name && !e->second->public_symbol) {
-                        s.fail("E0111",
-                               "containing type is private to module " + named->module_name, span);
-                    }
-                    // A qualified member (IS1 A6) answers `v.m()` like find_method's (D719).
-                    if (f.conformance_qualifier) {
-                        qualified.push_back(&f);
-                        continue;
-                    }
-                    if (&target->module != &module &&
-                        (!f.public_symbol || (f.package_only && !same_package(*target, unit)))) {
-                        s.fail("E0111", "method '" + qualified_name + "' is private", span);
-                    }
-                    if (!direct) {
-                        direct = usable(&f);
-                    }
+            auto visit_fn = [&](Function& f) {
+                // An instance also takes its template's impl methods (local only, D479).
+                if ((f.conformance_statement && !e->second->instance_of) ||
+                    f.name != qualified_name) {
+                    return;
+                }
+                if (e->second->module_name != module.name && !e->second->public_symbol) {
+                    s.fail("E0111", "containing type is private to module " + named->module_name,
+                           span);
+                }
+                // A qualified member (IS1 A6) answers `v.m()` like find_method's (D719).
+                if (f.conformance_qualifier) {
+                    qualified.push_back(&f);
+                    return;
+                }
+                if (&target->module != &module &&
+                    (!f.public_symbol || (f.package_only && !same_package(*target, unit)))) {
+                    s.fail("E0111", "method '" + qualified_name + "' is private", span);
+                }
+                if (!direct) {
+                    direct = usable(&f);
                 }
             };
-            scan_enum(target->module.functions);
-            scan_enum(target->module.synthesized_methods);
+            if (ci && ci->body_indexes_ready) {
+                if (auto mit = ci->mod_fns.find(&target->module); mit != ci->mod_fns.end()) {
+                    if (auto fit = mit->second.by_name.find(qualified_name);
+                        fit != mit->second.by_name.end()) {
+                        for (Function* f : fit->second) {
+                            visit_fn(*f);
+                        }
+                    }
+                }
+            } else {
+                for (auto& f : target->module.functions) {
+                    visit_fn(f);
+                }
+                for (auto& fp : target->module.synthesized_methods) {
+                    visit_fn(*fp);
+                }
+            }
             if (direct) {
                 return direct;
             }
             if (auto* f = qualified_candidate(qualified, target->module, named->name, name, span)) {
+                return f;
+            }
+            return nullptr;
+        };
+        if (ci) {
+            if (auto found = ci->units_by_name.find(named->module_name);
+                found != ci->units_by_name.end()) {
+                for (Unit* target : found->second) {
+                    if (auto* f = check_target(target)) {
+                        return f;
+                    }
+                }
+            }
+            return nullptr;
+        }
+        for (const auto& target : program.units) {
+            if (target->module.name != named->module_name) {
+                continue;
+            }
+            if (auto* f = check_target(target.get())) {
                 return f;
             }
         }
@@ -11739,12 +12098,14 @@ class Checker {
         }
         s.fail("E0102", message, span);
     }
-    Function* find_method(Type type, const std::string& name, Span span) {
+    Function* find_method(const Type& receiver_type, const std::string& name, Span span) {
         bool mutable_view = false; // the innermost reference was `&mut` (a SliceMut receiver)
-        while (type.reference() || type.form == Type::Owner) {
-            mutable_view = type.form == Type::MutableReference;
-            type = *type.element;
+        const Type* tp = &receiver_type;
+        while (tp->reference() || tp->form == Type::Owner) {
+            mutable_view = tp->form == Type::MutableReference;
+            tp = tp->element.get();
         }
+        const Type& type = *tp;
         if (type.form == Type::Parameter) {
             return bound_method(type, name, span);
         }
@@ -11752,33 +12113,44 @@ class Checker {
             // R9 step 4: an async fn's operation polls by hand too (an executor, a test); step
             // 8: a gen fn's iterator answers `next`.
             if (auto found = program.structures->find(type.name.str());
-                found != program.structures->end() && found->second->async_fn &&
-                found->second->async_fn->async_poll &&
-                found->second->async_fn->generator == (name == "next")) {
-                return found->second->async_fn->async_poll;
-            }
-            if (auto found = program.structures->find(type.name.str());
-                found != program.structures->end() && found->second->instance_of &&
-                found->second->instance_of->async_fn &&
-                found->second->instance_of->async_fn->async_poll && name == "poll" &&
-                !found->second->instance_of->async_fn->generator) {
-                return found->second->instance_of->async_fn->async_poll; // R9 s5 (owner generics)
+                found != program.structures->end()) {
+                if (found->second->async_fn && found->second->async_fn->async_poll &&
+                    found->second->async_fn->generator == (name == "next")) {
+                    return found->second->async_fn->async_poll;
+                }
+                if (found->second->instance_of && found->second->instance_of->async_fn &&
+                    found->second->instance_of->async_fn->async_poll && name == "poll" &&
+                    !found->second->instance_of->async_fn->generator) {
+                    return found->second->instance_of->async_fn
+                        ->async_poll; // R9 s5 (owner generics)
+                }
             }
         }
+        const auto* ci = program.check_index;
         if (auto* f = sealed_method(type, name)) {
             // Precedence (R5c.1): a sealed method answers before a conformance / enum method;
             // std keeps their names apart, so a scalar clash (`u32.eq` sealed + `ops::Eq`) is a
             // std bug reported here instead of a silent shadow.
             if (f->method_type->form == Type::Named) {
-                for (const auto& [key, value] : program.conformance_methods) {
-                    if (std::get<1>(key) == type.name && std::get<3>(key) == name) {
-                        std::string message = "method '";
-                        message += name;
-                        message += "' of ";
-                        message += type.name;
-                        message += " is both a sealed std method and a conformance method";
-                        s.fail("E0416", message, span);
+                bool clash = false;
+                if (ci && ci->body_indexes_ready) {
+                    clash = ci->conformance_target_method.contains(
+                        {std::string_view(type.name.str()), std::string_view(name)});
+                } else {
+                    for (const auto& [key, value] : program.conformance_methods) {
+                        if (std::get<1>(key) == type.name && std::get<3>(key) == name) {
+                            clash = true;
+                            break;
+                        }
                     }
+                }
+                if (clash) {
+                    std::string message = "method '";
+                    message += name;
+                    message += "' of ";
+                    message += type.name;
+                    message += " is both a sealed std method and a conformance method";
+                    s.fail("E0416", message, span);
                 }
             }
             return usable(f);
@@ -11818,45 +12190,47 @@ class Checker {
             s.fail("E0111",
                    "containing type is private to module " + structure->second->module_name, span);
         }
-        for (const auto& target : program.units) {
-            if (target->module.name != structure->second->module_name) {
-                continue;
-            }
-            // D476: an instance's methods are its template's (generic over the template params).
-            const auto* named =
-                structure->second->instance_of ? structure->second->instance_of : structure->second;
-            auto qualified_name = named->name + '.' + name;
+        const auto* named =
+            structure->second->instance_of ? structure->second->instance_of : structure->second;
+        const auto qualified_name = named->name + '.' + name;
+        auto check_target = [&](Unit* target) -> Function* {
             // IS1 A6 (D701): qualified members `fn T.I<A>.m` answer `v.m()` only when one
             // is the sole candidate; two -> E0416 naming the qualified call.
             std::vector<Function*> qualified;
             Function* direct = nullptr;
-            auto scan_struct = [&](auto& list) {
-                for (auto& item : list) {
-                    Function& f = [&]() -> Function& {
-                        if constexpr (std::is_same_v<std::decay_t<decltype(item)>, Function>) {
-                            return item;
-                        } else {
-                            return *item;
-                        }
-                    }();
-                    if (f.name != qualified_name) {
-                        continue;
-                    }
-                    if (f.conformance_qualifier) {
-                        qualified.push_back(&f);
-                        continue;
-                    }
-                    if (&target->module != &module &&
-                        (!f.public_symbol || (f.package_only && !same_package(*target, unit)))) {
-                        s.fail("E0111", "method '" + qualified_name + "' is private", span);
-                    }
-                    if (!direct) {
-                        direct = usable(&f);
-                    }
+            auto visit_fn = [&](Function& f) {
+                if (f.name != qualified_name) {
+                    return;
+                }
+                if (f.conformance_qualifier) {
+                    qualified.push_back(&f);
+                    return;
+                }
+                if (&target->module != &module &&
+                    (!f.public_symbol || (f.package_only && !same_package(*target, unit)))) {
+                    s.fail("E0111", "method '" + qualified_name + "' is private", span);
+                }
+                if (!direct) {
+                    direct = usable(&f);
                 }
             };
-            scan_struct(target->module.functions);
-            scan_struct(target->module.synthesized_methods);
+            if (ci && ci->body_indexes_ready) {
+                if (auto mit = ci->mod_fns.find(&target->module); mit != ci->mod_fns.end()) {
+                    if (auto fit = mit->second.by_name.find(qualified_name);
+                        fit != mit->second.by_name.end()) {
+                        for (Function* f : fit->second) {
+                            visit_fn(*f);
+                        }
+                    }
+                }
+            } else {
+                for (auto& f : target->module.functions) {
+                    visit_fn(f);
+                }
+                for (auto& fp : target->module.synthesized_methods) {
+                    visit_fn(*fp);
+                }
+            }
             if (direct) {
                 return direct;
             }
@@ -11866,6 +12240,26 @@ class Checker {
             for (const auto& f : structure->second->fields) {
                 if (f.name == name) {
                     s.fail("E0102", "field '" + name + "' is not callable", span);
+                }
+            }
+            return nullptr;
+        };
+        if (ci) {
+            if (auto found = ci->units_by_name.find(structure->second->module_name);
+                found != ci->units_by_name.end()) {
+                for (Unit* target : found->second) {
+                    if (auto* f = check_target(target)) {
+                        return f;
+                    }
+                }
+            }
+        } else {
+            for (const auto& target : program.units) {
+                if (target->module.name != structure->second->module_name) {
+                    continue;
+                }
+                if (auto* f = check_target(target.get())) {
+                    return f;
                 }
             }
         }
@@ -14233,7 +14627,7 @@ class Checker {
     }
     // The constant `E.member` (or `.member` against an expected E) of a c enum, else null.
     std::pair<const Structure*, const Structure::CEnumMember*>
-    c_enum_member(const std::string& text, const std::optional<Type>& expected) {
+    c_enum_member(const std::string& text, ExpectedType expected) {
         const auto dot = text.find_last_of('.');
         if (dot == std::string::npos) {
             return {};
@@ -14277,7 +14671,7 @@ class Checker {
         return unary;
     }
     // `E.member` -> the identity "distinct_repr" over its literal (type E), like E.from_raw(v).
-    bool c_enum_constant(E& e, const std::optional<Type>& expected) {
+    bool c_enum_constant(E& e, ExpectedType expected) {
         const auto [d, member] = c_enum_member(e->text, expected);
         if (!d) {
             return false;
@@ -15444,7 +15838,8 @@ class Checker {
     // is, whether or not a field holds a T by value: the declaration says the type may own a T
     // (a `T*` field owning a heap T: `thread::JoinHandle<R>`).
     template <typename Declaration>
-    bool linear_argument(const Declaration& instance, std::unordered_set<std::string>& seen) const {
+    bool linear_argument(const Declaration& instance,
+                         std::optional<std::unordered_set<std::string_view>>& seen) const {
         if (!instance.instance_of) {
             return false;
         }
@@ -15622,7 +16017,8 @@ class Checker {
             }
         }
     }
-    bool holds_linear(const Type& t, std::unordered_set<std::string>& seen) const {
+    bool holds_linear(const Type& t,
+                      std::optional<std::unordered_set<std::string_view>>& seen) const {
         if (t.pointer() || t.reference()) {
             return false;
         }
@@ -15644,8 +16040,13 @@ class Checker {
             return true;
         }
         // D589: Uninit<Linear> is not Linear (the obligation returns at assume_init).
-        if (t.form != Type::Named || !t.traits || !t.traits->parametric || t.traits->never_drops ||
-            !seen.insert(t.name.str()).second) {
+        if (t.form != Type::Named || !t.traits || !t.traits->parametric || t.traits->never_drops) {
+            return false;
+        }
+        if (!seen) {
+            seen.emplace();
+        }
+        if (!seen->insert(t.name.str()).second) {
             return false;
         }
         if (auto structure = program.structures->find(t.name);
@@ -16559,7 +16960,7 @@ class Checker {
             }
             // D584: a Linear value ends only through its consuming API, never a safe leak.
             // D659: checked on the value's whole type, so wrapping it does not hide it.
-            std::unordered_set<std::string> seen;
+            std::optional<std::unordered_set<std::string_view>> seen;
             if (holds_linear(e->args[0]->type, seen)) {
                 s.fail("E0102",
                        "memory::forget cannot end a Linear value (or one holding a Linear "
@@ -17381,36 +17782,20 @@ class Checker {
         const bool floating = floating_literal(operand);
         const bool integral = !floating && operand->kind == Expr::Integer &&
                               operand->literal == Expr::Literal::Number;
-        std::vector<Module*> homes{&module};
-        for (const auto& [alias, index] : unit.imports) {
-            homes.push_back(&program.units[index]->module);
-            for (const auto& [sym_name, sym] : program.units[index]->imported_symbols) {
-                if (sym.reexported) {
-                    homes.push_back(&program.units[sym.unit]->module);
-                }
-            }
-        }
-        for (const auto& [sym_name, sym] : unit.imported_symbols) {
-            homes.push_back(&program.units[sym.unit]->module);
-        }
-        std::vector<Module*> unique_homes;
-        for (Module* h : homes) {
-            if (std::ranges::find(unique_homes, h) == unique_homes.end()) {
-                unique_homes.push_back(h);
-            }
-        }
-        homes = std::move(unique_homes);
+        const auto& homes = reexport_homes();
         std::vector<Function*> found;
+        const auto* ci =
+            program.check_index && program.check_index->body_indexes_ready ? program.check_index
+                                                                           : nullptr;
         for (auto* home : homes) {
-            for (auto& g : home->functions) {
+            auto visit_fn = [&](Function& g) {
                 // An untyped literal left operand (`2.0 * v`) takes any scalar of its kind.
                 const bool fits = g.method_type && (*g.method_type == left ||
                                                     (floating && g.method_type->floating()) ||
                                                     (integral && g.method_type->integer()));
                 if (!g.conformance_statement || !fits || g.parameters.size() != 2 ||
-                    std::string_view(g.name).substr(g.name.rfind('.') + 1) != method ||
                     *g.conformance_statement >= home->statement_records.size()) {
-                    continue;
+                    return;
                 }
                 const std::string& written =
                     home->statement_records[*g.conformance_statement].interface_type.name;
@@ -17426,6 +17811,25 @@ class Checker {
                     }
                     note_import_use(home);
                     found.push_back(usable(&g));
+                }
+            };
+            if (ci) {
+                if (auto mit = ci->mod_fns.find(home); mit != ci->mod_fns.end()) {
+                    if (auto fit = mit->second.impl_by_method.find(method);
+                        fit != mit->second.impl_by_method.end()) {
+                        for (Function* g : fit->second) {
+                            if (CheckIndex::in_module_functions(*home, g)) {
+                                visit_fn(*g);
+                            }
+                        }
+                    }
+                }
+            } else {
+                for (auto& g : home->functions) {
+                    if (g.conformance_statement &&
+                        std::string_view(g.name).substr(g.name.rfind('.') + 1) == method) {
+                        visit_fn(g);
+                    }
                 }
             }
         }
@@ -17543,7 +17947,7 @@ class Checker {
         }
         return std::nullopt;
     }
-    bool operator_call(E& e, const std::optional<Type>& expected) {
+    bool operator_call(E& e, ExpectedType expected) {
         const bool is_unary = e->kind == Expr::Unary;
         // L-6 (D1045): `.a | .b` (or `E.a | E.b`) where a `Flags<E>` is expected: the left
         // variant literal is a one-bit set, so the operator is the set's (no hint: `.a` alone
@@ -18909,18 +19313,18 @@ class Checker {
         return true;
     }
     // Every value borrow analysis and lowering track spends its result positions here.
-    void expression(E& e, std::optional<Type> expected = {}) {
-        expression_value(e, std::move(expected));
+    void expression(E& e, ExpectedType expected = {}) {
+        expression_value(e, expected);
         charge_value_results(program, s, e->type, e->span);
     }
-    void expression_value(E& e, std::optional<Type> expected) {
+    void expression_value(E& e, ExpectedType expected) {
         if (e->prechecked) {
             allow_unsized = false;
             return;
         }
         if ((e->kind == Expr::MethodCall || e->kind == Expr::Call) && !e->args.empty() &&
             interpolation_handler(e)) {
-            expression_value(e, std::move(expected));
+            expression_value(e, expected);
             return;
         }
         invalidate_hint(e.get());
@@ -19051,7 +19455,7 @@ class Checker {
                 s.fail("E0102",
                        "array literal has " + std::to_string(e->args.size()) +
                            " elements; expected " +
-                           (expected->length_expr ? expected->length_text
+                           (expected->length_expr ? expected->length_text.str()
                                                   : std::to_string(expected->length)),
                        e->span);
             }
@@ -19074,7 +19478,7 @@ class Checker {
                 if (!expected->length_expr || got_text != expected->length_text) {
                     s.fail("E0102",
                            "repeat literal has length '" + got_text + "'; expected " +
-                               (expected->length_expr ? expected->length_text
+                               (expected->length_expr ? expected->length_text.str()
                                                       : std::to_string(expected->length)),
                            e->count->span);
                 }
@@ -19090,7 +19494,7 @@ class Checker {
                            "repeat literal has " +
                                std::to_string(static_cast<uint64_t>(count.value)) +
                                " elements; expected " +
-                               (expected->length_expr ? expected->length_text
+                               (expected->length_expr ? expected->length_text.str()
                                                       : std::to_string(expected->length)),
                            e->count->span);
                 }
@@ -20002,7 +20406,10 @@ class Checker {
                 }
                 s.fail("E0100", "unknown function '" + e->text + "'", e->span);
             }
-            const Unit* fn_unit = unit_owning(*function, &Module::functions);
+            const Unit* fn_unit = nullptr;
+            if (function->builtin) {
+                fn_unit = unit_owning(*function, &Module::functions);
+            }
             const bool is_meta_std = function->builtin && fn_unit && fn_unit->shipped_std &&
                                      fn_unit->module.name == "std.meta";
             const bool meta_field_builtin = is_meta_std && function->name.starts_with("Field.");
@@ -20197,6 +20604,12 @@ class Checker {
                     e->instance_call && e->instance_call->args.size() >= 2) {
                     validate_meta_annotation_type(e->instance_call->args[1], e->span);
                 }
+                if (e->instance_call && !fn_unit &&
+                    (f.name == "variant_annotation" || f.name == "type_annotation" ||
+                     f.name == "StructInfo.annotation" || f.name == "StructInfo.has" ||
+                     f.name == "FieldInfo.annotation" || f.name == "FieldInfo.has")) {
+                    fn_unit = unit_owning(*function, &Module::functions);
+                }
                 if (fn_unit && fn_unit->shipped_std && fn_unit->module.name == "std.reflect" &&
                     e->instance_call) {
                     if (f.name == "variant_annotation" && e->instance_call->args.size() >= 2) {
@@ -20252,17 +20665,18 @@ class Checker {
                 // (`u.write(v)`) and the path form (`Uninit<T>.write(&mut u, v)`) both hit it.
                 // SA.6 slice 3: keyed on the receiver's never-drop marker (the Uninit lang
                 // item) and a by-value Linear argument, not on the name `Uninit.write`.
-                auto base = e->args[0]->type;
-                while (base.reference() || base.form == Type::Owner) {
-                    base = Type(*base.element);
+                const Type* base = &e->args[0]->type;
+                while (base->reference() || base->form == Type::Owner) {
+                    base = base->element.get();
                 }
-                std::unordered_set<std::string> seen;
-                const bool stores_linear =
-                    base.traits && base.traits->never_drops &&
-                    std::any_of(e->args.begin() + 1, e->args.end(), [&](const E& arg) {
+                bool stores_linear = false;
+                if (base->traits && base->traits->never_drops) {
+                    std::optional<std::unordered_set<std::string_view>> seen;
+                    stores_linear = std::any_of(e->args.begin() + 1, e->args.end(), [&](const E& arg) {
                         return !arg->type.reference() && (holds_linear(arg->type, seen) ||
                                                           arg->type.contains_released_linear());
                     });
+                }
                 if (stores_linear) {
                     std::string message = "'";
                     message += f.name;
@@ -21439,6 +21853,7 @@ class Checker {
                    st.condition->text == "true" && !broke;
         }
         case Stmt::ConstFor: {
+            program.has_const_for = true;
             if (!st.const_for) {
                 return false;
             }
@@ -22011,6 +22426,11 @@ class Checker {
     template <typename Declaration>
     const Unit* unit_owning(const Declaration& declaration,
                             std::vector<Declaration> Module::* members) const {
+        if constexpr (std::is_same_v<Declaration, Function>) {
+            if (program.check_index && members == &Module::functions) {
+                return program.check_index->unit_for_fn(&declaration);
+            }
+        }
         for (const auto& candidate : program.units) {
             const auto& list = candidate->module.*members;
             if (!list.empty() && &declaration >= list.data() &&
@@ -23648,99 +24068,150 @@ class Checker {
             return false;
         };
         const std::vector<std::pair<Function*, Constant*>> order = const_order(const_fns);
-        std::unordered_set<std::string> meta_const_fns;
-        for (const Function* cf : const_fns) {
-            if (cf->body && has_meta_stmt(has_meta_stmt, *cf->body)) {
-                meta_const_fns.insert(cf->name);
-            }
-        }
-        // Transitive closure over calls between const_fns.
-        for (bool grew = true; grew;) {
-            grew = false;
+        std::unordered_set<const Constant*> deferred_constants;
+        if (!order.empty()) {
+            std::unordered_set<std::string> meta_const_fns;
             for (const Function* cf : const_fns) {
-                if (meta_const_fns.contains(cf->name) || !cf->body) {
-                    continue;
+                if (cf->body && has_meta_stmt(has_meta_stmt, *cf->body)) {
+                    meta_const_fns.insert(cf->name);
                 }
-                std::vector<std::string> calls, names;
-                spelled(*cf->body, calls, names);
-                for (const std::string& callee : calls) {
-                    if (meta_const_fns.contains(callee)) {
-                        meta_const_fns.insert(cf->name);
-                        grew = true;
-                        break;
+            }
+            // Transitive closure over calls between const_fns.
+            for (bool grew = !meta_const_fns.empty(); grew;) {
+                grew = false;
+                for (const Function* cf : const_fns) {
+                    if (meta_const_fns.contains(cf->name) || !cf->body) {
+                        continue;
+                    }
+                    std::vector<std::string> calls, names;
+                    spelled(*cf->body, calls, names);
+                    for (const std::string& callee : calls) {
+                        if (meta_const_fns.contains(callee)) {
+                            meta_const_fns.insert(cf->name);
+                            grew = true;
+                            break;
+                        }
                     }
                 }
             }
-        }
-        std::unordered_set<const Constant*> deferred_constants;
-        std::unordered_set<std::string> deferred_names;
-        for (bool grew = true; grew;) {
-            grew = false;
-            for (const auto& [next, constant] : order) {
-                if (!constant || deferred_constants.contains(constant)) {
-                    continue;
-                }
-                bool needs_ua = has_meta_stmt_or_call(has_meta_stmt_or_call, *constant->expr);
-                if (!needs_ua) {
-                    std::vector<std::string> calls, names;
-                    spelled(*constant->expr, calls, names);
-                    for (const auto& c : calls) {
-                        if (meta_const_fns.contains(c)) {
-                            needs_ua = true;
-                            break;
-                        }
-                        if (const auto found_fn = functions.find(c);
-                            found_fn != functions.end() && found_fn->second->body &&
-                            has_meta_stmt(has_meta_stmt, *found_fn->second->body)) {
-                            needs_ua = true;
-                            break;
-                        }
-                        if (const auto sel = module_member(program, unit, c)) {
-                            for (const auto& rf : sel->first->functions) {
-                                if (rf.name == sel->second && rf.body &&
-                                    has_meta_stmt(has_meta_stmt, *rf.body)) {
-                                    needs_ua = true;
-                                    break;
+            std::unordered_set<std::string> deferred_names;
+            for (bool grew = true; grew;) {
+                grew = false;
+                for (const auto& [next, constant] : order) {
+                    if (!constant || deferred_constants.contains(constant)) {
+                        continue;
+                    }
+                    bool needs_ua = has_meta_stmt_or_call(has_meta_stmt_or_call, *constant->expr);
+                    if (!needs_ua) {
+                        std::vector<std::string> calls, names;
+                        spelled(*constant->expr, calls, names);
+                        for (const auto& c : calls) {
+                            if (meta_const_fns.contains(c)) {
+                                needs_ua = true;
+                                break;
+                            }
+                            if (const auto found_fn = functions.find(c);
+                                found_fn != functions.end() && found_fn->second->body &&
+                                has_meta_stmt(has_meta_stmt, *found_fn->second->body)) {
+                                needs_ua = true;
+                                break;
+                            }
+                            if (const auto sel = module_member(program, unit, c)) {
+                                for (const auto& rf : sel->first->functions) {
+                                    if (rf.name == sel->second && rf.body &&
+                                        has_meta_stmt(has_meta_stmt, *rf.body)) {
+                                        needs_ua = true;
+                                        break;
+                                    }
                                 }
                             }
+                            if (needs_ua) {
+                                break;
+                            }
                         }
-                        if (needs_ua) {
-                            break;
+                        for (const auto& n : names) {
+                            if (deferred_names.contains(n.substr(0, n.find('.')))) {
+                                needs_ua = true;
+                                break;
+                            }
                         }
                     }
-                    for (const auto& n : names) {
-                        if (deferred_names.contains(n.substr(0, n.find('.')))) {
-                            needs_ua = true;
-                            break;
-                        }
+                    if (needs_ua) {
+                        deferred_constants.insert(constant);
+                        deferred_names.insert(constant->name);
+                        grew = true;
                     }
-                }
-                if (needs_ua) {
-                    deferred_constants.insert(constant);
-                    deferred_names.insert(constant->name);
-                    grew = true;
                 }
             }
-        }
-        for (const auto& [next, constant] : order) {
-            if (next) {
-                check_body(*next);
-            } else if (!deferred_constants.contains(constant)) {
-                const Unwind restore(*this);
-                check_constant(*constant);
+            for (const auto& [next, constant] : order) {
+                if (next) {
+                    check_body(*next);
+                } else if (!deferred_constants.contains(constant)) {
+                    const Unwind restore(*this);
+                    check_constant(*constant);
+                }
             }
         }
         check_user_annotations(target_mask_text);
         user_annotations_checked = true;
         // UA: instances made before this point copied the unchecked lists: copy them again.
-        for (auto& instance : program.structure_instances) {
-            if (instance->instance_of && instance->instance_of->module_name == module.name) {
-                copy_instance_annotations(*instance, *instance->instance_of);
+        bool any_struct_ua = false;
+        for (const auto& st : module.structures) {
+            if (!st.generics.empty() && !st.user_annotations.empty()) {
+                any_struct_ua = true;
+                break;
+            }
+            if (!st.generics.empty()) {
+                for (const auto& fl : st.fields) {
+                    if (!fl.user_annotations.empty()) {
+                        any_struct_ua = true;
+                        break;
+                    }
+                }
+                if (any_struct_ua) {
+                    break;
+                }
             }
         }
-        for (auto& instance : program.enumeration_instances) {
-            if (instance->instance_of && instance->instance_of->module_name == module.name) {
-                copy_instance_annotations(*instance, *instance->instance_of);
+        if (any_struct_ua) {
+            for (auto& instance : program.structure_instances) {
+                if (instance->instance_of && instance->instance_of->module_name == module.name) {
+                    copy_instance_annotations(*instance, *instance->instance_of);
+                }
+            }
+        }
+        bool any_enum_ua = false;
+        for (const auto& en : module.enumerations) {
+            if (!en.generics.empty() && !en.user_annotations.empty()) {
+                any_enum_ua = true;
+                break;
+            }
+            if (!en.generics.empty()) {
+                for (const auto& v : en.variants) {
+                    if (!v.user_annotations.empty()) {
+                        any_enum_ua = true;
+                        break;
+                    }
+                    for (const auto& fl : v.fields) {
+                        if (!fl.user_annotations.empty()) {
+                            any_enum_ua = true;
+                            break;
+                        }
+                    }
+                    if (any_enum_ua) {
+                        break;
+                    }
+                }
+                if (any_enum_ua) {
+                    break;
+                }
+            }
+        }
+        if (any_enum_ua) {
+            for (auto& instance : program.enumeration_instances) {
+                if (instance->instance_of && instance->instance_of->module_name == module.name) {
+                    copy_instance_annotations(*instance, *instance->instance_of);
+                }
             }
         }
         // Fold concrete meta annotation queries that appeared in const_fn bodies before
@@ -24937,7 +25408,11 @@ class Phases {
         }
     }
     static void replace_self_in_expr(Expr& e, const std::string& owner, const Type& with) {
-        replace_self(e.cast_type, with);
+        if (e.cast_type.present()) {
+            Type ct = e.cast_type.get();
+            replace_self(ct, with);
+            e.cast_type = std::move(ct);
+        }
         if (e.type_args) {
             auto args = *e.type_args;
             for (auto& a : args) {
@@ -30056,6 +30531,9 @@ class Phases {
     }
     void bodies() {
         program.checking_phase = Program::phase_bodies;
+        if (program.check_index) {
+            program.check_index->build_body_indexes(program);
+        }
         program.nominal_contains_array = std::make_unique<StringUnorderedMap<bool>>();
         if (program.structures && program.enumerations) {
             program.nominal_contains_array->reserve(program.structures->size() +
@@ -30775,6 +31253,18 @@ void run_phases(Program& program, bool executable, bool root_only) {
         starts.emplace_back(unit->source, unit->source->diagnostics.size());
     }
     program.phases_complete = false;
+    CheckIndex check_index_storage;
+    check_index_storage.build_units(program);
+    struct CheckIndexGuard {
+        Program& program;
+        CheckIndex* outer;
+        CheckIndexGuard(Program& p, CheckIndex* cur) : program(p), outer(p.check_index) {
+            program.check_index = cur;
+        }
+        ~CheckIndexGuard() {
+            program.check_index = outer;
+        }
+    } const check_index_guard(program, &check_index_storage);
     Phases phases(program, executable, root_only);
     // Whatever stops the check, the type names it spelled count (a full check's for every
     // recheck after it, D243),
@@ -31084,65 +31574,115 @@ void recheck_root(Program& program, bool executable, bool& needs_full) {
     }
     needs_full = forgot || !reclaimed();
 }
-// R4c c5: a template's parameter list (its instances' layouts depend on the order).
-std::string generic_names(const std::vector<GenericParam>& generics) {
-    std::string text;
-    for (const auto& g : generics) {
+namespace {
+template <typename Int> inline void append_int(std::string& out, Int v) {
+    char buf[32];
+    const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), v);
+    if (ec == std::errc{}) {
+        out.append(buf, static_cast<size_t>(ptr - buf));
+    }
+}
+inline void append_bool(std::string& out, bool b) {
+    out.push_back(b ? '1' : '0');
+}
+void append_generic_names(std::string& out, const std::vector<GenericParam>& generics) {
+    if (generics.empty()) {
+        return;
+    }
+    for (size_t gi = 0; gi < generics.size(); ++gi) {
+        const auto& g = generics[gi];
         // DF.3a: the `linear` / `ref` prefixes change which instances exist (crux-deep-9).
-        text += text.empty() ? "<" : ",";
-        text += g.linear ? "linear " : "";
-        text += g.ref ? "ref " : "";
-        text += g.const_type ? "const " : "";
-        text += g.name;
+        out.push_back(gi == 0 ? '<' : ',');
+        if (g.linear) {
+            out += "linear ";
+        }
+        if (g.ref) {
+            out += "ref ";
+        }
+        if (g.const_type) {
+            out += "const ";
+        }
+        out += g.name;
         // D-P2.20 audit: everything an importer's check of `S<X>` / `f<X>` / `I<X>` reads: a
         // const param's type, the bounds (with written interface args and `Fn(A): R`
         // signatures) and an interface param's default.
         if (g.const_type) {
-            text += ':' + g.const_type->name.str();
+            out.push_back(':');
+            out += g.const_type->name.str();
         }
         for (size_t i = 0; i < g.bounds.size(); ++i) {
-            text += (i ? '+' : ':') + g.bounds[i];
+            out.push_back(i ? '+' : ':');
+            out += g.bounds[i];
             if (i < g.bound_args.size() && g.bound_args[i]) {
-                text += '[';
+                out.push_back('[');
                 for (const auto& a : *g.bound_args[i]) {
-                    text += a.type.name.str() + ';';
+                    out += a.type.name.str();
+                    out.push_back(';');
                 }
-                text += ']';
+                out.push_back(']');
             }
         }
         if (g.fn_bound) {
-            text += std::string(" fn") + (g.fn_bound_mutable ? "mut" : "") +
-                    (g.fn_bound_once ? "once" : "") + '=' + g.fn_bound->name.str();
+            out += " fn";
+            if (g.fn_bound_mutable) {
+                out += "mut";
+            }
+            if (g.fn_bound_once) {
+                out += "once";
+            }
+            out.push_back('=');
+            out += g.fn_bound->name.str();
         }
         if (g.default_type) {
-            text += '=' + g.default_type->name.str();
+            out.push_back('=');
+            out += g.default_type->name.str();
         }
     }
-    return text.empty() ? text : text + ">";
+    out.push_back('>');
+}
+} // namespace
+// R4c c5: a template's parameter list (its instances' layouts depend on the order).
+std::string generic_names(const std::vector<GenericParam>& generics) {
+    std::string text;
+    append_generic_names(text, generics);
+    return text;
 }
 // The folded value of constant `c` as interface text, `type=value`. A static view literal hashes
 // its bytes (RF1.c), a float prints its bits, an integer prints decimal.
 // PF1.c: a checked composite constant tree as text: node kind, type, folded leaves (integers as
 // four 64-bit words, floats as bits), children in order.
-static void composite_constant_text(const Expr& e, std::ostringstream& out) {
+static void composite_constant_text(const Expr& e, std::string& out) {
     if (e.kind == Expr::Integer && e.literal == Expr::Literal::Text) {
-        out << "(text " << e.text.size() << ':' << e.text << ')';
+        out += "(text ";
+        append_int(out, e.text.size());
+        out.push_back(':');
+        out += e.text;
+        out.push_back(')');
         return;
     }
-    out << '(' << static_cast<int>(e.kind) << ' ' << display_type(e.type) << ' ' << e.text;
+    out.push_back('(');
+    append_int(out, static_cast<int>(e.kind));
+    out.push_back(' ');
+    out += display_type(e.type);
+    out.push_back(' ');
+    out += e.text;
     if (e.constant) {
         const Wide value = *e.constant;
         for (int word = 0; word < 4; ++word) {
-            out << ' ' << static_cast<uint64_t>(value >> (64 * word));
+            out.push_back(' ');
+            append_int(out, static_cast<uint64_t>(value >> (64 * word)));
         }
     } else if (e.floating_constant) {
-        out << " f" << floating_bits(*e.floating_constant);
+        out += " f";
+        out += floating_bits(*e.floating_constant);
     }
     if (e.kind == Expr::Variant) {
-        out << " v" << e.symbol; // RF2.d.1 (F-034): the tag; an importer copies it
+        out += " v"; // RF2.d.1 (F-034): the tag; an importer copies it
+        append_int(out, e.symbol);
     }
     for (const auto index : e.field_indices) {
-        out << " #" << index;
+        out += " #";
+        append_int(out, index);
     }
     for (const auto& arg : e.args) {
         if (arg) {
@@ -31150,88 +31690,120 @@ static void composite_constant_text(const Expr& e, std::ostringstream& out) {
         }
     }
     if (e.count && e.count->constant) {
-        out << " x" << static_cast<uint64_t>(*e.count->constant);
+        out += " x";
+        append_int(out, static_cast<uint64_t>(*e.count->constant));
     }
-    out << ')';
+    out.push_back(')');
 }
-static std::string constant_value_text(const Constant& c) {
-    std::ostringstream out;
+static void append_constant_value_text(std::string& out, const Constant& c) {
     if (static_view_literal(c)) { // RF1.c: the bytes enter the hash, not the text
         if (c.expr->literal == Expr::Literal::DirEntries) {
-            out << display_type(c.type) << "=dir" << c.expr->args.size();
+            out += display_type(c.type);
+            out += "=dir";
+            append_int(out, c.expr->args.size());
             for (const auto& arg : c.expr->args) {
                 const auto [low, high] = fnv_pair(arg->text);
-                out << ':' << arg->text.size() << ':' << low << ':' << high;
+                out.push_back(':');
+                append_int(out, arg->text.size());
+                out.push_back(':');
+                append_int(out, low);
+                out.push_back(':');
+                append_int(out, high);
             }
-            return out.str();
+            return;
         }
         const auto [low, high] = fnv_pair(c.expr->text);
-        out << display_type(c.type) << "=view" << static_cast<int>(c.expr->literal) << ':'
-            << c.expr->text.size() << ':' << low << ':' << high;
-        return out.str();
+        out += display_type(c.type);
+        out += "=view";
+        append_int(out, static_cast<int>(c.expr->literal));
+        out.push_back(':');
+        append_int(out, c.expr->text.size());
+        out.push_back(':');
+        append_int(out, low);
+        out.push_back(':');
+        append_int(out, high);
+        return;
     }
     if (c.expr->floating_constant) {
-        out << c.type.name << '=' << floating_bits(*c.expr->floating_constant);
-        return out.str();
+        out += c.type.name.str();
+        out.push_back('=');
+        out += floating_bits(*c.expr->floating_constant);
+        return;
     }
     if (composite_constant(c)) { // PF1.c: importers copy the tree, so all of it is interface
-        out << display_type(c.type) << '=';
+        out += display_type(c.type);
+        out.push_back('=');
         composite_constant_text(*c.expr, out);
-        return out.str();
+        return;
     }
     if (!c.expr->constant) {
-        out << c.type.name << "=unfolded";
-        return out.str();
+        out += c.type.name.str();
+        out += "=unfolded";
+        return;
     }
     Wide value = *c.expr->constant;
-    bool negative = value < 0;
+    const bool negative = value < 0;
     if (negative) {
         value = -value;
     }
-    std::string digits;
+    char digits[96];
+    size_t len = 0;
     do {
-        digits += static_cast<char>('0' + value % 10);
+        digits[len++] = static_cast<char>('0' + static_cast<int>(value % 10));
         value /= 10;
     } while (value);
     if (negative) {
-        digits += '-';
+        digits[len++] = '-';
     }
-    std::reverse(digits.begin(), digits.end());
-    out << c.type.name << '=' << digits;
-    return out.str();
+    out += c.type.name.str();
+    out.push_back('=');
+    for (size_t i = len; i > 0; --i) {
+        out.push_back(digits[i - 1]);
+    }
 }
 // L-7 slice 5 (D1079): a const fn's checked body as interface text. Importers run it at
 // compile time (constants, array lengths, static_assert), so editing it must rekey them. Locals
 // spell their first-use order, not their checker symbol (an unrelated edit renumbers those).
 struct ConstFnSpeller {
-    std::ostringstream& out;
+    std::string& out;
     std::unordered_map<int, int> locals;
     void symbol(int s) {
         if (s >= 0) {
-            out << " $" << locals.try_emplace(s, static_cast<int>(locals.size())).first->second;
+            out += " $";
+            append_int(out, locals.try_emplace(s, static_cast<int>(locals.size())).first->second);
         }
     }
     void expr(const Expr& e) {
-        out << '(' << static_cast<int>(e.kind) << ' ' << e.text << ' ' << display_type(e.type);
+        out.push_back('(');
+        append_int(out, static_cast<int>(e.kind));
+        out.push_back(' ');
+        out += e.text;
+        out.push_back(' ');
+        out += display_type(e.type);
         if (e.constant) {
             const Wide value = *e.constant;
             for (int word = 0; word < 4; ++word) {
-                out << ' ' << static_cast<uint64_t>(value >> (64 * word));
+                out.push_back(' ');
+                append_int(out, static_cast<uint64_t>(value >> (64 * word)));
             }
         } else if (e.floating_constant) {
-            out << " f" << floating_bits(*e.floating_constant);
+            out += " f";
+            out += floating_bits(*e.floating_constant);
         } else {
             if (e.kind == Expr::Cast) {
-                out << " as " << display_type(e.cast_type);
+                out += " as ";
+                out += display_type(e.cast_type);
             }
             if (!e.link_name.empty()) {
-                out << " @" << e.link_name;
+                out += " @";
+                out += e.link_name;
             }
             if (e.kind == Expr::Name) {
                 symbol(e.symbol);
             }
             for (const auto index : e.field_indices) {
-                out << " #" << index;
+                out += " #";
+                append_int(out, index);
             }
             for (const auto& arg : e.args) {
                 if (arg) {
@@ -31239,29 +31811,34 @@ struct ConstFnSpeller {
                 }
             }
         }
-        out << ')';
+        out.push_back(')');
     }
     void stmt(const Stmt& st) {
-        out << '{' << static_cast<int>(st.kind) << ' ' << st.label;
+        out.push_back('{');
+        append_int(out, static_cast<int>(st.kind));
+        out.push_back(' ');
+        out += st.label;
         if (st.kind == Stmt::Binding) {
             symbol(st.symbol);
         }
         for (const auto* e : {&st.expr, &st.condition, &st.place}) {
-            out << (*e ? "" : " -");
             if (*e) {
                 expr(**e);
+            } else {
+                out += " -";
             }
         }
         for (const auto& child : st.statements) {
             stmt(*child);
         }
         for (const auto* child : {&st.body, &st.otherwise, &st.init, &st.increment}) {
-            out << (*child ? "" : " -");
             if (*child) {
                 stmt(**child);
+            } else {
+                out += " -";
             }
         }
-        out << '}';
+        out.push_back('}');
     }
 };
 namespace {
@@ -31448,101 +32025,173 @@ std::string format_receiver_view(const Program& program, const Function& f,
     return out;
 }
 std::string interface_text(const Module& module) {
-    std::ostringstream out;
-    out << module.name << '\n';
+    std::string out;
+    out.reserve(512 + module.functions.size() * 128 + module.structures.size() * 128 +
+                module.enumerations.size() * 128);
+    out += module.name;
+    out.push_back('\n');
     // H3.1b (D693, L30): built-in directives change layout, private fields included.
     const auto directives = [&](const std::vector<BuiltinAnnotation>& list) {
         for (const auto& a : list) {
-            out << " @" << a.space << "::" << a.name;
+            out += " @";
+            out += a.space;
+            out += "::";
+            out += a.name;
             if (a.number) {
-                out << '(' << *a.number << ')';
+                out.push_back('(');
+                append_int(out, *a.number);
+                out.push_back(')');
             } else if (a.text) {
-                out << "(\"" << a.text->size() << ':' << *a.text << '"';
+                out += "(\"";
+                append_int(out, a.text->size());
+                out.push_back(':');
+                out += *a.text;
+                out.push_back('"');
                 for (const auto& more : a.more_texts) {
-                    out << ",\"" << more.size() << ':' << more << '"';
+                    out += ",\"";
+                    append_int(out, more.size());
+                    out.push_back(':');
+                    out += more;
+                    out.push_back('"');
                 }
-                out << ')';
+                out.push_back(')');
             }
         }
     };
     const auto user_annotations = [&](const std::vector<UserAnnotation>& list) {
         for (const auto& ua : list) {
             if (!ua.resolved_struct.empty()) {
-                out << " @@" << ua.resolved_struct << '=' << ua.canonical_value;
+                out += " @@";
+                out += ua.resolved_struct;
+                out.push_back('=');
+                out += ua.canonical_value;
             }
         }
     };
     for (const auto& enumeration : module.enumerations) {
-        out << "enum " << enumeration.name << generic_names(enumeration.generics)
-            << " public=" << enumeration.public_symbol
-            << " copyable=" << enumeration.type.copyable()
-            << " cleanup=" << enumeration.type.needs_cleanup()
-            << " results=" << enumeration.type.contains_result();
+        out += "enum ";
+        out += enumeration.name;
+        append_generic_names(out, enumeration.generics);
+        out += " public=";
+        append_bool(out, enumeration.public_symbol);
+        out += " copyable=";
+        append_bool(out, enumeration.type.copyable());
+        out += " cleanup=";
+        append_bool(out, enumeration.type.needs_cleanup());
+        out += " results=";
+        append_bool(out, enumeration.type.contains_result());
         // D-P2.20 audit: `linear` (E0208) / `ref` (E0207) decide an importer's check.
-        out << (enumeration.linear ? " linear" : "") << (enumeration.ref_enum ? " ref" : "");
+        if (enumeration.linear) {
+            out += " linear";
+        }
+        if (enumeration.ref_enum) {
+            out += " ref";
+        }
         user_annotations(enumeration.user_annotations);
-        out << " {";
+        out += " {";
         for (const auto& variant : enumeration.variants) {
             // An inactive (gated off) variant keeps its tag but no importer may name it.
-            out << variant.name << (variant.inactive ? " off" : "");
-            user_annotations(variant.user_annotations);
-            out << (variant.wraps ? " wraps{" : "{");
-            for (const auto& field : variant.fields) {
-                out << field.name << ':' << field.type.name << " public=" << field.public_symbol;
-                user_annotations(field.user_annotations);
-                out << ';';
+            out += variant.name;
+            if (variant.inactive) {
+                out += " off";
             }
-            out << '}';
+            user_annotations(variant.user_annotations);
+            out += variant.wraps ? " wraps{" : "{";
+            for (const auto& field : variant.fields) {
+                out += field.name;
+                out.push_back(':');
+                out += field.type.name.str();
+                out += " public=";
+                append_bool(out, field.public_symbol);
+                user_annotations(field.user_annotations);
+                out.push_back(';');
+            }
+            out.push_back('}');
         }
-        out << "}\n";
+        out += "}\n";
     }
     for (const auto& structure : module.structures) {
         // Private layout dependencies also affect the representation of public aggregates.
-        out << "struct " << structure.name << generic_names(structure.generics)
-            << " public=" << structure.public_symbol << " copyable=" << structure.type.copyable()
-            << " cleanup=" << structure.type.needs_cleanup()
-            << " results=" << structure.type.contains_result()
-            << " destructor=" << (structure.destructor != nullptr)
-            << " c=" << structure.c_layout // H3.1b2: C layout is part of the ABI
-            << " u=" << structure.c_union
-            << " linear=" << structure.linear; // DF.4a: must-consume (crux-deep-12)
+        out += "struct ";
+        out += structure.name;
+        append_generic_names(out, structure.generics);
+        out += " public=";
+        append_bool(out, structure.public_symbol);
+        out += " copyable=";
+        append_bool(out, structure.type.copyable());
+        out += " cleanup=";
+        append_bool(out, structure.type.needs_cleanup());
+        out += " results=";
+        append_bool(out, structure.type.contains_result());
+        out += " destructor=";
+        append_bool(out, structure.destructor != nullptr);
+        out += " c="; // H3.1b2: C layout is part of the ABI
+        append_bool(out, structure.c_layout);
+        out += " u=";
+        append_bool(out, structure.c_union);
+        out += " linear="; // DF.4a: must-consume (crux-deep-12)
+        append_bool(out, structure.linear);
         if (structure.distinct) {
-            out << " distinct"; // H3.1c: D is T's ABI, and no fields / initializer (D705)
+            out += " distinct"; // H3.1c: D is T's ABI, and no fields / initializer (D705)
         }
         // D-P2.20 audit: kinds an importer's check reads (E0207 ref storage, reflect queries,
         // opaque use), and a c enum's members, whose values an importer folds (`E.a`).
-        out << (structure.ref_struct ? " ref" : "") << (structure.reflect ? " reflect" : "")
-            << (structure.c_opaque ? " opaque" : "");
+        if (structure.ref_struct) {
+            out += " ref";
+        }
+        if (structure.reflect) {
+            out += " reflect";
+        }
+        if (structure.c_opaque) {
+            out += " opaque";
+        }
         if (structure.c_enum) {
-            out << " cenum";
+            out += " cenum";
             for (const auto& member : structure.c_enum_members) {
-                out << ' ' << member.name << '=' << member.value;
+                out.push_back(' ');
+                out += member.name;
+                out.push_back('=');
+                out += member.value;
             }
         }
         directives(structure.annotations);
         user_annotations(structure.user_annotations);
-        out << " {";
+        out += " {";
         for (const auto& field : structure.fields) {
-            out << field.name << ':' << field.type.name << " public=" << field.public_symbol;
+            out += field.name;
+            out.push_back(':');
+            out += field.type.name.str();
+            out += " public=";
+            append_bool(out, field.public_symbol);
             if (field.package_only) {
-                out << " pkg"; // D1106: importers' field access depends on it
+                out += " pkg"; // D1106: importers' field access depends on it
             }
             if (field.has_default) {
                 // RF1.a: the hidden `$default$` constant is private, but an importer copies its
                 // folded value, so a changed or removed default must rekey the importers.
                 const auto hidden = default_constant_name(structure.name, field.name);
-                for (const auto& c : module.constants) {
-                    if (c.name == hidden) {
-                        out << " default " << constant_value_text(c);
-                        break;
+                if (module.constant_index) {
+                    if (const auto ci = module.constant_index->find(hidden);
+                        ci != module.constant_index->end() &&
+                        ci->second < module.constants.size()) {
+                        out += " default ";
+                        append_constant_value_text(out, module.constants[ci->second]);
+                    }
+                } else {
+                    for (const auto& c : module.constants) {
+                        if (c.name == hidden) {
+                            out += " default ";
+                            append_constant_value_text(out, c);
+                            break;
+                        }
                     }
                 }
             }
             directives(field.annotations);
             user_annotations(field.user_annotations);
-            out << ';';
+            out.push_back(';');
         }
-        out << "}\n";
+        out += "}\n";
     }
     for (const auto& c : module.constants) {
         // D-P2.20 (b5 verifier): a conformance's `const X.NAME` (the only dotted constant
@@ -31550,16 +32199,26 @@ std::string interface_text(const Module& module) {
         // whatever its visibility, so a private one is surface too; ` private` keeps a pub
         // -> private edit rekeying the importers that name `b::X.NAME` directly.
         if (c.public_symbol || c.name.find('.') != std::string::npos) {
-            out << "const " << c.name << ':' << constant_value_text(c)
-                << (c.public_symbol ? "" : " private") << '\n';
+            out += "const ";
+            out += c.name;
+            out.push_back(':');
+            append_constant_value_text(out, c);
+            if (!c.public_symbol) {
+                out += " private";
+            }
+            out.push_back('\n');
         }
     }
     for (const auto& alias : module.aliases) {
         if (alias.public_symbol && alias.resolved) {
             // A generic alias spells its parameters: `type V<A,B>=Pair<A, B>` and
             // `type V<B,A>=Pair<A, B>` expand differently (D474).
-            out << "type " << alias.name << generic_names(alias.generics) << '='
-                << alias.resolved->name << '\n';
+            out += "type ";
+            out += alias.name;
+            append_generic_names(out, alias.generics);
+            out.push_back('=');
+            out += alias.resolved->name.str();
+            out.push_back('\n');
         }
     }
     // D-P2.20 (b5 audit): a pub static / `extern C let|var` is read in place by importers: its
@@ -31571,20 +32230,32 @@ std::string interface_text(const Module& module) {
         if (!g.public_symbol || (!g.is_static && !g.c_extern)) {
             continue;
         }
-        out << (g.c_extern ? "extern " : "static ") << g.name << ':' << g.type.name
-            << " link=" << g.link_name << " var=" << g.mutable_binding << " tls=" << g.per_thread;
+        out += g.c_extern ? "extern " : "static ";
+        out += g.name;
+        out.push_back(':');
+        out += g.type.name.str();
+        out += " link=";
+        out += g.link_name;
+        out += " var=";
+        append_bool(out, g.mutable_binding);
+        out += " tls=";
+        append_bool(out, g.per_thread);
         directives(g.annotations);
-        out << '\n';
+        out.push_back('\n');
     }
     // SO.2 (D939): `pub(std)` names refuse importers outside shipped std (E0111).
     for (const auto& [name, written] : module.std_only) {
         (void)written;
-        out << "std_only " << name << '\n';
+        out += "std_only ";
+        out += name;
+        out.push_back('\n');
     }
     // D1106: `pub(pkg)` names refuse importers of other packages (E0111).
     for (const auto& [name, written] : module.pkg_only) {
         (void)written;
-        out << "pkg_only " << name << '\n';
+        out += "pkg_only ";
+        out += name;
+        out.push_back('\n');
     }
     // R4c c2: an impl elsewhere checks against these (unresolved spellings, Self kept); a
     // module without interfaces / impls keeps its text byte for byte (D567).
@@ -31594,174 +32265,256 @@ std::string interface_text(const Module& module) {
         }
         // D-P2.20 audit: generics with their bounds / defaults, associated type bounds,
         // associated consts and every requirement flag an impl or a caller elsewhere checks.
-        out << (interface.unsafe_interface ? "unsafe " : "") << "interface " << interface.name
-            << generic_names(interface.generics) << " {";
+        if (interface.unsafe_interface) {
+            out += "unsafe ";
+        }
+        out += "interface ";
+        out += interface.name;
+        append_generic_names(out, interface.generics);
+        out += " {";
         for (const auto& a : interface.types) {
-            out << (a.ref ? "ref type " : "type ") << a.name // DF.3b, crux-deep-9
-                << generic_names(a.bound) << ';';
+            out += a.ref ? "ref type " : "type "; // DF.3b, crux-deep-9
+            out += a.name;
+            append_generic_names(out, a.bound);
+            out.push_back(';');
         }
         for (const auto& c : interface.constants) {
-            out << "const " << c.name << ':' << c.type.name << ';';
+            out += "const ";
+            out += c.name;
+            out.push_back(':');
+            out += c.type.name.str();
+            out.push_back(';');
         }
         for (const auto& r : interface.requirements) {
-            out << "fn " << r.name << generic_names(r.generics) << '(';
+            out += "fn ";
+            out += r.name;
+            append_generic_names(out, r.generics);
+            out.push_back('(');
             for (const auto& p : r.parameters) {
-                out << (p.params ? "params " : "") << p.type.name << ',';
+                if (p.params) {
+                    out += "params ";
+                }
+                out += p.type.name.str();
+                out.push_back(',');
             }
-            out << "):" << r.result.name << " from=" << r.borrow_from;
+            out += "):";
+            out += r.result.name.str();
+            out += " from=";
+            out += r.borrow_from;
             for (const auto& more : r.borrow_from_more) {
-                out << ',' << more;
+                out.push_back(',');
+                out += more;
             }
             for (const auto& field : r.borrow_from_fields) {
-                out << '.' << field;
+                out.push_back('.');
+                out += field;
             }
-            out << " unsafe=" << r.unsafe_function << " never=" << r.never_result
-                << " async=" << r.async_function << r.generator
-                << (r.has_default_body ? "=default;" : ";");
+            out += " unsafe=";
+            append_bool(out, r.unsafe_function);
+            out += " never=";
+            append_bool(out, r.never_result);
+            out += " async=";
+            append_bool(out, r.async_function);
+            append_bool(out, r.generator);
+            out += r.has_default_body ? "=default;" : ";";
         }
-        out << "}\n";
+        out += "}\n";
     }
     // IS1 A2: list conformances WITH interface args (`Into<A>` vs `Into<B>` differ) and the
     // module-scope associated types they map through (D475).
-    const auto spell = [](const auto& self, std::ostringstream& to, const Type& t) -> void {
-        to << t.name << '/' << static_cast<int>(t.form);
+    const auto spell = [](const auto& self, std::string& to, const Type& t) -> void {
+        to += t.name.str();
+        to.push_back('/');
+        append_int(to, static_cast<int>(t.form));
         if (t.element) {
-            to << '[';
+            to.push_back('[');
             self(self, to, *t.element);
-            to << ']';
+            to.push_back(']');
         }
         if (t.args) {
-            to << '<';
+            to.push_back('<');
             for (const auto& a : *t.args) {
                 self(self, to, a.type);
-                to << ',';
+                to.push_back(',');
             }
-            to << '>';
+            to.push_back('>');
         }
     };
-    const auto written = [&](std::ostringstream& to, const Type& t) { spell(spell, to, t); };
+    const auto written = [&](std::string& to, const Type& t) { spell(spell, to, t); };
     for (const auto& c : module.conformances) {
-        out << "conform " << (c.unsafe_marker ? "unsafe " : "");
+        out += "conform ";
+        if (c.unsafe_marker) {
+            out += "unsafe ";
+        }
         written(out, c.interface_type);
-        out << " for ";
+        out += " for ";
         written(out, c.target);
         // H4.1b: a conditional marker head's bounds decide which instances opt in.
         for (const auto& p : c.statement_generics) {
-            out << ' ' << p.name << ':';
+            out.push_back(' ');
+            out += p.name;
+            out.push_back(':');
             for (const auto& b : p.bounds) {
-                out << b << '+';
+                out += b;
+                out.push_back('+');
             }
         }
         if (c.statement) {
-            out << " stmt";
+            out += " stmt";
             // D475: a generic instance elsewhere maps `T.Name` through a statement's resolved
             // associated types, so a changed one must change the key (IS1 A5: was the
             // legacy `impl` line).
             if (c.statement_record && *c.statement_record < module.statement_records.size()) {
                 for (const auto& a : module.statement_records[*c.statement_record].types) {
-                    out << " type " << a.name << '=' << (a.resolved ? a.resolved->name.str() : "?")
-                        << ';';
+                    out += " type ";
+                    out += a.name;
+                    out.push_back('=');
+                    out += a.resolved ? a.resolved->name.str() : std::string_view("?");
+                    out.push_back(';');
                 }
             }
         }
-        out << '\n';
+        out.push_back('\n');
     }
     for (const auto& d : module.associated_definitions) {
-        out << "assoc " << d.owner.name << '.';
+        out += "assoc ";
+        out += d.owner.name.str();
+        out.push_back('.');
         if (d.interface) {
             written(out, *d.interface);
-            out << '.';
+            out.push_back('.');
         }
-        out << d.name << '=' << (d.resolved ? d.resolved->name.str() : "?") << '\n';
+        out += d.name;
+        out.push_back('=');
+        out += d.resolved ? d.resolved->name.str() : std::string_view("?");
+        out.push_back('\n');
     }
     for (const auto& f : module.functions) {
         // L-7 slice 5 (D1079): every const fn body, private ones too (a pub const fn reaches
         // them, and the interpreter runs them for importers).
         if (f.const_fn && f.body) {
             ConstFnSpeller speller{out, {}};
-            out << "const fn " << f.link_name << ' ';
+            out += "const fn ";
+            out += f.link_name;
+            out.push_back(' ');
             for (const auto& p : f.parameters) {
                 speller.symbol(p.symbol);
             }
             speller.stmt(*f.body);
-            out << '\n';
+            out.push_back('\n');
         }
         if (f.public_symbol) {
             // IS1 A6: a qualified member under its key (its link name changes with it).
-            out << "fn " << (f.conformance_qualifier ? qualified_member_name(f) : f.name)
-                << generic_names(f.generics);
+            out += "fn ";
+            if (f.conformance_qualifier) {
+                out += qualified_member_name(f);
+            } else {
+                out += f.name;
+            }
+            append_generic_names(out, f.generics);
             // R5c.1 (D-R5c.11, crux-deep-10): a bound edit (a bounded member's added `T: Eq`)
             // changes which calls an importer may make, so it rekeys the importer.
             for (const auto& g : f.generics) {
                 for (const auto& b : g.bounds) {
-                    out << ' ' << g.name << ':' << b;
+                    out.push_back(' ');
+                    out += g.name;
+                    out.push_back(':');
+                    out += b;
                 }
             }
-            out << '(';
+            out.push_back('(');
             for (const auto& p : f.parameters) {
                 // D-P2.20 audit: a `params` slice packs the caller's trailing arguments.
-                out << (p.params ? "params " : "") << p.type.name << ',';
+                if (p.params) {
+                    out += "params ";
+                }
+                out += p.type.name.str();
+                out.push_back(',');
             }
             if (f.c_variadic) {
-                out << "...,";
+                out += "...,";
             }
             // H6.1: the calling convention changes every importer's call sequence.
-            out << "):" << f.result.name << " receiver=" << f.receiver
-                << " abi=" << static_cast<int>(f.c_abi) << abi_name(f.abi) << " references=";
+            out += "):";
+            out += f.result.name.str();
+            out += " receiver=";
+            append_bool(out, f.receiver);
+            out += " abi=";
+            append_int(out, static_cast<int>(f.c_abi));
+            out += abi_name(f.abi);
+            out += " references=";
             if (f.borrow_source) {
-                out << "from:" << *f.borrow_source;
+                out += "from:";
+                append_int(out, *f.borrow_source);
                 for (const size_t field : f.borrow_field) {
-                    out << '.' << field;
+                    out.push_back('.');
+                    append_int(out, field);
                 }
                 // D-P2.20 audit (R4-14): `from a, b` -- the caller's borrow check unions
                 // every listed input's loans.
                 if (f.borrow_sources_more) {
                     for (const size_t more : *f.borrow_sources_more) {
-                        out << ',' << more;
+                        out.push_back(',');
+                        append_int(out, more);
                     }
                 }
             } else {
-                out << "non_escaping";
+                out += "non_escaping";
             }
-            out << (f.borrow_carried ? " carried" : "");
+            if (f.borrow_carried) {
+                out += " carried";
+            }
             if (f.receiver_view_written) {
-                out << " rview=";
+                out += " rview=";
                 for (size_t i = 0; i < f.receiver_view_entries.size(); ++i) {
                     if (i != 0) {
-                        out << ',';
+                        out.push_back(',');
                     }
-                    out << f.receiver_view_entries[i];
+                    out += f.receiver_view_entries[i];
                 }
             }
-            out << " replace=";
+            out += " replace=";
             for (bool replaces : f.replaces_parameters) {
-                out << replaces;
+                append_bool(out, replaces);
             }
             // P2 b4: every flag an importer's call check reads (E0830 unsafe, E0851 target
             // features, reachability after a `never` call, `await` on an async / gen call): the
             // module summaries predict the importer's check from this surface alone.
-            out << " unsafe=" << f.unsafe_function << " never=" << f.never_result
-                << " async=" << f.async_function << f.generator << " const=" << f.const_fn
-                << " features=";
+            out += " unsafe=";
+            append_bool(out, f.unsafe_function);
+            out += " never=";
+            append_bool(out, f.never_result);
+            out += " async=";
+            append_bool(out, f.async_function);
+            append_bool(out, f.generator);
+            out += " const=";
+            append_bool(out, f.const_fn);
+            out += " features=";
             for (const auto& feature : f.target_features) {
-                out << feature << ',';
+                out += feature;
+                out.push_back(',');
             }
             // D-P2.20 audit: an `extern` / `export C fn` is called by its C symbol
             // (`@link::name`), which no other surface field spells.
             if (f.c_abi != Function::CAbi::None) {
-                out << " link=" << f.link_name;
+                out += " link=";
+                out += f.link_name;
                 directives(f.annotations);
             }
             user_annotations(f.user_annotations);
-            out << '\n';
+            out.push_back('\n');
             // D787 (crux-deep-11): an importer's lowering inlines a projection body, so the
             // body is interface: editing it rekeys every importer.
             if (const auto* body = inline_projection(f)) {
-                out << "inline " << f.link_name << ' ' << projection_text(f, *body) << '\n';
+                out += "inline ";
+                out += f.link_name;
+                out.push_back(' ');
+                out += projection_text(f, *body);
+                out.push_back('\n');
             }
         }
     }
-    return out.str();
+    return out;
 }
 namespace {
 // D787: the whitelist of inline_projection: reads of parameters, fields, view lengths / data
@@ -31928,41 +32681,57 @@ namespace {
 // up structurally: a module alias names its unit, a symbol alias its defining unit.
 void named_units(const Program::InterfaceSurfaces& surfaces, const Unit& unit,
                  std::string_view spelled, std::vector<size_t>& out) {
-    std::string text;
-    text.reserve(spelled.size());
-    for (size_t i = 0; i < spelled.size(); ++i) {
-        if (spelled[i] == ':' && i + 1 < spelled.size() && spelled[i + 1] == ':') {
-            text += '.';
-            ++i;
-        } else {
-            text += spelled[i];
+    std::string text_buf;
+    std::string_view view = spelled;
+    if (spelled.find("::") != std::string_view::npos) {
+        text_buf.reserve(spelled.size());
+        for (size_t i = 0; i < spelled.size(); ++i) {
+            if (spelled[i] == ':' && i + 1 < spelled.size() && spelled[i + 1] == ':') {
+                text_buf.push_back('.');
+                ++i;
+            } else {
+                text_buf.push_back(spelled[i]);
+            }
         }
+        view = text_buf;
     }
     const auto word = [](char c) {
-        return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_' || c == '.';
+        const auto u = static_cast<unsigned char>(c);
+        return (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || (u >= '0' && u <= '9') ||
+               c == '_' || c == '.';
     };
+    const bool has_imports = !unit.imports.empty();
+    const bool has_sym_imports = !unit.imported_symbols.empty();
     std::string prefix;
-    for (size_t i = 0; i < text.size();) {
-        if (!word(text[i])) {
+    for (size_t i = 0; i < view.size();) {
+        if (!word(view[i])) {
             ++i;
             continue;
         }
         size_t end = i;
-        while (end < text.size() && word(text[end])) {
+        while (end < view.size() && word(view[end])) {
             ++end;
         }
-        const auto run = std::string_view(text).substr(i, end - i);
-        prefix.assign(run.substr(0, run.find('.')));
-        if (const auto it = unit.imports.find(prefix); it != unit.imports.end()) {
-            out.push_back(it->second);
+        const auto run = view.substr(i, end - i);
+        const size_t first_dot = run.find('.');
+        if (has_imports || has_sym_imports) {
+            prefix.assign(run.substr(0, first_dot));
+            if (has_imports) {
+                if (const auto it = unit.imports.find(prefix); it != unit.imports.end()) {
+                    out.push_back(it->second);
+                }
+            }
+            if (has_sym_imports) {
+                if (const auto it = unit.imported_symbols.find(prefix);
+                    it != unit.imported_symbols.end()) {
+                    out.push_back(it->second.unit);
+                }
+            }
         }
-        if (const auto it = unit.imported_symbols.find(prefix); it != unit.imported_symbols.end()) {
-            out.push_back(it->second.unit);
-        }
-        // Each dot prefix, then the whole run.
-        for (size_t dot = run.find('.');; dot = run.find('.', dot + 1)) {
-            prefix.assign(run.substr(0, dot));
-            if (const auto it = surfaces.units_by_module.find(prefix);
+        // Each dot prefix, then the whole run (transparent string_view lookup: zero alloc).
+        for (size_t dot = first_dot;; dot = run.find('.', dot + 1)) {
+            const std::string_view seg = run.substr(0, dot);
+            if (const auto it = surfaces.units_by_module.find(seg);
                 it != surfaces.units_by_module.end()) {
                 out.insert(out.end(), it->second.begin(), it->second.end());
             }
@@ -31973,25 +32742,167 @@ void named_units(const Program::InterfaceSurfaces& surfaces, const Unit& unit,
         i = end;
     }
 }
-} // namespace
-const std::string& interface_surface_hash(const Program& program, size_t unit) {
-    if (unit >= program.units.size()) {
-        throw std::logic_error("interface_surface_hash: unit index out of range");
-    }
+void ensure_interface_surfaces(const Program& program) {
     if (!program.interface_surfaces ||
         program.interface_surfaces->hashes.size() != program.units.size()) {
         auto surfaces = std::make_unique<Program::InterfaceSurfaces>();
         surfaces->hashes.resize(program.units.size());
         surfaces->interface_fingerprints.resize(program.units.size());
+        surfaces->units_by_module.reserve(program.units.size());
         for (size_t i = 0; i < program.units.size(); ++i) {
             surfaces->units_by_module[program.units[i]->module.name].push_back(i);
         }
         program.interface_surfaces = std::move(surfaces);
     }
+}
+struct PrecomputedSurface {
+    bool ready = false;
+    Hasher hasher;
+    std::pair<std::string, size_t> fp;
+    std::vector<size_t> named;
+};
+void prepare_unit_surface(const Program& program, const Program::InterfaceSurfaces& surfaces,
+                          size_t at, const std::vector<size_t>& imports, PrecomputedSurface& out) {
+    const auto& here = *program.units[at];
+    const auto& module = here.module;
+    const std::string surface = interface_text(module);
+    out.fp = {fingerprint(surface), surface.size()};
+    const std::string reexports = imported_symbol_identities(program, at, true);
+    const size_t total_len = surface.size() + 10 + reexports.size(); // "reexports\n" = 10
+    char len_buf[32];
+    const auto [len_end, ec] = std::to_chars(len_buf, len_buf + sizeof(len_buf) - 1, total_len);
+    size_t len_chars = ec == std::errc{} ? static_cast<size_t>(len_end - len_buf) : 0;
+    len_buf[len_chars++] = '\n';
+    out.hasher = Hasher{};
+    out.hasher.update("crux-iface-5\n")
+        .update(len_buf, len_chars)
+        .update(surface)
+        .update("reexports\n")
+        .update(reexports);
+    out.named.clear();
+    named_units(surfaces, here, surface, out.named);
+    for (const auto& binding : here.imported_symbols) {
+        if (binding.second.reexported) {
+            out.named.push_back(binding.second.unit);
+        }
+    }
+    if (std::ranges::any_of(module.functions, [](const Function& f) { return f.const_fn; })) {
+        out.named.insert(out.named.end(), imports.begin(), imports.end());
+    }
+    out.ready = true;
+}
+} // namespace
+void precompute_interface_surfaces(const Program& program, size_t workers) {
+    const size_t count = program.units.size();
+    if (count == 0) {
+        return;
+    }
+    ensure_interface_surfaces(program);
     auto& surfaces = *program.interface_surfaces;
     auto& memo = surfaces.hashes;
+    std::vector<uint8_t> needed(count, 0);
+    std::vector<size_t> to_compute;
+    to_compute.reserve(count);
+    std::vector<std::vector<size_t>> unit_imports(count);
+    for (size_t i = 0; i < count; ++i) {
+        unit_imports[i] = deep_import_order(program, i);
+        for (const size_t imp : unit_imports[i]) {
+            if (memo[imp].empty() && !needed[imp]) {
+                needed[imp] = 1;
+                to_compute.push_back(imp);
+            }
+        }
+    }
+    if (to_compute.empty()) {
+        return;
+    }
+    if (workers <= 1 || to_compute.size() < 4) {
+        for (size_t i = 0; i < count; ++i) {
+            for (const size_t imp : unit_imports[i]) {
+                (void)interface_surface_hash(program, imp);
+            }
+        }
+        return;
+    }
+    std::vector<PrecomputedSurface> pre(count);
+    const auto errors =
+        run_pool(std::min(workers, to_compute.size()), to_compute.size(), [&](size_t idx) {
+            const size_t at = to_compute[idx];
+            prepare_unit_surface(program, surfaces, at, unit_imports[at], pre[at]);
+            return true;
+        });
+    for (const auto& err : errors) {
+        if (err) {
+            std::rethrow_exception(err);
+        }
+    }
+    // Fold in the exact same serial post-order as `for (i) for (imp : deep_import_order(i))`.
+    std::vector<uint8_t> open(count, 0);
+    std::vector<std::pair<size_t, bool>> pending;
+    std::vector<std::string_view> folded;
+    for (size_t i = 0; i < count; ++i) {
+        for (const size_t root : unit_imports[i]) {
+            if (!memo[root].empty()) {
+                continue;
+            }
+            open.assign(count, 0);
+            pending.clear();
+            pending.emplace_back(root, false);
+            while (!pending.empty()) {
+                const auto [at, imports_done] = pending.back();
+                pending.pop_back();
+                if (!memo[at].empty()) {
+                    continue;
+                }
+                const auto& imports = unit_imports[at];
+                if (!imports_done) {
+                    if (open[at]) {
+                        throw std::logic_error("interface_surface_hash: import cycle");
+                    }
+                    open[at] = 1;
+                    pending.emplace_back(at, true);
+                    for (const auto imp : imports) {
+                        if (memo[imp].empty()) {
+                            if (open[imp]) {
+                                throw std::logic_error("interface_surface_hash: import cycle");
+                            }
+                            pending.emplace_back(imp, false);
+                        }
+                    }
+                    continue;
+                }
+                if (!pre[at].ready) {
+                    prepare_unit_surface(program, surfaces, at, unit_imports[at], pre[at]);
+                }
+                surfaces.interface_fingerprints[at] = std::move(pre[at].fp);
+                folded.clear();
+                for (const auto index : pre[at].named) {
+                    if (index != at && !memo[index].empty()) {
+                        folded.emplace_back(memo[index]);
+                    }
+                }
+                std::ranges::sort(folded);
+                folded.erase(std::unique(folded.begin(), folded.end()), folded.end());
+                for (const auto digest : folded) {
+                    pre[at].hasher.update(digest);
+                }
+                memo[at] = pre[at].hasher.hex_digest();
+            }
+        }
+    }
+}
+const std::string& interface_surface_hash(const Program& program, size_t unit) {
+    if (unit >= program.units.size()) {
+        throw std::logic_error("interface_surface_hash: unit index out of range");
+    }
+    ensure_interface_surfaces(program);
+    auto& surfaces = *program.interface_surfaces;
+    auto& memo = surfaces.hashes;
+    if (!memo[unit].empty()) {
+        return memo[unit];
+    }
     // The deep hash's iterative post-order walk over deep_import_order (no recursion limit).
-    std::vector<bool> open(program.units.size(), false);
+    std::vector<uint8_t> open(program.units.size(), 0);
     std::vector<std::pair<size_t, bool>> pending{{unit, false}};
     std::vector<size_t> named;
     std::vector<std::string_view> folded;
@@ -32006,7 +32917,7 @@ const std::string& interface_surface_hash(const Program& program, size_t unit) {
             if (open[at]) {
                 throw std::logic_error("interface_surface_hash: import cycle");
             }
-            open[at] = true;
+            open[at] = 1;
             pending.emplace_back(at, true);
             for (auto import : imports) {
                 if (memo[import].empty()) {
@@ -32022,7 +32933,7 @@ const std::string& interface_surface_hash(const Program& program, size_t unit) {
         const auto& module = here.module;
         const auto surface = interface_text(module);
         surfaces.interface_fingerprints[at] = {fingerprint(surface), surface.size()};
-        const auto text = surface + "reexports\n" + imported_symbol_identities(program, at, true);
+        const auto reexports = imported_symbol_identities(program, at, true);
         named.clear();
         named_units(surfaces, here, surface, named);
         // A `pub import` names its defining unit by index, not by spelling: the identity line
@@ -32045,8 +32956,18 @@ const std::string& interface_surface_hash(const Program& program, size_t unit) {
         // Sorted digests, not unit order: independent of unit indices and of how a unit is named.
         std::ranges::sort(folded);
         folded.erase(std::unique(folded.begin(), folded.end()), folded.end());
+        const size_t total_len = surface.size() + 10 + reexports.size();
+        char len_buf[32];
+        const auto [len_end, ec] =
+            std::to_chars(len_buf, len_buf + sizeof(len_buf) - 1, total_len);
+        size_t len_chars = ec == std::errc{} ? static_cast<size_t>(len_end - len_buf) : 0;
+        len_buf[len_chars++] = '\n';
         Hasher hasher;
-        hasher.update("crux-iface-5\n").update(std::to_string(text.size()) + '\n').update(text);
+        hasher.update("crux-iface-5\n")
+            .update(len_buf, len_chars)
+            .update(surface)
+            .update("reexports\n")
+            .update(reexports);
         for (const auto digest : folded) {
             hasher.update(digest);
         }
