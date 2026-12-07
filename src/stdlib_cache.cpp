@@ -1191,7 +1191,6 @@ void StdlibCache::trim_impl(uint64_t max_bytes, unsigned lock_wait_ms) const {
         }
         struct CacheEntry {
             std::string key;
-            uint64_t bytes = 0;
             fs::file_time_type mtime = fs::file_time_type::min();
             std::vector<std::pair<fs::path, uint64_t>> files;
         };
@@ -1227,7 +1226,6 @@ void StdlibCache::trim_impl(uint64_t max_bytes, unsigned lock_wait_ms) const {
             if (g.key.empty()) {
                 g.key = group_key;
             }
-            g.bytes += sz;
             if (mt > g.mtime) {
                 g.mtime = mt;
             }

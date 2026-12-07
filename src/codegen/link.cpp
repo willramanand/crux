@@ -190,12 +190,53 @@ std::vector<std::string> release_link_arguments(int opt_level) {
     return {};
 }
 
+namespace {
+char ascii_lower(char c) {
+    const auto u = static_cast<unsigned char>(c);
+    return (u >= 'A' && u <= 'Z') ? static_cast<char>(u + ('a' - 'A')) : static_cast<char>(u);
+}
+
+bool ascii_icontains(std::string_view haystack, std::string_view needle) {
+    if (needle.empty()) {
+        return true;
+    }
+    if (haystack.size() < needle.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
+        bool match = true;
+        for (std::size_t j = 0; j < needle.size(); ++j) {
+            if (ascii_lower(haystack[i + j]) != ascii_lower(needle[j])) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ascii_istarts_with(std::string_view text, std::string_view prefix) {
+    if (text.size() < prefix.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < prefix.size(); ++i) {
+        if (ascii_lower(text[i]) != ascii_lower(prefix[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+} // namespace
+
 std::vector<std::string> linker_thread_arguments(std::string_view os, std::size_t threads) {
     if (threads == 0) {
         return {};
     }
     const std::string linker_name = fs::path(CRUX_LINKER_PATH).filename().string();
-    if (linker_name.find("lld") == std::string::npos) {
+    if (!ascii_icontains(linker_name, "lld")) {
         return {};
     }
     if (os == "windows") {
@@ -296,35 +337,17 @@ std::vector<std::string> expand_link_line(const char* const* captured,
 #ifdef _WIN32
     // Phase 4B: lld-link's `addLibSearchPaths()` probes Visual Studio via COM/Registry (~10-15 ms
     // per link) whenever `/winsysroot:` is absent, even though link_command.cmake already captured
-    // every explicit `-libpath:`. Pass `/lldignoreenv` and `/winsysroot:NUL` (the reserved Windows
-    // device name, never a directory) when explicit libpaths are present to skip COM discovery and
-    // isolate from host `%LIB%`/`%LINK%` environment variables.
+    // every explicit MSVC/SDK `-libpath:` from CRUX_HOST_LIB. Pass `/lldignoreenv` and
+    // `/winsysroot:NUL` (the reserved Windows device name, never a directory) ONLY when configure
+    // captured non-empty host MSVC/SDK libpaths (CRUX_HAS_HOST_LIB) and the captured line carries
+    // a `-libpath:` outside Clang's own resource dir.
+#if CRUX_HAS_HOST_LIB
     const std::string linker_name = fs::path(CRUX_LINKER_PATH).filename().string();
-    if (linker_name.find("lld") != std::string::npos) {
-        auto ascii_istarts_with = [](std::string_view text, std::string_view prefix) {
-            if (text.size() < prefix.size()) {
-                return false;
-            }
-            for (std::size_t i = 0; i < prefix.size(); ++i) {
-                const auto ca = static_cast<unsigned char>(text[i]);
-                const auto cb = static_cast<unsigned char>(prefix[i]);
-                const char la = (ca >= 'A' && ca <= 'Z') ? static_cast<char>(ca + ('a' - 'A'))
-                                                         : static_cast<char>(ca);
-                const char lb = (cb >= 'A' && cb <= 'Z') ? static_cast<char>(cb + ('a' - 'A'))
-                                                         : static_cast<char>(cb);
-                if (la != lb) {
-                    return false;
-                }
-            }
-            return true;
-        };
-        bool has_libpath = false;
+    if (ascii_icontains(linker_name, "lld")) {
+        bool has_host_libpath = false;
         bool has_ignoreenv = false;
         bool has_winsysroot = false;
-        auto scan_arg = [&](std::string_view a) {
-            if (ascii_istarts_with(a, "-libpath:") || ascii_istarts_with(a, "/libpath:")) {
-                has_libpath = true;
-            }
+        auto scan_overrides = [&](std::string_view a) {
             if (ascii_istarts_with(a, "-lldignoreenv") || ascii_istarts_with(a, "/lldignoreenv")) {
                 has_ignoreenv = true;
             }
@@ -333,12 +356,19 @@ std::vector<std::string> expand_link_line(const char* const* captured,
             }
         };
         for (const auto& a : arguments) {
-            scan_arg(a);
+            if (ascii_istarts_with(a, "-libpath:") || ascii_istarts_with(a, "/libpath:")) {
+                const std::string_view dir = std::string_view(a).substr(9);
+                if (!ascii_icontains(dir, "\\lib\\clang\\") &&
+                    !ascii_icontains(dir, "/lib/clang/")) {
+                    has_host_libpath = true;
+                }
+            }
+            scan_overrides(a);
         }
         for (const auto& a : extra) {
-            scan_arg(a);
+            scan_overrides(a);
         }
-        if (has_libpath) {
+        if (has_host_libpath) {
             if (!has_ignoreenv) {
                 arguments.emplace_back("/lldignoreenv");
             }
@@ -347,6 +377,7 @@ std::vector<std::string> expand_link_line(const char* const* captured,
             }
         }
     }
+#endif
 #else
     // H1.6 (D86): panic traces print the ELF NT_GNU_BUILD_ID; ask lld for one unless the
     // captured driver line already does.
@@ -668,28 +699,61 @@ bool extract_coff_defined_externals(std::string_view bytes, std::vector<std::str
     if (sec_table > bytes.size() || sec_bytes > bytes.size() - sec_table) {
         return false;
     }
+    bool has_str_table = false;
+    std::size_t str_offset = 0;
+    std::uint32_t str_size = 0;
+    if (sym_offset != 0 && num_symbols != 0) {
+        const std::uint64_t sym_table_bytes = static_cast<std::uint64_t>(num_symbols) * 18U;
+        if (sym_offset > bytes.size() || sym_table_bytes > bytes.size() - sym_offset) {
+            return false;
+        }
+        str_offset =
+            static_cast<std::size_t>(sym_offset) + static_cast<std::size_t>(sym_table_bytes);
+        if (str_offset + 4U > bytes.size()) {
+            return false;
+        }
+        str_size = read_le32(raw + str_offset);
+        if (str_size < 4U || str_size > bytes.size() - str_offset) {
+            return false;
+        }
+        has_str_table = true;
+    }
+    auto lookup_str = [&](std::uint64_t offset) -> std::optional<std::string_view> {
+        if (!has_str_table || offset < 4U || offset >= str_size) {
+            return std::nullopt;
+        }
+        const std::size_t start = str_offset + static_cast<std::size_t>(offset);
+        const std::size_t str_end = str_offset + static_cast<std::size_t>(str_size);
+        const std::size_t nul = bytes.find('\0', start);
+        if (nul == std::string_view::npos || nul >= str_end) {
+            return std::nullopt;
+        }
+        return bytes.substr(start, nul - start);
+    };
     for (std::uint16_t s = 0; s < num_sections; ++s) {
-        const std::string_view sec_name(
+        const std::string_view raw_name(
             bytes.data() + sec_table + static_cast<std::size_t>(s) * 40U, 8);
+        const std::size_t nul = raw_name.find('\0');
+        std::string_view sec_name =
+            nul == std::string_view::npos ? raw_name : raw_name.substr(0, nul);
+        if (sec_name.starts_with("/")) {
+            // COFF long section name (`/<decimal-offset>` into the string table).
+            const auto off = parse_bundle_u64(sec_name.substr(1), str_size);
+            if (!off) {
+                return false;
+            }
+            const auto resolved = lookup_str(*off);
+            if (!resolved) {
+                return false;
+            }
+            sec_name = *resolved;
+        }
         if (sec_name.starts_with(".CRT$") || sec_name.starts_with(".drectve")) {
             return false; // Never risk dropping static constructors or linker directives.
         }
     }
     if (sym_offset == 0 || num_symbols == 0) {
         return true;
-    }
-    const std::uint64_t sym_table_bytes = static_cast<std::uint64_t>(num_symbols) * 18U;
-    if (sym_offset > bytes.size() || sym_table_bytes > bytes.size() - sym_offset) {
-        return false;
-    }
-    const std::size_t str_offset =
-        static_cast<std::size_t>(sym_offset) + static_cast<std::size_t>(sym_table_bytes);
-    if (str_offset + 4U > bytes.size()) {
-        return false;
-    }
-    const std::uint32_t str_size = read_le32(raw + str_offset);
-    if (str_size < 4U || str_size > bytes.size() - str_offset) {
-        return false;
     }
     for (std::uint32_t i = 0; i < num_symbols;) {
         const std::size_t off =
@@ -700,19 +764,17 @@ bool extract_coff_defined_externals(std::string_view bytes, std::vector<std::str
         const auto sec_num = static_cast<std::int16_t>(read_le16(raw + off + 12));
         const std::uint8_t sclass = raw[off + 16];
         const std::uint8_t naux = raw[off + 17];
+        if (sclass == 105U) {
+            return false; // IMAGE_SYM_CLASS_WEAK_EXTERNAL: fall back cleanly to loose objects.
+        }
         // IMAGE_SYM_CLASS_EXTERNAL == 2; defined if sec_num > 0, absolute (-1), or common.
         if (sclass == 2U && (sec_num > 0 || sec_num == -1 || (sec_num == 0 && value > 0))) {
             if (n_zeros == 0) {
-                if (n_str_off < 4U || n_str_off >= str_size) {
+                const auto resolved = lookup_str(n_str_off);
+                if (!resolved) {
                     return false;
                 }
-                const std::size_t start = str_offset + static_cast<std::size_t>(n_str_off);
-                const std::size_t str_end = str_offset + static_cast<std::size_t>(str_size);
-                const std::size_t nul = bytes.find('\0', start);
-                if (nul == std::string_view::npos || nul >= str_end) {
-                    return false;
-                }
-                out.push_back(bytes.substr(start, nul - start));
+                out.push_back(*resolved);
             } else {
                 const std::string_view short_name(bytes.data() + off, 8);
                 const std::size_t nul = short_name.find('\0');
@@ -817,8 +879,7 @@ std::optional<FileDigest> write_std_bundle_archive(const Digest& secret,
     blobs.reserve(members.size());
     std::uint64_t total_payload = 0;
     for (const auto& m : members) {
-        std::error_code ec;
-        if (!fs::is_regular_file(fs::symlink_status(m.path, ec)) || ec) {
+        if (!query_file_stat(m.path)) {
             return std::nullopt;
         }
         const std::uint64_t remaining =
@@ -942,6 +1003,7 @@ std::optional<fs::path> prepare_std_bundle(const Digest& secret, std::string_vie
     }
 
     try {
+        require_no_links(cache_root, fs::path("bundles"), "bundle cache directory");
         const fs::path bundles_dir = cache_root / "bundles";
         std::error_code ec;
         const auto dir_st = fs::symlink_status(bundles_dir, ec);
@@ -955,16 +1017,18 @@ std::optional<fs::path> prepare_std_bundle(const Digest& secret, std::string_vie
                 return std::nullopt;
             }
         }
-        if (fs::is_symlink(fs::symlink_status(bundles_dir, ec)) || ec) {
-            return std::nullopt;
-        }
+        require_no_links(cache_root, fs::path("bundles"), "bundle cache directory");
 
         const std::string hex = to_hex(std_bundle_key(secret, triple, arch, members));
-        const fs::path bundle_path = bundles_dir / (hex + (coff_indexed ? ".lib" : ".a"));
-        const fs::path meta_path = bundles_dir / (hex + ".sha");
+        const std::string bundle_name = hex + (coff_indexed ? ".lib" : ".a");
+        const std::string meta_name = hex + ".sha";
+        require_no_links(bundles_dir, fs::path(bundle_name), "bundle cache file");
+        require_no_links(bundles_dir, fs::path(meta_name), "bundle metadata file");
+        const fs::path bundle_path = bundles_dir / bundle_name;
+        const fs::path meta_path = bundles_dir / meta_name;
 
         auto verify_existing = [&](const FileDigest& expected) -> bool {
-            if (!fs::is_regular_file(fs::symlink_status(bundle_path, ec)) || ec) {
+            if (!query_file_stat(bundle_path)) {
                 return false;
             }
             const auto actual =
@@ -974,7 +1038,7 @@ std::optional<fs::path> prepare_std_bundle(const Digest& secret, std::string_vie
                    digest_equal(actual->digest, expected.digest);
         };
 
-        if (fs::is_regular_file(fs::symlink_status(meta_path, ec)) && !ec) {
+        if (query_file_stat(meta_path)) {
             const auto meta_read = read_bounded(meta_path, std_bundle_max_meta_bytes);
             if (meta_read.status == BoundedRead::Ok) {
                 if (const auto expected = parse_std_bundle_meta(secret, meta_read.text);
@@ -1005,8 +1069,12 @@ std::optional<fs::path> prepare_std_bundle(const Digest& secret, std::string_vie
         }
         const fs::path staged_meta = bundles_dir / ("." + hex + ".sha.tmp-" + suffix);
         const std::string meta_text = format_std_bundle_meta(secret, *written);
-        write_file(staged_meta, meta_text);
-        (void)publish_bundle_best_effort(staged_meta, meta_path);
+        try {
+            write_file(staged_meta, meta_text);
+            (void)publish_bundle_best_effort(staged_meta, meta_path);
+        } catch (const std::exception&) {
+            fs::remove(staged_meta, ec);
+        }
         return bundle_path;
     } catch (const std::exception&) {
         return std::nullopt;

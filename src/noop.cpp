@@ -250,8 +250,9 @@ fs::path cache_slot(const std::string& source_path, const fs::path& destination,
 // absolute (user-chosen) root from its own last component. The slot's ir/ directory
 // (--emit-llvm, D35) and the object store `objects/` (D40) are written through the same way.
 void check_cache_links(const fs::path& cache_root, const fs::path& slot) {
-    for (const auto& leaf : {slot / "staging", slot / "ir", slot / "thinlto-cache",
-                             fs::path("objects"), fs::path("stat-index.v1")}) {
+    for (const auto& leaf :
+         {slot / "staging", slot / "ir", slot / "thinlto-cache", fs::path("objects"),
+          fs::path("bundles"), fs::path("embedded-runtime"), fs::path("stat-index.v1")}) {
         auto root = cache_root.lexically_normal();
         if (!root.has_filename() && root.has_relative_path()) {
             root = root.parent_path(); // "dir/" -> "dir"

@@ -2799,6 +2799,7 @@ static int run_compiler(int argc, char** argv) {
             // objects into a single verified deterministic static archive (cached under
             // `<cache_root>/bundles/` in incremental mode, staged under `--no-incremental` so
             // `--verify-incremental` stays byte-identical).
+            const bool use_persistent_link_cache = use_store && !no_incremental;
             std::optional<fs::path> std_bundle_path;
             std::vector<bool> bundled_cgu(cgu_count, false);
             const bool coff_indexed_bundle = std::string_view(selected->os) == "windows";
@@ -2813,9 +2814,9 @@ static int run_compiler(int argc, char** argv) {
                     StageScope bundle_stage("std_bundle");
                     std_bundle_path = prepare_std_bundle(
                         secret, triple, selected->arch, std::move(std_members),
-                        use_store ? cache_root : fs::path{},
+                        use_persistent_link_cache ? cache_root : fs::path{},
                         staging.path / (coff_indexed_bundle ? "std-bundle.lib" : "std-bundle.a"),
-                        use_store ? &stat_index : nullptr, coff_indexed_bundle);
+                        use_persistent_link_cache ? &stat_index : nullptr, coff_indexed_bundle);
                     if (std_bundle_path) {
                         for (size_t i = 0; i < cgu_count; ++i) {
                             if (is_std_cache_eligible(program, cgus, i)) {
@@ -2843,29 +2844,38 @@ static int run_compiler(int argc, char** argv) {
                 link_inputs.push_back(objects[i].string());
             }
             // The embedded runtime + builtins archive: reused content-addressed from
-            // `<cache_root>/runtime/` when `use_store` is active (verified via `stat_index` or
+            // `<cache_root>/embedded-runtime/` when persistent incremental caching is active
+            // (never `<cache_root>/runtime/`, verified via `require_no_links` + `stat_index` or
             // streaming BLAKE3, atomic temp+publish on miss), falling back to private staging.
             StageScope runtime_stage("runtime_stage");
             auto materialize_embedded_blob = [&](const fs::path& staged_fallback,
                                                  const std::string& cached_name,
                                                  std::string_view bytes,
                                                  const std::string& expected_fp) -> fs::path {
-                if (use_store) {
+                if (use_persistent_link_cache) {
+                    fs::path tmp;
+                    std::error_code ec;
                     try {
-                        const fs::path rt_dir = cache_root / "runtime";
-                        std::error_code ec;
+                        require_no_links(cache_root, fs::path("embedded-runtime"),
+                                         "embedded runtime cache directory");
+                        const fs::path rt_dir = cache_root / "embedded-runtime";
                         const auto dir_st = fs::symlink_status(rt_dir, ec);
                         if (!ec && fs::exists(dir_st) && !fs::is_directory(dir_st)) {
-                            throw std::runtime_error("runtime cache dir is not a directory");
+                            throw std::runtime_error(
+                                "embedded runtime cache dir is not a directory");
                         }
                         if (ec || !fs::exists(dir_st)) {
                             ec.clear();
                             fs::create_directories(rt_dir, ec);
                         }
-                        if (!ec && !fs::is_symlink(fs::symlink_status(rt_dir, ec)) && !ec) {
+                        if (!ec) {
+                            require_no_links(cache_root, fs::path("embedded-runtime"),
+                                             "embedded runtime cache directory");
+                            require_no_links(rt_dir, fs::path(cached_name),
+                                             "embedded runtime cache file");
                             const fs::path cached = rt_dir / cached_name;
                             auto verified = [&]() {
-                                if (!fs::is_regular_file(fs::symlink_status(cached, ec)) || ec) {
+                                if (!query_file_stat(cached)) {
                                     return false;
                                 }
                                 const auto actual =
@@ -2875,20 +2885,23 @@ static int run_compiler(int argc, char** argv) {
                             if (verified()) {
                                 return cached;
                             }
-                            const fs::path tmp =
-                                rt_dir / ("." + cached_name + ".tmp-" + unique_suffix());
+                            tmp = rt_dir / ("." + cached_name + ".tmp-" + unique_suffix());
                             write_file(tmp, bytes);
                             try {
                                 publish_file(tmp, cached);
                                 return cached;
                             } catch (const std::exception&) {
                                 fs::remove(tmp, ec);
+                                tmp.clear();
                                 if (verified()) {
                                     return cached;
                                 }
                             }
                         }
                     } catch (const std::exception&) {
+                        if (!tmp.empty()) {
+                            fs::remove(tmp, ec);
+                        }
                         // Fall back cleanly to private staging.
                     }
                 }
@@ -3156,9 +3169,18 @@ static int run_compiler(int argc, char** argv) {
                 fs::remove_all(ir_directory, ignored);
             }
             // Kept in the slot (unrecorded: the executable record covers its content) for
-            // link-only experiments.
+            // link-only experiments (`panic.o` contract).
             if (fs::exists(staged_runtime, ignored)) {
                 publish_file(staged_runtime, runtime_object);
+            } else {
+                const auto existing_rt =
+                    query_file_stat(runtime_object)
+                        ? stat_index.raw_fingerprint_of(runtime_object, runtime_bytes.size() + 1)
+                        : std::nullopt;
+                if (!existing_rt || *existing_rt != runtime_fp) {
+                    write_file(staged_runtime, runtime_bytes);
+                    publish_file(staged_runtime, runtime_object);
+                }
             }
             {
                 auto pdb = is_reloadable ? output.parent_path() / (output.stem().string() + "-" +

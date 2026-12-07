@@ -67066,6 +67066,25 @@ fn main(): i32 {
         self.assertIn("matches a clean build", res_v2.stderr)
         self.assertEqual(subprocess.run([str(exe)], timeout=10 * SCALE).returncode, 15)
 
+        # --no-incremental must never read or populate <cache_root>/bundles/ or embedded-runtime/.
+        noinc_cache = src.parent / "noinc_cache"
+        noinc_exe = src.parent / f"noinc{exe_ext}"
+        noinc_line = src.parent / "noinc.link"
+        res_noinc = self.invoke("build", src, "-o", noinc_exe, "--no-incremental",
+                                "--cache-root", noinc_cache,
+                                env={"CRUX_INTERNAL_LINK_LINE": str(noinc_line)})
+        self.assertEqual(res_noinc.returncode, 0, res_noinc.stdout + res_noinc.stderr)
+        self.assertEqual(subprocess.run([str(noinc_exe)], timeout=10 * SCALE).returncode, 15)
+        self.assertFalse((noinc_cache / "bundles").exists(), "bundles dir created under --no-incremental")
+        self.assertFalse((noinc_cache / "embedded-runtime").exists(),
+                         "embedded-runtime dir created under --no-incremental")
+        # Even against a warm cache_root, --no-incremental must not link the persistent cached bundle.
+        res_noinc2 = self.invoke("build", src, "-o", noinc_exe, "--no-incremental",
+                                 "--cache-root", cache_root,
+                                 env={"CRUX_INTERNAL_LINK_LINE": str(noinc_line)})
+        self.assertEqual(res_noinc2.returncode, 0, res_noinc2.stdout + res_noinc2.stderr)
+        self.assertNotIn(str(bundle_file), noinc_line.read_text().splitlines())
+
         # @runtime::panic hook with >= 4 stdlib CGUs bundled still fires cleanly.
         hook_src = self.module_fixture({
             "main.cx": (
@@ -67127,6 +67146,16 @@ fn main(): i32 {
         r_warm = self.invoke("build", src_warm, "-o", exe_warm, "--cache-root", src_warm.parent / "c",
                              env=base_env)
         self.assertEqual(r_warm.returncode, 0, r_warm.stdout + r_warm.stderr)
+
+        # Positive control: un-overridden second project MUST hit the warmed stdlib summaries.
+        src_hit = make_app("hit")
+        exe_hit = src_hit.parent / f"hit{exe_ext}"
+        tim_hit = src_hit.parent / "t_hit.json"
+        r_hit = self.invoke("build", src_hit, "-o", exe_hit, "--cache-root", src_hit.parent / "c",
+                            "--timings", tim_hit, env=base_env)
+        self.assertEqual(r_hit.returncode, 0, r_hit.stdout + r_hit.stderr)
+        c_hit = json.loads(tim_hit.read_text())["counters"]
+        self.assertGreater(c_hit["units_summarized"], 0, c_hit)
 
         for label, extra_env in (
             ("vendor-links", {"CRUX_INTERNAL_VENDOR_LINKS": "absent_mod=fake_lib"}),
