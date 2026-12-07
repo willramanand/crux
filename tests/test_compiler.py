@@ -68490,6 +68490,126 @@ fn main(): i32 {
         self.assertEqual(r_env.returncode, 0, r_env.stdout + r_env.stderr)
         self.assertEqual(json.loads(tim_env.read_text(encoding="utf-8"))["counters"]["fast_cgus"], 0)
 
+    def test_phase5b_standalone_primitive_alias_and_generic_skip(self):
+        """Phase 5B: standalone cxfront rehydrates primitive type aliases cleanly and skips
+        double-frontend cx.check on generic programs without interfaces."""
+        exe_ext = ".exe" if os.name == "nt" else ""
+        alias_src = self.fixture(
+            "module p5b_alias;\n"
+            "pub type UserId = i64;\n"
+            "type Delta = i64;\n"
+            "const BASE: UserId = 40;\n"
+            "struct Account { pub id: UserId; }\n"
+            "fn bump(a: Account, d: Delta): UserId { return a.id + d; }\n"
+            "fn main(): i32 {\n"
+            "    let a = Account { id: BASE };\n"
+            "    let r = bump(a, 2);\n"
+            "    if (r == 42) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            "p5b_alias",
+        )
+        alias_exe = WORK / f"p5b_alias{exe_ext}"
+        alias_tim = WORK / "p5b_alias_timings.json"
+        alias_cache = WORK / "p5b_alias_cache"
+        shutil.rmtree(alias_cache, ignore_errors=True)
+        res = self.invoke("build", alias_src, "-o", alias_exe, "--cache-root", alias_cache,
+                          "--timings", alias_tim, "--verify-incremental")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        ms = json.loads(alias_tim.read_text())["milliseconds"]
+        self.assertIn("cx.check", ms, ms)
+        self.assertIn("cx.import", ms, ms)
+        self.assertEqual(subprocess.run([alias_exe], timeout=10 * SCALE).returncode, 0)
+
+        gen_src = self.fixture(
+            "module p5b_gen;\n"
+            "struct Box<T> { pub v: T; }\n"
+            "fn id<T>(x: T): T { return move x; }\n"
+            "fn main(): i32 {\n"
+            "    let b = Box<i32> { v: id<i32>(0) };\n"
+            "    return b.v;\n"
+            "}\n",
+            "p5b_gen",
+        )
+        gen_exe = WORK / f"p5b_gen{exe_ext}"
+        gen_tim = WORK / "p5b_gen_timings.json"
+        gen_cache = WORK / "p5b_gen_cache"
+        shutil.rmtree(gen_cache, ignore_errors=True)
+        res_gen = self.invoke("build", gen_src, "-o", gen_exe, "--cache-root", gen_cache,
+                              "--timings", gen_tim)
+        self.assertEqual(res_gen.returncode, 0, res_gen.stdout + res_gen.stderr)
+        ms_gen = json.loads(gen_tim.read_text())["milliseconds"]
+        self.assertNotIn("cx.check", ms_gen, ms_gen)
+        self.assertNotIn("cx.import", ms_gen, ms_gen)
+        self.assertEqual(subprocess.run([gen_exe], timeout=10 * SCALE).returncode, 0)
+
+        # 3. Re-exported cross-unit primitive alias (`pub import a::UserId;` + `const BASE: b::UserId = 42;`).
+        reexp_dir = WORK / "p5b_reexp_alias"
+        shutil.rmtree(reexp_dir, ignore_errors=True)
+        reexp_dir.mkdir(parents=True)
+        (reexp_dir / "a.cx").write_text("module a;\npub type UserId = i64;\n", encoding="utf-8")
+        (reexp_dir / "b.cx").write_text("module b;\npub import a::UserId;\n", encoding="utf-8")
+        reexp_main = reexp_dir / "main.cx"
+        reexp_main.write_text(
+            "module main;\n"
+            "import b;\n"
+            "const BASE: b::UserId = 42;\n"
+            "fn main(): i32 {\n"
+            "    if (BASE == 42) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        reexp_exe = reexp_dir / f"reexp{exe_ext}"
+        res_reexp = self.invoke("build", reexp_main, "-o", reexp_exe,
+                                "--cache-root", reexp_dir / "cache")
+        self.assertEqual(res_reexp.returncode, 0, res_reexp.stdout + res_reexp.stderr)
+        self.assertEqual(subprocess.run([reexp_exe], timeout=10 * SCALE).returncode, 0)
+
+        # 4. Initialized `static` global with primitive alias must populate static_bytes and run cleanly.
+        stat_src = self.fixture(
+            "module p5b_static_alias;\n"
+            "type UserId = i64;\n"
+            "static S: UserId = 5000000000;\n"
+            "fn main(): i32 {\n"
+            "    if (S == 5000000000) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            "p5b_static_alias",
+        )
+        stat_exe = WORK / f"p5b_static_alias{exe_ext}"
+        stat_cache = WORK / "p5b_static_alias_cache"
+        shutil.rmtree(stat_cache, ignore_errors=True)
+        res_stat = self.invoke("build", stat_src, "-o", stat_exe, "--cache-root", stat_cache)
+        self.assertEqual(res_stat.returncode, 0, res_stat.stdout + res_stat.stderr)
+        self.assertEqual(subprocess.run([stat_exe], timeout=10 * SCALE).returncode, 0)
+
+        # 5. Out-of-range and type-mismatched const initializers behind primitive aliases must reject
+        # with exact --frontend=cxx parity (E0501 for out-of-range integer, E0102 for type mismatch).
+        for label, expected_code, bad_body in [
+            ("tiny_range", "E0501", "type Tiny = i8;\nconst BAD: Tiny = 999;\nfn main(): i32 { return 0; }\n"),
+            ("flag_mismatch", "E0102", "type Flag = bool;\nconst BAD: Flag = 999;\nfn main(): i32 { return 0; }\n"),
+        ]:
+            bad_src = self.fixture(f"module p5b_{label};\n" + bad_body, f"p5b_{label}")
+            bad_crux = self.envelope(self.invoke("check", bad_src, "--format", "json"))
+            bad_cxx = self.envelope(self.invoke("check", "--frontend=cxx", bad_src, "--format", "json"))
+            crux_codes = [d["code"] for d in bad_crux["diagnostics"]]
+            cxx_codes = [d["code"] for d in bad_cxx["diagnostics"]]
+            self.assertIn(expected_code, crux_codes, (label, bad_crux["diagnostics"]))
+            self.assertEqual(crux_codes, cxx_codes, (label, bad_crux["diagnostics"], bad_cxx["diagnostics"]))
+
+    def test_phase5b_scalar_static_skips_synthesized_methods(self):
+        """Phase 5B: CheckIndex lookup in scalar_static must ignore synthesized_methods."""
+        src = self.fixture(
+            "module p5b_scalar_synth;\n"
+            "interface Zero { fn zero(): Self { return 0; } }\n"
+            "i32 impl Zero;\n"
+            "fn main(): i32 { return i32.zero(); }\n",
+            "p5b_scalar_synth",
+        )
+        res = self.envelope(self.invoke("check", src, "--format", "json"))
+        codes = [d["code"] for d in res["diagnostics"]]
+        self.assertIn("E0110", codes, res["diagnostics"])
 
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.

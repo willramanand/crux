@@ -42,7 +42,11 @@ namespace fs = std::filesystem;
 namespace {
 // Length-prefixed field: "<decimal size>:<bytes>", so concatenated fields stay unambiguous.
 void field(Hasher& hasher, std::string_view bytes) {
-    hasher.update(std::to_string(bytes.size()) + ':').update(bytes);
+    char buf[32];
+    const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf) - 1, bytes.size());
+    size_t len = ec == std::errc{} ? static_cast<size_t>(ptr - buf) : 0;
+    buf[len++] = ':';
+    hasher.update(buf, len).update(bytes);
 }
 void field(Hasher& hasher, const Digest& digest) {
     field(hasher, std::string_view(reinterpret_cast<const char*>(digest.data()), digest.size()));
@@ -420,14 +424,9 @@ const std::string& UnitInputs::operator()(size_t unit) {
 std::vector<std::string> unit_input_digests(const Program& program, size_t workers,
                                             uint64_t* source_bytes_hashed) {
     const size_t count = program.units.size();
-    // interface_surface_hash memoizes into the program (not thread-safe): fill it here, so each
-    // worker's lookups below only read it. A surface folds the named units already memoized, so
-    // the fill order is the serial unit_input_digest loop's (every caller then sees one value).
-    for (size_t i = 0; i < count; ++i) {
-        for (auto import : deep_import_order(program, i)) {
-            (void)interface_surface_hash(program, import);
-        }
-    }
+    // Phase 5B: compute per-unit interface_text + fingerprint + prefix hash in parallel, then
+    // fold surface hashes in the exact serial post-order before concurrent unit_input_digest reads.
+    precompute_interface_surfaces(program, workers);
     std::vector<std::string> digests(count);
     std::vector<uint64_t> bytes(count, 0);
     const auto escaped = run_pool(workers, count, [&](size_t i) {

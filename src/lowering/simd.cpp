@@ -120,7 +120,7 @@ Value Backend::simd_literal(const Expr& e) {
 // `v.to_array()` into an array place: lane i to element i (the array has no tail padding).
 void Backend::simd_to_array(const Expr& e, const Addr& dest) {
     const auto v = expression(*e.args[0]);
-    for (uint64_t i = 0; i < e.cast_type.length; ++i) {
+    for (uint64_t i = 0; i < e.cast_type->length; ++i) {
         const auto index = fn.integer(types.i64(), std::to_string(i));
         fn.store(fn.extract_element(v, index), fn.element(dest, index, true));
     }
@@ -129,7 +129,7 @@ void Backend::simd_to_array(const Expr& e, const Addr& dest) {
 // Sequential `acc = op(acc, lane i)` over every lane: ordered float sums (each step rounds,
 // f16 / bf16 in f32), min / max by minimumNumber (D-H7.4) and checked i128 sums.
 Value Backend::lane_fold(const Expr& e, const Value& v, const std::string& op) {
-    const auto& t = e.cast_type;
+    const Type& t = e.cast_type;
     const Type& lane = *t.element;
     const auto at = [&](uint64_t i) {
         return fn.extract_element(v, fn.integer(types.i64(), std::to_string(i)));
@@ -158,7 +158,7 @@ Value Backend::lane_fold(const Expr& e, const Value& v, const std::string& op) {
 // Checked integer `reduce_add`: lanes widened to twice their width (exact for N <= 64), one
 // wrapping reduce, then one range check (simd.md Lane semantics); i128 lanes add in order.
 Value Backend::checked_reduce_add(const Expr& e, const Value& v) {
-    const auto& t = e.cast_type;
+    const Type& t = e.cast_type;
     const Type& lane = *t.element;
     if (lane.bits() >= 128) {
         return lane_fold(e, v, "add");
@@ -182,7 +182,7 @@ Value Backend::checked_reduce_add(const Expr& e, const Value& v) {
 // `X.load(xs, i)` (`stored` null) / `v.store(ys, i)`: lanes xs[i .. i + N] at the lane
 // alignment (unaligned for the vector); `i > len` or `len - i < N` panics P0006 first.
 Value Backend::simd_memory(const Expr& e, const Value* stored) {
-    const auto& t = e.cast_type;
+    const Type& t = e.cast_type;
     const size_t first = stored ? 1 : 0;
     const auto view = expression(*e.args[first]);
     const auto index = expression(*e.args[first + 1]);
@@ -204,7 +204,7 @@ Value Backend::simd_memory(const Expr& e, const Value* stored) {
 
 Value Backend::simd_method(const Expr& e) {
     const std::string_view op = std::string_view(e.text).substr(std::string_view("simd.").size());
-    const auto& t = e.cast_type;
+    const Type& t = e.cast_type;
     const Type& lane = *t.element;
     const bool is_signed = lane.signed_int();
     if (op == "splat") {

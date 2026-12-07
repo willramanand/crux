@@ -103,6 +103,11 @@ class Reader {
             s = string(*id);
         }
     }
+    void str(uint32_t tag, CompactString& s) {
+        if (const auto id = one(tag)) {
+            s = string(*id);
+        }
+    }
     void opt_str(uint32_t tag, std::optional<std::string>& s) {
         if (const auto id = one(tag)) {
             s = string(*id);
@@ -129,18 +134,33 @@ class Reader {
         }
     }
     void strs(uint32_t tag, std::vector<std::string>& values) {
-        for (const uint32_t id : take(tag)) {
-            values.push_back(string(id));
+        const auto [first, last] = take_range(tag);
+        if (first == last) {
+            return;
+        }
+        values.reserve(values.size() + (last - first));
+        for (size_t i = first; i < last; ++i) {
+            values.push_back(string(pair_pool[i].second));
         }
     }
     template <class T> void nums(uint32_t tag, std::vector<T>& values) {
-        for (const uint32_t value : take(tag)) {
-            values.push_back(small<T>(value));
+        const auto [first, last] = take_range(tag);
+        if (first == last) {
+            return;
+        }
+        values.reserve(values.size() + (last - first));
+        for (size_t i = first; i < last; ++i) {
+            values.push_back(small<T>(pair_pool[i].second));
         }
     }
     void bools(uint32_t tag, std::vector<bool>& values) {
-        for (const uint32_t value : take(tag)) {
-            values.push_back(boolean(value));
+        const auto [first, last] = take_range(tag);
+        if (first == last) {
+            return;
+        }
+        values.reserve(values.size() + (last - first));
+        for (size_t i = first; i < last; ++i) {
+            values.push_back(boolean(pair_pool[i].second));
         }
     }
     void span_field(uint32_t tag, uint32_t end_tag, Span& s) {
@@ -154,16 +174,27 @@ class Reader {
         }
     }
     void spans(uint32_t tag, uint32_t end_tag, std::vector<Span>& values) {
-        const auto starts = take(tag);
-        const auto ends = take(end_tag);
-        if (starts.size() != ends.size()) {
+        const auto [s_first, s_last] = take_range(tag);
+        const auto [e_first, e_last] = take_range(end_tag);
+        const size_t count = s_last - s_first;
+        if (count != e_last - e_first) {
             malformed("a Span list without its other half");
         }
-        for (size_t i = 0; i < starts.size(); ++i) {
-            values.push_back(checked_span(starts[i], ends[i]));
+        if (count == 0) {
+            return;
+        }
+        values.reserve(values.size() + count);
+        for (size_t i = 0; i < count; ++i) {
+            values.push_back(checked_span(pair_pool[s_first + i].second,
+                                          pair_pool[e_first + i].second));
         }
     }
     void type(uint32_t tag, Type& t) {
+        if (const auto id = one(tag)) {
+            t = type_at(*id);
+        }
+    }
+    void type(uint32_t tag, CompactType& t) {
         if (const auto id = one(tag)) {
             t = type_at(*id);
         }
@@ -173,17 +204,35 @@ class Reader {
             t = type_at(*id);
         }
     }
+    void opt_type(uint32_t tag, OptionalType& t) {
+        if (const auto id = one(tag)) {
+            t = type_at(*id);
+        }
+    }
     void types(uint32_t tag, std::vector<Type>& values) {
-        for (const uint32_t id : take(tag)) {
-            values.push_back(type_at(id));
+        const auto [first, last] = take_range(tag);
+        if (first == last) {
+            return;
+        }
+        values.reserve(values.size() + (last - first));
+        for (size_t i = first; i < last; ++i) {
+            values.push_back(type_at(pair_pool[i].second));
         }
     }
     void type_rows(uint32_t tag, std::vector<std::vector<Type>>& rows) {
-        for (const uint32_t id : take(tag)) {
+        const auto [first, last] = take_range(tag);
+        if (first == last) {
+            return;
+        }
+        rows.reserve(rows.size() + (last - first));
+        for (size_t i = first; i < last; ++i) {
+            const uint32_t id = pair_pool[i].second;
             Enter entered(*this, id, k_list);
             std::vector<Type> row;
-            for (const uint32_t item : take(CxfTag_item)) {
-                row.push_back(type_at(item));
+            const auto [r_first, r_last] = take_range(CxfTag_item);
+            row.reserve(r_last - r_first);
+            for (size_t j = r_first; j < r_last; ++j) {
+                row.push_back(type_at(pair_pool[j].second));
             }
             entered.done();
             rows.push_back(std::move(row));
@@ -195,7 +244,13 @@ class Reader {
         }
     }
     void type_args_list(uint32_t tag, std::vector<std::shared_ptr<const TypeArguments>>& list) {
-        for (const uint32_t id : take(tag)) {
+        const auto [first, last] = take_range(tag);
+        if (first == last) {
+            return;
+        }
+        list.reserve(list.size() + (last - first));
+        for (size_t i = first; i < last; ++i) {
+            const uint32_t id = pair_pool[i].second;
             list.push_back(id ? args_at(id) : nullptr);
         }
     }
@@ -210,7 +265,13 @@ class Reader {
         }
     }
     void exprs(uint32_t tag, std::vector<E>& values) {
-        for (const uint32_t id : take(tag)) {
+        const auto [first, last] = take_range(tag);
+        if (first == last) {
+            return;
+        }
+        values.reserve(values.size() + (last - first));
+        for (size_t i = first; i < last; ++i) {
+            const uint32_t id = pair_pool[i].second;
             values.push_back(id ? unique<Expr>(id) : nullptr);
         }
     }
@@ -220,17 +281,35 @@ class Reader {
         }
     }
     void stmts(uint32_t tag, std::vector<S>& values) {
-        for (const uint32_t id : take(tag)) {
+        const auto [first, last] = take_range(tag);
+        if (first == last) {
+            return;
+        }
+        values.reserve(values.size() + (last - first));
+        for (size_t i = first; i < last; ++i) {
+            const uint32_t id = pair_pool[i].second;
             values.push_back(id ? unique<Stmt>(id) : nullptr);
         }
     }
     void arms(uint32_t tag, std::vector<std::unique_ptr<MatchArm>>& values) {
-        for (const uint32_t id : take(tag)) {
+        const auto [first, last] = take_range(tag);
+        if (first == last) {
+            return;
+        }
+        values.reserve(values.size() + (last - first));
+        for (size_t i = first; i < last; ++i) {
+            const uint32_t id = pair_pool[i].second;
             values.push_back(id ? unique<MatchArm>(id) : nullptr);
         }
     }
     template <class X> void nodes(uint32_t tag, std::vector<X>& values) {
-        for (const uint32_t id : take(tag)) {
+        const auto [first, last] = take_range(tag);
+        if (first == last) {
+            return;
+        }
+        values.reserve(values.size() + (last - first));
+        for (size_t i = first; i < last; ++i) {
+            const uint32_t id = pair_pool[i].second;
             X x{};
             read(id, x);
             values.push_back(std::move(x));
@@ -254,8 +333,13 @@ class Reader {
         }
     }
     void patterns(uint32_t tag, std::vector<std::shared_ptr<MatchPattern>>& values) {
-        for (const uint32_t id : take(tag)) {
-            values.push_back(owned_pattern(id));
+        const auto [first, last] = take_range(tag);
+        if (first == last) {
+            return;
+        }
+        values.reserve(values.size() + (last - first));
+        for (size_t i = first; i < last; ++i) {
+            values.push_back(owned_pattern(pair_pool[i].second));
         }
     }
     void ref(uint32_t tag, Expr*& pointer) {
@@ -272,8 +356,9 @@ class Reader {
   private:
     struct Cursor {
         uint32_t id;
-        // (tag, value), stably sorted by tag: a tag's values keep their order.
-        std::vector<std::pair<uint32_t, uint32_t>> pairs;
+        // Slice [begin, end) into `pair_pool`, stably sorted by tag.
+        size_t begin = 0;
+        size_t end = 0;
         size_t consumed = 0;
     };
     // Scope of one node: done() at the scope's normal end rejects unread tags; the destructor
@@ -296,8 +381,10 @@ class Reader {
     const CxfAst& v;
     ImportLimits limits;
     uint64_t budget = 0;
+    bool needs_refs = false;
     std::vector<Cursor> stack;
-    std::vector<bool> open;
+    std::vector<std::pair<uint32_t, uint32_t>> pair_pool;
+    std::vector<uint8_t> open;
     std::unordered_map<uint32_t, std::shared_ptr<const void>> shared_by_id;
     std::unordered_map<uint32_t, std::shared_ptr<const TypeArguments>> args_by_id;
     std::unordered_map<uint32_t, void*> exprs_by_id, stmts_by_id, arms_by_id;
@@ -327,8 +414,12 @@ class Reader {
             malformed("root " + std::to_string(v.root) + " out of bounds");
         }
         for (uint32_t k = 0; k < v.node_count; ++k) {
-            if (v.kinds[k] > k_last) {
+            const uint8_t kind = v.kinds[k];
+            if (kind > k_last) {
                 malformed("node " + std::to_string(k) + " kind out of range");
+            }
+            if (kind == k_embed || kind == k_condition_block) {
+                needs_refs = true;
             }
             if (uint64_t{v.firsts[k]} + 2 * uint64_t{v.lens[k]} > v.extra_len) {
                 malformed("node " + std::to_string(k) + " pairs out of bounds");
@@ -336,14 +427,16 @@ class Reader {
             // `c enum E { ... }` without `: T` sets the synthetic `repr` field span to
             // `{brace.start, name.end}` (src/parser.cpp), so `starts[k] > ends[k]` is valid there.
             if (v.starts[k] > limits.source_size || v.ends[k] > limits.source_size ||
-                (v.kinds[k] != k_field && v.starts[k] > v.ends[k])) {
+                (kind != k_field && v.starts[k] > v.ends[k])) {
                 malformed("node " + std::to_string(k) + " span out of bounds");
             }
             if (v.texts[k] > v.string_count) {
                 malformed("node " + std::to_string(k) + " text out of bounds");
             }
         }
-        open.assign(v.node_count, false);
+        open.assign(v.node_count, 0);
+        stack.reserve(64);
+        pair_pool.reserve(256);
     }
     Cursor& cur() {
         return stack.back();
@@ -366,50 +459,93 @@ class Reader {
             malformed("more node visits than the view allows");
         }
         --budget;
-        Cursor c{id, {}, 0};
-        c.pairs.reserve(v.lens[id]);
-        const uint32_t* at = v.extra + v.firsts[id];
-        for (size_t i = 0; i < v.lens[id]; ++i) {
-            const uint32_t tag = at[2 * i];
-            if (tag == CxfTag_none || tag >= CxfTag_tag_limit) {
-                malformed("node " + std::to_string(id) + " has tag " + std::to_string(tag) +
-                          " out of range");
+        const size_t begin = pair_pool.size();
+        const size_t count = v.lens[id];
+        if (count > 0) {
+            const uint32_t* at = v.extra + v.firsts[id];
+            bool sorted = true;
+            uint32_t prev_tag = 0;
+            pair_pool.reserve(begin + count);
+            for (size_t i = 0; i < count; ++i) {
+                const uint32_t tag = at[2 * i];
+                if (tag == CxfTag_none || tag >= CxfTag_tag_limit) {
+                    pair_pool.resize(begin);
+                    malformed("node " + std::to_string(id) + " has tag " + std::to_string(tag) +
+                              " out of range");
+                }
+                if (tag < prev_tag) {
+                    sorted = false;
+                }
+                prev_tag = tag;
+                pair_pool.emplace_back(tag, at[2 * i + 1]);
             }
-            c.pairs.emplace_back(tag, at[2 * i + 1]);
+            if (!sorted) {
+                const auto first_it = pair_pool.begin() + static_cast<std::ptrdiff_t>(begin);
+                if (count <= 16) {
+                    // In-place stable insertion sort: zero heap allocation for small nodes.
+                    for (size_t i = begin + 1; i < begin + count; ++i) {
+                        const auto key = pair_pool[i];
+                        size_t j = i;
+                        while (j > begin && pair_pool[j - 1].first > key.first) {
+                            pair_pool[j] = pair_pool[j - 1];
+                            --j;
+                        }
+                        pair_pool[j] = key;
+                    }
+                } else {
+                    std::stable_sort(first_it, pair_pool.end(), [](const auto& a, const auto& b) {
+                        return a.first < b.first;
+                    });
+                }
+            }
         }
-        std::stable_sort(c.pairs.begin(), c.pairs.end(),
-                         [](const auto& a, const auto& b) { return a.first < b.first; });
-        open[id] = true;
-        stack.push_back(std::move(c));
+        open[id] = 1;
+        stack.push_back(Cursor{id, begin, begin + count, 0});
     }
     void require_consumed() {
         const Cursor& c = cur();
-        if (c.consumed != c.pairs.size()) {
+        if (c.consumed != (c.end - c.begin)) {
             malformed("node " + std::to_string(c.id) + " has an unknown tag");
         }
     }
     void leave() noexcept {
-        open[cur().id] = false;
+        const Cursor c = cur();
+        open[c.id] = 0;
+        pair_pool.resize(c.begin);
         stack.pop_back();
     }
-    std::vector<uint32_t> take(uint32_t tag) {
+    std::pair<size_t, size_t> take_range(uint32_t tag) {
         auto& c = cur();
-        const auto lo = std::lower_bound(c.pairs.begin(), c.pairs.end(), tag,
-                                         [](const auto& p, uint32_t t) { return p.first < t; });
-        std::vector<uint32_t> values;
-        for (auto at = lo; at != c.pairs.end() && at->first == tag; ++at) {
-            values.push_back(at->second);
+        if (c.begin == c.end) {
+            return {c.begin, c.begin};
         }
-        c.consumed += values.size();
-        return values;
+        size_t lo = c.begin;
+        const size_t n = c.end - c.begin;
+        if (n <= 12) {
+            while (lo < c.end && pair_pool[lo].first < tag) {
+                ++lo;
+            }
+        } else {
+            const auto first_it = pair_pool.begin() + static_cast<std::ptrdiff_t>(c.begin);
+            const auto last_it = pair_pool.begin() + static_cast<std::ptrdiff_t>(c.end);
+            const auto it = std::lower_bound(
+                first_it, last_it, tag, [](const auto& p, uint32_t t) { return p.first < t; });
+            lo = static_cast<size_t>(it - pair_pool.begin());
+        }
+        size_t hi = lo;
+        while (hi < c.end && pair_pool[hi].first == tag) {
+            ++hi;
+        }
+        c.consumed += (hi - lo);
+        return {lo, hi};
     }
     std::optional<uint32_t> one(uint32_t tag) {
-        const auto values = take(tag);
-        if (values.size() > 1) {
+        const auto [lo, hi] = take_range(tag);
+        if (hi - lo > 1) {
             malformed("tag " + std::to_string(tag) + " repeated in node " +
                       std::to_string(cur().id));
         }
-        return values.empty() ? std::nullopt : std::optional<uint32_t>(values[0]);
+        return lo == hi ? std::nullopt : std::optional<uint32_t>(pair_pool[lo].second);
     }
     std::optional<uint64_t> wide_value(uint32_t tag, uint32_t hi) {
         const auto low = one(tag);
@@ -466,6 +602,9 @@ class Reader {
         return std::string(reinterpret_cast<const char*>(v.strings) + from, to - from);
     }
     template <class X> void remember(uint32_t id, X* x) {
+        if (!needs_refs) {
+            return;
+        }
         if constexpr (std::is_same_v<X, Expr>) {
             exprs_by_id.emplace(id, x);
         } else if constexpr (std::is_same_v<X, Stmt>) {
@@ -518,9 +657,11 @@ class Reader {
         }
         Enter entered(*this, id, k_list);
         auto args = std::make_shared<TypeArguments>();
-        for (const uint32_t item : take(CxfTag_item)) {
+        const auto [first, last] = take_range(CxfTag_item);
+        args->reserve(last - first);
+        for (size_t i = first; i < last; ++i) {
             TypeArgument a{};
-            read(item, a);
+            read(pair_pool[i].second, a);
             args->push_back(std::move(a));
         }
         entered.done();

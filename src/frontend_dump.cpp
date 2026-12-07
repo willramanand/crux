@@ -452,6 +452,11 @@ class Dumper {
             type(key, *t);
         }
     }
+    void optional_type(const char* key, const OptionalType& t) {
+        if (t) {
+            type(key, *t);
+        }
+    }
     void type(const std::string& key, const Type& t) {
         line(key + " Type " + form_name(t.form) + " " + quote(t.name.str()));
         ++depth;

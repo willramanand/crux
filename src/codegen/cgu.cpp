@@ -72,6 +72,18 @@ Partition partition(const Program& program, int opt_level, const ReachabilityOpt
     const bool cross_unit = opt_level >= 2 && o2_cgus() == O2Cgus::module;
     result.cross_unit_inline = cross_unit;
     result.cross_unit_budget = cross_unit_inline_budget();
+    size_t est_fns = 0, est_consts = 0, est_globals = 0;
+    for (const auto& unit : program.units) {
+        est_fns += unit->module.functions.size() + unit->module.synthesized_methods.size();
+        est_consts += unit->module.constants.size();
+        est_globals += unit->module.globals.size();
+    }
+    result.functions.reserve(est_fns);
+    if (cross_unit) {
+        result.function_units.reserve(est_fns);
+    }
+    result.constants.reserve(est_consts);
+    result.statics.reserve(est_globals);
     for (size_t index = 0; index < program.units.size(); ++index) {
         const auto& unit = program.units[index];
         auto add_fn = [&](const Function& f) {

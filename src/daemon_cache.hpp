@@ -215,7 +215,7 @@ struct WarmProgramEntry {
     std::vector<std::pair<std::string, size_t>> interface_fingerprints;
     std::vector<Digest> source_digests;
     std::vector<std::string> interface_surface_hashes;
-    std::unordered_map<std::string, std::vector<size_t>> units_by_module;
+    StringUnorderedMap<std::vector<size_t>> units_by_module;
     std::optional<SummaryReachMap> cached_summary_reach;
     // Minimal BodySummaries holding `predict` digests for units with `f.summary_skipped`, so
     // reachability/instances can look up skipped bodies in `cached_summary_reach` on warm hits.

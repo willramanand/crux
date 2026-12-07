@@ -3703,19 +3703,23 @@ static int run_compiler(int argc, char** argv) {
             timings.counters.bytes_hashed += text.size();
             return fingerprint(text);
         };
-        std::ostringstream metadata;
-        metadata << "{\"schema_version\":\"0.2\",\"source_fingerprint\":"
-                 << json_string(content_fingerprint(source.text))
-                 << ",\"public_interface_fingerprint\":"
-                 << json_string(content_fingerprint(interface_text(entry_module)))
-                 << ",\"target\":" << json_string(triple)
-                 << ",\"target_model\":" << target_description_json(*selected)
-                 << ",\"optimization\":" << json_string(option)
-                 << ",\"llvm_version\":\"" CRUX_LLVM_VERSION "\",\"output\":"
-                 << json_string(output.string()) << ",\"modules\":[";
+        std::string metadata;
+        metadata.reserve(4096 + program.units.size() * 256 + cgu_count * 256);
+        metadata += "{\"schema_version\":\"0.2\",\"source_fingerprint\":";
+        metadata += json_string(content_fingerprint(source.text));
+        metadata += ",\"public_interface_fingerprint\":";
+        metadata += json_string(content_fingerprint(interface_text(entry_module)));
+        metadata += ",\"target\":";
+        metadata += json_string(triple);
+        metadata += ",\"target_model\":";
+        metadata += target_description_json(*selected);
+        metadata += ",\"optimization\":";
+        metadata += json_string(option);
+        metadata += ",\"llvm_version\":\"" CRUX_LLVM_VERSION "\",\"output\":";
+        metadata += json_string(output.string());
+        metadata += ",\"modules\":[";
         // P2 b1: the source fingerprints on the pool (-j); each interface fingerprint taken from
-        // the interface-surface memo when the cache keys computed it (else formatted here: on
-        // one thread, as MSVC's stream construction contends across threads).
+        // the interface-surface memo when the cache keys computed it (else computed on the pool).
         const size_t unit_count = program.units.size();
         std::vector<std::string> source_fingerprints(unit_count);
         if (used_warm_program && warm_entry &&
@@ -3735,31 +3739,73 @@ static int run_compiler(int argc, char** argv) {
             }
         }
         const auto* surfaces = program.interface_surfaces.get();
+        // Phase 5B: compute any missing interface fingerprints in parallel (now stream-free).
+        std::vector<std::pair<std::string, size_t>> missing_ifaces(unit_count);
+        std::vector<size_t> need_iface;
+        for (size_t i = 0; i < unit_count; ++i) {
+            if (!surfaces || i >= surfaces->interface_fingerprints.size() ||
+                surfaces->interface_fingerprints[i].first.empty()) {
+                need_iface.push_back(i);
+            }
+        }
+        if (need_iface.size() >= 4) {
+            const size_t w = jobs ? std::min(jobs, need_iface.size())
+                                  : default_workers(need_iface.size());
+            for (const auto& error : run_pool(w, need_iface.size(), [&](size_t idx) {
+                     const size_t u = need_iface[idx];
+                     const std::string text = interface_text(program.units[u]->module);
+                     missing_ifaces[u] = {fingerprint(text), text.size()};
+                     return true;
+                 })) {
+                if (error) {
+                    std::rethrow_exception(error);
+                }
+            }
+        } else {
+            for (const size_t u : need_iface) {
+                const std::string text = interface_text(program.units[u]->module);
+                missing_ifaces[u] = {fingerprint(text), text.size()};
+            }
+        }
         for (size_t i = 0; i < unit_count; ++i) {
             const auto& unit = *program.units[i];
             timings.counters.bytes_hashed += unit.source->text.size();
-            std::string surface_fingerprint;
+            std::string_view surface_fingerprint;
             if (surfaces && i < surfaces->interface_fingerprints.size() &&
                 !surfaces->interface_fingerprints[i].first.empty()) {
                 surface_fingerprint = surfaces->interface_fingerprints[i].first;
                 timings.counters.bytes_hashed += surfaces->interface_fingerprints[i].second;
             } else {
-                surface_fingerprint = content_fingerprint(interface_text(unit.module));
+                surface_fingerprint = missing_ifaces[i].first;
+                timings.counters.bytes_hashed += missing_ifaces[i].second;
             }
-            metadata << (i ? "," : "") << "{\"name\":" << json_string(unit.module.name)
-                     << ",\"file\":" << json_string(unit.source->path)
-                     << ",\"source_fingerprint\":" << json_string(source_fingerprints[i])
-                     << ",\"public_interface_fingerprint\":" << json_string(surface_fingerprint)
-                     << ",\"inactive_spans\":[";
+            if (i) {
+                metadata.push_back(',');
+            }
+            metadata += "{\"name\":";
+            metadata += json_string(unit.module.name);
+            metadata += ",\"file\":";
+            metadata += json_string(unit.source->path);
+            metadata += ",\"source_fingerprint\":";
+            metadata += json_string(source_fingerprints[i]);
+            metadata += ",\"public_interface_fingerprint\":";
+            metadata += json_string(std::string(surface_fingerprint));
+            metadata += ",\"inactive_spans\":[";
             for (size_t j = 0; j < unit.inactive_spans.size(); ++j) {
-                metadata << (j ? "," : "") << "{\"start_byte\":" << unit.inactive_spans[j].start
-                         << ",\"end_byte\":" << unit.inactive_spans[j].end << '}';
+                if (j) {
+                    metadata.push_back(',');
+                }
+                metadata += "{\"start_byte\":";
+                metadata += std::to_string(unit.inactive_spans[j].start);
+                metadata += ",\"end_byte\":";
+                metadata += std::to_string(unit.inactive_spans[j].end);
+                metadata.push_back('}');
             }
-            metadata << "]}";
+            metadata += "]}";
         }
         // 0.2 (P1c 14b): per CGU, in CGU order: name (module, `#<bucket>` when split, D36;
         // `<program>` for the whole-program CGU), store key, object digest, whether reused.
-        metadata << "],\"cgus\":[";
+        metadata += "],\"cgus\":[";
         for (size_t i = 0; i < cgu_count; ++i) {
             const auto& cgu = cgus.cgus[i];
             std::string name = cgu.whole_program ? std::string("<program>")
@@ -3768,19 +3814,30 @@ static int run_compiler(int argc, char** argv) {
             if (cgu.buckets > 1) {
                 name += '#' + std::to_string(cgu.bucket);
             }
-            metadata << (i ? "," : "") << "{\"name\":" << json_string(name) << ",\"key\":\""
-                     << to_hex(keys[i]) << "\",\"digest\":\"" << to_hex(digests[i])
-                     << "\",\"reused\":" << (reused[i] ? "true" : "false") << '}';
+            const std::string key_hex = to_hex(keys[i]);
+            const std::string digest_hex = to_hex(digests[i]);
+            if (i) {
+                metadata.push_back(',');
+            }
+            metadata += "{\"name\":";
+            metadata += json_string(name);
+            metadata += ",\"key\":\"";
+            metadata += key_hex;
+            metadata += "\",\"digest\":\"";
+            metadata += digest_hex;
+            metadata += "\",\"reused\":";
+            metadata += reused[i] ? "true" : "false";
+            metadata.push_back('}');
             if (build_record) {
                 // Where the linked object is kept: the store (a built one that could not be
                 // stored stays in staging, removed below; the verifier then copies nothing).
                 *build_record +=
-                    build_record_cgu(i, name, to_hex(keys[i]), to_hex(digests[i]), reused[i],
+                    build_record_cgu(i, name, key_hex, digest_hex, reused[i],
                                      reused[i] ? objects[i] : store.path(keys[i]));
             }
         }
-        metadata << "]}\n";
-        replace_file(cache / "metadata.json", metadata.str());
+        metadata += "]}\n";
+        replace_file(cache / "metadata.json", metadata);
         if (build_record) {
             write_file(*build_record_file, *build_record);
         }
