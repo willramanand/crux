@@ -264,14 +264,13 @@ IrType ir_type(IrTypes& types, const Program& program, const Type& t) {
 }
 IrType Backend::ir(const Type& t) {
     if (t.form == Type::Named && !t.element) {
-        if (const auto* id = t.name.identity()) {
-            if (const auto it = ir_named_cache.find(id); it != ir_named_cache.end()) {
-                return it->second;
-            }
-            const IrType resolved = ir_type(types, program, t);
-            ir_named_cache.emplace(id, resolved);
-            return resolved;
+        const std::string_view key = t.name.str();
+        if (const auto it = ir_named_cache.find(key); it != ir_named_cache.end()) {
+            return it->second;
         }
+        const IrType resolved = ir_type(types, program, t);
+        ir_named_cache.emplace(std::string(key), resolved);
+        return resolved;
     }
     if (t.slice()) {
         return types.slice_type();

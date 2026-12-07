@@ -69223,6 +69223,85 @@ fn main(): i32 {
             self.assertEqual(rv3.returncode, 0, f"{opt_label} fast-cache verify failed:\n{rv3.stdout}\n{rv3.stderr}")
             self.assertEqual(subprocess.run([str(vexe)], timeout=30 * SCALE).returncode, 0)
 
+        # Regression (RV-7B): user-defined `Type::Interface` (`&UserIface`) in generic arguments
+        # (`ArenaList<&UserIface>`) MUST stay in local `<instances>` and NEVER be classified as
+        # `<std-instances>` or published to CLYNX_STD_CACHE!
+        proj_c = root / "proj_c"
+        proj_c.mkdir()
+        src_c = proj_c / "main.cx"
+        src_c.write_text(
+            "module proj_c;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::string::String;\n"
+            "import std::memory::AllocRef;\n"
+            "import std::memory::arena::Arena;\n"
+            "import std::memory::arena::ArenaList;\n"
+            "interface UserIface { fn score(self: &Self): i64; }\n"
+            "struct ImplC impl UserIface { pub v: i64; }\n"
+            "fn ImplC.score(self: &Self): i64 { return self.v; }\n"
+            "fn main(): i32 {\n"
+            "    var ss: ArrayList<String> = ArrayList.new();\n"
+            "    ss.push(String.from(\"gamma\"));\n"
+            "    let arena = Arena.new(AllocRef.heap());\n"
+            "    let item = ImplC { v: 9 };\n"
+            "    let r: &UserIface = &item;\n"
+            "    var ifaces: ArenaList<&UserIface> = ArenaList.new(&arena);\n"
+            "    ifaces.push(r);\n"
+            "    if (ss.len() == 1 && ifaces.len() == 1) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        std_cache_c = root / "std-cache-iface"
+        env_std_c = {"CLYNX_STD_CACHE": str(std_cache_c)}
+        cache_c1 = proj_c / "cache1"
+        cache_c2 = proj_c / "cache2"
+        exe_c = proj_c / f"c{exe_ext}"
+        rc1 = self.invoke("build", src_c, "-o", exe_c, "--cache-root", cache_c1,
+                          "--release", "--explain-cache", env=env_std_c)
+        self.assertEqual(rc1.returncode, 0, rc1.stdout + rc1.stderr)
+        self.assertEqual(subprocess.run([str(exe_c)], timeout=30 * SCALE).returncode, 0)
+        objs_after_c1 = list((std_cache_c / "obj").rglob("*.obj"))
+        # Build into a brand-new local cache reusing std_cache_c: `<std-instances>` must hit,
+        # while `<instances>` (holding ArrayList<&UserIface> & type_name<&UserIface>) must NOT hit
+        # and must NEVER have been published into std_cache_c.
+        rc2 = self.invoke("build", src_c, "-o", exe_c, "--cache-root", cache_c2,
+                          "--release", "--explain-cache", env=env_std_c)
+        self.assertEqual(rc2.returncode, 0, rc2.stdout + rc2.stderr)
+        self.assertEqual(subprocess.run([str(exe_c)], timeout=30 * SCALE).returncode, 0)
+        cgus_c2 = read_cgu_map(cache_c2)
+        std_inst_c2 = [n for n in cgus_c2 if n.startswith("<std-instances>")]
+        user_inst_c2 = [n for n in cgus_c2 if n.startswith("<instances>")]
+        self.assertGreaterEqual(len(std_inst_c2), 1, cgus_c2.keys())
+        self.assertGreaterEqual(len(user_inst_c2), 1, cgus_c2.keys())
+        for name in std_inst_c2:
+            self.assertTrue(cgus_c2[name]["reused"], f"{name} should hit std cache: {rc2.stderr}")
+        for name in user_inst_c2:
+            self.assertFalse(cgus_c2[name]["reused"], f"UserIface instance shard {name} leaked to std cache: {rc2.stderr}")
+        objs_after_c2 = list((std_cache_c / "obj").rglob("*.obj"))
+        self.assertEqual(len(objs_after_c2), len(objs_after_c1),
+                         "UserIface generic instance leaked into CLYNX_STD_CACHE")
+        # Also verify via --emit-llvm that no `<std-instances>` CGU contains `UserIface`.
+        ir_cache_c = proj_c / "cache_ir"
+        rc_ir = self.invoke("build", src_c, "-o", exe_c, "--cache-root", ir_cache_c,
+                            "--release", "--emit-llvm", env=env_std_c)
+        self.assertEqual(rc_ir.returncode, 0, rc_ir.stdout + rc_ir.stderr)
+        metas_ir = list(ir_cache_c.rglob("metadata.json"))
+        self.assertEqual(len(metas_ir), 1, metas_ir)
+        ir_meta = json.loads(metas_ir[0].read_text(encoding="utf-8"))
+        ir_dir = metas_ir[0].parent / "ir"
+        saw_user_iface_in_local = False
+        for idx, c in enumerate(ir_meta["cgus"]):
+            ir_text = (ir_dir / f"{idx}.ll").read_text(encoding="utf-8")
+            if c["name"].startswith("<std-instances>"):
+                self.assertNotIn("UserIface", ir_text,
+                                 f"UserIface leaked into {c['name']} IR")
+            elif c["name"].startswith("<instances>"):
+                if "UserIface" in ir_text:
+                    saw_user_iface_in_local = True
+        self.assertTrue(saw_user_iface_in_local,
+                        "expected UserIface generic instances in local <instances> CGU")
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 

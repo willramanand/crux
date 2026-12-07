@@ -100,9 +100,10 @@ class Backend {
     // Names of the program's structs and enums: the Named types memory() keeps in memory.
     // Shared read-only from Partition::memory_names (built once per program in partition()).
     const std::unordered_set<std::string_view>& memory_names;
-    // Phase 7B: per-CGU memo for Named types (keyed by InternedString::identity()).
-    std::unordered_map<const void*, IrType> ir_named_cache;
-    mutable std::unordered_map<const void*, uint8_t> passing_named_cache;
+    // Phase 7B: per-CGU memo for Named types (keyed by canonical TypeName string, transparent lookup).
+    std::unordered_map<std::string, IrType, TransparentStringHash, std::equal_to<>> ir_named_cache;
+    mutable std::unordered_map<std::string, uint8_t, TransparentStringHash, std::equal_to<>>
+        passing_named_cache;
     std::vector<Type> drop_types;
     // d3 slice 6 (D754): `fn(A): R` -> `&Fn` thunk names, each emitted once per module (queue).
     std::set<std::string> fn_thunks;

@@ -2820,6 +2820,13 @@ std::vector<bool> classify_pure_std_instances(const Program& program,
                 }
             }
         }
+        if (t.form == Type::Interface) {
+            if (t.fn_interface()) {
+                // `Fn` / `FnMut` / `FnOnce` — element and params were already checked above.
+                return true;
+            }
+            return std_iface_names.contains(t.name.str());
+        }
         if (t.form != Type::Named) {
             return true;
         }
@@ -2832,7 +2839,9 @@ std::vector<bool> classify_pure_std_instances(const Program& program,
         if (const auto it = type_memo.find(name); it != type_memo.end()) {
             return it->second != 1;
         }
-        const auto [slot, _] = type_memo.emplace(std::string(name), uint8_t{0});
+        // Hold a reference to the mapped value (stable across unordered_map rehashes during
+        // recursive `self(...)` calls; iterators are NOT).
+        uint8_t& state = type_memo.emplace(std::string(name), uint8_t{0}).first->second;
         bool ok = false;
         if (program.structures) {
             if (const auto s_it = program.structures->find(t.name.str());
@@ -2872,7 +2881,7 @@ std::vector<bool> classify_pure_std_instances(const Program& program,
                         }
                     }
                 }
-                slot->second = ok ? 2 : 1;
+                state = ok ? 2 : 1;
                 return ok;
             }
         }
@@ -2916,15 +2925,15 @@ std::vector<bool> classify_pure_std_instances(const Program& program,
                         }
                     }
                 }
-                slot->second = ok ? 2 : 1;
+                state = ok ? 2 : 1;
                 return ok;
             }
         }
         if (std_iface_names.contains(name)) {
-            slot->second = 2;
+            state = 2;
             return true;
         }
-        slot->second = 1;
+        state = 1;
         return false;
     };
 
@@ -3046,11 +3055,33 @@ std::vector<bool> classify_pure_std_instances(const Program& program,
                     // On `Expr::PointerMethod`, `link_name` carries payload text (assert message,
                     // atomic orderings, caller fn display name) rather than a symbol, except for
                     // reflection/annotation queries. On interface coercion (`Expr::Cast` with
-                    // `dyn_interface` or `crux_vtable$` prefix), `link_name` is the vtable symbol
-                    // whose concrete type, interface, and slot calls are checked above.
+                    // `dyn_interface` or `crux_vt$` prefix), `link_name` is the vtable symbol
+                    // whose concrete type, interface, and slot calls are checked above; we also
+                    // verify every non-empty vtable slot symbol in `e.field_names`.
+                    const bool is_vtable_cast =
+                        e.kind == Expr::Cast &&
+                        (e.dyn_interface != nullptr || e.link_name.starts_with("crux_vt$"));
+                    if (is_vtable_cast) {
+                        for (const auto& slot : e.field_names) {
+                            if (slot.empty()) {
+                                continue;
+                            }
+                            if (const auto u = inst.maybe_unit_of_link(slot)) {
+                                if (!check_unit(*u)) {
+                                    ok = false;
+                                    return;
+                                }
+                            } else if (const auto it = instance_by_link.find(slot);
+                                       it != instance_by_link.end()) {
+                                edges.push_back(it->second);
+                            } else {
+                                ok = false;
+                                return;
+                            }
+                        }
+                    }
                     const bool skip_link_name =
-                        (e.kind == Expr::Cast &&
-                         (e.dyn_interface != nullptr || e.link_name.starts_with("crux_vtable$"))) ||
+                        is_vtable_cast ||
                         (e.kind == Expr::PointerMethod &&
                          (e.text == "assert" || e.text.starts_with("atomic.") ||
                           e.text == "caller_location"));
@@ -3186,6 +3217,29 @@ void own_instances(const Program& program, const Instantiator& instantiator, Par
     std::map<std::string, std::vector<size_t>> std_groups;
     std::vector<size_t> user_indices;
     user_indices.reserve(count);
+    auto owner_type_key = [](const Function* t) -> std::string {
+        if (!t) {
+            return {};
+        }
+        std::string_view raw;
+        if (!t->destructor_target.empty()) {
+            raw = t->destructor_target;
+        } else if (t->method_type && !t->method_type->name.empty()) {
+            raw = t->method_type->name.str();
+        } else {
+            raw = t->name;
+            if (const auto dot = raw.find('.'); dot != std::string_view::npos) {
+                raw = raw.substr(0, dot);
+            }
+        }
+        if (const auto lt = raw.find('<'); lt != std::string_view::npos) {
+            raw = raw.substr(0, lt);
+        }
+        if (const auto last_dot = raw.rfind('.'); last_dot != std::string_view::npos) {
+            raw = raw.substr(last_dot + 1);
+        }
+        return std::string(raw);
+    };
     for (size_t i = 0; i < count; ++i) {
         if (pure_std[i]) {
             const auto& mod_name = program.units[result.instance_units[i]]->module.name;
@@ -3198,7 +3252,10 @@ void own_instances(const Program& program, const Instantiator& instantiator, Par
                 std::vector<Type> owner_args(instantiator.args_of[i].begin(),
                                              instantiator.args_of[i].begin() +
                                                  static_cast<std::ptrdiff_t>(owner_arity));
-                group_key = instance_link_name(mod_name, owner_args);
+                const std::string owner_name = owner_type_key(tmpl);
+                const std::string stem =
+                    owner_name.empty() ? mod_name : mod_name + "." + owner_name;
+                group_key = instance_link_name(stem, owner_args);
             } else {
                 group_key = mod_name + "$free";
             }

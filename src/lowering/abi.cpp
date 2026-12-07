@@ -32,17 +32,16 @@ Backend::Passing Backend::passing(const Type& type) const {
         return Passing::Scalar;
     }
     if (type.form == Type::Named && !type.element) {
-        if (const auto* id = type.name.identity()) {
-            if (const auto it = passing_named_cache.find(id); it != passing_named_cache.end()) {
-                return static_cast<Passing>(it->second);
-            }
-            const Passing res = !contains_array(program, type) &&
-                                        storage_layout(program, type).size <= direct_limit
-                                    ? Passing::Direct
-                                    : Passing::Indirect;
-            passing_named_cache.emplace(id, static_cast<uint8_t>(res));
-            return res;
+        const std::string_view key = type.name.str();
+        if (const auto it = passing_named_cache.find(key); it != passing_named_cache.end()) {
+            return static_cast<Passing>(it->second);
         }
+        const Passing res = !contains_array(program, type) &&
+                                    storage_layout(program, type).size <= direct_limit
+                                ? Passing::Direct
+                                : Passing::Indirect;
+        passing_named_cache.emplace(std::string(key), static_cast<uint8_t>(res));
+        return res;
     }
     return !contains_array(program, type) && storage_layout(program, type).size <= direct_limit
                ? Passing::Direct

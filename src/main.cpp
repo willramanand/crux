@@ -3248,6 +3248,16 @@ static int run_compiler(int argc, char** argv) {
                 // Phase 3A: best-effort atomic publish of freshly built `shipped_std` CGUs into
                 // the global shared stdlib cache (never user/project units).
                 if (std_cache && std_cache->enabled()) {
+                    std::unordered_set<const Function*> std_instance_fns;
+                    if (copying) {
+                        for (const auto& c : cgus.cgus) {
+                            if (c.std_instances) {
+                                for (const auto& cf : c.fns) {
+                                    std_instance_fns.insert(cf.function);
+                                }
+                            }
+                        }
+                    }
                     auto callees_pure_std = [&](size_t cgu_idx) {
                         if (!copying || !callees[cgu_idx]) {
                             return true;
@@ -3255,6 +3265,9 @@ static int run_compiler(int argc, char** argv) {
                         for (const auto& name : *callees[cgu_idx]) {
                             const auto fit = cgus.functions.find(name);
                             if (fit == cgus.functions.end()) {
+                                return false;
+                            }
+                            if (fit->second->instance && !std_instance_fns.contains(fit->second)) {
                                 return false;
                             }
                             const auto uit = cgus.function_units.find(fit->second);
