@@ -2993,6 +2993,10 @@ int run_project(int argc, char** argv) {
             std::string noop_explain;
             const std::string effective_backend_arg =
                 !backend.empty() ? backend : crux::backend_from_environment();
+            if (effective_backend_arg != "auto" && effective_backend_arg != "fast" &&
+                effective_backend_arg != "llvm") {
+                throw cp::Error("PKG0001", "--backend takes auto, fast or llvm");
+            }
             const std::string effective_backend_key = crux::resolve_backend_key(
                 effective_backend_arg, crux::opt_option(opt), debug_level, !sanitize_set.empty(),
                 library_kind, *selected, false);

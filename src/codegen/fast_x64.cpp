@@ -21,6 +21,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -221,7 +222,7 @@ void patch_le32(std::vector<uint8_t>& out, size_t offset, uint32_t v) {
 
 enum class ObjLinkage : uint8_t { Local, Hidden, External, LinkOnceOdr };
 enum class ObjSectionKind : uint8_t { Text, RData, Data, Bss };
-enum class ObjRelocKind : uint8_t { Rel32Call, Rel32Data, Addr64, Addr32Nb };
+enum class ObjRelocKind : uint8_t { Rel32Call, Rel32Data, Addr64, Addr32Nb, GotPcRel };
 
 struct ObjReloc {
     uint32_t offset = 0;
@@ -430,6 +431,8 @@ struct ObjBuilder {
                             patch_le32(sec_raw[s], rel.offset,
                                        static_cast<uint32_t>(static_cast<int32_t>(rel.addend)));
                         }
+                    } else if (rel.kind == ObjRelocKind::GotPcRel) {
+                        unsupported("GotPcRel relocation is Linux ELF64 only");
                     } else {
                         rtype = 0x0004U; // IMAGE_REL_AMD64_REL32
                         if (rel.addend < std::numeric_limits<int32_t>::min() ||
@@ -538,8 +541,19 @@ struct ObjBuilder {
     }
 
     std::string emit_elf64() const {
-        // Map COFF-style section names to ELF64 names (`.rdata` -> `.rodata`).
+        // Map COFF-style section names to ELF64 names.
+        // Any RData section containing relocations is emitted into `.data.rel.ro` (SHF_WRITE)
+        // so `ld.lld -pie` never rejects it as a TEXTREL in read-only `.rodata`.
         auto elf_sec_name = [](const ObjSection& sec) -> std::string {
+            if (sec.kind == ObjSectionKind::RData && !sec.relocs.empty()) {
+                if (sec.name == ".rdata" || sec.name == ".rdata$rel") {
+                    return ".data.rel.ro";
+                }
+                if (sec.name.starts_with(".rdata$")) {
+                    return ".data.rel.ro." + sec.name.substr(7);
+                }
+                return ".data.rel.ro." + sec.name;
+            }
             if (sec.name == ".rdata") {
                 return ".rodata";
             }
@@ -612,7 +626,9 @@ struct ObjBuilder {
                 break;
             case ObjSectionKind::RData:
                 es.type = 1U;
-                es.flags = 0x2U; // SHF_ALLOC
+                // Relocated read-only data goes in `.data.rel.ro` with SHF_WRITE for PIE safety.
+                es.flags = sec.relocs.empty() ? 0x2U /* SHF_ALLOC */
+                                              : (0x2U | 0x1U) /* SHF_ALLOC | SHF_WRITE */;
                 es.data = sec.data;
                 break;
             case ObjSectionKind::Data:
@@ -630,6 +646,9 @@ struct ObjBuilder {
                 es.flags |= 0x200U; // SHF_GROUP
             }
             elf_secs.push_back(std::move(es));
+        }
+        if (elf_secs.size() >= 0xFF00U) {
+            unsupported("too many ELF64 sections");
         }
 
         // .note.GNU-stack (non-executable stack)
@@ -777,6 +796,10 @@ struct ObjBuilder {
                     rtype = 4U; // R_X86_64_PLT32
                     raddend -= 4;
                     break;
+                case ObjRelocKind::GotPcRel:
+                    rtype = 42U; // R_X86_64_REX_GOTPCRELX
+                    raddend -= 4;
+                    break;
                 case ObjRelocKind::Addr32Nb:
                     unsupported("Addr32Nb relocation is Windows COFF only");
                 }
@@ -803,6 +826,9 @@ struct ObjBuilder {
             shstr.push_back(0);
         }
         elf_secs[shstrtab_idx].data = std::move(shstr);
+        if (elf_secs.size() >= 0xFF00U) {
+            unsupported("too many ELF64 sections");
+        }
 
         // Layout file bytes: ELF64 header (64 bytes), then section payloads, then section headers.
         uint64_t cursor = 64;
@@ -930,10 +956,16 @@ class X64Asm {
     }
 
     void bind(uint32_t lbl) {
+        if (code.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max() / 2)) {
+            unsupported("function too large for rel32");
+        }
         label_pos_[lbl] = static_cast<int32_t>(code.size());
     }
 
     void finalize_labels() {
+        if (code.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max() / 2)) {
+            unsupported("function too large for rel32");
+        }
         for (const auto& fix : fixups_) {
             const int32_t target = label_pos_[fix.label];
             if (target < 0) {
@@ -1057,6 +1089,22 @@ class X64Asm {
         relocs.push_back(
             ObjReloc{static_cast<uint32_t>(code.size()), sym, addend, ObjRelocKind::Rel32Data});
         emit32(0);
+    }
+    // PIE/PIC-safe load of a foreign symbol address via GOT (`mov dst, [rip + sym@GOTPCREL]`).
+    void mov_got_sym(Reg dst, const std::string& sym, int64_t addend = 0) {
+        rex(true, dst, 0, 0);
+        emit8(0x8BU);
+        emit8(static_cast<uint8_t>(((dst & 7U) << 3U) | 5U));
+        relocs.push_back(
+            ObjReloc{static_cast<uint32_t>(code.size()), sym, 0, ObjRelocKind::GotPcRel});
+        emit32(0);
+        if (addend != 0) {
+            if (addend < std::numeric_limits<int32_t>::min() ||
+                addend > std::numeric_limits<int32_t>::max()) {
+                unsupported("GOT symbol addend out of int32 range");
+            }
+            add_r64_imm32(dst, static_cast<int32_t>(addend));
+        }
     }
     void lea_mem(Reg dst, Reg base, int32_t disp) {
         rex(true, dst, 0, base);
@@ -2433,6 +2481,15 @@ class FastX64Sink final : public Sink {
         return encode_ref(res, 2);
     }
 
+    // Internal test hook: inject an additional parallel PHI edge copy to construct a swap cycle.
+    void inject_phi_edge_for_test(const std::string& pred_label, const std::string& succ_label,
+                                  Ref dest_phi, Ref src, IrType type) {
+        const uint32_t pred = get_or_create_block(pred_label);
+        const uint32_t succ = get_or_create_block(succ_label);
+        const uint64_t edge_key = (static_cast<uint64_t>(pred) << 32U) | succ;
+        cur_.phi_copies[edge_key].push_back(PhiEdgeCopy{decode_idx(dest_phi), src, type});
+    }
+
     Ref call(const Callee& callee, const std::vector<Ref>& arguments, Ref sret) override {
         const std::string sym = lowering::symbol_of(callee);
         if (sym.starts_with("llvm.")) {
@@ -2498,7 +2555,8 @@ class FastX64Sink final : public Sink {
             obj_.add_symbol(name, sec, 0, static_cast<uint32_t>(obj_.sections[sec].data.size()),
                             ObjLinkage::LinkOnceOdr, false);
         } else {
-            const uint32_t sec = ensure_rdata_section(8);
+            const uint32_t sec = rels.empty() ? ensure_rdata_section(8)
+                                              : ensure_rdata_rel_section(8);
             const uint32_t off = align_section_data(sec, 8);
             for (auto& r : rels) {
                 r.offset += off;
@@ -2576,6 +2634,13 @@ class FastX64Sink final : public Sink {
     // --- Final Codegen + Object Emission ---
 
     std::string emit_object_bytes() {
+        defined_syms_.clear();
+        for (const auto& [name, _] : obj_.defined_by_name) {
+            defined_syms_.insert(name);
+        }
+        for (const auto& fn : funcs_) {
+            defined_syms_.insert(fn.name);
+        }
         for (auto& fn : funcs_) {
             emit_function(fn);
         }
@@ -2591,10 +2656,12 @@ class FastX64Sink final : public Sink {
     ObjBuilder obj_;
     std::optional<uint32_t> text_sec_;
     std::optional<uint32_t> rdata_sec_;
+    std::optional<uint32_t> rdata_rel_sec_;
     std::optional<uint32_t> data_sec_;
     std::optional<uint32_t> bss_sec_;
     std::optional<uint32_t> xdata_sec_;
     std::optional<uint32_t> pdata_sec_;
+    std::unordered_set<std::string> defined_syms_;
 
     std::vector<ModVal> mod_vals_;
     std::unordered_map<std::string, Ref> mod_sym_refs_;
@@ -2649,6 +2716,19 @@ class FastX64Sink final : public Sink {
         }
         return *rdata_sec_;
     }
+    uint32_t ensure_rdata_rel_section(uint32_t align) {
+        if (is_windows_) {
+            return ensure_rdata_section(align);
+        }
+        if (!rdata_rel_sec_) {
+            rdata_rel_sec_ =
+                obj_.add_section(".rdata$rel", ObjSectionKind::RData, std::max<uint32_t>(1, align));
+        } else {
+            obj_.sections[*rdata_rel_sec_].align =
+                std::max(obj_.sections[*rdata_rel_sec_].align, align);
+        }
+        return *rdata_rel_sec_;
+    }
     uint32_t ensure_data_section(uint32_t align) {
         if (!data_sec_) {
             data_sec_ = obj_.add_section(".data", ObjSectionKind::Data, std::max<uint32_t>(1, align));
@@ -2670,13 +2750,16 @@ class FastX64Sink final : public Sink {
             return;
         }
         xdata_sec_ = obj_.add_section(".xdata", ObjSectionKind::RData, 4);
-        // UNWIND_INFO for uniform `push rbp; mov rbp, rsp` (4-byte prologue):
-        //   Version=1, Flags=0, SizeOfProlog=4, CountOfCodes=2, FrameReg=RBP(5), FrameOff=0
-        //   Code[0]: offset=4, UWOP_SET_FPREG(3), info=0
-        //   Code[1]: offset=1, UWOP_PUSH_NONVOL(0), info=RBP(5)
-        static constexpr uint8_t kUnwindInfo[8] = {0x01, 0x04, 0x02, 0x05, 0x04, 0x03, 0x01, 0x50};
+        // UNWIND_INFO for uniform Win64 6-byte prologue `push rbp; push rdi; push rsi; mov rbp, rsp`:
+        //   Version=1, Flags=0, SizeOfProlog=6, CountOfCodes=4, FrameReg=RBP(5), FrameOff=0
+        //   Code[0]: offset=6, UWOP_SET_FPREG(3), info=0
+        //   Code[1]: offset=3, UWOP_PUSH_NONVOL(0), info=RSI(6)
+        //   Code[2]: offset=2, UWOP_PUSH_NONVOL(0), info=RDI(7)
+        //   Code[3]: offset=1, UWOP_PUSH_NONVOL(0), info=RBP(5)
+        static constexpr uint8_t kUnwindInfo[12] = {
+            0x01, 0x06, 0x04, 0x05, 0x06, 0x03, 0x03, 0x60, 0x02, 0x70, 0x01, 0x50};
         obj_.sections[*xdata_sec_].data.assign(std::begin(kUnwindInfo), std::end(kUnwindInfo));
-        obj_.add_symbol(".fast_x64.unwind", *xdata_sec_, 0, 8, ObjLinkage::Local, false);
+        obj_.add_symbol(".fast_x64.unwind", *xdata_sec_, 0, 12, ObjLinkage::Local, false);
     }
     void add_win64_pdata(const std::string& fn_sym, uint32_t fn_size, uint32_t comdat_text_sec,
                          bool is_comdat) {
@@ -2795,7 +2878,9 @@ class FastX64Sink final : public Sink {
         if (init && sz64 > 0) {
             serialize_init(type, *init, bytes, rels, 0);
         }
-        const uint32_t sec = writable ? ensure_data_section(align) : ensure_rdata_section(align);
+        const uint32_t sec = writable          ? ensure_data_section(align)
+                             : !rels.empty()   ? ensure_rdata_rel_section(align)
+                                               : ensure_rdata_section(align);
         const uint32_t off = align_section_data(sec, align);
         for (auto& r : rels) {
             r.offset += off;
@@ -2819,7 +2904,8 @@ class FastX64Sink final : public Sink {
         if (table_bytes.empty()) {
             append_le64(table_bytes, 0);
         }
-        const uint32_t rsec = ensure_rdata_section(8);
+        const uint32_t rsec = table_rels.empty() ? ensure_rdata_section(8)
+                                                 : ensure_rdata_rel_section(8);
         const uint32_t toff = align_section_data(rsec, 8);
         for (auto& r : table_rels) {
             r.offset += toff;
@@ -2831,10 +2917,11 @@ class FastX64Sink final : public Sink {
         obj_.add_symbol(table_name, rsec, toff, tsz, ObjLinkage::Local, false);
 
         // Emit list global
-        const uint32_t loff = align_section_data(rsec, 1);
-        obj_.sections[rsec].data.insert(obj_.sections[rsec].data.end(), list.begin(), list.end());
-        obj_.sections[rsec].data.push_back(0);
-        obj_.add_symbol(list_name, rsec, loff, static_cast<uint32_t>(list.size() + 1),
+        const uint32_t lsec = ensure_rdata_section(1);
+        const uint32_t loff = align_section_data(lsec, 1);
+        obj_.sections[lsec].data.insert(obj_.sections[lsec].data.end(), list.begin(), list.end());
+        obj_.sections[lsec].data.push_back(0);
+        obj_.add_symbol(list_name, lsec, loff, static_cast<uint32_t>(list.size() + 1),
                         ObjLinkage::Local, false);
 
         const Ref table_ref = intern_mod_sym(table_name);
@@ -2902,17 +2989,18 @@ class FastX64Sink final : public Sink {
         X64Asm a;
 
         // 1. Frame layout:
-        //    On Win64, reserve [rbp - 8] for saved RDI and [rbp - 16] for saved RSI.
-        //    Then allocate stack slots for all allocas and Slot SSA values.
-        uint64_t frame_cursor = is_windows_ ? 16 : 0;
+        //    Allocate downward-aligned stack slots for all allocas, Slot SSA values, and any
+        //    temporary staging slots needed to break parallel PHI write-before-read hazards.
+        //    Win64 saves RBP/RDI/RSI via prologue pushes (preserving 16-byte RBP alignment), so
+        //    `frame_cursor` starts at 0 on both Windows and Linux.
+        uint64_t frame_cursor = 0;
         auto alloc_slot = [&](uint64_t size, uint64_t align) -> int32_t {
             const uint64_t al = std::max<uint64_t>(8, align);
             if (al > 16) {
                 unsupported("stack slot alignment > 16 -> LLVM fallback");
             }
             const uint64_t sz = std::max<uint64_t>(8, round_up_u64(size, 8));
-            frame_cursor = round_up_u64(frame_cursor, al);
-            frame_cursor += sz;
+            frame_cursor = round_up_u64(frame_cursor + sz, al);
             if (frame_cursor > (uint64_t{1} << 29U)) {
                 unsupported("stack frame exceeds 512 MiB");
             }
@@ -2925,6 +3013,39 @@ class FastX64Sink final : public Sink {
                 const uint64_t sz = types_.alloc_size(v.type);
                 const uint64_t al = types_.alignment(v.type);
                 v.rbp_off = alloc_slot(sz, al);
+            }
+        }
+
+        // Pre-allocate staging temp slots for any PHI edge with a write-before-read hazard
+        // (e.g., swap cycles `%p1 <- %p2; %p2 <- %p1` or chains `%p1 <- %x; %p2 <- %p1`).
+        struct PhiStage {
+            uint32_t src_val = 0;
+            IrType type{};
+            int32_t tmp_rbp_off = 0;
+        };
+        std::unordered_map<uint64_t, std::vector<PhiStage>> phi_staged;
+        for (const auto& [edge_key, copies] : fn.phi_copies) {
+            if (copies.size() < 2) {
+                continue;
+            }
+            std::unordered_set<uint32_t> written_before;
+            std::unordered_set<uint32_t> staged_set;
+            std::vector<PhiStage> stages;
+            for (const auto& cp : copies) {
+                if (is_fn_ref(cp.src)) {
+                    const uint32_t src_idx = decode_idx(cp.src);
+                    if (src_idx != cp.dest_val && fn.vals[src_idx].kind == ValKind::Slot &&
+                        written_before.contains(src_idx) && !staged_set.contains(src_idx)) {
+                        const int32_t tmp_off =
+                            alloc_slot(types_.alloc_size(cp.type), types_.alignment(cp.type));
+                        stages.push_back(PhiStage{src_idx, cp.type, tmp_off});
+                        staged_set.insert(src_idx);
+                    }
+                }
+                written_before.insert(cp.dest_val);
+            }
+            if (!stages.empty()) {
+                phi_staged.emplace(edge_key, std::move(stages));
             }
         }
 
@@ -2973,13 +3094,21 @@ class FastX64Sink final : public Sink {
             unsupported("non-scalar val_bytes");
         };
 
+        auto emit_sym_addr = [&](Reg dst, const std::string& sym, int64_t addend) {
+            if (!is_windows_ && !defined_syms_.contains(sym)) {
+                a.mov_got_sym(dst, sym, addend);
+            } else {
+                a.lea_rip_sym(dst, sym, addend);
+            }
+        };
+
         auto load_scalar_gpr = [&](Ref r, IrType t, Reg dst) {
             if (is_mod_ref(r)) {
                 const auto& mv = mod_vals_[decode_idx(r)];
                 if (mv.kind == ModVal::NullPtr) {
                     a.xor_r32_r32(dst, dst);
                 } else {
-                    a.lea_rip_sym(dst, mv.symbol, 0);
+                    emit_sym_addr(dst, mv.symbol, 0);
                 }
                 return;
             }
@@ -2995,7 +3124,7 @@ class FastX64Sink final : public Sink {
                 a.lea_mem(dst, RBP, -fv.rbp_off);
                 return;
             case ValKind::GlobalAddr:
-                a.lea_rip_sym(dst, fv.sym, fv.addend);
+                emit_sym_addr(dst, fv.sym, fv.addend);
                 return;
             case ValKind::Slot:
                 a.load_mem(val_bytes(t), dst, RBP, -fv.rbp_off);
@@ -3142,8 +3271,13 @@ class FastX64Sink final : public Sink {
             emit_copy_bytes(R10, R11, sz);
         };
 
-        // 2. Emit prologue
+        // 2. Emit prologue (Win64: 6-byte `push rbp; push rdi; push rsi; mov rbp, rsp` matches
+        //    `.xdata` UNWIND_INFO and keeps RBP 16-byte aligned; Linux: `push rbp; mov rbp, rsp`).
         a.push(RBP);
+        if (is_windows_) {
+            a.push(RDI);
+            a.push(RSI);
+        }
         a.mov_r64_r64(RBP, RSP);
         if (total_frame >= 4096) {
             if (is_windows_) {
@@ -3170,12 +3304,6 @@ class FastX64Sink final : public Sink {
             a.sub_r64_imm32(RSP, static_cast<int32_t>(total_frame));
         }
 
-        if (is_windows_) {
-            // Save callee-saved RDI and RSI so body can freely use them (e.g. rep movsb/stosb).
-            a.store_mem(8, RBP, -8, RDI);
-            a.store_mem(8, RBP, -16, RSI);
-        }
-
         // Spill all incoming parameters into their stack slots!
         const auto in_plan = plan_call_abi(types_, fn.callee, is_windows_);
         for (const auto& leaf : in_plan.leaves) {
@@ -3190,8 +3318,10 @@ class FastX64Sink final : public Sink {
                     a.store_mem(val_bytes(leaf.type), RBP, dest_disp, static_cast<Reg>(leaf.reg));
                 }
             } else {
+                // Win64: [RBP+0]=RSI, +8=RDI, +16=RBP, +24=retaddr, +32..+63=shadow, +64=arg5.
+                // SysV:  [RBP+0]=RBP, +8=retaddr, +16=stack arg0.
                 const int32_t caller_disp =
-                    (is_windows_ ? 48 : 16) + leaf.stack_slot * 8;
+                    (is_windows_ ? 64 : 16) + leaf.stack_slot * 8;
                 if (leaf.is_fp) {
                     a.movfp_load(leaf.type->kind == IrTypeNode::Double, XMM0, RBP, caller_disp);
                     a.movfp_store(leaf.type->kind == IrTypeNode::Double, RBP, dest_disp, XMM0);
@@ -3220,14 +3350,62 @@ class FastX64Sink final : public Sink {
         const uint32_t epilogue_label = a.new_label();
         const auto ret_plan = plan_return_abi(types_, fn.callee);
 
-        // Helper to emit PHI copies for edge (pred -> succ)
+        // Helper to emit parallel-safe PHI copies for edge (pred -> succ).
+        auto copy_rbp_slot = [&](int32_t dst_off, int32_t src_off, IrType t) {
+            if (dst_off == src_off) {
+                return;
+            }
+            if (is_fp_type(t)) {
+                const bool is_f64 = t->kind == IrTypeNode::Double;
+                a.movfp_load(is_f64, XMM0, RBP, -src_off);
+                a.movfp_store(is_f64, RBP, -dst_off, XMM0);
+            } else if (is_scalar_type(t)) {
+                const unsigned b = val_bytes(t);
+                a.load_mem(b, RAX, RBP, -src_off);
+                a.store_mem(b, RBP, -dst_off, RAX);
+            } else {
+                const uint64_t sz = types_.alloc_size(t);
+                if (sz > 0) {
+                    a.lea_mem(R10, RBP, -dst_off);
+                    a.lea_mem(R11, RBP, -src_off);
+                    emit_copy_bytes(R10, R11, sz);
+                }
+            }
+        };
         auto emit_phi_copies = [&](uint32_t pred, uint32_t succ) {
             const uint64_t key = (static_cast<uint64_t>(pred) << 32U) | succ;
             const auto it = fn.phi_copies.find(key);
             if (it == fn.phi_copies.end()) {
                 return;
             }
+            const auto staged_it = phi_staged.find(key);
+            if (staged_it != phi_staged.end()) {
+                // Phase 1: snapshot every conflicting source slot into its dedicated temp slot.
+                for (const auto& st : staged_it->second) {
+                    copy_rbp_slot(st.tmp_rbp_off, fn.vals[st.src_val].rbp_off, st.type);
+                }
+            }
+            // Phase 2: write all PHI destinations, reading staged sources from their temp slots.
             for (const auto& cp : it->second) {
+                if (is_fn_ref(cp.src)) {
+                    const uint32_t src_idx = decode_idx(cp.src);
+                    if (src_idx == cp.dest_val) {
+                        continue; // self-copy no-op
+                    }
+                    if (staged_it != phi_staged.end()) {
+                        int32_t staged_off = 0;
+                        for (const auto& st : staged_it->second) {
+                            if (st.src_val == src_idx) {
+                                staged_off = st.tmp_rbp_off;
+                                break;
+                            }
+                        }
+                        if (staged_off != 0) {
+                            copy_rbp_slot(fn.vals[cp.dest_val].rbp_off, staged_off, cp.type);
+                            continue;
+                        }
+                    }
+                }
                 store_val_to_mem(cp.src, cp.type, RBP, -fn.vals[cp.dest_val].rbp_off);
             }
         };
@@ -3671,15 +3849,21 @@ class FastX64Sink final : public Sink {
                 }
                 case InstKind::ICmp: {
                     const unsigned b = val_bytes(inst.type);
+                    const auto pred = static_cast<Pred>(inst.op);
                     load_scalar_gpr(inst.a, inst.type, RAX);
                     load_scalar_gpr(inst.b, inst.type, RCX);
                     if (inst.type->kind == IrTypeNode::Int && inst.type->bits == 1) {
                         a.and_r64_imm32(RAX, 1);
                         a.and_r64_imm32(RCX, 1);
+                        if (pred == Pred::Slt || pred == Pred::Sle || pred == Pred::Sgt ||
+                            pred == Pred::Sge) {
+                            a.neg_r64(RAX);
+                            a.neg_r64(RCX);
+                        }
                     }
                     a.cmp_rr(b, RAX, RCX);
                     Cc cc = CC_E;
-                    switch (static_cast<Pred>(inst.op)) {
+                    switch (pred) {
                     case Pred::Eq: cc = CC_E; break;
                     case Pred::Ne: cc = CC_NE; break;
                     case Pred::Slt: cc = CC_L; break;
@@ -3859,7 +4043,10 @@ class FastX64Sink final : public Sink {
                     case CastOp::SIToFP: {
                         const bool is_f64 = to->kind == IrTypeNode::Double;
                         load_scalar_gpr(inst.a, from, RAX);
-                        if (from->bits == 8) a.movsx_r64_r8(RAX, RAX);
+                        if (from->bits == 1) {
+                            a.and_r64_imm32(RAX, 1);
+                            a.neg_r64(RAX);
+                        } else if (from->bits == 8) a.movsx_r64_r8(RAX, RAX);
                         else if (from->bits == 16) a.movsx_r64_r16(RAX, RAX);
                         else if (from->bits == 32) a.movsx_r64_r32(RAX, RAX);
                         a.cvt_si2fp(is_f64, true, XMM0, RAX);
@@ -4007,9 +4194,16 @@ class FastX64Sink final : public Sink {
                 }
                 case InstKind::Switch: {
                     const unsigned b = val_bytes(inst.type);
+                    const bool is_i1 = inst.type->kind == IrTypeNode::Int && inst.type->bits == 1;
                     load_scalar_gpr(inst.a, inst.type, RAX);
+                    if (is_i1) {
+                        a.and_r64_imm32(RAX, 1);
+                    }
                     for (const auto& [case_ref, target_blk] : inst.switch_cases) {
                         load_scalar_gpr(case_ref, inst.type, RCX);
+                        if (is_i1) {
+                            a.and_r64_imm32(RCX, 1);
+                        }
                         a.cmp_rr(b, RAX, RCX);
                         if (!has_phi_copies(bi, target_blk)) {
                             a.jcc(CC_E, blk_labels[target_blk]);
@@ -4101,11 +4295,11 @@ class FastX64Sink final : public Sink {
 
         // 4. Emit epilogue
         a.bind(epilogue_label);
-        if (is_windows_) {
-            a.load_mem(8, RDI, RBP, -8);
-            a.load_mem(8, RSI, RBP, -16);
-        }
         a.mov_r64_r64(RSP, RBP);
+        if (is_windows_) {
+            a.pop(RSI);
+            a.pop(RDI);
+        }
         a.pop(RBP);
         a.ret();
 
@@ -4197,15 +4391,20 @@ FastObjTestResult fast_x64_selftest_objects() {
         ObjBuilder obj;
         const uint32_t text = obj.add_section(".text", ObjSectionKind::Text, 16);
         const uint32_t rdata = obj.add_section(".rdata", ObjSectionKind::RData, 8);
+        const uint32_t rdata_vtab = obj.add_section(".rdata$vtab", ObjSectionKind::RData, 8);
         const uint32_t data = obj.add_section(".data", ObjSectionKind::Data, 8);
         const uint32_t bss = obj.add_section(".bss", ObjSectionKind::Bss, 8);
 
-        // Minimal function calling `ext_helper` and returning 42
+        // Minimal function referencing local `.rdata`, foreign data via GOT (ELF64),
+        // calling `ext_helper`, and returning 42.
         X64Asm a;
         a.push(RBP);
         a.mov_r64_r64(RBP, RSP);
         a.sub_r64_imm32(RSP, 32);
         a.lea_rip_sym(RAX, "msg_ro");
+        if (!is_windows) {
+            a.mov_got_sym(RCX, "ext_global");
+        }
         a.call_sym("ext_helper");
         a.mov_imm64(RAX, 42);
         a.mov_r64_r64(RSP, RBP);
@@ -4222,6 +4421,12 @@ FastObjTestResult fast_x64_selftest_objects() {
         obj.sections[rdata].data.push_back(0);
         obj.add_symbol("msg_ro", rdata, 0, static_cast<uint32_t>(msg.size() + 1),
                        ObjLinkage::Local, false);
+
+        // Relocated RData section: must map to `.data.rel.ro.vtab` with SHF_WRITE on ELF64.
+        append_le64(obj.sections[rdata_vtab].data, 0);
+        obj.sections[rdata_vtab].relocs.push_back(
+            ObjReloc{0, "fast_test_fn", 0, ObjRelocKind::Addr64});
+        obj.add_symbol("vtab_ro", rdata_vtab, 0, 8, ObjLinkage::Local, false);
 
         append_le64(obj.sections[data].data, 0);
         obj.sections[data].relocs.push_back(ObjReloc{0, "fast_test_fn", 0, ObjRelocKind::Addr64});
@@ -4241,7 +4446,53 @@ FastObjTestResult fast_x64_selftest_objects() {
 
         return is_windows ? obj.emit_coff() : obj.emit_elf64();
     };
-    return FastObjTestResult{build(true), build(false)};
+
+    // Exercise parallel-safe PHI edge copies through FastX64Sink (both a write-before-read chain
+    // `%p1 <- %a; %p2 <- %p1` and a 2-PHI swap cycle `%p1 <- %p2; %p2 <- %p1`).
+    auto build_phi_swap = [](bool is_windows, bool& saw_staging_growth) {
+        auto emit_case = [&](bool with_cycle) {
+            IrTypes types;
+            FastX64Sink sink(types, is_windows);
+            Callee c;
+            c.name = "phi_swap_test";
+            c.result = types.i64();
+            c.params = {types.i64(), types.i64(), types.i1()};
+            sink.define("external", c, {{{}, "%a"}, {{}, "%b"}, {{}, "%cond"}}, {});
+            sink.open("phi_swap_test", types.i64());
+            const Ref a_ref = sink.parameter("%a");
+            const Ref b_ref = sink.parameter("%b");
+            const Ref cond_ref = sink.parameter("%cond");
+            sink.br("loop");
+            sink.begin("loop");
+            // Create two PHI slots; in `with_cycle`, the backedge swaps p1 <-> p2 in parallel.
+            const Ref p1 = sink.phi(types.i64(), {{a_ref, "entry"}});
+            const Ref p2 = sink.phi(types.i64(), {{b_ref, "entry"}, {p1, "loop"}});
+            if (with_cycle) {
+                // Inject the reciprocal backedge `%p1 <- %p2` on edge `loop -> loop` to form
+                // an exact 2-PHI swap cycle `[%p2 <- %p1, %p1 <- %p2]` and a chain `[%p1 <- %p2,
+                // %p2 <- %p1]`.
+                sink.inject_phi_edge_for_test("loop", "loop", p1, p2, types.i64());
+            }
+            sink.cond_br(cond_ref, "loop", "done");
+            sink.begin("done");
+            const Ref diff = sink.binary(BinOp::Sub, types.i64(), p1, p2);
+            sink.ret(types.i64(), diff);
+            sink.close();
+            return sink.emit_object_bytes();
+        };
+        const std::string plain = emit_case(false);
+        const std::string cycled = emit_case(true);
+        // The swap cycle adds both the reciprocal copy and the temp staging copy, so it must
+        // strictly increase the emitted `.text` size relative to the single-copy edge.
+        saw_staging_growth = cycled.size() > plain.size();
+        return cycled;
+    };
+
+    bool staged_win = false, staged_elf = false;
+    std::string phi_coff = build_phi_swap(true, staged_win);
+    std::string phi_elf = build_phi_swap(false, staged_elf);
+    return FastObjTestResult{build(true), build(false), staged_win && staged_elf,
+                             std::move(phi_coff), std::move(phi_elf)};
 }
 
 } // namespace crux

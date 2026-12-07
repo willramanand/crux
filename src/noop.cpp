@@ -541,7 +541,7 @@ std::string resolve_backend_key(std::string_view backend, const std::string& opt
     if (os != "windows" && os != "linux") {
         return "llvm";
     }
-    if (os == "windows" && (library == "shared" || library == "reloadable")) {
+    if (library == "shared" || library == "reloadable") {
         return "llvm";
     }
     return "fast";

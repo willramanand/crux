@@ -2245,7 +2245,8 @@ int fast_x64_tests(const fs::path&) {
     require(a.coff_bytes.size() >= 20, "COFF header size");
     require(rd16(a.coff_bytes, 0) == 0x8664U, "COFF machine AMD64");
     const uint16_t coff_secs = rd16(a.coff_bytes, 2);
-    require(coff_secs == 5, "COFF expected 5 sections (.text, .rdata, .data, .bss, COMDAT)");
+    require(coff_secs == 6,
+            "COFF expected 6 sections (.text, .rdata, .rdata$vtab, .data, .bss, COMDAT)");
     require(rd32(a.coff_bytes, 4) == 0U, "COFF TimeDateStamp must be 0");
     const uint32_t coff_sym_off = rd32(a.coff_bytes, 8);
     const uint32_t coff_num_syms = rd32(a.coff_bytes, 12);
@@ -2255,11 +2256,12 @@ int fast_x64_tests(const fs::path&) {
     require(strtab_off + 4 <= a.coff_bytes.size(), "COFF string table present");
     require(strtab_off + rd32(a.coff_bytes, strtab_off) == a.coff_bytes.size(),
             "COFF string table exact end");
-    // Verify COMDAT section flag on section 4 (.text$comdat_fn)
-    const uint32_t comdat_flags = rd32(a.coff_bytes, 20U + 4U * 40U + 36U);
+    // Verify COMDAT section flag on section 5 (.text$comdat_fn)
+    const uint32_t comdat_flags = rd32(a.coff_bytes, 20U + 5U * 40U + 36U);
     require((comdat_flags & 0x00001000U) != 0, "COFF COMDAT section flag set");
 
-    // Validate ELF64 header, section headers, SHT_GROUP, SHT_RELA, .note.GNU-stack, .symtab.
+    // Validate ELF64 header, section headers, .rodata vs .data.rel.ro (SHF_WRITE),
+    // R_X86_64_REX_GOTPCRELX, SHT_GROUP, SHT_RELA, .note.GNU-stack, .symtab.
     require(a.elf_bytes.size() >= 64, "ELF64 header size");
     require(a.elf_bytes[0] == 0x7F && a.elf_bytes[1] == 'E' && a.elf_bytes[2] == 'L' &&
                 a.elf_bytes[3] == 'F',
@@ -2271,13 +2273,38 @@ int fast_x64_tests(const fs::path&) {
     const uint64_t shoff = rd64(a.elf_bytes, 40);
     const uint16_t shnum = rd16(a.elf_bytes, 60);
     const uint16_t shstrndx = rd16(a.elf_bytes, 62);
-    require(shnum >= 10 && shstrndx < shnum, "ELF64 section count & shstrndx");
+    require(shnum >= 11 && shstrndx < shnum, "ELF64 section count & shstrndx");
     require(shoff + static_cast<uint64_t>(shnum) * 64U == a.elf_bytes.size(),
             "ELF64 section headers exact end");
+    const size_t shstr_hdr = static_cast<size_t>(shoff) + static_cast<size_t>(shstrndx) * 64U;
+    const uint64_t shstr_off = rd64(a.elf_bytes, shstr_hdr + 24);
+    const uint64_t shstr_sz = rd64(a.elf_bytes, shstr_hdr + 32);
+    auto sec_name = [&](uint32_t name_off) -> std::string {
+        if (name_off >= shstr_sz) {
+            return {};
+        }
+        std::string out;
+        for (size_t k = static_cast<size_t>(shstr_off + name_off);
+             k < static_cast<size_t>(shstr_off + shstr_sz) && a.elf_bytes[k] != '\0'; ++k) {
+            out.push_back(a.elf_bytes[k]);
+        }
+        return out;
+    };
     bool saw_group = false, saw_symtab = false, saw_rela = false;
+    bool saw_rodata = false, saw_relro = false, saw_gotpcrelx = false;
     for (uint16_t i = 0; i < shnum; ++i) {
         const size_t off = static_cast<size_t>(shoff) + static_cast<size_t>(i) * 64U;
+        const std::string nm = sec_name(rd32(a.elf_bytes, off + 0));
         const uint32_t shtype = rd32(a.elf_bytes, off + 4);
+        const uint64_t shflags = rd64(a.elf_bytes, off + 8);
+        if (nm == ".rodata") {
+            saw_rodata = true;
+            require((shflags & 0x3U) == 0x2U, "ELF64 .rodata must be SHF_ALLOC without SHF_WRITE");
+        } else if (nm == ".data.rel.ro.vtab") {
+            saw_relro = true;
+            require((shflags & 0x3U) == 0x3U,
+                    "ELF64 relocated RData must map to .data.rel.ro.* with SHF_ALLOC|SHF_WRITE");
+        }
         if (shtype == 17U) {
             saw_group = true;
         } else if (shtype == 2U) {
@@ -2286,12 +2313,46 @@ int fast_x64_tests(const fs::path&) {
             require(first_global >= 1, "ELF64 .symtab sh_info >= 1");
         } else if (shtype == 4U) {
             saw_rela = true;
+            const uint64_t roff = rd64(a.elf_bytes, off + 24);
+            const uint64_t rsz = rd64(a.elf_bytes, off + 32);
+            for (uint64_t p = 0; p + 24 <= rsz; p += 24) {
+                const uint32_t rtype = static_cast<uint32_t>(rd64(a.elf_bytes, static_cast<size_t>(roff + p + 8)) & 0xFFFFFFFFULL);
+                if (rtype == 42U) { // R_X86_64_REX_GOTPCRELX
+                    saw_gotpcrelx = true;
+                }
+            }
         }
     }
     require(saw_group && saw_symtab && saw_rela, "ELF64 has SHT_GROUP, SHT_SYMTAB, SHT_RELA");
+    require(saw_rodata && saw_relro && saw_gotpcrelx,
+            "ELF64 has .rodata (RO), .data.rel.ro.vtab (SHF_WRITE), and R_X86_64_REX_GOTPCRELX");
 
-    std::printf("ok fast_x64 objects (coff=%zu bytes, elf64=%zu bytes)\n", a.coff_bytes.size(),
-                a.elf_bytes.size());
+    // Validate multi-PHI swap-cycle staging and Win64 .xdata 12-byte UNWIND_INFO (RBP/RDI/RSI).
+    require(a.phi_swap_staged && b.phi_swap_staged, "PHI swap cycle staged temp slot");
+    require(a.phi_swap_coff == b.phi_swap_coff && a.phi_swap_elf == b.phi_swap_elf,
+            "PHI swap cycle COFF/ELF64 deterministic");
+    require(a.phi_swap_coff.size() >= 20 && a.phi_swap_elf.size() >= 64,
+            "PHI swap cycle objects non-empty");
+    const uint16_t phi_coff_secs = rd16(a.phi_swap_coff, 2);
+    bool saw_xdata_12 = false;
+    for (uint16_t s = 0; s < phi_coff_secs; ++s) {
+        const size_t sh = 20U + static_cast<size_t>(s) * 40U;
+        if (std::string_view(a.phi_swap_coff.data() + sh, 6) == ".xdata") {
+            const uint32_t sz = rd32(a.phi_swap_coff, sh + 16);
+            const uint32_t ptr = rd32(a.phi_swap_coff, sh + 20);
+            require(sz == 12 && ptr + 12 <= a.phi_swap_coff.size(), "Win64 .xdata 12-byte UNWIND_INFO");
+            require(static_cast<uint8_t>(a.phi_swap_coff[ptr + 0]) == 0x01U &&
+                        static_cast<uint8_t>(a.phi_swap_coff[ptr + 1]) == 0x06U &&
+                        static_cast<uint8_t>(a.phi_swap_coff[ptr + 2]) == 0x04U &&
+                        static_cast<uint8_t>(a.phi_swap_coff[ptr + 3]) == 0x05U,
+                    "Win64 UNWIND_INFO header (prolog=6, codes=4, frame=RBP)");
+            saw_xdata_12 = true;
+        }
+    }
+    require(saw_xdata_12, "Win64 .xdata UNWIND_INFO present in COFF function object");
+
+    std::printf("ok fast_x64 objects (coff=%zu bytes, elf64=%zu bytes, phi_swap_coff=%zu)\n",
+                a.coff_bytes.size(), a.elf_bytes.size(), a.phi_swap_coff.size());
     return 0;
 }
 } // namespace

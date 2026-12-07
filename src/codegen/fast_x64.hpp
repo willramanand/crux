@@ -36,10 +36,14 @@ FastX64Result emit_cgu_fast_x64(const Program& program, const Partition& partiti
                                 const LoweringOptions& options);
 
 // Self-test helper for unit tests (tests/hash.cpp): builds minimal deterministic COFF & ELF64
-// objects with code, rodata, data, bss, COMDAT, and relocations.
+// objects with code, rodata, relocated rodata (.data.rel.ro), data, bss, COMDAT, GOT relocs,
+// and a parallel PHI swap-cycle function.
 struct FastObjTestResult {
     std::string coff_bytes;
     std::string elf_bytes;
+    bool phi_swap_staged = false;
+    std::string phi_swap_coff;
+    std::string phi_swap_elf;
 };
 FastObjTestResult fast_x64_selftest_objects();
 

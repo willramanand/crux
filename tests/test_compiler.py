@@ -24610,16 +24610,23 @@ fn main(): i32 {
         source=self.fixture("module noload; fn main():i32{return 3;}","noload")
         output=source.parent/"noload.exe"
         timing=source.parent/"timings.json"
-        def build():
-            self.envelope(self.invoke("build",source,"-o",output,"--timings",timing,"--format","json"))
+        def build(*extra):
+            self.envelope(self.invoke("build",source,"-o",output,"--timings",timing,"--format","json",*extra))
             return json.loads(timing.read_text())
-        first,second=build(),build()
+        first,second=build("--backend=llvm"),build("--backend=llvm")
         self.assertIn("llvm_loaded",first)
-        # The cold build generates code in process (P1b 11a): it maps the library.
+        # The cold LLVM build generates code in process (P1b 11a): it maps the library.
         self.assertTrue(first["llvm_loaded"])
         self.assertIn("llvm_loaded",second)
         self.assertTrue(second["cache_hit"])
         self.assertFalse(second["llvm_loaded"])
+        # Default --backend=auto uses fast_x64 at O0, so even the cold build never loads LLVM.
+        auto_out=source.parent/"noload-auto.exe"
+        auto_tim=source.parent/"timings-auto.json"
+        self.envelope(self.invoke("build",source,"-o",auto_out,"--timings",auto_tim,"--format","json"))
+        auto_first=json.loads(auto_tim.read_text())
+        self.assertFalse(auto_first["llvm_loaded"])
+        self.assertGreater(auto_first["counters"]["fast_cgus"],0)
 
     def test_sink_check_stage_runs_only_when_asked(self):
         """CRUX_INTERNAL_SINK_CHECK=1 (fast-builds P1b 10b) adds the `sink_check` stage on a
@@ -68302,6 +68309,31 @@ fn main(): i32 {
                     "fn main(): i32 {\n"
                     "    return math_b::scale_sum(math_a::Vec2 { x: 4, y: 9 }, 5) as i32;\n"
                     "}\n"
+                ),
+            }),
+            ("swapped_loop_vars_and_bool_edges", True, {
+                "main.cx": (
+                    "module main;\n"
+                    "fn swap_loop(n: i32): i32 {\n"
+                    "    var a: i32 = 3;\n"
+                    "    var b: i32 = 11;\n"
+                    "    var c: i32 = 17;\n"
+                    "    var i: i32 = 0;\n"
+                    "    while (i < n) {\n"
+                    "        let t = a;\n"
+                    "        a = b;\n"
+                    "        b = c;\n"
+                    "        let delta: i32 = match (i & 1) { 0 => 2, _ => 5, };\n"
+                    "        c = t + delta;\n"
+                    "        i += 1;\n"
+                    "    }\n"
+                    "    let f1: bool = (a > b) && (c != 0);\n"
+                    "    let f2: bool = (f1 == true) || (a == b);\n"
+                    "    var bonus: i32 = 0;\n"
+                    "    if (f2) { bonus = 1; }\n"
+                    "    return (a + b * 2 + c * 3 + bonus) % 251;\n"
+                    "}\n"
+                    "fn main(): i32 { return swap_loop(7); }\n"
                 ),
             }),
             ("cross_cgu_stdlib_io_and_string", False, {
