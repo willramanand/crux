@@ -767,7 +767,7 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         }
         if (e.text == "enum_from_raw") {
             auto raw = expression(*e.args[0]);
-            const auto& en = *program.enumerations->at(e.cast_type.name);
+            const auto& en = *program.enumerations->at(e.cast_type->name);
             std::vector<Wide> vals;
             for (const auto& v : en.variants) {
                 if (!v.inactive && v.has_discriminant) {
@@ -891,11 +891,11 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         if (e.text == "reflect_type_annotation") {
             const Type& ann = *e.type.element;
             const std::vector<UserAnnotation>* list = nullptr;
-            if (e.cast_type.form == Type::Named) {
-                if (const auto st = program.structures->find(e.cast_type.name);
+            if (e.cast_type->form == Type::Named) {
+                if (const auto st = program.structures->find(e.cast_type->name);
                     st != program.structures->end()) {
                     list = &st->second->user_annotations;
-                } else if (const auto en = program.enumerations->find(e.cast_type.name);
+                } else if (const auto en = program.enumerations->find(e.cast_type->name);
                            en != program.enumerations->end()) {
                     list = &en->second->user_annotations;
                 }
@@ -941,7 +941,7 @@ void Backend::construct(const Expr& e, const Addr& dest) {
                 if (!reflect_descriptor(program, e.cast_type, why)) {
                     source->fail("E0102", why, e.span);
                 }
-                const auto& st = *program.structures->at(e.cast_type.name);
+                const auto& st = *program.structures->at(e.cast_type->name);
                 for (const auto& f : st.fields) {
                     if (f.public_symbol) {
                         append_ua(f.user_annotations);
@@ -952,7 +952,7 @@ void Backend::construct(const Expr& e, const Addr& dest) {
                     source->fail("E0102", "type " + display_type(e.cast_type) + " is not an enum",
                                  e.span);
                 }
-                const auto& en = *program.enumerations->at(e.cast_type.name);
+                const auto& en = *program.enumerations->at(e.cast_type->name);
                 for (const auto& v : en.variants) {
                     append_ua(v.user_annotations);
                 }
@@ -1400,7 +1400,7 @@ std::optional<Value> Backend::byte_operation(const Expr& e) {
         }
         consume(value);
         auto result = fn.raw_load(target, slot.value(types), 1, false);
-        if (op == "transmute" && e.cast_type.pointer()) {
+        if (op == "transmute" && e.cast_type->pointer()) {
             nonzero(result, e.span); // H2.4a (D587): a direct `T*` target only
         }
         return result;
@@ -1505,7 +1505,7 @@ Value Backend::float_fma(const Value& a, const Value& b, const Value& c) {
 Value Backend::float_method(const Expr& e) {
     // H7.7 (simd.md D-H7.10, D920-D923): `float.<op>` on an f32 / f64 receiver.
     const std::string_view op = std::string_view(e.text).substr(std::string_view("float.").size());
-    const auto& t = e.cast_type;
+    const Type& t = e.cast_type;
     const IrType it = ir(t);
     const bool f32 = t.name == "f32";
     const std::string suffix = f32 ? "f32" : "f64";
@@ -1591,7 +1591,7 @@ Value Backend::float_method(const Expr& e) {
 }
 // `x.sin_cos()`: crux_math_sincos{f}(x, &out.0, &out.1) straight into the destination tuple.
 void Backend::float_sin_cos(const Expr& e, const Addr& dest) {
-    const bool f32 = e.cast_type.name == "f32";
+    const bool f32 = e.cast_type->name == "f32";
     const auto x = expression(*e.args[0]);
     const auto& callee = module.callee(f32 ? "crux_math_sincosf" : "crux_math_sincos");
     const auto sin_out = fn.field(dest, 0).value(types);
@@ -1600,7 +1600,7 @@ void Backend::float_sin_cos(const Expr& e, const Addr& dest) {
 }
 Value Backend::int_method(const Expr& e) {
     const std::string_view op = std::string_view(e.text).substr(std::string_view("int.").size());
-    const auto& t = e.cast_type;
+    const Type& t = e.cast_type;
     const IrType it = ir(t);
     const unsigned width = static_cast<unsigned>(t.bits());
     const auto unary = [&](const char* name, const Value& x) {
@@ -1738,7 +1738,7 @@ Value Backend::atomic_operation(const Expr& e, const Addr* dest) {
         fn.store(old, fn.field(*dest, 2, 0));
         return {};
     }
-    const bool is_signed = e.cast_type.signed_int();
+    const bool is_signed = e.cast_type->signed_int();
     AtomicRmw rmw = AtomicRmw::Xchg;
     if (op == "fetch_add_wrapping") {
         rmw = AtomicRmw::Add;
@@ -1896,7 +1896,7 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
             for (const auto& fn_item : u->module.functions) {
                 if (fn_item.link_name == e.link_name) {
                     for (const auto& ua : fn_item.user_annotations) {
-                        if (ua.resolved_struct == e.cast_type.name.str()) {
+                        if (ua.resolved_struct == e.cast_type->name.str()) {
                             found_ann = true;
                             break;
                         }
@@ -2007,8 +2007,8 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
     }
     if (op == "meta_variant_is") {
         const auto target = referent(*e.args[0], e.cast_type);
-        if (e.cast_type.form == Type::Named && program.enumerations) {
-            if (const auto en = program.enumerations->find(e.cast_type.name);
+        if (e.cast_type->form == Type::Named && program.enumerations) {
+            if (const auto en = program.enumerations->find(e.cast_type->name);
                 en != program.enumerations->end() && en->second->has_backing_int()) {
                 const auto tag = fn.load(target);
                 const auto& var = en->second->variants.at(static_cast<size_t>(e.symbol));

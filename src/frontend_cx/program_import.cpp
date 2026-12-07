@@ -3887,7 +3887,7 @@ bool parsed_expr_is_standalone_safe(const Expr* e) {
             return false;
         }
     }
-    if (e->kind == Expr::Cast && e->cast_type.name == "f32" && !e->args.empty() && e->args[0]) {
+    if (e->kind == Expr::Cast && e->cast_type->name == "f32" && !e->args.empty() && e->args[0]) {
         const Expr* inner = e->args[0].get();
         if (inner->kind == Expr::Unary && inner->text == "-" && !inner->args.empty()) {
             inner = inner->args[0].get();
@@ -3954,6 +3954,49 @@ bool parsed_stmt_is_standalone_safe(const Stmt* s) {
     return true;
 }
 
+bool is_primitive_scalar_name(std::string_view name) {
+    return name == "bool" || name == "char" || name == "i8" || name == "i16" || name == "i32" ||
+           name == "i64" || name == "i128" || name == "isize" || name == "u8" || name == "u16" ||
+           name == "u32" || name == "u64" || name == "u128" || name == "usize" || name == "f32" ||
+           name == "f64";
+}
+
+bool is_simple_primitive_alias(const TypeAlias& alias) {
+    return alias.generics.empty() && !alias.placeholder && !alias.poisoned &&
+           alias.target.form == Type::Named && !alias.target.args &&
+           is_primitive_scalar_name(alias.target.name.str());
+}
+
+bool decl_type_needs_cross_unit_alias(const Program& program, const Unit& unit, const Type& t) {
+    if (t.form != Type::Named) {
+        return false;
+    }
+    const std::string_view name = t.name.str();
+    if (const auto sym = unit.imported_symbols.find(std::string(name));
+        sym != unit.imported_symbols.end() && sym->second.kind == Unit::ImportedSymbol::Alias) {
+        return true;
+    }
+    if (const auto dot = name.rfind('.'); dot != std::string_view::npos) {
+        const std::string_view prefix = name.substr(0, dot);
+        const std::string_view member = name.substr(dot + 1);
+        size_t target_unit = SIZE_MAX;
+        if (const auto imp = unit.imports.find(std::string(prefix)); imp != unit.imports.end()) {
+            target_unit = imp->second;
+        } else if (const auto path = unit.import_paths.find(std::string(prefix));
+                   path != unit.import_paths.end()) {
+            target_unit = path->second;
+        }
+        if (target_unit < program.units.size()) {
+            for (const auto& a : program.units[target_unit]->module.aliases) {
+                if (a.name == member) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 bool can_rehydrate_standalone(const Program& program, const CxfTables& tables,
                               const std::vector<ParsedTypesUnit>& types_units,
                               const std::vector<ParsedBodiesUnit>& bodies_units,
@@ -3968,9 +4011,14 @@ bool can_rehydrate_standalone(const Program& program, const CxfTables& tables,
         if (pt.unsupported || pt.tailed || pb.unsupported) {
             return false;
         }
-        if (!unit.module.aliases.empty() || !unit.module.interfaces.empty() ||
-            !unit.module.conformances.empty() || !unit.module.associated_definitions.empty()) {
+        if (!unit.module.interfaces.empty() || !unit.module.conformances.empty() ||
+            !unit.module.associated_definitions.empty()) {
             return false;
+        }
+        for (const auto& a : unit.module.aliases) {
+            if (!is_simple_primitive_alias(a)) {
+                return false;
+            }
         }
         if (pt.structs.size() != unit.module.structures.size() ||
             pt.enums.size() != unit.module.enumerations.size()) {
@@ -4045,12 +4093,14 @@ bool can_rehydrate_standalone(const Program& program, const CxfTables& tables,
             }
         }
         for (const auto& c : unit.module.constants) {
-            if (!is_simple_type_name(c.type.name.str()) || !is_simple_const_expr(c.expr.get())) {
+            if (!is_simple_type_name(c.type.name.str()) || !is_simple_const_expr(c.expr.get()) ||
+                decl_type_needs_cross_unit_alias(program, unit, c.type)) {
                 return false;
             }
         }
         for (const auto& g : unit.module.globals) {
-            if ((g.is_static || g.c_extern) && !is_simple_const_expr(g.initializer.get())) {
+            if (((g.is_static || g.c_extern) && !is_simple_const_expr(g.initializer.get())) ||
+                decl_type_needs_cross_unit_alias(program, unit, g.type)) {
                 return false;
             }
         }
@@ -4362,7 +4412,11 @@ struct StandaloneDeclSnapshot {
                     clear_seeded_literal(*m.globals[i].initializer);
                 }
             }
-            for (size_t i = 0; i < m.functions.size() && i < us.fns.size(); ++i) {
+            for (size_t i = 0; i < m.aliases.size(); ++i) {
+            m.aliases[i].resolved.reset();
+        }
+        m.alias_index.reset();
+        for (size_t i = 0; i < m.functions.size() && i < us.fns.size(); ++i) {
                 auto& f = m.functions[i];
                 auto& fs = us.fns[i];
                 f.link_name = std::move(fs.link_name);
@@ -4415,12 +4469,17 @@ bool can_potentially_rehydrate_standalone(const Program& program) {
             return false;
         }
         const auto& mod = uptr->module;
-        if (!mod.aliases.empty() || !mod.interfaces.empty() || !mod.conformances.empty() ||
+        if (!mod.interfaces.empty() || !mod.conformances.empty() ||
             !mod.associated_definitions.empty()) {
             return false;
         }
+        for (const auto& a : mod.aliases) {
+            if (!is_simple_primitive_alias(a)) {
+                return false;
+            }
+        }
         for (const auto& s : mod.structures) {
-            if (s.c_enum) {
+            if (s.c_enum || !s.generics.empty()) {
                 return false;
             }
             if (!program.target &&
@@ -4429,7 +4488,7 @@ bool can_potentially_rehydrate_standalone(const Program& program) {
             }
         }
         for (const auto& e : mod.enumerations) {
-            if (e.has_backing_int()) {
+            if (e.has_backing_int() || !e.generics.empty()) {
                 return false;
             }
             for (const auto& v : e.variants) {
@@ -4439,18 +4498,21 @@ bool can_potentially_rehydrate_standalone(const Program& program) {
             }
         }
         for (const auto& c : mod.constants) {
-            if (!is_simple_type_name(c.type.name.str()) || !is_simple_const_expr(c.expr.get())) {
+            if (!is_simple_type_name(c.type.name.str()) || !is_simple_const_expr(c.expr.get()) ||
+                decl_type_needs_cross_unit_alias(program, *uptr, c.type)) {
                 return false;
             }
         }
         for (const auto& g : mod.globals) {
-            if ((g.is_static || g.c_extern) && !is_simple_const_expr(g.initializer.get())) {
+            if (((g.is_static || g.c_extern) && !is_simple_const_expr(g.initializer.get())) ||
+                decl_type_needs_cross_unit_alias(program, *uptr, g.type)) {
                 return false;
             }
         }
         for (const auto& f : mod.functions) {
-            if (f.async_function || f.const_fn || f.test || f.bench || f.default_body_template ||
-                f.builtin || f.closure || !f.borrow_from.empty() || !f.borrow_from_more.empty()) {
+            if (!f.generics.empty() || f.async_function || f.generator || f.const_fn || f.test ||
+                f.bench || f.default_body_template || f.builtin || f.closure ||
+                !f.borrow_from.empty() || !f.borrow_from_more.empty()) {
                 return false;
             }
             for (const auto& p : f.parameters) {
@@ -4554,11 +4616,37 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
 
     if (!had_phases) {
         for (const auto& uptr : program.units) {
+            if (!uptr->module.aliases.empty()) {
+                uptr->module.alias_index = std::make_unique<StringUnorderedMap<size_t>>();
+                uptr->module.alias_index->reserve(uptr->module.aliases.size());
+                for (size_t ai = 0; ai < uptr->module.aliases.size(); ++ai) {
+                    auto& alias = uptr->module.aliases[ai];
+                    (*uptr->module.alias_index)[alias.name] = ai;
+                    if (is_simple_primitive_alias(alias)) {
+                        alias.resolved = types.from_name(alias.target.name.str());
+                    }
+                }
+            }
+            const auto resolve_decl_type = [&](const Type& parsed) -> Type {
+                std::string_view tname = parsed.name.str();
+                if (parsed.form == Type::Named && uptr->module.alias_index) {
+                    if (const auto ait = uptr->module.alias_index->find(tname);
+                        ait != uptr->module.alias_index->end()) {
+                        const auto& alias = uptr->module.aliases[ait->second];
+                        if (alias.resolved) {
+                            Type out = *alias.resolved;
+                            out.spelling = alias.name;
+                            return out;
+                        }
+                    }
+                }
+                return preserve_type_metadata(parsed, types.from_name(tname));
+            };
             for (auto& c : uptr->module.constants) {
                 if (c.link_name.empty()) {
                     c.link_name = "crux_const_" + uptr->module.name + '$' + c.name;
                 }
-                c.type = preserve_type_metadata(c.type, types.from_name(c.type.name.str()));
+                c.type = resolve_decl_type(c.type);
                 if (c.expr) {
                     seed_literal_expr(*c.expr, c.type);
                 }
@@ -4567,7 +4655,7 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
                 if (g.is_static && g.link_name.empty()) {
                     g.link_name = "crux_static_" + uptr->module.name + '$' + g.name;
                 }
-                g.type = preserve_type_metadata(g.type, types.from_name(g.type.name.str()));
+                g.type = resolve_decl_type(g.type);
                 if (g.initializer) {
                     seed_literal_expr(*g.initializer, g.type);
                 }

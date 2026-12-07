@@ -344,8 +344,53 @@ class Loader final : public LoadHost {
                 }
             }
         }
+        static const auto fault = environment_value("CRUX_INTERNAL_PREFETCH_FAULT");
         std::set<fs::path> seen;
+        std::set<fs::path> missing_dirs;
         std::vector<Candidate> wave;
+        const auto definitely_absent_by_dir = [&](const fs::path& candidate_path) -> bool {
+            // Keep long/edge paths and fault-hooked filenames on the direct fs::status path so
+            // OS filename errors and CRUX_INTERNAL_PREFETCH_FAULT behave identically.
+            if (candidate_path.native().size() >= 240) {
+                return false;
+            }
+            const fs::path file = candidate_path.filename();
+            if (file.empty() || file.native().size() >= 200) {
+                return false;
+            }
+            if (fault && file.string() == *fault) {
+                return false;
+            }
+            const fs::path parent = candidate_path.parent_path();
+            if (parent.empty()) {
+                return false;
+            }
+            if (missing_dirs.contains(parent)) {
+                return true;
+            }
+            auto [it, fresh] = listings.try_emplace(parent);
+            Listing& listing = it->second;
+            if (fresh) {
+                std::error_code ec;
+                fs::directory_iterator dit(parent, ec);
+                if (ec) {
+                    std::error_code st_ec;
+                    const auto st = fs::status(parent, st_ec);
+                    if (fs::status_known(st) && !fs::exists(st)) {
+                        listings.erase(it);
+                        missing_dirs.insert(parent);
+                        return true;
+                    }
+                    listing.failed = true;
+                } else {
+                    for (const fs::directory_iterator end; !ec && dit != end; dit.increment(ec)) {
+                        listing.names.insert(dit->path().filename());
+                    }
+                    listing.failed = static_cast<bool>(ec);
+                }
+            }
+            return !listing.failed && !listing.names.contains(file);
+        };
         const auto queue = [&](const Module& module, const std::string& package) {
             std::vector<Candidate> found;
             guess_imports(module, package, found);
@@ -358,19 +403,38 @@ class Loader final : public LoadHost {
         queue(program.units[0]->module, program.units[0]->package_id);
         while (!wave.empty()) {
             poll_cancellation();
-            std::vector<Fetched> fetched(wave.size());
-            for (size_t i = 0; i < wave.size(); ++i) {
-                fetched[i].candidate = std::move(wave[i]);
+            std::vector<Fetched> fetched;
+            fetched.reserve(wave.size());
+            for (auto& cand : wave) {
+                if (definitely_absent_by_dir(cand.path)) {
+                    exists_memo.try_emplace(cand.path, Answer<bool>{false, {}});
+                    continue;
+                }
+                fetched.emplace_back();
+                fetched.back().candidate = std::move(cand);
             }
             wave.clear();
+            if (fetched.empty()) {
+                continue;
+            }
             // A task that throws (out of memory) leaves its guess unanswered, and run_pool skips
             // the indexes after it: `answered` marks the guesses that really finished, and keep()
             // memoizes only those, so the walk asks the filesystem about the rest.
-            (void)run_frontend_pool(std::min(workers, fetched.size()), fetched.size(), [&](size_t i) {
-                fetch(fetched[i]);
-                fetched[i].answered = true;
-                return true;
-            });
+            if (fetched.size() == 1) {
+                try {
+                    fetch(fetched[0]);
+                    fetched[0].answered = true;
+                } catch (...) {
+                    // Leave answered=false so the walk refetches on the main thread.
+                }
+            } else {
+                (void)run_frontend_pool(std::min(workers, fetched.size()), fetched.size(),
+                                        [&](size_t i) {
+                                            fetch(fetched[i]);
+                                            fetched[i].answered = true;
+                                            return true;
+                                        });
+            }
             for (auto& item : fetched) {
                 if (!item.answered) {
                     if (item.source) {

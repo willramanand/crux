@@ -2195,7 +2195,137 @@ struct ReceiverViewLookup {
     std::unordered_map<const Function*, size_t> unit_of;
 };
 
+struct PermitEntry {
+    uint64_t generation;
+    IdSet permits;
+};
+struct EscapeSummary {
+    int max_scope = std::numeric_limits<int>::min();
+    bool temp_resource = false;
+    bool temp_root = false;
+    bool foreign = false; // a root other than the `from` input (verify_return)
+    bool operator==(const EscapeSummary&) const = default;
+};
+struct EscapeEntry {
+    uint64_t generation;
+    uint64_t scopes;
+    EscapeSummary summary;
+};
+// Phase 5B: reusable per-thread scratch tables for BorrowChecker. On MSVC STL, each empty
+// std::unordered_map / std::unordered_set / std::map / std::set allocates 1-2 heap blocks on
+// construction and frees them on destruction (~57 alloc/free pairs per function x 4,555 fns
+// contending on the heap lock across 10 worker threads). Pooling tables per thread eliminates
+// that churn while keeping nested/reentrant BorrowChecker runs completely isolated.
+struct BorrowTables {
+    std::vector<Loan> loans;
+    std::map<const Expr*, std::map<std::pair<Path, bool>, int>> identities;
+    std::unordered_map<const MatchArm*, std::vector<Path>> guard_frozen;
+    std::map<const Expr*, size_t> returned_origins;
+    std::unordered_map<Root, int, RootHash> root_scopes;
+    std::unordered_set<Root, RootHash> temporary_resources;
+    std::unordered_set<Root, RootHash> temporary_roots;
+    std::unordered_map<Root, size_t, RootHash> parameter_roots;
+    std::unordered_map<int, std::vector<Reference>> carried_parameters;
+    std::unordered_map<int, size_t> value_loan_parameter;
+    std::unordered_map<int, std::vector<std::pair<Projection, Reference>>> carried_nested;
+    std::unordered_map<int, std::vector<Reference>> borrowed_carried;
+    std::unordered_map<int, int> returned_input_of;
+    std::set<ReplacementCall> replacement_edges;
+    std::unordered_map<const Expr*, std::unique_ptr<Stmt>> spawn_sites;
+    std::unordered_map<uint64_t, IdSet> exit_memo;
+    std::unordered_map<RefRegions::Handle, PermitEntry> permit_memo;
+    std::unordered_map<Root, std::vector<int>, RootHash> loans_by_root;
+    std::unordered_map<int, std::vector<int>> loan_children;
+    std::unordered_set<uint64_t> child_edges;
+    std::unordered_map<int, std::vector<RefRegions::Handle>> loan_bases;
+    std::unordered_map<RefRegions::Handle, EscapeEntry> escape_memo;
+    std::vector<const Type*> summary_types;
+    std::unordered_map<const Type*, size_t> summary_index;
+    std::unordered_map<std::string, int> global_roots;
+    std::vector<const std::string*> global_names;
+    std::unordered_set<int> destructured;
+
+    template <typename C> static void reset_hash(C& c) {
+        if (!c.empty()) {
+            c.clear();
+        }
+        if (c.bucket_count() > 256) {
+            C{}.swap(c);
+        }
+    }
+    void reset() {
+        loans.clear();
+        if (loans.capacity() > 512) {
+            loans.shrink_to_fit();
+        }
+        if (!identities.empty()) {
+            identities.clear();
+        }
+        reset_hash(guard_frozen);
+        if (!returned_origins.empty()) {
+            returned_origins.clear();
+        }
+        reset_hash(root_scopes);
+        reset_hash(temporary_resources);
+        reset_hash(temporary_roots);
+        reset_hash(parameter_roots);
+        reset_hash(carried_parameters);
+        reset_hash(value_loan_parameter);
+        reset_hash(carried_nested);
+        reset_hash(borrowed_carried);
+        reset_hash(returned_input_of);
+        if (!replacement_edges.empty()) {
+            replacement_edges.clear();
+        }
+        reset_hash(spawn_sites);
+        reset_hash(exit_memo);
+        reset_hash(permit_memo);
+        reset_hash(loans_by_root);
+        reset_hash(loan_children);
+        reset_hash(child_edges);
+        reset_hash(loan_bases);
+        reset_hash(escape_memo);
+        summary_types.clear();
+        reset_hash(summary_index);
+        reset_hash(global_roots);
+        global_names.clear();
+        reset_hash(destructured);
+    }
+};
+struct BorrowTablesSlot {
+    static std::vector<std::unique_ptr<BorrowTables>>& pool() {
+        thread_local std::vector<std::unique_ptr<BorrowTables>> free_list;
+        return free_list;
+    }
+    std::unique_ptr<BorrowTables> owned;
+    BorrowTablesSlot() {
+        auto& fl = pool();
+        if (!fl.empty()) {
+            owned = std::move(fl.back());
+            fl.pop_back();
+        } else {
+            owned = std::make_unique<BorrowTables>();
+        }
+    }
+    BorrowTablesSlot(const BorrowTablesSlot&) = delete;
+    BorrowTablesSlot& operator=(const BorrowTablesSlot&) = delete;
+    ~BorrowTablesSlot() {
+        if (owned) {
+            owned->reset();
+            auto& fl = pool();
+            if (fl.size() < 4) {
+                fl.push_back(std::move(owned));
+            }
+        }
+    }
+    BorrowTables& get() const noexcept {
+        return *owned;
+    }
+};
+
 class BorrowChecker {
+    BorrowTablesSlot tables_slot;
+    BorrowTables& tables = tables_slot.get();
     Source& source;
     Function& function;
     Program& program;
@@ -2207,7 +2337,7 @@ class BorrowChecker {
     LoanPool loan_table{charge};
     // sp6e2: the sparse engine's loan regions (RefSet handles point into it); empty when dense.
     RefRegions region_table{charge};
-    std::vector<Loan> loans;
+    std::vector<Loan>& loans = tables.loans;
     // Per-place loan index: loans counted {all, exclusive} per place node. A place conflicts only
     // with a loan that overlaps it, so access() skips the live-loan scan when no loan that could
     // conflict overlaps the place; without this, a call passing n references costs O(n^2).
@@ -2236,39 +2366,40 @@ class BorrowChecker {
         record_loan(source, loan.span, loan.mut); // R3d.5 facts hook (D260)
         loans.push_back(std::move(loan));
     }
-    std::map<const Expr*, std::map<std::pair<Path, bool>, int>> identities;
+    std::map<const Expr*, std::map<std::pair<Path, bool>, int>>& identities = tables.identities;
     // L8 (D649): the places a `&mut` scrutinee designates, per guarded arm. A guard may read them
     // but not write or `&mut`-borrow them: a false guard falls through to later arms that bind
     // payload fields by the variant the scrutinee held when it was dispatched.
-    std::unordered_map<const MatchArm*, std::vector<Path>> guard_frozen;
+    std::unordered_map<const MatchArm*, std::vector<Path>>& guard_frozen = tables.guard_frozen;
     // D410: loans from oracle_loans on were taken by the oracle pass; oracle_indexed marks those
     // the sparse pass has put back in the place index (restored to before the oracle).
     size_t oracle_loans = SIZE_MAX;
     std::vector<bool> oracle_indexed;
-    std::map<const Expr*, size_t> returned_origins;
-    std::unordered_map<Root, int, RootHash> root_scopes;
-    std::unordered_set<Root, RootHash> temporary_resources;
-    std::unordered_set<Root, RootHash> temporary_roots;
-    std::unordered_map<Root, size_t, RootHash> parameter_roots;
+    std::map<const Expr*, size_t>& returned_origins = tables.returned_origins;
+    std::unordered_map<Root, int, RootHash>& root_scopes = tables.root_scopes;
+    std::unordered_set<Root, RootHash>& temporary_resources = tables.temporary_resources;
+    std::unordered_set<Root, RootHash>& temporary_roots = tables.temporary_roots;
+    std::unordered_map<Root, size_t, RootHash>& parameter_roots = tables.parameter_roots;
     // R4b b7 (D745): per `&R` parameter symbol, the references its referent carries (`at` = the
     // borrowed field path inside R); each loan is a child of the parameter's own loan.
-    std::unordered_map<int, std::vector<Reference>> carried_parameters;
+    std::unordered_map<int, std::vector<Reference>>& carried_parameters = tables.carried_parameters;
     // R4-5 (D1025): each by-value parameter loan (made at entry) -> its parameter index.
-    std::unordered_map<int, size_t> value_loan_parameter;
+    std::unordered_map<int, size_t>& value_loan_parameter = tables.value_loan_parameter;
     // DF.3b slice 5 (D767): the second carried level. Per `&R` parameter symbol, for each
     // reference field of R whose referent carries loans (`f: &F`, F a `ref` parameter), the
     // referent's loans at {parameter, [carried_loans, field.., carried_loans, at..]}, each a child
     // of that field's carried loan. `first` = the reference field's path inside R.
-    std::unordered_map<int, std::vector<std::pair<Projection, Reference>>> carried_nested;
+    std::unordered_map<int, std::vector<std::pair<Projection, Reference>>>& carried_nested =
+        tables.carried_nested;
     // R4b b7: per loan of a `&t` borrow of a ref struct local, the references t carried then.
-    std::unordered_map<int, std::vector<Reference>> borrowed_carried;
+    std::unordered_map<int, std::vector<Reference>>& borrowed_carried = tables.borrowed_carried;
     // DF.3c slice 3 (K16a): per call-result loan, the input loan it was taken below (-1 when
     // more than one), so a store can tell a split of the moved-out view from a reborrow.
-    std::unordered_map<int, int> returned_input_of;
-    std::set<ReplacementCall> replacement_edges;
+    std::unordered_map<int, int>& returned_input_of = tables.returned_input_of;
+    std::set<ReplacementCall>& replacement_edges = tables.replacement_edges;
     const Stmt* registering_defer = nullptr;
     // R8.3 (S2): one hold site per `Scope.start` call (the Deferred join key), made on first use.
-    std::unordered_map<const Expr*, std::unique_ptr<Stmt>> spawn_sites;
+    std::unordered_map<const Expr*, std::unique_ptr<Stmt>>& spawn_sites = tables.spawn_sites;
     // Holders prune() dropped while the right operand of `&&` / `||` / `??` ran (null otherwise).
     // The a3 graph has no block for the operand, so its join (unite of the left state, which
     // still holds them) gets no edge-death row: the logged ids become prune candidates again.
@@ -2284,16 +2415,12 @@ class BorrowChecker {
     // only (D186), so a loop exit's plain drops are one set minus: a miss walks full_plain(h) once
     // (1 unit per id), a hit costs 1 unit. Belongs to the body's checker (freed with it); one
     // entry per charged miss, so O(source) under the budget.
-    std::unordered_map<uint64_t, IdSet> exit_memo;
+    std::unordered_map<uint64_t, IdSet>& exit_memo = tables.exit_memo;
     uint64_t exit_memo_ids = 0; // ids held by exit_memo (an empty entry counts 1): `tables`
     // sp6f H side (D414): a region's permit union (every reference's permits), valid while the
     // region's generation is unchanged. 1 unit per entry made (+ the references unioned), 1
     // per hit; one entry per region (<= regions, `tables`), freed with the checker.
-    struct PermitEntry {
-        uint64_t generation;
-        IdSet permits;
-    };
-    std::unordered_map<RefRegions::Handle, PermitEntry> permit_memo;
+    std::unordered_map<RefRegions::Handle, PermitEntry>& permit_memo = tables.permit_memo;
     // sp6g C side (sp6 §6): the reverse indexes the candidate-first query walks. A reference's
     // permits are the borrowed place's permits + its own loan (`borrow`), so `loan_children[p]`
     // (every loan taken through a place permitting p) + p are the loans whose references can
@@ -2302,10 +2429,10 @@ class BorrowChecker {
     // (`bases_indexed`). All O(source), freed with the checker. Filled only in a sparse body:
     // `loans_by_root` is guarded in add_loan, and the region table (whose `made_bases()` and
     // `Region::ups` the others read) is installed only for the sparse engine (`Symbolic`).
-    std::unordered_map<Root, std::vector<int>, RootHash> loans_by_root;
-    std::unordered_map<int, std::vector<int>> loan_children;
-    std::unordered_set<uint64_t> child_edges;
-    std::unordered_map<int, std::vector<RefRegions::Handle>> loan_bases;
+    std::unordered_map<Root, std::vector<int>, RootHash>& loans_by_root = tables.loans_by_root;
+    std::unordered_map<int, std::vector<int>>& loan_children = tables.loan_children;
+    std::unordered_set<uint64_t>& child_edges = tables.child_edges;
+    std::unordered_map<int, std::vector<RefRegions::Handle>>& loan_bases = tables.loan_bases;
     size_t bases_indexed = 0;
     // Fault::close (sp6g3 review nit): only the body's first escaping store (by span start) skips
     // its E0204, so the fault never hides a later store's own escape. Keyed on span.start alone:
@@ -2316,19 +2443,7 @@ class BorrowChecker {
     // deepest root scope its loans borrow from and whether any borrows a temporary resource /
     // root. Valid while the region's generation and `scope_version` (bumped when root_scopes
     // or the temporary sets change) are unchanged; same charges + bound as permit_memo.
-    struct EscapeSummary {
-        int max_scope = std::numeric_limits<int>::min();
-        bool temp_resource = false;
-        bool temp_root = false;
-        bool foreign = false; // a root other than the `from` input (verify_return)
-        bool operator==(const EscapeSummary&) const = default;
-    };
-    struct EscapeEntry {
-        uint64_t generation;
-        uint64_t scopes;
-        EscapeSummary summary;
-    };
-    std::unordered_map<RefRegions::Handle, EscapeEntry> escape_memo;
+    std::unordered_map<RefRegions::Handle, EscapeEntry>& escape_memo = tables.escape_memo;
     uint64_t scope_version = 0;
     // Sparse engine phases (borrow-sparse.md sp6 §4, D161 D162): phase 1 = the worklist with
     // the Check-tagged checks off (access conflicts, close / store / return / match / defer
@@ -2428,8 +2543,8 @@ class BorrowChecker {
         }
     }
     // Types named by summaries, indexed in first-use order (deterministic within a body).
-    mutable std::vector<const Type*> summary_types;
-    mutable std::unordered_map<const Type*, size_t> summary_index;
+    std::vector<const Type*>& summary_types = tables.summary_types;
+    std::unordered_map<const Type*, size_t>& summary_index = tables.summary_index;
     void summarize(const Type& type, Projection prefix, Facts<Projection>& paths) const {
         if (!type.contains_obligation()) {
             return;
@@ -3574,8 +3689,8 @@ class BorrowChecker {
         return Root::local(id);
     }
     // A global's root: its link name interned to an index (one per name and body).
-    std::unordered_map<std::string, int> global_roots;
-    std::vector<const std::string*> global_names; // index -> link name (keys of global_roots)
+    std::unordered_map<std::string, int>& global_roots = tables.global_roots;
+    std::vector<const std::string*>& global_names = tables.global_names; // index -> link name (keys of global_roots)
     Root global_root(const std::string& name) {
         charge(1);
         const auto [found, fresh] =
@@ -5215,7 +5330,7 @@ class BorrowChecker {
     // move stays unsupported (E0902), except the DF.2b move-restore (D759): through `&mut`
     // references only, as the one `move` of the place stored by the same statement.
     // R4-4: hidden bindings of destructuring `let`s (their destructor never runs).
-    std::unordered_set<int> destructured;
+    std::unordered_set<int>& destructured = tables.destructured;
     void move_field(const Expr& e, const Value& moved_value, State& state) {
         SiteScope site_scope(Site::version);
         Projection path;
@@ -8446,7 +8561,7 @@ const Structure* rv_lookup_struct(const Program& program, const Type& type) {
         return found->second;
     }
     if (const size_t lt = full.find('<'); lt != std::string::npos) {
-        if (const auto found = program.structures->find(full.substr(0, lt));
+        if (const auto found = program.structures->find(std::string_view(full).substr(0, lt));
             found != program.structures->end()) {
             return found->second;
         }
@@ -8481,17 +8596,20 @@ bool rv_merge_entry(std::vector<ReceiverViewEntry>& entries, const ReceiverViewE
             return false;
         }
     }
-    std::vector<ReceiverViewEntry> kept;
-    kept.reserve(entries.size() + 1);
     bool merged = false;
     bool changed = false;
-    for (auto& existing : entries) {
+    size_t out = 0;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        auto& existing = entries[i];
         if (existing.field_indices == entry.field_indices) {
             if (entry.exclusive && !existing.exclusive) {
                 existing.exclusive = true;
                 changed = true;
             }
-            kept.push_back(std::move(existing));
+            if (out != i) {
+                entries[out] = std::move(existing);
+            }
+            ++out;
             merged = true;
             continue;
         }
@@ -8502,13 +8620,16 @@ bool rv_merge_entry(std::vector<ReceiverViewEntry>& entries, const ReceiverViewE
             changed = true;
             continue;
         }
-        kept.push_back(std::move(existing));
+        if (out != i) {
+            entries[out] = std::move(existing);
+        }
+        ++out;
     }
+    entries.resize(out);
     if (!merged) {
-        kept.push_back(entry);
+        entries.push_back(entry);
         changed = true;
     }
-    entries = std::move(kept);
     return changed;
 }
 
@@ -8574,12 +8695,257 @@ struct RvSelfInfo {
     std::vector<std::pair<const Function*, Span>> edges;
 };
 
+struct RvMethodWalk {
+    const Program& program;
+    const ReceiverViewLookup& lookup;
+    const Structure* st;
+    size_t unit_idx;
+    int self_sym;
+    RvSelfInfo info;
+    std::vector<size_t> rev_scratch;
+    std::vector<size_t> chain_scratch;
+
+    bool extract_member_chain(const Expr& e, std::vector<size_t>& out_indices) {
+        rev_scratch.clear();
+        const Expr* at = &e;
+        while (at->kind == Expr::Member) {
+            if (!at->is_place || at->union_member || at->field_indices.empty() ||
+                at->args.empty() || !at->args[0]) {
+                return false;
+            }
+            rev_scratch.push_back(at->field_indices[0]);
+            at = at->args[0].get();
+        }
+        if (at->kind != Expr::Dereference || at->args.size() != 1 || !at->args[0] ||
+            at->args[0]->kind != Expr::Name || at->args[0]->symbol != self_sym ||
+            !at->args[0]->link_name.empty()) {
+            return false;
+        }
+        out_indices.assign(rev_scratch.rbegin(), rev_scratch.rend());
+        const Structure* cur = st;
+        for (size_t k = 0; k < out_indices.size(); ++k) {
+            if (!cur || cur->c_union || out_indices[k] >= cur->fields.size()) {
+                return false;
+            }
+            if (k + 1 < out_indices.size()) {
+                cur = rv_lookup_struct(program, cur->fields[out_indices[k]].type);
+            }
+        }
+        return !out_indices.empty();
+    }
+
+    bool is_whole_self_receiver(const Expr& arg) const {
+        const Expr* p = &arg;
+        if (p->kind == Expr::Borrow || p->kind == Expr::Move) {
+            if (p->args.size() != 1 || !p->args[0]) {
+                return false;
+            }
+            p = p->args[0].get();
+        }
+        if (p->kind == Expr::Dereference && p->args.size() == 1 && p->args[0]) {
+            p = p->args[0].get();
+        }
+        return p->kind == Expr::Name && p->symbol == self_sym && p->link_name.empty();
+    }
+
+    void mark_whole(Span sp) {
+        if (!info.whole) {
+            info.whole = true;
+            info.whole_span = sp;
+        }
+    }
+
+    void walk_expr(const Expr& e, bool exclusive_ctx) {
+        if (e.kind == Expr::Member) {
+            chain_scratch.clear();
+            if (extract_member_chain(e, chain_scratch)) {
+                ReceiverViewEntry entry;
+                entry.field_indices = chain_scratch;
+                entry.exclusive = exclusive_ctx;
+                entry.span = e.span;
+                rv_merge_entry(info.entries, entry);
+                return;
+            }
+        }
+        switch (e.kind) {
+        case Expr::Name:
+            if (e.symbol == self_sym && e.link_name.empty()) {
+                mark_whole(e.span);
+            }
+            return;
+        case Expr::Borrow: {
+            const bool mut = e.type.form == Type::MutableReference;
+            if (!e.args.empty() && e.args[0]) {
+                walk_expr(*e.args[0], mut);
+            }
+            return;
+        }
+        case Expr::RawAddress: {
+            const bool mut = e.type.form == Type::Pointer;
+            if (!e.args.empty() && e.args[0]) {
+                walk_expr(*e.args[0], mut);
+            }
+            return;
+        }
+        case Expr::Subslice:
+            if (!e.args.empty() && e.args[0]) {
+                walk_expr(*e.args[0], e.type.form == Type::MutableReference);
+            }
+            for (size_t ai = 1; ai < e.args.size(); ++ai) {
+                if (e.args[ai]) {
+                    walk_expr(*e.args[ai], false);
+                }
+            }
+            return;
+        case Expr::Move:
+            if (!e.args.empty() && e.args[0]) {
+                walk_expr(*e.args[0], true);
+            }
+            return;
+        case Expr::Index:
+            if (!e.args.empty() && e.args[0]) {
+                walk_expr(*e.args[0], exclusive_ctx);
+            }
+            for (size_t ai = 1; ai < e.args.size(); ++ai) {
+                if (e.args[ai]) {
+                    walk_expr(*e.args[ai], false);
+                }
+            }
+            return;
+        case Expr::Call: {
+            size_t start_arg = 0;
+            if (e.dyn_slot == -1 && !e.args.empty() && e.args[0] &&
+                is_whole_self_receiver(*e.args[0])) {
+                const Function* callee = nullptr;
+                size_t callee_unit = SIZE_MAX;
+                if (e.instance_call && e.instance_call->generic) {
+                    callee = e.instance_call->generic;
+                    if (const auto u = lookup.unit_of.find(callee); u != lookup.unit_of.end()) {
+                        callee_unit = u->second;
+                    }
+                } else if (!e.link_name.empty()) {
+                    if (const auto it = lookup.by_link.find(e.link_name);
+                        it != lookup.by_link.end()) {
+                        callee_unit = it->second.first;
+                        callee = it->second.second;
+                    }
+                }
+                const Structure* callee_st = nullptr;
+                if (callee && callee->receiver && !callee->parameters.empty() &&
+                    callee->parameters[0].type.reference() && callee->parameters[0].type.element) {
+                    callee_st = rv_lookup_struct(program, *callee->parameters[0].type.element);
+                }
+                if (callee && callee_st == st) {
+                    start_arg = 1;
+                    if (callee_unit == unit_idx) {
+                        info.edges.emplace_back(callee, e.span);
+                    } else if (callee->exported_receiver_view.active) {
+                        for (auto ce : callee->exported_receiver_view.entries) {
+                            ce.span = e.span;
+                            rv_merge_entry(info.entries, ce);
+                        }
+                    } else {
+                        mark_whole(e.span);
+                    }
+                }
+            }
+            for (size_t ai = start_arg; ai < e.args.size(); ++ai) {
+                if (e.args[ai]) {
+                    walk_expr(*e.args[ai], e.args[ai]->type.form == Type::MutableReference);
+                }
+            }
+            for (const auto& arm : e.arms) {
+                if (arm->guard) {
+                    walk_expr(*arm->guard, false);
+                }
+                if (arm->body) {
+                    walk_stmt(*arm->body);
+                }
+                if (arm->expr) {
+                    walk_expr(*arm->expr, false);
+                }
+            }
+            return;
+        }
+        case Expr::Member:
+        case Expr::Dereference:
+            if (!e.args.empty() && e.args[0]) {
+                walk_expr(*e.args[0], exclusive_ctx);
+            }
+            return;
+        default:
+            for (const auto& a : e.args) {
+                if (a) {
+                    walk_expr(*a, false);
+                }
+            }
+            for (const auto& arm : e.arms) {
+                if (arm->guard) {
+                    walk_expr(*arm->guard, false);
+                }
+                if (arm->body) {
+                    walk_stmt(*arm->body);
+                }
+                if (arm->expr) {
+                    walk_expr(*arm->expr, false);
+                }
+            }
+            return;
+        }
+    }
+
+    void walk_stmt(const Stmt& s) {
+        if (s.kind == Stmt::Assign) {
+            if (s.place) {
+                walk_expr(*s.place, true);
+            }
+            if (s.expr) {
+                walk_expr(*s.expr, false);
+            }
+        } else {
+            if (s.condition) {
+                walk_expr(*s.condition, false);
+            }
+            if (s.place) {
+                walk_expr(*s.place, false);
+            }
+            if (s.expr) {
+                walk_expr(*s.expr, false);
+            }
+        }
+        for (const auto& child : s.statements) {
+            if (child) {
+                walk_stmt(*child);
+            }
+        }
+        if (s.body) {
+            walk_stmt(*s.body);
+        }
+        if (s.otherwise) {
+            walk_stmt(*s.otherwise);
+        }
+        if (s.init) {
+            walk_stmt(*s.init);
+        }
+        if (s.increment) {
+            walk_stmt(*s.increment);
+        }
+    }
+};
+
 void infer_receiver_views(Program& program, const ReceiverViewLookup& lookup,
-                          const std::vector<size_t>& order) {
-    std::unordered_map<Function*, RvSelfInfo> info_map;
-    std::vector<std::tuple<size_t, Function*, const Structure*>> methods;
-    for (size_t unit_idx : order) {
+                          const std::vector<size_t>& order, size_t workers) {
+    struct UnitMethod {
+        size_t unit_idx;
+        Function* fn;
+        const Structure* st;
+        RvSelfInfo info;
+    };
+    std::vector<std::vector<UnitMethod>> per_unit(order.size());
+    const auto scan_unit = [&](size_t oi) {
+        const size_t unit_idx = order[oi];
         auto& unit = *program.units[unit_idx];
+        auto& out = per_unit[oi];
         auto register_fn = [&](Function& f) {
             f.inferred_receiver_view = {};
             const Structure* st = nullptr;
@@ -8590,230 +8956,9 @@ void infer_receiver_views(Program& program, const ReceiverViewLookup& lookup,
             if (self_sym < 0) {
                 return;
             }
-            RvSelfInfo info;
-            auto extract_member_chain = [&](const Expr& e, std::vector<size_t>& out_indices) {
-                std::vector<size_t> rev;
-                const Expr* at = &e;
-                while (at->kind == Expr::Member) {
-                    if (!at->is_place || at->union_member || at->field_indices.empty() ||
-                        at->args.empty() || !at->args[0]) {
-                        return false;
-                    }
-                    rev.push_back(at->field_indices[0]);
-                    at = at->args[0].get();
-                }
-                if (at->kind != Expr::Dereference || at->args.size() != 1 || !at->args[0] ||
-                    at->args[0]->kind != Expr::Name || at->args[0]->symbol != self_sym ||
-                    !at->args[0]->link_name.empty()) {
-                    return false;
-                }
-                out_indices.assign(rev.rbegin(), rev.rend());
-                const Structure* cur = st;
-                for (size_t k = 0; k < out_indices.size(); ++k) {
-                    if (!cur || cur->c_union || out_indices[k] >= cur->fields.size()) {
-                        return false;
-                    }
-                    if (k + 1 < out_indices.size()) {
-                        cur = rv_lookup_struct(program, cur->fields[out_indices[k]].type);
-                    }
-                }
-                return !out_indices.empty();
-            };
-            auto is_whole_self_receiver = [&](const Expr& arg) {
-                const Expr* p = &arg;
-                if (p->kind == Expr::Borrow || p->kind == Expr::Move) {
-                    if (p->args.size() != 1 || !p->args[0]) {
-                        return false;
-                    }
-                    p = p->args[0].get();
-                }
-                if (p->kind == Expr::Dereference && p->args.size() == 1 && p->args[0]) {
-                    p = p->args[0].get();
-                }
-                return p->kind == Expr::Name && p->symbol == self_sym && p->link_name.empty();
-            };
-            auto mark_whole = [&](Span sp) {
-                if (!info.whole) {
-                    info.whole = true;
-                    info.whole_span = sp;
-                }
-            };
-            std::function<void(const Expr&, bool)> walk_expr;
-            std::function<void(const Stmt&)> walk_stmt;
-            walk_expr = [&](const Expr& e, bool exclusive_ctx) {
-                if (e.kind == Expr::Member) {
-                    std::vector<size_t> chain;
-                    if (extract_member_chain(e, chain)) {
-                        ReceiverViewEntry entry;
-                        entry.field_indices = std::move(chain);
-                        entry.exclusive = exclusive_ctx;
-                        entry.span = e.span;
-                        rv_merge_entry(info.entries, entry);
-                        return;
-                    }
-                }
-                switch (e.kind) {
-                case Expr::Name:
-                    if (e.symbol == self_sym && e.link_name.empty()) {
-                        mark_whole(e.span);
-                    }
-                    return;
-                case Expr::Borrow: {
-                    const bool mut = e.type.form == Type::MutableReference;
-                    if (!e.args.empty() && e.args[0]) {
-                        walk_expr(*e.args[0], mut);
-                    }
-                    return;
-                }
-                case Expr::RawAddress: {
-                    const bool mut = e.type.form == Type::Pointer;
-                    if (!e.args.empty() && e.args[0]) {
-                        walk_expr(*e.args[0], mut);
-                    }
-                    return;
-                }
-                case Expr::Subslice:
-                    if (!e.args.empty() && e.args[0]) {
-                        walk_expr(*e.args[0], e.type.form == Type::MutableReference);
-                    }
-                    for (size_t ai = 1; ai < e.args.size(); ++ai) {
-                        if (e.args[ai]) {
-                            walk_expr(*e.args[ai], false);
-                        }
-                    }
-                    return;
-                case Expr::Move:
-                    if (!e.args.empty() && e.args[0]) {
-                        walk_expr(*e.args[0], true);
-                    }
-                    return;
-                case Expr::Index:
-                    if (!e.args.empty() && e.args[0]) {
-                        walk_expr(*e.args[0], exclusive_ctx);
-                    }
-                    for (size_t ai = 1; ai < e.args.size(); ++ai) {
-                        if (e.args[ai]) {
-                            walk_expr(*e.args[ai], false);
-                        }
-                    }
-                    return;
-                case Expr::Call: {
-                    size_t start_arg = 0;
-                    if (e.dyn_slot == -1 && !e.args.empty() && e.args[0] &&
-                        is_whole_self_receiver(*e.args[0])) {
-                        const Function* callee = nullptr;
-                        size_t callee_unit = SIZE_MAX;
-                        if (e.instance_call && e.instance_call->generic) {
-                            callee = e.instance_call->generic;
-                            if (const auto u = lookup.unit_of.find(callee);
-                                u != lookup.unit_of.end()) {
-                                callee_unit = u->second;
-                            }
-                        } else if (!e.link_name.empty()) {
-                            if (const auto it = lookup.by_link.find(e.link_name);
-                                it != lookup.by_link.end()) {
-                                callee_unit = it->second.first;
-                                callee = it->second.second;
-                            }
-                        }
-                        const Structure* callee_st = nullptr;
-                        if (callee && callee->receiver && !callee->parameters.empty() &&
-                            callee->parameters[0].type.reference() &&
-                            callee->parameters[0].type.element) {
-                            callee_st =
-                                rv_lookup_struct(program, *callee->parameters[0].type.element);
-                        }
-                        if (callee && callee_st == st) {
-                            start_arg = 1;
-                            if (callee_unit == unit_idx) {
-                                info.edges.emplace_back(callee, e.span);
-                            } else if (callee->exported_receiver_view.active) {
-                                for (auto ce : callee->exported_receiver_view.entries) {
-                                    ce.span = e.span;
-                                    rv_merge_entry(info.entries, ce);
-                                }
-                            } else {
-                                mark_whole(e.span);
-                            }
-                        }
-                    }
-                    for (size_t ai = start_arg; ai < e.args.size(); ++ai) {
-                        if (e.args[ai]) {
-                            walk_expr(*e.args[ai], e.args[ai]->type.form == Type::MutableReference);
-                        }
-                    }
-                    for (const auto& arm : e.arms) {
-                        if (arm->guard) {
-                            walk_expr(*arm->guard, false);
-                        }
-                        if (arm->body) {
-                            walk_stmt(*arm->body);
-                        }
-                        if (arm->expr) {
-                            walk_expr(*arm->expr, false);
-                        }
-                    }
-                    return;
-                }
-                case Expr::Member:
-                case Expr::Dereference:
-                    if (!e.args.empty() && e.args[0]) {
-                        walk_expr(*e.args[0], exclusive_ctx);
-                    }
-                    return;
-                default:
-                    for (const auto& a : e.args) {
-                        if (a) {
-                            walk_expr(*a, false);
-                        }
-                    }
-                    for (const auto& arm : e.arms) {
-                        if (arm->guard) {
-                            walk_expr(*arm->guard, false);
-                        }
-                        if (arm->body) {
-                            walk_stmt(*arm->body);
-                        }
-                        if (arm->expr) {
-                            walk_expr(*arm->expr, false);
-                        }
-                    }
-                    return;
-                }
-            };
-            walk_stmt = [&](const Stmt& s) {
-                if (s.kind == Stmt::Assign) {
-                    if (s.place) {
-                        walk_expr(*s.place, true);
-                    }
-                    if (s.expr) {
-                        walk_expr(*s.expr, false);
-                    }
-                } else {
-                    if (s.condition) {
-                        walk_expr(*s.condition, false);
-                    }
-                    if (s.place) {
-                        walk_expr(*s.place, false);
-                    }
-                    if (s.expr) {
-                        walk_expr(*s.expr, false);
-                    }
-                }
-                for (const auto& child : s.statements) {
-                    if (child) {
-                        walk_stmt(*child);
-                    }
-                }
-                for (const auto* child : {&s.body, &s.otherwise, &s.init, &s.increment}) {
-                    if (*child) {
-                        walk_stmt(**child);
-                    }
-                }
-            };
-            walk_stmt(*f.body);
-            info_map.emplace(&f, std::move(info));
-            methods.emplace_back(unit_idx, &f, st);
+            RvMethodWalk walker{program, lookup, st, unit_idx, self_sym, {}, {}, {}};
+            walker.walk_stmt(*f.body);
+            out.push_back({unit_idx, &f, st, std::move(walker.info)});
         };
         for (auto& f : unit.module.functions) {
             register_fn(f);
@@ -8822,6 +8967,38 @@ void infer_receiver_views(Program& program, const ReceiverViewLookup& lookup,
             if (fp) {
                 register_fn(*fp);
             }
+        }
+    };
+    if (workers > 1 && order.size() >= 4 && !thread_scopes_bound()) {
+        const auto errors = run_frontend_pool(workers, order.size(), [&](size_t oi) {
+            scan_unit(oi);
+            return true;
+        });
+        for (const auto& err : errors) {
+            if (err) {
+                std::rethrow_exception(err);
+            }
+        }
+    } else {
+        for (size_t oi = 0; oi < order.size(); ++oi) {
+            scan_unit(oi);
+        }
+    }
+    size_t total_methods = 0;
+    for (const auto& v : per_unit) {
+        total_methods += v.size();
+    }
+    if (total_methods == 0) {
+        return;
+    }
+    std::unordered_map<Function*, RvSelfInfo> info_map;
+    info_map.reserve(total_methods);
+    std::vector<std::tuple<size_t, Function*, const Structure*>> methods;
+    methods.reserve(total_methods);
+    for (auto& v : per_unit) {
+        for (auto& m : v) {
+            info_map.emplace(m.fn, std::move(m.info));
+            methods.emplace_back(m.unit_idx, m.fn, m.st);
         }
     }
     // Monotone worklist fixpoint across same-unit call edges.
@@ -8898,6 +9075,12 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
         apply_summary_bits(program);
     }
     ReceiverViewLookup rv_lookup;
+    size_t total_fns = 0;
+    for (const auto& u : program.units) {
+        total_fns += u->module.functions.size() + u->module.synthesized_methods.size();
+    }
+    rv_lookup.unit_of.reserve(total_fns);
+    rv_lookup.by_link.reserve(total_fns);
     for (size_t u = 0; u < program.units.size(); ++u) {
         for (const auto& f : program.units[u]->module.functions) {
             rv_lookup.unit_of.emplace(&f, u);
@@ -8914,7 +9097,8 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
             }
         }
     }
-    infer_receiver_views(program, rv_lookup, order);
+    const size_t rv_workers = frontend_workers(order.size());
+    infer_receiver_views(program, rv_lookup, order, rv_workers);
     // P3.5 B0: the borrow dump's fn records (full runs only; serial while on).
     const bool dump_on = !root_only && borrow_dump_active();
     std::vector<BorrowFnRecord> dumped;
@@ -9002,7 +9186,24 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
                              summaries ? summaries->tainted[index] : uint8_t{0}});
         }
         std::vector<uint64_t> spent(order.size(), 0);
-        const auto errors = run_frontend_pool(workers, order.size(), [&](size_t i) {
+        // LPT scheduling: dispatch heaviest units first so large stdlib modules do not straggle
+        // at the end of topological post-order; diagnostics and work still adopt in exact `order`.
+        std::vector<size_t> work_order(order.size());
+        for (size_t i = 0; i < order.size(); ++i) {
+            work_order[i] = i;
+        }
+        std::sort(work_order.begin(), work_order.end(), [&](size_t a, size_t b) {
+            const auto& ua = *program.units[order[a]];
+            const auto& ub = *program.units[order[b]];
+            const size_t sa = ua.source ? ua.source->text.size() : 0;
+            const size_t sb = ub.source ? ub.source->text.size() : 0;
+            if (sa != sb) {
+                return sa > sb;
+            }
+            return a < b;
+        });
+        const auto errors = run_frontend_pool(workers, order.size(), [&](size_t k) {
+            const size_t i = work_order[k];
             check_unit(order[i], spent[i]);
             return true;
         });
@@ -9044,7 +9245,13 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
         size_t parameter;
         Span span;
     };
-    std::map<std::pair<std::string, size_t>, std::vector<Caller>> callers;
+    struct CallerKeyHash {
+        size_t operator()(const std::pair<std::string_view, size_t>& k) const noexcept {
+            return std::hash<std::string_view>{}(k.first) ^ (k.second * 0x9e3779b97f4a7c15ULL);
+        }
+    };
+    std::unordered_map<std::pair<std::string_view, size_t>, std::vector<Caller>, CallerKeyHash>
+        callers;
     std::vector<std::pair<Function*, size_t>> pending;
     for (size_t index = 0; index < program.units.size(); ++index) {
         const auto& unit = program.units[index];
@@ -9058,7 +9265,7 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
                 return;
             }
             for (const auto& edge : function.replacement_calls) {
-                callers[{edge.callee, edge.callee_parameter}].push_back(
+                callers[{std::string_view(edge.callee), edge.callee_parameter}].push_back(
                     {&function, edge.parameter, edge.span});
             }
         };
@@ -9072,7 +9279,7 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
     // Every parameter bit changes at most once, including through mutually recursive calls.
     for (size_t i = 0; i < pending.size(); ++i) {
         auto [callee, parameter] = pending[i];
-        auto found = callers.find({callee->link_name, parameter});
+        auto found = callers.find({std::string_view(callee->link_name), parameter});
         if (found == callers.end()) {
             continue;
         }

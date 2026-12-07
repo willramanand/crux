@@ -299,7 +299,7 @@ struct Lanes {
 
 Value Backend::fast_math(const Expr& e, Value* cosine) {
     const std::string_view op = std::string_view(e.text).substr(std::string_view("fast.").size());
-    const auto& t = e.cast_type;
+    const Type& t = e.cast_type;
     const uint64_t n = t.simd() ? t.length : 0;
     const Lanes l{fn,    types,
                   ir(t), n ? types.vector(n, types.i32()) : types.i32(),
@@ -381,7 +381,7 @@ Value Backend::simd_lane_math(const Expr& e, std::string_view op, const Value& v
     if (found == lane_libm().end()) {
         throw std::logic_error("internal error: unknown Simd lane math " + std::string(op));
     }
-    const auto& t = e.cast_type;
+    const Type& t = e.cast_type;
     const bool f32 = *t.element == Type{"f32"};
     const auto& callee = module.callee("crux_math_" + found->second + (f32 ? "f" : ""));
     const std::optional<Value> other =

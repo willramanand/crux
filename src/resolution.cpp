@@ -159,7 +159,8 @@ std::string display_type(const Type& type) {
             return text + "[]";
         }
         return text + '[' +
-               (type.length_text.empty() ? std::to_string(type.length) : type.length_text) + ']';
+               (type.length_text.empty() ? std::to_string(type.length) : type.length_text.str()) +
+               ']';
     }
     case Type::Owner:
         return "own " + display_type(*type.element);

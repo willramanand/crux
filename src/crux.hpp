@@ -531,14 +531,29 @@ class TypeName {
 
   public:
     TypeName() : text(empty_text()) {}
+    TypeName(std::string_view value) {
+        if (value.empty()) {
+            text = empty_text();
+        } else if (const auto* builtin = builtin_text(value)) {
+            text = *builtin;
+        } else {
+            text = std::make_shared<const std::string>(value);
+        }
+    }
     TypeName(std::string value) {
-        if (const auto* builtin = builtin_text(value)) {
+        if (value.empty()) {
+            text = empty_text();
+        } else if (const auto* builtin = builtin_text(value)) {
             text = *builtin;
         } else {
             text = std::make_shared<const std::string>(std::move(value));
         }
     }
-    TypeName(const char* value) : TypeName(std::string(value)) {}
+    TypeName(const char* value) : TypeName(std::string_view(value)) {}
+    static const TypeName& void_name() {
+        static const TypeName v("void");
+        return v;
+    }
     operator const std::string&() const {
         return *text;
     }
@@ -634,6 +649,158 @@ class TypeName {
         return out << *name.text;
     }
 };
+// 8-byte cold string (null when empty): saves 24-32 bytes per rarely-populated string field in
+// Type and Stmt while remaining drop-in compatible with read/assign/compare operations.
+class CompactString {
+    std::unique_ptr<std::string> ptr;
+    static const std::string& empty_str() noexcept {
+        static const std::string s;
+        return s;
+    }
+
+  public:
+    CompactString() noexcept = default;
+    CompactString(std::string s) {
+        if (!s.empty()) {
+            ptr = std::make_unique<std::string>(std::move(s));
+        }
+    }
+    CompactString(std::string_view sv) {
+        if (!sv.empty()) {
+            ptr = std::make_unique<std::string>(sv);
+        }
+    }
+    CompactString(const char* s) {
+        if (s && *s != '\0') {
+            ptr = std::make_unique<std::string>(s);
+        }
+    }
+    CompactString(const CompactString& o)
+        : ptr(o.ptr ? std::make_unique<std::string>(*o.ptr) : nullptr) {}
+    CompactString(CompactString&&) noexcept = default;
+    CompactString& operator=(const CompactString& o) {
+        if (this != &o) {
+            if (o.ptr) {
+                if (ptr) {
+                    *ptr = *o.ptr;
+                } else {
+                    ptr = std::make_unique<std::string>(*o.ptr);
+                }
+            } else {
+                ptr.reset();
+            }
+        }
+        return *this;
+    }
+    CompactString& operator=(CompactString&&) noexcept = default;
+    CompactString& operator=(std::string s) {
+        if (s.empty()) {
+            ptr.reset();
+        } else if (ptr) {
+            *ptr = std::move(s);
+        } else {
+            ptr = std::make_unique<std::string>(std::move(s));
+        }
+        return *this;
+    }
+    CompactString& operator=(std::string_view sv) {
+        if (sv.empty()) {
+            ptr.reset();
+        } else if (ptr) {
+            ptr->assign(sv);
+        } else {
+            ptr = std::make_unique<std::string>(sv);
+        }
+        return *this;
+    }
+    CompactString& operator=(const char* s) {
+        return *this = (s ? std::string_view(s) : std::string_view{});
+    }
+    bool empty() const noexcept {
+        return !ptr || ptr->empty();
+    }
+    size_t size() const noexcept {
+        return ptr ? ptr->size() : 0;
+    }
+    const char* c_str() const noexcept {
+        return str().c_str();
+    }
+    const char* data() const noexcept {
+        return str().data();
+    }
+    const std::string& str() const noexcept {
+        return ptr ? *ptr : empty_str();
+    }
+    operator const std::string&() const noexcept {
+        return str();
+    }
+    operator std::string_view() const noexcept {
+        return str();
+    }
+    void clear() noexcept {
+        ptr.reset();
+    }
+    void swap(CompactString& o) noexcept {
+        ptr.swap(o.ptr);
+    }
+    bool starts_with(std::string_view prefix) const noexcept {
+        return str().starts_with(prefix);
+    }
+    bool ends_with(std::string_view suffix) const noexcept {
+        return str().ends_with(suffix);
+    }
+    std::string substr(size_t pos = 0, size_t count = std::string::npos) const {
+        return str().substr(pos, count);
+    }
+    size_t find(std::string_view needle, size_t pos = 0) const noexcept {
+        return str().find(needle, pos);
+    }
+    size_t find(char ch, size_t pos = 0) const noexcept {
+        return str().find(ch, pos);
+    }
+    char operator[](size_t index) const noexcept {
+        return str()[index];
+    }
+    char front() const noexcept {
+        return str().front();
+    }
+    char back() const noexcept {
+        return str().back();
+    }
+    friend bool operator==(const CompactString& a, const CompactString& b) noexcept {
+        return a.str() == b.str();
+    }
+    friend bool operator==(const CompactString& a, std::string_view b) noexcept {
+        return std::string_view(a.str()) == b;
+    }
+    friend bool operator==(const CompactString& a, const char* b) noexcept {
+        return a.str() == b;
+    }
+    friend bool operator==(const CompactString& a, const std::string& b) noexcept {
+        return a.str() == b;
+    }
+    friend std::string operator+(const CompactString& a, const std::string& b) {
+        return a.str() + b;
+    }
+    friend std::string operator+(const std::string& a, const CompactString& b) {
+        return a + b.str();
+    }
+    friend std::string operator+(const CompactString& a, const char* b) {
+        return a.str() + b;
+    }
+    friend std::string operator+(const char* a, const CompactString& b) {
+        return a + b.str();
+    }
+    friend std::string operator+(const CompactString& a, char b) {
+        return a.str() + b;
+    }
+    friend std::string operator+(char a, const CompactString& b) {
+        return a + b.str();
+    }
+    friend std::ostream& operator<<(std::ostream& out, const CompactString& s) {
+        return out << s.str();
+    }
+};
 struct TypeArgument;
 struct Type;
 // The recursive facts of one composite type (contains_result / _linear / _borrow), memoized
@@ -651,7 +818,7 @@ const TypeFlags* memoized_type_flags(const Type& type);
 TypeFlagsMemo* type_flags_for_run(uint64_t run);
 uint64_t type_flags_run(const TypeFlagsMemo& memo);
 struct Type {
-    enum Form {
+    enum Form : uint8_t {
         Named,
         Optional,
         SharedReference,
@@ -678,25 +845,25 @@ struct Type {
         // resolve_type_shape lowers it to a canonical structural Named tuple struct.
         Tuple
     } form = Named;
+    // R4c c5 slice 5: the parser's `Self` substitution in an impl method (written `Self`, not
+    // the target's name): only these become the parametric `Holder<T>` of a generic target.
+    bool self_spelled = false;
     // Array length; `unsized` marks the internal `T[]` referent of a `Slice<T>` view.
     static constexpr uint64_t unsized = UINT64_MAX;
-    TypeName name = "void";
+    TypeName name = TypeName::void_name();
     uint64_t length = 0;
     // Unresolved array length spelling (display only) from the parser.
-    std::string length_text;
+    CompactString length_text;
+    // Type alias spelling of this (top-level) type, display only; identity is `name`.
+    CompactString spelling;
     // Unresolved array length: a constant expression folded during type resolution.
     std::shared_ptr<const Expr> length_expr;
-    // Type alias spelling of this (top-level) type, display only; identity is `name`.
-    std::string spelling;
     std::shared_ptr<const Type> element;
     std::shared_ptr<const Type> error;
     std::shared_ptr<TypeTraits> traits;
     // R4c c1 (D114): `Name<A, B>` type arguments as parsed; the checker refuses them (E0901)
     // until generics are checked, so no resolved type carries them.
     std::shared_ptr<const std::vector<TypeArgument>> args;
-    // R4c c5 slice 5: the parser's `Self` substitution in an impl method (written `Self`, not
-    // the target's name): only these become the parametric `Holder<T>` of a generic target.
-    bool self_spelled = false;
     // R4d d2: a FnPointer's parameter types (null for every other form).
     std::shared_ptr<const std::vector<Type>> params;
     Type() = default;
@@ -705,16 +872,16 @@ struct Type {
     Type(Type&&) noexcept = default;
     Type& operator=(Type value) noexcept {
         std::swap(form, value.form);
+        std::swap(self_spelled, value.self_spelled);
         name.swap(value.name);
         std::swap(length, value.length);
         length_text.swap(value.length_text);
-        length_expr.swap(value.length_expr);
         spelling.swap(value.spelling);
+        length_expr.swap(value.length_expr);
         element.swap(value.element);
         error.swap(value.error);
         traits.swap(value.traits);
         args.swap(value.args);
-        std::swap(self_spelled, value.self_spelled);
         params.swap(value.params);
         return *this;
     }
@@ -1003,6 +1170,198 @@ struct Type {
                                                        length_text == other.length_text)));
     }
 };
+// 8-byte boxed optional<Type>: avoids embedding a full ~144-byte Type when absent (Stmt::annotation,
+// Function::method_type / receiver_path / conformance_qualifier, GenericParam, etc.).
+class OptionalType {
+    std::unique_ptr<Type> ptr;
+
+  public:
+    OptionalType() noexcept = default;
+    OptionalType(std::nullopt_t) noexcept {}
+    OptionalType(const Type& v) : ptr(std::make_unique<Type>(v)) {}
+    OptionalType(Type&& v) : ptr(std::make_unique<Type>(std::move(v))) {}
+    OptionalType(const OptionalType& o) : ptr(o.ptr ? std::make_unique<Type>(*o.ptr) : nullptr) {}
+    OptionalType(OptionalType&&) noexcept = default;
+    OptionalType(const std::optional<Type>& o)
+        : ptr(o ? std::make_unique<Type>(*o) : nullptr) {}
+    OptionalType(std::optional<Type>&& o)
+        : ptr(o ? std::make_unique<Type>(std::move(*o)) : nullptr) {}
+    OptionalType& operator=(std::nullopt_t) noexcept {
+        ptr.reset();
+        return *this;
+    }
+    OptionalType& operator=(const std::optional<Type>& o) {
+        if (o) {
+            *this = *o;
+        } else {
+            ptr.reset();
+        }
+        return *this;
+    }
+    OptionalType& operator=(std::optional<Type>&& o) {
+        if (o) {
+            *this = std::move(*o);
+        } else {
+            ptr.reset();
+        }
+        return *this;
+    }
+    operator std::optional<Type>() const {
+        if (ptr) {
+            return *ptr;
+        }
+        return std::nullopt;
+    }
+    OptionalType& operator=(const Type& v) {
+        if (ptr) {
+            *ptr = v;
+        } else {
+            ptr = std::make_unique<Type>(v);
+        }
+        return *this;
+    }
+    OptionalType& operator=(Type&& v) {
+        if (ptr) {
+            *ptr = std::move(v);
+        } else {
+            ptr = std::make_unique<Type>(std::move(v));
+        }
+        return *this;
+    }
+    OptionalType& operator=(const OptionalType& o) {
+        if (this != &o) {
+            if (o.ptr) {
+                if (ptr) {
+                    *ptr = *o.ptr;
+                } else {
+                    ptr = std::make_unique<Type>(*o.ptr);
+                }
+            } else {
+                ptr.reset();
+            }
+        }
+        return *this;
+    }
+    OptionalType& operator=(OptionalType&&) noexcept = default;
+    explicit operator bool() const noexcept {
+        return ptr != nullptr;
+    }
+    bool has_value() const noexcept {
+        return ptr != nullptr;
+    }
+    Type& operator*() & noexcept {
+        return *ptr;
+    }
+    const Type& operator*() const& noexcept {
+        return *ptr;
+    }
+    Type&& operator*() && noexcept {
+        return std::move(*ptr);
+    }
+    Type* operator->() noexcept {
+        return ptr.get();
+    }
+    const Type* operator->() const noexcept {
+        return ptr.get();
+    }
+    Type& value() & {
+        if (!ptr) {
+            throw std::bad_optional_access{};
+        }
+        return *ptr;
+    }
+    const Type& value() const& {
+        if (!ptr) {
+            throw std::bad_optional_access{};
+        }
+        return *ptr;
+    }
+    template <class... Args> Type& emplace(Args&&... args) {
+        ptr = std::make_unique<Type>(std::forward<Args>(args)...);
+        return *ptr;
+    }
+    void reset() noexcept {
+        ptr.reset();
+    }
+    friend bool operator==(const OptionalType& a, const OptionalType& b) {
+        return (!a.ptr && !b.ptr) || (a.ptr && b.ptr && *a.ptr == *b.ptr);
+    }
+    friend bool operator==(const OptionalType& a, std::nullopt_t) noexcept {
+        return a.ptr == nullptr;
+    }
+};
+// 8-byte boxed Type defaulting to plain `void` when null: saves ~136 bytes per Expr node on
+// Expr::cast_type, which is only populated on Cast / Simd / bound-call nodes (<2% of Exprs).
+class CompactType {
+    std::unique_ptr<Type> ptr;
+    static const Type& default_type() noexcept {
+        static const Type t;
+        return t;
+    }
+    static bool is_plain_default(const Type& v) noexcept {
+        return v.form == Type::Named && v.name == "void" && !v.self_spelled && v.length == 0 &&
+               v.length_text.empty() && v.spelling.empty() && !v.length_expr && !v.element &&
+               !v.error && !v.traits && !v.args && !v.params;
+    }
+
+  public:
+    CompactType() noexcept = default;
+    CompactType(const Type& v) : ptr(is_plain_default(v) ? nullptr : std::make_unique<Type>(v)) {}
+    CompactType(Type&& v)
+        : ptr(is_plain_default(v) ? nullptr : std::make_unique<Type>(std::move(v))) {}
+    CompactType(const CompactType& o) : ptr(o.ptr ? std::make_unique<Type>(*o.ptr) : nullptr) {}
+    CompactType(CompactType&&) noexcept = default;
+    CompactType& operator=(const Type& v) {
+        if (is_plain_default(v)) {
+            ptr.reset();
+        } else if (ptr) {
+            *ptr = v;
+        } else {
+            ptr = std::make_unique<Type>(v);
+        }
+        return *this;
+    }
+    CompactType& operator=(Type&& v) {
+        if (is_plain_default(v)) {
+            ptr.reset();
+        } else if (ptr) {
+            *ptr = std::move(v);
+        } else {
+            ptr = std::make_unique<Type>(std::move(v));
+        }
+        return *this;
+    }
+    CompactType& operator=(const CompactType& o) {
+        if (this != &o) {
+            if (o.ptr) {
+                if (ptr) {
+                    *ptr = *o.ptr;
+                } else {
+                    ptr = std::make_unique<Type>(*o.ptr);
+                }
+            } else {
+                ptr.reset();
+            }
+        }
+        return *this;
+    }
+    CompactType& operator=(CompactType&&) noexcept = default;
+    bool present() const noexcept {
+        return ptr != nullptr;
+    }
+    const Type& get() const noexcept {
+        return ptr ? *ptr : default_type();
+    }
+    operator const Type&() const noexcept {
+        return get();
+    }
+    const Type* operator->() const noexcept {
+        return &get();
+    }
+    void reset() noexcept {
+        ptr.reset();
+    }
+};
 // One argument of a parsed `<...>` list (D559): a type, or a constant expression (an integer
 // literal or a braced `{ expr }`) for a `const` parameter. A bare name parses as a type; the
 // checker decides later whether it names a const parameter.
@@ -1024,10 +1383,10 @@ struct GenericParam {
     std::string name;
     Span span;
     std::vector<std::string> bounds;  // interface paths, `+`-joined in source
-    std::optional<Type> const_type;   // set for `const N: T`
+    OptionalType const_type;          // set for `const N: T`
     bool linear = false;              // D-C216: the `<linear T>` prefix
     bool ref = false;                 // DF.3a (D122): the `<ref T>` prefix (borrowed args)
-    std::optional<Type> default_type; // R4c c7: `<Rhs = Self>` (interface params only)
+    OptionalType default_type;        // R4c c7: `<Rhs = Self>` (interface params only)
     // Checker (c3): the opaque Type::Parameter type, and each bound's interface + its unit.
     Type type = {};
     std::vector<std::pair<Unit*, const Interface*>> interfaces = {};
@@ -1049,8 +1408,8 @@ struct GenericParam {
     // R4d d3 slice 2 (D747): `F: Fn(A): R` / `FnMut(A): R` = the written signature as a
     // `fn(A): R` type (parser), resolved into `fn_signature` by the checker. A call `f(a)` on
     // `f: F` checks against it; each instance calls the closure type's fn directly.
-    std::optional<Type> fn_bound = {};
-    std::optional<Type> fn_signature = {};
+    OptionalType fn_bound = {};
+    OptionalType fn_signature = {};
     bool fn_bound_mutable = false;
     // R4d d4 slice 2 (D752): `F: FnOnce(A): R`: `f(a)` passes `move f` (one call).
     bool fn_bound_once = false;
@@ -1071,28 +1430,112 @@ Type canonical_type(const TypeName& name);
 // so every fold intermediate (sums < 2^129, bounded products, `(a & mask) << 127` < 2^255) fits
 // and the final range check is exact. Clang C++ extension (warns only under -pedantic).
 using Wide = _BitInt(256);
-// MSVC record layout may give the host integer less than sixteen-byte alignment, while
-// optimized Clang stores may require sixteen. Keep host constants explicitly aligned.
+// Compact host constant (16 bytes instead of 48 bytes, preserving 16-byte alignment):
+// values fitting in int64_t (99.99% of constants) are stored inline with zero heap allocation;
+// wider 128/256-bit constants spill to a 16-byte-aligned heap Wide.
 class alignas(16) WideConstant {
-    Wide value = 0;
-    bool present = false;
+    struct alignas(16) HeapWide {
+        Wide value;
+    };
+    union {
+        int64_t small_value = 0;
+        HeapWide* big_value;
+    };
+    uint8_t state = 0; // 0 = absent, 1 = inline int64_t, 2 = heap HeapWide*
+
+    void assign_wide(Wide v) {
+        if (v >= static_cast<Wide>(INT64_MIN) && v <= static_cast<Wide>(INT64_MAX)) {
+            if (state == 2) {
+                delete big_value;
+            }
+            small_value = static_cast<int64_t>(v);
+            state = 1;
+        } else {
+            if (state == 2) {
+                big_value->value = v;
+            } else {
+                big_value = new HeapWide{v};
+                state = 2;
+            }
+        }
+    }
 
   public:
-    WideConstant() = default;
-    WideConstant(Wide value) : value(value), present(true) {}
-    WideConstant& operator=(Wide next) noexcept {
-        value = next;
-        present = true;
+    WideConstant() noexcept = default;
+    WideConstant(Wide value) {
+        assign_wide(value);
+    }
+    WideConstant(const WideConstant& other) {
+        if (other.state == 1) {
+            small_value = other.small_value;
+            state = 1;
+        } else if (other.state == 2) {
+            big_value = new HeapWide{other.big_value->value};
+            state = 2;
+        }
+    }
+    WideConstant(WideConstant&& other) noexcept : state(other.state) {
+        if (state == 1) {
+            small_value = other.small_value;
+        } else if (state == 2) {
+            big_value = other.big_value;
+            other.big_value = nullptr;
+            other.state = 0;
+        }
+    }
+    ~WideConstant() {
+        if (state == 2) {
+            delete big_value;
+        }
+    }
+    WideConstant& operator=(const WideConstant& other) {
+        if (this != &other) {
+            if (other.state == 0) {
+                reset();
+            } else if (other.state == 1) {
+                if (state == 2) {
+                    delete big_value;
+                }
+                small_value = other.small_value;
+                state = 1;
+            } else {
+                assign_wide(other.big_value->value);
+            }
+        }
+        return *this;
+    }
+    WideConstant& operator=(WideConstant&& other) noexcept {
+        if (this != &other) {
+            if (state == 2) {
+                delete big_value;
+            }
+            state = other.state;
+            if (state == 1) {
+                small_value = other.small_value;
+            } else if (state == 2) {
+                big_value = other.big_value;
+                other.big_value = nullptr;
+                other.state = 0;
+            }
+        }
+        return *this;
+    }
+    WideConstant& operator=(Wide next) {
+        assign_wide(next);
         return *this;
     }
     explicit operator bool() const noexcept {
-        return present;
+        return state != 0;
     }
     Wide operator*() const noexcept {
-        return value;
+        return state == 2 ? big_value->value : static_cast<Wide>(small_value);
     }
     void reset() noexcept {
-        present = false;
+        if (state == 2) {
+            delete big_value;
+            big_value = nullptr;
+        }
+        state = 0;
     }
 };
 Wide minimum(const Type& type);
@@ -1241,7 +1684,8 @@ struct Expr {
     // (borrowing, liveness, lowering) never evaluate it.
     std::shared_ptr<const Expr> count;
     // cast_type: a Cast's target; on a `T.name(..)` bound Call (R4-1) the type parameter T.
-    Type type, cast_type;
+    Type type;
+    CompactType cast_type;
     WideConstant constant;
     std::optional<double> floating_constant;
     int symbol = -1;
@@ -1313,10 +1757,22 @@ struct Expr {
     std::shared_ptr<const std::vector<Type>> bound_arguments;
     std::optional<size_t> borrow_source;
     std::vector<size_t> borrow_field; // R4b b7: `from p.field` path of the callee
-    bool borrow_carried = false;      // DF.3b slice 8 (D770): Function::borrow_carried
     // R4-14 (D949): the callee's further `from a, b` sources (Function::borrow_sources_more).
     std::shared_ptr<const std::vector<size_t>> borrow_sources_more;
-
+    // H3.2a: a place inside a packed record whose guaranteed alignment is below its type's
+    // natural one (0 = naturally aligned); a reference to it is E0833.
+    uint64_t packed_align = 0;
+    // H3.3a: a Member naming a `@layout::bits(W)` field: its W (0 = not a bitfield); no
+    // `&` / `&mut` / `&raw` (E0833).
+    uint64_t bit_width = 0;
+    // SA.12 (D-C314): the callee's store plan (Function::store_into) and its `T from d` result
+    // (Function::store_result).
+    StorePlan store_into;
+    // R4b b3 (spec 8): a `try` whose error becomes this variant (`cause`) of the enclosing
+    // function's error enum; -1 = the error passes through unchanged.
+    int wrap = -1;
+    // Packed boolean flags (contiguous to eliminate padding holes).
+    bool borrow_carried = false; // DF.3b slice 8 (D770): Function::borrow_carried
     bool is_place = false, mutable_place = false;
     // R9 step 8 (D652): an Await that is a `yield e;` statement of a `gen fn` (args[0] = e).
     bool yield_value = false;
@@ -1324,12 +1780,6 @@ struct Expr {
     // already is T or widens to it (D935); `cruxc check --lint` reports it (W0921).
     bool redundant_cast = false;
     bool union_member = false; // H3.1b3: Member of a `c union` (a borrow takes the whole union)
-    // H3.2a: a place inside a packed record whose guaranteed alignment is below its type's
-    // natural one (0 = naturally aligned); a reference to it is E0833.
-    uint64_t packed_align = 0;
-    // H3.3a: a Member naming a `@layout::bits(W)` field: its W (0 = not a bitfield); no
-    // `&` / `&mut` / `&raw` (E0833).
-    uint64_t bit_width = 0;
     bool terminates = false;
     bool statement_match = false;
     // R4c c7 slice 4 (D736): a call whose arguments after the first are evaluated before the
@@ -1340,9 +1790,6 @@ struct Expr {
     bool fresh_loan = false;
     // R4-5 slice 3c (D1034): a call to the sealed `ArenaList.get` (Function::carried_view).
     bool carried_view = false;
-    // SA.12 (D-C314): the callee's store plan (Function::store_into) and its `T from d` result
-    // (Function::store_result).
-    StorePlan store_into;
     bool store_result = false;
     // R8.3 (concurrency.md S1-S2): a call to the shipped `thread::Scope.start`
     // (Function::scoped_spawn): its closure's loans must be the scope body's inputs and stay
@@ -1354,9 +1801,6 @@ struct Expr {
     // the step's own check takes it as is.
     bool prechecked = false;
     bool result_constructor = false;
-    // R4b b3 (spec 8): a `try` whose error becomes this variant (`cause`) of the enclosing
-    // function's error enum; -1 = the error passes through unchanged.
-    int wrap = -1;
     // The checker folded a `memory::size_of` / `align_of` / `offset_of` query here (the LSP
     // hovers its value; an offset_of becomes a plain Integer, so the kind alone cannot tell).
     bool layout_query = false;
@@ -1368,7 +1812,7 @@ struct Expr {
 };
 using E = std::unique_ptr<Expr>;
 struct Stmt {
-    enum Kind {
+    enum Kind : uint8_t {
         Block,
         Binding,
         Expression,
@@ -1385,11 +1829,6 @@ struct Stmt {
         Discard,
         ConstFor
     } kind;
-    Span span;
-    std::string name, op;
-    // L5 (core-ergonomics.md section 5): `outer: while (...)` names its loop; `break outer;` /
-    // `continue outer;` name their target. The checker resolves a named jump to `loop_depth`.
-    std::string label;
     bool mutable_binding = false;
     // R4c c7 slice 4 (D736): an assignment whose place holds an `a.index_mut(i)` call: the right
     // side is evaluated before the place (Rust's order for `a[i] = v`), so the `&mut a` loan
@@ -1413,6 +1852,16 @@ struct Stmt {
     // drops the rest fields and never runs the destructor).
     bool destructure_part = false;
     bool destructure_end = false;
+    int symbol = -1;
+    // L5: a labeled `break` / `continue`: the index of its target loop in the enclosing-loop
+    // stack (0 = outermost loop of the function); -1 = the innermost loop.
+    int loop_depth = -1;
+    Span span;
+    std::string name;
+    CompactString op;
+    // L5 (core-ergonomics.md section 5): `outer: while (...)` names its loop; `break outer;` /
+    // `continue outer;` name their target. The checker resolves a named jump to `loop_depth`.
+    CompactString label;
     // R4-4: `let T { a, b: x, .. } = v;` is the hidden binding `let $dN = v;` carrying the
     // written pattern, then `let a = move $dN.a; let x = move $dN.b;` and the end marker.
     struct Destructure {
@@ -1441,12 +1890,8 @@ struct Stmt {
         int parent_variant_symbol = -1;
     };
     std::shared_ptr<ConstForInfo> const_for;
-    std::optional<Type> annotation;
+    OptionalType annotation;
     Type type;
-    int symbol = -1;
-    // L5: a labeled `break` / `continue`: the index of its target loop in the enclosing-loop
-    // stack (0 = outermost loop of the function); -1 = the innermost loop.
-    int loop_depth = -1;
     E expr, condition, place;
     std::vector<std::unique_ptr<Stmt>> statements;
     std::unique_ptr<Stmt> body, otherwise, init, increment;
@@ -1470,7 +1915,7 @@ struct MatchPattern {
     Kind kind = Kind::Wildcard;
     Span span;
     std::string name;
-    std::optional<Type> struct_type;
+    OptionalType struct_type;
     struct Entry {
         std::string key;
         Span span;
@@ -1685,7 +2130,7 @@ struct Function {
     // R4c c5 slice 3 (D476): a method of a generic struct `fn Pair.m(..)` takes the template's
     // parameters as its first `owner_generics` generics (copied in at declare).
     size_t owner_generics = 0;
-    std::optional<Type> method_type;
+    OptionalType method_type;
     // IS1 A3 / A5: a method meeting a statement `T impl I;` (index in
     // Module::statement_records; desugar_statements).
     std::optional<size_t> conformance_statement;
@@ -1696,8 +2141,8 @@ struct Function {
     // (`q.Sq`); `fn Vec3.Mul<f32>.mul` keeps the interface qualifier. Plain `fn T.m` sets
     // neither. A3: `fn q::Sq.m` meets a statement's requirement (else E0003, D707); the
     // qualifier stays E0901 until A6.
-    std::optional<Type> receiver_path;
-    std::optional<Type> conformance_qualifier;
+    OptionalType receiver_path;
+    OptionalType conformance_qualifier;
     // IS1 A6 slice 2: a bound method (`x.m()` on `T: I`) names its bound interface, so an
     // instance dispatches through Program::conformance_methods (qualified members too).
     const Interface* bound_interface = nullptr;
@@ -1976,7 +2421,7 @@ struct Enumeration {
     Type type;
     Span span;
     bool public_symbol = false;
-    std::optional<Type> repr_type = std::nullopt;
+    OptionalType repr_type = std::nullopt;
     Span repr_span = {};
     bool has_backing_int() const {
         return repr_type.has_value();
@@ -2029,7 +2474,7 @@ enum MarkerNeed : uint8_t {
 struct GlobalDeclaration {
     std::string name;
     Span span;
-    std::optional<Type> annotation;
+    OptionalType annotation;
     E initializer; // null for `extern C let / var` (R6a.7 slice 4)
     // R6a.7 slice 4 (spec 14 Foreign storage): `extern C let / var name: T;`, a C global the
     // program reads (and for `var` writes) in unsafe code; `type` = the resolved T, the symbol
@@ -2058,9 +2503,9 @@ struct GlobalDeclaration {
 // R4c c2 (spec 11): `type Name;` in an interface (no type) / `type Name = T;` in an impl.
 struct AssociatedType {
     std::string name;
-    std::optional<Type> type;
+    OptionalType type;
     Span span;
-    std::optional<Type> resolved = {}; // checker: an impl's `type Name = X;` target (D475)
+    OptionalType resolved = {}; // checker: an impl's `type Name = X;` target (D475)
     bool ref = false; // DF.3b (D124): `ref type Name;` (an impl may give a borrowed type)
     Span doc = {};    // `///` block directly above (doc::attach_doc_comments); empty = none
     size_t head = std::string::npos; // interface member: start of `[ref] type`; npos = unset
@@ -2076,7 +2521,7 @@ struct AssociatedConst {
     Span span;
     Span doc = {};
     size_t head = std::string::npos;   // start of `const`
-    std::optional<Type> resolved = {}; // checker: `type` in the interface's unit
+    OptionalType resolved = {}; // checker: `type` in the interface's unit
 };
 // `[pub] interface I { fn m(self: &Self, ..): R; type Item; }`: requirement signatures only
 // (bodies are empty statements); `Self` / `Self.Name` stay unresolved, the impl check
@@ -2116,7 +2561,7 @@ struct StatementRecord {
     std::vector<TargetPredicate> target_conditions = {};
     // D-C294: foreign generic / `Option` conditional conformance head parameters.
     std::vector<GenericParam> statement_generics = {};
-    std::optional<Type> resolved_target; // set by the checker's signature pass
+    OptionalType resolved_target; // set by the checker's signature pass
     bool poisoned = false;
     bool unsafe_marker = false; // the statement's `impl unsafe I` (R5.7b, D840)
 };
@@ -2133,7 +2578,7 @@ struct ConformanceDecl {
     // H4.1b (D-H4.2): a bounded statement head `Mutex<T: Transfer> impl ..;` (target = `Mutex`).
     std::vector<GenericParam> statement_generics = {};
     Span doc = {}; // a statement's `///` block (the marker invariant; doc::attach_doc_comments)
-    std::optional<Type> resolved_target = {}; // checker (A2)
+    OptionalType resolved_target = {}; // checker (A2)
     // IS1 A3: a statement's Module::statement_records index (checker, once per parse).
     std::optional<size_t> statement_record = {};
     // A list item's declaration: index in Module::structures (Module::enumerations when
@@ -2149,12 +2594,12 @@ struct ConformanceDecl {
 // owner = the receiver path (`q.Sq` for `q::Sq`); interface = the qualifier when written.
 struct AssociatedDefinition {
     Type owner;
-    std::optional<Type> interface;
+    OptionalType interface;
     std::string name;
     Type type;
     Span span;
     std::vector<TargetPredicate> target_conditions = {};
-    std::optional<Type> resolved = {}; // checker (A2)
+    OptionalType resolved = {}; // checker (A2)
     // IS1 A3: copied into a statement's StatementRecord::types (checked there).
     bool statement = false;
     bool poisoned = false;
@@ -2168,7 +2613,7 @@ struct TypeAlias {
     bool public_symbol = false;
     std::vector<TargetPredicate> target_conditions = {};
     std::vector<GenericParam> generics = {}; // R4c c1: parsed only, E0901 in the checker
-    std::optional<Type> resolved = {};
+    OptionalType resolved = {};
     bool active = false;
     // After resolution: 1 + deepest alias chain the target names; structural depth of `resolved`.
     size_t level = 0;
@@ -2424,6 +2869,7 @@ struct DeferredStorageCheck {
 };
 struct ResolutionIndex;
 struct BodySummaries;
+struct CheckIndex;
 // Implicit move: conformances, root_conformances, associated_types, ... (as Partition, cgu.hpp).
 // NOLINTNEXTLINE(bugprone-exception-escape): std::set / std::map move allocates on MSVC
 struct Program {
@@ -2600,7 +3046,7 @@ struct Program {
         // P2 b1: fingerprint() of each hashed unit's interface_text and that text's size
         // ("" = not computed), so metadata.json need not format the interfaces again.
         std::vector<std::pair<std::string, size_t>> interface_fingerprints;
-        std::unordered_map<std::string, std::vector<size_t>> units_by_module;
+        StringUnorderedMap<std::vector<size_t>> units_by_module;
     };
     mutable std::unique_ptr<InterfaceSurfaces> interface_surfaces;
     // P2 b4 (src/summary.hpp): the build's module summaries (owned by the driver; null = off)
@@ -2616,6 +3062,11 @@ struct Program {
     // Phase 4A: set when partition() mutates Program via async_instance / remeasure_async_frames
     // (which store pointers into transient Partition::instances), disqualifying WarmProgramCache.
     bool partition_mutated_async = false;
+    // Phase 5B: true if any unit's checked body contains a `Stmt::ConstFor`, letting reachability
+    // skip whole-AST `contains_const_for` pre-scans on programs without compile-time reflection loops.
+    bool has_const_for = false;
+    // Phase 5B: transient O(1) lookup index active only while run_phases() executes (null outside).
+    CheckIndex* check_index = nullptr;
 };
 // RF2.d.5 (F-038, D-C387): a library's C API = the `export C fn`s of the root package (the
 // package of units[0]). A dependency package's `export C fn` keeps its C symbol and calling
@@ -3110,6 +3561,9 @@ const std::string& deep_interface_hash(const Program& program, size_t unit);
 // edit stops at its direct importers. Memoized in program.interface_surfaces (not thread-safe);
 // an import cycle throws std::logic_error.
 const std::string& interface_surface_hash(const Program& program, size_t unit);
+// Phase 5B: fills program.interface_surfaces for all units in parallel across `workers` threads
+// before concurrent unit_input_digest calls read it. Exact match with serial interface_surface_hash.
+void precompute_interface_surfaces(const Program& program, size_t workers);
 // The unit's distinct direct imports (unit indices) in a stable order: module name, then package
 // id, then source path, never unit index. Build-cache keys fold import deep hashes in this order.
 std::vector<size_t> deep_import_order(const Program& program, size_t unit);

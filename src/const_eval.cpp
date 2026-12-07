@@ -512,7 +512,7 @@ struct Machine {
                 }
             }
             if (e.text == "type_id") {
-                const Type target = generics ? concrete(e.cast_type) : e.cast_type;
+                const Type target = generics ? concrete(e.cast_type) : e.cast_type.get();
                 if (target.form == Type::Parameter) {
                     fail("type_id over an unresolved type parameter cannot run at compile time",
                          e.span);
@@ -572,7 +572,7 @@ struct Machine {
                 if (!generics || !generics->program || !generics->program->enumerations) {
                     fail("enum from_raw cannot run here at compile time", e.span);
                 }
-                const Type target = generics ? concrete(e.cast_type) : e.cast_type;
+                const Type target = generics ? concrete(e.cast_type) : e.cast_type.get();
                 const auto en = generics->program->enumerations->find(target.name);
                 if (en == generics->program->enumerations->end()) {
                     fail("enum from_raw target was not resolved at compile time", e.span);

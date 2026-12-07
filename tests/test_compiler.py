@@ -67997,6 +67997,59 @@ fn main(): i32 {
                 c = json.loads(tim_iso.read_text())["counters"]
                 self.assertEqual(c["units_summarized"], 0, (label, c))
 
+    def test_phase5b_standalone_primitive_alias_and_generic_skip(self):
+        """Phase 5B: standalone cxfront rehydrates primitive type aliases cleanly and skips
+        double-frontend cx.check on generic programs without interfaces."""
+        exe_ext = ".exe" if os.name == "nt" else ""
+        alias_src = self.fixture(
+            "module p5b_alias;\n"
+            "pub type UserId = i64;\n"
+            "type Delta = i64;\n"
+            "const BASE: UserId = 40;\n"
+            "struct Account { pub id: UserId; }\n"
+            "fn bump(a: Account, d: Delta): UserId { return a.id + d; }\n"
+            "fn main(): i32 {\n"
+            "    let a = Account { id: BASE };\n"
+            "    let r = bump(a, 2);\n"
+            "    if (r == 42) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            "p5b_alias",
+        )
+        alias_exe = WORK / f"p5b_alias{exe_ext}"
+        alias_tim = WORK / "p5b_alias_timings.json"
+        alias_cache = WORK / "p5b_alias_cache"
+        shutil.rmtree(alias_cache, ignore_errors=True)
+        res = self.invoke("build", alias_src, "-o", alias_exe, "--cache-root", alias_cache,
+                          "--timings", alias_tim, "--verify-incremental")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        ms = json.loads(alias_tim.read_text())["milliseconds"]
+        self.assertIn("cx.check", ms, ms)
+        self.assertIn("cx.import", ms, ms)
+        self.assertEqual(subprocess.run([alias_exe], timeout=10 * SCALE).returncode, 0)
+
+        gen_src = self.fixture(
+            "module p5b_gen;\n"
+            "struct Box<T> { pub v: T; }\n"
+            "fn id<T>(x: T): T { return move x; }\n"
+            "fn main(): i32 {\n"
+            "    let b = Box<i32> { v: id<i32>(0) };\n"
+            "    return b.v;\n"
+            "}\n",
+            "p5b_gen",
+        )
+        gen_exe = WORK / f"p5b_gen{exe_ext}"
+        gen_tim = WORK / "p5b_gen_timings.json"
+        gen_cache = WORK / "p5b_gen_cache"
+        shutil.rmtree(gen_cache, ignore_errors=True)
+        res_gen = self.invoke("build", gen_src, "-o", gen_exe, "--cache-root", gen_cache,
+                              "--timings", gen_tim)
+        self.assertEqual(res_gen.returncode, 0, res_gen.stdout + res_gen.stderr)
+        ms_gen = json.loads(gen_tim.read_text())["milliseconds"]
+        self.assertNotIn("cx.check", ms_gen, ms_gen)
+        self.assertNotIn("cx.import", ms_gen, ms_gen)
+        self.assertEqual(subprocess.run([gen_exe], timeout=10 * SCALE).returncode, 0)
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 
