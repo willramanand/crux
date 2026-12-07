@@ -69697,6 +69697,301 @@ fn main(): i32 {
         self.assertTrue(saw_user_iface_in_local,
                         "expected UserIface generic instances in local <instances> CGU")
 
+    def test_phase8b_dev_shared_deps_and_vendor_link(self):
+        """Phase 8B: --dev-shared-deps (CLYNX_DEV_SHARED_DEPS=1) caches unchanged stdlib + vendored C
+        into a MAC-verified shared library, reuses it across edits with zero re-copy, keeps
+        data-exporting objects statically linked on Windows, recovers from corruption, and ignores
+        the flag cleanly on --release / --verify-incremental."""
+        exe_ext = ".exe" if os.name == "nt" else ""
+        rt_glob = "dev-deps-*.dll" if os.name == "nt" else "libdevdeps-*.so"
+
+        def make_std_src(val):
+            return (
+                "module p8b_std;\n"
+                "import std::json;\n"
+                "import std::json::typed;\n"
+                "import std::io;\n"
+                "import std::fs;\n"
+                "import std::string::String;\n"
+                "struct Item impl typed::Decode, typed::Encode {\n"
+                "    pub id: i64;\n"
+                "    pub name: String;\n"
+                "}\n"
+                f"fn value(): i32 {{ return {val}; }}\n"
+                "fn main(): i32 {\n"
+                '    let it = Item { id: value() as i64, name: String.from("p8b") };\n'
+                "    let out = json::encode(&it, json::Format.compact());\n"
+                "    var so = io::stdout();\n"
+                "    discard io::write_all(&mut so, out.as_bytes());\n"
+                '    if (out.len() == 999999) { discard fs::exists("nope"); }\n'
+                "    return value();\n"
+                "}\n"
+            )
+
+        # 1. Standard stdlib app: parity with static build, cached reuse, zero-copy placement,
+        # no-op hit, missing-DLL recovery, and corruption mitigation.
+        src = self.module_fixture({"main.cx": make_std_src(7)})
+        cache_root = src.parent / "cache"
+        exe_static = src.parent / f"app_static{exe_ext}"
+        exe_shared = src.parent / f"app_shared{exe_ext}"
+        line1 = src.parent / "link1.txt"
+        tim1 = src.parent / "tim1.json"
+
+        r_st = self.invoke("build", src, "-o", exe_static, "--cache-root", src.parent / "c_static")
+        self.assertEqual(r_st.returncode, 0, r_st.stdout + r_st.stderr)
+        run_st = subprocess.run([str(exe_static)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertEqual(run_st.returncode, 7)
+
+        r1 = self.invoke("build", src, "-o", exe_shared, "--cache-root", cache_root,
+                         "--dev-shared-deps", "--timings", tim1,
+                         env={"CRUX_INTERNAL_LINK_LINE": str(line1)})
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        run1 = subprocess.run([str(exe_shared)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertEqual(run1.returncode, run_st.returncode)
+        self.assertEqual(run1.stdout, run_st.stdout)
+
+        if os.name == "nt":
+            cached_dlls = list((cache_root / "dev-deps").glob("dev-deps-*.dll"))
+            self.assertEqual(len(cached_dlls), 1, cached_dlls)
+            cached_dll = cached_dlls[0]
+            cached_lib = cached_dll.with_suffix(".lib")
+            self.assertTrue(cached_lib.is_file())
+            self.assertIn(str(cached_lib), line1.read_text().splitlines())
+            placed_dll = exe_shared.parent / cached_dll.name
+            self.assertTrue(placed_dll.is_file())
+            cache_mtime = cached_dll.stat().st_mtime_ns
+            placed_mtime = placed_dll.stat().st_mtime_ns
+
+            # One-body edit reuses cached dev-deps DLL AND does not rewrite placed DLL.
+            src.write_text(make_std_src(9), encoding="utf-8")
+            line2 = src.parent / "link2.txt"
+            r2 = self.invoke("build", src, "-o", exe_shared, "--cache-root", cache_root,
+                             "--dev-shared-deps", env={"CRUX_INTERNAL_LINK_LINE": str(line2)})
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            run2 = subprocess.run([str(exe_shared)], capture_output=True, text=True, timeout=10 * SCALE)
+            self.assertEqual(run2.returncode, 9)
+            self.assertIn('"id":9', run2.stdout)
+            self.assertIn(str(cached_lib), line2.read_text().splitlines())
+            self.assertEqual(cached_dll.stat().st_mtime_ns, cache_mtime)
+            self.assertEqual(placed_dll.stat().st_mtime_ns, placed_mtime)
+
+            # No-op build hits input_manifest; deleting adjacent DLL misses and restores it.
+            tim_noop = src.parent / "tim_noop.json"
+            r_noop = self.invoke("build", src, "-o", exe_shared, "--cache-root", cache_root,
+                                 "--dev-shared-deps", "--timings", tim_noop)
+            self.assertEqual(r_noop.returncode, 0, r_noop.stdout + r_noop.stderr)
+            self.assertTrue(json.loads(tim_noop.read_text())["cache_hit"])
+            placed_dll.unlink()
+            r_restore = self.invoke("build", src, "-o", exe_shared, "--cache-root", cache_root,
+                                    "--dev-shared-deps", "--timings", tim_noop)
+            self.assertEqual(r_restore.returncode, 0, r_restore.stdout + r_restore.stderr)
+            self.assertFalse(json.loads(tim_noop.read_text())["cache_hit"])
+            self.assertTrue(placed_dll.is_file())
+            self.assertEqual(subprocess.run([str(exe_shared)], timeout=10 * SCALE).returncode, 9)
+
+            # Corruption mitigation: tampered .sha, .dll, and idx-*.idx cleanly rebuild.
+            for sha in (cache_root / "dev-deps").glob("*.sha"):
+                sha.write_text("crux-dev-deps-meta-1\nmac " + ("0" * 64) + "\n", encoding="utf-8")
+            for idx_f in (cache_root / "dev-deps").glob("idx-*.idx"):
+                raw_idx = bytearray(idx_f.read_bytes())
+                raw_idx[25] ^= 0xFF
+                idx_f.write_bytes(bytes(raw_idx))
+            raw_dll = bytearray(cached_dll.read_bytes())
+            raw_dll[0] ^= 0xFF
+            cached_dll.write_bytes(bytes(raw_dll))
+            src.write_text(make_std_src(11), encoding="utf-8")
+            r_rec = self.invoke("build", src, "-o", exe_shared, "--cache-root", cache_root,
+                                "--dev-shared-deps")
+            self.assertEqual(r_rec.returncode, 0, r_rec.stdout + r_rec.stderr)
+            self.assertEqual(cached_dll.read_bytes()[:2], b"MZ")
+            self.assertEqual(subprocess.run([str(exe_shared)], timeout=10 * SCALE).returncode, 11)
+
+        # --release, --no-dev-shared-deps, and --verify-incremental cleanly ignore --dev-shared-deps.
+        exe_rel = src.parent / f"app_rel{exe_ext}"
+        line_rel = src.parent / "link_rel.txt"
+        r_rel = self.invoke("build", src, "-o", exe_rel, "--cache-root", cache_root,
+                            "--release", "--dev-shared-deps",
+                            env={"CRUX_INTERNAL_LINK_LINE": str(line_rel)})
+        self.assertEqual(r_rel.returncode, 0, r_rel.stdout + r_rel.stderr)
+        self.assertNotIn("dev-deps-", line_rel.read_text())
+
+        exe_no = src.parent / f"app_no{exe_ext}"
+        line_no = src.parent / "link_no.txt"
+        r_no = self.invoke("build", src, "-o", exe_no, "--cache-root", cache_root,
+                           "--no-dev-shared-deps",
+                           env={"CLYNX_DEV_SHARED_DEPS": "1", "CRUX_INTERNAL_LINK_LINE": str(line_no)})
+        self.assertEqual(r_no.returncode, 0, r_no.stdout + r_no.stderr)
+        self.assertNotIn("dev-deps-", line_no.read_text())
+
+        r_ver = self.invoke("build", src, "-o", exe_static, "--cache-root", src.parent / "c_ver",
+                            "--dev-shared-deps", "--verify-incremental")
+        self.assertEqual(r_ver.returncode, 0, r_ver.stdout + r_ver.stderr)
+        self.assertIn("matches a clean build", r_ver.stderr)
+
+        # 2. Vendored-C app (sqlite + blake3 + sha2/aws-lc + zstd + lz4) via CLYNX_DEV_SHARED_DEPS=1.
+        vendor_root = os.environ.get("CRUX_INTERNAL_VENDOR_ROOT")
+        if vendor_root and Path(vendor_root).is_dir():
+            def make_vendor_src(v):
+                return (
+                    "module p8b_vendor;\n"
+                    "import std::collection::ArrayList;\n"
+                    "import std::sql::sqlite;\n"
+                    "import std::crypto::blake3;\n"
+                    "import std::crypto::sha2;\n"
+                    "import std::compress::zstd;\n"
+                    "import std::compress::lz4;\n"
+                    "import std::io;\n"
+                    f"fn val(): i32 {{ return {v}; }}\n"
+                    "fn main(): i32 {\n"
+                    "    var db = match sqlite::SqliteConn.open_memory() { ok(x) => move x, err(_) => { return 99; }, };\n"
+                    "    let sv = sqlite::sqlite_version();\n"
+                    '    let d = blake3::blake3("hello".bytes());\n'
+                    '    let s = sha2::sha256("hello".bytes());\n'
+                    "    var zout: ArrayList<u8> = ArrayList.new();\n"
+                    '    let zr = zstd::compress_to("hello world hello world".bytes(), &mut zout, 1);\n'
+                    "    var lout: ArrayList<u8> = ArrayList.new();\n"
+                    '    let lr = lz4::compress_to("hello world hello world".bytes(), &mut lout, lz4::Level.fast_default());\n'
+                    "    let ok_z = match zr { ok() => zout.len() > 0, err(_) => false, };\n"
+                    "    let ok_l = match lr { ok() => lout.len() > 0, err(_) => false, };\n"
+                    "    discard db.last_insert_rowid();\n"
+                    "    if (d[0] != 0 && s[0] != 0 && ok_z && ok_l && sv.len() > 0) {\n"
+                    "        var so = io::stdout();\n"
+                    "        discard io::write_all(&mut so, sv.as_bytes());\n"
+                    "        return val();\n"
+                    "    }\n"
+                    "    return 1;\n"
+                    "}\n"
+                )
+            vsrc = self.module_fixture({"main.cx": make_vendor_src(13)})
+            vcache = vsrc.parent / "cache"
+            vexe_st = vsrc.parent / f"v_static{exe_ext}"
+            vexe_sh = vsrc.parent / f"v_shared{exe_ext}"
+            vline1 = vsrc.parent / "vlink1.txt"
+            rv_st = self.invoke("build", vsrc, "-o", vexe_st, "--cache-root", vsrc.parent / "vc_st")
+            self.assertEqual(rv_st.returncode, 0, rv_st.stdout + rv_st.stderr)
+            run_vst = subprocess.run([str(vexe_st)], capture_output=True, text=True, timeout=15 * SCALE)
+            self.assertEqual(run_vst.returncode, 13, run_vst.stdout + run_vst.stderr)
+
+            rv1 = self.invoke("build", vsrc, "-o", vexe_sh, "--cache-root", vcache,
+                              env={"CLYNX_DEV_SHARED_DEPS": "1", "CRUX_INTERNAL_LINK_LINE": str(vline1)})
+            self.assertEqual(rv1.returncode, 0, rv1.stdout + rv1.stderr)
+            run_v1 = subprocess.run([str(vexe_sh)], capture_output=True, text=True, timeout=15 * SCALE)
+            self.assertEqual(run_v1.returncode, run_vst.returncode)
+            self.assertEqual(run_v1.stdout, run_vst.stdout)
+            v_rts = list((vcache / "dev-deps").glob(rt_glob))
+            self.assertEqual(len(v_rts), 1, v_rts)
+            v_rt_mtime = v_rts[0].stat().st_mtime_ns
+            # Static vendor archives must NOT appear in the final executable link line!
+            vline1_text = vline1.read_text()
+            self.assertNotIn("sqlite-", vline1_text)
+            self.assertNotIn("aws-lc-", vline1_text)
+            self.assertNotIn("zstd-", vline1_text)
+
+            # Edit #2 reuses cached vendor dev-deps library untouched.
+            vsrc.write_text(make_vendor_src(17), encoding="utf-8")
+            rv2 = self.invoke("build", vsrc, "-o", vexe_sh, "--cache-root", vcache,
+                              env={"CLYNX_DEV_SHARED_DEPS": "1"})
+            self.assertEqual(rv2.returncode, 0, rv2.stdout + rv2.stderr)
+            self.assertEqual(v_rts[0].stat().st_mtime_ns, v_rt_mtime)
+            run_v2 = subprocess.run([str(vexe_sh)], capture_output=True, text=True, timeout=15 * SCALE)
+            self.assertEqual(run_v2.returncode, 17)
+            self.assertEqual(run_v2.stdout, run_vst.stdout)
+
+        # 3. Data-exporting vendor archive safety check (Windows COFF soundness: DATA symbol
+        # referenced by EXE keeps that archive statically linked with zero crash/corruption).
+        clang = shutil.which("clang")
+        archiver = shutil.which("lld-link") if os.name == "nt" else shutil.which("llvm-ar")
+        if clang and archiver:
+            vdir = src.parent / "data_vendor"
+            lib_dir = vdir / "datav"
+            lib_dir.mkdir(parents=True)
+            c_src = lib_dir / "datav.c"
+            c_obj = lib_dir / "datav.o"
+            c_lib = lib_dir / "datav.a"
+            c_src.write_text(
+                "int p8b_exported_global = 40;\n"
+                "int p8b_inc_global(void) { p8b_exported_global += 2; return p8b_exported_global; }\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(subprocess.run([clang, "-c", str(c_src), "-o", str(c_obj)]).returncode, 0)
+            if os.name == "nt":
+                self.assertEqual(
+                    subprocess.run([archiver, "/lib", "/nologo", f"/out:{c_lib}", str(c_obj)]).returncode, 0
+                )
+            else:
+                self.assertEqual(subprocess.run([archiver, "qcsD", str(c_lib), str(c_obj)]).returncode, 0)
+            (lib_dir / "DEPS").write_text("", encoding="utf-8")
+            (lib_dir / "ARCHIVES").write_text("datav.a\n", encoding="utf-8")
+            (lib_dir / "NOTICE.txt").write_text("test notice\n", encoding="utf-8")
+
+            dsrc = self.module_fixture({
+                "main.cx": (
+                    "module p8b_data;\n"
+                    "import std::io;\n"
+                    "import std::json;\n"
+                    "extern C var p8b_exported_global: i32;\n"
+                    "extern C fn p8b_inc_global(): i32;\n"
+                    "fn main(): i32 {\n"
+                    "    unsafe {\n"
+                    "        let before = p8b_exported_global;\n"
+                    "        let after = p8b_inc_global();\n"
+                    "        let direct = p8b_exported_global;\n"
+                    "        var so = io::stdout();\n"
+                    '        discard io::write_all(&mut so, "".bytes());\n'
+                    "        if (before == 40 && after == 42 && direct == 42) { return 42; }\n"
+                    "        return 1;\n"
+                    "    }\n"
+                    "}\n"
+                ),
+            })
+            dexe = dsrc.parent / f"dapp{exe_ext}"
+            dline = dsrc.parent / "dlink.txt"
+            dcache = dsrc.parent / "dcache"
+            rd = self.invoke(
+                "build", dsrc, "-o", dexe, "--cache-root", dcache, "--dev-shared-deps",
+                env={
+                    "CRUX_INTERNAL_VENDOR_ROOT": str(vdir),
+                    "CRUX_INTERNAL_VENDOR_LINKS": "p8b_data=datav",
+                    "CRUX_INTERNAL_LINK_LINE": str(dline),
+                },
+            )
+            self.assertEqual(rd.returncode, 0, rd.stdout + rd.stderr)
+            self.assertEqual(subprocess.run([str(dexe)], timeout=10 * SCALE).returncode, 42)
+            if os.name == "nt":
+                # datav.a exported a referenced DATA symbol so it MUST remain statically linked!
+                self.assertIn("datav.a", dline.read_text())
+
+        # 4. @runtime::panic hook + panic trace still fires cleanly under --dev-shared-deps.
+        hook_src = self.module_fixture({
+            "main.cx": (
+                "module p8b_hook;\n"
+                "import std::io;\n"
+                "import std::json;\n"
+                "import std::panic;\n"
+                "import std::panic::PanicInfo;\n"
+                "@runtime::panic\n"
+                "fn hook(info: &PanicInfo): never {\n"
+                '    discard io::println($"P8B_HOOK_OK {info.message}");\n'
+                "    panic::report(info);\n"
+                "    panic::exit_panicked();\n"
+                "}\n"
+                "fn main(): i32 {\n"
+                '    assert(false, "p8b-boom");\n'
+                "    return 0;\n"
+                "}\n"
+            ),
+        })
+        hook_exe = hook_src.parent / f"hook{exe_ext}"
+        hook_cache = hook_src.parent / "cache"
+        rh = self.invoke("build", hook_src, "-o", hook_exe, "--cache-root", hook_cache,
+                         "--dev-shared-deps")
+        self.assertEqual(rh.returncode, 0, rh.stdout + rh.stderr)
+        run_h = subprocess.run([str(hook_exe)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertEqual(run_h.returncode, 3, run_h.stdout + run_h.stderr)
+        self.assertIn("P8B_HOOK_OK", run_h.stdout + run_h.stderr)
+        self.assertIn("crux-trace build-id=", run_h.stderr)
+
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 

@@ -1650,6 +1650,9 @@ void help() {
         << "  " << cli
         << " build|run|test [--explain-cache]  (print cache hit/miss reasons to stderr)\n"
         << "  " << cli
+        << " build|run|test [--dev-shared-deps|--no-dev-shared-deps]  (opt-in O0 dev builds: "
+           "cache unchanged stdlib + vendored C in a shared library; CLYNX_DEV_SHARED_DEPS=1|0)\n"
+        << "  " << cli
         << " test [FILTER] [--exclude FILTER]... [--tag TAG]... [--exclude-tag TAG]... "
            "[-j N] [--test-jobs N] [--release]  (`test` declarations run in parallel by default, "
            "then `@test::serial` tests and standalone tests/*.cx programs; zero means success)\n"
@@ -1720,7 +1723,8 @@ noop_in_process(const fs::path& compiler, const std::string& plan_text,
                 const crux::TargetDescription& target, bool json, const std::string& library,
                 const std::string& header, const std::vector<std::string>& link_archives,
                 bool link_cpp, const std::string& lto, const std::string& backend_key,
-                bool& checked_miss, bool explain_cache, std::string& explain_text) {
+                bool dev_shared_deps, bool& checked_miss, bool explain_cache,
+                std::string& explain_text) {
     checked_miss = false;
     explain_text.clear();
     try {
@@ -1755,6 +1759,7 @@ noop_in_process(const fs::path& compiler, const std::string& plan_text,
         request.link_cpp = link_cpp;
         request.lto = lto;
         request.backend = backend_key;
+        request.dev_shared_deps = dev_shared_deps;
         request.jobs = jobs.empty() ? 0 : crux::parse_count(jobs).value_or(0);
         if (!borrow_scale.empty()) {
             const auto scale = crux::parse_count(borrow_scale);
@@ -2017,6 +2022,7 @@ int run_project(int argc, char** argv) {
         std::string opt_level; // P2 a6 (D-P2.35): `--opt-level=0|1|2|3`; wins over the manifest
         std::string lto;     // R10.3: `--lto=off|thin`; wins over the manifest
         std::string backend; // Phase 5A: `--backend=auto|fast|llvm`
+        std::optional<bool> dev_shared_deps_flag; // Phase 8B: `--dev-shared-deps|--no-dev-shared-deps`
         std::string git_url, git_rev; // crux add --git URL --rev HASH (PK.1)
         // RF2.d.5 (F-040): forwarded to cruxc; the flags win over `[lib]` deny-panic-from /
         // panic-allowlist.
@@ -2179,6 +2185,10 @@ int run_project(int argc, char** argv) {
                 daemon_flag = true;
             } else if (arg == "--no-daemon") {
                 daemon_flag = false;
+            } else if (arg == "--dev-shared-deps") {
+                dev_shared_deps_flag = true;
+            } else if (arg == "--no-dev-shared-deps") {
+                dev_shared_deps_flag = false;
             } else if (arg == "--verify-incremental") {
                 verify_incremental = true;
             } else if (arg == "--borrow-work-scale") {
@@ -2420,7 +2430,7 @@ int run_project(int argc, char** argv) {
                all_features) &&
               report.command == "clean") ||
              ((!debug.empty() || !sanitize.empty() || !opt_level.empty() || !lto.empty() ||
-               !backend.empty()) &&
+               !backend.empty() || dev_shared_deps_flag.has_value()) &&
               !executable_command && report.command != "test" && !bench_cmd && !fuzz)) ||
             ((bench_dev || !bench_save.empty() || !bench_ab.empty() || bench_max_ratio) &&
              !bench_cmd) ||
@@ -2959,13 +2969,19 @@ int run_project(int argc, char** argv) {
             const std::string effective_backend_key = crux::resolve_backend_key(
                 effective_backend_arg, crux::opt_option(opt), debug_level, !sanitize_set.empty(),
                 library_kind, *selected, false);
+            const bool effective_dev_shared_deps =
+                dev_shared_deps_flag.value_or(crux::dev_shared_deps_from_environment()) &&
+                opt == 0 && library_kind.empty() && sanitize_set.empty() && !no_incremental &&
+                !verify_incremental &&
+                (std::string_view(selected->os) == "windows" ||
+                 std::string_view(selected->os) == "linux");
             if (!checking && !panic_gated && !no_incremental && !verify_incremental) {
                 if (auto hit = noop_in_process(
                         compiler, plan_text, entry.entry, cache_root, destination, report_path,
                         crux::opt_option(opt), debug_level, sanitize_key, jobs, borrow_scale,
                         *selected, report.json, library_kind, header, link_archives,
-                        cs_build.used_cpp, effective_lto, effective_backend_key, noop_missed,
-                        explain_cache, noop_explain)) {
+                        cs_build.used_cpp, effective_lto, effective_backend_key,
+                        effective_dev_shared_deps, noop_missed, explain_cache, noop_explain)) {
                     out.compiler = std::move(hit->output);
                     out.phases.push_back({"input_manifest", elapsed(phase_start), true});
                     destination = hit->executable;
@@ -3011,6 +3027,10 @@ int run_project(int argc, char** argv) {
                 }
                 if (!backend.empty() && !checking) {
                     command.push_back("--backend=" + backend);
+                }
+                if (dev_shared_deps_flag.has_value() && !checking) {
+                    command.push_back(*dev_shared_deps_flag ? "--dev-shared-deps"
+                                                            : "--no-dev-shared-deps");
                 }
                 if (!cpu.empty()) {
                     command.push_back("--cpu=" + cpu); // H5.2
@@ -3259,6 +3279,26 @@ int run_project(int argc, char** argv) {
                     auto pdb = destination;
                     pdb.replace_extension(".pdb");
                     copy_artifact(pdb, "copy PDB");
+                }
+                if (effective_dev_shared_deps) {
+                    const fs::path slot = crux::cache_slot(
+                        fs::absolute(entry.entry).lexically_normal().string(),
+                        fs::absolute(destination).lexically_normal(), crux::opt_option(opt), false,
+                        sanitize_key, effective_lto);
+                    const auto sc =
+                        crux::read_bounded(cache_root / slot / "dev-deps-sidecar", 128);
+                    if (sc.status == crux::BoundedRead::Ok) {
+                        std::string sc_name = sc.text;
+                        while (!sc_name.empty() &&
+                               (sc_name.back() == '\n' || sc_name.back() == '\r')) {
+                            sc_name.pop_back();
+                        }
+                        if (!sc_name.empty() &&
+                            sc_name.find_first_of("/\\:") == std::string::npos && sc_name != "..") {
+                            copy_artifact(destination.parent_path() / sc_name,
+                                          "copy dev-shared-deps runtime");
+                        }
+                    }
                 }
             }
             if (report.command == "run" || report.command == "test") {

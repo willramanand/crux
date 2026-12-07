@@ -15,6 +15,7 @@
 #include <limits>
 #include <sstream>
 #include <string_view>
+#include <unordered_set>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -1081,6 +1082,946 @@ std::optional<fs::path> prepare_std_bundle(const Digest& secret, std::string_vie
         return bundle_path;
     } catch (const std::exception&) {
         return std::nullopt;
+    }
+}
+
+namespace {
+constexpr std::string_view dev_deps_meta_header = "crux-dev-deps-meta-1\n";
+constexpr std::size_t dev_deps_max_meta_bytes = 1024;
+constexpr std::size_t dev_deps_max_exports = 60000;
+
+Digest dev_deps_meta_mac(const Digest& secret, std::string_view body) {
+    Hasher h(secret);
+    h.update("crux-dev-deps-meta-mac-1\n");
+    h.update(body);
+    return h.digest();
+}
+
+void sort_unique_strings(std::vector<std::string>& v) {
+    std::sort(v.begin(), v.end());
+    v.erase(std::unique(v.begin(), v.end()), v.end());
+}
+} // namespace
+
+bool is_exportable_dev_deps_symbol(std::string_view name) {
+    if (name.empty() || name.size() > 512) {
+        return false;
+    }
+    if (name.front() == '.' || name.front() == '?' || name.front() == '@') {
+        return false;
+    }
+    for (const char c : name) {
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                        (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '$';
+        if (!ok) {
+            return false;
+        }
+    }
+    static constexpr std::string_view kBlockedExact[] = {
+        "main",
+        "wmain",
+        "WinMain",
+        "wWinMain",
+        "DllMain",
+        "_DllMainCRTStartup",
+        "mainCRTStartup",
+        "wmainCRTStartup",
+        "__local_stdio_printf_options",
+        "__local_stdio_scanf_options",
+        "printf",
+        "fprintf",
+        "sprintf",
+        "snprintf",
+        "vprintf",
+        "vfprintf",
+        "vsprintf",
+        "vsnprintf",
+        "sscanf",
+        "vsscanf",
+        "_vfprintf_l",
+        "_vsnprintf_l",
+        "_vsprintf_l",
+        "_vsscanf_l",
+        "_snprintf_l",
+        "_sprintf_l",
+        "_vsnprintf",
+        "_vsprintf",
+    };
+    for (const auto blocked : kBlockedExact) {
+        if (name == blocked) {
+            return false;
+        }
+    }
+    static constexpr std::string_view kBlockedPrefixes[] = {
+        "__security_",          "__chkstk",    "_chkstk",
+        "__C_specific_handler", "__GSHandler", "__isa_available",
+        "__vcrt_",              "__acrt_",     "__scrt_",
+        "_RTC_",                "__report_",
+    };
+    for (const auto prefix : kBlockedPrefixes) {
+        if (name.starts_with(prefix)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool inspect_coff_object(std::string_view bytes, CoffSymbolSummary& out) {
+    out = {};
+    if (bytes.size() < 20) {
+        return false;
+    }
+    const auto* raw = reinterpret_cast<const unsigned char*>(bytes.data());
+    const std::uint16_t machine = read_le16(raw + 0);
+    const std::uint16_t num_sections = read_le16(raw + 2);
+    const std::uint32_t sym_offset = read_le32(raw + 8);
+    const std::uint32_t num_symbols = read_le32(raw + 12);
+    const std::uint16_t opt_header_size = read_le16(raw + 16);
+    if (machine == 0 && num_sections == 0xFFFFU) {
+        return false; // BigObj / import header
+    }
+    const std::size_t sec_table = 20U + static_cast<std::size_t>(opt_header_size);
+    const std::size_t sec_bytes = static_cast<std::size_t>(num_sections) * 40U;
+    if (sec_table > bytes.size() || sec_bytes > bytes.size() - sec_table) {
+        return false;
+    }
+    bool has_str_table = false;
+    std::size_t str_offset = 0;
+    std::uint32_t str_size = 0;
+    if (sym_offset != 0 && num_symbols != 0) {
+        const std::uint64_t sym_table_bytes = static_cast<std::uint64_t>(num_symbols) * 18U;
+        if (sym_offset > bytes.size() || sym_table_bytes > bytes.size() - sym_offset) {
+            return false;
+        }
+        str_offset =
+            static_cast<std::size_t>(sym_offset) + static_cast<std::size_t>(sym_table_bytes);
+        if (str_offset + 4U > bytes.size()) {
+            return false;
+        }
+        str_size = read_le32(raw + str_offset);
+        if (str_size < 4U || str_size > bytes.size() - str_offset) {
+            return false;
+        }
+        has_str_table = true;
+    }
+    auto lookup_str = [&](std::uint64_t offset) -> std::optional<std::string_view> {
+        if (!has_str_table || offset < 4U || offset >= str_size) {
+            return std::nullopt;
+        }
+        const std::size_t start = str_offset + static_cast<std::size_t>(offset);
+        const std::size_t str_end = str_offset + static_cast<std::size_t>(str_size);
+        const std::size_t nul = bytes.find('\0', start);
+        if (nul == std::string_view::npos || nul >= str_end) {
+            return std::nullopt;
+        }
+        return bytes.substr(start, nul - start);
+    };
+    std::vector<bool> sec_is_code(num_sections, false);
+    for (std::uint16_t s = 0; s < num_sections; ++s) {
+        const std::size_t sh = sec_table + static_cast<std::size_t>(s) * 40U;
+        const std::string_view raw_name(bytes.data() + sh, 8);
+        const std::size_t nul = raw_name.find('\0');
+        std::string_view sec_name =
+            nul == std::string_view::npos ? raw_name : raw_name.substr(0, nul);
+        if (sec_name.starts_with("/")) {
+            const auto off = parse_bundle_u64(sec_name.substr(1), str_size);
+            if (!off) {
+                return false;
+            }
+            const auto resolved = lookup_str(*off);
+            if (!resolved) {
+                return false;
+            }
+            sec_name = *resolved;
+        }
+        if (sec_name.starts_with(".CRT$")) {
+            out.has_crt_section = true;
+        } else if (sec_name.starts_with(".drectve")) {
+            out.has_drectve = true;
+        }
+        const std::uint32_t chars = read_le32(raw + sh + 36U);
+        // IMAGE_SCN_CNT_CODE (0x20) | IMAGE_SCN_MEM_EXECUTE (0x20000000)
+        sec_is_code[s] = (chars & 0x20000020U) != 0U;
+    }
+    if (sym_offset == 0 || num_symbols == 0) {
+        return true;
+    }
+    auto resolve_sym = [&](std::size_t off) -> std::optional<std::string_view> {
+        const std::uint32_t n_zeros = read_le32(raw + off);
+        const std::uint32_t n_str_off = read_le32(raw + off + 4U);
+        if (n_zeros == 0) {
+            return lookup_str(n_str_off);
+        }
+        const std::string_view short_name(bytes.data() + off, 8);
+        const std::size_t nul = short_name.find('\0');
+        return nul == std::string_view::npos ? short_name : short_name.substr(0, nul);
+    };
+    for (std::uint32_t i = 0; i < num_symbols;) {
+        const std::size_t off =
+            static_cast<std::size_t>(sym_offset) + static_cast<std::size_t>(i) * 18U;
+        const std::uint32_t value = read_le32(raw + off + 8U);
+        const auto sec_num = static_cast<std::int16_t>(read_le16(raw + off + 12U));
+        const std::uint8_t sclass = raw[off + 16U];
+        const std::uint8_t naux = raw[off + 17U];
+        if (sclass == 105U) {
+            out.has_weak_external = true;
+            const auto name = resolve_sym(off);
+            if (!name) {
+                return false;
+            }
+            if (!name->empty()) {
+                out.undefined.emplace_back(*name);
+            }
+        } else if (sclass == 2U) {
+            const auto name = resolve_sym(off);
+            if (!name) {
+                return false;
+            }
+            if (!name->empty()) {
+                if (sec_num == 0 && value == 0) {
+                    out.undefined.emplace_back(*name);
+                } else if (sec_num > 0) {
+                    if (static_cast<std::size_t>(sec_num) > num_sections) {
+                        return false;
+                    }
+                    if (sec_is_code[static_cast<std::size_t>(sec_num - 1)]) {
+                        out.defined_code.emplace_back(*name);
+                    } else {
+                        out.defined_data.emplace_back(*name);
+                    }
+                } else if (sec_num == -1 || (sec_num == 0 && value > 0)) {
+                    out.defined_data.emplace_back(*name);
+                }
+            }
+        }
+        const std::uint32_t step = 1U + static_cast<std::uint32_t>(naux);
+        if (step > num_symbols - i) {
+            return false;
+        }
+        i += step;
+    }
+    sort_unique_strings(out.defined_code);
+    sort_unique_strings(out.defined_data);
+    sort_unique_strings(out.undefined);
+    if (!out.defined_data.empty() && !out.defined_code.empty()) {
+        std::unordered_set<std::string_view> data_set(out.defined_data.begin(),
+                                                      out.defined_data.end());
+        out.defined_code.erase(
+            std::remove_if(out.defined_code.begin(), out.defined_code.end(),
+                           [&](const std::string& s) { return data_set.contains(s); }),
+            out.defined_code.end());
+    }
+    return true;
+}
+
+bool inspect_coff_archive(std::string_view bytes, CoffSymbolSummary& out) {
+    out = {};
+    if (bytes.size() < 8U || bytes.substr(0, 8U) != "!<arch>\n") {
+        return false;
+    }
+    std::unordered_set<std::string> code_set;
+    std::unordered_set<std::string> data_set;
+    std::unordered_set<std::string> undef_set;
+    std::size_t member_count = 0;
+    std::size_t pos = 8U;
+    while (pos < bytes.size()) {
+        if (bytes.size() - pos < 60U) {
+            return false;
+        }
+        const std::string_view hdr = bytes.substr(pos, 60U);
+        if (hdr[58] != '`' || hdr[59] != '\n') {
+            return false;
+        }
+        std::string_view name = hdr.substr(0, 16);
+        while (!name.empty() && name.back() == ' ') {
+            name.remove_suffix(1);
+        }
+        std::string_view sz_text = hdr.substr(48, 10);
+        while (!sz_text.empty() && sz_text.back() == ' ') {
+            sz_text.remove_suffix(1);
+        }
+        while (!sz_text.empty() && sz_text.front() == ' ') {
+            sz_text.remove_prefix(1);
+        }
+        if (sz_text.empty()) {
+            return false;
+        }
+        std::uint64_t sz = 0;
+        const auto [ptr, ec] = std::from_chars(sz_text.data(), sz_text.data() + sz_text.size(), sz);
+        if (ec != std::errc{} || ptr != sz_text.data() + sz_text.size()) {
+            return false;
+        }
+        pos += 60U;
+        if (sz > bytes.size() - pos) {
+            return false;
+        }
+        const std::string_view body = bytes.substr(pos, static_cast<std::size_t>(sz));
+        pos += static_cast<std::size_t>(sz);
+        if ((sz & 1U) != 0U && pos < bytes.size()) {
+            ++pos;
+        }
+        if (name == "/" || name == "//" || name == "/<ECSYMBOLS>/" || name == "/SYM64/") {
+            continue;
+        }
+        CoffSymbolSummary member;
+        if (!inspect_coff_object(body, member)) {
+            return false;
+        }
+        ++member_count;
+        out.has_crt_section = out.has_crt_section || member.has_crt_section;
+        out.has_drectve = out.has_drectve || member.has_drectve;
+        out.has_weak_external = out.has_weak_external || member.has_weak_external;
+        for (auto& s : member.defined_code) {
+            code_set.insert(std::move(s));
+        }
+        for (auto& s : member.defined_data) {
+            data_set.insert(std::move(s));
+        }
+        for (auto& s : member.undefined) {
+            undef_set.insert(std::move(s));
+        }
+    }
+    if (member_count == 0) {
+        return false;
+    }
+    for (const auto& s : data_set) {
+        code_set.erase(s);
+    }
+    for (const auto& s : code_set) {
+        undef_set.erase(s);
+    }
+    for (const auto& s : data_set) {
+        undef_set.erase(s);
+    }
+    out.defined_code.assign(code_set.begin(), code_set.end());
+    out.defined_data.assign(data_set.begin(), data_set.end());
+    out.undefined.assign(undef_set.begin(), undef_set.end());
+    sort_unique_strings(out.defined_code);
+    sort_unique_strings(out.defined_data);
+    sort_unique_strings(out.undefined);
+    return true;
+}
+
+std::vector<bool> partition_dev_deps_windows(const std::vector<CoffSymbolSummary>& exe_objects,
+                                             const std::vector<DevDepsCandidate>& candidates) {
+    const std::size_t n = candidates.size();
+    std::vector<bool> in_dll(n, false);
+    std::unordered_set<std::string_view> exe_undefs;
+    std::unordered_set<std::string_view> exe_defs;
+
+    auto add_to_exe = [&](const CoffSymbolSummary& s) {
+        for (const auto& sym : s.undefined) {
+            exe_undefs.insert(sym);
+        }
+        for (const auto& sym : s.defined_code) {
+            exe_defs.insert(sym);
+        }
+        for (const auto& sym : s.defined_data) {
+            exe_defs.insert(sym);
+        }
+    };
+    for (const auto& obj : exe_objects) {
+        add_to_exe(obj);
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto& c = candidates[i];
+        bool ok = c.eligible;
+        if (ok && c.kind == DevDepsCandidate::Kind::StdCgu) {
+            if (c.symbols.has_crt_section || c.symbols.has_drectve || c.symbols.has_weak_external) {
+                ok = false;
+            }
+        }
+        if (ok) {
+            in_dll[i] = true;
+        } else {
+            add_to_exe(c.symbols);
+        }
+    }
+
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!in_dll[i]) {
+                continue;
+            }
+            const auto& s = candidates[i].symbols;
+            bool kick = false;
+            // Rule 1: never put a candidate in the DLL if EXE references any of its DATA symbols.
+            for (const auto& sym : s.defined_data) {
+                if (exe_undefs.contains(sym)) {
+                    kick = true;
+                    break;
+                }
+            }
+            // Rule 2: never put a candidate in the DLL if EXE references a non-exportable code sym.
+            if (!kick) {
+                for (const auto& sym : s.defined_code) {
+                    if (exe_undefs.contains(sym) && !is_exportable_dev_deps_symbol(sym)) {
+                        kick = true;
+                        break;
+                    }
+                }
+            }
+            // Rule 3: DLL must be self-contained (never reference a symbol defined in EXE).
+            if (!kick) {
+                for (const auto& sym : s.undefined) {
+                    if (exe_defs.contains(sym)) {
+                        kick = true;
+                        break;
+                    }
+                }
+            }
+            if (kick) {
+                in_dll[i] = false;
+                add_to_exe(s);
+                changed = true;
+            }
+        }
+    }
+
+    std::size_t dll_std = 0;
+    std::size_t dll_vendor = 0;
+    bool has_runtime_candidate = false;
+    bool runtime_in_dll = false;
+    std::unordered_set<std::string_view> exports;
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto& c = candidates[i];
+        if (c.kind == DevDepsCandidate::Kind::Runtime) {
+            has_runtime_candidate = true;
+            runtime_in_dll = in_dll[i];
+        }
+        if (!in_dll[i]) {
+            continue;
+        }
+        if (c.kind == DevDepsCandidate::Kind::StdCgu) {
+            ++dll_std;
+        } else if (c.kind == DevDepsCandidate::Kind::VendorArchive) {
+            ++dll_vendor;
+        }
+        for (const auto& sym : c.symbols.defined_code) {
+            if (is_exportable_dev_deps_symbol(sym)) {
+                exports.insert(sym);
+            }
+        }
+    }
+    if ((has_runtime_candidate && !runtime_in_dll) ||
+        (dll_vendor == 0 && dll_std < std_bundle_min_objects) || exports.empty() ||
+        exports.size() > dev_deps_max_exports) {
+        return {};
+    }
+    return in_dll;
+}
+
+Digest dev_deps_key(const Digest& secret, const DevDepsKeyInput& input) {
+    Hasher h(secret);
+    h.update("crux-dev-deps-1\n");
+    auto push_field = [&](std::string_view field) {
+        const std::string len = std::to_string(field.size());
+        h.update(len).update(":").update(field).update("\n");
+    };
+    push_field(input.triple);
+    push_field(input.arch);
+    push_field(input.debug_name);
+    push_field(input.linker_identity);
+    push_field(input.runtime_fp);
+    push_field(input.int128_fp);
+    push_field(input.include_runtime ? "rt=1" : "rt=0");
+
+    std::vector<std::string> sys_sorted = input.system_links;
+    sort_unique_strings(sys_sorted);
+    h.update("sys:").update(std::to_string(sys_sorted.size())).update("\n");
+    for (const auto& s : sys_sorted) {
+        push_field(s);
+    }
+
+    std::vector<StdBundleMember> std_sorted = input.std_members;
+    std::sort(std_sorted.begin(), std_sorted.end(),
+              [](const StdBundleMember& a, const StdBundleMember& b) {
+                  if (a.cgu_key != b.cgu_key) {
+                      return a.cgu_key < b.cgu_key;
+                  }
+                  return a.product_digest < b.product_digest;
+              });
+    h.update("std:").update(std::to_string(std_sorted.size())).update("\n");
+    for (const auto& m : std_sorted) {
+        h.update(m.cgu_key.data(), m.cgu_key.size());
+        h.update(m.product_digest.data(), m.product_digest.size());
+    }
+
+    std::vector<DevDepsVendorMember> vendor_sorted = input.vendor_members;
+    std::sort(vendor_sorted.begin(), vendor_sorted.end(),
+              [](const DevDepsVendorMember& a, const DevDepsVendorMember& b) {
+                  if (a.name != b.name) {
+                      return a.name < b.name;
+                  }
+                  return a.raw_digest < b.raw_digest;
+              });
+    h.update("vendor:").update(std::to_string(vendor_sorted.size())).update("\n");
+    for (const auto& v : vendor_sorted) {
+        push_field(v.name);
+        push_field(v.raw_digest);
+    }
+    return h.digest();
+}
+
+std::string format_dev_deps_meta(const Digest& secret, const DevDepsMeta& meta) {
+    const std::string body = "dll_size " + std::to_string(meta.dll.size) + "\ndll_product " +
+                             to_hex(meta.dll.digest) + "\nlib_size " +
+                             std::to_string(meta.implib.size) + "\nlib_product " +
+                             to_hex(meta.implib.digest) + '\n';
+    return std::string(dev_deps_meta_header) + "mac " + to_hex(dev_deps_meta_mac(secret, body)) +
+           '\n' + body;
+}
+
+std::optional<DevDepsMeta> parse_dev_deps_meta(const Digest& secret, std::string_view bytes) {
+    if (bytes.size() > dev_deps_max_meta_bytes || !bytes.starts_with(dev_deps_meta_header)) {
+        return std::nullopt;
+    }
+    bytes.remove_prefix(dev_deps_meta_header.size());
+    constexpr std::string_view mac_tag = "mac ";
+    if (bytes.size() < mac_tag.size() + hex_size + 1 || !bytes.starts_with(mac_tag) ||
+        bytes[mac_tag.size() + hex_size] != '\n') {
+        return std::nullopt;
+    }
+    const auto recorded_mac = parse_bundle_hex64(bytes.substr(mac_tag.size(), hex_size));
+    if (!recorded_mac) {
+        return std::nullopt;
+    }
+    bytes.remove_prefix(mac_tag.size() + hex_size + 1);
+    if (!digest_equal(*recorded_mac, dev_deps_meta_mac(secret, bytes))) {
+        return std::nullopt;
+    }
+    auto next_line = [&]() -> std::optional<std::string_view> {
+        const auto nl = bytes.find('\n');
+        if (nl == std::string_view::npos) {
+            return std::nullopt;
+        }
+        const std::string_view line = bytes.substr(0, nl);
+        bytes.remove_prefix(nl + 1);
+        return line;
+    };
+    const auto l1 = next_line();
+    const auto l2 = next_line();
+    const auto l3 = next_line();
+    const auto l4 = next_line();
+    if (!l1 || !l2 || !l3 || !l4 || !bytes.empty()) {
+        return std::nullopt;
+    }
+    if (!l1->starts_with("dll_size ") || !l2->starts_with("dll_product ") ||
+        !l3->starts_with("lib_size ") || !l4->starts_with("lib_product ")) {
+        return std::nullopt;
+    }
+    const auto dll_size = parse_bundle_u64(l1->substr(9), dev_deps_max_bytes);
+    const auto dll_prod = parse_bundle_hex64(l2->substr(12));
+    const auto lib_size = parse_bundle_u64(l3->substr(9), dev_deps_max_bytes);
+    const auto lib_prod = parse_bundle_hex64(l4->substr(12));
+    if (!dll_size || *dll_size == 0 || !dll_prod || !lib_size || !lib_prod) {
+        return std::nullopt;
+    }
+    return DevDepsMeta{FileDigest{*dll_prod, *dll_size}, FileDigest{*lib_prod, *lib_size}};
+}
+
+std::optional<DevDepsResult>
+prepare_dev_deps(const Digest& secret, const DevDepsKeyInput& input,
+                 const std::vector<std::string>& export_symbols, const fs::path& runtime_obj,
+                 const fs::path& int128_archive, const std::vector<std::string>& system_link_args,
+                 const fs::path& cache_root, const fs::path& staging_dir, StatIndex* stat_index,
+                 bool windows_os, std::size_t link_threads, bool* spawned_linker) {
+    if (spawned_linker) {
+        *spawned_linker = false;
+    }
+    if (cache_root.empty() || !shared_link_available()) {
+        return std::nullopt;
+    }
+    if (input.vendor_members.empty() && input.std_members.size() < std_bundle_min_objects) {
+        return std::nullopt;
+    }
+    if (windows_os && (export_symbols.empty() || export_symbols.size() > dev_deps_max_exports)) {
+        return std::nullopt;
+    }
+
+    try {
+        require_no_links(cache_root, fs::path("dev-deps"), "dev-deps cache directory");
+        const fs::path deps_dir = cache_root / "dev-deps";
+        std::error_code ec;
+        const auto dir_st = fs::symlink_status(deps_dir, ec);
+        if (!ec && fs::exists(dir_st) && !fs::is_directory(dir_st)) {
+            return std::nullopt;
+        }
+        if (ec || !fs::exists(dir_st)) {
+            ec.clear();
+            fs::create_directories(deps_dir, ec);
+            if (ec) {
+                return std::nullopt;
+            }
+        }
+        require_no_links(cache_root, fs::path("dev-deps"), "dev-deps cache directory");
+
+        const std::string key32 = to_hex(dev_deps_key(secret, input)).substr(0, 32);
+        const std::string dll_name =
+            windows_os ? ("dev-deps-" + key32 + ".dll") : ("libdevdeps-" + key32 + ".so");
+        const std::string lib_name = windows_os ? ("dev-deps-" + key32 + ".lib") : std::string();
+        const std::string meta_name = key32 + ".sha";
+
+        require_no_links(deps_dir, fs::path(dll_name), "dev-deps shared library");
+        if (windows_os) {
+            require_no_links(deps_dir, fs::path(lib_name), "dev-deps import library");
+        }
+        require_no_links(deps_dir, fs::path(meta_name), "dev-deps metadata file");
+
+        const fs::path dll_path = deps_dir / dll_name;
+        const fs::path lib_path = windows_os ? (deps_dir / lib_name) : dll_path;
+        const fs::path meta_path = deps_dir / meta_name;
+
+        auto verify_file = [&](const fs::path& path, const FileDigest& expected) -> bool {
+            if (!query_file_stat(path)) {
+                return false;
+            }
+            const auto actual = stat_index ? stat_index->product_digest_of(path, dev_deps_max_bytes)
+                                           : file_product_digest(secret, path, dev_deps_max_bytes);
+            return actual && actual->size == expected.size &&
+                   digest_equal(actual->digest, expected.digest);
+        };
+        auto verify_pair = [&](const DevDepsMeta& expected) -> bool {
+            if (!verify_file(dll_path, expected.dll)) {
+                return false;
+            }
+            if (windows_os) {
+                if (expected.implib.size == 0 || !verify_file(lib_path, expected.implib)) {
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        if (query_file_stat(meta_path)) {
+            const auto meta_read = read_bounded(meta_path, dev_deps_max_meta_bytes);
+            if (meta_read.status == BoundedRead::Ok) {
+                if (const auto expected = parse_dev_deps_meta(secret, meta_read.text);
+                    expected && verify_pair(*expected)) {
+                    return DevDepsResult{dll_path, lib_path, expected->dll, true,
+                                         input.include_runtime};
+                }
+            }
+        }
+
+        // Cache miss: link into private temp files in `deps_dir` and publish atomically.
+        const std::string suffix = bundle_unique_suffix();
+        const fs::path staged_dll = deps_dir / ("." + dll_name + ".tmp-" + suffix);
+        const fs::path staged_lib =
+            windows_os ? (deps_dir / ("." + lib_name + ".tmp-" + suffix)) : fs::path();
+        const fs::path staged_exp =
+            windows_os ? (deps_dir / ("." + lib_name + ".tmp-" + suffix + ".exp")) : fs::path();
+
+        auto cleanup_staged = [&]() {
+            std::error_code rm_ec;
+            fs::remove(staged_dll, rm_ec);
+            if (!staged_lib.empty()) {
+                fs::remove(staged_lib, rm_ec);
+                auto exp_sibling = staged_lib;
+                exp_sibling.replace_extension(".exp");
+                fs::remove(exp_sibling, rm_ec);
+            }
+            if (!staged_exp.empty()) {
+                fs::remove(staged_exp, rm_ec);
+            }
+        };
+
+        std::vector<std::string> dll_inputs;
+        dll_inputs.reserve(input.std_members.size() + input.vendor_members.size() + 6);
+        for (const auto& m : input.std_members) {
+            dll_inputs.push_back(m.path.string());
+        }
+        if (input.include_runtime && !runtime_obj.empty()) {
+            dll_inputs.push_back(runtime_obj.string());
+        }
+        if (!input.vendor_members.empty()) {
+            if (!windows_os) {
+                dll_inputs.emplace_back("--whole-archive");
+            }
+            for (const auto& v : input.vendor_members) {
+                dll_inputs.push_back(v.path.string());
+            }
+            if (!windows_os) {
+                dll_inputs.emplace_back("--no-whole-archive");
+            }
+        }
+        if (!int128_archive.empty()) {
+            dll_inputs.push_back(int128_archive.string());
+        }
+
+        std::vector<std::string> dll_extra;
+        if (windows_os) {
+            const fs::path def_path = staging_dir / ("dev-deps-" + suffix + ".def");
+            std::string def_text = "LIBRARY \"" + dll_name + "\"\nEXPORTS\n";
+            for (const auto& sym : export_symbols) {
+                def_text += "  ";
+                def_text += sym;
+                def_text += '\n';
+            }
+            write_file(def_path, def_text);
+            dll_extra.push_back("/DEF:" + def_path.string());
+            dll_extra.push_back("/IMPLIB:" + staged_lib.string());
+        } else {
+            dll_extra.push_back("-soname=" + dll_name);
+        }
+        const auto tuned = release_link_arguments(0);
+        dll_extra.insert(dll_extra.end(), tuned.begin(), tuned.end());
+        const auto thread_args =
+            linker_thread_arguments(windows_os ? "windows" : "linux", link_threads);
+        dll_extra.insert(dll_extra.end(), thread_args.begin(), thread_args.end());
+        dll_extra.insert(dll_extra.end(), system_link_args.begin(), system_link_args.end());
+        if (windows_os && !input.vendor_members.empty()) {
+            // Exporting all code symbols of a vendored C archive (e.g. aws-lc socket BIOs) can
+            // pull archive members that import standard Windows SDK libraries beyond what the
+            // user's current call graph reached; import libs add zero overhead when unreferenced.
+            for (const char* sdk_lib : {"ws2_32.lib", "advapi32.lib", "bcrypt.lib", "crypt32.lib"}) {
+                if (std::none_of(dll_extra.begin(), dll_extra.end(), [&](const std::string& a) {
+                        return ascii_icontains(a, sdk_lib);
+                    })) {
+                    dll_extra.emplace_back(sdk_lib);
+                }
+            }
+        }
+
+        const auto cmd = shared_link_command(
+            dll_inputs, staged_dll, staging_dir / ("dev-deps-" + suffix + ".rsp"), dll_extra);
+        if (spawned_linker) {
+            *spawned_linker = true;
+        }
+        const auto link_res =
+            capture_process(cmd, 1U << 20U, false, 0, nullptr, nullptr, nullptr, nullptr, true);
+        if (link_res.exit_code != 0) {
+            cleanup_staged();
+            return std::nullopt;
+        }
+        const auto dll_digest = file_product_digest(secret, staged_dll, dev_deps_max_bytes);
+        if (!dll_digest || dll_digest->size == 0) {
+            cleanup_staged();
+            return std::nullopt;
+        }
+        FileDigest lib_digest{};
+        if (windows_os) {
+            const auto ld = file_product_digest(secret, staged_lib, dev_deps_max_bytes);
+            if (!ld || ld->size == 0) {
+                cleanup_staged();
+                return std::nullopt;
+            }
+            lib_digest = *ld;
+            // Remove sibling `.exp` file created beside `staged_lib` by lld-link.
+            auto exp_sibling = staged_lib;
+            exp_sibling.replace_extension(".exp");
+            std::error_code rm_ec;
+            fs::remove(exp_sibling, rm_ec);
+        }
+        const DevDepsMeta meta{*dll_digest, lib_digest};
+        if (!publish_bundle_best_effort(staged_dll, dll_path)) {
+            if (!verify_file(dll_path, meta.dll)) {
+                cleanup_staged();
+                return std::nullopt;
+            }
+        }
+        if (windows_os) {
+            if (!publish_bundle_best_effort(staged_lib, lib_path)) {
+                if (!verify_file(lib_path, meta.implib)) {
+                    cleanup_staged();
+                    return std::nullopt;
+                }
+            }
+        }
+        const fs::path staged_meta = deps_dir / ("." + key32 + ".sha.tmp-" + suffix);
+        try {
+            write_file(staged_meta, format_dev_deps_meta(secret, meta));
+            (void)publish_bundle_best_effort(staged_meta, meta_path);
+        } catch (const std::exception&) {
+            fs::remove(staged_meta, ec);
+        }
+        return DevDepsResult{dll_path, lib_path, meta.dll, false, input.include_runtime};
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
+namespace {
+constexpr std::string_view dev_deps_idx_header = "crux-dev-deps-idx-1\n";
+constexpr std::size_t dev_deps_data_bloom_bytes = 16384; // 131,072 bits
+constexpr std::size_t dev_deps_undef_bloom_bytes = 8192; //  65,536 bits
+constexpr std::size_t dev_deps_idx_payload_bytes =
+    32U + dev_deps_data_bloom_bytes + dev_deps_undef_bloom_bytes;
+constexpr std::size_t dev_deps_idx_total_bytes =
+    dev_deps_idx_header.size() + hash_size + dev_deps_idx_payload_bytes;
+
+Digest dev_deps_idx_mac(const Digest& secret, std::string_view payload) {
+    Hasher h(secret);
+    h.update("crux-dev-deps-idx-mac-1\n");
+    h.update(payload);
+    return h.digest();
+}
+
+void bloom_add(std::uint8_t* bits, std::size_t num_bytes, std::string_view sym) {
+    const Digest d = hash_bytes(sym);
+    const std::uint32_t mask = static_cast<std::uint32_t>(num_bytes * 8U - 1U);
+    for (std::size_t k = 0; k < 5U; ++k) {
+        const std::uint32_t w = read_le32(d.data() + k * 4U) & mask;
+        bits[w >> 3U] |= static_cast<std::uint8_t>(1U << (w & 7U));
+    }
+}
+
+bool bloom_might_contain(const std::uint8_t* bits, std::size_t num_bytes, std::string_view sym) {
+    const Digest d = hash_bytes(sym);
+    const std::uint32_t mask = static_cast<std::uint32_t>(num_bytes * 8U - 1U);
+    for (std::size_t k = 0; k < 5U; ++k) {
+        const std::uint32_t w = read_le32(d.data() + k * 4U) & mask;
+        if ((bits[w >> 3U] & static_cast<std::uint8_t>(1U << (w & 7U))) == 0U) {
+            return false;
+        }
+    }
+    return true;
+}
+} // namespace
+
+std::optional<DevDepsResult>
+try_dev_deps_fast_hit_windows(const Digest& secret, const DevDepsKeyInput& all_candidates_key,
+                              const std::vector<CoffSymbolSummary>& exe_objects,
+                              const fs::path& cache_root, StatIndex* stat_index) {
+    if (cache_root.empty() || !shared_link_available()) {
+        return std::nullopt;
+    }
+    if (all_candidates_key.vendor_members.empty() &&
+        all_candidates_key.std_members.size() < std_bundle_min_objects) {
+        return std::nullopt;
+    }
+    try {
+        require_no_links(cache_root, fs::path("dev-deps"), "dev-deps cache directory");
+        const fs::path deps_dir = cache_root / "dev-deps";
+        const std::string key32 = to_hex(dev_deps_key(secret, all_candidates_key)).substr(0, 32);
+        const std::string idx_name = "idx-" + key32 + ".idx";
+        require_no_links(deps_dir, fs::path(idx_name), "dev-deps fast index");
+        const fs::path idx_path = deps_dir / idx_name;
+        if (!query_file_stat(idx_path)) {
+            return std::nullopt;
+        }
+        const auto read = read_bounded(idx_path, dev_deps_idx_total_bytes + 1U);
+        if (read.status != BoundedRead::Ok || read.text.size() != dev_deps_idx_total_bytes) {
+            return std::nullopt;
+        }
+        const std::string_view sv(read.text);
+        if (!sv.starts_with(dev_deps_idx_header)) {
+            return std::nullopt;
+        }
+        Digest recorded_mac{};
+        std::memcpy(recorded_mac.data(), sv.data() + dev_deps_idx_header.size(), hash_size);
+        const std::string_view payload = sv.substr(dev_deps_idx_header.size() + hash_size);
+        if (!digest_equal(recorded_mac, dev_deps_idx_mac(secret, payload))) {
+            return std::nullopt;
+        }
+        if (payload.substr(0, 32) != key32) {
+            return std::nullopt;
+        }
+        const auto* data_bloom = reinterpret_cast<const std::uint8_t*>(payload.data() + 32U);
+        const auto* undef_bloom =
+            reinterpret_cast<const std::uint8_t*>(payload.data() + 32U + dev_deps_data_bloom_bytes);
+        // Zero-false-negative soundness check: if ANY EXE undef might collide with DLL data or
+        // non-exportable code, or ANY EXE def might collide with DLL undef, fall back to full scan.
+        for (const auto& obj : exe_objects) {
+            for (const auto& sym : obj.undefined) {
+                if (bloom_might_contain(data_bloom, dev_deps_data_bloom_bytes, sym)) {
+                    return std::nullopt;
+                }
+            }
+            for (const auto& sym : obj.defined_code) {
+                if (bloom_might_contain(undef_bloom, dev_deps_undef_bloom_bytes, sym)) {
+                    return std::nullopt;
+                }
+            }
+            for (const auto& sym : obj.defined_data) {
+                if (bloom_might_contain(undef_bloom, dev_deps_undef_bloom_bytes, sym)) {
+                    return std::nullopt;
+                }
+            }
+        }
+
+        const std::string dll_name = "dev-deps-" + key32 + ".dll";
+        const std::string lib_name = "dev-deps-" + key32 + ".lib";
+        const std::string meta_name = key32 + ".sha";
+        require_no_links(deps_dir, fs::path(dll_name), "dev-deps shared library");
+        require_no_links(deps_dir, fs::path(lib_name), "dev-deps import library");
+        require_no_links(deps_dir, fs::path(meta_name), "dev-deps metadata file");
+        const fs::path dll_path = deps_dir / dll_name;
+        const fs::path lib_path = deps_dir / lib_name;
+        const fs::path meta_path = deps_dir / meta_name;
+        if (!query_file_stat(meta_path) || !query_file_stat(dll_path) ||
+            !query_file_stat(lib_path)) {
+            return std::nullopt;
+        }
+        const auto meta_read = read_bounded(meta_path, dev_deps_max_meta_bytes);
+        if (meta_read.status != BoundedRead::Ok) {
+            return std::nullopt;
+        }
+        const auto expected = parse_dev_deps_meta(secret, meta_read.text);
+        if (!expected || expected->implib.size == 0) {
+            return std::nullopt;
+        }
+        auto verify_file = [&](const fs::path& path, const FileDigest& exp) {
+            const auto actual = stat_index ? stat_index->product_digest_of(path, dev_deps_max_bytes)
+                                           : file_product_digest(secret, path, dev_deps_max_bytes);
+            return actual && actual->size == exp.size && digest_equal(actual->digest, exp.digest);
+        };
+        if (!verify_file(dll_path, expected->dll) || !verify_file(lib_path, expected->implib)) {
+            return std::nullopt;
+        }
+        return DevDepsResult{dll_path, lib_path, expected->dll, true, true};
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
+void write_dev_deps_fast_index_windows(const Digest& secret,
+                                       const DevDepsKeyInput& all_candidates_key,
+                                       const std::vector<DevDepsCandidate>& candidates,
+                                       const fs::path& cache_root) {
+    if (cache_root.empty()) {
+        return;
+    }
+    try {
+        require_no_links(cache_root, fs::path("dev-deps"), "dev-deps cache directory");
+        const fs::path deps_dir = cache_root / "dev-deps";
+        const std::string key32 = to_hex(dev_deps_key(secret, all_candidates_key)).substr(0, 32);
+        const std::string idx_name = "idx-" + key32 + ".idx";
+        require_no_links(deps_dir, fs::path(idx_name), "dev-deps fast index");
+
+        std::string payload(dev_deps_idx_payload_bytes, '\0');
+        std::memcpy(payload.data(), key32.data(), 32U);
+        auto* data_bloom = reinterpret_cast<std::uint8_t*>(payload.data() + 32U);
+        auto* undef_bloom =
+            reinterpret_cast<std::uint8_t*>(payload.data() + 32U + dev_deps_data_bloom_bytes);
+        for (const auto& c : candidates) {
+            for (const auto& sym : c.symbols.defined_data) {
+                bloom_add(data_bloom, dev_deps_data_bloom_bytes, sym);
+            }
+            for (const auto& sym : c.symbols.defined_code) {
+                if (!is_exportable_dev_deps_symbol(sym)) {
+                    bloom_add(data_bloom, dev_deps_data_bloom_bytes, sym);
+                }
+            }
+            for (const auto& sym : c.symbols.undefined) {
+                bloom_add(undef_bloom, dev_deps_undef_bloom_bytes, sym);
+            }
+        }
+        const Digest mac = dev_deps_idx_mac(secret, payload);
+        std::string bytes;
+        bytes.reserve(dev_deps_idx_total_bytes);
+        bytes.append(dev_deps_idx_header);
+        bytes.append(reinterpret_cast<const char*>(mac.data()), hash_size);
+        bytes.append(payload);
+
+        const fs::path staged =
+            deps_dir / ("." + idx_name + ".tmp-" + bundle_unique_suffix());
+        write_file(staged, bytes);
+        (void)publish_bundle_best_effort(staged, deps_dir / idx_name);
+    } catch (const std::exception&) {
+        // Best-effort fast-path index: failure only means next build runs exact COFF scan.
     }
 }
 } // namespace crux

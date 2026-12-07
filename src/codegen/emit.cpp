@@ -223,6 +223,16 @@ struct TargetMachinePool {
     size_t total_pass_opts = 0;
     static constexpr size_t max_per_key = 32;
     static constexpr size_t max_total = 128;
+    // Phase 8B: bound non-daemon CLI exit teardown to at most 16 pooled machines/options while
+    // keeping the full 32/128 multi-target capacity in the resident daemon.
+    static constexpr size_t cli_max_total = 16;
+
+    static size_t effective_per_key() noexcept {
+        return daemon_is_server_process() ? max_per_key : cli_max_total;
+    }
+    static size_t effective_total() noexcept {
+        return daemon_is_server_process() ? max_total : cli_max_total;
+    }
 
     static size_t pass_opts_key(const OptRecipe& recipe) noexcept {
         return (static_cast<size_t>(recipe.loop_vectorize) << 3U) |
@@ -249,7 +259,7 @@ struct TargetMachinePool {
         {
             const std::lock_guard<std::mutex> lock(mu);
             auto& vec = buckets[key];
-            if (vec.size() < max_per_key && total < max_total) {
+            if (vec.size() < effective_per_key() && total < effective_total()) {
                 vec.push_back(pm);
                 ++total;
                 return;
@@ -281,7 +291,7 @@ struct TargetMachinePool {
         {
             const std::lock_guard<std::mutex> lock(mu);
             auto& vec = pass_options[k];
-            if (vec.size() < max_per_key && total_pass_opts < max_total) {
+            if (vec.size() < effective_per_key() && total_pass_opts < effective_total()) {
                 vec.push_back(opts);
                 ++total_pass_opts;
                 return;

@@ -254,7 +254,8 @@ fs::path cache_slot(const std::string& source_path, const fs::path& destination,
 void check_cache_links(const fs::path& cache_root, const fs::path& slot) {
     for (const auto& leaf :
          {slot / "staging", slot / "ir", slot / "thinlto-cache", fs::path("objects"),
-          fs::path("bundles"), fs::path("embedded-runtime"), fs::path("stat-index.v1")}) {
+          fs::path("bundles"), fs::path("dev-deps"), fs::path("embedded-runtime"),
+          fs::path("stat-index.v1")}) {
         auto root = cache_root.lexically_normal();
         if (!root.has_filename() && root.has_relative_path()) {
             root = root.parent_path(); // "dir/" -> "dir"
@@ -340,6 +341,9 @@ std::vector<std::string> noop_context_fields(const NoopRequest& request, StatInd
     }
     if (!request.backend.empty()) {
         fields.push_back("backend=" + request.backend);
+    }
+    if (request.dev_shared_deps) {
+        fields.push_back("dev-shared-deps=1");
     }
     if (const auto* plan = request.source_plan) {
         fields.push_back(plan->identity);
@@ -528,6 +532,21 @@ std::string backend_from_environment() {
     return value && !value->empty() ? *value : std::string("auto");
 }
 
+bool dev_shared_deps_from_environment() {
+    const auto value = clynx_env("DEV_SHARED_DEPS").value_or("");
+    if (value.empty() || value == "0") {
+        return false;
+    }
+    std::string lower;
+    lower.reserve(value.size());
+    for (const char c : value) {
+        const auto u = static_cast<unsigned char>(c);
+        lower.push_back((u >= 'A' && u <= 'Z') ? static_cast<char>(u + ('a' - 'A'))
+                                              : static_cast<char>(u));
+    }
+    return lower == "1" || lower == "on" || lower == "true";
+}
+
 std::string resolve_backend_key(std::string_view backend, const std::string& option,
                                 std::string_view debug, bool sanitized, std::string_view library,
                                 const TargetDescription& target, bool emit_llvm) {
@@ -574,6 +593,9 @@ uint64_t input_file_size_limit(std::string_view path) {
     }
     if (path.ends_with(".a") || path.ends_with(".lib")) {
         return object_size_limit;
+    }
+    if (path.ends_with(".dll") || path.ends_with(".so")) {
+        return std::max<uint64_t>(object_size_limit, uint64_t{256} << 20U);
     }
     return std::min<uint64_t>(object_size_limit,
                               std::max<uint64_t>(source_size_limit(), embed_size_limit()));

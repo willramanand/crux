@@ -136,6 +136,9 @@ void check_cache_links(const std::filesystem::path& cache_root, const std::files
 std::string frontend_from_environment();
 // Phase 5A: codegen backend from CLYNX_BACKEND / CRUX_BACKEND, else `auto`.
 std::string backend_from_environment();
+// Phase 8B: `--dev-shared-deps` default from CLYNX_DEV_SHARED_DEPS / CRUX_DEV_SHARED_DEPS (default
+// false / opt-in).
+bool dev_shared_deps_from_environment();
 // Resolves the canonical backend cache key (`fast` vs `llvm`) for a build configuration.
 std::string resolve_backend_key(std::string_view backend, const std::string& option,
                                 std::string_view debug, bool sanitized, std::string_view library,
@@ -178,6 +181,8 @@ struct NoopRequest {
     std::string lto;
     // Phase 5A: resolved backend key (`fast` vs `llvm`).
     std::string backend;
+    // Phase 8B: `--dev-shared-deps` (pre-linked cached dynamic dev dependencies).
+    bool dev_shared_deps = false;
 };
 // RF2.a2 / RF2.b1: the sanitize-key part of a library build, the same in cruxc and the driver's
 // in-process check: `library=<kind>`, then ` header=<path>` when a header is emitted.
