@@ -21,6 +21,23 @@ struct GlobalDeclaration;
 struct ReachabilityOptions;
 struct SummaryReachMap;
 
+// Phase 3A: deterministic per-CGU clone budget & callee-size thresholds for O2 `cross_unit_inline`.
+// Prevents quadratic IR copy fanout across large multi-module `-O2` builds while preserving small
+// helper inlining, stdlib iterator fusion, and explicit `inline` hints.
+struct CrossUnitInlineBudget {
+    size_t std_callee_max_bytes = 700;       // stdlib small helper threshold (Map.find, SipHash13)
+    size_t user_callee_max_bytes = 192;      // user module small leaf helper threshold
+    size_t explicit_inline_max_bytes = 4096; // cap on huge explicit `inline fn` cross-unit copies
+    size_t max_clones_per_cgu = 64;          // max optional cross-unit copies per CGU
+    size_t max_bytes_per_cgu = 16384;        // max total optional cross-unit source bytes per CGU
+    size_t std_max_depth = 6;                // transitive copy depth into stdlib
+    size_t user_max_depth = 3;               // transitive copy depth into user modules
+};
+inline constexpr CrossUnitInlineBudget cross_unit_inline_budget() noexcept {
+    return CrossUnitInlineBudget{};
+}
+size_t function_source_bytes(const Function& f);
+
 // One function of a CGU and the unit (program.units index) that declares it.
 struct CguFunction {
     size_t unit;
@@ -50,8 +67,11 @@ struct Cgu {
     // instances it uses (R4c c4, D116).
     std::vector<CguFunction> fns;
     // D116: the other units whose generic bodies (or the functions those call) this CGU's
-    // instances clone; the CGU's cache key folds each one's source (sorted, unique).
+    // instances clone (sorted, unique).
     std::vector<size_t> providers;
+    // Phase 3A: specific generic template functions (declaring unit, template Function*) whose
+    // bodies this CGU's instances depend on (sorted by (unit, link_name), unique).
+    std::vector<std::pair<size_t, const Function*>> generic_providers;
     // PF1.a (P-008): the nominal type names (sorted, unique) the instances' type arguments
     // mention; the key folds each one's transitive layout (build_cache.cpp layout_text).
     std::vector<std::string> layout_types;
@@ -91,6 +111,7 @@ struct Partition {
     // as an `internal` copy beside it (cross-module inlining without one whole-program CGU), and
     // with it every private function that body reaches (lowering/module.cpp import_body).
     bool cross_unit_inline = false;
+    CrossUnitInlineBudget cross_unit_budget = cross_unit_inline_budget();
     // With cross_unit_inline: the unit (program.units index) declaring each non-generic function
     // and instance, and each unit's bucket count (D36).
     std::unordered_map<const Function*, size_t> function_units;

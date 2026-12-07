@@ -546,6 +546,8 @@ void Backend::run() {
     }
     size_t lowered_unit = SIZE_MAX;
     size_t current_depth = 0;
+    size_t optional_clones = 0;
+    size_t optional_bytes = 0;
     std::vector<size_t> import_depths;
     auto base_resolve = std::move(module.resolve);
     struct RestoreResolve {
@@ -556,7 +558,7 @@ void Backend::run() {
         }
     } restore_resolve{module, base_resolve};
     module.resolve = [&](const std::string& name) -> std::optional<Callee> {
-        if (partition.cross_unit_inline && current_depth >= 1) {
+        if (partition.cross_unit_inline) {
             if (const auto found = partition.functions.find(name);
                 found != partition.functions.end() && !found->second->builtin) {
                 const Function& f = *found->second;
@@ -566,15 +568,26 @@ void Backend::run() {
                     const bool must_copy_internal =
                         !f.instance &&
                         !cgu_visible(partition, f, partition.unit_buckets[unit->second]);
-                    const bool explicit_inline = f.inline_hint == "inline";
-                    const bool is_std = program.units[unit->second]->shipped_std;
-                    const size_t max_depth = is_std ? 6 : 3;
-                    if (!must_copy_internal && !must_copy_instance && !explicit_inline &&
-                        current_depth >= max_depth) {
-                        if (unit->second != cgu.unit) {
-                            cross_unit_callees.push_back(f.link_name);
+                    if (!must_copy_internal && !must_copy_instance) {
+                        const auto& budget = partition.cross_unit_budget;
+                        const bool explicit_inline = f.inline_hint == "inline";
+                        const bool is_std = program.units[unit->second]->shipped_std;
+                        const size_t max_depth =
+                            is_std ? budget.std_max_depth : budget.user_max_depth;
+                        const size_t fn_bytes = function_source_bytes(f);
+                        const size_t clone_cap = explicit_inline ? budget.max_clones_per_cgu * 2
+                                                                 : budget.max_clones_per_cgu;
+                        const size_t byte_cap = explicit_inline ? budget.max_bytes_per_cgu * 2
+                                                                : budget.max_bytes_per_cgu;
+                        const bool over_depth = !explicit_inline && current_depth >= max_depth;
+                        const bool over_budget =
+                            optional_clones >= clone_cap || optional_bytes + fn_bytes > byte_cap;
+                        if (over_depth || over_budget) {
+                            if (unit->second != cgu.unit) {
+                                cross_unit_callees.push_back(f.link_name);
+                            }
+                            return signature(f);
                         }
-                        return signature(f);
                     }
                 }
             }
@@ -583,6 +596,18 @@ void Backend::run() {
         auto resolved = base_resolve(name);
         if (imports.size() > before) {
             import_depths.resize(imports.size(), current_depth + 1);
+            for (size_t idx = before; idx < imports.size(); ++idx) {
+                const Function& imported = *imports[idx].function;
+                const size_t imported_unit = imports[idx].unit;
+                const bool must_copy_instance = imported.instance && !partition.instances_owned;
+                const bool must_copy_internal =
+                    !imported.instance && imported_unit < partition.unit_buckets.size() &&
+                    !cgu_visible(partition, imported, partition.unit_buckets[imported_unit]);
+                if (!must_copy_internal && !must_copy_instance) {
+                    ++optional_clones;
+                    optional_bytes += function_source_bytes(imported);
+                }
+            }
         }
         return resolved;
     };
@@ -746,18 +771,21 @@ bool copyable(const Function& f) {
     return f.body && !f.builtin && !f.test && !f.bench && f.c_abi == Function::CAbi::None &&
            !f.async_op && !f.async_body && !f.async_poll;
 }
-// Worth copying for inlining: `inline`, or (not `noinline`) at most this many source bytes.
-// Stdlib gets a wider budget (700 B: Map.find is 679 B, SipHash13 403-535 B, while cold growth
-// paths ArrayList.try_reserve 768 B and Map.try_reserve 916 B stay in their owned shard). User
-// modules get a tight leaf budget (192 B) so multi-call functions are not duplicated across CGUs.
-constexpr size_t std_import_bytes = 700;
-constexpr size_t user_import_bytes = 192;
-bool small(const Function& f, bool is_std) {
-    const size_t limit = is_std ? std_import_bytes : user_import_bytes;
-    return f.inline_hint == "inline" ||
-           (f.inline_hint != "noinline" && f.span.end - f.span.start <= limit);
+// Worth copying for inlining: `inline` (up to explicit_inline_max_bytes), or (not `noinline`) at
+// most the per-kind source byte threshold (CrossUnitInlineBudget).
+bool small(const Partition& partition, const Function& f, bool is_std) {
+    const auto& budget = partition.cross_unit_budget;
+    const size_t bytes = function_source_bytes(f);
+    if (f.inline_hint == "inline") {
+        return bytes <= budget.explicit_inline_max_bytes;
+    }
+    const size_t limit = is_std ? budget.std_callee_max_bytes : budget.user_callee_max_bytes;
+    return f.inline_hint != "noinline" && bytes <= limit;
 }
 } // namespace
+size_t function_source_bytes(const Function& f) {
+    return f.span.end > f.span.start ? f.span.end - f.span.start : 0;
+}
 // A bucketed unit's functions call across its own buckets (D36); a unit declaring generics has
 // its functions called by instances other CGUs place (D116); L3: the entry CGU's test table
 // names every test of the package. P2 a3: a private function no copy can stand in for.
@@ -790,7 +818,8 @@ std::optional<size_t> copied_from(const Partition& partition, const Function& f)
         !f.instance && !cgu_visible(partition, f, partition.unit_buckets[unit->second]);
     const bool is_std =
         unit->second < partition.std_units.size() && partition.std_units[unit->second];
-    if (!must_copy_instance && !must_copy_internal && !(copyable(f) && small(f, is_std))) {
+    if (!must_copy_instance && !must_copy_internal &&
+        !(copyable(f) && small(partition, f, is_std))) {
         return std::nullopt;
     }
     return unit->second;

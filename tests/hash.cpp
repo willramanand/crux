@@ -19,6 +19,7 @@
 #include "codegen/reachability.hpp"
 #include "crux.hpp"
 #include "stack.hpp"
+#include "stdlib_cache.hpp"
 #include "summary.hpp"
 
 #include <atomic>
@@ -1481,6 +1482,198 @@ int jobserver_dynamic(const fs::path& sig_dir) {
     std::printf("ok jobserver-dynamic (%zu threads)\n", tids.size());
     return 0;
 }
+
+int stat_index_tests(const fs::path& scratch) {
+    fs::remove_all(scratch);
+    fs::create_directories(scratch);
+    const Digest secret = hash_bytes("stat-index-unit-test-secret");
+    // 1. Format / parse round-trip and untrusted-input mitigations.
+    const StatIndexEntry sample{"/tmp/sample.cx",
+                                FileStatMeta{42, 1001, 0, 123, 1700000000000000000LL},
+                                hash_bytes("abc"), product_digest(secret, "abc")};
+    const auto formatted = format_stat_index(secret, {sample});
+    require(formatted.has_value(), "stat-index: format failed");
+    const auto parsed = parse_stat_index(secret, *formatted);
+    require(parsed.has_value() && parsed->size() == 1 && (*parsed)[0] == sample,
+            "stat-index: round-trip mismatch");
+    // Tampered MAC.
+    {
+        std::string bad = *formatted;
+        const auto pos = bad.find("mac ");
+        require(pos != std::string::npos, "stat-index: missing mac line");
+        bad[pos + 4] = bad[pos + 4] == '0' ? '1' : '0';
+        require(!parse_stat_index(secret, bad).has_value(), "stat-index: tampered MAC accepted");
+    }
+    // Wrong secret.
+    require(!parse_stat_index(hash_bytes("wrong-secret"), *formatted).has_value(),
+            "stat-index: wrong secret accepted");
+    // Truncated payload.
+    require(!parse_stat_index(secret, std::string_view(*formatted).substr(0, formatted->size() / 2))
+                 .has_value(),
+            "stat-index: truncated payload accepted");
+    // Oversized file limit.
+    require(!parse_stat_index(secret, *formatted, formatted->size() - 1).has_value(),
+            "stat-index: oversized file accepted");
+    // Forged huge count (valid MAC, count exceeds remaining bytes -> rejected before reserve).
+    {
+        const std::string body = "count 999999999\n";
+        Hasher mac(secret);
+        mac.update("crux-stat-index-mac-1\n").update(body);
+        const std::string forged = "crux-stat-index-1\nmac " + mac.hex_digest() + '\n' + body;
+        require(!parse_stat_index(secret, forged).has_value(),
+                "stat-index: forged huge count accepted");
+    }
+    // 2. Live StatIndex: racily-clean guard, persisted hit, same-size modification invalidation,
+    //    and bypass mode.
+    const fs::path target = scratch / "input.cx";
+    const fs::path index_file = scratch / "stat-index.v1";
+    write_bytes(target, "hello");
+    {
+        StatIndex idx(secret, index_file, false);
+        bool hit = true;
+        const auto d1 = idx.product_digest_of(target, 1024, &hit);
+        require(d1.has_value() && !hit && digest_equal(d1->digest, product_digest(secret, "hello")),
+                "stat-index: fresh file must miss and hash accurately");
+        // Racily-clean file (< 2s old) must NOT be persisted or trusted on immediate re-check.
+        write_bytes(target, "world"); // exact same size, within racily-clean window!
+        const auto d2 = idx.product_digest_of(target, 1024, &hit);
+        require(d2.has_value() && !hit && digest_equal(d2->digest, product_digest(secret, "world")),
+                "stat-index: racily-clean same-size edit must invalidate");
+    }
+    // Backdate mtime by 30 seconds so the file is cleanly outside the 2s racily-clean window.
+    const auto old_time = fs::file_time_type::clock::now() - std::chrono::seconds(30);
+    fs::last_write_time(target, old_time);
+    {
+        StatIndex idx(secret, index_file, false);
+        bool hit = true;
+        const auto d1 = idx.product_digest_of(target, 1024, &hit);
+        require(d1.has_value() && !hit && digest_equal(d1->digest, product_digest(secret, "world")),
+                "stat-index: first lookup of clean file should miss and record");
+        idx.save();
+    }
+    require(fs::is_regular_file(index_file), "stat-index: stat-index.v1 not persisted");
+    // Reload from disk: clean unchanged file MUST hit!
+    {
+        StatIndex idx(secret, index_file, false);
+        bool hit = false;
+        const auto d1 = idx.product_digest_of(target, 1024, &hit);
+        require(d1.has_value() && hit && digest_equal(d1->digest, product_digest(secret, "world")),
+                "stat-index: persisted clean file must hit");
+        bool raw_hit = false;
+        const auto r1 = idx.raw_fingerprint_of(target, 1024, &raw_hit);
+        require(r1.has_value() && raw_hit && *r1 == hash_hex("world"),
+                "stat-index: raw_fingerprint_of must hit");
+        // Modify in-place with same size -> mtime updates to now -> must miss & re-hash!
+        write_bytes(target, "WORLD");
+        const auto d2 = idx.product_digest_of(target, 1024, &hit);
+        require(d2.has_value() && !hit && digest_equal(d2->digest, product_digest(secret, "WORLD")),
+                "stat-index: edited file must invalidate cached stat entry");
+    }
+    // Bypass mode must never trust persisted entries.
+    fs::last_write_time(target, old_time);
+    {
+        StatIndex idx(secret, index_file, false);
+        (void)idx.product_digest_of(target, 1024);
+        idx.save();
+    }
+    {
+        StatIndex bypassed_idx(secret, index_file, true);
+        bool hit = true;
+        const auto d = bypassed_idx.product_digest_of(target, 1024, &hit);
+        require(d.has_value() && !hit && digest_equal(d->digest, product_digest(secret, "WORLD")),
+                "stat-index: bypassed index must never hit");
+    }
+    std::printf("ok stat-index\n");
+    return 0;
+}
+
+int stdlib_cache_tests(const fs::path& scratch) {
+    fs::remove_all(scratch);
+    fs::create_directories(scratch);
+    const Digest secret = hash_bytes("stdlib-cache-unit-test-secret");
+    // 1. Metadata & callees parser mitigations.
+    const StdObjectMeta meta{4096, hash_bytes("object-bytes")};
+    const std::string meta_text = format_std_object_meta(secret, meta);
+    const auto parsed_meta = parse_std_object_meta(secret, meta_text);
+    require(parsed_meta.has_value() && parsed_meta->size == meta.size &&
+                digest_equal(parsed_meta->blake3, meta.blake3),
+            "stdlib-cache: meta round-trip failed");
+    {
+        std::string bad = meta_text;
+        const auto pos = bad.find("mac ");
+        bad[pos + 4] = bad[pos + 4] == 'a' ? 'b' : 'a';
+        require(!parse_std_object_meta(secret, bad).has_value(),
+                "stdlib-cache: tampered meta MAC accepted");
+    }
+    require(!parse_std_object_meta(secret, std::string_view(meta_text).substr(0, 20)).has_value(),
+            "stdlib-cache: truncated meta accepted");
+    {
+        const std::string over = meta_text + std::string(std_cache_max_meta_bytes + 10, ' ');
+        require(!parse_std_object_meta(secret, over).has_value(),
+                "stdlib-cache: oversized meta accepted");
+    }
+    // Callees format / parse + forged count mitigation.
+    const std::vector<std::string> callees{"a::f", "b::g", "c::h"};
+    const std::string cal_text = format_std_callees(secret, callees);
+    const auto parsed_cal = parse_std_callees(secret, cal_text);
+    require(parsed_cal.has_value() && *parsed_cal == callees,
+            "stdlib-cache: callees round-trip failed");
+    {
+        const std::string body = "count 999999999\n";
+        Hasher mac(secret);
+        mac.update("crux-std-callees-mac-1\n").update(body);
+        const std::string forged = "crux-std-callees-1\nmac " + mac.hex_digest() + '\n' + body;
+        require(!parse_std_callees(secret, forged).has_value(),
+                "stdlib-cache: forged huge callees count accepted");
+    }
+    // 2. Live StdlibCache publish, materialize, and corruption fallback.
+    const fs::path cache_root = scratch / "std-cache";
+    const StdlibCache cache(cache_root, secret);
+    require(cache.enabled(), "stdlib-cache: expected enabled");
+    const Digest cgu_key = hash_bytes("std-json-cgu-key");
+    const fs::path src_obj = scratch / "local.o";
+    const std::string payload = "fake-coff-object-bytes-for-std-json-1234567890";
+    write_bytes(src_obj, payload);
+    cache.publish_object(cgu_key, src_obj, payload.size());
+    const fs::path dest_obj = scratch / "new-project" / "objects" / "out.o";
+    const auto mat = cache.materialize_object(cgu_key, dest_obj);
+    require(mat.has_value() && mat->size == payload.size() &&
+                digest_equal(mat->digest, product_digest(secret, payload)) &&
+                file_bytes(dest_obj) == payload,
+            "stdlib-cache: materialize failed on valid object");
+    // Tamper 1 byte in cached .obj -> must reject!
+    const fs::path cached_obj = cache.object_path(cgu_key);
+    {
+        std::string tampered = payload;
+        tampered[0] ^= 0x01;
+        write_bytes(cached_obj, tampered);
+        require(!cache.materialize_object(cgu_key, scratch / "dest_bad1.o").has_value(),
+                "stdlib-cache: tampered .obj accepted");
+    }
+    // Truncate cached .obj -> must reject!
+    {
+        write_bytes(cached_obj, payload.substr(0, 10));
+        require(!cache.materialize_object(cgu_key, scratch / "dest_bad2.o").has_value(),
+                "stdlib-cache: truncated .obj accepted");
+    }
+    // Restore valid .obj, then tamper .sha -> must reject!
+    write_bytes(cached_obj, payload);
+    const fs::path cached_meta = cache.object_meta_path(cgu_key);
+    {
+        std::string bad_meta = file_bytes(cached_meta);
+        bad_meta[bad_meta.size() - 2] = bad_meta[bad_meta.size() - 2] == '0' ? '1' : '0';
+        write_bytes(cached_meta, bad_meta);
+        require(!cache.materialize_object(cgu_key, scratch / "dest_bad3.o").has_value(),
+                "stdlib-cache: tampered .sha accepted");
+    }
+    // 3. Env & flag disabling.
+    require(!resolve_stdlib_cache_dir(true, false).has_value(),
+            "stdlib-cache: must disable under --no-incremental");
+    require(!resolve_stdlib_cache_dir(false, true).has_value(),
+            "stdlib-cache: must disable under --verify-incremental");
+    std::printf("ok stdlib-cache\n");
+    return 0;
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1488,7 +1681,7 @@ int main(int argc, char** argv) {
         require(argc == 3,
                 "usage: crux-hash-tests "
                 "vectors|stream|secret|refused|deep|manifest|workers|pool|jobserver|jobserver-leak|"
-                "jobserver-hold|jobserver-dynamic <path>");
+                "jobserver-hold|jobserver-dynamic|stat-index|stdlib-cache <path>");
         const std::string mode = argv[1];
         const fs::path path = argv[2];
         if (mode == "vectors") {
@@ -1526,6 +1719,12 @@ int main(int argc, char** argv) {
         }
         if (mode == "jobserver-dynamic") {
             return jobserver_dynamic(path);
+        }
+        if (mode == "stat-index") {
+            return stat_index_tests(path);
+        }
+        if (mode == "stdlib-cache") {
+            return stdlib_cache_tests(path);
         }
         require(false, "unknown mode " + mode);
     } catch (const std::exception& error) {

@@ -235,6 +235,9 @@ int verify_incremental(const std::vector<std::string>& arguments) {
 
     std::vector<std::string> incremental{self};
     incremental.insert(incremental.end(), arguments.begin(), arguments.end());
+    // Phase 3A: disable global stdlib cache and stat-index under --verify-incremental so
+    // verification always validates full fresh hashing and compilation cleanly.
+    set_variable("CRUX_INTERNAL_VERIFY_INCREMENTAL", "1");
     set_variable("CRUX_INTERNAL_BUILD_RECORD", incremental_record.string());
     // A Windows debug executable cannot be compared (D-P2.57): skip the input-manifest no-op
     // (the driver's "checked to a miss" hint), so the CGU objects are compared instead.
@@ -256,6 +259,7 @@ int verify_incremental(const std::vector<std::string>& arguments) {
     set_variable("CRUX_INTERNAL_BUILD_RECORD", clean_record.string());
     const auto shadow = capture_process(clean);
     set_variable("CRUX_INTERNAL_BUILD_RECORD", "");
+    set_variable("CRUX_INTERNAL_VERIFY_INCREMENTAL", "");
     write_file(dir / "clean" / "output.txt", shadow.out + shadow.err);
     const auto clean_built = read_record(clean_record);
 

@@ -172,7 +172,8 @@ struct NoopRequest {
 // in-process check: `library=<kind>`, then ` header=<path>` when a header is emitted.
 std::string library_key(const std::string& kind, const std::string& header);
 // The context fields hashed into InputManifest::context (D66).
-std::vector<std::string> noop_context_fields(const NoopRequest& request);
+std::vector<std::string> noop_context_fields(const NoopRequest& request,
+                                             StatIndex* stat_index = nullptr);
 // The request's input manifest file (D65).
 std::filesystem::path noop_manifest_file(const NoopRequest& request);
 // H1.3a: a Windows debug build's executable names `<output>.pdb` beside it; with that file gone
