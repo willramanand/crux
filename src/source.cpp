@@ -1104,7 +1104,7 @@ namespace {
 // The parts' alias spellings are part of the key: the stored Type keeps its parts, and a
 // diagnostic about `B?` must name `B`, not the alias of whichever use built it first.
 struct TypePartKey {
-    SymbolId name = kEmptySymbolId;
+    uint64_t name = 0;
     SymbolId spelling = kEmptySymbolId;
     Type::Form form = Type::Named;
     bool self_spelled = false;
@@ -1119,12 +1119,12 @@ struct TypePartKey {
     bool operator==(const TypePartKey&) const = default;
 };
 inline TypePartKey make_part_key(const Type& t) noexcept {
-    return {t.name.id(),       t.spelling.id(), t.form,           t.self_spelled,
+    return {t.name.memo_key(), t.spelling.id(), t.form,           t.self_spelled,
             t.traits.get(),    t.element.get(), t.error.get(),    t.args.get(),
             t.params.get(),    t.length_expr.get(), t.length,     t.length_text.id()};
 }
 inline size_t hash_part_key(const TypePartKey& p) noexcept {
-    size_t h = std::hash<SymbolId>{}(p.name);
+    size_t h = std::hash<uint64_t>{}(p.name);
     h = h * 1000003u ^ std::hash<SymbolId>{}(p.spelling);
     h = h * 1000003u ^ (static_cast<size_t>(p.form) + (p.self_spelled ? 256u : 0u));
     h = h * 1000003u ^ std::hash<const void*>{}(p.traits);
@@ -1153,7 +1153,7 @@ struct TypeKeyHash {
 };
 struct TypeTable {
     std::unordered_map<TypeKey, Type, TypeKeyHash> composites;
-    std::unordered_map<SymbolId, Type> primitives;
+    std::unordered_map<uint64_t, Type> primitives;
     size_t name_bytes = 0;
 };
 // Per thread: parsing may run on worker threads; the checker runs on one. Function-local so a
@@ -1183,21 +1183,21 @@ void reset_type_interning() {
     table.name_bytes = 0;
 }
 Type canonical_type(const TypeName& name) {
-    auto found = type_table().primitives.find(name.id());
+    auto found = type_table().primitives.find(name.memo_key());
     if (found == type_table().primitives.end()) {
-        found = type_table().primitives.emplace(name.id(), Type{name}).first;
+        found = type_table().primitives.emplace(name.memo_key(), Type{name}).first;
     }
     return found->second;
 }
 Type Type::simd_of(const Type& lane, uint64_t lanes) {
     const std::string spelled = "Simd<" + lane.name.str() + ", " + std::to_string(lanes) + ">";
     const TypeName key_name(spelled);
-    auto found = type_table().primitives.find(key_name.id());
+    auto found = type_table().primitives.find(key_name.memo_key());
     if (found == type_table().primitives.end()) {
         Type made{key_name};
         made.element = std::make_shared<const Type>(canonical_type(lane.name));
         made.length = lanes;
-        found = type_table().primitives.emplace(key_name.id(), std::move(made)).first;
+        found = type_table().primitives.emplace(key_name.memo_key(), std::move(made)).first;
     }
     return found->second;
 }
@@ -1222,10 +1222,11 @@ Type Type::array(Type element, uint64_t length, std::string length_text) {
 // instead of once per question. A new run (or another program) starts the memo afresh.
 struct TypeFlagsMemo {
     struct Entry {
+        TypeName name; // keeps LongTypeName* alive while in the memo (zero ABA)
         TypeFlags flags;
         bool cached = false; // false: the type holds a parameter (never answered from here)
     };
-    std::unordered_map<SymbolId, Entry> entries;
+    std::unordered_map<uint64_t, Entry> entries;
     uint64_t run = 0;
 };
 thread_local TypeFlagsMemo* active_type_flags = nullptr;
@@ -1239,7 +1240,7 @@ bool body_independent(const Type& type) {
 } // namespace
 const TypeFlags* memoized_type_flags(const Type& type) {
     auto& entries = active_type_flags->entries;
-    if (auto found = entries.find(type.name.id()); found != entries.end()) {
+    if (auto found = entries.find(type.name.memo_key()); found != entries.end()) {
         return found->second.cached ? &found->second.flags : nullptr;
     }
     // Parts first (a leaf part answers in O(1)); then this node's walk reads their entries.
@@ -1250,12 +1251,12 @@ const TypeFlags* memoized_type_flags(const Type& type) {
                                               : body_independent(*part));
         }
     }
-    TypeFlagsMemo::Entry entry{{}, cached};
+    TypeFlagsMemo::Entry entry{type.name, {}, cached};
     if (cached) {
         entry.flags = {type.contains_result_walk(), type.contains_linear_walk(),
                        type.contains_borrow_walk()};
     }
-    const auto& stored = entries.emplace(type.name.id(), std::move(entry)).first->second;
+    const auto& stored = entries.emplace(type.name.memo_key(), std::move(entry)).first->second;
     return stored.cached ? &stored.flags : nullptr;
 }
 TypeFlagsMemo* type_flags_for_run(uint64_t run) {

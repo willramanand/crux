@@ -7627,12 +7627,12 @@ class BorrowChecker {
         struct ForwardCfgScope {
             BorrowTables& t;
             borrow_cfg::Forward owned;
-            const bool pooled;
-            ForwardCfgScope(BorrowTables& tables, const Stmt& body)
-                : t(tables), pooled(!tables.forward_cfg_in_use) {
-                if (pooled) {
-                    t.forward_cfg_in_use = true;
+            bool pooled = false;
+            ForwardCfgScope(BorrowTables& tables, const Stmt& body) : t(tables) {
+                if (!tables.forward_cfg_in_use) {
                     borrow_cfg::build_forward_into(body, t.forward_cfg);
+                    t.forward_cfg_in_use = true;
+                    pooled = true;
                 } else {
                     borrow_cfg::build_forward_into(body, owned);
                 }

@@ -70959,6 +70959,59 @@ fn main(): i32 {
                 capture_output=True, text=True, timeout=15, env=env_dm,
             )
 
+    def test_phase9_retained_arenas_cap_and_full_fallback(self):
+        """Phase 9: >16 non-root edits on the same module hit the retained_arenas cap cleanly,
+        falling back to a full Program rebuild without leaking slab memory and maintaining parity."""
+        root = Path(tempfile.mkdtemp(dir=RUN, prefix="phase9_cap_"))
+        cache_root = root / "cache"
+        exe_ext = ".exe" if os.name == "nt" else ""
+        main_cx = root / "main.cx"
+        lib_cx = root / "lib.cx"
+        exe = root / f"app{exe_ext}"
+
+        main_cx.write_text(
+            "module p9_cap;\n"
+            "import lib;\n"
+            "fn main(): i32 {\n"
+            "    return lib::val();\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        daemon_id = f"p9-cap-daemon-{os.getpid()}-{time.monotonic_ns()}"
+        env_dm = {
+            **os.environ,
+            "CLYNX_DAEMON": "1",
+            "CLYNX_DAEMON_ID": daemon_id,
+            "CLYNX_DAEMON_IDLE_SECS": "30",
+        }
+        env_dm.pop("CRUX_DAEMON", None)
+        try:
+            for i in range(19):
+                lib_cx.write_text(
+                    "module lib;\n"
+                    f"pub fn val(): i32 {{ return {10 + i}; }}\n",
+                    encoding="utf-8",
+                )
+                r = subprocess.run(
+                    [str(COMPILER), "build", str(main_cx), "-o", str(exe),
+                     "--cache-root", str(cache_root)],
+                    capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+                )
+                self.assertEqual(r.returncode, 0, f"step {i}: {r.stdout + r.stderr}")
+                self.assertEqual(subprocess.run([str(exe)], timeout=30 * SCALE).returncode, 10 + i)
+
+            nd_exe = root / f"app_nd{exe_ext}"
+            r_nd = self.invoke("build", main_cx, "-o", nd_exe, "--cache-root", root / "cache_nd",
+                               "--no-daemon")
+            self.assertEqual(r_nd.returncode, 0, r_nd.stdout + r_nd.stderr)
+            self.assertEqual(subprocess.run([str(nd_exe)], timeout=30 * SCALE).returncode, 28)
+        finally:
+            subprocess.run(
+                [str(COMPILER), "--daemon-stop"],
+                capture_output=True, text=True, timeout=15, env=env_dm,
+            )
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 

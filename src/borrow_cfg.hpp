@@ -159,6 +159,9 @@ struct Forward {
         return {predecessors.data() + blk.pred_begin, blk.pred_count};
     }
     std::span<const int> scope_symbols(uint32_t scope) const noexcept {
+        if (scope >= scope_offsets.size()) {
+            return {};
+        }
         return {scope_data.data() + scope_offsets[scope], scope_counts[scope]};
     }
     void clear() noexcept {

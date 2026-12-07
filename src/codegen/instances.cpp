@@ -25,11 +25,11 @@ namespace {
 // build (the dev / gate host; other layouts skip the pin): a size change fails here, so the new
 // field gets copied (or knowingly skipped) and the size updated.
 #if defined(_MSVC_STL_VERSION) && defined(_WIN64) && _ITERATOR_DEBUG_LEVEL == 2
-// Phase 9: TypeName/CompactString -> 4-byte SymbolId/InternedString, link_name/Stmt::name ->
-// 4-byte InternedString, and E/S -> 8-byte AstPtr (Expr 672 -> 608, Stmt 368 -> 304, Function
-// 1512 -> 1488).
-static_assert(sizeof(Expr) == 608, "Expr changed: copy the new field in Instantiator::clone");
-static_assert(sizeof(Stmt) == 304, "Stmt changed: copy the new field in Instantiator::clone");
+// Phase 9: hybrid 8-byte TypeName, 4-byte CompactString/InternedString, link_name/Stmt::name
+// -> 4-byte InternedString, and E/S -> 8-byte AstPtr (Expr 672 -> 624, Stmt 368 -> 312, Function
+// 1512 -> 1496).
+static_assert(sizeof(Expr) == 624, "Expr changed: copy the new field in Instantiator::clone");
+static_assert(sizeof(Stmt) == 312, "Stmt changed: copy the new field in Instantiator::clone");
 // H7.4 slice 2: inherited_target_features is checker-only (skipped). R9 s5: async_function /
 // async_op / async_poll are set per instance by async_instance (async_body on its poll).
 // P2 b4 slice 2: lazy_body / body_portable are skipped (a generic body is never lazy).
@@ -37,7 +37,7 @@ static_assert(sizeof(Stmt) == 304, "Stmt changed: copy the new field in Instanti
 // UA.1: user_annotations (+32 bytes) copied in create().
 // test_serial / test_tags (+32 bytes) are only on non-generic `test` declarations (skipped).
 // GE.2: receiver_view_* + exported/inferred_receiver_view copied in create() (+128 bytes).
-static_assert(sizeof(Function) == 1488,
+static_assert(sizeof(Function) == 1496,
               "Function changed: copy the new field in Instantiator::create if the borrow "
               "check or lowering reads it on instances");
 #endif

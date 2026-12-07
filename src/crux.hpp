@@ -520,57 +520,134 @@ struct TypeTraits {
     bool released_linear = false;
 };
 struct Expr;
-// Immutable, interned spelling of a type. A resolved name spells the whole type tree, so a chain
-// of doubling aliases (`type B = Result<A, A>`) makes names long; copying a Type copies a 4-byte
-// SymbolId instead of copying or refcounting heap text, keeping every alias use O(1).
+// Hybrid 8-byte immutable spelling of a type.
+// - Bit 0 == 1: interned SymbolId ((id << 1) | 1) in StringInterner for names <= 512 bytes
+//   (zero heap allocation, zero atomic refcount, O(1) equality).
+// - Bit 0 == 0: intrusive refcounted heap LongTypeName* for huge names > 512 bytes (e.g. from
+//   doubling aliases) so long temporary/alias spellings never accumulate in the global interner
+//   and are freed deterministically when Types / memos drop.
 class TypeName {
-    SymbolId id_ = kEmptySymbolId;
+    struct LongTypeName {
+        std::atomic<uint32_t> refs{1};
+        std::string text;
+    };
+    static_assert(alignof(LongTypeName) >= 8,
+                  "LongTypeName alignment must leave TypeName tag bit 0 clear");
+
+    static constexpr size_t kMaxInternedBytes = 512;
+    static constexpr uintptr_t kInternedTag = uintptr_t{1};
+    static constexpr uintptr_t kEmptyBits = (static_cast<uintptr_t>(kEmptySymbolId) << 1) | kInternedTag;
+
+    uintptr_t bits_ = kEmptyBits;
 
     struct RawTag {};
-    constexpr TypeName(RawTag, SymbolId id) noexcept : id_(id) {}
+    TypeName(RawTag, uintptr_t bits) noexcept : bits_(bits) {}
+
+    LongTypeName* long_ptr() const noexcept {
+        return reinterpret_cast<LongTypeName*>(bits_);
+    }
+
+    static uintptr_t make_bits(std::string_view value) {
+        if (value.empty()) {
+            return kEmptyBits;
+        }
+        if (value.size() <= kMaxInternedBytes) {
+            return (static_cast<uintptr_t>(StringInterner::instance().intern(value)) << 1) |
+                   kInternedTag;
+        }
+        auto* p = new LongTypeName{1, std::string(value)};
+        assert((reinterpret_cast<uintptr_t>(p) & kInternedTag) == 0);
+        return reinterpret_cast<uintptr_t>(p);
+    }
+
+    void release() noexcept {
+        if (!is_interned()) {
+            LongTypeName* p = long_ptr();
+            if (p && p->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                delete p;
+            }
+        }
+    }
 
   public:
-    constexpr TypeName() noexcept = default;
-    TypeName(std::string_view value) : id_(StringInterner::instance().intern(value)) {}
-    TypeName(const std::string& value)
-        : id_(StringInterner::instance().intern(std::string_view(value))) {}
+    TypeName() noexcept = default;
+    TypeName(std::string_view value) : bits_(make_bits(value)) {}
+    TypeName(const std::string& value) : bits_(make_bits(std::string_view(value))) {}
     TypeName(const char* value)
-        : id_(value ? StringInterner::instance().intern(std::string_view(value)) : kEmptySymbolId) {
+        : bits_(value ? make_bits(std::string_view(value)) : kEmptyBits) {}
+    TypeName(const TypeName& other) noexcept : bits_(other.bits_) {
+        if (!is_interned()) {
+            long_ptr()->refs.fetch_add(1, std::memory_order_relaxed);
+        }
     }
-    static constexpr TypeName from_id(SymbolId id) noexcept {
-        return TypeName(RawTag{}, id);
+    TypeName(TypeName&& other) noexcept : bits_(other.bits_) {
+        other.bits_ = kEmptyBits;
+    }
+    TypeName& operator=(const TypeName& other) noexcept {
+        if (this != &other) {
+            if (!other.is_interned()) {
+                other.long_ptr()->refs.fetch_add(1, std::memory_order_relaxed);
+            }
+            release();
+            bits_ = other.bits_;
+        }
+        return *this;
+    }
+    TypeName& operator=(TypeName&& other) noexcept {
+        if (this != &other) {
+            release();
+            bits_ = other.bits_;
+            other.bits_ = kEmptyBits;
+        }
+        return *this;
+    }
+    ~TypeName() {
+        release();
+    }
+
+    static TypeName from_symbol_id(SymbolId id) noexcept {
+        return TypeName(RawTag{}, (static_cast<uintptr_t>(id) << 1) | kInternedTag);
     }
     static const TypeName& void_name() noexcept {
-        static const TypeName v(RawTag{}, kVoidSymbolId);
+        static const TypeName v = from_symbol_id(kVoidSymbolId);
         return v;
     }
-    constexpr SymbolId id() const noexcept {
-        return id_;
+    constexpr bool is_interned() const noexcept {
+        return (bits_ & kInternedTag) != 0;
     }
-    constexpr SymbolId symbol_id() const noexcept {
-        return id_;
+    constexpr std::optional<SymbolId> symbol_id() const noexcept {
+        return is_interned() ? std::optional<SymbolId>(static_cast<SymbolId>(bits_ >> 1))
+                             : std::nullopt;
+    }
+    // Disjoint 64-bit identity key for caches/memos: odd for interned SymbolId, even aligned
+    // pointer for LongTypeName* (callers must keep TypeName alive in the memo to prevent ABA).
+    uint64_t memo_key() const noexcept {
+        return static_cast<uint64_t>(bits_);
     }
     operator const std::string&() const noexcept {
-        return StringInterner::instance().str(id_);
+        return str();
     }
     const std::string& str() const noexcept {
-        return StringInterner::instance().str(id_);
+        if (is_interned()) {
+            return StringInterner::instance().str(static_cast<SymbolId>(bits_ >> 1));
+        }
+        return long_ptr()->text;
     }
-    // Same interned id: names that compare equal in O(1), without reading their text.
+    // Same interned id or shared LongTypeName allocation: O(1) without comparing text.
     constexpr bool shares(const TypeName& other) const noexcept {
-        return id_ == other.id_;
+        return bits_ == other.bits_;
     }
     const std::string* identity() const noexcept {
         return &str();
     }
-    constexpr void swap(TypeName& other) noexcept {
-        std::swap(id_, other.id_);
+    void swap(TypeName& other) noexcept {
+        std::swap(bits_, other.bits_);
     }
     size_t size() const noexcept {
         return str().size();
     }
     constexpr bool empty() const noexcept {
-        return id_ == kEmptySymbolId;
+        return bits_ == kEmptyBits;
     }
     char operator[](size_t index) const noexcept {
         return str()[index];
@@ -608,11 +685,20 @@ class TypeName {
     auto end() const noexcept {
         return str().end();
     }
-    friend constexpr bool operator==(const TypeName& a, const TypeName& b) noexcept {
-        return a.id_ == b.id_;
+    friend bool operator==(const TypeName& a, const TypeName& b) noexcept {
+        if (a.bits_ == b.bits_) {
+            return true;
+        }
+        if (a.is_interned() != b.is_interned() || a.is_interned()) {
+            return false;
+        }
+        return a.long_ptr()->text == b.long_ptr()->text;
     }
-    friend constexpr bool operator==(const TypeName& a, InternedString b) noexcept {
-        return a.id_ == b.id();
+    friend bool operator==(const TypeName& a, InternedString b) noexcept {
+        if (a.is_interned()) {
+            return static_cast<SymbolId>(a.bits_ >> 1) == b.id();
+        }
+        return a.long_ptr()->text == b.str();
     }
     friend bool operator==(const TypeName& a, std::string_view b) noexcept {
         return std::string_view(a.str()) == b;
@@ -624,10 +710,17 @@ class TypeName {
         return a.str() == b;
     }
     friend auto operator<=>(const TypeName& a, const TypeName& b) noexcept {
-        return a.id_ == b.id_ ? std::strong_ordering::equal : (a.str() <=> b.str());
+        return a.bits_ == b.bits_ ? std::strong_ordering::equal
+                                  : (std::string_view(a.str()) <=> std::string_view(b.str()));
     }
     friend auto operator<=>(const TypeName& a, const std::string& b) noexcept {
-        return a.str() <=> b;
+        return std::string_view(a.str()) <=> std::string_view(b);
+    }
+    friend auto operator<=>(const TypeName& a, std::string_view b) noexcept {
+        return std::string_view(a.str()) <=> b;
+    }
+    friend auto operator<=>(const TypeName& a, const char* b) noexcept {
+        return std::string_view(a.str()) <=> (b ? std::string_view(b) : std::string_view{});
     }
     friend std::string operator+(const TypeName& a, const std::string& b) {
         return a.str() + b;
@@ -654,7 +747,7 @@ class TypeName {
         return out << name.str();
     }
 };
-static_assert(sizeof(TypeName) == sizeof(SymbolId), "TypeName must remain 4 bytes");
+static_assert(sizeof(TypeName) == sizeof(uintptr_t), "TypeName must remain 8 bytes");
 // 4-byte interned string replacing cold heap strings in Type and Stmt while remaining drop-in
 // compatible with read/assign/compare operations.
 using CompactString = InternedString;
@@ -2766,9 +2859,6 @@ struct ProgramBodyChecks {
 // Implicit move: conformances, root_conformances, associated_types, ... (as Partition, cgu.hpp).
 // NOLINTNEXTLINE(bugprone-exception-escape): std::set / std::map move allocates on MSVC
 struct Program {
-    // Declared FIRST so reverse member destruction frees ASTs BEFORE releasing arenas.
-    std::shared_ptr<AstArena> arena;
-    std::vector<std::shared_ptr<AstArena>> retained_arenas;
     const TargetDescription* target = &host_target();
     // H5.1: what conditions selected against (`build.target` == `target` after a load).
     BuildConfig build = {};
@@ -2926,13 +3016,13 @@ struct Program {
     bool navigating = false;
     static constexpr size_t minimum_alias_result_budget = size_t{1} << 22;
     size_t alias_result_budget = minimum_alias_result_budget;
-    // Result positions per distinct type, by name identity (the TypeName keeps the key alive).
-    // Behind a pointer (created on first use), like the maps above, so moving a Program cannot
-    // throw.
-    std::unique_ptr<std::unordered_map<SymbolId, std::pair<TypeName, size_t>>>
+    // Result positions per distinct type, by TypeName::memo_key() (the TypeName keeps LongTypeName*
+    // alive). Behind a pointer (created on first use), like the maps above, so moving a Program
+    // cannot throw.
+    std::unique_ptr<std::unordered_map<uint64_t, std::pair<TypeName, size_t>>>
         result_position_memo;
-    // Per distinct type, after traits_final (a memo: filled through const Program&).
-    mutable std::unique_ptr<std::unordered_map<SymbolId, TypeFacts>> type_facts;
+    // Per distinct parameter-free type, after traits_final (a memo: filled through const Program&).
+    mutable std::unique_ptr<std::unordered_map<uint64_t, TypeFacts>> type_facts;
     // deep_interface_hash memo by unit index ("" = not yet computed); filled through
     // const Program&, so call it on one thread (before any worker pool starts).
     mutable std::unique_ptr<std::vector<std::string>> deep_interface_hashes;

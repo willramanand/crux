@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <iosfwd>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -53,18 +54,19 @@ class StringInterner {
     const std::string& str(SymbolId id) const noexcept {
         const uint32_t page_idx = id >> kPageShift;
         const uint32_t slot_idx = id & kPageMask;
-        if (page_idx >= kMaxPages) {
+        if (page_idx >= kMaxPages || !pages_) {
             return empty_string();
         }
-        const Page* page = pages_[page_idx].load(std::memory_order_acquire);
+        const Page* page = (*pages_)[page_idx].load(std::memory_order_acquire);
         if (!page) {
             return empty_string();
         }
         return page->slots[slot_idx];
     }
 
+    // Number of distinct strings published (including empty string 0 and builtins 1..19).
     uint32_t size() const noexcept {
-        return next_id_.load(std::memory_order_acquire);
+        return published_count_.load(std::memory_order_acquire);
     }
 
   private:
@@ -83,8 +85,9 @@ class StringInterner {
     void seed_builtins();
 
     bool is_singleton_ = false;
-    std::array<std::atomic<Page*>, kMaxPages> pages_{};
+    std::unique_ptr<std::array<std::atomic<Page*>, kMaxPages>> pages_;
     std::atomic<uint32_t> next_id_{0};
+    std::atomic<uint32_t> published_count_{0};
     std::mutex page_mu_;
     std::array<Shard, kShardCount> shards_{};
 };

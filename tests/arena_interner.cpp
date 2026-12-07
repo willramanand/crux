@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -24,7 +25,7 @@ namespace {
 
 void check_preseeded_builtins() {
     static_assert(sizeof(InternedString) == 4);
-    static_assert(sizeof(TypeName) == 4);
+    static_assert(sizeof(TypeName) == sizeof(uintptr_t));
     static_assert(sizeof(CompactString) == 4);
     static_assert(sizeof(AstPtr<Expr>) == sizeof(void*));
     static_assert(sizeof(AstPtr<Stmt>) == sizeof(void*));
@@ -37,7 +38,8 @@ void check_preseeded_builtins() {
     CHECK(empty.str().empty());
 
     const TypeName v = TypeName::void_name();
-    CHECK(v.id() == kVoidSymbolId);
+    CHECK(v.is_interned());
+    CHECK(v.symbol_id() == kVoidSymbolId);
     CHECK(v == "void");
     CHECK(v.shares(TypeName("void")));
     CHECK(v == InternedString("void"));
@@ -47,7 +49,8 @@ void check_preseeded_builtins() {
                               "f32",  "f64",  "char", "isize", "usize"};
     for (uint32_t i = 0; i < 19; ++i) {
         const TypeName tn(builtins[i]);
-        CHECK(tn.id() == i + 1);
+        CHECK(tn.is_interned());
+        CHECK(tn.symbol_id() == i + 1);
         CHECK(tn == builtins[i]);
     }
     CHECK(StringInterner::instance().size() >= 1 + kBuiltinSymbolCount);
@@ -178,6 +181,7 @@ void check_arena_and_to_shared_expr() {
             a_child->text = "x";
             auto arm = make_match_arm();
             arm->variant = ".ok";
+            arm->target_conditions = {{"os", "linux", Span{1, 5}, {}, TargetPredicate::Leaf}};
             arm->expr = make_expr();
             arm->expr->kind = Expr::Boolean;
             arm->expr->text = "true";
@@ -189,6 +193,8 @@ void check_arena_and_to_shared_expr() {
             CHECK(!surviving_from_arena->args[0].is_arena());
             CHECK(!surviving_from_arena->arms[0].is_arena());
             CHECK(!surviving_from_arena->arms[0]->expr.is_arena());
+            CHECK(surviving_from_arena->arms[0]->target_conditions.size() == 1);
+            CHECK(surviving_from_arena->arms[0]->target_conditions[0].value == "linux");
 
             // Heap root with arena child -> to_shared_expr must clone subtree cleanly.
             E mixed;
@@ -297,6 +303,108 @@ void check_borrow_cfg_csr() {
     const auto ranks = borrow_cfg::forward_rank(f);
     CHECK(ranks.size() == f.blocks.size());
     CHECK(ranks[0] == 0);
+    CHECK(f.scope_symbols(99999).empty());
+}
+
+void check_ast_ptr_self_child_move() {
+    // Heap parent -> heap child self-reassignment: must not delete parent before moving child!
+    AstArenaPauseGuard pause;
+    E child = make_expr();
+    child->kind = Expr::Name;
+    child->text = "inner_expr";
+    E parent = make_expr();
+    parent->kind = Expr::Call;
+    parent->args.push_back(std::move(child));
+    CHECK(!parent.is_arena() && !parent->args[0].is_arena());
+    parent = std::move(parent->args[0]);
+    CHECK(parent && !parent.is_arena() && parent->text == "inner_expr");
+
+    S inner_stmt = make_stmt();
+    inner_stmt->kind = Stmt::Return;
+    inner_stmt->name = "ret_stmt";
+    S outer_stmt = make_stmt();
+    outer_stmt->kind = Stmt::If;
+    outer_stmt->body = std::move(inner_stmt);
+    CHECK(!outer_stmt.is_arena() && !outer_stmt->body.is_arena());
+    outer_stmt = std::move(outer_stmt->body);
+    CHECK(outer_stmt && !outer_stmt.is_arena() && outer_stmt->name == "ret_stmt");
+}
+
+struct ThrowingNode {
+    alignas(8) int id = 0;
+    static inline int constructed = 0;
+    static inline int destroyed = 0;
+
+    ThrowingNode(int v, bool should_throw) : id(v) {
+        if (should_throw) {
+            throw std::runtime_error("boom");
+        }
+        ++constructed;
+    }
+    ~ThrowingNode() {
+        ++destroyed;
+    }
+};
+
+void check_typed_slab_pool_exception_safety() {
+    ThrowingNode::constructed = 0;
+    ThrowingNode::destroyed = 0;
+    {
+        TypedSlabPool<ThrowingNode, 4> pool;
+        pool.create(1, false);
+        pool.create(2, false);
+        CHECK(pool.allocated_count() == 2);
+        bool caught = false;
+        try {
+            pool.create(3, true);
+        } catch (const std::runtime_error&) {
+            caught = true;
+        }
+        CHECK(caught);
+        CHECK(pool.allocated_count() == 2);
+        CHECK(ThrowingNode::constructed == 2);
+        CHECK(ThrowingNode::destroyed == 0);
+        pool.create(4, false);
+        CHECK(pool.allocated_count() == 3);
+    }
+    // ~TypedSlabPool must destroy all 3 successfully constructed nodes and zero unconstructed ones.
+    CHECK(ThrowingNode::constructed == 3);
+    CHECK(ThrowingNode::destroyed == 3);
+}
+
+void check_hybrid_long_type_name() {
+    const uint32_t size_before = StringInterner::instance().size();
+    const std::string long_a(700, 'a');
+    const std::string long_b(700, 'b');
+    {
+        TypeName a1(long_a);
+        TypeName a2(a1);
+        TypeName a3(long_a);
+        TypeName b1(long_b);
+        CHECK(!a1.is_interned());
+        CHECK(!a1.symbol_id().has_value());
+        CHECK(a1.shares(a2));
+        CHECK(!a1.shares(a3));
+        CHECK(a1.memo_key() == a2.memo_key());
+        CHECK((a1.memo_key() & 1ULL) == 0ULL);
+        CHECK(a1 == a2);
+        CHECK(a1 == a3);
+        CHECK(a1 == long_a);
+        CHECK(a1 != b1);
+        CHECK((a1 <=> b1) < 0);
+        CHECK((a1 <=> std::string_view(long_a)) == 0);
+        CHECK((a1 <=> long_b.c_str()) < 0);
+
+        TypeName moved = std::move(a3);
+        CHECK(a3.empty());
+        CHECK(moved == long_a);
+        a2 = b1;
+        CHECK(a2 == long_b);
+        a2 = std::move(moved);
+        CHECK(a2 == long_a);
+    }
+    // Long (>512B) names must never leak into StringInterner.
+    CHECK(StringInterner::instance().size() == size_before);
 }
 
 } // namespace
@@ -307,6 +415,9 @@ int main() {
     check_multithread_interner();
     check_arena_and_to_shared_expr();
     check_borrow_cfg_csr();
+    check_ast_ptr_self_child_move();
+    check_typed_slab_pool_exception_safety();
+    check_hybrid_long_type_name();
     std::cout << "arena_interner tests passed\n";
     return 0;
 }

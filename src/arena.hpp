@@ -44,9 +44,15 @@ class AstPtr {
 
     AstPtr& operator=(AstPtr&& other) noexcept {
         if (this != &other) {
-            reset();
+            // Take ownership before deleting the old heap pointer: if `other` lives inside
+            // `*this` (e.g. `p = std::move(p->args[0])`), calling reset() first would UAF `other`.
+            T* old = raw_ptr();
+            const bool old_arena = is_arena();
             ptr_ = other.ptr_;
             other.ptr_ = 0;
+            if (old && !old_arena) {
+                delete old;
+            }
         }
         return *this;
     }
@@ -94,6 +100,10 @@ class AstPtr {
         return get() != nullptr;
     }
 
+    // Note: ~AstPtr() / reset() never dereference arena-tagged pointers (`arena == true`),
+    // so freeing `Module::arena` before destroying `Module`'s AST vectors on move-assignment
+    // is safe (members declared before `arena` still destroy after `arena` only if misused,
+    // which is prevented by declaring `arena` and `retained_arenas` first in owning structs).
     void reset() noexcept {
         T* p = raw_ptr();
         const bool arena = is_arena();
@@ -135,13 +145,17 @@ class TypedSlabPool {
 
   public:
     TypedSlabPool() = default;
-    ~TypedSlabPool() = default;
+    ~TypedSlabPool() {
+        destroy_all();
+    }
     TypedSlabPool(const TypedSlabPool&) = delete;
     TypedSlabPool& operator=(const TypedSlabPool&) = delete;
     TypedSlabPool(TypedSlabPool&&) = delete;
     TypedSlabPool& operator=(TypedSlabPool&&) = delete;
 
-    T* allocate_slot() {
+    // Ensures backing slab capacity and returns the next unconstructed slot without advancing
+    // `used`. Callers must only advance `used` after placement construction succeeds.
+    T* reserve_slot() {
         static_assert(alignof(T) >= 8, "AST node alignment must keep pointer tag bit 0 clear");
         if (slabs_.empty() || slabs_.back().used == SlabCount) {
             slabs_.push_back(Slab{nullptr, 0});
@@ -154,15 +168,17 @@ class TypedSlabPool {
             }
         }
         Slab& slab = slabs_.back();
-        T* slot = reinterpret_cast<T*>(slab.storage) + slab.used;
-        ++slab.used;
-        return slot;
+        return reinterpret_cast<T*>(slab.storage) + slab.used;
     }
 
     template <typename... Args>
     T* create(Args&&... args) {
-        T* slot = allocate_slot();
-        return ::new (static_cast<void*>(slot)) T(std::forward<Args>(args)...);
+        T* slot = reserve_slot();
+        // AST node constructors never re-enter this pool, so committing `used` post-construction
+        // preserves exception safety without leaving an unconstructed slot visible to destroy_all().
+        T* constructed = ::new (static_cast<void*>(slot)) T(std::forward<Args>(args)...);
+        ++slabs_.back().used;
+        return constructed;
     }
 
     void destroy_all() noexcept {
@@ -186,6 +202,10 @@ class TypedSlabPool {
         }
         return total;
     }
+
+    size_t allocated_bytes() const noexcept {
+        return slabs_.size() * SlabCount * sizeof(T);
+    }
 };
 
 class AstArena {
@@ -196,6 +216,8 @@ class AstArena {
 
     AstArena();
     ~AstArena();
+
+    size_t allocated_bytes() const noexcept;
 
     AstArena(const AstArena&) = delete;
     AstArena& operator=(const AstArena&) = delete;

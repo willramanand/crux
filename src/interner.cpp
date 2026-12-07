@@ -67,8 +67,10 @@ StringInterner& StringInterner::instance() {
     return *inst;
 }
 
-StringInterner::StringInterner(bool is_singleton) : is_singleton_(is_singleton) {
-    for (auto& p : pages_) {
+StringInterner::StringInterner(bool is_singleton)
+    : is_singleton_(is_singleton),
+      pages_(std::make_unique<std::array<std::atomic<Page*>, kMaxPages>>()) {
+    for (auto& p : *pages_) {
         p.store(nullptr, std::memory_order_relaxed);
     }
     seed_builtins();
@@ -78,8 +80,15 @@ StringInterner::~StringInterner() {
     if (is_singleton_) {
         return;
     }
-    for (auto& p : pages_) {
-        delete p.load(std::memory_order_relaxed);
+    // Clear shard maps before freeing backing pages because shard keys are string_views into
+    // Page::slots strings.
+    for (auto& shard : shards_) {
+        shard.map.clear();
+    }
+    if (pages_) {
+        for (auto& p : *pages_) {
+            delete p.load(std::memory_order_relaxed);
+        }
     }
 }
 
@@ -94,8 +103,9 @@ void StringInterner::seed_builtins() {
         const SymbolId id = i + 1;
         page0->slots[id] = kBuiltins[i];
     }
-    pages_[0].store(page0, std::memory_order_release);
+    (*pages_)[0].store(page0, std::memory_order_release);
     next_id_.store(kBuiltinSymbolCount + 1, std::memory_order_release);
+    published_count_.store(kBuiltinSymbolCount + 1, std::memory_order_release);
     for (uint32_t i = 0; i < kBuiltinSymbolCount; ++i) {
         const SymbolId id = i + 1;
         const std::string_view sv(page0->slots[id]);
@@ -105,15 +115,15 @@ void StringInterner::seed_builtins() {
 }
 
 StringInterner::Page* StringInterner::ensure_page(uint32_t page_idx) {
-    Page* page = pages_[page_idx].load(std::memory_order_acquire);
+    Page* page = (*pages_)[page_idx].load(std::memory_order_acquire);
     if (page) {
         return page;
     }
     std::lock_guard<std::mutex> lock(page_mu_);
-    page = pages_[page_idx].load(std::memory_order_relaxed);
+    page = (*pages_)[page_idx].load(std::memory_order_relaxed);
     if (!page) {
         page = new Page();
-        pages_[page_idx].store(page, std::memory_order_release);
+        (*pages_)[page_idx].store(page, std::memory_order_release);
     }
     return page;
 }
@@ -140,15 +150,23 @@ SymbolId StringInterner::intern(std::string_view sv) {
         if (const auto it = shard.map.find(sv); it != shard.map.end()) {
             id = it->second;
         } else {
-            id = next_id_.fetch_add(1, std::memory_order_relaxed);
-            const uint32_t page_idx = id >> kPageShift;
-            if (page_idx >= kMaxPages) {
-                throw std::length_error("string interner symbol capacity exceeded");
+            uint32_t cur = next_id_.load(std::memory_order_relaxed);
+            for (;;) {
+                if ((cur >> kPageShift) >= kMaxPages) {
+                    throw std::length_error("string interner symbol capacity exceeded");
+                }
+                if (next_id_.compare_exchange_weak(cur, cur + 1, std::memory_order_relaxed,
+                                                   std::memory_order_relaxed)) {
+                    id = cur;
+                    break;
+                }
             }
+            const uint32_t page_idx = id >> kPageShift;
             Page* page = ensure_page(page_idx);
             std::string& slot_str = page->slots[id & kPageMask];
             slot_str.assign(sv.data(), sv.size());
             shard.map.emplace(std::string_view(slot_str), id);
+            published_count_.fetch_add(1, std::memory_order_release);
         }
     }
 

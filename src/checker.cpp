@@ -3371,10 +3371,10 @@ size_t result_positions(Program& program, const Type& type) {
     }
     if (!program.result_position_memo) {
         program.result_position_memo =
-            std::make_unique<std::unordered_map<SymbolId, std::pair<TypeName, size_t>>>();
+            std::make_unique<std::unordered_map<uint64_t, std::pair<TypeName, size_t>>>();
     }
     auto& memo = *program.result_position_memo;
-    if (auto found = memo.find(type.name.id()); found != memo.end()) {
+    if (auto found = memo.find(type.name.memo_key()); found != memo.end()) {
         return found->second.second;
     }
     size_t count = type.form == Type::Result ? 1 : 0;
@@ -3385,7 +3385,7 @@ size_t result_positions(Program& program, const Type& type) {
     if (type.error) {
         add(result_positions(program, *type.error));
     }
-    memo.emplace(type.name.id(), std::pair{type.name, count});
+    memo.emplace(type.name.memo_key(), std::pair{type.name, count});
     return count;
 }
 void finish_alias(Program& program, Unit& owner, TypeAlias& alias, size_t outer_level);
@@ -6320,14 +6320,20 @@ std::string layout_report(const Program& program) {
 namespace {
 // Trait-dependent facts of one distinct type, built from its parts' memoized facts so a deep
 // alias (`type A4000 = A3999[1]`) costs O(1) per use instead of re-walking its tree per level
-// (see validate_array_storage). Valid once traits are final.
-TypeFacts& type_facts(const Program& program, const Type& type) {
+// (see validate_array_storage). Valid once traits are final. Parameter-dependent types are
+// computed into `ephemeral` and never stored in `program.type_facts` so generic bodies cannot
+// share parameter facts under the same spelling.
+TypeFacts& type_facts(const Program& program, const Type& type, TypeFacts& ephemeral) {
     auto& memo = *program.type_facts;
-    if (auto found = memo.find(type.name.id()); found != memo.end()) {
+    if (auto found = memo.find(type.name.memo_key()); found != memo.end()) {
         return found->second;
     }
-    const TypeFacts* element = type.element ? &type_facts(program, *type.element) : nullptr;
-    const TypeFacts* error = type.error ? &type_facts(program, *type.error) : nullptr;
+    TypeFacts elem_ephemeral;
+    TypeFacts err_ephemeral;
+    const TypeFacts* element =
+        type.element ? &type_facts(program, *type.element, elem_ephemeral) : nullptr;
+    const TypeFacts* error =
+        type.error ? &type_facts(program, *type.error, err_ephemeral) : nullptr;
     // Arrays, optionals and results always carry their parts; a missing part adds nothing.
     const bool element_copyable = !element || element->copyable;
     const bool element_cleanup = element && element->cleanup;
@@ -6362,12 +6368,17 @@ TypeFacts& type_facts(const Program& program, const Type& type) {
         facts.cleanup =
             type.form == Type::Owner || (type.form == Type::Optional && element_cleanup);
     }
-    return memo.emplace(type.name.id(), std::move(facts)).first->second;
+    if (!facts.parameter_free) {
+        ephemeral = std::move(facts);
+        return ephemeral;
+    }
+    return memo.emplace(type.name.memo_key(), std::move(facts)).first->second;
 }
 // storage_layout() through the memo: computed on first need (a reference's referent is never
 // laid out for the reference), then O(1).
 StorageLayout memoized_layout(const Program& program, const Type& type) {
-    auto& facts = type_facts(program, type);
+    TypeFacts ephemeral;
+    auto& facts = type_facts(program, type, ephemeral);
     if (!facts.layout) {
         facts.layout = layout_step(
             type, [&](const Type& child) { return memoized_layout(program, child); },
@@ -6388,7 +6399,8 @@ size_t nominal_result_positions(Program& program, const Type& type) {
     if (type.reference() || type.form == Type::Owner || type.pointer()) {
         return 0;
     }
-    auto& facts = type_facts(program, type);
+    TypeFacts ephemeral;
+    auto& facts = type_facts(program, type, ephemeral);
     if (facts.nominal_results) {
         return *facts.nominal_results;
     }
@@ -6429,7 +6441,7 @@ size_t nominal_result_positions(Program& program, const Type& type) {
 // position of every value.
 void charge_nominal_results(Program& program, Source& source, const Type& type, Span span) {
     if (!program.type_facts) {
-        program.type_facts = std::make_unique<std::unordered_map<SymbolId, TypeFacts>>();
+        program.type_facts = std::make_unique<std::unordered_map<uint64_t, TypeFacts>>();
     }
     spend_result_positions(program, source, nominal_result_positions(program, type));
     if (program.alias_result_positions > program.alias_result_budget) {
@@ -6449,7 +6461,7 @@ void charge_value_results(Program& program, Source& source, const Type& type, Sp
         return;
     }
     if (!program.type_facts) {
-        program.type_facts = std::make_unique<std::unordered_map<SymbolId, TypeFacts>>();
+        program.type_facts = std::make_unique<std::unordered_map<uint64_t, TypeFacts>>();
     }
     spend_result_positions(
         program, source,
@@ -6545,7 +6557,8 @@ bool holds_linear_parameter(const Program& program, const Type& type,
         // checked): Type::contains_linear walks the whole element chain, and
         // validate_array_storage asks this per level of a deep alias (D^3 otherwise). Past
         // that, the walk below only finds a parameter or a parametric instance.
-        const auto& facts = type_facts(program, type);
+        TypeFacts ephemeral;
+        const auto& facts = type_facts(program, type, ephemeral);
         if (facts.parameter_free) {
             return facts.contains_linear; // DF.4a: a `linear struct` value (or one holding it)
         }
@@ -6638,7 +6651,7 @@ void reject_linear_arrays(const Program& program, Source& source, const Type& ty
 // Memoized per distinct type: a type that passed once is not walked again.
 void validate_array_storage(const Program& program, Source& source, const Type& type, Span span) {
     if (!program.type_facts) {
-        program.type_facts = std::make_unique<std::unordered_map<SymbolId, TypeFacts>>();
+        program.type_facts = std::make_unique<std::unordered_map<uint64_t, TypeFacts>>();
     }
     if (!allow_uninit_linear_array && type.form == Type::Array &&
         holds_linear_parameter(program, *type.element)) {
@@ -6649,7 +6662,8 @@ void validate_array_storage(const Program& program, Source& source, const Type& 
     if (type.slice() && holds_linear_parameter(program, *type.element->element)) {
         source.fail("E0901", "views of linear elements are not implemented yet", span);
     }
-    auto& facts = type_facts(program, type);
+    TypeFacts ephemeral;
+    auto& facts = type_facts(program, type, ephemeral);
     if (facts.storage_valid) {
         return;
     }
@@ -6657,7 +6671,8 @@ void validate_array_storage(const Program& program, Source& source, const Type& 
         // DF.1a: noncopyable / destructor elements are stored (dropped in reverse index
         // order). A result-bearing element is a rule, not a limitation: each result is handled
         // where it is made, never parked in an indexed slot (D-DF8).
-        if (type_facts(program, *type.element).contains_result) {
+        TypeFacts elem_ephemeral;
+        if (type_facts(program, *type.element, elem_ephemeral).contains_result) {
             source.fail("E0301",
                         "an array element cannot hold a result: handle each result where it "
                         "is made",
@@ -32956,7 +32971,30 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
         }
     }
 
-    // Step 7: Commit!
+    // Step 7: Cap retained_arenas growth per unit so many warm non-root edits cannot hoard
+    // slab memory; if pushing would exceed the budget, roll back and ask for a clean rebuild.
+    static constexpr size_t kMaxRetainedArenasPerUnit = 16;
+    static constexpr size_t kMaxRetainedArenaBytes = 8 * 1024 * 1024;
+    for (const auto& p : parsed) {
+        if (!p.module.arena) {
+            continue;
+        }
+        const auto& retained = program.units[p.unit_index]->module.retained_arenas;
+        size_t retained_bytes = p.module.arena->allocated_bytes();
+        for (const auto& a : retained) {
+            if (a) {
+                retained_bytes += a->allocated_bytes();
+            }
+        }
+        if (retained.size() >= kMaxRetainedArenasPerUnit ||
+            retained_bytes > kMaxRetainedArenaBytes) {
+            rollback();
+            out.fallback_full = true;
+            return out;
+        }
+    }
+
+    // Step 8: Commit!
     for (auto& p : parsed) {
         if (p.module.arena) {
             program.units[p.unit_index]->module.retained_arenas.push_back(
