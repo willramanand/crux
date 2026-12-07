@@ -44,6 +44,9 @@ std::vector<std::string> sanitizer_link_arguments(std::string_view set);
 // (/OPT:NOICF on Windows, --icf=none on Linux) when the base link line enables it; -O2/-O3 keep
 // /OPT:REF,ICF / --icf=safe.
 std::vector<std::string> release_link_arguments(int opt_level);
+// Perf P1a: cap linker worker threads (/threads:N on lld-link, --threads=N on ld.lld) to the
+// effective worker budget so the linker does not oversubscribe high-core machines.
+std::vector<std::string> linker_thread_arguments(std::string_view os, std::size_t threads);
 // H1.5 (D510): the configured ASan runtime DLL (absolute; empty off Windows / without ASan).
 std::filesystem::path asan_runtime_dll();
 // 30000 (headroom under Windows' 32767); test-only CRUX_INTERNAL_LINK_RSP_THRESHOLD=N

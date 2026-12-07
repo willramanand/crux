@@ -181,6 +181,23 @@ std::vector<std::string> release_link_arguments(int opt_level) {
     return {};
 }
 
+std::vector<std::string> linker_thread_arguments(std::string_view os, std::size_t threads) {
+    if (threads == 0) {
+        return {};
+    }
+    const std::string linker_name = fs::path(CRUX_LINKER_PATH).filename().string();
+    if (linker_name.find("lld") == std::string::npos) {
+        return {};
+    }
+    if (os == "windows") {
+        return {"/threads:" + std::to_string(threads)};
+    }
+    if (os == "linux") {
+        return {"--threads=" + std::to_string(threads)};
+    }
+    return {};
+}
+
 fs::path asan_runtime_dll() {
     return fs::path(CRUX_ASAN_DLL);
 }

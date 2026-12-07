@@ -3714,5 +3714,13 @@ fn main(): i32 {
         self.assertTrue((lib_dist / lib_file).is_file())
         self.assertTrue((lib_dist / 'cmod.h').is_file())
 
+    def test_priority_option_and_forwarding(self):
+        app = self.new('prio-app')
+        manifest = app / 'crux.toml'
+        bad = self.invoke('build', '--manifest-path', manifest, '--priority=invalid', '--offline', expected=1)
+        self.assertEqual(bad['diagnostics'][0]['code'], 'PKG0001', bad)
+        ok = self.invoke('build', '--manifest-path', manifest, '--priority=high', '--offline')
+        self.assertEqual(ok['status'], 'success', ok)
+
 if __name__=='__main__':
     unittest.main(verbosity=2,failfast=True)

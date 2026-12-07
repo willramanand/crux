@@ -1691,6 +1691,8 @@ void help() {
         << "  --color=auto|always|never / --diagnostic-style=auto|short|rich  (diagnostic output)\n"
         << "  --progress=auto|always|never  (build / run / test stage progress on stderr; default "
            "auto = a terminal only; CLYNX_PROGRESS)\n"
+        << "  --priority=below-normal|normal|high  (OS scheduling priority; default below-normal "
+           "on >2 CPUs; CLYNX_PRIORITY)\n"
         << "Project machine reports embed compiler JSON as compiler_report_json; no human prose is "
            "parsed.\n";
 }
@@ -1887,6 +1889,7 @@ int run_project(int argc, char** argv) {
         // `--progress=auto|always|never` (progress.hpp): this driver's own line (`crux test`)
         // and, through CRUX_PROGRESS, cruxc's stages.
         std::string progress_flag;
+        std::string priority_flag;
         fs::path bench_save, bench_ab;
         std::optional<double> bench_max_ratio;
         bool bench_dev = false;
@@ -2132,6 +2135,11 @@ int run_project(int argc, char** argv) {
                 if (!crux::progress::valid_value(progress_flag)) {
                     throw cp::Error("PKG0001", "--progress takes auto, always or never");
                 }
+            } else if (arg.starts_with("--priority=")) {
+                priority_flag = arg.substr(11);
+                if (!crux::valid_process_priority(priority_flag)) {
+                    throw cp::Error("PKG0001", "--priority takes below-normal, normal or high");
+                }
             } else if (arg.starts_with('-')) {
                 throw cp::Error("PKG0001", "unknown option: " + arg);
             } else {
@@ -2150,6 +2158,9 @@ int run_project(int argc, char** argv) {
             crux::resolve_rich_style(diagnostic_style_flag, color_flag, report.json);
         report.color = use_color;
         report.quiet = quiet;
+        if (report.command != "bench" || !priority_flag.empty()) {
+            crux::set_process_priority(crux::resolve_process_priority(priority_flag));
+        }
         warn_if_legacy_cli(report.json, report.quiet);
         // The terminal line is drawn on the console device: while a child runs, this
         // process's stderr points at the capture file (capture_process).
@@ -2892,6 +2903,9 @@ int run_project(int argc, char** argv) {
                 if (!jobs.empty() && !checking) {
                     command.insert(command.end(), {"-j", jobs});
                 }
+                if (!priority_flag.empty()) {
+                    command.push_back("--priority=" + priority_flag);
+                }
                 if (!checking) {
                     command.insert(command.end(), {"-o", destination.string()});
                 }
@@ -3073,6 +3087,9 @@ int run_project(int argc, char** argv) {
                                              site.string()};
             if (!error_limit.empty()) {
                 command.insert(command.end(), {"--error-limit", error_limit});
+            }
+            if (!priority_flag.empty()) {
+                command.push_back("--priority=" + priority_flag);
             }
             start = std::chrono::steady_clock::now();
             report.compiler = crux::capture_process(command, SIZE_MAX, false, 0, nullptr, nullptr,

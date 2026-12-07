@@ -35,6 +35,10 @@ static_assert(std::atomic<const CrashEnvelope*>::is_always_lock_free,
 std::atomic<bool> claimed{false};
 static_assert(std::atomic<bool>::is_always_lock_free,
               "the crash handlers claim the report from a signal handler");
+using CrashCleanupHook = void (*)() noexcept;
+std::atomic<CrashCleanupHook> crash_cleanup_hook{nullptr};
+static_assert(std::atomic<CrashCleanupHook>::is_always_lock_free,
+              "the crash handlers read the cleanup hook from a signal handler");
 // Whether the calling thread is under the active guard (its constructor's thread, or inside a
 // ThreadScope). Read by the handlers: static TLS on POSIX (initial-exec, no lazy allocation in a
 // signal handler).
@@ -84,6 +88,9 @@ void write_to_fd(void* fd, const char* data, size_t size) {
     write_all(*static_cast<const int*>(fd), data, size);
 }
 [[noreturn]] void end_process(int status) {
+    if (const auto hook = crash_cleanup_hook.load(std::memory_order_acquire)) {
+        hook();
+    }
 #ifdef _WIN32
     // No DLL detach or CRT teardown: the process state is not trusted after a fault.
     TerminateProcess(GetCurrentProcess(), static_cast<UINT>(status));
@@ -341,5 +348,8 @@ void raise_crash_for_test() {
 }
 void abort_for_test() {
     std::abort();
+}
+void set_crash_cleanup_hook(void (*hook)() noexcept) noexcept {
+    crash_cleanup_hook.store(hook, std::memory_order_release);
 }
 } // namespace crux

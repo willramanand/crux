@@ -1,6 +1,10 @@
 #include "process_tuning.hpp"
 
+#include "crux.hpp"
+
+#include <atomic>
 #include <cstdlib> // defines __GLIBC__ on glibc (features.h)
+#include <thread>
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -9,37 +13,141 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-#elif defined(__GLIBC__)
+#else
+#include <sys/resource.h>
+#if defined(__GLIBC__)
 #include <malloc.h>
+#endif
 #endif
 
 namespace crux {
+namespace {
+std::atomic<ProcessPriority> active_priority{ProcessPriority::Normal};
+std::atomic<uint64_t> priority_generation{0};
+
+#if defined(_WIN32)
+void set_power_throttling(void* process, bool disable_ecoqos) {
+    PROCESS_POWER_THROTTLING_STATE state{};
+    state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    state.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    state.StateMask = disable_ecoqos ? 0 : PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    SetProcessInformation(process, ProcessPowerThrottling, &state, sizeof(state));
+}
+
+void apply_windows_process_priority(void* process, ProcessPriority priority) {
+    if (priority == ProcessPriority::BelowNormal) {
+        SetPriorityClass(process, BELOW_NORMAL_PRIORITY_CLASS);
+        // Leave power throttling at the OS default: BELOW_NORMAL_PRIORITY_CLASS yields
+        // immediately to interactive foreground apps while using idle P/E cores cleanly.
+        return;
+    }
+    if (priority == ProcessPriority::High) {
+        SetPriorityClass(process, NORMAL_PRIORITY_CLASS);
+        // D-P2.34: explicit high-QoS opt-out of EcoQoS for benchmarks/CI.
+        set_power_throttling(process, true);
+        return;
+    }
+    // Normal: OS default without EcoQoS override (reset priority class if inherited).
+    SetPriorityClass(process, NORMAL_PRIORITY_CLASS);
+}
+#endif
+} // namespace
+
+bool valid_process_priority(std::string_view value) {
+    return parse_process_priority(value).has_value();
+}
+
+std::optional<ProcessPriority> parse_process_priority(std::string_view value) {
+    if (value == "below-normal") {
+        return ProcessPriority::BelowNormal;
+    }
+    if (value == "normal") {
+        return ProcessPriority::Normal;
+    }
+    if (value == "high") {
+        return ProcessPriority::High;
+    }
+    return std::nullopt;
+}
+
+std::string_view process_priority_name(ProcessPriority priority) {
+    switch (priority) {
+    case ProcessPriority::BelowNormal:
+        return "below-normal";
+    case ProcessPriority::Normal:
+        return "normal";
+    case ProcessPriority::High:
+        return "high";
+    }
+    return "normal";
+}
+
+ProcessPriority resolve_process_priority(std::string_view flag_value) {
+    if (!flag_value.empty()) {
+        if (const auto parsed = parse_process_priority(flag_value)) {
+            return *parsed;
+        }
+    }
+    if (const auto env = clynx_env("PRIORITY"); env && !env->empty()) {
+        if (const auto parsed = parse_process_priority(*env)) {
+            return *parsed;
+        }
+    }
+    return std::thread::hardware_concurrency() > 2 ? ProcessPriority::BelowNormal
+                                                   : ProcessPriority::Normal;
+}
 
 void tune_process() {
-#if defined(_WIN32)
-    // D-P2.34: Windows infers a QoS for every process; a build started from a terminal that is
-    // not the foreground window gets EcoQoS, which on hybrid CPUs keeps every thread on the
-    // efficiency cores (1M O2 cold: P-cores idle, E-cores 100 %, 40 s instead of 19 s). The user
-    // waits on a build, so opt out: execution-speed throttling explicitly off = high QoS.
-    // Best effort: older Windows rejects the class, which changes nothing.
-    tune_child(GetCurrentProcess());
-#elif defined(__GLIBC__)
+#if defined(__GLIBC__)
     // D-P2.33: glibc grows each thread arena a few pages at a time (mprotect) and trims it again
     // (MADV_DONTNEED); both take the process-wide mmap_lock that every page fault needs, so with
-    // 32 codegen threads the pool serializes on it (1M O2 cold: 1.2 M minor faults, 24 k
+    // many codegen threads the pool serializes on it (1M O2 cold: 1.2 M minor faults, 24 k
     // voluntary switches). A 64 MiB pad (one glibc heap) makes a new arena heap writable at once
     // and keeps it untrimmed: faults 1.2 M -> 30 k, wall 0.87x, RSS +2 %.
     mallopt(M_TOP_PAD, 64 << 20);
 #endif
 }
 
+void set_process_priority(ProcessPriority priority) {
+    active_priority.store(priority, std::memory_order_release);
+    priority_generation.fetch_add(1, std::memory_order_release);
+#if defined(_WIN32)
+    apply_windows_process_priority(GetCurrentProcess(), priority);
+#else
+    if (priority == ProcessPriority::BelowNormal) {
+        (void)setpriority(PRIO_PROCESS, 0, 10);
+    }
+#endif
+    tune_worker_thread();
+}
+
+ProcessPriority current_process_priority() {
+    return active_priority.load(std::memory_order_acquire);
+}
+
+uint64_t process_priority_generation() {
+    return priority_generation.load(std::memory_order_acquire);
+}
+
+void tune_worker_thread() {
+    const ProcessPriority priority = active_priority.load(std::memory_order_acquire);
+#if defined(_WIN32)
+    const int level = priority == ProcessPriority::BelowNormal ? THREAD_PRIORITY_BELOW_NORMAL
+                                                               : THREAD_PRIORITY_NORMAL;
+    SetThreadPriority(GetCurrentThread(), level);
+#else
+    if (priority == ProcessPriority::BelowNormal) {
+        (void)setpriority(PRIO_PROCESS, 0, 10);
+    }
+#endif
+}
+
 void tune_child(void* process) {
 #if defined(_WIN32)
-    PROCESS_POWER_THROTTLING_STATE state{};
-    state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
-    state.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
-    state.StateMask = 0;
-    SetProcessInformation(process, ProcessPowerThrottling, &state, sizeof(state));
+    if (!process) {
+        return;
+    }
+    apply_windows_process_priority(process, active_priority.load(std::memory_order_acquire));
 #else
     (void)process;
 #endif

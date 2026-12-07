@@ -160,7 +160,7 @@ def main():
     try:
         for mode, argument in (("vectors", VENDOR / "test_vectors.json"), ("stream", WORK / "stream"),
                                ("secret", secret_root / "secret"), ("manifest", WORK / "manifest"),
-                               ("workers", WORK)):
+                               ("pool", WORK), ("workers", WORK)):
             code, out = run(mode, argument)
             print(out.strip())
             check(code == 0, f"{mode} failed")

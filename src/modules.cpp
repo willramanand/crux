@@ -310,7 +310,7 @@ class Loader final : public LoadHost {
             // A task that throws (out of memory) leaves its guess unanswered, and run_pool skips
             // the indexes after it: `answered` marks the guesses that really finished, and keep()
             // memoizes only those, so the walk asks the filesystem about the rest.
-            (void)run_pool(std::min(workers, fetched.size()), fetched.size(), [&](size_t i) {
+            (void)run_frontend_pool(std::min(workers, fetched.size()), fetched.size(), [&](size_t i) {
                 fetch(fetched[i]);
                 fetched[i].answered = true;
                 return true;

@@ -17,7 +17,10 @@
 #include "build_cache.hpp"
 #include "codegen/pool.hpp"
 #include "crux.hpp"
+#include "stack.hpp"
 #include "summary.hpp"
+
+#include <atomic>
 
 #include <chrono>
 #include <cstdio>
@@ -1166,12 +1169,22 @@ int deep(const fs::path& entry_path) {
     require(source.diagnostics.empty(), "deep: diagnostics reported");
     return 0;
 }
-// default_workers follows the process CPU affinity (taskset / start /affinity), not just the
-// hardware thread count: pinned to one CPU, the default is one worker.
+// default_workers / default_codegen_workers follow process CPU affinity (taskset / start /affinity)
+// and leave headroom on high-core hosts: pinned to one CPU, the default is one worker.
 int workers(const fs::path& /*unused*/) {
     require(crux::available_cpus() >= 1, "workers: available_cpus() is 0");
-    require(crux::default_workers(1u << 20) == crux::available_cpus(),
-            "workers: default_workers(huge) != available_cpus()");
+    require(crux::physical_cpus() >= 1, "workers: physical_cpus() is 0");
+    const size_t def = crux::default_workers(1u << 20);
+    require(def >= 1 && def <= crux::available_cpus(),
+            "workers: default_workers(huge) out of [1, available_cpus()]");
+    const size_t cg0 = crux::default_codegen_workers(1u << 20, 0);
+    const size_t cg2 = crux::default_codegen_workers(1u << 20, 2);
+    require(cg0 >= 1 && cg0 <= crux::available_cpus(),
+            "workers: default_codegen_workers(O0) out of range");
+    require(cg2 >= 1 && cg2 <= crux::available_cpus(),
+            "workers: default_codegen_workers(O2) out of range");
+    require(crux::default_codegen_workers(64, 0, 5) == 5,
+            "workers: explicit_jobs override ignored");
     require(crux::default_workers(0) == 1, "workers: default_workers(0) != 1");
 #ifdef _WIN32
     require(SetProcessAffinityMask(GetCurrentProcess(), 1) != 0, "workers: SetProcessAffinityMask");
@@ -1193,16 +1206,91 @@ int workers(const fs::path& /*unused*/) {
 #endif
     require(crux::available_cpus() == 1, "workers: pinned to one CPU, available_cpus() != 1");
     require(crux::default_workers(64) == 1, "workers: pinned to one CPU, default_workers(64) != 1");
+    require(crux::default_codegen_workers(64, 0) == 1,
+            "workers: pinned to one CPU, default_codegen_workers(64, 0) != 1");
     std::printf("ok workers\n");
+    return 0;
+}
+
+int pool(const fs::path& /*unused*/) {
+    // 1. Multiple persistent waves reuse workers cleanly, preserving results and budgets.
+    for (int wave = 0; wave < 4; ++wave) {
+        constexpr size_t count = 16;
+        std::vector<size_t> values(count, 0);
+        std::vector<size_t> budgets(count, 0);
+        const auto errors = crux::run_pool(4, count, [&](size_t i) {
+            values[i] = (i + 1) * 3;
+            budgets[i] = crux::current_stack_budget();
+            return true;
+        });
+        for (size_t i = 0; i < count; ++i) {
+            require(!errors[i], "pool: unexpected exception in standard wave");
+            require(values[i] == (i + 1) * 3, "pool: wrong standard wave result");
+            require(budgets[i] <= crux::main_thread_stack_size,
+                    "pool: standard worker exceeded main_thread_stack_size budget");
+        }
+    }
+    // 2. Frontend deep-stack pool preserves frontend_stack_size budget.
+    {
+        constexpr size_t count = 6;
+        std::vector<size_t> budgets(count, 0);
+        const auto errors = crux::run_frontend_pool(4, count, [&](size_t i) {
+            budgets[i] = crux::current_stack_budget();
+            return true;
+        });
+        for (size_t i = 0; i < count; ++i) {
+            require(!errors[i], "pool: unexpected exception in frontend wave");
+            require(budgets[i] == crux::frontend_stack_size,
+                    "pool: frontend worker did not have frontend_stack_size budget");
+        }
+    }
+    // 3. Re-entrant run_pool and run_frontend_pool inside a pool worker must never deadlock.
+    {
+        std::atomic<int> nested_sum{0};
+        const auto outer_errors = crux::run_pool(4, 4, [&](size_t i) {
+            const auto inner_errors = crux::run_pool(4, 3, [&](size_t j) {
+                nested_sum.fetch_add(static_cast<int>(i * 10 + j + 1), std::memory_order_relaxed);
+                return true;
+            });
+            for (const auto& err : inner_errors) {
+                require(!err, "pool: unexpected inner exception");
+            }
+            return true;
+        });
+        for (const auto& err : outer_errors) {
+            require(!err, "pool: unexpected outer exception");
+        }
+        // Sum over i=0..3, j=0..2 of (10i + j + 1) = 4*(1+2+3) + 3*(0+10+20+30) = 24 + 180 = 204
+        require(nested_sum.load() == 204, "pool: nested run_pool sum mismatch");
+    }
+    // 4. Exception propagation & early failure stop.
+    {
+        std::vector<int> ran(8, 0);
+        const auto errors = crux::run_pool(4, 8, [&](size_t i) {
+            ran[i] = 1;
+            if (i == 2) {
+                throw std::runtime_error("boom-2");
+            }
+            return i != 5;
+        });
+        require(errors[2] != nullptr, "pool: missing exception at index 2");
+        try {
+            std::rethrow_exception(errors[2]);
+        } catch (const std::runtime_error& e) {
+            require(std::string(e.what()) == "boom-2", "pool: wrong exception message");
+        }
+        require(ran[0] == 1 && ran[1] == 1 && ran[2] == 1,
+                "pool: indexes below lowest failure did not run");
+    }
+    std::printf("ok pool\n");
     return 0;
 }
 } // namespace
 
 int main(int argc, char** argv) {
     try {
-        require(
-            argc == 3,
-            "usage: crux-hash-tests vectors|stream|secret|refused|deep|manifest|workers <path>");
+        require(argc == 3, "usage: crux-hash-tests "
+                           "vectors|stream|secret|refused|deep|manifest|workers|pool <path>");
         const std::string mode = argv[1];
         const fs::path path = argv[2];
         if (mode == "vectors") {
@@ -1225,6 +1313,9 @@ int main(int argc, char** argv) {
         }
         if (mode == "workers") {
             return workers(path);
+        }
+        if (mode == "pool") {
+            return pool(path);
         }
         require(false, "unknown mode " + mode);
     } catch (const std::exception& error) {

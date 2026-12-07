@@ -1,9 +1,10 @@
 #include "codegen/lto.hpp"
 
+#include "codegen/pool.hpp"
 #include "config.hpp"
 
 #include <algorithm>
-#include <thread>
+#include <limits>
 
 namespace crux {
 namespace fs = std::filesystem;
@@ -29,8 +30,8 @@ std::vector<std::string> thin_lto_link_arguments(std::string_view os, const fs::
         return {};
     }
     const int clamped = std::clamp(opt_level, 0, 3);
-    const std::size_t hw = std::max<std::size_t>(1, std::thread::hardware_concurrency());
-    const std::size_t effective_jobs = jobs > 0 ? jobs : hw;
+    const std::size_t effective_jobs =
+        jobs > 0 ? jobs : default_codegen_workers(std::numeric_limits<std::size_t>::max(), clamped);
     if (os == "windows") {
         return {"/lldltocache:" + cache_dir.string(), "/opt:lldlto=" + std::to_string(clamped),
                 "/opt:lldltojobs=" + std::to_string(effective_jobs)};

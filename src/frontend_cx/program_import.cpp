@@ -904,7 +904,7 @@ bool parse_bodies_dump(std::string_view text, uint32_t expected_units,
     std::vector<std::string> errors(expected_units);
     std::atomic<bool> ok{true};
     const size_t workers = expected_units >= 4 ? frontend_workers(expected_units) : 1;
-    run_pool(workers, expected_units, [&](size_t u) {
+    run_frontend_pool(workers, expected_units, [&](size_t u) {
         if (!parse_bodies_unit_slice(slices[u], static_cast<uint32_t>(u), out[u], node_counts[u],
                                      errors[u])) {
             ok.store(false, std::memory_order_relaxed);
@@ -4749,7 +4749,7 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
     std::vector<std::vector<std::unique_ptr<Structure>>> worker_tuples(unit_count);
     std::vector<std::vector<std::unique_ptr<Enumeration>>> worker_results(unit_count);
     const size_t workers = unit_count >= 4 ? frontend_workers(unit_count) : 1;
-    run_pool(workers, unit_count, [&](size_t u) {
+    run_frontend_pool(workers, unit_count, [&](size_t u) {
         const auto& pb = bodies_units[u];
         if (pb.unsupported) {
             return true;

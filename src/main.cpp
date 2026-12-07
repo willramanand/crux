@@ -123,7 +123,9 @@ void help() {
                  "--color=auto|always|never (ANSI colors on stderr; default auto; CLYNX_COLOR, "
                  "NO_COLOR), "
                  "--diagnostic-style=auto|short|rich (snippet style on stderr; default auto; "
-                 "CLYNX_DIAGNOSTIC_STYLE), -v/--verbose (CLI: "
+                 "CLYNX_DIAGNOSTIC_STYLE), "
+                 "--priority=below-normal|normal|high (OS scheduling priority; default "
+                 "below-normal on >2 CPUs; CLYNX_PRIORITY), -v/--verbose (CLI: "
               << cli << ")\n";
 }
 std::string target_capabilities() {
@@ -561,6 +563,7 @@ static int run_compiler(int argc, char** argv) {
     std::string progress_flag;
     std::string color_flag;
     std::string diagnostic_style_flag;
+    std::string priority_flag;
     bool verbose = false;
     const progress::Session progress_session; // every exit clears the progress line
     // Detect JSON/color/style preferences even if an earlier argument is invalid.
@@ -831,6 +834,11 @@ static int run_compiler(int argc, char** argv) {
                 if (!valid_diagnostic_style(diagnostic_style_flag)) {
                     source.fail("E0005", "--diagnostic-style takes auto, short or rich", {0, 0});
                 }
+            } else if (arg.starts_with("--priority=")) {
+                priority_flag = arg.substr(11);
+                if (!valid_process_priority(priority_flag)) {
+                    source.fail("E0005", "--priority takes below-normal, normal or high", {0, 0});
+                }
             } else if (arg == "-v" || arg == "--verbose") {
                 verbose = true;
             } else if (arg.starts_with('-')) {
@@ -864,6 +872,7 @@ static int run_compiler(int argc, char** argv) {
             capabilities(*selected);
             return 0;
         }
+        set_process_priority(resolve_process_priority(priority_flag));
         if (command == "doc") {
             // `doc` = check + doc checks (always on, D309), then the doc JSON (crux-doc.md
             // "Model + JSON"). `--format` names the doc output; diagnostics go to stderr as
@@ -2399,8 +2408,7 @@ static int run_compiler(int argc, char** argv) {
                 std::stable_sort(misses.begin(), misses.end(), [&](size_t a, size_t b) {
                     return miss_weights[a] > miss_weights[b];
                 });
-                const size_t workers =
-                    jobs ? std::min(jobs, misses.size()) : default_workers(misses.size());
+                const size_t workers = default_codegen_workers(misses.size(), opt_level, jobs);
                 if (workers > 1) {
                     warm_llvm_parallel_emit({triple, optimize, true, false, address_sanitizer,
                                              fuzzer, thread_sanitizer, llvm_target_cpu(build),
@@ -2645,11 +2653,14 @@ static int run_compiler(int argc, char** argv) {
             if (library_kind != "static") {
                 const auto tuned = release_link_arguments(opt_level);
                 link_extra.insert(link_extra.end(), tuned.begin(), tuned.end());
+                const size_t link_threads = default_codegen_workers(SIZE_MAX, opt_level, jobs);
+                const auto thread_args = linker_thread_arguments(selected->os, link_threads);
+                link_extra.insert(link_extra.end(), thread_args.begin(), thread_args.end());
                 if (thin_lto) {
                     const auto thinlto_cache = cache / "thinlto-cache";
                     fs::create_directories(thinlto_cache);
-                    const auto lto_args =
-                        thin_lto_link_arguments(selected->os, thinlto_cache, opt_level, jobs);
+                    const auto lto_args = thin_lto_link_arguments(selected->os, thinlto_cache,
+                                                                  opt_level, link_threads);
                     link_extra.insert(link_extra.end(), lto_args.begin(), lto_args.end());
                 }
             }

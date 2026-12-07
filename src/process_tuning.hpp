@@ -1,13 +1,38 @@
 #pragma once
 
+#include <cstdint>
+#include <optional>
+#include <string_view>
+
 namespace crux {
 
+enum class ProcessPriority { BelowNormal, Normal, High };
+
+bool valid_process_priority(std::string_view value);
+std::optional<ProcessPriority> parse_process_priority(std::string_view value);
+std::string_view process_priority_name(ProcessPriority priority);
+
+// Resolves priority from an explicit CLI value, else CLYNX_PRIORITY / CRUX_PRIORITY, else
+// BelowNormal when hardware concurrency > 2 (so builds yield immediately to interactive foreground
+// apps while saturating idle CPUs), else Normal.
+ProcessPriority resolve_process_priority(std::string_view flag_value);
+
 // Process-wide runtime settings for the compiler binaries (crux, cruxc), called first in main
-// (P2 a5, fast-builds-p2.md Notes `### a5`). glibc: a 64 MiB malloc top pad (D-P2.33);
-// Windows: EcoQoS opted out = high QoS (D-P2.34).
+// (P2 a5, fast-builds-p2.md Notes `### a5`). glibc: a 64 MiB malloc top pad (D-P2.33).
 void tune_process();
-// P2 a6: the same EcoQoS opt-out for a child tool this process waits on (lld). `process` is the
-// child's Windows process HANDLE; elsewhere a no-op. Best effort, like tune_process.
+
+// Applies the resolved OS priority / EcoQoS policy to this process. Called after CLI options are
+// parsed so --priority=normal|high is never preempted by an irreversible nice() raise on Linux.
+void set_process_priority(ProcessPriority priority);
+ProcessPriority current_process_priority();
+
+// Applies the active priority policy to the calling worker thread (called by persistent pool
+// workers whenever process_priority_generation() advances).
+void tune_worker_thread();
+uint64_t process_priority_generation();
+
+// P2 a6: applies the active priority / EcoQoS policy to a child tool this process waits on
+// (lld). `process` is the child's Windows process HANDLE; elsewhere a no-op. Best effort.
 void tune_child(void* process);
 
 } // namespace crux

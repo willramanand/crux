@@ -1,9 +1,13 @@
 #include "stack.hpp"
 
 #include "crux.hpp"
+#include "process_tuning.hpp"
 
 #include <algorithm>
+#include <condition_variable>
 #include <exception>
+#include <memory>
+#include <mutex>
 #include <vector>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -33,6 +37,7 @@ constexpr size_t alias_level_bytes = size_t{64} * 1024;       // type A1 = A0: 8
 constexpr size_t aggregate_level_bytes = size_t{16} * 1024;   // struct S1 { v: S0; }: 1.9 KB
 // Never below the budget every host executable's main thread has.
 constexpr size_t smallest_frontend_stack = main_thread_stack_size;
+constexpr size_t max_idle_pool_workers = 64;
 
 // Budget of a thread run_on_frontend_stack did not start: main_thread_stack_size, lowered on POSIX
 // to the RLIMIT_STACK soft limit the main thread was started with (`ulimit -s 1024` gives a 1 MiB
@@ -54,96 +59,264 @@ size_t calling_thread_stack() noexcept {
 }
 thread_local size_t stack_budget = calling_thread_stack();
 
-struct Task {
-    const std::function<void(size_t)>* body;
-    size_t index;
-    size_t budget;
-    std::exception_ptr error;
-};
-void run_task(Task& task) {
-    stack_budget = task.budget;
-    try {
-        (*task.body)(task.index);
-    } catch (...) {
-        task.error = std::current_exception();
-    }
-}
-#ifdef _WIN32
-DWORD WINAPI thread_entry(LPVOID argument) {
-    run_task(*static_cast<Task*>(argument));
-    return 0;
-}
-#else
-void* thread_entry(void* argument) {
-    run_task(*static_cast<Task*>(argument));
-    return nullptr;
-}
-#endif
 size_t frontend_stack() {
     static const size_t size =
         std::max(smallest_frontend_stack,
                  internal_lowered_limit("CRUX_INTERNAL_STACK_SIZE", frontend_stack_size));
     return size;
 }
+
 // Test-only fault injection: CRUX_INTERNAL_STACK_THREAD=fail (exact value) makes starting the
-// frontend thread fail, to exercise the fallback below.
+// worker/frontend thread fail, to exercise the calling-thread fallback.
 bool thread_start_fault() {
     const auto value = environment_value("CRUX_INTERNAL_STACK_THREAD");
     return value && *value == "fail";
 }
+
 #ifdef _WIN32
 using Thread = HANDLE;
+using ThreadId = DWORD;
+ThreadId current_thread_id() noexcept {
+    return GetCurrentThreadId();
+}
 #else
 using Thread = pthread_t;
+using ThreadId = pthread_t;
+ThreadId current_thread_id() noexcept {
+    return pthread_self();
+}
 #endif
-bool start(Task& task, Thread& thread) {
+
+struct Batch {
+    const std::function<void(size_t)>* body = nullptr;
+    std::vector<std::exception_ptr> errors;
+    std::mutex mutex;
+    std::condition_variable done_cv;
+    size_t remaining = 0;
+};
+
+class PersistentPool;
+
+struct WorkerSlot {
+    PersistentPool* pool = nullptr;
+    Thread thread{};
+    ThreadId thread_id{};
+    size_t budget = main_thread_stack_size;
+    std::mutex mutex;
+    std::condition_variable cv;
+    Batch* batch = nullptr;
+    size_t index = 0;
+    bool stopping = false;
+};
+
+class PersistentPool {
+  public:
+    PersistentPool(size_t stack_bytes_in, size_t budget_bytes_in)
+        : stack_bytes(stack_bytes_in), budget_bytes(budget_bytes_in) {}
+
+    ~PersistentPool() {
+        std::vector<std::unique_ptr<WorkerSlot>> owned;
+        {
+            std::lock_guard lock(mutex);
+            shutting_down = true;
+            idle_workers.clear();
+            owned = std::move(all_workers);
+        }
+        for (auto& slot : owned) {
+            {
+                std::lock_guard lock(slot->mutex);
+                slot->stopping = true;
+            }
+            slot->cv.notify_one();
+        }
+        const ThreadId self = current_thread_id();
+        for (auto& slot : owned) {
 #ifdef _WIN32
-    thread = CreateThread(nullptr, task.budget, thread_entry, &task,
-                          STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
-    return thread != nullptr;
+            if (slot->thread != nullptr) {
+                if (slot->thread_id != self) {
+                    WaitForSingleObject(slot->thread, INFINITE);
+                }
+                CloseHandle(slot->thread);
+            }
+#else
+            if (pthread_equal(slot->thread_id, self) == 0) {
+                pthread_join(slot->thread, nullptr);
+            }
+#endif
+        }
+    }
+
+    PersistentPool(const PersistentPool&) = delete;
+    PersistentPool& operator=(const PersistentPool&) = delete;
+
+    // Returns true if the worker should keep looping on idle_workers, false if it should exit.
+    bool recycle(WorkerSlot* slot) {
+        std::lock_guard lock(mutex);
+        if (shutting_down || idle_workers.size() >= max_idle_pool_workers) {
+            return false;
+        }
+        idle_workers.push_back(slot);
+        return true;
+    }
+
+    size_t run(size_t count, const std::function<void(size_t)>& body);
+
+  private:
+    size_t stack_bytes;
+    size_t budget_bytes;
+    std::mutex mutex;
+    bool shutting_down = false;
+    std::vector<std::unique_ptr<WorkerSlot>> all_workers;
+    std::vector<WorkerSlot*> idle_workers;
+};
+
+void worker_loop(WorkerSlot* slot) {
+    uint64_t seen_priority_gen = 0;
+    for (;;) {
+        Batch* batch = nullptr;
+        size_t index = 0;
+        {
+            std::unique_lock lock(slot->mutex);
+            slot->cv.wait(lock, [&] { return slot->stopping || slot->batch != nullptr; });
+            if (slot->stopping) {
+                return;
+            }
+            batch = slot->batch;
+            index = slot->index;
+            slot->batch = nullptr;
+        }
+        stack_budget = slot->budget;
+        const uint64_t gen = process_priority_generation();
+        if (gen != seen_priority_gen) {
+            tune_worker_thread();
+            seen_priority_gen = gen;
+        }
+        try {
+            (*batch->body)(index);
+        } catch (...) {
+            batch->errors[index] = std::current_exception();
+        }
+        const bool keep_alive = slot->pool->recycle(slot);
+        {
+            std::lock_guard lock(batch->mutex);
+            if (--batch->remaining == 0) {
+                batch->done_cv.notify_one();
+            }
+        }
+        if (!keep_alive) {
+            return;
+        }
+    }
+}
+
+#ifdef _WIN32
+DWORD WINAPI thread_entry(LPVOID argument) {
+    worker_loop(static_cast<WorkerSlot*>(argument));
+    return 0;
+}
+#else
+void* thread_entry(void* argument) {
+    worker_loop(static_cast<WorkerSlot*>(argument));
+    return nullptr;
+}
+#endif
+
+bool start_worker(WorkerSlot* slot, size_t stack_bytes) {
+#ifdef _WIN32
+    DWORD tid = 0;
+    slot->thread = CreateThread(nullptr, stack_bytes, thread_entry, slot,
+                                STACK_SIZE_PARAM_IS_A_RESERVATION, &tid);
+    slot->thread_id = tid;
+    return slot->thread != nullptr;
 #else
     pthread_attr_t attributes;
     if (pthread_attr_init(&attributes) != 0) {
         return false;
     }
-    const bool started = pthread_attr_setstacksize(&attributes, task.budget) == 0 &&
-                         pthread_create(&thread, &attributes, thread_entry, &task) == 0;
+    const bool started = pthread_attr_setstacksize(&attributes, stack_bytes) == 0 &&
+                         pthread_create(&slot->thread, &attributes, thread_entry, slot) == 0;
+    if (started) {
+        slot->thread_id = slot->thread;
+    }
     pthread_attr_destroy(&attributes);
     return started;
 #endif
 }
-void join(Thread thread) {
-#ifdef _WIN32
-    WaitForSingleObject(thread, INFINITE);
-    CloseHandle(thread);
-#else
-    pthread_join(thread, nullptr);
-#endif
-}
-} // namespace
-size_t run_on_frontend_threads(size_t count, const std::function<void(size_t)>& body) {
+
+size_t PersistentPool::run(size_t count, const std::function<void(size_t)>& body) {
     if (count == 0 || thread_start_fault()) {
         return 0;
     }
-    std::vector<Task> tasks(count, Task{&body, 0, frontend_stack(), {}});
-    std::vector<Thread> threads(count);
-    size_t started = 0;
-    for (; started < count; ++started) {
-        tasks[started].index = started;
-        if (!start(tasks[started], threads[started])) {
-            break;
+    std::vector<WorkerSlot*> picked;
+    picked.reserve(count);
+    {
+        std::lock_guard lock(mutex);
+        if (shutting_down) {
+            return 0;
+        }
+        while (picked.size() < count && !idle_workers.empty()) {
+            picked.push_back(idle_workers.back());
+            idle_workers.pop_back();
+        }
+        while (picked.size() < count) {
+            auto slot = std::make_unique<WorkerSlot>();
+            slot->pool = this;
+            slot->budget = budget_bytes;
+            if (!start_worker(slot.get(), stack_bytes)) {
+                break;
+            }
+            picked.push_back(slot.get());
+            all_workers.push_back(std::move(slot));
         }
     }
+    const size_t started = picked.size();
+    if (started == 0) {
+        return 0;
+    }
+    Batch batch;
+    batch.body = &body;
+    batch.errors.resize(started);
+    batch.remaining = started;
     for (size_t i = 0; i < started; ++i) {
-        join(threads[i]);
+        WorkerSlot* slot = picked[i];
+        {
+            std::lock_guard lock(slot->mutex);
+            slot->batch = &batch;
+            slot->index = i;
+        }
+        slot->cv.notify_one();
+    }
+    {
+        std::unique_lock lock(batch.mutex);
+        batch.done_cv.wait(lock, [&] { return batch.remaining == 0; });
     }
     for (size_t i = 0; i < started; ++i) {
-        if (tasks[i].error) {
-            std::rethrow_exception(tasks[i].error);
+        if (batch.errors[i]) {
+            std::rethrow_exception(batch.errors[i]);
         }
     }
     return started;
 }
+
+PersistentPool& frontend_pool() {
+    static PersistentPool pool(frontend_stack(), frontend_stack());
+    return pool;
+}
+
+PersistentPool& standard_pool() {
+    static PersistentPool pool(main_thread_stack_size, calling_thread_stack());
+    return pool;
+}
+} // namespace
+
+size_t run_on_frontend_threads(size_t count, const std::function<void(size_t)>& body) {
+    return frontend_pool().run(count, body);
+}
+
+size_t run_on_worker_threads(size_t count, const std::function<void(size_t)>& body) {
+    return standard_pool().run(count, body);
+}
+
 int run_on_frontend_stack(const std::function<int()>& body) {
     int result = 1;
     const std::function<void(size_t)> task = [&](size_t) { result = body(); };

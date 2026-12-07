@@ -2701,6 +2701,54 @@ class CompilerTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertEqual([d["code"] for d in json.loads(result.stdout)["diagnostics"]], ["E0005"])
 
+    def test_priority_flag_and_linker_threads(self):
+        # Perf P1a: `--priority=below-normal|normal|high`, `CLYNX_PRIORITY`, invalid `--priority`
+        # E0005, and linker thread capping (`/threads:N` on Windows, `--threads=N` on Linux lld).
+        source = self.fixture("module prio;\nfn main(): i32 { return 7; }\n", "prio_main")
+        bad = self.envelope(self.invoke("build", source, "--priority=bogus", "--format", "json"))
+        self.assertEqual([d["code"] for d in bad["diagnostics"]], ["E0005"], bad)
+
+        for level in ("below-normal", "normal", "high"):
+            with self.subTest(priority=level):
+                exe = WORK / f"prio_{level}"
+                if os.name == "nt":
+                    exe = exe.with_suffix(".exe")
+                res = self.envelope(self.invoke("build", source, "-o", exe, f"--priority={level}",
+                                                "--format", "json"))
+                self.assertEqual(res["diagnostics"], [], res)
+                self.assertEqual(subprocess.run([exe]).returncode, 7)
+
+        env_res = self.envelope(self.invoke("check", source, "--format", "json",
+                                            env={"CLYNX_PRIORITY": "normal"}))
+        self.assertEqual(env_res["diagnostics"], [], env_res)
+
+        line_explicit = WORK / "prio_j4.link"
+        exe_j4 = WORK / ("prio_j4" + (".exe" if os.name == "nt" else ""))
+        r_j4 = self.envelope(self.invoke("build", source, "-o", exe_j4, "-j", "4",
+                                         "--format", "json",
+                                         env={"CRUX_INTERNAL_LINK_LINE": str(line_explicit)}))
+        self.assertEqual(r_j4["diagnostics"], [], r_j4)
+        args_j4 = line_explicit.read_text().splitlines()
+        if os.name == "nt":
+            self.assertIn("/threads:4", args_j4)
+        elif any("lld" in a for a in args_j4):
+            self.assertIn("--threads=4", args_j4)
+
+        line_default = WORK / "prio_def.link"
+        exe_def = WORK / ("prio_def" + (".exe" if os.name == "nt" else ""))
+        r_def = self.envelope(self.invoke("build", source, "-o", exe_def, "--format", "json",
+                                          env={"CRUX_INTERNAL_LINK_LINE": str(line_default)}))
+        self.assertEqual(r_def["diagnostics"], [], r_def)
+        args_def = line_default.read_text().splitlines()
+        prefix = "/threads:" if os.name == "nt" else "--threads="
+        if os.name == "nt" or any("lld" in a for a in args_def):
+            matches = [a for a in args_def if a.startswith(prefix)]
+            self.assertEqual(len(matches), 1, args_def)
+            threads = int(matches[0][len(prefix):])
+            self.assertGreaterEqual(threads, 1)
+            if (os.cpu_count() or 1) > 16:
+                self.assertLessEqual(threads, 10)
+
     def test_parallel_codegen_contains_worker_faults(self):
         """P1c 13: an LLVM fatal error, crash or abort in CGU k on a worker thread (-j4) ends the
         build with one E9001 report and an ordinary exit (fatal 1, crash 70), never a signal or

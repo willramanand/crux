@@ -239,7 +239,7 @@ bool run_check_program(const Program& program, bool root_only, std::string& body
     std::vector<std::shared_ptr<const Exported>> held(unit_count);
     std::vector<CxfAst> views(unit_count);
     const size_t workers = unit_count >= 4 ? frontend_workers(unit_count) : 1;
-    run_pool(workers, unit_count, [&](size_t i) {
+    run_frontend_pool(workers, unit_count, [&](size_t i) {
         const auto& unit = *program.units[i];
         try {
             // The literal flags are parse results the declare pass never reads.
