@@ -1319,7 +1319,7 @@ Value Backend::expression_value(const Expr& e) {
         Expr subtract;
         subtract.text = "-";
         subtract.span = e.span;
-        auto dummy = std::make_unique<Expr>();
+        auto dummy = make_expr();
         dummy->type = e.type;
         subtract.args.push_back(std::move(dummy));
         return arithmetic(subtract, fn.integer(a.type, "0"), a);

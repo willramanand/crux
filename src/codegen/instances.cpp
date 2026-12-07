@@ -25,8 +25,11 @@ namespace {
 // build (the dev / gate host; other layouts skip the pin): a size change fails here, so the new
 // field gets copied (or knowingly skipped) and the size updated.
 #if defined(_MSVC_STL_VERSION) && defined(_WIN64) && _ITERATOR_DEBUG_LEVEL == 2
-static_assert(sizeof(Expr) == 672, "Expr changed: copy the new field in Instantiator::clone");
-static_assert(sizeof(Stmt) == 368, "Stmt changed: copy the new field in Instantiator::clone");
+// Phase 9: TypeName/CompactString -> 4-byte SymbolId/InternedString, link_name/Stmt::name ->
+// 4-byte InternedString, and E/S -> 8-byte AstPtr (Expr 672 -> 608, Stmt 368 -> 304, Function
+// 1512 -> 1488).
+static_assert(sizeof(Expr) == 608, "Expr changed: copy the new field in Instantiator::clone");
+static_assert(sizeof(Stmt) == 304, "Stmt changed: copy the new field in Instantiator::clone");
 // H7.4 slice 2: inherited_target_features is checker-only (skipped). R9 s5: async_function /
 // async_op / async_poll are set per instance by async_instance (async_body on its poll).
 // P2 b4 slice 2: lazy_body / body_portable are skipped (a generic body is never lazy).
@@ -34,7 +37,7 @@ static_assert(sizeof(Stmt) == 368, "Stmt changed: copy the new field in Instanti
 // UA.1: user_annotations (+32 bytes) copied in create().
 // test_serial / test_tags (+32 bytes) are only on non-generic `test` declarations (skipped).
 // GE.2: receiver_view_* + exported/inferred_receiver_view copied in create() (+128 bytes).
-static_assert(sizeof(Function) == 1512,
+static_assert(sizeof(Function) == 1488,
               "Function changed: copy the new field in Instantiator::create if the borrow "
               "check or lowering reads it on instances");
 #endif
@@ -1140,7 +1143,7 @@ class Instantiator {
             return e;
         }
         while (e->type.reference()) {
-            auto deref = std::make_unique<Expr>();
+            auto deref = make_expr();
             deref->kind = Expr::Dereference;
             deref->span = e->span;
             deref->type = *e->type.element;
@@ -1151,7 +1154,7 @@ class Instantiator {
         return e;
     }
     static E builtin_operator(E& call, const std::string& op, bool compare) {
-        auto b = std::make_unique<Expr>();
+        auto b = make_expr();
         b->span = call->span;
         b->text = op;
         for (auto& a : call->args) {
@@ -1174,7 +1177,7 @@ class Instantiator {
     E rewrite_meta_variant_call(const Expr& e, const std::string& method, const MetaScope& scope) {
         const Variant& var = scope.enumeration->variants[scope.variant_index];
         auto make_bool = [&](bool val) {
-            auto b = std::make_unique<Expr>();
+            auto b = make_expr();
             b->kind = Expr::Boolean;
             b->span = e.span;
             b->text = val ? "true" : "false";
@@ -1183,7 +1186,7 @@ class Instantiator {
             return b;
         };
         if (method == "Variant.name") {
-            auto s = std::make_unique<Expr>();
+            auto s = make_expr();
             s->kind = Expr::Integer;
             s->literal = Expr::Literal::Text;
             s->span = e.span;
@@ -1192,7 +1195,7 @@ class Instantiator {
             return s;
         }
         if (method == "Variant.tag") {
-            auto u = std::make_unique<Expr>();
+            auto u = make_expr();
             u->kind = Expr::Integer;
             u->literal = Expr::Literal::Number;
             u->span = e.span;
@@ -1214,7 +1217,7 @@ class Instantiator {
             const Type opt_type = substitute(e.type);
             for (const auto& ua : var.user_annotations) {
                 if (ua.resolved_struct == ann.name.str() && ua.evaluated) {
-                    auto p = std::make_unique<Expr>();
+                    auto p = make_expr();
                     p->kind = Expr::Present;
                     p->span = e.span;
                     p->type = opt_type;
@@ -1222,14 +1225,14 @@ class Instantiator {
                     return p;
                 }
             }
-            auto n = std::make_unique<Expr>();
+            auto n = make_expr();
             n->kind = Expr::Null;
             n->span = e.span;
             n->type = opt_type;
             return n;
         }
         // Variant.is(e: &E): bool
-        auto p = std::make_unique<Expr>();
+        auto p = make_expr();
         p->kind = Expr::PointerMethod;
         p->span = e.span;
         p->text = "meta_variant_is";
@@ -1245,7 +1248,7 @@ class Instantiator {
                 ? scope.enumeration->variants[scope.variant_index].fields[scope.field_index]
                 : scope.structure->fields[scope.field_index];
         auto make_bool = [&](bool val) {
-            auto b = std::make_unique<Expr>();
+            auto b = make_expr();
             b->kind = Expr::Boolean;
             b->span = e.span;
             b->text = val ? "true" : "false";
@@ -1254,7 +1257,7 @@ class Instantiator {
             return b;
         };
         auto make_usize = [&](uint64_t val) {
-            auto u = std::make_unique<Expr>();
+            auto u = make_expr();
             u->kind = Expr::Integer;
             u->literal = Expr::Literal::Number;
             u->span = e.span;
@@ -1264,14 +1267,14 @@ class Instantiator {
             return u;
         };
         auto make_borrow = [&](bool is_mut, const Type& ref_type) {
-            auto deref = std::make_unique<Expr>();
+            auto deref = make_expr();
             deref->kind = Expr::Dereference;
             deref->span = e.span;
             deref->type = scope.target_type;
             deref->is_place = true;
             deref->mutable_place = is_mut;
             deref->args.push_back(clone(*e.args[1]));
-            auto mem = std::make_unique<Expr>();
+            auto mem = make_expr();
             mem->kind = Expr::Member;
             mem->span = e.span;
             mem->text = fld.name;
@@ -1280,7 +1283,7 @@ class Instantiator {
             mem->is_place = true;
             mem->mutable_place = is_mut;
             mem->args.push_back(std::move(deref));
-            auto brw = std::make_unique<Expr>();
+            auto brw = make_expr();
             brw->kind = Expr::Borrow;
             brw->span = e.span;
             brw->text = is_mut ? "&mut" : "&";
@@ -1290,7 +1293,7 @@ class Instantiator {
             return brw;
         };
         if (method == "Field.name") {
-            auto s = std::make_unique<Expr>();
+            auto s = make_expr();
             s->kind = Expr::Integer;
             s->literal = Expr::Literal::Text;
             s->span = e.span;
@@ -1317,7 +1320,7 @@ class Instantiator {
             const Type opt_type = substitute(e.type);
             for (const auto& ua : fld.user_annotations) {
                 if (ua.resolved_struct == ann.name.str() && ua.evaluated) {
-                    auto p = std::make_unique<Expr>();
+                    auto p = make_expr();
                     p->kind = Expr::Present;
                     p->span = e.span;
                     p->type = opt_type;
@@ -1325,7 +1328,7 @@ class Instantiator {
                     return p;
                 }
             }
-            auto n = std::make_unique<Expr>();
+            auto n = make_expr();
             n->kind = Expr::Null;
             n->span = e.span;
             n->type = opt_type;
@@ -1340,7 +1343,7 @@ class Instantiator {
             return make_borrow(is_mut, substitute(e.type));
         }
         if (method == "Field.get_in" || method == "Field.get_mut_in") {
-            auto pm = std::make_unique<Expr>();
+            auto pm = make_expr();
             pm->kind = Expr::PointerMethod;
             pm->span = e.span;
             pm->text =
@@ -1356,7 +1359,7 @@ class Instantiator {
             const Type want = substitute(e.instance_call->args[2]);
             const Type opt_type = substitute(e.type);
             if (scope.field_type == want) {
-                auto pm = std::make_unique<Expr>();
+                auto pm = make_expr();
                 pm->kind = Expr::PointerMethod;
                 pm->span = e.span;
                 pm->text = method == "Field.get_mut_if_in" ? "meta_variant_field_mut"
@@ -1368,7 +1371,7 @@ class Instantiator {
                 pm->args.push_back(clone(*e.args[1]));
                 return pm;
             }
-            auto n = std::make_unique<Expr>();
+            auto n = make_expr();
             n->kind = Expr::Null;
             n->span = e.span;
             n->type = opt_type;
@@ -1378,14 +1381,14 @@ class Instantiator {
         const Type want = substitute(e.instance_call->args[2]);
         const Type opt_type = substitute(e.type);
         if (scope.field_type == want) {
-            auto p = std::make_unique<Expr>();
+            auto p = make_expr();
             p->kind = Expr::Present;
             p->span = e.span;
             p->type = opt_type;
             p->args.push_back(make_borrow(is_mut, *opt_type.element));
             return p;
         }
-        auto n = std::make_unique<Expr>();
+        auto n = make_expr();
         n->kind = Expr::Null;
         n->span = e.span;
         n->type = opt_type;
@@ -1415,7 +1418,7 @@ class Instantiator {
     }
     E make_fn_ptr_expr(const MetaScope& scope, const Type& fn_ptr_type,
                        const std::shared_ptr<const InstanceCall>& call, Span span) {
-        auto fn_expr = std::make_unique<Expr>();
+        auto fn_expr = make_expr();
         fn_expr->kind = Expr::Name;
         fn_expr->span = span;
         fn_expr->text = scope.method_short_name;
@@ -1442,7 +1445,7 @@ class Instantiator {
     E rewrite_meta_method_call(const Expr& e, const std::string& method, const MetaScope& scope) {
         const Function* m = scope.method;
         auto make_bool = [&](bool val) {
-            auto b = std::make_unique<Expr>();
+            auto b = make_expr();
             b->kind = Expr::Boolean;
             b->span = e.span;
             b->text = val ? "true" : "false";
@@ -1451,7 +1454,7 @@ class Instantiator {
             return b;
         };
         auto make_usize = [&](uint64_t val) {
-            auto u = std::make_unique<Expr>();
+            auto u = make_expr();
             u->kind = Expr::Integer;
             u->literal = Expr::Literal::Number;
             u->span = e.span;
@@ -1461,7 +1464,7 @@ class Instantiator {
             return u;
         };
         if (method == "Method.name") {
-            auto s = std::make_unique<Expr>();
+            auto s = make_expr();
             s->kind = Expr::Integer;
             s->literal = Expr::Literal::Text;
             s->span = e.span;
@@ -1491,7 +1494,7 @@ class Instantiator {
             const Type opt_type = substitute(e.type);
             for (const auto& ua : m->user_annotations) {
                 if (ua.resolved_struct == ann.name.str() && ua.evaluated) {
-                    auto p = std::make_unique<Expr>();
+                    auto p = make_expr();
                     p->kind = Expr::Present;
                     p->span = e.span;
                     p->type = opt_type;
@@ -1499,7 +1502,7 @@ class Instantiator {
                     return p;
                 }
             }
-            auto n = std::make_unique<Expr>();
+            auto n = make_expr();
             n->kind = Expr::Null;
             n->span = e.span;
             n->type = opt_type;
@@ -1515,14 +1518,14 @@ class Instantiator {
         const Type actual_fn = Type::function_pointer(std::move(params), ret);
         if (want_fn.form == Type::FnPointer && actual_fn == want_fn &&
             method_can_become_fn_ptr(*m, ret)) {
-            auto p = std::make_unique<Expr>();
+            auto p = make_expr();
             p->kind = Expr::Present;
             p->span = e.span;
             p->type = opt_type;
             p->args.push_back(make_fn_ptr_expr(scope, actual_fn, call, e.span));
             return p;
         }
-        auto n = std::make_unique<Expr>();
+        auto n = make_expr();
         n->kind = Expr::Null;
         n->span = e.span;
         n->type = opt_type;
@@ -1567,7 +1570,7 @@ class Instantiator {
             const Type sub_t = substitute(e.cast_type);
             const bool hidden =
                 meta_has_hidden(program, sub_t, program.units[current_unit]->module.name);
-            auto b = std::make_unique<Expr>();
+            auto b = make_expr();
             b->kind = Expr::Boolean;
             b->span = e.span;
             b->text = hidden ? "true" : "false";
@@ -1578,7 +1581,7 @@ class Instantiator {
         if (e.kind == Expr::Boolean && e.link_name == deferred_static_assert_mark &&
             e.args.size() == 2 && e.args[0]) {
             check_deferred_assert(e);
-            auto b = std::make_unique<Expr>();
+            auto b = make_expr();
             b->kind = Expr::Boolean;
             b->span = e.span;
             b->text = "true";
@@ -1615,7 +1618,7 @@ class Instantiator {
             }
             if (e.text == "meta_fn_has_annotation") {
                 const bool found_ann = hit != nullptr;
-                auto b = std::make_unique<Expr>();
+                auto b = make_expr();
                 b->kind = Expr::Boolean;
                 b->span = e.span;
                 b->text = found_ann ? "true" : "false";
@@ -1625,14 +1628,14 @@ class Instantiator {
             }
             const Type opt_type = Type::compose(Type::Optional, ann);
             if (hit && hit->evaluated) {
-                auto p = std::make_unique<Expr>();
+                auto p = make_expr();
                 p->kind = Expr::Present;
                 p->span = e.span;
                 p->type = opt_type;
                 p->args.push_back(clone_constant_expr(*hit->evaluated, e.span));
                 return p;
             }
-            auto n = std::make_unique<Expr>();
+            auto n = make_expr();
             n->kind = Expr::Null;
             n->span = e.span;
             n->type = opt_type;
@@ -1710,7 +1713,7 @@ class Instantiator {
                         }
                     }
                     if (method == "Type.name") {
-                        auto s = std::make_unique<Expr>();
+                        auto s = make_expr();
                         s->kind = Expr::Integer;
                         s->literal = Expr::Literal::Text;
                         s->span = e.span;
@@ -1762,7 +1765,7 @@ class Instantiator {
                     }
                     if (method == "Type.has") {
                         const bool found_ann = hit != nullptr;
-                        auto b = std::make_unique<Expr>();
+                        auto b = make_expr();
                         b->kind = Expr::Boolean;
                         b->span = e.span;
                         b->text = found_ann ? "true" : "false";
@@ -1772,14 +1775,14 @@ class Instantiator {
                     }
                     const Type opt_type = substitute(e.type);
                     if (hit && hit->evaluated) {
-                        auto p = std::make_unique<Expr>();
+                        auto p = make_expr();
                         p->kind = Expr::Present;
                         p->span = e.span;
                         p->type = opt_type;
                         p->args.push_back(clone_constant_expr(*hit->evaluated, e.span));
                         return p;
                     }
-                    auto n = std::make_unique<Expr>();
+                    auto n = make_expr();
                     n->kind = Expr::Null;
                     n->span = e.span;
                     n->type = opt_type;
@@ -1914,7 +1917,7 @@ class Instantiator {
                 auto callee = std::move(c.args[0]->args[0]);
                 c.args[0] = std::move(callee);
             } else {
-                auto deref = std::make_unique<Expr>();
+                auto deref = make_expr();
                 deref->kind = Expr::Dereference;
                 deref->span = c.args[0]->span;
                 deref->type = target;
@@ -1995,7 +1998,7 @@ class Instantiator {
                          display_type(c->type) + "` is not implemented yet; pass it as `f: F`",
                      c->span);
             }
-            auto deref = std::make_unique<Expr>();
+            auto deref = make_expr();
             deref->kind = Expr::Dereference;
             deref->span = c->span;
             deref->type = concrete;
@@ -2017,7 +2020,7 @@ class Instantiator {
         return c;
     }
     static E clone_node(const Expr& e) {
-        auto c = std::make_unique<Expr>();
+        auto c = make_expr();
         c->kind = e.kind;
         c->span = e.span;
         c->text = e.text;
@@ -2033,13 +2036,14 @@ class Instantiator {
         c->cast_type = substitute(e.cast_type);
         if (e.kind == Expr::ArrayRepeat && e.count && !c->type.length_expr &&
             c->type.form == Type::Array && c->type.length != Type::unsized) {
-            auto count_expr = std::make_unique<Expr>();
+            AstArenaPauseGuard pause;
+            auto count_expr = make_expr();
             count_expr->kind = Expr::Integer;
             count_expr->span = e.count->span;
             count_expr->text = std::to_string(c->type.length);
             count_expr->type = Type{"usize"};
             count_expr->constant = Wide(c->type.length);
-            c->count = std::move(count_expr);
+            c->count = to_shared_expr(std::move(count_expr));
         }
         // The checker saw `T*`, not `void*`: an instance with T = void must not reach the GEP.
         if (e.kind == Expr::PointerMethod && pointer_arithmetic_method(e.text) &&
@@ -2138,7 +2142,7 @@ class Instantiator {
                     } else {
                         c->kind = Expr::Unary;
                         c->text = "-";
-                        auto pos = std::make_unique<Expr>();
+                        auto pos = make_expr();
                         pos->kind = Expr::Integer;
                         pos->span = e.span;
                         pos->text = const_argument_text(-value);
@@ -2168,7 +2172,7 @@ class Instantiator {
             c->args[0]->type.reference() && c->args[0]->type.element &&
             c->args[0]->type.element->reference() && c->args[0]->type.element->element &&
             c->args[0]->type.element->element->form == Type::Named) {
-            auto dereference = std::make_unique<Expr>();
+            auto dereference = make_expr();
             dereference->kind = Expr::Dereference;
             dereference->span = c->args[0]->span;
             dereference->type = *c->args[0]->type.element;
@@ -2254,8 +2258,8 @@ class Instantiator {
         }
         return copy;
     }
-    std::unique_ptr<MatchArm> clone(const MatchArm& arm) {
-        auto c = std::make_unique<MatchArm>();
+    AstPtr<MatchArm> clone(const MatchArm& arm) {
+        auto c = make_match_arm();
         c->span = arm.span;
         c->variant = arm.variant;
         c->fields = arm.fields;
@@ -2313,7 +2317,7 @@ class Instantiator {
     S clone(const Stmt& s) {
         if (s.kind == Stmt::ConstFor && s.const_for && s.body) {
             const std::string& site_module = program.units[current_unit]->module.name;
-            auto out = std::make_unique<Stmt>();
+            auto out = make_stmt();
             out->kind = Stmt::ConstFor;
             out->span = s.span;
             out->name = s.name;
@@ -2493,14 +2497,14 @@ class Instantiator {
                 symbol_remaps.emplace_back();
                 const Type concrete_fn = Type::function_pointer(std::move(m_params), m_ret);
                 const int f_sym = declare_remapped_symbol(s.symbol);
-                auto bind_stmt = std::make_unique<Stmt>();
+                auto bind_stmt = make_stmt();
                 bind_stmt->kind = Stmt::Binding;
                 bind_stmt->span = s.span;
                 bind_stmt->name = s.name;
                 bind_stmt->type = concrete_fn;
                 bind_stmt->symbol = f_sym;
                 bind_stmt->expr = make_fn_ptr_expr(parent_copy, concrete_fn, m_call, s.span);
-                auto iter_block = std::make_unique<Stmt>();
+                auto iter_block = make_stmt();
                 iter_block->kind = Stmt::Block;
                 iter_block->span = s.span;
                 iter_block->type = Type{"void"};
@@ -2601,7 +2605,7 @@ class Instantiator {
                     } else if (s.body) {
                         return clone(*s.body);
                     }
-                    auto empty = std::make_unique<Stmt>();
+                    auto empty = make_stmt();
                     empty->kind = Stmt::Block;
                     empty->span = s.span;
                     empty->type = Type{"void"};
@@ -2612,14 +2616,14 @@ class Instantiator {
                 if (s.otherwise) {
                     return clone(*s.otherwise);
                 }
-                auto empty = std::make_unique<Stmt>();
+                auto empty = make_stmt();
                 empty->kind = Stmt::Block;
                 empty->span = s.span;
                 empty->type = Type{"void"};
                 return empty;
             }
         }
-        auto c = std::make_unique<Stmt>();
+        auto c = make_stmt();
         c->kind = s.kind;
         c->span = s.span;
         c->name = s.name;
@@ -3417,6 +3421,7 @@ void place_instances(const Program& program, Partition& result) {
 
 namespace {
 void place_instances_in(const Program& program, Partition& result) {
+    AstArenaScope arena_scope(ensure_arena(result).get());
     bool any = false;
     for (size_t u = 0; u < program.units.size(); ++u) {
         for (const auto& f : program.units[u]->module.functions) {
@@ -3630,6 +3635,7 @@ ReachablePlan& ReachablePlan::operator=(ReachablePlan&&) noexcept = default;
 ReachablePlan plan_reachable_instances(const Program& program, Partition& result,
                                        const ReachabilityOptions& opts,
                                        const SummaryReachMap* summary_reach) {
+    AstArenaScope arena_scope(ensure_arena(result).get());
     ReachablePlan plan;
     mark_generic_unit_exports(program, result);
     auto run = [&] {
@@ -3755,6 +3761,7 @@ void finalize_reachable_instances(const Program& program, Partition& result,
     if (!plan.state || !plan.state->instantiator) {
         return;
     }
+    AstArenaScope arena_scope(ensure_arena(result).get());
     auto finalize = [&] {
         auto& instantiator = *plan.state->instantiator;
         const size_t n_inst = result.instances.size();

@@ -4,6 +4,8 @@
 // Lowering (src/lowering) reads these records; partition() lives with the driver's codegen.
 #pragma once
 
+#include "arena.hpp"
+
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -87,6 +89,9 @@ struct Cgu {
 // The implicit move is noexcept while MSVC's unordered_map move may allocate (a sentinel node).
 // NOLINTNEXTLINE(bugprone-exception-escape)
 struct Partition {
+    // Declared FIRST so reverse member destruction frees ASTs BEFORE releasing arenas.
+    std::shared_ptr<AstArena> arena;
+    std::vector<std::shared_ptr<AstArena>> retained_arenas;
     std::vector<Cgu> cgus;
     std::unordered_map<std::string_view, const Function*> functions;
     std::unordered_map<std::string_view, const Constant*> constants;

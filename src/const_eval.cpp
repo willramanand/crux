@@ -817,7 +817,7 @@ struct Machine {
         }
         return std::move(returned);
     }
-    Flow statements(const std::vector<std::unique_ptr<Stmt>>& list) {
+    Flow statements(const std::vector<S>& list) {
         for (const auto& st : list) {
             if (const Flow flow = statement(*st); flow != Flow::Normal) {
                 return flow;

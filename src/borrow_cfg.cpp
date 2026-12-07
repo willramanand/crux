@@ -60,6 +60,7 @@ class Builder {
         collect_referents(st);
         statement(st);
         edge(current, exit_block);
+        finalize();
         auto& a = graph.addressed;
         std::sort(a.begin(), a.end());
         a.erase(std::unique(a.begin(), a.end()), a.end());
@@ -72,6 +73,8 @@ class Builder {
     Graph& graph;
     uint32_t current = entry_block;
     std::vector<Loop> loops;
+    std::vector<std::pair<uint32_t, Instruction>> staged_instrs;
+    std::vector<std::pair<uint32_t, uint32_t>> staged_edges;
     // DF.3b K20 (D763): per open level (block, `if let` binding, `match` arm, loop), the bindings
     // and call temporaries whose destructor may read their loans. Levels mirror ForwardBuilder's
     // scopes, so each use sits where the value is dropped.
@@ -84,7 +87,7 @@ class Builder {
     // DF.3b slice 7 (D769): per borrow-carrying local, the borrow-carrying locals it may refer to
     // (`let rr = &r`, also through copies `let r2 = rr`): each use of it also uses them, so the
     // loans r holds stay live while rr can reach them. Collected before the walk (loops).
-    std::vector<std::vector<int>>& referents = graph.referents;
+    std::vector<std::vector<int>> referents;
 
     // Adds to `out` the locals a value of `e` may refer to: the borrow-carrying roots of its `&`
     // operands and the referents of every local it reads.
@@ -192,6 +195,20 @@ class Builder {
                 }
             }
         }
+        const size_t ref_count = referents.size();
+        graph.referent_offsets.resize(ref_count);
+        graph.referent_counts.resize(ref_count);
+        uint32_t total_refs = 0;
+        for (size_t i = 0; i < ref_count; ++i) {
+            graph.referent_offsets[i] = total_refs;
+            const auto sz = static_cast<uint32_t>(referents[i].size());
+            graph.referent_counts[i] = sz;
+            total_refs += sz;
+        }
+        graph.referent_data.reserve(total_refs);
+        for (const auto& row : referents) {
+            graph.referent_data.insert(graph.referent_data.end(), row.begin(), row.end());
+        }
     }
 
     // Opens a drop level holding `symbols` (those whose drop reads loans), runs `code`, then uses
@@ -243,11 +260,46 @@ class Builder {
         return static_cast<uint32_t>(graph.blocks.size() - 1);
     }
     void edge(uint32_t from, uint32_t to) {
-        graph.blocks[from].successors.push_back(to);
-        graph.blocks[to].predecessors.push_back(from);
+        graph.blocks[from].succ_count++;
+        graph.blocks[to].pred_count++;
+        staged_edges.emplace_back(from, to);
     }
     void emit(Instruction instruction) {
-        graph.blocks[current].instructions.push_back(instruction);
+        graph.blocks[current].instr_count++;
+        staged_instrs.emplace_back(current, instruction);
+    }
+    void finalize() {
+        const size_t n_blocks = graph.blocks.size();
+        uint32_t instr_total = 0;
+        uint32_t succ_total = 0;
+        uint32_t pred_total = 0;
+        for (size_t b = 0; b < n_blocks; ++b) {
+            auto& blk = graph.blocks[b];
+            blk.instr_begin = instr_total;
+            instr_total += blk.instr_count;
+            blk.succ_begin = succ_total;
+            succ_total += blk.succ_count;
+            blk.pred_begin = pred_total;
+            pred_total += blk.pred_count;
+        }
+        graph.instructions.resize(instr_total);
+        graph.successors.resize(succ_total);
+        graph.predecessors.resize(pred_total);
+        std::vector<uint32_t> instr_cursor(n_blocks);
+        std::vector<uint32_t> succ_cursor(n_blocks);
+        std::vector<uint32_t> pred_cursor(n_blocks);
+        for (size_t b = 0; b < n_blocks; ++b) {
+            instr_cursor[b] = graph.blocks[b].instr_begin;
+            succ_cursor[b] = graph.blocks[b].succ_begin;
+            pred_cursor[b] = graph.blocks[b].pred_begin;
+        }
+        for (const auto& [b, ins] : staged_instrs) {
+            graph.instructions[instr_cursor[b]++] = ins;
+        }
+        for (const auto& [from, to] : staged_edges) {
+            graph.successors[succ_cursor[from]++] = to;
+            graph.predecessors[pred_cursor[to]++] = from;
+        }
     }
     // Control leaves for `target`; what follows is unreachable but keeps its syntactic successor.
     void jump(uint32_t target) {
@@ -265,7 +317,7 @@ class Builder {
     // guard leaves; a statement arm's temporaries drop with the arm, an expression arm's with
     // the enclosing statement.
     template <class Arm>
-    void arms(std::vector<std::unique_ptr<MatchArm>>& all, bool statement_arm, Arm&& arm_code) {
+    void arms(std::vector<AstPtr<MatchArm>>& all, bool statement_arm, Arm&& arm_code) {
         const uint32_t from = current, join = block();
         std::vector<uint32_t> entries;
         for (size_t i = 0; i < all.size(); ++i) {
@@ -589,9 +641,14 @@ class Builder {
 
 } // namespace
 
+void build_into(Stmt& body, Graph& out) {
+    out.clear();
+    Builder(out).body(body);
+}
+
 Graph build(Stmt& body) {
     Graph graph;
-    Builder(graph).body(body);
+    build_into(body, graph);
     return graph;
 }
 
@@ -610,6 +667,7 @@ class ForwardBuilder {
             statement(*inner);
         }
         emit({Step::End});
+        finalize();
     }
 
   private:
@@ -617,10 +675,17 @@ class ForwardBuilder {
         uint32_t exit, next;
         int level;
     };
+    struct StagedEdge {
+        uint32_t from, to, index;
+    };
     Forward& graph;
     uint32_t current = 0;
     int level = -1;
-    std::vector<uint32_t> open_scopes; // graph.scopes index per level
+    std::vector<uint32_t> open_scopes; // scope index per level
+    std::vector<uint32_t> scope_counts;
+    std::vector<std::pair<uint32_t, int>> staged_scopes;
+    std::vector<std::pair<uint32_t, Step>> staged_steps;
+    std::vector<StagedEdge> staged_edges;
     std::vector<Loop> loops;
 
     uint32_t block() {
@@ -628,22 +693,25 @@ class ForwardBuilder {
         return static_cast<uint32_t>(graph.blocks.size() - 1);
     }
     void edge(uint32_t from, uint32_t to) {
-        auto& successors = graph.blocks[from].successors;
-        graph.blocks[to].predecessors.push_back({from, static_cast<uint32_t>(successors.size())});
-        successors.push_back(to);
+        const uint32_t index = graph.blocks[from].succ_count++;
+        graph.blocks[to].pred_count++;
+        staged_edges.push_back({from, to, index});
     }
     void emit(Step step) {
         step.level = level;
-        graph.blocks[current].steps.push_back(step);
+        graph.blocks[current].step_count++;
+        staged_steps.emplace_back(current, step);
     }
     void open() {
         ++level;
-        graph.scopes.emplace_back();
-        open_scopes.push_back(static_cast<uint32_t>(graph.scopes.size() - 1));
+        scope_counts.push_back(0);
+        open_scopes.push_back(static_cast<uint32_t>(scope_counts.size() - 1));
     }
     void declare(int symbol) {
         if (symbol >= 0) {
-            graph.scopes[open_scopes.back()].push_back(symbol);
+            const uint32_t scope = open_scopes.back();
+            scope_counts[scope]++;
+            staged_scopes.emplace_back(scope, symbol);
         }
     }
     // The call temporaries `e` materializes (Expr::Temporary) live in the scope that holds the
@@ -684,7 +752,7 @@ class ForwardBuilder {
             declare(e.symbol);
         }
     }
-    void temporaries(const std::unique_ptr<Expr>& e) {
+    void temporaries(const E& e) {
         if (e) {
             temporaries(*e);
         }
@@ -694,9 +762,56 @@ class ForwardBuilder {
             const uint32_t scope = open_scopes[static_cast<size_t>(at)];
             Step step{Step::Close};
             step.scope = scope;
-            step.count = static_cast<uint32_t>(graph.scopes[scope].size());
-            graph.blocks[current].steps.push_back(step);
-            graph.blocks[current].steps.back().level = at;
+            step.count = scope_counts[scope];
+            step.level = at;
+            graph.blocks[current].step_count++;
+            staged_steps.emplace_back(current, step);
+        }
+    }
+    void finalize() {
+        const size_t n_blocks = graph.blocks.size();
+        uint32_t step_total = 0;
+        uint32_t succ_total = 0;
+        uint32_t pred_total = 0;
+        for (size_t b = 0; b < n_blocks; ++b) {
+            auto& blk = graph.blocks[b];
+            blk.step_begin = step_total;
+            step_total += blk.step_count;
+            blk.succ_begin = succ_total;
+            succ_total += blk.succ_count;
+            blk.pred_begin = pred_total;
+            pred_total += blk.pred_count;
+        }
+        graph.steps.resize(step_total);
+        graph.successors.resize(succ_total);
+        graph.predecessors.resize(pred_total);
+        std::vector<uint32_t> step_cursor(n_blocks);
+        std::vector<uint32_t> succ_cursor(n_blocks);
+        std::vector<uint32_t> pred_cursor(n_blocks);
+        for (size_t b = 0; b < n_blocks; ++b) {
+            step_cursor[b] = graph.blocks[b].step_begin;
+            succ_cursor[b] = graph.blocks[b].succ_begin;
+            pred_cursor[b] = graph.blocks[b].pred_begin;
+        }
+        for (const auto& [b, step] : staged_steps) {
+            graph.steps[step_cursor[b]++] = step;
+        }
+        for (const auto& e : staged_edges) {
+            graph.successors[succ_cursor[e.from]++] = e.to;
+            graph.predecessors[pred_cursor[e.to]++] = {e.from, e.index};
+        }
+        const size_t n_scopes = scope_counts.size();
+        graph.scope_offsets.resize(n_scopes);
+        graph.scope_counts = std::move(scope_counts);
+        uint32_t scope_total = 0;
+        for (size_t s = 0; s < n_scopes; ++s) {
+            graph.scope_offsets[s] = scope_total;
+            scope_total += graph.scope_counts[s];
+        }
+        graph.scope_data.resize(scope_total);
+        std::vector<uint32_t> scope_cursor = graph.scope_offsets;
+        for (const auto& [sc, sym] : staged_scopes) {
+            graph.scope_data[scope_cursor[sc]++] = sym;
         }
     }
     void close() {
@@ -905,9 +1020,14 @@ class ForwardBuilder {
 };
 } // namespace
 
+void build_forward_into(const Stmt& body, Forward& out) {
+    out.clear();
+    ForwardBuilder(out).body(body);
+}
+
 Forward build_forward(const Stmt& body) {
     Forward graph;
-    ForwardBuilder(graph).body(body);
+    build_forward_into(body, graph);
     return graph;
 }
 
@@ -919,7 +1039,7 @@ std::vector<uint32_t> forward_rank(const Forward& graph) {
     seen[0] = true;
     while (!stack.empty()) {
         auto& [at, child] = stack.back();
-        const auto& successors = graph.blocks[at].successors;
+        const auto successors = graph.block_successors(at);
         if (child < successors.size()) {
             const uint32_t to = successors[successors.size() - 1 - child++];
             if (!seen[to]) {

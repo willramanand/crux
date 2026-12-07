@@ -601,9 +601,9 @@ static void validate_caller_parameters(Source& source, const std::vector<Paramet
         }
     }
 }
-static std::unique_ptr<Expr> synthesize_caller(Span span, const Type& caller_type,
-                                               const Function* current_function) {
-    auto call = std::make_unique<Expr>();
+static E synthesize_caller(Span span, const Type& caller_type,
+                           const Function* current_function) {
+    auto call = make_expr();
     call->kind = Expr::PointerMethod;
     call->text = "caller_location";
     call->type = caller_type;
@@ -2184,7 +2184,7 @@ const Function* const_callee_of(const Program& program, const Expr& call, bool a
     // empty inside a generic body).
     const std::string& key = call.instance_call && call.instance_call->generic
                                  ? call.instance_call->generic->link_name
-                                 : call.link_name;
+                                 : call.link_name.str();
     if (call.kind != Expr::Call || key.empty()) {
         return nullptr;
     }
@@ -2232,34 +2232,33 @@ const Function* ready_const_fn(Program& program, Unit& unit, const std::string& 
 }
 struct LengthFold {
     Wide value = 0;
-    std::unique_ptr<Expr> expr;
+    E expr;
 };
-std::unique_ptr<Expr> make_length_int(Wide value, Span span) {
-    auto out = std::make_unique<Expr>();
+E make_length_int(Wide value, Span span) {
+    auto out = make_expr();
     out->kind = Expr::Integer;
     out->span = span;
     out->text = const_argument_text(value);
     out->constant = value;
     return out;
 }
-std::unique_ptr<Expr> make_length_name(std::string name, Span span) {
-    auto out = std::make_unique<Expr>();
+E make_length_name(std::string name, Span span) {
+    auto out = make_expr();
     out->kind = Expr::Name;
     out->span = span;
     out->text = std::move(name);
     return out;
 }
-std::unique_ptr<Expr> make_length_unary(std::string op, std::unique_ptr<Expr> inner, Span span) {
-    auto out = std::make_unique<Expr>();
+E make_length_unary(std::string op, E inner, Span span) {
+    auto out = make_expr();
     out->kind = Expr::Unary;
     out->span = span;
     out->text = std::move(op);
     out->args.push_back(std::move(inner));
     return out;
 }
-std::unique_ptr<Expr> make_length_binary(std::string op, std::unique_ptr<Expr> lhs,
-                                         std::unique_ptr<Expr> rhs, Span span) {
-    auto out = std::make_unique<Expr>();
+E make_length_binary(std::string op, E lhs, E rhs, Span span) {
+    auto out = make_expr();
     out->kind = Expr::Binary;
     out->span = span;
     out->text = std::move(op);
@@ -2592,9 +2591,12 @@ uint64_t fold_length(Program& program, Unit& unit, const Expr& e, const LocalNam
 Type resolve_array_type(Program& program, Unit& unit, Type element, const Expr& length_expr,
                         const LocalNames* locals) {
     const PlaceholderScope placeholder_scope;
-    LengthFold folded = fold_length_node(program, unit, length_expr, locals);
+    LengthFold folded = [&] {
+        AstArenaPauseGuard pause;
+        return fold_length_node(program, unit, length_expr, locals);
+    }();
     if (folded.expr) {
-        std::shared_ptr<const Expr> shared_expr = std::move(folded.expr);
+        std::shared_ptr<const Expr> shared_expr = to_shared_expr(std::move(folded.expr));
         Type made = Type::array(std::move(element), 1, canonical_length_text(*shared_expr));
         made.length_expr = std::move(shared_expr);
         return made;
@@ -2846,9 +2848,12 @@ crux::Type crux::substitute_array_length(const Program& program, Type element,
     Source* err_source =
         source ? source : (!program.units.empty() ? program.units[0]->source : nullptr);
     const Span use_span = (span.start != 0 || span.end != 0) ? span : array_type.length_expr->span;
-    LengthFold folded = substitute_length_node(*array_type.length_expr, lookup, err_source);
+    LengthFold folded = [&] {
+        AstArenaPauseGuard pause;
+        return substitute_length_node(*array_type.length_expr, lookup, err_source);
+    }();
     if (folded.expr) {
-        std::shared_ptr<const Expr> shared_expr = std::move(folded.expr);
+        std::shared_ptr<const Expr> shared_expr = to_shared_expr(std::move(folded.expr));
         Type made = Type::array(std::move(element), 1, canonical_length_text(*shared_expr));
         made.length_expr = std::move(shared_expr);
         return made;
@@ -3227,7 +3232,7 @@ std::optional<std::string> crux::reflect_descriptor(const Program& program, cons
     return text;
 }
 crux::E crux::clone_constant_expr(const Expr& e, Span span) {
-    auto c = std::make_unique<Expr>();
+    auto c = make_expr();
     c->span = span;
     c->type = e.type;
     c->constant = e.constant;
@@ -3366,10 +3371,10 @@ size_t result_positions(Program& program, const Type& type) {
     }
     if (!program.result_position_memo) {
         program.result_position_memo =
-            std::make_unique<std::unordered_map<const std::string*, std::pair<TypeName, size_t>>>();
+            std::make_unique<std::unordered_map<SymbolId, std::pair<TypeName, size_t>>>();
     }
     auto& memo = *program.result_position_memo;
-    if (auto found = memo.find(type.name.identity()); found != memo.end()) {
+    if (auto found = memo.find(type.name.id()); found != memo.end()) {
         return found->second.second;
     }
     size_t count = type.form == Type::Result ? 1 : 0;
@@ -3380,7 +3385,7 @@ size_t result_positions(Program& program, const Type& type) {
     if (type.error) {
         add(result_positions(program, *type.error));
     }
-    memo.emplace(type.name.identity(), std::pair{type.name, count});
+    memo.emplace(type.name.id(), std::pair{type.name, count});
     return count;
 }
 void finish_alias(Program& program, Unit& owner, TypeAlias& alias, size_t outer_level);
@@ -6318,7 +6323,7 @@ namespace {
 // (see validate_array_storage). Valid once traits are final.
 TypeFacts& type_facts(const Program& program, const Type& type) {
     auto& memo = *program.type_facts;
-    if (auto found = memo.find(type.name.identity()); found != memo.end()) {
+    if (auto found = memo.find(type.name.id()); found != memo.end()) {
         return found->second;
     }
     const TypeFacts* element = type.element ? &type_facts(program, *type.element) : nullptr;
@@ -6357,7 +6362,7 @@ TypeFacts& type_facts(const Program& program, const Type& type) {
         facts.cleanup =
             type.form == Type::Owner || (type.form == Type::Optional && element_cleanup);
     }
-    return memo.emplace(type.name.identity(), std::move(facts)).first->second;
+    return memo.emplace(type.name.id(), std::move(facts)).first->second;
 }
 // storage_layout() through the memo: computed on first need (a reference's referent is never
 // laid out for the reference), then O(1).
@@ -6424,7 +6429,7 @@ size_t nominal_result_positions(Program& program, const Type& type) {
 // position of every value.
 void charge_nominal_results(Program& program, Source& source, const Type& type, Span span) {
     if (!program.type_facts) {
-        program.type_facts = std::make_unique<std::unordered_map<const std::string*, TypeFacts>>();
+        program.type_facts = std::make_unique<std::unordered_map<SymbolId, TypeFacts>>();
     }
     spend_result_positions(program, source, nominal_result_positions(program, type));
     if (program.alias_result_positions > program.alias_result_budget) {
@@ -6444,7 +6449,7 @@ void charge_value_results(Program& program, Source& source, const Type& type, Sp
         return;
     }
     if (!program.type_facts) {
-        program.type_facts = std::make_unique<std::unordered_map<const std::string*, TypeFacts>>();
+        program.type_facts = std::make_unique<std::unordered_map<SymbolId, TypeFacts>>();
     }
     spend_result_positions(
         program, source,
@@ -6633,7 +6638,7 @@ void reject_linear_arrays(const Program& program, Source& source, const Type& ty
 // Memoized per distinct type: a type that passed once is not walked again.
 void validate_array_storage(const Program& program, Source& source, const Type& type, Span span) {
     if (!program.type_facts) {
-        program.type_facts = std::make_unique<std::unordered_map<const std::string*, TypeFacts>>();
+        program.type_facts = std::make_unique<std::unordered_map<SymbolId, TypeFacts>>();
     }
     if (!allow_uninit_linear_array && type.form == Type::Array &&
         holds_linear_parameter(program, *type.element)) {
@@ -8628,7 +8633,7 @@ class Checker {
     }
     // An arm's statements followed by what it does with its value (a never call stays a call).
     S arm_block(MatchArm& arm, const ArmTarget& target) {
-        auto block = std::make_unique<Stmt>();
+        auto block = make_stmt();
         block->kind = Stmt::Block;
         block->span = arm.span;
         if (arm.body) {
@@ -8642,13 +8647,13 @@ class Checker {
             if (if_form(*value)) {
                 block->statements.push_back(if_statement(*value, target));
             } else if (arm.terminates || target.kind == ArmTarget::Discard) {
-                auto st = std::make_unique<Stmt>();
+                auto st = make_stmt();
                 st->kind = arm.terminates ? Stmt::Expression : Stmt::Discard;
                 st->span = span;
                 st->expr = std::move(value);
                 block->statements.push_back(std::move(st));
             } else {
-                auto st = std::make_unique<Stmt>();
+                auto st = make_stmt();
                 st->kind = Stmt::Assign;
                 st->op = "=";
                 st->span = span;
@@ -8665,7 +8670,7 @@ class Checker {
     // and then assign or discard their value; an `else if` value nests the same way.
     S if_statement(Expr& e, const ArmTarget& target) {
         std::erase(statement_forms, &e);
-        auto st = std::make_unique<Stmt>();
+        auto st = make_stmt();
         st->span = e.span;
         auto& then = *e.arms[0];
         auto& otherwise = *e.arms[1];
@@ -8744,7 +8749,7 @@ class Checker {
             const Type type = slot->type;
             const Span span = slot->span;
             const std::string name = "$if" + std::to_string(++if_form_locals);
-            auto local = std::make_unique<Stmt>();
+            auto local = make_stmt();
             local->kind = Stmt::Binding;
             local->span = span;
             local->name = name;
@@ -8862,7 +8867,7 @@ class Checker {
             } else if (child.kind == Stmt::Return) {
                 const Type type = top->type;
                 const std::string name = "$if" + std::to_string(++if_form_locals);
-                auto local = std::make_unique<Stmt>();
+                auto local = make_stmt();
                 local->kind = Stmt::Binding;
                 local->span = top->span;
                 local->name = name;
@@ -17075,7 +17080,7 @@ class Checker {
         }
     }
     E make_expr() const {
-        auto out = std::make_unique<Expr>();
+        auto out = crux::make_expr();
         // Evict any stale cache entry from a previously freed Expr at this same address.
         invalidate_hint(out.get());
         return out;
@@ -17430,11 +17435,11 @@ class Checker {
             st.expr = std::move(made);
             return false;
         }
-        auto first = std::make_unique<Stmt>();
+        auto first = make_stmt();
         first->kind = Stmt::Expression;
         first->span = span;
         first->expr = std::move(attempt);
-        auto last = std::make_unique<Stmt>();
+        auto last = make_stmt();
         last->kind = Stmt::Return;
         last->span = st.span;
         last->expr = std::move(made);
@@ -19518,7 +19523,10 @@ class Checker {
             }
             const LocalNames locals = local_names();
             const PlaceholderScope placeholder_scope;
-            LengthFold count = fold_length_node(program, unit, *e->count, &locals);
+            LengthFold count = [&] {
+                AstArenaPauseGuard pause;
+                return fold_length_node(program, unit, *e->count, &locals);
+            }();
             if (count.expr) {
                 const std::string got_text = canonical_length_text(*count.expr);
                 if (!expected->length_expr || got_text != expected->length_text) {
@@ -19528,7 +19536,7 @@ class Checker {
                                                       : std::to_string(expected->length)),
                            e->count->span);
                 }
-                e->count = std::shared_ptr<const Expr>(std::move(count.expr));
+                e->count = to_shared_expr(std::move(count.expr));
             } else {
                 if (count.value > Wide{INT64_MAX}) {
                     s.fail("E0002", "array length exceeds 2^63 - 1 elements (64-bit signed index)",
@@ -21240,7 +21248,7 @@ class Checker {
         init->module_segments = 1;
         init->span = span;
         init->args.push_back(handler_number(kind, span));
-        auto binding = std::make_unique<Stmt>();
+        auto binding = make_stmt();
         binding->kind = Stmt::Binding;
         binding->span = span;
         binding->name = name;
@@ -21256,7 +21264,7 @@ class Checker {
         block.kind = Stmt::Block;
         block.span = st.span;
         block.statements.push_back(std::move(binding));
-        block.statements.push_back(std::make_unique<Stmt>(std::move(st)));
+        block.statements.push_back(make_stmt(std::move(st)));
         st = std::move(block);
         return true;
     }
@@ -21369,7 +21377,7 @@ class Checker {
             pair->args.push_back(std::move(idx));
             pair->args.push_back(range_field("start", element.span));
             element.expr = std::move(pair);
-            auto bump = std::make_unique<Stmt>();
+            auto bump = make_stmt();
             bump->kind = Stmt::Assign;
             bump->op = "+=";
             bump->span = head;
@@ -21494,10 +21502,10 @@ class Checker {
             tail_parts.push_back(std::move(body.statements[k]));
         }
         auto user = std::move(body.statements.back());
-        auto step = std::make_unique<Stmt>();
+        auto step = make_stmt();
         step->kind = Stmt::IfLet;
         const bool wrap_body = enumerating || element->destructure || !tail_parts.empty();
-        const std::string iter_item = wrap_body ? (view_name + "$it") : element->name;
+        const std::string iter_item = wrap_body ? (view_name + "$it") : element->name.str();
         step->name = iter_item;
         step->span = {element->span.start, user->span.end};
         auto name = make_expr();
@@ -21507,7 +21515,7 @@ class Checker {
         step->condition =
             method_call(place ? std::move(place) : std::move(name), "next", element->span);
         if (wrap_body) {
-            auto wrapped = std::make_unique<Stmt>();
+            auto wrapped = make_stmt();
             wrapped->kind = Stmt::Block;
             wrapped->span = user->span;
             auto item_name = make_expr();
@@ -21540,7 +21548,7 @@ class Checker {
                 wrapped->statements.push_back(std::move(part));
             }
             if (enumerating) {
-                auto bump = std::make_unique<Stmt>();
+                auto bump = make_stmt();
                 bump->kind = Stmt::Assign;
                 bump->op = "+=";
                 bump->span = head;
@@ -21559,10 +21567,10 @@ class Checker {
         } else {
             step->body = std::move(user);
         }
-        auto brk = std::make_unique<Stmt>();
+        auto brk = make_stmt();
         brk->kind = Stmt::Break;
         brk->span = head;
-        auto stop = std::make_unique<Stmt>();
+        auto stop = make_stmt();
         stop->kind = Stmt::Block;
         stop->span = head;
         stop->statements.push_back(std::move(brk));
@@ -23257,7 +23265,7 @@ class Checker {
         }
     }
     static E clone_parsed_expr(const Expr& src) {
-        auto copy = std::make_unique<Expr>();
+        auto copy = crux::make_expr();
         copy->kind = src.kind;
         copy->span = src.span;
         copy->text = src.text;
@@ -24569,7 +24577,8 @@ class Checker {
                     if (!ua.init) {
                         return;
                     }
-                    auto checked_expr = std::make_unique<Expr>(std::move(*ua.init));
+                    AstArenaPauseGuard pause;
+                    auto checked_expr = crux::make_expr(std::move(*ua.init));
                     invalidate_hint_tree(*checked_expr);
                     const size_t before = s.diagnostics.size();
                     const Unwind restore(*this);
@@ -24580,7 +24589,7 @@ class Checker {
                             s.diagnostics[di].code = "E0802";
                         }
                     }
-                    ua.init = std::shared_ptr<Expr>(std::move(checked_expr));
+                    ua.init = to_shared_expr(std::move(checked_expr));
                     if (!ok) {
                         return;
                     }
@@ -24608,7 +24617,7 @@ class Checker {
                     ua.resolved_struct = canonical;
                     ua.canonical_value = canon_out.str();
                     ua.display_value = disp_out.str();
-                    ua.evaluated = std::shared_ptr<Expr>(std::move(tree));
+                    ua.evaluated = to_shared_expr(std::move(tree));
                 });
             }
         };
@@ -24827,7 +24836,10 @@ class Phases {
     struct Visiting {
         Program& program;
         const Unit* outer;
-        Visiting(Program& p, const Unit* unit) : program(p), outer(p.checking_unit) {
+        AstArenaScope arena_scope;
+        Visiting(Program& p, Unit* unit)
+            : program(p), outer(p.checking_unit),
+              arena_scope(unit ? ensure_arena(unit->module).get() : nullptr) {
             program.checking_unit = unit;
         }
         Visiting(const Visiting&) = delete;
@@ -29515,6 +29527,7 @@ class Phases {
         bool exposed, const std::vector<GenericParam>* owner_generics,
         const std::vector<Type>& interface_args, const std::map<std::string, Type>& assoc_types,
         std::optional<size_t> conformance_statement = std::nullopt) {
+        AstArenaScope arena_scope(ensure_arena(unit.module).get());
         Function* tmpl = r.default_template;
         auto made = std::make_unique<Function>();
         made->name = target_spelling + '.' + r.name;
@@ -29566,7 +29579,7 @@ class Phases {
         made->exported_receiver_view = tmpl->exported_receiver_view;
         made->store_into = store_plan(program, *made);
 
-        auto call = std::make_unique<Expr>();
+        auto call = make_expr();
         call->kind = Expr::Call;
         call->span = conformance_span;
         call->text = tmpl->name;
@@ -29579,7 +29592,7 @@ class Phases {
         }
         call->instance_call = std::move(ic);
         for (size_t i = 0; i < made->parameters.size(); ++i) {
-            auto arg = std::make_unique<Expr>();
+            auto arg = make_expr();
             arg->kind = Expr::Name;
             arg->span = conformance_span;
             arg->text = made->parameters[i].name;
@@ -29587,7 +29600,7 @@ class Phases {
             arg->symbol = made->parameters[i].symbol;
             arg->is_place = true;
             if (!made->parameters[i].type.copyable()) {
-                auto mv = std::make_unique<Expr>();
+                auto mv = make_expr();
                 mv->kind = Expr::Move;
                 mv->span = conformance_span;
                 mv->text = "move";
@@ -29598,11 +29611,11 @@ class Phases {
                 call->args.push_back(std::move(arg));
             }
         }
-        auto stmt = std::make_unique<Stmt>();
+        auto stmt = make_stmt();
         stmt->kind = made->result.name == "void" ? Stmt::Expression : Stmt::Return;
         stmt->span = conformance_span;
         stmt->expr = std::move(call);
-        auto blk = std::make_unique<Stmt>();
+        auto blk = make_stmt();
         blk->kind = Stmt::Block;
         blk->span = conformance_span;
         blk->statements.push_back(std::move(stmt));
@@ -29994,6 +30007,7 @@ class Phases {
                                 }
                             }
                             if (int_hash) {
+                                AstArenaScope arena_scope(ensure_arena(unit.module).get());
                                 auto made = std::make_unique<Function>();
                                 made->name = decl.target.name.str() + ".hash";
                                 made->link_name = "crux_fn_" + unit.module.name + '$' +
@@ -30011,7 +30025,7 @@ class Phases {
                                 made->result = int_hash->result;
                                 made->store_into = store_plan(program, *made);
 
-                                auto self_ref = std::make_unique<Expr>();
+                                auto self_ref = make_expr();
                                 self_ref->kind = Expr::Name;
                                 self_ref->span = decl.span;
                                 self_ref->text = made->parameters[0].name;
@@ -30019,21 +30033,21 @@ class Phases {
                                 self_ref->symbol = 0;
                                 self_ref->is_place = true;
 
-                                auto deref = std::make_unique<Expr>();
+                                auto deref = make_expr();
                                 deref->kind = Expr::Dereference;
                                 deref->span = decl.span;
                                 deref->type = target;
                                 deref->is_place = true;
                                 deref->args.push_back(std::move(self_ref));
 
-                                auto raw_val = std::make_unique<Expr>();
+                                auto raw_val = make_expr();
                                 raw_val->kind = Expr::PointerMethod;
                                 raw_val->text = "distinct_repr";
                                 raw_val->span = decl.span;
                                 raw_val->type = repr;
                                 raw_val->args.push_back(std::move(deref));
 
-                                auto tmp = std::make_unique<Expr>();
+                                auto tmp = make_expr();
                                 tmp->kind = Expr::Temporary;
                                 tmp->span = decl.span;
                                 tmp->type = repr;
@@ -30041,14 +30055,14 @@ class Phases {
                                 tmp->is_place = true;
                                 tmp->args.push_back(std::move(raw_val));
 
-                                auto borrow_raw = std::make_unique<Expr>();
+                                auto borrow_raw = make_expr();
                                 borrow_raw->kind = Expr::Borrow;
                                 borrow_raw->text = "&";
                                 borrow_raw->span = decl.span;
                                 borrow_raw->type = Type::compose(Type::SharedReference, repr);
                                 borrow_raw->args.push_back(std::move(tmp));
 
-                                auto state_arg = std::make_unique<Expr>();
+                                auto state_arg = make_expr();
                                 state_arg->kind = Expr::Name;
                                 state_arg->span = decl.span;
                                 state_arg->text = made->parameters[1].name;
@@ -30056,7 +30070,7 @@ class Phases {
                                 state_arg->symbol = 1;
                                 state_arg->is_place = true;
 
-                                auto call = std::make_unique<Expr>();
+                                auto call = make_expr();
                                 call->kind = Expr::Call;
                                 call->span = decl.span;
                                 call->text = int_hash->name;
@@ -30065,12 +30079,12 @@ class Phases {
                                 call->args.push_back(std::move(borrow_raw));
                                 call->args.push_back(std::move(state_arg));
 
-                                auto st = std::make_unique<Stmt>();
+                                auto st = make_stmt();
                                 st->kind = Stmt::Expression;
                                 st->span = decl.span;
                                 st->expr = std::move(call);
 
-                                auto blk = std::make_unique<Stmt>();
+                                auto blk = make_stmt();
                                 blk->kind = Stmt::Block;
                                 blk->span = decl.span;
                                 blk->statements.push_back(std::move(st));
@@ -30105,7 +30119,7 @@ class Phases {
                             made->store_into = store_plan(program, *made);
 
                             auto wrap_arg = [&](int sym, const std::string& pname) {
-                                auto ref = std::make_unique<Expr>();
+                                auto ref = make_expr();
                                 ref->kind = Expr::Name;
                                 ref->span = decl.span;
                                 ref->text = pname;
@@ -30113,14 +30127,14 @@ class Phases {
                                 ref->symbol = sym;
                                 ref->is_place = true;
 
-                                auto deref = std::make_unique<Expr>();
+                                auto deref = make_expr();
                                 deref->kind = Expr::Dereference;
                                 deref->span = decl.span;
                                 deref->type = target;
                                 deref->is_place = true;
                                 deref->args.push_back(std::move(ref));
 
-                                auto raw = std::make_unique<Expr>();
+                                auto raw = make_expr();
                                 raw->kind = Expr::PointerMethod;
                                 raw->text = "distinct_repr";
                                 raw->span = decl.span;
@@ -30128,7 +30142,7 @@ class Phases {
                                 raw->args.push_back(std::move(deref));
                                 return raw;
                             };
-                            auto cmp = std::make_unique<Expr>();
+                            auto cmp = make_expr();
                             cmp->kind = Expr::Binary;
                             cmp->text = "==";
                             cmp->span = decl.span;
@@ -30136,12 +30150,12 @@ class Phases {
                             cmp->args.push_back(wrap_arg(0, made->parameters[0].name));
                             cmp->args.push_back(wrap_arg(1, made->parameters[1].name));
 
-                            auto ret = std::make_unique<Stmt>();
+                            auto ret = make_stmt();
                             ret->kind = Stmt::Return;
                             ret->span = decl.span;
                             ret->expr = std::move(cmp);
 
-                            auto blk = std::make_unique<Stmt>();
+                            auto blk = make_stmt();
                             blk->kind = Stmt::Block;
                             blk->span = decl.span;
                             blk->statements.push_back(std::move(ret));
@@ -32604,19 +32618,22 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
         try {
             for (const size_t u : ordered_dirty) {
                 auto& unit = *program.units[u];
+                auto& parsed_dirty = parsed[parsed_pos.at(u)];
                 struct UnitVisit {
                     Program& p;
                     const Unit* outer;
-                    UnitVisit(Program& pr, const Unit* cur) : p(pr), outer(pr.checking_unit) {
+                    AstArenaScope arena_scope;
+                    UnitVisit(Program& pr, const Unit* cur, AstArena* arena)
+                        : p(pr), outer(pr.checking_unit), arena_scope(arena) {
                         p.checking_unit = cur;
                     }
                     ~UnitVisit() {
                         p.checking_unit = outer;
                     }
-                } const visiting(program, &unit);
+                } const visiting(program, &unit, ensure_arena(parsed_dirty.module).get());
                 auto checker = std::make_unique<Checker>(program, unit);
                 checker->prepare_for_body_recheck();
-                const auto& repl = parsed[parsed_pos.at(u)].replaceable_fns;
+                const auto& repl = parsed_dirty.replaceable_fns;
                 for (const size_t fi : repl) {
                     checker->check_plain_body(unit.module.functions[fi]);
                 }
@@ -32940,6 +32957,12 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
     }
 
     // Step 7: Commit!
+    for (auto& p : parsed) {
+        if (p.module.arena) {
+            program.units[p.unit_index]->module.retained_arenas.push_back(
+                std::move(p.module.arena));
+        }
+    }
     program.phases_complete = true;
     program.borrows_checked = true;
     program.type_facts.reset();

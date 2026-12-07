@@ -98,7 +98,7 @@ Value Backend::simd_unary(const Expr& e, const Value& a) {
     Expr subtract;
     subtract.text = "-";
     subtract.span = e.span;
-    auto operand = std::make_unique<Expr>();
+    auto operand = make_expr();
     operand->type = e.type;
     subtract.args.push_back(std::move(operand));
     return simd_arithmetic(subtract, lane_integer(a.type, "0"), a);

@@ -53,14 +53,14 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
     };
     std::vector<uint32_t> stamp(count, none), stack;
     for (uint32_t h = count; h-- > 0;) {
-        if (!blocks[h].loop_head || blocks[h].predecessors.empty()) {
+        const auto preds = graph.block_predecessors(h);
+        if (!blocks[h].loop_head || preds.empty()) {
             continue;
         }
         head[h] = true;
         innermost[h] = h;
         ++work.loops;
         stamp[h] = h;
-        const auto& preds = blocks[h].predecessors;
         for (size_t i = 1; i < preds.size(); ++i) {
             const uint32_t x = find(preds[i]);
             if (stamp[x] != h) {
@@ -77,8 +77,9 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
                 innermost[x] = h;
             }
             rep[x] = h;
-            charge(1 + blocks[x].predecessors.size());
-            for (uint32_t p : blocks[x].predecessors) {
+            const auto x_preds = graph.block_predecessors(x);
+            charge(1 + x_preds.size());
+            for (uint32_t p : x_preds) {
                 const uint32_t y = find(p);
                 if (stamp[y] != h) {
                     stamp[y] = h;
@@ -134,8 +135,8 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
     uint32_t points = 0;
     for (uint32_t b : order) {
         block_entry[b] = points;
-        points = checked(points + 1 + blocks[b].instructions.size());
-        work.instructions += blocks[b].instructions.size();
+        points = checked(points + 1 + blocks[b].instr_count);
+        work.instructions += blocks[b].instr_count;
     }
     work.points = points;
     charge(points);
@@ -145,7 +146,7 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
     auto point_low = [&](uint32_t h) { return block_entry[order[loop_low[h]]]; };
     auto point_high = [&](uint32_t h) {
         const uint32_t last = order[loop_high[h]];
-        return checked(block_entry[last] + blocks[last].instructions.size());
+        return checked(block_entry[last] + blocks[last].instr_count);
     };
 
     // Symbols, defs and uses in point order (uses: reads; defs: Kill, arm bindings). Record
@@ -156,7 +157,7 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
     };
     std::vector<std::vector<UseSite>> use_sites;
     for (uint32_t b : order) {
-        const auto& instructions = blocks[b].instructions;
+        const auto instructions = graph.block_instructions(b);
         for (uint32_t i = 0; i < instructions.size(); ++i) {
             const auto& instruction = instructions[i];
             if (instruction.kind == Instruction::Evaluate && instruction.symbol >= 0) {
@@ -172,7 +173,7 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
         }
     }
     for (uint32_t b : order) {
-        const auto& instructions = blocks[b].instructions;
+        const auto instructions = graph.block_instructions(b);
         for (uint32_t i = 0; i < instructions.size(); ++i) {
             const auto& instruction = instructions[i];
             const uint32_t point = block_entry[b] + 1 + i;
@@ -194,7 +195,7 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
         }
     }
     for (uint32_t b = 0; b < count; ++b) { // the old pass ran each block backwards
-        const auto& instructions = blocks[b].instructions;
+        const auto instructions = graph.block_instructions(b);
         for (uint32_t i = checked(instructions.size()); i-- > 0;) {
             const auto& instruction = instructions[i];
             const uint32_t point = block_entry[b] + 1 + i;
@@ -224,10 +225,11 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
     // loop can die. Each edge is listed under the loops it leaves (a break leaves one).
     std::vector<std::vector<uint32_t>> exits(count);
     for (uint32_t p = 0; p < count; ++p) {
-        if (blocks[p].successors.size() < 2) {
+        const auto successors = graph.block_successors(p);
+        if (successors.size() < 2) {
             continue;
         }
-        for (uint32_t s : blocks[p].successors) {
+        for (uint32_t s : successors) {
             if (s == exit_block) {
                 continue;
             }
@@ -277,7 +279,7 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
                 return;
             }
             covers.push_back({entry, entry + j});
-            const auto& preds = blocks[b].predecessors;
+            const auto preds = graph.block_predecessors(b);
             if (head[b] && def_between(point_low(b), point_high(b)) == none) {
                 covers.push_back({point_low(b), point_high(b)});
                 const uint32_t low = loop_low[b], high = loop_high[b];
@@ -309,11 +311,11 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
             }
             visited[b] = index;
             ++work.visits;
-            const auto& successors = blocks[b].successors;
+            const auto successors = graph.block_successors(b);
             if (successors.size() >= 2) {
                 candidates.insert(candidates.end(), successors.begin(), successors.end());
             }
-            walk_back(b, checked(blocks[b].instructions.size()));
+            walk_back(b, checked(blocks[b].instr_count));
         }
         std::sort(covers.begin(), covers.end(),
                   [](const Interval& a, const Interval& b) { return a.first < b.first; });
@@ -406,14 +408,14 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
             }
             chase_stamp[b] = start;
             chase.push_back(b);
-            const auto& block = blocks[b];
-            if (block.successors.size() != 1 || block.successors[0] == exit_block ||
-                block_entry[block.successors[0]] == none ||
-                !std::all_of(block.instructions.begin(), block.instructions.end(), pure)) {
+            const auto succs = graph.block_successors(b);
+            const auto instrs = graph.block_instructions(b);
+            if (succs.size() != 1 || succs[0] == exit_block || block_entry[succs[0]] == none ||
+                !std::all_of(instrs.begin(), instrs.end(), pure)) {
                 result = block_entry[b];
                 break;
             }
-            b = block.successors[0];
+            b = succs[0];
         }
         for (uint32_t visited_block : chase) {
             entry_canon[visited_block] = result;
@@ -423,7 +425,7 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
     std::vector<uint32_t> exit_canon(count, none);
     auto canonical = [&](uint32_t s) {
         if (exit_canon[s] == none) {
-            const auto& instructions = blocks[s].instructions;
+            const auto instructions = graph.block_instructions(s);
             const uint32_t last = first_record[s] - block_entry[s] - 1; // index of the record
             const bool pure_prefix =
                 std::all_of(instructions.begin(), instructions.begin() + last + 1, pure);
@@ -467,8 +469,9 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
         seen[0] = true;
         while (!dfs.empty()) {
             auto& [b, next] = dfs.back();
-            if (next < blocks[b].successors.size()) {
-                const uint32_t s = blocks[b].successors[next++];
+            const auto succs = graph.block_successors(b);
+            if (next < succs.size()) {
+                const uint32_t s = succs[next++];
                 if (!seen[s]) {
                     seen[s] = true;
                     dfs.emplace_back(s, 0);
@@ -516,7 +519,7 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
     for (uint32_t i = 1; i < rpo.size(); ++i) {
         const uint32_t b = rpo[i];
         uint32_t chosen = none;
-        for (uint32_t p : blocks[b].predecessors) {
+        for (uint32_t p : graph.block_predecessors(b)) {
             if (rank[p] == none || rank[p] >= i) {
                 continue;
             }
@@ -541,7 +544,7 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
     // only where the symbol is live on entry) + def-use by renaming down the dominator tree.
     std::vector<std::vector<uint32_t>> frontier(count);
     for (uint32_t b : rpo) {
-        const auto& preds = blocks[b].predecessors;
+        const auto preds = graph.block_predecessors(b);
         if (preds.size() < 2) {
             continue;
         }
@@ -584,7 +587,7 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
                 }
                 phi_stamp[join] = index;
                 Version phi{index, join, block_entry[join], true, {}};
-                phi.operands.assign(blocks[join].predecessors.size(), none);
+                phi.operands.assign(blocks[join].pred_count, none);
                 block_phis[join].push_back(checked(versions.size()));
                 versions.push_back(std::move(phi));
                 ++work.phis;
@@ -594,7 +597,7 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
     }
     std::unordered_map<uint64_t, uint32_t> edge_slot; // (pred << 32 | block) -> pred index
     for (uint32_t b = 0; b < count; ++b) {
-        const auto& preds = blocks[b].predecessors;
+        const auto preds = graph.block_predecessors(b);
         for (uint32_t k = 0; k < preds.size(); ++k) {
             edge_slot.emplace((static_cast<uint64_t>(preds[k]) << 32) | b, k);
         }
@@ -615,7 +618,7 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
             current[versions[v].symbol].push_back(v);
             undo.push_back(versions[v].symbol);
         }
-        const auto& instructions = blocks[b].instructions;
+        const auto instructions = graph.block_instructions(b);
         for (uint32_t i = 0; i < instructions.size(); ++i) {
             const auto& instruction = instructions[i];
             const uint32_t point = block_entry[b] + 1 + i;
@@ -637,7 +640,7 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
                 }
             }
         }
-        for (uint32_t s : blocks[b].successors) {
+        for (uint32_t s : graph.block_successors(b)) {
             if (block_phis[s].empty()) {
                 continue;
             }
@@ -729,11 +732,12 @@ void Liveness::check() const {
         }
     }
     for (uint32_t p = 0; p < blocks.size(); ++p) {
-        if (blocks[p].successors.size() < 2) {
+        const auto successors = graph.block_successors(p);
+        if (successors.size() < 2) {
             continue;
         }
-        const uint32_t end = block_entry[p] + static_cast<uint32_t>(blocks[p].instructions.size());
-        for (uint32_t s : blocks[p].successors) {
+        const uint32_t end = block_entry[p] + blocks[p].instr_count;
+        for (uint32_t s : successors) {
             if (s == exit_block) {
                 continue;
             }
@@ -794,7 +798,7 @@ void Liveness::check() const {
         if (!live_index(version.symbol, version.point)) {
             fail("a phi where its symbol is dead");
         }
-        const auto& preds = graph.blocks[version.block].predecessors;
+        const auto preds = graph.block_predecessors(version.block);
         for (size_t k = 0; k < preds.size(); ++k) {
             const uint32_t operand = version.operands[k];
             if (operand == none || operand == 0) {

@@ -606,7 +606,7 @@ class Parser {
     // `@build::embed_text("path")` -> `StringView`, `@build::embed_dir("path")` ->
     // `Slice<(StringView, Slice<u8>)>`, after `@` (taken). The only built-in directives allowed in
     // expression position; the loader reads the file / directory (load_program).
-    std::unique_ptr<Expr> embedding(const Token& at_sign) {
+    E embedding(const Token& at_sign) {
         mark(at_sign, SyntaxLayout::Prefix);
         identifier(); // `build` (expr() checked it)
         need("::");
@@ -628,7 +628,7 @@ class Parser {
             s.fail("E0901", spelled + " options (`align = N`) land in L4 slice 2", peek().span);
         }
         need(")");
-        auto e = std::make_unique<Expr>();
+        auto e = make_expr();
         e->kind = Expr::Integer;
         if (name.text == "embed_dir") {
             e->literal = Expr::Literal::DirEntries;
@@ -1481,17 +1481,21 @@ class Parser {
                        " { field: value }`, not positional `(...)`",
                    peek().span);
         }
-        auto init = std::make_shared<Expr>();
-        init->kind = Expr::Initializer;
-        init->text = ua.path;
-        init->module_segments = segments - 1;
-        init->span = {start.span.start, ua.path_span.end};
-        if (eat("{")) {
-            initializer(*init);
-            ua.span = {start.span.start, init->span.end};
-        } else {
-            init->rest_defaults = true;
-            ua.span = {start.span.start, ua.path_span.end};
+        std::shared_ptr<Expr> init;
+        {
+            AstArenaPauseGuard pause;
+            init = std::make_shared<Expr>();
+            init->kind = Expr::Initializer;
+            init->text = ua.path;
+            init->module_segments = segments - 1;
+            init->span = {start.span.start, ua.path_span.end};
+            if (eat("{")) {
+                initializer(*init);
+                ua.span = {start.span.start, init->span.end};
+            } else {
+                init->rest_defaults = true;
+                ua.span = {start.span.start, ua.path_span.end};
+            }
         }
         ua.init = std::move(init);
         user_annotations.push_back(std::move(ua));
@@ -1880,7 +1884,11 @@ class Parser {
             // The length is a constant expression folded during type resolution; keep its
             // spelling for display before resolution.
             const size_t first = pos;
-            std::shared_ptr<const Expr> length = expr();
+            std::shared_ptr<const Expr> length;
+            {
+                AstArenaPauseGuard pause;
+                length = to_shared_expr(expr());
+            }
             std::string text;
             for (size_t i = first; i < pos; ++i) {
                 const auto& piece = ts[i].text;
@@ -1941,7 +1949,10 @@ class Parser {
                 if (at("-")) {
                     mark(peek(), SyntaxLayout::Prefix);
                 }
-                argument.value = pattern_literal();
+                {
+                    AstArenaPauseGuard pause;
+                    argument.value = to_shared_expr(pattern_literal());
+                }
             } else {
                 argument.type = type();
             }
@@ -2449,14 +2460,14 @@ class Parser {
         tree_limit(e);
     }
     static E synthetic(Expr::Kind kind, std::string text, Span span) {
-        auto e = std::make_unique<Expr>();
+        auto e = make_expr();
         e->kind = kind;
         e->text = std::move(text);
         e->span = span;
         return e;
     }
     static S hidden_binding(std::string name, bool mutable_binding, E value, Span span) {
-        auto st = std::make_unique<Stmt>();
+        auto st = make_stmt();
         st->kind = Stmt::Binding;
         st->name = std::move(name);
         st->mutable_binding = mutable_binding;
@@ -2576,7 +2587,7 @@ class Parser {
         collect_binding_names(pattern, local_names);
         auto user = block();
         local_names.resize(saved_locals);
-        auto wrapper = std::make_unique<Stmt>();
+        auto wrapper = make_stmt();
         wrapper->kind = Stmt::Block;
         wrapper->range_for = range;
         wrapper->for_enumerate = is_enumerate;
@@ -2648,7 +2659,7 @@ class Parser {
                 elem_init = std::move(pair);
             }
         }
-        auto step = std::make_unique<Stmt>();
+        auto step = make_stmt();
         step->kind = Stmt::Assign;
         step->op = "+=";
         step->span = head;
@@ -2663,7 +2674,7 @@ class Parser {
                 *loop, [&](Span span) { return synthetic(Expr::Name, index, span); },
                 [&](Span span) { return synthetic(Expr::Name, end, span); }, "$g" + tag, head));
         }
-        auto body = std::make_unique<Stmt>();
+        auto body = make_stmt();
         body->kind = Stmt::Block;
         body->span = user->span;
         if (pattern.kind == BindingPattern::Kind::Name) {
@@ -2698,16 +2709,16 @@ class Parser {
         const auto let = take();
         loop->condition = synthetic(Expr::Boolean, "true", let.span);
         const auto stop = [&](Span span) {
-            auto brk = std::make_unique<Stmt>();
+            auto brk = make_stmt();
             brk->kind = Stmt::Break;
             brk->span = span;
-            auto b = std::make_unique<Stmt>();
+            auto b = make_stmt();
             b->kind = Stmt::Block;
             b->span = span;
             b->statements.push_back(std::move(brk));
             return b;
         };
-        auto inner = std::make_unique<Stmt>();
+        auto inner = make_stmt();
         inner->span.start = let.span.start;
         if (let_name_form()) {
             inner->kind = Stmt::IfLet;
@@ -2729,7 +2740,7 @@ class Parser {
         if (at("else")) {
             s.fail("E0003", "a `while let` has no `else`", peek().span);
         }
-        auto body = std::make_unique<Stmt>();
+        auto body = make_stmt();
         body->kind = Stmt::Block;
         body->span = inner->span;
         body->statements.push_back(std::move(inner));
@@ -2743,10 +2754,10 @@ class Parser {
     // (bindings, exhaustiveness-free catch-all, borrow narrowing). `if let name = optional`
     // stays Stmt::IfLet. `st` has consumed `if let`.
     S if_let_pattern(S st) {
-        auto match = std::make_unique<Expr>();
+        auto match = make_expr();
         match->kind = Expr::Match;
         match->span.start = st->span.start;
-        auto arm = std::make_unique<MatchArm>();
+        auto arm = make_match_arm();
         arm->span.start = peek().span.start;
         match_pattern(*arm);
         need("=");
@@ -2756,14 +2767,14 @@ class Parser {
         arm->body = block(); // R8 carry: pattern bindings are capturable locals
         local_names.resize(outer_locals);
         arm->span.end = ts[pos - 1].span.end;
-        auto rest = std::make_unique<MatchArm>();
+        auto rest = make_match_arm();
         rest->wildcard = true;
         rest->span.start = ts[pos - 1].span.end;
         if (eat("else")) {
             rest->span.start = ts[pos - 1].span.start;
             rest->body = at("if") ? stmt() : block();
         } else {
-            rest->body = std::make_unique<Stmt>();
+            rest->body = make_stmt();
             rest->body->kind = Stmt::Block;
             rest->body->span = {rest->span.start, rest->span.start};
         }
@@ -2784,7 +2795,7 @@ class Parser {
     // the arm, `if` not followed by `(` / `let` starts a nested `if` expression.
     void if_arm(MatchArm& arm) {
         Guard guard(*this);
-        auto b = std::make_unique<Stmt>();
+        auto b = make_stmt();
         b->kind = Stmt::Block;
         auto opening = need("{");
         b->span.start = opening.span.start;
@@ -2839,11 +2850,11 @@ class Parser {
     // either way.
     E if_expression(const Token& t) {
         Guard guard(*this);
-        auto match = std::make_unique<Expr>();
+        auto match = make_expr();
         match->kind = Expr::Match;
         match->text = "if";
         match->span.start = t.span.start;
-        auto then = std::make_unique<MatchArm>();
+        auto then = make_match_arm();
         const size_t outer_locals = local_names.size();
         if (eat("let")) {
             then->span.start = peek().span.start;
@@ -2864,7 +2875,7 @@ class Parser {
         }
         if_arm(*then);
         local_names.resize(outer_locals);
-        auto otherwise = std::make_unique<MatchArm>();
+        auto otherwise = make_match_arm();
         otherwise->wildcard = true;
         if (!at("else")) {
             fail_note("E0003", "an `if` expression needs an `else` arm", peek().span,
@@ -3153,7 +3164,7 @@ class Parser {
             s.fail("E0003", "negative char literal: a char or byte pattern cannot be negated",
                    {start, t.span.end});
         }
-        auto value = std::make_unique<Expr>();
+        auto value = make_expr();
         value->kind = Expr::Integer;
         value->text = t.text;
         if (t.kind == Token::Char) {
@@ -3165,7 +3176,7 @@ class Parser {
         if (!negative) {
             return value;
         }
-        auto unary = std::make_unique<Expr>();
+        auto unary = make_expr();
         unary->kind = Expr::Unary;
         unary->text = "-";
         unary->span = {start, t.span.end};
@@ -3246,7 +3257,7 @@ class Parser {
             }
         }
         const auto text = [&](std::string value) {
-            auto e = std::make_unique<Expr>();
+            auto e = make_expr();
             e->kind = Expr::Integer;
             e->literal = Expr::Literal::Text;
             text_literals = true;
@@ -3255,7 +3266,7 @@ class Parser {
             return e;
         };
         const auto join = [&](E left, E right) {
-            auto e = std::make_unique<Expr>();
+            auto e = make_expr();
             e->kind = Expr::Binary;
             e->text = "+";
             e->interpolation = true;
@@ -3312,12 +3323,12 @@ class Parser {
         if (t.text == "if") {
             left = if_expression(t); // D1107
         } else if (t.text == "match") {
-            left = std::make_unique<Expr>();
+            left = make_expr();
             left->kind = Expr::Match;
             left->args.push_back(expr(1, false));
             mark(need("{"), SyntaxLayout::Match);
             while (!at("}") && peek().kind != Token::End) {
-                auto arm = std::make_unique<MatchArm>();
+                auto arm = make_match_arm();
                 arm->span.start = peek().span.start;
                 if (at_condition()) { // H5.4b gated arm
                     arm->target_conditions = gated_part("match arm");
@@ -3349,17 +3360,17 @@ class Parser {
         } else if (t.text == "@") {
             left = embedding(t);
         } else if (t.text == "try") {
-            left = std::make_unique<Expr>();
+            left = make_expr();
             left->kind = Expr::Try;
             left->args.push_back(expr(prefix_operand, named_initializer));
         } else if (t.text == "await") {
             // R9 step 3: `try await f()` = `try (await f())` (spec 20).
-            left = std::make_unique<Expr>();
+            left = make_expr();
             left->kind = Expr::Await;
             left->args.push_back(expr(prefix_operand, named_initializer));
         } else if (t.text == ".") {
             mark(t, SyntaxLayout::Prefix);
-            left = std::make_unique<Expr>();
+            left = make_expr();
             left->kind = Expr::Variant;
             left->text = '.' + identifier().text;
             if (named_initializer && eat("{")) {
@@ -3367,7 +3378,7 @@ class Parser {
                 left->kind = Expr::Variant;
             }
         } else if (t.text == "new") {
-            left = std::make_unique<Expr>();
+            left = make_expr();
             left->kind = Expr::New;
             if (at("fn")) {
                 // R4d d4 slice 3 (D753): `new fn [move x](..) { .. }` boxes the closure's env;
@@ -3377,7 +3388,7 @@ class Parser {
                 left->span = {t.span.start, left->args[0]->span.end};
                 return left;
             }
-            auto value = std::make_unique<Expr>();
+            auto value = make_expr();
             value->text = path(&value->module_segments);
             value->span.start = t.span.start;
             if (at("<")) {
@@ -3390,7 +3401,7 @@ class Parser {
             // `&raw place` / `&raw mut place` (D595: `raw` is contextual right after `&`).
             mark(t, SyntaxLayout::Prefix);
             take();
-            left = std::make_unique<Expr>();
+            left = make_expr();
             left->kind = Expr::RawAddress;
             left->text = eat("mut") ? "&raw mut" : "&raw";
             left->args.push_back(expr(prefix_operand, named_initializer));
@@ -3398,7 +3409,7 @@ class Parser {
             if (t.text != "move") {
                 mark(t, SyntaxLayout::Prefix);
             }
-            left = std::make_unique<Expr>();
+            left = make_expr();
             left->kind = t.text == "&"   ? Expr::Borrow
                          : t.text == "*" ? Expr::Dereference
                                          : Expr::Move;
@@ -3407,7 +3418,7 @@ class Parser {
         } else if (t.text == "-" || t.text == "-%" || t.text == "+" || t.text == "!" ||
                    t.text == "~") {
             mark(t, SyntaxLayout::Prefix);
-            left = std::make_unique<Expr>();
+            left = make_expr();
             left->kind = Expr::Unary;
             left->text = t.text;
             left->args.push_back(expr(prefix_operand, named_initializer));
@@ -3429,7 +3440,7 @@ class Parser {
                            peek().span);
                 }
                 mark(t, SyntaxLayout::List);
-                left = std::make_unique<Expr>();
+                left = make_expr();
                 left->kind = Expr::Initializer;
                 left->text = "$tuple";
                 left->args.push_back(std::move(first));
@@ -3452,13 +3463,14 @@ class Parser {
             }
         } else if (t.text == "[") {
             mark(t, SyntaxLayout::List);
-            left = std::make_unique<Expr>();
+            left = make_expr();
             left->kind = Expr::ArrayLiteral;
             if (!at("]")) {
                 left->args.push_back(expr());
                 if (eat(";")) {
                     left->kind = Expr::ArrayRepeat;
-                    left->count = expr();
+                    AstArenaPauseGuard pause;
+                    left->count = to_shared_expr(expr());
                 } else {
                     while (eat(",") && !at("]")) {
                         left->args.push_back(expr());
@@ -3469,7 +3481,7 @@ class Parser {
         } else if (t.kind == Token::Text && t.text.front() == '$') {
             left = interpolated(t);
         } else {
-            left = std::make_unique<Expr>();
+            left = make_expr();
             left->text = t.text;
             if (t.text == "{") {
                 left->text.clear();
@@ -3550,7 +3562,7 @@ class Parser {
                     // R4d d2: a call through a function pointer value (`(s.f)(x)`, `a[i](x)`):
                     // a Call with empty text, args[0] = the callee.
                     auto callee = std::move(left);
-                    left = std::make_unique<Expr>();
+                    left = make_expr();
                     left->kind = Expr::Call;
                     left->span = callee->span;
                     left->args.push_back(std::move(callee));
@@ -3577,7 +3589,7 @@ class Parser {
             }
             if (at("as") && lowest <= 12) {
                 take();
-                auto cast = std::make_unique<Expr>();
+                auto cast = make_expr();
                 cast->kind = Expr::Cast;
                 cast->span.start = left->span.start;
                 // D591: no pointer suffix after `as` (no cast makes a pointer), so
@@ -3604,7 +3616,7 @@ class Parser {
                     if (!pure_digits(tok.text)) {
                         s.fail("E0003", "tuple element index must be a decimal integer", tok.span);
                     }
-                    auto member = std::make_unique<Expr>();
+                    auto member = make_expr();
                     member->kind = Expr::Member;
                     member->text = tok.text;
                     member->span = {left->span.start, tok.span.end};
@@ -3623,13 +3635,13 @@ class Parser {
                     (!pure_digits(second) && !second_ident)) {
                     s.fail("E0003", "invalid member access after '.'", tok.span);
                 }
-                auto outer = std::make_unique<Expr>();
+                auto outer = make_expr();
                 outer->kind = Expr::Member;
                 outer->text = first;
                 outer->span = {left->span.start, tok.span.start + dot};
                 outer->args.push_back(std::move(left));
                 tree_limit(*outer);
-                auto inner = std::make_unique<Expr>();
+                auto inner = make_expr();
                 inner->kind = Expr::Member;
                 inner->text = second;
                 if (second_ident && type_arguments_follow()) {
@@ -3666,7 +3678,7 @@ class Parser {
             }
             if (at(".") && lowest <= 13) {
                 take();
-                auto member = std::make_unique<Expr>();
+                auto member = make_expr();
                 member->kind = Expr::Member;
                 member->text = member_name().text;
                 // `p.f().cast<u8>()`: a generic method's explicit args after a call result
@@ -3682,7 +3694,7 @@ class Parser {
             }
             if (at("[") && lowest <= 13) {
                 mark(take(), SyntaxLayout::Tight);
-                auto index = std::make_unique<Expr>();
+                auto index = make_expr();
                 index->kind = Expr::Index;
                 index->args.push_back(std::move(left));
                 // L1 (D632): `xs[a..b]` / `[a..=b]` / `[..b]` / `[a..]` / `[..]` is a view of
@@ -3724,7 +3736,7 @@ class Parser {
                 (precedence(left->text) == 7 || precedence(left->text) == 8)) {
                 s.fail("E0004", "chained comparisons require explicit boolean operations", op.span);
             }
-            auto binary = std::make_unique<Expr>();
+            auto binary = make_expr();
             binary->kind = Expr::Binary;
             binary->text = op.text;
             binary->span = {left->span.start, right->span.end};
@@ -3737,7 +3749,7 @@ class Parser {
     }
     S block() {
         Guard guard(*this);
-        auto b = std::make_unique<Stmt>();
+        auto b = make_stmt();
         b->kind = Stmt::Block;
         auto opening = need("{");
         b->span.start = opening.span.start;
@@ -4004,7 +4016,7 @@ class Parser {
                 splice_pattern_elements(sub_hidden, *f.sub, f.span, allow_ref, out, record_locals);
             }
         }
-        auto end = std::make_unique<Stmt>();
+        auto end = make_stmt();
         end->kind = Stmt::Discard;
         end->expr = synthetic(Expr::Name, hidden, end_span);
         end->span = end_span;
@@ -4039,7 +4051,7 @@ class Parser {
         if (destructure_follows()) {
             return destructure(semicolon);
         }
-        auto st = std::make_unique<Stmt>();
+        auto st = make_stmt();
         st->span.start = peek().span.start;
         if (at("let") || at("var")) {
             st->kind = Stmt::Binding;
@@ -4143,7 +4155,7 @@ class Parser {
             inner->span.start = start;
             return inner;
         }
-        auto st = std::make_unique<Stmt>();
+        auto st = make_stmt();
         st->span.start = peek().span.start;
         // L5 (core-ergonomics.md section 5, D643): `name: while (...)` / `name: for (...)`.
         if (!type_remainder && peek().kind == Token::Word && !reserved_word(peek().text) &&
@@ -4272,7 +4284,7 @@ class Parser {
             // R9 step 8 (D652): in a `gen fn` body a statement starting with `yield` yields.
             const auto word = take();
             st->kind = Stmt::Expression;
-            st->expr = std::make_unique<Expr>();
+            st->expr = make_expr();
             st->expr->kind = Expr::Await;
             st->expr->yield_value = true;
             st->expr->span = word.span;
@@ -4613,7 +4625,10 @@ class Parser {
                             }
                             variant.span.end = need("}").span.end;
                         } else if (eat("=")) {
-                            variant.discriminant = expr();
+                            {
+                                AstArenaPauseGuard pause;
+                                variant.discriminant = to_shared_expr(expr());
+                            }
                             variant.span.end = variant.discriminant->span.end;
                             if (at("wraps") || at("{")) {
                                 s.fail("E0003",
@@ -5237,7 +5252,7 @@ class Parser {
                                peek().span);
                     }
                     auto end = need(";");
-                    auto empty = std::make_unique<Stmt>();
+                    auto empty = make_stmt();
                     empty->kind = Stmt::Block;
                     empty->span = end.span;
                     f.body = std::move(empty);
@@ -5252,7 +5267,7 @@ class Parser {
                     if (at_lazy_body() && portable_signature(f)) {
                         // P2 b4 slice 2: a body the lexer skipped (lex_skipping).
                         const auto skipped = take();
-                        auto empty = std::make_unique<Stmt>();
+                        auto empty = make_stmt();
                         empty->kind = Stmt::Block;
                         empty->span = skipped.span;
                         f.body = std::move(empty);
@@ -5487,7 +5502,7 @@ class Parser {
             }
         }
         f.span.end = f.body->span.end;
-        auto name = std::make_unique<Expr>();
+        auto name = make_expr();
         name->kind = Expr::Name;
         name->text = f.name;
         name->span = f.span;
@@ -5500,7 +5515,7 @@ class Parser {
             s.fail("E0003", "an expression body cannot be a block; use a block body without '=>'",
                    peek().span);
         }
-        auto statement = std::make_unique<Stmt>();
+        auto statement = make_stmt();
         statement->span.start = peek().span.start;
         const bool plain_void = f.result.form == Type::Named && !f.result.args &&
                                 (f.result.name == "void" || f.result.name == "never");
@@ -5509,7 +5524,7 @@ class Parser {
         // A closure's `=> e` ends with the expression (the enclosing statement owns the `;`).
         const auto end = closure ? statement->expr->span.end : need(";").span.end;
         statement->span.end = end;
-        auto b = std::make_unique<Stmt>();
+        auto b = make_stmt();
         b->kind = Stmt::Block;
         b->span = {arrow.span.start, end};
         b->statements.push_back(std::move(statement));
@@ -5897,7 +5912,7 @@ class Parser {
     void keep_failed(Module& m) {
         const Span span{pending.start, pos > 0 ? ts[pos - 1].span.end : pending.start};
         auto empty_body = [&] {
-            auto body = std::make_unique<Stmt>();
+            auto body = make_stmt();
             body->kind = Stmt::Block;
             body->span = {span.end, span.end};
             return body;
@@ -5967,14 +5982,14 @@ class Parser {
 S inclusive_range_step(Stmt& loop, const std::function<E(Span)>& counter,
                        const std::function<E(Span)>& end, const std::string& flag, Span head) {
     const auto make = [&](Expr::Kind kind, std::string text) {
-        auto e = std::make_unique<Expr>();
+        auto e = make_expr();
         e->kind = kind;
         e->text = std::move(text);
         e->span = head;
         return e;
     };
     const auto block = [&](S inner) {
-        auto st = std::make_unique<Stmt>();
+        auto st = make_stmt();
         st->kind = Stmt::Block;
         st->span = head;
         st->statements.push_back(std::move(inner));
@@ -5987,20 +6002,20 @@ S inclusive_range_step(Stmt& loop, const std::function<E(Span)>& counter,
     auto below = make(Expr::Binary, "<");
     below->args.push_back(counter(head));
     below->args.push_back(end(head));
-    auto stop = std::make_unique<Stmt>();
+    auto stop = make_stmt();
     stop->kind = Stmt::Assign;
     stop->op = "=";
     stop->span = head;
     stop->place = make(Expr::Name, flag);
     stop->expr = make(Expr::Boolean, "false");
-    auto step = std::make_unique<Stmt>();
+    auto step = make_stmt();
     step->kind = Stmt::If;
     step->span = head;
     step->condition = std::move(below);
     step->body = block(std::move(loop.increment));
     step->otherwise = block(std::move(stop));
     loop.increment = std::move(step);
-    auto binding = std::make_unique<Stmt>();
+    auto binding = make_stmt();
     binding->kind = Stmt::Binding;
     binding->name = flag;
     binding->mutable_binding = true;
@@ -6030,28 +6045,28 @@ void failing_main(Module& m, bool& text_literals) {
     user->name = "$main";
     m.imports.push_back({"std.io", "$io", span, {}, false});
     const auto node = [&](Expr::Kind kind, std::string text) {
-        auto e = std::make_unique<Expr>();
+        auto e = make_expr();
         e->kind = kind;
         e->text = std::move(text);
         e->span = span;
         return e;
     };
     const auto statement = [&](Stmt::Kind kind, E expr) {
-        auto st = std::make_unique<Stmt>();
+        auto st = make_stmt();
         st->kind = kind;
         st->span = span;
         st->expr = std::move(expr);
         return st;
     };
     const auto block = [&](std::vector<S> statements) {
-        auto b = std::make_unique<Stmt>();
+        auto b = make_stmt();
         b->kind = Stmt::Block;
         b->span = span;
         b->statements = std::move(statements);
         return b;
     };
     const auto arm = [&](const char* variant, const char* binding, S body) {
-        auto a = std::make_unique<MatchArm>();
+        auto a = make_match_arm();
         a->span = span;
         a->variant = variant;
         a->positional = true;
@@ -6133,12 +6148,18 @@ static bool type_scan_report() {
     return report;
 }
 CxxParse parse_unfinished(Source& source, const std::vector<Token>& tokens) {
-    Parser parser(source, tokens, nullptr);
-    CxxParse result{parser.module()};
-    result.module.embeds = parser.take_embeds();
-    result.module.condition_blocks = parser.take_condition_blocks();
-    result.text_literals = parser.parsed_text_literals();
-    result.c_text_literals = parser.parsed_c_text_literals();
+    auto arena = std::make_shared<AstArena>();
+    CxxParse result;
+    {
+        AstArenaScope scope(arena.get());
+        Parser parser(source, tokens, nullptr);
+        result.module = parser.module();
+        result.module.embeds = parser.take_embeds();
+        result.module.condition_blocks = parser.take_condition_blocks();
+        result.text_literals = parser.parsed_text_literals();
+        result.c_text_literals = parser.parsed_c_text_literals();
+    }
+    result.module.arena = std::move(arena);
     return result;
 }
 S parse_lazy_cxx(Source& source, const std::vector<Token>& tokens, const Function& f) {
@@ -6154,16 +6175,22 @@ Module parse(Source& source, const std::vector<Token>& tokens, SyntaxLayout* lay
             }
         }
     }
-    Parser parser(source, tokens, layout);
-    auto result = parser.module();
-    result.embeds = parser.take_embeds();
-    result.condition_blocks = parser.take_condition_blocks();
-    finish_module(result, tokens, parser.parsed_text_literals(), parser.parsed_c_text_literals(),
-                  layout != nullptr);
-    if (type_scan_report()) {
-        std::cerr << "type-scan " << parser.type_scan_tokens() << '\n';
-        std::cerr << "statement-scan " << parser.statement_scan_tokens() << '\n';
+    auto arena = std::make_shared<AstArena>();
+    Module result;
+    {
+        AstArenaScope scope(arena.get());
+        Parser parser(source, tokens, layout);
+        result = parser.module();
+        result.embeds = parser.take_embeds();
+        result.condition_blocks = parser.take_condition_blocks();
+        finish_module(result, tokens, parser.parsed_text_literals(),
+                      parser.parsed_c_text_literals(), layout != nullptr);
+        if (type_scan_report()) {
+            std::cerr << "type-scan " << parser.type_scan_tokens() << '\n';
+            std::cerr << "statement-scan " << parser.statement_scan_tokens() << '\n';
+        }
     }
+    result.arena = std::move(arena);
     if (!layout) {
         dump_module(source, result, "file");
     }

@@ -7,6 +7,7 @@
 #include "crux.hpp"
 
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace crux::borrow_cfg {
@@ -31,8 +32,9 @@ struct Instruction {
 };
 
 struct Block {
-    std::vector<Instruction> instructions;
-    std::vector<uint32_t> successors, predecessors;
+    uint32_t instr_begin = 0, instr_count = 0;
+    uint32_t succ_begin = 0, succ_count = 0;
+    uint32_t pred_begin = 0, pred_count = 0;
     bool loop_head = false;
 };
 
@@ -41,15 +43,50 @@ struct Block {
 // follows it, so its sets equal the syntactic ones (the forward pass never reaches it).
 struct Graph {
     std::vector<Block> blocks;
+    std::vector<Instruction> instructions;
+    std::vector<uint32_t> successors;
+    std::vector<uint32_t> predecessors;
     // A (borrow-sparse.md D186), sorted, unique: every local a loan path can start at (place
     // roots under `&` through Member / Index / Dereference, every Expr::Temporary, borrowed
     // `if let` / `match` scrutinee roots). Loan-path reads only reach these.
     std::vector<int> addressed;
     // DF.3b slice 7 (D769): per borrow-carrying local, the borrow-carrying locals it may refer
     // to (`let rr = &r`); a use of the local is also a use of each (indexed by symbol).
-    std::vector<std::vector<int>> referents;
+    std::vector<uint32_t> referent_offsets;
+    std::vector<uint32_t> referent_counts;
+    std::vector<int> referent_data;
+
+    std::span<const Instruction> block_instructions(uint32_t b) const noexcept {
+        const auto& blk = blocks[b];
+        return {instructions.data() + blk.instr_begin, blk.instr_count};
+    }
+    std::span<const uint32_t> block_successors(uint32_t b) const noexcept {
+        const auto& blk = blocks[b];
+        return {successors.data() + blk.succ_begin, blk.succ_count};
+    }
+    std::span<const uint32_t> block_predecessors(uint32_t b) const noexcept {
+        const auto& blk = blocks[b];
+        return {predecessors.data() + blk.pred_begin, blk.pred_count};
+    }
+    std::span<const int> symbol_referents(size_t sym) const noexcept {
+        if (sym >= referent_counts.size()) {
+            return {};
+        }
+        return {referent_data.data() + referent_offsets[sym], referent_counts[sym]};
+    }
+    void clear() noexcept {
+        blocks.clear();
+        instructions.clear();
+        successors.clear();
+        predecessors.clear();
+        addressed.clear();
+        referent_offsets.clear();
+        referent_counts.clear();
+        referent_data.clear();
+    }
 };
 
+void build_into(Stmt& body, Graph& out);
 Graph build(Stmt& body);
 
 // D769: the local a place chain (Name through Member / Dereference / Index) starts at, or -1.
@@ -84,28 +121,59 @@ struct ForwardBlock {
         Loop, // `stmt` While / For head: successors {body} or {body, exit}
         Match // `stmt` Match: one successor per arm, in arm order
     } branch = Goto;
+    bool loop_head = false;
     // An incoming edge is the predecessor and the index of this block in its successors, so the
     // join reads the predecessor's output slot directly (a wide `match` block has one successor
     // per arm: scanning them per arm would be quadratic).
     struct Edge {
         uint32_t from, index;
     };
-    std::vector<Step> steps;
-    std::vector<uint32_t> successors;
-    std::vector<Edge> predecessors;
-    const Stmt* stmt = nullptr;
+    uint32_t step_begin = 0, step_count = 0;
+    uint32_t succ_begin = 0, succ_count = 0;
+    uint32_t pred_begin = 0, pred_count = 0;
     int level = 0;
-    bool loop_head = false;
+    const Stmt* stmt = nullptr;
 };
 
 // Block 0 = entry. `scopes` = symbols declared per scope instance, append-only: a Close step
 // names a prefix, so a jump closes only what is declared before it.
 struct Forward {
     std::vector<ForwardBlock> blocks;
-    std::vector<std::vector<int>> scopes;
+    std::vector<Step> steps;
+    std::vector<uint32_t> successors;
+    std::vector<ForwardBlock::Edge> predecessors;
+    std::vector<uint32_t> scope_offsets;
+    std::vector<uint32_t> scope_counts;
+    std::vector<int> scope_data;
+
+    std::span<const Step> block_steps(uint32_t b) const noexcept {
+        const auto& blk = blocks[b];
+        return {steps.data() + blk.step_begin, blk.step_count};
+    }
+    std::span<const uint32_t> block_successors(uint32_t b) const noexcept {
+        const auto& blk = blocks[b];
+        return {successors.data() + blk.succ_begin, blk.succ_count};
+    }
+    std::span<const ForwardBlock::Edge> block_predecessors(uint32_t b) const noexcept {
+        const auto& blk = blocks[b];
+        return {predecessors.data() + blk.pred_begin, blk.pred_count};
+    }
+    std::span<const int> scope_symbols(uint32_t scope) const noexcept {
+        return {scope_data.data() + scope_offsets[scope], scope_counts[scope]};
+    }
+    void clear() noexcept {
+        blocks.clear();
+        steps.clear();
+        successors.clear();
+        predecessors.clear();
+        scope_offsets.clear();
+        scope_counts.clear();
+        scope_data.clear();
+    }
 };
 
 // `body` = the function body block (scope 0, no Enter step of its own).
+void build_forward_into(const Stmt& body, Forward& out);
 Forward build_forward(const Stmt& body);
 
 // Reverse postorder of the blocks reachable from block 0, the last successor searched first, so

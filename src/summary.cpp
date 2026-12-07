@@ -483,6 +483,7 @@ void BodySummaries::enter_unit(Program& program, std::size_t index) {
     // refusal now means the summary lied (or the parser changed under one compiler identity):
     // rerun with summaries off.
     auto& unit = *program.units[index];
+    AstArenaScope arena_scope(ensure_arena(unit.module).get());
     for (auto& f : unit.module.functions) {
         if (f.lazy_body.end == 0 || f.summary_skipped) {
             continue;
