@@ -119,6 +119,9 @@ DaemonCompileReq build_daemon_compile_req(int argc, const char* const* argv);
 // Returns true if an environment variable name is forwarded/managed across daemon requests.
 bool is_daemon_forwarded_env_key(std::string_view key);
 
+// Closes inherited file descriptors >= 3 in a freshly forked POSIX grandchild before execv.
+void daemon_close_inherited_fds() noexcept;
+
 // Captures the current process's forwarded environment variables.
 std::vector<std::pair<std::string, std::string>> collect_daemon_client_env();
 

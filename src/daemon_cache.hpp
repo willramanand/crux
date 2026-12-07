@@ -140,6 +140,8 @@ bool parsed_ast_codec_available() noexcept;
 
 // --- 1. In-memory Parsed-Module Cache ---
 
+void daemon_set_active_frontend(std::string_view frontend);
+
 inline constexpr size_t parsed_module_cache_max_entries = 512;
 inline constexpr size_t parsed_module_cache_max_bytes = size_t{256} << 20; // 256 MiB
 
@@ -216,6 +218,8 @@ struct WarmProgramEntry {
     // Minimal BodySummaries holding `predict` digests for units with `f.summary_skipped`, so
     // reachability/instances can look up skipped bodies in `cached_summary_reach` on warm hits.
     std::unique_ptr<BodySummaries> cached_body_summaries;
+    // Non-root warnings captured during the full check so warm hits emit identical warnings.
+    std::vector<Diagnostic> non_root_warnings;
 };
 
 // Takes ownership of a cached warm Program matching `context_key` (if present).

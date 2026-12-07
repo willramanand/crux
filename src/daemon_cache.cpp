@@ -106,6 +106,7 @@ struct CachedSummaryReach {
 
 struct CacheState {
     std::mutex parsed_mu;
+    std::string active_frontend = "cxx";
     DaemonLru<std::string, CachedParsedModule> parsed{parsed_module_cache_max_entries,
                                                       parsed_module_cache_max_bytes};
 
@@ -147,6 +148,17 @@ bool parsed_ast_codec_available() noexcept {
 
 // --- 1. Parsed-Module Cache ---
 
+void daemon_set_active_frontend(std::string_view frontend) {
+    const std::lock_guard<std::mutex> lock(state().parsed_mu);
+    state().active_frontend.assign(frontend.empty() ? "cxx" : frontend);
+}
+
+namespace {
+bool stat_cache_trustworthy(const FileStatMeta& st, int64_t now_ns) {
+    return (st.file_id_lo != 0 || st.file_id_hi != 0) && stat_outside_racy_window(st, now_ns);
+}
+} // namespace
+
 bool daemon_lookup_parsed_module(const fs::path& canonical_path, size_t source_limit,
                                  ParsedModuleLookup& out) {
     out = ParsedModuleLookup{};
@@ -158,13 +170,14 @@ bool daemon_lookup_parsed_module(const fs::path& canonical_path, size_t source_l
         return false;
     }
     out.stat = *cur_stat;
-    const std::string key = canonical_path.generic_string();
+    std::string key;
 
     CachedParsedModule snapshot;
     bool found = false;
     bool stat_exact = false;
     {
         const std::lock_guard<std::mutex> lock(state().parsed_mu);
+        key = state().active_frontend + '\n' + canonical_path.generic_string();
         if (auto* entry = state().parsed.get(key)) {
             if (entry->stat == *cur_stat) {
                 snapshot = *entry;
@@ -254,8 +267,8 @@ void daemon_store_parsed_module(const fs::path& canonical_path, const FileStatMe
                          entry.line_starts.size() * sizeof(uint32_t) +
                          entry.skip_spans.size() * sizeof(Span) +
                          (entry.ast_blob ? entry.ast_blob->estimated_bytes() : 0) + 128;
-    const std::string key = canonical_path.generic_string();
     const std::lock_guard<std::mutex> lock(state().parsed_mu);
+    const std::string key = state().active_frontend + '\n' + canonical_path.generic_string();
     state().parsed.put(key, std::move(entry), bytes);
 }
 
@@ -267,7 +280,7 @@ bool daemon_lookup_stat_index(const fs::path& file, const Digest& secret,
         return false;
     }
     const auto cur_stat = query_file_stat(file);
-    if (!cur_stat) {
+    if (!cur_stat || !stat_cache_trustworthy(*cur_stat, wall_now_ns())) {
         return false;
     }
     const std::string key = cache_key_with_secret(file, secret);
@@ -305,7 +318,7 @@ std::optional<SummaryFile> daemon_lookup_summary_file(const fs::path& file, cons
         return std::nullopt;
     }
     const auto cur_stat = query_file_stat(file);
-    if (!cur_stat) {
+    if (!cur_stat || !stat_cache_trustworthy(*cur_stat, wall_now_ns())) {
         return std::nullopt;
     }
     const std::string key = cache_key_with_secret(file, secret);
@@ -341,7 +354,7 @@ std::optional<SummaryReachMap> daemon_lookup_summary_reach(const fs::path& file,
         return std::nullopt;
     }
     const auto cur_stat = query_file_stat(file);
-    if (!cur_stat) {
+    if (!cur_stat || !stat_cache_trustworthy(*cur_stat, wall_now_ns())) {
         return std::nullopt;
     }
     const std::string key = cache_key_with_secret(file, secret);

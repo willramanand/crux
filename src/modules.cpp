@@ -29,6 +29,8 @@ std::string import_spelling(const std::string& path) {
     }
     return result;
 }
+} // namespace
+
 // SO.2 D939: `pub(std)` is the shipped std's own visibility.
 void refuse_std_only(const Unit& unit) {
     if (!unit.shipped_std && !unit.module.std_only.empty()) {
@@ -36,6 +38,8 @@ void refuse_std_only(const Unit& unit) {
                           unit.module.std_only.begin()->second);
     }
 }
+
+namespace {
 LoadWalkHook load_walk_hook = nullptr;
 thread_local std::optional<std::pair<std::string, std::string>> load_walk_dump;
 constexpr uint32_t no_index = 0xffffffff;

@@ -66959,6 +66959,7 @@ fn main(): i32 {
             "CLYNX_DAEMON": "1",
             "CLYNX_DAEMON_ID": daemon_id,
             "CLYNX_DAEMON_IDLE_SECS": "60",
+            "CRUX_INTERNAL_BORROW_SMALL": "",
         }
         env_on.pop("CRUX_DAEMON", None)
         env_off = {**env_on, "CLYNX_DAEMON": "off"}
@@ -67069,6 +67070,7 @@ fn main(): i32 {
             "CLYNX_DAEMON": "1",
             "CLYNX_DAEMON_ID": daemon_id,
             "CLYNX_DAEMON_IDLE_SECS": "60",
+            "CRUX_INTERNAL_BORROW_SMALL": "",
         }
         env_d.pop("CRUX_DAEMON", None)
         env_c = {**env_d, "CLYNX_DAEMON": "off"}
@@ -67221,6 +67223,280 @@ fn main(): i32 {
             self.assertGreaterEqual(st_end["requests_served"], 6)
         finally:
             subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
+                           capture_output=True, text=True, timeout=15)
+
+    def test_resident_daemon_post_partition_result_shape_and_async(self):
+        # Phase 4A RV-4A regression:
+        # 1. Post-partition `instance_result_shape` inserts `Result<root.S, u8>` with non-root
+        #    `module_name`; changing `struct S` -> `enum S { A, B }` on a warm hit must not keep
+        #    stale `result_shapes` or crash/reject valid matches.
+        # 2. Non-root generic `async fn` across 2 consecutive daemon requests must not dangle
+        #    `Structure::async_fn` pointers into destroyed `Partition::instances`.
+        exe_ext = ".exe" if os.name == "nt" else ""
+        work = Path(tempfile.mkdtemp(prefix="daemon-part-", dir=WORK))
+        proj_d = work / "proj_d"
+        proj_c = work / "proj_c"
+        proj_d.mkdir()
+        proj_c.mkdir()
+
+        daemon_id = f"test-part-{os.getpid()}-{time.monotonic_ns()}"
+        env_d = {
+            **os.environ,
+            "CLYNX_DAEMON": "1",
+            "CLYNX_DAEMON_ID": daemon_id,
+            "CLYNX_DAEMON_IDLE_SECS": "60",
+            "CRUX_INTERNAL_BORROW_SMALL": "",
+        }
+        env_d.pop("CRUX_DAEMON", None)
+        env_c = {**env_d, "CLYNX_DAEMON": "off"}
+
+        def write_pair(rel, text):
+            (proj_d / rel).write_text(text, encoding="utf-8")
+            (proj_c / rel).write_text(text, encoding="utf-8")
+
+        def build_and_run_pair(label, main_rel="main.cx"):
+            exe_d = proj_d / f"app_{label}{exe_ext}"
+            exe_c = proj_c / f"app_{label}{exe_ext}"
+            rd = self.invoke("build", proj_d / main_rel, "-o", exe_d,
+                             "--cache-root", proj_d / "cache", "--daemon", env=env_d)
+            rc = self.invoke("build", proj_c / main_rel, "-o", exe_c,
+                             "--cache-root", proj_c / "cache", "--no-daemon", env=env_c)
+            self.assertEqual(rd.returncode, rc.returncode, f"{label}:\nD:{rd.stderr}\nC:{rc.stderr}")
+            self.assertEqual(rd.returncode, 0, f"{label}: expected success: {rd.stderr}")
+            out_d = subprocess.run([str(exe_d)], capture_output=True, text=True, timeout=15 * SCALE)
+            out_c = subprocess.run([str(exe_c)], capture_output=True, text=True, timeout=15 * SCALE)
+            self.assertEqual(out_d.returncode, out_c.returncode, label)
+            self.assertEqual(out_d.stdout, out_c.stdout, label)
+            return out_d.returncode
+
+        try:
+            # Part A: h2b::outer<T> -> h2b::inner<T>: T fails u8
+            write_pair(
+                "h2b.cx",
+                "module h2b;\n"
+                "pub fn inner<T>(v: T): T fails u8 { return ok(move v); }\n"
+                "pub fn outer<T>(v: T): T fails u8 { return inner<T>(move v); }\n",
+            )
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import h2b;\n"
+                "struct S { pub v: i32; }\n"
+                "fn main(): i32 {\n"
+                "    let r = h2b::outer<S>(S { v: 7 });\n"
+                "    match r { ok(s) => { return s.v; }, err(_) => { return 99; } }\n"
+                "}\n",
+            )
+            self.assertEqual(build_and_run_pair("partA_r1"), 7)
+
+            # Request 2: body edit while S is still a struct (warm hit + post-partition result_shape).
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import h2b;\n"
+                "struct S { pub v: i32; }\n"
+                "fn main(): i32 {\n"
+                "    let r = h2b::outer<S>(S { v: 11 });\n"
+                "    match r { ok(s) => { return s.v; }, err(_) => { return 99; } }\n"
+                "}\n",
+            )
+            self.assertEqual(build_and_run_pair("partA_r2"), 11)
+
+            # Request 3: change `struct S` to `enum S { A, B }` and match Result<S, u8>.
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import h2b;\n"
+                "enum S { A, B }\n"
+                "fn main(): i32 {\n"
+                "    let r = h2b::outer<S>(S.B);\n"
+                "    match r {\n"
+                "        ok(s) => { match s { .A => { return 1; }, .B => { return 23; } } },\n"
+                "        err(_) => { return 99; }\n"
+                "    }\n"
+                "}\n",
+            )
+            self.assertEqual(build_and_run_pair("partA_r3_enum"), 23)
+
+            # Part B: non-root generic `async fn` across 2 consecutive daemon builds.
+            write_pair(
+                "ah.cx",
+                "module ah;\n"
+                "pub async fn work<T>(v: T, out: i32): i32 { return out + 1; }\n",
+            )
+            write_pair(
+                "main_async.cx",
+                "module app_async;\n"
+                "import ah;\n"
+                "import std::task;\n"
+                "fn main(): i32 {\n"
+                "    return task::block_on(ah::work<i32>(1, 41));\n"
+                "}\n",
+            )
+            self.assertEqual(build_and_run_pair("partB_async1", "main_async.cx"), 42)
+            write_pair(
+                "main_async.cx",
+                "module app_async;\n"
+                "import ah;\n"
+                "import std::task;\n"
+                "fn main(): i32 {\n"
+                "    return task::block_on(ah::work<i32>(2, 54));\n"
+                "}\n",
+            )
+            self.assertEqual(build_and_run_pair("partB_async2", "main_async.cx"), 55)
+        finally:
+            subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
+                           capture_output=True, text=True, timeout=15)
+
+    def test_resident_daemon_build_feature_and_std_only(self):
+        # Phase 4A RV-4A regression: warm root-recheck must preserve BuildConfig (--declare-feature,
+        # --feature) and run refuse_std_only (E0111) on the new root unit.
+        exe_ext = ".exe" if os.name == "nt" else ""
+        work = Path(tempfile.mkdtemp(prefix="daemon-feat-", dir=WORK))
+        daemon_id = f"test-feat-{os.getpid()}-{time.monotonic_ns()}"
+        env_d = {
+            **os.environ,
+            "CLYNX_DAEMON": "1",
+            "CLYNX_DAEMON_ID": daemon_id,
+            "CLYNX_DAEMON_IDLE_SECS": "60",
+            "CRUX_INTERNAL_BORROW_SMALL": "",
+        }
+        env_d.pop("CRUX_DAEMON", None)
+        env_c = {**env_d, "CLYNX_DAEMON": "off"}
+
+        (work / "dep.cx").write_text("module dep;\npub fn base(): i32 { return 10; }\n", encoding="utf-8")
+        src = work / "main.cx"
+        exe_d = work / f"app_d{exe_ext}"
+        exe_c = work / f"app_c{exe_ext}"
+
+        try:
+            # 1. Cold build with @build::feature("extra").
+            src.write_text(
+                "module app;\n"
+                "import dep;\n"
+                '@build::feature("extra")\n'
+                "fn bonus(): i32 { return 5; }\n"
+                "fn main(): i32 { return dep::base() + bonus(); }\n",
+                encoding="utf-8",
+            )
+            rd1 = self.invoke("build", src, "-o", exe_d, "--cache-root", work / "cd",
+                              "--declare-feature=extra", "--feature=extra", "--daemon", env=env_d)
+            rc1 = self.invoke("build", src, "-o", exe_c, "--cache-root", work / "cc",
+                              "--declare-feature=extra", "--feature=extra", "--no-daemon", env=env_c)
+            self.assertEqual(rd1.returncode, 0, rd1.stderr)
+            self.assertEqual(rc1.returncode, 0, rc1.stderr)
+            self.assertEqual(subprocess.run([str(exe_d)], timeout=15 * SCALE).returncode, 15)
+
+            # 2. Warm root edit keeping @build::feature("extra") must still resolve BuildConfig!
+            src.write_text(
+                "module app;\n"
+                "import dep;\n"
+                '@build::feature("extra")\n'
+                "fn bonus(): i32 { return 12; }\n"
+                "fn main(): i32 { return dep::base() + bonus(); }\n",
+                encoding="utf-8",
+            )
+            rd2 = self.invoke("build", src, "-o", exe_d, "--cache-root", work / "cd",
+                              "--declare-feature=extra", "--feature=extra", "--daemon", env=env_d)
+            rc2 = self.invoke("build", src, "-o", exe_c, "--cache-root", work / "cc",
+                              "--declare-feature=extra", "--feature=extra", "--no-daemon", env=env_c)
+            self.assertEqual(rd2.returncode, 0, rd2.stderr)
+            self.assertEqual(rc2.returncode, 0, rc2.stderr)
+            self.assertEqual(subprocess.run([str(exe_d)], timeout=15 * SCALE).returncode, 22)
+
+            # 3. Undeclared feature on warm path still triggers E0804 identically.
+            src.write_text(
+                "module app;\n"
+                "import dep;\n"
+                '@build::feature("unknown_feat")\n'
+                "fn bonus(): i32 { return 1; }\n"
+                "fn main(): i32 { return dep::base(); }\n",
+                encoding="utf-8",
+            )
+            rd3 = self.invoke("build", src, "-o", exe_d, "--cache-root", work / "cd",
+                              "--declare-feature=extra", "--feature=extra", "--daemon", env=env_d)
+            rc3 = self.invoke("build", src, "-o", exe_c, "--cache-root", work / "cc",
+                              "--declare-feature=extra", "--feature=extra", "--no-daemon", env=env_c)
+            self.assertNotEqual(rd3.returncode, 0)
+            self.assertEqual(rd3.returncode, rc3.returncode)
+            self.assertIn("E0804", rd3.stderr)
+            self.assertIn("E0804", rc3.stderr)
+
+            # 4. Warm root edit adding pub(std) triggers E0111 identically.
+            src.write_text(
+                "module app;\n"
+                "import dep;\n"
+                "pub(std) fn secret(): i32 { return 1; }\n"
+                "fn main(): i32 { return dep::base(); }\n",
+                encoding="utf-8",
+            )
+            rd4 = self.invoke("build", src, "-o", exe_d, "--cache-root", work / "cd",
+                              "--declare-feature=extra", "--feature=extra", "--daemon", env=env_d)
+            rc4 = self.invoke("build", src, "-o", exe_c, "--cache-root", work / "cc",
+                              "--declare-feature=extra", "--feature=extra", "--no-daemon", env=env_c)
+            self.assertNotEqual(rd4.returncode, 0)
+            self.assertEqual(rd4.returncode, rc4.returncode)
+            self.assertIn("E0111", rd4.stderr)
+            self.assertIn("E0111", rc4.stderr)
+        finally:
+            subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
+                           capture_output=True, text=True, timeout=15)
+
+    def test_resident_daemon_windows_env_case_preservation(self):
+        # Phase 4A RV-4A regression: on Windows, mismatched env key casing (`Path` vs `PATH`)
+        # across consecutive daemon requests must never delete baseline `PATH` in DaemonRequestGuard.
+        exe_ext = ".exe" if os.name == "nt" else ""
+        work = Path(tempfile.mkdtemp(prefix="daemon-envcase-", dir=WORK))
+        daemon_id = f"test-envcase-{os.getpid()}-{time.monotonic_ns()}"
+        base_env = {
+            **os.environ,
+            "CLYNX_DAEMON": "1",
+            "CLYNX_DAEMON_ID": daemon_id,
+            "CLYNX_DAEMON_IDLE_SECS": "60",
+            "CRUX_INTERNAL_BORROW_SMALL": "",
+        }
+        base_env.pop("CRUX_DAEMON", None)
+
+        src = work / "main.cx"
+        exe = work / f"app{exe_ext}"
+        try:
+            # Start daemon with standard environment (typically `Path` or `PATH` on Windows).
+            src.write_text("module app;\nfn main(): i32 { return 3; }\n", encoding="utf-8")
+            r1 = self.invoke("build", src, "-o", exe, "--cache-root", work / "c1",
+                             "--daemon", env=base_env)
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertEqual(subprocess.run([str(exe)], timeout=15 * SCALE).returncode, 3)
+
+            # Request 2: send opposite casing of PATH (`PATH` if host had `Path`, or `Path` if `PATH`).
+            # Use subprocess.run directly (not self.invoke's dict merge) so only the alternate case is sent.
+            alt_env = dict(base_env)
+            path_val = None
+            for k in list(alt_env.keys()):
+                if k.upper() == "PATH":
+                    path_val = alt_env.pop(k)
+                    alt_key = "PATH" if k != "PATH" else "Path"
+                    alt_env[alt_key] = path_val
+                    break
+            src.write_text("module app;\nfn main(): i32 { return 4; }\n", encoding="utf-8")
+            r2 = subprocess.run(
+                [str(COMPILER), "build", str(src), "-o", str(exe),
+                 "--cache-root", str(work / "c2"), "--daemon"],
+                cwd=WORK, env=alt_env, capture_output=True, text=True, timeout=30 * SCALE,
+            )
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertEqual(subprocess.run([str(exe)], timeout=15 * SCALE).returncode, 4)
+
+            # Request 3: original casing again — baseline PATH must still be intact and linker must work.
+            src.write_text("module app;\nfn main(): i32 { return 5; }\n", encoding="utf-8")
+            r3 = subprocess.run(
+                [str(COMPILER), "build", str(src), "-o", str(exe),
+                 "--cache-root", str(work / "c3"), "--daemon"],
+                cwd=WORK, env=base_env, capture_output=True, text=True, timeout=30 * SCALE,
+            )
+            self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+            self.assertEqual(subprocess.run([str(exe)], timeout=15 * SCALE).returncode, 5)
+        finally:
+            subprocess.run([str(COMPILER), "--daemon-stop"], env=base_env,
                            capture_output=True, text=True, timeout=15)
 
 def run_parallel(jobs):

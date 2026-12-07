@@ -603,9 +603,8 @@ static int run_compiler(int argc, char** argv) {
     set_diagnostic_color(resolve_color(color_flag, json));
     set_diagnostic_style(resolve_rich_style(diagnostic_style_flag, color_flag, json));
     if (!json && should_warn_legacy_binary()) {
-        std::fputs("warning: 'cruxc' is deprecated; use 'clynxc' instead (set "
-                   "CLYNX_NO_DEPRECATION_WARNINGS=1 to silence)\n",
-                   stderr);
+        std::cerr << "warning: 'cruxc' is deprecated; use 'clynxc' instead (set "
+                     "CLYNX_NO_DEPRECATION_WARNINGS=1 to silence)\n";
     }
     try {
         static const std::set<std::string> known_commands = {
@@ -1480,10 +1479,11 @@ static int run_compiler(int argc, char** argv) {
             panic_gate.allowlist_path.empty() && test_modules_path.empty() &&
             !environment_value("CRUX_INTERNAL_BORROW_FACTS") && module.embeds.empty() &&
             !root_has_async && !root_has_conds;
+        daemon_set_active_frontend(frontend);
         std::string warm_program_key;
         if (warm_program_eligible) {
             Hasher kh;
-            kh.update("clynx-warm-program-1\n");
+            kh.update("clynx-warm-program-2\n");
             const auto add_field = [&](std::string_view v) {
                 kh.update(std::to_string(v.size())).update(":").update(v).update("\n");
             };
@@ -1492,17 +1492,26 @@ static int run_compiler(int argc, char** argv) {
             add_field(std_root.string());
             add_field(selected->name);
             add_field(build_conditions_key(build));
+            add_field(build.resolved_cpu);
+            add_field(build.resolved_features);
             add_field(source_plan ? source_plan->identity : std::string());
             add_field(command);
             add_field(frontend);
             add_field(std::to_string(request.borrow_work_scale));
             add_field(std::to_string(error_limit()));
             add_field(option);
-            add_field(optimize ? o2_cgus_name(o2_cgus()) : "0");
+            add_field(o2_cgus_name(o2_cgus()));
+            add_field(instance_placement() == InstancePlacement::owned ? "owned" : "copies");
             add_field(debug_name);
+            add_field(remap_text);
+            add_field(trace_resources ? "1" : "0");
             add_field(sanitize_key);
             add_field(unsafe_checks_key);
             add_field(lto_key);
+            add_field(fs::absolute(cache_root).lexically_normal().string());
+            add_field(clynx_env("STD_CACHE").value_or(""));
+            add_field(environment_value("CRUX_INTERNAL_SUMMARIES").value_or(""));
+            add_field(environment_value("CRUX_INTERNAL_BORROW_SMALL").value_or(""));
             warm_program_key = kh.hex_digest();
         }
 
@@ -1525,9 +1534,10 @@ static int run_compiler(int argc, char** argv) {
                     active = "types";
                     forget_root_checking(*candidate->program);
                     std::vector<Span> inactive;
-                    prepare_root(source, module, source_plan.get(), *selected, inactive);
+                    prepare_root(source, module, source_plan.get(), build, inactive);
                     install_root(*candidate->program, source, std::move(module),
                                  std::move(inactive));
+                    refuse_std_only(*candidate->program->units[0]);
                     bool needs_full = false;
                     bool stopped = false;
                     try {
@@ -1560,6 +1570,11 @@ static int run_compiler(int argc, char** argv) {
                         checks["ownership"] = "passed";
                         active.clear();
                         timings.counters.modules_checked = 1;
+                        if (!candidate->non_root_warnings.empty()) {
+                            source.warnings.insert(source.warnings.end(),
+                                                   candidate->non_root_warnings.begin(),
+                                                   candidate->non_root_warnings.end());
+                        }
                         warm_entry = std::move(candidate);
                         used_warm_program = true;
                         daemon_note_cache_hit();
@@ -2013,6 +2028,87 @@ static int run_compiler(int argc, char** argv) {
             source.report(json, checks, "check", target);
             if (!timings_path.empty()) {
                 write_file(timings_path, timings.json(llvm_loaded()));
+            }
+            // Phase 4A: cache the checked Program for warm daemon `check` root-rechecks too
+            // (happens before `partition()`, so zero post-partition mutations!).
+            auto program_has_async = [&]() {
+                if (program.partition_mutated_async) {
+                    return true;
+                }
+                for (const auto& u : program.units) {
+                    for (const auto& f : u->module.functions) {
+                        if (f.async_function) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            };
+            if (warm_program_eligible && !warm_program_key.empty() && program.units.size() > 1 &&
+                program.phases_complete && program.borrows_checked && !program_has_async()) {
+                bool can_store = true;
+                auto warm_store =
+                    warm_entry ? std::move(warm_entry) : std::make_unique<WarmProgramEntry>();
+                warm_store->context_key = warm_program_key;
+                if (!used_warm_program) {
+                    warm_store->non_root_stamps.clear();
+                    warm_store->non_root_stamps.reserve(program.units.size() - 1);
+                    for (size_t i = 1; i < program.units.size(); ++i) {
+                        const auto& u = *program.units[i];
+                        const auto st = query_file_stat(fs::path(u.source->path));
+                        if (!st) {
+                            can_store = false;
+                            break;
+                        }
+                        WarmUnitStamp stamp;
+                        stamp.canonical_path = u.source->path;
+                        stamp.stat = *st;
+                        for (const auto& emb : u.embedded) {
+                            const auto est = query_file_stat(fs::path(emb.path));
+                            if (!est) {
+                                can_store = false;
+                                break;
+                            }
+                            stamp.embedded_stats.emplace_back(emb.path, *est);
+                        }
+                        if (!can_store) {
+                            break;
+                        }
+                        warm_store->non_root_stamps.push_back(std::move(stamp));
+                    }
+                    if (can_store) {
+                        warm_store->unique_probes.clear();
+                        std::set<std::tuple<char, std::string_view, std::string_view, std::string_view>>
+                            seen_probes;
+                        for (const auto& probe : program.inputs_log) {
+                            if (seen_probes
+                                    .emplace(static_cast<char>(probe.kind), probe.path, probe.other,
+                                             probe.result)
+                                    .second) {
+                                warm_store->unique_probes.push_back(probe);
+                            }
+                        }
+                        warm_store->unit_had_skipped_bodies.assign(program.units.size(), 0);
+                        warm_store->non_root_warnings.clear();
+                        for (const auto& w : source.warnings) {
+                            if (w.location && w.location->file != source.path) {
+                                warm_store->non_root_warnings.push_back(w);
+                            }
+                        }
+                        for (size_t i = 1; i < program.units.size(); ++i) {
+                            for (const auto& w : program.units[i]->source->warnings) {
+                                warm_store->non_root_warnings.push_back(w);
+                            }
+                        }
+                    }
+                }
+                if (can_store) {
+                    program.body_summaries = nullptr;
+                    warm_store->root_source = std::make_unique<Source>(std::move(source));
+                    warm_store->program = std::make_unique<Program>(std::move(program));
+                    warm_store->program->units[0]->source = warm_store->root_source.get();
+                    daemon_store_warm_program(std::move(warm_store));
+                }
             }
             return 0;
         }
@@ -3424,7 +3520,8 @@ static int run_compiler(int argc, char** argv) {
             // executable already published; an interrupted build leaves the old manifest, whose
             // records then fail verification and only cause rebuilds.
             // Test hook (P1c 14c): die here like a killed build, no cleanup (staging stays).
-            if (environment_value("CRUX_INTERNAL_CACHE_FAULT") == "before-manifest") {
+            if (!daemon_is_server_process() &&
+                environment_value("CRUX_INTERNAL_CACHE_FAULT") == "before-manifest") {
                 std::fflush(nullptr);
                 std::_Exit(75);
             }
@@ -3445,10 +3542,9 @@ static int run_compiler(int argc, char** argv) {
                 } else {
                     std::error_code ignored;
                     fs::remove(copies_file, ignored);
-                    std::fprintf(stderr,
-                                 "cruxc: note: the build cache copy records of %zu code generation "
-                                 "units exceed %zu bytes; their objects are not reused\n",
-                                 cgu_count, copies_size_bound(cgu_count));
+                    std::cerr << "cruxc: note: the build cache copy records of " << cgu_count
+                              << " code generation units exceed " << copies_size_bound(cgu_count)
+                              << " bytes; their objects are not reused\n";
                 }
             }
             std::vector<ManifestEntry> current;
@@ -3654,8 +3750,23 @@ static int run_compiler(int argc, char** argv) {
         // Phase 4A: preserve the cleanly checked & borrow-checked Program in the daemon's
         // WarmProgramCache so subsequent edits to the root module (`units[0]`) skip loading,
         // checking, borrowing, and hashing all unchanged imported/stdlib units!
+        // Refuse caching whenever `partition()` mutated async frame pointers into transient
+        // `Partition::instances` or when any unit contains an `async fn`.
+        auto program_has_async = [&]() {
+            if (program.partition_mutated_async) {
+                return true;
+            }
+            for (const auto& u : program.units) {
+                for (const auto& f : u->module.functions) {
+                    if (f.async_function) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
         if (warm_program_eligible && !warm_program_key.empty() && program.units.size() > 1 &&
-            program.phases_complete && program.borrows_checked) {
+            program.phases_complete && program.borrows_checked && !program_has_async()) {
             bool can_store = true;
             auto warm_store =
                 warm_entry ? std::move(warm_entry) : std::make_unique<WarmProgramEntry>();
@@ -3725,6 +3836,17 @@ static int run_compiler(int argc, char** argv) {
                         warm_store->cached_body_summaries = std::move(bs);
                     } else {
                         warm_store->cached_body_summaries.reset();
+                    }
+                    warm_store->non_root_warnings.clear();
+                    for (const auto& w : source.warnings) {
+                        if (w.location && w.location->file != source.path) {
+                            warm_store->non_root_warnings.push_back(w);
+                        }
+                    }
+                    for (size_t i = 1; i < program.units.size(); ++i) {
+                        for (const auto& w : program.units[i]->source->warnings) {
+                            warm_store->non_root_warnings.push_back(w);
+                        }
                     }
                 }
             }
@@ -3826,15 +3948,29 @@ void reset_compiler_globals() {
     set_recheck_hook(nullptr);
     set_diagnostic_color(false);
     set_diagnostic_style(false);
+    daemon_set_active_frontend("cxx");
 }
+
+std::string canonical_env_key(std::string_view key) {
+    std::string out(key);
+#ifdef _WIN32
+    for (char& c : out) {
+        if (c >= 'a' && c <= 'z') {
+            c = static_cast<char>(c - 'a' + 'A');
+        }
+    }
+#endif
+    return out;
+}
+
+using BaselineEnvMap = std::unordered_map<std::string, std::pair<std::string, std::string>>;
 
 // Strict per-request RAII isolation guard inside `cruxc --daemon-serve`.
 // Captures stdout/stderr, applies & restores cwd and forwarded env vars, and resets all
 // per-invocation globals even on exceptions.
 class DaemonRequestGuard {
   public:
-    DaemonRequestGuard(const DaemonCompileReq& req,
-                       const std::unordered_map<std::string, std::string>& baseline_env,
+    DaemonRequestGuard(const DaemonCompileReq& req, const BaselineEnvMap& baseline_env,
                        const std::string& daemon_argv0, ProcessPriority daemon_priority,
                        std::ostringstream& out_buf, std::ostringstream& err_buf)
         : baseline_env_(baseline_env), daemon_argv0_(daemon_argv0),
@@ -3843,37 +3979,45 @@ class DaemonRequestGuard {
         std::error_code ec;
         saved_cwd_ = fs::current_path(ec);
         if (!req.cwd.empty()) {
-            fs::current_path(fs::path(req.cwd), ec);
+            std::error_code cwd_ec;
+            fs::current_path(fs::path(req.cwd), cwd_ec);
+            if (cwd_ec) {
+                cwd_error_ = cwd_ec.message();
+            }
         }
-        // Build requested env map (only forwarded keys).
-        std::unordered_map<std::string, std::string> req_env;
+        // Build requested env map (only forwarded keys), case-normalized on Windows so e.g.
+        // `Path` vs `PATH` never deletes the baseline `PATH` on mismatch.
+        std::unordered_map<std::string, std::pair<std::string, std::string>> req_env;
         req_env.reserve(req.env.size());
         for (const auto& [k, v] : req.env) {
             if (is_daemon_forwarded_env_key(k)) {
-                req_env[k] = v;
+                req_env[canonical_env_key(k)] = {k, v};
             }
         }
         // Unset any baseline forwarded variable not present in the client's env.
-        for (const auto& [k, _] : baseline_env_) {
-            if (!req_env.contains(k)) {
-                unset_process_env_var(k);
-                touched_keys_.push_back(k);
+        for (const auto& [canon, orig_and_val] : baseline_env_) {
+            if (!req_env.contains(canon)) {
+                unset_process_env_var(orig_and_val.first);
+                touched_keys_.insert(canon);
             }
         }
         // Apply all client forwarded variables.
-        for (const auto& [k, v] : req_env) {
-            set_process_env_var(k, v);
-            touched_keys_.push_back(k);
+        for (const auto& [canon, name_and_val] : req_env) {
+            set_process_env_var(name_and_val.first, name_and_val.second);
+            touched_keys_.insert(canon);
         }
         reset_compiler_globals();
         if (!req.argv.empty()) {
             set_invoked_program(req.argv[0].c_str());
         }
         set_stderr_is_terminal_override(req.stderr_tty);
+        progress::set_capture_stderr(true);
         (void)daemon_consume_cache_hit();
     }
 
     ~DaemonRequestGuard() {
+        progress::stop();
+        progress::set_capture_stderr(false);
         std::cout.flush();
         std::cerr.flush();
         std::cout.rdbuf(saved_cout_);
@@ -3882,11 +4026,11 @@ class DaemonRequestGuard {
         set_stderr_is_terminal_override(std::nullopt);
         set_invoked_program(daemon_argv0_.c_str());
         set_process_priority(daemon_priority_);
-        for (const auto& k : touched_keys_) {
-            if (const auto it = baseline_env_.find(k); it != baseline_env_.end()) {
-                set_process_env_var(k, it->second);
+        for (const auto& canon : touched_keys_) {
+            if (const auto it = baseline_env_.find(canon); it != baseline_env_.end()) {
+                set_process_env_var(it->second.first, it->second.second);
             } else {
-                unset_process_env_var(k);
+                unset_process_env_var(canon);
             }
         }
         if (!saved_cwd_.empty()) {
@@ -3895,17 +4039,22 @@ class DaemonRequestGuard {
         }
     }
 
+    [[nodiscard]] const std::string& cwd_error() const noexcept {
+        return cwd_error_;
+    }
+
     DaemonRequestGuard(const DaemonRequestGuard&) = delete;
     DaemonRequestGuard& operator=(const DaemonRequestGuard&) = delete;
 
   private:
-    const std::unordered_map<std::string, std::string>& baseline_env_;
+    const BaselineEnvMap& baseline_env_;
     std::string daemon_argv0_;
     ProcessPriority daemon_priority_;
     std::streambuf* saved_cout_ = nullptr;
     std::streambuf* saved_cerr_ = nullptr;
     fs::path saved_cwd_;
-    std::vector<std::string> touched_keys_;
+    std::string cwd_error_;
+    std::unordered_set<std::string> touched_keys_;
 };
 
 int run_daemon_serve_cli(int argc, char** argv) {
@@ -3933,9 +4082,10 @@ int run_daemon_serve_cli(int argc, char** argv) {
     opts.compiler_exe = executable_path();
 
     // Snapshot baseline forwarded environment once before serving any requests.
-    std::unordered_map<std::string, std::string> baseline_env;
+    BaselineEnvMap baseline_env;
     for (auto& [k, v] : collect_daemon_client_env()) {
-        baseline_env.emplace(std::move(k), std::move(v));
+        std::string canon = canonical_env_key(k);
+        baseline_env.emplace(std::move(canon), std::make_pair(std::move(k), std::move(v)));
     }
     const std::string daemon_argv0 = argc > 0 && argv[0] ? std::string(argv[0]) : std::string();
     const ProcessPriority daemon_priority = resolve_process_priority("");
@@ -3949,31 +4099,49 @@ int run_daemon_serve_cli(int argc, char** argv) {
         {
             DaemonRequestGuard guard(req, baseline_env, daemon_argv0, daemon_priority, out_buf,
                                      err_buf);
-            std::vector<std::string> args_copy = req.argv;
-            if (args_copy.empty()) {
-                args_copy.push_back(daemon_argv0);
-            }
-            std::vector<char*> cargv;
-            cargv.reserve(args_copy.size() + 1);
-            for (auto& a : args_copy) {
-                cargv.push_back(a.data());
-            }
-            cargv.push_back(nullptr);
-            try {
-                resp.exit_code = crux::run_on_frontend_stack([&] {
-                    try {
-                        return run_compiler(static_cast<int>(args_copy.size()), cargv.data());
-                    } catch (const crux::SummaryStale&) {
-                        summaries_retry() = true;
-                        return run_compiler(static_cast<int>(args_copy.size()), cargv.data());
-                    }
-                });
-            } catch (const std::exception& error) {
-                std::cerr << "cruxc: fatal error: " << error.what() << '\n';
+            if (!guard.cwd_error().empty()) {
+                std::cerr << "cruxc: error: cannot change working directory to '" << req.cwd
+                          << "': " << guard.cwd_error() << '\n';
                 resp.exit_code = 1;
-            } catch (...) {
-                std::cerr << "cruxc: unknown fatal error\n";
-                resp.exit_code = 1;
+            } else {
+                std::vector<std::string> args_copy = req.argv;
+                if (args_copy.empty()) {
+                    args_copy.push_back(daemon_argv0);
+                }
+                std::vector<char*> cargv;
+                cargv.reserve(args_copy.size() + 1);
+                for (auto& a : args_copy) {
+                    cargv.push_back(a.data());
+                }
+                cargv.push_back(nullptr);
+                try {
+                    resp.exit_code = crux::run_on_frontend_stack([&] {
+                        try {
+                            return run_compiler(static_cast<int>(args_copy.size()), cargv.data());
+                        } catch (const crux::SummaryStale&) {
+                            // Clear attempt-1 output and reset per-run state before retrying.
+                            std::cout.flush();
+                            std::cerr.flush();
+                            out_buf.str("");
+                            out_buf.clear();
+                            err_buf.str("");
+                            err_buf.clear();
+                            reset_compiler_globals();
+                            if (!args_copy.empty()) {
+                                set_invoked_program(args_copy[0].c_str());
+                            }
+                            set_stderr_is_terminal_override(req.stderr_tty);
+                            summaries_retry() = true;
+                            return run_compiler(static_cast<int>(args_copy.size()), cargv.data());
+                        }
+                    });
+                } catch (const std::exception& error) {
+                    std::cerr << "cruxc: fatal error: " << error.what() << '\n';
+                    resp.exit_code = 1;
+                } catch (...) {
+                    std::cerr << "cruxc: unknown fatal error\n";
+                    resp.exit_code = 1;
+                }
             }
             resp.daemon_hit = daemon_consume_cache_hit();
         }

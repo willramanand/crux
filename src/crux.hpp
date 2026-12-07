@@ -2609,6 +2609,9 @@ struct Program {
     // Phase 4A: opaque storage of non-root units' const_for/generic_edges/static_assert checks so
     // daemon root-only rechecks still validate root conformances against non-root defaults.
     std::shared_ptr<void> non_root_body_checks;
+    // Phase 4A: set when partition() mutates Program via async_instance / remeasure_async_frames
+    // (which store pointers into transient Partition::instances), disqualifying WarmProgramCache.
+    bool partition_mutated_async = false;
 };
 // RF2.d.5 (F-038, D-C387): a library's C API = the `export C fn`s of the root package (the
 // package of units[0]). A dependency package's `export C fn` keeps its C symbol and calling
@@ -2923,6 +2926,7 @@ bool try_recheck_hook(Program& program, bool executable, bool& needs_full);
 struct BorrowFacts;
 void check_borrows(Program& program, uint64_t& work, bool root_only = false,
                    BorrowFacts* facts = nullptr);
+void refuse_std_only(const Unit& unit);
 // R9 step 4 (async_transform.cpp, docs/architecture/async.md 2.1): after the borrow check, lifts
 // every `await` of an `async fn` body into its own `let $awaitN = await op;` statement and lays
 // out the operation's frame (Structure::async_slots); lowering then emits the poll state machine.

@@ -1954,7 +1954,7 @@ int run_project(int argc, char** argv) {
             STARTUPINFOW si{};
             si.cb = sizeof(si);
             PROCESS_INFORMATION pi{};
-            const DWORD base_flags = DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+            const DWORD base_flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
             std::wstring cmd_copy = cmdline;
             BOOL ok = CreateProcessW(compiler.c_str(), cmd_copy.data(), nullptr, nullptr, FALSE,
                                      base_flags | CREATE_BREAKAWAY_FROM_JOB, nullptr, nullptr, &si,
@@ -1991,6 +1991,7 @@ int run_project(int argc, char** argv) {
                         ::close(devnull);
                     }
                 }
+                crux::daemon_close_inherited_fds();
                 std::vector<char*> cargv;
                 cargv.reserve(serve_args.size() + 1);
                 for (auto& a : serve_args) {

@@ -6,6 +6,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <iostream>
 #include <mutex>
 #include <thread>
 
@@ -52,6 +53,7 @@ struct Renderer {
 std::atomic<size_t> fault_width{0};
 std::atomic<bool> faulted{false};
 std::atomic<bool> eager_draw{false};
+std::atomic<bool> capture_stderr_mode{false};
 #ifdef _WIN32
 std::atomic<HANDLE> fault_console{nullptr};
 #else
@@ -207,6 +209,11 @@ void write_terminal(const Renderer& r, const std::string& text) {
         return;
     }
 #endif
+    if (capture_stderr_mode.load(std::memory_order_acquire)) {
+        std::cerr.write(text.data(), static_cast<std::streamsize>(text.size()));
+        std::cerr.flush();
+        return;
+    }
     std::fwrite(text.data(), 1, text.size(), stderr);
     std::fflush(stderr);
 }
@@ -257,8 +264,13 @@ void finish_locked(Renderer& r) {
         const auto text = std::string("progress: ") + key(stage) + " " +
                           std::to_string(std::min(done, total)) + "/" + std::to_string(total) +
                           " " + std::to_string(spent.count()) + " ms" + extras(stage) + "\n";
-        std::fwrite(text.data(), 1, text.size(), stderr);
-        std::fflush(stderr);
+        if (capture_stderr_mode.load(std::memory_order_acquire)) {
+            std::cerr.write(text.data(), static_cast<std::streamsize>(text.size()));
+            std::cerr.flush();
+        } else {
+            std::fwrite(text.data(), 1, text.size(), stderr);
+            std::fflush(stderr);
+        }
     }
     state.stage.store(static_cast<uint8_t>(Stage::none), std::memory_order_relaxed);
     state.item.store(nullptr, std::memory_order_relaxed);
@@ -312,6 +324,9 @@ std::optional<Mode> resolve(std::string_view flag, bool json) {
 bool start(Mode mode, bool console) {
     stop();
     if (mode == Mode::off) {
+        return true;
+    }
+    if (capture_stderr_mode.load(std::memory_order_acquire) && mode == Mode::tty) {
         return true;
     }
     auto& r = renderer();
@@ -428,6 +443,9 @@ void begin(Stage stage, uint64_t total) {
 void draw_at_begin(bool on) {
     eager_draw.store(on, std::memory_order_relaxed);
 }
+void set_capture_stderr(bool on) {
+    capture_stderr_mode.store(on, std::memory_order_release);
+}
 void clear_after_fault() noexcept {
     faulted.store(true);
     auto width = fault_width.exchange(0);
@@ -531,6 +549,11 @@ void print_line(const std::string& line) {
     const std::lock_guard lock(r.mutex);
     clear_locked(r);
     const auto text = line + "\n";
+    if (capture_stderr_mode.load(std::memory_order_acquire)) {
+        std::cerr.write(text.data(), static_cast<std::streamsize>(text.size()));
+        std::cerr.flush();
+        return;
+    }
     std::fwrite(text.data(), 1, text.size(), stderr);
     std::fflush(stderr);
 }

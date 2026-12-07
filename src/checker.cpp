@@ -4404,8 +4404,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
     // leaves where a full check may have made it anew from the root's: check in full instead.
     const Unit* root_for_use = program.units.empty() ? nullptr : program.units[0].get();
     const bool non_root_context =
-        (use && use != root_for_use) ||
-        (program.checking_unit && program.checking_unit != root_for_use);
+        program.checking_unit != nullptr && program.checking_unit != root_for_use;
     const auto reused = [&](auto& instance) {
         if (non_root_context) {
             instance.non_root_used = true;
@@ -4691,8 +4690,7 @@ Type make_tuple(Program& program, Unit* use, std::vector<Type> elements, Span sp
             throw Poisoned{};
         }
         const Unit* root_for_use = program.units.empty() ? nullptr : program.units[0].get();
-        if ((use && use != root_for_use) ||
-            (program.checking_unit && program.checking_unit != root_for_use)) {
+        if (program.checking_unit != nullptr && program.checking_unit != root_for_use) {
             existing->second->non_root_used = true;
         }
         if (program.root_rechecking && !existing->second->root_made &&
@@ -30913,10 +30911,13 @@ void forget_root_checking(Program& program) {
     // Remove root const_functions entries before units[0]->module is replaced.
     if (!program.const_functions.empty()) {
         const auto& root_fns = program.units[0]->module.functions;
-        const Function* root_begin = root_fns.data();
-        const Function* root_end = root_begin + root_fns.size();
+        std::unordered_set<const Function*> root_fn_ptrs;
+        root_fn_ptrs.reserve(root_fns.size());
+        for (const auto& fn : root_fns) {
+            root_fn_ptrs.insert(&fn);
+        }
         std::erase_if(program.const_functions, [&](const auto& entry) {
-            return entry.second >= root_begin && entry.second < root_end;
+            return root_fn_ptrs.contains(entry.second);
         });
     }
     // The kept instances' names stay spent; the recheck's new ones add to them.
@@ -30980,10 +30981,13 @@ void forget_root_checking(Program& program) {
     });
     std::erase_if(program.result_shapes, [&](const std::unique_ptr<Enumeration>& shape) {
         shape->root_seen = false;
-        if (shape->module_name != name) {
+        const bool mentions_root = names_root(shape->name);
+        const bool from_post_check = shape->import_phase == Program::phase_other;
+        if (shape->module_name != name && !mentions_root && !from_post_check) {
             return false;
         }
-        if (shape->import_phase != Program::phase_never) {
+        if (shape->module_name == name && !mentions_root && !from_post_check &&
+            shape->import_phase != Program::phase_never) {
             shape->reclaim = true; // D242: the new root must create it again, alike
             kept.insert(shape.get());
             return false;

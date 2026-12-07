@@ -1879,66 +1879,74 @@ int daemon_tests(const fs::path& scratch) {
     }
 
     // 3. Count clamping BEFORE .reserve(...) (forged counts must fail cleanly without OOM).
+    // Wire layout of CompileReq: cwd(str), argc(u32), argv[argc](str), envc(u32),
+    // env[envc](str,str), stdin_tty(u8), stdout_tty(u8), stderr_tty(u8).
     {
         DaemonCompileReq req;
         // Forged cwd_len = 0xFFFFFFFF
         std::string bad_cwd;
-        push_u32(bad_cwd, 0u);
         push_u32(bad_cwd, 0xFFFFFFFFu);
         require(!decode_compile_req(bad_cwd, req), "daemon: reject forged cwd_len");
 
         // Forged argc = 0xFFFFFFFF
         std::string bad_argc_max;
-        push_u32(bad_argc_max, 0u); // flags
-        push_u32(bad_argc_max, 0u); // cwd_len
+        push_u32(bad_argc_max, 0u);          // cwd_len = 0
         push_u32(bad_argc_max, 0xFFFFFFFFu); // argc
         require(!decode_compile_req(bad_argc_max, req), "daemon: reject argc=0xFFFFFFFF");
 
-        // Forged argc > daemon_max_argv_count
+        // Forged argc > daemon_max_argv_count (even with plenty of trailing bytes)
         std::string bad_argc_cap;
-        push_u32(bad_argc_cap, 0u);
-        push_u32(bad_argc_cap, 0u);
+        push_u32(bad_argc_cap, 0u); // cwd_len = 0
         push_u32(bad_argc_cap, daemon_max_argv_count + 1);
+        bad_argc_cap.append((daemon_max_argv_count + 2) * 4, '\0');
         require(!decode_compile_req(bad_argc_cap, req), "daemon: reject argc > cap");
 
         // Forged argc > remaining / 4 (e.g. argc=100 with only 20 bytes left)
         std::string bad_argc_rem;
-        push_u32(bad_argc_rem, 0u);
-        push_u32(bad_argc_rem, 0u);
+        push_u32(bad_argc_rem, 0u); // cwd_len = 0
         push_u32(bad_argc_rem, 100u);
         bad_argc_rem.append(20, '\0');
         require(!decode_compile_req(bad_argc_rem, req), "daemon: reject argc > remaining/4");
 
         // Forged envc = 0xFFFFFFFF
         std::string bad_envc_max;
-        push_u32(bad_envc_max, 0u); // flags
-        push_u32(bad_envc_max, 0u); // cwd_len
-        push_u32(bad_envc_max, 0u); // argc
+        push_u32(bad_envc_max, 0u);          // cwd_len = 0
+        push_u32(bad_envc_max, 0u);          // argc = 0
         push_u32(bad_envc_max, 0xFFFFFFFFu); // envc
         require(!decode_compile_req(bad_envc_max, req), "daemon: reject envc=0xFFFFFFFF");
 
-        // Forged envc > daemon_max_env_count
+        // Forged envc > daemon_max_env_count (even with plenty of trailing bytes)
         std::string bad_envc_cap;
-        push_u32(bad_envc_cap, 0u);
-        push_u32(bad_envc_cap, 0u);
-        push_u32(bad_envc_cap, 0u);
+        push_u32(bad_envc_cap, 0u); // cwd_len = 0
+        push_u32(bad_envc_cap, 0u); // argc = 0
         push_u32(bad_envc_cap, daemon_max_env_count + 1);
+        bad_envc_cap.append((daemon_max_env_count + 2) * 8, '\0');
         require(!decode_compile_req(bad_envc_cap, req), "daemon: reject envc > cap");
 
         // Forged envc > remaining / 8
         std::string bad_envc_rem;
-        push_u32(bad_envc_rem, 0u);
-        push_u32(bad_envc_rem, 0u);
-        push_u32(bad_envc_rem, 0u);
+        push_u32(bad_envc_rem, 0u); // cwd_len = 0
+        push_u32(bad_envc_rem, 0u); // argc = 0
         push_u32(bad_envc_rem, 100u);
         bad_envc_rem.append(40, '\0');
         require(!decode_compile_req(bad_envc_rem, req), "daemon: reject envc > remaining/8");
 
-        // Forged CompileResp stdout_len = 0xFFFFFFFF
+        // Forged CompileResp stdout_len = 0xFFFFFFFF (after 4-byte exit_code)
         DaemonCompileResp resp;
-        std::string bad_resp(28, '\0');
+        std::string bad_resp;
+        push_u32(bad_resp, 0u); // exit_code
         push_u32(bad_resp, 0xFFFFFFFFu);
         require(!decode_compile_resp(bad_resp, resp), "daemon: reject forged CompileResp len");
+
+        // Oversized StatusResp rejected before .reserve(...) and on decode
+        DaemonStatus huge_st;
+        huge_st.build_id.assign(daemon_max_frame_bytes, 'a');
+        require(!encode_status_resp(huge_st).has_value(),
+                "daemon: encode_status_resp must reject oversized fields");
+        DaemonStatus parsed_st;
+        std::string huge_st_payload(daemon_max_frame_bytes + 1, '\0');
+        require(!decode_status_resp(huge_st_payload, parsed_st),
+                "daemon: decode_status_resp must reject > 4 MiB payload");
     }
 
     // 4. Endpoint key isolation & safe address (never in %TEMP% / $TMPDIR).
