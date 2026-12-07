@@ -4216,30 +4216,26 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
     }
 
     // 1. Propagate transitive validity in dependency post-order (`program.order`).
+    //    All-or-nothing atomicity: if ANY unit that was decoded from the snapshot cannot be
+    //    hydrated (missing fixup or unhydrated dependency), cancel hydration for EVERY unit and
+    //    return `0` so the driver reloads cleanly from disk without leaving a half-converted AST.
     for (const size_t idx : program.order) {
         auto& u = *program.units[idx];
         if (!u.snapshot_hydrated) {
             continue;
         }
         if (!u.shipped_std || idx == 0 || !hydration->unit_fixups[idx]) {
-            u.snapshot_hydrated = false;
-            continue;
+            return abort_all();
         }
-        bool deps_ok = true;
         for (const auto& [_, dep_idx] : u.imports) {
             if (dep_idx >= program.units.size() || !program.units[dep_idx]->snapshot_hydrated) {
-                deps_ok = false;
-                break;
+                return abort_all();
             }
         }
         for (const auto& [_, sym] : u.imported_symbols) {
             if (sym.unit >= program.units.size() || !program.units[sym.unit]->snapshot_hydrated) {
-                deps_ok = false;
-                break;
+                return abort_all();
             }
-        }
-        if (!deps_ok) {
-            u.snapshot_hydrated = false;
         }
     }
 

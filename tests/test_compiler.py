@@ -70082,6 +70082,114 @@ fn main(): i32 {
         self.assertEqual(d_t2["counters"]["modules_checked"], 1, d_t2["counters"])
         self.assertEqual(subprocess.run([str(t2 / f"t2{exe_ext}")], timeout=30 * SCALE).returncode, 0)
 
+        # 6. Opus B1 regression (`snapshot_reclaim_failed` reload WITHOUT `-o`):
+        #    User generic fn reuses a hydrated stdlib parametric instance (`ArrayList<T>`) with a
+        #    differently-constrained `T` (`T: Copy`), triggering `snapshot_reclaim_failed` reload.
+        #    Building WITHOUT `-o` exercises default output path (`program.units[0]->module.name`)
+        #    and `interface_text(program.units[0]->module)` after `program` replacement (no UAF!).
+        rec_dir = root / "reclaim_no_o"
+        rec_dir.mkdir()
+        rec_src = rec_dir / "main.cx"
+        rec_src.write_text(
+            "module p8a_reclaim;\n"
+            "import std::collection::ArrayList;\n"
+            "fn copy_len<T: Copy>(xs: &ArrayList<T>): usize {\n"
+            "    return xs.len();\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    var xs: ArrayList<i64> = ArrayList.new();\n"
+            "    xs.push(42);\n"
+            "    if (copy_len(&xs) == 1) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        rec_tim = rec_dir / "tim_reclaim.json"
+        r_rec = subprocess.run(
+            [str(COMPILER), "build", str(rec_src), "--cache-root", str(rec_dir / "cache"),
+             "--timings", str(rec_tim)],
+            cwd=rec_dir, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=120 * SCALE,
+            env={**os.environ, **env_on},
+        )
+        self.assertEqual(r_rec.returncode, 0, r_rec.stdout + r_rec.stderr)
+        default_exe = rec_dir / ".crux" / "build" / f"p8a_reclaim{exe_ext}"
+        self.assertTrue(default_exe.is_file(), f"missing default exe {default_exe}")
+        self.assertEqual(subprocess.run([str(default_exe)], timeout=30 * SCALE).returncode, 0)
+
+        # 7. Minor #6: Daemon + `std.cxmod` composition (cold daemon build hits `std.cxmod`,
+        #    followed by warm root edit and warm non-root edit via `WarmProgramCache`).
+        d_dir = root / "daemon_snap"
+        d_dir.mkdir()
+        d_main = d_dir / "main.cx"
+        d_helper = d_dir / "helper.cx"
+        def write_daemon_proj(root_v, helper_v):
+            d_helper.write_text(
+                "module helper;\n"
+                f"pub fn add_h(x: i64): i64 {{ return x + {helper_v}; }}\n",
+                encoding="utf-8",
+            )
+            d_main.write_text(
+                "module d_snap;\n"
+                "import helper;\n"
+                "import std::string::String;\n"
+                "import std::collection::ArrayList;\n"
+                "fn main(): i32 {\n"
+                "    var xs: ArrayList<String> = ArrayList.new();\n"
+                "    xs.push(String.from(\"dm\"));\n"
+                f"    let r = helper::add_h({root_v});\n"
+                "    return (r + (xs.len() as i64)) as i32;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+        write_daemon_proj(10, 5)
+        daemon_id = f"p8a-snap-daemon-{os.getpid()}-{time.monotonic_ns()}"
+        env_dm = {
+            **os.environ,
+            "CLYNX_STD_CACHE": str(std_cache),
+            "CLYNX_STD_SNAPSHOT": "on",
+            "CLYNX_DAEMON": "1",
+            "CLYNX_DAEMON_ID": daemon_id,
+            "CLYNX_DAEMON_IDLE_SECS": "30",
+        }
+        env_dm.pop("CRUX_DAEMON", None)
+        dm_exe = d_dir / f"dm{exe_ext}"
+        dm_cache = d_dir / "cache"
+        try:
+            # Cold daemon build must hit `std.cxmod`!
+            t_dm1 = d_dir / "t1.json"
+            r_dm1 = subprocess.run(
+                [str(COMPILER), "build", str(d_main), "-o", str(dm_exe),
+                 "--cache-root", str(dm_cache), "--timings", str(t_dm1)],
+                capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+            )
+            self.assertEqual(r_dm1.returncode, 0, r_dm1.stdout + r_dm1.stderr)
+            self.assertEqual(json.loads(t_dm1.read_text(encoding="utf-8"))["counters"]["std_snapshot_hit"], 1)
+            self.assertEqual(subprocess.run([str(dm_exe)], timeout=30 * SCALE).returncode, 16)
+            # Warm root edit
+            write_daemon_proj(20, 5)
+            r_dm2 = subprocess.run(
+                [str(COMPILER), "build", str(d_main), "-o", str(dm_exe),
+                 "--cache-root", str(dm_cache)],
+                capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+            )
+            self.assertEqual(r_dm2.returncode, 0, r_dm2.stdout + r_dm2.stderr)
+            self.assertEqual(subprocess.run([str(dm_exe)], timeout=30 * SCALE).returncode, 26)
+            # Warm non-root edit
+            write_daemon_proj(20, 9)
+            r_dm3 = subprocess.run(
+                [str(COMPILER), "build", str(d_main), "-o", str(dm_exe),
+                 "--cache-root", str(dm_cache)],
+                capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+            )
+            self.assertEqual(r_dm3.returncode, 0, r_dm3.stdout + r_dm3.stderr)
+            self.assertEqual(subprocess.run([str(dm_exe)], timeout=30 * SCALE).returncode, 30)
+        finally:
+            subprocess.run(
+                [str(COMPILER), "--daemon-stop"],
+                capture_output=True, text=True, timeout=15, env=env_dm,
+            )
+
     def test_phase8b_dev_shared_deps_and_vendor_link(self):
         """Phase 8B: --dev-shared-deps (CLYNX_DEV_SHARED_DEPS=1) caches unchanged stdlib + vendored C
         into a MAC-verified shared library, reuses it across edits with zero re-copy, keeps
@@ -70434,6 +70542,57 @@ fn main(): i32 {
             )
             self.assertEqual(sym.returncode, 0, sym.stdout + sym.stderr)
             self.assertIn("main.cx:5", sym.stdout, sym.stdout + sym.stderr)
+
+        # 6 (M2). Function-pointer equality & dyn/vtable interface dispatch across EXE/DLL boundary.
+        fp_src = self.module_fixture({
+            "main.cx": (
+                "module p8b_fp_dyn;\n"
+                "import std::io;\n"
+                "import std::json;\n"
+                "import std::string::String;\n"
+                "interface Counter {\n"
+                "    fn count(self: &Self): i64;\n"
+                "}\n"
+                "struct LocalCounter impl Counter {\n"
+                "    pub n: i64;\n"
+                "}\n"
+                "fn LocalCounter.count(self: &Self): i64 { return self.n; }\n"
+                "fn read_dyn(c: &Counter): i64 { return c.count(); }\n"
+                "fn write_via_dyn(w: &mut io::Write, data: Slice<u8>): i64 {\n"
+                "    discard w.write(data);\n"
+                "    return data.len() as i64;\n"
+                "}\n"
+                "fn user_cb(x: i64): i64 { return x + 7; }\n"
+                "fn apply_fp(f: fn(i64): i64, x: i64): i64 {\n"
+                "    return f(x);\n"
+                "}\n"
+                "fn main(): i32 {\n"
+                "    let lc = LocalCounter { n: 12 };\n"
+                "    let r: &Counter = &lc;\n"
+                "    let c_val = read_dyn(r);\n"
+                "    var so = io::stdout();\n"
+                "    let w_n = write_via_dyn(&mut so, \"ok\".bytes());\n"
+                "    let s = json::encode(&String.from(\"hi\"), json::Format.compact());\n"
+                "    let f1: fn(i64): i64 = user_cb;\n"
+                "    let f2: fn(i64): i64 = user_cb;\n"
+                "    if (c_val == 12 && w_n == 2 && s.len() == 4 && apply_fp(f1, 3) == 10 && apply_fp(f2, 5) == 12) {\n"
+                "        return 0;\n"
+                "    }\n"
+                "    return 1;\n"
+                "}\n"
+            ),
+        })
+        fp_exe_st = fp_src.parent / f"fp_static{exe_ext}"
+        fp_exe_sh = fp_src.parent / f"fp_shared{exe_ext}"
+        r_fp_st = self.invoke("build", fp_src, "-o", fp_exe_st, "--cache-root", fp_src.parent / "c_st")
+        self.assertEqual(r_fp_st.returncode, 0, r_fp_st.stdout + r_fp_st.stderr)
+        r_fp_sh = self.invoke("build", fp_src, "-o", fp_exe_sh, "--cache-root", fp_src.parent / "c_sh",
+                              "--dev-shared-deps")
+        self.assertEqual(r_fp_sh.returncode, 0, r_fp_sh.stdout + r_fp_sh.stderr)
+        out_fp_st = subprocess.run([str(fp_exe_st)], capture_output=True, text=True, timeout=10 * SCALE)
+        out_fp_sh = subprocess.run([str(fp_exe_sh)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertEqual((out_fp_st.returncode, out_fp_st.stdout), (0, "ok"))
+        self.assertEqual((out_fp_sh.returncode, out_fp_sh.stdout), (out_fp_st.returncode, out_fp_st.stdout))
 
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.

@@ -136,6 +136,7 @@ class Loader final : public LoadHost {
     struct Candidate {
         fs::path path;
         std::string package; // package whose module root resolves the file's own imports
+        bool is_std = false; // true only for `std` / `std.*` guesses under `std_root()`
     };
     struct Fetched {
         Candidate candidate;
@@ -199,7 +200,7 @@ class Loader final : public LoadHost {
             }
         }
         if ((name == "std" || name.starts_with("std.")) && !std_root().empty()) {
-            out.push_back({std_root() / relative(name), package});
+            out.push_back({std_root() / relative(name), package, true});
         }
     }
     void guess_imports(const Module& module, const std::string& package,
@@ -254,7 +255,8 @@ class Loader final : public LoadHost {
         if (fault && path.filename().string() == *fault) {
             throw std::runtime_error("CRUX_INTERNAL_PREFETCH_FAULT");
         }
-        if (std_snapshot && !std_root().empty() && within_root(path, std_root())) {
+        if (fetched.candidate.is_std && std_snapshot && !std_root().empty() &&
+            within_root(path, std_root())) {
             const fs::path rel = path.lexically_relative(std_root());
             if (!rel.empty() && *rel.begin() != "..") {
                 if (const auto snap_idx = std_snapshot->find_rel_path(rel.generic_string())) {
@@ -320,7 +322,7 @@ class Loader final : public LoadHost {
                 fetched.entry_equivalent = *identity == found->second;
             }
         }
-        if (std_snapshot) {
+        if (fetched.candidate.is_std && std_snapshot) {
             auto snap_src = std::make_unique<Source>();
             FileStatMeta snap_stat{};
             if (try_decode_snapshot_unit(fetched.canonical, *snap_src, fetched.module,
@@ -519,7 +521,7 @@ class Loader final : public LoadHost {
                     const fs::path dep_path =
                         std_root() / std_snapshot->units[*dep_idx].rel_path;
                     if (seen.insert(dep_path).second) {
-                        wave.push_back({dep_path, package});
+                        wave.push_back({dep_path, package, true});
                         stack.push_back(*dep_idx);
                     }
                 }
@@ -1249,6 +1251,10 @@ class Loader final : public LoadHost {
         // P2 b3: a file the prefetch parsed is taken as is (the same read, validate, lex and
         // parse ran on a worker); anything else is read and parsed here.
         auto hit = open ? std::nullopt : take_prefetched(path);
+        // Never hydrate a non-`shipped_std` import from `std.cxmod`.
+        if (hit && hit->from_snapshot && !shipped_std) {
+            hit.reset();
+        }
         // Phase 8A: also check `std.cxmod` directly here (covers `-j 1` where prefetch is off).
         if (!hit && !open && shipped_std && std_snapshot) {
             auto snap_src = std::make_unique<Source>();

@@ -3286,13 +3286,33 @@ int run_project(int argc, char** argv) {
                     crux::require_no_links(slot_dir, fs::path("dev-deps-sidecar"),
                                            "dev-deps sidecar");
                     const auto sc = crux::read_bounded(slot_dir / "dev-deps-sidecar", 512);
-                    if (sc.status == crux::BoundedRead::Ok) {
-                        const auto secret = crux::cache_secret();
-                        if (const auto parsed = crux::parse_dev_deps_sidecar(secret, sc.text);
-                            parsed && parsed->has_runtime) {
-                            copy_artifact(destination.parent_path() / parsed->filename,
-                                          "copy dev-shared-deps runtime");
+                    if (sc.status != crux::BoundedRead::Ok) {
+                        throw std::runtime_error(
+                            "cannot copy dev-shared-deps runtime: missing or unreadable "
+                            "dev-deps-sidecar");
+                    }
+                    const auto secret = crux::cache_secret();
+                    const auto parsed = crux::parse_dev_deps_sidecar(secret, sc.text);
+                    if (!parsed) {
+                        throw std::runtime_error(
+                            "cannot copy dev-shared-deps runtime: invalid or tampered "
+                            "dev-deps-sidecar");
+                    }
+                    if (parsed->has_runtime) {
+                        const fs::path rt_src = destination.parent_path() / parsed->filename;
+                        crux::require_no_links(destination.parent_path(),
+                                               fs::path(parsed->filename),
+                                               "dev-shared-deps runtime");
+                        constexpr uint64_t dev_deps_copy_max_bytes = uint64_t{512} << 20;
+                        const auto actual = crux::file_product_digest(secret, rt_src,
+                                                                      dev_deps_copy_max_bytes);
+                        if (!actual || actual->size != parsed->digest.size ||
+                            !crux::digest_equal(actual->digest, parsed->digest.digest)) {
+                            throw std::runtime_error(
+                                "cannot copy dev-shared-deps runtime: adjacent runtime library '" +
+                                parsed->filename + "' failed integrity verification");
                         }
+                        copy_artifact(rt_src, "copy dev-shared-deps runtime");
                     }
                 }
             }

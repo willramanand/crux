@@ -2124,7 +2124,6 @@ static int run_compiler(int argc, char** argv) {
             }
             checks[active] = syntax_failed ? "failed" : "passed";
         }
-        const auto& entry_module = program.units[0]->module;
         // P2 a2b: cache input file identities and size buckets across output_guard calls so
         // checking timings, layout, doc pages and output avoids per-unit weakly_canonical walks.
         struct GuardEntry {
@@ -2275,9 +2274,10 @@ static int run_compiler(int argc, char** argv) {
             // - Setting `CRUX_INTERNAL_FORCE_CX_TABLES=1` forces both `cx.check` and the post-check
             //   `cx.import` overlay path (tested for differential parity so the overlay stays green).
             const bool standalone_eligible =
-                !dump_active && !syntax_failed && !library && !test_build && !bench_build &&
-                has_entry_main && layout_path.empty() && !lint_check && !doc_check && !doc_command &&
-                panic_gate.entries.empty() && panic_gate.allowlist_path.empty() &&
+                std_hydrated_units == 0 && !dump_active && !syntax_failed && !library &&
+                !test_build && !bench_build && has_entry_main && layout_path.empty() &&
+                !lint_check && !doc_check && !doc_command && panic_gate.entries.empty() &&
+                panic_gate.allowlist_path.empty() &&
                 !environment_value("CRUX_INTERNAL_BORROW_FACTS") &&
                 (force_cx_tables || frontend_cx::can_potentially_rehydrate_standalone(program));
             const bool want_crux_tables = frontend == "crux" && command != "check" &&
@@ -2320,7 +2320,13 @@ static int run_compiler(int argc, char** argv) {
                     }
                 });
                 if (!rehydrated) {
-                    timings.measure("resolve_and_typecheck", [&] { check(program, is_exec); });
+                    try {
+                        timings.measure("resolve_and_typecheck", [&] { check(program, is_exec); });
+                    } catch (const Stop&) {
+                        if (!(std_hydrated_units > 0 && program.snapshot_reclaim_failed)) {
+                            throw;
+                        }
+                    }
                 }
             } else {
                 if (want_crux_tables) {
@@ -2366,6 +2372,7 @@ static int run_compiler(int argc, char** argv) {
                                         source_plan ? &*source_plan : nullptr, build,
                                         summaries ? &*summaries : nullptr, nullptr);
                 });
+                dump_resolution(program, source_plan ? &*source_plan : nullptr, source);
                 if (summaries) {
                     summaries->begin(program);
                     program.body_summaries = &*summaries;
@@ -2617,7 +2624,8 @@ static int run_compiler(int argc, char** argv) {
         checks["link"] = "not_run";
         if (emit_obj && output.empty()) {
             // D919: a directory of objects, one per CGU, beside the default executables.
-            output = fs::path(".crux") / "build" / (entry_module.name + "-" + target + "-obj");
+            output = fs::path(".crux") / "build" /
+                     (program.units[0]->module.name + "-" + target + "-obj");
             require_no_links({}, output.parent_path(), "build output directory");
         }
         if (output.empty() && library) {
@@ -2625,13 +2633,13 @@ static int run_compiler(int argc, char** argv) {
             const bool windows = std::string_view(selected->os) == "windows";
             const bool shared = library_kind == "shared" || library_kind == "reloadable";
             output = fs::path(".crux") / "build" /
-                     ((windows ? "" : "lib") + entry_module.name +
+                     ((windows ? "" : "lib") + program.units[0]->module.name +
                       (windows ? (shared ? ".dll" : ".lib") : (shared ? ".so" : ".a")));
             require_no_links({}, output.parent_path(), "build output directory");
         }
         if (output.empty()) {
             output = fs::path(".crux") / "build" /
-                     (entry_module.name +
+                     (program.units[0]->module.name +
 #ifdef _WIN32
                       ".exe"
 #else
@@ -4207,7 +4215,12 @@ static int run_compiler(int argc, char** argv) {
             }
             if (link_cpp) {
                 if (std::string_view(selected->os) == "windows") {
-                    link_extra.emplace_back("libcpmt.lib");
+                    if (dev_deps_result) {
+                        link_extra.emplace_back("/NODEFAULTLIB:libcpmt");
+                        link_extra.emplace_back("msvcprt.lib");
+                    } else {
+                        link_extra.emplace_back("libcpmt.lib");
+                    }
                 } else if (std::string_view(selected->os) == "macos") {
                     link_extra.emplace_back("-lc++");
                 } else {
@@ -4215,8 +4228,38 @@ static int run_compiler(int argc, char** argv) {
                 }
             }
             link_extra.insert(link_extra.end(), system_link_args.begin(), system_link_args.end());
-            if (dev_deps_result && !windows_os) {
-                link_extra.emplace_back("-rpath=$ORIGIN");
+            if (dev_deps_result) {
+                if (windows_os) {
+                    const auto crt_args = windows_dev_deps_dynamic_crt_args();
+                    link_extra.insert(link_extra.end(), crt_args.begin(), crt_args.end());
+                    if (dev_deps_result->includes_runtime) {
+                        // Moving runtime objects into dev-deps-*.dll removes their embedded
+                        // `#pragma comment(lib, ...)` directives (`runtime/{panic,crash,os_random}.c`)
+                        // from the EXE link; kicked-out stdlib CGUs (e.g. `std.sys.windows`) still
+                        // rely on these SDK import libs (zero overhead when unreferenced).
+                        auto ascii_lower = [](std::string_view s) {
+                            std::string out(s);
+                            for (char& ch : out) {
+                                if (ch >= 'A' && ch <= 'Z') {
+                                    ch = static_cast<char>(ch - 'A' + 'a');
+                                }
+                            }
+                            return out;
+                        };
+                        for (const char* rt_sdk_lib :
+                             {"synchronization.lib", "advapi32.lib", "bcrypt.lib"}) {
+                            if (std::none_of(link_extra.begin(), link_extra.end(),
+                                             [&](const std::string& a) {
+                                                 return ascii_lower(a).find(rt_sdk_lib) !=
+                                                        std::string::npos;
+                                             })) {
+                                link_extra.emplace_back(rt_sdk_lib);
+                            }
+                        }
+                    }
+                } else {
+                    link_extra.emplace_back("-rpath=$ORIGIN");
+                }
             }
             // RF2.a1 (library-output.md): a shared library links the captured -shared line (+ a
             // Windows import library, a Linux soname and an export list of exactly the
@@ -4544,7 +4587,7 @@ static int run_compiler(int argc, char** argv) {
         metadata += "{\"schema_version\":\"0.2\",\"source_fingerprint\":";
         metadata += json_string(content_fingerprint(source.text));
         metadata += ",\"public_interface_fingerprint\":";
-        metadata += json_string(content_fingerprint(interface_text(entry_module)));
+        metadata += json_string(content_fingerprint(interface_text(program.units[0]->module)));
         metadata += ",\"target\":";
         metadata += json_string(triple);
         metadata += ",\"target_model\":";

@@ -8,7 +8,7 @@
 // `<std_cache>/snapshot/<ctx_key>.cxmod`.
 //
 // Security & soundness invariants:
-//   - Magic `"CXMD01\0\0"`, version `1`, keyed BLAKE3 MAC verified in constant time over the
+//   - Magic `"CXMD01\0\0"`, version `2`, keyed BLAKE3 MAC verified in constant time over the
 //     entire header + payload BEFORE parsing any payload byte.
 //   - Hard file size cap (`std_snapshot_max_bytes = 64 MiB`), unit cap (`4096`), string cap,
 //     AST recursion depth cap (`512`), and EVERY count bounded against remaining bytes BEFORE
@@ -140,13 +140,9 @@ struct StdSnapshotUnitFixups {
     std::vector<EnumDestructorFixup> enum_destructors;
     std::vector<EnumGenericUnitFixup> enum_generic_units;
     std::vector<std::string> implicit_import_modules;
-    // Note: pointers inside `Module` subtrees (`Expr*`, `Function*`, `GenericParam*`) are only
-    // recorded after `Module` is moved into its final `Unit` (or via structural indices/re-walk).
-    // We store structural path-free fixups by re-binding after move via a compact parallel table
-    // or by decoding directly into the target `Unit`'s heap-allocated `Module`!
-    // Even simpler: `Module` is moved into `Unit`, which preserves heap-allocated `unique_ptr<Expr>`
-    // / `unique_ptr<Stmt>` / `unique_ptr<Function>` / `vector` data pointers (`std::vector` move
-    // does NOT reallocate its buffer!). We still record `struct_idx`/`enum_idx`/`fn_idx` safely.
+    // Per-AST-node pointer fixups recorded during parallel decode. Moving `Module` into `Unit`
+    // transfers heap-allocated `unique_ptr<Expr>`/`unique_ptr<Stmt>`/`unique_ptr<Function>` and
+    // `std::vector` buffers without reallocating, so recorded pointers remain stable.
     std::vector<GenericParamIfaceFixup> generic_param_ifaces;
     std::vector<FnPtrFixup> fn_ptrs;
     std::vector<ExprPtrFixup> expr_ptrs;

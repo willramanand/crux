@@ -2019,6 +2019,30 @@ int stdlib_cache_tests(const fs::path& scratch) {
                     "dev-deps: vendor archive with weak externals must stay out of DLL");
         }
 
+        // 4b2 (M2). Duplicate symbol definition between EXE and DLL candidate MUST kick the DLL
+        // candidate (and any DLL candidate depending on it) back to EXE!
+        {
+            CoffSymbolSummary dup_exe = exe_obj;
+            dup_exe.defined_code.push_back("fn_safe_2"); // collides with cand 2's defined_code
+            std::vector<DevDepsCandidate> dc = cands;
+            // Add 2 extra clean std CGUs so kicking cand 2 + cand 3 + fn_caller_of_2 still leaves
+            // >= std_bundle_min_objects (4) clean std CGUs in the DLL.
+            dc.push_back({DevDepsCandidate::Kind::StdCgu, {{"fn_safe_6"}, {}, {}}, true});
+            dc.push_back({DevDepsCandidate::Kind::StdCgu, {{"fn_safe_7"}, {}, {}}, true});
+            // Add a candidate that calls `fn_safe_2` so we also test cascading fixpoint kick-out.
+            dc.push_back({DevDepsCandidate::Kind::StdCgu,
+                          {{"fn_caller_of_2"}, {}, {"fn_safe_2"}}, true});
+            const auto dmask = partition_dev_deps_windows({dup_exe}, dc);
+            require(dmask.size() == dc.size() && !dmask[2] && !dmask[3] && !dmask.back(),
+                    "dev-deps: duplicate EXE+DLL code symbol must kick cand & dependents to EXE");
+            // Duplicate defined_data must also kick the DLL candidate back to EXE!
+            CoffSymbolSummary dup_data_exe = exe_obj;
+            dup_data_exe.defined_data.push_back("internal_only_static");
+            const auto ddmask = partition_dev_deps_windows({dup_data_exe}, dc);
+            require(ddmask.size() == dc.size() && !ddmask[2] && !ddmask[3] && !ddmask.back(),
+                    "dev-deps: duplicate EXE+DLL data symbol must kick cand & dependents to EXE");
+        }
+
         // 4c. Authenticated dev-deps-sidecar round-trip and tamper/path-traversal rejection.
         {
             const FileDigest rfd{product_digest(secret, "runtime-dll"), 12345};
@@ -2113,6 +2137,19 @@ int stdlib_cache_tests(const fs::path& scratch) {
             try_dev_deps_fast_hit_windows(secret, ki1, {exe_obj}, dd_cache, nullptr);
         require(!fast_data_miss.has_value(),
                 "dev-deps: EXE referencing DLL DATA symbol must miss Bloom fast-path");
+        // M2: EXE defining a code or data symbol present in DLL MUST miss fast path!
+        {
+            CoffSymbolSummary dup_code_exe;
+            dup_code_exe.defined_code = {"fn_safe_2"};
+            require(!try_dev_deps_fast_hit_windows(secret, ki1, {dup_code_exe}, dd_cache, nullptr)
+                         .has_value(),
+                    "dev-deps: EXE defining DLL code symbol must miss Bloom fast-path");
+            CoffSymbolSummary dup_data_exe;
+            dup_data_exe.defined_data = {"data_sym_0"};
+            require(!try_dev_deps_fast_hit_windows(secret, ki1, {dup_data_exe}, dd_cache, nullptr)
+                         .has_value(),
+                    "dev-deps: EXE defining DLL data symbol must miss Bloom fast-path");
+        }
         // Tampering idx MAC MUST miss fast path!
         auto idx_bytes = read_bounded(idx_file, 1U << 20U).text;
         idx_bytes[24] ^= 0xFF;
@@ -3256,7 +3293,57 @@ int std_snapshot_tests(const fs::path& scratch) {
     require(!fs::exists(path_old) && fs::exists(path_new),
             "std-snapshot: LRU GC did not evict older .cxmod while retaining newer");
 
-    std::printf("ok std-snapshot (size=%zu bytes, header_flips=48, truncations+forged_counts+64MiB+lru_gc)\n",
+    // 8 (M1). Atomic all-or-nothing hydration cancellation on partial/unhydrated dependency:
+    // if unit 1 is decoded from snapshot but imports unhydrated unit 2, hydration MUST cancel
+    // EVERY unit (returning 0) and leave `alias_result_positions` / `type_name_bytes_full` at 0.
+    {
+        Program partial_prog;
+        partial_prog.snapshot_hydration = std::make_shared<StdSnapshotHydration>();
+        // unit 0: root
+        auto u0 = std::make_unique<Unit>();
+        u0->storage = std::make_unique<Source>(Source{canon_main.string(), main_text, {}});
+        u0->source = u0->storage.get();
+        u0->module.name = "main";
+        u0->shipped_std = false;
+        // unit 1: decoded from snapshot, imports unit 2
+        auto u1 = std::make_unique<Unit>();
+        u1->storage = std::make_unique<Source>();
+        u1->source = u1->storage.get();
+        std::vector<Span> inactive;
+        StdSnapshotUnitFixups fx1;
+        require(snap_a->decode_unit(0, canon_file, *u1->source, u1->module, inactive, fx1),
+                "std-snapshot: decode_unit for M1 partial test failed");
+        u1->shipped_std = true;
+        u1->snapshot_hydrated = true;
+        u1->imports["dep"] = 2;
+        // unit 2: unhydrated stdlib dependency (e.g. missing from snapshot or stale on disk)
+        auto u2 = std::make_unique<Unit>();
+        u2->storage = std::make_unique<Source>(Source{"std/dep.cx", "module std::dep;\n", {}});
+        u2->source = u2->storage.get();
+        u2->module.name = "std.dep";
+        u2->shipped_std = true;
+        u2->snapshot_hydrated = false;
+
+        partial_prog.units.push_back(std::move(u0));
+        partial_prog.units.push_back(std::move(u1));
+        partial_prog.units.push_back(std::move(u2));
+        partial_prog.order = {2, 1, 0};
+        partial_prog.snapshot_hydration->unit_fixups.resize(3);
+        partial_prog.snapshot_hydration->unit_fixups[1] = std::move(fx1);
+
+        const size_t hydrated = hydrate_std_snapshot_program(partial_prog, *snap_a);
+        require(hydrated == 0,
+                "std-snapshot: partial/unhydrated dep MUST cancel all hydration atomically");
+        require(!partial_prog.units[0]->snapshot_hydrated &&
+                    !partial_prog.units[1]->snapshot_hydrated &&
+                    !partial_prog.units[2]->snapshot_hydrated,
+                "std-snapshot: atomic abort must clear snapshot_hydrated on every unit");
+        require(partial_prog.alias_result_positions == 0 &&
+                    partial_prog.type_name_bytes_full == 0,
+                "std-snapshot: atomic abort must not mutate budget counters");
+    }
+
+    std::printf("ok std-snapshot (size=%zu bytes, header_flips=48, truncations+forged_counts+64MiB+lru_gc+atomic_abort)\n",
                 bytes_a->size());
     return 0;
 }

@@ -1102,6 +1102,58 @@ void sort_unique_strings(std::vector<std::string>& v) {
     std::sort(v.begin(), v.end());
     v.erase(std::unique(v.begin(), v.end()), v.end());
 }
+
+// MSVC/clang-cl per-binary private COMDATs (immutable string/float/SIMD constant pools and inline
+// UCRT/security helper wrappers) are intentionally emitted into each PE binary independently and
+// never exported across DLL boundaries; they must not trigger Rule 3/4 duplicate-definition
+// kick-outs between EXE and DLL candidates.
+bool is_msvc_private_comdat_symbol(std::string_view name) {
+    if (name.starts_with("??_C@") || name.starts_with("__real@") ||
+        name.starts_with("__xmm@") || name.starts_with("__ymm@") ||
+        name.starts_with("__zmm@")) {
+        return true;
+    }
+    static constexpr std::string_view kPrivateExact[] = {
+        "_fltused",
+        "__local_stdio_printf_options",
+        "__local_stdio_scanf_options",
+        "printf",
+        "fprintf",
+        "sprintf",
+        "snprintf",
+        "vprintf",
+        "vfprintf",
+        "vsprintf",
+        "vsnprintf",
+        "sscanf",
+        "vsscanf",
+        "_vfprintf_l",
+        "_vsnprintf_l",
+        "_vsprintf_l",
+        "_vsscanf_l",
+        "_snprintf_l",
+        "_sprintf_l",
+        "_vsnprintf",
+        "_vsprintf",
+    };
+    for (const auto sym : kPrivateExact) {
+        if (name == sym) {
+            return true;
+        }
+    }
+    static constexpr std::string_view kPrivatePrefixes[] = {
+        "__security_",          "__chkstk",    "_chkstk",
+        "__C_specific_handler", "__GSHandler", "__isa_available",
+        "__vcrt_",              "__acrt_",     "__scrt_",
+        "_RTC_",                "__report_",
+    };
+    for (const auto prefix : kPrivatePrefixes) {
+        if (name.starts_with(prefix)) {
+            return true;
+        }
+    }
+    return false;
+}
 } // namespace
 
 bool is_exportable_dev_deps_symbol(std::string_view name) {
@@ -1420,10 +1472,14 @@ std::vector<bool> partition_dev_deps_windows(const std::vector<CoffSymbolSummary
             exe_undefs.insert(sym);
         }
         for (const auto& sym : s.defined_code) {
-            exe_defs.insert(sym);
+            if (!is_msvc_private_comdat_symbol(sym)) {
+                exe_defs.insert(sym);
+            }
         }
         for (const auto& sym : s.defined_data) {
-            exe_defs.insert(sym);
+            if (!is_msvc_private_comdat_symbol(sym)) {
+                exe_defs.insert(sym);
+            }
         }
     };
     for (const auto& obj : exe_objects) {
@@ -1478,6 +1534,24 @@ std::vector<bool> partition_dev_deps_windows(const std::vector<CoffSymbolSummary
                     }
                 }
             }
+            // Rule 4: never define the same symbol in BOTH the EXE and the DLL (prevents duplicate
+            // definitions, COMDAT/linkonce_odr identity splits, dyn/vtable splits, or user overrides).
+            if (!kick) {
+                for (const auto& sym : s.defined_code) {
+                    if (exe_defs.contains(sym)) {
+                        kick = true;
+                        break;
+                    }
+                }
+            }
+            if (!kick) {
+                for (const auto& sym : s.defined_data) {
+                    if (exe_defs.contains(sym)) {
+                        kick = true;
+                        break;
+                    }
+                }
+            }
             if (kick) {
                 in_dll[i] = false;
                 add_to_exe(s);
@@ -1521,7 +1595,7 @@ std::vector<bool> partition_dev_deps_windows(const std::vector<CoffSymbolSummary
 
 Digest dev_deps_key(const Digest& secret, const DevDepsKeyInput& input) {
     Hasher h(secret);
-    h.update("crux-dev-deps-2\n");
+    h.update("crux-dev-deps-3\n");
     auto push_field = [&](std::string_view field) {
         const std::string len = std::to_string(field.size());
         h.update(len).update(":").update(field).update("\n");
@@ -2027,6 +2101,10 @@ prepare_dev_deps(const Digest& secret, const DevDepsKeyInput& input,
         const auto thread_args =
             linker_thread_arguments(windows_os ? "windows" : "linux", link_threads);
         dll_extra.insert(dll_extra.end(), thread_args.begin(), thread_args.end());
+        if (windows_os) {
+            const auto crt_args = windows_dev_deps_dynamic_crt_args();
+            dll_extra.insert(dll_extra.end(), crt_args.begin(), crt_args.end());
+        }
         dll_extra.insert(dll_extra.end(), system_link_args.begin(), system_link_args.end());
         if (windows_os && !input.vendor_members.empty()) {
             // Exporting all code symbols of a vendored C archive (e.g. aws-lc socket BIOs) can
@@ -2097,10 +2175,22 @@ prepare_dev_deps(const Digest& secret, const DevDepsKeyInput& input,
     }
 }
 
+std::vector<std::string> windows_dev_deps_dynamic_crt_args() {
+    return {
+        "/NODEFAULTLIB:libcmt",
+        "/NODEFAULTLIB:libcmtd",
+        "/NODEFAULTLIB:libvcruntime",
+        "/NODEFAULTLIB:libucrt",
+        "msvcrt.lib",
+        "vcruntime.lib",
+        "ucrt.lib",
+    };
+}
+
 namespace {
-constexpr std::string_view dev_deps_idx_header = "crux-dev-deps-idx-1\n";
+constexpr std::string_view dev_deps_idx_header = "crux-dev-deps-idx-2\n";
 constexpr std::size_t dev_deps_data_bloom_bytes = 16384; // 131,072 bits
-constexpr std::size_t dev_deps_undef_bloom_bytes = 8192; //  65,536 bits
+constexpr std::size_t dev_deps_undef_bloom_bytes = 16384; // 131,072 bits (Rules 3 & 4)
 constexpr std::size_t dev_deps_idx_payload_bytes =
     32U + dev_deps_data_bloom_bytes + dev_deps_undef_bloom_bytes;
 constexpr std::size_t dev_deps_idx_total_bytes =
@@ -2108,7 +2198,7 @@ constexpr std::size_t dev_deps_idx_total_bytes =
 
 Digest dev_deps_idx_mac(const Digest& secret, std::string_view payload) {
     Hasher h(secret);
-    h.update("crux-dev-deps-idx-mac-1\n");
+    h.update("crux-dev-deps-idx-mac-2\n");
     h.update(payload);
     return h.digest();
 }
@@ -2185,12 +2275,14 @@ try_dev_deps_fast_hit_windows(const Digest& secret, const DevDepsKeyInput& all_c
                 }
             }
             for (const auto& sym : obj.defined_code) {
-                if (bloom_might_contain(undef_bloom, dev_deps_undef_bloom_bytes, sym)) {
+                if (!is_msvc_private_comdat_symbol(sym) &&
+                    bloom_might_contain(undef_bloom, dev_deps_undef_bloom_bytes, sym)) {
                     return std::nullopt;
                 }
             }
             for (const auto& sym : obj.defined_data) {
-                if (bloom_might_contain(undef_bloom, dev_deps_undef_bloom_bytes, sym)) {
+                if (!is_msvc_private_comdat_symbol(sym) &&
+                    bloom_might_contain(undef_bloom, dev_deps_undef_bloom_bytes, sym)) {
                     return std::nullopt;
                 }
             }
@@ -2255,14 +2347,24 @@ void write_dev_deps_fast_index_windows(const Digest& secret,
         for (const auto& c : candidates) {
             for (const auto& sym : c.symbols.defined_data) {
                 bloom_add(data_bloom, dev_deps_data_bloom_bytes, sym);
+                // Rule 4: EXE defining any non-CRT symbol also defined in DLL must miss fast path.
+                if (!is_msvc_private_comdat_symbol(sym)) {
+                    bloom_add(undef_bloom, dev_deps_undef_bloom_bytes, sym);
+                }
             }
             for (const auto& sym : c.symbols.defined_code) {
                 if (!is_exportable_dev_deps_symbol(sym)) {
                     bloom_add(data_bloom, dev_deps_data_bloom_bytes, sym);
                 }
+                // Rule 4: EXE defining any non-CRT code symbol also defined in DLL must miss fast path.
+                if (!is_msvc_private_comdat_symbol(sym)) {
+                    bloom_add(undef_bloom, dev_deps_undef_bloom_bytes, sym);
+                }
             }
             for (const auto& sym : c.symbols.undefined) {
-                bloom_add(undef_bloom, dev_deps_undef_bloom_bytes, sym);
+                if (!is_msvc_private_comdat_symbol(sym)) {
+                    bloom_add(undef_bloom, dev_deps_undef_bloom_bytes, sym);
+                }
             }
         }
         const Digest mac = dev_deps_idx_mac(secret, payload);

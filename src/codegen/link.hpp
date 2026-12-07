@@ -173,10 +173,15 @@ prepare_dev_deps(const Digest& secret, const DevDepsKeyInput& input,
                  const std::filesystem::path& staging_dir, StatIndex* stat_index, bool windows_os,
                  std::size_t link_threads, bool* spawned_linker = nullptr);
 
+// Phase 8B: Windows dynamic-CRT linker overrides used symmetrically for BOTH `dev-deps-*.dll`
+// and the `--dev-shared-deps` EXE when the captured link line defaults to static `libcmt`, so EXE
+// and DLL always share a single process-wide dynamic UCRT heap and stdio table.
+std::vector<std::string> windows_dev_deps_dynamic_crt_args();
+
 // Phase 8B fast-path index for Windows `--dev-shared-deps`: a MAC-verified zero-false-negative
 // Bloom filter snapshot stored in `<cache_root>/dev-deps/idx-<cand_key32>.idx`. On warm edits where
 // the candidate stdlib+vendor set is unchanged, verifying only the tiny user EXE objects against
-// the Bloom filters proves Rules 1-3 in <0.2ms without reading any stdlib `.o` or vendor `.a`.
+// the Bloom filters proves Rules 1-4 in <0.2ms without reading any stdlib `.o` or vendor `.a`.
 std::optional<DevDepsResult>
 try_dev_deps_fast_hit_windows(const Digest& secret, const DevDepsKeyInput& all_candidates_key,
                               const std::vector<CoffSymbolSummary>& exe_objects,
