@@ -397,7 +397,7 @@ add_library(crux_noop STATIC src/noop.cpp)
 target_link_libraries(crux_noop PUBLIC crux_frontend ${CMAKE_DL_LIBS})
 target_compile_options(crux_noop PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 # In-process LLVM (fast-builds P1b): headers vendored in third_party/llvm, library loaded at run time.
-add_library(crux_codegen STATIC src/codegen/llvm_api.cpp src/codegen/link.cpp src/codegen/lto.cpp src/codegen/emit.cpp src/codegen/llvm_sink.cpp src/codegen/sink_check.cpp src/codegen/cgu.cpp src/codegen/instances.cpp src/codegen/panic_gate.cpp)
+add_library(crux_codegen STATIC src/codegen/llvm_api.cpp src/codegen/link.cpp src/codegen/lto.cpp src/codegen/emit.cpp src/codegen/llvm_sink.cpp src/codegen/sink_check.cpp src/codegen/cgu.cpp src/codegen/instances.cpp src/codegen/reachability.cpp src/codegen/panic_gate.cpp)
 target_include_directories(crux_codegen PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(crux_codegen SYSTEM PUBLIC third_party/llvm/include)
 target_link_libraries(crux_codegen PUBLIC crux_frontend crux_noop ${CMAKE_DL_LIBS})
@@ -735,7 +735,7 @@ if(BUILD_TESTING)
   add_test(NAME arch-table COMMAND crux-arch-table-tests)
   # BLAKE3 vectors, streaming, cache secret, deep interface hash (fast-builds P1c 14a).
   add_executable(crux-hash-tests tests/hash.cpp)
-  target_link_libraries(crux-hash-tests PRIVATE crux_frontend crux_noop)
+  target_link_libraries(crux-hash-tests PRIVATE crux_frontend crux_codegen crux_noop)
   target_compile_options(crux-hash-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
   add_test(NAME hash COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_hash.py"
     "$<TARGET_FILE:crux-hash-tests>" "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/test-hash-work")

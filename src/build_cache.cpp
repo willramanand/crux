@@ -438,12 +438,13 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                              const Program& program, const Partition& cgus,
                              UnitInputs& unit_input) {
     Hasher base(secret);
+    // 14: Phase 2 reachability pruning (key reach=1/0, CGU fns list, and statics flag).
     // 13: split Slice<T>/SliceMut<T> (ptr, i64) param ABI with alias/align attributes.
     // 12: R10 CGU bucketing + opt-level CGU strategies (cross_unit_inline keyed explicitly).
     // 11: entry CGU test/bench table & startup hooks (V-003), 10: user annotations (UA.1), 9:
     // owned instances (P2 b7), 8: O2 CGU strategy (P2 a3, on top of b5; a4: copies keyed by
     // copy_key), 7: early cutoff (P2 b5), 5: PF1.a layouts.
-    base.update("crux-cgu-13\n");
+    base.update("crux-cgu-14\n");
     field(base, context.build_id);
     field(base, context.llvm_identity);
     field(base, context.target_json);
@@ -472,6 +473,7 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
     // P2 b7 (D-P2.49): a CGU calling owned instances declares them instead of holding copies.
     field(base, cgus.instances_owned ? "instances=owned" : "instances=copies");
     field(base, cgus.cross_unit_inline ? "cross_unit=1" : "cross_unit=0");
+    field(base, cgus.reachability_pruned ? "reach=1" : "reach=0");
     std::vector<Digest> keys;
     keys.reserve(cgus.cgus.size());
     for (const auto& cgu : cgus.cgus) {
@@ -482,16 +484,24 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
             for (auto index : program.order) {
                 field(hasher, unit_input(index));
             }
+            field(hasher, cgu.statics ? "statics=1" : "statics=0");
+            field(hasher, "fns=" + std::to_string(cgu.fns.size()));
+            for (const auto& f : cgu.fns) {
+                field(hasher, f.function->link_name);
+            }
         } else {
             field(hasher, "unit");
             field(hasher, unit_input(cgu.unit));
-            // P2 b7: an instance shard defines exactly these instances (link-name order; each
-            // name spells the generic and its type arguments); `unit` + providers = their sources.
+            // P2 b7: an instance shard defines exactly these instances (link-name order); Phase 2:
+            // unit CGUs lower only their reachable subset of functions, so hash cgu.fns + statics.
             if (cgu.instances) {
                 field(hasher, "instances=" + std::to_string(cgu.fns.size()));
-                for (const auto& f : cgu.fns) {
-                    field(hasher, f.function->link_name);
-                }
+            } else {
+                field(hasher, cgu.statics ? "statics=1" : "statics=0");
+                field(hasher, "fns=" + std::to_string(cgu.fns.size()));
+            }
+            for (const auto& f : cgu.fns) {
+                field(hasher, f.function->link_name);
             }
             // D116 (R4c c4): the source of each unit whose generic bodies this CGU's instances
             // clone, so editing a provider's body rebuilds every user (coarse: a body hash is P2).

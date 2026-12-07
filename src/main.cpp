@@ -11,6 +11,7 @@
 #include "codegen/lto.hpp"
 #include "codegen/panic_gate.hpp"
 #include "codegen/pool.hpp"
+#include "codegen/reachability.hpp"
 #include "codegen/sink_check.hpp"
 #include "config.hpp"
 #include "crash.hpp"
@@ -1816,6 +1817,8 @@ static int run_compiler(int argc, char** argv) {
             return 0;
         }
         if (command == "check") {
+            // Parametric check only: generic function bodies are instantiated on demand during
+            // `build` for reachable instances (matching Rust monomorphization).
             source.report(json, checks, "check", target);
             if (!timings_path.empty()) {
                 write_file(timings_path, timings.json(llvm_loaded()));
@@ -1976,9 +1979,35 @@ static int run_compiler(int argc, char** argv) {
                 }
             });
         }
+        const auto summary_reach_file = fs::absolute(cache_root / request_slot / "summaries.reach");
+        std::optional<SummaryReachMap> summary_reach;
+        if (summaries && summaries->skipped_units > 0) {
+            check_cache_links(cache_root, request_slot);
+            uint64_t total_source_bytes = 0;
+            for (const auto& u : program.units) {
+                total_source_bytes += u->source->text.size();
+            }
+            summary_reach = read_summary_reach(summaries->secret, summary_reach_file,
+                                               summary_size_bound(total_source_bytes));
+        }
+        const auto make_reach_options = [&]() {
+            ReachabilityOptions opts;
+            opts.disabled = false;
+            opts.is_exec = !library;
+            opts.library = library;
+            opts.test_build = test_build;
+            opts.bench_build = bench_build;
+            opts.whole_program = optimize && o2_cgus() == O2Cgus::whole;
+            if (fuzzer) {
+                opts.fuzz_target = fuzz_target_function(program, fuzz_target)->link_name;
+            }
+            return opts;
+        };
         // D33: one object per CGU, and under --emit-llvm one `ir/<i>.ll` each (D35).
-        const auto cgus =
-            timings.measure("partition", [&] { return partition(program, opt_level); });
+        const auto cgus = timings.measure("partition", [&] {
+            return partition(program, opt_level, make_reach_options(),
+                             summary_reach ? &*summary_reach : nullptr);
+        });
         timings.counters.instances = cgus.instances.size();        // R4c c4 (D117)
         timings.counters.instances_placed = cgus.instances_placed; // P2 b7
         const size_t cgu_count = cgus.cgus.size();
@@ -3097,6 +3126,13 @@ static int run_compiler(int argc, char** argv) {
                 const auto sized = read_bounded(summary_size_file, size_text.size() + 1);
                 if (sized.status != BoundedRead::Ok || sized.text != size_text) {
                     replace_file(summary_size_file, size_text);
+                }
+                const auto reach_text = format_summary_reach(
+                    summaries->secret, program, *summaries,
+                    summary_reach ? &*summary_reach : nullptr);
+                const auto reached = read_bounded(summary_reach_file, reach_text.size() + 1);
+                if (reached.status != BoundedRead::Ok || reached.text != reach_text) {
+                    replace_file(summary_reach_file, reach_text);
                 }
             });
         }
