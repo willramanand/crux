@@ -33,8 +33,11 @@ inline constexpr uint32_t daemon_max_frame_bytes = 4U * 1024U * 1024U; // 4 MiB
 inline constexpr uint32_t daemon_max_argv_count = 4096;
 inline constexpr uint32_t daemon_max_env_count = 4096;
 inline constexpr uint64_t daemon_default_idle_secs = 300;
+inline constexpr uint64_t daemon_pool_worker_idle_secs = 120;
 inline constexpr uint64_t daemon_default_max_rss_mib = 1024;
+inline constexpr uint32_t daemon_max_pool_workers = 4; // slot 0 = primary, slots 1..3 = pool-1..3
 inline constexpr uint32_t daemon_connect_timeout_ms = 150;
+inline constexpr uint32_t daemon_compile_connect_timeout_ms = 500;
 inline constexpr uint32_t daemon_spawn_wait_ms = 2000;
 
 enum class DaemonMsgType : uint32_t {
@@ -60,6 +63,11 @@ struct DaemonStatus {
     uint64_t cache_entries = 0;
     std::string build_id;
     std::string endpoint;
+};
+
+struct DaemonWorkerStatus {
+    uint32_t slot = 0;
+    DaemonStatus status;
 };
 
 struct DaemonCompileReq {
@@ -98,27 +106,39 @@ bool decode_compile_req(std::string_view payload, DaemonCompileReq& out);
 std::optional<std::string> encode_compile_resp(const DaemonCompileResp& resp);
 bool decode_compile_resp(std::string_view payload, DaemonCompileResp& out);
 
-// Endpoint identity & address helpers.
+// Endpoint identity & address helpers (`pool_slot == 0` is the primary default daemon;
+// `pool_slot == 1..daemon_max_pool_workers-1` are keyed pool workers `pool-1..pool-3`).
 std::string daemon_endpoint_key_for_identity(std::string_view build_id,
                                              const std::filesystem::path& compiler_exe,
                                              std::string_view user_identity,
-                                             uint32_t integrity_rid, bool elevated);
+                                             uint32_t integrity_rid, bool elevated,
+                                             uint32_t pool_slot = 0);
 std::string daemon_endpoint_key(std::string_view build_id,
-                                const std::filesystem::path& compiler_exe);
+                                const std::filesystem::path& compiler_exe,
+                                uint32_t pool_slot = 0);
 std::string daemon_endpoint_address(std::string_view build_id,
-                                    const std::filesystem::path& compiler_exe);
+                                    const std::filesystem::path& compiler_exe,
+                                    uint32_t pool_slot = 0);
 
 // Policy & environment helpers.
 // Returns `true` for 1/on/auto/true, `false` for 0/off/false, `nullopt` if unset/unrecognized.
 std::optional<bool> daemon_env_enabled();
 uint64_t resolve_daemon_idle_secs(std::optional<uint64_t> flag_override = std::nullopt);
 uint64_t resolve_daemon_max_rss_mib(std::optional<uint64_t> flag_override = std::nullopt);
+uint32_t resolve_daemon_max_workers();
 
 // Returns true when this invocation must bypass the daemon and execute directly in-process.
 bool daemon_should_bypass(int argc, const char* const* argv);
+bool daemon_should_bypass(const std::vector<std::string>& argv);
 
 // Builds a `DaemonCompileReq` for the current client process, stripping `--daemon`.
 DaemonCompileReq build_daemon_compile_req(int argc, const char* const* argv);
+// Builds a `DaemonCompileReq` from an explicit argv vector plus environment overrides (e.g. from
+// `crux` calling the daemon directly without spawning `cruxc`).
+DaemonCompileReq
+build_daemon_compile_req(const std::vector<std::string>& argv,
+                         const std::vector<std::pair<std::string, std::string>>& env_overrides,
+                         bool capture_stdio);
 
 // Returns true if an environment variable name is forwarded/managed across daemon requests.
 bool is_daemon_forwarded_env_key(std::string_view key);
@@ -140,18 +160,37 @@ void daemon_set_server_process(bool value) noexcept;
 // Client operations (timeout-bounded; return false/nullopt on connect/IPC failure so callers can
 // fall back cleanly to direct execution).
 std::optional<DaemonStatus> daemon_query_status(std::string_view build_id,
-                                                const std::filesystem::path& compiler_exe);
-bool daemon_request_stop(std::string_view build_id, const std::filesystem::path& compiler_exe);
+                                                const std::filesystem::path& compiler_exe,
+                                                uint32_t pool_slot = 0);
+std::vector<DaemonWorkerStatus> daemon_query_all_status(std::string_view build_id,
+                                                        const std::filesystem::path& compiler_exe);
+bool daemon_request_stop(std::string_view build_id, const std::filesystem::path& compiler_exe,
+                         uint32_t pool_slot = 0);
+uint32_t daemon_request_stop_all(std::string_view build_id,
+                                 const std::filesystem::path& compiler_exe);
+bool daemon_spawn_server_process(const std::filesystem::path& compiler_exe,
+                                 std::optional<uint64_t> idle_secs = std::nullopt,
+                                 std::optional<uint64_t> max_rss_mib = std::nullopt,
+                                 uint32_t pool_slot = 0);
 bool daemon_start_detached(const std::filesystem::path& compiler_exe, std::string_view build_id,
                            std::optional<uint64_t> idle_secs = std::nullopt,
-                           std::optional<uint64_t> max_rss_mib = std::nullopt);
+                           std::optional<uint64_t> max_rss_mib = std::nullopt,
+                           uint32_t pool_slot = 0);
 bool daemon_try_compile(std::string_view build_id, const std::filesystem::path& compiler_exe,
-                        const DaemonCompileReq& req, DaemonCompileResp& resp, bool auto_spawn);
+                        const DaemonCompileReq& req, DaemonCompileResp& resp, bool auto_spawn,
+                        uint32_t pool_slot = 0);
+
+// Formats status reports consistently across `crux daemon status` and `cruxc --daemon-status`.
+std::string format_daemon_status_json(const std::vector<DaemonWorkerStatus>& workers,
+                                      std::string_view build_id,
+                                      std::string_view primary_endpoint);
+std::string format_daemon_status_human(const std::vector<DaemonWorkerStatus>& workers);
 
 // Server entry point (`cruxc --daemon-serve`).
 struct DaemonServeOptions {
     uint64_t idle_timeout_secs = daemon_default_idle_secs;
     uint64_t max_rss_mib = daemon_default_max_rss_mib;
+    uint32_t pool_slot = 0;
     std::string build_id;
     std::filesystem::path compiler_exe;
 };
