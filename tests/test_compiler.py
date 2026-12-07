@@ -66569,12 +66569,46 @@ fn main(): i32 {
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             return json.loads(tim.read_text())
 
+        def backdate_clean(paths):
+            old = time.time() - 30.0
+            for p in paths:
+                os.utime(p, (old, old))
+            if os.name == "nt":
+                import ctypes
+                class FILE_BASIC_INFO(ctypes.Structure):
+                    _fields_ = [
+                        ("CreationTime", ctypes.c_int64),
+                        ("LastAccessTime", ctypes.c_int64),
+                        ("LastWriteTime", ctypes.c_int64),
+                        ("ChangeTime", ctypes.c_int64),
+                        ("FileAttributes", ctypes.c_uint32),
+                    ]
+                k32 = ctypes.windll.kernel32
+                k32.CreateFileW.restype = ctypes.c_void_p
+                k32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+                                            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+                k32.GetFileInformationByHandleEx.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+                k32.SetFileInformationByHandle.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+                k32.CloseHandle.argtypes = [ctypes.c_void_p]
+                delta = 30 * 10_000_000
+                for p in paths:
+                    h = k32.CreateFileW(str(p), 0x100, 7, None, 3, 0x80, None)  # FILE_WRITE_ATTRIBUTES
+                    if h and h != ctypes.c_void_p(-1).value:
+                        try:
+                            info = FILE_BASIC_INFO()
+                            if k32.GetFileInformationByHandleEx(h, 0, ctypes.byref(info), ctypes.sizeof(info)):
+                                info.LastWriteTime -= delta
+                                info.ChangeTime -= delta
+                                k32.SetFileInformationByHandle(h, 0, ctypes.byref(info), ctypes.sizeof(info))
+                        finally:
+                            k32.CloseHandle(h)
+            else:
+                time.sleep(2.15)
+
         build()
         self.assertEqual(subprocess.run([str(exe)], timeout=10 * SCALE).returncode, 11)
-        # Backdate files by 30s so they pass the 2s racily-clean guard and get persisted.
-        old = time.time() - 30.0
-        for p in [source, source.parent / "lib.cx", exe, *list((cache / "objects").glob("*.o"))]:
-            os.utime(p, (old, old))
+        # Backdate both mtime and ctime by 30s so files pass the 2s max(mtime, ctime) guard.
+        backdate_clean([source, source.parent / "lib.cx", exe, *list((cache / "objects").glob("*.o"))])
         t2 = build()
         self.assertTrue(t2["cache_hit"])
         self.assertTrue(stat_file.is_file(), "stat-index.v1 should be persisted for clean files")
@@ -66603,8 +66637,7 @@ fn main(): i32 {
 
         # CRUX_INTERNAL_NO_STAT_CACHE=1 completely bypasses stat-index.v1.
         stat_file.unlink()
-        for p in [source, lib_path, exe]:
-            os.utime(p, (old, old))
+        backdate_clean([source, lib_path, exe])
         t7 = build({"CRUX_INTERNAL_NO_STAT_CACHE": "1"})
         self.assertTrue(t7["cache_hit"])
         self.assertFalse(stat_file.exists())
@@ -67498,6 +67531,200 @@ fn main(): i32 {
         finally:
             subprocess.run([str(COMPILER), "--daemon-stop"], env=base_env,
                            capture_output=True, text=True, timeout=15)
+
+    def test_phase4b_fast_dev_linking_flags_and_bundle(self):
+        """Phase 4B: O0 dev link tuning (NOICF + Windows lldignoreenv/winsysroot), cached stdlib bundle reuse, corruption recovery, --verify-incremental parity, and @runtime::panic hook."""
+        exe_ext = ".exe" if os.name == "nt" else ""
+        bundle_ext = ".lib" if os.name == "nt" else ".a"
+
+        def make_src(val):
+            return (
+                "module p4b_app;\n"
+                "import std::json;\n"
+                "import std::json::typed;\n"
+                "import std::io;\n"
+                "import std::fs;\n"
+                "import std::string::String;\n"
+                "struct Item impl typed::Decode, typed::Encode {\n"
+                "    pub id: i64;\n"
+                "    pub name: String;\n"
+                "}\n"
+                f"fn value(): i32 {{ return {val}; }}\n"
+                "fn main(): i32 {\n"
+                '    let it = Item { id: value() as i64, name: String.from("p4b") };\n'
+                "    let out = json::encode(&it, json::Format.compact());\n"
+                "    var so = io::stdout();\n"
+                '    discard io::write_all(&mut so, "".bytes());\n'
+                '    if (out.len() == 999999) { discard fs::exists("nope"); }\n'
+                "    return value();\n"
+                "}\n"
+            )
+
+        src = self.module_fixture({"main.cx": make_src(7)})
+        cache_root = src.parent / "cache"
+        exe = src.parent / f"app{exe_ext}"
+        line1 = src.parent / "link1.txt"
+        res1 = self.invoke("build", src, "-o", exe, "--cache-root", cache_root,
+                           env={"CRUX_INTERNAL_LINK_LINE": str(line1)})
+        self.assertEqual(res1.returncode, 0, res1.stdout + res1.stderr)
+        self.assertEqual(subprocess.run([str(exe)], timeout=10 * SCALE).returncode, 7)
+
+        args1 = line1.read_text().splitlines()
+        if os.name == "nt":
+            self.assertIn("/OPT:NOICF", args1)
+            self.assertIn("/lldignoreenv", args1)
+            self.assertIn("/winsysroot:NUL", args1)
+        elif "--icf=safe" in args1:
+            self.assertIn("--icf=none", args1)
+
+        bundles = list((cache_root / "bundles").glob(f"*{bundle_ext}"))
+        self.assertEqual(len(bundles), 1, bundles)
+        bundle_file = bundles[0]
+        self.assertTrue(bundle_file.with_suffix(".sha").is_file())
+        self.assertIn(str(bundle_file), args1)
+        mtime_before = bundle_file.stat().st_mtime_ns
+
+        # One-body edit reuses the exact cached bundle without regenerating it.
+        src.write_text(make_src(9), encoding="utf-8")
+        line2 = src.parent / "link2.txt"
+        res2 = self.invoke("build", src, "-o", exe, "--cache-root", cache_root,
+                           env={"CRUX_INTERNAL_LINK_LINE": str(line2)})
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+        self.assertEqual(subprocess.run([str(exe)], timeout=10 * SCALE).returncode, 9)
+        self.assertIn(str(bundle_file), line2.read_text().splitlines())
+        self.assertEqual(bundle_file.stat().st_mtime_ns, mtime_before)
+
+        # Corrupting the cached bundle triggers clean verification failure + atomic rebuild.
+        raw = bytearray(bundle_file.read_bytes())
+        raw[0] ^= 0xFF
+        bundle_file.write_bytes(bytes(raw))
+        src.write_text(make_src(11), encoding="utf-8")
+        res3 = self.invoke("build", src, "-o", exe, "--cache-root", cache_root)
+        self.assertEqual(res3.returncode, 0, res3.stdout + res3.stderr)
+        self.assertEqual(subprocess.run([str(exe)], timeout=10 * SCALE).returncode, 11)
+        self.assertEqual(bundle_file.read_bytes()[:8], b"!<arch>\n")
+
+        # --verify-incremental (both plain and with fast caches) matches clean byte-for-byte.
+        src.write_text(make_src(13), encoding="utf-8")
+        res_v1 = self.invoke("build", src, "-o", exe, "--cache-root", cache_root,
+                             "--verify-incremental")
+        self.assertEqual(res_v1.returncode, 0, res_v1.stdout + res_v1.stderr)
+        self.assertIn("matches a clean build", res_v1.stderr)
+        self.assertEqual(subprocess.run([str(exe)], timeout=10 * SCALE).returncode, 13)
+
+        src.write_text(make_src(15), encoding="utf-8")
+        res_v2 = self.invoke("build", src, "-o", exe, "--cache-root", cache_root,
+                             "--verify-incremental",
+                             env={"CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES": "1"})
+        self.assertEqual(res_v2.returncode, 0, res_v2.stdout + res_v2.stderr)
+        self.assertIn("matches a clean build", res_v2.stderr)
+        self.assertEqual(subprocess.run([str(exe)], timeout=10 * SCALE).returncode, 15)
+
+        # --no-incremental must never read or populate <cache_root>/bundles/ or embedded-runtime/.
+        noinc_cache = src.parent / "noinc_cache"
+        noinc_exe = src.parent / f"noinc{exe_ext}"
+        noinc_line = src.parent / "noinc.link"
+        res_noinc = self.invoke("build", src, "-o", noinc_exe, "--no-incremental",
+                                "--cache-root", noinc_cache,
+                                env={"CRUX_INTERNAL_LINK_LINE": str(noinc_line)})
+        self.assertEqual(res_noinc.returncode, 0, res_noinc.stdout + res_noinc.stderr)
+        self.assertEqual(subprocess.run([str(noinc_exe)], timeout=10 * SCALE).returncode, 15)
+        self.assertFalse((noinc_cache / "bundles").exists(), "bundles dir created under --no-incremental")
+        self.assertFalse((noinc_cache / "embedded-runtime").exists(),
+                         "embedded-runtime dir created under --no-incremental")
+        # Even against a warm cache_root, --no-incremental must not link the persistent cached bundle.
+        res_noinc2 = self.invoke("build", src, "-o", noinc_exe, "--no-incremental",
+                                 "--cache-root", cache_root,
+                                 env={"CRUX_INTERNAL_LINK_LINE": str(noinc_line)})
+        self.assertEqual(res_noinc2.returncode, 0, res_noinc2.stdout + res_noinc2.stderr)
+        self.assertNotIn(str(bundle_file), noinc_line.read_text().splitlines())
+
+        # @runtime::panic hook with >= 4 stdlib CGUs bundled still fires cleanly.
+        hook_src = self.module_fixture({
+            "main.cx": (
+                "module p4b_hook;\n"
+                "import std::io;\n"
+                "import std::json;\n"
+                "import std::panic;\n"
+                "import std::panic::PanicInfo;\n"
+                "@runtime::panic\n"
+                "fn hook(info: &PanicInfo): never {\n"
+                '    discard io::println($"P4B_HOOK_OK {info.message}");\n'
+                "    panic::report(info);\n"
+                "    panic::exit_panicked();\n"
+                "}\n"
+                "fn main(): i32 {\n"
+                '    assert(false, "p4b-boom");\n'
+                "    return 0;\n"
+                "}\n"
+            ),
+        })
+        hook_exe = hook_src.parent / f"hook{exe_ext}"
+        hook_cache = hook_src.parent / "cache"
+        res_h = self.invoke("build", hook_src, "-o", hook_exe, "--cache-root", hook_cache)
+        self.assertEqual(res_h.returncode, 0, res_h.stdout + res_h.stderr)
+        self.assertTrue(list((hook_cache / "bundles").glob(f"*{bundle_ext}")))
+        run_h = subprocess.run([str(hook_exe)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertEqual(run_h.returncode, 3, run_h.stdout + run_h.stderr)
+        self.assertIn("P4B_HOOK_OK", run_h.stdout + run_h.stderr)
+        self.assertIn("crux-trace build-id=", run_h.stderr)
+
+    def test_phase4b_stdlib_cache_vendor_env_isolation(self):
+        """Phase 3/4B follow-up: CRUX_INTERNAL_VENDOR_LINKS and CRUX_INTERNAL_VENDOR_ROOT isolate global stdlib summary contexts."""
+        exe_ext = ".exe" if os.name == "nt" else ""
+        std_cache_dir = Path(tempfile.mkdtemp(prefix="crux-std-vendor-iso-"))
+        self.addCleanup(shutil.rmtree, std_cache_dir, True)
+
+        def make_app(tag):
+            return self.module_fixture({
+                "main.cx": (
+                    f"module app_{tag};\n"
+                    "import std::json;\n"
+                    "import std::json::typed;\n"
+                    "import std::string::String;\n"
+                    "struct Item impl typed::Decode, typed::Encode {\n"
+                    "    pub id: i64;\n"
+                    "    pub name: String;\n"
+                    "}\n"
+                    "fn main(): i32 {\n"
+                    '    let it = Item { id: 1, name: String.from("hi") };\n'
+                    "    let out = json::encode(&it, json::Format.compact());\n"
+                    "    return if (out.len() > 0) { 0 } else { 1 };\n"
+                    "}\n"
+                ),
+            })
+
+        base_env = {"CLYNX_STD_CACHE": str(std_cache_dir)}
+        src_warm = make_app("warm")
+        exe_warm = src_warm.parent / f"warm{exe_ext}"
+        r_warm = self.invoke("build", src_warm, "-o", exe_warm, "--cache-root", src_warm.parent / "c",
+                             env=base_env)
+        self.assertEqual(r_warm.returncode, 0, r_warm.stdout + r_warm.stderr)
+
+        # Positive control: un-overridden second project MUST hit the warmed stdlib summaries.
+        src_hit = make_app("hit")
+        exe_hit = src_hit.parent / f"hit{exe_ext}"
+        tim_hit = src_hit.parent / "t_hit.json"
+        r_hit = self.invoke("build", src_hit, "-o", exe_hit, "--cache-root", src_hit.parent / "c",
+                            "--timings", tim_hit, env=base_env)
+        self.assertEqual(r_hit.returncode, 0, r_hit.stdout + r_hit.stderr)
+        c_hit = json.loads(tim_hit.read_text())["counters"]
+        self.assertGreater(c_hit["units_summarized"], 0, c_hit)
+
+        for label, extra_env in (
+            ("vendor-links", {"CRUX_INTERNAL_VENDOR_LINKS": "absent_mod=fake_lib"}),
+            ("vendor-root", {"CRUX_INTERNAL_VENDOR_ROOT": str(std_cache_dir / "fake-vendor-root")}),
+        ):
+            with self.subTest(override=label):
+                src_iso = make_app(label.replace("-", "_"))
+                exe_iso = src_iso.parent / f"iso{exe_ext}"
+                tim_iso = src_iso.parent / "t.json"
+                r_iso = self.invoke("build", src_iso, "-o", exe_iso, "--cache-root",
+                                    src_iso.parent / "c", "--timings", tim_iso,
+                                    env={**base_env, **extra_env})
+                self.assertEqual(r_iso.returncode, 0, r_iso.stdout + r_iso.stderr)
+                c = json.loads(tim_iso.read_text())["counters"]
+                self.assertEqual(c["units_summarized"], 0, (label, c))
 
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.

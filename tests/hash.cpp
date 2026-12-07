@@ -15,6 +15,7 @@
 #include "hash.hpp"
 
 #include "build_cache.hpp"
+#include "codegen/link.hpp"
 #include "codegen/pool.hpp"
 #include "codegen/reachability.hpp"
 #include "crux.hpp"
@@ -1485,6 +1486,43 @@ int jobserver_dynamic(const fs::path& sig_dir) {
     return 0;
 }
 
+void set_env_var(const char* name, const char* value) {
+#ifdef _WIN32
+    require(_putenv_s(name, value ? value : "") == 0, std::string("putenv ") + name);
+#else
+    if (!value || *value == '\0') {
+        require(::unsetenv(name) == 0, std::string("unsetenv ") + name);
+    } else {
+        require(::setenv(name, value, 1) == 0, std::string("setenv ") + name);
+    }
+#endif
+}
+
+void backdate_mtime_and_ctime(const fs::path& path, int seconds_ago) {
+    const auto old_time = fs::file_time_type::clock::now() - std::chrono::seconds(seconds_ago);
+    fs::last_write_time(path, old_time);
+#ifdef _WIN32
+    const HANDLE h = CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    require(h != INVALID_HANDLE_VALUE, "backdate: CreateFileW failed");
+    FILE_BASIC_INFO info{};
+    const BOOL got = GetFileInformationByHandleEx(h, FileBasicInfo, &info, sizeof(info));
+    if (got) {
+        const LONGLONG delta = static_cast<LONGLONG>(seconds_ago) * 10'000'000LL;
+        info.LastWriteTime.QuadPart -= delta;
+        info.ChangeTime.QuadPart -= delta;
+        require(SetFileInformationByHandle(h, FileBasicInfo, &info, sizeof(info)) != 0,
+                "backdate: SetFileInformationByHandle failed");
+    }
+    CloseHandle(h);
+    require(got != 0, "backdate: GetFileInformationByHandleEx failed");
+#else
+    // POSIX st_ctim cannot be backdated without root; wait past the 2-second racily-clean window.
+    std::this_thread::sleep_for(std::chrono::milliseconds(2150));
+#endif
+}
+
 int stat_index_tests(const fs::path& scratch) {
     fs::remove_all(scratch);
     fs::create_directories(scratch);
@@ -1543,9 +1581,27 @@ int stat_index_tests(const fs::path& scratch) {
         require(d2.has_value() && !hit && digest_equal(d2->digest, product_digest(secret, "world")),
                 "stat-index: racily-clean same-size edit must invalidate");
     }
-    // Backdate mtime by 30 seconds so the file is cleanly outside the 2s racily-clean window.
+    // Backdating ONLY mtime leaves ctime fresh -> racily-clean guard (`max(mtime, ctime)`) MUST
+    // still refuse to persist/hit on immediate re-check.
     const auto old_time = fs::file_time_type::clock::now() - std::chrono::seconds(30);
     fs::last_write_time(target, old_time);
+    {
+        StatIndex idx(secret, index_file, false);
+        bool hit = true;
+        const auto d_fresh_ctime = idx.product_digest_of(target, 1024, &hit);
+        require(d_fresh_ctime.has_value() && !hit,
+                "stat-index: fresh ctime with backdated mtime must miss");
+        idx.save();
+    }
+    {
+        StatIndex idx(secret, index_file, false);
+        bool hit = true;
+        const auto d_still_racy = idx.product_digest_of(target, 1024, &hit);
+        require(d_still_racy.has_value() && !hit,
+                "stat-index: entry with fresh ctime must not be trusted across reload");
+    }
+    // Backdate BOTH mtime and ctime by 30 seconds so the file is cleanly outside the 2s window.
+    backdate_mtime_and_ctime(target, 30);
     {
         StatIndex idx(secret, index_file, false);
         bool hit = true;
@@ -1566,14 +1622,14 @@ int stat_index_tests(const fs::path& scratch) {
         const auto r1 = idx.raw_fingerprint_of(target, 1024, &raw_hit);
         require(r1.has_value() && raw_hit && *r1 == hash_hex("world"),
                 "stat-index: raw_fingerprint_of must hit");
-        // Modify in-place with same size -> mtime updates to now -> must miss & re-hash!
+        // Modify in-place with same size -> mtime/ctime update to now -> must miss & re-hash!
         write_bytes(target, "WORLD");
         const auto d2 = idx.product_digest_of(target, 1024, &hit);
         require(d2.has_value() && !hit && digest_equal(d2->digest, product_digest(secret, "WORLD")),
                 "stat-index: edited file must invalidate cached stat entry");
     }
     // Bypass mode must never trust persisted entries.
-    fs::last_write_time(target, old_time);
+    backdate_mtime_and_ctime(target, 30);
     {
         StatIndex idx(secret, index_file, false);
         (void)idx.product_digest_of(target, 1024);
@@ -1679,15 +1735,59 @@ int stdlib_cache_tests(const fs::path& scratch) {
         require(!cache.materialize_object(cgu_key, scratch / "dest_bad3.o").has_value(),
                 "stdlib-cache: tampered .sha accepted");
     }
-    // 3. Env & flag disabling.
+    // 3. Env & flag disabling + CLYNX_STD_CACHE_MAX_MIB parsing (0, invalid, valid, > 1 TiB).
     require(!resolve_stdlib_cache_dir(true, false).has_value(),
             "stdlib-cache: must disable under --no-incremental");
     require(!resolve_stdlib_cache_dir(false, true).has_value(),
             "stdlib-cache: must disable under --verify-incremental");
-    require(resolve_stdlib_cache_max_bytes() == std_cache_default_max_bytes ||
-                resolve_stdlib_cache_max_bytes() == 0 ||
-                resolve_stdlib_cache_max_bytes() >= (uint64_t{1} << 20),
-            "stdlib-cache: unexpected max bytes budget");
+    {
+        const auto saved_clynx = environment_value("CLYNX_STD_CACHE_MAX_MIB");
+        const auto saved_crux = environment_value("CRUX_STD_CACHE_MAX_MIB");
+        set_env_var("CRUX_STD_CACHE_MAX_MIB", nullptr);
+        set_env_var("CLYNX_STD_CACHE_MAX_MIB", nullptr);
+        require(resolve_stdlib_cache_max_bytes() == std_cache_default_max_bytes,
+                "stdlib-cache: unset MAX_MIB must return default");
+        set_env_var("CLYNX_STD_CACHE_MAX_MIB", "0");
+        require(resolve_stdlib_cache_max_bytes() == 0,
+                "stdlib-cache: MAX_MIB=0 must disable cap (unlimited)");
+        set_env_var("CLYNX_STD_CACHE_MAX_MIB", "16");
+        require(resolve_stdlib_cache_max_bytes() == (uint64_t{16} << 20),
+                "stdlib-cache: MAX_MIB=16 must return 16 MiB");
+        set_env_var("CLYNX_STD_CACHE_MAX_MIB", "1048576"); // exactly 1 TiB (allowed upper bound)
+        require(resolve_stdlib_cache_max_bytes() == (uint64_t{1048576} << 20),
+                "stdlib-cache: MAX_MIB=1048576 (1 TiB) must succeed");
+        for (const char* bad : {"abc", "-5", "1048577", "99999999999999999999", "016"}) {
+            set_env_var("CLYNX_STD_CACHE_MAX_MIB", bad);
+            require(resolve_stdlib_cache_max_bytes() == std_cache_default_max_bytes,
+                    std::string("stdlib-cache: invalid/over-1TiB MAX_MIB '") + bad +
+                        "' must fall back to default");
+        }
+        set_env_var("CLYNX_STD_CACHE_MAX_MIB", saved_clynx ? saved_clynx->c_str() : nullptr);
+        set_env_var("CRUX_STD_CACHE_MAX_MIB", saved_crux ? saved_crux->c_str() : nullptr);
+    }
+    // 3b. Phase 4B stdlib bundle metadata MAC & key checks.
+    {
+        const FileDigest fd{product_digest(secret, "bundle-payload"), 4096};
+        const std::string bmeta = format_std_bundle_meta(secret, fd);
+        const auto parsed_bmeta = parse_std_bundle_meta(secret, bmeta);
+        require(parsed_bmeta.has_value() && parsed_bmeta->size == fd.size &&
+                    digest_equal(parsed_bmeta->digest, fd.digest),
+                "std-bundle: meta round-trip failed");
+        std::string bad_bmeta = bmeta;
+        const auto pos = bad_bmeta.find("mac ");
+        bad_bmeta[pos + 4] = bad_bmeta[pos + 4] == 'a' ? 'b' : 'a';
+        require(!parse_std_bundle_meta(secret, bad_bmeta).has_value(),
+                "std-bundle: tampered meta MAC accepted");
+        require(!parse_std_bundle_meta(secret, std::string_view(bmeta).substr(0, 20)).has_value(),
+                "std-bundle: truncated meta accepted");
+        const std::vector<StdBundleMember> m1{
+            {hash_bytes("k1"), hash_bytes("d1"), scratch / "1.o"},
+            {hash_bytes("k2"), hash_bytes("d2"), scratch / "2.o"},
+        };
+        const Digest bk1 = std_bundle_key(secret, "x86_64-pc-windows-msvc", "x86_64", m1);
+        const Digest bk2 = std_bundle_key(secret, "x86_64-unknown-linux-gnu", "x86_64", m1);
+        require(!digest_equal(bk1, bk2), "std-bundle: triple must differentiate bundle key");
+    }
     // 4. Size-cap LRU eviction: evicts oldest untouched entry while preserving recently hit entry.
     {
         const fs::path lru_root = scratch / "std-lru";

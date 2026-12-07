@@ -1556,10 +1556,11 @@ bool stat_is_clean(const FileStatMeta& st, int64_t now_ns) {
     if (st.file_id_lo == 0 && st.file_id_hi == 0) {
         return false;
     }
-    if (st.mtime_ns <= 0 || st.mtime_ns > now_ns) {
+    const int64_t newest_ns = std::max(st.mtime_ns, st.ctime_ns);
+    if (st.mtime_ns <= 0 || newest_ns <= 0 || newest_ns > now_ns) {
         return false;
     }
-    return (now_ns - st.mtime_ns) >= stat_index_racily_clean_ns;
+    return (now_ns - newest_ns) >= stat_index_racily_clean_ns;
 }
 
 std::optional<std::string_view> stat_next_line(std::string_view& bytes) {

@@ -1441,11 +1441,15 @@ if(BUILD_TESTING)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
   set_tests_properties(type-parser doc-comment resolution-spans doc-markdown utf8-core utf8-oracle target-model analysis-cancel arch-table hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor compiler-rt-vendor llvm-libc-vendor core-math-vendor runtime-embed build-id find-libclang ${CRUX_FAST_SHARDS}
     formatter borrow-regions lsp-interval-index lsp-bench lsp-incremental editor-grammars ${CRUX_SMOKE_SHARDS} generic-recheck host-lease job-guard check-cpp-tests bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
+  # Phase 3/4B harness isolation: default CLYNX_STD_CACHE=off on every ctest so tests never read
+  # or pollute the user's global stdlib cache (tests exercising StdlibCache set an explicit
+  # scratch CLYNX_STD_CACHE per subprocess). APPEND keeps each test's own ENVIRONMENT.
+  get_property(crux_all_tests DIRECTORY PROPERTY TESTS)
+  set_property(TEST ${crux_all_tests} APPEND PROPERTY ENVIRONMENT CLYNX_STD_CACHE=off)
   # D152: TSan runs every compile ~3-10x slower and unevenly by phase, so tests scale their absolute CPU-time
   # bounds by this factor and gate scaling by work units instead of CPU ratios. Unset (= 1) in every other
   # build: no bound moves outside the sanitizer build. APPEND keeps each test's own ENVIRONMENT.
   if(CRUX_SANITIZE_THREAD)
-    get_property(crux_all_tests DIRECTORY PROPERTY TESTS)
     set_property(TEST ${crux_all_tests} APPEND PROPERTY ENVIRONMENT CRUX_SANITIZER_CPU_FACTOR=3)
   endif()
   # T2 (D-T2.7): ctest -j starts tests in descending COST. Its measured history (Testing/Temporary/

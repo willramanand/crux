@@ -443,11 +443,14 @@ OPT_LEVEL = None  # --opt-level N (P2 a7: O1 fast-dev CGUs + copies, D-P2.35) ->
 
 def build(crux, app, timings):
     timings.unlink(missing_ok=True)
+    env = dict(os.environ)
+    if "CLYNX_STD_CACHE" not in env and "CRUX_STD_CACHE" not in env:
+        env["CLYNX_STD_CACHE"] = "off"
     run = subprocess.run([str(crux), "build", "--manifest-path", str(app / "crux.toml"), "--offline",
                           "--timings", str(timings), "--debug=none",  # D506: exe bytes compared
                           *(["--release"] if PROFILE == "release" else []),
                           *([f"--opt-level={OPT_LEVEL}"] if OPT_LEVEL is not None else [])],
-                         capture_output=True, text=True, timeout=900)
+                         capture_output=True, text=True, timeout=900, env=env)
     result = {"crux_exit": run.returncode}
     if run.returncode:
         result["error"] = (run.stdout + run.stderr)[-2000:]
