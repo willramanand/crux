@@ -226,6 +226,10 @@ def main():
             shutil.rmtree(secret_root, ignore_errors=True)
     links()
     deep()
+    code, out = run("fast-x64", WORK)
+    check(code == 0, f"fast-x64: {out.strip()}")
+    if out.strip():
+        print(out.strip())
     if failures:
         print(f"{len(failures)} failure(s)")
         return 1

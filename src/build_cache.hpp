@@ -74,6 +74,8 @@ struct CguKeyContext {
     bool bench_build = false;
     // R10.3: LTO mode (`thin` when ThinLTO bitcode is emitted); empty = off (existing keys intact).
     std::string lto = {};
+    // Phase 5A: codegen backend (`fast` vs `llvm`) so fast_x64 and LLVM objects never collide.
+    std::string backend = {};
 };
 // The per-unit part of cgu_keys (raw 32-byte BLAKE3 of "crux-cgu-unit-4" and the unit's source,
 // path, package, runtime path, module name, embeds, condition inputs, symbol import identities

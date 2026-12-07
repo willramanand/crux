@@ -103,10 +103,12 @@
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 0,
-     "link_input_bytes": 2121178,
+     "link_input_bytes": 2949766,
      "units_summarized": 0,
      "bodies_unparsed": 0,
-     "instances_placed": 0
+     "instances_placed": 0,
+     "fast_cgus": 21,
+     "llvm_cgus": 0
     },
     "noop": {
      "functions_lowered": 0,
@@ -122,7 +124,9 @@
      "link_input_bytes": 0,
      "units_summarized": 0,
      "bodies_unparsed": 0,
-     "instances_placed": 0
+     "instances_placed": 0,
+     "fast_cgus": 0,
+     "llvm_cgus": 0
     },
     "one-body": {
      "functions_lowered": 18,
@@ -134,11 +138,13 @@
      "borrow_work": 19223,
      "instances": 0,
      "modules_checked": 21,
-     "object_bytes_rehashed": 1245495,
-     "link_input_bytes": 2121261,
+     "object_bytes_rehashed": 2032373,
+     "link_input_bytes": 2949906,
      "units_summarized": 20,
      "bodies_unparsed": 342,
-     "instances_placed": 0
+     "instances_placed": 0,
+     "fast_cgus": 1,
+     "llvm_cgus": 0
     },
     "public": {
      "functions_lowered": 36,
@@ -150,15 +156,17 @@
      "borrow_work": 57976,
      "instances": 0,
      "modules_checked": 21,
-     "object_bytes_rehashed": 1180233,
-     "link_input_bytes": 2121525,
+     "object_bytes_rehashed": 1926405,
+     "link_input_bytes": 2950266,
      "units_summarized": 18,
      "bodies_unparsed": 306,
-     "instances_placed": 0
+     "instances_placed": 0,
+     "fast_cgus": 2,
+     "llvm_cgus": 0
     }
    },
-   "recorded_utc": "2026-12-02T02:04:29+00:00",
-   "reason": "R10: split Slice/SliceMut (ptr, i64) ABI + unsigned add/sub icmp lowering (-2.87% IR instructions, +0.26% O0 link input bytes)",
+   "recorded_utc": "2026-12-07T08:46:57+00:00",
+   "reason": "Phase 5A: fast non-LLVM O0 x86_64 backend with Win64 .pdata/.xdata unwind info",
    "crux_version": "crux 0.4.1-prototype"
   }
  },
@@ -472,6 +480,16 @@
    "platform": "linux-x86_64",
    "recorded_utc": "2026-12-02T02:06:52+00:00",
    "reason": "R10: split Slice/SliceMut (ptr, i64) ABI + unsigned add/sub icmp lowering (-2.87% IR instructions)"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-12-07T08:25:07+00:00",
+   "reason": "Phase 5A: fast non-LLVM O0 x86_64 backend (fast_cgus/llvm_cgus counters)"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-12-07T08:46:57+00:00",
+   "reason": "Phase 5A: fast non-LLVM O0 x86_64 backend with Win64 .pdata/.xdata unwind info"
   }
  ]
 }

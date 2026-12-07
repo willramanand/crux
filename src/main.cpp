@@ -6,6 +6,7 @@
 #include "c_header.hpp"
 #include "codegen/cgu.hpp"
 #include "codegen/emit.hpp"
+#include "codegen/fast_x64.hpp"
 #include "codegen/link.hpp"
 #include "codegen/llvm_api.hpp"
 #include "codegen/llvm_sink.hpp"
@@ -93,6 +94,9 @@ void help() {
               << "  " << cc
               << " build|run FILE.cx [--lto=off|thin] (ThinLTO bitcode + cross-CGU link; "
                  "optimizing builds)\n"
+              << "  " << cc
+              << " build|run FILE.cx [--backend=auto|fast|llvm] (O0 codegen backend; default "
+                 "auto = fast x86_64 with LLVM fallback; CLYNX_BACKEND)\n"
               << "  " << cc
               << " build|run FILE.cx [--debug=none|lines|full] "
                  "[--remap-path-prefix=FROM=TO]...\n"
@@ -567,6 +571,8 @@ static int run_compiler(int argc, char** argv) {
     // source-plan chain, @build::profile).
     int opt_level = -1;
     std::string lto;
+    std::string backend = backend_from_environment();
+    bool backend_flag_set = false;
     std::optional<bool> unsafe_checks_flag;
     // R6a-5: `--deny-panic-from=SYM,..` / `--panic-allowlist=FILE` (codegen/panic_gate.hpp).
     PanicGateOptions panic_gate;
@@ -745,6 +751,12 @@ static int run_compiler(int argc, char** argv) {
                 lto = arg.substr(6);
                 if (lto != "off" && lto != "thin") {
                     source.fail("E0005", "--lto must be off or thin", {0, 0});
+                }
+            } else if (arg.starts_with("--backend=")) {
+                backend = arg.substr(10);
+                backend_flag_set = true;
+                if (backend != "auto" && backend != "fast" && backend != "llvm") {
+                    source.fail("E0005", "--backend must be auto, fast or llvm", {0, 0});
                 }
             } else if (arg.starts_with("--unsafe-checks=")) {
                 const auto setting = arg.substr(16);
@@ -942,6 +954,12 @@ static int run_compiler(int argc, char** argv) {
         }
         if (command == "check" && !lto.empty()) {
             source.fail("E0005", "--lto is a build option (check emits no code)", {0, 0});
+        }
+        if (command == "check" && backend_flag_set) {
+            source.fail("E0005", "--backend is a build option (check emits no code)", {0, 0});
+        }
+        if (backend != "auto" && backend != "fast" && backend != "llvm") {
+            source.fail("E0005", "--backend / CLYNX_BACKEND must be auto, fast or llvm", {0, 0});
         }
         if (command == "check" && !sanitize.empty()) {
             source.fail("E0005", "--sanitize is a build option (check emits no code)", {0, 0});
@@ -1187,6 +1205,9 @@ static int run_compiler(int argc, char** argv) {
         const std::string debug_name = debug_level == LoweringOptions::Debug::Full    ? "full"
                                        : debug_level == LoweringOptions::Debug::Lines ? "lines"
                                                                                       : "none";
+        const std::string backend_key =
+            resolve_backend_key(backend, option, debug_name, !sanitize.empty(), library_kind,
+                                *selected, emit_llvm);
         std::string remap_text;
         for (const auto& [from, to] : remap) {
             remap_text += from;
@@ -1228,8 +1249,9 @@ static int run_compiler(int argc, char** argv) {
             // crux-link-4 (VG G3a/G3b): + [c-source] archives and C++ runtime flag.
             // crux-link-6 (Phase 4B): fast dev link tuning (O0 NOICF, Windows lldignoreenv +
             // winsysroot, and pre-archived stdlib bundles).
-            link_identity = "crux-link-6\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
-                            runtime_context + "\ndebug=" + debug_name;
+            // crux-link-7 (Phase 5A): fast_x64 vs LLVM backend isolation.
+            link_identity = "crux-link-7\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
+                            runtime_context + "\ndebug=" + debug_name + "\nbackend=" + backend_key;
             if (environment_value("CRUX_INTERNAL_STD_BUNDLE") == std::optional<std::string>("off")) {
                 link_identity += "\nstd_bundle=off";
             }
@@ -1306,6 +1328,7 @@ static int run_compiler(int argc, char** argv) {
         request.link_archives = link_archives;
         request.link_cpp = link_cpp;
         request.lto = lto_key;
+        request.backend = backend_key;
         const auto request_slot = slot_for(request.requested_output);
         const auto input_manifest_file = noop_manifest_file(request);
         // P2 b1: `crux build` ran this same check in its own process to a miss just before
@@ -1436,8 +1459,8 @@ static int run_compiler(int argc, char** argv) {
             }
         };
         auto make_std_summary_context = [&]() {
-            std::string ctx = "crux-std-summary-ctx-3\n" + compiler_identity +
-                              "\nfrontend=" + frontend +
+            std::string ctx = "crux-std-summary-ctx-4\n" + compiler_identity +
+                              "\nfrontend=" + frontend + "\nbackend=" + backend_key +
                               "\nllvm=" + std::to_string(llvm_identity.size()) + ':' +
                               llvm_identity + "\n" + target_description_json(*selected) +
                               "\ncommand=" + command + (test_build ? " test" : "") +
@@ -1489,10 +1512,11 @@ static int run_compiler(int argc, char** argv) {
         std::string warm_program_key;
         if (warm_program_eligible) {
             Hasher kh;
-            kh.update("clynx-warm-program-3\n");
+            kh.update("clynx-warm-program-4\n");
             const auto add_field = [&](std::string_view v) {
                 kh.update(std::to_string(v.size())).update(":").update(v).update("\n");
             };
+            add_field(backend_key);
             add_field(source.path);
             add_field(module_root.string());
             add_field(std_root.string());
@@ -2188,17 +2212,40 @@ static int run_compiler(int argc, char** argv) {
                 debug_level,     remap, false, false, std::string(),
                 unsafe_checks,   false, false, false, {}};
             fs::create_directories(output);
-            const LlvmFatalScope fatal_scope(llvm_api());
             settle_lowering_memos(program);
-            if (!initialize_llvm_target(triple)) {
-                source.fail("E9001",
-                            "LLVM object generation failed: no LLVM target for " +
-                                std::string(triple),
-                            {0, 0});
-            }
+            const bool allow_fast_obj = backend_key == "fast";
+            std::optional<LlvmFatalScope> emit_obj_fatal;
+            bool llvm_ready = false;
+            auto ensure_llvm_ready = [&]() {
+                if (llvm_ready) {
+                    return;
+                }
+                emit_obj_fatal.emplace(llvm_api());
+                if (!initialize_llvm_target(triple)) {
+                    source.fail("E9001",
+                                "LLVM object generation failed: no LLVM target for " +
+                                    std::string(triple),
+                                {0, 0});
+                }
+                llvm_ready = true;
+            };
             const progress::Scope codegen_stage(progress::Stage::codegen, cgus.cgus.size());
             for (size_t cgu = 0; cgu < cgus.cgus.size(); ++cgu) {
                 const progress::Step step(nullptr);
+                if (allow_fast_obj &&
+                    fast_x64_eligible(*selected, opt_level, lowering_options, cgus.cgus[cgu],
+                                      false, thin_lto, false)) {
+                    auto fast = emit_cgu_fast_x64(program, cgus, cgu, lowering_options);
+                    if (fast.supported) {
+                        write_file(output / ("cgu-" + std::to_string(cgu) + ".o"), fast.object);
+                        timings.counters.functions_lowered += fast.counts.functions;
+                        timings.counters.ir_instructions += fast.counts.instructions;
+                        ++timings.counters.cgus_built;
+                        ++timings.counters.fast_cgus;
+                        continue;
+                    }
+                }
+                ensure_llvm_ready();
                 LlvmModule built(llvm_api());
                 built.module = lower_to_llvm(program, cgus, cgu, lowering_options, built.context,
                                              false, nullptr);
@@ -2219,6 +2266,8 @@ static int run_compiler(int argc, char** argv) {
                     source.fail("E9001", "LLVM object generation failed: " + emitted.error, {0, 0});
                 }
                 write_file(output / ("cgu-" + std::to_string(cgu) + ".o"), emitted.object);
+                ++timings.counters.cgus_built;
+                ++timings.counters.llvm_cgus;
             }
             checks["code_generation"] = "passed";
             if (!timings_path.empty()) {
@@ -2451,7 +2500,7 @@ static int run_compiler(int argc, char** argv) {
                  option, trace_resources, emit_llvm, debug_name, remap_text, sanitize_key,
                  unsafe_checks_key,
                  header_abi_symbol.empty() ? library_kind : library_kind + " " + header_abi_symbol,
-                 o2_cgus_name(o2_cgus()), test_build, bench_build, lto_key},
+                 o2_cgus_name(o2_cgus()), test_build, bench_build, lto_key, backend_key},
                 program, cgus, unit_input);
             // P2 b8: no manifest = no reuse and no early cutoff (its interface-keyed entries are
             // what a cutoff hits); the one this build writes starts fresh, as a clean build's.
@@ -2772,28 +2821,15 @@ static int run_compiler(int argc, char** argv) {
             const auto reason_at = fatal.find(reason_mark);
             envelope.fatal_prefix = fatal.substr(0, reason_at);
             envelope.fatal_suffix = fatal.substr(reason_at + reason_mark.size());
-            // Nothing to build (every object reused, the executable stale or missing): link
-            // only, without loading LLVM.
+            // Nothing to build (every object reused, the executable stale or missing), OR every
+            // missed CGU handled by fast_x64: LLVM-C.dll is loaded lazily ONLY when at least one
+            // CGU requires LLVM!
             std::optional<CrashGuard> crash_guard;
             std::optional<LlvmFatalScope> fatal_scope;
             if (!misses.empty()) {
                 StageScope setup("lowering_setup");
                 crash_guard.emplace(std::move(envelope));
-                // One fatal-error scope over every CGU (LLVM keeps one handler per process).
-                fatal_scope.emplace(llvm_api());
-                // P1c 13 (D37): the missed CGUs lowered, verified and emitted on a pool, one
-                // LLVM context, module and target machine per CGU. Before it starts, everything
-                // the workers share is settled here: the Program's lowering memos, LLVM's target
-                // registry, the fatal handler and the crash guard (each worker joins it).
-                // Results are taken in CGU order after the join, so the first error reported is
-                // the lowest CGU's, and stage times (summed per CGU) and counters do not depend
-                // on the thread count.
                 settle_lowering_memos(program);
-                initialize_llvm_target(triple);
-                if (fuzzer) {
-                    // D81: the `sancov-module` options are process-global cl::opts.
-                    initialize_fuzzer_coverage();
-                }
             }
             // Test-only: CRUX_INTERNAL_IR_FAULT_CGU=k moves the llvm-fatal / llvm-crash /
             // llvm-abort fault into CGU k (an index past the last injects nothing). Default:
@@ -2810,10 +2846,12 @@ static int run_compiler(int argc, char** argv) {
             }
             struct CguOutcome {
                 bool ran = false;
+                bool fast_used = false;
+                std::string fast_fallback_reason;
                 lowering::IrCounts counts;
                 std::string parse_error, verify_error, faulted_text, sink_mismatch, emit_error;
                 double llvm_ir_ms = 0, sink_check_ms = 0, object_generation_ms = 0,
-                       llvm_passes_ms = 0, llvm_mc_emit_ms = 0;
+                       llvm_passes_ms = 0, llvm_mc_emit_ms = 0, fast_x64_ms = 0;
                 Digest digest{};
                 uint64_t size = 0;
             };
@@ -2830,7 +2868,7 @@ static int run_compiler(int argc, char** argv) {
             };
             // One CGU, on a worker: writes only outcomes[cgu] and its own staged files. Returns
             // false at the CGU's first failure (the driver reports it after the join).
-            const auto build_cgu = [&](size_t cgu) {
+            const auto build_cgu = [&](size_t cgu, bool run_slow_spin) {
                 auto& outcome = outcomes[cgu];
                 outcome.ran = true;
                 const auto options = options_for(cgu);
@@ -2856,7 +2894,7 @@ static int run_compiler(int argc, char** argv) {
                                                       false, &outcome.counts);
                     }
                     // Once per build: in the first CGU it rebuilds (reused ones never lower).
-                    if (cgu == misses.front()) {
+                    if (run_slow_spin) {
                         spin_for(slow_llvm_ir_ms());
                     }
                     if (built->module) {
@@ -2958,21 +2996,106 @@ static int run_compiler(int argc, char** argv) {
                 std::stable_sort(misses.begin(), misses.end(), [&](size_t a, size_t b) {
                     return miss_weights[a] > miss_weights[b];
                 });
-                const size_t workers = default_codegen_workers(misses.size(), opt_level, jobs);
-                if (workers > 1) {
-                    warm_llvm_parallel_emit({triple, optimize, true, false, address_sanitizer,
-                                             fuzzer, thread_sanitizer, llvm_target_cpu(build),
-                                             llvm_target_features(build), opt_level, thin_lto});
+
+                // Phase 5A: partition missed CGUs into fast_x64 candidates vs LLVM CGUs.
+                // Run fast_x64 first without touching LLVM-C.dll; any CGU that hits an unsupported
+                // construct seamlessly joins `llvm_misses`.
+                const bool allow_fast = backend_key == "fast" && fault == IrFault::None;
+                std::vector<size_t> fast_candidates;
+                std::vector<size_t> llvm_misses;
+                for (const size_t cgu : misses) {
+                    if (allow_fast && fast_x64_eligible(*selected, opt_level, options_for(cgu),
+                                                        cgus.cgus[cgu], emit_llvm, thin_lto,
+                                                        check_sinks_enabled)) {
+                        fast_candidates.push_back(cgu);
+                    } else {
+                        llvm_misses.push_back(cgu);
+                    }
                 }
-                std::vector<std::exception_ptr> escaped;
+                std::vector<std::exception_ptr> escaped_by_cgu(cgu_count);
+                bool slow_spin_done = false;
                 timings.measure("cgu_codegen", [&] {
-                    // Codegen lowers recursive AST/ConstEval/Borrow/Type graphs sized for the
-                    // 256 MiB frontend stack (matching `-j 1`); use run_frontend_pool so parallel
-                    // `-j N` builds never overflow an 8 MiB worker stack on deep valid programs.
-                    escaped = run_frontend_pool(workers, misses.size(), [&](size_t miss) {
-                        const progress::Step step(nullptr);
-                        return build_cgu(misses[miss]);
-                    });
+                    if (!fast_candidates.empty()) {
+                        const size_t fast_workers =
+                            default_codegen_workers(fast_candidates.size(), opt_level, jobs);
+                        const auto fast_escaped = run_frontend_pool(
+                            fast_workers, fast_candidates.size(), [&](size_t idx) {
+                                const size_t cgu = fast_candidates[idx];
+                                auto& outcome = outcomes[cgu];
+                                const auto started = std::chrono::steady_clock::now();
+                                auto res = emit_cgu_fast_x64(program, cgus, cgu, options_for(cgu));
+                                if (res.supported) {
+                                    double spin_ms = 0.0;
+                                    if (cgu == misses.front()) {
+                                        const auto spin_started = std::chrono::steady_clock::now();
+                                        spin_for(slow_llvm_ir_ms());
+                                        spin_ms = elapsed_ms(spin_started);
+                                    }
+                                    const progress::Step step(nullptr);
+                                    write_file(staging.path / object_name(cgu), res.object);
+                                    outcome.digest = product_digest(secret, res.object);
+                                    outcome.size = res.object.size();
+                                    outcome.counts = std::move(res.counts);
+                                    outcome.llvm_ir_ms = res.lowering_ms + spin_ms;
+                                    outcome.object_generation_ms = res.emit_ms;
+                                    outcome.fast_x64_ms = elapsed_ms(started);
+                                    outcome.fast_used = true;
+                                    outcome.ran = true;
+                                } else {
+                                    outcome.fast_fallback_reason = std::move(res.fallback_reason);
+                                }
+                                return true;
+                            });
+                        for (size_t idx = 0; idx < fast_candidates.size(); ++idx) {
+                            const size_t cgu = fast_candidates[idx];
+                            if (fast_escaped[idx]) {
+                                escaped_by_cgu[cgu] = fast_escaped[idx];
+                            } else if (!outcomes[cgu].fast_used) {
+                                llvm_misses.push_back(cgu);
+                            } else if (cgu == misses.front()) {
+                                slow_spin_done = true;
+                            }
+                        }
+                    }
+                    if (!llvm_misses.empty()) {
+                        // Lazy LLVM-C.dll load + target setup ONLY when needed!
+                        {
+                            StageScope llvm_setup("lowering_setup");
+                            fatal_scope.emplace(llvm_api());
+                            initialize_llvm_target(triple);
+                            if (fuzzer) {
+                                // D81: the `sancov-module` options are process-global cl::opts.
+                                initialize_fuzzer_coverage();
+                            }
+                        }
+                        std::stable_sort(llvm_misses.begin(), llvm_misses.end(),
+                                         [&](size_t a, size_t b) {
+                                             return miss_weights[a] > miss_weights[b];
+                                         });
+                        const size_t workers =
+                            default_codegen_workers(llvm_misses.size(), opt_level, jobs);
+                        if (workers > 1) {
+                            warm_llvm_parallel_emit({triple, optimize, true, false,
+                                                     address_sanitizer, fuzzer, thread_sanitizer,
+                                                     llvm_target_cpu(build),
+                                                     llvm_target_features(build), opt_level,
+                                                     thin_lto});
+                        }
+                        // Codegen lowers recursive AST/ConstEval/Borrow/Type graphs sized for the
+                        // 256 MiB frontend stack (matching `-j 1`); use run_frontend_pool so
+                        // parallel `-j N` builds never overflow an 8 MiB worker stack.
+                        const auto llvm_escaped =
+                            run_frontend_pool(workers, llvm_misses.size(), [&](size_t idx) {
+                                const size_t cgu = llvm_misses[idx];
+                                const progress::Step step(nullptr);
+                                return build_cgu(cgu, !slow_spin_done && idx == 0);
+                            });
+                        for (size_t idx = 0; idx < llvm_misses.size(); ++idx) {
+                            if (llvm_escaped[idx]) {
+                                escaped_by_cgu[llvm_misses[idx]] = llvm_escaped[idx];
+                            }
+                        }
+                    }
                 });
                 for (size_t miss = 0; miss < misses.size(); ++miss) {
                     const size_t cgu = misses[miss];
@@ -2981,11 +3104,14 @@ static int run_compiler(int argc, char** argv) {
                     timings.stages["object_generation"] += outcome.object_generation_ms;
                     timings.stages["llvm_passes"] += outcome.llvm_passes_ms;
                     timings.stages["llvm_mc_emit"] += outcome.llvm_mc_emit_ms;
+                    if (outcome.fast_x64_ms > 0) {
+                        timings.stages["fast_x64"] += outcome.fast_x64_ms;
+                    }
                     if (check_sinks_enabled) {
                         timings.stages["sink_check"] += outcome.sink_check_ms;
                     }
-                    if (escaped[miss]) {
-                        std::rethrow_exception(escaped[miss]);
+                    if (escaped_by_cgu[cgu]) {
+                        std::rethrow_exception(escaped_by_cgu[cgu]);
                     }
                     timings.counters.functions_lowered += outcome.counts.functions;
                     timings.counters.ir_instructions += outcome.counts.instructions;
@@ -3025,11 +3151,29 @@ static int run_compiler(int argc, char** argv) {
                     sizes[cgu] = outcome.size;
                     objects[cgu] = staging.path / object_name(cgu);
                     ++timings.counters.cgus_built;
+                    if (outcome.fast_used) {
+                        ++timings.counters.fast_cgus;
+                    } else {
+                        ++timings.counters.llvm_cgus;
+                    }
                     if (copying) {
                         // What this lowering referenced, answered against this program state.
                         callees[cgu] = outcome.counts.cross_unit_callees;
                         keys[cgu] = copy_key(secret, base_keys[cgu], program, cgus, *callees[cgu],
                                              unit_input);
+                    }
+                }
+                if (explain_cache) {
+                    const progress::Hold quiet;
+                    std::cerr << "[cache] codegen backend=" << backend_key
+                              << " fast_cgus=" << timings.counters.fast_cgus
+                              << " llvm_cgus=" << timings.counters.llvm_cgus
+                              << " llvm_loaded=" << (llvm_loaded() ? "1" : "0") << '\n';
+                    for (const size_t cgu : misses) {
+                        if (!outcomes[cgu].fast_fallback_reason.empty()) {
+                            std::cerr << "[cache] cgu " << cgu << " fast_x64 fallback -> llvm: "
+                                      << outcomes[cgu].fast_fallback_reason << '\n';
+                        }
                     }
                 }
             }

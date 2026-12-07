@@ -643,6 +643,7 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                              const Program& program, const Partition& cgus,
                              UnitInputs& unit_input) {
     Hasher base(secret);
+    // 17: Phase 5A fast_x64 non-LLVM O0 backend isolation (`backend=fast|llvm`).
     // 16: closure ABI/signature folding in layout_text & unit_provider_context_digest.
     // 15: Phase 3A per-function generic provider digests & bounded O2 cross-unit inline fanout.
     // 14: Phase 2 reachability pruning (key reach=1/0, CGU fns list, and statics flag).
@@ -651,7 +652,7 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
     // 11: entry CGU test/bench table & startup hooks (V-003), 10: user annotations (UA.1), 9:
     // owned instances (P2 b7), 8: O2 CGU strategy (P2 a3, on top of b5; a4: copies keyed by
     // copy_key), 7: early cutoff (P2 b5), 5: PF1.a layouts.
-    base.update("crux-cgu-16\n");
+    base.update("crux-cgu-17\n");
     field(base, context.build_id);
     field(base, context.llvm_identity);
     field(base, context.target_json);
@@ -676,6 +677,9 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
     }
     if (!context.lto.empty()) {
         field(base, "lto=" + context.lto);
+    }
+    if (!context.backend.empty()) {
+        field(base, "backend=" + context.backend);
     }
     // P2 b7 (D-P2.49): a CGU calling owned instances declares them instead of holding copies.
     field(base, cgus.instances_owned ? "instances=owned" : "instances=copies");

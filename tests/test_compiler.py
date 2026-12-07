@@ -24197,8 +24197,8 @@ fn main(): i32 {
         for data in (first,second):
             self.assertEqual(data["schema_version"],"0.2")
             self.assertEqual(sorted(data["counters"]),["bodies_unparsed","borrow_work","bytes_hashed","cgus_built",
-                                                       "cgus_reused","functions_lowered","instances","instances_placed",
-                                                       "ir_instructions","link_input_bytes","modules_checked",
+                                                       "cgus_reused","fast_cgus","functions_lowered","instances","instances_placed",
+                                                       "ir_instructions","link_input_bytes","llvm_cgus","modules_checked",
                                                        "object_bytes_rehashed","processes_spawned",
                                                        "units_summarized"])
         built,reused=first["counters"],second["counters"]
@@ -67996,6 +67996,468 @@ fn main(): i32 {
                 self.assertEqual(r_iso.returncode, 0, r_iso.stdout + r_iso.stderr)
                 c = json.loads(tim_iso.read_text())["counters"]
                 self.assertEqual(c["units_summarized"], 0, (label, c))
+
+    def test_phase5a_fast_x64_differential_parity(self):
+        """Phase 5A: 22 diverse programs produce identical exit code, stdout, and stderr under --backend=fast vs --backend=llvm, with llvm_loaded==False on pure-fast CGUs."""
+        exe_ext = ".exe" if os.name == "nt" else ""
+        cases = [
+            ("scalar_arith", True, {
+                "main.cx": (
+                    "module main;\n"
+                    "fn main(): i32 {\n"
+                    "    let a: i8 = -12; let b: i8 = 5; let c = a * b + 100;\n"
+                    "    let u: u16 = 60000; let v: u16 = u +% 10000;\n"
+                    "    let w: i64 = (1000000000 as i64) * 3 - 500000000;\n"
+                    "    let d = w / 7; let r = w % 7;\n"
+                    "    return (((c as i64) + (v as i64) + d + r) % 200) as i32;\n"
+                    "}\n"
+                ),
+            }),
+            ("bitwise_shifts_intrinsics", True, {
+                "main.cx": (
+                    "module main;\n"
+                    "fn main(): i32 {\n"
+                    "    let x: u32 = 0x12345678;\n"
+                    "    let s = ((x << 4) | (x >> 28)) ^ 0xA5A5A5A5;\n"
+                    "    let b = x.swap_bytes();\n"
+                    "    let c = x.count_ones() + x.leading_zeros() + x.trailing_zeros();\n"
+                    "    let rl = x.rotate_left(7); let rr = x.rotate_right(11);\n"
+                    "    return (((s +% b +% rl +% rr) ^ c) % 199) as i32;\n"
+                    "}\n"
+                ),
+            }),
+            ("panic_overflow_p0001", True, {
+                "main.cx": (
+                    "module main;\n"
+                    "noinline fn boom(x: i32, y: i32): i32 { return x + y; }\n"
+                    "fn main(): i32 { return boom(2147483647, 1); }\n"
+                ),
+            }),
+            ("panic_div_zero_p0002", True, {
+                "main.cx": (
+                    "module main;\n"
+                    "noinline fn div0(a: i64, b: i64): i64 { return a / b; }\n"
+                    "fn main(): i32 { return div0(42, 0) as i32; }\n"
+                ),
+            }),
+            ("panic_shift_range_p0003", True, {
+                "main.cx": (
+                    "module main;\n"
+                    "noinline fn sh(a: u32, n: u32): u32 { return a << n; }\n"
+                    "fn main(): i32 { return sh(1, 32) as i32; }\n"
+                ),
+            }),
+            ("panic_cast_range_p0004", True, {
+                "main.cx": (
+                    "module main;\n"
+                    "noinline fn narrow(x: i64): u8 { return x as u8; }\n"
+                    "fn main(): i32 { return narrow(300) as i32; }\n"
+                ),
+            }),
+            ("panic_bounds_p0006", True, {
+                "main.cx": (
+                    "module main;\n"
+                    "noinline fn pick(a: &i32[4], i: usize): i32 { return a[i]; }\n"
+                    "fn main(): i32 { let arr: i32[4] = [1, 2, 3, 4]; return pick(&arr, 4); }\n"
+                ),
+            }),
+            ("floats_and_casts", True, {
+                "main.cx": (
+                    "module main;\n"
+                    "noinline fn calc(a: f64, b: f32): i32 {\n"
+                    "    let d = a * 2.5 - (b as f64) / 2.0;\n"
+                    "    let neg = -d;\n"
+                    "    let nan = 0.0 / 0.0;\n"
+                    "    var score: i32 = 0;\n"
+                    "    if (d > 0.0 && neg < 0.0) { score += 10; }\n"
+                    "    if (!(nan == nan) && (nan != nan)) { score += 20; }\n"
+                    "    if (!(nan < 1.0) && !(nan > 1.0) && !(nan <= 1.0) && !(nan >= 1.0)) { score += 30; }\n"
+                    "    let big: u64 = 10000000000000000000;\n"
+                    "    let bf = big as f64;\n"
+                    "    let back = bf as u64;\n"
+                    "    if (back > 9000000000000000000) { score += 40; }\n"
+                    "    return score + (d as i32);\n"
+                    "}\n"
+                    "fn main(): i32 { return calc(10.0, 4.0); }\n"
+                ),
+            }),
+            ("loops_and_short_circuit", True, {
+                "main.cx": (
+                    "module main;\n"
+                    "fn side(p: &mut i32): bool { *p += 1; return *p > 2; }\n"
+                    "fn main(): i32 {\n"
+                    "    var acc: i32 = 0;\n"
+                    "    var i: i32 = 0;\n"
+                    "    while (i < 20) {\n"
+                    "        i += 1;\n"
+                    "        if (i % 3 == 0) { continue; }\n"
+                    "        if (i == 17) { break; }\n"
+                    "        acc += i;\n"
+                    "    }\n"
+                    "    var hits: i32 = 0;\n"
+                    "    if (false && side(&mut hits)) { acc += 100; }\n"
+                    "    if (true || side(&mut hits)) { acc += 1; }\n"
+                    "    if (true && side(&mut hits) && side(&mut hits)) { acc += 2; }\n"
+                    "    return (acc + hits * 10) % 200;\n"
+                    "}\n"
+                ),
+            }),
+            ("defer_lifo", True, {
+                "main.cx": (
+                    "module main;\n"
+                    "fn push_digit(acc: i32*, d: i32) { unsafe { *acc = *acc * 10 + d; } }\n"
+                    "fn run_defer(acc: i32*) {\n"
+                    "    defer push_digit(acc, 1);\n"
+                    "    { defer push_digit(acc, 2); defer push_digit(acc, 3); }\n"
+                    "    var i: i32 = 0;\n"
+                    "    while (i < 3) {\n"
+                    "        i += 1;\n"
+                    "        defer push_digit(acc, 4);\n"
+                    "        if (i == 2) { break; }\n"
+                    "    }\n"
+                    "}\n"
+                    "fn main(): i32 { var acc: i32 = 0; run_defer(&raw mut acc); return acc % 251; }\n"
+                ),
+            }),
+            ("structs_direct_and_sret", True, {
+                "main.cx": (
+                    "module main;\n"
+                    "struct Small { a: i64; b: i32; c: bool; }\n"
+                    "struct Big { x: i64[8]; }\n"
+                    "noinline fn make_small(v: i64): Small { return Small { a: v, b: 7, c: v > 0 }; }\n"
+                    "noinline fn make_big(seed: i64): Big {\n"
+                    "    var b = Big { x: [0; 8] };\n"
+                    "    var i: usize = 0;\n"
+                    "    while (i < 8) { b.x[i] = seed + (i as i64) * 3; i += 1; }\n"
+                    "    return b;\n"
+                    "}\n"
+                    "noinline fn sum_big(b: Big): i64 { return b.x[0] + b.x[3] + b.x[7]; }\n"
+                    "fn main(): i32 {\n"
+                    "    let s = make_small(11);\n"
+                    "    let b = make_big(5);\n"
+                    "    let t = (s.a, s.b, s.c);\n"
+                    "    let extra: i64 = if (t.2) { 1 } else { 0 };\n"
+                    "    return ((t.0 + (t.1 as i64) + sum_big(b) + extra) % 200) as i32;\n"
+                    "}\n"
+                ),
+            }),
+            ("pointers_and_mut_refs", True, {
+                "main.cx": (
+                    "module main;\n"
+                    "noinline fn swap(a: &mut i64, b: &mut i64) { let t = *a; *a = *b; *b = t; }\n"
+                    "fn main(): i32 {\n"
+                    "    var x: i64 = 13; var y: i64 = 29;\n"
+                    "    swap(&mut x, &mut y);\n"
+                    "    return (x * 2 + y) as i32;\n"
+                    "}\n"
+                ),
+            }),
+            ("arrays_slices_and_strings", True, {
+                "main.cx": (
+                    "module main;\n"
+                    "import std::string::StringView;\n"
+                    "noinline fn sum_slice(s: Slice<i32>): i32 {\n"
+                    "    var total: i32 = 0;\n"
+                    "    var i: usize = 0;\n"
+                    "    while (i < s.len()) { total += s[i]; i += 1; }\n"
+                    "    return total;\n"
+                    "}\n"
+                    "noinline fn str_bytes(s: StringView): usize { return s.byte_len(); }\n"
+                    "fn main(): i32 {\n"
+                    "    var a: i32[5] = [2, 4, 6, 8, 10];\n"
+                    "    let sub = &a[1..4];\n"
+                    "    let msg: StringView = \"hello fast_x64!\";\n"
+                    "    return sum_slice(sub) + (str_bytes(msg) as i32);\n"
+                    "}\n"
+                ),
+            }),
+            ("optionals_and_results", True, {
+                "main.cx": (
+                    "module main;\n"
+                    "enum E { low, high }\n"
+                    "noinline fn maybe(x: i32): i32? { if (x > 0) { return x * 2; } return null; }\n"
+                    "noinline fn checked(x: i32): i32 fails E {\n"
+                    "    if (x < 0) { return err(E.low); }\n"
+                    "    if (x > 100) { return err(E.high); }\n"
+                    "    return ok(x + 5);\n"
+                    "}\n"
+                    "noinline fn chain(x: i32): i32 fails E {\n"
+                    "    let a = try checked(x);\n"
+                    "    let b = maybe(a) ?? 99;\n"
+                    "    return ok(b + 1);\n"
+                    "}\n"
+                    "fn main(): i32 {\n"
+                    "    var s: i32 = 0;\n"
+                    "    if let v = maybe(7) { s += v; }\n"
+                    "    s += maybe(-1) ?? 3;\n"
+                    "    s += match chain(10) { ok(v) => v, err(_) => 1, };\n"
+                    "    s += match chain(200) { ok(v) => v, err(e) => match e { .low => 2, .high => 4, }, };\n"
+                    "    return s;\n"
+                    "}\n"
+                ),
+            }),
+            ("tagged_enums_and_match", True, {
+                "main.cx": (
+                    "module main;\n"
+                    "enum Shape { empty, circle { r: i32 }, rect { w: i32, h: i32 } }\n"
+                    "noinline fn area(s: Shape): i32 {\n"
+                    "    return match s {\n"
+                    "        .empty => 0,\n"
+                    "        .circle { r } => r * r * 3,\n"
+                    "        .rect { w, h } => w * h,\n"
+                    "    };\n"
+                    "}\n"
+                    "fn main(): i32 {\n"
+                    "    return area(Shape.empty) + area(Shape.circle { r: 3 }) + area(Shape.rect { w: 4, h: 5 });\n"
+                    "}\n"
+                ),
+            }),
+            ("fn_ptrs_closures_and_vtables", True, {
+                "main.cx": (
+                    "module main;\n"
+                    "interface Eval { fn eval(self: &Self, x: i32): i32; }\n"
+                    "struct Mul impl Eval { k: i32; }\n"
+                    "fn Mul.eval(self: &Self, x: i32): i32 { return self.k * x; }\n"
+                    "noinline fn apply_dyn(e: &Eval, x: i32): i32 { return e.eval(x); }\n"
+                    "noinline fn inc(x: i32): i32 { return x + 1; }\n"
+                    "noinline fn call_fp(f: fn(i32): i32, x: i32): i32 { return f(x); }\n"
+                    "fn main(): i32 {\n"
+                    "    let m = Mul { k: 6 };\n"
+                    "    let bias: i32 = 4;\n"
+                    "    let add_bias = fn(x: i32): i32 { return x + bias; };\n"
+                    "    return apply_dyn(&m, 5) + call_fp(inc, 9) + add_bias(3);\n"
+                    "}\n"
+                ),
+            }),
+            ("owned_heap_and_drop_glue", True, {
+                "main.cx": (
+                    "module main;\n"
+                    "struct Counter { ptr: i32*; add: i32; }\n"
+                    "drop fn Counter(self: &mut Counter) { unsafe { *self.ptr += self.add; } }\n"
+                    "fn main(): i32 {\n"
+                    "    var acc: i32 = 0;\n"
+                    "    let p = &raw mut acc;\n"
+                    "    {\n"
+                    "        let a = new Counter { ptr: p, add: 10 };\n"
+                    "        let b = Counter { ptr: p, add: 25 };\n"
+                    "        discard &a; discard &b;\n"
+                    "    }\n"
+                    "    return acc;\n"
+                    "}\n"
+                ),
+            }),
+            ("statics_and_constants", True, {
+                "main.cx": (
+                    "module main;\n"
+                    "const K: i64 = 17;\n"
+                    "static INIT_VAL: i64 = 23;\n"
+                    "static ZERO_ARR: i64[4] = [0; 4];\n"
+                    "fn main(): i32 {\n"
+                    "    return (INIT_VAL + K + ZERO_ARR[2]) as i32;\n"
+                    "}\n"
+                ),
+            }),
+            ("many_mixed_args_stack_passing", True, {
+                "main.cx": (
+                    "module main;\n"
+                    "noinline fn mix(a: i64, f1: f64, b: i64, f2: f32, c: i64, f3: f64, d: i64, e: i64, f4: f64, g: i64): i64 {\n"
+                    "    return a + b + c + d + e + g + ((f1 + (f2 as f64) + f3 + f4) as i64);\n"
+                    "}\n"
+                    "fn main(): i32 {\n"
+                    "    return mix(1, 2.0, 3, 4.0, 5, 6.0, 7, 8, 9.0, 10) as i32;\n"
+                    "}\n"
+                ),
+            }),
+            ("large_stack_frame_chkstk", True, {
+                "main.cx": (
+                    "module main;\n"
+                    "noinline fn big_frame(seed: u8): i32 {\n"
+                    "    var buf: u8[10000] = [0; 10000];\n"
+                    "    buf[0] = seed;\n"
+                    "    buf[4096] = seed +% 3;\n"
+                    "    buf[9999] = seed +% 7;\n"
+                    "    return (buf[0] as i32) + (buf[4096] as i32) + (buf[9999] as i32);\n"
+                    "}\n"
+                    "fn main(): i32 { return big_frame(10); }\n"
+                ),
+            }),
+            ("multi_module_pure_fast", True, {
+                "math_a.cx": (
+                    "module math_a;\n"
+                    "pub struct Vec2 { pub x: i64; pub y: i64; }\n"
+                    "pub fn add2(a: Vec2, b: Vec2): Vec2 { return Vec2 { x: a.x + b.x, y: a.y + b.y }; }\n"
+                ),
+                "math_b.cx": (
+                    "module math_b;\n"
+                    "import math_a;\n"
+                    "pub fn scale_sum(a: math_a::Vec2, k: i64): i64 {\n"
+                    "    let s = math_a::add2(a, math_a::Vec2 { x: k, y: k * 2 });\n"
+                    "    return s.x + s.y;\n"
+                    "}\n"
+                ),
+                "main.cx": (
+                    "module main;\n"
+                    "import math_a;\n"
+                    "import math_b;\n"
+                    "fn main(): i32 {\n"
+                    "    return math_b::scale_sum(math_a::Vec2 { x: 4, y: 9 }, 5) as i32;\n"
+                    "}\n"
+                ),
+            }),
+            ("cross_cgu_stdlib_io_and_string", False, {
+                "main.cx": (
+                    "module main;\n"
+                    "import std::io;\n"
+                    "import std::string::String;\n"
+                    "fn main(): i32 {\n"
+                    "    var s = String.from(\"p5a-\");\n"
+                    "    s.push_str(\"stdlib-ok\");\n"
+                    "    discard std::io::println(s.view());\n"
+                    "    return (s.len() * 3) as i32;\n"
+                    "}\n"
+                ),
+            }),
+        ]
+        for name, expect_pure_fast, files in cases:
+            with self.subTest(case=name):
+                entry = self.module_fixture(files)
+                out_fast = entry.parent / f"fast{exe_ext}"
+                out_llvm = entry.parent / f"llvm{exe_ext}"
+                tim_fast = entry.parent / "fast.timings.json"
+                tim_llvm = entry.parent / "llvm.timings.json"
+                cache_fast = entry.parent / "cache-fast"
+                cache_llvm = entry.parent / "cache-llvm"
+
+                r_fast = self.invoke("build", entry, "-o", out_fast, "--cache-root", cache_fast,
+                                     "--backend=fast", "--timings", tim_fast)
+                self.assertEqual(r_fast.returncode, 0, f"{name} fast build failed:\n{r_fast.stdout}\n{r_fast.stderr}")
+                r_llvm = self.invoke("build", entry, "-o", out_llvm, "--cache-root", cache_llvm,
+                                     "--backend=llvm", "--timings", tim_llvm)
+                self.assertEqual(r_llvm.returncode, 0, f"{name} llvm build failed:\n{r_llvm.stdout}\n{r_llvm.stderr}")
+
+                tf = json.loads(tim_fast.read_text(encoding="utf-8"))
+                tl = json.loads(tim_llvm.read_text(encoding="utf-8"))
+                self.assertGreater(tf["counters"]["fast_cgus"], 0, (name, tf["counters"]))
+                self.assertEqual(tl["counters"]["fast_cgus"], 0, (name, tl["counters"]))
+                self.assertGreater(tl["counters"]["llvm_cgus"], 0, (name, tl["counters"]))
+                if expect_pure_fast:
+                    self.assertEqual(tf["counters"]["llvm_cgus"], 0, (name, tf["counters"]))
+                    self.assertFalse(tf["llvm_loaded"], f"{name}: LLVM-C.dll must NOT be loaded for pure-fast CGUs")
+
+                run_fast = subprocess.run([str(out_fast)], capture_output=True, text=True, timeout=30 * SCALE)
+                run_llvm = subprocess.run([str(out_llvm)], capture_output=True, text=True, timeout=30 * SCALE)
+                self.assertEqual(run_fast.returncode, run_llvm.returncode,
+                                 f"{name} exit mismatch: fast={run_fast.returncode} llvm={run_llvm.returncode}\n"
+                                 f"fast stderr={run_fast.stderr}\nllvm stderr={run_llvm.stderr}")
+                self.assertEqual(run_fast.stdout, run_llvm.stdout, f"{name} stdout mismatch")
+                def norm_stderr(text):
+                    import re
+                    text = re.sub(r"crux-trace build-id=[0-9a-fA-F]+", "crux-trace build-id=<ID>", text)
+                    text = re.sub(r"(crux-frame \d+) 0x[0-9a-fA-F]+", r"\1 0x<ADDR>", text)
+                    return text
+                self.assertEqual(norm_stderr(run_fast.stderr), norm_stderr(run_llvm.stderr),
+                                 f"{name} stderr mismatch:\nfast={run_fast.stderr}\nllvm={run_llvm.stderr}")
+
+    def test_phase5a_fast_x64_verify_incremental_and_backend_switch(self):
+        """Phase 5A: --verify-incremental passes under --backend=fast, and switching --backend=fast <-> --backend=llvm against one --cache-root never collides."""
+        exe_ext = ".exe" if os.name == "nt" else ""
+        entry = self.module_fixture({
+            "helper.cx": "module helper;\npub fn compute(x: i32): i32 { return x * 3 + 1; }\n",
+            "main.cx": "module main;\nimport helper;\nfn main(): i32 { return helper::compute(10); }\n",
+        })
+        shared_cache = entry.parent / "shared-cache"
+        exe = entry.parent / f"app{exe_ext}"
+        t1 = entry.parent / "t1.json"
+        t2 = entry.parent / "t2.json"
+        t3 = entry.parent / "t3.json"
+        t4 = entry.parent / "t4.json"
+
+        # 1. Cold build with --verify-incremental --backend=fast
+        r1 = self.invoke("build", entry, "-o", exe, "--cache-root", shared_cache,
+                         "--backend=fast", "--verify-incremental", "--timings", t1)
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        self.assertEqual(subprocess.run([str(exe)], timeout=30 * SCALE).returncode, 31)
+
+        # 2. Body edit + --verify-incremental --backend=fast
+        helper = entry.parent / "helper.cx"
+        helper.write_text("module helper;\npub fn compute(x: i32): i32 { return x * 4 + 2; }\n", encoding="utf-8")
+        r2 = self.invoke("build", entry, "-o", exe, "--cache-root", shared_cache,
+                         "--backend=fast", "--verify-incremental", "--timings", t2)
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertEqual(subprocess.run([str(exe)], timeout=30 * SCALE).returncode, 42)
+
+        # 3. Switch to --backend=llvm on the SAME --cache-root -> must miss fast objects and rebuild with LLVM!
+        r3 = self.invoke("build", entry, "-o", exe, "--cache-root", shared_cache,
+                         "--backend=llvm", "--timings", t3)
+        self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+        d3 = json.loads(t3.read_text(encoding="utf-8"))
+        self.assertFalse(d3["cache_hit"])
+        self.assertEqual(d3["counters"]["fast_cgus"], 0)
+        self.assertEqual(d3["counters"]["llvm_cgus"], 2)
+        self.assertTrue(d3["llvm_loaded"])
+        self.assertEqual(subprocess.run([str(exe)], timeout=30 * SCALE).returncode, 42)
+
+        # 4. Switch back to --backend=fast on the SAME --cache-root -> must reuse fast objects without loading LLVM!
+        r4 = self.invoke("build", entry, "-o", exe, "--cache-root", shared_cache,
+                         "--backend=fast", "--timings", t4)
+        self.assertEqual(r4.returncode, 0, r4.stdout + r4.stderr)
+        d4 = json.loads(t4.read_text(encoding="utf-8"))
+        self.assertEqual(d4["counters"]["llvm_cgus"], 0)
+        self.assertFalse(d4["llvm_loaded"])
+        self.assertEqual(subprocess.run([str(exe)], timeout=30 * SCALE).returncode, 42)
+
+    def test_phase5a_fast_x64_fallback_and_cli_options(self):
+        """Phase 5A: unsupported constructs (i128, SIMD) fall back per-CGU to LLVM seamlessly; CLI & env validation work."""
+        exe_ext = ".exe" if os.name == "nt" else ""
+        entry = self.module_fixture({
+            "fast_mod.cx": "module fast_mod;\npub fn plain(x: i64): i64 { return x + 7; }\n",
+            "wide_mod.cx": (
+                "module wide_mod;\n"
+                "pub fn wide_add(a: i64, b: i64): i64 {\n"
+                "    let x: i128 = (a as i128) * 1000000000000 + (b as i128);\n"
+                "    return (x % 97) as i64;\n"
+                "}\n"
+            ),
+            "main.cx": (
+                "module main;\n"
+                "import fast_mod;\n"
+                "import wide_mod;\n"
+                "fn main(): i32 {\n"
+                "    return (fast_mod::plain(5) + wide_mod::wide_add(12345, 67)) as i32;\n"
+                "}\n"
+            ),
+        })
+        exe_fast = entry.parent / f"mixed_fast{exe_ext}"
+        exe_llvm = entry.parent / f"mixed_llvm{exe_ext}"
+        tim_fast = entry.parent / "mixed_fast.json"
+        r_fast = self.invoke("build", entry, "-o", exe_fast, "--cache-root", entry.parent / "cf",
+                             "--backend=fast", "--explain-cache", "--timings", tim_fast)
+        self.assertEqual(r_fast.returncode, 0, r_fast.stdout + r_fast.stderr)
+        self.assertIn("fast_x64 fallback -> llvm:", r_fast.stderr)
+        self.assertIn("fast_cgus=2 llvm_cgus=1", r_fast.stderr)
+        tf = json.loads(tim_fast.read_text(encoding="utf-8"))
+        self.assertEqual(tf["counters"]["fast_cgus"], 2, tf["counters"])
+        self.assertEqual(tf["counters"]["llvm_cgus"], 1, tf["counters"])
+        self.assertTrue(tf["llvm_loaded"])
+
+        r_llvm = self.invoke("build", entry, "-o", exe_llvm, "--cache-root", entry.parent / "cl",
+                             "--backend=llvm")
+        self.assertEqual(r_llvm.returncode, 0, r_llvm.stdout + r_llvm.stderr)
+        self.assertEqual(subprocess.run([str(exe_fast)], timeout=30 * SCALE).returncode,
+                         subprocess.run([str(exe_llvm)], timeout=30 * SCALE).returncode)
+
+        # CLI validation: check refuses --backend=, bad spelling refused, CLYNX_BACKEND=llvm works.
+        bad_check = self.invoke("check", entry, "--backend=fast", "--format", "json")
+        self.assertNotEqual(bad_check.returncode, 0)
+        bad_val = self.invoke("build", entry, "--backend=bogus", "--format", "json")
+        self.assertNotEqual(bad_val.returncode, 0)
+        tim_env = entry.parent / "env_llvm.json"
+        r_env = self.invoke("build", entry, "-o", entry.parent / f"env_llvm{exe_ext}",
+                            "--cache-root", entry.parent / "cenv", "--timings", tim_env,
+                            env={"CLYNX_BACKEND": "llvm"})
+        self.assertEqual(r_env.returncode, 0, r_env.stdout + r_env.stderr)
+        self.assertEqual(json.loads(tim_env.read_text(encoding="utf-8"))["counters"]["fast_cgus"], 0)
+
 
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.

@@ -15,6 +15,7 @@
 #include "hash.hpp"
 
 #include "build_cache.hpp"
+#include "codegen/fast_x64.hpp"
 #include "codegen/link.hpp"
 #include "codegen/pool.hpp"
 #include "codegen/reachability.hpp"
@@ -2217,6 +2218,82 @@ int daemon_tests(const fs::path& scratch) {
     std::printf("ok daemon\n");
     return 0;
 }
+
+int fast_x64_tests(const fs::path&) {
+    const auto a = fast_x64_selftest_objects();
+    const auto b = fast_x64_selftest_objects();
+    require(!a.coff_bytes.empty() && a.coff_bytes == b.coff_bytes,
+            "fast_x64 COFF output must be 100% deterministic");
+    require(!a.elf_bytes.empty() && a.elf_bytes == b.elf_bytes,
+            "fast_x64 ELF64 output must be 100% deterministic");
+
+    auto rd16 = [](const std::string& s, size_t o) -> uint16_t {
+        return static_cast<uint16_t>(static_cast<uint8_t>(s[o]) |
+                                     (static_cast<uint8_t>(s[o + 1]) << 8U));
+    };
+    auto rd32 = [](const std::string& s, size_t o) -> uint32_t {
+        return static_cast<uint32_t>(static_cast<uint8_t>(s[o])) |
+               (static_cast<uint32_t>(static_cast<uint8_t>(s[o + 1])) << 8U) |
+               (static_cast<uint32_t>(static_cast<uint8_t>(s[o + 2])) << 16U) |
+               (static_cast<uint32_t>(static_cast<uint8_t>(s[o + 3])) << 24U);
+    };
+    auto rd64 = [&](const std::string& s, size_t o) -> uint64_t {
+        return static_cast<uint64_t>(rd32(s, o)) | (static_cast<uint64_t>(rd32(s, o + 4)) << 32U);
+    };
+
+    // Validate COFF header, sections, relocations, symbol table, string table, and timestamp==0.
+    require(a.coff_bytes.size() >= 20, "COFF header size");
+    require(rd16(a.coff_bytes, 0) == 0x8664U, "COFF machine AMD64");
+    const uint16_t coff_secs = rd16(a.coff_bytes, 2);
+    require(coff_secs == 5, "COFF expected 5 sections (.text, .rdata, .data, .bss, COMDAT)");
+    require(rd32(a.coff_bytes, 4) == 0U, "COFF TimeDateStamp must be 0");
+    const uint32_t coff_sym_off = rd32(a.coff_bytes, 8);
+    const uint32_t coff_num_syms = rd32(a.coff_bytes, 12);
+    require(coff_sym_off > 20U + coff_secs * 40U && coff_num_syms >= 10,
+            "COFF symbol table offset & count");
+    const size_t strtab_off = coff_sym_off + static_cast<size_t>(coff_num_syms) * 18U;
+    require(strtab_off + 4 <= a.coff_bytes.size(), "COFF string table present");
+    require(strtab_off + rd32(a.coff_bytes, strtab_off) == a.coff_bytes.size(),
+            "COFF string table exact end");
+    // Verify COMDAT section flag on section 4 (.text$comdat_fn)
+    const uint32_t comdat_flags = rd32(a.coff_bytes, 20U + 4U * 40U + 36U);
+    require((comdat_flags & 0x00001000U) != 0, "COFF COMDAT section flag set");
+
+    // Validate ELF64 header, section headers, SHT_GROUP, SHT_RELA, .note.GNU-stack, .symtab.
+    require(a.elf_bytes.size() >= 64, "ELF64 header size");
+    require(a.elf_bytes[0] == 0x7F && a.elf_bytes[1] == 'E' && a.elf_bytes[2] == 'L' &&
+                a.elf_bytes[3] == 'F',
+            "ELF64 magic");
+    require(static_cast<uint8_t>(a.elf_bytes[4]) == 2U, "ELFCLASS64");
+    require(static_cast<uint8_t>(a.elf_bytes[5]) == 1U, "ELFDATA2LSB");
+    require(rd16(a.elf_bytes, 16) == 1U, "ET_REL");
+    require(rd16(a.elf_bytes, 18) == 62U, "EM_X86_64");
+    const uint64_t shoff = rd64(a.elf_bytes, 40);
+    const uint16_t shnum = rd16(a.elf_bytes, 60);
+    const uint16_t shstrndx = rd16(a.elf_bytes, 62);
+    require(shnum >= 10 && shstrndx < shnum, "ELF64 section count & shstrndx");
+    require(shoff + static_cast<uint64_t>(shnum) * 64U == a.elf_bytes.size(),
+            "ELF64 section headers exact end");
+    bool saw_group = false, saw_symtab = false, saw_rela = false;
+    for (uint16_t i = 0; i < shnum; ++i) {
+        const size_t off = static_cast<size_t>(shoff) + static_cast<size_t>(i) * 64U;
+        const uint32_t shtype = rd32(a.elf_bytes, off + 4);
+        if (shtype == 17U) {
+            saw_group = true;
+        } else if (shtype == 2U) {
+            saw_symtab = true;
+            const uint32_t first_global = rd32(a.elf_bytes, off + 44);
+            require(first_global >= 1, "ELF64 .symtab sh_info >= 1");
+        } else if (shtype == 4U) {
+            saw_rela = true;
+        }
+    }
+    require(saw_group && saw_symtab && saw_rela, "ELF64 has SHT_GROUP, SHT_SYMTAB, SHT_RELA");
+
+    std::printf("ok fast_x64 objects (coff=%zu bytes, elf64=%zu bytes)\n", a.coff_bytes.size(),
+                a.elf_bytes.size());
+    return 0;
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2271,6 +2348,9 @@ int main(int argc, char** argv) {
         }
         if (mode == "daemon") {
             return daemon_tests(path);
+        }
+        if (mode == "fast-x64") {
+            return fast_x64_tests(path);
         }
         require(false, "unknown mode " + mode);
     } catch (const std::exception& error) {
