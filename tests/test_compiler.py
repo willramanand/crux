@@ -69086,6 +69086,143 @@ fn main(): i32 {
         codes = [d["code"] for d in res["diagnostics"]]
         self.assertIn("E0110", codes, res["diagnostics"])
 
+    def test_phase7b_std_generic_cache_and_o2_sharding(self):
+        """Phase 7B: pure-shipped_std generic instances populate and hit CLYNX_STD_CACHE across
+        unrelated projects at -O2 while user-type generic instances stay strictly local, user body
+        edits never invalidate <std-instances>, and --verify-incremental passes at O0 and O2."""
+        exe_ext = ".exe" if os.name == "nt" else ""
+        root = WORK / "p7b_std_generic_cache"
+        shutil.rmtree(root, ignore_errors=True)
+        root.mkdir(parents=True)
+        std_cache = root / "std-cache"
+        env_std = {"CLYNX_STD_CACHE": str(std_cache)}
+
+        def read_cgu_map(cache_dir):
+            metas = list(cache_dir.rglob("metadata.json"))
+            self.assertEqual(len(metas), 1, f"expected 1 metadata.json under {cache_dir}: {metas}")
+            data = json.loads(metas[0].read_text(encoding="utf-8"))
+            return {c["name"]: c for c in data["cgus"]}
+
+        # Project A: uses pure-std ArrayList<String> + Map<String, i64> plus user-type ArrayList<UserA>.
+        proj_a = root / "proj_a"
+        proj_a.mkdir()
+        src_a = proj_a / "main.cx"
+        src_a.write_text(
+            "module proj_a;\n"
+            "import std::string::String;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::collection::Map;\n"
+            "struct UserA { pub x: i64; }\n"
+            "fn helper(v: i64): i64 { return v + 1; }\n"
+            "fn main(): i32 {\n"
+            "    var ss: ArrayList<String> = ArrayList.new();\n"
+            "    ss.push(String.from(\"alpha\"));\n"
+            "    var mp: Map<String, i64> = Map.new();\n"
+            "    discard mp.insert(String.from(\"k\"), helper(41));\n"
+            "    var us: ArrayList<UserA> = ArrayList.new();\n"
+            "    us.push(UserA { x: 7 });\n"
+            "    if (ss.len() == 1 && mp.len() == 1 && us.len() == 1) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        cache_a = proj_a / "cache"
+        exe_a = proj_a / f"a{exe_ext}"
+        ra = self.invoke("build", src_a, "-o", exe_a, "--cache-root", cache_a,
+                         "--release", "--explain-cache", env=env_std)
+        self.assertEqual(ra.returncode, 0, ra.stdout + ra.stderr)
+        self.assertEqual(subprocess.run([str(exe_a)], timeout=30 * SCALE).returncode, 0)
+        cgus_a = read_cgu_map(cache_a)
+        std_inst_a = [n for n in cgus_a if n.startswith("<std-instances>")]
+        user_inst_a = [n for n in cgus_a if n.startswith("<instances>")]
+        self.assertGreaterEqual(len(std_inst_a), 2, cgus_a.keys())
+        self.assertGreaterEqual(len(user_inst_a), 1, cgus_a.keys())
+
+        # Verify user-type `<instances>` keys were NEVER published into CLYNX_STD_CACHE.
+        obj_files_after_a = list((std_cache / "obj").rglob("*.obj"))
+        self.assertGreater(len(obj_files_after_a), 0, "expected std objects published")
+
+        # Project B: brand-new project with a different user struct `UserB` & different module/imports,
+        # calling the same pure-std ArrayList<String> + Map<String, i64> operations.
+        proj_b = root / "proj_b"
+        proj_b.mkdir()
+        src_b = proj_b / "main.cx"
+        def write_proj_b(delta):
+            src_b.write_text(
+                "module proj_b;\n"
+                "import std::collection::Map;\n"
+                "import std::collection::ArrayList;\n"
+                "import std::string::String;\n"
+                "struct UserB { pub a: i64; pub b: i64; }\n"
+                f"fn bump(v: i64): i64 {{ return v + {delta}; }}\n"
+                "fn main(): i32 {\n"
+                "    var ss: ArrayList<String> = ArrayList.new();\n"
+                "    ss.push(String.from(\"beta\"));\n"
+                "    var mp: Map<String, i64> = Map.new();\n"
+                "    discard mp.insert(String.from(\"key\"), bump(10));\n"
+                "    var ub: ArrayList<UserB> = ArrayList.new();\n"
+                "    ub.push(UserB { a: 3, b: 4 });\n"
+                "    if (ss.len() == 1 && mp.len() == 1 && ub.len() == 1) { return 0; }\n"
+                "    return 1;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+        write_proj_b(1)
+        cache_b = proj_b / "cache"
+        exe_b = proj_b / f"b{exe_ext}"
+        rb = self.invoke("build", src_b, "-o", exe_b, "--cache-root", cache_b,
+                         "--release", "--explain-cache", env=env_std)
+        self.assertEqual(rb.returncode, 0, rb.stdout + rb.stderr)
+        self.assertEqual(subprocess.run([str(exe_b)], timeout=30 * SCALE).returncode, 0)
+        cgus_b = read_cgu_map(cache_b)
+        std_inst_b = [n for n in cgus_b if n.startswith("<std-instances>")]
+        user_inst_b = [n for n in cgus_b if n.startswith("<instances>")]
+        self.assertGreaterEqual(len(std_inst_b), 2, cgus_b.keys())
+        self.assertGreaterEqual(len(user_inst_b), 1, cgus_b.keys())
+        # All pure-std `<std-instances>` CGUs must hit CLYNX_STD_CACHE in brand-new Project B!
+        for name in std_inst_b:
+            self.assertTrue(cgus_b[name]["reused"], f"expected {name} to hit CLYNX_STD_CACHE: {rb.stderr}")
+            self.assertIn(f"({name}) reused from global stdlib cache", rb.stderr)
+        # User-type `<instances>` CGU MUST stay strictly local (never reused from CLYNX_STD_CACHE)!
+        for name in user_inst_b:
+            self.assertFalse(cgus_b[name]["reused"], f"user shard {name} must not hit std cache")
+            self.assertNotIn(f"({name}) reused from global stdlib cache", rb.stderr)
+
+        # User-type `<instances>` must not add any new object to CLYNX_STD_CACHE when Project B builds.
+        obj_files_after_b = list((std_cache / "obj").rglob("*.obj"))
+        self.assertEqual(len(obj_files_after_b), len(obj_files_after_a),
+                         "user-type generic instance leaked into CLYNX_STD_CACHE")
+
+        # Editing user function body in Project B at -O2 must NEVER invalidate any `<std-instances>` CGU.
+        write_proj_b(2)
+        rb_edit = self.invoke("build", src_b, "-o", exe_b, "--cache-root", cache_b,
+                              "--release", "--explain-cache", env=env_std)
+        self.assertEqual(rb_edit.returncode, 0, rb_edit.stdout + rb_edit.stderr)
+        self.assertEqual(subprocess.run([str(exe_b)], timeout=30 * SCALE).returncode, 0)
+        cgus_b_edit = read_cgu_map(cache_b)
+        for name in std_inst_b:
+            self.assertTrue(cgus_b_edit[name]["reused"], f"edit invalidated {name}: {rb_edit.stderr}")
+
+        # Verify `--verify-incremental` (plain AND with `CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1`)
+        # at BOTH `-O2` (`--release`) and `O0`!
+        for opt_label, opt_flags in (("o2", ["--release"]), ("o0", [])):
+            vcache = root / f"vcache_{opt_label}"
+            vexe = root / f"vexe_{opt_label}{exe_ext}"
+            write_proj_b(10)
+            rv1 = self.invoke("build", src_b, "-o", vexe, "--cache-root", vcache, *opt_flags,
+                              env=env_std)
+            self.assertEqual(rv1.returncode, 0, rv1.stdout + rv1.stderr)
+            write_proj_b(11)
+            rv2 = self.invoke("build", src_b, "-o", vexe, "--cache-root", vcache,
+                              "--verify-incremental", *opt_flags, env=env_std)
+            self.assertEqual(rv2.returncode, 0, f"{opt_label} plain verify failed:\n{rv2.stdout}\n{rv2.stderr}")
+            write_proj_b(12)
+            rv3 = self.invoke("build", src_b, "-o", vexe, "--cache-root", vcache,
+                              "--verify-incremental", *opt_flags,
+                              env={**env_std, "CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES": "1"})
+            self.assertEqual(rv3.returncode, 0, f"{opt_label} fast-cache verify failed:\n{rv3.stdout}\n{rv3.stderr}")
+            self.assertEqual(subprocess.run([str(vexe)], timeout=30 * SCALE).returncode, 0)
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 

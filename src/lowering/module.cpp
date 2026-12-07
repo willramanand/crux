@@ -207,8 +207,10 @@ void Backend::linear_field_check(const Structure& structure, const Addr& object)
         if (!file) {
             const auto path = remap_path(
                 unit.runtime_path.empty() ? unit.source->path : unit.runtime_path, options.remap);
-            file = module.global("@.source.drop." + std::to_string(index),
-                                 "private unnamed_addr constant",
+            const std::string src_sym = (cgu.std_instances || unit.shipped_std)
+                                            ? "@.source.drop." + unit.module.name
+                                            : "@.source.drop." + std::to_string(index);
+            file = module.global(src_sym, "private unnamed_addr constant",
                                  types.array(path.size() + 1, types.i8()), Init::bytes(path));
         }
         const std::string message = "P0009: linear field '" + owner->name + "." + member.name +
@@ -337,37 +339,7 @@ void Backend::emit_drop(const Type& type) {
 Backend::Backend(const Program& program, const Partition& partition, size_t cgu,
                  const LoweringOptions& options, IrTypes& types, Sink& sink)
     : program(program), partition(partition), cgu(partition.cgus.at(cgu)), options(options),
-      types(types), sink(sink) {
-    // memory() runs per expression; one hash probe replaces two ordered-map walks. The keys view
-    // the checker's maps, which lowering never changes.
-    if (program.structures) {
-        for (const auto& entry : *program.structures) {
-            if (!entry.second->distinct) {
-                memory_names.insert(entry.first);
-            }
-        }
-    }
-    if (program.enumerations) {
-        for (const auto& entry : *program.enumerations) {
-            if (!entry.second->has_backing_int()) {
-                memory_names.insert(entry.first);
-            }
-        }
-    }
-    if (program.structures) {
-        // H3.1c: a distinct is memory iff its representation is (D lowers to T); a chain of
-        // distincts settles in one pass per link.
-        for (bool changed = true; changed;) {
-            changed = false;
-            for (const auto& entry : *program.structures) {
-                if (entry.second->distinct && !memory_names.contains(entry.first) &&
-                    memory(entry.second->fields[0].type)) {
-                    memory_names.insert(entry.first);
-                    changed = true;
-                }
-            }
-        }
-    }
+      types(types), sink(sink), memory_names(partition.memory_names) {
     if (options.address_sanitizer) {
         // H1.5 (D81): the `asan` pass instruments only functions with `sanitize_address`.
         module.every_function.kinds.push_back(Attribute::SanitizeAddress);
@@ -458,7 +430,7 @@ bool Backend::import_body(const Function& f) {
     if (unit == partition.function_units.end()) {
         return false;
     }
-    if (unit->second != cgu.unit) {
+    if (cgu.instances || unit->second != cgu.unit) {
         cross_unit_callees.push_back(f.link_name);
     }
     const auto from = copied_from(partition, f);
@@ -583,7 +555,7 @@ void Backend::run() {
                         const bool over_budget =
                             optional_clones >= clone_cap || optional_bytes + fn_bytes > byte_cap;
                         if (over_depth || over_budget) {
-                            if (unit->second != cgu.unit) {
+                            if (cgu.instances || unit->second != cgu.unit) {
                                 cross_unit_callees.push_back(f.link_name);
                             }
                             return signature(f);
@@ -638,10 +610,13 @@ void Backend::run() {
             // instance from another unit (R4c c4) names its provider's path by index.
             auto& known = unit_sources[index]; // an imported body's unit is new here (P2 a3)
             if (!known) {
-                known = module.global(cgu.whole_program || index != cgu.unit
-                                          ? "@.source." + std::to_string(index)
-                                          : std::string("@.source"),
-                                      "private unnamed_addr constant",
+                const std::string src_sym =
+                    (cgu.std_instances || (unit.shipped_std && (cgu.whole_program || index != cgu.unit)))
+                        ? "@.source." + unit.module.name
+                    : cgu.whole_program || index != cgu.unit
+                        ? "@.source." + std::to_string(index)
+                        : std::string("@.source");
+                known = module.global(src_sym, "private unnamed_addr constant",
                                       types.array(path.size() + 1, types.i8()), Init::bytes(path));
             }
             source_global = known;

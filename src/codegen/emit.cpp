@@ -8,6 +8,7 @@
 #include "noop.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstring>
 #include <iterator>
@@ -209,41 +210,88 @@ void ctors_to_init_array(const LlvmApi& api, LLVMModuleRef module) {
     api.LLVMSetSection(list_global, "llvm.metadata");
 }
 
+struct PooledMachine {
+    LLVMTargetMachineRef tm = nullptr;
+    LLVMTargetDataRef data_layout = nullptr;
+};
+
 struct TargetMachinePool {
     std::mutex mu;
-    std::unordered_map<std::string, std::vector<LLVMTargetMachineRef>> buckets;
+    std::unordered_map<std::string, std::vector<PooledMachine>> buckets;
+    std::array<std::vector<LLVMPassBuilderOptionsRef>, 16> pass_options;
     size_t total = 0;
-    static constexpr size_t max_per_key = 16;
-    static constexpr size_t max_total = 64;
+    size_t total_pass_opts = 0;
+    static constexpr size_t max_per_key = 32;
+    static constexpr size_t max_total = 128;
 
-    LLVMTargetMachineRef acquire(const std::string& key) {
+    static size_t pass_opts_key(const OptRecipe& recipe) noexcept {
+        return (static_cast<size_t>(recipe.loop_vectorize) << 3U) |
+               (static_cast<size_t>(recipe.slp_vectorize) << 2U) |
+               (static_cast<size_t>(recipe.interleave) << 1U) |
+               static_cast<size_t>(recipe.unroll);
+    }
+
+    PooledMachine acquire(const std::string& key) {
         const std::lock_guard<std::mutex> lock(mu);
         auto it = buckets.find(key);
         if (it == buckets.end() || it->second.empty()) {
-            return nullptr;
+            return {};
         }
-        LLVMTargetMachineRef tm = it->second.back();
+        PooledMachine pm = it->second.back();
         it->second.pop_back();
         --total;
-        return tm;
+        return pm;
     }
-    void release(const LlvmApi& llvm, const std::string& key, LLVMTargetMachineRef tm) {
-        if (!tm) {
+    void release(const LlvmApi& llvm, const std::string& key, PooledMachine pm) {
+        if (!pm.tm) {
             return;
         }
         {
             const std::lock_guard<std::mutex> lock(mu);
             auto& vec = buckets[key];
             if (vec.size() < max_per_key && total < max_total) {
-                vec.push_back(tm);
+                vec.push_back(pm);
                 ++total;
                 return;
             }
         }
-        llvm.LLVMDisposeTargetMachine(tm);
+        if (pm.data_layout) {
+            llvm.LLVMDisposeTargetData(pm.data_layout);
+        }
+        llvm.LLVMDisposeTargetMachine(pm.tm);
+    }
+    LLVMPassBuilderOptionsRef acquire_pass_options(const OptRecipe& recipe) {
+        const size_t k = pass_opts_key(recipe);
+        const std::lock_guard<std::mutex> lock(mu);
+        auto& vec = pass_options[k];
+        if (vec.empty()) {
+            return nullptr;
+        }
+        LLVMPassBuilderOptionsRef opts = vec.back();
+        vec.pop_back();
+        --total_pass_opts;
+        return opts;
+    }
+    void release_pass_options(const LlvmApi& llvm, const OptRecipe& recipe,
+                              LLVMPassBuilderOptionsRef opts) {
+        if (!opts) {
+            return;
+        }
+        const size_t k = pass_opts_key(recipe);
+        {
+            const std::lock_guard<std::mutex> lock(mu);
+            auto& vec = pass_options[k];
+            if (vec.size() < max_per_key && total_pass_opts < max_total) {
+                vec.push_back(opts);
+                ++total_pass_opts;
+                return;
+            }
+        }
+        llvm.LLVMDisposePassBuilderOptions(opts);
     }
     void evict() {
-        std::vector<LLVMTargetMachineRef> doomed;
+        std::vector<PooledMachine> doomed;
+        std::vector<LLVMPassBuilderOptionsRef> doomed_opts;
         {
             const std::lock_guard<std::mutex> lock(mu);
             for (auto& [k, vec] : buckets) {
@@ -251,11 +299,24 @@ struct TargetMachinePool {
             }
             buckets.clear();
             total = 0;
+            for (auto& vec : pass_options) {
+                doomed_opts.insert(doomed_opts.end(), vec.begin(), vec.end());
+                vec.clear();
+            }
+            total_pass_opts = 0;
         }
-        if (!doomed.empty() && llvm_loaded()) {
+        if ((!doomed.empty() || !doomed_opts.empty()) && llvm_loaded()) {
             const LlvmApi& llvm = llvm_api();
-            for (LLVMTargetMachineRef tm : doomed) {
-                llvm.LLVMDisposeTargetMachine(tm);
+            for (const PooledMachine& pm : doomed) {
+                if (pm.data_layout) {
+                    llvm.LLVMDisposeTargetData(pm.data_layout);
+                }
+                if (pm.tm) {
+                    llvm.LLVMDisposeTargetMachine(pm.tm);
+                }
+            }
+            for (LLVMPassBuilderOptionsRef opts : doomed_opts) {
+                llvm.LLVMDisposePassBuilderOptions(opts);
             }
         }
     }
@@ -366,8 +427,6 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
     // feature list (H5.2: the configured CPU / features), -mrelocation-model pic (Windows and
     // Linux; Linux links PIE). cc1's -faddrsig has no C API setter: no .llvm_addrsig section (p1b
     // plan Calls D25).
-    const Owned machine_options(api.LLVMCreateTargetMachineOptions(),
-                                api.LLVMDisposeTargetMachineOptions);
     std::string resolved_cpu;
     std::string resolved_features;
     if (options.cpu == "native") {
@@ -381,20 +440,11 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
             resolved_features += options.features;
         }
     }
-    api.LLVMTargetMachineOptionsSetCPU(machine_options.handle, options.cpu == "native"
-                                                                   ? resolved_cpu.c_str()
-                                                                   : options.cpu.c_str());
-    api.LLVMTargetMachineOptionsSetFeatures(machine_options.handle, options.cpu == "native"
-                                                                        ? resolved_features.c_str()
-                                                                        : options.features.c_str());
     const OptRecipe recipe = opt_recipe(options);
     if (recipe.pipeline.empty()) {
         result.error = "CRUX_INTERNAL_O1_PIPELINE: malformed recipe";
         return result;
     }
-    api.LLVMTargetMachineOptionsSetCodeGenOptLevel(machine_options.handle, recipe.codegen);
-    api.LLVMTargetMachineOptionsSetRelocMode(machine_options.handle,
-                                             options.pic ? LLVMRelocPIC : LLVMRelocStatic);
     const std::string_view cpu_eff =
         options.cpu == "native" ? std::string_view(resolved_cpu) : std::string_view(options.cpu);
     const std::string_view feat_eff = options.cpu == "native"
@@ -418,51 +468,73 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
                    [] { daemon_register_extra_evict_hook(&evict_target_machine_pool); });
 
     auto& tm_pool = target_machine_pool();
-    LLVMTargetMachineRef raw_tm = nullptr;
-    if (daemon_is_server_process()) {
-        raw_tm = tm_pool.acquire(tm_key);
-        if (raw_tm) {
-            daemon_note_cache_hit();
+    PooledMachine raw_pm = tm_pool.acquire(tm_key);
+    if (raw_pm.tm && daemon_is_server_process()) {
+        daemon_note_cache_hit();
+    }
+    if (!raw_pm.tm) {
+        const Owned machine_options(api.LLVMCreateTargetMachineOptions(),
+                                    api.LLVMDisposeTargetMachineOptions);
+        api.LLVMTargetMachineOptionsSetCPU(machine_options.handle,
+                                           options.cpu == "native" ? resolved_cpu.c_str()
+                                                                   : options.cpu.c_str());
+        api.LLVMTargetMachineOptionsSetFeatures(machine_options.handle,
+                                                options.cpu == "native" ? resolved_features.c_str()
+                                                                        : options.features.c_str());
+        api.LLVMTargetMachineOptionsSetCodeGenOptLevel(machine_options.handle, recipe.codegen);
+        api.LLVMTargetMachineOptionsSetRelocMode(machine_options.handle,
+                                                 options.pic ? LLVMRelocPIC : LLVMRelocStatic);
+        raw_pm.tm = api.LLVMCreateTargetMachineWithOptions(target, options.triple.c_str(),
+                                                           machine_options.handle);
+        if (!raw_pm.tm) {
+            result.error = "cannot create an LLVM target machine for " + options.triple;
+            return result;
         }
-    }
-    if (!raw_tm) {
-        raw_tm = api.LLVMCreateTargetMachineWithOptions(target, options.triple.c_str(),
-                                                        machine_options.handle);
-    }
-    if (!raw_tm) {
-        result.error = "cannot create an LLVM target machine for " + options.triple;
-        return result;
+        raw_pm.data_layout = api.LLVMCreateTargetDataLayout(raw_pm.tm);
     }
     struct MachineLease {
         const LlvmApi& api;
         TargetMachinePool& pool;
         const std::string& key;
-        LLVMTargetMachineRef handle = nullptr;
+        PooledMachine pm{};
         bool reusable = false;
         ~MachineLease() {
-            if (!handle) {
+            if (!pm.tm) {
                 return;
             }
-            if (reusable && daemon_is_server_process()) {
-                pool.release(api, key, handle);
+            if (reusable) {
+                pool.release(api, key, pm);
             } else {
-                api.LLVMDisposeTargetMachine(handle);
+                if (pm.data_layout) {
+                    api.LLVMDisposeTargetData(pm.data_layout);
+                }
+                api.LLVMDisposeTargetMachine(pm.tm);
             }
         }
-    } machine{api, tm_pool, tm_key, raw_tm, false};
+    } machine{api, tm_pool, tm_key, raw_pm, false};
     api.LLVMSetTarget(module, options.triple.c_str());
-    {
-        const Owned layout(api.LLVMCreateTargetDataLayout(machine.handle),
-                           api.LLVMDisposeTargetData);
-        api.LLVMSetModuleDataLayout(module, layout.handle);
-    }
+    api.LLVMSetModuleDataLayout(module, machine.pm.data_layout);
     // PipelineTuningOptions per recipe (clang's O2: loop + SLP vectorization, interleaving,
-    // unrolling).
-    const Owned pass_options(api.LLVMCreatePassBuilderOptions(), api.LLVMDisposePassBuilderOptions);
-    api.LLVMPassBuilderOptionsSetLoopVectorization(pass_options.handle, recipe.loop_vectorize);
-    api.LLVMPassBuilderOptionsSetSLPVectorization(pass_options.handle, recipe.slp_vectorize);
-    api.LLVMPassBuilderOptionsSetLoopInterleaving(pass_options.handle, recipe.interleave);
-    api.LLVMPassBuilderOptionsSetLoopUnrolling(pass_options.handle, recipe.unroll);
+    // unrolling), pooled per worker across CGUs.
+    LLVMPassBuilderOptionsRef raw_pass_opts = tm_pool.acquire_pass_options(recipe);
+    if (!raw_pass_opts) {
+        raw_pass_opts = api.LLVMCreatePassBuilderOptions();
+        api.LLVMPassBuilderOptionsSetLoopVectorization(raw_pass_opts, recipe.loop_vectorize);
+        api.LLVMPassBuilderOptionsSetSLPVectorization(raw_pass_opts, recipe.slp_vectorize);
+        api.LLVMPassBuilderOptionsSetLoopInterleaving(raw_pass_opts, recipe.interleave);
+        api.LLVMPassBuilderOptionsSetLoopUnrolling(raw_pass_opts, recipe.unroll);
+    }
+    struct PassOptsLease {
+        const LlvmApi& api;
+        TargetMachinePool& pool;
+        const OptRecipe& recipe;
+        LLVMPassBuilderOptionsRef handle = nullptr;
+        ~PassOptsLease() {
+            if (handle) {
+                pool.release_pass_options(api, recipe, handle);
+            }
+        }
+    } pass_options{api, tm_pool, recipe, raw_pass_opts};
     // H1.5 (D81): sanitizer passes after default<Ox> (clang's OptimizerLast slot), sancov first.
     std::string pipeline = recipe.pipeline;
     if (options.fuzzer_coverage) {
@@ -479,7 +551,7 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
     initialize_llvm_time_passes(api);
     const auto passes_start = std::chrono::steady_clock::now();
     if (LLVMErrorRef error =
-            api.LLVMRunPasses(module, pipeline.c_str(), machine.handle, pass_options.handle)) {
+            api.LLVMRunPasses(module, pipeline.c_str(), machine.pm.tm, pass_options.handle)) {
         char* text = api.LLVMGetErrorMessage(error);
         result.error = text ? text : "LLVM pass pipeline failed";
         if (text) {
@@ -515,7 +587,7 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
             result.error = "LLVMWriteBitcodeToMemoryBuffer failed";
             return result;
         }
-    } else if (api.LLVMTargetMachineEmitToMemoryBuffer(machine.handle, module, LLVMObjectFile,
+    } else if (api.LLVMTargetMachineEmitToMemoryBuffer(machine.pm.tm, module, LLVMObjectFile,
                                                        &message, &buffer)) {
         result.error = take_message(api, message);
         return result;

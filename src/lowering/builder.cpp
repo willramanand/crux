@@ -325,6 +325,8 @@ const std::string& IrType::text() const {
 }
 
 IrTypes::IrTypes() {
+    nodes.reserve(128);
+    named_cache.reserve(64);
     void_ = intern({IrTypeNode::Void, 0, 0, {}, {}, false, false, "void"});
     i1_ = integer(1);
     i8_ = integer(8);
@@ -335,6 +337,9 @@ IrTypes::IrTypes() {
     double_ = intern({IrTypeNode::Double, 0, 0, {}, {}, false, false, "double"});
     half_ = intern({IrTypeNode::Half, 0, 0, {}, {}, false, false, "half"});
     bfloat_ = intern({IrTypeNode::BFloat, 0, 0, {}, {}, false, false, "bfloat"});
+    slice_type_ = literal({ptr_, i64_}, true);
+    fat_ptr_type_ = literal({ptr_, ptr_}, true);
+    empty_struct_ = literal({}, false);
 }
 IrType IrTypes::intern(IrTypeNode node) {
     auto& slot = nodes[node.spelling];
@@ -445,14 +450,20 @@ std::string llvm_name(char sigil, const std::string& name) {
     return out + '"';
 }
 IrType IrTypes::named(const std::string& name) {
+    if (const auto cached = named_cache.find(name); cached != named_cache.end()) {
+        return cached->second;
+    }
     // A generic instance (`crux_user_Opt<i32>`) needs the quoted spelling in text IR.
     auto spelling = llvm_name('%', name);
     auto found = nodes.find(spelling);
     if (found != nodes.end()) {
-        return IrType(found->second.get());
+        const IrType existing(found->second.get());
+        named_cache.emplace(name, existing);
+        return existing;
     }
     const auto created =
         intern({IrTypeNode::Struct, 0, 0, {}, {}, true, false, std::move(spelling)});
+    named_cache.emplace(name, created);
     if (on_named) {
         on_named(created);
     }
@@ -471,6 +482,11 @@ void IrTypes::set_body(IrType named_type, const std::vector<IrType>& fields) {
     node.fields = fields;
     node.has_body = true;
     node.field_markers = field_markers(fields);
+    node.cached_size = std::numeric_limits<uint64_t>::max();
+    node.cached_align = 0;
+    node.leaves_cached = false;
+    node.cached_leaves.clear();
+    node.cached_flat = {};
 }
 void IrTypes::set_union(IrType named_type, std::vector<IrType> members) {
     auto& node = *nodes.at(named_type.text());
@@ -525,29 +541,37 @@ size_t IrTypes::physical(IrType type, size_t logical) const {
     return type->fields.size(); // out of range: the caller reports the mismatch
 }
 uint64_t IrTypes::alignment(IrType type) const {
+    if (type->cached_align != 0) {
+        return type->cached_align;
+    }
+    uint64_t result = 0;
     switch (type->kind) {
     case IrTypeNode::Int:
         if (type->bits <= 8) {
-            return 1;
-        }
-        if (type->bits == 16 || type->bits == 32 || type->bits == 64 || type->bits == 128) {
-            return type->bits / 8;
+            result = 1;
+        } else if (type->bits == 16 || type->bits == 32 || type->bits == 64 || type->bits == 128) {
+            result = type->bits / 8;
         }
         break;
     case IrTypeNode::Half:
     case IrTypeNode::BFloat:
-        return 2;
+        result = 2;
+        break;
     case IrTypeNode::Float:
-        return 4;
+        result = 4;
+        break;
     case IrTypeNode::Double:
     case IrTypeNode::Ptr:
-        return 8;
+        result = 8;
+        break;
     case IrTypeNode::Array:
-        return alignment(type->element);
+        result = alignment(type->element);
+        break;
     case IrTypeNode::Vector:
         // H7.3 (D-H7.2, D903): `<3 x float>` = 16 / 16, as clang `vector_size` and LLVM
         // x86-64 / riscv64 datalayouts (aarch64 cap 16 waits for H7.0b).
-        return std::bit_ceil(type->length * alloc_size(type->element));
+        result = std::bit_ceil(type->length * alloc_size(type->element));
+        break;
     case IrTypeNode::Struct: {
         const auto* body = fields(type);
         if (!body) {
@@ -557,14 +581,22 @@ uint64_t IrTypes::alignment(IrType type) const {
         for (auto field : *body) {
             align = std::max(align, alignment(field));
         }
-        return align;
+        result = align;
+        break;
     }
     case IrTypeNode::Void:
         break;
     }
-    throw std::logic_error("internal error: IR type mismatch: no layout for " + type.text());
+    if (result == 0) {
+        throw std::logic_error("internal error: IR type mismatch: no layout for " + type.text());
+    }
+    type->cached_align = result;
+    return result;
 }
-std::vector<IrLeaf> IrTypes::leaves(IrType type) const {
+const std::vector<IrLeaf>& IrTypes::leaves(IrType type) const {
+    if (type->leaves_cached) {
+        return type->cached_leaves;
+    }
     std::vector<IrLeaf> out;
     std::vector<size_t> path;
     const auto walk = [&](const auto& self, IrType node) -> void {
@@ -590,10 +622,15 @@ std::vector<IrLeaf> IrTypes::leaves(IrType type) const {
         }
     };
     walk(walk, type);
-    return out;
+    type->cached_leaves = std::move(out);
+    type->leaves_cached = true;
+    return type->cached_leaves;
 }
 IrType IrTypes::flat(IrType type) {
-    const auto all = leaves(type);
+    if (type->cached_flat) {
+        return type->cached_flat;
+    }
+    const auto& all = leaves(type);
     std::vector<IrType> scalars;
     scalars.reserve(all.size());
     bool nested = all.size() != fields(type)->size();
@@ -601,30 +638,41 @@ IrType IrTypes::flat(IrType type) {
         nested = nested || leaf.path.size() != 1;
         scalars.push_back(leaf.type);
     }
-    return nested ? literal(scalars, true) : type;
+    const IrType result = nested ? literal(scalars, true) : type;
+    type->cached_flat = result;
+    return result;
 }
 uint64_t IrTypes::alloc_size(IrType type) const {
+    if (type->cached_size != std::numeric_limits<uint64_t>::max()) {
+        return type->cached_size;
+    }
     const auto round_up = [](uint64_t size, uint64_t align) {
         return (size + align - 1) / align * align;
     };
+    uint64_t result = 0;
     switch (type->kind) {
     case IrTypeNode::Array:
-        return type->length * alloc_size(type->element);
+        result = type->length * alloc_size(type->element);
+        break;
     case IrTypeNode::Struct: {
         const auto* body = fields(type);
         if (!body) {
-            break;
+            throw std::logic_error("internal error: IR type mismatch: no layout for " +
+                                   type.text());
         }
         uint64_t size = 0;
         for (auto field : *body) {
             size = round_up(size, alignment(field)) + alloc_size(field);
         }
-        return round_up(size, alignment(type));
+        result = round_up(size, alignment(type));
+        break;
     }
     default:
-        return alignment(type);
+        result = alignment(type);
+        break;
     }
-    throw std::logic_error("internal error: IR type mismatch: no layout for " + type.text());
+    type->cached_size = result;
+    return result;
 }
 
 Addr Addr::assume(const Value& pointer, IrType pointee) {
@@ -1092,24 +1140,45 @@ uint64_t inner_align(const IrTypes& types, uint64_t base_align, uint64_t own, Ir
     return align < natural ? align : 0;
 }
 } // namespace
+namespace {
+const std::string& small_index_str(size_t index, std::string& fallback) {
+    static const std::array<std::string, 32> kDigits = {
+        "0",  "1",  "2",  "3",  "4",  "5",  "6",  "7",  "8",  "9",  "10",
+        "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21",
+        "22", "23", "24", "25", "26", "27", "28", "29", "30", "31",
+    };
+    if (index < kDigits.size()) {
+        return kDigits[index];
+    }
+    fallback = std::to_string(index);
+    return fallback;
+}
+} // namespace
+
 void FunctionBuilder::memcpy(const Addr& dest, const Addr& from) {
     expect("memcpy", dest.pointee, from.pointee);
-    auto ptr = types.ptr();
-    const auto& callee = module.intrinsic({"llvm.memcpy.p0.p0.i64",
-                                           types.void_type(),
-                                           {ptr, ptr, types.i64(), types.i1()},
-                                           {{}, {}, {}, {}},
-                                           {}});
-    call(callee, {dest.value(types), from.value(types), size_of(dest.pointee), boolean(false)});
+    if (!module.memcpy_callee) {
+        auto ptr = types.ptr();
+        module.memcpy_callee = &module.intrinsic({"llvm.memcpy.p0.p0.i64",
+                                                  types.void_type(),
+                                                  {ptr, ptr, types.i64(), types.i1()},
+                                                  {{}, {}, {}, {}},
+                                                  {}});
+    }
+    call(*module.memcpy_callee,
+         {dest.value(types), from.value(types), size_of(dest.pointee), boolean(false)});
 }
 void FunctionBuilder::memset0(const Addr& dest) {
-    const auto& callee = module.intrinsic({"llvm.memset.p0.i64",
-                                           types.void_type(),
-                                           {types.ptr(), types.i8(), types.i64(), types.i1()},
-                                           {{}, {}, {}, {}},
-                                           {}});
-    call(callee,
-         {dest.value(types), integer(types.i8(), "0"), size_of(dest.pointee), boolean(false)});
+    if (!module.memset_callee) {
+        module.memset_callee = &module.intrinsic({"llvm.memset.p0.i64",
+                                                  types.void_type(),
+                                                  {types.ptr(), types.i8(), types.i64(), types.i1()},
+                                                  {{}, {}, {}, {}},
+                                                  {}});
+    }
+    static const std::string kZero = "0";
+    call(*module.memset_callee,
+         {dest.value(types), integer(types.i8(), kZero), size_of(dest.pointee), boolean(false)});
 }
 namespace {
 // What a field index out of range expected: "a struct with at least N fields".
@@ -1160,9 +1229,12 @@ Addr FunctionBuilder::field(const Addr& base, size_t logical, std::optional<size
         target = member.shape;
         own = member.align;
     }
-    std::vector<std::pair<IrType, Ref>> indices{
-        {types.i32(), sink.integer(types.i32(), "0")},
-        {types.i32(), sink.integer(types.i32(), std::to_string(index))}};
+    static const std::string kZero = "0";
+    std::string fallback1, fallback2;
+    gep_indices_buf.clear();
+    gep_indices_buf.emplace_back(types.i32(), sink.integer(types.i32(), kZero));
+    gep_indices_buf.emplace_back(types.i32(),
+                                 sink.integer(types.i32(), small_index_str(index, fallback1)));
     if (inner) {
         const auto* fields = types.fields(target);
         if (!fields) {
@@ -1175,14 +1247,18 @@ Addr FunctionBuilder::field(const Addr& base, size_t logical, std::optional<size
             mismatch("field", "a two-level field path outside packed records", target);
         }
         target = (*fields)[*inner];
-        indices.emplace_back(types.i32(), sink.integer(types.i32(), std::to_string(*inner)));
+        gep_indices_buf.emplace_back(types.i32(),
+                                     sink.integer(types.i32(), small_index_str(*inner, fallback2)));
     }
-    return {gep(base.pointee, base.ptr, indices, true), target, base.root,
+    return {gep(base.pointee, base.ptr, gep_indices_buf, true), target, base.root,
             inner_align(types, base.align, own, target)};
 }
 Addr FunctionBuilder::at(const Addr& base, const std::vector<size_t>& path) {
     auto target = base.pointee;
-    std::vector<std::pair<IrType, Ref>> indices{{types.i32(), sink.integer(types.i32(), "0")}};
+    static const std::string kZero = "0";
+    std::string fallback;
+    gep_indices_buf.clear();
+    gep_indices_buf.emplace_back(types.i32(), sink.integer(types.i32(), kZero));
     for (auto index : path) {
         const auto* fields = types.fields(target);
         if (!fields || index >= fields->size()) {
@@ -1192,22 +1268,25 @@ Addr FunctionBuilder::at(const Addr& base, const std::vector<size_t>& path) {
             mismatch("field path", "no packed record on a physical path", target);
         }
         target = (*fields)[index];
-        indices.emplace_back(types.i32(), sink.integer(types.i32(), std::to_string(index)));
+        gep_indices_buf.emplace_back(types.i32(),
+                                     sink.integer(types.i32(), small_index_str(index, fallback)));
     }
-    return {gep(base.pointee, base.ptr, indices, true), target, base.root,
+    return {gep(base.pointee, base.ptr, gep_indices_buf, true), target, base.root,
             inner_align(types, base.align, 0, target)};
 }
 void FunctionBuilder::store_leaves(const Value& flat, const Addr& dest) {
     expect("store_leaves", types.flat(dest.pointee), flat.type);
-    const auto leaves = types.leaves(dest.pointee);
+    const auto& leaves = types.leaves(dest.pointee);
     for (size_t i = 0; i < leaves.size(); ++i) {
         auto value = extract(flat, i);
         store(value, at(dest, leaves[i].path));
     }
 }
 std::vector<Value> FunctionBuilder::load_leaves(const Addr& from) {
+    const auto& all = types.leaves(from.pointee);
     std::vector<Value> out;
-    for (const auto& leaf : types.leaves(from.pointee)) {
+    out.reserve(all.size());
+    for (const auto& leaf : all) {
         out.push_back(load(at(from, leaf.path)));
     }
     return out;

@@ -31,6 +31,19 @@ Backend::Passing Backend::passing(const Type& type) const {
     if (!memory(type)) {
         return Passing::Scalar;
     }
+    if (type.form == Type::Named && !type.element) {
+        if (const auto* id = type.name.identity()) {
+            if (const auto it = passing_named_cache.find(id); it != passing_named_cache.end()) {
+                return static_cast<Passing>(it->second);
+            }
+            const Passing res = !contains_array(program, type) &&
+                                        storage_layout(program, type).size <= direct_limit
+                                    ? Passing::Direct
+                                    : Passing::Indirect;
+            passing_named_cache.emplace(id, static_cast<uint8_t>(res));
+            return res;
+        }
+    }
     return !contains_array(program, type) && storage_layout(program, type).size <= direct_limit
                ? Passing::Direct
                : Passing::Indirect;
@@ -165,9 +178,10 @@ void Backend::begin_function(const Function& f) {
         // stays readonly (a write through `cast_mut` is UB, D586) but is not `captures(none)`.
         // GE.1b (spec 12 Atomics rule 6): a type holding an InteriorMut is written through `&`
         // (`Cell.set` on the parameter), so its slot gets no `noalias` / `readonly` promise.
-        if (passing(p.type) == Passing::Indirect && p.type.contains_interior_mut()) {
+        const auto how = passing(p.type);
+        if (how == Passing::Indirect && p.type.contains_interior_mut()) {
             parameters.push_back({{}, slot(p.symbol)});
-        } else if (passing(p.type) == Passing::Indirect) {
+        } else if (how == Passing::Indirect) {
             const bool written = p.mutable_binding || p.type.needs_cleanup();
             Attributes kept = written ? Attributes{{Attribute::NoAlias}}
                               : p.raw_address
@@ -175,7 +189,7 @@ void Backend::begin_function(const Function& f) {
                                   : Attributes{{Attribute::NoAlias, Attribute::ReadOnly,
                                                 Attribute::CapturesNone}};
             parameters.push_back({std::move(kept), slot(p.symbol)});
-        } else if (passing(p.type) == Passing::Direct) {
+        } else if (how == Passing::Direct) {
             const auto count = types.leaves(ir(p.type)).size();
             for (size_t j = 0; j < count; ++j) {
                 parameters.push_back({{}, "%arg" + std::to_string(i) + "." + std::to_string(j)});
@@ -252,7 +266,7 @@ void Backend::begin_function(const Function& f) {
         } else if (how == Passing::Direct) {
             // One scalar parameter per leaf, stored straight into the slot.
             local.slot = fn.stack_slot(slot(p.symbol), ir(p.type));
-            const auto leaves = types.leaves(ir(p.type));
+            const auto& leaves = types.leaves(ir(p.type));
             for (size_t j = 0; j < leaves.size(); ++j) {
                 // A bool leaf arrives as `i8` (signature()).
                 auto arg = fn.argument("%arg" + std::to_string(i) + "." + std::to_string(j));
@@ -561,7 +575,7 @@ Value Backend::direct_result() {
         return fn.load(result_slot);
     }
     auto packed = fn.stack_slot("%retflat", flat);
-    const auto leaves = types.leaves(result_slot.pointee);
+    const auto& leaves = types.leaves(result_slot.pointee);
     for (size_t i = 0; i < leaves.size(); ++i) {
         auto leaf = fn.load(fn.at(result_slot, leaves[i].path));
         fn.store(leaf, fn.at(packed, {i}));
