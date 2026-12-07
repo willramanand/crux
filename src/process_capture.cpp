@@ -360,7 +360,8 @@ std::wstring wide_env_key(const std::wstring& entry) {
     return eq == std::wstring::npos ? entry : entry.substr(0, eq);
 }
 bool wide_ieq(const std::wstring& a, const std::wstring& b) {
-    return a.size() == b.size() && _wcsicmp(a.c_str(), b.c_str()) == 0;
+    return CompareStringOrdinal(a.data(), static_cast<int>(a.size()), b.data(),
+                                static_cast<int>(b.size()), TRUE) == CSTR_EQUAL;
 }
 std::wstring
 build_windows_environment(const std::vector<std::string>* unset_environment,
@@ -419,7 +420,10 @@ build_windows_environment(const std::vector<std::string>* unset_environment,
         }
     }
     std::sort(entries.begin(), entries.end(), [](const std::wstring& a, const std::wstring& b) {
-        return _wcsicmp(wide_env_key(a).c_str(), wide_env_key(b).c_str()) < 0;
+        const auto ka = wide_env_key(a);
+        const auto kb = wide_env_key(b);
+        return CompareStringOrdinal(ka.data(), static_cast<int>(ka.size()), kb.data(),
+                                    static_cast<int>(kb.size()), TRUE) == CSTR_LESS_THAN;
     });
     std::wstring block;
     for (const auto& entry : entries) {
@@ -563,11 +567,11 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
         if (!launched) {
             throw std::runtime_error("cannot launch " + arguments[0]);
         }
-        if (tune_priority) {
-            tune_child(pi.hProcess);
-        }
         CloseHandle(pi.hThread);
         child_process = HandleGuard(pi.hProcess);
+        if (tune_priority) {
+            tune_child(child_process.get());
+        }
     }
     {
         std::optional<CaptureWatch> watching;

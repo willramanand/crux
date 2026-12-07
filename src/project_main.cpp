@@ -3273,19 +3273,22 @@ int run_project(int argc, char** argv) {
                     while (!stopped_at_failure && next_to_flush < files.size() &&
                            outcomes[next_to_flush].completed) {
                         const auto& res = outcomes[next_to_flush].result;
-                        const crux::progress::Hold hold;
-                        if (res.compiler) {
-                            if (!report.quiet || res.exit_code != 0) {
-                                relay(std::cout, res.compiler->out);
+                        {
+                            const std::lock_guard<std::mutex> io_lock(verbose_mu);
+                            const crux::progress::Hold hold;
+                            if (res.compiler) {
+                                if (!report.quiet || res.exit_code != 0) {
+                                    relay(std::cout, res.compiler->out);
+                                }
+                                relay(std::cerr, res.compiler->err);
                             }
-                            relay(std::cerr, res.compiler->err);
+                            if (res.program) {
+                                relay(std::cout, res.program->out);
+                                relay(std::cerr, res.program->err);
+                            }
+                            std::cout.flush();
+                            std::cerr.flush();
                         }
-                        if (res.program) {
-                            relay(std::cout, res.program->out);
-                            relay(std::cerr, res.program->err);
-                        }
-                        std::cout.flush();
-                        std::cerr.flush();
                         ++next_to_flush;
                         if (res.exit_code != 0) {
                             stopped_at_failure = true;

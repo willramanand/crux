@@ -3857,6 +3857,16 @@ fn main(): i32 {
         markers = [line.strip() for line in human_par.stdout.splitlines() if line.strip().startswith('ok-t0')]
         self.assertEqual(markers, [f'ok-t0{i}' for i in range(1, 7)], human_par.stdout)
 
+        # Verbose parallel human mode serializes std::cerr and preserves sorted stdout markers.
+        verbose_par = subprocess.run(
+            [str(TOOL), 'test', '--verbose', '--manifest-path', str(manifest), '--offline'],
+            cwd=self.root, capture_output=True, text=True, encoding='utf-8', timeout=90 * SLOW,
+        )
+        self.assertEqual(verbose_par.returncode, 0, verbose_par.stdout + verbose_par.stderr)
+        v_markers = [line.strip() for line in verbose_par.stdout.splitlines() if line.strip().startswith('ok-t0')]
+        self.assertEqual(v_markers, [f'ok-t0{i}' for i in range(1, 7)], verbose_par.stdout)
+        self.assertIn('[crux] target=', verbose_par.stderr)
+
         # Fail-fast & deterministic failure reporting when t03.cx fails.
         (tests_dir / 't03.cx').write_text(
             'module main;\n'
