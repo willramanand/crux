@@ -177,6 +177,9 @@ fs::path default_jobserver_dir(bool custom, size_t cap) {
     const std::string leaf = custom ? ("clynx-jobserver-v1-" + std::to_string(cap))
                                     : std::string("clynx-jobserver-v1");
 #ifdef _WIN32
+    if (const auto local = environment_value("LOCALAPPDATA"); local && !local->empty()) {
+        return fs::path(*local) / "clynx" / leaf;
+    }
     std::error_code ec;
     const fs::path temp = fs::temp_directory_path(ec);
     if (ec || temp.empty()) {
@@ -186,6 +189,9 @@ fs::path default_jobserver_dir(bool custom, size_t cap) {
 #else
     if (const auto xdg = environment_value("XDG_RUNTIME_DIR"); xdg && !xdg->empty()) {
         return fs::path(*xdg) / leaf;
+    }
+    if (const auto home = environment_value("HOME"); home && !home->empty()) {
+        return fs::path(*home) / ".cache" / "clynx" / (leaf + "-" + std::to_string(::geteuid()));
     }
     return fs::path("/tmp") / (leaf + "-" + std::to_string(::geteuid()));
 #endif
