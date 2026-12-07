@@ -200,8 +200,9 @@ bool verify_std_snapshot_unit_fresh(const StdSnapshotUnitIndex& entry,
                                     FileStatMeta& out_stat);
 
 // Finalizes snapshot hydration after `load_program` finishes:
-// - Verifies transitive hydration consistency (if any stdlib file was stale on disk or any
-//   dependency of a hydrated unit is not hydrated, clears `snapshot_hydrated` safely).
+// - Verifies transitive hydration consistency atomically (if any stdlib unit fails fixup, was
+//   stale on disk, or depends on an unhydrated unit, cancels hydration for EVERY unit and returns
+//   0 so the caller reloads cleanly from source without partial state or budget double-counting).
 // - Applies all per-unit pointer fixups and hydrates `Program`-level tables (structures,
 //   enumerations, instances, tuples, closure envs, result shapes, layouts, depths, conformances,
 //   associated types/consts, conformance methods/homes, sealed_methods, const_functions,

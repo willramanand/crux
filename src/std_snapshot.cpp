@@ -4674,6 +4674,7 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
         checks->static_assert_reqs.push_back(std::move(req));
     }
     program.non_root_body_checks = std::move(checks);
+    program.has_snapshot_hydrated = (hydrated_count > 0);
 
     return hydrated_count;
 }

@@ -3100,6 +3100,8 @@ struct Program {
     // Phase 5B: true if any unit's checked body contains a `Stmt::ConstFor`, letting reachability
     // skip whole-AST `contains_const_for` pre-scans on programs without compile-time reflection loops.
     bool has_const_for = false;
+    // Phase 8A: true when >= 1 `shipped_std` unit in `program` was hydrated from `std.cxmod`.
+    bool has_snapshot_hydrated = false;
     // Phase 8A: set when a non-hydrated unit reuses a hydrated parametric stdlib instance whose
     // parameter traits differ from the requested arguments, triggering a clean full-check fallback.
     bool snapshot_reclaim_failed = false;

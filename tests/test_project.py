@@ -4327,6 +4327,8 @@ fn main(): i32 {
             self.assertNotEqual(r_bad.returncode, 0, 'tampered DLL must fail closed on --copy-to')
             self.assertIn('integrity verification', r_bad.stderr + r_bad.stdout)
             self.assertEqual(list(bad_copy.glob('dev-deps-*.dll')) if bad_copy.exists() else [], [])
+            # Validation runs BEFORE publishing the EXE so no orphan EXE is left behind.
+            self.assertEqual(list(bad_copy.glob(f'{app.name}{exe_ext}')) if bad_copy.exists() else [], [])
 
 if __name__=='__main__':
     unittest.main(verbosity=2,failfast=True)

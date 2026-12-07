@@ -70113,6 +70113,9 @@ fn main(): i32 {
             env={**os.environ, **env_on},
         )
         self.assertEqual(r_rec.returncode, 0, r_rec.stdout + r_rec.stderr)
+        d_rec = json.loads(rec_tim.read_text(encoding="utf-8"))
+        self.assertEqual(d_rec["counters"]["std_snapshot_hit"], 0, d_rec["counters"])
+        self.assertGreater(d_rec["counters"]["modules_checked"], 1, d_rec["counters"])
         default_exe = rec_dir / ".crux" / "build" / f"p8a_reclaim{exe_ext}"
         self.assertTrue(default_exe.is_file(), f"missing default exe {default_exe}")
         self.assertEqual(subprocess.run([str(default_exe)], timeout=30 * SCALE).returncode, 0)
@@ -70184,6 +70187,65 @@ fn main(): i32 {
             )
             self.assertEqual(r_dm3.returncode, 0, r_dm3.stdout + r_dm3.stderr)
             self.assertEqual(subprocess.run([str(dm_exe)], timeout=30 * SCALE).returncode, 30)
+
+            # Warm root edit triggering `snapshot_reclaim_failed` (`T: Copy` over `ArrayList<T>`)
+            # on the `std.cxmod`-hydrated daemon Program (same imports -> enters `recheck_root`!),
+            # followed by a non-root edit on `helper.cx` calling a `T: Copy` generic over
+            # `ArrayList<T>` — both must match `--no-daemon` identically.
+            d_main.write_text(
+                "module d_snap;\n"
+                "import helper;\n"
+                "import std::string::String;\n"
+                "import std::collection::ArrayList;\n"
+                "fn copy_len<T: Copy>(xs: &ArrayList<T>): usize { return xs.len(); }\n"
+                "fn main(): i32 {\n"
+                "    var xs: ArrayList<String> = ArrayList.new();\n"
+                "    xs.push(String.from(\"dm\"));\n"
+                "    var ys: ArrayList<i64> = ArrayList.new();\n"
+                "    ys.push(42);\n"
+                "    let r = helper::add_h(20);\n"
+                "    return (r + (xs.len() as i64) + (copy_len(&ys) as i64)) as i32;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            r_dm4 = subprocess.run(
+                [str(COMPILER), "build", str(d_main), "-o", str(dm_exe),
+                 "--cache-root", str(dm_cache)],
+                capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+            )
+            self.assertEqual(r_dm4.returncode, 0, r_dm4.stdout + r_dm4.stderr)
+            self.assertEqual(subprocess.run([str(dm_exe)], timeout=30 * SCALE).returncode, 31)
+
+            # Non-root edit on `helper.cx` using `T: Copy` over `ArrayList<T>`, verified against
+            # `--no-daemon` parity.
+            d_helper.write_text(
+                "module helper;\n"
+                "import std::collection::ArrayList;\n"
+                "fn h_copy_len<T: Copy>(xs: &ArrayList<T>): usize { return xs.len(); }\n"
+                "pub fn add_h(x: i64): i64 {\n"
+                "    var zs: ArrayList<i64> = ArrayList.new();\n"
+                "    zs.push(x);\n"
+                "    return x + 11 + (h_copy_len(&zs) as i64);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            r_dm5 = subprocess.run(
+                [str(COMPILER), "build", str(d_main), "-o", str(dm_exe),
+                 "--cache-root", str(dm_cache)],
+                capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+            )
+            self.assertEqual(r_dm5.returncode, 0, r_dm5.stdout + r_dm5.stderr)
+            dm5_rc = subprocess.run([str(dm_exe)], timeout=30 * SCALE).returncode
+            nd_exe = d_dir / f"dm_nodaemon{exe_ext}"
+            r_nd = subprocess.run(
+                [str(COMPILER), "build", str(d_main), "-o", str(nd_exe),
+                 "--cache-root", str(d_dir / "cache_nd"), "--no-daemon"],
+                capture_output=True, text=True, timeout=120 * SCALE, env={**os.environ, **env_on},
+            )
+            self.assertEqual(r_nd.returncode, 0, r_nd.stdout + r_nd.stderr)
+            nd_rc = subprocess.run([str(nd_exe)], timeout=30 * SCALE).returncode
+            self.assertEqual(dm5_rc, 34)
+            self.assertEqual(dm5_rc, nd_rc)
         finally:
             subprocess.run(
                 [str(COMPILER), "--daemon-stop"],

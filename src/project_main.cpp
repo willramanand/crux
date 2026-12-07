@@ -3262,21 +3262,14 @@ int run_project(int argc, char** argv) {
                     }
                 };
                 out.copied_artifacts.clear();
-                copy_artifact(destination, "copy output");
-                if (!header.empty()) {
-                    copy_artifact(fs::path(header), "copy C header");
-                }
-                const auto ext = destination.extension();
-                if (ext == ".dll") {
-                    auto implib = destination;
-                    implib.replace_extension(".lib");
-                    copy_artifact(implib, "copy import library");
-                }
-                if (ext == ".exe" || ext == ".dll") {
-                    auto pdb = destination;
-                    pdb.replace_extension(".pdb");
-                    copy_artifact(pdb, "copy PDB");
-                }
+                // Validate and stage any dev-shared-deps runtime BEFORE publishing `destination`
+                // so a failed check never leaves an orphan EXE without its DLL, and verify the
+                // digest on the staged temp file to close any check-then-use TOCTOU window.
+                struct StagedDevDepsCopy {
+                    fs::path staged;
+                    fs::path dst_file;
+                };
+                std::optional<StagedDevDepsCopy> staged_dev_deps;
                 if (effective_dev_shared_deps) {
                     const fs::path slot = crux::cache_slot(
                         fs::absolute(entry.entry).lexically_normal().string(),
@@ -3287,14 +3280,16 @@ int run_project(int argc, char** argv) {
                                            "dev-deps sidecar");
                     const auto sc = crux::read_bounded(slot_dir / "dev-deps-sidecar", 512);
                     if (sc.status != crux::BoundedRead::Ok) {
-                        throw std::runtime_error(
+                        throw cp::Error(
+                            "PKG0002",
                             "cannot copy dev-shared-deps runtime: missing or unreadable "
                             "dev-deps-sidecar");
                     }
                     const auto secret = crux::cache_secret();
                     const auto parsed = crux::parse_dev_deps_sidecar(secret, sc.text);
                     if (!parsed) {
-                        throw std::runtime_error(
+                        throw cp::Error(
+                            "PKG0002",
                             "cannot copy dev-shared-deps runtime: invalid or tampered "
                             "dev-deps-sidecar");
                     }
@@ -3303,17 +3298,92 @@ int run_project(int argc, char** argv) {
                         crux::require_no_links(destination.parent_path(),
                                                fs::path(parsed->filename),
                                                "dev-shared-deps runtime");
-                        constexpr uint64_t dev_deps_copy_max_bytes = uint64_t{512} << 20;
-                        const auto actual = crux::file_product_digest(secret, rt_src,
-                                                                      dev_deps_copy_max_bytes);
-                        if (!actual || actual->size != parsed->digest.size ||
-                            !crux::digest_equal(actual->digest, parsed->digest.digest)) {
-                            throw std::runtime_error(
-                                "cannot copy dev-shared-deps runtime: adjacent runtime library '" +
-                                parsed->filename + "' failed integrity verification");
+                        std::error_code src_ec;
+                        if (!fs::is_regular_file(rt_src, src_ec) || src_ec) {
+                            throw cp::Error(
+                                "PKG0002",
+                                "cannot copy dev-shared-deps runtime: missing adjacent runtime "
+                                "library '" +
+                                    parsed->filename + "'");
                         }
-                        copy_artifact(rt_src, "copy dev-shared-deps runtime");
+                        const fs::path rt_dst =
+                            (effective_copy_to / rt_src.filename()).lexically_normal();
+                        if (!crux::same_path(rt_src, rt_dst)) {
+                            guard_metadata(rt_dst, "copy dev-shared-deps runtime");
+                            const fs::path rt_staged =
+                                effective_copy_to /
+                                ("." + rt_dst.filename().string() + ".crux-copy.tmp");
+                            std::error_code copy_ec;
+                            fs::copy_file(rt_src, rt_staged, fs::copy_options::overwrite_existing,
+                                          copy_ec);
+                            if (copy_ec) {
+                                std::error_code ignored;
+                                fs::remove(rt_staged, ignored);
+                                throw cp::Error("PKG0002",
+                                                "cannot copy " + rt_src.string() + " to " +
+                                                    rt_dst.string() + ": " + copy_ec.message());
+                            }
+                            constexpr uint64_t dev_deps_copy_max_bytes = uint64_t{512} << 20;
+                            const auto actual = crux::file_product_digest(secret, rt_staged,
+                                                                          dev_deps_copy_max_bytes);
+                            if (!actual || actual->size != parsed->digest.size ||
+                                !crux::digest_equal(actual->digest, parsed->digest.digest)) {
+                                std::error_code ignored;
+                                fs::remove(rt_staged, ignored);
+                                throw cp::Error(
+                                    "PKG0002",
+                                    "cannot copy dev-shared-deps runtime: adjacent runtime "
+                                    "library '" +
+                                        parsed->filename + "' failed integrity verification");
+                            }
+                            staged_dev_deps = StagedDevDepsCopy{rt_staged, rt_dst};
+                        } else {
+                            constexpr uint64_t dev_deps_copy_max_bytes = uint64_t{512} << 20;
+                            const auto actual = crux::file_product_digest(secret, rt_src,
+                                                                          dev_deps_copy_max_bytes);
+                            if (!actual || actual->size != parsed->digest.size ||
+                                !crux::digest_equal(actual->digest, parsed->digest.digest)) {
+                                throw cp::Error(
+                                    "PKG0002",
+                                    "cannot copy dev-shared-deps runtime: adjacent runtime "
+                                    "library '" +
+                                        parsed->filename + "' failed integrity verification");
+                            }
+                        }
                     }
+                }
+                try {
+                    copy_artifact(destination, "copy output");
+                    if (!header.empty()) {
+                        copy_artifact(fs::path(header), "copy C header");
+                    }
+                    const auto ext = destination.extension();
+                    if (ext == ".dll") {
+                        auto implib = destination;
+                        implib.replace_extension(".lib");
+                        copy_artifact(implib, "copy import library");
+                    }
+                    if (ext == ".exe" || ext == ".dll") {
+                        auto pdb = destination;
+                        pdb.replace_extension(".pdb");
+                        copy_artifact(pdb, "copy PDB");
+                    }
+                    if (staged_dev_deps) {
+                        crux::publish_file(staged_dev_deps->staged, staged_dev_deps->dst_file);
+                        out.copied_artifacts.push_back(staged_dev_deps->dst_file.string());
+                        if (verbose && !report.json) {
+                            const std::lock_guard<std::mutex> lock(verbose_mu);
+                            const crux::progress::Hold quiet_progress;
+                            std::cerr << "[crux] copied " << staged_dev_deps->dst_file.string()
+                                      << '\n';
+                        }
+                    }
+                } catch (...) {
+                    if (staged_dev_deps) {
+                        std::error_code ignored;
+                        fs::remove(staged_dev_deps->staged, ignored);
+                    }
+                    throw;
                 }
             }
             if (report.command == "run" || report.command == "test") {

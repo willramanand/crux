@@ -1699,7 +1699,8 @@ static int run_compiler(int argc, char** argv) {
                                                      bool root_was_installed) {
                     if (!cand || !cand->program || !cand->root_source ||
                         cand->program->units.empty() || cand->program->partition_mutated_async ||
-                        cand->program->instances_forgotten || cand->program->reclaim_failed) {
+                        cand->program->instances_forgotten || cand->program->reclaim_failed ||
+                        cand->program->snapshot_reclaim_failed) {
                         cand.reset();
                         return;
                     }
@@ -1718,7 +1719,8 @@ static int run_compiler(int argc, char** argv) {
                         if (root_was_installed) {
                             forget_root_checking(*cand->program);
                             if (cand->program->instances_forgotten ||
-                                cand->program->reclaim_failed) {
+                                cand->program->reclaim_failed ||
+                                cand->program->snapshot_reclaim_failed) {
                                 cand.reset();
                                 return;
                             }
@@ -1916,6 +1918,9 @@ static int run_compiler(int argc, char** argv) {
                             const bool hit_budget = std::any_of(
                                 source.diagnostics.begin(), source.diagnostics.end(),
                                 [](const Diagnostic& d) { return d.code == "E0002"; });
+                            if (candidate->program->snapshot_reclaim_failed) {
+                                needs_full = true;
+                            }
                             if (stopped && !needs_full && !non_root_diag && !hit_budget) {
                                 if (stamps_ok) {
                                     try_return_warm_candidate(candidate, root_installed);
@@ -3880,7 +3885,8 @@ static int run_compiler(int argc, char** argv) {
             std::optional<DevDepsResult> dev_deps_result;
             std::vector<bool> in_dev_deps_cgu(cgu_count, false);
             std::vector<bool> in_dev_deps_vendor(vendored.archives.size(), false);
-            if (dev_shared_deps_active && use_persistent_link_cache) {
+            if (dev_shared_deps_active && use_persistent_link_cache &&
+                !(windows_os && link_cpp)) {
                 StageScope dev_deps_stage("dev_deps");
                 if (windows_os) {
                     std::vector<CoffSymbolSummary> exe_summaries;
@@ -4215,12 +4221,7 @@ static int run_compiler(int argc, char** argv) {
             }
             if (link_cpp) {
                 if (std::string_view(selected->os) == "windows") {
-                    if (dev_deps_result) {
-                        link_extra.emplace_back("/NODEFAULTLIB:libcpmt");
-                        link_extra.emplace_back("msvcprt.lib");
-                    } else {
-                        link_extra.emplace_back("libcpmt.lib");
-                    }
+                    link_extra.emplace_back("libcpmt.lib");
                 } else if (std::string_view(selected->os) == "macos") {
                     link_extra.emplace_back("-lc++");
                 } else {

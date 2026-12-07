@@ -4613,8 +4613,8 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
             instance.type.traits->parametric) {
             program.reclaim_failed = true;
         }
-        if (!program.root_rechecking && !instance.root_made && instance.type.traits &&
-            instance.type.traits->parametric && program.checking_unit &&
+        if (program.has_snapshot_hydrated && !program.root_rechecking && !instance.root_made &&
+            instance.type.traits && instance.type.traits->parametric && program.checking_unit &&
             !program.checking_unit->snapshot_hydrated &&
             instance.instance_args.size() == args.size()) {
             for (size_t i = 0; i < args.size(); ++i) {
@@ -31755,7 +31755,7 @@ bool try_recheck_hook(Program& program, bool executable, bool& needs_full) {
 void recheck_root(Program& program, bool executable, bool& needs_full) {
     needs_full = false;
     const auto reclaimed = [&] {
-        if (program.reclaim_failed) {
+        if (program.reclaim_failed || program.snapshot_reclaim_failed) {
             return false;
         }
         return std::none_of(program.result_shapes.begin(), program.result_shapes.end(),
@@ -32083,7 +32083,8 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
     UnitBodyRecheckOutcome out;
     if (dirty_units.empty() || program.units.size() < 2 || !program.structures ||
         !program.enumerations || !program.phases_complete || !program.borrows_checked ||
-        program.partition_mutated_async || program.instances_forgotten || program.reclaim_failed) {
+        program.partition_mutated_async || program.instances_forgotten || program.reclaim_failed ||
+        program.snapshot_reclaim_failed) {
         out.fallback_full = true;
         return out;
     }
@@ -32260,6 +32261,8 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
     const size_t saved_alias_result_budget = program.alias_result_budget;
     const size_t saved_type_name_bytes_prior = program.type_name_bytes_prior;
     const size_t saved_type_name_bytes_start = program.type_name_bytes_start;
+    const bool saved_reclaim_failed = program.reclaim_failed;
+    const bool saved_snapshot_reclaim_failed = program.snapshot_reclaim_failed;
 
     // Step 3: Snapshot and install new plain bodies & updated spans into each dirty unit.
     for (auto& p : parsed) {
@@ -32438,6 +32441,8 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
         program.alias_result_budget = saved_alias_result_budget;
         program.type_name_bytes_prior = saved_type_name_bytes_prior;
         program.type_name_bytes_start = saved_type_name_bytes_start;
+        program.reclaim_failed = saved_reclaim_failed;
+        program.snapshot_reclaim_failed = saved_snapshot_reclaim_failed;
         program.type_facts.reset();
         program.result_position_memo.reset();
         for (auto& snap : snapshots) {
@@ -32844,7 +32849,8 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
             }
         }
     }
-    if (hit_budget || (!any_dirty_diag && global_grew)) {
+    if (hit_budget || program.reclaim_failed || program.snapshot_reclaim_failed ||
+        (!any_dirty_diag && global_grew)) {
         rollback();
         out.fallback_full = true;
         return out;
