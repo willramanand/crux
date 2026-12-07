@@ -138,6 +138,28 @@ void check_cache_links(const std::filesystem::path& cache_root, const std::files
 std::string frontend_from_environment();
 // Phase 5A: codegen backend from CLYNX_BACKEND / CRUX_BACKEND, else `auto`.
 std::string backend_from_environment();
+// Phase 8B: `--dev-shared-deps` default from CLYNX_DEV_SHARED_DEPS / CRUX_DEV_SHARED_DEPS (default
+// false / opt-in).
+bool dev_shared_deps_from_environment();
+// Whether the toolchain captured a `-shared` link line at configure time.
+bool shared_link_configured();
+// Unified eligibility resolver shared by `cruxc` and `crux` so `NoopRequest::dev_shared_deps`
+// and link execution never diverge.
+bool resolve_dev_shared_deps(std::optional<bool> cli_flag, int opt_level,
+                             std::string_view library_kind, std::string_view sanitize,
+                             bool no_incremental, bool verify_incremental,
+                             const TargetDescription& target);
+
+// Authenticated `<slot>/dev-deps-sidecar` metadata (MAC-protected with `cache_secret()`).
+struct DevDepsSidecar {
+    bool has_runtime = false;
+    std::string filename;
+    FileDigest digest{};
+};
+std::string format_dev_deps_sidecar(const Digest& secret, std::string_view filename,
+                                    const FileDigest& digest);
+std::string format_dev_deps_sidecar_none(const Digest& secret);
+std::optional<DevDepsSidecar> parse_dev_deps_sidecar(const Digest& secret, std::string_view bytes);
 // Resolves the canonical backend cache key (`fast` vs `llvm`) for a build configuration.
 std::string resolve_backend_key(std::string_view backend, const std::string& option,
                                 std::string_view debug, bool sanitized, std::string_view library,
@@ -180,6 +202,8 @@ struct NoopRequest {
     std::string lto;
     // Phase 5A: resolved backend key (`fast` vs `llvm`).
     std::string backend;
+    // Phase 8B: `--dev-shared-deps` (pre-linked cached dynamic dev dependencies).
+    bool dev_shared_deps = false;
 };
 // RF2.a2 / RF2.b1: the sanitize-key part of a library build, the same in cruxc and the driver's
 // in-process check: `library=<kind>`, then ` header=<path>` when a header is emitted.

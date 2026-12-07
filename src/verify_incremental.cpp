@@ -242,6 +242,7 @@ int verify_incremental(const std::vector<std::string>& arguments) {
     const bool keep_fast_caches = environment_value("CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES") ==
                                   std::optional<std::string>("1");
     set_variable("CRUX_INTERNAL_VERIFY_INCREMENTAL", keep_fast_caches ? "" : "1");
+    set_variable("CRUX_INTERNAL_DISABLE_DEV_SHARED_DEPS", "1");
     set_variable("CRUX_INTERNAL_BUILD_RECORD", incremental_record.string());
     // A Windows debug executable cannot be compared (D-P2.57): skip the input-manifest no-op
     // (the driver's "checked to a miss" hint), so the CGU objects are compared instead.

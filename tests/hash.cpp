@@ -22,6 +22,7 @@
 #include "crux.hpp"
 #include "daemon.hpp"
 #include "daemon_cache.hpp"
+#include "noop.hpp"
 #include "stack.hpp"
 #include "std_snapshot.hpp"
 #include "stdlib_cache.hpp"
@@ -1810,6 +1811,316 @@ int stdlib_cache_tests(const fs::path& scratch) {
                                nullptr, /*coff_indexed=*/false);
         require(!rejected.has_value(),
                 "std-bundle: prepare_std_bundle must refuse member whose on-disk bytes do not match product_digest");
+    }
+    // 3c. Phase 8B: COFF code-vs-data symbol classification, sound Windows partitioning fixpoint,
+    // and dev-deps MAC sidecar / Bloom fast-index mitigations.
+    {
+        auto push_le16 = [](std::string& s, uint16_t v) {
+            s.push_back(static_cast<char>(v & 0xFFU));
+            s.push_back(static_cast<char>((v >> 8U) & 0xFFU));
+        };
+        auto push_le32 = [](std::string& s, uint32_t v) {
+            s.push_back(static_cast<char>(v & 0xFFU));
+            s.push_back(static_cast<char>((v >> 8U) & 0xFFU));
+            s.push_back(static_cast<char>((v >> 16U) & 0xFFU));
+            s.push_back(static_cast<char>((v >> 24U) & 0xFFU));
+        };
+        struct SynthSec {
+            std::string name;
+            uint32_t chars;
+        };
+        struct SynthSym {
+            std::string name;
+            uint32_t value;
+            int16_t sec_num;
+            uint8_t sclass;
+        };
+        auto make_coff = [&](const std::vector<SynthSec>& secs,
+                             const std::vector<SynthSym>& syms) -> std::string {
+            std::string strtab(4, '\0');
+            auto add_str = [&](const std::string& n) -> uint32_t {
+                const uint32_t off = static_cast<uint32_t>(strtab.size());
+                strtab += n;
+                strtab.push_back('\0');
+                return off;
+            };
+            const uint32_t sym_off = 20U + static_cast<uint32_t>(secs.size()) * 40U;
+            std::string obj;
+            push_le16(obj, 0x8664U); // AMD64
+            push_le16(obj, static_cast<uint16_t>(secs.size()));
+            push_le32(obj, 0);
+            push_le32(obj, sym_off);
+            push_le32(obj, static_cast<uint32_t>(syms.size()));
+            push_le16(obj, 0);
+            push_le16(obj, 0);
+            for (const auto& sec : secs) {
+                char nm[8]{};
+                std::memcpy(nm, sec.name.data(), std::min<size_t>(8, sec.name.size()));
+                obj.append(nm, 8);
+                for (int k = 0; k < 7; ++k) {
+                    push_le32(obj, 0);
+                }
+                push_le32(obj, sec.chars);
+            }
+            for (const auto& sym : syms) {
+                if (sym.name.size() <= 8) {
+                    char nm[8]{};
+                    std::memcpy(nm, sym.name.data(), sym.name.size());
+                    obj.append(nm, 8);
+                } else {
+                    push_le32(obj, 0);
+                    push_le32(obj, add_str(sym.name));
+                }
+                push_le32(obj, sym.value);
+                push_le16(obj, static_cast<uint16_t>(sym.sec_num));
+                push_le16(obj, 0);
+                obj.push_back(static_cast<char>(sym.sclass));
+                obj.push_back('\0');
+            }
+            const uint32_t str_sz = static_cast<uint32_t>(strtab.size());
+            strtab[0] = static_cast<char>(str_sz & 0xFFU);
+            strtab[1] = static_cast<char>((str_sz >> 8U) & 0xFFU);
+            strtab[2] = static_cast<char>((str_sz >> 16U) & 0xFFU);
+            strtab[3] = static_cast<char>((str_sz >> 24U) & 0xFFU);
+            obj += strtab;
+            return obj;
+        };
+        auto make_ar = [&](const std::vector<std::pair<std::string, std::string>>& members) {
+            std::string ar = "!<arch>\n";
+            for (const auto& [name, body] : members) {
+                char hdr[60];
+                std::memset(hdr, ' ', sizeof(hdr));
+                std::memcpy(hdr, name.data(), std::min<size_t>(16, name.size()));
+                hdr[16] = '0';
+                hdr[28] = '0';
+                hdr[34] = '0';
+                std::memcpy(hdr + 40, "100644", 6);
+                const std::string sz = std::to_string(body.size());
+                std::memcpy(hdr + 48, sz.data(), std::min<size_t>(10, sz.size()));
+                hdr[58] = '`';
+                hdr[59] = '\n';
+                ar.append(hdr, sizeof(hdr));
+                ar += body;
+                if ((body.size() & 1U) != 0U) {
+                    ar.push_back('\n');
+                }
+            }
+            return ar;
+        };
+
+        // 1. Single COFF object code vs data + undef classification.
+        const std::string obj1 = make_coff(
+            {{".text", 0x60000020U}, {".data", 0xC0000040U}},
+            {{"my_long_function_name", 0, 1, 2},
+             {"my_long_global_data", 0, 2, 2},
+             {"ext_dep_fn", 0, 0, 2}});
+        CoffSymbolSummary s1;
+        require(inspect_coff_object(obj1, s1), "dev-deps: inspect_coff_object failed on valid COFF");
+        require(s1.defined_code == std::vector<std::string>{"my_long_function_name"},
+                "dev-deps: code symbol misclassified");
+        require(s1.defined_data == std::vector<std::string>{"my_long_global_data"},
+                "dev-deps: data symbol misclassified");
+        require(s1.undefined == std::vector<std::string>{"ext_dep_fn"},
+                "dev-deps: undefined symbol missing");
+        require(!s1.has_crt_section && !s1.has_drectve && !s1.has_weak_external,
+                "dev-deps: unexpected special flags");
+
+        // Special sections (.CRT$ / .drectve) and BigObj rejection.
+        const std::string obj_crt =
+            make_coff({{".CRT$XCU", 0x40000040U}, {".drectve", 0x00100A00U}}, {});
+        CoffSymbolSummary s_crt;
+        require(inspect_coff_object(obj_crt, s_crt) && s_crt.has_crt_section && s_crt.has_drectve,
+                "dev-deps: failed to flag .CRT$ and .drectve");
+        std::string bigobj(56, '\0');
+        bigobj[2] = '\xFF';
+        bigobj[3] = '\xFF';
+        CoffSymbolSummary s_big;
+        require(!inspect_coff_object(bigobj, s_big), "dev-deps: BigObj must be rejected");
+        // Unknown COFF machine value must be rejected.
+        std::string bad_mach = obj1;
+        bad_mach[0] = '\x34';
+        bad_mach[1] = '\x12';
+        CoffSymbolSummary s_badm;
+        require(!inspect_coff_object(bad_mach, s_badm),
+                "dev-deps: unknown COFF machine must be rejected");
+        // BSD `#1/` extended archive member name must be rejected.
+        CoffSymbolSummary s_bsd;
+        require(!inspect_coff_archive(make_ar({{"#1/12", obj1}}), s_bsd),
+                "dev-deps: BSD #1/ archive member must be rejected");
+
+        // 2. Archive inspection merges members and strips intra-archive definitions from undefs.
+        const std::string m_a = make_coff(
+            {{".text", 0x60000020U}}, {{"fn_a", 0, 1, 2}, {"internal_tbl", 0, 0, 2}});
+        const std::string m_b = make_coff(
+            {{".text", 0x60000020U}, {".rdata", 0x40000040U}},
+            {{"fn_b", 0, 1, 2}, {"internal_tbl", 0, 2, 2}, {"outside_fn", 0, 0, 2}});
+        CoffSymbolSummary ar_sum;
+        require(inspect_coff_archive(make_ar({{"a.o/", m_a}, {"b.o/", m_b}}), ar_sum),
+                "dev-deps: inspect_coff_archive failed");
+        require(ar_sum.defined_code == (std::vector<std::string>{"fn_a", "fn_b"}),
+                "dev-deps: archive defined_code mismatch");
+        require(ar_sum.defined_data == (std::vector<std::string>{"internal_tbl"}),
+                "dev-deps: archive defined_data mismatch");
+        require(ar_sum.undefined == (std::vector<std::string>{"outside_fn"}),
+                "dev-deps: archive should strip intra-archive def from undefined");
+
+        // 3. Export symbol filter.
+        require(is_exportable_dev_deps_symbol("std$io$println"), "dev-deps: crux sym must pass");
+        require(is_exportable_dev_deps_symbol("crux_sqlite_3_54_sqlite3_open"),
+                "dev-deps: vendor C sym must pass");
+        require(!is_exportable_dev_deps_symbol("main") &&
+                    !is_exportable_dev_deps_symbol("DllMain") &&
+                    !is_exportable_dev_deps_symbol("__local_stdio_printf_options") &&
+                    !is_exportable_dev_deps_symbol("?foo@@YAXH@Z") &&
+                    !is_exportable_dev_deps_symbol("__real@4000") &&
+                    !is_exportable_dev_deps_symbol(".text"),
+                "dev-deps: blocked/internal symbols must not be exportable");
+
+        // 4. Sound partitioning fixpoint: EXE->DATA kickout + transitive DLL->EXE kickout,
+        // while internal-only DLL data stays safely inside the DLL.
+        CoffSymbolSummary exe_obj;
+        exe_obj.defined_code = {"main"};
+        exe_obj.undefined = {"data_sym_0", "fn_safe_2", "fn_internal_holder"};
+        std::vector<DevDepsCandidate> cands;
+        // cand 0: defines data_sym_0 (referenced by EXE -> must move to EXE!)
+        cands.push_back({DevDepsCandidate::Kind::StdCgu,
+                         {{"fn_from_0"}, {"data_sym_0"}, {}},
+                         true});
+        // cand 1: calls fn_from_0 (now in EXE -> must transitively move to EXE!)
+        cands.push_back({DevDepsCandidate::Kind::StdCgu,
+                         {{"fn_from_1"}, {}, {"fn_from_0"}},
+                         true});
+        // cand 2..5: clean std CGUs + one with internal-only data NOT referenced by EXE
+        cands.push_back({DevDepsCandidate::Kind::StdCgu,
+                         {{"fn_safe_2"}, {"internal_only_static"}, {}},
+                         true});
+        cands.push_back({DevDepsCandidate::Kind::StdCgu,
+                         {{"fn_internal_holder"}, {}, {"internal_only_static"}},
+                         true});
+        cands.push_back({DevDepsCandidate::Kind::StdCgu, {{"fn_safe_4"}, {}, {}}, true});
+        cands.push_back({DevDepsCandidate::Kind::StdCgu, {{"fn_safe_5"}, {}, {}}, true});
+        cands.push_back({DevDepsCandidate::Kind::Runtime, {{"crux_allocate"}, {}, {}}, true});
+        const auto mask = partition_dev_deps_windows({exe_obj}, cands);
+        require(mask.size() == cands.size(), "dev-deps: partition unexpectedly failed");
+        require(!mask[0] && !mask[1],
+                "dev-deps: data-exporting cand 0 and its caller cand 1 must stay in EXE");
+        require(mask[2] && mask[3] && mask[4] && mask[5] && mask[6],
+                "dev-deps: internal-data & clean std CGUs + runtime must stay in DLL");
+
+        // 4b. Weak externals in a VendorArchive must keep that archive out of the DLL.
+        {
+            CoffSymbolSummary weak_v;
+            weak_v.defined_code = {"vendor_weak_fn"};
+            weak_v.has_weak_external = true;
+            std::vector<DevDepsCandidate> wc = cands;
+            wc.push_back({DevDepsCandidate::Kind::VendorArchive, weak_v, true});
+            const auto wmask = partition_dev_deps_windows({exe_obj}, wc);
+            require(wmask.size() == wc.size() && !wmask.back(),
+                    "dev-deps: vendor archive with weak externals must stay out of DLL");
+        }
+
+        // 4c. Authenticated dev-deps-sidecar round-trip and tamper/path-traversal rejection.
+        {
+            const FileDigest rfd{product_digest(secret, "runtime-dll"), 12345};
+            const std::string sc_ok =
+                format_dev_deps_sidecar(secret, "dev-deps-0123456789abcdef0123456789abcdef.dll", rfd);
+            const auto parsed_sc = parse_dev_deps_sidecar(secret, sc_ok);
+            require(parsed_sc.has_value() && parsed_sc->has_runtime &&
+                        parsed_sc->filename == "dev-deps-0123456789abcdef0123456789abcdef.dll" &&
+                        parsed_sc->digest.size == rfd.size &&
+                        digest_equal(parsed_sc->digest.digest, rfd.digest),
+                    "dev-deps-sidecar: valid sidecar round-trip failed");
+            const std::string sc_none = format_dev_deps_sidecar_none(secret);
+            const auto parsed_none = parse_dev_deps_sidecar(secret, sc_none);
+            require(parsed_none.has_value() && !parsed_none->has_runtime,
+                    "dev-deps-sidecar: none sidecar round-trip failed");
+            std::string sc_bad_mac = sc_ok;
+            const auto mp = sc_bad_mac.find("mac ");
+            sc_bad_mac[mp + 4] = sc_bad_mac[mp + 4] == 'a' ? 'b' : 'a';
+            require(!parse_dev_deps_sidecar(secret, sc_bad_mac).has_value(),
+                    "dev-deps-sidecar: tampered MAC must be rejected");
+            for (const char* bad_name : {".", "..", "a/b.dll", "a\\b.dll", "C:x.dll"}) {
+                const std::string forged = format_dev_deps_sidecar(secret, bad_name, rfd);
+                require(!parse_dev_deps_sidecar(secret, forged).has_value(),
+                        std::string("dev-deps-sidecar: unsafe filename must be rejected: ") +
+                            bad_name);
+            }
+        }
+
+        // 5. DevDeps MAC sidecar & key differentiation + Bloom fast-index rejection tests.
+        const DevDepsMeta dm{FileDigest{product_digest(secret, "dll-bytes"), 65536},
+                             FileDigest{product_digest(secret, "lib-bytes"), 8192}};
+        const std::string dmeta = format_dev_deps_meta(secret, dm);
+        const auto parsed_dm = parse_dev_deps_meta(secret, dmeta);
+        require(parsed_dm.has_value() && parsed_dm->dll.size == dm.dll.size &&
+                    parsed_dm->implib.size == dm.implib.size &&
+                    digest_equal(parsed_dm->dll.digest, dm.dll.digest) &&
+                    digest_equal(parsed_dm->implib.digest, dm.implib.digest),
+                "dev-deps: meta round-trip failed");
+        std::string bad_dm = dmeta;
+        const auto mpos = bad_dm.find("mac ");
+        bad_dm[mpos + 4] = bad_dm[mpos + 4] == 'a' ? 'b' : 'a';
+        require(!parse_dev_deps_meta(secret, bad_dm).has_value(),
+                "dev-deps: tampered meta MAC accepted");
+        require(!parse_dev_deps_meta(secret, std::string_view(dmeta).substr(0, 30)).has_value(),
+                "dev-deps: truncated meta accepted");
+
+        DevDepsKeyInput ki1;
+        ki1.triple = "x86_64-pc-windows-msvc";
+        ki1.arch = "x86_64";
+        ki1.debug_name = "none";
+        ki1.linker_identity = "lld-link";
+        ki1.runtime_fp = "rt1";
+        ki1.int128_fp = "i128";
+        ki1.include_runtime = true;
+        ki1.vendor_members.push_back({"sqlite.a", "deadbeef", scratch / "sqlite.a"});
+        DevDepsKeyInput ki2 = ki1;
+        ki2.debug_name = "lines";
+        require(!digest_equal(dev_deps_key(secret, ki1), dev_deps_key(secret, ki2)),
+                "dev-deps: debug level must differentiate key");
+
+        // Bloom fast-index: EXE referencing DLL data symbol must miss fast-hit; tampered idx MAC
+        // must also miss fast-hit.
+        const fs::path dd_cache = scratch / "dev-deps-bloom";
+        fs::create_directories(dd_cache / "dev-deps");
+        write_dev_deps_fast_index_windows(secret, ki1, cands, dd_cache);
+        const std::string ki1_hex = to_hex(dev_deps_key(secret, ki1)).substr(0, 32);
+        const fs::path idx_file = dd_cache / "dev-deps" / ("idx-" + ki1_hex + ".idx");
+        require(fs::is_regular_file(idx_file), "dev-deps: fast index file was not written");
+        // Write valid dummy dll/lib/sha so ONLY Bloom or MAC can reject.
+        const std::string dummy_dll = "dummy-dll-payload";
+        const std::string dummy_lib = "dummy-lib-payload";
+        write_bytes(dd_cache / "dev-deps" / ("dev-deps-" + ki1_hex + ".dll"), dummy_dll);
+        write_bytes(dd_cache / "dev-deps" / ("dev-deps-" + ki1_hex + ".lib"), dummy_lib);
+        write_bytes(dd_cache / "dev-deps" / (ki1_hex + ".sha"),
+                    format_dev_deps_meta(secret,
+                                         DevDepsMeta{FileDigest{product_digest(secret, dummy_dll),
+                                                                dummy_dll.size()},
+                                                     FileDigest{product_digest(secret, dummy_lib),
+                                                                dummy_lib.size()}}));
+        // Clean EXE (references only code symbol) hits fast path!
+        CoffSymbolSummary clean_exe;
+        clean_exe.defined_code = {"main"};
+        clean_exe.undefined = {"fn_safe_2"};
+        if (shared_link_available()) {
+            const auto fast_ok =
+                try_dev_deps_fast_hit_windows(secret, ki1, {clean_exe}, dd_cache, nullptr);
+            require(fast_ok.has_value() && fast_ok->cache_hit,
+                    "dev-deps: clean EXE must hit Bloom fast-path");
+        }
+        // EXE referencing `data_sym_0` (in Bloom filter) MUST miss fast path!
+        const auto fast_data_miss =
+            try_dev_deps_fast_hit_windows(secret, ki1, {exe_obj}, dd_cache, nullptr);
+        require(!fast_data_miss.has_value(),
+                "dev-deps: EXE referencing DLL DATA symbol must miss Bloom fast-path");
+        // Tampering idx MAC MUST miss fast path!
+        auto idx_bytes = read_bounded(idx_file, 1U << 20U).text;
+        idx_bytes[24] ^= 0xFF;
+        write_bytes(idx_file, idx_bytes);
+        const auto fast_tampered =
+            try_dev_deps_fast_hit_windows(secret, ki1, {clean_exe}, dd_cache, nullptr);
+        require(!fast_tampered.has_value(),
+                "dev-deps: tampered fast-index MAC must be rejected");
     }
     // 4. Size-cap LRU eviction: evicts oldest untouched entry while preserving recently hit entry.
     {

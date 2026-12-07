@@ -78,6 +78,61 @@
 namespace fs = std::filesystem;
 using namespace crux;
 namespace {
+struct CoffSummaryCache {
+    std::mutex mu;
+    std::unordered_map<std::string, CoffSymbolSummary> entries;
+    static constexpr size_t max_entries = 512;
+
+    std::optional<CoffSymbolSummary> get(const std::string& key) {
+        const std::lock_guard<std::mutex> lock(mu);
+        const auto it = entries.find(key);
+        if (it == entries.end()) {
+            return std::nullopt;
+        }
+        return it->second;
+    }
+    void put(const std::string& key, const CoffSymbolSummary& summary) {
+        const std::lock_guard<std::mutex> lock(mu);
+        if (entries.size() >= max_entries) {
+            entries.clear();
+        }
+        entries.emplace(key, summary);
+    }
+    void evict() {
+        const std::lock_guard<std::mutex> lock(mu);
+        entries.clear();
+    }
+};
+
+CoffSummaryCache& coff_summary_cache() {
+    static CoffSummaryCache cache;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        daemon_register_extra_evict_hook([] { coff_summary_cache().evict(); });
+    });
+    return cache;
+}
+
+bool inspect_coff_cached(const std::string& cache_key, const fs::path& path, uint64_t max_bytes,
+                         bool is_archive, CoffSymbolSummary& out) {
+    if (!cache_key.empty()) {
+        if (auto hit = coff_summary_cache().get(cache_key)) {
+            out = std::move(*hit);
+            return true;
+        }
+    }
+    const auto read = read_bounded(path, static_cast<size_t>(max_bytes));
+    if (read.status != BoundedRead::Ok) {
+        return false;
+    }
+    const bool ok =
+        is_archive ? inspect_coff_archive(read.text, out) : inspect_coff_object(read.text, out);
+    if (ok && !cache_key.empty()) {
+        coff_summary_cache().put(cache_key, out);
+    }
+    return ok;
+}
+
 const char* const host = host_target().name;
 void help() {
     const std::string cc(crux::invoked_brand_compiler());
@@ -99,6 +154,10 @@ void help() {
               << "  " << cc
               << " build|run FILE.cx [--backend=auto|fast|llvm] (O0 codegen backend; default "
                  "auto = fast x86_64 with LLVM fallback; CLYNX_BACKEND)\n"
+              << "  " << cc
+              << " build|run FILE.cx [--dev-shared-deps|--no-dev-shared-deps] (opt-in O0 dev "
+                 "builds: cache unchanged stdlib + vendored C in a shared library; "
+                 "CLYNX_DEV_SHARED_DEPS=1|0)\n"
               << "  " << cc
               << " build|run FILE.cx [--debug=none|lines|full] "
                  "[--remap-path-prefix=FROM=TO]...\n"
@@ -575,6 +634,7 @@ static int run_compiler(int argc, char** argv) {
     std::string lto;
     std::string backend = backend_from_environment();
     bool backend_flag_set = false;
+    std::optional<bool> dev_shared_deps_flag;
     std::optional<bool> unsafe_checks_flag;
     // R6a-5: `--deny-panic-from=SYM,..` / `--panic-allowlist=FILE` (codegen/panic_gate.hpp).
     PanicGateOptions panic_gate;
@@ -880,6 +940,10 @@ static int run_compiler(int argc, char** argv) {
                 explain_cache = true;
             } else if (arg == "--daemon" || arg == "--no-daemon") {
                 // Handled in main() before run_compiler; accepted here for fallback/bypass paths.
+            } else if (arg == "--dev-shared-deps") {
+                dev_shared_deps_flag = true;
+            } else if (arg == "--no-dev-shared-deps") {
+                dev_shared_deps_flag = false;
             } else if (arg.starts_with('-')) {
                 source.fail("E0005", "unknown option '" + arg + "'", {0, 0});
             } else if (input.empty()) {
@@ -959,6 +1023,10 @@ static int run_compiler(int argc, char** argv) {
         }
         if (command == "check" && backend_flag_set) {
             source.fail("E0005", "--backend is a build option (check emits no code)", {0, 0});
+        }
+        if (command == "check" && dev_shared_deps_flag.has_value()) {
+            source.fail("E0005", "--dev-shared-deps is a build option (check links nothing)",
+                        {0, 0});
         }
         if (backend != "auto" && backend != "fast" && backend != "llvm") {
             source.fail("E0005", "--backend / CLYNX_BACKEND must be auto, fast or llvm", {0, 0});
@@ -1050,6 +1118,9 @@ static int run_compiler(int argc, char** argv) {
         const bool optimize = opt_level > 0;
         const bool thin_lto = (lto == "thin") && optimize;
         const std::string lto_key = thin_lto ? std::string("thin") : std::string();
+        const bool dev_shared_deps_active =
+            resolve_dev_shared_deps(dev_shared_deps_flag, opt_level, library_kind, sanitize,
+                                    no_incremental, false, *selected);
         if (const auto error = target_config_error(*selected, cpu, target_feature_changes);
             !error.empty()) {
             source.fail("E0005", "--cpu / --target-feature: " + error, {0, 0});
@@ -1287,6 +1358,9 @@ static int run_compiler(int argc, char** argv) {
             if (!lto_key.empty()) {
                 link_identity += "\nlto=" + lto_key;
             }
+            if (dev_shared_deps_active) {
+                link_identity += "\ndev_shared_deps=1";
+            }
         }
         const auto slot_for = [&](const fs::path& destination) {
             return cache_slot(source.path, destination, option, trace_resources, sanitize_key,
@@ -1331,6 +1405,7 @@ static int run_compiler(int argc, char** argv) {
         request.link_cpp = link_cpp;
         request.lto = lto_key;
         request.backend = backend_key;
+        request.dev_shared_deps = dev_shared_deps_active;
         const auto request_slot = slot_for(request.requested_output);
         const auto input_manifest_file = noop_manifest_file(request);
         // P2 b1: `crux build` ran this same check in its own process to a miss just before
@@ -1556,6 +1631,7 @@ static int run_compiler(int argc, char** argv) {
             add_field(clynx_env("STD_CACHE").value_or(""));
             add_field(environment_value("CRUX_INTERNAL_SUMMARIES").value_or(""));
             add_field(environment_value("CRUX_INTERNAL_BORROW_SMALL").value_or(""));
+            add_field(dev_shared_deps_active ? "dev_shared_deps=1" : "dev_shared_deps=0");
             warm_program_key = kh.hex_digest();
         }
 
@@ -2895,6 +2971,9 @@ static int run_compiler(int argc, char** argv) {
         std::vector<std::optional<std::vector<std::string>>> callees(copying ? cgu_count : 0);
         std::optional<std::vector<CopyRecord>> copy_records;
         std::string cgu_explain;
+        fs::path placed_dev_deps_runtime;
+        std::optional<FileDigest> placed_dev_deps_digest;
+        const fs::path dev_deps_sidecar_file = cache / "dev-deps-sidecar";
         const bool hit = timings.measure("artifact_validation", [&] {
             keys = cgu_keys(
                 secret,
@@ -3083,7 +3162,37 @@ static int run_compiler(int argc, char** argv) {
             const bool san_missing = sanitizer_runtime_missing(*selected, sanitize, output);
             const bool notices_missing =
                 !vendor_needed.empty() && !fs::is_regular_file(third_party_notices_path(output));
-            const bool full_hit = exe_match && !lib_missing && !san_missing && !notices_missing;
+            bool dev_deps_missing = false;
+            if (dev_shared_deps_active) {
+                require_no_links(cache, fs::path("dev-deps-sidecar"), "dev-deps sidecar");
+                dev_deps_missing = true; // Fail closed unless MAC-verified sidecar & runtime match.
+                if (query_file_stat(dev_deps_sidecar_file)) {
+                    const auto sc = read_bounded(dev_deps_sidecar_file, 512);
+                    if (sc.status == BoundedRead::Ok) {
+                        if (const auto parsed = parse_dev_deps_sidecar(secret, sc.text)) {
+                            if (!parsed->has_runtime) {
+                                dev_deps_missing = false;
+                            } else {
+                                const fs::path rt_file = output.parent_path() / parsed->filename;
+                                std::error_code rt_ec;
+                                const auto st = fs::symlink_status(rt_file, rt_ec);
+                                if (!rt_ec && fs::is_regular_file(st) && !fs::is_symlink(st)) {
+                                    if (const auto rt_dig = stat_index.product_digest_of(
+                                            rt_file, dev_deps_max_bytes);
+                                        rt_dig && rt_dig->size == parsed->digest.size &&
+                                        digest_equal(rt_dig->digest, parsed->digest.digest)) {
+                                        placed_dev_deps_runtime = rt_file;
+                                        placed_dev_deps_digest = *rt_dig;
+                                        dev_deps_missing = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            const bool full_hit =
+                exe_match && !lib_missing && !san_missing && !notices_missing && !dev_deps_missing;
             if (explain_cache) {
                 if (full_hit) {
                     cgu_explain += "[cache] all " + std::to_string(cgu_count) + " cgus reused\n";
@@ -3095,6 +3204,9 @@ static int run_compiler(int argc, char** argv) {
                     cgu_explain += "[cache] sanitizer runtime missing (relinking)\n";
                 } else if (notices_missing) {
                     cgu_explain += "[cache] third-party notices missing (relinking)\n";
+                } else if (dev_deps_missing) {
+                    cgu_explain +=
+                        "[cache] dev-shared-deps runtime library missing (relinking)\n";
                 }
             }
             return full_hit;
@@ -3646,56 +3758,9 @@ static int run_compiler(int argc, char** argv) {
             timings.counters.cgus_reused += cgu_count - misses.size();
             checks[active] = "passed";
             active = "link";
-            std::vector<std::string> link_inputs;
-            link_inputs.reserve(cgu_count + 4);
-            // Phase 4B: at O0 executable links with >= 4 `shipped_std` CGUs, collapse those stdlib
-            // objects into a single verified deterministic static archive (cached under
-            // `<cache_root>/bundles/` in incremental mode, staged under `--no-incremental` so
-            // `--verify-incremental` stays byte-identical).
             const bool use_persistent_link_cache = use_store && !no_incremental;
-            std::optional<fs::path> std_bundle_path;
-            std::vector<bool> bundled_cgu(cgu_count, false);
-            const bool coff_indexed_bundle = std::string_view(selected->os) == "windows";
-            if (!optimize && library_kind.empty() && sanitize.empty()) {
-                std::vector<StdBundleMember> std_members;
-                for (size_t i = 0; i < cgu_count; ++i) {
-                    if (is_std_cache_eligible(program, cgus, i)) {
-                        std_members.push_back(StdBundleMember{keys[i], digests[i], objects[i]});
-                    }
-                }
-                if (std_members.size() >= std_bundle_min_objects) {
-                    StageScope bundle_stage("std_bundle");
-                    std_bundle_path = prepare_std_bundle(
-                        secret, triple, selected->arch, std::move(std_members),
-                        use_persistent_link_cache ? cache_root : fs::path{},
-                        staging.path / (coff_indexed_bundle ? "std-bundle.lib" : "std-bundle.a"),
-                        use_persistent_link_cache ? &stat_index : nullptr, coff_indexed_bundle);
-                    if (std_bundle_path) {
-                        for (size_t i = 0; i < cgu_count; ++i) {
-                            if (is_std_cache_eligible(program, cgus, i)) {
-                                bundled_cgu[i] = true;
-                            }
-                        }
-                    }
-                }
-            }
-            bool bundle_inserted = false;
-            for (size_t i = 0; i < cgu_count; ++i) {
-                if (bundled_cgu[i]) {
-                    if (!bundle_inserted) {
-                        if (coff_indexed_bundle) {
-                            link_inputs.push_back(std_bundle_path->string());
-                        } else {
-                            link_inputs.emplace_back("--whole-archive");
-                            link_inputs.push_back(std_bundle_path->string());
-                            link_inputs.emplace_back("--no-whole-archive");
-                        }
-                        bundle_inserted = true;
-                    }
-                    continue;
-                }
-                link_inputs.push_back(objects[i].string());
-            }
+            const bool windows_os = std::string_view(selected->os) == "windows";
+            const bool coff_indexed_bundle = windows_os;
             // The embedded runtime + builtins archive: reused content-addressed from
             // `<cache_root>/embedded-runtime/` when persistent incremental caching is active
             // (never `<cache_root>/runtime/`, verified via `require_no_links` + `stat_index` or
@@ -3763,7 +3828,6 @@ static int run_compiler(int argc, char** argv) {
             };
             const fs::path linked_runtime = materialize_embedded_blob(
                 staged_runtime, "rt-" + runtime_fp + ".o", runtime_bytes, runtime_fp);
-            link_inputs.push_back(linked_runtime.string());
             // Vendored C (vendored-c.md step 6 slice 2, D-C35): the used modules' `links`
             // closure, every library before its deps, each archive once, after the objects that
             // call them and before the 128-bit helpers. No vendored module -> nothing added and
@@ -3773,20 +3837,325 @@ static int run_compiler(int argc, char** argv) {
             if (!vendored.error.empty()) {
                 source.fail("E9002", "cannot link vendored C: " + vendored.error, {0, 0});
             }
-            for (const auto& archive : vendored.archives) {
-                link_inputs.push_back(archive.string());
-            }
-            // VG G3a (PK.2): compiled host C / C++ archives from [c-source.*].
-            for (const auto& archive : link_archives) {
-                link_inputs.push_back(archive);
-            }
             // R1d step 2 (D531): the 128-bit helpers, after every object that may call them
             // (an archive resolves only earlier references) and before the toolchain's own
             // libraries, so ours win over libgcc / clang_rt.
             const fs::path linked_int128 = materialize_embedded_blob(
                 staged_int128, "builtins-" + int128_fp + ".a", int128_bytes, int128_fp);
-            link_inputs.push_back(linked_int128.string());
             runtime_stage.stop();
+
+            // H9.6: shipped std modules' OS import libraries (ole32 for std::os::windows::ole),
+            // once each, unless `--link-lib` named them already. A function of the program's module
+            // set, which the CGU keys already cover.
+            std::vector<std::string> system_links;
+            std::vector<std::string> system_link_args;
+            for (const auto& unit : program.units) {
+                for (const auto system :
+                     module_system_links(unit->module.name, unit->shipped_std, selected->os)) {
+                    if (std::find(link_libraries.begin(), link_libraries.end(), system) ==
+                            link_libraries.end() &&
+                        std::find(system_links.begin(), system_links.end(), system) ==
+                            system_links.end()) {
+                        system_links.emplace_back(system);
+                        system_link_args.push_back(link_library_argument(*selected, system));
+                    }
+                }
+            }
+
+            // Phase 8B: `--dev-shared-deps` (`CLYNX_DEV_SHARED_DEPS=1`) pre-linked dynamic dev
+            // dependencies. On Windows, runs a sound COFF code-vs-data partitioning fixpoint so
+            // any object/archive exporting a DATA symbol referenced by EXE objects stays statically
+            // linked; eligible stdlib CGUs + vendored C archives + runtime are cached as a single
+            // MAC-verified `dev-deps-<key32>.dll` + `.lib`. On Linux, caches vendored C archives
+            // into `libdevdeps-<key32>.so` with `-rpath=$ORIGIN`.
+            const size_t link_threads = default_codegen_workers(SIZE_MAX, opt_level, jobs);
+            std::optional<DevDepsResult> dev_deps_result;
+            std::vector<bool> in_dev_deps_cgu(cgu_count, false);
+            std::vector<bool> in_dev_deps_vendor(vendored.archives.size(), false);
+            if (dev_shared_deps_active && use_persistent_link_cache) {
+                StageScope dev_deps_stage("dev_deps");
+                if (windows_os) {
+                    std::vector<CoffSymbolSummary> exe_summaries;
+                    bool exe_ok = true;
+                    for (size_t i = 0; i < cgu_count && exe_ok; ++i) {
+                        if (is_std_cache_eligible(program, cgus, i)) {
+                            continue;
+                        }
+                        CoffSymbolSummary sum;
+                        const std::string key_str = "o:" + to_hex(digests[i]);
+                        if (!inspect_coff_cached(key_str, objects[i], object_size_limit, false,
+                                                 sum)) {
+                            exe_ok = false;
+                        } else {
+                            exe_summaries.push_back(std::move(sum));
+                        }
+                    }
+                    for (const auto& archive : link_archives) {
+                        if (!exe_ok) {
+                            break;
+                        }
+                        CoffSymbolSummary sum;
+                        const auto raw_dig = stat_index.raw_fingerprint_of(archive, object_size_limit);
+                        const std::string key_str = raw_dig ? ("a:" + *raw_dig) : std::string();
+                        if (!inspect_coff_cached(key_str, archive, object_size_limit, true, sum)) {
+                            exe_ok = false;
+                        } else {
+                            exe_summaries.push_back(std::move(sum));
+                        }
+                    }
+                    if (exe_ok) {
+                        std::vector<size_t> cand_cgu_idx;
+                        std::vector<size_t> cand_vendor_idx;
+                        std::vector<std::string> vendor_digests(vendored.archives.size());
+                        DevDepsKeyInput all_cand_key;
+                        all_cand_key.triple = triple;
+                        all_cand_key.arch = selected->arch;
+                        all_cand_key.debug_name = debug_name;
+                        all_cand_key.linker_identity =
+                            request.toolchain.linker + "\n" + request.toolchain.environment;
+                        all_cand_key.runtime_fp = runtime_fp;
+                        all_cand_key.int128_fp = int128_fp;
+                        all_cand_key.system_links = system_links;
+                        all_cand_key.include_runtime = true;
+                        for (size_t i = 0; i < cgu_count; ++i) {
+                            if (!is_std_cache_eligible(program, cgus, i)) {
+                                continue;
+                            }
+                            cand_cgu_idx.push_back(i);
+                            all_cand_key.std_members.push_back(
+                                StdBundleMember{keys[i], digests[i], objects[i]});
+                        }
+                        bool all_vendor_digests_ok = true;
+                        for (size_t v = 0; v < vendored.archives.size(); ++v) {
+                            cand_vendor_idx.push_back(v);
+                            const auto raw_dig = stat_index.raw_fingerprint_of(vendored.archives[v],
+                                                                               object_size_limit);
+                            if (raw_dig) {
+                                vendor_digests[v] = *raw_dig;
+                                all_cand_key.vendor_members.push_back(DevDepsVendorMember{
+                                    vendored.archives[v].filename().string(), *raw_dig,
+                                    vendored.archives[v]});
+                            } else {
+                                all_vendor_digests_ok = false;
+                            }
+                        }
+                        if (all_vendor_digests_ok) {
+                            dev_deps_result = try_dev_deps_fast_hit_windows(
+                                secret, all_cand_key, exe_summaries, cache_root, &stat_index);
+                        }
+                        if (dev_deps_result) {
+                            for (const size_t cgu_i : cand_cgu_idx) {
+                                in_dev_deps_cgu[cgu_i] = true;
+                            }
+                            for (const size_t v : cand_vendor_idx) {
+                                in_dev_deps_vendor[v] = true;
+                            }
+                        } else {
+                            std::vector<DevDepsCandidate> candidates;
+                            candidates.reserve(cand_cgu_idx.size() + cand_vendor_idx.size() + 1);
+                            for (const size_t i : cand_cgu_idx) {
+                                DevDepsCandidate cand;
+                                cand.kind = DevDepsCandidate::Kind::StdCgu;
+                                const std::string key_str = "o:" + to_hex(digests[i]);
+                                cand.eligible = inspect_coff_cached(
+                                    key_str, objects[i], object_size_limit, false, cand.symbols);
+                                candidates.push_back(std::move(cand));
+                            }
+                            const size_t vendor_start = candidates.size();
+                            for (const size_t v : cand_vendor_idx) {
+                                DevDepsCandidate cand;
+                                cand.kind = DevDepsCandidate::Kind::VendorArchive;
+                                if (!vendor_digests[v].empty()) {
+                                    cand.eligible = inspect_coff_cached(
+                                        "a:" + vendor_digests[v], vendored.archives[v],
+                                        object_size_limit, true, cand.symbols);
+                                } else {
+                                    cand.eligible = false;
+                                }
+                                candidates.push_back(std::move(cand));
+                            }
+                            {
+                                DevDepsCandidate rt_cand;
+                                rt_cand.kind = DevDepsCandidate::Kind::Runtime;
+                                rt_cand.eligible = inspect_coff_cached(
+                                    "rt:" + runtime_fp, linked_runtime, object_size_limit, false,
+                                    rt_cand.symbols);
+                                candidates.push_back(std::move(rt_cand));
+                            }
+                            const auto mask = partition_dev_deps_windows(exe_summaries, candidates);
+                            if (mask.size() == candidates.size()) {
+                                DevDepsKeyInput key_in;
+                                key_in.triple = triple;
+                                key_in.arch = selected->arch;
+                                key_in.debug_name = debug_name;
+                                key_in.linker_identity =
+                                    request.toolchain.linker + "\n" + request.toolchain.environment;
+                                key_in.runtime_fp = runtime_fp;
+                                key_in.int128_fp = int128_fp;
+                                key_in.system_links = system_links;
+                                key_in.include_runtime = true;
+                                std::vector<std::string> export_syms;
+                                bool all_in_dll = all_vendor_digests_ok;
+                                for (size_t k = 0; k < candidates.size(); ++k) {
+                                    if (!mask[k]) {
+                                        all_in_dll = false;
+                                        continue;
+                                    }
+                                    if (k < vendor_start) {
+                                        const size_t cgu_i = cand_cgu_idx[k];
+                                        key_in.std_members.push_back(StdBundleMember{
+                                            keys[cgu_i], digests[cgu_i], objects[cgu_i]});
+                                    } else if (k < vendor_start + cand_vendor_idx.size()) {
+                                        const size_t v = cand_vendor_idx[k - vendor_start];
+                                        key_in.vendor_members.push_back(DevDepsVendorMember{
+                                            vendored.archives[v].filename().string(),
+                                            vendor_digests[v], vendored.archives[v]});
+                                    }
+                                    for (const auto& sym : candidates[k].symbols.defined_code) {
+                                        if (is_exportable_dev_deps_symbol(sym)) {
+                                            export_syms.push_back(sym);
+                                        }
+                                    }
+                                }
+                                std::sort(export_syms.begin(), export_syms.end());
+                                export_syms.erase(
+                                    std::unique(export_syms.begin(), export_syms.end()),
+                                    export_syms.end());
+                                bool spawned_dll_linker = false;
+                                dev_deps_result = prepare_dev_deps(
+                                    secret, key_in, export_syms, linked_runtime, linked_int128,
+                                    system_link_args, cache_root, staging.path, &stat_index,
+                                    /*windows_os=*/true, link_threads, &spawned_dll_linker);
+                                if (spawned_dll_linker) {
+                                    ++timings.counters.processes_spawned;
+                                }
+                                if (dev_deps_result) {
+                                    for (size_t k = 0; k < vendor_start; ++k) {
+                                        if (mask[k]) {
+                                            in_dev_deps_cgu[cand_cgu_idx[k]] = true;
+                                        }
+                                    }
+                                    for (size_t j = 0; j < cand_vendor_idx.size(); ++j) {
+                                        if (mask[vendor_start + j]) {
+                                            in_dev_deps_vendor[cand_vendor_idx[j]] = true;
+                                        }
+                                    }
+                                    if (all_in_dll) {
+                                        write_dev_deps_fast_index_windows(
+                                            secret, all_cand_key, candidates, cache_root);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (!vendored.archives.empty()) {
+                    // Linux ELF64: vendored C archives use STV_DEFAULT visibility and link cleanly
+                    // into `libdevdeps-<key32>.so` with `-rpath=$ORIGIN` (both code and data via
+                    // PIC/GOT/copy-relocs).
+                    DevDepsKeyInput key_in;
+                    key_in.triple = triple;
+                    key_in.arch = selected->arch;
+                    key_in.debug_name = debug_name;
+                    key_in.linker_identity =
+                        request.toolchain.linker + "\n" + request.toolchain.environment;
+                    key_in.runtime_fp = runtime_fp;
+                    key_in.int128_fp = int128_fp;
+                    key_in.system_links = system_links;
+                    key_in.include_runtime = false;
+                    bool all_digests_ok = true;
+                    for (const auto& archive : vendored.archives) {
+                        const auto raw_dig =
+                            stat_index.raw_fingerprint_of(archive, object_size_limit);
+                        if (!raw_dig) {
+                            all_digests_ok = false;
+                            break;
+                        }
+                        key_in.vendor_members.push_back(
+                            DevDepsVendorMember{archive.filename().string(), *raw_dig, archive});
+                    }
+                    if (all_digests_ok) {
+                        bool spawned_so_linker = false;
+                        dev_deps_result = prepare_dev_deps(
+                            secret, key_in, {}, {}, linked_int128, system_link_args, cache_root,
+                            staging.path, &stat_index, /*windows_os=*/false, link_threads,
+                            &spawned_so_linker);
+                        if (spawned_so_linker) {
+                            ++timings.counters.processes_spawned;
+                        }
+                        if (dev_deps_result) {
+                            std::fill(in_dev_deps_vendor.begin(), in_dev_deps_vendor.end(), true);
+                        }
+                    }
+                }
+            }
+
+            std::vector<std::string> link_inputs;
+            link_inputs.reserve(cgu_count + 4);
+            // Phase 4B: at O0 executable links with >= 4 `shipped_std` CGUs (not already in
+            // `dev-deps`), collapse those stdlib objects into a single verified deterministic
+            // static archive (cached under `<cache_root>/bundles/` in incremental mode, staged
+            // under `--no-incremental` so `--verify-incremental` stays byte-identical).
+            std::optional<fs::path> std_bundle_path;
+            std::vector<bool> bundled_cgu(cgu_count, false);
+            if (!optimize && library_kind.empty() && sanitize.empty()) {
+                std::vector<StdBundleMember> std_members;
+                for (size_t i = 0; i < cgu_count; ++i) {
+                    if (is_std_cache_eligible(program, cgus, i) && !in_dev_deps_cgu[i]) {
+                        std_members.push_back(StdBundleMember{keys[i], digests[i], objects[i]});
+                    }
+                }
+                if (std_members.size() >= std_bundle_min_objects) {
+                    StageScope bundle_stage("std_bundle");
+                    std_bundle_path = prepare_std_bundle(
+                        secret, triple, selected->arch, std::move(std_members),
+                        use_persistent_link_cache ? cache_root : fs::path{},
+                        staging.path / (coff_indexed_bundle ? "std-bundle.lib" : "std-bundle.a"),
+                        use_persistent_link_cache ? &stat_index : nullptr, coff_indexed_bundle);
+                    if (std_bundle_path) {
+                        for (size_t i = 0; i < cgu_count; ++i) {
+                            if (is_std_cache_eligible(program, cgus, i) && !in_dev_deps_cgu[i]) {
+                                bundled_cgu[i] = true;
+                            }
+                        }
+                    }
+                }
+            }
+            bool bundle_inserted = false;
+            for (size_t i = 0; i < cgu_count; ++i) {
+                if (in_dev_deps_cgu[i]) {
+                    continue;
+                }
+                if (bundled_cgu[i]) {
+                    if (!bundle_inserted) {
+                        if (coff_indexed_bundle) {
+                            link_inputs.push_back(std_bundle_path->string());
+                        } else {
+                            link_inputs.emplace_back("--whole-archive");
+                            link_inputs.push_back(std_bundle_path->string());
+                            link_inputs.emplace_back("--no-whole-archive");
+                        }
+                        bundle_inserted = true;
+                    }
+                    continue;
+                }
+                link_inputs.push_back(objects[i].string());
+            }
+            if (!dev_deps_result || !dev_deps_result->includes_runtime) {
+                link_inputs.push_back(linked_runtime.string());
+            }
+            for (size_t v = 0; v < vendored.archives.size(); ++v) {
+                if (!in_dev_deps_vendor[v]) {
+                    link_inputs.push_back(vendored.archives[v].string());
+                }
+            }
+            // VG G3a (PK.2): compiled host C / C++ archives from [c-source.*].
+            for (const auto& archive : link_archives) {
+                link_inputs.push_back(archive);
+            }
+            if (dev_deps_result) {
+                link_inputs.push_back(dev_deps_result->link_input.string());
+            }
+            link_inputs.push_back(linked_int128.string());
             for (const size_t size : sizes) {
                 timings.counters.link_input_bytes += size;
             }
@@ -3845,26 +4214,13 @@ static int run_compiler(int argc, char** argv) {
                     link_extra.emplace_back("-lstdc++");
                 }
             }
-            // H9.6: shipped std modules' OS import libraries (ole32 for std::os::windows::ole),
-            // once each, unless `--link-lib` named them already. A function of the program's module
-            // set, which the CGU keys already cover.
-            std::vector<std::string> system_links;
-            for (const auto& unit : program.units) {
-                for (const auto system :
-                     module_system_links(unit->module.name, unit->shipped_std, selected->os)) {
-                    if (std::find(link_libraries.begin(), link_libraries.end(), system) ==
-                            link_libraries.end() &&
-                        std::find(system_links.begin(), system_links.end(), system) ==
-                            system_links.end()) {
-                        system_links.emplace_back(system);
-                        link_extra.push_back(link_library_argument(*selected, system));
-                    }
-                }
+            link_extra.insert(link_extra.end(), system_link_args.begin(), system_link_args.end());
+            if (dev_deps_result && !windows_os) {
+                link_extra.emplace_back("-rpath=$ORIGIN");
             }
             // RF2.a1 (library-output.md): a shared library links the captured -shared line (+ a
             // Windows import library, a Linux soname and an export list of exactly the
             // `export C fn`s); a static one archives the same inputs (objects, runtime, helpers).
-            const bool windows_os = std::string_view(selected->os) == "windows";
             if (library_kind == "shared" && !shared_link_available()) {
                 source.fail("E9002",
                             "shared libraries are unavailable: the compiler captured "
@@ -3916,7 +4272,6 @@ static int run_compiler(int argc, char** argv) {
             if (library_kind != "static") {
                 const auto tuned = release_link_arguments(opt_level);
                 link_extra.insert(link_extra.end(), tuned.begin(), tuned.end());
-                const size_t link_threads = default_codegen_workers(SIZE_MAX, opt_level, jobs);
                 const auto thread_args = linker_thread_arguments(selected->os, link_threads);
                 link_extra.insert(link_extra.end(), thread_args.begin(), thread_args.end());
                 if (thin_lto) {
@@ -4097,6 +4452,53 @@ static int run_compiler(int argc, char** argv) {
                 auto implib = output;
                 implib.replace_extension(".lib");
                 publish_file(staged_implib.path, implib);
+            }
+            if (dev_deps_result) {
+                const fs::path dst_rt =
+                    output.parent_path() / dev_deps_result->runtime_lib.filename();
+                bool need_place = true;
+                if (query_file_stat(dst_rt)) {
+                    const auto existing =
+                        stat_index.product_digest_of(dst_rt, dev_deps_max_bytes);
+                    if (existing && existing->size == dev_deps_result->runtime_digest.size &&
+                        digest_equal(existing->digest, dev_deps_result->runtime_digest.digest)) {
+                        need_place = false;
+                    }
+                }
+                if (need_place) {
+                    const RemoveOnExit staged_rt_lib(
+                        output.parent_path() /
+                        ("." + dst_rt.filename().string() + ".crux-staged-" + unique_suffix()));
+                    fs::copy_file(dev_deps_result->runtime_lib, staged_rt_lib.path,
+                                  fs::copy_options::overwrite_existing);
+                    try {
+                        publish_file(staged_rt_lib.path, dst_rt);
+                    } catch (const std::runtime_error&) {
+                        const auto existing =
+                            file_product_digest(secret, dst_rt, dev_deps_max_bytes);
+                        if (!existing || existing->size != dev_deps_result->runtime_digest.size ||
+                            !digest_equal(existing->digest,
+                                          dev_deps_result->runtime_digest.digest)) {
+                            throw;
+                        }
+                    }
+                }
+                placed_dev_deps_runtime = dst_rt;
+                placed_dev_deps_digest = dev_deps_result->runtime_digest;
+                if (use_store) {
+                    require_no_links(cache, fs::path("dev-deps-sidecar"), "dev-deps sidecar");
+                    replace_file(dev_deps_sidecar_file,
+                                 format_dev_deps_sidecar(
+                                     secret, dev_deps_result->runtime_lib.filename().string(),
+                                     dev_deps_result->runtime_digest));
+                }
+            } else if (use_store) {
+                if (dev_shared_deps_active) {
+                    require_no_links(cache, fs::path("dev-deps-sidecar"), "dev-deps sidecar");
+                    replace_file(dev_deps_sidecar_file, format_dev_deps_sidecar_none(secret));
+                } else {
+                    fs::remove(dev_deps_sidecar_file, ignored);
+                }
             }
             publish_file(staged_output.path, output);
             if (is_reloadable) {
@@ -4481,6 +4883,12 @@ static int run_compiler(int argc, char** argv) {
                     }
                 }
                 record.files.insert(record.files.end(), vendor_files.begin(), vendor_files.end());
+                if (!placed_dev_deps_runtime.empty() && placed_dev_deps_digest) {
+                    timings.counters.bytes_hashed += placed_dev_deps_digest->size;
+                    record.files.push_back({placed_dev_deps_runtime.string(),
+                                            placed_dev_deps_digest->size,
+                                            placed_dev_deps_digest->digest});
+                }
                 // The loader asks the same question many times (every importer probes its
                 // imports): one record per distinct (kind, path, other, result), first-seen order.
                 std::set<std::tuple<char, std::string_view, std::string_view, std::string_view>>
