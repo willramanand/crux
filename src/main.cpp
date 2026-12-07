@@ -1602,6 +1602,10 @@ static int run_compiler(int argc, char** argv) {
                                          entry.extra_non_root_warnings.end());
             }
         };
+        auto unit_has_skipped_body = [](const Unit& u) {
+            return std::any_of(u.module.functions.begin(), u.module.functions.end(),
+                               [](const Function& f) { return f.summary_skipped; });
+        };
         std::unique_ptr<WarmProgramEntry> warm_entry;
         bool used_warm_program = false;
         bool warm_root_dirty = false;
@@ -1613,6 +1617,11 @@ static int run_compiler(int argc, char** argv) {
                     if (!cand || !cand->program || !cand->root_source ||
                         cand->program->units.empty() || cand->program->partition_mutated_async ||
                         cand->program->instances_forgotten || cand->program->reclaim_failed) {
+                        cand.reset();
+                        return;
+                    }
+                    if (!root_was_installed && !cand->root_stubbed &&
+                        !cand->program->phases_complete) {
                         cand.reset();
                         return;
                     }
@@ -1661,9 +1670,10 @@ static int run_compiler(int argc, char** argv) {
                     }
                 });
                 if (diff.usable) {
-                    for (const auto& [u, st] : diff.refreshed_stamps) {
+                    for (const auto& [u, st, ref_ns] : diff.refreshed_stamps) {
                         if (u >= 1 && u - 1 < candidate->non_root_stamps.size()) {
                             candidate->non_root_stamps[u - 1].stat = st;
+                            candidate->non_root_stamps[u - 1].stored_at_ns = ref_ns;
                         }
                     }
                     if (candidate->unit_warnings.size() != candidate->program->units.size()) {
@@ -1710,19 +1720,28 @@ static int run_compiler(int argc, char** argv) {
                                 *candidate->program, dirty_inputs, is_exec,
                                 timings.counters.borrow_work, &nr_resolve_ms, &nr_borrow_ms);
                             if (nr.syntax_or_check_error) {
-                                // Dirty non-root unit had a type/borrow error; diagnostics are in
-                                // `source.diagnostics` and `candidate->program` was rolled back!
-                                checks["syntax"] = "passed";
-                                if (nr.failed_in_borrow) {
-                                    checks["types"] = "passed";
-                                    active = "ownership";
+                                if (diff.root_dirty) {
+                                    // Both root and non-root changed: fall back cleanly so full
+                                    // check produces exact `--no-daemon` diagnostics & phase order
+                                    // while preserving the rolled-back warm baseline in cache.
+                                    source.diagnostics.clear();
+                                    try_return_warm_candidate(candidate, false);
+                                    non_root_ok = false;
                                 } else {
-                                    active = "types";
+                                    // Dirty non-root unit had a type/borrow error; diagnostics are
+                                    // in `source.diagnostics` and `candidate->program` was rolled
+                                    // back!
+                                    checks["syntax"] = "passed";
+                                    if (nr.failed_in_borrow) {
+                                        checks["types"] = "passed";
+                                        active = "ownership";
+                                    } else {
+                                        active = "types";
+                                    }
+                                    try_return_warm_candidate(candidate, false);
+                                    throw Stop{};
                                 }
-                                try_return_warm_candidate(candidate, false);
-                                throw Stop{};
-                            }
-                            if (!nr.applied || nr.fallback_full) {
+                            } else if (!nr.applied || nr.fallback_full) {
                                 // Declaration/interface/side-effect change or syntax error: keep
                                 // the untouched warm baseline in cache and fall back to full check.
                                 try_return_warm_candidate(candidate, false);
@@ -1734,7 +1753,8 @@ static int run_compiler(int argc, char** argv) {
                                 for (const size_t u : checked_non_root) {
                                     candidate->unit_warnings[u] =
                                         candidate->program->units[u]->source->warnings;
-                                    if (u < candidate->unit_had_skipped_bodies.size()) {
+                                    if (u < candidate->unit_had_skipped_bodies.size() &&
+                                        !unit_has_skipped_body(*candidate->program->units[u])) {
                                         candidate->unit_had_skipped_bodies[u] = 0;
                                     }
                                 }
@@ -1783,13 +1803,16 @@ static int run_compiler(int argc, char** argv) {
                             }
                             checks["syntax"] = "passed";
                             active = "types";
-                            forget_root_checking(*candidate->program);
                             std::vector<Span> inactive;
                             bool root_installed = false;
                             bool needs_full = false;
                             bool stopped = false;
                             try {
+                                // Run prepare_root BEFORE forget_root_checking so an invalid
+                                // `@target::...` error in root leaves `candidate->program`
+                                // completely untouched!
                                 prepare_root(source, module, source_plan.get(), build, inactive);
+                                forget_root_checking(*candidate->program);
                                 install_root(*candidate->program, source, std::move(module),
                                              std::move(inactive));
                                 root_installed = true;
@@ -2348,7 +2371,8 @@ static int run_compiler(int argc, char** argv) {
                                 can_store = false;
                                 break;
                             }
-                            if (u < warm_store->unit_had_skipped_bodies.size()) {
+                            if (u < warm_store->unit_had_skipped_bodies.size() &&
+                                !unit_has_skipped_body(*program.units[u])) {
                                 warm_store->unit_had_skipped_bodies[u] = 0;
                             }
                         }
@@ -4393,7 +4417,8 @@ static int run_compiler(int argc, char** argv) {
                             can_store = false;
                             break;
                         }
-                        if (u < warm_store->unit_had_skipped_bodies.size()) {
+                        if (u < warm_store->unit_had_skipped_bodies.size() &&
+                            !unit_has_skipped_body(*program.units[u])) {
                             warm_store->unit_had_skipped_bodies[u] = 0;
                         }
                     }

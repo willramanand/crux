@@ -68300,6 +68300,119 @@ fn main(): i32 {
                            compute_sig="pub fn compute(x: i32, y: i32): i32"),
             )
             run_step("check_nr_after_err", cmd="check", expect_mods=1)
+
+            # 13. RV-7A BLOCKING #3 regression: invalid `@target::...` on a root fn fails inside
+            #     `prepare_root` BEFORE `forget_root_checking`; reverting root must hit zero-dirty
+            #     warm cache cleanly with exact `--no-daemon` parity (never returning half-forgotten
+            #     Program state!).
+            good_main = make_main(compute_call="mod_49::compute(2, 14)")
+            write_pair("main.cx", good_main)
+            run_step("check_before_bad_target", cmd="check", expect_mods=0)
+            bad_target_main = good_main.replace(
+                "fn main(): i32 {",
+                '@target::os("not_a_real_os_xyz")\nfn gated_only() {}\nfn main(): i32 {',
+            )
+            write_pair("main.cx", bad_target_main)
+            run_step("check_bad_target_root", cmd="check", expect_ok=False)
+            write_pair("main.cx", good_main)
+            run_step("check_after_bad_target_revert", cmd="check", expect_mods=0)
+            self.assertEqual(run_step("build_after_bad_target_revert"), 39)
+
+            # 14. RV-7A MAJOR #4 regression: combined non-root + root edit where non-root has a
+            #     type error and root ALSO has a type error -> must match `--no-daemon` diagnostics!
+            write_pair(
+                "mod_49.cx",
+                make_mod49('let bad_nr: i32 = "err";\n    return bad_nr + y;', proj_expr="p.b",
+                           compute_sig="pub fn compute(x: i32, y: i32): i32"),
+            )
+            write_pair(
+                "main.cx",
+                good_main.replace("let c = ", 'let bad_root: bool = 42;\n    let c = '),
+            )
+            run_step("combined_nr_and_root_err", cmd="check", expect_ok=False)
+            write_pair(
+                "mod_49.cx",
+                make_mod49("let base = mid_4::step(x);\n    return base + y + 3;", proj_expr="p.b",
+                           compute_sig="pub fn compute(x: i32, y: i32): i32"),
+            )
+            write_pair("main.cx", good_main)
+            run_step("check_after_combined_err", cmd="check", expect_mods=0)
+
+            # 15. RV-7A BLOCKING #2 regression: summarized non-root module with a void expression-
+            #     body function (`fn ping() => pong();`) alongside a plain function; editing the
+            #     plain function body must fall back cleanly instead of clearing
+            #     `unit_had_skipped_bodies` while `ping` is still `summary_skipped`.
+            write_pair(
+                "expr_mod.cx",
+                "module expr_mod;\n"
+                "fn pong() {}\n"
+                "pub fn ping() => pong();\n"
+                "pub fn val(x: i32): i32 {\n"
+                "    var t: i32 = x + 1;\n"
+                "    return t;\n"
+                "}\n",
+                backdate=True,
+            )
+            expr_main_1 = (
+                "module app;\n"
+                "import expr_mod;\n"
+                "fn main(): i32 {\n"
+                "    expr_mod::ping();\n"
+                "    return expr_mod::val(10);\n"
+                "}\n"
+            )
+            write_pair("main.cx", expr_main_1)
+            # First build writes on-disk summaries for expr_mod.cx using a shared output path.
+            exe_d_expr = proj_d / f"app_expr{exe_ext}"
+            exe_c_expr = proj_c / f"app_expr{exe_ext}"
+            for (proj, exe, flag, env) in (
+                (proj_d, exe_d_expr, "--daemon", env_d),
+                (proj_c, exe_c_expr, "--no-daemon", env_c),
+            ):
+                r = self.invoke("build", proj / "main.cx", "-o", exe,
+                                "--cache-root", proj / "cache_expr", flag, env=env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+            # Stop & restart daemon so the next build loads expr_mod.cx from on-disk summaries
+            # (leaving `expr_mod::ping` with `summary_skipped = true` inside WarmProgramCache).
+            subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
+                           capture_output=True, text=True, timeout=15)
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import expr_mod;\n"
+                "fn main(): i32 {\n"
+                "    expr_mod::ping();\n"
+                "    return expr_mod::val(12);\n"
+                "}\n",
+            )
+            for (proj, exe, flag, env) in (
+                (proj_d, exe_d_expr, "--daemon", env_d),
+                (proj_c, exe_c_expr, "--no-daemon", env_c),
+            ):
+                r = self.invoke("build", proj / "main.cx", "-o", exe,
+                                "--cache-root", proj / "cache_expr", flag, env=env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+            # Now edit ONLY the plain function body `val` in summarized `expr_mod.cx`!
+            write_pair(
+                "expr_mod.cx",
+                "module expr_mod;\n"
+                "fn pong() {}\n"
+                "pub fn ping() => pong();\n"
+                "pub fn val(x: i32): i32 {\n"
+                "    var t: i32 = x + 5;\n"
+                "    return t;\n"
+                "}\n",
+            )
+            rd = self.invoke("build", proj_d / "main.cx", "-o", exe_d_expr,
+                             "--cache-root", proj_d / "cache_expr", "--daemon", env=env_d)
+            rc = self.invoke("build", proj_c / "main.cx", "-o", exe_c_expr,
+                             "--cache-root", proj_c / "cache_expr", "--no-daemon", env=env_c)
+            self.assertEqual(rd.returncode, 0, rd.stderr)
+            self.assertEqual(rc.returncode, 0, rc.stderr)
+            od = subprocess.run([str(exe_d_expr)], capture_output=True, text=True, timeout=15 * SCALE)
+            oc = subprocess.run([str(exe_c_expr)], capture_output=True, text=True, timeout=15 * SCALE)
+            self.assertEqual(od.returncode, 17)
+            self.assertEqual(od.returncode, oc.returncode)
         finally:
             subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
                            capture_output=True, text=True, timeout=15)

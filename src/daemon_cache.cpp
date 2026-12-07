@@ -546,7 +546,7 @@ bool daemon_diff_warm_program(const WarmProgramEntry& entry, const Source& root_
     const size_t unit_count = entry.non_root_stamps.size();
     std::atomic<bool> ok{true};
     std::vector<std::optional<DirtyNonRootUnit>> dirty_slots(unit_count);
-    std::vector<std::optional<FileStatMeta>> refreshed_slots(unit_count);
+    std::vector<std::optional<std::pair<FileStatMeta, int64_t>>> refreshed_slots(unit_count);
 
     // Validate all non-root source files and embedded files (stat + 2s racily-clean content check).
     // Embedded file drift or shipped_std drift or deleted/too-large file => full miss (`ok = false`).
@@ -596,6 +596,7 @@ bool daemon_diff_warm_program(const WarmProgramEntry& entry, const Source& root_
         }
 
         // Either stat drifted (edit or touch) or inside 2s racily-clean window: read once.
+        const int64_t read_start_ns = wall_now_ns();
         auto read = read_bounded(upath, source_limit);
         const auto post_stat = query_file_stat(upath);
         if (read.status != BoundedRead::Ok) {
@@ -604,9 +605,11 @@ bool daemon_diff_warm_program(const WarmProgramEntry& entry, const Source& root_
         }
         const Digest raw_digest = hash_bytes(read.text);
         if (raw_digest == stamp.compiled_raw_digest && read.text == unit.source->text) {
-            // Bytes unchanged (touch or racily-clean match).
-            if (*cur_stat != stamp.stat && post_stat && *post_stat == *cur_stat) {
-                refreshed_slots[idx] = *cur_stat;
+            // Bytes unchanged (touch or racily-clean match): refresh stat + stored_at_ns so this
+            // clean file can re-enter the zero-read stat fast path once outside the 2s window.
+            if (post_stat && *post_stat == *cur_stat &&
+                (*cur_stat != stamp.stat || !stat_outside_racy_window(*cur_stat, stamp.stored_at_ns))) {
+                refreshed_slots[idx] = std::pair<FileStatMeta, int64_t>{*cur_stat, read_start_ns};
             }
             return true;
         }
@@ -677,7 +680,8 @@ bool daemon_diff_warm_program(const WarmProgramEntry& entry, const Source& root_
         if (dirty_slots[idx]) {
             diff.dirty_non_root.push_back(std::move(*dirty_slots[idx]));
         } else if (refreshed_slots[idx]) {
-            diff.refreshed_stamps.emplace_back(idx + 1, *refreshed_slots[idx]);
+            diff.refreshed_stamps.emplace_back(idx + 1, refreshed_slots[idx]->first,
+                                               refreshed_slots[idx]->second);
         }
     }
     diff.usable = true;

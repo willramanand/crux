@@ -31666,9 +31666,39 @@ void recheck_root(Program& program, bool executable, bool& needs_full) {
 }
 
 namespace {
+bool stmt_has_const_for(const Stmt& st);
+
+bool expr_has_const_for(const Expr& ex) {
+    for (const auto& a : ex.args) {
+        if (a && expr_has_const_for(*a)) {
+            return true;
+        }
+    }
+    for (const auto& arm : ex.arms) {
+        if (!arm) {
+            continue;
+        }
+        if (arm->guard && expr_has_const_for(*arm->guard)) {
+            return true;
+        }
+        if (arm->expr && expr_has_const_for(*arm->expr)) {
+            return true;
+        }
+        if (arm->body && stmt_has_const_for(*arm->body)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool stmt_has_const_for(const Stmt& st) {
     if (st.kind == Stmt::ConstFor) {
         return true;
+    }
+    for (const E* ex : {&st.expr, &st.condition, &st.place}) {
+        if (*ex && expr_has_const_for(**ex)) {
+            return true;
+        }
     }
     for (const auto& child : st.statements) {
         if (child && stmt_has_const_for(*child)) {
@@ -31678,13 +31708,6 @@ bool stmt_has_const_for(const Stmt& st) {
     for (const S* child : {&st.body, &st.otherwise, &st.init, &st.increment}) {
         if (*child && stmt_has_const_for(**child)) {
             return true;
-        }
-    }
-    if (st.expr) {
-        for (const auto& arm : st.expr->arms) {
-            if (arm && arm->body && stmt_has_const_for(*arm->body)) {
-                return true;
-            }
         }
     }
     return false;
@@ -31838,10 +31861,16 @@ bool is_unit_body_only_compatible(const Unit& old_unit, const Source& new_source
         return false;
     }
     const auto same_span_and_line = [&](Span a, Span b) {
-        if (a.start != b.start || a.end != b.end) {
+        if (a.start != b.start || a.end != b.end || a.end > old_unit.source->text.size() ||
+            b.end > new_source.text.size()) {
             return false;
         }
-        return old_unit.source->locate(a).start == new_source.locate(b).start;
+        if (old_unit.source->locate(a).start != new_source.locate(b).start) {
+            return false;
+        }
+        const std::string_view os(old_unit.source->text.data() + a.start, a.end - a.start);
+        const std::string_view ns(new_source.text.data() + b.start, b.end - b.start);
+        return os == ns;
     };
     // Constants, static globals, and static_asserts keep their checked ASTs from old_unit:
     // require their spans and lines to stay exact against new_source.
@@ -31906,8 +31935,9 @@ bool is_unit_body_only_compatible(const Unit& old_unit, const Source& new_source
             body_pairs.emplace_back(old_sp, new_sp);
         } else {
             // Non-replaceable fn (generic template, const fn, extern C fn, expression body):
-            // keeps checked AST from old_unit, so its span and line must stay identical.
-            if (!same_span_and_line(of.span, nf.span)) {
+            // keeps checked AST from old_unit, so it must NOT have been summary-skipped and its
+            // span, line, and exact source substring must stay identical.
+            if (of.summary_skipped || of.lazy_body.end != 0 || !same_span_and_line(of.span, nf.span)) {
                 return false;
             }
         }
@@ -32068,6 +32098,12 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
     });
 
     // Save O(1) rollback snapshot for every dirty unit + Program append-only table sizes.
+    struct SavedBorrowState {
+        std::vector<bool> replaces_parameters;
+        std::vector<Span> replacement_spans;
+        std::vector<ReplacementCall> replacement_calls;
+        ReceiverView inferred_receiver_view;
+    };
     struct SavedPlainFn {
         size_t fn_index = 0;
         S body;
@@ -32077,10 +32113,6 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
         std::vector<Span> param_spans;
         std::vector<int> param_symbols;
         std::vector<bool> param_raw_address;
-        std::vector<bool> replaces_parameters;
-        std::vector<Span> replacement_spans;
-        std::vector<ReplacementCall> replacement_calls;
-        ReceiverView inferred_receiver_view;
         std::vector<std::pair<int, std::vector<size_t>>> partial_moves;
     };
     struct SavedUnit {
@@ -32095,6 +32127,8 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
             conform_spans;
         std::vector<std::vector<Span>> struct_field_spans, enum_variant_spans;
         std::vector<SavedPlainFn> fns;
+        std::vector<SavedBorrowState> all_fn_borrows;
+        std::vector<SavedBorrowState> synth_borrows;
     };
     std::vector<SavedUnit> snapshots;
     snapshots.reserve(parsed.size());
@@ -32113,6 +32147,13 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
     const size_t saved_type_name_bytes_spent = program.type_name_bytes_spent;
     const size_t saved_alias_result_positions = program.alias_result_positions;
     const uint64_t saved_body_effects = program.body_effects;
+    const size_t saved_instance_name_bytes = program.instance_name_bytes;
+    const bool saved_has_const_for = program.has_const_for;
+    const bool saved_executable_build = program.executable_build;
+    const size_t saved_type_name_budget = program.type_name_budget;
+    const size_t saved_alias_result_budget = program.alias_result_budget;
+    const size_t saved_type_name_bytes_prior = program.type_name_bytes_prior;
+    const size_t saved_type_name_bytes_start = program.type_name_bytes_start;
 
     // Step 3: Snapshot and install new plain bodies & updated spans into each dirty unit.
     for (auto& p : parsed) {
@@ -32172,6 +32213,24 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
             snap.conform_spans.push_back(unit.module.conformances[i].span);
             unit.module.conformances[i].span = p.module.conformances[i].span;
         }
+        // Snapshot borrow fields for ALL functions and synthesized_methods in this dirty unit,
+        // because check_borrows_units visits every function & synthesized method in dirty units.
+        snap.all_fn_borrows.reserve(unit.module.functions.size());
+        for (const auto& f : unit.module.functions) {
+            snap.all_fn_borrows.push_back(SavedBorrowState{
+                f.replaces_parameters, f.replacement_spans, f.replacement_calls,
+                f.inferred_receiver_view});
+        }
+        snap.synth_borrows.reserve(unit.module.synthesized_methods.size());
+        for (const auto& fp : unit.module.synthesized_methods) {
+            if (fp) {
+                snap.synth_borrows.push_back(SavedBorrowState{
+                    fp->replaces_parameters, fp->replacement_spans, fp->replacement_calls,
+                    fp->inferred_receiver_view});
+            } else {
+                snap.synth_borrows.emplace_back();
+            }
+        }
         snap.fns.reserve(p.replaceable_fns.size());
         for (const size_t fi : p.replaceable_fns) {
             auto& of = unit.module.functions[fi];
@@ -32193,10 +32252,6 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
                 of.parameters[pi].symbol = -1;
                 of.parameters[pi].raw_address = false;
             }
-            sf.replaces_parameters = of.replaces_parameters;
-            sf.replacement_spans = of.replacement_spans;
-            sf.replacement_calls = std::move(of.replacement_calls);
-            sf.inferred_receiver_view = std::move(of.inferred_receiver_view);
             sf.partial_moves = std::move(of.partial_moves);
             of.body = std::move(nf.body);
             of.span = nf.span;
@@ -32227,6 +32282,9 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
                 if (program.nominal_depths) {
                     program.nominal_depths->erase(key);
                 }
+                if (program.nominal_contains_array) {
+                    program.nominal_contains_array->erase(key);
+                }
                 vec.pop_back();
             }
         };
@@ -32243,6 +32301,9 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
             if (program.nominal_depths) {
                 program.nominal_depths->erase(key);
             }
+            if (program.nominal_contains_array) {
+                program.nominal_contains_array->erase(key);
+            }
             program.result_shapes.pop_back();
         }
         if (program.async_polls.size() > saved_async_polls) {
@@ -32254,12 +32315,25 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
         program.unsettled_instances.clear();
         program.instance_nesting = 0;
         program.template_fields = 0;
+        program.opaque_pointee = false;
+        program.type_nesting = 0;
+        program.alias_level = 0;
+        program.alias_targets_resolving = 0;
         program.type_parameters = nullptr;
         program.checking_unit = nullptr;
         program.checking_phase = Program::phase_other;
         program.type_name_bytes_spent = saved_type_name_bytes_spent;
         program.alias_result_positions = saved_alias_result_positions;
         program.body_effects = saved_body_effects;
+        program.instance_name_bytes = saved_instance_name_bytes;
+        program.has_const_for = saved_has_const_for;
+        program.executable_build = saved_executable_build;
+        program.type_name_budget = saved_type_name_budget;
+        program.alias_result_budget = saved_alias_result_budget;
+        program.type_name_bytes_prior = saved_type_name_bytes_prior;
+        program.type_name_bytes_start = saved_type_name_bytes_start;
+        program.type_facts.reset();
+        program.result_position_memo.reset();
         for (auto& snap : snapshots) {
             auto& unit = *program.units[snap.unit_index];
             unit.storage = std::move(snap.storage);
@@ -32302,11 +32376,27 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
                     f.parameters[pi].symbol = sf.param_symbols[pi];
                     f.parameters[pi].raw_address = sf.param_raw_address[pi];
                 }
-                f.replaces_parameters = std::move(sf.replaces_parameters);
-                f.replacement_spans = std::move(sf.replacement_spans);
-                f.replacement_calls = std::move(sf.replacement_calls);
-                f.inferred_receiver_view = std::move(sf.inferred_receiver_view);
                 f.partial_moves = std::move(sf.partial_moves);
+            }
+            for (size_t i = 0; i < snap.all_fn_borrows.size() && i < unit.module.functions.size();
+                 ++i) {
+                auto& f = unit.module.functions[i];
+                auto& sb = snap.all_fn_borrows[i];
+                f.replaces_parameters = std::move(sb.replaces_parameters);
+                f.replacement_spans = std::move(sb.replacement_spans);
+                f.replacement_calls = std::move(sb.replacement_calls);
+                f.inferred_receiver_view = std::move(sb.inferred_receiver_view);
+            }
+            for (size_t i = 0;
+                 i < snap.synth_borrows.size() && i < unit.module.synthesized_methods.size(); ++i) {
+                if (unit.module.synthesized_methods[i]) {
+                    auto& f = *unit.module.synthesized_methods[i];
+                    auto& sb = snap.synth_borrows[i];
+                    f.replaces_parameters = std::move(sb.replaces_parameters);
+                    f.replacement_spans = std::move(sb.replacement_spans);
+                    f.replacement_calls = std::move(sb.replacement_calls);
+                    f.inferred_receiver_view = std::move(sb.inferred_receiver_view);
+                }
             }
         }
         program.phases_complete = true;
@@ -32703,8 +32793,13 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
         return out;
     }
 
-    // Step 6: Post-check interface verification (catches `replaces_parameters` flips on pub /
-    // conformance methods AND `inline_projection` changes!).
+    // Step 6: Post-check interface verification (catches `replaces_parameters` flips on ANY pub /
+    // conformance function or synthesized method AND `inline_projection` changes!).
+    const auto externally_callable_fn = [](const Function& f) {
+        return f.public_symbol || f.conformance_statement.has_value() ||
+               !f.also_implements.empty() || f.conformance_qualifier.has_value() ||
+               f.default_body_template;
+    };
     for (const auto& snap : snapshots) {
         const auto& unit = *program.units[snap.unit_index];
         if (interface_text(unit.module) != snap.old_iface) {
@@ -32712,12 +32807,20 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
             out.fallback_full = true;
             return out;
         }
-        for (const auto& sf : snap.fns) {
-            const auto& f = unit.module.functions[sf.fn_index];
-            const bool externally_callable = f.public_symbol || f.conformance_statement.has_value() ||
-                                             !f.also_implements.empty() ||
-                                             f.conformance_qualifier.has_value();
-            if (externally_callable && f.replaces_parameters != sf.replaces_parameters) {
+        for (size_t i = 0; i < unit.module.functions.size() && i < snap.all_fn_borrows.size();
+             ++i) {
+            const auto& f = unit.module.functions[i];
+            if (externally_callable_fn(f) &&
+                f.replaces_parameters != snap.all_fn_borrows[i].replaces_parameters) {
+                rollback();
+                out.fallback_full = true;
+                return out;
+            }
+        }
+        for (size_t i = 0;
+             i < unit.module.synthesized_methods.size() && i < snap.synth_borrows.size(); ++i) {
+            const auto& fp = unit.module.synthesized_methods[i];
+            if (fp && fp->replaces_parameters != snap.synth_borrows[i].replaces_parameters) {
                 rollback();
                 out.fallback_full = true;
                 return out;
@@ -32729,6 +32832,7 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
     program.phases_complete = true;
     program.borrows_checked = true;
     program.type_facts.reset();
+    program.result_position_memo.reset();
     out.applied = true;
     out.checked_units = std::move(ordered_dirty);
     return out;

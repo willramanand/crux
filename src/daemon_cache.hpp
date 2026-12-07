@@ -212,8 +212,9 @@ struct WarmProgramDiff {
     bool usable = false; // false => full miss (embed/shipped_std/probe/deleted/too-large)
     bool root_dirty = false;
     std::vector<DirtyNonRootUnit> dirty_non_root; // sorted by unit_index ascending
-    // Clean non-root units whose mtime/ctime drifted with identical bytes (can refresh stamp).
-    std::vector<std::pair<size_t, FileStatMeta>> refreshed_stamps;
+    // Clean non-root units whose mtime/ctime drifted with identical bytes (or exited racy window):
+    // `(unit_index, refreshed_stat, stored_at_ns_before_read)` so warm cache can refresh stamp.
+    std::vector<std::tuple<size_t, FileStatMeta, int64_t>> refreshed_stamps;
 };
 
 struct WarmProgramEntry {
