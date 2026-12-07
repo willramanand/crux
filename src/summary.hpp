@@ -36,6 +36,7 @@ struct Partition;
 // const fn (constants run it), not async / gen (the frame transform needs it), no closure, and
 // not shaped like an inline projection (importers inline its checked body, D787).
 bool summary_plain_function(const Function& f);
+bool contains_const_for(const Stmt& st);
 
 // Read bounds (untrusted input). The file never exceeds summary_size_bound(source bytes): every
 // recorded unit and function is a unit / function of the program, so it is proportional to the

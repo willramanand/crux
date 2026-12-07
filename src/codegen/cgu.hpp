@@ -4,8 +4,6 @@
 // Lowering (src/lowering) reads these records; partition() lives with the driver's codegen.
 #pragma once
 
-#include "codegen/reachability.hpp"
-
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -20,6 +18,8 @@ struct Program;
 struct Function;
 struct Constant;
 struct GlobalDeclaration;
+struct ReachabilityOptions;
+struct SummaryReachMap;
 
 // One function of a CGU and the unit (program.units index) that declares it.
 struct CguFunction {
@@ -107,9 +107,10 @@ struct Partition {
 // D33 / D-P2.30: O0, O1, and O2 (default `O2Cgus::module`) -> one CGU per live unit, in
 // program.order (or per bucket of a unit over 64 KB, D36); order = (program.order position,
 // bucket). Dead units (with 0 reachable non-generic functions and 0 reachable statics, except unit
-// 0) emit 0 CGUs when reachability pruning is active.
-Partition partition(const Program& program, int opt_level,
-                    const ReachabilityOptions& reach_opts = {},
+// 0) emit 0 CGUs when reachability pruning is active; live summary-eligible units retain all their
+// non-generic functions/statics stably so module summaries and CGU keys stay caller-independent.
+Partition partition(const Program& program, int opt_level);
+Partition partition(const Program& program, int opt_level, const ReachabilityOptions& reach_opts,
                     const SummaryReachMap* summary_reach = nullptr);
 // Whether `f`'s own unit CGU (of `buckets` buckets) defines it `hidden` (other CGUs may call it)
 // rather than `internal`.

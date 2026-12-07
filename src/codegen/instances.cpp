@@ -109,14 +109,6 @@ const std::string& recheck_mode() {
     }();
     return mode;
 }
-bool mentions_parameter(const Type& t) {
-    return t.form == Type::Parameter || (t.traits && t.traits->parametric) ||
-           (t.form == Type::Array && t.length_expr != nullptr) ||
-           (t.element && mentions_parameter(*t.element)) ||
-           (t.error && mentions_parameter(*t.error)) ||
-           (t.params &&
-            std::ranges::any_of(*t.params, [](const Type& p) { return mentions_parameter(p); }));
-}
 size_t type_depth(const Type& t) {
     size_t depth = 1;
     if (t.element) {
@@ -151,29 +143,6 @@ template <class F> void walk_stmt(const Stmt& s, F& visit) {
             walk_stmt(**child, visit);
         }
     }
-}
-bool contains_const_for_tree(const Stmt& s) {
-    if (s.kind == Stmt::ConstFor) {
-        return true;
-    }
-    for (const auto& child : s.statements) {
-        if (child && contains_const_for_tree(*child)) {
-            return true;
-        }
-    }
-    for (const S* child : {&s.body, &s.otherwise, &s.init, &s.increment}) {
-        if (*child && contains_const_for_tree(**child)) {
-            return true;
-        }
-    }
-    if (s.expr) {
-        for (const auto& arm : s.expr->arms) {
-            if (arm->body && contains_const_for_tree(*arm->body)) {
-                return true;
-            }
-        }
-    }
-    return false;
 }
 int max_symbol_in_stmt(const Stmt& s);
 int max_symbol_in_expr(const Expr& e) {
@@ -599,7 +568,7 @@ class Instantiator {
             }
             return t;
         }
-        if (!mentions_parameter(t)) {
+        if (!type_mentions_any_parameter(t)) {
             return t;
         }
         if (t.traits && t.traits->parametric) {
@@ -623,7 +592,7 @@ class Instantiator {
         if (t.form == Type::Result) {
             Type made =
                 Type::result(std::move(element), substitute_in(*t.error, g, args, use_meta_scopes));
-            if (!mentions_parameter(made)) {
+            if (!type_mentions_any_parameter(made)) {
                 made = instance_result_shape(const_cast<Program&>(program), request_unit, made);
             }
             return made;
@@ -2079,7 +2048,8 @@ class Instantiator {
         // RF1.d (D1027): a generic-side transmute / bitcast, sized now that T is concrete.
         if (e.kind == Expr::PointerMethod && (e.text == "transmute" || e.text == "bitcast") &&
             c->args.size() == 1 &&
-            (mentions_parameter(e.args[0]->type) || mentions_parameter(e.type))) {
+            (type_mentions_any_parameter(e.args[0]->type) ||
+             type_mentions_any_parameter(e.type))) {
             if (const auto why =
                     byte_cast_instance_error(program, e.text, c->args[0]->type, c->type);
                 !why.empty()) {
@@ -2199,7 +2169,7 @@ class Instantiator {
             // L-7 slice 2: a table loader called from a generic body checks its table type
             // here, once the instance makes it concrete (the checker skipped a parameter).
             if (call->generic->foreign_table && !call->args.empty() &&
-                !mentions_parameter(call->args[0])) {
+                !type_mentions_any_parameter(call->args[0])) {
                 std::string why;
                 if (!symbol_table_shape(program, call->args[0], why)) {
                     fail(current_unit, "E0872", why + " ('" + call->generic->name + "')", e.span);
@@ -2811,7 +2781,7 @@ void run_recheck_mode(const Program& program, const Partition& result) {
         const size_t unit = result.instance_units[i];
         auto& source = *program.units[unit]->source;
         const auto residue = [&](const Type& t, Span span) {
-            if (mentions_parameter(t)) {
+            if (type_mentions_any_parameter(t)) {
                 source.fail("E9000",
                             "internal compiler error: instance '" + f.link_name +
                                 "' keeps a type parameter in " + display_type(t) +
@@ -2855,7 +2825,7 @@ void run_recheck_mode(const Program& program, const Partition& result) {
         const size_t unit = result.expanded_units[i];
         auto& source = *program.units[unit]->source;
         const auto residue = [&](const Type& t, Span span) {
-            if (mentions_parameter(t)) {
+            if (type_mentions_any_parameter(t)) {
                 source.fail("E9000",
                             "internal compiler error: expanded fn '" + f.link_name +
                                 "' keeps a type parameter in " + display_type(t) +
@@ -2905,13 +2875,13 @@ void place_instances_in(const Program& program, Partition& result) {
     bool any = false;
     for (size_t u = 0; u < program.units.size(); ++u) {
         for (const auto& f : program.units[u]->module.functions) {
-            if (!f.generics.empty() || (f.body && contains_const_for_tree(*f.body))) {
+            if (!f.generics.empty() || (f.body && contains_const_for(*f.body))) {
                 any = true;
                 break;
             }
         }
         for (const auto& fp : program.units[u]->module.synthesized_methods) {
-            if (!fp->generics.empty() || (fp->body && contains_const_for_tree(*fp->body))) {
+            if (!fp->generics.empty() || (fp->body && contains_const_for(*fp->body))) {
                 any = true;
                 break;
             }
@@ -2930,7 +2900,7 @@ void place_instances_in(const Program& program, Partition& result) {
     for (auto& cgu : result.cgus) {
         for (auto& entry : cgu.fns) {
             const Function* orig = entry.function;
-            if (!orig->generics.empty() || !orig->body || !contains_const_for_tree(*orig->body)) {
+            if (!orig->generics.empty() || !orig->body || !contains_const_for(*orig->body)) {
                 continue;
             }
             const Function*& exp = expanded_non_generic[orig];
@@ -2985,7 +2955,7 @@ void place_instances_in(const Program& program, Partition& result) {
                 continue;
             }
             if (std::any_of(s->instance_args.begin(), s->instance_args.end(),
-                            [](const Type& t) { return mentions_parameter(t); })) {
+                            [](const Type& t) { return type_mentions_any_parameter(t); })) {
                 continue;
             }
             if (destructors.contains(name)) {
@@ -3001,7 +2971,7 @@ void place_instances_in(const Program& program, Partition& result) {
             if (!en->instance_of || !en->instance_of->destructor || en->poisoned ||
                 destructors.contains(name) ||
                 std::any_of(en->instance_args.begin(), en->instance_args.end(),
-                            [](const Type& t) { return mentions_parameter(t); })) {
+                            [](const Type& t) { return type_mentions_any_parameter(t); })) {
                 continue;
             }
             auto call = std::make_shared<InstanceCall>();
@@ -3132,36 +3102,22 @@ ReachablePlan plan_reachable_instances(const Program& program, Partition& result
 
 namespace {
 void collect_generic_destructors_for_fn(
-    const Program& program, const Partition& partition, const Function& f, size_t fn_unit,
-    const Reachability& reach, const SummaryReachMap* summary_reach, Instantiator& instantiator,
-    std::unordered_set<std::string>& seen_nominals, std::vector<size_t>& roots) {
+    const Program& program, const Function& f, size_t fn_unit, const Reachability& reach,
+    const SummaryReachMap* summary_reach, Instantiator& instantiator,
+    std::unordered_set<std::string, StringHash, std::equal_to<>>& seen_nominals,
+    std::vector<size_t>& roots) {
     if (reach.reachable_generic_destructors.empty()) {
         return;
     }
     std::vector<std::string> pending_nominals;
-    auto push_nominal = [&](const std::string& name) {
-        if (!name.empty() && name != "void" && seen_nominals.insert(name).second) {
-            pending_nominals.push_back(name);
+    auto push_nominal = [&](std::string_view name) {
+        if (!name.empty() && name != "void" && !seen_nominals.contains(name)) {
+            pending_nominals.emplace_back(name);
+            seen_nominals.emplace(name);
         }
     };
     auto push_type = [&](const Type& root_type) {
-        auto unwrap = [&](auto& self, const Type& t) -> void {
-            if (t.form == Type::Named && !mentions_parameter(t)) {
-                push_nominal(t.name.str());
-            }
-            if (t.element) {
-                self(self, *t.element);
-            }
-            if (t.error) {
-                self(self, *t.error);
-            }
-            if (t.params) {
-                for (const auto& p : *t.params) {
-                    self(self, p);
-                }
-            }
-        };
-        unwrap(unwrap, root_type);
+        collect_concrete_nominals(root_type, push_nominal);
     };
     push_type(f.result);
     for (const auto& p : f.parameters) {
@@ -3186,64 +3142,7 @@ void collect_generic_destructors_for_fn(
             }
         }
     } else if (f.body) {
-        struct TypeVisitor {
-            decltype(push_type)& on_type;
-            void visit_pattern(const MatchPattern& pat) const {
-                if (pat.struct_type) {
-                    on_type(*pat.struct_type);
-                }
-                for (const auto& entry : pat.entries) {
-                    if (entry.sub) {
-                        visit_pattern(*entry.sub);
-                    }
-                }
-            }
-            void operator()(const Expr& e) const {
-                on_type(e.type);
-                on_type(e.cast_type);
-                if (e.bound_arguments) {
-                    for (const auto& arg : *e.bound_arguments) {
-                        on_type(arg);
-                    }
-                }
-                for (const auto& arm : e.arms) {
-                    if (!arm) {
-                        continue;
-                    }
-                    for (const auto& t : arm->types) {
-                        on_type(t);
-                    }
-                    for (const auto& ft : arm->field_tests) {
-                        on_type(ft.type);
-                    }
-                    for (const auto& dp : arm->drop_paths) {
-                        on_type(dp.second);
-                    }
-                    if (arm->pattern) {
-                        visit_pattern(*arm->pattern);
-                    }
-                    for (const auto& pp : arm->payload_patterns) {
-                        if (pp) {
-                            visit_pattern(*pp);
-                        }
-                    }
-                }
-            }
-            void operator()(const Stmt& st) const {
-                on_type(st.type);
-                if (st.annotation) {
-                    on_type(*st.annotation);
-                }
-                if (st.destructure) {
-                    on_type(st.destructure->type);
-                }
-                if (st.const_for) {
-                    on_type(st.const_for->target_type);
-                    on_type(st.const_for->field_type);
-                }
-            }
-        } visitor{push_type};
-        walk_stmt(*f.body, visitor);
+        walk_reach_stmt(*f.body, [](const Expr&) {}, push_type);
     }
     while (!pending_nominals.empty()) {
         const std::string name = std::move(pending_nominals.back());
@@ -3295,7 +3194,6 @@ void collect_generic_destructors_for_fn(
             }
         }
     }
-    (void)partition;
 }
 } // namespace
 
@@ -3319,10 +3217,10 @@ void finalize_reachable_instances(const Program& program, Partition& result,
         for (size_t c = 0; c < result.cgus.size(); ++c) {
             auto& cgu = result.cgus[c];
             std::vector<size_t> roots;
-            std::unordered_set<std::string> seen_nominals;
+            std::unordered_set<std::string, StringHash, std::equal_to<>> seen_nominals;
             for (size_t i = 0; i < owns[c]; ++i) {
                 const auto [unit, function] = cgu.fns[i];
-                collect_generic_destructors_for_fn(program, result, *function, unit, plan.reach,
+                collect_generic_destructors_for_fn(program, *function, unit, plan.reach,
                                                    summary_reach, instantiator, seen_nominals,
                                                    roots);
                 if (function->body && !function->summary_skipped) {
@@ -3365,8 +3263,8 @@ void finalize_reachable_instances(const Program& program, Partition& result,
                     roots.push_back(callee);
                 }
                 collect_generic_destructors_for_fn(
-                    program, result, *result.instances[index], result.instance_units[index],
-                    plan.reach, summary_reach, instantiator, seen_nominals, roots);
+                    program, *result.instances[index], result.instance_units[index], plan.reach,
+                    summary_reach, instantiator, seen_nominals, roots);
             }
             if (!result.instances_owned) {
                 for (size_t index : order) {

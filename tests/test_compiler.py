@@ -66143,14 +66143,18 @@ fn main(): i32 {
         self.assertNotIn("dead_helper", ir)
 
     def test_phase2_reachability_verify_incremental(self):
-        """Phase 2: calling a previously-uncalled cached fn rebuilds lib's CGU and passes --verify-incremental."""
+        """Phase 2 M1: live summary-eligible unit stays stable (no SummaryStale, CGU reused); dead->live matches clean."""
         source = self.module_fixture({
-            "main.cx": "module app; import lib; fn main(): i32 { return lib::used(); }\n",
+            "main.cx": "module app; import lib; import dormant_mod; fn main(): i32 { return lib::used(); }\n",
             "lib.cx": (
                 "module lib;\n"
                 "pub fn used(): i32 { return 10; }\n"
                 "pub fn dormant(x: i32): i32 { return x + 5; }\n"
                 "pub fn never_used(): i32 { return 77; }\n"
+            ),
+            "dormant_mod.cx": (
+                "module dormant_mod;\n"
+                "pub fn wake(): i32 { return 7; }\n"
             ),
         })
         exe_ext = ".exe" if os.name == "nt" else ""
@@ -66170,23 +66174,282 @@ fn main(): i32 {
             return res.stderr, json.loads(timings.read_text())["counters"]
 
         _, c1 = build(10)
-        self.assertGreaterEqual(c1["cgus_built"], 2)
+        self.assertEqual(c1["cgus_built"], 2, c1)  # app + lib; dormant_mod pruned
 
-        # Edit ONLY main.cx to start calling lib::dormant(20): lib.cx must rebuild because its CGU fns grew.
+        # Edit ONLY main.cx to start calling lib::dormant(20) in an ALREADY-LIVE summary-eligible unit:
+        # ZERO SummaryStale reruns (units_summarized == 2) and lib's CGU is REUSED (only app rebuilds)!
         (source.parent / "main.cx").write_text(
-            "module app; import lib; fn main(): i32 { return lib::used() + lib::dormant(20); }\n"
+            "module app; import lib; import dormant_mod;\n"
+            "fn main(): i32 { return lib::used() + lib::dormant(20); }\n"
         )
         _, c2 = build(35)
-        self.assertGreaterEqual(c2["cgus_built"], 2, c2)
+        self.assertEqual(c2["cgus_built"], 1, c2)
+        self.assertEqual(c2["cgus_reused"], 1, c2)
+        self.assertEqual(c2["units_summarized"], 2, c2)
 
         stderr3, _ = build(35)
         self.assertIn("no-op hit", stderr3)
 
-        # Edit main.cx back to drop lib::dormant: lib.cx rebuilds and matches clean build.
+        # Transition previously-dead summarized unit (dormant_mod) from dead -> live:
+        # SummaryStale recovers cleanly and --verify-incremental matches a clean build.
         (source.parent / "main.cx").write_text(
-            "module app; import lib; fn main(): i32 { return lib::used(); }\n"
+            "module app; import lib; import dormant_mod;\n"
+            "fn main(): i32 { return lib::used() + lib::dormant(20) + dormant_mod::wake(); }\n"
         )
-        build(10)
+        _, c4 = build(42)
+        self.assertEqual(c4["cgus_built"] + c4["cgus_reused"], 3, c4)
+
+        # Subsequent edit to main.cx reuses both lib and dormant_mod with summaries active.
+        (source.parent / "main.cx").write_text(
+            "module app; import lib; import dormant_mod;\n"
+            "fn main(): i32 { return lib::used() + lib::dormant(20) + dormant_mod::wake() + 1; }\n"
+        )
+        _, c5 = build(43)
+        self.assertEqual(c5["cgus_built"], 1, c5)
+        self.assertEqual(c5["cgus_reused"], 2, c5)
+        self.assertEqual(c5["units_summarized"], 2, c5)
+
+    def test_phase2_monomorphization_reachability_contract(self):
+        """Phase 2 M2: dead generic wrapper/polymorphic calls pass check & build; live ones fail build."""
+        dylib_head = (
+            "module main;\n"
+            "import std::dylib;\n"
+            "import std::dylib::DylibError;\n"
+            "reflect c struct Bad {\n"
+            "    pub add: extern C fn(c_int, c_int): c_int;\n"
+            "    pub n: u32;\n"
+            "}\n"
+            "fn w<T>(look: &mut FnMut(const c_char*): void*?): T fails DylibError {\n"
+            "    unsafe { return ok(try dylib::resolve_table<T>(look)); }\n"
+            "}\n"
+            "fn g(look: &mut FnMut(const c_char*): void*?): i32 fails DylibError {\n"
+            "    let t = try w<Bad>(look);\n"
+            "    let add = t.add;\n"
+            "    unsafe { return ok(add(1, 2)); }\n"
+            "}\n"
+            "fn dead_caller() {\n"
+            "    var l = fn(p: const c_char*): void*? { return null; };\n"
+            "    discard g(&mut l);\n"
+            "}\n"
+        )
+        poly_head = (
+            "module main;\n"
+            "struct Wrap<T> { v: T; }\n"
+            "fn poly_rec<T>(n: i32): i32 {\n"
+            "    if (n <= 0) { return 0; }\n"
+            "    return poly_rec<Wrap<T>>(n - 1);\n"
+            "}\n"
+            "fn dead_poly(): i32 { return poly_rec<i32>(3); }\n"
+        )
+        exe_ext = ".exe" if os.name == "nt" else ""
+        for name, src_text, live_main, expected_code in (
+            ("E0872_wrapper", dylib_head,
+             "fn main() { dead_caller(); }\n", "E0872"),
+            ("E0002_poly_rec", poly_head,
+             "fn main(): i32 { return dead_poly(); }\n", "E0002"),
+        ):
+            with self.subTest(case=name):
+                dead_src = self.fixture(src_text + "fn main(): i32 { return 0; }\n")
+                chk = self.envelope(self.invoke("check", dead_src, "--format", "json"))
+                self.assertEqual(chk["status"], "success", chk)
+                bld = self.envelope(self.invoke("build", dead_src, "-o", dead_src.parent / f"{name}{exe_ext}",
+                                                "--format", "json"))
+                self.assertEqual(bld["status"], "success", bld)
+
+                live_src = self.fixture(src_text + live_main)
+                chk_live = self.envelope(self.invoke("check", live_src, "--format", "json"))
+                self.assertEqual(chk_live["status"], "success", chk_live)
+                bld_live = self.envelope(self.invoke("build", live_src, "-o", live_src.parent / f"{name}_live{exe_ext}",
+                                                     "--format", "json"))
+                self.assertEqual(bld_live["status"], "error", bld_live)
+                self.assertIn(expected_code, [d["code"] for d in bld_live["diagnostics"]], bld_live)
+
+    def test_phase2_summaries_reach_mitigations(self):
+        """Phase 2 M3: tampered, truncated, oversized, or missing summaries.reach falls back cleanly."""
+        source = self.module_fixture({
+            "main.cx": "module app; import lib; fn main(): i32 { return lib::f(1); }\n",
+            "lib.cx": (
+                "module lib;\n"
+                "pub fn f(x: i32): i32 { let y = x + 10; return y; }\n"
+            ),
+        })
+        exe_ext = ".exe" if os.name == "nt" else ""
+        exe = source.parent / f"reach_mit{exe_ext}"
+        cache_dir = source.parent / "mit_cache"
+
+        def build_and_run(val, expected):
+            (source.parent / "main.cx").write_text(
+                f"module app; import lib; fn main(): i32 {{ return lib::f({val}); }}\n"
+            )
+            timings = source.parent / f"timings_{val}.json"
+            res = self.invoke(
+                "build", source, "--cache-root", cache_dir, "-o", exe,
+                "--timings", timings, "--format", "json",
+            )
+            self.assertEqual(res.returncode, 0, (val, self.envelope(res), res.stderr))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10 * SCALE)
+            self.assertEqual(run.returncode, expected, (val, run.stderr))
+            return json.loads(timings.read_text())["counters"]
+
+        build_and_run(1, 11)
+        reach_files = sorted(cache_dir.rglob("summaries.reach"))
+        self.assertEqual(len(reach_files), 1, reach_files)
+        reach_file = reach_files[0]
+        orig_bytes = reach_file.read_bytes()
+
+        # 1. Tampered MAC (flip first mac hex nibble).
+        lines = orig_bytes.splitlines(keepends=True)
+        self.assertTrue(lines[1].startswith(b"mac "), lines)
+        flipped = b"mac " + (b"0" if lines[1][4:5] != b"0" else b"1") + lines[1][5:]
+        reach_file.write_bytes(lines[0] + flipped + b"".join(lines[2:]))
+        c_tamper = build_and_run(2, 12)
+        self.assertEqual(c_tamper["units_summarized"], 0, c_tamper)
+        self.assertTrue(reach_file.read_bytes().startswith(b"crux-summary-reach-1\nmac "))
+
+        # 2. Truncated summaries.reach.
+        reach_file.write_bytes(orig_bytes[: len(orig_bytes) // 2])
+        c_trunc = build_and_run(3, 13)
+        self.assertEqual(c_trunc["units_summarized"], 0, c_trunc)
+        self.assertTrue(reach_file.read_bytes().startswith(b"crux-summary-reach-1\nmac "))
+
+        # 3. Missing summaries.reach.
+        reach_file.unlink()
+        c_miss = build_and_run(4, 14)
+        self.assertEqual(c_miss["units_summarized"], 0, c_miss)
+        self.assertTrue(reach_file.read_bytes().startswith(b"crux-summary-reach-1\nmac "))
+
+        # 4. Oversized summaries.reach (> 16 MiB + 4 * total_source_bytes).
+        reach_file.write_bytes(orig_bytes + b"\n" * (17 * 1024 * 1024))
+        c_over = build_and_run(5, 15)
+        self.assertEqual(c_over["units_summarized"], 0, c_over)
+        self.assertTrue(reach_file.read_bytes().startswith(b"crux-summary-reach-1\nmac "))
+
+        # Clean follow-up uses regenerated summaries.reach cleanly.
+        c_ok = build_and_run(6, 16)
+        self.assertEqual(c_ok["units_summarized"], 1, c_ok)
+
+    def test_phase2_edge_coverage_roots_and_o2(self):
+        """Phase 2: --test/--bench roots, panic_hook, statics-only unit, >64KB bucketed unit, O2 const for/inline, --emit-obj."""
+        exe_ext = ".exe" if os.name == "nt" else ""
+
+        # 1. --test and --bench roots keep root tests/benches while pruning dead helper units.
+        tb_src = self.module_fixture({
+            "main.cx": (
+                "module app;\n"
+                "import std::test;\n"
+                "import dead_dep;\n"
+                "fn dead_user(): i32 { return dead_dep::unused(); }\n"
+                "test \"smoke_t\" { assert(1 + 1 == 2); }\n"
+                "bench \"smoke_b\" (b: &mut test::Bencher) { while (b.next()) {} }\n"
+                "fn main(): i32 { return 0; }\n"
+            ),
+            "dead_dep.cx": "module dead_dep;\npub fn unused(): i32 { return 77; }\n",
+        })
+        t_runner = tb_src.parent / f"t_run{exe_ext}"
+        t_cache = tb_src.parent / "t_cache"
+        t_res = self.invoke("build", tb_src, "--test", "--emit-llvm", "--cache-root", t_cache,
+                            "-o", t_runner, "--format", "json")
+        self.assertEqual(t_res.returncode, 0, self.envelope(t_res))
+        t_ir = "\n".join(p.read_text(encoding="utf-8") for p in t_cache.rglob("*.ll"))
+        self.assertNotIn("dead_dep", t_ir)
+        t_exec = subprocess.run([str(t_runner), "--crux-test-run", "0"], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertEqual(t_exec.returncode, 0, t_exec.stdout + t_exec.stderr)
+        self.assertIn("crux-test-end 0", t_exec.stdout)
+
+        b_runner = tb_src.parent / f"b_run{exe_ext}"
+        b_cache = tb_src.parent / "b_cache"
+        b_res = self.invoke("build", tb_src, "--bench", "--emit-llvm", "--cache-root", b_cache,
+                            "-o", b_runner, "--format", "json")
+        self.assertEqual(b_res.returncode, 0, self.envelope(b_res))
+        b_ir = "\n".join(p.read_text(encoding="utf-8") for p in b_cache.rglob("*.ll"))
+        self.assertNotIn("dead_dep", b_ir)
+        b_list = subprocess.run([str(b_runner), "--crux-bench-list"], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertEqual(b_list.returncode, 0, b_list.stdout + b_list.stderr)
+        self.assertIn("smoke_b", b_list.stdout)
+
+        # 2. @runtime::panic hook in an otherwise-dead unit + statics-only unit.
+        ps_src = self.module_fixture({
+            "main.cx": (
+                "module app;\n"
+                "import hook_unit;\n"
+                "import stat_unit;\n"
+                "fn main(): i32 {\n"
+                "    if (stat_unit::VAL != 41) { assert(false, \"bad-val\"); }\n"
+                "    assert(false, \"hook-hit\");\n"
+                "    return 0;\n"
+                "}\n"
+            ),
+            "hook_unit.cx": (
+                "module hook_unit;\n"
+                "import std::io;\n"
+                "import std::panic;\n"
+                "import std::panic::PanicInfo;\n"
+                "@runtime::panic\n"
+                "fn custom_hook(info: &PanicInfo): never {\n"
+                "    discard io::eprintln(\"PANIC_HOOK_ALIVE\");\n"
+                "    panic::exit_panicked();\n"
+                "}\n"
+            ),
+            "stat_unit.cx": (
+                "module stat_unit;\n"
+                "pub static VAL: i32 = 41;\n"
+            ),
+        })
+        ps_exe = ps_src.parent / f"ps{exe_ext}"
+        ps_res = self.invoke("build", ps_src, "-o", ps_exe, "--format", "json")
+        self.assertEqual(ps_res.returncode, 0, self.envelope(ps_res))
+        ps_run = subprocess.run([str(ps_exe)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertEqual(ps_run.returncode, 3, ps_run.stdout + ps_run.stderr)
+        self.assertIn("PANIC_HOOK_ALIVE", ps_run.stdout + ps_run.stderr)
+
+        # 3. Bucketed (>64KB) unit 0 with pruning (`keep_empty_zero`).
+        pad_fns = "".join(f"fn dead_pad_{i}(x: i32): i32 {{ return x + {i}; }}\n" for i in range(1600))
+        self.assertGreater(len(pad_fns), 65536)
+        b_src = self.fixture("module main;\n" + pad_fns + "fn main(): i32 { return 9; }\n")
+        b_exe = b_src.parent / f"bucket{exe_ext}"
+        b_timings = b_src.parent / "bucket_t.json"
+        b_res2 = self.invoke("build", b_src, "-o", b_exe, "--timings", b_timings, "--format", "json")
+        self.assertEqual(b_res2.returncode, 0, self.envelope(b_res2))
+        self.assertEqual(subprocess.run([str(b_exe)], timeout=10 * SCALE).returncode, 9)
+        self.assertLess(json.loads(b_timings.read_text())["counters"]["functions_lowered"], 10)
+
+        # 4. O2 (--release) `const for` expansion + cross-unit inlining with dead unit pruned + --emit-obj unpruned.
+        o2_src = self.module_fixture({
+            "main.cx": (
+                "module app;\n"
+                "import std::meta;\n"
+                "import live_dep;\n"
+                "import dead_dep;\n"
+                "struct Pair { pub a: i32; pub b: i32; }\n"
+                "fn sum_fields(p: &Pair): i32 {\n"
+                "    var total: i32 = 0;\n"
+                "    const for (f in meta::fields<Pair>()) {\n"
+                "        if let x = f.get_if<i32>(p) { total += *x; }\n"
+                "    }\n"
+                "    return total;\n"
+                "}\n"
+                "fn main(): i32 {\n"
+                "    let p = Pair { a: 4, b: 6 };\n"
+                "    return sum_fields(&p) + live_dep::tiny_add(5);\n"
+                "}\n"
+            ),
+            "live_dep.cx": "module live_dep;\npub fn tiny_add(x: i32): i32 { return x + 2; }\n",
+            "dead_dep.cx": "module dead_dep;\npub fn never(): i32 { return 88; }\n",
+        })
+        o2_exe = o2_src.parent / f"o2{exe_ext}"
+        o2_cache = o2_src.parent / "o2_cache"
+        o2_res = self.invoke("build", o2_src, "--release", "--emit-llvm", "--cache-root", o2_cache,
+                             "-o", o2_exe, "--format", "json")
+        self.assertEqual(o2_res.returncode, 0, self.envelope(o2_res))
+        self.assertEqual(subprocess.run([str(o2_exe)], timeout=10 * SCALE).returncode, 17)
+        o2_ir = "\n".join(p.read_text(encoding="utf-8") for p in o2_cache.rglob("*.ll"))
+        self.assertNotIn("dead_dep", o2_ir)
+
+        # --emit-obj lowers and emits EVERY CGU (including dead_dep).
+        obj_dir = o2_src.parent / "objs"
+        eo_res = self.invoke("build", o2_src, "--emit-obj", "-o", obj_dir, "--format", "json")
+        self.assertEqual(eo_res.returncode, 0, self.envelope(eo_res))
+        self.assertGreaterEqual(len(list(obj_dir.glob("cgu-*.o"))), 3)
 
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.

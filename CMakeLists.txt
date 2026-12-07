@@ -735,7 +735,7 @@ if(BUILD_TESTING)
   add_test(NAME arch-table COMMAND crux-arch-table-tests)
   # BLAKE3 vectors, streaming, cache secret, deep interface hash (fast-builds P1c 14a).
   add_executable(crux-hash-tests tests/hash.cpp)
-  target_link_libraries(crux-hash-tests PRIVATE crux_frontend crux_noop)
+  target_link_libraries(crux-hash-tests PRIVATE crux_frontend crux_codegen crux_noop)
   target_compile_options(crux-hash-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
   add_test(NAME hash COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_hash.py"
     "$<TARGET_FILE:crux-hash-tests>" "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/test-hash-work")

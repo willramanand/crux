@@ -1,6 +1,7 @@
 #include "codegen/cgu.hpp"
 
 #include "codegen/instances.hpp"
+#include "codegen/reachability.hpp"
 #include "crux.hpp"
 
 #include <algorithm>
@@ -53,6 +54,10 @@ InstancePlacement instance_placement() {
         return raw && *raw == "copies" ? InstancePlacement::copies : InstancePlacement::owned;
     }();
     return value;
+}
+
+Partition partition(const Program& program, int opt_level) {
+    return partition(program, opt_level, ReachabilityOptions{});
 }
 
 Partition partition(const Program& program, int opt_level, const ReachabilityOptions& reach_opts,

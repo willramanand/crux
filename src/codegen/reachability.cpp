@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <charconv>
 #include <set>
+#include <stdexcept>
 
 namespace crux {
 namespace {
@@ -97,37 +98,27 @@ std::optional<std::string_view> parse_len_str(std::string_view& bytes, size_t li
     return str;
 }
 
-bool contains_const_for_stmt(const Stmt& s) {
-    if (s.kind == Stmt::ConstFor) {
-        return true;
+template <class OnName>
+bool collect_concrete_nominals_impl(const Type& t, OnName&& on_name) {
+    bool parametric = t.form == Type::Parameter || (t.traits && t.traits->parametric) ||
+                      (t.form == Type::Array && t.length_expr != nullptr);
+    if (t.element && collect_concrete_nominals_impl(*t.element, on_name)) {
+        parametric = true;
     }
-    for (const auto& child : s.statements) {
-        if (child && contains_const_for_stmt(*child)) {
-            return true;
-        }
+    if (t.error && collect_concrete_nominals_impl(*t.error, on_name)) {
+        parametric = true;
     }
-    for (const S* child : {&s.body, &s.otherwise, &s.init, &s.increment}) {
-        if (*child && contains_const_for_stmt(**child)) {
-            return true;
-        }
-    }
-    if (s.expr) {
-        for (const auto& arm : s.expr->arms) {
-            if (arm && arm->body && contains_const_for_stmt(*arm->body)) {
-                return true;
+    if (t.params) {
+        for (const auto& p : *t.params) {
+            if (collect_concrete_nominals_impl(p, on_name)) {
+                parametric = true;
             }
         }
     }
-    return false;
-}
-
-bool type_mentions_param(const Type& t) {
-    return t.form == Type::Parameter || (t.traits && t.traits->parametric) ||
-           (t.form == Type::Array && t.length_expr != nullptr) ||
-           (t.element && type_mentions_param(*t.element)) ||
-           (t.error && type_mentions_param(*t.error)) ||
-           (t.params &&
-            std::ranges::any_of(*t.params, [](const Type& p) { return type_mentions_param(p); }));
+    if (!parametric && t.form == Type::Named && !t.name.empty() && t.name != "void") {
+        on_name(std::string_view(t.name.str()));
+    }
+    return parametric;
 }
 
 template <class OnFn>
@@ -137,10 +128,10 @@ void for_each_dyn_conformance_method(const Program& program, const Expr& e, OnFn
         return;
     }
     const Type& concrete = *e.args[0]->type.element;
-    if (concrete.form != Type::Named || type_mentions_param(concrete)) {
+    if (concrete.form != Type::Named || type_mentions_any_parameter(concrete)) {
         return;
     }
-    std::string key = concrete.name.str();
+    std::string_view key = concrete.name.str();
     if (program.structures) {
         if (const auto s = program.structures->find(concrete.name);
             s != program.structures->end() && s->second->instance_of) {
@@ -153,8 +144,10 @@ void for_each_dyn_conformance_method(const Program& program, const Expr& e, OnFn
             key = en->second->instance_of->type.name.str();
         }
     }
+    const std::string lookup_key(key);
     for (const auto& req : e.dyn_interface->requirements) {
-        const auto met = program.conformance_methods.find({e.dyn_interface, key, "", req.name});
+        const auto met =
+            program.conformance_methods.find({e.dyn_interface, lookup_key, "", req.name});
         if (met != program.conformance_methods.end() && met->second.first &&
             met->second.first->generics.empty()) {
             on_fn(met->second.first);
@@ -162,29 +155,14 @@ void for_each_dyn_conformance_method(const Program& program, const Expr& e, OnFn
     }
 }
 
-template <class OnType> void unwrap_type_names(const Type& t, OnType&& on_type) {
-    on_type(t);
-    if (t.element) {
-        unwrap_type_names(*t.element, on_type);
-    }
-    if (t.error) {
-        unwrap_type_names(*t.error, on_type);
-    }
-    if (t.params) {
-        for (const auto& p : *t.params) {
-            unwrap_type_names(p, on_type);
-        }
-    }
-}
-
 template <class OnExpr, class OnType>
-void walk_pattern(const MatchPattern& pat, OnExpr&& on_expr, OnType&& on_type) {
+void walk_pattern_impl(const MatchPattern& pat, OnExpr&& on_expr, OnType&& on_type) {
     if (pat.struct_type) {
         on_type(*pat.struct_type);
     }
     for (const auto& entry : pat.entries) {
         if (entry.sub) {
-            walk_pattern(*entry.sub, on_expr, on_type);
+            walk_pattern_impl(*entry.sub, on_expr, on_type);
         }
     }
     for (const auto& v : pat.values) {
@@ -198,7 +176,7 @@ void walk_pattern(const MatchPattern& pat, OnExpr&& on_expr, OnType&& on_type) {
 }
 
 template <class OnExpr, class OnStmt, class OnType>
-void walk_reach_expr(const Expr& e, OnExpr&& on_expr, OnStmt&& on_stmt, OnType&& on_type) {
+void walk_reach_expr_impl(const Expr& e, OnExpr&& on_expr, OnStmt&& on_stmt, OnType&& on_type) {
     on_expr(e);
     on_type(e.type);
     on_type(e.cast_type);
@@ -208,11 +186,11 @@ void walk_reach_expr(const Expr& e, OnExpr&& on_expr, OnStmt&& on_stmt, OnType&&
         }
     }
     if (e.count) {
-        walk_reach_expr(*e.count, on_expr, on_stmt, on_type);
+        walk_reach_expr_impl(*e.count, on_expr, on_stmt, on_type);
     }
     for (const auto& a : e.args) {
         if (a) {
-            walk_reach_expr(*a, on_expr, on_stmt, on_type);
+            walk_reach_expr_impl(*a, on_expr, on_stmt, on_type);
         }
     }
     for (const auto& arm : e.arms) {
@@ -229,30 +207,30 @@ void walk_reach_expr(const Expr& e, OnExpr&& on_expr, OnStmt&& on_stmt, OnType&&
             on_type(dp.second);
         }
         if (arm->pattern) {
-            walk_pattern(*arm->pattern, [&](const Expr& ex) {
-                walk_reach_expr(ex, on_expr, on_stmt, on_type);
+            walk_pattern_impl(*arm->pattern, [&](const Expr& ex) {
+                walk_reach_expr_impl(ex, on_expr, on_stmt, on_type);
             }, on_type);
         }
         for (const auto& pp : arm->payload_patterns) {
             if (pp) {
-                walk_pattern(*pp, [&](const Expr& ex) {
-                    walk_reach_expr(ex, on_expr, on_stmt, on_type);
+                walk_pattern_impl(*pp, [&](const Expr& ex) {
+                    walk_reach_expr_impl(ex, on_expr, on_stmt, on_type);
                 }, on_type);
             }
         }
         for (const auto& v : arm->values) {
             if (v.low) {
-                walk_reach_expr(*v.low, on_expr, on_stmt, on_type);
+                walk_reach_expr_impl(*v.low, on_expr, on_stmt, on_type);
             }
             if (v.high) {
-                walk_reach_expr(*v.high, on_expr, on_stmt, on_type);
+                walk_reach_expr_impl(*v.high, on_expr, on_stmt, on_type);
             }
         }
         if (arm->guard) {
-            walk_reach_expr(*arm->guard, on_expr, on_stmt, on_type);
+            walk_reach_expr_impl(*arm->guard, on_expr, on_stmt, on_type);
         }
         if (arm->expr) {
-            walk_reach_expr(*arm->expr, on_expr, on_stmt, on_type);
+            walk_reach_expr_impl(*arm->expr, on_expr, on_stmt, on_type);
         }
         if (arm->body) {
             on_stmt(*arm->body);
@@ -261,7 +239,7 @@ void walk_reach_expr(const Expr& e, OnExpr&& on_expr, OnStmt&& on_stmt, OnType&&
 }
 
 template <class OnExpr, class OnType>
-void walk_reach_stmt(const Stmt& s, OnExpr&& on_expr, OnType&& on_type) {
+void walk_reach_stmt_impl(const Stmt& s, OnExpr&& on_expr, OnType&& on_type) {
     on_type(s.type);
     if (s.annotation) {
         on_type(*s.annotation);
@@ -278,19 +256,20 @@ void walk_reach_stmt(const Stmt& s, OnExpr&& on_expr, OnType&& on_type) {
     }
     for (const E* e : {&s.expr, &s.condition, &s.place}) {
         if (*e) {
-            walk_reach_expr(
+            walk_reach_expr_impl(
                 **e, on_expr,
-                [&](const Stmt& nested) { walk_reach_stmt(nested, on_expr, on_type); }, on_type);
+                [&](const Stmt& nested) { walk_reach_stmt_impl(nested, on_expr, on_type); },
+                on_type);
         }
     }
     for (const auto& child : s.statements) {
         if (child) {
-            walk_reach_stmt(*child, on_expr, on_type);
+            walk_reach_stmt_impl(*child, on_expr, on_type);
         }
     }
     for (const S* child : {&s.body, &s.otherwise, &s.init, &s.increment}) {
         if (*child) {
-            walk_reach_stmt(**child, on_expr, on_type);
+            walk_reach_stmt_impl(**child, on_expr, on_type);
         }
     }
 }
@@ -304,16 +283,41 @@ bool reachability_enabled(const ReachabilityOptions& opts) {
     return !raw || *raw != "off";
 }
 
-SummaryFunctionReach extract_function_reach(const Program& program, const Partition& partition,
-                                            const Function& f) {
+bool type_mentions_any_parameter(const Type& t) {
+    return t.form == Type::Parameter || (t.traits && t.traits->parametric) ||
+           (t.form == Type::Array && t.length_expr != nullptr) ||
+           (t.element && type_mentions_any_parameter(*t.element)) ||
+           (t.error && type_mentions_any_parameter(*t.error)) ||
+           (t.params && std::ranges::any_of(*t.params, [](const Type& p) {
+                return type_mentions_any_parameter(p);
+            }));
+}
+
+void collect_concrete_nominals(const Type& t,
+                               const std::function<void(std::string_view)>& on_name) {
+    collect_concrete_nominals_impl(t, on_name);
+}
+
+void walk_reach_expr(const Expr& e, const std::function<void(const Expr&)>& on_expr,
+                     const std::function<void(const Type&)>& on_type) {
+    walk_reach_expr_impl(
+        e, on_expr, [&](const Stmt& s) { walk_reach_stmt_impl(s, on_expr, on_type); }, on_type);
+}
+
+void walk_reach_stmt(const Stmt& s, const std::function<void(const Expr&)>& on_expr,
+                     const std::function<void(const Type&)>& on_type) {
+    walk_reach_stmt_impl(s, on_expr, on_type);
+}
+
+SummaryFunctionReach extract_function_reach(const Program& program, const Function& f) {
     SummaryFunctionReach out;
     out.link_name = f.link_name;
     std::set<std::string> callees;
-    std::set<std::string> nominals;
+    std::set<std::string, std::less<>> nominals;
     auto record_type = [&](const Type& root_type) {
-        unwrap_type_names(root_type, [&](const Type& t) {
-            if (t.form == Type::Named && t.name != "void" && !type_mentions_param(t)) {
-                nominals.insert(t.name.str());
+        collect_concrete_nominals_impl(root_type, [&](std::string_view name) {
+            if (!nominals.contains(name)) {
+                nominals.emplace(name);
             }
         });
     };
@@ -347,25 +351,18 @@ SummaryFunctionReach extract_function_reach(const Program& program, const Partit
             for_each_dyn_conformance_method(program, e,
                                             [&](const Function* m) { record_link(m->link_name); });
         }
-        (void)partition;
     };
     if (f.body) {
-        walk_reach_stmt(*f.body, on_expr, record_type);
+        walk_reach_stmt_impl(*f.body, on_expr, record_type);
     }
     out.callees.assign(callees.begin(), callees.end());
     out.nominal_types.assign(nominals.begin(), nominals.end());
     return out;
 }
 
-std::optional<SummaryReachMap> read_summary_reach(const Digest& secret,
-                                                  const std::filesystem::path& file,
-                                                  size_t max_bytes) {
-    const auto read = read_bounded(file, max_bytes);
-    if (read.status != BoundedRead::Ok) {
-        return std::nullopt;
-    }
-    std::string_view bytes = read.text;
-    if (!bytes.starts_with(reach_header)) {
+std::optional<SummaryReachMap> parse_summary_reach(const Digest& secret, std::string_view bytes,
+                                                   size_t max_bytes) {
+    if (bytes.size() > max_bytes || !bytes.starts_with(reach_header)) {
         return std::nullopt;
     }
     bytes.remove_prefix(reach_header.size());
@@ -382,6 +379,8 @@ std::optional<SummaryReachMap> read_summary_reach(const Digest& secret,
     if (!digest_equal(*recorded, reach_mac(secret, bytes))) {
         return std::nullopt;
     }
+    constexpr size_t min_fn_bytes = 9;   // "fn 0: 0 0\n"
+    constexpr size_t min_edge_bytes = 5; // "c 0:\n" or "t 0:\n"
     SummaryReachMap map;
     while (!bytes.empty()) {
         auto line = next_line(bytes);
@@ -395,7 +394,7 @@ std::optional<SummaryReachMap> read_summary_reach(const Digest& secret,
         }
         const auto predict = parse_digest_hex(*predict_text);
         const auto fn_count = parse_uint(*line, summary_function_limit);
-        if (!predict || !fn_count) {
+        if (!predict || !fn_count || *fn_count > bytes.size() / min_fn_bytes) {
             return std::nullopt;
         }
         auto& unit_map = map.units[digest_bytes(*predict)];
@@ -417,6 +416,10 @@ std::optional<SummaryReachMap> read_summary_reach(const Digest& secret,
             const auto c_count = parse_uint(*n_callees, summary_function_limit);
             const auto t_count = parse_uint(*fn_line, summary_function_limit);
             if (!c_count || !t_count) {
+                return std::nullopt;
+            }
+            const size_t max_edges = bytes.size() / min_edge_bytes;
+            if (*c_count > max_edges || *t_count > max_edges || *c_count + *t_count > max_edges) {
                 return std::nullopt;
             }
             SummaryFunctionReach fn_reach;
@@ -453,8 +456,18 @@ std::optional<SummaryReachMap> read_summary_reach(const Digest& secret,
     return map;
 }
 
+std::optional<SummaryReachMap> read_summary_reach(const Digest& secret,
+                                                  const std::filesystem::path& file,
+                                                  size_t max_bytes) {
+    const auto read = read_bounded(file, max_bytes);
+    if (read.status != BoundedRead::Ok) {
+        return std::nullopt;
+    }
+    return parse_summary_reach(secret, read.text, max_bytes);
+}
+
 std::string format_summary_reach(const Digest& secret, const Program& program,
-                                 const Partition& partition, const BodySummaries& summaries,
+                                 const BodySummaries& summaries,
                                  const SummaryReachMap* previous) {
     std::string body;
     std::unordered_set<std::string> seen_predict;
@@ -495,7 +508,7 @@ std::string format_summary_reach(const Digest& secret, const Program& program,
                 }
                 entries.push_back(found->second);
             } else {
-                entries.push_back(extract_function_reach(program, partition, f));
+                entries.push_back(extract_function_reach(program, f));
             }
         }
         if (!ok) {
@@ -523,18 +536,14 @@ Reachability compute_reachability(const Program& program, Partition& partition,
                                   const ReachabilityExpander& expander,
                                   const SummaryReachMap* summary_reach) {
     Reachability reach;
-    reach.unit_live.assign(program.units.size(), false);
     if (!reachability_enabled(opts)) {
         reach.pruned = false;
-        std::fill(reach.unit_live.begin(), reach.unit_live.end(), true);
         return reach;
     }
     reach.pruned = true;
     if (program.units.empty()) {
         return reach;
     }
-    // Unit 0 always keeps at least one CGU (cgu.entry: main / test runner / ABI symbol).
-    reach.unit_live[0] = true;
 
     std::unordered_map<const Function*, size_t> fn_unit;
     for (size_t u = 0; u < program.units.size(); ++u) {
@@ -548,6 +557,15 @@ Reachability compute_reachability(const Program& program, Partition& partition,
             fn_unit.emplace(fp.get(), u);
         }
     }
+    auto require_fn_unit = [&](const Function* f) -> size_t {
+        const auto it = fn_unit.find(f);
+        if (it == fn_unit.end()) {
+            throw std::runtime_error(
+                "internal compiler error: missing declaring unit for reachable function '" +
+                f->link_name + "'");
+        }
+        return it->second;
+    };
 
     struct InstReq {
         std::shared_ptr<const InstanceCall> call;
@@ -559,43 +577,39 @@ Reachability compute_reachability(const Program& program, Partition& partition,
     std::vector<InstReq> inst_worklist;
     std::vector<std::string> nominal_worklist;
     std::unordered_set<const Constant*> seen_constants;
-    std::unordered_set<std::string> seen_nominals;
+    std::unordered_set<std::string, StringHash, std::equal_to<>> seen_nominals;
     std::unordered_set<std::string> seen_inst_keys;
+
+    // For summary-eligible non-root units (dependencies/stdlib in per-unit non-library builds):
+    // prune completely dead units (0 CGUs), but once a unit is live, retain all its non-generic
+    // functions and statics stably so caller edits never churn CGU keys, reshuffle LPT buckets,
+    // or trigger SummaryStale.
+    const bool summary_eligible_units =
+        !opts.whole_program && !opts.library && opts.fuzz_target.empty();
+    std::vector<bool> unit_expanded(program.units.size(), false);
+    std::function<void(size_t)> mark_unit_live_if_summary_eligible;
 
     auto mark_fn = [&](const Function* f) {
         if (!f || f->builtin || f->c_abi == Function::CAbi::Extern || !f->generics.empty() ||
             f->instance) {
             return;
         }
+        const size_t u = require_fn_unit(f);
         if (reach.reachable_functions.insert(f).second) {
-            if (const auto it = fn_unit.find(f); it != fn_unit.end()) {
-                reach.unit_live[it->second] = true;
-            }
             fn_worklist.push_back(f);
+            mark_unit_live_if_summary_eligible(u);
         }
     };
 
-    auto mark_static = [&](const GlobalDeclaration* g) {
-        if (!g || !g->is_static) {
-            return;
-        }
-        if (reach.reachable_statics.insert(g).second && g->unit < reach.unit_live.size()) {
-            reach.unit_live[g->unit] = true;
-        }
-    };
-
-    auto mark_nominal_name = [&](const std::string& name) {
-        if (!name.empty() && name != "void" && seen_nominals.insert(name).second) {
-            nominal_worklist.push_back(name);
+    auto mark_nominal_name = [&](std::string_view name) {
+        if (!name.empty() && name != "void" && !seen_nominals.contains(name)) {
+            nominal_worklist.emplace_back(name);
+            seen_nominals.emplace(name);
         }
     };
 
     auto mark_type = [&](const Type& root_type) {
-        unwrap_type_names(root_type, [&](const Type& t) {
-            if (t.form == Type::Named && !type_mentions_param(t)) {
-                mark_nominal_name(t.name.str());
-            }
-        });
+        collect_concrete_nominals_impl(root_type, mark_nominal_name);
     };
 
     auto queue_instance = [&](const std::shared_ptr<const InstanceCall>& call, Span span,
@@ -604,7 +618,7 @@ Reachability compute_reachability(const Program& program, Partition& partition,
             return;
         }
         for (const auto& arg : call->args) {
-            if (type_mentions_param(arg)) {
+            if (type_mentions_any_parameter(arg)) {
                 return;
             }
         }
@@ -614,6 +628,7 @@ Reachability compute_reachability(const Program& program, Partition& partition,
         }
     };
 
+    size_t active_unit = 0;
     std::function<void(const Expr&)> walk_expr_node;
     std::function<void(const Constant*)> mark_constant = [&](const Constant* c) {
         if (!c || !seen_constants.insert(c).second) {
@@ -621,10 +636,52 @@ Reachability compute_reachability(const Program& program, Partition& partition,
         }
         mark_type(c->type);
         if (c->expr) {
-            walk_reach_expr(
+            walk_reach_expr_impl(
                 *c->expr, walk_expr_node,
-                [&](const Stmt& st) { walk_reach_stmt(st, walk_expr_node, mark_type); },
+                [&](const Stmt& st) { walk_reach_stmt_impl(st, walk_expr_node, mark_type); },
                 mark_type);
+        }
+    };
+
+    std::function<void(const GlobalDeclaration*)> mark_static = [&](const GlobalDeclaration* g) {
+        if (!g || !g->is_static) {
+            return;
+        }
+        if (reach.reachable_statics.insert(g).second) {
+            mark_type(g->type);
+            if (g->initializer) {
+                const size_t saved_unit = active_unit;
+                active_unit = g->unit;
+                walk_reach_expr_impl(
+                    *g->initializer, walk_expr_node,
+                    [&](const Stmt& st) { walk_reach_stmt_impl(st, walk_expr_node, mark_type); },
+                    mark_type);
+                active_unit = saved_unit;
+            }
+            mark_unit_live_if_summary_eligible(g->unit);
+        }
+    };
+
+    mark_unit_live_if_summary_eligible = [&](size_t u) {
+        if (!summary_eligible_units || u == 0 || u >= program.units.size() || unit_expanded[u]) {
+            return;
+        }
+        unit_expanded[u] = true;
+        const auto& mod = program.units[u]->module;
+        for (const auto& uf : mod.functions) {
+            if (uf.generics.empty() && !uf.test && !uf.bench) {
+                mark_fn(&uf);
+            }
+        }
+        for (const auto& ufp : mod.synthesized_methods) {
+            if (ufp->generics.empty()) {
+                mark_fn(ufp.get());
+            }
+        }
+        for (const auto& ug : mod.globals) {
+            if (ug.is_static) {
+                mark_static(&ug);
+            }
         }
     };
 
@@ -646,7 +703,6 @@ Reachability compute_reachability(const Program& program, Partition& partition,
         }
     };
 
-    size_t active_unit = 0;
     walk_expr_node = [&](const Expr& e) {
         if (e.instance_call && !e.instance_call->generic->builtin) {
             queue_instance(e.instance_call, e.span, active_unit);
@@ -708,7 +764,7 @@ Reachability compute_reachability(const Program& program, Partition& partition,
             return;
         }
         if (f.body) {
-            walk_reach_stmt(*f.body, walk_expr_node, mark_type);
+            walk_reach_stmt_impl(*f.body, walk_expr_node, mark_type);
         }
     };
 
@@ -753,13 +809,9 @@ Reachability compute_reachability(const Program& program, Partition& partition,
         while (!fn_worklist.empty()) {
             const Function* f = fn_worklist.back();
             fn_worklist.pop_back();
-            const auto u_it = fn_unit.find(f);
-            if (u_it == fn_unit.end()) {
-                continue;
-            }
-            const size_t unit_idx = u_it->second;
+            const size_t unit_idx = require_fn_unit(f);
             const Function* walked = f;
-            if (!f->summary_skipped && f->body && contains_const_for_stmt(*f->body) &&
+            if (!f->summary_skipped && f->body && contains_const_for(*f->body) &&
                 expander.expand_concrete) {
                 const Function*& exp = reach.expanded_non_generic[f];
                 if (!exp) {
@@ -789,12 +841,12 @@ Reachability compute_reachability(const Program& program, Partition& partition,
                         mark_fn(s->destructor);
                     }
                     if (s->instance_of && s->instance_of->destructor && !s->poisoned &&
-                        std::ranges::none_of(s->instance_args, type_mentions_param)) {
+                        std::ranges::none_of(s->instance_args, type_mentions_any_parameter)) {
                         if (reach.reachable_generic_destructors.insert(name).second) {
                             auto call = std::make_shared<InstanceCall>();
                             call->generic = s->instance_of->destructor;
                             call->args = s->instance_args;
-                            const size_t u = fn_unit.at(call->generic);
+                            const size_t u = require_fn_unit(call->generic);
                             queue_instance(call, call->generic->span, u);
                         }
                     }
@@ -802,11 +854,12 @@ Reachability compute_reachability(const Program& program, Partition& partition,
                         if (s->closure->generics.empty()) {
                             mark_fn(s->closure);
                         } else if (s->instance_of && s->instance_of->closure &&
-                                   std::ranges::none_of(s->instance_args, type_mentions_param)) {
+                                   std::ranges::none_of(s->instance_args,
+                                                        type_mentions_any_parameter)) {
                             auto call = std::make_shared<InstanceCall>();
                             call->generic = s->instance_of->closure;
                             call->args = s->instance_args;
-                            const size_t u = fn_unit.at(call->generic);
+                            const size_t u = require_fn_unit(call->generic);
                             queue_instance(call, call->generic->span, u);
                         }
                     }
@@ -827,12 +880,12 @@ Reachability compute_reachability(const Program& program, Partition& partition,
                         mark_fn(en->destructor);
                     }
                     if (en->instance_of && en->instance_of->destructor && !en->poisoned &&
-                        std::ranges::none_of(en->instance_args, type_mentions_param)) {
+                        std::ranges::none_of(en->instance_args, type_mentions_any_parameter)) {
                         if (reach.reachable_generic_destructors.insert(name).second) {
                             auto call = std::make_shared<InstanceCall>();
                             call->generic = en->instance_of->destructor;
                             call->args = en->instance_args;
-                            const size_t u = fn_unit.at(call->generic);
+                            const size_t u = require_fn_unit(call->generic);
                             queue_instance(call, call->generic->span, u);
                         }
                     }

@@ -1817,6 +1817,8 @@ static int run_compiler(int argc, char** argv) {
             return 0;
         }
         if (command == "check") {
+            // Parametric check only: generic function bodies are instantiated on demand during
+            // `build` for reachable instances (matching Rust monomorphization).
             source.report(json, checks, "check", target);
             if (!timings_path.empty()) {
                 write_file(timings_path, timings.json(llvm_loaded()));
@@ -1881,17 +1883,6 @@ static int run_compiler(int argc, char** argv) {
                             "(data: Slice<u8>)` in the root module",
                         {0, 0});
         }
-        const auto make_reach_options = [&]() {
-            ReachabilityOptions opts;
-            opts.is_exec = !library;
-            opts.library = library;
-            opts.test_build = test_build;
-            opts.bench_build = bench_build;
-            if (fuzzer) {
-                opts.fuzz_target = fuzz_target_function(program, fuzz_target)->link_name;
-            }
-            return opts;
-        };
         if (emit_obj) {
             // H7.0b (D919): `build --emit-obj` lowers and emits every CGU for the selected
             // profile into the `output` directory as `cgu-<i>.o` (COFF / ELF / Mach-O per the
@@ -1899,7 +1890,7 @@ static int run_compiler(int argc, char** argv) {
             // objects reference the runtime (`crux_panic` ..) undefined; linking them is the
             // caller's (H8 owns cross links). Sequential, one LLVM context per CGU.
             active = "code_generation";
-            const auto cgus = partition(program, opt_level, make_reach_options());
+            const auto cgus = partition(program, opt_level);
             const LoweringOptions lowering_options{
                 trace_resources, false, false, false, false,
                 debug_level,     remap, false, false, std::string(),
@@ -1999,6 +1990,19 @@ static int run_compiler(int argc, char** argv) {
             summary_reach = read_summary_reach(summaries->secret, summary_reach_file,
                                                summary_size_bound(total_source_bytes));
         }
+        const auto make_reach_options = [&]() {
+            ReachabilityOptions opts;
+            opts.disabled = false;
+            opts.is_exec = !library;
+            opts.library = library;
+            opts.test_build = test_build;
+            opts.bench_build = bench_build;
+            opts.whole_program = optimize && o2_cgus() == O2Cgus::whole;
+            if (fuzzer) {
+                opts.fuzz_target = fuzz_target_function(program, fuzz_target)->link_name;
+            }
+            return opts;
+        };
         // D33: one object per CGU, and under --emit-llvm one `ir/<i>.ll` each (D35).
         const auto cgus = timings.measure("partition", [&] {
             return partition(program, opt_level, make_reach_options(),
@@ -3124,7 +3128,7 @@ static int run_compiler(int argc, char** argv) {
                     replace_file(summary_size_file, size_text);
                 }
                 const auto reach_text = format_summary_reach(
-                    summaries->secret, program, cgus, *summaries,
+                    summaries->secret, program, *summaries,
                     summary_reach ? &*summary_reach : nullptr);
                 const auto reached = read_bounded(summary_reach_file, reach_text.size() + 1);
                 if (reached.status != BoundedRead::Ok || reached.text != reach_text) {
