@@ -47,6 +47,7 @@
 #include <aclapi.h>
 #else
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 #ifdef __linux__
 #include <sched.h>
@@ -1285,12 +1286,75 @@ int pool(const fs::path& /*unused*/) {
     std::printf("ok pool\n");
     return 0;
 }
+
+int jobserver_leak(const fs::path& path) {
+    // Intentionally leak held JobserverSlot locks by terminating without running destructors:
+    // the OS kernel must immediately reclaim every LockFileEx / flock lock.
+    auto* server = new crux::Jobserver(path, 3);
+    require(server->enabled(), "jobserver-leak: server not enabled");
+    auto* slots = new crux::JobserverSlot(*server, 3);
+    require(slots->count() == 3, "jobserver-leak: failed to acquire all 3 slots");
+#ifdef _WIN32
+    TerminateProcess(GetCurrentProcess(), 0);
+#endif
+    _exit(0);
+}
+
+int jobserver(const fs::path& path) {
+    // 1. All 3 slots must be available immediately even after jobserver-leak terminated abruptly.
+    crux::Jobserver server(path, 3);
+    require(server.enabled(), "jobserver: server not enabled");
+    {
+        crux::JobserverSlot s1(server, 2);
+        require(s1.count() == 2, "jobserver: expected 2 slots for s1");
+        crux::JobserverSlot s2(server, 4);
+        require(s2.count() == 1, "jobserver: expected only 1 remaining slot for s2");
+        crux::JobserverSlot s3(server, 2);
+        require(s3.count() == 0, "jobserver: expected 0 remaining slots for s3");
+    }
+    // 2. Concurrent intra-process threads must never oversubscribe total held slots > 3.
+    {
+        std::atomic<size_t> live{0};
+        std::atomic<size_t> peak{0};
+        std::atomic<size_t> total_acquired{0};
+        std::vector<std::thread> threads;
+        threads.reserve(8);
+        for (int t = 0; t < 8; ++t) {
+            threads.emplace_back([&] {
+                for (int round = 0; round < 32; ++round) {
+                    crux::JobserverSlot slot(server, 2);
+                    const size_t n = slot.count();
+                    total_acquired.fetch_add(n, std::memory_order_relaxed);
+                    const size_t cur = live.fetch_add(n, std::memory_order_acq_rel) + n;
+                    size_t seen = peak.load(std::memory_order_relaxed);
+                    while (cur > seen && !peak.compare_exchange_weak(seen, cur)) {}
+                    std::this_thread::yield();
+                    live.fetch_sub(n, std::memory_order_acq_rel);
+                }
+            });
+        }
+        for (auto& th : threads) {
+            th.join();
+        }
+        require(peak.load() <= 3, "jobserver: intra-process oversubscription detected");
+        require(total_acquired.load() > 0, "jobserver: threads failed to acquire any slots");
+    }
+    // 3. After all threads release, full capacity (3) is restored.
+    {
+        crux::JobserverSlot all(server, 3);
+        require(all.count() == 3, "jobserver: full capacity not restored after release");
+    }
+    std::printf("ok jobserver\n");
+    return 0;
+}
 } // namespace
 
 int main(int argc, char** argv) {
     try {
-        require(argc == 3, "usage: crux-hash-tests "
-                           "vectors|stream|secret|refused|deep|manifest|workers|pool <path>");
+        require(argc == 3,
+                "usage: crux-hash-tests "
+                "vectors|stream|secret|refused|deep|manifest|workers|pool|jobserver|jobserver-leak "
+                "<path>");
         const std::string mode = argv[1];
         const fs::path path = argv[2];
         if (mode == "vectors") {
@@ -1316,6 +1380,12 @@ int main(int argc, char** argv) {
         }
         if (mode == "pool") {
             return pool(path);
+        }
+        if (mode == "jobserver-leak") {
+            return jobserver_leak(path);
+        }
+        if (mode == "jobserver") {
+            return jobserver(path);
         }
         require(false, "unknown mode " + mode);
     } catch (const std::exception& error) {

@@ -1381,7 +1381,8 @@ int run_fix_command(const fs::path& root, const cp::Graph& graph,
                     const fs::path& custom_cache_root, bool custom_cache,
                     const crux::TargetDescription& selected, bool release, const std::string& cpu,
                     const std::vector<std::string>& target_features, const std::string& error_limit,
-                    const std::string& borrow_scale, bool dry_run,
+                    const std::string& borrow_scale, const std::string& priority_flag,
+                    bool dry_run,
                     const std::vector<std::pair<std::string, std::string>>& diag_environment,
                     Report& report) {
     const auto compiler = find_compiler_binary();
@@ -1410,6 +1411,9 @@ int run_fix_command(const fs::path& root, const cp::Graph& graph,
     }
     if (!borrow_scale.empty()) {
         cmd.insert(cmd.end(), {"--borrow-work-scale", borrow_scale});
+    }
+    if (!priority_flag.empty()) {
+        cmd.push_back("--priority=" + priority_flag);
     }
     const auto checked =
         crux::capture_process(cmd, SIZE_MAX, false, 0, nullptr, nullptr, &diag_environment);
@@ -3210,8 +3214,8 @@ int run_project(int argc, char** argv) {
             }
             return run_fix_command(root, *report.graph, feature_sets, profile_chain,
                                    custom_cache_root, custom_cache, *selected, release, fix_cpu,
-                                   fix_target_features, error_limit, borrow_scale, dry_run,
-                                   diag_environment, report);
+                                   fix_target_features, error_limit, borrow_scale, priority_flag,
+                                   dry_run, diag_environment, report);
         }
         const int code = compile(*report.graph, output);
         report.emit(code);

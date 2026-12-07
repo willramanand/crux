@@ -7,10 +7,48 @@
 
 #include <cstddef>
 #include <exception>
+#include <filesystem>
 #include <functional>
+#include <memory>
 #include <vector>
 
 namespace crux {
+// Kernel-reclaimable per-slot file-lock jobserver (`LockFileEx` on Windows, `flock` on POSIX).
+// Holding threads/processes acquire up to `wanted` exclusive non-blocking locks on `slot-<k>.lock`
+// files; abnormal termination (`SIGKILL`, `TerminateProcess`, crash) lets the OS kernel reclaim
+// every lock immediately without leaking slots.
+class Jobserver {
+  public:
+    Jobserver(std::filesystem::path dir, size_t capacity);
+    ~Jobserver();
+    Jobserver(const Jobserver&) = delete;
+    Jobserver& operator=(const Jobserver&) = delete;
+
+    size_t capacity() const noexcept;
+    bool enabled() const noexcept;
+
+  private:
+    friend class JobserverSlot;
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
+
+class JobserverSlot {
+  public:
+    explicit JobserverSlot(size_t wanted);
+    JobserverSlot(Jobserver& server, size_t wanted);
+    ~JobserverSlot();
+    JobserverSlot(const JobserverSlot&) = delete;
+    JobserverSlot& operator=(const JobserverSlot&) = delete;
+
+    size_t count() const noexcept;
+
+  private:
+    Jobserver* server = nullptr;
+    std::vector<size_t> held;
+    size_t fallback_count = 0;
+};
+
 // Runs task(i) for i = 0 .. count - 1 on up to min(workers, count) persistent standard worker
 // threads (8 MiB stack reservation, throttled cooperatively by the cross-process jobserver);
 // workers <= 1, count <= 1, re-entrant calls inside a pool task, or no thread started -> on the

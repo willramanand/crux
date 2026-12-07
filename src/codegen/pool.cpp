@@ -7,8 +7,10 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cerrno>
 #include <cstdint>
 #include <fstream>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -22,13 +24,19 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-#elif defined(__linux__)
+#else
 #include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#if defined(__linux__)
 #include <sched.h>
-#include <semaphore.h>
+#endif
 #endif
 
 namespace crux {
+namespace fs = std::filesystem;
+
 namespace {
 thread_local bool in_pool_task = false;
 
@@ -161,149 +169,246 @@ size_t max_global_jobs(bool& custom) {
     return std::max<size_t>(1, std::min(headroom, physical_cpus()));
 }
 
+fs::path default_jobserver_dir(bool custom, size_t cap) {
+    if (const auto override_dir = environment_value("CRUX_INTERNAL_JOBSERVER_DIR");
+        override_dir && !override_dir->empty()) {
+        return fs::path(*override_dir);
+    }
+    const std::string leaf = custom ? ("clynx-jobserver-v1-" + std::to_string(cap))
+                                    : std::string("clynx-jobserver-v1");
 #ifdef _WIN32
-std::atomic<HANDLE> jobserver_handle{nullptr};
-std::atomic<LONG> active_jobserver_tokens{0};
+    std::error_code ec;
+    const fs::path temp = fs::temp_directory_path(ec);
+    if (ec || temp.empty()) {
+        return {};
+    }
+    return temp / leaf;
+#else
+    if (const auto xdg = environment_value("XDG_RUNTIME_DIR"); xdg && !xdg->empty()) {
+        return fs::path(*xdg) / leaf;
+    }
+    return fs::path("/tmp") / (leaf + "-" + std::to_string(::geteuid()));
+#endif
+}
 
-void emergency_release_jobserver() noexcept {
-    const LONG held = active_jobserver_tokens.exchange(0, std::memory_order_acq_rel);
-    HANDLE sem = jobserver_handle.load(std::memory_order_acquire);
-    if (held > 0 && sem != nullptr) {
-        ReleaseSemaphore(sem, held, nullptr);
+bool ensure_safe_lock_dir(const fs::path& dir) {
+    if (dir.empty()) {
+        return false;
+    }
+#ifdef _WIN32
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (ec) {
+        return false;
+    }
+    const DWORD attrs = GetFileAttributesW(dir.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+           (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+#else
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    struct stat st{};
+    if (::lstat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid()) {
+        return false;
+    }
+    return true;
+#endif
+}
+
+#ifdef _WIN32
+using LockHandle = HANDLE;
+inline LockHandle invalid_lock_handle() noexcept {
+    return INVALID_HANDLE_VALUE;
+}
+
+LockHandle open_slot_file(const fs::path& path) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                           nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return INVALID_HANDLE_VALUE;
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        CloseHandle(h);
+        return INVALID_HANDLE_VALUE;
+    }
+    return h;
+}
+
+bool try_lock_slot_file(LockHandle h) {
+    OVERLAPPED ov{};
+    return LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov) != 0;
+}
+
+void unlock_slot_file(LockHandle h) {
+    OVERLAPPED ov{};
+    UnlockFileEx(h, 0, 1, 0, &ov);
+}
+
+void close_slot_file(LockHandle h) {
+    if (h != INVALID_HANDLE_VALUE) {
+        CloseHandle(h);
     }
 }
-
-HANDLE open_jobserver_semaphore() {
-    static const HANDLE sem = []() -> HANDLE {
-        if (jobserver_disabled()) {
-            return nullptr;
-        }
-        bool custom = false;
-        const LONG cap = static_cast<LONG>(max_global_jobs(custom));
-        const std::wstring name =
-            custom ? (L"Local\\ClynxJobserverV1_" + std::to_wstring(cap)) : L"Local\\ClynxJobserverV1";
-        HANDLE created = CreateSemaphoreW(nullptr, cap, cap, name.c_str());
-        if (created != nullptr) {
-            jobserver_handle.store(created, std::memory_order_release);
-            set_crash_cleanup_hook(&emergency_release_jobserver);
-        }
-        return created;
-    }();
-    return sem;
+#else
+using LockHandle = int;
+inline LockHandle invalid_lock_handle() noexcept {
+    return -1;
 }
-#elif defined(__linux__)
-std::atomic<sem_t*> jobserver_handle{nullptr};
-std::atomic<size_t> active_jobserver_tokens{0};
 
-void emergency_release_jobserver() noexcept {
-    const size_t held = active_jobserver_tokens.exchange(0, std::memory_order_acq_rel);
-    sem_t* sem = jobserver_handle.load(std::memory_order_acquire);
-    if (held > 0 && sem != nullptr) {
-        for (size_t i = 0; i < held; ++i) {
-            sem_post(sem);
-        }
+LockHandle open_slot_file(const fs::path& path) {
+    int fd = -1;
+    do {
+        fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        return -1;
+    }
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+bool try_lock_slot_file(LockHandle fd) {
+    int status = 0;
+    do {
+        status = ::flock(fd, LOCK_EX | LOCK_NB);
+    } while (status != 0 && errno == EINTR);
+    return status == 0;
+}
+
+void unlock_slot_file(LockHandle fd) {
+    int status = 0;
+    do {
+        status = ::flock(fd, LOCK_UN);
+    } while (status != 0 && errno == EINTR);
+}
+
+void close_slot_file(LockHandle fd) {
+    if (fd >= 0) {
+        ::close(fd);
     }
 }
+#endif
 
-sem_t* open_jobserver_semaphore() {
-    static sem_t* const sem = []() -> sem_t* {
+struct SlotState {
+    LockHandle handle = invalid_lock_handle();
+    bool in_use = false;
+    bool unusable = false;
+};
+} // namespace
+
+struct Jobserver::Impl {
+    fs::path dir;
+    size_t cap = 0;
+    bool active = false;
+    std::mutex mutex;
+    std::vector<SlotState> slots;
+
+    Impl(fs::path dir_in, size_t cap_in)
+        : dir(std::move(dir_in)), cap(cap_in), active(cap_in > 0 && ensure_safe_lock_dir(dir)),
+          slots(active ? cap_in : 0) {}
+
+    ~Impl() {
+        for (auto& slot : slots) {
+            if (slot.handle != invalid_lock_handle()) {
+                if (slot.in_use) {
+                    unlock_slot_file(slot.handle);
+                }
+                close_slot_file(slot.handle);
+                slot.handle = invalid_lock_handle();
+            }
+        }
+    }
+};
+
+Jobserver::Jobserver(fs::path dir, size_t capacity)
+    : impl(std::make_unique<Impl>(std::move(dir), capacity)) {}
+
+Jobserver::~Jobserver() = default;
+
+size_t Jobserver::capacity() const noexcept {
+    return impl ? impl->cap : 0;
+}
+
+bool Jobserver::enabled() const noexcept {
+    return impl && impl->active;
+}
+
+namespace {
+Jobserver& default_jobserver() {
+    static Jobserver instance = []() {
         if (jobserver_disabled()) {
-            return nullptr;
+            return Jobserver(fs::path{}, 0);
         }
         bool custom = false;
         const size_t cap = max_global_jobs(custom);
-        const std::string name =
-            custom ? ("/clynx-jobserver-v1-" + std::to_string(cap)) : "/clynx-jobserver-v1";
-        sem_t* opened = sem_open(name.c_str(), O_CREAT, 0600, static_cast<unsigned int>(cap));
-        if (opened == SEM_FAILED) {
-            return nullptr;
-        }
-        jobserver_handle.store(opened, std::memory_order_release);
-        set_crash_cleanup_hook(&emergency_release_jobserver);
-        return opened;
+        return Jobserver(default_jobserver_dir(custom, cap), cap);
     }();
-    return sem;
+    return instance;
 }
-#endif
+} // namespace
 
-// Lightweight non-blocking cross-process jobserver slot guard: reserves up to `wanted` extra
-// worker slots across concurrent compiler/LSP processes without ever blocking forward progress
-// (the caller always retains 1 implicit slot).
-class JobserverSlot {
-  public:
-    explicit JobserverSlot(size_t wanted) {
-        if (wanted == 0) {
-            return;
-        }
-#ifdef _WIN32
-        HANDLE sem = open_jobserver_semaphore();
-        if (sem == nullptr) {
-            acquired = wanted;
-            return;
-        }
-        for (size_t i = 0; i < wanted; ++i) {
-            if (WaitForSingleObject(sem, 0) != WAIT_OBJECT_0) {
-                break;
-            }
-            ++acquired;
-        }
-        if (acquired > 0) {
-            active_jobserver_tokens.fetch_add(static_cast<LONG>(acquired),
-                                              std::memory_order_relaxed);
-            released_via_sem = true;
-        }
-#elif defined(__linux__)
-        sem_t* sem = open_jobserver_semaphore();
-        if (sem == nullptr) {
-            acquired = wanted;
-            return;
-        }
-        for (size_t i = 0; i < wanted; ++i) {
-            if (sem_trywait(sem) != 0) {
-                break;
-            }
-            ++acquired;
-        }
-        if (acquired > 0) {
-            active_jobserver_tokens.fetch_add(acquired, std::memory_order_relaxed);
-            released_via_sem = true;
-        }
-#else
-        acquired = wanted;
-#endif
+JobserverSlot::JobserverSlot(size_t wanted) : JobserverSlot(default_jobserver(), wanted) {}
+
+JobserverSlot::JobserverSlot(Jobserver& srv, size_t wanted) : server(&srv) {
+    if (wanted == 0) {
+        return;
     }
-
-    ~JobserverSlot() {
-        if (!released_via_sem || acquired == 0) {
-            return;
+    if (!server->enabled()) {
+        fallback_count = wanted;
+        return;
+    }
+    auto& impl = *server->impl;
+    const size_t target = std::min(wanted, impl.cap);
+    held.reserve(target);
+    std::lock_guard lock(impl.mutex);
+    for (size_t k = 0; k < impl.cap && held.size() < target; ++k) {
+        auto& slot = impl.slots[k];
+        if (slot.in_use || slot.unusable) {
+            continue;
         }
-#ifdef _WIN32
-        active_jobserver_tokens.fetch_sub(static_cast<LONG>(acquired), std::memory_order_relaxed);
-        if (HANDLE sem = jobserver_handle.load(std::memory_order_acquire)) {
-            ReleaseSemaphore(sem, static_cast<LONG>(acquired), nullptr);
-        }
-#elif defined(__linux__)
-        active_jobserver_tokens.fetch_sub(acquired, std::memory_order_relaxed);
-        if (sem_t* sem = jobserver_handle.load(std::memory_order_acquire)) {
-            for (size_t i = 0; i < acquired; ++i) {
-                sem_post(sem);
+        if (slot.handle == invalid_lock_handle()) {
+            slot.handle = open_slot_file(impl.dir / ("slot-" + std::to_string(k) + ".lock"));
+            if (slot.handle == invalid_lock_handle()) {
+                slot.unusable = true;
+                continue;
             }
         }
-#endif
+        if (try_lock_slot_file(slot.handle)) {
+            slot.in_use = true;
+            held.push_back(k);
+        }
     }
+}
 
-    JobserverSlot(const JobserverSlot&) = delete;
-    JobserverSlot& operator=(const JobserverSlot&) = delete;
-
-    size_t extra_slots() const noexcept {
-        return acquired;
+JobserverSlot::~JobserverSlot() {
+    if (!server || !server->enabled() || held.empty()) {
+        return;
     }
+    auto& impl = *server->impl;
+    std::lock_guard lock(impl.mutex);
+    for (const size_t k : held) {
+        if (k < impl.slots.size() && impl.slots[k].handle != invalid_lock_handle() &&
+            impl.slots[k].in_use) {
+            unlock_slot_file(impl.slots[k].handle);
+            impl.slots[k].in_use = false;
+        }
+    }
+}
 
-  private:
-    size_t acquired = 0;
-    bool released_via_sem = false;
-};
+size_t JobserverSlot::count() const noexcept {
+    return server && server->enabled() ? held.size() : fallback_count;
+}
 
+namespace {
 std::vector<std::exception_ptr> run_pool_impl(bool frontend_stack, size_t workers, size_t count,
                                               const std::function<bool(size_t)>& task) {
     std::vector<std::exception_ptr> errors(count);
@@ -338,8 +443,8 @@ std::vector<std::exception_ptr> run_pool_impl(bool frontend_stack, size_t worker
         drain();
         return errors;
     }
-    const JobserverSlot slots(requested - 1);
-    const size_t threads = 1 + slots.extra_slots();
+    const JobserverSlot slots(requested);
+    const size_t threads = std::max<size_t>(1, slots.count());
     if (threads <= 1) {
         drain();
         return errors;

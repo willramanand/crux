@@ -26,29 +26,28 @@ std::atomic<ProcessPriority> active_priority{ProcessPriority::Normal};
 std::atomic<uint64_t> priority_generation{0};
 
 #if defined(_WIN32)
-void set_power_throttling(void* process, bool disable_ecoqos) {
+void clear_ecoqos(void* process) {
+    // D-P2.34: Windows 11 infers EcoQoS for background-launched or below-normal processes on
+    // hybrid CPUs (keeping threads on E-cores even when P-cores are idle). Explicitly opt out of
+    // execution-speed throttling so idle P-cores remain usable; thread priority controls yielding.
     PROCESS_POWER_THROTTLING_STATE state{};
     state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
     state.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
-    state.StateMask = disable_ecoqos ? 0 : PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    state.StateMask = 0;
     SetProcessInformation(process, ProcessPowerThrottling, &state, sizeof(state));
 }
 
-void apply_windows_process_priority(void* process, ProcessPriority priority) {
-    if (priority == ProcessPriority::BelowNormal) {
+void apply_windows_process_priority(void* process, ProcessPriority priority, bool is_child_tool) {
+    if (priority == ProcessPriority::BelowNormal && is_child_tool) {
         SetPriorityClass(process, BELOW_NORMAL_PRIORITY_CLASS);
-        // Leave power throttling at the OS default: BELOW_NORMAL_PRIORITY_CLASS yields
-        // immediately to interactive foreground apps while using idle P/E cores cleanly.
+        clear_ecoqos(process);
         return;
     }
-    if (priority == ProcessPriority::High) {
-        SetPriorityClass(process, NORMAL_PRIORITY_CLASS);
-        // D-P2.34: explicit high-QoS opt-out of EcoQoS for benchmarks/CI.
-        set_power_throttling(process, true);
-        return;
-    }
-    // Normal: OS default without EcoQoS override (reset priority class if inherited).
+    // Keep NORMAL_PRIORITY_CLASS and clear EcoQoS on the compiler process itself (even under
+    // BelowNormal, where background pool threads drop to THREAD_PRIORITY_BELOW_NORMAL) and on
+    // Normal/High so an inherited EcoQoS or priority class from a parent tool never traps builds.
     SetPriorityClass(process, NORMAL_PRIORITY_CLASS);
+    clear_ecoqos(process);
 }
 #endif
 } // namespace
@@ -112,13 +111,10 @@ void set_process_priority(ProcessPriority priority) {
     active_priority.store(priority, std::memory_order_release);
     priority_generation.fetch_add(1, std::memory_order_release);
 #if defined(_WIN32)
-    apply_windows_process_priority(GetCurrentProcess(), priority);
+    apply_windows_process_priority(GetCurrentProcess(), priority, false);
 #else
-    if (priority == ProcessPriority::BelowNormal) {
-        (void)setpriority(PRIO_PROCESS, 0, 10);
-    }
+    (void)priority;
 #endif
-    tune_worker_thread();
 }
 
 ProcessPriority current_process_priority() {
@@ -147,7 +143,7 @@ void tune_child(void* process) {
     if (!process) {
         return;
     }
-    apply_windows_process_priority(process, active_priority.load(std::memory_order_acquire));
+    apply_windows_process_priority(process, active_priority.load(std::memory_order_acquire), true);
 #else
     (void)process;
 #endif

@@ -107,12 +107,30 @@ struct WorkerSlot {
     Batch* batch = nullptr;
     size_t index = 0;
     bool stopping = false;
+    bool retired = false;
 };
+
+void join_worker_slot(const WorkerSlot& slot, ThreadId self) noexcept {
+#ifdef _WIN32
+    if (slot.thread != nullptr) {
+        if (slot.thread_id != self) {
+            WaitForSingleObject(slot.thread, INFINITE);
+        }
+        CloseHandle(slot.thread);
+    }
+#else
+    if (pthread_equal(slot.thread_id, self) == 0) {
+        pthread_join(slot.thread, nullptr);
+    }
+#endif
+}
 
 class PersistentPool {
   public:
     PersistentPool(size_t stack_bytes_in, size_t budget_bytes_in)
-        : stack_bytes(stack_bytes_in), budget_bytes(budget_bytes_in) {}
+        : stack_bytes(stack_bytes_in), budget_bytes(budget_bytes_in) {
+        idle_workers.reserve(max_idle_pool_workers);
+    }
 
     ~PersistentPool() {
         std::vector<std::unique_ptr<WorkerSlot>> owned;
@@ -131,18 +149,7 @@ class PersistentPool {
         }
         const ThreadId self = current_thread_id();
         for (auto& slot : owned) {
-#ifdef _WIN32
-            if (slot->thread != nullptr) {
-                if (slot->thread_id != self) {
-                    WaitForSingleObject(slot->thread, INFINITE);
-                }
-                CloseHandle(slot->thread);
-            }
-#else
-            if (pthread_equal(slot->thread_id, self) == 0) {
-                pthread_join(slot->thread, nullptr);
-            }
-#endif
+            join_worker_slot(*slot, self);
         }
     }
 
@@ -153,6 +160,7 @@ class PersistentPool {
     bool recycle(WorkerSlot* slot) {
         std::lock_guard lock(mutex);
         if (shutting_down || idle_workers.size() >= max_idle_pool_workers) {
+            slot->retired = true;
             return false;
         }
         idle_workers.push_back(slot);
@@ -248,17 +256,27 @@ size_t PersistentPool::run(size_t count, const std::function<void(size_t)>& body
         return 0;
     }
     std::vector<WorkerSlot*> picked;
+    std::vector<std::unique_ptr<WorkerSlot>> retired_slots;
     picked.reserve(count);
     {
         std::lock_guard lock(mutex);
         if (shutting_down) {
             return 0;
         }
+        for (auto it = all_workers.begin(); it != all_workers.end();) {
+            if ((*it)->retired) {
+                retired_slots.push_back(std::move(*it));
+                it = all_workers.erase(it);
+            } else {
+                ++it;
+            }
+        }
         while (picked.size() < count && !idle_workers.empty()) {
             picked.push_back(idle_workers.back());
             idle_workers.pop_back();
         }
         while (picked.size() < count) {
+            all_workers.reserve(all_workers.size() + 1);
             auto slot = std::make_unique<WorkerSlot>();
             slot->pool = this;
             slot->budget = budget_bytes;
@@ -267,6 +285,12 @@ size_t PersistentPool::run(size_t count, const std::function<void(size_t)>& body
             }
             picked.push_back(slot.get());
             all_workers.push_back(std::move(slot));
+        }
+    }
+    if (!retired_slots.empty()) {
+        const ThreadId self = current_thread_id();
+        for (const auto& slot : retired_slots) {
+            join_worker_slot(*slot, self);
         }
     }
     const size_t started = picked.size();
