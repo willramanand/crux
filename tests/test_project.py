@@ -3736,5 +3736,227 @@ fn main(): i32 {
         ok = self.invoke('build', '--manifest-path', manifest, '--priority=high', '--offline')
         self.assertEqual(ok['status'], 'success', ok)
 
+    def test_unit_test_headroom_and_jobs_overrides(self):
+        app = self.new('unit-jobs-app')
+        manifest = app / 'crux.toml'
+        lock_file = (app / 'active.lock').as_posix()
+        (app / 'src/main.cx').write_text(
+            'module main;\n'
+            'import std::fs;\n'
+            'import std::string::StringView;\n'
+            'import std::thread;\n'
+            'import std::time::Duration;\n'
+            'fn main(): i32 { return 0; }\n'
+            'fn exclusive_step(p: StringView) {\n'
+            '    match fs::exists(p) { ok(e) => { assert(!e); }, err(_) => { assert(false); } }\n'
+            '    match fs::write_file(p, "1".bytes()) { ok() => {}, err(_) => { assert(false); } }\n'
+            '    thread::sleep(Duration.from_millis(20));\n'
+            '    match fs::exists(p) { ok(e) => { assert(e); }, err(_) => { assert(false); } }\n'
+            '    match fs::remove_file(p) { ok() => {}, err(_) => { assert(false); } }\n'
+            '}\n'
+            f'test "u1" {{ exclusive_step("{lock_file}"); }}\n'
+            f'test "u2" {{ exclusive_step("{lock_file}"); }}\n'
+            f'test "u3" {{ exclusive_step("{lock_file}"); }}\n'
+            f'test "u4" {{ exclusive_step("{lock_file}"); }}\n',
+            encoding='utf-8',
+        )
+        expected_names = ['u1', 'u2', 'u3', 'u4']
+        # Serial overrides: --test-jobs=1, -j 1, and CLYNX_JOBS=1 must never overlap exclusive_step.
+        for label, extra_args, extra_env in (
+            ('test-jobs-1', ['--test-jobs', '1'], {}),
+            ('dash-j-1', ['-j', '1'], {}),
+            ('clynx-jobs-1', [], {'CLYNX_JOBS': '1'}),
+        ):
+            with self.subTest(mode=label):
+                env = dict(os.environ)
+                env.pop('CLYNX_JOBS', None)
+                env.pop('CRUX_JOBS', None)
+                env.update(extra_env)
+                res = self.invoke('test', *extra_args, '--manifest-path', manifest, '--offline', env=env)
+                self.assertEqual([c['name'] for c in res['test_cases']], expected_names, res)
+                self.assertEqual(res['test_summary']['passed'], 4, res)
+
+        # Default headroom-capped parallel run, CLYNX_JOBS=2, explicit --test-jobs=3, and --priority modes.
+        (app / 'src/main.cx').write_text(
+            'module main;\n'
+            'fn main(): i32 { return 0; }\n'
+            'test "u1" { assert(1 + 1 == 2); }\n'
+            'test "u2" { assert(2 + 2 == 4); }\n'
+            'test "u3" { assert(3 + 3 == 6); }\n'
+            'test "u4" { assert(4 + 4 == 8); }\n'
+            'test "u5" { assert(5 + 5 == 10); }\n'
+            'test "u6" { assert(6 + 6 == 12); }\n',
+            encoding='utf-8',
+        )
+        all_names = ['u1', 'u2', 'u3', 'u4', 'u5', 'u6']
+        for label, extra_args, extra_env in (
+            ('default', [], {}),
+            ('clynx-jobs-2', [], {'CLYNX_JOBS': '2'}),
+            ('override-env-with-flag', ['--test-jobs=3'], {'CLYNX_JOBS': '1'}),
+            ('priority-below-normal', ['--priority=below-normal'], {}),
+            ('priority-normal', ['--priority=normal'], {}),
+            ('priority-high', ['--priority=high'], {}),
+        ):
+            with self.subTest(mode=label):
+                env = dict(os.environ)
+                env.pop('CLYNX_JOBS', None)
+                env.pop('CRUX_JOBS', None)
+                env.update(extra_env)
+                res = self.invoke('test', *extra_args, '--manifest-path', manifest, '--offline', env=env)
+                self.assertEqual([c['name'] for c in res['test_cases']], all_names, res)
+                self.assertEqual(res['test_summary'], {'passed': 6, 'failed': 0, 'skipped': 0, 'filtered': 0})
+
+    def test_integration_tests_parallel_deterministic_and_fail_fast(self):
+        lib = self.new('par-integ', True)
+        manifest = lib / 'crux.toml'
+        (lib / 'src/lib.cx').write_text(
+            'module lib;\n'
+            'pub fn scale(x: i32): i32 { return x * 10 + 1; }\n',
+            encoding='utf-8',
+        )
+        tests_dir = lib / 'tests'
+        tests_dir.mkdir()
+        # Descending sleep delays so later files finish first when parallelized; output & JSON must
+        # still be emitted in strict sorted filename order.
+        delays = [90, 75, 60, 45, 30, 15]
+        for i, delay in enumerate(delays, start=1):
+            (tests_dir / f't0{i}.cx').write_text(
+                'module main;\n'
+                'import par_integ;\n'
+                'import std::io;\n'
+                'import std::thread;\n'
+                'import std::time::Duration;\n'
+                'fn main(): i32 {\n'
+                f'    thread::sleep(Duration.from_millis({delay}));\n'
+                f'    if (par_integ::scale({i}) != {i * 10 + 1}) {{ return 1; }}\n'
+                f'    discard io::println("ok-t0{i}");\n'
+                '    return 0;\n'
+                '}\n',
+                encoding='utf-8',
+            )
+        expected_paths = [f'tests/t0{i}.cx' for i in range(1, 7)]
+        expected_outs = [f'ok-t0{i}\n' for i in range(1, 7)]
+
+        # Cold parallel run (shared compiler cache & object store).
+        par = self.invoke('test', '--manifest-path', manifest, '--offline', timeout=90)
+        self.assertEqual([t['path'] for t in par['tests']], expected_paths, par)
+        self.assertEqual([t['exit_code'] for t in par['tests']], [0] * 6, par)
+        self.assertEqual([t['stdout'].replace('\r\n', '\n') for t in par['tests']], expected_outs, par)
+
+        # Serial (--test-jobs=1) produces identical JSON tests array.
+        ser = self.invoke('test', '--test-jobs=1', '--manifest-path', manifest, '--offline', timeout=90)
+        self.assertEqual([t['path'] for t in ser['tests']], expected_paths, ser)
+        self.assertEqual([t['stdout'].replace('\r\n', '\n') for t in ser['tests']], expected_outs, ser)
+
+        # Human mode output stays strictly sorted even with descending execution times.
+        human_par = subprocess.run(
+            [str(TOOL), 'test', '--manifest-path', str(manifest), '--offline'],
+            cwd=self.root, capture_output=True, text=True, encoding='utf-8', timeout=90 * SLOW,
+        )
+        self.assertEqual(human_par.returncode, 0, human_par.stdout + human_par.stderr)
+        markers = [line.strip() for line in human_par.stdout.splitlines() if line.strip().startswith('ok-t0')]
+        self.assertEqual(markers, [f'ok-t0{i}' for i in range(1, 7)], human_par.stdout)
+
+        # Fail-fast & deterministic failure reporting when t03.cx fails.
+        (tests_dir / 't03.cx').write_text(
+            'module main;\n'
+            'import par_integ;\n'
+            'import std::io;\n'
+            'fn main(): i32 {\n'
+            '    discard io::println("boom-t03");\n'
+            '    return 7;\n'
+            '}\n',
+            encoding='utf-8',
+        )
+        fail_par = self.invoke('test', '--manifest-path', manifest, '--offline', expected=7, timeout=90)
+        self.assertEqual(fail_par['diagnostics'][0]['code'], 'PKG0010', fail_par)
+        self.assertIn('t03.cx', fail_par['diagnostics'][0]['message'], fail_par)
+        self.assertEqual([t['path'] for t in fail_par['tests']], expected_paths[:3], fail_par)
+        self.assertEqual([t['exit_code'] for t in fail_par['tests']], [0, 0, 7], fail_par)
+
+        fail_human = subprocess.run(
+            [str(TOOL), 'test', '--manifest-path', str(manifest), '--offline'],
+            cwd=self.root, capture_output=True, text=True, encoding='utf-8', timeout=90 * SLOW,
+        )
+        self.assertEqual(fail_human.returncode, 7, fail_human.stdout + fail_human.stderr)
+        self.assertIn('ok-t01', fail_human.stdout)
+        self.assertIn('ok-t02', fail_human.stdout)
+        self.assertIn('boom-t03', fail_human.stdout)
+        for later in ('ok-t04', 'ok-t05', 'ok-t06'):
+            self.assertNotIn(later, fail_human.stdout)
+        self.assertIn('PKG0010', fail_human.stderr)
+        self.assertIn('t03.cx', fail_human.stderr)
+
+    def test_test_cooperative_jobserver_throttling(self):
+        app = self.new('jobserver-test-app')
+        manifest = app / 'crux.toml'
+        (app / 'src/main.cx').write_text(
+            'module main;\n'
+            'fn main(): i32 { return 0; }\n'
+            'test "ut1" { assert(true); }\n'
+            'test "ut2" { assert(true); }\n'
+            'test "ut3" { assert(true); }\n'
+            'test "ut4" { assert(true); }\n',
+            encoding='utf-8',
+        )
+        active_dir = self.root / 'js-active'
+        active_dir.mkdir()
+        tests_dir = app / 'tests'
+        tests_dir.mkdir()
+        n_files = 6
+        for i in range(n_files):
+            marker = (active_dir / f'm{i}').as_posix()
+            checks = '\n'.join(
+                f'    match fs::exists("{(active_dir / f"m{j}").as_posix()}") {{ ok(e) => {{ if (e) {{ c += 1; }} }}, err(_) => {{}} }}'
+                for j in range(n_files)
+            )
+            (tests_dir / f'j0{i}.cx').write_text(
+                'module main;\n'
+                'import std::fs;\n'
+                'import std::io;\n'
+                'import std::thread;\n'
+                'import std::time::Duration;\n'
+                'fn count_active(): i32 {\n'
+                '    var c: i32 = 0;\n'
+                f'{checks}\n'
+                '    return c;\n'
+                '}\n'
+                'fn main(): i32 {\n'
+                f'    match fs::write_file("{marker}", "1".bytes()) {{ ok() => {{}}, err(_) => {{ return 2; }} }}\n'
+                '    thread::sleep(Duration.from_millis(60));\n'
+                '    let c1 = count_active();\n'
+                '    thread::sleep(Duration.from_millis(40));\n'
+                '    let c2 = count_active();\n'
+                f'    match fs::remove_file("{marker}") {{ ok() => {{}}, err(_) => {{ return 3; }} }}\n'
+                '    var peak: i32 = c1;\n'
+                '    if (c2 > peak) { peak = c2; }\n'
+                '    if (peak == 1) { discard io::println("1"); }\n'
+                '    else if (peak == 2) { discard io::println("2"); }\n'
+                '    else if (peak == 3) { discard io::println("3"); }\n'
+                '    else if (peak == 4) { discard io::println("4"); }\n'
+                '    else if (peak == 5) { discard io::println("5"); }\n'
+                '    else if (peak == 6) { discard io::println("6"); }\n'
+                '    else { discard io::println("0"); }\n'
+                '    return 0;\n'
+                '}\n',
+                encoding='utf-8',
+            )
+
+        for cap in (2, 1):
+            with self.subTest(jobserver_cap=cap):
+                js_dir = self.root / f'js-cap-{cap}'
+                env = dict(os.environ)
+                env.pop('CRUX_INTERNAL_JOBSERVER', None)
+                env['CRUX_INTERNAL_JOBSERVER_DIR'] = str(js_dir)
+                env['CLYNX_MAX_GLOBAL_JOBS'] = str(cap)
+                env['CRUX_MAX_GLOBAL_JOBS'] = str(cap)
+                res = self.invoke('test', '--manifest-path', manifest, '--offline', env=env, timeout=90)
+                self.assertEqual(res['test_summary'], {'passed': 4, 'failed': 0, 'skipped': 0, 'filtered': 0}, res)
+                self.assertEqual([t['path'] for t in res['tests']], [f'tests/j0{i}.cx' for i in range(n_files)], res)
+                peaks = [int(t['stdout'].strip()) for t in res['tests']]
+                for peak in peaks:
+                    self.assertGreaterEqual(peak, 1, peaks)
+                    self.assertLessEqual(peak, cap, f'observed {peak} concurrent tests under cap={cap}: {peaks}')
+
 if __name__=='__main__':
     unittest.main(verbosity=2,failfast=True)

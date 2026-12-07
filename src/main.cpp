@@ -2918,7 +2918,15 @@ static int run_compiler(int argc, char** argv) {
                     output.parent_path() /
                     ("." + dll.filename().string() + ".crux-staged-" + unique_suffix()));
                 fs::copy_file(dll, staged_dll.path, fs::copy_options::overwrite_existing);
-                publish_file(staged_dll.path, output.parent_path() / dll.filename());
+                try {
+                    publish_file(staged_dll.path, output.parent_path() / dll.filename());
+                } catch (const std::runtime_error&) {
+                    // A concurrent sibling build (e.g. parallel `tests/*.cx`) may have already
+                    // published the identical DLL and started a test process holding it open.
+                    if (sanitizer_runtime_missing(*selected, sanitize, output)) {
+                        throw;
+                    }
+                }
             }
             if (fs::exists(staged_implib.path, ignored)) {
                 auto implib = output;

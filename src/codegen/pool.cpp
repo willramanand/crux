@@ -570,12 +570,20 @@ std::vector<std::exception_ptr> run_pool_impl(bool frontend_stack, bool bypass_j
         }
         wait_cv.notify_all();
     };
+    // Reserve worker 0's best-effort slot before waking workers 1..requested-1 so extra workers
+    // cannot claim all `cap` slots before worker 0 starts (which would let `cap + 1` workers run
+    // concurrently in this process). Worker 0 takes ownership of the lease and releases it as soon
+    // as it finishes draining; if no thread starts (started == 0), the calling thread releases it
+    // after the serial fallback.
+    SlotLease worker0_lease(server);
+    worker0_lease.slot = server.try_acquire_one();
     const std::function<void(size_t)> worker = [&](size_t worker_index) {
         const CrashGuard::ThreadScope scope;
         const PoolTaskGuard task_guard;
         SlotLease lease(server);
         if (worker_index == 0) {
-            lease.slot = server.try_acquire_one();
+            lease.slot = worker0_lease.slot;
+            worker0_lease.slot.reset();
             drain();
             finish_notify();
             return;

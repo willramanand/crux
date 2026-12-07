@@ -1,4 +1,5 @@
 #include "crux.hpp"
+#include "process_tuning.hpp"
 
 #include <algorithm>
 #include <array>
@@ -8,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -32,6 +34,10 @@
 #include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
+
+#ifndef _WIN32
+extern char** environ;
 #endif
 
 namespace crux {
@@ -157,49 +163,6 @@ std::string contents(FILE* file, size_t limit, bool& truncated, bool tail) {
     }
     return result;
 }
-// Removes the named variables from this process's environment (the child inherits what is left)
-// and puts the old values back on scope exit. Held only across process creation under `spawn_mu`.
-class EnvironmentScrub {
-    std::vector<std::pair<std::string, std::optional<std::string>>> saved;
-
-    static void set(const std::string& name, const std::optional<std::string>& value) {
-#ifdef _WIN32
-        _putenv_s(name.c_str(), value ? value->c_str() : ""); // an empty value removes it
-#else
-        if (value) {
-            ::setenv(name.c_str(), value->c_str(), 1);
-        } else {
-            ::unsetenv(name.c_str());
-        }
-#endif
-    }
-
-  public:
-    EnvironmentScrub(const std::vector<std::string>* names,
-                     const std::vector<std::pair<std::string, std::string>>* values) {
-        if (names) {
-            for (const auto& name : *names) {
-                saved.emplace_back(name, environment_value(name.c_str()));
-                set(name, std::nullopt);
-            }
-        }
-        if (values) {
-            for (const auto& [name, value] : *values) {
-                saved.emplace_back(name, environment_value(name.c_str()));
-                set(name, value);
-            }
-        }
-    }
-    EnvironmentScrub(const EnvironmentScrub&) = delete;
-    EnvironmentScrub& operator=(const EnvironmentScrub&) = delete;
-    EnvironmentScrub(EnvironmentScrub&&) = delete;
-    EnvironmentScrub& operator=(EnvironmentScrub&&) = delete;
-    ~EnvironmentScrub() {
-        for (const auto& [name, value] : saved) {
-            set(name, value);
-        }
-    }
-};
 // Reads what the child appends to a capture file while it runs, through its own file position
 // (Windows: its own descriptor on the named file; POSIX: pread), so the child's shared write
 // position never moves.
@@ -389,6 +352,127 @@ HandleGuard inheritable_file_handle(FILE* file) {
     }
     return HandleGuard(dup);
 }
+std::wstring wide_env_key(const std::wstring& entry) {
+    if (entry.empty()) {
+        return {};
+    }
+    const size_t eq = entry.find(L'=', entry[0] == L'=' ? 1U : 0U);
+    return eq == std::wstring::npos ? entry : entry.substr(0, eq);
+}
+bool wide_ieq(const std::wstring& a, const std::wstring& b) {
+    return a.size() == b.size() && _wcsicmp(a.c_str(), b.c_str()) == 0;
+}
+std::wstring
+build_windows_environment(const std::vector<std::string>* unset_environment,
+                          const std::vector<std::pair<std::string, std::string>>* set_environment) {
+    std::vector<std::wstring> drop_keys;
+    if (unset_environment) {
+        for (const auto& name : *unset_environment) {
+            drop_keys.push_back(utf8_to_wide(name));
+        }
+    }
+    std::vector<std::pair<std::wstring, std::wstring>> updates;
+    if (set_environment) {
+        for (const auto& [name, value] : *set_environment) {
+            auto wname = utf8_to_wide(name);
+            auto wvalue = utf8_to_wide(value);
+            drop_keys.push_back(wname);
+            bool replaced = false;
+            for (auto& existing : updates) {
+                if (wide_ieq(existing.first, wname)) {
+                    existing.second = std::move(wvalue);
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) {
+                updates.emplace_back(std::move(wname), std::move(wvalue));
+            }
+        }
+    }
+    struct EnvStringsGuard {
+        LPWCH ptr = nullptr;
+        ~EnvStringsGuard() {
+            if (ptr) {
+                FreeEnvironmentStringsW(ptr);
+            }
+        }
+    } raw{GetEnvironmentStringsW()};
+    if (!raw.ptr) {
+        throw std::runtime_error("cannot read process environment");
+    }
+    std::vector<std::wstring> entries;
+    for (const wchar_t* cursor = raw.ptr; *cursor != L'\0';) {
+        const size_t len = std::wcslen(cursor);
+        std::wstring entry(cursor, len);
+        cursor += len + 1;
+        const auto key = wide_env_key(entry);
+        const bool dropped = std::any_of(drop_keys.begin(), drop_keys.end(),
+                                         [&](const std::wstring& k) { return wide_ieq(key, k); });
+        if (!dropped) {
+            entries.push_back(std::move(entry));
+        }
+    }
+    for (const auto& [name, value] : updates) {
+        if (!value.empty()) {
+            entries.push_back(name + L"=" + value);
+        }
+    }
+    std::sort(entries.begin(), entries.end(), [](const std::wstring& a, const std::wstring& b) {
+        return _wcsicmp(wide_env_key(a).c_str(), wide_env_key(b).c_str()) < 0;
+    });
+    std::wstring block;
+    for (const auto& entry : entries) {
+        block.append(entry);
+        block.push_back(L'\0');
+    }
+    if (block.empty()) {
+        block.push_back(L'\0');
+    }
+    block.push_back(L'\0');
+    return block;
+}
+#else
+std::vector<std::string>
+build_posix_environment(const std::vector<std::string>* unset_environment,
+                        const std::vector<std::pair<std::string, std::string>>* set_environment) {
+    std::vector<std::string> drop_keys;
+    if (unset_environment) {
+        drop_keys.insert(drop_keys.end(), unset_environment->begin(), unset_environment->end());
+    }
+    std::vector<std::pair<std::string, std::string>> updates;
+    if (set_environment) {
+        for (const auto& [name, value] : *set_environment) {
+            drop_keys.push_back(name);
+            bool replaced = false;
+            for (auto& existing : updates) {
+                if (existing.first == name) {
+                    existing.second = value;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) {
+                updates.emplace_back(name, value);
+            }
+        }
+    }
+    std::vector<std::string> entries;
+    for (char** cursor = environ; cursor && *cursor; ++cursor) {
+        const std::string_view entry(*cursor);
+        const auto eq = entry.find('=');
+        const std::string_view key = eq == std::string_view::npos ? entry : entry.substr(0, eq);
+        const bool dropped = std::any_of(drop_keys.begin(), drop_keys.end(),
+                                         [&](const std::string& k) { return k == key; });
+        if (!dropped) {
+            entries.emplace_back(entry);
+        }
+    }
+    for (const auto& [name, value] : updates) {
+        entries.push_back(name + "=" + value);
+    }
+    return entries;
+}
 #endif
 std::mutex& spawn_mutex() {
     static std::mutex mu;
@@ -400,7 +484,7 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
                 unsigned timeout_ms, const std::string* input,
                 const std::vector<std::string>* unset_environment,
                 const std::vector<std::pair<std::string, std::string>>* set_environment,
-                const std::function<void(std::string_view)>* watch) {
+                const std::function<void(std::string_view)>* watch, bool tune_priority) {
     if (arguments.empty()) {
         throw std::runtime_error("cannot launch empty command");
     }
@@ -415,6 +499,9 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
             throw std::runtime_error("cannot prepare tool input");
         }
     }
+    const bool use_custom_env =
+        (unset_environment && !unset_environment->empty()) ||
+        (set_environment && !set_environment->empty());
     int status = 0;
 #ifdef _WIN32
     HandleGuard child_process;
@@ -451,6 +538,10 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
             throw std::runtime_error("cannot configure inherited handles");
         }
         std::wstring wide_cmd = utf8_to_wide(quote_windows_command(arguments));
+        std::wstring env_block;
+        if (use_custom_env) {
+            env_block = build_windows_environment(unset_environment, set_environment);
+        }
         STARTUPINFOEXW si{};
         si.StartupInfo.cb = sizeof(si);
         si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -462,13 +553,18 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
         BOOL launched = FALSE;
         {
             const std::lock_guard<std::mutex> lock(spawn_mutex());
-            const EnvironmentScrub scrub(unset_environment, set_environment);
-            launched = CreateProcessW(nullptr, wide_cmd.data(), nullptr, nullptr, TRUE,
-                                      EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
-                                      &si.StartupInfo, &pi);
+            const DWORD flags =
+                EXTENDED_STARTUPINFO_PRESENT | (use_custom_env ? CREATE_UNICODE_ENVIRONMENT : 0);
+            launched = CreateProcessW(nullptr, wide_cmd.data(), nullptr, nullptr, TRUE, flags,
+                                      use_custom_env ? static_cast<void*>(env_block.data())
+                                                     : nullptr,
+                                      nullptr, &si.StartupInfo, &pi);
         }
         if (!launched) {
             throw std::runtime_error("cannot launch " + arguments[0]);
+        }
+        if (tune_priority) {
+            tune_child(pi.hProcess);
         }
         CloseHandle(pi.hThread);
         child_process = HandleGuard(pi.hProcess);
@@ -496,6 +592,16 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
         argv.push_back(a.c_str());
     }
     argv.push_back(nullptr);
+    std::vector<std::string> env_entries;
+    std::vector<char*> envp;
+    if (use_custom_env) {
+        env_entries = build_posix_environment(unset_environment, set_environment);
+        envp.reserve(env_entries.size() + 1);
+        for (auto& entry : env_entries) {
+            envp.push_back(entry.data());
+        }
+        envp.push_back(nullptr);
+    }
     const int out_fd = descriptor(output.get());
     const int err_fd = descriptor(error.get());
     const int in_fd = source ? descriptor(source.get()) : -1;
@@ -507,7 +613,6 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
     pid_t pid = -1;
     {
         const std::lock_guard<std::mutex> lock(spawn_mutex());
-        const EnvironmentScrub scrub(unset_environment, set_environment);
         pid = fork();
         if (pid == 0) {
             if (in_fd >= 0 && dup2(in_fd, 0) < 0) {
@@ -516,7 +621,14 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
             if (dup2(out_fd, 1) < 0 || dup2(err_fd, 2) < 0) {
                 _exit(127);
             }
-            execv(argv[0], const_cast<char* const*>(argv.data()));
+            if (tune_priority) {
+                tune_child(nullptr);
+            }
+            if (use_custom_env) {
+                execve(argv[0], const_cast<char* const*>(argv.data()), envp.data());
+            } else {
+                execv(argv[0], const_cast<char* const*>(argv.data()));
+            }
             _exit(127);
         }
     }
