@@ -49,9 +49,12 @@ static void crux_hex(const unsigned char* bytes, size_t size) {
 // Synchronization.lib. An import library adds nothing to a program that never calls them.
 #pragma comment(lib, "synchronization.lib")
 extern IMAGE_DOS_HEADER __ImageBase;
+int crux_rt_is_executable(void);
 __attribute__((noinline)) static void crux_trace(unsigned skip) {
-    const unsigned char* base = (const unsigned char*)&__ImageBase;
-    const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)(base + __ImageBase.e_lfanew);
+    const IMAGE_DOS_HEADER* dos =
+        crux_rt_is_executable() ? (const IMAGE_DOS_HEADER*)GetModuleHandleW(NULL) : &__ImageBase;
+    const unsigned char* base = (const unsigned char*)dos;
+    const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
     const DWORD image = nt->OptionalHeader.SizeOfImage;
     fputs("crux-trace build-id=", stderr);
     const IMAGE_DATA_DIRECTORY* directory =

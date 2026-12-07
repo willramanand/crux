@@ -9094,7 +9094,10 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only,
         if (only_units) {
             return index < visit_mask.size() && visit_mask[index] != 0;
         }
-        return !root_only || index == 0;
+        if (root_only) {
+            return index == 0;
+        }
+        return index < program.units.size() && !program.units[index]->snapshot_hydrated;
     };
     std::vector<size_t> order;
     if (only_units) {
@@ -9107,7 +9110,12 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only,
     } else if (root_only) {
         order = {0};
     } else {
-        order = program.order;
+        order.reserve(program.order.size());
+        for (const size_t u : program.order) {
+            if (visits(u)) {
+                order.push_back(u);
+            }
+        }
     }
     // P2 b4: a summarized unit's plain bodies keep their recorded bits and are not walked; a
     // plain body that reports here is never summarized.

@@ -24199,7 +24199,7 @@ fn main(): i32 {
             self.assertEqual(sorted(data["counters"]),["bodies_unparsed","borrow_work","bytes_hashed","cgus_built",
                                                        "cgus_reused","fast_cgus","functions_lowered","instances","instances_placed",
                                                        "ir_instructions","link_input_bytes","llvm_cgus","modules_checked",
-                                                       "object_bytes_rehashed","processes_spawned",
+                                                       "object_bytes_rehashed","processes_spawned","std_snapshot_hit",
                                                        "units_summarized"])
         built,reused=first["counters"],second["counters"]
         self.assertEqual((built["cgus_built"],built["cgus_reused"],reused["cgus_built"],reused["cgus_reused"]),(1,0,0,1))
@@ -69696,6 +69696,965 @@ fn main(): i32 {
                     saw_user_iface_in_local = True
         self.assertTrue(saw_user_iface_in_local,
                         "expected UserIface generic instances in local <instances> CGU")
+
+    def test_phase8a_std_cxmod_snapshot_and_parity(self):
+        """Phase 8A: MAC-verified binary stdlib snapshot (`std.cxmod`) in CLYNX_STD_CACHE:
+        1. Brand-new project with warm CLYNX_STD_CACHE hits `std.cxmod` (`std_snapshot_hit == 1`,
+           `--explain-cache`, `modules_checked == 1`, dramatically lower `borrow_work`), produces
+           identical output to `CLYNX_STD_SNAPSHOT=off`, and union-merges extra std modules cleanly.
+        2. `--verify-incremental` with `CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1` passes at both
+           O0 and -O2 (user generics instantiating stdlib types, trait conformances, closures),
+           and error diagnostics (type + borrow errors) match `CLYNX_STD_SNAPSHOT=off` identically.
+        3. Corruption mitigations (tampered bytes, truncated file, oversized >64 MiB file) fall
+           back silently (`std_snapshot_hit == 0`) and self-heal so the next build hits again.
+        """
+        root = Path(tempfile.mkdtemp(dir=RUN, prefix="phase8a_snapshot_"))
+        std_cache = root / "std_cache"
+        exe_ext = ".exe" if os.name == "nt" else ""
+        env_on = {
+            "CLYNX_STD_CACHE": str(std_cache),
+            "CLYNX_STD_SNAPSHOT": "on",
+            "CLYNX_DAEMON": "0",
+            "CRUX_DAEMON": "0",
+            "CRUX_INTERNAL_RECHECK_INSTANCES": "0",
+        }
+        env_off = {**env_on, "CLYNX_STD_SNAPSHOT": "off"}
+
+        # 1. Warm CLYNX_STD_CACHE via Project A (direct non-daemon build).
+        proj_a = root / "proj_a"
+        proj_a.mkdir()
+        src_a = proj_a / "main.cx"
+        src_a.write_text(
+            "module proj_a;\n"
+            "import std::string::String;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::collection::Map;\n"
+            "import std::io;\n"
+            "fn main(): i32 {\n"
+            "    var xs: ArrayList<String> = ArrayList.new();\n"
+            "    xs.push(String.from(\"warm\"));\n"
+            "    var m: Map<String, i64> = Map.new();\n"
+            "    discard m.insert(String.from(\"k\"), 42);\n"
+            "    discard io::println(\"warm-ok\");\n"
+            "    if (xs.len() == 1 && m.len() == 1) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        tim_a = proj_a / "timings.json"
+        ra = self.invoke("build", src_a, "-o", proj_a / f"a{exe_ext}",
+                         "--cache-root", proj_a / "cache", "--timings", tim_a,
+                         "--explain-cache", env=env_on)
+        self.assertEqual(ra.returncode, 0, ra.stdout + ra.stderr)
+        cxmods = list((std_cache / "snapshot").glob("*.cxmod"))
+        self.assertGreaterEqual(len(cxmods), 1, f"expected .cxmod published in {std_cache / 'snapshot'}")
+
+        # Brand-new Project B with rich user generics + trait conformances + closures + stdlib types.
+        proj_b = root / "proj_b"
+        proj_b.mkdir()
+        src_b = proj_b / "main.cx"
+        def write_proj_b(delta):
+            src_b.write_text(
+                "module proj_b;\n"
+                "import std::string::String;\n"
+                "import std::collection::ArrayList;\n"
+                "import std::collection::Map;\n"
+                "import std::io;\n"
+                "interface Scorable {\n"
+                "    fn score(self: &Self): i64;\n"
+                "}\n"
+                "struct Boxed<T> impl Scorable {\n"
+                "    pub val: T;\n"
+                "    pub weight: i64;\n"
+                "}\n"
+                "fn Boxed.score(self: &Self): i64 {\n"
+                f"    return self.weight + {delta};\n"
+                "}\n"
+                "fn list_len<T>(xs: &ArrayList<T>): usize {\n"
+                "    return xs.len();\n"
+                "}\n"
+                "fn apply_cb(x: i64, f: &Fn(i64): i64): i64 {\n"
+                "    return f(x);\n"
+                "}\n"
+                "fn main(): i32 {\n"
+                "    var items: ArrayList<Boxed<i64>> = ArrayList.new();\n"
+                "    var b0: Boxed<i64> = Boxed { val: 10, weight: 20 };\n"
+                "    var b1: Boxed<i64> = Boxed { val: 30, weight: 40 };\n"
+                "    items.push(move b0);\n"
+                "    items.push(move b1);\n"
+                "    var mp: Map<String, i64> = Map.new();\n"
+                "    discard mp.insert(String.from(\"s0\"), items[0].score());\n"
+                "    var base: i64 = items[1].score();\n"
+                "    var extra: i64 = 5;\n"
+                "    let cb = fn(v: i64): i64 => v + extra;\n"
+                "    var total: i64 = apply_cb(base, &cb);\n"
+                "    if (list_len(&items) == 2 && mp.len() == 1 && total == 45 + " + str(delta) + ") {\n"
+                "        discard io::println(\"proj-b-ok\");\n"
+                "        return 0;\n"
+                "    }\n"
+                "    return 1;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+        write_proj_b(1)
+
+        # Build Project B with snapshot ON vs OFF (fresh local cache roots for both).
+        exe_b_on = proj_b / f"b_on{exe_ext}"
+        tim_b_on = proj_b / "tim_on.json"
+        rb_on = self.invoke("build", src_b, "-o", exe_b_on,
+                            "--cache-root", proj_b / "cache_on", "--timings", tim_b_on,
+                            "--explain-cache", env=env_on)
+        self.assertEqual(rb_on.returncode, 0, rb_on.stdout + rb_on.stderr)
+        data_on = json.loads(tim_b_on.read_text(encoding="utf-8"))
+        self.assertEqual(data_on["counters"]["std_snapshot_hit"], 1,
+                         f"expected std_snapshot_hit==1: {rb_on.stderr}")
+        self.assertIn("std snapshot hit:", rb_on.stderr)
+        self.assertEqual(data_on["counters"]["modules_checked"], 1, data_on["counters"])
+
+        exe_b_off = proj_b / f"b_off{exe_ext}"
+        tim_b_off = proj_b / "tim_off.json"
+        rb_off = self.invoke("build", src_b, "-o", exe_b_off,
+                             "--cache-root", proj_b / "cache_off", "--timings", tim_b_off,
+                             "--explain-cache", env=env_off)
+        self.assertEqual(rb_off.returncode, 0, rb_off.stdout + rb_off.stderr)
+        data_off = json.loads(tim_b_off.read_text(encoding="utf-8"))
+        self.assertEqual(data_off["counters"]["std_snapshot_hit"], 0, data_off["counters"])
+        self.assertGreater(data_off["counters"]["modules_checked"], 10, data_off["counters"])
+        self.assertLess(data_on["counters"]["borrow_work"] * 5,
+                        data_off["counters"]["borrow_work"],
+                        f"expected huge borrow_work reduction: on={data_on['counters']} off={data_off['counters']}")
+
+        run_on = subprocess.run([str(exe_b_on)], capture_output=True, text=True, timeout=30 * SCALE)
+        run_off = subprocess.run([str(exe_b_off)], capture_output=True, text=True, timeout=30 * SCALE)
+        self.assertEqual((run_on.returncode, run_on.stdout), (0, "proj-b-ok\n"))
+        self.assertEqual((run_on.returncode, run_on.stdout), (run_off.returncode, run_off.stdout))
+
+        # Union-merge check: Project C imports an additional stdlib module (`std::math`) -> merges into
+        # `std.cxmod`; brand-new Project D importing both `std::string` and `std::math` hits fully.
+        proj_c = root / "proj_c"
+        proj_c.mkdir()
+        src_c = proj_c / "main.cx"
+        src_c.write_text(
+            "module proj_c;\n"
+            "import std::string::String;\n"
+            "import std::math;\n"
+            "fn main(): i32 {\n"
+            "    var s = String.from(\"m\");\n"
+            "    if (s.len() == 1 && math::PI > 3.0) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        rc = self.invoke("build", src_c, "-o", proj_c / f"c{exe_ext}",
+                         "--cache-root", proj_c / "cache", env=env_on)
+        self.assertEqual(rc.returncode, 0, rc.stdout + rc.stderr)
+        proj_d = root / "proj_d"
+        proj_d.mkdir()
+        src_d = proj_d / "main.cx"
+        src_d.write_text(
+            "module proj_d;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::math;\n"
+            "fn main(): i32 {\n"
+            "    var xs: ArrayList<i64> = ArrayList.new();\n"
+            "    xs.push(9);\n"
+            "    if (xs.len() == 1 && xs[0] == 9 && math::PI > 3.0) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        tim_d = proj_d / "tim_d.json"
+        rd = self.invoke("build", src_d, "-o", proj_d / f"d{exe_ext}",
+                         "--cache-root", proj_d / "cache", "--timings", tim_d, env=env_on)
+        self.assertEqual(rd.returncode, 0, rd.stdout + rd.stderr)
+        data_d = json.loads(tim_d.read_text(encoding="utf-8"))
+        self.assertEqual(data_d["counters"]["std_snapshot_hit"], 1, data_d["counters"])
+        self.assertEqual(data_d["counters"]["modules_checked"], 1, data_d["counters"])
+
+        # 2. `--verify-incremental` with `CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1` at BOTH O0 and -O2.
+        for opt_label, opt_flags in (("o0", []), ("o2", ["--release"])):
+            vcache = root / f"vcache_{opt_label}"
+            vexe = root / f"vexe_{opt_label}{exe_ext}"
+            vtim = root / f"vtim_{opt_label}.json"
+            # Warm snapshot for this opt level (O2 uses a separate context key from O0).
+            write_proj_b(10)
+            rw = self.invoke("build", src_b, "-o", vexe, "--cache-root", vcache,
+                             *opt_flags, env=env_on)
+            self.assertEqual(rw.returncode, 0, f"{opt_label} warm failed:\n{rw.stdout}\n{rw.stderr}")
+            write_proj_b(11)
+            rv = self.invoke("build", src_b, "-o", vexe, "--cache-root", vcache,
+                             "--verify-incremental", "--timings", vtim, *opt_flags,
+                             env={**env_on, "CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES": "1"})
+            self.assertEqual(rv.returncode, 0, f"{opt_label} verify-incremental failed:\n{rv.stdout}\n{rv.stderr}")
+            vdata = json.loads(vtim.read_text(encoding="utf-8"))
+            self.assertEqual(vdata["counters"]["std_snapshot_hit"], 1,
+                             f"{opt_label} verify-incremental did not exercise std_snapshot_hit: {vdata['counters']}")
+            vrun = subprocess.run([str(vexe)], capture_output=True, text=True, timeout=30 * SCALE)
+            self.assertEqual((vrun.returncode, vrun.stdout), (0, "proj-b-ok\n"))
+
+        # Exact error diagnostic parity (type error AND borrow error) with snapshot ON vs OFF.
+        err_cases = [
+            ("type_err",
+             "module err_type;\n"
+             "import std::string::String;\n"
+             "fn main(): i32 {\n"
+             "    var s: String = 123;\n"
+             "    return 0;\n"
+             "}\n"),
+            ("borrow_err",
+             "module err_borrow;\n"
+             "import std::string::String;\n"
+             "fn consume(s: String): usize { return s.len(); }\n"
+             "fn main(): i32 {\n"
+             "    var s = String.from(\"hi\");\n"
+             "    var a = consume(move s);\n"
+             "    var b = consume(move s);\n"
+             "    return (a + b) as i32;\n"
+             "}\n"),
+        ]
+        for label, code in err_cases:
+            ep = root / label
+            ep.mkdir()
+            esrc = ep / "main.cx"
+            esrc.write_text(code, encoding="utf-8")
+            e_on = self.invoke("build", esrc, "-o", ep / f"on{exe_ext}",
+                               "--cache-root", ep / "c_on", "--format", "json", env=env_on)
+            e_off = self.invoke("build", esrc, "-o", ep / f"off{exe_ext}",
+                                "--cache-root", ep / "c_off", "--format", "json", env=env_off)
+            self.assertNotEqual(e_on.returncode, 0, f"{label} expected failure")
+            self.assertEqual(e_on.returncode, e_off.returncode)
+            j_on = json.loads(e_on.stdout)
+            j_off = json.loads(e_off.stdout)
+            self.assertEqual(j_on["diagnostics"], j_off["diagnostics"],
+                             f"{label} diagnostics diverged between snapshot ON and OFF")
+
+        # 3. Corruption mitigations: tampered bytes, truncated file, oversized (>64 MiB) file.
+        cxmod_o0 = None
+        for p in (std_cache / "snapshot").glob("*.cxmod"):
+            # Pick the O0 snapshot by verifying Project B hits it; both O0 and O2 exist, so tamper ALL
+            # `.cxmod` files in each round to guarantee we hit the active O0 one!
+            cxmod_o0 = p
+        self.assertIsNotNone(cxmod_o0)
+        for mode in ("tamper", "truncate", "oversize"):
+            snap_files = list((std_cache / "snapshot").glob("*.cxmod"))
+            self.assertGreaterEqual(len(snap_files), 1)
+            for sf in snap_files:
+                raw = bytearray(sf.read_bytes())
+                if mode == "tamper":
+                    raw[len(raw) // 2] ^= 0xFF
+                    sf.write_bytes(bytes(raw))
+                elif mode == "truncate":
+                    sf.write_bytes(bytes(raw[:64]))
+                else:
+                    # > 64 MiB cap (64 MiB + 16 bytes)
+                    with sf.open("wb") as f:
+                        f.seek((64 << 20) + 15)
+                        f.write(b"\x01")
+            # Build must succeed via silent fallback (`std_snapshot_hit == 0`) and self-heal.
+            t_heal = root / f"tim_heal_{mode}.json"
+            r_heal = self.invoke("build", src_b, "-o", root / f"heal_{mode}{exe_ext}",
+                                 "--cache-root", root / f"cheal_{mode}", "--timings", t_heal,
+                                 env=env_on)
+            self.assertEqual(r_heal.returncode, 0, f"{mode} fallback failed:\n{r_heal.stdout}\n{r_heal.stderr}")
+            d_heal = json.loads(t_heal.read_text(encoding="utf-8"))
+            self.assertEqual(d_heal["counters"]["std_snapshot_hit"], 0, f"{mode} should miss: {d_heal['counters']}")
+            # Next brand-new build must hit the self-healed `.cxmod`!
+            t_after = root / f"tim_after_{mode}.json"
+            r_after = self.invoke("build", src_b, "-o", root / f"after_{mode}{exe_ext}",
+                                  "--cache-root", root / f"cafter_{mode}", "--timings", t_after,
+                                  env=env_on)
+            self.assertEqual(r_after.returncode, 0, f"{mode} post-heal failed:\n{r_after.stdout}\n{r_after.stderr}")
+            d_after = json.loads(t_after.read_text(encoding="utf-8"))
+            self.assertEqual(d_after["counters"]["std_snapshot_hit"], 1,
+                             f"{mode} did not self-heal: {d_after['counters']}")
+            self.assertEqual(d_after["counters"]["modules_checked"], 1, d_after["counters"])
+
+        # 4. RV-8A regression #2 (cross-module `Structure::interface_methods` preserved across
+        #    subset-filtered union-merge):
+        #    Proj P1 imports `std::string::view` + `std::path` (`StringView impl PathLike`),
+        #    Proj P2 imports `std::string::view` + `std::math` (union-merges snapshot WITHOUT
+        #    `std::path`), then Proj P3 imports `std::string::view` + `std::path` and calls
+        #    `PathLike.as_path_view` on `StringView` (both direct method call & generic bound).
+        im_cache = root / "std_cache_iface_merge"
+        env_im = {**env_on, "CLYNX_STD_CACHE": str(im_cache)}
+        p1 = root / "im_p1"
+        p1.mkdir()
+        (p1 / "main.cx").write_text(
+            "module im_p1;\n"
+            "import std::string::view as sv;\n"
+            "import std::path;\n"
+            "fn main(): i32 {\n"
+            "    let v: sv::StringView = \"a/b\";\n"
+            "    let pv = v.as_path_view();\n"
+            "    if (!pv.is_empty()) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        rp1 = self.invoke("build", p1 / "main.cx", "-o", p1 / f"p1{exe_ext}",
+                          "--cache-root", p1 / "cache", env=env_im)
+        self.assertEqual(rp1.returncode, 0, rp1.stdout + rp1.stderr)
+        p2 = root / "im_p2"
+        p2.mkdir()
+        (p2 / "main.cx").write_text(
+            "module im_p2;\n"
+            "import std::string::view as sv;\n"
+            "import std::math;\n"
+            "fn main(): i32 {\n"
+            "    let v: sv::StringView = \"hi\";\n"
+            "    if (v.byte_len() == 2 && math::PI > 3.0) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        rp2 = self.invoke("build", p2 / "main.cx", "-o", p2 / f"p2{exe_ext}",
+                          "--cache-root", p2 / "cache", env=env_im)
+        self.assertEqual(rp2.returncode, 0, rp2.stdout + rp2.stderr)
+        p3 = root / "im_p3"
+        p3.mkdir()
+        (p3 / "main.cx").write_text(
+            "module im_p3;\n"
+            "import std::string::view as sv;\n"
+            "import std::path;\n"
+            "fn check_path<ref P: path::PathLike>(p: &P): bool {\n"
+            "    let pv = p.as_path_view();\n"
+            "    return !pv.is_empty();\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    let v: sv::StringView = \"x/y/z\";\n"
+            "    let pv = v.as_path_view();\n"
+            "    if (!pv.is_empty() && check_path(&v)) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        t_p3 = p3 / "tim_p3.json"
+        rp3 = self.invoke("build", p3 / "main.cx", "-o", p3 / f"p3{exe_ext}",
+                          "--cache-root", p3 / "cache", "--timings", t_p3, env=env_im)
+        self.assertEqual(rp3.returncode, 0, rp3.stdout + rp3.stderr)
+        d_p3 = json.loads(t_p3.read_text(encoding="utf-8"))
+        self.assertEqual(d_p3["counters"]["std_snapshot_hit"], 1, d_p3["counters"])
+        self.assertEqual(d_p3["counters"]["modules_checked"], 1, d_p3["counters"])
+        self.assertEqual(subprocess.run([str(p3 / f"p3{exe_ext}")], timeout=30 * SCALE).returncode, 0)
+
+        # 5. RV-8A regression #5 (pure-stdlib tuple first created by `units[0]`):
+        #    Proj T1 creates pure-stdlib tuple `(u64, bool)` in `units[0]` alongside `std::math`,
+        #    publishes `std.cxmod`; Proj T2 imports `std::math` without mentioning `(u64, bool)`
+        #    and calls `sin_cos()` (which returns `(f64, f64)`), plus a second build mentioning
+        #    `(u64, bool)` verifies clean hydration & execution.
+        tup_cache = root / "std_cache_tuple"
+        env_tup = {**env_on, "CLYNX_STD_CACHE": str(tup_cache)}
+        t1 = root / "tup_t1"
+        t1.mkdir()
+        (t1 / "main.cx").write_text(
+            "module tup_t1;\n"
+            "import std::math;\n"
+            "fn mk_pair(): (u64, bool) { return (7, true); }\n"
+            "fn main(): i32 {\n"
+            "    let p = mk_pair();\n"
+            "    let sc = (0.0 as f64).sin_cos();\n"
+            "    if (p.0 == 7 && p.1 && sc.1 > 0.5) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        rt1 = self.invoke("build", t1 / "main.cx", "-o", t1 / f"t1{exe_ext}",
+                          "--cache-root", t1 / "cache", env=env_tup)
+        self.assertEqual(rt1.returncode, 0, rt1.stdout + rt1.stderr)
+        t2 = root / "tup_t2"
+        t2.mkdir()
+        (t2 / "main.cx").write_text(
+            "module tup_t2;\n"
+            "import std::math;\n"
+            "fn main(): i32 {\n"
+            "    let sc = (0.0 as f64).sin_cos();\n"
+            "    if (sc.1 > 0.5) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        t_t2 = t2 / "tim_t2.json"
+        rt2 = self.invoke("build", t2 / "main.cx", "-o", t2 / f"t2{exe_ext}",
+                          "--cache-root", t2 / "cache", "--timings", t_t2, env=env_tup)
+        self.assertEqual(rt2.returncode, 0, rt2.stdout + rt2.stderr)
+        d_t2 = json.loads(t_t2.read_text(encoding="utf-8"))
+        self.assertEqual(d_t2["counters"]["std_snapshot_hit"], 1, d_t2["counters"])
+        self.assertEqual(d_t2["counters"]["modules_checked"], 1, d_t2["counters"])
+        self.assertEqual(subprocess.run([str(t2 / f"t2{exe_ext}")], timeout=30 * SCALE).returncode, 0)
+
+        # 6. Opus B1 regression (`snapshot_reclaim_failed` reload WITHOUT `-o`):
+        #    User generic fn reuses a hydrated stdlib parametric instance (`ArrayList<T>`) with a
+        #    differently-constrained `T` (`T: Copy`), triggering `snapshot_reclaim_failed` reload.
+        #    Building WITHOUT `-o` exercises default output path (`program.units[0]->module.name`)
+        #    and `interface_text(program.units[0]->module)` after `program` replacement (no UAF!).
+        rec_dir = root / "reclaim_no_o"
+        rec_dir.mkdir()
+        rec_src = rec_dir / "main.cx"
+        rec_src.write_text(
+            "module p8a_reclaim;\n"
+            "import std::collection::ArrayList;\n"
+            "fn copy_len<T: Copy>(xs: &ArrayList<T>): usize {\n"
+            "    return xs.len();\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    var xs: ArrayList<i64> = ArrayList.new();\n"
+            "    xs.push(42);\n"
+            "    if (copy_len(&xs) == 1) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        rec_tim = rec_dir / "tim_reclaim.json"
+        r_rec = subprocess.run(
+            [str(COMPILER), "build", str(rec_src), "--cache-root", str(rec_dir / "cache"),
+             "--timings", str(rec_tim)],
+            cwd=rec_dir, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=120 * SCALE,
+            env={**os.environ, **env_on},
+        )
+        self.assertEqual(r_rec.returncode, 0, r_rec.stdout + r_rec.stderr)
+        d_rec = json.loads(rec_tim.read_text(encoding="utf-8"))
+        self.assertEqual(d_rec["counters"]["std_snapshot_hit"], 0, d_rec["counters"])
+        self.assertGreater(d_rec["counters"]["modules_checked"], 1, d_rec["counters"])
+        default_exe = rec_dir / ".crux" / "build" / f"p8a_reclaim{exe_ext}"
+        self.assertTrue(default_exe.is_file(), f"missing default exe {default_exe}")
+        self.assertEqual(subprocess.run([str(default_exe)], timeout=30 * SCALE).returncode, 0)
+
+        # 7. Minor #6: Daemon + `std.cxmod` composition (cold daemon build hits `std.cxmod`,
+        #    followed by warm root edit and warm non-root edit via `WarmProgramCache`).
+        d_dir = root / "daemon_snap"
+        d_dir.mkdir()
+        d_main = d_dir / "main.cx"
+        d_helper = d_dir / "helper.cx"
+        def write_daemon_proj(root_v, helper_v):
+            d_helper.write_text(
+                "module helper;\n"
+                f"pub fn add_h(x: i64): i64 {{ return x + {helper_v}; }}\n",
+                encoding="utf-8",
+            )
+            d_main.write_text(
+                "module d_snap;\n"
+                "import helper;\n"
+                "import std::string::String;\n"
+                "import std::collection::ArrayList;\n"
+                "fn main(): i32 {\n"
+                "    var xs: ArrayList<String> = ArrayList.new();\n"
+                "    xs.push(String.from(\"dm\"));\n"
+                f"    let r = helper::add_h({root_v});\n"
+                "    return (r + (xs.len() as i64)) as i32;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+        write_daemon_proj(10, 5)
+        daemon_id = f"p8a-snap-daemon-{os.getpid()}-{time.monotonic_ns()}"
+        env_dm = {
+            **os.environ,
+            "CLYNX_STD_CACHE": str(std_cache),
+            "CLYNX_STD_SNAPSHOT": "on",
+            "CLYNX_DAEMON": "1",
+            "CLYNX_DAEMON_ID": daemon_id,
+            "CLYNX_DAEMON_IDLE_SECS": "30",
+        }
+        env_dm.pop("CRUX_DAEMON", None)
+        dm_exe = d_dir / f"dm{exe_ext}"
+        dm_cache = d_dir / "cache"
+        try:
+            # Cold daemon build must hit `std.cxmod`!
+            t_dm1 = d_dir / "t1.json"
+            r_dm1 = subprocess.run(
+                [str(COMPILER), "build", str(d_main), "-o", str(dm_exe),
+                 "--cache-root", str(dm_cache), "--timings", str(t_dm1)],
+                capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+            )
+            self.assertEqual(r_dm1.returncode, 0, r_dm1.stdout + r_dm1.stderr)
+            self.assertEqual(json.loads(t_dm1.read_text(encoding="utf-8"))["counters"]["std_snapshot_hit"], 1)
+            self.assertEqual(subprocess.run([str(dm_exe)], timeout=30 * SCALE).returncode, 16)
+            # Warm root edit
+            write_daemon_proj(20, 5)
+            r_dm2 = subprocess.run(
+                [str(COMPILER), "build", str(d_main), "-o", str(dm_exe),
+                 "--cache-root", str(dm_cache)],
+                capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+            )
+            self.assertEqual(r_dm2.returncode, 0, r_dm2.stdout + r_dm2.stderr)
+            self.assertEqual(subprocess.run([str(dm_exe)], timeout=30 * SCALE).returncode, 26)
+            # Warm non-root edit
+            write_daemon_proj(20, 9)
+            r_dm3 = subprocess.run(
+                [str(COMPILER), "build", str(d_main), "-o", str(dm_exe),
+                 "--cache-root", str(dm_cache)],
+                capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+            )
+            self.assertEqual(r_dm3.returncode, 0, r_dm3.stdout + r_dm3.stderr)
+            self.assertEqual(subprocess.run([str(dm_exe)], timeout=30 * SCALE).returncode, 30)
+
+            # Warm root edit triggering `snapshot_reclaim_failed` (`T: Copy` over `ArrayList<T>`)
+            # on the `std.cxmod`-hydrated daemon Program (same imports -> enters `recheck_root`!),
+            # followed by a non-root edit on `helper.cx` calling a `T: Copy` generic over
+            # `ArrayList<T>` — both must match `--no-daemon` identically.
+            d_main.write_text(
+                "module d_snap;\n"
+                "import helper;\n"
+                "import std::string::String;\n"
+                "import std::collection::ArrayList;\n"
+                "fn copy_len<T: Copy>(xs: &ArrayList<T>): usize { return xs.len(); }\n"
+                "fn main(): i32 {\n"
+                "    var xs: ArrayList<String> = ArrayList.new();\n"
+                "    xs.push(String.from(\"dm\"));\n"
+                "    var ys: ArrayList<i64> = ArrayList.new();\n"
+                "    ys.push(42);\n"
+                "    let r = helper::add_h(20);\n"
+                "    return (r + (xs.len() as i64) + (copy_len(&ys) as i64)) as i32;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            r_dm4 = subprocess.run(
+                [str(COMPILER), "build", str(d_main), "-o", str(dm_exe),
+                 "--cache-root", str(dm_cache)],
+                capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+            )
+            self.assertEqual(r_dm4.returncode, 0, r_dm4.stdout + r_dm4.stderr)
+            self.assertEqual(subprocess.run([str(dm_exe)], timeout=30 * SCALE).returncode, 31)
+
+            # Non-root edit on `helper.cx` using `T: Copy` over `ArrayList<T>`, verified against
+            # `--no-daemon` parity.
+            d_helper.write_text(
+                "module helper;\n"
+                "import std::collection::ArrayList;\n"
+                "fn h_copy_len<T: Copy>(xs: &ArrayList<T>): usize { return xs.len(); }\n"
+                "pub fn add_h(x: i64): i64 {\n"
+                "    var zs: ArrayList<i64> = ArrayList.new();\n"
+                "    zs.push(x);\n"
+                "    return x + 11 + (h_copy_len(&zs) as i64);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            r_dm5 = subprocess.run(
+                [str(COMPILER), "build", str(d_main), "-o", str(dm_exe),
+                 "--cache-root", str(dm_cache)],
+                capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+            )
+            self.assertEqual(r_dm5.returncode, 0, r_dm5.stdout + r_dm5.stderr)
+            dm5_rc = subprocess.run([str(dm_exe)], timeout=30 * SCALE).returncode
+            nd_exe = d_dir / f"dm_nodaemon{exe_ext}"
+            r_nd = subprocess.run(
+                [str(COMPILER), "build", str(d_main), "-o", str(nd_exe),
+                 "--cache-root", str(d_dir / "cache_nd"), "--no-daemon"],
+                capture_output=True, text=True, timeout=120 * SCALE, env={**os.environ, **env_on},
+            )
+            self.assertEqual(r_nd.returncode, 0, r_nd.stdout + r_nd.stderr)
+            nd_rc = subprocess.run([str(nd_exe)], timeout=30 * SCALE).returncode
+            self.assertEqual(dm5_rc, 34)
+            self.assertEqual(dm5_rc, nd_rc)
+        finally:
+            subprocess.run(
+                [str(COMPILER), "--daemon-stop"],
+                capture_output=True, text=True, timeout=15, env=env_dm,
+            )
+
+    def test_phase8b_dev_shared_deps_and_vendor_link(self):
+        """Phase 8B: --dev-shared-deps (CLYNX_DEV_SHARED_DEPS=1) caches unchanged stdlib + vendored C
+        into a MAC-verified shared library, reuses it across edits with zero re-copy, keeps
+        data-exporting objects statically linked on Windows, recovers from corruption, and ignores
+        the flag cleanly on --release / --verify-incremental."""
+        exe_ext = ".exe" if os.name == "nt" else ""
+        rt_glob = "dev-deps-*.dll" if os.name == "nt" else "libdevdeps-*.so"
+
+        def make_std_src(val):
+            return (
+                "module p8b_std;\n"
+                "import std::json;\n"
+                "import std::json::typed;\n"
+                "import std::io;\n"
+                "import std::fs;\n"
+                "import std::string::String;\n"
+                "struct Item impl typed::Decode, typed::Encode {\n"
+                "    pub id: i64;\n"
+                "    pub name: String;\n"
+                "}\n"
+                f"fn value(): i32 {{ return {val}; }}\n"
+                "fn main(): i32 {\n"
+                '    let it = Item { id: value() as i64, name: String.from("p8b") };\n'
+                "    let out = json::encode(&it, json::Format.compact());\n"
+                "    var so = io::stdout();\n"
+                "    discard io::write_all(&mut so, out.as_bytes());\n"
+                '    if (out.len() == 999999) { discard fs::exists("nope"); }\n'
+                "    return value();\n"
+                "}\n"
+            )
+
+        # 1. Standard stdlib app: parity with static build, cached reuse, zero-copy placement,
+        # no-op hit, missing-DLL recovery, and corruption mitigation.
+        src = self.module_fixture({"main.cx": make_std_src(7)})
+        cache_root = src.parent / "cache"
+        exe_static = src.parent / f"app_static{exe_ext}"
+        exe_shared = src.parent / f"app_shared{exe_ext}"
+        line1 = src.parent / "link1.txt"
+        tim1 = src.parent / "tim1.json"
+
+        r_st = self.invoke("build", src, "-o", exe_static, "--cache-root", src.parent / "c_static")
+        self.assertEqual(r_st.returncode, 0, r_st.stdout + r_st.stderr)
+        run_st = subprocess.run([str(exe_static)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertEqual(run_st.returncode, 7)
+
+        r1 = self.invoke("build", src, "-o", exe_shared, "--cache-root", cache_root,
+                         "--dev-shared-deps", "--timings", tim1,
+                         env={"CRUX_INTERNAL_LINK_LINE": str(line1)})
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        run1 = subprocess.run([str(exe_shared)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertEqual(run1.returncode, run_st.returncode)
+        self.assertEqual(run1.stdout, run_st.stdout)
+
+        if os.name == "nt":
+            cached_dlls = list((cache_root / "dev-deps").glob("dev-deps-*.dll"))
+            self.assertEqual(len(cached_dlls), 1, cached_dlls)
+            cached_dll = cached_dlls[0]
+            cached_lib = cached_dll.with_suffix(".lib")
+            self.assertTrue(cached_lib.is_file())
+            self.assertIn(str(cached_lib), line1.read_text().splitlines())
+            placed_dll = exe_shared.parent / cached_dll.name
+            self.assertTrue(placed_dll.is_file())
+            cache_mtime = cached_dll.stat().st_mtime_ns
+            placed_mtime = placed_dll.stat().st_mtime_ns
+
+            # One-body edit reuses cached dev-deps DLL AND does not rewrite placed DLL.
+            src.write_text(make_std_src(9), encoding="utf-8")
+            line2 = src.parent / "link2.txt"
+            r2 = self.invoke("build", src, "-o", exe_shared, "--cache-root", cache_root,
+                             "--dev-shared-deps", env={"CRUX_INTERNAL_LINK_LINE": str(line2)})
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            run2 = subprocess.run([str(exe_shared)], capture_output=True, text=True, timeout=10 * SCALE)
+            self.assertEqual(run2.returncode, 9)
+            self.assertIn('"id":9', run2.stdout)
+            self.assertIn(str(cached_lib), line2.read_text().splitlines())
+            self.assertEqual(cached_dll.stat().st_mtime_ns, cache_mtime)
+            self.assertEqual(placed_dll.stat().st_mtime_ns, placed_mtime)
+
+            # No-op build hits input_manifest; deleting adjacent DLL misses and restores it.
+            tim_noop = src.parent / "tim_noop.json"
+            r_noop = self.invoke("build", src, "-o", exe_shared, "--cache-root", cache_root,
+                                 "--dev-shared-deps", "--timings", tim_noop)
+            self.assertEqual(r_noop.returncode, 0, r_noop.stdout + r_noop.stderr)
+            self.assertTrue(json.loads(tim_noop.read_text())["cache_hit"])
+            placed_dll.unlink()
+            r_restore = self.invoke("build", src, "-o", exe_shared, "--cache-root", cache_root,
+                                    "--dev-shared-deps", "--timings", tim_noop)
+            self.assertEqual(r_restore.returncode, 0, r_restore.stdout + r_restore.stderr)
+            self.assertFalse(json.loads(tim_noop.read_text())["cache_hit"])
+            self.assertTrue(placed_dll.is_file())
+            self.assertEqual(subprocess.run([str(exe_shared)], timeout=10 * SCALE).returncode, 9)
+
+            # Overwriting adjacent DLL WITHOUT editing sources must fail closed and restore it!
+            placed_dll.write_bytes(b"CORRUPTED!")
+            r_corrupt_adj = self.invoke("build", src, "-o", exe_shared, "--cache-root", cache_root,
+                                        "--dev-shared-deps", "--timings", tim_noop)
+            self.assertEqual(r_corrupt_adj.returncode, 0, r_corrupt_adj.stdout + r_corrupt_adj.stderr)
+            self.assertFalse(json.loads(tim_noop.read_text())["cache_hit"])
+            self.assertEqual(placed_dll.read_bytes()[:2], b"MZ")
+            self.assertEqual(subprocess.run([str(exe_shared)], timeout=10 * SCALE).returncode, 9)
+
+            # Deleting dev-deps-sidecar WITHOUT editing sources must also fail closed and recreate it!
+            sidecars = list(cache_root.rglob("dev-deps-sidecar"))
+            self.assertGreaterEqual(len(sidecars), 1)
+            for sc in sidecars:
+                sc.unlink()
+            placed_dll.write_bytes(b"CORRUPTED2!")
+            r_no_sc = self.invoke("build", src, "-o", exe_shared, "--cache-root", cache_root,
+                                  "--dev-shared-deps")
+            self.assertEqual(r_no_sc.returncode, 0, r_no_sc.stdout + r_no_sc.stderr)
+            self.assertEqual(placed_dll.read_bytes()[:2], b"MZ")
+            self.assertEqual(subprocess.run([str(exe_shared)], timeout=10 * SCALE).returncode, 9)
+
+            # Corruption mitigation: tampered .sha, .dll, and idx-*.idx cleanly rebuild.
+            for sha in (cache_root / "dev-deps").glob("*.sha"):
+                sha.write_text("crux-dev-deps-meta-1\nmac " + ("0" * 64) + "\n", encoding="utf-8")
+            for idx_f in (cache_root / "dev-deps").glob("idx-*.idx"):
+                raw_idx = bytearray(idx_f.read_bytes())
+                raw_idx[25] ^= 0xFF
+                idx_f.write_bytes(bytes(raw_idx))
+            raw_dll = bytearray(cached_dll.read_bytes())
+            raw_dll[0] ^= 0xFF
+            cached_dll.write_bytes(bytes(raw_dll))
+            src.write_text(make_std_src(11), encoding="utf-8")
+            r_rec = self.invoke("build", src, "-o", exe_shared, "--cache-root", cache_root,
+                                "--dev-shared-deps")
+            self.assertEqual(r_rec.returncode, 0, r_rec.stdout + r_rec.stderr)
+            self.assertEqual(cached_dll.read_bytes()[:2], b"MZ")
+            self.assertEqual(subprocess.run([str(exe_shared)], timeout=10 * SCALE).returncode, 11)
+
+        # --release, --no-dev-shared-deps, and --verify-incremental cleanly ignore --dev-shared-deps.
+        exe_rel = src.parent / f"app_rel{exe_ext}"
+        line_rel = src.parent / "link_rel.txt"
+        r_rel = self.invoke("build", src, "-o", exe_rel, "--cache-root", cache_root,
+                            "--release", "--dev-shared-deps",
+                            env={"CRUX_INTERNAL_LINK_LINE": str(line_rel)})
+        self.assertEqual(r_rel.returncode, 0, r_rel.stdout + r_rel.stderr)
+        self.assertNotIn("dev-deps-", line_rel.read_text())
+
+        exe_no = src.parent / f"app_no{exe_ext}"
+        line_no = src.parent / "link_no.txt"
+        r_no = self.invoke("build", src, "-o", exe_no, "--cache-root", cache_root,
+                           "--no-dev-shared-deps",
+                           env={"CLYNX_DEV_SHARED_DEPS": "1", "CRUX_INTERNAL_LINK_LINE": str(line_no)})
+        self.assertEqual(r_no.returncode, 0, r_no.stdout + r_no.stderr)
+        self.assertNotIn("dev-deps-", line_no.read_text())
+
+        r_ver = self.invoke("build", src, "-o", exe_static, "--cache-root", src.parent / "c_ver",
+                            "--dev-shared-deps", "--verify-incremental")
+        self.assertEqual(r_ver.returncode, 0, r_ver.stdout + r_ver.stderr)
+        self.assertIn("matches a clean build", r_ver.stderr)
+
+        # 2. Vendored-C app (sqlite + blake3 + sha2/aws-lc + zstd + lz4) via CLYNX_DEV_SHARED_DEPS=1.
+        vendor_root = os.environ.get("CRUX_INTERNAL_VENDOR_ROOT")
+        if vendor_root and Path(vendor_root).is_dir():
+            def make_vendor_src(v):
+                return (
+                    "module p8b_vendor;\n"
+                    "import std::collection::ArrayList;\n"
+                    "import std::sql::sqlite;\n"
+                    "import std::crypto::blake3;\n"
+                    "import std::crypto::sha2;\n"
+                    "import std::compress::zstd;\n"
+                    "import std::compress::lz4;\n"
+                    "import std::io;\n"
+                    f"fn val(): i32 {{ return {v}; }}\n"
+                    "fn main(): i32 {\n"
+                    "    var db = match sqlite::SqliteConn.open_memory() { ok(x) => move x, err(_) => { return 99; }, };\n"
+                    "    let sv = sqlite::sqlite_version();\n"
+                    '    let d = blake3::blake3("hello".bytes());\n'
+                    '    let s = sha2::sha256("hello".bytes());\n'
+                    "    var zout: ArrayList<u8> = ArrayList.new();\n"
+                    '    let zr = zstd::compress_to("hello world hello world".bytes(), &mut zout, 1);\n'
+                    "    var lout: ArrayList<u8> = ArrayList.new();\n"
+                    '    let lr = lz4::compress_to("hello world hello world".bytes(), &mut lout, lz4::Level.fast_default());\n'
+                    "    let ok_z = match zr { ok() => zout.len() > 0, err(_) => false, };\n"
+                    "    let ok_l = match lr { ok() => lout.len() > 0, err(_) => false, };\n"
+                    "    discard db.last_insert_rowid();\n"
+                    "    if (d[0] != 0 && s[0] != 0 && ok_z && ok_l && sv.len() > 0) {\n"
+                    "        var so = io::stdout();\n"
+                    "        discard io::write_all(&mut so, sv.as_bytes());\n"
+                    "        return val();\n"
+                    "    }\n"
+                    "    return 1;\n"
+                    "}\n"
+                )
+            vsrc = self.module_fixture({"main.cx": make_vendor_src(13)})
+            vcache = vsrc.parent / "cache"
+            vexe_st = vsrc.parent / f"v_static{exe_ext}"
+            vexe_sh = vsrc.parent / f"v_shared{exe_ext}"
+            vline1 = vsrc.parent / "vlink1.txt"
+            rv_st = self.invoke("build", vsrc, "-o", vexe_st, "--cache-root", vsrc.parent / "vc_st")
+            self.assertEqual(rv_st.returncode, 0, rv_st.stdout + rv_st.stderr)
+            run_vst = subprocess.run([str(vexe_st)], capture_output=True, text=True, timeout=15 * SCALE)
+            self.assertEqual(run_vst.returncode, 13, run_vst.stdout + run_vst.stderr)
+
+            rv1 = self.invoke("build", vsrc, "-o", vexe_sh, "--cache-root", vcache,
+                              env={"CLYNX_DEV_SHARED_DEPS": "1", "CRUX_INTERNAL_LINK_LINE": str(vline1)})
+            self.assertEqual(rv1.returncode, 0, rv1.stdout + rv1.stderr)
+            run_v1 = subprocess.run([str(vexe_sh)], capture_output=True, text=True, timeout=15 * SCALE)
+            self.assertEqual(run_v1.returncode, run_vst.returncode)
+            self.assertEqual(run_v1.stdout, run_vst.stdout)
+            v_rts = list((vcache / "dev-deps").glob(rt_glob))
+            self.assertEqual(len(v_rts), 1, v_rts)
+            v_rt_mtime = v_rts[0].stat().st_mtime_ns
+            # Static vendor archives (without weak externals) must NOT appear in the exe link line!
+            vline1_text = vline1.read_text()
+            self.assertNotIn("sqlite-", vline1_text)
+            self.assertNotIn("aws-lc-5.12.0.a", vline1_text)
+            self.assertNotIn("zstd-", vline1_text)
+            self.assertNotIn("blake3-", vline1_text)
+            self.assertNotIn("lz4-", vline1_text)
+
+            # Edit #2 reuses cached vendor dev-deps library untouched.
+            vsrc.write_text(make_vendor_src(17), encoding="utf-8")
+            rv2 = self.invoke("build", vsrc, "-o", vexe_sh, "--cache-root", vcache,
+                              env={"CLYNX_DEV_SHARED_DEPS": "1"})
+            self.assertEqual(rv2.returncode, 0, rv2.stdout + rv2.stderr)
+            self.assertEqual(v_rts[0].stat().st_mtime_ns, v_rt_mtime)
+            run_v2 = subprocess.run([str(vexe_sh)], capture_output=True, text=True, timeout=15 * SCALE)
+            self.assertEqual(run_v2.returncode, 17)
+            self.assertEqual(run_v2.stdout, run_vst.stdout)
+
+        # 3. Data-exporting vendor archive safety check (Windows COFF soundness: DATA symbol
+        # referenced by EXE keeps that archive statically linked with zero crash/corruption).
+        clang = shutil.which("clang")
+        archiver = shutil.which("lld-link") if os.name == "nt" else shutil.which("llvm-ar")
+        if clang and archiver:
+            vdir = src.parent / "data_vendor"
+            lib_dir = vdir / "datav"
+            lib_dir.mkdir(parents=True)
+            c_src = lib_dir / "datav.c"
+            c_obj = lib_dir / "datav.o"
+            c_lib = lib_dir / "datav.a"
+            c_src.write_text(
+                "int p8b_exported_global = 40;\n"
+                "int p8b_inc_global(void) { p8b_exported_global += 2; return p8b_exported_global; }\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(subprocess.run([clang, "-c", str(c_src), "-o", str(c_obj)]).returncode, 0)
+            if os.name == "nt":
+                self.assertEqual(
+                    subprocess.run([archiver, "/lib", "/nologo", f"/out:{c_lib}", str(c_obj)]).returncode, 0
+                )
+            else:
+                self.assertEqual(subprocess.run([archiver, "qcsD", str(c_lib), str(c_obj)]).returncode, 0)
+            (lib_dir / "DEPS").write_text("", encoding="utf-8")
+            (lib_dir / "ARCHIVES").write_text("datav.a\n", encoding="utf-8")
+            (lib_dir / "NOTICE.txt").write_text("test notice\n", encoding="utf-8")
+
+            dsrc = self.module_fixture({
+                "main.cx": (
+                    "module p8b_data;\n"
+                    "import std::io;\n"
+                    "import std::json;\n"
+                    "extern C var p8b_exported_global: i32;\n"
+                    "extern C fn p8b_inc_global(): i32;\n"
+                    "fn main(): i32 {\n"
+                    "    unsafe {\n"
+                    "        let before = p8b_exported_global;\n"
+                    "        let after = p8b_inc_global();\n"
+                    "        let direct = p8b_exported_global;\n"
+                    "        var so = io::stdout();\n"
+                    '        discard io::write_all(&mut so, "".bytes());\n'
+                    "        if (before == 40 && after == 42 && direct == 42) { return 42; }\n"
+                    "        return 1;\n"
+                    "    }\n"
+                    "}\n"
+                ),
+            })
+            dexe = dsrc.parent / f"dapp{exe_ext}"
+            dline = dsrc.parent / "dlink.txt"
+            dcache = dsrc.parent / "dcache"
+            rd = self.invoke(
+                "build", dsrc, "-o", dexe, "--cache-root", dcache, "--dev-shared-deps",
+                env={
+                    "CRUX_INTERNAL_VENDOR_ROOT": str(vdir),
+                    "CRUX_INTERNAL_VENDOR_LINKS": "p8b_data=datav",
+                    "CRUX_INTERNAL_LINK_LINE": str(dline),
+                },
+            )
+            self.assertEqual(rd.returncode, 0, rd.stdout + rd.stderr)
+            self.assertEqual(subprocess.run([str(dexe)], timeout=10 * SCALE).returncode, 42)
+            if os.name == "nt":
+                # datav.a exported a referenced DATA symbol so it MUST remain statically linked!
+                self.assertIn("datav.a", dline.read_text())
+
+        # 4. @runtime::panic hook + panic trace still fires cleanly under --dev-shared-deps.
+        hook_src = self.module_fixture({
+            "main.cx": (
+                "module p8b_hook;\n"
+                "import std::io;\n"
+                "import std::json;\n"
+                "import std::panic;\n"
+                "import std::panic::PanicInfo;\n"
+                "@runtime::panic\n"
+                "fn hook(info: &PanicInfo): never {\n"
+                '    discard io::println($"P8B_HOOK_OK {info.message}");\n'
+                "    panic::report(info);\n"
+                "    panic::exit_panicked();\n"
+                "}\n"
+                "fn main(): i32 {\n"
+                '    assert(false, "p8b-boom");\n'
+                "    return 0;\n"
+                "}\n"
+            ),
+        })
+        hook_exe = hook_src.parent / f"hook{exe_ext}"
+        hook_cache = hook_src.parent / "cache"
+        rh = self.invoke("build", hook_src, "-o", hook_exe, "--cache-root", hook_cache,
+                         "--dev-shared-deps")
+        self.assertEqual(rh.returncode, 0, rh.stdout + rh.stderr)
+        run_h = subprocess.run([str(hook_exe)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertEqual(run_h.returncode, 3, run_h.stdout + run_h.stderr)
+        self.assertIn("P8B_HOOK_OK", run_h.stdout + run_h.stderr)
+        self.assertIn("crux-trace build-id=", run_h.stderr)
+
+        # 5. Plain executable WITHOUT std::crash/std::os::signal built with --debug=lines
+        # --dev-shared-deps emits executable `crux-frame 0` AND symbolizes `main.cx:<line>` cleanly.
+        trace_src = self.module_fixture({
+            "main.cx": (
+                "module p8b_trace;\n"
+                "import std::io;\n"
+                "import std::json;\n"
+                "noinline fn boom(): i32 {\n"
+                '    assert(false, "p8b-plain-trace");\n'
+                "    return 0;\n"
+                "}\n"
+                "fn main(): i32 {\n"
+                "    var so = io::stdout();\n"
+                '    discard io::write_all(&mut so, "".bytes());\n'
+                "    return boom();\n"
+                "}\n"
+            ),
+        })
+        trace_exe = trace_src.parent / f"trace{exe_ext}"
+        trace_cache = trace_src.parent / "tcache"
+        rt_build = self.invoke("build", trace_src, "-o", trace_exe, "--cache-root", trace_cache,
+                               "--debug=lines", "--dev-shared-deps")
+        self.assertEqual(rt_build.returncode, 0, rt_build.stdout + rt_build.stderr)
+        run_t = subprocess.run([str(trace_exe)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertEqual(run_t.returncode, 3, run_t.stdout + run_t.stderr)
+        self.assertIn("crux-trace build-id=", run_t.stderr)
+        self.assertIn("crux-frame 0 ", run_t.stderr)
+        crux_tool = COMPILER.parent / f"crux{exe_ext}"
+        if crux_tool.is_file():
+            sym = subprocess.run(
+                [str(crux_tool), "symbolize", str(trace_exe)],
+                input=run_t.stderr, capture_output=True, text=True, timeout=15 * SCALE,
+            )
+            self.assertEqual(sym.returncode, 0, sym.stdout + sym.stderr)
+            self.assertIn("main.cx:5", sym.stdout, sym.stdout + sym.stderr)
+
+        # 6 (M2). Function-pointer equality & dyn/vtable interface dispatch across EXE/DLL boundary.
+        fp_src = self.module_fixture({
+            "main.cx": (
+                "module p8b_fp_dyn;\n"
+                "import std::io;\n"
+                "import std::json;\n"
+                "import std::string::String;\n"
+                "interface Counter {\n"
+                "    fn count(self: &Self): i64;\n"
+                "}\n"
+                "struct LocalCounter impl Counter {\n"
+                "    pub n: i64;\n"
+                "}\n"
+                "fn LocalCounter.count(self: &Self): i64 { return self.n; }\n"
+                "fn read_dyn(c: &Counter): i64 { return c.count(); }\n"
+                "fn write_via_dyn(w: &mut io::Write, data: Slice<u8>): i64 {\n"
+                "    discard w.write(data);\n"
+                "    return data.len() as i64;\n"
+                "}\n"
+                "fn user_cb(x: i64): i64 { return x + 7; }\n"
+                "fn apply_fp(f: fn(i64): i64, x: i64): i64 {\n"
+                "    return f(x);\n"
+                "}\n"
+                "fn main(): i32 {\n"
+                "    let lc = LocalCounter { n: 12 };\n"
+                "    let r: &Counter = &lc;\n"
+                "    let c_val = read_dyn(r);\n"
+                "    var so = io::stdout();\n"
+                "    let w_n = write_via_dyn(&mut so, \"ok\".bytes());\n"
+                "    let s = json::encode(&String.from(\"hi\"), json::Format.compact());\n"
+                "    let f1: fn(i64): i64 = user_cb;\n"
+                "    let f2: fn(i64): i64 = user_cb;\n"
+                "    if (c_val == 12 && w_n == 2 && s.len() == 4 && apply_fp(f1, 3) == 10 && apply_fp(f2, 5) == 12) {\n"
+                "        return 0;\n"
+                "    }\n"
+                "    return 1;\n"
+                "}\n"
+            ),
+        })
+        fp_exe_st = fp_src.parent / f"fp_static{exe_ext}"
+        fp_exe_sh = fp_src.parent / f"fp_shared{exe_ext}"
+        r_fp_st = self.invoke("build", fp_src, "-o", fp_exe_st, "--cache-root", fp_src.parent / "c_st")
+        self.assertEqual(r_fp_st.returncode, 0, r_fp_st.stdout + r_fp_st.stderr)
+        r_fp_sh = self.invoke("build", fp_src, "-o", fp_exe_sh, "--cache-root", fp_src.parent / "c_sh",
+                              "--dev-shared-deps")
+        self.assertEqual(r_fp_sh.returncode, 0, r_fp_sh.stdout + r_fp_sh.stderr)
+        out_fp_st = subprocess.run([str(fp_exe_st)], capture_output=True, text=True, timeout=10 * SCALE)
+        out_fp_sh = subprocess.run([str(fp_exe_sh)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertEqual((out_fp_st.returncode, out_fp_st.stdout), (0, "ok"))
+        self.assertEqual((out_fp_sh.returncode, out_fp_sh.stdout), (out_fp_st.returncode, out_fp_st.stdout))
 
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.

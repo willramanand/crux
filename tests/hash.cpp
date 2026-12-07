@@ -22,7 +22,9 @@
 #include "crux.hpp"
 #include "daemon.hpp"
 #include "daemon_cache.hpp"
+#include "noop.hpp"
 #include "stack.hpp"
+#include "std_snapshot.hpp"
 #include "stdlib_cache.hpp"
 #include "summary.hpp"
 
@@ -1810,6 +1812,353 @@ int stdlib_cache_tests(const fs::path& scratch) {
         require(!rejected.has_value(),
                 "std-bundle: prepare_std_bundle must refuse member whose on-disk bytes do not match product_digest");
     }
+    // 3c. Phase 8B: COFF code-vs-data symbol classification, sound Windows partitioning fixpoint,
+    // and dev-deps MAC sidecar / Bloom fast-index mitigations.
+    {
+        auto push_le16 = [](std::string& s, uint16_t v) {
+            s.push_back(static_cast<char>(v & 0xFFU));
+            s.push_back(static_cast<char>((v >> 8U) & 0xFFU));
+        };
+        auto push_le32 = [](std::string& s, uint32_t v) {
+            s.push_back(static_cast<char>(v & 0xFFU));
+            s.push_back(static_cast<char>((v >> 8U) & 0xFFU));
+            s.push_back(static_cast<char>((v >> 16U) & 0xFFU));
+            s.push_back(static_cast<char>((v >> 24U) & 0xFFU));
+        };
+        struct SynthSec {
+            std::string name;
+            uint32_t chars;
+        };
+        struct SynthSym {
+            std::string name;
+            uint32_t value;
+            int16_t sec_num;
+            uint8_t sclass;
+        };
+        auto make_coff = [&](const std::vector<SynthSec>& secs,
+                             const std::vector<SynthSym>& syms) -> std::string {
+            std::string strtab(4, '\0');
+            auto add_str = [&](const std::string& n) -> uint32_t {
+                const uint32_t off = static_cast<uint32_t>(strtab.size());
+                strtab += n;
+                strtab.push_back('\0');
+                return off;
+            };
+            const uint32_t sym_off = 20U + static_cast<uint32_t>(secs.size()) * 40U;
+            std::string obj;
+            push_le16(obj, 0x8664U); // AMD64
+            push_le16(obj, static_cast<uint16_t>(secs.size()));
+            push_le32(obj, 0);
+            push_le32(obj, sym_off);
+            push_le32(obj, static_cast<uint32_t>(syms.size()));
+            push_le16(obj, 0);
+            push_le16(obj, 0);
+            for (const auto& sec : secs) {
+                char nm[8]{};
+                std::memcpy(nm, sec.name.data(), std::min<size_t>(8, sec.name.size()));
+                obj.append(nm, 8);
+                for (int k = 0; k < 7; ++k) {
+                    push_le32(obj, 0);
+                }
+                push_le32(obj, sec.chars);
+            }
+            for (const auto& sym : syms) {
+                if (sym.name.size() <= 8) {
+                    char nm[8]{};
+                    std::memcpy(nm, sym.name.data(), sym.name.size());
+                    obj.append(nm, 8);
+                } else {
+                    push_le32(obj, 0);
+                    push_le32(obj, add_str(sym.name));
+                }
+                push_le32(obj, sym.value);
+                push_le16(obj, static_cast<uint16_t>(sym.sec_num));
+                push_le16(obj, 0);
+                obj.push_back(static_cast<char>(sym.sclass));
+                obj.push_back('\0');
+            }
+            const uint32_t str_sz = static_cast<uint32_t>(strtab.size());
+            strtab[0] = static_cast<char>(str_sz & 0xFFU);
+            strtab[1] = static_cast<char>((str_sz >> 8U) & 0xFFU);
+            strtab[2] = static_cast<char>((str_sz >> 16U) & 0xFFU);
+            strtab[3] = static_cast<char>((str_sz >> 24U) & 0xFFU);
+            obj += strtab;
+            return obj;
+        };
+        auto make_ar = [&](const std::vector<std::pair<std::string, std::string>>& members) {
+            std::string ar = "!<arch>\n";
+            for (const auto& [name, body] : members) {
+                char hdr[60];
+                std::memset(hdr, ' ', sizeof(hdr));
+                std::memcpy(hdr, name.data(), std::min<size_t>(16, name.size()));
+                hdr[16] = '0';
+                hdr[28] = '0';
+                hdr[34] = '0';
+                std::memcpy(hdr + 40, "100644", 6);
+                const std::string sz = std::to_string(body.size());
+                std::memcpy(hdr + 48, sz.data(), std::min<size_t>(10, sz.size()));
+                hdr[58] = '`';
+                hdr[59] = '\n';
+                ar.append(hdr, sizeof(hdr));
+                ar += body;
+                if ((body.size() & 1U) != 0U) {
+                    ar.push_back('\n');
+                }
+            }
+            return ar;
+        };
+
+        // 1. Single COFF object code vs data + undef classification.
+        const std::string obj1 = make_coff(
+            {{".text", 0x60000020U}, {".data", 0xC0000040U}},
+            {{"my_long_function_name", 0, 1, 2},
+             {"my_long_global_data", 0, 2, 2},
+             {"ext_dep_fn", 0, 0, 2}});
+        CoffSymbolSummary s1;
+        require(inspect_coff_object(obj1, s1), "dev-deps: inspect_coff_object failed on valid COFF");
+        require(s1.defined_code == std::vector<std::string>{"my_long_function_name"},
+                "dev-deps: code symbol misclassified");
+        require(s1.defined_data == std::vector<std::string>{"my_long_global_data"},
+                "dev-deps: data symbol misclassified");
+        require(s1.undefined == std::vector<std::string>{"ext_dep_fn"},
+                "dev-deps: undefined symbol missing");
+        require(!s1.has_crt_section && !s1.has_drectve && !s1.has_weak_external,
+                "dev-deps: unexpected special flags");
+
+        // Special sections (.CRT$ / .drectve) and BigObj rejection.
+        const std::string obj_crt =
+            make_coff({{".CRT$XCU", 0x40000040U}, {".drectve", 0x00100A00U}}, {});
+        CoffSymbolSummary s_crt;
+        require(inspect_coff_object(obj_crt, s_crt) && s_crt.has_crt_section && s_crt.has_drectve,
+                "dev-deps: failed to flag .CRT$ and .drectve");
+        std::string bigobj(56, '\0');
+        bigobj[2] = '\xFF';
+        bigobj[3] = '\xFF';
+        CoffSymbolSummary s_big;
+        require(!inspect_coff_object(bigobj, s_big), "dev-deps: BigObj must be rejected");
+        // Unknown COFF machine value must be rejected.
+        std::string bad_mach = obj1;
+        bad_mach[0] = '\x34';
+        bad_mach[1] = '\x12';
+        CoffSymbolSummary s_badm;
+        require(!inspect_coff_object(bad_mach, s_badm),
+                "dev-deps: unknown COFF machine must be rejected");
+        // BSD `#1/` extended archive member name must be rejected.
+        CoffSymbolSummary s_bsd;
+        require(!inspect_coff_archive(make_ar({{"#1/12", obj1}}), s_bsd),
+                "dev-deps: BSD #1/ archive member must be rejected");
+
+        // 2. Archive inspection merges members and strips intra-archive definitions from undefs.
+        const std::string m_a = make_coff(
+            {{".text", 0x60000020U}}, {{"fn_a", 0, 1, 2}, {"internal_tbl", 0, 0, 2}});
+        const std::string m_b = make_coff(
+            {{".text", 0x60000020U}, {".rdata", 0x40000040U}},
+            {{"fn_b", 0, 1, 2}, {"internal_tbl", 0, 2, 2}, {"outside_fn", 0, 0, 2}});
+        CoffSymbolSummary ar_sum;
+        require(inspect_coff_archive(make_ar({{"a.o/", m_a}, {"b.o/", m_b}}), ar_sum),
+                "dev-deps: inspect_coff_archive failed");
+        require(ar_sum.defined_code == (std::vector<std::string>{"fn_a", "fn_b"}),
+                "dev-deps: archive defined_code mismatch");
+        require(ar_sum.defined_data == (std::vector<std::string>{"internal_tbl"}),
+                "dev-deps: archive defined_data mismatch");
+        require(ar_sum.undefined == (std::vector<std::string>{"outside_fn"}),
+                "dev-deps: archive should strip intra-archive def from undefined");
+
+        // 3. Export symbol filter.
+        require(is_exportable_dev_deps_symbol("std$io$println"), "dev-deps: crux sym must pass");
+        require(is_exportable_dev_deps_symbol("crux_sqlite_3_54_sqlite3_open"),
+                "dev-deps: vendor C sym must pass");
+        require(!is_exportable_dev_deps_symbol("main") &&
+                    !is_exportable_dev_deps_symbol("DllMain") &&
+                    !is_exportable_dev_deps_symbol("__local_stdio_printf_options") &&
+                    !is_exportable_dev_deps_symbol("?foo@@YAXH@Z") &&
+                    !is_exportable_dev_deps_symbol("__real@4000") &&
+                    !is_exportable_dev_deps_symbol(".text"),
+                "dev-deps: blocked/internal symbols must not be exportable");
+
+        // 4. Sound partitioning fixpoint: EXE->DATA kickout + transitive DLL->EXE kickout,
+        // while internal-only DLL data stays safely inside the DLL.
+        CoffSymbolSummary exe_obj;
+        exe_obj.defined_code = {"main"};
+        exe_obj.undefined = {"data_sym_0", "fn_safe_2", "fn_internal_holder"};
+        std::vector<DevDepsCandidate> cands;
+        // cand 0: defines data_sym_0 (referenced by EXE -> must move to EXE!)
+        cands.push_back({DevDepsCandidate::Kind::StdCgu,
+                         {{"fn_from_0"}, {"data_sym_0"}, {}},
+                         true});
+        // cand 1: calls fn_from_0 (now in EXE -> must transitively move to EXE!)
+        cands.push_back({DevDepsCandidate::Kind::StdCgu,
+                         {{"fn_from_1"}, {}, {"fn_from_0"}},
+                         true});
+        // cand 2..5: clean std CGUs + one with internal-only data NOT referenced by EXE
+        cands.push_back({DevDepsCandidate::Kind::StdCgu,
+                         {{"fn_safe_2"}, {"internal_only_static"}, {}},
+                         true});
+        cands.push_back({DevDepsCandidate::Kind::StdCgu,
+                         {{"fn_internal_holder"}, {}, {"internal_only_static"}},
+                         true});
+        cands.push_back({DevDepsCandidate::Kind::StdCgu, {{"fn_safe_4"}, {}, {}}, true});
+        cands.push_back({DevDepsCandidate::Kind::StdCgu, {{"fn_safe_5"}, {}, {}}, true});
+        cands.push_back({DevDepsCandidate::Kind::Runtime, {{"crux_allocate"}, {}, {}}, true});
+        const auto mask = partition_dev_deps_windows({exe_obj}, cands);
+        require(mask.size() == cands.size(), "dev-deps: partition unexpectedly failed");
+        require(!mask[0] && !mask[1],
+                "dev-deps: data-exporting cand 0 and its caller cand 1 must stay in EXE");
+        require(mask[2] && mask[3] && mask[4] && mask[5] && mask[6],
+                "dev-deps: internal-data & clean std CGUs + runtime must stay in DLL");
+
+        // 4b. Weak externals in a VendorArchive must keep that archive out of the DLL.
+        {
+            CoffSymbolSummary weak_v;
+            weak_v.defined_code = {"vendor_weak_fn"};
+            weak_v.has_weak_external = true;
+            std::vector<DevDepsCandidate> wc = cands;
+            wc.push_back({DevDepsCandidate::Kind::VendorArchive, weak_v, true});
+            const auto wmask = partition_dev_deps_windows({exe_obj}, wc);
+            require(wmask.size() == wc.size() && !wmask.back(),
+                    "dev-deps: vendor archive with weak externals must stay out of DLL");
+        }
+
+        // 4b2 (M2). Duplicate symbol definition between EXE and DLL candidate MUST kick the DLL
+        // candidate (and any DLL candidate depending on it) back to EXE!
+        {
+            CoffSymbolSummary dup_exe = exe_obj;
+            dup_exe.defined_code.push_back("fn_safe_2"); // collides with cand 2's defined_code
+            std::vector<DevDepsCandidate> dc = cands;
+            // Add 2 extra clean std CGUs so kicking cand 2 + cand 3 + fn_caller_of_2 still leaves
+            // >= std_bundle_min_objects (4) clean std CGUs in the DLL.
+            dc.push_back({DevDepsCandidate::Kind::StdCgu, {{"fn_safe_6"}, {}, {}}, true});
+            dc.push_back({DevDepsCandidate::Kind::StdCgu, {{"fn_safe_7"}, {}, {}}, true});
+            // Add a candidate that calls `fn_safe_2` so we also test cascading fixpoint kick-out.
+            dc.push_back({DevDepsCandidate::Kind::StdCgu,
+                          {{"fn_caller_of_2"}, {}, {"fn_safe_2"}}, true});
+            const auto dmask = partition_dev_deps_windows({dup_exe}, dc);
+            require(dmask.size() == dc.size() && !dmask[2] && !dmask[3] && !dmask.back(),
+                    "dev-deps: duplicate EXE+DLL code symbol must kick cand & dependents to EXE");
+            // Duplicate defined_data must also kick the DLL candidate back to EXE!
+            CoffSymbolSummary dup_data_exe = exe_obj;
+            dup_data_exe.defined_data.push_back("internal_only_static");
+            const auto ddmask = partition_dev_deps_windows({dup_data_exe}, dc);
+            require(ddmask.size() == dc.size() && !ddmask[2] && !ddmask[3] && !ddmask.back(),
+                    "dev-deps: duplicate EXE+DLL data symbol must kick cand & dependents to EXE");
+        }
+
+        // 4c. Authenticated dev-deps-sidecar round-trip and tamper/path-traversal rejection.
+        {
+            const FileDigest rfd{product_digest(secret, "runtime-dll"), 12345};
+            const std::string sc_ok =
+                format_dev_deps_sidecar(secret, "dev-deps-0123456789abcdef0123456789abcdef.dll", rfd);
+            const auto parsed_sc = parse_dev_deps_sidecar(secret, sc_ok);
+            require(parsed_sc.has_value() && parsed_sc->has_runtime &&
+                        parsed_sc->filename == "dev-deps-0123456789abcdef0123456789abcdef.dll" &&
+                        parsed_sc->digest.size == rfd.size &&
+                        digest_equal(parsed_sc->digest.digest, rfd.digest),
+                    "dev-deps-sidecar: valid sidecar round-trip failed");
+            const std::string sc_none = format_dev_deps_sidecar_none(secret);
+            const auto parsed_none = parse_dev_deps_sidecar(secret, sc_none);
+            require(parsed_none.has_value() && !parsed_none->has_runtime,
+                    "dev-deps-sidecar: none sidecar round-trip failed");
+            std::string sc_bad_mac = sc_ok;
+            const auto mp = sc_bad_mac.find("mac ");
+            sc_bad_mac[mp + 4] = sc_bad_mac[mp + 4] == 'a' ? 'b' : 'a';
+            require(!parse_dev_deps_sidecar(secret, sc_bad_mac).has_value(),
+                    "dev-deps-sidecar: tampered MAC must be rejected");
+            for (const char* bad_name : {".", "..", "a/b.dll", "a\\b.dll", "C:x.dll"}) {
+                const std::string forged = format_dev_deps_sidecar(secret, bad_name, rfd);
+                require(!parse_dev_deps_sidecar(secret, forged).has_value(),
+                        std::string("dev-deps-sidecar: unsafe filename must be rejected: ") +
+                            bad_name);
+            }
+        }
+
+        // 5. DevDeps MAC sidecar & key differentiation + Bloom fast-index rejection tests.
+        const DevDepsMeta dm{FileDigest{product_digest(secret, "dll-bytes"), 65536},
+                             FileDigest{product_digest(secret, "lib-bytes"), 8192}};
+        const std::string dmeta = format_dev_deps_meta(secret, dm);
+        const auto parsed_dm = parse_dev_deps_meta(secret, dmeta);
+        require(parsed_dm.has_value() && parsed_dm->dll.size == dm.dll.size &&
+                    parsed_dm->implib.size == dm.implib.size &&
+                    digest_equal(parsed_dm->dll.digest, dm.dll.digest) &&
+                    digest_equal(parsed_dm->implib.digest, dm.implib.digest),
+                "dev-deps: meta round-trip failed");
+        std::string bad_dm = dmeta;
+        const auto mpos = bad_dm.find("mac ");
+        bad_dm[mpos + 4] = bad_dm[mpos + 4] == 'a' ? 'b' : 'a';
+        require(!parse_dev_deps_meta(secret, bad_dm).has_value(),
+                "dev-deps: tampered meta MAC accepted");
+        require(!parse_dev_deps_meta(secret, std::string_view(dmeta).substr(0, 30)).has_value(),
+                "dev-deps: truncated meta accepted");
+
+        DevDepsKeyInput ki1;
+        ki1.triple = "x86_64-pc-windows-msvc";
+        ki1.arch = "x86_64";
+        ki1.debug_name = "none";
+        ki1.linker_identity = "lld-link";
+        ki1.runtime_fp = "rt1";
+        ki1.int128_fp = "i128";
+        ki1.include_runtime = true;
+        ki1.vendor_members.push_back({"sqlite.a", "deadbeef", scratch / "sqlite.a"});
+        DevDepsKeyInput ki2 = ki1;
+        ki2.debug_name = "lines";
+        require(!digest_equal(dev_deps_key(secret, ki1), dev_deps_key(secret, ki2)),
+                "dev-deps: debug level must differentiate key");
+
+        // Bloom fast-index: EXE referencing DLL data symbol must miss fast-hit; tampered idx MAC
+        // must also miss fast-hit.
+        const fs::path dd_cache = scratch / "dev-deps-bloom";
+        fs::create_directories(dd_cache / "dev-deps");
+        write_dev_deps_fast_index_windows(secret, ki1, cands, dd_cache);
+        const std::string ki1_hex = to_hex(dev_deps_key(secret, ki1)).substr(0, 32);
+        const fs::path idx_file = dd_cache / "dev-deps" / ("idx-" + ki1_hex + ".idx");
+        require(fs::is_regular_file(idx_file), "dev-deps: fast index file was not written");
+        // Write valid dummy dll/lib/sha so ONLY Bloom or MAC can reject.
+        const std::string dummy_dll = "dummy-dll-payload";
+        const std::string dummy_lib = "dummy-lib-payload";
+        write_bytes(dd_cache / "dev-deps" / ("dev-deps-" + ki1_hex + ".dll"), dummy_dll);
+        write_bytes(dd_cache / "dev-deps" / ("dev-deps-" + ki1_hex + ".lib"), dummy_lib);
+        write_bytes(dd_cache / "dev-deps" / (ki1_hex + ".sha"),
+                    format_dev_deps_meta(secret,
+                                         DevDepsMeta{FileDigest{product_digest(secret, dummy_dll),
+                                                                dummy_dll.size()},
+                                                     FileDigest{product_digest(secret, dummy_lib),
+                                                                dummy_lib.size()}}));
+        // Clean EXE (references only code symbol) hits fast path!
+        CoffSymbolSummary clean_exe;
+        clean_exe.defined_code = {"main"};
+        clean_exe.undefined = {"fn_safe_2"};
+        if (shared_link_available()) {
+            const auto fast_ok =
+                try_dev_deps_fast_hit_windows(secret, ki1, {clean_exe}, dd_cache, nullptr);
+            require(fast_ok.has_value() && fast_ok->cache_hit,
+                    "dev-deps: clean EXE must hit Bloom fast-path");
+        }
+        // EXE referencing `data_sym_0` (in Bloom filter) MUST miss fast path!
+        const auto fast_data_miss =
+            try_dev_deps_fast_hit_windows(secret, ki1, {exe_obj}, dd_cache, nullptr);
+        require(!fast_data_miss.has_value(),
+                "dev-deps: EXE referencing DLL DATA symbol must miss Bloom fast-path");
+        // M2: EXE defining a code or data symbol present in DLL MUST miss fast path!
+        {
+            CoffSymbolSummary dup_code_exe;
+            dup_code_exe.defined_code = {"fn_safe_2"};
+            require(!try_dev_deps_fast_hit_windows(secret, ki1, {dup_code_exe}, dd_cache, nullptr)
+                         .has_value(),
+                    "dev-deps: EXE defining DLL code symbol must miss Bloom fast-path");
+            CoffSymbolSummary dup_data_exe;
+            dup_data_exe.defined_data = {"data_sym_0"};
+            require(!try_dev_deps_fast_hit_windows(secret, ki1, {dup_data_exe}, dd_cache, nullptr)
+                         .has_value(),
+                    "dev-deps: EXE defining DLL data symbol must miss Bloom fast-path");
+        }
+        // Tampering idx MAC MUST miss fast path!
+        auto idx_bytes = read_bounded(idx_file, 1U << 20U).text;
+        idx_bytes[24] ^= 0xFF;
+        write_bytes(idx_file, idx_bytes);
+        const auto fast_tampered =
+            try_dev_deps_fast_hit_windows(secret, ki1, {clean_exe}, dd_cache, nullptr);
+        require(!fast_tampered.has_value(),
+                "dev-deps: tampered fast-index MAC must be rejected");
+    }
     // 4. Size-cap LRU eviction: evicts oldest untouched entry while preserving recently hit entry.
     {
         const fs::path lru_root = scratch / "std-lru";
@@ -2698,6 +3047,306 @@ int fast_x64_tests(const fs::path&) {
                 a.debug_lines_coff.size(), a.debug_lines_elf.size());
     return 0;
 }
+
+int std_snapshot_tests(const fs::path& scratch) {
+    fs::remove_all(scratch);
+    fs::create_directories(scratch);
+    const Digest secret = hash_bytes("std-snapshot-unit-test-secret");
+    const fs::path fake_std = scratch / "std_root";
+    fs::create_directories(fake_std / "std");
+    const fs::path unit_file = fake_std / "std" / "sample.cx";
+    const std::string src_text = "module std::sample;\npub fn add(a: i32, b: i32): i32 { return a + b; }\n";
+    write_bytes(unit_file, src_text);
+    const fs::path canon_std = fs::canonical(fake_std);
+    const fs::path canon_file = fs::canonical(unit_file);
+
+    // Build a real checked Program containing a user root unit (index 0) and a shipped_std unit
+    // (`std.sample`, index 1).
+    const fs::path main_file = scratch / "main.cx";
+    const std::string main_text = "module main;\nfn main(): i32 { return 0; }\n";
+    write_bytes(main_file, main_text);
+    const fs::path canon_main = fs::canonical(main_file);
+
+    Program prog;
+    {
+        auto root_u = std::make_unique<Unit>();
+        root_u->storage = std::make_unique<Source>(Source{canon_main.string(), main_text, {}});
+        root_u->source = root_u->storage.get();
+        auto root_toks = lex(*root_u->source);
+        root_u->module = parse(*root_u->source, root_toks);
+        root_u->module.name = "main";
+        root_u->shipped_std = false;
+        prog.units.push_back(std::move(root_u));
+    }
+    {
+        auto std_u = std::make_unique<Unit>();
+        std_u->storage = std::make_unique<Source>(Source{canon_file.string(), src_text, {}});
+        std_u->source = std_u->storage.get();
+        auto tokens = lex(*std_u->source);
+        std_u->module = parse(*std_u->source, tokens);
+        std_u->module.name = "std.sample";
+        std_u->shipped_std = true;
+        std_u->read_stat = query_file_stat(canon_file);
+        prog.units.push_back(std::move(std_u));
+    }
+    prog.order.push_back(1);
+    prog.order.push_back(0);
+    check(prog, false);
+    uint64_t borrow_work = 0;
+    check_borrows(prog, borrow_work);
+
+    const Digest ctx_digest = std_snapshot_context_digest("test-std-summary-ctx-v1", canon_std);
+    const auto bytes_a = serialize_std_snapshot(secret, ctx_digest, prog, canon_std);
+    const auto bytes_b = serialize_std_snapshot(secret, ctx_digest, prog, canon_std);
+    require(bytes_a.has_value() && bytes_b.has_value(), "std-snapshot: serialize failed");
+    require(bytes_a->size() >= std_snapshot_header_bytes, "std-snapshot: serialized too small");
+    // 1. Round-trip determinism (note stored_at_ns may differ only across wall-clock tick; compare
+    //    decoded index + manifest_digest + decoded source/module + verify identical size).
+    require(bytes_a->size() == bytes_b->size(), "std-snapshot: serialized size non-deterministic");
+    const auto snap_a = parse_std_snapshot(secret, ctx_digest, *bytes_a);
+    const auto snap_b = parse_std_snapshot(secret, ctx_digest, *bytes_b);
+    require(snap_a.has_value() && snap_b.has_value(), "std-snapshot: parse valid snapshot failed");
+    require(snap_a->units.size() == 1 && snap_b->units.size() == 1,
+            "std-snapshot: expected 1 unit");
+    require(digest_equal(snap_a->manifest_digest, snap_b->manifest_digest),
+            "std-snapshot: manifest_digest non-deterministic");
+    require(snap_a->find_rel_path("std/sample.cx") == std::optional<size_t>{0},
+            "std-snapshot: find_rel_path mismatch");
+    require(snap_a->find_module("std.sample") == std::optional<size_t>{0},
+            "std-snapshot: find_module mismatch");
+    {
+        Source out_src;
+        Module out_mod;
+        std::vector<Span> out_inactive;
+        StdSnapshotUnitFixups out_fixups;
+        require(snap_a->decode_unit(0, canon_file, out_src, out_mod, out_inactive, out_fixups),
+                "std-snapshot: decode_unit failed");
+        require(out_src.text == src_text, "std-snapshot: decoded source text mismatch");
+        require(out_mod.name == "std.sample" && out_mod.functions.size() == 1 &&
+                    out_mod.functions[0].name == "add",
+                "std-snapshot: decoded module AST mismatch");
+    }
+
+    // 2. Wrong context digest & wrong secret rejected.
+    const Digest wrong_ctx = hash_bytes("wrong-context");
+    require(!parse_std_snapshot(secret, wrong_ctx, *bytes_a).has_value(),
+            "std-snapshot: wrong context digest accepted");
+    const Digest wrong_secret = hash_bytes("wrong-secret");
+    require(!parse_std_snapshot(wrong_secret, ctx_digest, *bytes_a).has_value(),
+            "std-snapshot: wrong secret accepted");
+
+    // 3. Every single-byte flip across the entire 48-byte header (magic, version, flags, MAC).
+    for (size_t i = 0; i < std_snapshot_header_bytes; ++i) {
+        std::string flipped = *bytes_a;
+        flipped[i] = static_cast<char>(static_cast<unsigned char>(flipped[i]) ^ 0x01u);
+        require(!parse_std_snapshot(secret, ctx_digest, std::move(flipped)).has_value(),
+                "std-snapshot: header single-byte flip accepted at offset " + std::to_string(i));
+    }
+    // Payload byte flip also rejected by MAC.
+    {
+        std::string flipped = *bytes_a;
+        flipped.back() = static_cast<char>(static_cast<unsigned char>(flipped.back()) ^ 0x80u);
+        require(!parse_std_snapshot(secret, ctx_digest, std::move(flipped)).has_value(),
+                "std-snapshot: payload byte flip accepted");
+    }
+
+    // 4. Truncation at every header boundary (0..48) and mid-payload lengths.
+    for (size_t len = 0; len <= std_snapshot_header_bytes; ++len) {
+        require(!parse_std_snapshot(secret, ctx_digest, bytes_a->substr(0, len)).has_value(),
+                "std-snapshot: truncated header accepted at len " + std::to_string(len));
+    }
+    for (size_t len : {std_snapshot_header_bytes + 1, bytes_a->size() / 2, bytes_a->size() - 1}) {
+        require(!parse_std_snapshot(secret, ctx_digest, bytes_a->substr(0, len)).has_value(),
+                "std-snapshot: truncated payload accepted at len " + std::to_string(len));
+    }
+
+    // Helper to sign a forged payload with the real secret MAC (tests parser bounds BEFORE reserve).
+    auto sign_forged = [&](const std::string& payload) -> std::string {
+        std::string out(std_snapshot_header_bytes, '\0');
+        std::memcpy(out.data(), std_snapshot_magic, sizeof(std_snapshot_magic));
+        auto put_u32 = [&](size_t off, uint32_t v) {
+            out[off + 0] = static_cast<char>(v & 0xFFu);
+            out[off + 1] = static_cast<char>((v >> 8u) & 0xFFu);
+            out[off + 2] = static_cast<char>((v >> 16u) & 0xFFu);
+            out[off + 3] = static_cast<char>((v >> 24u) & 0xFFu);
+        };
+        put_u32(8, std_snapshot_version);
+        put_u32(12, 0);
+        out.append(payload);
+        Hasher h(secret);
+        h.update("crux-std-cxmod-mac-1\n")
+            .update(std::string_view(out.data(), 16))
+            .update(std::string_view(out.data() + std_snapshot_header_bytes, payload.size()));
+        const Digest mac = h.digest();
+        std::memcpy(out.data() + 16, mac.data(), hash_size);
+        return out;
+    };
+    auto append_u32 = [](std::string& dst, uint32_t v) {
+        dst.push_back(static_cast<char>(v & 0xFFu));
+        dst.push_back(static_cast<char>((v >> 8u) & 0xFFu));
+        dst.push_back(static_cast<char>((v >> 16u) & 0xFFu));
+        dst.push_back(static_cast<char>((v >> 24u) & 0xFFu));
+    };
+    auto append_varu = [](std::string& dst, uint64_t v) {
+        do {
+            uint8_t byte = static_cast<uint8_t>(v & 0x7Fu);
+            v >>= 7u;
+            if (v != 0) byte = static_cast<uint8_t>(byte | 0x80u);
+            dst.push_back(static_cast<char>(byte));
+        } while (v != 0);
+    };
+
+    // 5. Forged oversized vector/unit counts BEFORE .reserve(...) (even with valid MAC!).
+    //    Counts & raw_str lengths use LEB128 `varu` matching `BinWriter::varu`.
+    {
+        std::string payload;
+        payload.append(reinterpret_cast<const char*>(ctx_digest.data()), hash_size);
+        payload.append(hash_size, '\0'); // manifest_digest
+        append_u32(payload, static_cast<uint32_t>(std_snapshot_header_bytes)); // prog_offset
+        append_u32(payload, 0);                                                // prog_size
+        append_varu(payload, 0xFFFFFFFFu); // forged huge unit_count (> std_snapshot_max_units)
+        require(!parse_std_snapshot(secret, ctx_digest, sign_forged(payload)).has_value(),
+                "std-snapshot: forged 0xFFFFFFFF unit_count accepted");
+    }
+    {
+        std::string payload;
+        payload.append(reinterpret_cast<const char*>(ctx_digest.data()), hash_size);
+        payload.append(hash_size, '\0');
+        append_u32(payload, static_cast<uint32_t>(std_snapshot_header_bytes));
+        append_u32(payload, 0);
+        append_varu(payload, std_snapshot_max_units + 10); // > max_units
+        require(!parse_std_snapshot(secret, ctx_digest, sign_forged(payload)).has_value(),
+                "std-snapshot: unit_count > max_units accepted");
+    }
+    {
+        // unit_count <= max_units (500) but exceeds remaining() / 32 on a tiny payload.
+        std::string payload;
+        payload.append(reinterpret_cast<const char*>(ctx_digest.data()), hash_size);
+        payload.append(hash_size, '\0');
+        append_u32(payload, static_cast<uint32_t>(std_snapshot_header_bytes));
+        append_u32(payload, 0);
+        append_varu(payload, 500);
+        payload.append(64, '\0');
+        require(!parse_std_snapshot(secret, ctx_digest, sign_forged(payload)).has_value(),
+                "std-snapshot: unit_count > remaining()/32 accepted");
+    }
+    {
+        // Forged 1 unit whose dep_modules count is 0x7FFFFFFF (valid MAC, tiny payload).
+        std::string payload;
+        payload.append(reinterpret_cast<const char*>(ctx_digest.data()), hash_size);
+        payload.append(hash_size, '\0');
+        append_u32(payload, static_cast<uint32_t>(std_snapshot_header_bytes));
+        append_u32(payload, 0);
+        append_varu(payload, 1); // unit_count = 1
+        auto append_raw_str = [&](std::string_view s) {
+            append_varu(payload, s.size());
+            payload.append(s);
+        };
+        append_raw_str("std.sample");
+        append_raw_str("std/sample.cx");
+        append_raw_str("");
+        payload.append(hash_size, '\0'); // source_blake3
+        payload.append(7 * 8, '\0');     // 6 stat fields + stored_at_ns
+        append_varu(payload, 0x7FFFFFFFu); // forged huge dep_count
+        require(!parse_std_snapshot(secret, ctx_digest, sign_forged(payload)).has_value(),
+                "std-snapshot: forged huge dep_count accepted");
+    }
+
+    // 6. Oversized > 64 MiB cap (both parser max_bytes and StdlibCache::load_snapshot on >64 MiB).
+    require(!parse_std_snapshot(secret, ctx_digest, *bytes_a, bytes_a->size() - 1).has_value(),
+            "std-snapshot: payload > max_bytes accepted");
+    const fs::path cache_root = scratch / "std-cache";
+    const StdlibCache cache(cache_root, secret);
+    require(cache.enabled(), "std-snapshot: StdlibCache expected enabled");
+    const Digest ctx_key_over = StdlibCache::summary_context_key(secret, "oversize-ctx");
+    {
+        const fs::path over_path = cache.snapshot_path(ctx_key_over);
+        fs::create_directories(over_path.parent_path());
+        std::ofstream out(over_path, std::ios::binary | std::ios::trunc);
+        require(static_cast<bool>(out), "std-snapshot: failed to create >64 MiB test file");
+        const std::string chunk(size_t{1} << 20, '\0');
+        for (size_t mb = 0; mb < 64; ++mb) {
+            out.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+        }
+        out.put('X'); // 64 MiB + 1 byte
+        out.close();
+        require(!cache.load_snapshot(ctx_key_over, ctx_digest).has_value(),
+                "std-snapshot: >64 MiB file accepted by StdlibCache::load_snapshot");
+        fs::remove(over_path);
+    }
+
+    // 7. StdlibCache::publish_snapshot + load_snapshot round-trip + LRU GC eviction of snapshot/.
+    const Digest ctx_key_old = StdlibCache::summary_context_key(secret, "ctx-old");
+    const Digest ctx_key_new = StdlibCache::summary_context_key(secret, "ctx-new");
+    cache.publish_snapshot(ctx_key_old, ctx_digest, prog, canon_std);
+    cache.publish_snapshot(ctx_key_new, ctx_digest, prog, canon_std);
+    const fs::path path_old = cache.snapshot_path(ctx_key_old);
+    const fs::path path_new = cache.snapshot_path(ctx_key_new);
+    require(fs::exists(path_old) && fs::exists(path_new),
+            "std-snapshot: publish_snapshot did not write .cxmod files");
+    require(cache.load_snapshot(ctx_key_old, ctx_digest).has_value(),
+            "std-snapshot: load_snapshot failed on published file");
+    const uint64_t one_size = fs::file_size(path_new);
+    // Backdate path_old by 2 hours so LRU GC evicts it when budget fits only 1 file.
+    fs::last_write_time(path_old, fs::last_write_time(path_new) - std::chrono::hours(2));
+    cache.trim_to_budget(one_size + 64);
+    require(!fs::exists(path_old) && fs::exists(path_new),
+            "std-snapshot: LRU GC did not evict older .cxmod while retaining newer");
+
+    // 8 (M1). Atomic all-or-nothing hydration cancellation on partial/unhydrated dependency:
+    // if unit 1 is decoded from snapshot but imports unhydrated unit 2, hydration MUST cancel
+    // EVERY unit (returning 0) and leave `alias_result_positions` / `type_name_bytes_full` at 0.
+    {
+        Program partial_prog;
+        partial_prog.snapshot_hydration = std::make_shared<StdSnapshotHydration>();
+        // unit 0: root
+        auto u0 = std::make_unique<Unit>();
+        u0->storage = std::make_unique<Source>(Source{canon_main.string(), main_text, {}});
+        u0->source = u0->storage.get();
+        u0->module.name = "main";
+        u0->shipped_std = false;
+        // unit 1: decoded from snapshot, imports unit 2
+        auto u1 = std::make_unique<Unit>();
+        u1->storage = std::make_unique<Source>();
+        u1->source = u1->storage.get();
+        std::vector<Span> inactive;
+        StdSnapshotUnitFixups fx1;
+        require(snap_a->decode_unit(0, canon_file, *u1->source, u1->module, inactive, fx1),
+                "std-snapshot: decode_unit for M1 partial test failed");
+        u1->shipped_std = true;
+        u1->snapshot_hydrated = true;
+        u1->imports["dep"] = 2;
+        // unit 2: unhydrated stdlib dependency (e.g. missing from snapshot or stale on disk)
+        auto u2 = std::make_unique<Unit>();
+        u2->storage = std::make_unique<Source>(Source{"std/dep.cx", "module std::dep;\n", {}});
+        u2->source = u2->storage.get();
+        u2->module.name = "std.dep";
+        u2->shipped_std = true;
+        u2->snapshot_hydrated = false;
+
+        partial_prog.units.push_back(std::move(u0));
+        partial_prog.units.push_back(std::move(u1));
+        partial_prog.units.push_back(std::move(u2));
+        partial_prog.order = {2, 1, 0};
+        partial_prog.snapshot_hydration->unit_fixups.resize(3);
+        partial_prog.snapshot_hydration->unit_fixups[1] = std::move(fx1);
+
+        const size_t hydrated = hydrate_std_snapshot_program(partial_prog, *snap_a);
+        require(hydrated == 0,
+                "std-snapshot: partial/unhydrated dep MUST cancel all hydration atomically");
+        require(!partial_prog.units[0]->snapshot_hydrated &&
+                    !partial_prog.units[1]->snapshot_hydrated &&
+                    !partial_prog.units[2]->snapshot_hydrated,
+                "std-snapshot: atomic abort must clear snapshot_hydrated on every unit");
+        require(partial_prog.alias_result_positions == 0 &&
+                    partial_prog.type_name_bytes_full == 0,
+                "std-snapshot: atomic abort must not mutate budget counters");
+    }
+
+    std::printf("ok std-snapshot (size=%zu bytes, header_flips=48, truncations+forged_counts+64MiB+lru_gc+atomic_abort)\n",
+                bytes_a->size());
+    return 0;
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2705,7 +3354,7 @@ int main(int argc, char** argv) {
         require(argc == 3,
                 "usage: crux-hash-tests "
                 "vectors|stream|secret|refused|deep|manifest|workers|pool|jobserver|jobserver-leak|"
-                "jobserver-hold|jobserver-dynamic|stat-index|stdlib-cache|daemon <path>");
+                "jobserver-hold|jobserver-dynamic|stat-index|stdlib-cache|std-snapshot|daemon <path>");
         const std::string mode = argv[1];
         const fs::path path = argv[2];
         if (mode == "vectors") {
@@ -2749,6 +3398,9 @@ int main(int argc, char** argv) {
         }
         if (mode == "stdlib-cache") {
             return stdlib_cache_tests(path);
+        }
+        if (mode == "std-snapshot") {
+            return std_snapshot_tests(path);
         }
         if (mode == "daemon") {
             return daemon_tests(path);

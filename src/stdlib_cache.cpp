@@ -813,6 +813,10 @@ fs::path StdlibCache::reach_path(const Digest& ctx_key) const {
     return root_ / "summary" / (to_hex(ctx_key) + ".reach");
 }
 
+fs::path StdlibCache::snapshot_path(const Digest& ctx_key) const {
+    return root_ / "snapshot" / (to_hex(ctx_key) + ".cxmod");
+}
+
 std::optional<FileDigest> StdlibCache::materialize_object(const Digest& cgu_key,
                                                           const fs::path& local_dest) const {
     if (!enabled_) {
@@ -1165,6 +1169,152 @@ void StdlibCache::publish_summaries(const Digest& ctx_key, const SummaryFile& fr
     }
 }
 
+static std::optional<std::string> read_regular_file_bounded(const fs::path& file, size_t limit) {
+#ifdef _WIN32
+    const HANDLE handle = CreateFileW(
+        file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return std::nullopt;
+    }
+    struct Closer {
+        HANDLE h;
+        ~Closer() {
+            if (h != INVALID_HANDLE_VALUE) {
+                CloseHandle(h);
+            }
+        }
+    } closer{handle};
+    FILE_ATTRIBUTE_TAG_INFO tag{};
+    if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag, sizeof tag) ||
+        (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+        ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
+         IsReparseTagNameSurrogate(tag.ReparseTag))) {
+        return std::nullopt;
+    }
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(handle, &size) || size.QuadPart < 0 ||
+        static_cast<uint64_t>(size.QuadPart) > limit) {
+        return std::nullopt;
+    }
+    std::string out;
+    out.reserve(static_cast<size_t>(size.QuadPart));
+    std::array<char, 65536> buf{};
+    for (;;) {
+        DWORD got = 0;
+        if (!ReadFile(handle, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr)) {
+            return std::nullopt;
+        }
+        if (got == 0) {
+            break;
+        }
+        if (out.size() + got > limit) {
+            return std::nullopt;
+        }
+        out.append(buf.data(), got);
+    }
+    return out;
+#else
+    int fd = -1;
+    do {
+        fd = ::open(file.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        return std::nullopt;
+    }
+    struct FdCloser {
+        int fd;
+        ~FdCloser() {
+            if (fd >= 0) {
+                ::close(fd);
+            }
+        }
+    } closer{fd};
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
+        static_cast<uint64_t>(st.st_size) > limit) {
+        return std::nullopt;
+    }
+    std::string out;
+    out.reserve(static_cast<size_t>(st.st_size));
+    std::array<char, 65536> buf{};
+    for (;;) {
+        ssize_t got = 0;
+        do {
+            got = ::read(fd, buf.data(), buf.size());
+        } while (got < 0 && errno == EINTR);
+        if (got < 0) {
+            return std::nullopt;
+        }
+        if (got == 0) {
+            break;
+        }
+        if (out.size() + static_cast<size_t>(got) > limit) {
+            return std::nullopt;
+        }
+        out.append(buf.data(), static_cast<size_t>(got));
+    }
+    return out;
+#endif
+}
+
+std::optional<StdSnapshot>
+StdlibCache::load_snapshot(const Digest& ctx_key, const Digest& expected_context_digest) const {
+    if (!enabled_) {
+        return std::nullopt;
+    }
+    try {
+        if (!check_dir_safe("snapshot")) {
+            return std::nullopt;
+        }
+        const fs::path file = snapshot_path(ctx_key);
+        auto bytes = read_regular_file_bounded(file, std_snapshot_max_bytes);
+        if (!bytes) {
+            return std::nullopt;
+        }
+        auto parsed = parse_std_snapshot(secret_, expected_context_digest, std::move(*bytes),
+                                         std_snapshot_max_bytes);
+        if (parsed) {
+            touch_mtime_best_effort(file);
+        }
+        return parsed;
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
+void StdlibCache::publish_snapshot(const Digest& ctx_key, const Digest& context_digest,
+                                   const Program& program, const fs::path& std_root) const {
+    if (!enabled_) {
+        return;
+    }
+    try {
+        if (!check_dir_safe("snapshot")) {
+            return;
+        }
+        bool updated = false;
+        {
+            const StdCacheLock merge_lock(root_ / "snapshot" / "merge.lock", 250);
+            if (!merge_lock.locked()) {
+                return;
+            }
+            const auto existing = load_snapshot(ctx_key, context_digest);
+            const auto encoded = serialize_std_snapshot(
+                secret_, context_digest, program, std_root, existing ? &*existing : nullptr);
+            if (!encoded || encoded->size() > std_snapshot_max_bytes) {
+                return;
+            }
+            const fs::path spath = snapshot_path(ctx_key);
+            updated = write_and_publish_best_effort(spath, *encoded);
+        }
+        if (updated) {
+            maybe_trim();
+        }
+    } catch (const std::exception&) {
+        // Best effort.
+    }
+}
+
 void StdlibCache::trim_to_budget(uint64_t max_bytes) const {
     if (!enabled_ || max_bytes == 0) {
         return;
@@ -1209,7 +1359,8 @@ void StdlibCache::trim_impl(uint64_t max_bytes, unsigned lock_wait_ms) const {
         return;
     }
     try {
-        if (!check_dir_safe("obj") || !check_dir_safe("copy") || !check_dir_safe("summary")) {
+        if (!check_dir_safe("obj") || !check_dir_safe("copy") || !check_dir_safe("summary") ||
+            !check_dir_safe("snapshot")) {
             return;
         }
         const StdCacheLock gc_lock(root_ / "gc.lock", lock_wait_ms);
@@ -1292,6 +1443,15 @@ void StdlibCache::trim_impl(uint64_t max_bytes, unsigned lock_wait_ms) const {
                 scan_file(f.path(), "summary/" + f.path().stem().string());
             }
         }
+        const fs::path snap_dir = root_ / "snapshot";
+        if (fs::is_directory(fs::symlink_status(snap_dir, ec)) && !ec) {
+            for (const auto& f : fs::directory_iterator(snap_dir, ec)) {
+                if (ec) {
+                    break;
+                }
+                scan_file(f.path(), "snapshot/" + f.path().stem().string());
+            }
+        }
         if (total_bytes > max_bytes) {
             std::vector<CacheEntry*> ordered;
             ordered.reserve(groups.size());
@@ -1341,7 +1501,8 @@ SummaryFile collect_std_summaries(const Program& program, const Partition& cgus,
     std::unordered_set<std::string> seen_predict, seen_source;
     for (size_t index = 0; index < program.units.size(); ++index) {
         const auto& unit_ptr = program.units[index];
-        if (!unit_ptr->shipped_std || summaries->tainted[index] || inputs[index].size() != hash_size) {
+        if (!unit_ptr->shipped_std || unit_ptr->snapshot_hydrated || summaries->tainted[index] ||
+            inputs[index].size() != hash_size) {
             continue;
         }
         const Digest pred = summaries->std_predict[index];
@@ -1418,7 +1579,8 @@ SummaryReachMap collect_std_summary_reach(const Program& program, const BodySumm
         return out;
     }
     for (size_t index = 0; index < program.units.size(); ++index) {
-        if (!program.units[index]->shipped_std || summaries.tainted[index]) {
+        if (!program.units[index]->shipped_std || program.units[index]->snapshot_hydrated ||
+            summaries.tainted[index]) {
             continue;
         }
         const std::string std_pbytes = digest_bytes(summaries.std_predict[index]);

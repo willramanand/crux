@@ -2630,6 +2630,9 @@ void spend_result_positions(Program& program, const Source& source, size_t amoun
     if (!program.units.empty() && program.units[0]->source == &source) {
         program.root_result_positions = add(program.root_result_positions, amount);
     }
+    if (program.checking_unit && program.checking_unit->shipped_std) {
+        program.std_result_positions = add(program.std_result_positions, amount);
+    }
 }
 // Same type and the same alias spellings throughout (display only, so operator== ignores them).
 // Shared subtrees (element and error may name the same type) are compared once per (a, b)
@@ -4555,6 +4558,53 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
     const Unit* root_for_use = program.units.empty() ? nullptr : program.units[0].get();
     const bool non_root_context =
         program.checking_unit != nullptr && program.checking_unit != root_for_use;
+    const auto same_param_traits = [](auto&& self, const Type& a, const Type& b) -> bool {
+        if (a.form != b.form) {
+            return false;
+        }
+        const bool check_traits =
+            a.form == Type::Parameter || (a.traits && a.traits->parametric) ||
+            (b.traits && b.traits->parametric);
+        if (check_traits) {
+            const bool ta = a.traits != nullptr;
+            const bool tb = b.traits != nullptr;
+            if (ta != tb) {
+                return false;
+            }
+            if (ta && (a.traits->copyable != b.traits->copyable ||
+                       a.traits->borrows != b.traits->borrows ||
+                       a.traits->linear != b.traits->linear ||
+                       a.traits->linear_root != b.traits->linear_root)) {
+                return false;
+            }
+        }
+        if (static_cast<bool>(a.element) != static_cast<bool>(b.element)) {
+            return false;
+        }
+        if (a.element && !self(self, *a.element, *b.element)) {
+            return false;
+        }
+        if (static_cast<bool>(a.error) != static_cast<bool>(b.error)) {
+            return false;
+        }
+        if (a.error && !self(self, *a.error, *b.error)) {
+            return false;
+        }
+        if (static_cast<bool>(a.params) != static_cast<bool>(b.params)) {
+            return false;
+        }
+        if (a.params) {
+            if (a.params->size() != b.params->size()) {
+                return false;
+            }
+            for (size_t j = 0; j < a.params->size(); ++j) {
+                if (!self(self, (*a.params)[j], (*b.params)[j])) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
     const auto reused = [&](auto& instance) {
         if (non_root_context) {
             instance.non_root_used = true;
@@ -4562,6 +4612,17 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         if (program.root_rechecking && !instance.root_made && instance.type.traits &&
             instance.type.traits->parametric) {
             program.reclaim_failed = true;
+        }
+        if (program.has_snapshot_hydrated && !program.root_rechecking && !instance.root_made &&
+            instance.type.traits && instance.type.traits->parametric && program.checking_unit &&
+            !program.checking_unit->snapshot_hydrated &&
+            instance.instance_args.size() == args.size()) {
+            for (size_t i = 0; i < args.size(); ++i) {
+                if (!same_param_traits(same_param_traits, instance.instance_args[i], args[i])) {
+                    program.snapshot_reclaim_failed = true;
+                    break;
+                }
+            }
         }
     };
     if (auto s = program.structures->find(name); s != program.structures->end()) {
@@ -7400,34 +7461,18 @@ class Checker {
     bool generic_operator = false; // generic_call on an operator's method (`a == b`, generic owner)
 
   public:
-    struct ConstForReq {
-        const Function* fn = nullptr;
-        Type target;
-        GenericParam bound;
-        Span loop_span;
-        std::string site_module;
-        bool is_enum = false;
-    };
+    using ConstForReq = ProgramConstForReq;
     // UA2: a block `static_assert` in a generic / default body whose condition asks
     // `meta::has_hidden` about a type parameter; it holds per instance, so it is checked where the
     // body meets concrete types (a conformance using the default body, a concrete call).
-    struct StaticAssertReq {
-        const Function* fn = nullptr;
-        const Expr* condition = nullptr;
-        std::string message;
-        std::string site_module;
-    };
+    using StaticAssertReq = ProgramStaticAssertReq;
     struct ConcreteGenericCall {
         const Function* fn = nullptr;
         std::vector<Type> args;
         Unit* unit = nullptr;
         Span call_span;
     };
-    struct GenericCallEdge {
-        const Function* caller = nullptr;
-        const Function* callee = nullptr;
-        std::vector<Type> args;
-    };
+    using GenericCallEdge = ProgramGenericCallEdge;
 
   private:
     std::vector<ConstForReq> fn_const_for_reqs;
@@ -24735,11 +24780,7 @@ class Checker {
     }
 };
 namespace {
-struct NonRootBodyChecksData {
-    std::vector<Checker::ConstForReq> const_for_reqs;
-    std::vector<Checker::GenericCallEdge> generic_edges;
-    std::vector<Checker::StaticAssertReq> static_assert_reqs;
-};
+using NonRootBodyChecksData = ProgramBodyChecks;
 } // namespace
 // The semantic phases of check(), in order. Each walks every unit (declaration order or
 // dependency order) before the next starts.
@@ -24748,21 +24789,39 @@ class Phases {
     bool executable;
     // Editor root recheck (D241): every phase visits units[0] only.
     bool root_only;
+    // Phase 8A: true when at least one `shipped_std` unit was hydrated from `std.cxmod`.
+    bool has_hydrated = false;
     std::vector<std::unique_ptr<Checker>> checkers;
     // Owning indirection breaks layout recursion; direct by-value cycles remain invalid.
     std::set<std::string> active;
     // The units a phase visits, in declaration (index) order or in dependency order.
     std::vector<size_t> units_in_index_order() const {
         std::vector<size_t> indices;
-        for (size_t i = 0;
-             i < (root_only ? std::min<size_t>(1, program.units.size()) : program.units.size());
-             ++i) {
+        const size_t limit =
+            root_only ? std::min<size_t>(1, program.units.size()) : program.units.size();
+        for (size_t i = 0; i < limit; ++i) {
+            if (!root_only && program.units[i]->snapshot_hydrated) {
+                continue;
+            }
             indices.push_back(i);
         }
         return indices;
     }
     std::vector<size_t> units_in_order() const {
-        return root_only ? std::vector<size_t>{0} : program.order;
+        if (root_only) {
+            return std::vector<size_t>{0};
+        }
+        if (!has_hydrated) {
+            return program.order;
+        }
+        std::vector<size_t> out;
+        out.reserve(program.order.size());
+        for (const size_t idx : program.order) {
+            if (!program.units[idx]->snapshot_hydrated) {
+                out.push_back(idx);
+            }
+        }
+        return out;
     }
     // Program::checking_unit for one unit loop iteration (instances' root_made).
     struct Visiting {
@@ -25672,6 +25731,9 @@ class Phases {
     TypesDump* types_dump = nullptr;
     Phases(Program& program, bool executable, bool root_only = false)
         : program(program), executable(executable), root_only(root_only),
+          has_hydrated(!root_only && std::ranges::any_of(program.units, [](const auto& u) {
+              return u && u->snapshot_hydrated;
+          })),
           checkers(program.units.size()) {
         program.executable_build = executable;
     }
@@ -25747,8 +25809,10 @@ class Phases {
             return;
         }
         // Allocate semantic lookup state after loading. Moving a Program remains allocation-free.
-        program.structures = std::make_unique<StringUnorderedMap<Structure*>>();
-        program.enumerations = std::make_unique<StringUnorderedMap<Enumeration*>>();
+        if (!has_hydrated || !program.structures || !program.enumerations) {
+            program.structures = std::make_unique<StringUnorderedMap<Structure*>>();
+            program.enumerations = std::make_unique<StringUnorderedMap<Enumeration*>>();
+        }
         program.type_name_budget = std::max(
             program.type_name_budget, source_bytes > SIZE_MAX / type_name_bytes_per_source_byte
                                           ? SIZE_MAX
@@ -25757,7 +25821,7 @@ class Phases {
         // keep every earlier compilation's interned types.
         reset_type_interning();
         program.type_name_bytes_start = interned_type_name_bytes();
-        program.type_name_bytes_prior = 0;
+        program.type_name_bytes_prior = has_hydrated ? program.type_name_bytes_full : 0;
         program.alias_result_budget = std::max(program.alias_result_budget, source_bytes);
     }
     void declare() {
@@ -25768,10 +25832,35 @@ class Phases {
         }
         program.structures->reserve(program.structures->size() + struct_count);
         program.enumerations->reserve(program.enumerations->size() + enum_count);
-        for (size_t index : units_in_index_order()) {
-            const Visiting visiting(program, program.units[index].get());
+        for (size_t index = 0; index < program.units.size(); ++index) {
+            if (root_only && index != 0) {
+                continue;
+            }
             auto& unit = program.units[index];
             auto& source = *unit->source;
+            // Phase 8A: register hydrated `shipped_std` units' C symbols in exact `0..N-1` index
+            // order so `units[0]` registers first and `E0611` first/twin ordering matches full check.
+            if (has_hydrated && unit->snapshot_hydrated) {
+                for (size_t fi = 0; fi < unit->module.functions.size(); ++fi) {
+                    const auto& f = unit->module.functions[fi];
+                    if (f.c_abi == Function::CAbi::Extern || f.c_abi == Function::CAbi::Export) {
+                        recover(source, [&] {
+                            c_symbol_name(*unit, f.link_name, f.span, true, "function",
+                                          f.c_abi == Function::CAbi::Extern ? unit.get() : nullptr,
+                                          fi);
+                        });
+                    }
+                }
+                for (const auto& g : unit->module.globals) {
+                    if (g.c_extern && !g.link_name.empty()) {
+                        recover(source, [&] {
+                            c_symbol_name(*unit, g.link_name, g.span, true, "global", nullptr, 0);
+                        });
+                    }
+                }
+                continue;
+            }
+            const Visiting visiting(program, unit.get());
             // name -> registered only by a parser placeholder (D227).
             std::map<std::string, bool> names;
             auto declare = [&](const std::string& name, Span span, bool placeholder) {
@@ -30152,7 +30241,7 @@ class Phases {
     }
     void layouts() {
         program.checking_phase = Program::phase_other;
-        if (!root_only || !program.nominal_layouts || !program.nominal_depths) {
+        if ((!root_only && !has_hydrated) || !program.nominal_layouts || !program.nominal_depths) {
             program.nominal_layouts = std::make_unique<StringUnorderedMap<StorageLayout>>();
             program.nominal_depths = std::make_unique<StringUnorderedMap<size_t>>();
             if (program.structures && program.enumerations) {
@@ -30198,6 +30287,9 @@ class Phases {
         }
         // R4c c5: instances the signatures made (fields resolved, traits settle next).
         const auto instance = [&](const auto& made) {
+            if (has_hydrated && program.nominal_layouts->contains(made->type.name.str())) {
+                return;
+            }
             auto& source =
                 *(made->instance_of ? made->instance_of->generic_unit : made->generic_unit)->source;
             recover(source, [&] {
@@ -30772,9 +30864,17 @@ class Phases {
         std::shared_ptr<NonRootBodyChecksData> saved_non_root;
         if (!root_only) {
             saved_non_root = std::make_shared<NonRootBodyChecksData>();
+            if (has_hydrated && program.non_root_body_checks) {
+                *saved_non_root = *program.non_root_body_checks;
+                for (const auto& req : saved_non_root->const_for_reqs) {
+                    reqs_by_fn[req.fn].push_back(req);
+                }
+                for (const auto& edge : saved_non_root->generic_edges) {
+                    edges_by_fn[edge.caller].push_back(edge);
+                }
+            }
         } else if (program.non_root_body_checks) {
-            saved_non_root =
-                std::static_pointer_cast<NonRootBodyChecksData>(program.non_root_body_checks);
+            saved_non_root = program.non_root_body_checks;
             for (const auto& req : saved_non_root->const_for_reqs) {
                 reqs_by_fn[req.fn].push_back(req);
             }
@@ -30802,14 +30902,20 @@ class Phases {
                 }
             }
             for (const auto& req : checkers[index]->static_assert_reqs()) {
-                asserts_by_fn[req.fn].push_back(&req);
                 if (!root_only && index != 0 && saved_non_root) {
                     saved_non_root->static_assert_reqs.push_back(req);
+                } else {
+                    asserts_by_fn[req.fn].push_back(&req);
                 }
             }
         }
-        if (!root_only) {
-            program.non_root_body_checks = std::move(saved_non_root);
+        if (!root_only && saved_non_root) {
+            // Populate `asserts_by_fn` from `saved_non_root->static_assert_reqs` ONLY after the
+            // append loop completes so vector reallocation can never invalidate element pointers.
+            for (const auto& req : saved_non_root->static_assert_reqs) {
+                asserts_by_fn[req.fn].push_back(&req);
+            }
+            program.non_root_body_checks = saved_non_root;
         }
         // UA2: a deferred `static_assert` of `fn`, evaluated as its instance for `args`; the
         // failure (or a condition that still does not fold) is reported at `span` of `source`.
@@ -31649,7 +31755,7 @@ bool try_recheck_hook(Program& program, bool executable, bool& needs_full) {
 void recheck_root(Program& program, bool executable, bool& needs_full) {
     needs_full = false;
     const auto reclaimed = [&] {
-        if (program.reclaim_failed) {
+        if (program.reclaim_failed || program.snapshot_reclaim_failed) {
             return false;
         }
         return std::none_of(program.result_shapes.begin(), program.result_shapes.end(),
@@ -31977,7 +32083,8 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
     UnitBodyRecheckOutcome out;
     if (dirty_units.empty() || program.units.size() < 2 || !program.structures ||
         !program.enumerations || !program.phases_complete || !program.borrows_checked ||
-        program.partition_mutated_async || program.instances_forgotten || program.reclaim_failed) {
+        program.partition_mutated_async || program.instances_forgotten || program.reclaim_failed ||
+        program.snapshot_reclaim_failed) {
         out.fallback_full = true;
         return out;
     }
@@ -32154,6 +32261,8 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
     const size_t saved_alias_result_budget = program.alias_result_budget;
     const size_t saved_type_name_bytes_prior = program.type_name_bytes_prior;
     const size_t saved_type_name_bytes_start = program.type_name_bytes_start;
+    const bool saved_reclaim_failed = program.reclaim_failed;
+    const bool saved_snapshot_reclaim_failed = program.snapshot_reclaim_failed;
 
     // Step 3: Snapshot and install new plain bodies & updated spans into each dirty unit.
     for (auto& p : parsed) {
@@ -32332,6 +32441,8 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
         program.alias_result_budget = saved_alias_result_budget;
         program.type_name_bytes_prior = saved_type_name_bytes_prior;
         program.type_name_bytes_start = saved_type_name_bytes_start;
+        program.reclaim_failed = saved_reclaim_failed;
+        program.snapshot_reclaim_failed = saved_snapshot_reclaim_failed;
         program.type_facts.reset();
         program.result_position_memo.reset();
         for (auto& snap : snapshots) {
@@ -32514,8 +32625,7 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
             // Run deferred `static_assert` and `const for` checks on concrete generic calls from
             // the edited plain bodies against the saved non-root body checks.
             if (program.non_root_body_checks) {
-                const auto saved_nr =
-                    std::static_pointer_cast<NonRootBodyChecksData>(program.non_root_body_checks);
+                const auto& saved_nr = program.non_root_body_checks;
                 std::unordered_map<const Function*, std::vector<Checker::ConstForReq>> reqs_by_fn;
                 std::unordered_map<const Function*, std::vector<Checker::GenericCallEdge>>
                     edges_by_fn;
@@ -32739,7 +32849,8 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
             }
         }
     }
-    if (hit_budget || (!any_dirty_diag && global_grew)) {
+    if (hit_budget || program.reclaim_failed || program.snapshot_reclaim_failed ||
+        (!any_dirty_diag && global_grew)) {
         rollback();
         out.fallback_full = true;
         return out;

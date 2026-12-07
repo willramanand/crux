@@ -2744,6 +2744,9 @@ struct Unit {
     // Loaded from the shipped stdlib/ (D554): only these units reach std-internal primitives
     // such as the unchecked StringView retype (D556).
     bool shipped_std = false;
+    // Phase 8A: true when this `shipped_std` unit was hydrated from a verified binary
+    // `std.cxmod` snapshot (already target-selected, checked, and borrow-checked).
+    bool snapshot_hydrated = false;
     std::vector<Span> inactive_spans;
     // The path runtime panics print: relative to the unit's module root, `/` separators
     // (load_program fills it; empty -> lowering uses source->path).
@@ -2870,6 +2873,36 @@ struct DeferredStorageCheck {
 struct ResolutionIndex;
 struct BodySummaries;
 struct CheckIndex;
+struct StdSnapshot;
+struct StdSnapshotHydration;
+
+// Phase 4A / Phase 8A: non-root / hydrated stdlib units' deferred body checks (`const for`,
+// generic call edges, deferred `static_assert`s), shared between `checker.cpp` and `std_snapshot`.
+struct ProgramConstForReq {
+    const Function* fn = nullptr;
+    Type target;
+    GenericParam bound;
+    Span loop_span;
+    std::string site_module;
+    bool is_enum = false;
+};
+struct ProgramStaticAssertReq {
+    const Function* fn = nullptr;
+    const Expr* condition = nullptr;
+    std::string message;
+    std::string site_module;
+    std::shared_ptr<Expr> owned_condition = {}; // populated when hydrated from `std.cxmod`
+};
+struct ProgramGenericCallEdge {
+    const Function* caller = nullptr;
+    const Function* callee = nullptr;
+    std::vector<Type> args;
+};
+struct ProgramBodyChecks {
+    std::vector<ProgramConstForReq> const_for_reqs;
+    std::vector<ProgramGenericCallEdge> generic_edges;
+    std::vector<ProgramStaticAssertReq> static_assert_reqs;
+};
 // Implicit move: conformances, root_conformances, associated_types, ... (as Partition, cgu.hpp).
 // NOLINTNEXTLINE(bugprone-exception-escape): std::set / std::map move allocates on MSVC
 struct Program {
@@ -3022,6 +3055,7 @@ struct Program {
     // part units[0] spent, which a root recheck gives back (D243).
     size_t alias_result_positions = 0;
     size_t root_result_positions = 0;
+    size_t std_result_positions = 0;
     size_t alias_targets_resolving = 0;
     // Set only inside resolve_type_reference (editor navigation): type resolution then returns
     // poisoned nominal types instead of throwing Poisoned, so hover / definition still reach
@@ -3056,15 +3090,24 @@ struct Program {
     uint64_t body_effects = 0;
     // Optional editor output: when set, checking records use-site -> declaration links.
     ResolutionIndex* resolutions = nullptr;
-    // Phase 4A: opaque storage of non-root units' const_for/generic_edges/static_assert checks so
-    // daemon root-only rechecks still validate root conformances against non-root defaults.
-    std::shared_ptr<void> non_root_body_checks;
+    // Phase 4A: storage of non-root units' const_for/generic_edges/static_assert checks so
+    // daemon root-only rechecks and `std.cxmod` hydration still validate user conformances
+    // against non-root defaults.
+    std::shared_ptr<ProgramBodyChecks> non_root_body_checks;
     // Phase 4A: set when partition() mutates Program via async_instance / remeasure_async_frames
     // (which store pointers into transient Partition::instances), disqualifying WarmProgramCache.
     bool partition_mutated_async = false;
     // Phase 5B: true if any unit's checked body contains a `Stmt::ConstFor`, letting reachability
     // skip whole-AST `contains_const_for` pre-scans on programs without compile-time reflection loops.
     bool has_const_for = false;
+    // Phase 8A: true when >= 1 `shipped_std` unit in `program` was hydrated from `std.cxmod`.
+    bool has_snapshot_hydrated = false;
+    // Phase 8A: set when a non-hydrated unit reuses a hydrated parametric stdlib instance whose
+    // parameter traits differ from the requested arguments, triggering a clean full-check fallback.
+    bool snapshot_reclaim_failed = false;
+    // Phase 8A: transient per-unit fixup data collected while hydrating units from `std.cxmod`
+    // during `load_program` (cleared once `hydrate_std_snapshot_program` completes).
+    std::shared_ptr<StdSnapshotHydration> snapshot_hydration;
     // Phase 5B: transient O(1) lookup index active only while run_phases() executes (null outside).
     CheckIndex* check_index = nullptr;
 };
@@ -3150,7 +3193,7 @@ struct BodySkips {
 };
 Program load_program(Source& entry, Module module, const std::filesystem::path& root,
                      const SourcePlan* source_plan, const BuildConfig& build,
-                     const BodySkips* skips);
+                     const BodySkips* skips, const StdSnapshot* std_snapshot = nullptr);
 // The tokens of `source` with each span of `skips` (sorted, disjoint, each a `{..}`) replaced by
 // one lazy_body_text token; nothing when a span is out of order or bounds or does not end the
 // tokens before it exactly (a comment or literal across its start).

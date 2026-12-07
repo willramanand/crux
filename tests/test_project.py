@@ -4271,5 +4271,64 @@ fn main(): i32 {
             subprocess.run([str(TOOL), 'daemon', 'stop'], cwd=self.root,
                            capture_output=True, text=True, timeout=15, env=env)
 
+    def test_dev_shared_deps_copy_to_integrity(self):
+        # Phase 8B Minor #5: `crux build --dev-shared-deps --copy-to <dir>` verifies MAC-authenticated
+        # `dev-deps-sidecar` AND adjacent DLL `(size, product_digest)` before copying; fails closed
+        # and refuses to copy a tampered DLL!
+        app = self.new('dev-deps-copyto')
+        manifest = app / 'crux.toml'
+        (app / 'src/main.cx').write_text(
+            'module main;\n'
+            'import std::json;\n'
+            'import std::io;\n'
+            'import std::fs;\n'
+            'import std::string::String;\n'
+            'fn main(): i32 {\n'
+            '    let s = json::encode(&String.from("copyto"), json::Format.compact());\n'
+            '    var so = io::stdout();\n'
+            '    discard io::write_all(&mut so, s.as_bytes());\n'
+            '    if (s.len() == 999999) { discard fs::exists("nope"); }\n'
+            '    return 0;\n'
+            '}\n',
+            encoding='utf-8',
+        )
+        copy_dir = app / 'copied_ok'
+        r1 = subprocess.run(
+            [str(TOOL), 'build', '--manifest-path', str(manifest), '--offline',
+             '--dev-shared-deps', '--copy-to', str(copy_dir)],
+            cwd=app, capture_output=True, text=True, encoding='utf-8', timeout=60 * SLOW,
+        )
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        exe_ext = '.exe' if os.name == 'nt' else ''
+        copied_exe = copy_dir / f'{app.name}{exe_ext}'
+        self.assertTrue(copied_exe.is_file(), list(copy_dir.iterdir()))
+        run_c = subprocess.run([str(copied_exe)], capture_output=True, text=True, timeout=15 * SLOW)
+        self.assertEqual((run_c.returncode, run_c.stdout), (0, '"copyto"'))
+        if os.name == 'nt':
+            copied_dlls = list(copy_dir.glob('dev-deps-*.dll'))
+            self.assertEqual(len(copied_dlls), 1, copied_dlls)
+            # Tamper the built adjacent DLL AND run via a wrapper compiler that exits 0 (simulating
+            # a race/tamper between cruxc finishing and crux executing --copy-to): `crux` MUST fail
+            # closed and NEVER copy the tampered DLL!
+            built_dlls = list((app / '.crux' / 'build').rglob('dev-deps-*.dll'))
+            self.assertGreaterEqual(len(built_dlls), 1)
+            for bd in built_dlls:
+                bd.write_bytes(b'TAMPERED-DLL-BYTES')
+            fake_cc = app / 'noop_cruxc.cmd'
+            fake_cc.write_text('@echo {"ok":true}\n@exit /b 0\n', encoding='utf-8')
+            bad_copy = app / 'copied_bad'
+            env_bad = {**os.environ, 'CLYNX_COMPILER': str(fake_cc), 'CRUX_COMPILER': str(fake_cc)}
+            r_bad = subprocess.run(
+                [str(TOOL), 'build', '--manifest-path', str(manifest), '--offline',
+                 '--dev-shared-deps', '--copy-to', str(bad_copy)],
+                cwd=app, capture_output=True, text=True, encoding='utf-8', timeout=30 * SLOW,
+                env=env_bad,
+            )
+            self.assertNotEqual(r_bad.returncode, 0, 'tampered DLL must fail closed on --copy-to')
+            self.assertIn('integrity verification', r_bad.stderr + r_bad.stdout)
+            self.assertEqual(list(bad_copy.glob('dev-deps-*.dll')) if bad_copy.exists() else [], [])
+            # Validation runs BEFORE publishing the EXE so no orphan EXE is left behind.
+            self.assertEqual(list(bad_copy.glob(f'{app.name}{exe_ext}')) if bad_copy.exists() else [], [])
+
 if __name__=='__main__':
     unittest.main(verbosity=2,failfast=True)

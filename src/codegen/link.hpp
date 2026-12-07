@@ -83,6 +83,114 @@ prepare_std_bundle(const Digest& secret, std::string_view triple, std::string_vi
                    std::vector<StdBundleMember> members, const std::filesystem::path& cache_root,
                    const std::filesystem::path& staging_output, StatIndex* stat_index,
                    bool coff_indexed, bool* cache_hit = nullptr);
+
+// Phase 8B: `--dev-shared-deps` (`CLYNX_DEV_SHARED_DEPS=1`) pre-linked dynamic dev dependencies.
+constexpr std::uint64_t dev_deps_max_bytes = std::uint64_t{256} << 20; // 256 MiB
+
+struct CoffSymbolSummary {
+    std::vector<std::string> defined_code; // defined external symbols in executable code sections
+    std::vector<std::string> defined_data; // defined external symbols in non-code / common / abs
+    std::vector<std::string> undefined;    // undefined external symbol references
+    bool has_crt_section = false;          // contains `.CRT$` section(s)
+    bool has_drectve = false;              // contains `.drectve` section(s)
+    bool has_weak_external = false;        // contains IMAGE_SYM_CLASS_WEAK_EXTERNAL
+};
+
+// Inspects a regular COFF object file and classifies its external symbols into code definitions
+// (`IMAGE_SCN_CNT_CODE` / `IMAGE_SCN_MEM_EXECUTE`), data definitions, and undefined references.
+// Returns false on BigObj or malformed input.
+bool inspect_coff_object(std::string_view bytes, CoffSymbolSummary& out);
+
+// Inspects every COFF object member of a `!<arch>\n` archive and merges their external symbol sets
+// (removing intra-archive definitions from `undefined`). Returns false on malformed input, import
+// libraries, or unsupported members.
+bool inspect_coff_archive(std::string_view bytes, CoffSymbolSummary& out);
+
+// Returns whether a COFF defined code symbol is safe to export via a Windows `.def` file for
+// `dev-deps-<key>.dll` (excludes CRT inline COMDATs, C++ mangled internals, and entry points).
+bool is_exportable_dev_deps_symbol(std::string_view name);
+
+struct DevDepsCandidate {
+    enum class Kind { StdCgu, VendorArchive, Runtime };
+    Kind kind = Kind::StdCgu;
+    CoffSymbolSummary symbols;
+    bool eligible = true;
+};
+
+// 100% sound Windows PE/COFF partitioning fixpoint: decides which candidates can safely move into
+// `dev-deps-<key>.dll` without any EXE->DLL DATA reference, EXE->DLL non-exportable code
+// reference, or DLL->EXE symbol reference. Returns a boolean mask aligned with `candidates` (empty
+// if `Runtime` cannot stay in the DLL or eligibility thresholds are not met).
+std::vector<bool> partition_dev_deps_windows(const std::vector<CoffSymbolSummary>& exe_objects,
+                                             const std::vector<DevDepsCandidate>& candidates);
+
+struct DevDepsVendorMember {
+    std::string name;      // archive filename (sorted into key)
+    std::string raw_digest; // raw BLAKE3 hex digest of the archive bytes
+    std::filesystem::path path;
+};
+
+struct DevDepsKeyInput {
+    std::string triple;
+    std::string arch;
+    std::string debug_name;
+    std::string linker_identity;
+    std::string runtime_fp;
+    std::string int128_fp;
+    std::vector<std::string> system_links;
+    std::vector<StdBundleMember> std_members;
+    std::vector<DevDepsVendorMember> vendor_members;
+    bool include_runtime = false;
+};
+
+struct DevDepsMeta {
+    FileDigest dll{};
+    FileDigest implib{}; // Windows only; size==0 on Linux
+};
+
+Digest dev_deps_key(const Digest& secret, const DevDepsKeyInput& input);
+std::string format_dev_deps_meta(const Digest& secret, const DevDepsMeta& meta);
+std::optional<DevDepsMeta> parse_dev_deps_meta(const Digest& secret, std::string_view bytes);
+
+struct DevDepsResult {
+    std::filesystem::path runtime_lib; // `<cache_root>/dev-deps/dev-deps-<key32>.dll` or `.so`
+    std::filesystem::path link_input;  // `.lib` import library on Windows, `.so` on Linux
+    FileDigest runtime_digest{};       // verified keyed FileDigest of `runtime_lib`
+    bool cache_hit = false;
+    bool includes_runtime = false;
+};
+
+// Reuses a MAC-verified cached dynamic dependency library from `<cache_root>/dev-deps/`, or links
+// and publishes it atomically on a miss. Returns nullopt on any failure (caller falls back cleanly
+// to static linking).
+std::optional<DevDepsResult>
+prepare_dev_deps(const Digest& secret, const DevDepsKeyInput& input,
+                 const std::vector<std::string>& export_symbols,
+                 const std::filesystem::path& runtime_obj,
+                 const std::filesystem::path& int128_archive,
+                 const std::vector<std::string>& system_link_args,
+                 const std::filesystem::path& cache_root,
+                 const std::filesystem::path& staging_dir, StatIndex* stat_index, bool windows_os,
+                 std::size_t link_threads, bool* spawned_linker = nullptr);
+
+// Phase 8B: Windows dynamic-CRT linker overrides used symmetrically for BOTH `dev-deps-*.dll`
+// and the `--dev-shared-deps` EXE when the captured link line defaults to static `libcmt`, so EXE
+// and DLL always share a single process-wide dynamic UCRT heap and stdio table.
+std::vector<std::string> windows_dev_deps_dynamic_crt_args();
+
+// Phase 8B fast-path index for Windows `--dev-shared-deps`: a MAC-verified zero-false-negative
+// Bloom filter snapshot stored in `<cache_root>/dev-deps/idx-<cand_key32>.idx`. On warm edits where
+// the candidate stdlib+vendor set is unchanged, verifying only the tiny user EXE objects against
+// the Bloom filters proves Rules 1-4 in <0.2ms without reading any stdlib `.o` or vendor `.a`.
+std::optional<DevDepsResult>
+try_dev_deps_fast_hit_windows(const Digest& secret, const DevDepsKeyInput& all_candidates_key,
+                              const std::vector<CoffSymbolSummary>& exe_objects,
+                              const std::filesystem::path& cache_root, StatIndex* stat_index);
+
+void write_dev_deps_fast_index_windows(const Digest& secret,
+                                       const DevDepsKeyInput& all_candidates_key,
+                                       const std::vector<DevDepsCandidate>& candidates,
+                                       const std::filesystem::path& cache_root);
 // Perf P1a: cap linker worker threads (/threads:N on lld-link, --threads=N on ld.lld) to the
 // effective worker budget so the linker does not oversubscribe high-core machines.
 std::vector<std::string> linker_thread_arguments(std::string_view os, std::size_t threads);

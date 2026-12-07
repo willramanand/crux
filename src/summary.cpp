@@ -431,6 +431,12 @@ void BodySummaries::forget(const Source& source) const {
     std_source_keys.erase(&source);
 }
 
+void BodySummaries::clear_source_keys() const {
+    const std::lock_guard guard(source_keys_lock);
+    source_keys.clear();
+    std_source_keys.clear();
+}
+
 std::vector<Span> BodySummaries::skips(const Source& source) const {
     std::vector<Span> spans;
     if (!read || (by_source.empty() && std_by_source.empty())) {
@@ -631,7 +637,8 @@ SummaryFile collect_summaries(const Program& program, const std::vector<std::str
     }
     std::unordered_map<std::string, bool> seen, seen_source;
     for (size_t index = 0; index < program.units.size(); ++index) {
-        if (summaries->tainted[index] || inputs[index].size() != hash_size ||
+        if (program.units[index]->snapshot_hydrated || summaries->tainted[index] ||
+            inputs[index].size() != hash_size ||
             !seen.emplace(digest_bytes(summaries->predict[index]), true).second) {
             continue;
         }

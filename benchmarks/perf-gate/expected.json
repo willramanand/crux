@@ -103,12 +103,13 @@
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 0,
-     "link_input_bytes": 2940718,
+     "link_input_bytes": 2940829,
      "units_summarized": 0,
      "bodies_unparsed": 0,
      "instances_placed": 0,
      "fast_cgus": 21,
-     "llvm_cgus": 0
+     "llvm_cgus": 0,
+     "std_snapshot_hit": 0
     },
     "noop": {
      "functions_lowered": 0,
@@ -126,7 +127,8 @@
      "bodies_unparsed": 0,
      "instances_placed": 0,
      "fast_cgus": 0,
-     "llvm_cgus": 0
+     "llvm_cgus": 0,
+     "std_snapshot_hit": 0
     },
     "one-body": {
      "functions_lowered": 18,
@@ -139,12 +141,13 @@
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 2023761,
-     "link_input_bytes": 2940842,
+     "link_input_bytes": 2940953,
      "units_summarized": 20,
      "bodies_unparsed": 342,
      "instances_placed": 0,
      "fast_cgus": 1,
-     "llvm_cgus": 0
+     "llvm_cgus": 0,
+     "std_snapshot_hit": 0
     },
     "public": {
      "functions_lowered": 36,
@@ -157,16 +160,17 @@
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 1918133,
-     "link_input_bytes": 2941218,
+     "link_input_bytes": 2941329,
      "units_summarized": 18,
      "bodies_unparsed": 306,
      "instances_placed": 0,
      "fast_cgus": 2,
-     "llvm_cgus": 0
+     "llvm_cgus": 0,
+     "std_snapshot_hit": 0
     }
    },
-   "recorded_utc": "2026-12-07T09:15:25+00:00",
-   "reason": "Phase 5A RV-5A fixes: Win64 push/pop RDI/RSI prologue shrinks O0 objects",
+   "recorded_utc": "2026-12-07T20:42:49+00:00",
+   "reason": "Phase 8B: Windows crux_trace resolves executable image base via GetModuleHandleW(NULL) when runtime is hosted in dev-deps DLL (+111B runtime object)",
    "crux_version": "crux 0.4.1-prototype"
   }
  },
@@ -495,6 +499,11 @@
    "platform": "windows-amd64",
    "recorded_utc": "2026-12-07T09:15:25+00:00",
    "reason": "Phase 5A RV-5A fixes: Win64 push/pop RDI/RSI prologue shrinks O0 objects"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-12-07T20:42:49+00:00",
+   "reason": "Phase 8B: Windows crux_trace resolves executable image base via GetModuleHandleW(NULL) when runtime is hosted in dev-deps DLL (+111B runtime object)"
   }
  ]
 }

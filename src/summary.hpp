@@ -152,6 +152,7 @@ struct BodySummaries final : BodySkips {
     void begin(const Program& program);
     std::vector<Span> skips(const Source& source) const override;
     void forget(const Source& source) const override;
+    void clear_source_keys() const;
     const Digest& source_key(const Source& source) const;
     const Digest& std_source_key(const Source& source) const;
     // Before unit `index`'s bodies: computes its prediction and takes a matching summary, or

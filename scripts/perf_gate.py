@@ -69,7 +69,7 @@ SAMPLES = 15
 COUNTERS = ("functions_lowered", "ir_instructions", "cgus_built", "cgus_reused", "processes_spawned",
             "bytes_hashed", "borrow_work", "instances", "modules_checked", "object_bytes_rehashed",
             "link_input_bytes", "units_summarized", "bodies_unparsed",
-            "instances_placed", "fast_cgus", "llvm_cgus")
+            "instances_placed", "fast_cgus", "llvm_cgus", "std_snapshot_hit")
 DEFAULT_EXPECTED = ROOT / "benchmarks" / "perf-gate" / "expected.json"
 EXE = benchmark_builds.EXE
 
