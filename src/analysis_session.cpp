@@ -210,6 +210,18 @@ void prepare_root(Source& source, Module& module, const SourcePlan* plan,
     }
 }
 
+void prepare_root(Source& source, Module& module, const SourcePlan* plan,
+                  const BuildConfig& build, std::vector<Span>& inactive_spans) {
+    std::optional<BuildConfig> package_build;
+    select_target(source, module,
+                  build.for_package(plan ? plan->entry_package : std::string_view{},
+                                    package_build),
+                  inactive_spans);
+    if (plan) {
+        module.name = plan->entry_package + '.' + module.name;
+    }
+}
+
 void install_root(Program& program, Source& source, Module module, std::vector<Span> inactive) {
     auto& unit = *program.units[0];
     unit.source = &source;

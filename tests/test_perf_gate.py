@@ -16,6 +16,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 if "CLYNX_STD_CACHE" not in os.environ and "CRUX_STD_CACHE" not in os.environ:
     os.environ["CLYNX_STD_CACHE"] = "off"
+if "CLYNX_DAEMON" not in os.environ and "CRUX_DAEMON" not in os.environ:
+    os.environ["CLYNX_DAEMON"] = "off"
 sys.path.insert(0, str(ROOT / "scripts"))
 import perf_gate  # noqa: E402
 

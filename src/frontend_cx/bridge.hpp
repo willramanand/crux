@@ -47,5 +47,8 @@ inline void install_recheck() {
 // the already-loaded AST modules contain constructs that can_rehydrate_standalone() is guaranteed
 // to reject (interfaces, conformances, type aliases, associated definitions, try/await, etc.).
 bool can_potentially_rehydrate_standalone(const Program& program);
+// Phase 4A: registers the `ast::Arena` serialize/deserialize codec for the daemon's in-memory
+// parsed-module AST cache (no-op in cruxc0 / CRUX_FRONTEND_CX=OFF builds).
+void install_ast_cache_codec();
 } // namespace frontend_cx
 } // namespace crux

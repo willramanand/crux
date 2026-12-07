@@ -99,6 +99,8 @@ def build(crux, app, timings):
     env = dict(os.environ)
     if "CLYNX_STD_CACHE" not in env and "CRUX_STD_CACHE" not in env:
         env["CLYNX_STD_CACHE"] = "off"
+    if "CLYNX_DAEMON" not in env and "CRUX_DAEMON" not in env:
+        env["CLYNX_DAEMON"] = "off"
     run = subprocess.run(command, capture_output=True, text=True, timeout=600, env=env)
     if run.returncode:
         raise GateError(f"build failed (exit {run.returncode}): {' '.join(command)}\n{run.stdout}{run.stderr}")

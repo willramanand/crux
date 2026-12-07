@@ -555,6 +555,10 @@ std::atomic<bool>& legacy_crux_flag() {
     static std::atomic<bool> flag{false};
     return flag;
 }
+std::atomic<int>& stderr_tty_override() {
+    static std::atomic<int> state{-1}; // -1 = unset, 0 = false, 1 = true
+    return state;
+}
 } // namespace
 
 void set_invoked_program(const char* argv0) {
@@ -583,7 +587,15 @@ std::string_view invoked_brand_compiler() {
     return invoked_as_legacy_crux() ? "cruxc" : "clynxc";
 }
 
+void set_stderr_is_terminal_override(std::optional<bool> value) {
+    stderr_tty_override().store(value ? (*value ? 1 : 0) : -1, std::memory_order_release);
+}
+
 bool stderr_is_terminal() {
+    const int forced = stderr_tty_override().load(std::memory_order_acquire);
+    if (forced >= 0) {
+        return forced != 0;
+    }
 #ifdef _WIN32
     const HANDLE handle = GetStdHandle(STD_ERROR_HANDLE);
     DWORD mode = 0;

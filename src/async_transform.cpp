@@ -879,9 +879,11 @@ bool holds(const Type& type, const Structure& target, std::set<const Structure*>
 }
 } // namespace
 
-void async_transform(Program& program) {
+void async_transform(Program& program, bool root_only) {
     std::vector<std::pair<Unit*, Function*>> done;
-    for (auto& unit : program.units) {
+    const size_t limit = root_only ? std::min<size_t>(1, program.units.size()) : program.units.size();
+    for (size_t ui = 0; ui < limit; ++ui) {
+        auto& unit = program.units[ui];
         for (auto& f : unit->module.functions) {
             if (!f.async_function || !f.async_op || !f.async_poll || !f.body ||
                 !f.generics.empty()) {

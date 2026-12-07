@@ -764,6 +764,7 @@ class Instantiator {
     std::unique_ptr<Function> async_instance(Function& f, const Structure& op_template,
                                              const Function& poll, const std::vector<Type>& args) {
         auto& mutable_program = const_cast<Program&>(program);
+        mutable_program.partition_mutated_async = true;
         const Type op_type = operation_instance_type(mutable_program, op_template, args);
         auto& op = const_cast<Structure&>(*program.structures->at(op_type.name));
         auto made = std::make_unique<Function>();
@@ -3082,7 +3083,9 @@ void place_instances_in(const Program& program, Partition& result) {
         result.instance_layout_types[i].assign(names.begin(), names.end());
     }
     if (!instantiator.frames.empty()) {
-        remeasure_async_frames(const_cast<Program&>(program), instantiator.frames);
+        auto& mutable_program = const_cast<Program&>(program);
+        mutable_program.partition_mutated_async = true;
+        remeasure_async_frames(mutable_program, instantiator.frames);
     }
     if (result.instances_owned) {
         own_instances(instantiator, result);
@@ -3323,7 +3326,9 @@ void finalize_reachable_instances(const Program& program, Partition& result,
             result.instance_layout_types[i].assign(names.begin(), names.end());
         }
         if (!instantiator.frames.empty()) {
-            remeasure_async_frames(const_cast<Program&>(program), instantiator.frames);
+            auto& mutable_program = const_cast<Program&>(program);
+            mutable_program.partition_mutated_async = true;
+            remeasure_async_frames(mutable_program, instantiator.frames);
         }
         if (result.instances_owned) {
             own_instances(instantiator, result);

@@ -1,3 +1,4 @@
+#include "analysis_session.hpp"
 #include "annotations.hpp"
 #include "borrow_facts.hpp"
 #include "build_cache.hpp"
@@ -16,6 +17,8 @@
 #include "config.hpp"
 #include "crash.hpp"
 #include "crux.hpp"
+#include "daemon.hpp"
+#include "daemon_cache.hpp"
 #include "diagnostic_render.hpp"
 #include "doc/check.hpp"
 #include "doc/html.hpp"
@@ -38,12 +41,21 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <mutex>
 #include <set>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <process.h>
+#include <windows.h>
 #else
 #include <unistd.h>
 #endif
@@ -131,6 +143,9 @@ void help() {
                  "below-normal on >2 CPUs: clears EcoQoS and lowers workers/linker; normal leaves "
                  "OS defaults untouched; high opts out of OS EcoQoS without altering an inherited "
                  "lower priority class; CLYNX_PRIORITY), "
+                 "--daemon / --no-daemon (use or bypass the resident compiler daemon; "
+                 "CLYNX_DAEMON=1|0), --daemon-serve [--idle-timeout=N] [--max-rss-mib=M], "
+                 "--daemon-status, --daemon-stop, "
                  "-v/--verbose (CLI: "
               << cli << ")\n";
 }
@@ -588,9 +603,8 @@ static int run_compiler(int argc, char** argv) {
     set_diagnostic_color(resolve_color(color_flag, json));
     set_diagnostic_style(resolve_rich_style(diagnostic_style_flag, color_flag, json));
     if (!json && should_warn_legacy_binary()) {
-        std::fputs("warning: 'cruxc' is deprecated; use 'clynxc' instead (set "
-                   "CLYNX_NO_DEPRECATION_WARNINGS=1 to silence)\n",
-                   stderr);
+        std::cerr << "warning: 'cruxc' is deprecated; use 'clynxc' instead (set "
+                     "CLYNX_NO_DEPRECATION_WARNINGS=1 to silence)\n";
     }
     try {
         static const std::set<std::string> known_commands = {
@@ -850,6 +864,8 @@ static int run_compiler(int argc, char** argv) {
                 verbose = true;
             } else if (arg == "--explain-cache") {
                 explain_cache = true;
+            } else if (arg == "--daemon" || arg == "--no-daemon") {
+                // Handled in main() before run_compiler; accepted here for fallback/bypass paths.
             } else if (arg.starts_with('-')) {
                 source.fail("E0005", "unknown option '" + arg + "'", {0, 0});
             } else if (input.empty()) {
@@ -1179,7 +1195,7 @@ static int run_compiler(int argc, char** argv) {
             remap_text += '\n';
         }
         const auto fault = ir_fault(environment_value("CRUX_INTERNAL_IR_FAULT"));
-        std::string llvm_identity, toolchain, runtime_context, link_identity;
+        std::string llvm_identity, toolchain, runtime_fp, int128_fp, runtime_context, link_identity;
         // D-P3.7: the frontend joins the compiler identity (summary context, CGU keys, link
         // identity), so cxx and crux builds never share cache entries.
         const std::string compiler_identity = CRUX_BUILD_ID "\nfrontend=" + frontend;
@@ -1203,14 +1219,20 @@ static int run_compiler(int argc, char** argv) {
             // trace printer. crux-runtime-6 (R1d step 2, D531): + the int128 helper archive.
             // crux-runtime-7 (H7.2): that archive (builtins.a) gains the f16 / bf16 helpers.
             // crux-runtime-8 (H7.7, D920): + the crux_math_* functions (vendored LLVM libc).
-            runtime_context =
-                "crux-runtime-8\n" + fingerprint(runtime_bytes) + "\n" + fingerprint(int128_bytes);
+            runtime_fp = fingerprint(runtime_bytes);
+            int128_fp = fingerprint(int128_bytes);
+            runtime_context = "crux-runtime-8\n" + runtime_fp + "\n" + int128_fp;
             // What the executable is linked with besides the CGU objects (D40 executable record).
             // H1.1 (D76): the debug level shapes the link (Windows /DEBUG + PDB).
             // crux-link-3: H1.6b /PDBSOURCEPATH (D523) changes the PDB.
             // crux-link-4 (VG G3a/G3b): + [c-source] archives and C++ runtime flag.
-            link_identity = "crux-link-5\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
+            // crux-link-6 (Phase 4B): fast dev link tuning (O0 NOICF, Windows lldignoreenv +
+            // winsysroot, and pre-archived stdlib bundles).
+            link_identity = "crux-link-6\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
                             runtime_context + "\ndebug=" + debug_name;
+            if (environment_value("CRUX_INTERNAL_STD_BUNDLE") == std::optional<std::string>("off")) {
+                link_identity += "\nstd_bundle=off";
+            }
             if (library) {
                 link_identity += "\nlibrary=" + library_kind; // RF2.a1: another link line
             }
@@ -1443,6 +1465,146 @@ static int run_compiler(int argc, char** argv) {
             }
             return ctx;
         };
+        const bool dump_active = !environment_value("CRUX_INTERNAL_DUMP").value_or("").empty();
+        const bool force_cx_tables =
+            environment_value("CRUX_INTERNAL_FORCE_CX_TABLES") == std::optional<std::string>("1");
+        const bool root_has_async =
+            std::any_of(module.functions.begin(), module.functions.end(),
+                        [](const Function& f) { return f.async_function; });
+        const bool root_has_conds =
+            !module.target_conditions.empty() || !module.condition_blocks.empty() ||
+            std::any_of(module.imports.begin(), module.imports.end(),
+                        [](const Import& imp) { return !imp.target_conditions.empty(); });
+        const bool is_exec = command != "check" && !test_build && !bench_build && !library;
+        const bool warm_program_eligible =
+            daemon_is_server_process() && (command == "build" || command == "check") &&
+            !syntax_failed && !no_incremental && !summaries_retry() && fault == IrFault::None &&
+            !dump_active && !force_cx_tables && !library && !test_build && !bench_build &&
+            !emit_llvm && !emit_obj && layout_path.empty() && !lint_check && !doc_check &&
+            !doc_command && !fuzzer && panic_gate.entries.empty() &&
+            panic_gate.allowlist_path.empty() && test_modules_path.empty() &&
+            !environment_value("CRUX_INTERNAL_BORROW_FACTS") && module.embeds.empty() &&
+            !root_has_async && !root_has_conds;
+        daemon_set_active_frontend(frontend);
+        std::string warm_program_key;
+        if (warm_program_eligible) {
+            Hasher kh;
+            kh.update("clynx-warm-program-3\n");
+            const auto add_field = [&](std::string_view v) {
+                kh.update(std::to_string(v.size())).update(":").update(v).update("\n");
+            };
+            add_field(source.path);
+            add_field(module_root.string());
+            add_field(std_root.string());
+            add_field(selected->name);
+            add_field(target_description_json(*selected));
+            add_field(build_conditions_key(build));
+            std::string profiles_key;
+            for (const auto& p : build.profiles) {
+                profiles_key += p;
+                profiles_key += ',';
+            }
+            add_field(profiles_key);
+            add_field(build.resolved_cpu);
+            add_field(build.resolved_features);
+            add_field(source_plan ? source_plan->identity : std::string());
+            add_field(command);
+            add_field(frontend);
+            add_field(std::to_string(request.borrow_work_scale));
+            add_field(std::to_string(error_limit()));
+            add_field(option);
+            add_field(o2_cgus_name(o2_cgus()));
+            add_field(instance_placement() == InstancePlacement::owned ? "owned" : "copies");
+            add_field(debug_name);
+            add_field(remap_text);
+            add_field(trace_resources ? "1" : "0");
+            add_field(sanitize_key);
+            add_field(unsafe_checks_key);
+            add_field(lto_key);
+            add_field(fs::absolute(cache_root).lexically_normal().string());
+            add_field(clynx_env("STD_CACHE").value_or(""));
+            add_field(environment_value("CRUX_INTERNAL_SUMMARIES").value_or(""));
+            add_field(environment_value("CRUX_INTERNAL_BORROW_SMALL").value_or(""));
+            warm_program_key = kh.hex_digest();
+        }
+
+        // Phase 4A: Attempt daemon root-only recheck against a cached checked Program when only
+        // the root module (`units[0]`) changed and all non-root files + probes remain identical.
+        std::unique_ptr<WarmProgramEntry> warm_entry;
+        bool used_warm_program = false;
+        if (warm_program_eligible) {
+            if (auto candidate = daemon_take_warm_program(warm_program_key)) {
+                const size_t val_workers = jobs ? jobs : default_workers(64);
+                const bool disk_ok = timings.measure("load_modules", [&] {
+                    return daemon_validate_warm_program(*candidate, source_size_limit(),
+                                                        val_workers) &&
+                           root_blocker(*candidate->program, module, source_plan.get(),
+                                        source.text.size())
+                               .empty();
+                });
+                if (disk_ok) {
+                    checks["syntax"] = "passed";
+                    active = "types";
+                    forget_root_checking(*candidate->program);
+                    std::vector<Span> inactive;
+                    prepare_root(source, module, source_plan.get(), build, inactive);
+                    install_root(*candidate->program, source, std::move(module),
+                                 std::move(inactive));
+                    refuse_std_only(*candidate->program->units[0]);
+                    bool needs_full = false;
+                    bool stopped = false;
+                    try {
+                        timings.measure("resolve_and_typecheck", [&] {
+                            recheck_root(*candidate->program, is_exec, needs_full);
+                        });
+                    } catch (const Stop&) {
+                        stopped = true;
+                    }
+                    bool non_root_diag = false;
+                    for (size_t i = 1; i < candidate->program->units.size(); ++i) {
+                        if (!candidate->program->units[i]->source->diagnostics.empty()) {
+                            non_root_diag = true;
+                            break;
+                        }
+                    }
+                    const bool hit_budget = std::any_of(
+                        source.diagnostics.begin(), source.diagnostics.end(),
+                        [](const Diagnostic& d) { return d.code == "E0002"; });
+                    if (stopped && !needs_full && !non_root_diag && !hit_budget) {
+                        throw Stop{};
+                    }
+                    if (!stopped && !needs_full && !non_root_diag && !hit_budget) {
+                        checks["types"] = "passed";
+                        active = "ownership";
+                        timings.measure("reference_loans", [&] {
+                            check_borrows(*candidate->program, timings.counters.borrow_work, true);
+                        });
+                        async_transform(*candidate->program, true);
+                        checks["ownership"] = "passed";
+                        active.clear();
+                        timings.counters.modules_checked = 1;
+                        if (!candidate->non_root_warnings.empty()) {
+                            source.warnings.insert(source.warnings.end(),
+                                                   candidate->non_root_warnings.begin(),
+                                                   candidate->non_root_warnings.end());
+                        }
+                        warm_entry = std::move(candidate);
+                        used_warm_program = true;
+                        daemon_note_cache_hit();
+                    } else {
+                        // Fall back cleanly to a full load + check from the freshly parsed root.
+                        source.diagnostics.clear();
+                        source.warnings.clear();
+                        checks["types"] = "not_run";
+                        active = "syntax";
+                        candidate.reset();
+                        auto fresh_tokens = lex(source);
+                        module = parse(source, fresh_tokens);
+                    }
+                }
+            }
+        }
+
         // P2 b4 (src/summary.hpp): module summaries on builds that reach the CGU store; every
         // mode that reads checked bodies elsewhere (layout / lint / docs / header / emit-obj /
         // panic gate / borrow facts / O2's whole-program CGU) runs without them. P2 a4b
@@ -1450,8 +1612,8 @@ static int run_compiler(int argc, char** argv) {
         std::optional<BodySummaries> summaries;
         const auto summary_file = fs::absolute(cache_root / request_slot / "summaries");
         const auto summary_size_file = fs::absolute(cache_root / request_slot / "summaries.size");
-        if (command != "check" && !(optimize && o2_cgus() == O2Cgus::whole) && !emit_obj &&
-            !emit_llvm && fault == IrFault::None && !library && header_path.empty() &&
+        if (!used_warm_program && command != "check" && !(optimize && o2_cgus() == O2Cgus::whole) &&
+            !emit_obj && !emit_llvm && fault == IrFault::None && !library && header_path.empty() &&
             layout_path.empty() && !lint_check && !doc_check && !doc_command && !fuzzer &&
             panic_gate.entries.empty() && panic_gate.allowlist_path.empty() &&
             test_modules_path.empty() && !environment_value("CRUX_INTERNAL_BORROW_FACTS") &&
@@ -1480,8 +1642,12 @@ static int run_compiler(int argc, char** argv) {
             if (summaries->read) {
                 timings.measure("summary_read", [&] {
                     check_cache_links(cache_root, request_slot);
-                    if (auto file =
-                            read_summaries(summaries->secret, summary_file, summary_size_file)) {
+                    if (auto cached_sum =
+                            daemon_lookup_summary_file(summary_file, summaries->secret)) {
+                        summaries->loaded = std::move(*cached_sum);
+                    } else if (auto file = read_summaries(summaries->secret, summary_file,
+                                                          summary_size_file)) {
+                        daemon_store_summary_file(summary_file, summaries->secret, *file);
                         summaries->loaded = std::move(*file);
                     }
                     if (std_cache && std_cache->enabled()) {
@@ -1493,18 +1659,23 @@ static int run_compiler(int argc, char** argv) {
             }
             summaries->index();
         }
-        auto program = timings.measure("load_modules", [&] {
-            return load_program(source, std::move(module), module_root,
-                                source_plan ? &*source_plan : nullptr, build,
-                                summaries ? &*summaries : nullptr);
-        });
-        // P3.3: CRUX_INTERNAL_DUMP=resolve:<path> (frontend_diff.py --mode resolve).
-        dump_resolution(program, source_plan ? &*source_plan : nullptr, source);
-        if (summaries) {
-            summaries->begin(program);
-            program.body_summaries = &*summaries;
+        Program program;
+        if (used_warm_program) {
+            program = std::move(*warm_entry->program);
+        } else {
+            program = timings.measure("load_modules", [&] {
+                return load_program(source, std::move(module), module_root,
+                                    source_plan ? &*source_plan : nullptr, build,
+                                    summaries ? &*summaries : nullptr);
+            });
+            // P3.3: CRUX_INTERNAL_DUMP=resolve:<path> (frontend_diff.py --mode resolve).
+            dump_resolution(program, source_plan ? &*source_plan : nullptr, source);
+            if (summaries) {
+                summaries->begin(program);
+                program.body_summaries = &*summaries;
+            }
+            checks[active] = syntax_failed ? "failed" : "passed";
         }
-        checks[active] = syntax_failed ? "failed" : "passed";
         const auto& entry_module = program.units[0]->module;
         // P2 a2b: cache input file identities and size buckets across output_guard calls so
         // checking timings, layout, doc pages and output avoids per-unit weakly_canonical walks.
@@ -1631,48 +1802,80 @@ static int run_compiler(int argc, char** argv) {
         if (!layout_path.empty() && protects_input(layout_path)) {
             source.fail("E0005", "layout report must not overwrite an input source", {0, 0});
         }
-        active = "types";
-        program.library_build = library;
-        const bool is_exec = command != "check" && !test_build && !bench_build && !library;
-        bool has_entry_main = !is_exec;
-        if (is_exec && !program.units.empty()) {
-            for (const auto& f : program.units[0]->module.functions) {
-                if (f.name == "main") {
-                    has_entry_main = f.generics.empty() && f.parameters.empty() &&
-                                     (f.result.name.empty() || f.result.name == "void" ||
-                                      f.result.name == "i32");
-                    break;
+        if (!used_warm_program) {
+            active = "types";
+            program.library_build = library;
+            bool has_entry_main = !is_exec;
+            if (is_exec && !program.units.empty()) {
+                for (const auto& f : program.units[0]->module.functions) {
+                    if (f.name == "main") {
+                        has_entry_main = f.generics.empty() && f.parameters.empty() &&
+                                         (f.result.name.empty() || f.result.name == "void" ||
+                                          f.result.name == "i32");
+                        break;
+                    }
                 }
             }
-        }
-        // Explicit overlay policy:
-        // - Standalone-eligible `--frontend=crux` builds run `cx.check` + `cx.import` to let
-        //   Crux rehydrate declarations and bodies directly without running C++ `check()`.
-        // - Non-standalone programs (anything using interfaces, conformances, type aliases,
-        //   associated definitions, async/const fns, etc. — including almost all `std` programs)
-        //   fall back to C++ `check()` anyway because `can_rehydrate_standalone()` rejects them
-        //   and leaves `Program` unmutated. By default we skip that redundant `cx.check` +
-        //   `cx.import` round-trip so C++ `check()` runs directly without wasted work.
-        // - Setting `CRUX_INTERNAL_FORCE_CX_TABLES=1` forces both `cx.check` and the post-check
-        //   `cx.import` overlay path (tested for differential parity so the overlay stays green).
-        const bool dump_active = !environment_value("CRUX_INTERNAL_DUMP").value_or("").empty();
-        const bool force_cx_tables =
-            environment_value("CRUX_INTERNAL_FORCE_CX_TABLES") == std::optional<std::string>("1");
-        const bool standalone_eligible =
-            !dump_active && !syntax_failed && !library && !test_build && !bench_build &&
-            has_entry_main && layout_path.empty() && !lint_check && !doc_check && !doc_command &&
-            panic_gate.entries.empty() && panic_gate.allowlist_path.empty() &&
-            !environment_value("CRUX_INTERNAL_BORROW_FACTS") &&
-            (force_cx_tables || frontend_cx::can_potentially_rehydrate_standalone(program));
-        const bool want_crux_tables = frontend == "crux" && command != "check" &&
-                                      command != "doc" && (force_cx_tables || standalone_eligible);
-        const bool crux_standalone = want_crux_tables && standalone_eligible;
-        bool rehydrated = false;
-        if (crux_standalone) {
-            const progress::Scope check_stage(progress::Stage::check, program.units.size());
-            timings.measure("resolve_and_typecheck", [&] {
-                {
-                    StageScope decl_scope("resolve_and_typecheck.declare");
+            // Explicit overlay policy:
+            // - Standalone-eligible `--frontend=crux` builds run `cx.check` + `cx.import` to let
+            //   Crux rehydrate declarations and bodies directly without running C++ `check()`.
+            // - Non-standalone programs (anything using interfaces, conformances, type aliases,
+            //   associated definitions, async/const fns, etc. — including almost all `std` programs)
+            //   fall back to C++ `check()` anyway because `can_rehydrate_standalone()` rejects them
+            //   and leaves `Program` unmutated. By default we skip that redundant `cx.check` +
+            //   `cx.import` round-trip so C++ `check()` runs directly without wasted work.
+            // - Setting `CRUX_INTERNAL_FORCE_CX_TABLES=1` forces both `cx.check` and the post-check
+            //   `cx.import` overlay path (tested for differential parity so the overlay stays green).
+            const bool standalone_eligible =
+                !dump_active && !syntax_failed && !library && !test_build && !bench_build &&
+                has_entry_main && layout_path.empty() && !lint_check && !doc_check && !doc_command &&
+                panic_gate.entries.empty() && panic_gate.allowlist_path.empty() &&
+                !environment_value("CRUX_INTERNAL_BORROW_FACTS") &&
+                (force_cx_tables || frontend_cx::can_potentially_rehydrate_standalone(program));
+            const bool want_crux_tables = frontend == "crux" && command != "check" &&
+                                          command != "doc" &&
+                                          (force_cx_tables || standalone_eligible);
+            const bool crux_standalone = want_crux_tables && standalone_eligible;
+            bool rehydrated = false;
+            if (crux_standalone) {
+                const progress::Scope check_stage(progress::Stage::check, program.units.size());
+                timings.measure("resolve_and_typecheck", [&] {
+                    {
+                        StageScope decl_scope("resolve_and_typecheck.declare");
+                        timings.measure("cx.check", [&] {
+                            std::string error;
+                            if (!prepare_program_tables(program, error)) {
+                                source.fail("E9000",
+                                            "internal compiler error: Crux frontend checker " +
+                                                error + "; please report",
+                                            {0, 0});
+                            }
+                        });
+                    }
+                    {
+                        StageScope body_scope("resolve_and_typecheck.bodies");
+                        timings.measure("cx.import", [&] {
+                            std::string error;
+                            if (!rehydrate_program_from_crux(program, error)) {
+                                source.fail("E9000",
+                                            "internal compiler error: Crux program import " +
+                                                error + "; please report",
+                                            {0, 0});
+                            }
+                        });
+                    }
+                    rehydrated = program.phases_complete;
+                    if (rehydrated) {
+                        for (size_t i = 0; i < program.units.size(); ++i) {
+                            progress::advance();
+                        }
+                    }
+                });
+                if (!rehydrated) {
+                    timings.measure("resolve_and_typecheck", [&] { check(program, is_exec); });
+                }
+            } else {
+                if (want_crux_tables) {
                     timings.measure("cx.check", [&] {
                         std::string error;
                         if (!prepare_program_tables(program, error)) {
@@ -1683,105 +1886,72 @@ static int run_compiler(int argc, char** argv) {
                         }
                     });
                 }
-                {
-                    StageScope body_scope("resolve_and_typecheck.bodies");
-                    timings.measure("cx.import", [&] {
-                        std::string error;
-                        if (!rehydrate_program_from_crux(program, error)) {
-                            source.fail("E9000",
-                                        "internal compiler error: Crux program import " + error +
-                                            "; please report",
-                                        {0, 0});
-                        }
-                    });
-                }
-                rehydrated = program.phases_complete;
-                if (rehydrated) {
-                    for (size_t i = 0; i < program.units.size(); ++i) {
-                        progress::advance();
-                    }
-                }
-            });
-            if (!rehydrated) {
                 timings.measure("resolve_and_typecheck", [&] { check(program, is_exec); });
             }
-        } else {
-            if (want_crux_tables) {
-                timings.measure("cx.check", [&] {
+            timings.counters.modules_checked = program.units.size();
+            if (library && !syntax_failed) {
+                // RF2.a1 (D-C379): one root, one artifact kind; a library has no entry shim.
+                for (const auto& f : program.units[0]->module.functions) {
+                    if (f.name == "main") {
+                        source.fail("E0005",
+                                    "a --lib root must not define fn main (one root builds one "
+                                    "artifact: drop main or build an executable)",
+                                    f.span);
+                    }
+                }
+                // RF2.b1 (D-C382): generated from the checked program; written after the link.
+                if (!header_path.empty()) {
+                    auto header = c_header(
+                        program, {header_path.filename().string(), library_kind == "shared"});
+                    header_text = std::move(header.text);
+                    header_abi_symbol = std::move(header.abi_symbol);
+                }
+            }
+            if (syntax_failed) {
+                // Types covered only what parsed: `partial` (a type error there makes it `failed`,
+                // above); an incomplete file is never borrow-checked or lowered (D227, D267).
+                checks[active] = "partial";
+                active.clear();
+                throw Stop{};
+            }
+            if (want_crux_tables && !rehydrated && (!crux_standalone || force_cx_tables)) {
+                timings.measure("cx.import", [&] {
                     std::string error;
-                    if (!prepare_program_tables(program, error)) {
+                    if (!rehydrate_program_from_crux(program, error)) {
                         source.fail("E9000",
-                                    "internal compiler error: Crux frontend checker " + error +
+                                    "internal compiler error: Crux program import " + error +
                                         "; please report",
                                     {0, 0});
                     }
                 });
             }
-            timings.measure("resolve_and_typecheck", [&] { check(program, is_exec); });
-        }
-        timings.counters.modules_checked = program.units.size();
-        if (library && !syntax_failed) {
-            // RF2.a1 (D-C379): one root, one artifact kind; a library has no entry shim.
-            for (const auto& f : program.units[0]->module.functions) {
-                if (f.name == "main") {
-                    source.fail("E0005",
-                                "a --lib root must not define fn main (one root builds one "
-                                "artifact: drop main or build an executable)",
-                                f.span);
+            checks[active] = "passed";
+            active = "ownership";
+            timings.measure("reference_loans", [&] {
+                // Test-only (R3d.5 contract test): CRUX_INTERNAL_BORROW_FACTS=<file> writes the
+                // borrow facts (borrow_facts.hpp) as JSON lines, also when the check fails.
+                const auto facts_file = environment_value("CRUX_INTERNAL_BORROW_FACTS");
+                if (!facts_file) {
+                    check_borrows(program, timings.counters.borrow_work);
+                    return;
                 }
-            }
-            // RF2.b1 (D-C382): generated from the checked program; written after the link.
-            if (!header_path.empty()) {
-                auto header =
-                    c_header(program, {header_path.filename().string(), library_kind == "shared"});
-                header_text = std::move(header.text);
-                header_abi_symbol = std::move(header.abi_symbol);
-            }
-        }
-        if (syntax_failed) {
-            // Types covered only what parsed: `partial` (a type error there makes it `failed`,
-            // above); an incomplete file is never borrow-checked or lowered (D227, D267).
-            checks[active] = "partial";
-            active.clear();
-            throw Stop{};
-        }
-        if (want_crux_tables && !rehydrated && (!crux_standalone || force_cx_tables)) {
-            timings.measure("cx.import", [&] {
-                std::string error;
-                if (!rehydrate_program_from_crux(program, error)) {
-                    source.fail("E9000",
-                                "internal compiler error: Crux program import " + error +
-                                    "; please report",
-                                {0, 0});
+                BorrowFacts facts;
+                const auto write = [&] { write_borrow_facts(*facts_file, facts); };
+                try {
+                    check_borrows(program, timings.counters.borrow_work, false, &facts);
+                } catch (const Stop&) {
+                    write();
+                    throw;
                 }
-            });
-        }
-        checks[active] = "passed";
-        active = "ownership";
-        timings.measure("reference_loans", [&] {
-            // Test-only (R3d.5 contract test): CRUX_INTERNAL_BORROW_FACTS=<file> writes the
-            // borrow facts (borrow_facts.hpp) as JSON lines, also when the check fails.
-            const auto facts_file = environment_value("CRUX_INTERNAL_BORROW_FACTS");
-            if (!facts_file) {
-                check_borrows(program, timings.counters.borrow_work);
-                return;
-            }
-            BorrowFacts facts;
-            const auto write = [&] { write_borrow_facts(*facts_file, facts); };
-            try {
-                check_borrows(program, timings.counters.borrow_work, false, &facts);
-            } catch (const Stop&) {
                 write();
-                throw;
-            }
-            write();
-        });
-        // R9 step 4: the async state-machine layout needs the checked, borrow-checked bodies.
-        async_transform(program);
-        // P3.3c: CRUX_INTERNAL_DUMP=summaries:<path> (frontend_diff.py --mode summaries).
-        dump_summaries(program, frontend == "crux");
-        checks[active] = "passed";
-        active.clear();
+            });
+            // R9 step 4: the async state-machine layout needs the checked, borrow-checked bodies.
+            async_transform(program);
+            // P3.3c: CRUX_INTERNAL_DUMP=summaries:<path> (frontend_diff.py --mode summaries).
+            dump_summaries(program, frontend == "crux");
+            checks[active] = "passed";
+            active.clear();
+        }
         if (!layout_path.empty()) {
             write_file(layout_path, layout_report(program));
         }
@@ -1871,6 +2041,79 @@ static int run_compiler(int argc, char** argv) {
             source.report(json, checks, "check", target);
             if (!timings_path.empty()) {
                 write_file(timings_path, timings.json(llvm_loaded()));
+            }
+            // Phase 4A: cache the checked Program for warm daemon `check` root-rechecks too
+            // (happens before `partition()`, so zero post-partition mutations!).
+            auto program_has_async = [&]() {
+                if (program.partition_mutated_async) {
+                    return true;
+                }
+                for (const auto& u : program.units) {
+                    for (const auto& f : u->module.functions) {
+                        if (f.async_function) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            };
+            if (warm_program_eligible && !warm_program_key.empty() && program.units.size() > 1 &&
+                program.phases_complete && program.borrows_checked && !program_has_async()) {
+                bool can_store = true;
+                auto warm_store =
+                    warm_entry ? std::move(warm_entry) : std::make_unique<WarmProgramEntry>();
+                warm_store->context_key = warm_program_key;
+                if (!used_warm_program) {
+                    can_store = daemon_capture_warm_non_root_stamps(program, source_size_limit(),
+                                                                    warm_store->non_root_stamps);
+                    if (can_store) {
+                        warm_store->unique_probes.clear();
+                        std::set<std::tuple<char, std::string_view, std::string_view, std::string_view>>
+                            seen_probes;
+                        for (const auto& probe : program.inputs_log) {
+                            if (seen_probes
+                                    .emplace(static_cast<char>(probe.kind), probe.path, probe.other,
+                                             probe.result)
+                                    .second) {
+                                warm_store->unique_probes.push_back(probe);
+                            }
+                        }
+                        warm_store->unit_had_skipped_bodies.assign(program.units.size(), 0);
+                        // Capture non-root warnings in unit-index order matching direct compiles.
+                        warm_store->non_root_warnings.clear();
+                        std::unordered_map<std::string, size_t> unit_order;
+                        for (size_t i = 1; i < program.units.size(); ++i) {
+                            unit_order.emplace(program.units[i]->source->path, i);
+                        }
+                        std::vector<std::pair<size_t, Diagnostic>> ordered_warnings;
+                        for (const auto& w : source.warnings) {
+                            if (w.location && w.location->file != source.path) {
+                                const auto it = unit_order.find(w.location->file);
+                                ordered_warnings.emplace_back(
+                                    it != unit_order.end() ? it->second : SIZE_MAX, w);
+                            }
+                        }
+                        for (size_t i = 1; i < program.units.size(); ++i) {
+                            for (const auto& w : program.units[i]->source->warnings) {
+                                ordered_warnings.emplace_back(i, w);
+                            }
+                        }
+                        std::stable_sort(ordered_warnings.begin(), ordered_warnings.end(),
+                                         [](const auto& a, const auto& b) {
+                                             return a.first < b.first;
+                                         });
+                        for (auto& [_, w] : ordered_warnings) {
+                            warm_store->non_root_warnings.push_back(std::move(w));
+                        }
+                    }
+                }
+                if (can_store) {
+                    program.body_summaries = nullptr;
+                    warm_store->root_source = std::make_unique<Source>(std::move(source));
+                    warm_store->program = std::make_unique<Program>(std::move(program));
+                    warm_store->program->units[0]->source = warm_store->root_source.get();
+                    daemon_store_warm_program(std::move(warm_store));
+                }
             }
             return 0;
         }
@@ -2008,7 +2251,30 @@ static int run_compiler(int argc, char** argv) {
         // predictions filled them before the bodies' bits existed); a skipped unit's must equal
         // the one its summary recorded, else the build reruns without summaries.
         std::vector<std::string> unit_inputs;
-        if (summaries) {
+        const auto summary_reach_file = fs::absolute(cache_root / request_slot / "summaries.reach");
+        std::optional<SummaryReachMap> summary_reach;
+        std::optional<SummaryReachMap> std_reach;
+        const Digest build_secret = secret_value ? *secret_value : cache_secret();
+        if (used_warm_program && warm_entry && warm_entry->secret == build_secret &&
+            warm_entry->unit_inputs.size() == program.units.size()) {
+            // Phase 4A: units[1..N-1] are untouched since the warm snapshot; restore their
+            // invariant interface surface hashes & unit_inputs and compute only units[0] fresh!
+            if (warm_entry->interface_surface_hashes.size() == program.units.size()) {
+                auto restored = std::make_unique<Program::InterfaceSurfaces>();
+                restored->hashes = warm_entry->interface_surface_hashes;
+                restored->hashes[0].clear();
+                restored->interface_fingerprints = warm_entry->interface_fingerprints;
+                if (!restored->interface_fingerprints.empty()) {
+                    restored->interface_fingerprints[0] = {};
+                }
+                restored->units_by_module = warm_entry->units_by_module;
+                program.interface_surfaces = std::move(restored);
+            }
+            unit_inputs = warm_entry->unit_inputs;
+            unit_inputs[0] = unit_input_digest(program, 0, &timings.counters.bytes_hashed);
+            summary_reach = warm_entry->cached_summary_reach;
+            program.body_summaries = warm_entry->cached_body_summaries.get();
+        } else if (summaries) {
             timings.measure("summary_verify", [&] {
                 program.interface_surfaces.reset();
                 program.deep_interface_hashes.reset();
@@ -2028,17 +2294,23 @@ static int run_compiler(int argc, char** argv) {
                 }
             });
         }
-        const auto summary_reach_file = fs::absolute(cache_root / request_slot / "summaries.reach");
-        std::optional<SummaryReachMap> summary_reach;
-        std::optional<SummaryReachMap> std_reach;
         if (summaries && summaries->skipped_units > 0) {
             check_cache_links(cache_root, request_slot);
             uint64_t total_source_bytes = 0;
             for (const auto& u : program.units) {
                 total_source_bytes += u->source->text.size();
             }
-            summary_reach = read_summary_reach(summaries->secret, summary_reach_file,
-                                               summary_size_bound(total_source_bytes));
+            if (auto cached_reach =
+                    daemon_lookup_summary_reach(summary_reach_file, summaries->secret)) {
+                summary_reach = std::move(*cached_reach);
+            } else {
+                summary_reach = read_summary_reach(summaries->secret, summary_reach_file,
+                                                   summary_size_bound(total_source_bytes));
+                if (summary_reach) {
+                    daemon_store_summary_reach(summary_reach_file, summaries->secret,
+                                               *summary_reach);
+                }
+            }
             if (summaries->std_skipped_units > 0 && std_cache && std_cache->enabled()) {
                 std_reach = std_cache->load_reach(std_ctx_key);
                 if (std_reach) {
@@ -2162,7 +2434,7 @@ static int run_compiler(int argc, char** argv) {
             }
         }
         UnitInputs unit_input(program, &timings.counters.bytes_hashed,
-                              summaries ? &unit_inputs : nullptr);
+                              !unit_inputs.empty() ? &unit_inputs : nullptr);
         // P2 a4 (D-P2.31): O2 per-module CGUs copy bodies of the units they call, so each is
         // keyed by copy_key of its cgu_keys key (`base_keys`) and the callees its last build
         // referenced (`<slot>/copies`); a CGU without a record always rebuilds.
@@ -2392,6 +2664,15 @@ static int run_compiler(int argc, char** argv) {
             for (const auto& unit : program.units) {
                 for (const auto& f : unit->module.functions) {
                     timings.counters.bodies_unparsed += f.lazy_body.end != 0 ? 1 : 0;
+                }
+            }
+        } else if (used_warm_program && warm_entry) {
+            for (const auto i : misses) {
+                const auto& cgu = cgus.cgus[i];
+                if (cgu.whole_program ||
+                    (!cgu.instances && cgu.unit < warm_entry->unit_had_skipped_bodies.size() &&
+                     warm_entry->unit_had_skipped_bodies[cgu.unit])) {
+                    throw SummaryStale{};
                 }
             }
         }
@@ -2788,15 +3069,123 @@ static int run_compiler(int argc, char** argv) {
             checks[active] = "passed";
             active = "link";
             std::vector<std::string> link_inputs;
-            link_inputs.reserve(cgu_count + 2);
-            for (const auto& object : objects) {
-                link_inputs.push_back(object.string());
+            link_inputs.reserve(cgu_count + 4);
+            // Phase 4B: at O0 executable links with >= 4 `shipped_std` CGUs, collapse those stdlib
+            // objects into a single verified deterministic static archive (cached under
+            // `<cache_root>/bundles/` in incremental mode, staged under `--no-incremental` so
+            // `--verify-incremental` stays byte-identical).
+            const bool use_persistent_link_cache = use_store && !no_incremental;
+            std::optional<fs::path> std_bundle_path;
+            std::vector<bool> bundled_cgu(cgu_count, false);
+            const bool coff_indexed_bundle = std::string_view(selected->os) == "windows";
+            if (!optimize && library_kind.empty() && sanitize.empty()) {
+                std::vector<StdBundleMember> std_members;
+                for (size_t i = 0; i < cgu_count; ++i) {
+                    if (is_std_cache_eligible(program, cgus, i)) {
+                        std_members.push_back(StdBundleMember{keys[i], digests[i], objects[i]});
+                    }
+                }
+                if (std_members.size() >= std_bundle_min_objects) {
+                    StageScope bundle_stage("std_bundle");
+                    std_bundle_path = prepare_std_bundle(
+                        secret, triple, selected->arch, std::move(std_members),
+                        use_persistent_link_cache ? cache_root : fs::path{},
+                        staging.path / (coff_indexed_bundle ? "std-bundle.lib" : "std-bundle.a"),
+                        use_persistent_link_cache ? &stat_index : nullptr, coff_indexed_bundle);
+                    if (std_bundle_path) {
+                        for (size_t i = 0; i < cgu_count; ++i) {
+                            if (is_std_cache_eligible(program, cgus, i)) {
+                                bundled_cgu[i] = true;
+                            }
+                        }
+                    }
+                }
             }
-            // The embedded runtime goes to the private staging directory: no shared slot, so no
-            // lock, and nothing another process can swap or damage between write and link.
+            bool bundle_inserted = false;
+            for (size_t i = 0; i < cgu_count; ++i) {
+                if (bundled_cgu[i]) {
+                    if (!bundle_inserted) {
+                        if (coff_indexed_bundle) {
+                            link_inputs.push_back(std_bundle_path->string());
+                        } else {
+                            link_inputs.emplace_back("--whole-archive");
+                            link_inputs.push_back(std_bundle_path->string());
+                            link_inputs.emplace_back("--no-whole-archive");
+                        }
+                        bundle_inserted = true;
+                    }
+                    continue;
+                }
+                link_inputs.push_back(objects[i].string());
+            }
+            // The embedded runtime + builtins archive: reused content-addressed from
+            // `<cache_root>/embedded-runtime/` when persistent incremental caching is active
+            // (never `<cache_root>/runtime/`, verified via `require_no_links` + `stat_index` or
+            // streaming BLAKE3, atomic temp+publish on miss), falling back to private staging.
             StageScope runtime_stage("runtime_stage");
-            write_file(staged_runtime, runtime_bytes);
-            link_inputs.push_back(staged_runtime.string());
+            auto materialize_embedded_blob = [&](const fs::path& staged_fallback,
+                                                 const std::string& cached_name,
+                                                 std::string_view bytes,
+                                                 const std::string& expected_fp) -> fs::path {
+                if (use_persistent_link_cache) {
+                    fs::path tmp;
+                    std::error_code ec;
+                    try {
+                        require_no_links(cache_root, fs::path("embedded-runtime"),
+                                         "embedded runtime cache directory");
+                        const fs::path rt_dir = cache_root / "embedded-runtime";
+                        const auto dir_st = fs::symlink_status(rt_dir, ec);
+                        if (!ec && fs::exists(dir_st) && !fs::is_directory(dir_st)) {
+                            throw std::runtime_error(
+                                "embedded runtime cache dir is not a directory");
+                        }
+                        if (ec || !fs::exists(dir_st)) {
+                            ec.clear();
+                            fs::create_directories(rt_dir, ec);
+                        }
+                        if (!ec) {
+                            require_no_links(cache_root, fs::path("embedded-runtime"),
+                                             "embedded runtime cache directory");
+                            require_no_links(rt_dir, fs::path(cached_name),
+                                             "embedded runtime cache file");
+                            const fs::path cached = rt_dir / cached_name;
+                            auto verified = [&]() {
+                                if (!query_file_stat(cached)) {
+                                    return false;
+                                }
+                                const auto actual =
+                                    stat_index.raw_fingerprint_of(cached, bytes.size() + 1);
+                                return actual && *actual == expected_fp;
+                            };
+                            if (verified()) {
+                                return cached;
+                            }
+                            tmp = rt_dir / ("." + cached_name + ".tmp-" + unique_suffix());
+                            write_file(tmp, bytes);
+                            try {
+                                publish_file(tmp, cached);
+                                return cached;
+                            } catch (const std::exception&) {
+                                fs::remove(tmp, ec);
+                                tmp.clear();
+                                if (verified()) {
+                                    return cached;
+                                }
+                            }
+                        }
+                    } catch (const std::exception&) {
+                        if (!tmp.empty()) {
+                            fs::remove(tmp, ec);
+                        }
+                        // Fall back cleanly to private staging.
+                    }
+                }
+                write_file(staged_fallback, bytes);
+                return staged_fallback;
+            };
+            const fs::path linked_runtime = materialize_embedded_blob(
+                staged_runtime, "rt-" + runtime_fp + ".o", runtime_bytes, runtime_fp);
+            link_inputs.push_back(linked_runtime.string());
             // Vendored C (vendored-c.md step 6 slice 2, D-C35): the used modules' `links`
             // closure, every library before its deps, each archive once, after the objects that
             // call them and before the 128-bit helpers. No vendored module -> nothing added and
@@ -2816,8 +3205,9 @@ static int run_compiler(int argc, char** argv) {
             // R1d step 2 (D531): the 128-bit helpers, after every object that may call them
             // (an archive resolves only earlier references) and before the toolchain's own
             // libraries, so ours win over libgcc / clang_rt.
-            write_file(staged_int128, int128_bytes);
-            link_inputs.push_back(staged_int128.string());
+            const fs::path linked_int128 = materialize_embedded_blob(
+                staged_int128, "builtins-" + int128_fp + ".a", int128_bytes, int128_fp);
+            link_inputs.push_back(linked_int128.string());
             runtime_stage.stop();
             for (const size_t size : sizes) {
                 timings.counters.link_input_bytes += size;
@@ -2992,7 +3382,20 @@ static int run_compiler(int argc, char** argv) {
                 if (progress::draws_on_stderr()) {
                     quiet.emplace();
                 }
-                status = timings.measure("link", [&] { return process(link_args, 0, true); });
+                status = timings.measure("link", [&] {
+                    if (daemon_is_server_process()) {
+                        auto res = capture_process(link_args, SIZE_MAX, false, 0, nullptr, nullptr,
+                                                   nullptr, nullptr, true);
+                        if (!res.out.empty()) {
+                            std::cout << res.out;
+                        }
+                        if (!res.err.empty()) {
+                            std::cerr << res.err;
+                        }
+                        return res.exit_code;
+                    }
+                    return process(link_args, 0, true);
+                });
             }
             progress::advance();
             if (status) {
@@ -3054,8 +3457,19 @@ static int run_compiler(int argc, char** argv) {
                 fs::remove_all(ir_directory, ignored);
             }
             // Kept in the slot (unrecorded: the executable record covers its content) for
-            // link-only experiments.
-            publish_file(staged_runtime, runtime_object);
+            // link-only experiments (`panic.o` contract).
+            if (fs::exists(staged_runtime, ignored)) {
+                publish_file(staged_runtime, runtime_object);
+            } else {
+                const auto existing_rt =
+                    query_file_stat(runtime_object)
+                        ? stat_index.raw_fingerprint_of(runtime_object, runtime_bytes.size() + 1)
+                        : std::nullopt;
+                if (!existing_rt || *existing_rt != runtime_fp) {
+                    write_file(staged_runtime, runtime_bytes);
+                    publish_file(staged_runtime, runtime_object);
+                }
+            }
             {
                 auto pdb = is_reloadable ? output.parent_path() / (output.stem().string() + "-" +
                                                                    reload_nonce + ".pdb")
@@ -3160,14 +3574,20 @@ static int run_compiler(int argc, char** argv) {
         // one thread, as MSVC's stream construction contends across threads).
         const size_t unit_count = program.units.size();
         std::vector<std::string> source_fingerprints(unit_count);
-        for (const auto& error :
-             run_pool(jobs ? std::min(jobs, unit_count) : default_workers(unit_count), unit_count,
-                      [&](size_t i) {
-                          source_fingerprints[i] = fingerprint(program.units[i]->source->text);
-                          return true;
-                      })) {
-            if (error) {
-                std::rethrow_exception(error);
+        if (used_warm_program && warm_entry &&
+            warm_entry->source_fingerprints.size() == unit_count) {
+            source_fingerprints = warm_entry->source_fingerprints;
+            source_fingerprints[0] = fingerprint(program.units[0]->source->text);
+        } else {
+            for (const auto& error :
+                 run_pool(jobs ? std::min(jobs, unit_count) : default_workers(unit_count),
+                          unit_count, [&](size_t i) {
+                              source_fingerprints[i] = fingerprint(program.units[i]->source->text);
+                              return true;
+                          })) {
+                if (error) {
+                    std::rethrow_exception(error);
+                }
             }
         }
         const auto* surfaces = program.interface_surfaces.get();
@@ -3225,7 +3645,8 @@ static int run_compiler(int argc, char** argv) {
             // executable already published; an interrupted build leaves the old manifest, whose
             // records then fail verification and only cause rebuilds.
             // Test hook (P1c 14c): die here like a killed build, no cleanup (staging stays).
-            if (environment_value("CRUX_INTERNAL_CACHE_FAULT") == "before-manifest") {
+            if (!daemon_is_server_process() &&
+                environment_value("CRUX_INTERNAL_CACHE_FAULT") == "before-manifest") {
                 std::fflush(nullptr);
                 std::_Exit(75);
             }
@@ -3246,10 +3667,9 @@ static int run_compiler(int argc, char** argv) {
                 } else {
                     std::error_code ignored;
                     fs::remove(copies_file, ignored);
-                    std::fprintf(stderr,
-                                 "cruxc: note: the build cache copy records of %zu code generation "
-                                 "units exceed %zu bytes; their objects are not reused\n",
-                                 cgu_count, copies_size_bound(cgu_count));
+                    std::cerr << "cruxc: note: the build cache copy records of " << cgu_count
+                              << " code generation units exceed " << copies_size_bound(cgu_count)
+                              << " bytes; their objects are not reused\n";
                 }
             }
             std::vector<ManifestEntry> current;
@@ -3290,18 +3710,19 @@ static int run_compiler(int argc, char** argv) {
         }
         // P2 b4: this build's summaries (every unit no plain body tainted), beside the input
         // manifest's slot; unchanged bytes are left alone.
-        if (summaries) {
+        if (summaries && !used_warm_program) {
             timings.measure("summary_write", [&] {
                 check_cache_links(cache_root, request_slot);
                 // a4b: what this build's O2 CGUs copied (built or recorded) stays checked.
                 const auto copied = summary_copies(program, cgus, callees);
-                const auto text = format_summaries(
-                    summaries->secret, collect_summaries(program, unit_inputs, &copied));
+                const auto collected_sum = collect_summaries(program, unit_inputs, &copied);
+                const auto text = format_summaries(summaries->secret, collected_sum);
                 const auto current = read_bounded(summary_file, text.size() + 1);
                 if (current.status != BoundedRead::Ok || current.text != text) {
                     fs::create_directories(summary_file.parent_path());
                     replace_file(summary_file, text);
                 }
+                daemon_store_summary_file(summary_file, summaries->secret, collected_sum);
                 // The size sidecar bounds the next build's pre-load read (summary.hpp).
                 const auto size_text = format_summary_size(summaries->secret, text.size());
                 const auto sized = read_bounded(summary_size_file, size_text.size() + 1);
@@ -3315,6 +3736,11 @@ static int run_compiler(int argc, char** argv) {
                 if (reached.status != BoundedRead::Ok || reached.text != reach_text) {
                     replace_file(summary_reach_file, reach_text);
                 }
+                if (auto parsed_reach = parse_summary_reach(summaries->secret, reach_text,
+                                                            reach_text.size() + 1)) {
+                    daemon_store_summary_reach(summary_reach_file, summaries->secret,
+                                               *parsed_reach);
+                }
                 if (use_store && std_cache && std_cache->enabled()) {
                     const auto fresh_std_sum =
                         collect_std_summaries(program, cgus, unit_inputs, &copied);
@@ -3327,6 +3753,7 @@ static int run_compiler(int argc, char** argv) {
                 }
             });
         }
+        std::vector<Digest> saved_source_digests;
         // P1c 15 (D42): the input manifest, written last: it vouches for the CGU manifest and
         // the executable now on disk. Builds that bypass the store leave none behind.
         {
@@ -3376,17 +3803,24 @@ static int run_compiler(int argc, char** argv) {
                 record.files.reserve(program.units.size());
                 // P2 b1: the source digests on the pool (-j), recorded in unit order.
                 std::vector<Digest> source_digests(unit_count);
-                for (const auto& error :
-                     run_pool(jobs ? std::min(jobs, unit_count) : default_workers(unit_count),
-                              unit_count, [&](size_t i) {
-                                  source_digests[i] =
-                                      product_digest(secret, program.units[i]->source->text);
-                                  return true;
-                              })) {
-                    if (error) {
-                        std::rethrow_exception(error);
+                if (used_warm_program && warm_entry && warm_entry->secret == secret &&
+                    warm_entry->source_digests.size() == unit_count) {
+                    source_digests = warm_entry->source_digests;
+                    source_digests[0] = product_digest(secret, program.units[0]->source->text);
+                } else {
+                    for (const auto& error :
+                         run_pool(jobs ? std::min(jobs, unit_count) : default_workers(unit_count),
+                                  unit_count, [&](size_t i) {
+                                      source_digests[i] =
+                                          product_digest(secret, program.units[i]->source->text);
+                                      return true;
+                                  })) {
+                        if (error) {
+                            std::rethrow_exception(error);
+                        }
                     }
                 }
+                saved_source_digests = source_digests;
                 for (size_t i = 0; i < unit_count; ++i) {
                     const auto& unit = program.units[i];
                     const auto& text_now = unit->source->text;
@@ -3438,6 +3872,113 @@ static int run_compiler(int argc, char** argv) {
         if (!json) {
             std::cout << "Built " << output.string() << (hit ? " (cache hit)" : "") << '\n';
         }
+        // Phase 4A: preserve the cleanly checked & borrow-checked Program in the daemon's
+        // WarmProgramCache so subsequent edits to the root module (`units[0]`) skip loading,
+        // checking, borrowing, and hashing all unchanged imported/stdlib units!
+        // Refuse caching whenever `partition()` mutated async frame pointers into transient
+        // `Partition::instances` or when any unit contains an `async fn`.
+        auto program_has_async = [&]() {
+            if (program.partition_mutated_async) {
+                return true;
+            }
+            for (const auto& u : program.units) {
+                for (const auto& f : u->module.functions) {
+                    if (f.async_function) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
+        if (warm_program_eligible && !warm_program_key.empty() && program.units.size() > 1 &&
+            program.phases_complete && program.borrows_checked && !program_has_async()) {
+            bool can_store = true;
+            auto warm_store =
+                warm_entry ? std::move(warm_entry) : std::make_unique<WarmProgramEntry>();
+            warm_store->context_key = warm_program_key;
+            if (!used_warm_program) {
+                can_store = daemon_capture_warm_non_root_stamps(program, source_size_limit(),
+                                                                warm_store->non_root_stamps);
+                if (can_store) {
+                    warm_store->unique_probes.clear();
+                    std::set<std::tuple<char, std::string_view, std::string_view, std::string_view>>
+                        seen_probes;
+                    for (const auto& probe : program.inputs_log) {
+                        if (seen_probes
+                                .emplace(static_cast<char>(probe.kind), probe.path, probe.other,
+                                         probe.result)
+                                .second) {
+                            warm_store->unique_probes.push_back(probe);
+                        }
+                    }
+                    warm_store->unit_had_skipped_bodies.assign(program.units.size(), 0);
+                    if (summaries) {
+                        for (size_t i = 0; i < program.units.size(); ++i) {
+                            warm_store->unit_had_skipped_bodies[i] = summaries->skips(i) ? 1 : 0;
+                        }
+                    }
+                    warm_store->secret = secret;
+                    if (!unit_inputs.empty() && unit_inputs.size() == program.units.size()) {
+                        warm_store->unit_inputs = unit_inputs;
+                    } else {
+                        warm_store->unit_inputs.clear();
+                    }
+                    warm_store->source_fingerprints = std::move(source_fingerprints);
+                    warm_store->source_digests = std::move(saved_source_digests);
+                    if (program.interface_surfaces) {
+                        warm_store->interface_surface_hashes = program.interface_surfaces->hashes;
+                        warm_store->interface_fingerprints =
+                            program.interface_surfaces->interface_fingerprints;
+                        warm_store->units_by_module = program.interface_surfaces->units_by_module;
+                    }
+                    warm_store->cached_summary_reach = std::move(summary_reach);
+                    if (summaries && summaries->skipped_units > 0 && !summaries->predict.empty()) {
+                        auto bs = std::make_unique<BodySummaries>();
+                        bs->predict = summaries->predict;
+                        warm_store->cached_body_summaries = std::move(bs);
+                    } else {
+                        warm_store->cached_body_summaries.reset();
+                    }
+                    // Capture non-root warnings in unit-index order matching direct compiles.
+                    warm_store->non_root_warnings.clear();
+                    std::unordered_map<std::string, size_t> unit_order;
+                    for (size_t i = 1; i < program.units.size(); ++i) {
+                        unit_order.emplace(program.units[i]->source->path, i);
+                    }
+                    std::vector<std::pair<size_t, Diagnostic>> ordered_warnings;
+                    for (const auto& w : source.warnings) {
+                        if (w.location && w.location->file != source.path) {
+                            const auto it = unit_order.find(w.location->file);
+                            ordered_warnings.emplace_back(
+                                it != unit_order.end() ? it->second : SIZE_MAX, w);
+                        }
+                    }
+                    for (size_t i = 1; i < program.units.size(); ++i) {
+                        for (const auto& w : program.units[i]->source->warnings) {
+                            ordered_warnings.emplace_back(i, w);
+                        }
+                    }
+                    std::stable_sort(ordered_warnings.begin(), ordered_warnings.end(),
+                                     [](const auto& a, const auto& b) {
+                                         return a.first < b.first;
+                                     });
+                    for (auto& [_, w] : ordered_warnings) {
+                        warm_store->non_root_warnings.push_back(std::move(w));
+                    }
+                }
+            }
+            if (can_store) {
+                program.body_summaries = nullptr;
+                warm_store->root_source = std::make_unique<Source>(std::move(source));
+                warm_store->program = std::make_unique<Program>(std::move(program));
+                warm_store->program->units[0]->source = warm_store->root_source.get();
+                daemon_store_warm_program(std::move(warm_store));
+            }
+        }
+        // In daemon mode, NEVER call std::_Exit(0): return cleanly to the server loop!
+        if (daemon_is_server_process()) {
+            return 0;
+        }
         // Everything is on disk and the lock is released: end the process without destroying the
         // program, token and module tables (about 50 ms on a 100k-line build, P1c 13 G9).
         // Not in sanitized builds: _Exit skips the sanitizer finalizers (TSan's exit 66 on a
@@ -3470,10 +4011,367 @@ static int run_compiler(int argc, char** argv) {
     return 1;
 }
 
+namespace {
+
+void set_process_env_var(const std::string& key, const std::string& val) {
+#ifdef _WIN32
+    auto to_wide = [](std::string_view s) {
+        if (s.empty()) {
+            return std::wstring{};
+        }
+        const int n =
+            MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+        std::wstring w(n > 0 ? static_cast<size_t>(n) : 0, L'\0');
+        if (n > 0) {
+            MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+        }
+        return w;
+    };
+    const std::wstring wk = to_wide(key);
+    const std::wstring wv = to_wide(val);
+    (void)_wputenv_s(wk.c_str(), wv.c_str());
+#else
+    (void)::setenv(key.c_str(), val.c_str(), 1);
+#endif
+}
+
+void unset_process_env_var(const std::string& key) {
+#ifdef _WIN32
+    const int n = MultiByteToWideChar(CP_UTF8, 0, key.data(), static_cast<int>(key.size()), nullptr,
+                                      0);
+    std::wstring wk(n > 0 ? static_cast<size_t>(n) : 0, L'\0');
+    if (n > 0) {
+        MultiByteToWideChar(CP_UTF8, 0, key.data(), static_cast<int>(key.size()), wk.data(), n);
+    }
+    (void)_wputenv_s(wk.c_str(), L"");
+#else
+    (void)::unsetenv(key.c_str());
+#endif
+}
+
+void reset_compiler_globals() {
+    set_frontend_jobs(0);
+    set_error_limit(default_error_limit);
+    set_borrow_work_scale(default_borrow_work_scale);
+    summaries_retry() = false;
+    clear_package_names();
+    set_lex_hook(nullptr);
+    set_parse_hook(nullptr, nullptr);
+    set_resolve_hook(nullptr);
+    set_check_hook(nullptr);
+    set_borrow_hook(nullptr);
+    set_summary_hooks(nullptr, nullptr);
+    set_program_rehydrate_hooks(nullptr, nullptr);
+    set_recheck_hook(nullptr);
+    set_diagnostic_color(false);
+    set_diagnostic_style(false);
+    daemon_set_active_frontend("cxx");
+}
+
+std::string canonical_env_key(std::string_view key) {
+    std::string out(key);
+#ifdef _WIN32
+    for (char& c : out) {
+        if (c >= 'a' && c <= 'z') {
+            c = static_cast<char>(c - 'a' + 'A');
+        }
+    }
+#endif
+    return out;
+}
+
+using BaselineEnvMap = std::unordered_map<std::string, std::pair<std::string, std::string>>;
+
+// Strict per-request RAII isolation guard inside `cruxc --daemon-serve`.
+// Captures stdout/stderr, applies & restores cwd and forwarded env vars, and resets all
+// per-invocation globals even on exceptions.
+class DaemonRequestGuard {
+  public:
+    DaemonRequestGuard(const DaemonCompileReq& req, const BaselineEnvMap& baseline_env,
+                       const std::string& daemon_argv0, ProcessPriority daemon_priority,
+                       std::ostringstream& out_buf, std::ostringstream& err_buf)
+        : baseline_env_(baseline_env), daemon_argv0_(daemon_argv0),
+          daemon_priority_(daemon_priority), saved_cout_(std::cout.rdbuf(out_buf.rdbuf())),
+          saved_cerr_(std::cerr.rdbuf(err_buf.rdbuf())) {
+        std::error_code ec;
+        saved_cwd_ = fs::current_path(ec);
+        if (!req.cwd.empty()) {
+            std::error_code cwd_ec;
+            fs::current_path(fs::path(req.cwd), cwd_ec);
+            if (cwd_ec) {
+                cwd_error_ = cwd_ec.message();
+            }
+        }
+        // Build requested env map (only forwarded keys), case-normalized on Windows so e.g.
+        // `Path` vs `PATH` never deletes the baseline `PATH` on mismatch.
+        std::unordered_map<std::string, std::pair<std::string, std::string>> req_env;
+        req_env.reserve(req.env.size());
+        for (const auto& [k, v] : req.env) {
+            if (is_daemon_forwarded_env_key(k)) {
+                req_env[canonical_env_key(k)] = {k, v};
+            }
+        }
+        // Unset any baseline forwarded variable not present in the client's env.
+        for (const auto& [canon, orig_and_val] : baseline_env_) {
+            if (!req_env.contains(canon)) {
+                unset_process_env_var(orig_and_val.first);
+                touched_keys_.insert(canon);
+            }
+        }
+        // Apply all client forwarded variables.
+        for (const auto& [canon, name_and_val] : req_env) {
+            set_process_env_var(name_and_val.first, name_and_val.second);
+            touched_keys_.insert(canon);
+        }
+        reset_compiler_globals();
+        if (!req.argv.empty()) {
+            set_invoked_program(req.argv[0].c_str());
+        }
+        set_stderr_is_terminal_override(req.stderr_tty);
+        progress::set_capture_stderr(true);
+        (void)daemon_consume_cache_hit();
+    }
+
+    ~DaemonRequestGuard() {
+        progress::stop();
+        progress::set_capture_stderr(false);
+        std::cout.flush();
+        std::cerr.flush();
+        std::cout.rdbuf(saved_cout_);
+        std::cerr.rdbuf(saved_cerr_);
+        reset_compiler_globals();
+        set_stderr_is_terminal_override(std::nullopt);
+        set_invoked_program(daemon_argv0_.c_str());
+        set_process_priority(daemon_priority_);
+        for (const auto& canon : touched_keys_) {
+            if (const auto it = baseline_env_.find(canon); it != baseline_env_.end()) {
+                set_process_env_var(it->second.first, it->second.second);
+            } else {
+                unset_process_env_var(canon);
+            }
+        }
+        if (!saved_cwd_.empty()) {
+            std::error_code ec;
+            fs::current_path(saved_cwd_, ec);
+        }
+    }
+
+    [[nodiscard]] const std::string& cwd_error() const noexcept {
+        return cwd_error_;
+    }
+
+    DaemonRequestGuard(const DaemonRequestGuard&) = delete;
+    DaemonRequestGuard& operator=(const DaemonRequestGuard&) = delete;
+
+  private:
+    const BaselineEnvMap& baseline_env_;
+    std::string daemon_argv0_;
+    ProcessPriority daemon_priority_;
+    std::streambuf* saved_cout_ = nullptr;
+    std::streambuf* saved_cerr_ = nullptr;
+    fs::path saved_cwd_;
+    std::string cwd_error_;
+    std::unordered_set<std::string> touched_keys_;
+};
+
+int run_daemon_serve_cli(int argc, char** argv) {
+    std::optional<uint64_t> idle_override;
+    std::optional<uint64_t> max_rss_override;
+    for (int i = 2; i < argc; ++i) {
+        const std::string_view arg(argv[i]);
+        if (arg.starts_with("--idle-timeout=")) {
+            if (const auto v = parse_count(std::string(arg.substr(15)))) {
+                idle_override = *v;
+            }
+        } else if (arg.starts_with("--max-rss-mib=")) {
+            if (const auto v = parse_count(std::string(arg.substr(14)))) {
+                max_rss_override = *v;
+            }
+        }
+    }
+
+    frontend_cx::install_ast_cache_codec();
+
+    DaemonServeOptions opts;
+    opts.idle_timeout_secs = resolve_daemon_idle_secs(idle_override);
+    opts.max_rss_mib = resolve_daemon_max_rss_mib(max_rss_override);
+    opts.build_id = CRUX_BUILD_ID;
+    opts.compiler_exe = executable_path();
+
+    // Snapshot baseline forwarded environment once before serving any requests.
+    BaselineEnvMap baseline_env;
+    for (auto& [k, v] : collect_daemon_client_env()) {
+        std::string canon = canonical_env_key(k);
+        baseline_env.emplace(std::move(canon), std::make_pair(std::move(k), std::move(v)));
+    }
+    const std::string daemon_argv0 = argc > 0 && argv[0] ? std::string(argv[0]) : std::string();
+    const ProcessPriority daemon_priority = resolve_process_priority("");
+    std::mutex req_mu;
+
+    const auto handle_compile = [&](const DaemonCompileReq& req) -> DaemonCompileResp {
+        const std::lock_guard<std::mutex> lock(req_mu);
+        std::ostringstream out_buf;
+        std::ostringstream err_buf;
+        DaemonCompileResp resp;
+        {
+            DaemonRequestGuard guard(req, baseline_env, daemon_argv0, daemon_priority, out_buf,
+                                     err_buf);
+            if (!guard.cwd_error().empty()) {
+                std::cerr << "cruxc: error: cannot change working directory to '" << req.cwd
+                          << "': " << guard.cwd_error() << '\n';
+                resp.exit_code = 1;
+            } else {
+                std::vector<std::string> args_copy = req.argv;
+                if (args_copy.empty()) {
+                    args_copy.push_back(daemon_argv0);
+                }
+                std::vector<char*> cargv;
+                cargv.reserve(args_copy.size() + 1);
+                for (auto& a : args_copy) {
+                    cargv.push_back(a.data());
+                }
+                cargv.push_back(nullptr);
+                try {
+                    resp.exit_code = crux::run_on_frontend_stack([&] {
+                        try {
+                            return run_compiler(static_cast<int>(args_copy.size()), cargv.data());
+                        } catch (const crux::SummaryStale&) {
+                            // Clear attempt-1 output and reset per-run state before retrying.
+                            std::cout.flush();
+                            std::cerr.flush();
+                            out_buf.str("");
+                            out_buf.clear();
+                            err_buf.str("");
+                            err_buf.clear();
+                            reset_compiler_globals();
+                            if (!args_copy.empty()) {
+                                set_invoked_program(args_copy[0].c_str());
+                            }
+                            set_stderr_is_terminal_override(req.stderr_tty);
+                            summaries_retry() = true;
+                            return run_compiler(static_cast<int>(args_copy.size()), cargv.data());
+                        }
+                    });
+                } catch (const std::exception& error) {
+                    std::cerr << "cruxc: fatal error: " << error.what() << '\n';
+                    resp.exit_code = 1;
+                } catch (...) {
+                    std::cerr << "cruxc: unknown fatal error\n";
+                    resp.exit_code = 1;
+                }
+            }
+            resp.daemon_hit = daemon_consume_cache_hit();
+        }
+        resp.stdout_bytes = out_buf.str();
+        resp.stderr_bytes = err_buf.str();
+        return resp;
+    };
+
+    return daemon_serve(opts, handle_compile, &daemon_cache_evict_all, &daemon_cache_total_entries);
+}
+
+int run_daemon_status_cli(int argc, char** argv) {
+    bool json = false;
+    for (int i = 2; i < argc; ++i) {
+        if (std::string_view(argv[i]) == "--format" && i + 1 < argc &&
+            std::string_view(argv[i + 1]) == "json") {
+            json = true;
+        } else if (std::string_view(argv[i]) == "--json") {
+            json = true;
+        }
+    }
+    const auto status = daemon_query_status(CRUX_BUILD_ID, executable_path());
+    if (!status) {
+        if (json) {
+            std::cout << "{\"status\":\"stopped\",\"build_id\":" << json_string(CRUX_BUILD_ID)
+                      << ",\"endpoint\":"
+                      << json_string(daemon_endpoint_address(CRUX_BUILD_ID, executable_path()))
+                      << "}\n";
+        } else {
+            std::cout << "Daemon status: stopped\n";
+        }
+        return 1;
+    }
+    if (json) {
+        std::cout << "{\"status\":\"running\",\"pid\":" << status->pid
+                  << ",\"uptime_secs\":" << status->uptime_secs
+                  << ",\"requests_served\":" << status->requests_served
+                  << ",\"rss_mib\":" << status->rss_mib
+                  << ",\"cache_entries\":" << status->cache_entries
+                  << ",\"build_id\":" << json_string(status->build_id)
+                  << ",\"endpoint\":" << json_string(status->endpoint) << "}\n";
+    } else {
+        std::cout << "Daemon status: running\n"
+                  << "  pid:             " << status->pid << '\n'
+                  << "  uptime_secs:     " << status->uptime_secs << '\n'
+                  << "  requests_served: " << status->requests_served << '\n'
+                  << "  rss_mib:         " << status->rss_mib << '\n'
+                  << "  cache_entries:   " << status->cache_entries << '\n'
+                  << "  build_id:        " << status->build_id << '\n'
+                  << "  endpoint:        " << status->endpoint << '\n';
+    }
+    return 0;
+}
+
+int run_daemon_stop_cli() {
+    if (daemon_request_stop(CRUX_BUILD_ID, executable_path())) {
+        std::cout << "Daemon stopped\n";
+    } else {
+        std::cout << "Daemon not running\n";
+    }
+    return 0;
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
     crux::set_invoked_program(argc > 0 ? argv[0] : "");
     crux::tune_process();
     try {
+        if (argc >= 2) {
+            const std::string_view cmd(argv[1]);
+            if (cmd == "--daemon-serve") {
+                return run_daemon_serve_cli(argc, argv);
+            }
+            if (cmd == "--daemon-status") {
+                return run_daemon_status_cli(argc, argv);
+            }
+            if (cmd == "--daemon-stop") {
+                return run_daemon_stop_cli();
+            }
+        }
+        // Determine whether this invocation should transparently use the resident daemon.
+        std::optional<bool> cli_daemon;
+        for (int i = 1; i < argc; ++i) {
+            const std::string_view arg(argv[i]);
+            if (arg == "--daemon") {
+                cli_daemon = true;
+            } else if (arg == "--no-daemon") {
+                cli_daemon = false;
+            }
+        }
+        const bool use_daemon =
+            cli_daemon.value_or(crux::daemon_env_enabled().value_or(false)) &&
+            !crux::daemon_should_bypass(argc, argv);
+        if (use_daemon) {
+            const auto req = crux::build_daemon_compile_req(argc, argv);
+            crux::DaemonCompileResp resp;
+            if (crux::daemon_try_compile(CRUX_BUILD_ID, crux::executable_path(), req, resp, true)) {
+                if (!resp.stdout_bytes.empty()) {
+                    std::cout.write(resp.stdout_bytes.data(),
+                                    static_cast<std::streamsize>(resp.stdout_bytes.size()));
+                    std::cout.flush();
+                }
+                if (!resp.stderr_bytes.empty()) {
+                    std::cerr.write(resp.stderr_bytes.data(),
+                                    static_cast<std::streamsize>(resp.stderr_bytes.size()));
+                    std::cerr.flush();
+                }
+                return resp.exit_code;
+            }
+            // Seamless fallback to direct in-process execution on connect/IPC failure or timeout.
+        }
+
         // P2 b8: `build --verify-incremental` (or CRUX_VERIFY_INCREMENTAL=1) runs this build and
         // a clean shadow of it as child processes and compares them (verify_incremental.hpp).
         if (auto verified = verify_incremental_arguments(argc, argv)) {

@@ -2,6 +2,7 @@
 
 #include "codegen/cgu.hpp"
 #include "crux.hpp"
+#include "daemon_cache.hpp"
 
 #include <algorithm>
 #include <array>
@@ -847,7 +848,7 @@ std::optional<FileDigest> StdlibCache::materialize_object(const Digest& cgu_key,
                 return std::nullopt;
             }
         }
-        touch_mtime_best_effort(obj_file);
+        // Touch only `.sha` (1 syscall instead of 2): LRU group age uses max(mtime) across files.
         touch_mtime_best_effort(meta_file);
         return FileDigest{hashed->product, meta->size};
     } catch (const std::exception&) {
@@ -994,6 +995,9 @@ std::optional<SummaryFile> StdlibCache::load_summaries(const Digest& ctx_key) co
             return std::nullopt;
         }
         const fs::path file = summary_path(ctx_key);
+        if (auto cached = daemon_lookup_summary_file(file, secret_)) {
+            return cached;
+        }
         std::error_code ec;
         if (!fs::is_regular_file(fs::symlink_status(file, ec)) || ec) {
             return std::nullopt;
@@ -1005,6 +1009,7 @@ std::optional<SummaryFile> StdlibCache::load_summaries(const Digest& ctx_key) co
         auto parsed = parse_summaries(secret_, read.text, std_cache_max_summary_bytes);
         if (parsed) {
             touch_mtime_best_effort(file);
+            daemon_store_summary_file(file, secret_, *parsed);
         }
         return parsed;
     } catch (const std::exception&) {
@@ -1021,6 +1026,9 @@ std::optional<SummaryReachMap> StdlibCache::load_reach(const Digest& ctx_key) co
             return std::nullopt;
         }
         const fs::path file = reach_path(ctx_key);
+        if (auto cached = daemon_lookup_summary_reach(file, secret_)) {
+            return cached;
+        }
         std::error_code ec;
         if (!fs::is_regular_file(fs::symlink_status(file, ec)) || ec) {
             return std::nullopt;
@@ -1032,6 +1040,7 @@ std::optional<SummaryReachMap> StdlibCache::load_reach(const Digest& ctx_key) co
         auto parsed = parse_summary_reach(secret_, read.text, std_cache_max_summary_bytes);
         if (parsed) {
             touch_mtime_best_effort(file);
+            daemon_store_summary_reach(file, secret_, *parsed);
         }
         return parsed;
     } catch (const std::exception&) {
@@ -1048,79 +1057,90 @@ void StdlibCache::publish_summaries(const Digest& ctx_key, const SummaryFile& fr
         if (!check_dir_safe("summary")) {
             return;
         }
-        // Serialize concurrent load-merge-write across parallel `tests/*.cx` builds so they never
-        // drop each other's newly published stdlib unit summaries.
-        const StdCacheLock merge_lock(root_ / "summary" / "merge.lock", 250);
-        SummaryFile merged;
-        std::unordered_set<std::string> seen_predict, seen_source;
-        for (const auto& u : fresh_std_units.units) {
-            if (merged.units.size() >= std_cache_max_summary_units) {
-                break;
+        bool updated = false;
+        {
+            // Serialize concurrent load-merge-write across parallel `tests/*.cx` builds so they
+            // never drop each other's newly published stdlib unit summaries.
+            const StdCacheLock merge_lock(root_ / "summary" / "merge.lock", 250);
+            if (!merge_lock.locked()) {
+                return;
             }
-            const std::string p = digest_bytes(u.predict);
-            const std::string s = digest_bytes(u.source);
-            if (seen_predict.insert(p).second && seen_source.insert(s).second) {
-                merged.units.push_back(u);
-            }
-        }
-        if (auto existing = load_summaries(ctx_key)) {
-            for (const auto& u : existing->units) {
+            SummaryFile merged;
+            std::unordered_set<std::string> seen_predict, seen_source;
+            for (const auto& u : fresh_std_units.units) {
                 if (merged.units.size() >= std_cache_max_summary_units) {
                     break;
                 }
                 const std::string p = digest_bytes(u.predict);
                 const std::string s = digest_bytes(u.source);
-                if (!seen_predict.contains(p) && !seen_source.contains(s)) {
-                    seen_predict.insert(p);
-                    seen_source.insert(s);
+                if (seen_predict.insert(p).second && seen_source.insert(s).second) {
                     merged.units.push_back(u);
                 }
             }
-        }
-        std::sort(merged.units.begin(), merged.units.end(),
-                  [](const UnitSummary& a, const UnitSummary& b) { return a.predict < b.predict; });
-
-        SummaryReachMap merged_reach;
-        if (auto existing_reach = load_reach(ctx_key)) {
-            for (auto& [k, v] : existing_reach->units) {
-                if (seen_predict.contains(k)) {
-                    merged_reach.units.emplace(k, std::move(v));
+            if (auto existing = load_summaries(ctx_key)) {
+                for (const auto& u : existing->units) {
+                    if (merged.units.size() >= std_cache_max_summary_units) {
+                        break;
+                    }
+                    const std::string p = digest_bytes(u.predict);
+                    const std::string s = digest_bytes(u.source);
+                    if (!seen_predict.contains(p) && !seen_source.contains(s)) {
+                        seen_predict.insert(p);
+                        seen_source.insert(s);
+                        merged.units.push_back(u);
+                    }
                 }
             }
-        }
-        for (const auto& [k, v] : fresh_std_reach.units) {
-            if (seen_predict.contains(k)) {
-                merged_reach.units[k] = v;
-            }
-        }
+            std::sort(
+                merged.units.begin(), merged.units.end(),
+                [](const UnitSummary& a, const UnitSummary& b) { return a.predict < b.predict; });
 
-        const std::string sum_text = format_summaries(secret_, merged);
-        const std::string reach_text = format_reach_map(secret_, merged_reach);
-        if (sum_text.size() > std_cache_max_summary_bytes ||
-            reach_text.size() > std_cache_max_summary_bytes) {
-            return;
+            SummaryReachMap merged_reach;
+            if (auto existing_reach = load_reach(ctx_key)) {
+                for (auto& [k, v] : existing_reach->units) {
+                    if (seen_predict.contains(k)) {
+                        merged_reach.units.emplace(k, std::move(v));
+                    }
+                }
+            }
+            for (const auto& [k, v] : fresh_std_reach.units) {
+                if (seen_predict.contains(k)) {
+                    merged_reach.units[k] = v;
+                }
+            }
+
+            const std::string sum_text = format_summaries(secret_, merged);
+            const std::string reach_text = format_reach_map(secret_, merged_reach);
+            if (sum_text.size() > std_cache_max_summary_bytes ||
+                reach_text.size() > std_cache_max_summary_bytes) {
+                return;
+            }
+            // Write reach before summary so a reader seeing a summary always finds its reach
+            // entries.
+            const fs::path rpath = reach_path(ctx_key);
+            std::error_code ec;
+            bool reach_same = false;
+            if (fs::is_regular_file(fs::symlink_status(rpath, ec)) && !ec) {
+                const auto cur_reach = read_bounded(rpath, reach_text.size() + 1);
+                reach_same = cur_reach.status == BoundedRead::Ok && cur_reach.text == reach_text;
+            }
+            if (!reach_same) {
+                updated = write_and_publish_best_effort(rpath, reach_text) || updated;
+            }
+            const fs::path spath = summary_path(ctx_key);
+            bool sum_same = false;
+            if (fs::is_regular_file(fs::symlink_status(spath, ec)) && !ec) {
+                const auto cur_sum = read_bounded(spath, sum_text.size() + 1);
+                sum_same = cur_sum.status == BoundedRead::Ok && cur_sum.text == sum_text;
+            }
+            if (!sum_same) {
+                updated = write_and_publish_best_effort(spath, sum_text) || updated;
+            }
+            daemon_store_summary_reach(rpath, secret_, merged_reach);
+            daemon_store_summary_file(spath, secret_, merged);
         }
-        // Write reach before summary so a reader seeing a summary always finds its reach entries.
-        const fs::path rpath = reach_path(ctx_key);
-        std::error_code ec;
-        bool reach_same = false;
-        if (fs::is_regular_file(fs::symlink_status(rpath, ec)) && !ec) {
-            const auto cur_reach = read_bounded(rpath, reach_text.size() + 1);
-            reach_same = cur_reach.status == BoundedRead::Ok && cur_reach.text == reach_text;
-        }
-        bool updated = false;
-        if (!reach_same) {
-            updated = write_and_publish_best_effort(rpath, reach_text) || updated;
-        }
-        const fs::path spath = summary_path(ctx_key);
-        bool sum_same = false;
-        if (fs::is_regular_file(fs::symlink_status(spath, ec)) && !ec) {
-            const auto cur_sum = read_bounded(spath, sum_text.size() + 1);
-            sum_same = cur_sum.status == BoundedRead::Ok && cur_sum.text == sum_text;
-        }
-        if (!sum_same) {
-            updated = write_and_publish_best_effort(spath, sum_text) || updated;
-        }
+        // Run GC trim outside `merge_lock` so sibling processes' summary merges do not stall on a
+        // cache directory scan.
         if (updated) {
             maybe_trim();
         }
@@ -1150,8 +1170,13 @@ void StdlibCache::maybe_trim() const {
             if (fs::is_regular_file(fs::symlink_status(stamp, ec)) && !ec) {
                 const auto mt = fs::last_write_time(stamp, ec);
                 if (!ec) {
-                    const auto age = fs::file_time_type::clock::now() - mt;
-                    if (age >= std::chrono::seconds(0) && age < std::chrono::seconds(60)) {
+                    const auto now = fs::file_time_type::clock::now();
+                    if (mt > now) {
+                        // Clock stepped backward: reset future stamp instead of scanning every call.
+                        touch_mtime_best_effort(stamp);
+                        return;
+                    }
+                    if (now - mt < std::chrono::seconds(60)) {
                         return;
                     }
                 }
@@ -1177,9 +1202,8 @@ void StdlibCache::trim_impl(uint64_t max_bytes, unsigned lock_wait_ms) const {
         }
         struct CacheEntry {
             std::string key;
-            uint64_t bytes = 0;
             fs::file_time_type mtime = fs::file_time_type::min();
-            std::vector<fs::path> files;
+            std::vector<std::pair<fs::path, uint64_t>> files;
         };
         std::unordered_map<std::string, CacheEntry> groups;
         uint64_t total_bytes = 0;
@@ -1213,11 +1237,10 @@ void StdlibCache::trim_impl(uint64_t max_bytes, unsigned lock_wait_ms) const {
             if (g.key.empty()) {
                 g.key = group_key;
             }
-            g.bytes += sz;
             if (mt > g.mtime) {
                 g.mtime = mt;
             }
-            g.files.push_back(file);
+            g.files.emplace_back(file, sz);
             total_bytes += sz;
         };
         std::error_code ec;
@@ -1269,10 +1292,13 @@ void StdlibCache::trim_impl(uint64_t max_bytes, unsigned lock_wait_ms) const {
                 if (total_bytes <= max_bytes) {
                     break;
                 }
-                for (const auto& f : entry->files) {
-                    fs::remove(f, ec);
+                for (const auto& [f, f_sz] : entry->files) {
+                    ec.clear();
+                    const bool removed = fs::remove(f, ec);
+                    if (!ec && removed) {
+                        total_bytes = total_bytes > f_sz ? total_bytes - f_sz : 0;
+                    }
                 }
-                total_bytes = total_bytes > entry->bytes ? total_bytes - entry->bytes : 0;
             }
         }
         // Record last GC time in `gc.stamp` (best effort).

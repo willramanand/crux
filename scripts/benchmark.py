@@ -46,6 +46,8 @@ def main():
     environment=dict(os.environ)
     if "CLYNX_STD_CACHE" not in environment and "CRUX_STD_CACHE" not in environment:
         environment["CLYNX_STD_CACHE"] = "off"
+    if "CLYNX_DAEMON" not in environment and "CRUX_DAEMON" not in environment:
+        environment["CLYNX_DAEMON"] = "off"
     for variable in ("INCLUDE","LIB"):
         if cache_values.get("CRUX_HOST_"+variable):environment[variable]=cache_values["CRUX_HOST_"+variable]
     capabilities=json.loads(subprocess.check_output([str(compiler),"capabilities","--format","json"],text=True))

@@ -23,6 +23,9 @@ sys.argv[1:]=sys.argv[4:]
 # Phase 3A: isolate project tests from the user's real global stdlib cache unless explicitly configured.
 if 'CLYNX_STD_CACHE' not in os.environ and 'CRUX_STD_CACHE' not in os.environ:
     os.environ['CLYNX_STD_CACHE'] = 'off'
+# Phase 4A: keep resident daemon off by default in tests unless explicitly enabled.
+if 'CLYNX_DAEMON' not in os.environ and 'CRUX_DAEMON' not in os.environ:
+    os.environ['CLYNX_DAEMON'] = 'off'
 # The interim name before Crux (docs/Crux_Rename_Update.md); spelled in pieces so the rename
 # script never rewrites it.
 # D152: the TSan build runs every compile several times slower; wall-clock timeouts scale with it.
@@ -3979,6 +3982,87 @@ fn main(): i32 {
                 for peak in peaks:
                     self.assertGreaterEqual(peak, 1, peaks)
                     self.assertLessEqual(peak, cap, f'observed {peak} concurrent tests under cap={cap}: {peaks}')
+
+    def test_daemon_subcommand_and_project_builds(self):
+        # Phase 4A: `crux daemon start|status|stop` and `--daemon`/`--no-daemon` forwarding.
+        app = self.new('daemon-proj')
+        manifest = app / 'crux.toml'
+        (app / 'src/main.cx').write_text(
+            'module main;\n'
+            'import std::io;\n'
+            'fn main(): i32 { discard io::println("proj-v1"); return 0; }\n',
+            encoding='utf-8',
+        )
+        daemon_id = f'proj-daemon-{os.getpid()}-{time.monotonic_ns()}'
+        env = dict(os.environ)
+        env['CLYNX_DAEMON_ID'] = daemon_id
+        env['CLYNX_DAEMON'] = 'off'
+        env.pop('CRUX_DAEMON', None)
+
+        def run_tool(*args, env_override=None):
+            return subprocess.run(
+                [str(TOOL), *map(str, args)],
+                cwd=self.root, capture_output=True, text=True,
+                encoding='utf-8', timeout=60 * SLOW, env=env_override or env,
+            )
+
+        try:
+            # 1. Initially stopped.
+            st0 = run_tool('daemon', 'status', '--format', 'json')
+            self.assertEqual(st0.returncode, 1, st0.stdout + st0.stderr)
+            self.assertEqual(json.loads(st0.stdout)['status'], 'stopped')
+
+            # 2. Start daemon via `crux daemon start`.
+            started = run_tool('daemon', 'start', '--idle-timeout=60')
+            self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
+            st1 = run_tool('daemon', 'status', '--format', 'json')
+            self.assertEqual(st1.returncode, 0, st1.stdout + st1.stderr)
+            d1 = json.loads(st1.stdout)
+            self.assertEqual(d1['status'], 'running')
+            self.assertEqual(d1['requests_served'], 0)
+
+            # 3. `crux build --daemon` forwards `--daemon` to cruxc and increments requests_served.
+            built = self.invoke('build', '--manifest-path', manifest, '--offline', '--daemon', env=env)
+            self.assertEqual(built['status'], 'success', built)
+            st2 = json.loads(run_tool('daemon', 'status', '--format', 'json').stdout)
+            self.assertGreaterEqual(st2['requests_served'], 1, st2)
+            reqs_after_build = st2['requests_served']
+
+            # 4. Edit and `crux run --daemon` rebuilds via the same daemon and runs updated binary.
+            (app / 'src/main.cx').write_text(
+                'module main;\n'
+                'import std::io;\n'
+                'fn main(): i32 { discard io::println("proj-v2"); return 0; }\n',
+                encoding='utf-8',
+            )
+            ran = self.invoke('run', '--manifest-path', manifest, '--offline', '--daemon', env=env)
+            self.assertEqual(ran['program_stdout'].strip(), 'proj-v2', ran)
+            st3 = json.loads(run_tool('daemon', 'status', '--format', 'json').stdout)
+            self.assertGreater(st3['requests_served'], reqs_after_build, st3)
+            reqs_after_run = st3['requests_served']
+
+            # 5. `--no-daemon` bypasses the running daemon even when CLYNX_DAEMON=1.
+            env_on = {**env, 'CLYNX_DAEMON': '1'}
+            (app / 'src/main.cx').write_text(
+                'module main;\n'
+                'import std::io;\n'
+                'fn main(): i32 { discard io::println("proj-v3"); return 0; }\n',
+                encoding='utf-8',
+            )
+            built_no = self.invoke('build', '--manifest-path', manifest, '--offline', '--no-daemon', env=env_on)
+            self.assertEqual(built_no['status'], 'success', built_no)
+            st4 = json.loads(run_tool('daemon', 'status', '--format', 'json').stdout)
+            self.assertEqual(st4['requests_served'], reqs_after_run, st4)
+
+            # 6. `crux daemon stop` stops cleanly.
+            stopped = run_tool('daemon', 'stop')
+            self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            st5 = run_tool('daemon', 'status', '--format', 'json')
+            self.assertEqual(st5.returncode, 1)
+            self.assertEqual(json.loads(st5.stdout)['status'], 'stopped')
+        finally:
+            subprocess.run([str(TOOL), 'daemon', 'stop'], cwd=self.root,
+                           capture_output=True, text=True, timeout=15, env=env)
 
 if __name__=='__main__':
     unittest.main(verbosity=2,failfast=True)

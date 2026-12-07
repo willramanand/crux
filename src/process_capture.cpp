@@ -557,7 +557,7 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
         BOOL launched = FALSE;
         {
             const std::lock_guard<std::mutex> lock(spawn_mutex());
-            const DWORD flags = EXTENDED_STARTUPINFO_PRESENT |
+            const DWORD flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW |
                                 (use_custom_env ? CREATE_UNICODE_ENVIRONMENT : 0) |
                                 (tune_priority ? CREATE_SUSPENDED : 0);
             launched = CreateProcessW(nullptr, wide_cmd.data(), nullptr, nullptr, TRUE, flags,
@@ -572,7 +572,11 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
         child_process = HandleGuard(pi.hProcess);
         if (tune_priority) {
             tune_child(child_process.get());
-            ResumeThread(child_thread.get());
+            if (ResumeThread(child_thread.get()) == static_cast<DWORD>(-1)) {
+                TerminateProcess(child_process.get(), 1);
+                WaitForSingleObject(child_process.get(), INFINITE);
+                throw std::runtime_error("cannot resume " + arguments[0]);
+            }
         }
     }
     {

@@ -15,9 +15,12 @@
 #include "hash.hpp"
 
 #include "build_cache.hpp"
+#include "codegen/link.hpp"
 #include "codegen/pool.hpp"
 #include "codegen/reachability.hpp"
 #include "crux.hpp"
+#include "daemon.hpp"
+#include "daemon_cache.hpp"
 #include "stack.hpp"
 #include "stdlib_cache.hpp"
 #include "summary.hpp"
@@ -1483,6 +1486,43 @@ int jobserver_dynamic(const fs::path& sig_dir) {
     return 0;
 }
 
+void set_env_var(const char* name, const char* value) {
+#ifdef _WIN32
+    require(_putenv_s(name, value ? value : "") == 0, std::string("putenv ") + name);
+#else
+    if (!value || *value == '\0') {
+        require(::unsetenv(name) == 0, std::string("unsetenv ") + name);
+    } else {
+        require(::setenv(name, value, 1) == 0, std::string("setenv ") + name);
+    }
+#endif
+}
+
+void backdate_mtime_and_ctime(const fs::path& path, int seconds_ago) {
+    const auto old_time = fs::file_time_type::clock::now() - std::chrono::seconds(seconds_ago);
+    fs::last_write_time(path, old_time);
+#ifdef _WIN32
+    const HANDLE h = CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    require(h != INVALID_HANDLE_VALUE, "backdate: CreateFileW failed");
+    FILE_BASIC_INFO info{};
+    const BOOL got = GetFileInformationByHandleEx(h, FileBasicInfo, &info, sizeof(info));
+    if (got) {
+        const LONGLONG delta = static_cast<LONGLONG>(seconds_ago) * 10'000'000LL;
+        info.LastWriteTime.QuadPart -= delta;
+        info.ChangeTime.QuadPart -= delta;
+        require(SetFileInformationByHandle(h, FileBasicInfo, &info, sizeof(info)) != 0,
+                "backdate: SetFileInformationByHandle failed");
+    }
+    CloseHandle(h);
+    require(got != 0, "backdate: GetFileInformationByHandleEx failed");
+#else
+    // POSIX st_ctim cannot be backdated without root; wait past the 2-second racily-clean window.
+    std::this_thread::sleep_for(std::chrono::milliseconds(2150));
+#endif
+}
+
 int stat_index_tests(const fs::path& scratch) {
     fs::remove_all(scratch);
     fs::create_directories(scratch);
@@ -1541,9 +1581,27 @@ int stat_index_tests(const fs::path& scratch) {
         require(d2.has_value() && !hit && digest_equal(d2->digest, product_digest(secret, "world")),
                 "stat-index: racily-clean same-size edit must invalidate");
     }
-    // Backdate mtime by 30 seconds so the file is cleanly outside the 2s racily-clean window.
+    // Backdating ONLY mtime leaves ctime fresh -> racily-clean guard (`max(mtime, ctime)`) MUST
+    // still refuse to persist/hit on immediate re-check.
     const auto old_time = fs::file_time_type::clock::now() - std::chrono::seconds(30);
     fs::last_write_time(target, old_time);
+    {
+        StatIndex idx(secret, index_file, false);
+        bool hit = true;
+        const auto d_fresh_ctime = idx.product_digest_of(target, 1024, &hit);
+        require(d_fresh_ctime.has_value() && !hit,
+                "stat-index: fresh ctime with backdated mtime must miss");
+        idx.save();
+    }
+    {
+        StatIndex idx(secret, index_file, false);
+        bool hit = true;
+        const auto d_still_racy = idx.product_digest_of(target, 1024, &hit);
+        require(d_still_racy.has_value() && !hit,
+                "stat-index: entry with fresh ctime must not be trusted across reload");
+    }
+    // Backdate BOTH mtime and ctime by 30 seconds so the file is cleanly outside the 2s window.
+    backdate_mtime_and_ctime(target, 30);
     {
         StatIndex idx(secret, index_file, false);
         bool hit = true;
@@ -1564,14 +1622,14 @@ int stat_index_tests(const fs::path& scratch) {
         const auto r1 = idx.raw_fingerprint_of(target, 1024, &raw_hit);
         require(r1.has_value() && raw_hit && *r1 == hash_hex("world"),
                 "stat-index: raw_fingerprint_of must hit");
-        // Modify in-place with same size -> mtime updates to now -> must miss & re-hash!
+        // Modify in-place with same size -> mtime/ctime update to now -> must miss & re-hash!
         write_bytes(target, "WORLD");
         const auto d2 = idx.product_digest_of(target, 1024, &hit);
         require(d2.has_value() && !hit && digest_equal(d2->digest, product_digest(secret, "WORLD")),
                 "stat-index: edited file must invalidate cached stat entry");
     }
     // Bypass mode must never trust persisted entries.
-    fs::last_write_time(target, old_time);
+    backdate_mtime_and_ctime(target, 30);
     {
         StatIndex idx(secret, index_file, false);
         (void)idx.product_digest_of(target, 1024);
@@ -1677,15 +1735,78 @@ int stdlib_cache_tests(const fs::path& scratch) {
         require(!cache.materialize_object(cgu_key, scratch / "dest_bad3.o").has_value(),
                 "stdlib-cache: tampered .sha accepted");
     }
-    // 3. Env & flag disabling.
+    // 3. Env & flag disabling + CLYNX_STD_CACHE_MAX_MIB parsing (0, invalid, valid, > 1 TiB).
     require(!resolve_stdlib_cache_dir(true, false).has_value(),
             "stdlib-cache: must disable under --no-incremental");
     require(!resolve_stdlib_cache_dir(false, true).has_value(),
             "stdlib-cache: must disable under --verify-incremental");
-    require(resolve_stdlib_cache_max_bytes() == std_cache_default_max_bytes ||
-                resolve_stdlib_cache_max_bytes() == 0 ||
-                resolve_stdlib_cache_max_bytes() >= (uint64_t{1} << 20),
-            "stdlib-cache: unexpected max bytes budget");
+    {
+        const auto saved_clynx = environment_value("CLYNX_STD_CACHE_MAX_MIB");
+        const auto saved_crux = environment_value("CRUX_STD_CACHE_MAX_MIB");
+        set_env_var("CRUX_STD_CACHE_MAX_MIB", nullptr);
+        set_env_var("CLYNX_STD_CACHE_MAX_MIB", nullptr);
+        require(resolve_stdlib_cache_max_bytes() == std_cache_default_max_bytes,
+                "stdlib-cache: unset MAX_MIB must return default");
+        set_env_var("CLYNX_STD_CACHE_MAX_MIB", "0");
+        require(resolve_stdlib_cache_max_bytes() == 0,
+                "stdlib-cache: MAX_MIB=0 must disable cap (unlimited)");
+        set_env_var("CLYNX_STD_CACHE_MAX_MIB", "16");
+        require(resolve_stdlib_cache_max_bytes() == (uint64_t{16} << 20),
+                "stdlib-cache: MAX_MIB=16 must return 16 MiB");
+        set_env_var("CLYNX_STD_CACHE_MAX_MIB", "1048576"); // exactly 1 TiB (allowed upper bound)
+        require(resolve_stdlib_cache_max_bytes() == (uint64_t{1048576} << 20),
+                "stdlib-cache: MAX_MIB=1048576 (1 TiB) must succeed");
+        for (const char* bad : {"abc", "-5", "1048577", "99999999999999999999", "016"}) {
+            set_env_var("CLYNX_STD_CACHE_MAX_MIB", bad);
+            require(resolve_stdlib_cache_max_bytes() == std_cache_default_max_bytes,
+                    std::string("stdlib-cache: invalid/over-1TiB MAX_MIB '") + bad +
+                        "' must fall back to default");
+        }
+        set_env_var("CLYNX_STD_CACHE_MAX_MIB", saved_clynx ? saved_clynx->c_str() : nullptr);
+        set_env_var("CRUX_STD_CACHE_MAX_MIB", saved_crux ? saved_crux->c_str() : nullptr);
+    }
+    // 3b. Phase 4B stdlib bundle metadata MAC & key checks.
+    {
+        const FileDigest fd{product_digest(secret, "bundle-payload"), 4096};
+        const std::string bmeta = format_std_bundle_meta(secret, fd);
+        const auto parsed_bmeta = parse_std_bundle_meta(secret, bmeta);
+        require(parsed_bmeta.has_value() && parsed_bmeta->size == fd.size &&
+                    digest_equal(parsed_bmeta->digest, fd.digest),
+                "std-bundle: meta round-trip failed");
+        std::string bad_bmeta = bmeta;
+        const auto pos = bad_bmeta.find("mac ");
+        bad_bmeta[pos + 4] = bad_bmeta[pos + 4] == 'a' ? 'b' : 'a';
+        require(!parse_std_bundle_meta(secret, bad_bmeta).has_value(),
+                "std-bundle: tampered meta MAC accepted");
+        require(!parse_std_bundle_meta(secret, std::string_view(bmeta).substr(0, 20)).has_value(),
+                "std-bundle: truncated meta accepted");
+        const std::vector<StdBundleMember> m1{
+            {hash_bytes("k1"), hash_bytes("d1"), scratch / "1.o"},
+            {hash_bytes("k2"), hash_bytes("d2"), scratch / "2.o"},
+        };
+        const Digest bk1 = std_bundle_key(secret, "x86_64-pc-windows-msvc", "x86_64", m1);
+        const Digest bk2 = std_bundle_key(secret, "x86_64-unknown-linux-gnu", "x86_64", m1);
+        require(!digest_equal(bk1, bk2), "std-bundle: triple must differentiate bundle key");
+
+        // Member product_digest mismatch on disk must be refused before bundling/caching.
+        std::vector<StdBundleMember> bad_members;
+        for (size_t i = 0; i < std_bundle_min_objects; ++i) {
+            const fs::path obj = scratch / ("bundle_m" + std::to_string(i) + ".o");
+            const std::string data = "dummy-obj-payload-" + std::to_string(i);
+            write_bytes(obj, data);
+            Digest pd = product_digest(secret, data);
+            if (i == 1) {
+                pd[0] ^= 0xFFu; // Tampered expected digest vs disk bytes.
+            }
+            bad_members.push_back(StdBundleMember{hash_bytes("bk" + std::to_string(i)), pd, obj});
+        }
+        const auto rejected =
+            prepare_std_bundle(secret, "x86_64-unknown-linux-gnu", "x86_64", bad_members,
+                               scratch / "bundle-cache-reject", scratch / "bundle-stage-reject.a",
+                               nullptr, /*coff_indexed=*/false);
+        require(!rejected.has_value(),
+                "std-bundle: prepare_std_bundle must refuse member whose on-disk bytes do not match product_digest");
+    }
     // 4. Size-cap LRU eviction: evicts oldest untouched entry while preserving recently hit entry.
     {
         const fs::path lru_root = scratch / "std-lru";
@@ -1728,6 +1849,374 @@ int stdlib_cache_tests(const fs::path& scratch) {
     std::printf("ok stdlib-cache\n");
     return 0;
 }
+
+int daemon_tests(const fs::path& scratch) {
+    (void)scratch;
+    auto push_u32 = [](std::string& out, uint32_t v) {
+        out.push_back(static_cast<char>(v & 0xFFu));
+        out.push_back(static_cast<char>((v >> 8) & 0xFFu));
+        out.push_back(static_cast<char>((v >> 16) & 0xFFu));
+        out.push_back(static_cast<char>((v >> 24) & 0xFFu));
+    };
+
+    // 1. Wire framing round-trip for StatusResp, StopResp, CompileReq, CompileResp.
+    {
+        DaemonStatus st_in;
+        st_in.pid = 4242;
+        st_in.uptime_secs = 123;
+        st_in.requests_served = 7;
+        st_in.rss_mib = 99;
+        st_in.cache_entries = 128;
+        st_in.build_id = "build-abc-123";
+        st_in.endpoint = "\\\\.\\pipe\\clynx-daemon-test";
+
+        const auto encoded_payload = encode_status_resp(st_in);
+        require(encoded_payload.has_value(), "daemon: encode StatusResp payload");
+        const auto frame_bytes = encode_daemon_frame(DaemonMsgType::StatusResp, *encoded_payload);
+        require(frame_bytes.has_value(), "daemon: encode StatusResp frame failed");
+
+        DaemonFrame decoded_frame;
+        require(decode_daemon_frame(*frame_bytes, decoded_frame), "daemon: decode StatusResp frame");
+        require(decoded_frame.type == DaemonMsgType::StatusResp, "daemon: StatusResp type");
+
+        DaemonStatus st_out;
+        require(decode_status_resp(decoded_frame.payload, st_out), "daemon: decode StatusResp");
+        require(st_out.pid == st_in.pid && st_out.uptime_secs == st_in.uptime_secs &&
+                    st_out.requests_served == st_in.requests_served &&
+                    st_out.rss_mib == st_in.rss_mib &&
+                    st_out.cache_entries == st_in.cache_entries &&
+                    st_out.build_id == st_in.build_id && st_out.endpoint == st_in.endpoint,
+                "daemon: StatusResp round-trip mismatch");
+    }
+    {
+        const auto payload = encode_stop_resp(true);
+        require(payload.has_value(), "daemon: encode StopResp payload");
+        const auto frame_bytes = encode_daemon_frame(DaemonMsgType::StopResp, *payload);
+        require(frame_bytes.has_value(), "daemon: encode StopResp frame");
+        DaemonFrame decoded;
+        require(decode_daemon_frame(*frame_bytes, decoded) &&
+                    decoded.type == DaemonMsgType::StopResp,
+                "daemon: decode StopResp frame");
+        bool ok = false;
+        require(decode_stop_resp(decoded.payload, ok) && ok, "daemon: decode StopResp payload");
+    }
+    {
+        DaemonCompileReq req_in;
+        req_in.stdin_tty = true;
+        req_in.stdout_tty = false;
+        req_in.stderr_tty = true;
+        req_in.cwd = "C:/work/proj";
+        req_in.argv = {"cruxc", "build", "main.cx", "-o", "app.exe"};
+        req_in.env = {{"PATH", "/usr/bin"}, {"CLYNX_STD_CACHE", "1"}};
+
+        const auto payload = encode_compile_req(req_in);
+        require(payload.has_value(), "daemon: encode CompileReq payload");
+        const auto frame_bytes = encode_daemon_frame(DaemonMsgType::CompileReq, *payload);
+        require(frame_bytes.has_value(), "daemon: encode CompileReq frame");
+        DaemonFrame decoded;
+        require(decode_daemon_frame(*frame_bytes, decoded) &&
+                    decoded.type == DaemonMsgType::CompileReq,
+                "daemon: decode CompileReq frame");
+
+        DaemonCompileReq req_out;
+        require(decode_compile_req(decoded.payload, req_out), "daemon: decode CompileReq");
+        require(req_out.stdin_tty == req_in.stdin_tty &&
+                    req_out.stdout_tty == req_in.stdout_tty &&
+                    req_out.stderr_tty == req_in.stderr_tty && req_out.cwd == req_in.cwd &&
+                    req_out.argv == req_in.argv && req_out.env == req_in.env,
+                "daemon: CompileReq round-trip mismatch");
+    }
+    {
+        DaemonCompileResp resp_in;
+        resp_in.exit_code = 1;
+        resp_in.daemon_hit = true;
+        resp_in.rss_mib = 256;
+        resp_in.requests_served = 42;
+        resp_in.cache_entries = 199;
+        resp_in.stdout_bytes = "Built app.exe\n";
+        resp_in.stderr_bytes = "warning: unused variable\n";
+
+        const auto payload = encode_compile_resp(resp_in);
+        require(payload.has_value(), "daemon: encode CompileResp payload");
+        const auto frame_bytes = encode_daemon_frame(DaemonMsgType::CompileResp, *payload);
+        require(frame_bytes.has_value(), "daemon: encode CompileResp frame");
+        DaemonFrame decoded;
+        require(decode_daemon_frame(*frame_bytes, decoded) &&
+                    decoded.type == DaemonMsgType::CompileResp,
+                "daemon: decode CompileResp frame");
+
+        DaemonCompileResp resp_out;
+        require(decode_compile_resp(decoded.payload, resp_out), "daemon: decode CompileResp");
+        require(resp_out.exit_code == resp_in.exit_code &&
+                    resp_out.daemon_hit == resp_in.daemon_hit &&
+                    resp_out.rss_mib == resp_in.rss_mib &&
+                    resp_out.requests_served == resp_in.requests_served &&
+                    resp_out.cache_entries == resp_in.cache_entries &&
+                    resp_out.stdout_bytes == resp_in.stdout_bytes &&
+                    resp_out.stderr_bytes == resp_in.stderr_bytes,
+                "daemon: CompileResp round-trip mismatch");
+    }
+
+    // 2. Oversized & malformed frame rejection.
+    {
+        const std::string huge(daemon_max_frame_bytes + 1, 'x');
+        require(!encode_daemon_frame(DaemonMsgType::CompileReq, huge).has_value(),
+                "daemon: encode must reject > 4 MiB payload");
+
+        DaemonFrame out;
+        // Truncated header
+        require(!decode_daemon_frame("CLXD01", out), "daemon: reject truncated header");
+        // Bad magic
+        std::string bad_magic = "BADMAGIC";
+        push_u32(bad_magic, daemon_protocol_version);
+        push_u32(bad_magic, 1u);
+        push_u32(bad_magic, 0u);
+        require(!decode_daemon_frame(bad_magic, out), "daemon: reject bad magic");
+        // Bad version
+        std::string bad_ver(daemon_magic, 8);
+        push_u32(bad_ver, 99u);
+        push_u32(bad_ver, 1u);
+        push_u32(bad_ver, 0u);
+        require(!decode_daemon_frame(bad_ver, out), "daemon: reject bad version");
+        // Unknown message type
+        std::string bad_type(daemon_magic, 8);
+        push_u32(bad_type, daemon_protocol_version);
+        push_u32(bad_type, 0xFFu);
+        push_u32(bad_type, 0u);
+        require(!decode_daemon_frame(bad_type, out), "daemon: reject unknown type");
+        // Oversized length field in header (> 4 MiB)
+        std::string oversize_hdr(daemon_magic, 8);
+        push_u32(oversize_hdr, daemon_protocol_version);
+        push_u32(oversize_hdr, 1u);
+        push_u32(oversize_hdr, static_cast<uint32_t>(daemon_max_frame_bytes + 1));
+        require(!decode_daemon_frame(oversize_hdr, out), "daemon: reject oversized header length");
+        // Trailing bytes
+        auto valid = encode_daemon_frame(DaemonMsgType::StatusReq, {});
+        require(valid.has_value(), "daemon: encode StatusReq");
+        valid->push_back('Z');
+        require(!decode_daemon_frame(*valid, out), "daemon: reject trailing bytes");
+    }
+
+    // 3. Count clamping BEFORE .reserve(...) (forged counts must fail cleanly without OOM).
+    // Wire layout of CompileReq: cwd(str), argc(u32), argv[argc](str), envc(u32),
+    // env[envc](str,str), stdin_tty(u8), stdout_tty(u8), stderr_tty(u8).
+    {
+        DaemonCompileReq req;
+        // Forged cwd_len = 0xFFFFFFFF
+        std::string bad_cwd;
+        push_u32(bad_cwd, 0xFFFFFFFFu);
+        require(!decode_compile_req(bad_cwd, req), "daemon: reject forged cwd_len");
+
+        // Forged argc = 0xFFFFFFFF
+        std::string bad_argc_max;
+        push_u32(bad_argc_max, 0u);          // cwd_len = 0
+        push_u32(bad_argc_max, 0xFFFFFFFFu); // argc
+        require(!decode_compile_req(bad_argc_max, req), "daemon: reject argc=0xFFFFFFFF");
+
+        // Forged argc > daemon_max_argv_count (even with plenty of trailing bytes)
+        std::string bad_argc_cap;
+        push_u32(bad_argc_cap, 0u); // cwd_len = 0
+        push_u32(bad_argc_cap, daemon_max_argv_count + 1);
+        bad_argc_cap.append((daemon_max_argv_count + 2) * 4, '\0');
+        require(!decode_compile_req(bad_argc_cap, req), "daemon: reject argc > cap");
+
+        // Forged argc > remaining / 4 (e.g. argc=100 with only 20 bytes left)
+        std::string bad_argc_rem;
+        push_u32(bad_argc_rem, 0u); // cwd_len = 0
+        push_u32(bad_argc_rem, 100u);
+        bad_argc_rem.append(20, '\0');
+        require(!decode_compile_req(bad_argc_rem, req), "daemon: reject argc > remaining/4");
+
+        // Forged envc = 0xFFFFFFFF
+        std::string bad_envc_max;
+        push_u32(bad_envc_max, 0u);          // cwd_len = 0
+        push_u32(bad_envc_max, 0u);          // argc = 0
+        push_u32(bad_envc_max, 0xFFFFFFFFu); // envc
+        require(!decode_compile_req(bad_envc_max, req), "daemon: reject envc=0xFFFFFFFF");
+
+        // Forged envc > daemon_max_env_count (even with plenty of trailing bytes)
+        std::string bad_envc_cap;
+        push_u32(bad_envc_cap, 0u); // cwd_len = 0
+        push_u32(bad_envc_cap, 0u); // argc = 0
+        push_u32(bad_envc_cap, daemon_max_env_count + 1);
+        bad_envc_cap.append((daemon_max_env_count + 2) * 8, '\0');
+        require(!decode_compile_req(bad_envc_cap, req), "daemon: reject envc > cap");
+
+        // Forged envc > remaining / 8
+        std::string bad_envc_rem;
+        push_u32(bad_envc_rem, 0u); // cwd_len = 0
+        push_u32(bad_envc_rem, 0u); // argc = 0
+        push_u32(bad_envc_rem, 100u);
+        bad_envc_rem.append(40, '\0');
+        require(!decode_compile_req(bad_envc_rem, req), "daemon: reject envc > remaining/8");
+
+        // Forged CompileResp stdout_len = 0xFFFFFFFF (after 4-byte exit_code)
+        DaemonCompileResp resp;
+        std::string bad_resp;
+        push_u32(bad_resp, 0u); // exit_code
+        push_u32(bad_resp, 0xFFFFFFFFu);
+        require(!decode_compile_resp(bad_resp, resp), "daemon: reject forged CompileResp len");
+
+        // Oversized StatusResp rejected before .reserve(...) and on decode
+        DaemonStatus huge_st;
+        huge_st.build_id.assign(daemon_max_frame_bytes, 'a');
+        require(!encode_status_resp(huge_st).has_value(),
+                "daemon: encode_status_resp must reject oversized fields");
+        DaemonStatus parsed_st;
+        std::string huge_st_payload(daemon_max_frame_bytes + 1, '\0');
+        require(!decode_status_resp(huge_st_payload, parsed_st),
+                "daemon: decode_status_resp must reject > 4 MiB payload");
+    }
+
+    // 4. Endpoint key isolation & safe address (never in %TEMP% / $TMPDIR).
+    {
+        const fs::path fake_exe = fs::current_path() / "cruxc";
+        const std::string k1 = daemon_endpoint_key("build-id-1", fake_exe);
+        const std::string k2 = daemon_endpoint_key("build-id-2", fake_exe);
+        require(k1.size() == 32 && k2.size() == 32 && k1 != k2,
+                "daemon: endpoint key must change when build_id changes");
+        // UAC / Integrity-Level boundary: medium vs high integrity and non-elevated vs elevated
+        // must never share a daemon endpoint key.
+        const std::string k_med =
+            daemon_endpoint_key_for_identity("build-id-1", fake_exe, "S-1-5-21-1000", 8192, false);
+        const std::string k_high =
+            daemon_endpoint_key_for_identity("build-id-1", fake_exe, "S-1-5-21-1000", 12288, false);
+        const std::string k_elev =
+            daemon_endpoint_key_for_identity("build-id-1", fake_exe, "S-1-5-21-1000", 12288, true);
+        require(k_med != k_high && k_high != k_elev && k_med != k_elev,
+                "daemon: endpoint key must separate integrity RIDs and UAC elevation");
+        const std::string addr = daemon_endpoint_address("build-id-1", fake_exe);
+        require(!addr.empty(), "daemon: endpoint address non-empty");
+#ifdef _WIN32
+        require(addr.rfind("\\\\.\\pipe\\clynx-daemon-", 0) == 0,
+                "daemon: Windows endpoint must be a named pipe under \\\\.\\pipe\\clynx-daemon-");
+#else
+        require(addr.find("daemon-") != std::string::npos && addr.ends_with(".sock"),
+                "daemon: POSIX endpoint must end with .sock");
+#endif
+    }
+
+    // 5. Bypass policy checks.
+    {
+        auto bypassed = [](std::initializer_list<const char*> args) {
+            std::vector<const char*> vec(args);
+            return daemon_should_bypass(static_cast<int>(vec.size()), vec.data());
+        };
+        require(!bypassed({"cruxc", "build", "main.cx", "-o", "app.exe"}),
+                "daemon: normal build must not bypass");
+        require(!bypassed({"cruxc", "check", "main.cx"}), "daemon: normal check must not bypass");
+        require(bypassed({"cruxc", "build", "main.cx", "--no-daemon"}),
+                "daemon: --no-daemon must bypass");
+        require(bypassed({"cruxc", "build", "main.cx", "--no-incremental"}),
+                "daemon: --no-incremental must bypass");
+        require(bypassed({"cruxc", "build", "main.cx", "--verify-incremental"}),
+                "daemon: --verify-incremental must bypass");
+        require(bypassed({"cruxc", "build", "main.cx", "--emit-llvm"}),
+                "daemon: --emit-llvm must bypass");
+        require(bypassed({"cruxc", "build", "main.cx", "--dump-ast"}),
+                "daemon: --dump-* must bypass");
+        require(bypassed({"cruxc", "--daemon-serve"}), "daemon: --daemon-serve must bypass");
+        require(bypassed({"cruxc", "--daemon-status"}), "daemon: --daemon-status must bypass");
+        require(bypassed({"cruxc", "--daemon-stop"}), "daemon: --daemon-stop must bypass");
+        require(bypassed({"cruxc", "--help"}), "daemon: --help must bypass");
+        require(bypassed({"cruxc", "--version"}), "daemon: --version must bypass");
+        require(bypassed({"cruxc", "--lsp"}), "daemon: --lsp must bypass");
+        require(bypassed({"cruxc", "run", "main.cx"}), "daemon: run must bypass");
+        require(bypassed({"cruxc", "check", "-"}), "daemon: stdin - must bypass");
+    }
+
+    // 6. DaemonLru entry-count & byte-budget eviction + MRU promotion.
+    {
+        DaemonLru<std::string, std::string> lru(3, 100);
+        lru.put("a", "111", 30);
+        lru.put("b", "222", 30);
+        lru.put("c", "333", 30);
+        require(lru.size() == 3 && lru.total_bytes() == 90, "daemon-lru: initial 3 entries");
+        // Promote "a" to MRU so "b" is LRU.
+        auto* got_a = lru.get("a");
+        require(got_a != nullptr && *got_a == "111", "daemon-lru: get(a) promotes MRU");
+        // Insert "d" (30 bytes) -> exceeds entry cap (3) and byte cap (100), evicts "b" (and "c" for bytes).
+        lru.put("d", "444", 30);
+        require(lru.get("b") == nullptr, "daemon-lru: LRU entry b must be evicted");
+        require(lru.get("a") != nullptr && lru.get("d") != nullptr,
+                "daemon-lru: MRU entries a and d must survive");
+        require(lru.size() <= 3 && lru.total_bytes() <= 100, "daemon-lru: caps respected");
+        // Oversized single item (> max_bytes) must not be inserted.
+        lru.put("huge", "xxx", 101);
+        require(lru.get("huge") == nullptr, "daemon-lru: item > max_bytes rejected");
+        // Update existing key adjusts byte budget.
+        const size_t before_bytes = lru.total_bytes();
+        lru.put("d", "4444", 40);
+        require(lru.total_bytes() == before_bytes + 10, "daemon-lru: replace updates byte count");
+        // take() removes and adjusts byte count.
+        auto taken = lru.take("d");
+        require(taken.has_value() && *taken == "4444" && lru.get("d") == nullptr,
+                "daemon-lru: take removes entry");
+        lru.clear();
+        require(lru.size() == 0 && lru.total_bytes() == 0, "daemon-lru: clear empties cache");
+    }
+
+    // 7. Mid-build edit race guard (B1): daemon_capture_warm_non_root_stamps must refuse to store
+    //    if a non-root file changed on disk between read and store, even when mtime is backdated
+    //    outside the racy window with identical byte length.
+    {
+        fs::create_directories(scratch);
+        const fs::path dep_path = scratch / "midbuild_dep.cx";
+        const std::string orig_text = "module dep;\npub fn val(): i32 { return 11; }\n";
+        const std::string race_text = "module dep;\npub fn val(): i32 { return 99; }\n";
+        require(orig_text.size() == race_text.size(), "daemon-b1: same-size fixture");
+        write_bytes(dep_path, orig_text);
+        const auto old_time = fs::file_time_type::clock::now() - std::chrono::seconds(10);
+        fs::last_write_time(dep_path, old_time);
+        const auto stat_at_read = query_file_stat(dep_path);
+        require(stat_at_read.has_value(), "daemon-b1: initial stat failed");
+
+        Program prog;
+        Source root_src;
+        root_src.path = (scratch / "midbuild_main.cx").string();
+        auto root = std::make_unique<Unit>();
+        root->source = &root_src;
+        root->module.name = "app";
+        prog.units.push_back(std::move(root));
+
+        Source dep_src;
+        dep_src.path = dep_path.string();
+        dep_src.text = orig_text;
+        auto dep = std::make_unique<Unit>();
+        dep->source = &dep_src;
+        dep->module.name = "dep";
+        dep->read_stat = stat_at_read;
+        prog.units.push_back(std::move(dep));
+
+        std::vector<WarmUnitStamp> stamps;
+        // Before any mid-build edit: capture AND warm-program validation must both succeed.
+        require(daemon_capture_warm_non_root_stamps(prog, 1024 * 1024, stamps),
+                "daemon-b1: clean capture must succeed");
+        require(stamps.size() == 1 && digest_equal(stamps[0].compiled_raw_digest, hash_bytes(orig_text)),
+                "daemon-b1: captured stamp must record compiled raw digest");
+
+        WarmProgramEntry entry;
+        entry.program = std::make_unique<Program>(std::move(prog));
+        entry.non_root_stamps = stamps;
+        require(daemon_validate_warm_program(entry, 1024 * 1024, 1),
+                "daemon-b1: daemon_validate_warm_program must accept unchanged non-root file");
+
+        // Simulate mid-build edit + backdate mtime > 10s into the past.
+        write_bytes(dep_path, race_text);
+        fs::last_write_time(dep_path, old_time);
+        std::vector<WarmUnitStamp> stamps_after;
+        require(!daemon_capture_warm_non_root_stamps(*entry.program, 1024 * 1024, stamps_after),
+                "daemon-b1: mid-build edit (even backdated with same size) must refuse warm cache store");
+
+        // Also verify daemon_validate_warm_program rejects the populated entry now that
+        // dep.cx has changed on disk (ctime/digest drift).
+        require(!daemon_validate_warm_program(entry, 1024 * 1024, 1),
+                "daemon-b1: daemon_validate_warm_program must reject drifted non-root file");
+    }
+
+    std::printf("ok daemon\n");
+    return 0;
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1735,7 +2224,7 @@ int main(int argc, char** argv) {
         require(argc == 3,
                 "usage: crux-hash-tests "
                 "vectors|stream|secret|refused|deep|manifest|workers|pool|jobserver|jobserver-leak|"
-                "jobserver-hold|jobserver-dynamic|stat-index|stdlib-cache <path>");
+                "jobserver-hold|jobserver-dynamic|stat-index|stdlib-cache|daemon <path>");
         const std::string mode = argv[1];
         const fs::path path = argv[2];
         if (mode == "vectors") {
@@ -1779,6 +2268,9 @@ int main(int argc, char** argv) {
         }
         if (mode == "stdlib-cache") {
             return stdlib_cache_tests(path);
+        }
+        if (mode == "daemon") {
+            return daemon_tests(path);
         }
         require(false, "unknown mode " + mode);
     } catch (const std::exception& error) {

@@ -1,8 +1,12 @@
 // Native link line (fast-builds P1b 8c): moved from main.cpp so cruxc and llvm-smoke share it.
 #pragma once
 
+#include "build_cache.hpp"
+
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -40,10 +44,45 @@ std::vector<std::string> archive_command(const std::vector<std::string>& members
 // H1.5 (D82): the link arguments `--sanitize=<set>` appends (`address`, `fuzzer`,
 // `address,fuzzer`; empty: that set's runtime was not captured on this host).
 std::vector<std::string> sanitizer_link_arguments(std::string_view set);
-// R10.3: release link tuning per optimization level. At -O1 (fast dev release), disables ICF
-// (/OPT:NOICF on Windows, --icf=none on Linux) when the base link line enables it; -O2/-O3 keep
-// /OPT:REF,ICF / --icf=safe.
+// R10.3 / Phase 4B: link tuning per optimization level. At -O0 (dev) and -O1 (fast dev release),
+// disables ICF (/OPT:NOICF on Windows, --icf=none on Linux) when the base link line enables it,
+// keeping /OPT:REF / --gc-sections enabled; -O2/-O3 keep /OPT:REF,ICF / --icf=safe.
 std::vector<std::string> release_link_arguments(int opt_level);
+// Phase 4B: cached pre-archived unchanged `shipped_std` CGU bundle for fast O0 dev linking.
+constexpr std::size_t std_bundle_min_objects = 4;
+constexpr std::uint64_t std_bundle_max_bytes = std::uint64_t{128} << 20; // 128 MiB
+
+struct StdBundleMember {
+    Digest cgu_key{};
+    Digest product_digest{};
+    std::filesystem::path path;
+};
+
+// Deterministic keyed bundle identity over target triple/arch + sorted (cgu_key, product_digest).
+Digest std_bundle_key(const Digest& secret, std::string_view triple, std::string_view arch,
+                      const std::vector<StdBundleMember>& members);
+
+// MAC-verified sidecar metadata for a cached stdlib bundle (`<bundle_key>.sha`).
+std::string format_std_bundle_meta(const Digest& secret, const FileDigest& digest);
+std::optional<FileDigest> parse_std_bundle_meta(const Digest& secret, std::string_view bytes);
+
+// Writes a deterministic `!<arch>\n` archive in-process (no subprocess). When `coff_indexed` is
+// true (Windows COFF), emits the First Linker Member (`/`) symbol index and returns nullopt if any
+// member is BigObj, malformed, or carries `.CRT$` / `.drectve` sections (safe fallback to loose
+// objects). Returns the archive's keyed `FileDigest` on success.
+std::optional<FileDigest> write_std_bundle_archive(const Digest& secret,
+                                                   const std::vector<StdBundleMember>& members,
+                                                   const std::filesystem::path& output,
+                                                   bool coff_indexed);
+
+// Reuses a verified cached bundle from `<cache_root>/bundles/` (when `cache_root` is non-empty) or
+// writes a deterministic bundle to `staging_output` (`--no-incremental`), returning the archive
+// path or nullopt to fall back to individual objects.
+std::optional<std::filesystem::path>
+prepare_std_bundle(const Digest& secret, std::string_view triple, std::string_view arch,
+                   std::vector<StdBundleMember> members, const std::filesystem::path& cache_root,
+                   const std::filesystem::path& staging_output, StatIndex* stat_index,
+                   bool coff_indexed, bool* cache_hit = nullptr);
 // Perf P1a: cap linker worker threads (/threads:N on lld-link, --threads=N on ld.lld) to the
 // effective worker budget so the linker does not oversubscribe high-core machines.
 std::vector<std::string> linker_thread_arguments(std::string_view os, std::size_t threads);

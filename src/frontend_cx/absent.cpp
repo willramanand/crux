@@ -19,4 +19,5 @@ void install_borrow_checker() {}
 bool can_potentially_rehydrate_standalone(const Program& /*program*/) {
     return false;
 }
+void install_ast_cache_codec() {}
 } // namespace crux::frontend_cx

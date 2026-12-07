@@ -4402,7 +4402,13 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
     }
     // A root recheck reusing a parametric instance another unit made reads that unit's parameter
     // leaves where a full check may have made it anew from the root's: check in full instead.
-    const auto reused = [&](const auto& instance) {
+    const Unit* root_for_use = program.units.empty() ? nullptr : program.units[0].get();
+    const bool non_root_context =
+        program.checking_unit != nullptr && program.checking_unit != root_for_use;
+    const auto reused = [&](auto& instance) {
+        if (non_root_context) {
+            instance.non_root_used = true;
+        }
         if (program.root_rechecking && !instance.root_made && instance.type.traits &&
             instance.type.traits->parametric) {
             program.reclaim_failed = true;
@@ -4538,6 +4544,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         instance.instance_args = std::move(args);
         instance.instance_depth = depth;
         instance.root_made = root_made;
+        instance.non_root_used = !root_made;
         (*program.structures)[name] = &instance;
         program.structure_instances.push_back(std::move(made));
         build(
@@ -4630,6 +4637,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
     instance.instance_args = std::move(args);
     instance.instance_depth = depth;
     instance.root_made = root_made;
+    instance.non_root_used = !root_made;
     (*program.enumerations)[name] = &instance;
     program.enumeration_instances.push_back(std::move(made));
     build(
@@ -4681,6 +4689,10 @@ Type make_tuple(Program& program, Unit* use, std::vector<Type> elements, Span sp
         if (existing->second->poisoned && !program.navigating) {
             throw Poisoned{};
         }
+        const Unit* root_for_use = program.units.empty() ? nullptr : program.units[0].get();
+        if (program.checking_unit != nullptr && program.checking_unit != root_for_use) {
+            existing->second->non_root_used = true;
+        }
         if (program.root_rechecking && !existing->second->root_made &&
             existing->second->type.traits && existing->second->type.traits->parametric) {
             program.reclaim_failed = true;
@@ -4728,6 +4740,7 @@ Type make_tuple(Program& program, Unit* use, std::vector<Type> elements, Span sp
     instance.instance_args = elements;
     instance.instance_depth = depth;
     instance.root_made = root_made;
+    instance.non_root_used = !root_made;
     instance.fields.reserve(elements.size());
     for (size_t i = 0; i < elements.size(); ++i) {
         instance.fields.push_back(Field{std::to_string(i), elements[i], span, true});
@@ -5492,7 +5505,15 @@ template <typename Nominal> StorageLayout layout_with(const Type& type, const No
 // R8.1: a generic instance's clone forms `T fails E` shapes nothing spelled (`JoinHandle<bool>
 // fails i32` from `R fails i32`); lowering matches on them, so make the enum on demand.
 Type instance_result_shape(Program& program, size_t unit, const Type& result) {
-    return result_shape(program, *program.units[unit], result, Span{});
+    const bool existed = program.enumerations && program.enumerations->contains(result.name);
+    Type out = result_shape(program, *program.units[unit], result, Span{});
+    if (!existed && program.enumerations) {
+        if (auto found = program.enumerations->find(out.name);
+            found != program.enumerations->end()) {
+            found->second->post_check_only = true;
+        }
+    }
+    return out;
 }
 // R4c c5 (D473): a generic fn instance's clone maps a parametric shape (`Pair<T, u8>`) to the
 // concrete instance for its substituted arguments, made on demand after checking.
@@ -30171,23 +30192,56 @@ class Phases {
         }
         // UA.2 & UA.4: eager E0806 / meta::Record check for concrete generic calls and
         // derived interface default bodies (errors reported at call / conformance site).
+        struct NonRootBodyChecksData {
+            std::vector<Checker::ConstForReq> const_for_reqs;
+            std::vector<Checker::GenericCallEdge> generic_edges;
+            std::vector<Checker::StaticAssertReq> static_assert_reqs;
+        };
         std::unordered_map<const Function*, std::vector<Checker::ConstForReq>> reqs_by_fn;
         std::unordered_map<const Function*, std::vector<Checker::GenericCallEdge>> edges_by_fn;
         std::unordered_map<const Function*, std::vector<const Checker::StaticAssertReq*>>
             asserts_by_fn;
+        std::shared_ptr<NonRootBodyChecksData> saved_non_root;
+        if (!root_only) {
+            saved_non_root = std::make_shared<NonRootBodyChecksData>();
+        } else if (program.non_root_body_checks) {
+            saved_non_root =
+                std::static_pointer_cast<NonRootBodyChecksData>(program.non_root_body_checks);
+            for (const auto& req : saved_non_root->const_for_reqs) {
+                reqs_by_fn[req.fn].push_back(req);
+            }
+            for (const auto& edge : saved_non_root->generic_edges) {
+                edges_by_fn[edge.caller].push_back(edge);
+            }
+            for (const auto& req : saved_non_root->static_assert_reqs) {
+                asserts_by_fn[req.fn].push_back(&req);
+            }
+        }
         for (size_t index : units_in_order()) {
             if (!checkers[index]) {
                 continue;
             }
             for (const auto& req : checkers[index]->const_for_reqs()) {
                 reqs_by_fn[req.fn].push_back(req);
+                if (!root_only && index != 0 && saved_non_root) {
+                    saved_non_root->const_for_reqs.push_back(req);
+                }
             }
             for (const auto& edge : checkers[index]->generic_edges()) {
                 edges_by_fn[edge.caller].push_back(edge);
+                if (!root_only && index != 0 && saved_non_root) {
+                    saved_non_root->generic_edges.push_back(edge);
+                }
             }
             for (const auto& req : checkers[index]->static_assert_reqs()) {
                 asserts_by_fn[req.fn].push_back(&req);
+                if (!root_only && index != 0 && saved_non_root) {
+                    saved_non_root->static_assert_reqs.push_back(req);
+                }
             }
+        }
+        if (!root_only) {
+            program.non_root_body_checks = std::move(saved_non_root);
         }
         // UA2: a deferred `static_assert` of `fn`, evaluated as its instance for `args`; the
         // failure (or a condition that still does not fold) is reported at `span` of `source`.
@@ -30816,14 +30870,19 @@ void forget_root_checking(Program& program) {
         program.structures->erase(env->type.name.str());
         return true;
     });
-    const auto rooted = [&](const auto& instance) {
-        return instance->root_made || names_root(instance->type.name.str());
+    // Phase 4A: selectively drop ONLY root-only instances (`!non_root_used`) without discarding
+    // non-root instances or forcing a full recheck! Any instance used by a non-root unit that
+    // does not name the root stays alive; only the (DAG-impossible) case where a non-root unit
+    // used an instance naming the root falls back to dropping all instances (`instances_forgotten`).
+    const auto poisoned_shared = [&](const auto& instance) {
+        return instance->non_root_used && names_root(instance->type.name.str());
     };
     if (std::any_of(program.structure_instances.begin(), program.structure_instances.end(),
-                    rooted) ||
+                    poisoned_shared) ||
         std::any_of(program.enumeration_instances.begin(), program.enumeration_instances.end(),
-                    rooted) ||
-        std::any_of(program.tuple_structures.begin(), program.tuple_structures.end(), rooted)) {
+                    poisoned_shared) ||
+        std::any_of(program.tuple_structures.begin(), program.tuple_structures.end(),
+                    poisoned_shared)) {
         program.instances_forgotten = true;
         for (const auto& instance : program.structure_instances) {
             dropped.push_back(instance->type.name.str());
@@ -30840,6 +30899,34 @@ void forget_root_checking(Program& program) {
         program.structure_instances.clear();
         program.enumeration_instances.clear();
         program.tuple_structures.clear();
+    } else {
+        auto drop_root_only = [&](auto& vec, auto& map) {
+            std::erase_if(vec, [&](const auto& instance) {
+                if (!instance->non_root_used) {
+                    dropped.push_back(instance->type.name.str());
+                    map->erase(instance->type.name.str());
+                    return true;
+                }
+                // Kept because a non-root unit depends on it (and it does not name root).
+                instance->root_made = false;
+                return false;
+            });
+        };
+        drop_root_only(program.structure_instances, program.structures);
+        drop_root_only(program.enumeration_instances, program.enumerations);
+        drop_root_only(program.tuple_structures, program.structures);
+    }
+    // Remove root const_functions entries before units[0]->module is replaced.
+    if (!program.const_functions.empty()) {
+        const auto& root_fns = program.units[0]->module.functions;
+        std::unordered_set<const Function*> root_fn_ptrs;
+        root_fn_ptrs.reserve(root_fns.size());
+        for (const auto& fn : root_fns) {
+            root_fn_ptrs.insert(&fn);
+        }
+        std::erase_if(program.const_functions, [&](const auto& entry) {
+            return root_fn_ptrs.contains(entry.second);
+        });
     }
     // The kept instances' names stay spent; the recheck's new ones add to them.
     program.instance_name_bytes = 0;
@@ -30875,37 +30962,23 @@ void forget_root_checking(Program& program) {
         program.associated_consts.erase(key);
     }
     program.root_associated_consts.clear();
-    // IS1 A2 (debt :555): entries naming a root interface (its address dies with the old
-    // root), a root target, or made by the root's conformances go too, whoever added them.
-    std::set<const Interface*> root_interfaces;
-    for (const auto& interface : root_module->interfaces) {
-        root_interfaces.insert(&interface);
-    }
-    const auto root_key = [&](const Interface* interface, std::string_view target) {
-        const auto dot = target.rfind('.');
-        return root_interfaces.contains(interface) ||
-               (dot != std::string_view::npos && target.substr(0, dot) == name);
-    };
-    std::erase_if(program.conformances,
-                  [&](const auto& key) { return root_key(key.first, key.second); });
-    std::erase_if(program.associated_types, [&](const auto& entry) {
-        return root_key(entry.first.first, entry.first.second);
-    });
-    std::erase_if(program.conformance_methods, [&](const auto& entry) {
-        return root_key(std::get<0>(entry.first), std::get<1>(entry.first)) ||
-               entry.second.second == root_module;
-    });
-    // IS1 A3: statement / list homes the root declared (or naming root parts).
-    std::erase_if(program.conformance_homes, [&](const auto& entry) {
-        return root_key(std::get<0>(entry.first), std::get<1>(entry.first)) ||
-               entry.second == root_module;
-    });
+    // Clear transient check queues so zero stale Unit*/TypeAlias*/instance entries survive.
+    program.instance_bound_checks.clear();
+    program.alias_bound_checks.clear();
+    program.deferred_storage.clear();
+    program.unsettled_instances.clear();
+    program.instance_nesting = 0;
+    program.template_fields = 0;
+    program.type_parameters = nullptr;
     std::erase_if(program.result_shapes, [&](const std::unique_ptr<Enumeration>& shape) {
         shape->root_seen = false;
-        if (shape->module_name != name) {
+        const bool mentions_root = names_root(shape->name);
+        const bool from_post_check = shape->post_check_only;
+        if (shape->module_name != name && !mentions_root && !from_post_check) {
             return false;
         }
-        if (shape->import_phase != Program::phase_never) {
+        if (shape->module_name == name && !mentions_root && !from_post_check &&
+            shape->import_phase != Program::phase_never) {
             shape->reclaim = true; // D242: the new root must create it again, alike
             kept.insert(shape.get());
             return false;
@@ -30927,6 +31000,40 @@ void forget_root_checking(Program& program) {
         }
         dropped.push_back(entry.first);
         return true;
+    });
+    // IS1 A2 (debt :555): entries naming a root interface (its address dies with the old
+    // root), a root target, any dropped root-only instance or post-check result shape, or made by
+    // the root's conformances go too, whoever added them.
+    std::unordered_set<std::string> dropped_set(dropped.begin(), dropped.end());
+    std::set<const Interface*> root_interfaces;
+    for (const auto& interface : root_module->interfaces) {
+        root_interfaces.insert(&interface);
+    }
+    const auto stale_target = [&](const Interface* interface, const std::string& target) {
+        const auto dot = target.rfind('.');
+        return root_interfaces.contains(interface) ||
+               (dot != std::string::npos && std::string_view(target).substr(0, dot) == name) ||
+               names_root(target) || dropped_set.contains(target);
+    };
+    std::erase_if(program.conformances,
+                  [&](const auto& key) { return stale_target(key.first, key.second); });
+    std::erase_if(program.conformance_conditions, [&](const auto& entry) {
+        return stale_target(entry.first.first, entry.first.second);
+    });
+    std::erase_if(program.associated_types, [&](const auto& entry) {
+        return stale_target(entry.first.first, entry.first.second);
+    });
+    std::erase_if(program.associated_consts, [&](const auto& entry) {
+        return stale_target(entry.first.first, entry.first.second);
+    });
+    std::erase_if(program.conformance_methods, [&](const auto& entry) {
+        return stale_target(std::get<0>(entry.first), std::get<1>(entry.first)) ||
+               entry.second.second == root_module;
+    });
+    // IS1 A3: statement / list homes the root declared (or naming root parts / dropped instances).
+    std::erase_if(program.conformance_homes, [&](const auto& entry) {
+        return stale_target(std::get<0>(entry.first), std::get<1>(entry.first)) ||
+               entry.second == root_module;
     });
     for (const auto& key : dropped) {
         if (program.nominal_layouts) {

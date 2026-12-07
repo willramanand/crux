@@ -59,6 +59,8 @@ def clean_env(log=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("CRUX_INTERNAL_")}
     if "CLYNX_STD_CACHE" not in env and "CRUX_STD_CACHE" not in env:
         env["CLYNX_STD_CACHE"] = "off"
+    if "CLYNX_DAEMON" not in env and "CRUX_DAEMON" not in env:
+        env["CLYNX_DAEMON"] = "off"
     if log is not None:
         env["CRUX_INTERNAL_BORROW_LOG"] = str(log)
     return env
