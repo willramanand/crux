@@ -41,7 +41,7 @@ noinline fn vendored_version(): u64 {{ return 0; }}
 noinline fn vendored_bound(n: u64): u64 {{ return n; }}
 noinline fn {unit}_version(): u64 {{ return vendored_version(); }}
 noinline fn {unit}_bound(): u64 {{ return vendored_bound({size}); }}
-fn main(): i32 {{ return 0; }}
+fn main(): i32 {{ discard {unit}_version(); discard {unit}_bound(); return 0; }}
 """
 
 HARNESS = r"""#include <stdio.h>

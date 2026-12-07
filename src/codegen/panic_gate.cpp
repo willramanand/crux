@@ -319,7 +319,9 @@ void check_panic_reachability(const Program& program, Source& report,
     // are a dev-build debugging aid (off in release, `--unsafe-checks`), so a dev `crux check`
     // judges the same panics as the release library ships with. The dev binary keeps them.
     lowering.unsafe_checks = false;
-    const auto cgus = partition(program, options.release);
+    ReachabilityOptions reach_opts;
+    reach_opts.disabled = true;
+    const auto cgus = partition(program, options.release, reach_opts);
     Graph graph;
     for (size_t i = 0; i < cgus.cgus.size(); ++i) {
         add_module(graph, llvm_ir(program, cgus, i, lowering));

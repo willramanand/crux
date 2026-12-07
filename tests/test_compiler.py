@@ -12449,18 +12449,22 @@ fn main(): i32 {
             "fn main(): i32 {\n    let sq = Sq { s: 3 };\n    let p: fn(i32): i32 = twice;\n"
             "    let d = D { v: 1 };\n    return measure(&sq) + p(5) + called() + d.v - 1;\n}\n")
         counts = {}
-        for mode in ("debug", "release"):
+        for mode in ("off", "debug", "release"):
             with self.subTest(mode=mode):
                 exe = source.parent / f"{mode}{'.exe' if os.name == 'nt' else ''}"
                 timing = source.parent / f"{mode}.json"
                 args = ["build", source, "-o", exe, "--format", "json", "--timings", timing]
+                env = {"CRUX_INTERNAL_O2_CGUS": "whole"}
+                if mode == "off":
+                    env["CRUX_INTERNAL_REACHABILITY"] = "off"
                 result = self.invoke(*(args + (["--release"] if mode == "release" else [])),
-                                     env={"CRUX_INTERNAL_O2_CGUS": "whole"})
+                                     env=env)
                 self.assertEqual(result.returncode, 0, self.envelope(result))
                 run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10 * SCALE)
                 self.assertEqual(run.returncode, 21, run.stderr)
                 counts[mode] = json.loads(timing.read_text())["counters"]["functions_lowered"]
-        self.assertGreaterEqual(counts["debug"] - counts["release"], 40, counts)
+        self.assertGreaterEqual(counts["off"] - counts["release"], 40, counts)
+        self.assertLess(counts["debug"], 20, counts)
         self.assertLess(counts["release"], 20, counts)
 
     def test_c_variadic_imports(self):
@@ -12600,7 +12604,7 @@ fn main(): i32 {
                 "fn g(look: &mut FnMut(const c_char*): void*?): i32 fails DylibError {\n"
                 "    let t = try w<X>(look);\n    let add = t.add;\n"
                 "    unsafe {\n        return ok(add(1, 2));\n    }\n}\n"
-                "fn main() {}\n")
+                "fn main() { var k = 0; var l = fn(p: const c_char*): void*? { k += 1; return null; }; discard g(&mut l); }\n")
         for text, code in ((table + wrap.replace("<X>", "<Table>"), None),
                            ("reflect c struct Bad {\n    pub add: extern C fn(c_int, c_int): c_int;\n"
                             "    pub n: u32;\n}\n" + wrap.replace("<X>", "<Bad>"), "E0872")):
@@ -14807,12 +14811,12 @@ fn main(): i32 {
                     counters["cgus_reused"], subprocess.run([str(output)]).returncode)
         # Its own output (slot): the no-op check does not read the internal A/B variable.
         copies = {**os.environ, "CRUX_INTERNAL_INSTANCES": "copies"}
-        self.assertEqual(build(copies, source.parent / "copies.exe"), (1, 2, 3, 0, 4))
-        self.assertEqual(build(), (1, 1, 4, 0, 4))
+        self.assertEqual(build(copies, source.parent / "copies.exe"), (1, 2, 2, 0, 4))
+        self.assertEqual(build(), (1, 1, 3, 0, 4))
         other = source.parent / "other.cx"
         other.write_text(other.read_text().replace("return dep::pick(3, 4);",
                                                    "if (dep::pick(true, false)) { return 5; } return 0;"))
-        self.assertEqual(build(), (2, 2, 2, 2, 6))
+        self.assertEqual(build(), (2, 2, 2, 1, 6))
         metadata = [json.loads(p.read_text()) for p in (WORK / ".crux/compiler/cache").glob("*/metadata.json")]
         names = [c["name"] for m in metadata if m["output"] == str(executable) for c in m["cgus"]]
         self.assertEqual(names.count("<instances>"), 1, names)
@@ -14872,13 +14876,13 @@ fn main(): i32 {
             self.assertEqual(subprocess.run([str(executable)]).returncode, 7)
             counters = json.loads(timing.read_text())["counters"]
             return counters["cgus_built"], counters["cgus_reused"]
-        self.assertEqual(build(), (4, 0))
+        self.assertEqual(build(), (3, 0))
         leaf = source.parent / "leaf.cx"
         leaf.write_text(leaf.read_text() + " pub fn extra(): i32 { return 0; }")
-        self.assertEqual(build(), (2, 2))
+        self.assertEqual(build(), (2, 1))
         box = source.parent / "box.cx"
         box.write_text(box.read_text().replace("pub w: i32", "pub w: i64"))
-        self.assertEqual(build(), (3, 1))
+        self.assertEqual(build(), (2, 1))
 
     def test_early_cutoff_reexport_names_defining_unit(self):
         # P2 b5 fix: a `pub import` folds its defining unit's surface structurally. A loose build
@@ -15199,7 +15203,7 @@ fn main(): i32 {
         def edit(name, old, new):
             path = source.parent / name
             path.write_text(path.read_text().replace(old, new))
-        self.assertIn("matches a clean build (4 CGUs", build(0)) # + the instance shard
+        self.assertIn("matches a clean build (3 CGUs", build(0)) # + the instance shard; dep has 0 non-generic fns
         self.assertIn("matches a clean build (no-op hit", build(0))
         edit("lib.cx", "x * 2", "x * 3") # body
         self.assertIn("matches a clean build", build(0))
@@ -15211,10 +15215,10 @@ fn main(): i32 {
         (source.parent / "added.cx").write_text("module added; pub fn one(): i32 { return 1; }")
         edit("main.cx", "import dep;", "import dep; import added;")
         edit("main.cx", "return lib::twice(3)", "return added::one() + lib::twice(3)")
-        self.assertIn("matches a clean build (5 CGUs", build(0))
+        self.assertIn("matches a clean build (4 CGUs", build(0))
         edit("main.cx", "import dep; import added;", "import dep;")
         edit("main.cx", "return added::one() + lib::twice(3)", "return lib::twice(3)")
-        self.assertIn("matches a clean build (4 CGUs", build(0))
+        self.assertIn("matches a clean build (3 CGUs", build(0))
         self.assertEqual(subprocess.run([str(executable)]).returncode, 10)
         self.assertEqual(list(temp.iterdir()), []) # a match keeps nothing
         # RED proof: the stale-object mutant reuses lib's previous object after a body edit.
@@ -15863,8 +15867,8 @@ fn main(): i32 {
         self.assertEqual(subprocess.run([str(executable)]).returncode, 1)
         dep.write_text(dep.read_text().replace("return 1;", "return 2;"))
         counters = build()
-        # P2 b7 (D-P2.49): the Holder<i32>.score instance: a 3rd CGU, the shard; main folds dep (D-P2.51).
-        self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (3, 0))
+        # P2 b7 (D-P2.49): the Holder<i32>.score instance: a 2nd CGU, the shard; dep has 0 non-generic fns (pruned).
+        self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (2, 0))
         self.assertEqual(subprocess.run([str(executable)]).returncode, 2)
 
     def test_generic_type_destructors(self):
@@ -15914,8 +15918,8 @@ fn main(): i32 {
         self.assertEqual(subprocess.run([str(executable)]).returncode, 1)
         dep.write_text(dep.read_text().replace("new M {};", "new M {}; new M {};"))
         counters = build()
-        # P2 b7 (D-P2.49): the drop fn Holder<i32> instance: a 3rd CGU, the shard; main folds dep (D-P2.51).
-        self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (3, 0))
+        # P2 b7 (D-P2.49): the drop fn Holder<i32> instance: a 2nd CGU, the shard; dep has 0 non-generic fns (pruned).
+        self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (2, 0))
         self.assertEqual(subprocess.run([str(executable)]).returncode, 1)
 
     def test_enum_destructors(self):
@@ -16422,8 +16426,8 @@ fn main(): i32 {
         self.assertEqual(subprocess.run([str(executable)]).returncode, 1)
         dep.write_text(dep.read_text().replace("return 1;", "return 2;"))
         counters = build()
-        # P2 b7 (D-P2.49): the Pair<i32, u8>.get instance: a 3rd CGU, the shard; main folds dep (D-P2.51).
-        self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (3, 0))
+        # P2 b7 (D-P2.49): the Pair<i32, u8>.get instance: a 2nd CGU, the shard; dep has 0 non-generic fns (pruned).
+        self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (2, 0))
         self.assertEqual(subprocess.run([str(executable)]).returncode, 2)
 
     def test_generic_expression_rule(self):
@@ -16522,6 +16526,7 @@ fn main(): i32 {
                    "fn same(a:i32*,b:i32*):bool{let c=a;return a==c&&!(a!=b)||a<b||a>=b;}"
                    "fn deep(p:const u8**,r:u8*[4]*,s:u8[4]*,t:&i32*):i32{let q=p;return 0;}"
                    "fn main():i32{let n=Node{next:null,data:null,raw:null};var m=n;m.next=null;"
+                   "var rx:i32=1;let rp=&raw mut rx;discard same(rp,rp);"
                    "let x:u64=3;let y=x as u64*2;"
                    "if(n.next==null&&m.data==null&&n.raw==null&&y==6){return 42;}return 1;}")
         self.native(program, 42)
@@ -16745,7 +16750,9 @@ fn main(): i32 {
                   "fn df(p:i32*,q:i32*):isize{unsafe{return p.diff(q);}}"
                   "fn dz(p:Z*,q:Z*):isize{unsafe{return p.diff(q);}}"
                   "fn ca(p:i32*):const u8*{return p.cast<u8>().cast_const();}"
-                  "fn main(){}")
+                  "fn main(){var x:i32=0;let p=&raw mut x;var z=Z{};let pz=&raw mut z;"
+                  "discard ia(p,1);discard isub(p,1);discard io(p,1);discard wa(p,1);discard wo(p,1);"
+                  "discard ad(p);discard ex(p);discard wd(p,0);discard df(p,p);discard dz(pz,pz);discard ca(p);}")
         source = self.fixture(shapes)
         executable = source.parent / ("ir.exe" if os.name == "nt" else "ir")
         result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
@@ -16872,7 +16879,9 @@ fn main(): i32 {
                   "fn cp(s:const u32*,d:u32*,n:usize){unsafe{memory::copy(s,d,n);}}"
                   "fn cn(s:const u32*,d:u32*,n:usize){unsafe{memory::copy_nonoverlapping(s,d,n);}}"
                   "fn sb(d:u32*,n:usize){unsafe{memory::set_bytes(d,0,n);}}"
-                  "fn main(){}")
+                  "fn main(){var x:u32=1;let p=&raw mut x;discard we(0);discard wo(0);"
+                  "discard ru(p.cast_const());wu(p,2);discard rv(p.cast_const());wv(p);"
+                  "cp(p.cast_const(),p,0);cn(p.cast_const(),p,0);sb(p,0);}")
         source = self.fixture(shapes)
         executable = source.parent / ("ir.exe" if os.name == "nt" else "ir")
         result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
@@ -19463,7 +19472,16 @@ fn main(): i32 {
                   "fn lo(a: &Atomic<u32*?>): u32*? { return a.load(); }"
                   "fn cn(a: &Atomic<u32*?>, p: u32*): bool {"
                   " return match a.compare_exchange(null, p) { ok(v) => true, err(v) => false, }; }"
-                  "fn main() {}")
+                  "fn main() {"
+                  " var x: u32 = 0; let p = &raw mut x;"
+                  " let a32 = Atomic<u32>.new(0); let ap = Atomic<u32*>.new(p);"
+                  " let a64 = Atomic<u64>.new(0); let a16 = Atomic<i16>.new(0);"
+                  " let a8 = Atomic<u8>.new(0); let ab = Atomic<bool>.new(false);"
+                  " let az = Atomic<usize>.new(1); let an = Atomic<u32*?>.new(null);"
+                  " discard ld(&a32); discard lp(&ap); st(&a32); rl(&a32);"
+                  " discard ad(&a64); discard mn(&a16); discard um(&a8); discard sw(&ab);"
+                  " discard cx(&az); fe(); discard lo(&an); discard cn(&an, p);"
+                  " }")
         source = self.fixture(shapes)
         executable = source.parent / ("atomic-ir.exe" if os.name == "nt" else "atomic-ir")
         result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
@@ -19603,7 +19621,10 @@ fn main(): i32 {
                   " return match a.compare_exchange_weak_explicit(1, 2, .acq_rel, .relaxed) {"
                   " ok(v) => true, err(v) => false, }; }"
                   "fn fe() { atomic::fence(.acquire); }"
-                  "fn main() {}")
+                  "fn main() {"
+                  " let a32 = Atomic<u32>.new(0); let a64 = Atomic<u64>.new(0); let az = Atomic<usize>.new(1);"
+                  " discard ld(&a32); rl(&a32); discard ad(&a64); discard cx(&az); fe();"
+                  " }")
         source = self.fixture(shapes)
         executable = source.parent / ("atomic-a64.exe" if os.name == "nt" else "atomic-a64")
         result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
@@ -25407,13 +25428,13 @@ fn main(): i32 {
             self.assertEqual(subprocess.run([str(output)],timeout=10 * SCALE).returncode,expected)
             counters=json.loads(timings.read_text())['counters']
             return counters['cgus_built'],counters['cgus_reused']
-        self.assertEqual(build(24),(4,0))
+        self.assertEqual(build(24),(2,0))
         (source.parent/'left.cx').write_text('module left; pub fn read():i32{return 25;}')
-        self.assertEqual(build(25),(1,3))  # left only
+        self.assertEqual(build(25),(1,1))  # left only
         (source.parent/'right.cx').write_text('module right; pub fn other(x:i32):i32{return x;}')
-        self.assertEqual(build(25),(2,2))  # right + facade; app and left reused
+        self.assertEqual(build(25),(0,2))  # uncalled right pruned; app and left reused
         (source.parent/'left.cx').write_text('module left; pub fn read():i32{return 26;} pub fn more(){}')
-        self.assertEqual(build(26),(3,1))  # the defining module's interface: app rebuilds too
+        self.assertEqual(build(26),(2,0))  # the defining module's interface: app rebuilds too
 
     def test_pub_import_layout_change_rebuilds_importer(self):
         # HX1.7 (D833 RED): the importer reads a field of a struct it names only through a
@@ -35204,7 +35225,7 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
                             " let v = u8x16.splat(1); let w = v << (7 + one()); return 0; }",
                             panic="P0003", mode=mode)
         for ir in self.generated_ir("module bcast; fn scale(v: f32x4, s: f32): f32x4"
-                                    " { return v * s; } fn main(): i32 { return 0; }"):
+                                    " { return v * s; } fn main(): i32 { discard scale(f32x4.splat(1.0), 2.0); return 0; }"):
             self.assertRegex(ir, r"insertelement <4 x float> poison, float %\w+, i64 0")
             self.assertRegex(ir, r"shufflevector <4 x float> %\w+, <4 x float> poison,"
                                  r" <4 x i32> (zeroinitializer|<i32 0, i32 0, i32 0, i32 0>)")
@@ -35274,7 +35295,13 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
                   "fn half(a: f16x4, b: f16x4): f16x4 { return a * b; }"
                   "fn pick(m: i32x4, a: f32x4, b: f32x4): f32x4 { return m.select(a, b); }"
                   "fn swap(a: f32x4): f32x4 { return a.shuffle([1, 0, 3, 2]); }"
-                  "fn main(): i32 { return 0; }")
+                  "fn main(): i32 {"
+                  " discard add(i32x4.splat(1), i32x4.splat(2));"
+                  " discard sum(f32x4.splat(1.0));"
+                  " discard half(f16x4.splat(1.0 as f16), f16x4.splat(2.0 as f16));"
+                  " discard pick(i32x4.splat(-1), f32x4.splat(1.0), f32x4.splat(2.0));"
+                  " discard swap(f32x4.splat(1.0));"
+                  " return 0; }")
         for ir in self.generated_ir(source):
             self.assertIn("@llvm.sadd.with.overflow.v4i32(<4 x i32>", ir)
             self.assertIn("@llvm.vector.reduce.or.v4i1(<4 x i1>", ir)
@@ -35995,7 +36022,8 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
         # lazily filled word (no constructor: no llvm.global_ctors, so no .init_array /
         # .CRT$XC* entry); a profile feature folds to `true` with no load.
         source = self.TARGET_FEATURE_KERNELS + (
-            'fn main(): i32 { var n: i32 = 0;'
+            'fn main(): i32 { var n: i32 = 0; let a: f32[8] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];'
+            ' unsafe { if (dot8(&a, &a) < 0.0) { return 99; } }'
             ' if (arch::has_feature("avx2")) { n = n + 1; }'
             ' if (arch::has_feature("sse2")) { n = n + 2; }'
             ' if (arch::has_feature("fma")) { n = n + 4; } return n; }')
@@ -36182,7 +36210,8 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
                             'fn ph(h:H):H{ return h; } fn pt(h:u64):u64{ return h; }'
                             'fn pf(f:F):F{ return f; } fn ps(s:CS):CS{ return s; }'
                             'distinct Dev: u8*; fn pd(d:Dev):Dev{ return d; }'
-                            'fn main():i32{ let s=ps(CS{a:1,h:ph(H.from_repr(2))});'
+                            'fn main():i32{ var b:u8=0; discard pd(Dev.from_repr(&raw mut b));'
+                            ' let s=ps(CS{a:1,h:ph(H.from_repr(2))});'
                             ' let f=pf(F.from_repr(1.0)); let p=Pair{x:f,y:f}; return pt(0) as i32; }')
         cache=source.parent/'cache'
         output=source.parent/('di.exe' if os.name=='nt' else 'di')
@@ -65983,6 +66012,181 @@ fn main(): i32 {
         notices = out_exe.parent / (out_exe.name + ".THIRD_PARTY_NOTICES.txt")
         if notices.is_file():
             self.assertNotIn("aws-lc", notices.read_text(encoding="utf-8").lower())
+
+    def test_phase2_reachability_pruning_stats(self):
+        """Phase 2: whole-program reachability prunes dead stdlib modules & unreachable user fns."""
+        source = self.module_fixture({
+            "main.cx": (
+                "module app;\n"
+                "import std::json;\n"
+                "import std::http;\n"
+                "import unused_lib;\n"
+                "fn live_add(a: i32, b: i32): i32 { return a + b; }\n"
+                "fn dead_user_fn(x: i32): i32 { return unused_lib::dead_helper(x) + 10; }\n"
+                "fn main(): i32 { return live_add(2, 3); }\n"
+            ),
+            "unused_lib.cx": (
+                "module unused_lib;\n"
+                "pub fn dead_helper(x: i32): i32 { return x * 3; }\n"
+                "pub fn another_dead(): i32 { return 99; }\n"
+            ),
+        })
+        exe_ext = ".exe" if os.name == "nt" else ""
+        results = {}
+        for label, env in (
+            ("on", dict(os.environ)),
+            ("off", {**os.environ, "CRUX_INTERNAL_REACHABILITY": "off"}),
+        ):
+            cache_dir = source.parent / f"cache_{label}"
+            exe = source.parent / f"app_{label}{exe_ext}"
+            timings = source.parent / f"timings_{label}.json"
+            res = self.invoke(
+                "build", source, "--emit-llvm", "--cache-root", cache_dir,
+                "-o", exe, "--timings", timings, "--format", "json", env=env, timeout=120,
+            )
+            self.assertEqual(res.returncode, 0, (label, self.envelope(res)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10 * SCALE)
+            self.assertEqual(run.returncode, 5, (label, run.returncode, run.stderr))
+            results[label] = {
+                "counters": json.loads(timings.read_text())["counters"],
+                "ir": "\n".join(p.read_text(encoding="utf-8") for p in cache_dir.rglob("*.ll")),
+            }
+        on_c = results["on"]["counters"]
+        off_c = results["off"]["counters"]
+        self.assertLess(on_c["cgus_built"], off_c["cgus_built"], (on_c, off_c))
+        self.assertLess(on_c["functions_lowered"], off_c["functions_lowered"], (on_c, off_c))
+        self.assertLess(on_c["ir_instructions"], off_c["ir_instructions"], (on_c, off_c))
+        self.assertNotIn("dead_user_fn", results["on"]["ir"])
+        self.assertNotIn("dead_helper", results["on"]["ir"])
+
+    def test_phase2_reachability_dynamic_edges_and_lib(self):
+        """Phase 2: interfaces, conditional drop glue, closures, FunctionRef, async fn, and --lib shared."""
+        prog = textwrap.dedent("""\
+            module app;
+            import std::task;
+
+            interface Metric {
+                fn score(self: &Self): i32;
+            }
+            struct Plain impl Metric { val: i32; }
+            fn Plain.score(self: &Plain): i32 { return self.val; }
+
+            struct Inner<T> {
+                v: T;
+                flag: i32*;
+            }
+            drop fn Inner(self: &mut Self) { unsafe { *self.flag += 1; } }
+
+            struct Wrap<T> impl Metric {
+                inner: Inner<T>;
+                bonus: i32;
+            }
+            fn Wrap.score(self: &Wrap<T>): i32 { return self.bonus; }
+
+            fn eval_metric(m: &Metric): i32 { return m.score(); }
+            fn indirect_fn(x: i32): i32 { return x + 7; }
+            fn dead_fn(): i32 { return 1234; }
+
+            async fn async_work<T>(v: T, out: i32): i32 { return out + 1; }
+
+            fn run_wrap(): i32 {
+                var drops: i32 = 0;
+                {
+                    let w = Wrap<i32> { inner: Inner<i32> { v: 10, flag: &raw mut drops }, bonus: 4 };
+                    let p = Plain { val: 6 };
+                    if (eval_metric(&w) + eval_metric(&p) != 10) { return 100; }
+                }
+                return drops; // Inner<i32> drop glue must run once -> 1
+            }
+
+            fn main(): i32 {
+                if (run_wrap() != 1) { return 1; }
+                var acc: i32 = 3;
+                var clo = fn(d: i32): i32 { acc += d; return acc; };
+                if (clo(4) != 7) { return 2; }
+                let fp: fn(i32): i32 = indirect_fn;
+                if (fp(5) != 12) { return 3; }
+                let a = task::block_on(async_work<u8>(1, 9));
+                if (a != 10) { return 4; }
+                return 0;
+            }
+        """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(prog, exit_code=0, mode=mode)
+
+        lib_src = self.module_fixture({
+            "main.cx": (
+                "module mylib;\n"
+                "import helper;\n"
+                "fn dead_internal(): i32 { return 999; }\n"
+                "export C fn exported_api(x: i32): i32 { return helper::double_it(x); }\n"
+            ),
+            "helper.cx": (
+                "module helper;\n"
+                "pub fn double_it(x: i32): i32 { return x * 2; }\n"
+                "pub fn dead_helper(): i32 { return 555; }\n"
+            ),
+        })
+        ext = ".dll" if os.name == "nt" else (".dylib" if sys.platform == "darwin" else ".so")
+        lib_out = lib_src.parent / f"mylib{ext}"
+        cache_dir = lib_src.parent / "lib_cache"
+        res = self.invoke(
+            "build", lib_src, "--lib", "shared", "--emit-llvm", "--cache-root", cache_dir,
+            "-o", lib_out, "--format", "json", timeout=90,
+        )
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        ir = "\n".join(p.read_text(encoding="utf-8") for p in cache_dir.rglob("*.ll"))
+        self.assertIn("exported_api", ir)
+        self.assertIn("double_it", ir)
+        self.assertNotIn("dead_internal", ir)
+        self.assertNotIn("dead_helper", ir)
+
+    def test_phase2_reachability_verify_incremental(self):
+        """Phase 2: calling a previously-uncalled cached fn rebuilds lib's CGU and passes --verify-incremental."""
+        source = self.module_fixture({
+            "main.cx": "module app; import lib; fn main(): i32 { return lib::used(); }\n",
+            "lib.cx": (
+                "module lib;\n"
+                "pub fn used(): i32 { return 10; }\n"
+                "pub fn dormant(x: i32): i32 { return x + 5; }\n"
+                "pub fn never_used(): i32 { return 77; }\n"
+            ),
+        })
+        exe_ext = ".exe" if os.name == "nt" else ""
+        exe = source.parent / f"inc{exe_ext}"
+        timings = source.parent / "timings.json"
+        cache_dir = source.parent / "inc_cache"
+
+        def build(expected_exit):
+            res = self.invoke(
+                "build", source, "--verify-incremental", "--cache-root", cache_dir,
+                "-o", exe, "--timings", timings, "--format", "json",
+            )
+            self.assertEqual(res.returncode, 0, (self.envelope(res), res.stderr))
+            self.assertIn("matches a clean build", res.stderr)
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10 * SCALE)
+            self.assertEqual(run.returncode, expected_exit, run.stderr)
+            return res.stderr, json.loads(timings.read_text())["counters"]
+
+        _, c1 = build(10)
+        self.assertGreaterEqual(c1["cgus_built"], 2)
+
+        # Edit ONLY main.cx to start calling lib::dormant(20): lib.cx must rebuild because its CGU fns grew.
+        (source.parent / "main.cx").write_text(
+            "module app; import lib; fn main(): i32 { return lib::used() + lib::dormant(20); }\n"
+        )
+        _, c2 = build(35)
+        self.assertGreaterEqual(c2["cgus_built"], 2, c2)
+
+        stderr3, _ = build(35)
+        self.assertIn("no-op hit", stderr3)
+
+        # Edit main.cx back to drop lib::dormant: lib.cx rebuilds and matches clean build.
+        (source.parent / "main.cx").write_text(
+            "module app; import lib; fn main(): i32 { return lib::used(); }\n"
+        )
+        build(10)
 
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
