@@ -1414,18 +1414,22 @@ static int run_compiler(int argc, char** argv) {
             }
         };
         auto make_std_summary_context = [&]() {
-            std::string ctx = "crux-std-summary-ctx-1\n" + compiler_identity + "\n" +
-                              target_description_json(*selected) + "\ncommand=" + command +
-                              (test_build ? " test" : "") + (bench_build ? " bench" : "") +
-                              "\nprofiles=";
+            std::string ctx = "crux-std-summary-ctx-2\n" + compiler_identity +
+                              "\nllvm=" + std::to_string(llvm_identity.size()) + ':' +
+                              llvm_identity + "\n" + target_description_json(*selected) +
+                              "\ncommand=" + command + (test_build ? " test" : "") +
+                              (bench_build ? " bench" : "") + "\nprofiles=";
             for (const auto& p : build.profiles) {
                 ctx += p;
                 ctx += ',';
             }
             ctx += "\nsanitize=" + sanitize_key + "\nunsafe=" + unsafe_checks_key +
-                   "\nrelease=" + (optimize ? o2_cgus_name(o2_cgus()) : "0") +
-                   (opt_level == 1 || opt_level == 3 ? "\nopt=" + option : std::string()) +
+                   "\nrelease=" + (optimize ? o2_cgus_name(o2_cgus()) : "0") + "\nopt=" + option +
                    (lto_key.empty() ? std::string() : "\nlto=" + lto_key) +
+                   "\ndebug=" + debug_name + "\nremap=" + std::to_string(remap_text.size()) + ':' +
+                   remap_text + "\ntrace=" + (trace_resources ? "1" : "0") +
+                   "\ninstances=" +
+                   (instance_placement() == InstancePlacement::owned ? "owned" : "copies") +
                    "\nborrow-work-scale=" + std::to_string(request.borrow_work_scale);
             for (const auto* name :
                  {"CRUX_INTERNAL_SOURCE_LIMIT", "CRUX_INTERNAL_METADATA_LIMIT",

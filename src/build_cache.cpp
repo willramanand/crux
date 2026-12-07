@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <exception>
@@ -28,9 +29,11 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <process.h>
 #include <windows.h>
 #else
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace crux {
@@ -122,13 +125,12 @@ std::optional<Streamed> stream_file(Hasher& hasher, const fs::path& file, uint64
             CloseHandle(handle);
         }
     } closer{handle};
-    // symlink_status's "regular file": not a directory, not a symlink / junction reparse point.
+    // symlink_status's "regular file": not a directory, not a name-surrogate reparse point.
     FILE_ATTRIBUTE_TAG_INFO tag{};
     if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag, sizeof tag) ||
         (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
         ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
-         (tag.ReparseTag == IO_REPARSE_TAG_SYMLINK ||
-          tag.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT))) {
+         IsReparseTagNameSurrogate(tag.ReparseTag))) {
         return std::nullopt;
     }
     // One block per thread, reused: a fresh 1 MiB allocation per file is a fresh mapping (page
@@ -267,6 +269,11 @@ std::string layout_text(const Program& program, const std::vector<std::string>& 
                    " linear=" + std::to_string(structure.linear) +
                    " distinct=" + std::to_string(structure.distinct) +
                    " drop=" + std::to_string(structure.has_destructor());
+            if (structure.closure != nullptr) {
+                out += " closure=" + structure.closure->link_name +
+                       " once=" + std::to_string(structure.closure_once) +
+                       " mut=" + std::to_string(structure.closure_mutable);
+            }
             directives(structure.annotations);
             user_annotations(structure.user_annotations);
             out += " {";
@@ -477,12 +484,32 @@ std::string unit_provider_context_digest(const Program& program, size_t index) {
         field(hasher, imported.package_id);
         field(hasher, interface_surface_hash(program, import));
     }
+    std::vector<Span> closure_spans;
+    for (const auto& cf : unit.module.functions) {
+        if (cf.closure && cf.span.start < cf.span.end) {
+            closure_spans.push_back(cf.span);
+        }
+    }
+    for (const auto& st : unit.module.structures) {
+        if (st.closure != nullptr && st.span.start < st.span.end) {
+            closure_spans.push_back(st.span);
+        }
+    }
+    auto contains_closure = [&](Span body) {
+        for (const auto& cs : closure_spans) {
+            if (cs.start < body.end && cs.end > body.start) {
+                return true;
+            }
+        }
+        return false;
+    };
     std::vector<Span> masked_spans;
     masked_spans.reserve(unit.module.functions.size());
     auto hash_fn_meta = [&](const Function& f) {
         field(hasher, f.link_name);
         std::string flags;
         flags += f.public_symbol ? '1' : '0';
+        flags += f.closure ? '1' : '0';
         flags += f.never_result ? '1' : '0';
         flags += f.unsafe_function ? '1' : '0';
         flags += f.fresh_loan ? '1' : '0';
@@ -491,6 +518,15 @@ std::string unit_provider_context_digest(const Program& program, size_t index) {
         flags += f.scope_body ? '1' : '0';
         flags += static_cast<char>('0' + static_cast<int>(f.c_abi));
         field(hasher, flags);
+        field(hasher, f.result.name.str());
+        field(hasher, "params=" + std::to_string(f.parameters.size()));
+        for (const auto& p : f.parameters) {
+            field(hasher, p.type.name.str());
+            std::string pflags;
+            pflags += p.params ? '1' : '0';
+            pflags += p.raw_address ? '1' : '0';
+            field(hasher, pflags);
+        }
         field(hasher, f.inline_hint);
         field(hasher, std::to_string(static_cast<int>(f.abi)));
         field(hasher, f.destructor_target);
@@ -526,7 +562,8 @@ std::string unit_provider_context_digest(const Program& program, size_t index) {
         const bool maskable_plain = !f.closure && f.generics.empty() && f.owner_generics == 0 &&
                                     !f.const_fn && !f.async_function && !f.generator &&
                                     !f.instance && !inline_projection(f) &&
-                                    !(f.body && contains_const_for(*f.body));
+                                    !(f.body && contains_const_for(*f.body)) &&
+                                    !contains_closure(body);
         const bool maskable_generic = !f.closure && !f.const_fn && !f.instance &&
                                       (!f.generics.empty() || f.owner_generics != 0);
         if (valid_span && (maskable_plain || maskable_generic)) {
@@ -605,6 +642,7 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                              const Program& program, const Partition& cgus,
                              UnitInputs& unit_input) {
     Hasher base(secret);
+    // 16: closure ABI/signature folding in layout_text & unit_provider_context_digest.
     // 15: Phase 3A per-function generic provider digests & bounded O2 cross-unit inline fanout.
     // 14: Phase 2 reachability pruning (key reach=1/0, CGU fns list, and statics flag).
     // 13: split Slice<T>/SliceMut<T> (ptr, i64) param ABI with alias/align attributes.
@@ -612,7 +650,7 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
     // 11: entry CGU test/bench table & startup hooks (V-003), 10: user annotations (UA.1), 9:
     // owned instances (P2 b7), 8: O2 CGU strategy (P2 a3, on top of b5; a4: copies keyed by
     // copy_key), 7: early cutoff (P2 b5), 5: PF1.a layouts.
-    base.update("crux-cgu-15\n");
+    base.update("crux-cgu-16\n");
     field(base, context.build_id);
     field(base, context.llvm_identity);
     field(base, context.target_json);
@@ -1568,8 +1606,7 @@ std::optional<FileStatMeta> query_file_stat(const fs::path& file) {
     if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag, sizeof tag) ||
         (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
         ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
-         (tag.ReparseTag == IO_REPARSE_TAG_SYMLINK ||
-          tag.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT))) {
+         IsReparseTagNameSurrogate(tag.ReparseTag))) {
         return std::nullopt;
     }
     BY_HANDLE_FILE_INFORMATION info{};
@@ -1762,21 +1799,23 @@ std::optional<StatIndex::DualResult> StatIndex::resolve(const fs::path& file, ui
         *hit = false;
     }
     std::string key;
+    std::optional<FileStatMeta> st_before;
     if (!bypass_) {
-        if (const auto st = query_file_stat(file)) {
-            if (st->size > limit) {
+        st_before = query_file_stat(file);
+        if (st_before) {
+            if (st_before->size > limit) {
                 return std::nullopt;
             }
             const int64_t now_ns = wall_now_ns();
-            if (stat_is_clean(*st, now_ns)) {
+            if (stat_is_clean(*st_before, now_ns)) {
                 key = probe_path_bytes(file.lexically_normal());
                 const std::shared_lock<std::shared_mutex> lock(mu_);
                 if (const auto found = entries_.find(key);
-                    found != entries_.end() && found->second.stat == *st) {
+                    found != entries_.end() && found->second.stat == *st_before) {
                     if (hit) {
                         *hit = true;
                     }
-                    return DualResult{st->size, found->second.blake3_digest,
+                    return DualResult{st_before->size, found->second.blake3_digest,
                                       found->second.product_digest};
                 }
             }
@@ -1791,9 +1830,9 @@ std::optional<StatIndex::DualResult> StatIndex::resolve(const fs::path& file, ui
     }
     const Digest raw_digest = raw.digest();
     const Digest prod_digest = prod.digest();
-    if (!bypass_) {
+    if (!bypass_ && st_before) {
         if (const auto st_after = query_file_stat(file);
-            st_after && st_after->size == streamed->size &&
+            st_after && *st_before == *st_after && st_after->size == streamed->size &&
             stat_is_clean(*st_after, wall_now_ns())) {
             if (key.empty()) {
                 key = probe_path_bytes(file.lexically_normal());
@@ -1863,7 +1902,43 @@ void StatIndex::save() const {
             std::error_code ec;
             fs::create_directories(file_.parent_path(), ec);
             if (!ec) {
-                replace_file(file_, *formatted);
+                // Concurrent-writer-safe atomic publish via unique per-process/counter temp file
+                // (never a shared `.staged` name that races across parallel builds).
+                static std::atomic<uint64_t> save_seq{0};
+#ifdef _WIN32
+                const auto pid = static_cast<unsigned long long>(_getpid());
+#else
+                const auto pid = static_cast<unsigned long long>(::getpid());
+#endif
+                const fs::path staged =
+                    file_.parent_path() /
+                    ("." + file_.filename().string() + ".tmp-" + std::to_string(pid) + "-" +
+                     std::to_string(++save_seq));
+                stage_file(staged, *formatted, file_);
+                bool published = false;
+                for (int attempt = 0;; ++attempt) {
+                    fs::rename(staged, file_, ec);
+                    if (!ec) {
+                        published = true;
+                        break;
+                    }
+                    if (attempt == 5) {
+                        break;
+                    }
+#ifdef _WIN32
+                    std::this_thread::sleep_for(std::chrono::milliseconds(4));
+#else
+                    break;
+#endif
+                }
+                if (!published) {
+                    try {
+                        publish_file(staged, file_);
+                    } catch (const std::exception&) {
+                        std::error_code ignored;
+                        fs::remove(staged, ignored);
+                    }
+                }
             }
         }
     } catch (const std::exception&) {

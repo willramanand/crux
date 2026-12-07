@@ -27,6 +27,9 @@
 #include <process.h>
 #include <windows.h>
 #else
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -144,17 +147,19 @@ Digest callees_mac(const Digest& secret, std::string_view body) {
     return h.digest();
 }
 
-// Streams a regular file (without following links) up to `limit` bytes, computing unkeyed BLAKE3
-// and optionally a keyed `product_digest` in one pass. Returns nullopt if non-regular, unreadable,
-// or larger than `limit`.
+// Streams a regular file (without following links) up to `limit` bytes, computing unkeyed BLAKE3,
+// optionally a keyed `product_digest`, and optionally writing the exact streamed bytes to `copy_to`
+// (an exclusively created staged file) in a single pass — eliminating any verify-then-copy TOCTOU.
+// Returns nullopt if non-regular, unreadable, larger than `limit`, or write fails.
 struct DualHash {
     uint64_t size = 0;
     Digest raw{};
     Digest product{};
 };
 
-std::optional<DualHash> hash_regular_file(const fs::path& file, uint64_t limit,
-                                          const Digest* product_secret) {
+std::optional<DualHash> stream_regular_file(const fs::path& file, uint64_t limit,
+                                            const Digest* product_secret,
+                                            const fs::path* copy_to = nullptr) {
     Hasher raw;
     std::optional<Hasher> prod;
     if (product_secret) {
@@ -171,16 +176,28 @@ std::optional<DualHash> hash_regular_file(const fs::path& file, uint64_t limit,
     struct Closer {
         HANDLE h;
         ~Closer() {
-            CloseHandle(h);
+            if (h != INVALID_HANDLE_VALUE) {
+                CloseHandle(h);
+            }
         }
     } closer{handle};
     FILE_ATTRIBUTE_TAG_INFO tag{};
     if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag, sizeof tag) ||
         (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
         ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
-         (tag.ReparseTag == IO_REPARSE_TAG_SYMLINK ||
-          tag.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT))) {
+         IsReparseTagNameSurrogate(tag.ReparseTag))) {
         return std::nullopt;
+    }
+    HANDLE out_handle = INVALID_HANDLE_VALUE;
+    Closer out_closer{INVALID_HANDLE_VALUE};
+    if (copy_to) {
+        out_handle =
+            CreateFileW(copy_to->c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (out_handle == INVALID_HANDLE_VALUE) {
+            return std::nullopt;
+        }
+        out_closer.h = out_handle;
     }
     constexpr DWORD block = DWORD{1} << 20;
     thread_local const std::unique_ptr<char[]> buffer(new char[block]);
@@ -199,11 +216,30 @@ std::optional<DualHash> hash_regular_file(const fs::path& file, uint64_t limit,
         if (prod) {
             prod->update(buffer.get(), got);
         }
+        if (out_handle != INVALID_HANDLE_VALUE) {
+            DWORD written_total = 0;
+            while (written_total < got) {
+                DWORD chunk = 0;
+                if (!WriteFile(out_handle, buffer.get() + written_total, got - written_total,
+                               &chunk, nullptr) ||
+                    chunk == 0) {
+                    return std::nullopt;
+                }
+                written_total += chunk;
+            }
+        }
     }
     if (total == limit) {
         char extra = 0;
         DWORD got = 0;
         if (!ReadFile(handle, &extra, 1, &got, nullptr) || got != 0) {
+            return std::nullopt;
+        }
+    }
+    if (out_handle != INVALID_HANDLE_VALUE) {
+        const bool closed = CloseHandle(out_handle) != 0;
+        out_closer.h = INVALID_HANDLE_VALUE;
+        if (!closed) {
             return std::nullopt;
         }
     }
@@ -215,36 +251,86 @@ std::optional<DualHash> hash_regular_file(const fs::path& file, uint64_t limit,
     }
     return out;
 #else
-    std::error_code ec;
-    const auto st = fs::symlink_status(file, ec);
-    if (ec || !fs::is_regular_file(st)) {
+    int fd = -1;
+    do {
+        fd = ::open(file.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
         return std::nullopt;
     }
-    std::ifstream in(file, std::ios::binary);
-    if (!in) {
+    struct FdCloser {
+        int fd;
+        ~FdCloser() {
+            if (fd >= 0) {
+                ::close(fd);
+            }
+        }
+    } in_closer{fd};
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
         return std::nullopt;
+    }
+    int out_fd = -1;
+    FdCloser out_closer{-1};
+    if (copy_to) {
+        do {
+            out_fd = ::open(copy_to->c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                            0666);
+        } while (out_fd < 0 && errno == EINTR);
+        if (out_fd < 0) {
+            return std::nullopt;
+        }
+        out_closer.fd = out_fd;
     }
     std::array<char, 65536> buffer{};
     uint64_t total = 0;
-    while (in && total < limit) {
-        const auto want = std::min<uint64_t>(buffer.size(), limit - total);
-        in.read(buffer.data(), static_cast<std::streamsize>(want));
-        const auto got = static_cast<uint64_t>(in.gcount());
+    while (total < limit) {
+        const auto want = static_cast<size_t>(std::min<uint64_t>(buffer.size(), limit - total));
+        ssize_t got = -1;
+        do {
+            got = ::read(fd, buffer.data(), want);
+        } while (got < 0 && errno == EINTR);
+        if (got < 0) {
+            return std::nullopt;
+        }
         if (got == 0) {
             break;
         }
-        total += got;
+        total += static_cast<uint64_t>(got);
         raw.update(buffer.data(), static_cast<size_t>(got));
         if (prod) {
             prod->update(buffer.data(), static_cast<size_t>(got));
         }
+        if (out_fd >= 0) {
+            size_t written_total = 0;
+            while (written_total < static_cast<size_t>(got)) {
+                const ssize_t chunk =
+                    ::write(out_fd, buffer.data() + written_total,
+                            static_cast<size_t>(got) - written_total);
+                if (chunk < 0 && errno == EINTR) {
+                    continue;
+                }
+                if (chunk <= 0) {
+                    return std::nullopt;
+                }
+                written_total += static_cast<size_t>(chunk);
+            }
+        }
     }
-    if (in.bad()) {
-        return std::nullopt;
-    }
-    if (in && total == limit) {
+    if (total == limit) {
         char extra = 0;
-        if (in.read(&extra, 1) && in.gcount() == 1) {
+        ssize_t got = -1;
+        do {
+            got = ::read(fd, &extra, 1);
+        } while (got < 0 && errno == EINTR);
+        if (got != 0) {
+            return std::nullopt;
+        }
+    }
+    if (out_fd >= 0) {
+        const bool closed = ::close(out_fd) == 0;
+        out_closer.fd = -1;
+        if (!closed) {
             return std::nullopt;
         }
     }
@@ -256,6 +342,11 @@ std::optional<DualHash> hash_regular_file(const fs::path& file, uint64_t limit,
     }
     return out;
 #endif
+}
+
+std::optional<DualHash> hash_regular_file(const fs::path& file, uint64_t limit,
+                                          const Digest* product_secret) {
+    return stream_regular_file(file, limit, product_secret, nullptr);
 }
 
 bool atomic_publish_best_effort(const fs::path& staged, const fs::path& destination) {
@@ -589,14 +680,9 @@ std::optional<FileDigest> StdlibCache::materialize_object(const Digest& cgu_key,
         if (!meta) {
             return std::nullopt;
         }
-        const auto hashed = hash_regular_file(obj_file, meta->size, &secret_);
-        if (!hashed || hashed->size != meta->size || !digest_equal(hashed->raw, meta->blake3)) {
-            return std::nullopt;
-        }
-        // Materialize into local object store: direct hardlink is atomic (never partial) when
-        // `local_dest` is absent (the common cold-project case), avoiding a separate rename that
-        // contends with Windows file scanners. Fall back to staged hardlink/copy + rename when
-        // `local_dest` already exists or across volumes.
+        // Single-pass verified stream-copy into a unique staged file in `local_dest.parent_path()`,
+        // eliminating both shared-inode hardlink hazards across trust boundaries and any
+        // verify-then-copy TOCTOU.
         if (!fs::exists(local_dest.parent_path(), ec)) {
             ec.clear();
             fs::create_directories(local_dest.parent_path(), ec);
@@ -604,29 +690,20 @@ std::optional<FileDigest> StdlibCache::materialize_object(const Digest& cgu_key,
                 return std::nullopt;
             }
         }
-        ec.clear();
-        fs::create_hard_link(obj_file, local_dest, ec);
-        if (ec) {
-            const fs::path staged =
-                local_dest.parent_path() /
-                ("." + local_dest.filename().string() + ".std-" + unique_temp_suffix());
-            ec.clear();
-            fs::create_hard_link(obj_file, staged, ec);
-            if (ec) {
-                ec.clear();
-                fs::copy_file(obj_file, staged, fs::copy_options::overwrite_existing, ec);
-                if (ec) {
-                    fs::remove(staged, ec);
-                    return std::nullopt;
-                }
-            }
-            if (!atomic_publish_best_effort(staged, local_dest)) {
-                // Concurrent writer may have already published the exact same content at `local_dest`.
-                const auto existing = hash_regular_file(local_dest, meta->size, &secret_);
-                if (!existing || existing->size != meta->size ||
-                    !digest_equal(existing->raw, meta->blake3)) {
-                    return std::nullopt;
-                }
+        const fs::path staged =
+            local_dest.parent_path() /
+            ("." + local_dest.filename().string() + ".std-" + unique_temp_suffix());
+        const auto hashed = stream_regular_file(obj_file, meta->size, &secret_, &staged);
+        if (!hashed || hashed->size != meta->size || !digest_equal(hashed->raw, meta->blake3)) {
+            fs::remove(staged, ec);
+            return std::nullopt;
+        }
+        if (!atomic_publish_best_effort(staged, local_dest)) {
+            // Concurrent writer may have already published the exact same content at `local_dest`.
+            const auto existing = hash_regular_file(local_dest, meta->size, &secret_);
+            if (!existing || existing->size != meta->size ||
+                !digest_equal(existing->raw, meta->blake3)) {
+                return std::nullopt;
             }
         }
         return FileDigest{hashed->product, meta->size};
@@ -649,7 +726,8 @@ void StdlibCache::publish_object(const Digest& cgu_key, const fs::path& local_ob
         const fs::path dir = root_ / shard;
         const fs::path obj_file = dir / (hex + ".obj");
         const fs::path meta_file = dir / (hex + ".sha");
-        // Skip redundant write if valid entry already exists with matching size.
+        // Skip redundant write only if an existing entry is valid AND its .obj bytes hash to
+        // meta->blake3 (so a same-size corrupted .obj self-heals on rebuild!).
         std::error_code ec;
         if (fs::is_regular_file(fs::symlink_status(meta_file, ec)) && !ec &&
             fs::is_regular_file(fs::symlink_status(obj_file, ec)) && !ec &&
@@ -658,21 +736,21 @@ void StdlibCache::publish_object(const Digest& cgu_key, const fs::path& local_ob
             if (meta_read.status == BoundedRead::Ok) {
                 if (const auto meta = parse_std_object_meta(secret_, meta_read.text);
                     meta && meta->size == expected_size) {
-                    return;
+                    const auto existing = hash_regular_file(obj_file, expected_size, nullptr);
+                    if (existing && existing->size == expected_size &&
+                        digest_equal(existing->raw, meta->blake3)) {
+                        return;
+                    }
                 }
             }
-        }
-        const auto hashed = hash_regular_file(local_object, expected_size, nullptr);
-        if (!hashed || hashed->size != expected_size) {
-            return;
         }
         fs::create_directories(dir, ec);
         if (ec) {
             return;
         }
         const fs::path staged_obj = dir / ("." + hex + ".obj.tmp-" + unique_temp_suffix());
-        fs::copy_file(local_object, staged_obj, fs::copy_options::overwrite_existing, ec);
-        if (ec) {
+        const auto hashed = stream_regular_file(local_object, expected_size, nullptr, &staged_obj);
+        if (!hashed || hashed->size != expected_size) {
             fs::remove(staged_obj, ec);
             return;
         }
@@ -734,9 +812,12 @@ void StdlibCache::publish_callees(const Digest& base_key,
             return;
         }
         const fs::path file = root_ / shard / (hex + ".callees");
-        const auto existing = read_bounded(file, text.size() + 1);
-        if (existing.status == BoundedRead::Ok && existing.text == text) {
-            return;
+        std::error_code ec;
+        if (fs::is_regular_file(fs::symlink_status(file, ec)) && !ec) {
+            const auto existing = read_bounded(file, text.size() + 1);
+            if (existing.status == BoundedRead::Ok && existing.text == text) {
+                return;
+            }
         }
         (void)write_and_publish_best_effort(file, text);
     } catch (const std::exception&) {
@@ -850,13 +931,22 @@ void StdlibCache::publish_summaries(const Digest& ctx_key, const SummaryFile& fr
         }
         // Write reach before summary so a reader seeing a summary always finds its reach entries.
         const fs::path rpath = reach_path(ctx_key);
-        const auto cur_reach = read_bounded(rpath, reach_text.size() + 1);
-        if (cur_reach.status != BoundedRead::Ok || cur_reach.text != reach_text) {
+        std::error_code ec;
+        bool reach_same = false;
+        if (fs::is_regular_file(fs::symlink_status(rpath, ec)) && !ec) {
+            const auto cur_reach = read_bounded(rpath, reach_text.size() + 1);
+            reach_same = cur_reach.status == BoundedRead::Ok && cur_reach.text == reach_text;
+        }
+        if (!reach_same) {
             (void)write_and_publish_best_effort(rpath, reach_text);
         }
         const fs::path spath = summary_path(ctx_key);
-        const auto cur_sum = read_bounded(spath, sum_text.size() + 1);
-        if (cur_sum.status != BoundedRead::Ok || cur_sum.text != sum_text) {
+        bool sum_same = false;
+        if (fs::is_regular_file(fs::symlink_status(spath, ec)) && !ec) {
+            const auto cur_sum = read_bounded(spath, sum_text.size() + 1);
+            sum_same = cur_sum.status == BoundedRead::Ok && cur_sum.text == sum_text;
+        }
+        if (!sum_same) {
             (void)write_and_publish_best_effort(spath, sum_text);
         }
     } catch (const std::exception&) {

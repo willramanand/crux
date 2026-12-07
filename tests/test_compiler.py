@@ -66724,6 +66724,148 @@ fn main(): i32 {
         self.assertIn("matches a clean build", res_ver.stderr)
         self.assertEqual(subprocess.run([str(exe_ver)], timeout=10 * SCALE).returncode, expected_rc)
 
+    def test_phase3a_closure_abi_edit_invalidates_generic_instance(self):
+        """Phase 3A regression: editing a closure ABI (Fn -> FnMut -> FnOnce) inside a plain fn invalidates <instances>."""
+        def dep_source(closure_body, closure_decl="let"):
+            return (
+                "module dep;\n"
+                "pub struct Res { pub id: i32; }\n"
+                "drop fn Res(self: &mut Res) {}\n"
+                "pub fn Res.get(self: &Res): i32 { return self.id; }\n"
+                "pub fn Res.bump(self: &mut Res) { self.id += 10; }\n"
+                "pub fn consume(r: Res): i32 { return r.id; }\n"
+                "pub fn apply<F: FnOnce(i32): i32>(f: F, x: i32): i32 { return f(x); }\n"
+                "pub fn run(x: i32): i32 {\n"
+                "    let r = Res { id: 5 };\n"
+                f"    {closure_decl} c = fn [move r](k: i32): i32 {{ {closure_body} }};\n"
+                "    return apply(move c, x);\n"
+                "}\n"
+            )
+
+        source = self.module_fixture({
+            "main.cx": "module app; import dep; fn main(): i32 { return dep::run(7); }\n",
+            "dep.cx": dep_source("return r.get() + k;"),
+        })
+        exe_ext = ".exe" if os.name == "nt" else ""
+        exe = source.parent / f"closure_abi{exe_ext}"
+        cache = source.parent / "closure_cache"
+        dep_path = source.parent / "dep.cx"
+
+        def build_verify(expected_rc):
+            res = self.invoke("build", source, "-o", exe, "--cache-root", cache,
+                              "--verify-incremental", "--format", "json")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("matches a clean build", res.stderr)
+            self.assertEqual(subprocess.run([str(exe)], timeout=10 * SCALE).returncode, expected_rc)
+            metas = [json.loads(p.read_text()) for p in (cache / "cache").glob("*/metadata.json")]
+            matched = [m for m in metas if m["output"] == str(exe)]
+            self.assertEqual(len(matched), 1, metas)
+            return {c["name"]: c["reused"] for c in matched[0]["cgus"]}
+
+        c1 = build_verify(12)
+        self.assertIn("<instances>", c1)
+        self.assertFalse(c1["<instances>"])
+
+        # Fn -> FnMut inside plain function `dep::run` MUST invalidate `<instances>`.
+        dep_path.write_text(dep_source("r.bump(); return r.get() + k;", closure_decl="var"))
+        c2 = build_verify(22)
+        self.assertFalse(c2["dep"], c2)
+        self.assertFalse(c2["<instances>"], c2)
+
+        # FnMut -> FnOnce inside plain function `dep::run` MUST invalidate `<instances>`.
+        dep_path.write_text(dep_source("return consume(move r) + k;"))
+        c3 = build_verify(12)
+        self.assertFalse(c3["dep"], c3)
+        self.assertFalse(c3["<instances>"], c3)
+
+    def test_phase3a_stdlib_cache_mode_isolation_and_self_heal(self):
+        """Phase 3A regression: mode switches (--debug=full, --trace-resources) isolate stdlib summary contexts and same-size .obj corruption self-heals."""
+        exe_ext = ".exe" if os.name == "nt" else ""
+        std_cache_dir = Path(tempfile.mkdtemp(prefix="crux-std-mode-test-"))
+        self.addCleanup(shutil.rmtree, std_cache_dir, True)
+        env_on = {"CLYNX_STD_CACHE": str(std_cache_dir)}
+
+        def make_app(tag, val):
+            return self.module_fixture({
+                "main.cx": (
+                    f"module app_{tag};\n"
+                    "import std::json;\n"
+                    "import std::json::typed;\n"
+                    "import std::string::String;\n"
+                    "struct Item impl typed::Decode, typed::Encode {\n"
+                    "    pub id: i64;\n"
+                    "    pub name: String;\n"
+                    "}\n"
+                    f"fn helper(x: i64): i64 {{ return x + {val}; }}\n"
+                    "fn main(): i32 {\n"
+                    '    let it = Item { id: helper(1), name: String.from("hi") };\n'
+                    "    let out = json::encode(&it, json::Format.compact());\n"
+                    "    if (out.len() == 0) { return 1; }\n"
+                    "    return 0;\n"
+                    "}\n"
+                ),
+            })
+
+        # 1. Warm default mode.
+        src_def = make_app("def", 1)
+        exe_def = src_def.parent / f"def{exe_ext}"
+        res_def = self.invoke("build", src_def, "-o", exe_def, "--cache-root", src_def.parent / "c",
+                              env=env_on)
+        self.assertEqual(res_def.returncode, 0, res_def.stdout + res_def.stderr)
+        self.assertEqual(subprocess.run([str(exe_def)], timeout=10 * SCALE).returncode, 0)
+
+        # 2. Switch to --debug=full against the SAME CLYNX_STD_CACHE: must NOT hydrate default
+        #    summaries (no SummaryStale retry), and a second --debug=full project must hit cleanly.
+        for label, extra in (("dbg", ("--debug=full",)), ("trace", ("--trace-resources",))):
+            with self.subTest(mode=label):
+                src_1 = make_app(f"{label}_1", 2)
+                exe_1 = src_1.parent / f"{label}_1{exe_ext}"
+                tim_1 = src_1.parent / "t1.json"
+                res_1 = self.invoke("build", src_1, "-o", exe_1, "--cache-root", src_1.parent / "c",
+                                    "--timings", tim_1, "--explain-cache", *extra, env=env_on)
+                self.assertEqual(res_1.returncode, 0, res_1.stdout + res_1.stderr)
+                self.assertEqual(subprocess.run([str(exe_1)], capture_output=True, timeout=10 * SCALE).returncode, 0)
+                c1 = json.loads(tim_1.read_text())["counters"]
+                self.assertEqual(c1["units_summarized"], 0, (label, c1, res_1.stderr))
+                self.assertEqual(c1["cgus_reused"], 0, (label, c1, res_1.stderr))
+
+                src_2 = make_app(f"{label}_2", 3)
+                exe_2 = src_2.parent / f"{label}_2{exe_ext}"
+                tim_2 = src_2.parent / "t2.json"
+                res_2 = self.invoke("build", src_2, "-o", exe_2, "--cache-root", src_2.parent / "c",
+                                    "--timings", tim_2, "--explain-cache", *extra, env=env_on)
+                self.assertEqual(res_2.returncode, 0, res_2.stdout + res_2.stderr)
+                self.assertEqual(subprocess.run([str(exe_2)], capture_output=True, timeout=10 * SCALE).returncode, 0)
+                c2 = json.loads(tim_2.read_text())["counters"]
+                self.assertGreater(c2["units_summarized"], 0, (label, c2, res_2.stderr))
+                self.assertGreater(c2["cgus_reused"], 0, (label, c2, res_2.stderr))
+
+        # 3. Same-size corruption of cached .obj files must fall back AND self-heal so the next
+        #    brand-new project hits the healed global stdlib cache.
+        objs = list((std_cache_dir / "obj").rglob("*.obj"))
+        self.assertTrue(objs)
+        for obj_file in objs:
+            raw = bytearray(obj_file.read_bytes())
+            if raw:
+                raw[0] ^= 0xFF
+                obj_file.write_bytes(bytes(raw))
+        src_heal = make_app("heal", 4)
+        exe_heal = src_heal.parent / f"heal{exe_ext}"
+        res_heal = self.invoke("build", src_heal, "-o", exe_heal, "--cache-root", src_heal.parent / "c",
+                               env=env_on)
+        self.assertEqual(res_heal.returncode, 0, res_heal.stdout + res_heal.stderr)
+        self.assertEqual(subprocess.run([str(exe_heal)], timeout=10 * SCALE).returncode, 0)
+
+        src_after = make_app("after_heal", 5)
+        exe_after = src_after.parent / f"after{exe_ext}"
+        tim_after = src_after.parent / "t.json"
+        res_after = self.invoke("build", src_after, "-o", exe_after, "--cache-root", src_after.parent / "c",
+                                "--timings", tim_after, env=env_on)
+        self.assertEqual(res_after.returncode, 0, res_after.stdout + res_after.stderr)
+        self.assertEqual(subprocess.run([str(exe_after)], timeout=10 * SCALE).returncode, 0)
+        c_after = json.loads(tim_after.read_text())["counters"]
+        self.assertGreater(c_after["cgus_reused"], 0, c_after)
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 

@@ -1641,14 +1641,24 @@ int stdlib_cache_tests(const fs::path& scratch) {
                 digest_equal(mat->digest, product_digest(secret, payload)) &&
                 file_bytes(dest_obj) == payload,
             "stdlib-cache: materialize failed on valid object");
-    // Tamper 1 byte in cached .obj -> must reject!
+    // Materialized file must be an independent copy, never hardlinked to the global cache.
     const fs::path cached_obj = cache.object_path(cgu_key);
+    {
+        write_bytes(dest_obj, "mutated-local-copy-must-not-affect-global-cache");
+        require(file_bytes(cached_obj) == payload,
+                "stdlib-cache: mutating materialized local copy altered global cached object");
+    }
+    // Tamper 1 byte in cached .obj (same size!) -> must reject, AND re-publishing must self-heal.
     {
         std::string tampered = payload;
         tampered[0] ^= 0x01;
         write_bytes(cached_obj, tampered);
         require(!cache.materialize_object(cgu_key, scratch / "dest_bad1.o").has_value(),
                 "stdlib-cache: tampered .obj accepted");
+        cache.publish_object(cgu_key, src_obj, payload.size());
+        const auto healed = cache.materialize_object(cgu_key, scratch / "dest_healed.o");
+        require(healed.has_value() && file_bytes(scratch / "dest_healed.o") == payload,
+                "stdlib-cache: publish_object failed to self-heal same-size corrupted .obj");
     }
     // Truncate cached .obj -> must reject!
     {
