@@ -66,14 +66,14 @@ std::atomic<bool> g_is_server_process{false};
 std::atomic<bool> g_stop_requested{false};
 
 #ifdef _WIN32
-HANDLE g_stop_event = nullptr;
+std::atomic<HANDLE> g_stop_event{nullptr};
 
 BOOL WINAPI daemon_ctrl_handler(DWORD ctrl_type) {
     if (ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT ||
         ctrl_type == CTRL_CLOSE_EVENT || ctrl_type == CTRL_SHUTDOWN_EVENT) {
         g_stop_requested.store(true, std::memory_order_release);
-        if (g_stop_event) {
-            SetEvent(g_stop_event);
+        if (HANDLE ev = g_stop_event.load(std::memory_order_acquire)) {
+            SetEvent(ev);
         }
         return TRUE;
     }
@@ -82,8 +82,8 @@ BOOL WINAPI daemon_ctrl_handler(DWORD ctrl_type) {
 
 void daemon_signal_handler(int) {
     g_stop_requested.store(true, std::memory_order_release);
-    if (g_stop_event) {
-        SetEvent(g_stop_event);
+    if (HANDLE ev = g_stop_event.load(std::memory_order_acquire)) {
+        SetEvent(ev);
     }
 }
 #else
@@ -2098,12 +2098,25 @@ int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& 
 #endif
     };
 
-    std::thread compile_thread([&]() {
+    auto run_compile_worker = [&]() {
         for (;;) {
             PendingCompile item;
             {
                 std::unique_lock<std::mutex> lock(queue_mu);
-                queue_cv.wait(lock, [&] { return queue_shutdown || !compile_queue.empty(); });
+                queue_cv.wait(lock, [&] {
+                    return queue_shutdown || g_stop_requested.load(std::memory_order_acquire) ||
+                           !compile_queue.empty();
+                });
+                if (g_stop_requested.load(std::memory_order_acquire)) {
+                    std::deque<PendingCompile> dropped;
+                    dropped.swap(compile_queue);
+                    lock.unlock();
+                    for (auto& d : dropped) {
+                        close_pending_item(d);
+                        inflight_compiles.fetch_sub(1, std::memory_order_acq_rel);
+                    }
+                    break;
+                }
                 if (compile_queue.empty()) {
                     if (queue_shutdown) {
                         break;
@@ -2113,40 +2126,71 @@ int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& 
                 item = std::move(compile_queue.front());
                 compile_queue.pop_front();
             }
-            DaemonCompileResp cresp = handler(item.req);
-            const uint64_t served = requests_served.fetch_add(1, std::memory_order_acq_rel) + 1;
-            cresp.requests_served = served;
-            cresp.rss_mib = daemon_current_rss_mib();
-            cresp.cache_entries = cache_count ? cache_count() : 0;
-            if (const auto body = encode_compile_resp(cresp)) {
-                if (const auto resp_bytes =
-                        encode_daemon_frame(DaemonMsgType::CompileResp, *body)) {
-#ifdef _WIN32
-                    if (pipe_write_exact_overlapped(item.pipe, resp_bytes->data(),
-                                                    resp_bytes->size(), 30000)) {
-                        pipe_wait_client_close_bounded(item.pipe, 500);
+            {
+                struct InflightGuard {
+                    PendingCompile& pending;
+                    decltype(close_pending_item)& closer;
+                    std::atomic<int64_t>& last_act;
+                    decltype(elapsed_since_start_ms)& elapsed;
+                    std::atomic<uint32_t>& inflight;
+                    ~InflightGuard() {
+                        closer(pending);
+                        last_act.store(elapsed(), std::memory_order_release);
+                        inflight.fetch_sub(1, std::memory_order_acq_rel);
                     }
+                } inflight_guard{item, close_pending_item, last_activity_ms, elapsed_since_start_ms,
+                                 inflight_compiles};
+                DaemonCompileResp cresp;
+                try {
+                    cresp = handler(item.req);
+                } catch (const std::exception& ex) {
+                    cresp.exit_code = 1;
+                    cresp.stderr_bytes =
+                        std::string("cruxc: daemon internal error: ") + ex.what() + "\n";
+                } catch (...) {
+                    cresp.exit_code = 1;
+                    cresp.stderr_bytes = "cruxc: daemon internal error: unknown exception\n";
+                }
+                try {
+                    const uint64_t served =
+                        requests_served.fetch_add(1, std::memory_order_acq_rel) + 1;
+                    cresp.requests_served = served;
+                    cresp.rss_mib = daemon_current_rss_mib();
+                    cresp.cache_entries = cache_count ? cache_count() : 0;
+                    if (const auto body = encode_compile_resp(cresp)) {
+                        if (const auto resp_bytes =
+                                encode_daemon_frame(DaemonMsgType::CompileResp, *body)) {
+#ifdef _WIN32
+                            if (pipe_write_exact_overlapped(item.pipe, resp_bytes->data(),
+                                                            resp_bytes->size(), 30000)) {
+                                pipe_wait_client_close_bounded(item.pipe, 500);
+                            }
 #else
-                    (void)fd_write_exact(item.client_fd, resp_bytes->data(), resp_bytes->size(),
-                                         30000);
+                            (void)fd_write_exact(item.client_fd, resp_bytes->data(),
+                                                 resp_bytes->size(), 30000);
 #endif
+                        }
+                    }
+                } catch (...) {
+                    // Best-effort reply; InflightGuard closes the handle and decrements inflight.
                 }
             }
-            close_pending_item(item);
-            last_activity_ms.store(elapsed_since_start_ms(), std::memory_order_release);
-            inflight_compiles.fetch_sub(1, std::memory_order_acq_rel);
-            if (!g_stop_requested.load(std::memory_order_acquire) && check_rss_guardrail()) {
-                g_stop_requested.store(true, std::memory_order_release);
+            try {
+                if (!g_stop_requested.load(std::memory_order_acquire) && check_rss_guardrail()) {
+                    g_stop_requested.store(true, std::memory_order_release);
+                    queue_cv.notify_all();
 #ifdef _WIN32
-                if (g_stop_event) {
-                    SetEvent(g_stop_event);
-                }
+                    if (HANDLE ev = g_stop_event.load(std::memory_order_acquire)) {
+                        SetEvent(ev);
+                    }
 #endif
+                }
+            } catch (...) {
             }
         }
-    });
+    };
 
-    auto stop_and_join_worker = [&]() {
+    auto stop_and_join_worker = [&](std::thread& worker) {
         std::deque<PendingCompile> leftover;
         {
             const std::lock_guard<std::mutex> lock(queue_mu);
@@ -2158,16 +2202,17 @@ int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& 
             close_pending_item(item);
             inflight_compiles.fetch_sub(1, std::memory_order_acq_rel);
         }
-        if (compile_thread.joinable()) {
-            compile_thread.join();
+        if (worker.joinable()) {
+            worker.join();
         }
     };
     struct WorkerGuard {
         decltype(stop_and_join_worker)& stop;
+        std::thread& worker;
         ~WorkerGuard() {
-            stop();
+            stop(worker);
         }
-    } worker_guard{stop_and_join_worker};
+    };
 
 #ifdef _WIN32
     PSECURITY_DESCRIPTOR sd = nullptr;
@@ -2231,7 +2276,7 @@ int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& 
         }
         return 1;
     }
-    g_stop_event = stop_ev;
+    g_stop_event.store(stop_ev, std::memory_order_release);
     SetConsoleCtrlHandler(daemon_ctrl_handler, TRUE);
     std::signal(SIGINT, daemon_signal_handler);
     std::signal(SIGTERM, daemon_signal_handler);
@@ -2239,11 +2284,17 @@ int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& 
         HANDLE c, s;
         ~WinCleanup() {
             SetConsoleCtrlHandler(daemon_ctrl_handler, FALSE);
-            g_stop_event = nullptr;
+            std::signal(SIGINT, SIG_DFL);
+            std::signal(SIGTERM, SIG_DFL);
+            g_stop_event.store(nullptr, std::memory_order_release);
             CloseHandle(c);
             CloseHandle(s);
         }
     } win_cleanup{connect_ev, stop_ev};
+    // Spawn worker AFTER WinCleanup so exception unwind always joins compile_thread before
+    // closing stop_ev/connect_ev or the listening pipe handle.
+    std::thread compile_thread(run_compile_worker);
+    WorkerGuard worker_guard{stop_and_join_worker, compile_thread};
 
     bool should_exit = false;
     while (!should_exit && !g_stop_requested.load(std::memory_order_acquire)) {
@@ -2358,15 +2409,24 @@ int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& 
                     if (under_cap) {
                         HANDLE next_pipe = create_pipe_instance(false);
                         if (next_pipe != INVALID_HANDLE_VALUE) {
-                            last_activity_ms.store(elapsed_since_start_ms(),
-                                                   std::memory_order_release);
-                            inflight_compiles.fetch_add(1, std::memory_order_acq_rel);
+                            struct NextPipeGuard {
+                                HANDLE h;
+                                ~NextPipeGuard() {
+                                    if (h != INVALID_HANDLE_VALUE) {
+                                        CloseHandle(h);
+                                    }
+                                }
+                            } next_pipe_guard{next_pipe};
                             {
                                 const std::lock_guard<std::mutex> lock(queue_mu);
                                 compile_queue.push_back(PendingCompile{pipe, std::move(creq)});
+                                last_activity_ms.store(elapsed_since_start_ms(),
+                                                       std::memory_order_release);
+                                inflight_compiles.fetch_add(1, std::memory_order_acq_rel);
                             }
                             queue_cv.notify_one();
-                            pipe = next_pipe;
+                            pipe = next_pipe_guard.h;
+                            next_pipe_guard.h = INVALID_HANDLE_VALUE;
                             pipe_guard.h = pipe;
                             queued = true;
                         }
@@ -2386,7 +2446,7 @@ int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& 
         CloseHandle(pipe_guard.h);
         pipe_guard.h = INVALID_HANDLE_VALUE;
     }
-    stop_and_join_worker();
+    stop_and_join_worker(compile_thread);
     if (on_evict) {
         on_evict();
     }
@@ -2472,6 +2532,10 @@ int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& 
     sigemptyset(&sa.sa_mask);
     ::sigaction(SIGINT, &sa, nullptr);
     ::sigaction(SIGTERM, &sa, nullptr);
+    // Spawn worker AFTER LockGuard and ListenGuard so exception unwind always joins
+    // compile_thread before unlinking the socket or unlocking the lockfile.
+    std::thread compile_thread(run_compile_worker);
+    WorkerGuard worker_guard{stop_and_join_worker, compile_thread};
 
     bool should_exit = false;
     while (!should_exit && !g_stop_requested.load(std::memory_order_acquire)) {
@@ -2565,10 +2629,10 @@ int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& 
                     {
                         const std::lock_guard<std::mutex> lock(queue_mu);
                         if (compile_queue.size() < kMaxQueuedCompiles) {
+                            compile_queue.push_back(PendingCompile{client_fd, std::move(creq)});
                             last_activity_ms.store(elapsed_since_start_ms(),
                                                    std::memory_order_release);
                             inflight_compiles.fetch_add(1, std::memory_order_acq_rel);
-                            compile_queue.push_back(PendingCompile{client_fd, std::move(creq)});
                             client_guard.fd = -1; // transferred to compile_thread
                             queued = true;
                         }
@@ -2590,7 +2654,7 @@ int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& 
         ::unlink(listen_guard.path.c_str());
         listen_guard.path.clear();
     }
-    stop_and_join_worker();
+    stop_and_join_worker(compile_thread);
     if (on_evict) {
         on_evict();
     }

@@ -67784,14 +67784,15 @@ fn main(): i32 {
             self.assertTrue(any("unused_h1" in msg for _, msg in wd), wd)
             self.assertTrue(any("unused_h2" in msg for _, msg in wd), wd)
 
-            # 7. Backdated same-size non-root edit (B1): overwrite h1.cx with same-length bytes
-            #    changing 10 -> 40 and immediately backdate mtime to old_ts (>10s ago).
+            # 7. Backdated same-size non-root edit (B1 + Phase 7A): overwrite h1.cx with same-length
+            #    bytes changing 10 -> 40 and immediately backdate mtime to old_ts (>10s ago).
+            #    Must detect the edit (returning 44, not stale 14) and recheck ONLY h1.cx warm!
             h1_v2 = "module h1;\npub fn base(): i32 { let unused_h1 = 1; return 40; }\n"
             self.assertEqual(len(h1_v1), len(h1_v2))
             write_pair("h1.cx", h1_v2)
             for root_dir in (proj_d, proj_c):
                 os.utime(root_dir / "h1.cx", (old_ts, old_ts))
-            self.assertEqual(build_run("backdated_nonroot_edit", expect_warm=False), 44)
+            self.assertEqual(build_run("backdated_nonroot_edit", expect_warm=True), 44)
         finally:
             subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
                            capture_output=True, text=True, timeout=15)
@@ -68018,6 +68019,287 @@ fn main(): i32 {
                 'fn main(): i32 { discard io::println("f"); return helper::base() + 6; }\n',
             )
             run_step("check_after_err", cmd="check", expect_warm=True)
+        finally:
+            subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
+                           capture_output=True, text=True, timeout=15)
+
+    def test_phase7a_daemon_non_root_body_and_error_recovery(self):
+        # Phase 7A: Any-module warm incremental recheck in the resident daemon.
+        # Verifies `modules_checked == 1` on non-root body edits (mod_49.cx & transitive leaf),
+        # error->fix recovery staying warm (type, borrow, syntax), and 100% `--no-daemon` parity
+        # across closures, generics, result_shapes, inline_projection edits, replaces_parameters
+        # destructor flips (E0210), interface/signature edits, and `cruxc check`.
+        exe_ext = ".exe" if os.name == "nt" else ""
+        work = Path(tempfile.mkdtemp(prefix="daemon-p7a-", dir=WORK))
+        proj_d = work / "proj_d"
+        proj_c = work / "proj_c"
+        proj_d.mkdir()
+        proj_c.mkdir()
+
+        daemon_id = f"test-p7a-{os.getpid()}-{time.monotonic_ns()}"
+        env_d = {
+            **os.environ,
+            "CLYNX_DAEMON": "1",
+            "CLYNX_DAEMON_ID": daemon_id,
+            "CLYNX_DAEMON_IDLE_SECS": "60",
+            "CRUX_INTERNAL_BORROW_SMALL": "",
+        }
+        env_d.pop("CRUX_DAEMON", None)
+        env_c = {**env_d, "CLYNX_DAEMON": "off"}
+
+        def write_pair(rel, text, backdate=False):
+            for root in (proj_d, proj_c):
+                p = root / rel
+                p.write_text(text, encoding="utf-8")
+                if backdate:
+                    old_ts = time.time() - 15.0
+                    os.utime(p, (old_ts, old_ts))
+
+        def run_step(label, cmd="build", expect_ok=True, expect_mods=None):
+            tim_d = proj_d / f"tim_{label}.json"
+            if cmd == "build":
+                exe_d = proj_d / f"app_{label}{exe_ext}"
+                exe_c = proj_c / f"app_{label}{exe_ext}"
+                rd = self.invoke("build", proj_d / "main.cx", "-o", exe_d,
+                                 "--cache-root", proj_d / "cache", "--timings", tim_d,
+                                 "--daemon", env=env_d)
+                rc = self.invoke("build", proj_c / "main.cx", "-o", exe_c,
+                                 "--cache-root", proj_c / "cache", "--no-daemon", env=env_c)
+            else:
+                rd = self.invoke("check", proj_d / "main.cx", "--cache-root", proj_d / "cache",
+                                 "--timings", tim_d, "--daemon", env=env_d)
+                rc = self.invoke("check", proj_c / "main.cx", "--cache-root", proj_c / "cache",
+                                 "--no-daemon", env=env_c)
+            self.assertEqual(rd.returncode, rc.returncode, f"{label}:\nD:{rd.stderr}\nC:{rc.stderr}")
+            if expect_ok:
+                self.assertEqual(rd.returncode, 0, f"{label}: {rd.stderr}")
+                counters = json.loads(tim_d.read_text())["counters"]
+                if expect_mods is not None:
+                    if isinstance(expect_mods, int):
+                        self.assertEqual(counters["modules_checked"], expect_mods, (label, counters))
+                    elif expect_mods == "full":
+                        self.assertGreater(counters["modules_checked"], 1, (label, counters))
+                if cmd == "build":
+                    od = subprocess.run([str(exe_d)], capture_output=True, text=True, timeout=15 * SCALE)
+                    oc = subprocess.run([str(exe_c)], capture_output=True, text=True, timeout=15 * SCALE)
+                    self.assertEqual(od.returncode, oc.returncode, label)
+                    self.assertEqual(od.stdout, oc.stdout, label)
+                    return od.returncode
+                return 0
+            self.assertNotEqual(rd.returncode, 0, label)
+            self.assertEqual(re.findall(r"E\d{4}", rd.stderr), re.findall(r"E\d{4}", rc.stderr),
+                             f"{label}:\nD:{rd.stderr}\nC:{rc.stderr}")
+            return rd.returncode
+
+        try:
+            # Multi-module DAG: leaf -> mid_0..mid_4 -> mod_49 -> main, plus genmod.
+            write_pair(
+                "leaf.cx",
+                "module leaf;\n"
+                "pub fn seed(x: i32): i32 {\n"
+                "    var v: i32 = x + 3;\n"
+                "    return v;\n"
+                "}\n",
+                backdate=True,
+            )
+            write_pair(
+                "genmod.cx",
+                "module genmod;\n"
+                "pub struct Wrap<T> { pub v: T; }\n"
+                "pub fn pick<T: Copy>(a: T, b: T, flag: bool): T {\n"
+                "    if (flag) { return a; }\n"
+                "    return b;\n"
+                "}\n",
+                backdate=True,
+            )
+            for i in range(5):
+                prev = "leaf" if i == 0 else f"mid_{i - 1}"
+                call = "leaf::seed(x)" if i == 0 else f"mid_{i - 1}::step(x)"
+                write_pair(
+                    f"mid_{i}.cx",
+                    f"module mid_{i};\nimport {prev};\n"
+                    f"pub fn step(x: i32): i32 {{\n"
+                    f"    let t = {call};\n"
+                    f"    return t + 1;\n"
+                    f"}}\n",
+                    backdate=True,
+                )
+
+            def make_mod49(compute_body, proj_expr="p.a", helper_body="discard r.v;", extra_decls="",
+                           compute_sig="pub fn compute(x: i32): i32"):
+                return (
+                    "module mod_49;\n"
+                    "import mid_4;\n"
+                    "import genmod;\n"
+                    "pub struct Pair { pub a: i32; pub b: i32; }\n"
+                    "pub struct Owned { pub v: i32; }\n"
+                    "pub enum MyErr { bad, }\n"
+                    f"{extra_decls}"
+                    f"pub fn proj(p: Pair): i32 {{ return {proj_expr}; }}\n"
+                    f"pub fn touch_owned(r: &mut Owned) {{\n"
+                    f"    {helper_body}\n"
+                    f"}}\n"
+                    f"{compute_sig} {{\n"
+                    f"    {compute_body}\n"
+                    f"}}\n"
+                )
+
+            def make_main(compute_call="mod_49::compute(2)", use_owned=True):
+                owned_use = (
+                    "    var o = mod_49::Owned { v: 1 };\n"
+                    "    mod_49::touch_owned(&mut o);\n"
+                    "    discard o.v;\n"
+                    if use_owned else ""
+                )
+                return (
+                    "module app;\n"
+                    "import mod_49;\n"
+                    "import leaf;\n"
+                    "import genmod;\n"
+                    "fn main(): i32 {\n"
+                    f"{owned_use}"
+                    "    let p = mod_49::Pair { a: 4, b: 9 };\n"
+                    f"    let c = {compute_call};\n"
+                    "    return (c + mod_49::proj(p)) % 200;\n"
+                    "}\n"
+                )
+
+            write_pair("mod_49.cx", make_mod49("let base = mid_4::step(x);\n    return base + 2;"), backdate=True)
+            write_pair("main.cx", make_main())
+
+            # 1. Cold build: checks all modules.
+            # leaf::seed(2)=5 -> mid_0..4 (+5)=10 -> compute=+2=12; proj(p)=4 -> 16
+            self.assertEqual(run_step("cold", expect_mods="full"), 16)
+
+            # 2. Plain body edit in mod_49.cx -> warm hit with modules_checked == 1!
+            write_pair("mod_49.cx", make_mod49("let base = mid_4::step(x);\n    var acc: i32 = base + 5;\n    return acc;"))
+            self.assertEqual(run_step("mod49_body1", expect_mods=1), 19)
+
+            # 3. Plain body edit in transitive leaf.cx -> warm hit with modules_checked == 1!
+            write_pair(
+                "leaf.cx",
+                "module leaf;\n"
+                "pub fn seed(x: i32): i32 {\n"
+                "    var v: i32 = x + 6;\n"
+                "    return v;\n"
+                "}\n",
+            )
+            self.assertEqual(run_step("leaf_body1", expect_mods=1), 22)
+
+            # 4. Type error in mod_49.cx body -> exact parity -> fix -> stays warm (modules_checked == 1)!
+            write_pair("mod_49.cx", make_mod49('let bad: i32 = "oops";\n    return bad + mid_4::step(x);'))
+            run_step("mod49_type_err", expect_ok=False)
+            write_pair("mod_49.cx", make_mod49("let base = mid_4::step(x);\n    return base + 7;"))
+            self.assertEqual(run_step("mod49_after_type_err", expect_mods=1), 24)
+
+            # 5. Borrow error in mod_49.cx body -> exact parity -> fix -> stays warm (modules_checked == 1)!
+            write_pair(
+                "mod_49.cx",
+                make_mod49("var z: i32 = mid_4::step(x);\n    let r1 = &mut z;\n    let r2 = &mut z;\n    *r1 = 1;\n    *r2 = 2;\n    return z;"),
+            )
+            run_step("mod49_borrow_err", expect_ok=False)
+            write_pair("mod_49.cx", make_mod49("let base = mid_4::step(x);\n    return base + 8;"))
+            self.assertEqual(run_step("mod49_after_borrow_err", expect_mods=1), 25)
+
+            # 6. Syntax error in mod_49.cx -> exact parity -> fix -> stays warm (modules_checked == 1)!
+            write_pair("mod_49.cx", make_mod49("let broken = ;\n    return mid_4::step(x);"))
+            run_step("mod49_syntax_err", expect_ok=False)
+            write_pair("mod_49.cx", make_mod49("let base = mid_4::step(x);\n    return base + 9;"))
+            self.assertEqual(run_step("mod49_after_syntax_err", expect_mods=1), 26)
+
+            # 7. Calling generic fn from edited mod_49.cx body -> exact parity (and warm!).
+            write_pair(
+                "mod_49.cx",
+                make_mod49("let base = mid_4::step(x);\n    let g = genmod::pick(base + 10, base, true);\n    return g;"),
+            )
+            self.assertEqual(run_step("mod49_generic_call", expect_mods=1), 27)
+
+            # 8. Adding a closure in mod_49.cx plain body -> clean fallback & exact parity!
+            write_pair(
+                "mod_49.cx",
+                make_mod49("let base = mid_4::step(x);\n    let f = fn(n: i32): i32 => n + 11;\n    return f(base);"),
+            )
+            self.assertEqual(run_step("mod49_closure"), 28)
+
+            # 9. Adding a new generic struct instance & result_shape in mod_49.cx -> exact parity!
+            write_pair(
+                "mod_49.cx",
+                make_mod49(
+                    "let w = genmod::Wrap<i32> { v: mid_4::step(x) + 12 };\n"
+                    "    let r: Result<i32, MyErr> = ok(w.v);\n"
+                    "    return match r { ok(v) => v, err(_) => 0, };"
+                ),
+            )
+            self.assertEqual(run_step("mod49_inst_and_result"), 29)
+
+            # 10. inline_projection body edit (`p.a` -> `p.b`): must rekey main.cx and return 9 not 4!
+            write_pair(
+                "mod_49.cx",
+                make_mod49("let base = mid_4::step(x);\n    return base + 12;", proj_expr="p.b"),
+            )
+            # base=13 -> compute=25; proj=9 -> 34
+            self.assertEqual(run_step("mod49_inline_proj"), 34)
+
+            # 11. replaces_parameters flip on pub helper (`*r = Owned { v: 99 };`) changes
+            #     interface_text (`replace=0` -> `replace=1`): must fall back cleanly & match clean!
+            write_pair(
+                "mod_49.cx",
+                make_mod49("let base = mid_4::step(x);\n    return base + 12;", proj_expr="p.b",
+                           helper_body="*r = Owned { v: 99 };"),
+            )
+            self.assertEqual(run_step("mod49_replaces_flip"), 34)
+
+            # And E0210 destructor replacement error inside mod_49.cx stays warm across error -> fix!
+            write_pair(
+                "mod_49.cx",
+                make_mod49(
+                    "let base = mid_4::step(x);\n    return base + 12;",
+                    proj_expr="p.b",
+                    helper_body="*r = Owned { v: 99 };",
+                    extra_decls="drop fn Owned(self: &mut Owned) { touch_owned(self); }\n",
+                ),
+            )
+            run_step("mod49_dtor_replace_err", expect_ok=False)
+
+            # Restore non-replacing helper and verify interface/signature change + subsequent warm hit.
+            write_pair(
+                "mod_49.cx",
+                make_mod49("let base = mid_4::step(x);\n    return base + y;", proj_expr="p.b",
+                           compute_sig="pub fn compute(x: i32, y: i32): i32"),
+            )
+            write_pair("main.cx", make_main(compute_call="mod_49::compute(2, 14)"))
+            # base=13 -> compute=27; proj=9 -> 36
+            self.assertEqual(run_step("mod49_sig_change"), 36)
+
+            # Subsequent plain body edit on mod_49.cx after signature change hits warm cache (mods=1)!
+            write_pair(
+                "mod_49.cx",
+                make_mod49("let base = mid_4::step(x);\n    return base + y + 1;", proj_expr="p.b",
+                           compute_sig="pub fn compute(x: i32, y: i32): i32"),
+            )
+            self.assertEqual(run_step("mod49_warm_after_sig", expect_mods=1), 37)
+
+            # 12. `cruxc check` non-root body edit (mods=1), zero-dirty re-check (mods=0), and error->fix!
+            run_step("check_cold", cmd="check", expect_mods="full")
+            run_step("check_noop", cmd="check", expect_mods=0)
+            write_pair(
+                "mod_49.cx",
+                make_mod49("let base = mid_4::step(x);\n    return base + y + 2;", proj_expr="p.b",
+                           compute_sig="pub fn compute(x: i32, y: i32): i32"),
+            )
+            run_step("check_nr_body", cmd="check", expect_mods=1)
+            write_pair(
+                "mod_49.cx",
+                make_mod49('let bad: bool = 123;\n    return mid_4::step(x) + y;', proj_expr="p.b",
+                           compute_sig="pub fn compute(x: i32, y: i32): i32"),
+            )
+            run_step("check_nr_err", cmd="check", expect_ok=False)
+            write_pair(
+                "mod_49.cx",
+                make_mod49("let base = mid_4::step(x);\n    return base + y + 3;", proj_expr="p.b",
+                           compute_sig="pub fn compute(x: i32, y: i32): i32"),
+            )
+            run_step("check_nr_after_err", cmd="check", expect_mods=1)
         finally:
             subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
                            capture_output=True, text=True, timeout=15)

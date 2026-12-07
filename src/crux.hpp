@@ -3366,6 +3366,24 @@ void spell_item_paths(const Program& program, Source& root, size_t start);
 // the result may differ from a full check's (a reclaimed shape, D242).
 void forget_root_checking(Program& program);
 void recheck_root(Program& program, bool executable, bool& needs_full);
+// Phase 7A: Generalized any-module plain-body incremental recheck for WarmProgramCache.
+struct DirtyUnitInput {
+    size_t unit_index = 0;
+    std::string source_text;
+    std::optional<FileStatMeta> read_stat;
+};
+struct UnitBodyRecheckOutcome {
+    bool applied = false;               // dirty units' plain bodies checked & committed
+    bool syntax_or_check_error = false; // compile error merged into units[0]->source; rolled back
+    bool fallback_full = false;         // declaration/interface/side-effect change; rolled back
+    bool failed_in_borrow = false;      // true if syntax_or_check_error came from borrow check
+    std::vector<size_t> checked_units;
+};
+UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
+                                               const std::vector<DirtyUnitInput>& dirty_units,
+                                               bool executable, uint64_t& borrow_work,
+                                               double* resolve_ms_out = nullptr,
+                                               double* borrow_ms_out = nullptr);
 // P3.7 (D-P3.14): optional Crux incremental recheck hook for the editor root recheck
 // (behind CRUX_FRONTEND != "cxx"); returns true when handled (setting `needs_full`),
 // false to fall back to C++ `recheck_root`.
@@ -3381,6 +3399,9 @@ bool try_recheck_hook(Program& program, bool executable, bool& needs_full);
 struct BorrowFacts;
 void check_borrows(Program& program, uint64_t& work, bool root_only = false,
                    BorrowFacts* facts = nullptr);
+// Phase 7A: borrow-checks ONLY the specified `units` subset (in `program.order` order), leaving
+// all other units' borrow state untouched; valid only while `program.borrows_checked` is true.
+void check_borrows_units(Program& program, const std::vector<size_t>& units, uint64_t& work);
 void refuse_std_only(const Unit& unit);
 // R9 step 4 (async_transform.cpp, docs/architecture/async.md 2.1): after the borrow check, lifts
 // every `await` of an `async fn` body into its own `let $awaitN = await op;` statement and lays

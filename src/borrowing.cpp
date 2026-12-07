@@ -9075,16 +9075,43 @@ void infer_receiver_views(Program& program, const ReceiverViewLookup& lookup,
     }
 }
 
-void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
+void check_borrow_functions(Program& program, uint64_t& work, bool root_only,
+                            const std::vector<size_t>* only_units = nullptr) {
     BorrowLog* const log = BorrowLog::instance();
     if (log) {
         log->begin_run();
     }
-    const auto visits = [&](size_t index) { return !root_only || index == 0; };
-    const std::vector<size_t> order = root_only ? std::vector<size_t>{0} : program.order;
+    std::vector<uint8_t> visit_mask;
+    if (only_units) {
+        visit_mask.assign(program.units.size(), 0);
+        for (const size_t u : *only_units) {
+            if (u < visit_mask.size()) {
+                visit_mask[u] = 1;
+            }
+        }
+    }
+    const auto visits = [&](size_t index) {
+        if (only_units) {
+            return index < visit_mask.size() && visit_mask[index] != 0;
+        }
+        return !root_only || index == 0;
+    };
+    std::vector<size_t> order;
+    if (only_units) {
+        order.reserve(only_units->size());
+        for (const size_t u : program.order) {
+            if (visits(u)) {
+                order.push_back(u);
+            }
+        }
+    } else if (root_only) {
+        order = {0};
+    } else {
+        order = program.order;
+    }
     // P2 b4: a summarized unit's plain bodies keep their recorded bits and are not walked; a
     // plain body that reports here is never summarized.
-    auto* const summaries = root_only ? nullptr : program.body_summaries;
+    auto* const summaries = (root_only || only_units) ? nullptr : program.body_summaries;
     if (summaries) {
         apply_summary_bits(program);
     }
@@ -9114,7 +9141,7 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
     const size_t rv_workers = frontend_workers(order.size());
     infer_receiver_views(program, rv_lookup, order, rv_workers);
     // P3.5 B0: the borrow dump's fn records (full runs only; serial while on).
-    const bool dump_on = !root_only && borrow_dump_active();
+    const bool dump_on = !root_only && !only_units && borrow_dump_active();
     std::vector<BorrowFnRecord> dumped;
     // One unit's bodies in order; `spent` sums their meter readings (saturating).
     const auto check_unit = [&](size_t index, uint64_t& spent) {
@@ -9405,6 +9432,43 @@ void check_borrows(Program& program, uint64_t& work, bool root_only, BorrowFacts
         }
         check_borrow_functions(program, work, root_only && program.borrows_checked);
         program.borrows_checked = true;
+    } catch (const Stop&) {
+        merge_diagnostics(entry, entry_start, starts);
+        spell_item_paths(program, entry, entry_start);
+        throw;
+    }
+    merge_diagnostics(entry, entry_start, starts);
+    spell_item_paths(program, entry, entry_start);
+    if (entry.diagnostics.size() > entry_start) {
+        throw Stop{};
+    }
+}
+
+void check_borrows_units(Program& program, const std::vector<size_t>& units, uint64_t& work) {
+    if (units.empty() || program.units.empty()) {
+        return;
+    }
+    struct Run {
+        Program& program;
+        uint64_t outer;
+        explicit Run(Program& p) : program(p), outer(p.borrow_run) {
+            program.borrow_run = ++borrow_runs;
+        }
+        Run(const Run&) = delete;
+        Run& operator=(const Run&) = delete;
+        ~Run() {
+            program.borrow_run = outer;
+        }
+    } const run(program);
+    auto& entry = *program.units[0]->source;
+    const size_t entry_start = entry.diagnostics.size();
+    std::vector<std::pair<const Source*, size_t>> starts;
+    starts.reserve(program.units.size());
+    for (const auto& unit : program.units) {
+        starts.emplace_back(unit->source, unit->source->diagnostics.size());
+    }
+    try {
+        check_borrow_functions(program, work, false, &units);
     } catch (const Stop&) {
         merge_diagnostics(entry, entry_start, starts);
         spell_item_paths(program, entry, entry_start);

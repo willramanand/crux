@@ -18,6 +18,7 @@
 #include <cassert>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -24645,7 +24646,101 @@ class Checker {
         }
         scopes.pop_back();
     }
+
+  public:
+    // Phase 7A: Prepare a fresh Checker on an already-checked unit whose declarations, constants,
+    // globals, and annotations are unchanged, so only its plain function bodies need rechecking.
+    void prepare_for_body_recheck() {
+        register_functions();
+        auto& scope = scopes.front();
+        for (const auto& c : module.constants) {
+            if (c.symbol >= 0 && c.symbol >= next_id) {
+                next_id = c.symbol + 1;
+            }
+            if (c.poisoned) {
+                scope[c.name] = {c.type, -1, false, {}, {}, c.link_name, true};
+                continue;
+            }
+            Binding b;
+            b.type = c.type;
+            b.id = c.symbol;
+            b.mut = false;
+            b.link_name = c.link_name;
+            if (c.expr && static_view_literal(c)) {
+                b.view = &c;
+            } else if (c.expr && composite_constant(c)) {
+                b.composite = &c;
+            } else if (c.expr) {
+                b.constant = c.expr->constant;
+                b.floating_constant = c.expr->floating_constant;
+            }
+            scope[c.name] = std::move(b);
+        }
+        for (const auto& g : module.globals) {
+            if (g.poisoned) {
+                continue;
+            }
+            if (g.c_extern) {
+                recover(s, [&] { bind_foreign(g); });
+            } else if (g.is_static) {
+                recover(s, [&] { bind_static(g, g.name, g.span); });
+            }
+        }
+        for (const auto& [name, symbol] : unit.imported_symbols) {
+            if (symbol.kind != Unit::ImportedSymbol::Static) {
+                continue;
+            }
+            for (const auto& g : program.units[symbol.unit]->module.globals) {
+                if (g.is_static && g.name == symbol.name && !g.poisoned) {
+                    recover(s, [&] { bind_static(g, name, symbol.import_span); });
+                }
+            }
+        }
+        user_annotations_checked = true;
+    }
+
+    void check_plain_body(Function& f) {
+        if (f.builtin && !unit.shipped_std) {
+            s.fail("E0801", "@runtime::builtin attaches to fn declarations in shipped std", f.span);
+        }
+        if (!unit.shipped_std) {
+            for (const auto& a : f.annotations) {
+                if (a.space == "runtime" && a.name == "print") {
+                    s.fail("E0801", "@runtime::print attaches to fn declarations in shipped std",
+                           a.span);
+                }
+            }
+        }
+        if (!f.target_features.empty()) {
+            recover(s, [&] { target_feature_declaration(f); });
+        }
+        if (f.bench && !f.poisoned) {
+            if (f.parameters.size() != 1 || f.parameters[0].type.form != Type::MutableReference ||
+                !f.parameters[0].type.element || f.parameters[0].type.element->form != Type::Named) {
+                s.fail("E0880", "a bench takes one parameter `(b: &mut std::test::Bencher)`",
+                       f.span);
+            }
+            const auto st = program.structures->find(f.parameters[0].type.element->name.str());
+            if (st == program.structures->end() || st->second->module_name != "std.test" ||
+                st->second->name != "Bencher") {
+                s.fail("E0880", "a bench parameter must have type `&mut std::test::Bencher`",
+                       f.parameters[0].span);
+            }
+        }
+        if (f.poisoned || f.partial_body || f.c_abi == Function::CAbi::Extern || f.builtin) {
+            return;
+        }
+        const Unwind restore(*this);
+        recover(s, [&] { body(f); });
+    }
 };
+namespace {
+struct NonRootBodyChecksData {
+    std::vector<Checker::ConstForReq> const_for_reqs;
+    std::vector<Checker::GenericCallEdge> generic_edges;
+    std::vector<Checker::StaticAssertReq> static_assert_reqs;
+};
+} // namespace
 // The semantic phases of check(), in order. Each walks every unit (declaration order or
 // dependency order) before the next starts.
 class Phases {
@@ -30670,11 +30765,6 @@ class Phases {
         }
         // UA.2 & UA.4: eager E0806 / meta::Record check for concrete generic calls and
         // derived interface default bodies (errors reported at call / conformance site).
-        struct NonRootBodyChecksData {
-            std::vector<Checker::ConstForReq> const_for_reqs;
-            std::vector<Checker::GenericCallEdge> generic_edges;
-            std::vector<Checker::StaticAssertReq> static_assert_reqs;
-        };
         std::unordered_map<const Function*, std::vector<Checker::ConstForReq>> reqs_by_fn;
         std::unordered_map<const Function*, std::vector<Checker::GenericCallEdge>> edges_by_fn;
         std::unordered_map<const Function*, std::vector<const Checker::StaticAssertReq*>>
@@ -31573,6 +31663,1075 @@ void recheck_root(Program& program, bool executable, bool& needs_full) {
         throw;
     }
     needs_full = forgot || !reclaimed();
+}
+
+namespace {
+bool stmt_has_const_for(const Stmt& st) {
+    if (st.kind == Stmt::ConstFor) {
+        return true;
+    }
+    for (const auto& child : st.statements) {
+        if (child && stmt_has_const_for(*child)) {
+            return true;
+        }
+    }
+    for (const S* child : {&st.body, &st.otherwise, &st.init, &st.increment}) {
+        if (*child && stmt_has_const_for(**child)) {
+            return true;
+        }
+    }
+    if (st.expr) {
+        for (const auto& arm : st.expr->arms) {
+            if (arm && arm->body && stmt_has_const_for(*arm->body)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool same_tokens_outside_bodies(const Source& old_src, const std::vector<Token>& old_tokens,
+                                const std::vector<Span>& old_bodies, const Source& new_src,
+                                const std::vector<Token>& new_tokens,
+                                const std::vector<Span>& new_bodies) {
+    if (old_bodies.size() != new_bodies.size()) {
+        return false;
+    }
+    auto check_intervals = [](const std::vector<Span>& spans, size_t limit) {
+        size_t prev_end = 0;
+        for (const auto& sp : spans) {
+            if (sp.start >= sp.end || sp.end > limit || sp.start < prev_end) {
+                return false;
+            }
+            prev_end = sp.end;
+        }
+        return true;
+    };
+    if (!check_intervals(old_bodies, old_src.text.size()) ||
+        !check_intervals(new_bodies, new_src.text.size())) {
+        return false;
+    }
+    // Extract non-body token indices with sentinel (-1 - body_idx) where each body sat.
+    auto extract = [](const std::vector<Token>& toks, const std::vector<Span>& bodies,
+                      std::vector<int64_t>& seq) -> bool {
+        seq.clear();
+        seq.reserve(toks.size());
+        size_t bi = 0;
+        bool in_body = false;
+        bool saw_open = false;
+        bool saw_close = false;
+        for (size_t ti = 0; ti < toks.size(); ++ti) {
+            const auto& t = toks[ti];
+            if (t.kind == Token::End) {
+                if (in_body) {
+                    return false;
+                }
+                seq.push_back(static_cast<int64_t>(ti));
+                continue;
+            }
+            if (bi < bodies.size() && t.span.start >= bodies[bi].start &&
+                t.span.end <= bodies[bi].end) {
+                if (!in_body) {
+                    if (t.span.start != bodies[bi].start || t.kind != Token::Symbol ||
+                        t.text != "{") {
+                        return false;
+                    }
+                    in_body = true;
+                    saw_open = true;
+                    saw_close = false;
+                    seq.push_back(-1 - static_cast<int64_t>(bi));
+                }
+                if (t.span.end == bodies[bi].end) {
+                    if (t.kind != Token::Symbol || t.text != "}") {
+                        return false;
+                    }
+                    saw_close = true;
+                    in_body = false;
+                    ++bi;
+                }
+                continue;
+            }
+            if (in_body) {
+                return false; // token straddled body boundary
+            }
+            if (bi < bodies.size() && t.span.start >= bodies[bi].start) {
+                return false; // missed or straddled body interval
+            }
+            seq.push_back(static_cast<int64_t>(ti));
+        }
+        return !in_body && bi == bodies.size() && (bodies.empty() || (saw_open && saw_close));
+    };
+    std::vector<int64_t> old_seq, new_seq;
+    if (!extract(old_tokens, old_bodies, old_seq) || !extract(new_tokens, new_bodies, new_seq)) {
+        return false;
+    }
+    if (old_seq.size() != new_seq.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < old_seq.size(); ++i) {
+        if (old_seq[i] < 0 || new_seq[i] < 0) {
+            if (old_seq[i] != new_seq[i]) {
+                return false;
+            }
+            continue;
+        }
+        const auto& ot = old_tokens[static_cast<size_t>(old_seq[i])];
+        const auto& nt = new_tokens[static_cast<size_t>(new_seq[i])];
+        if (ot.kind != nt.kind || ot.text != nt.text) {
+            return false;
+        }
+        if (ot.kind == Token::Text || ot.kind == Token::Char) {
+            if (ot.span.end > old_src.text.size() || nt.span.end > new_src.text.size()) {
+                return false;
+            }
+            const std::string_view os(old_src.text.data() + ot.span.start,
+                                      ot.span.end - ot.span.start);
+            const std::string_view ns(new_src.text.data() + nt.span.start,
+                                      nt.span.end - nt.span.start);
+            if (os != ns) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool is_unit_body_only_compatible(const Unit& old_unit, const Source& new_source,
+                                  const Module& new_mod, const std::vector<Token>& new_tokens,
+                                  std::vector<size_t>& replaceable_fn_indices) {
+    replaceable_fn_indices.clear();
+    const auto& old_mod = old_unit.module;
+    if (!old_unit.source || old_unit.shipped_std || !old_unit.embedded.empty()) {
+        return false;
+    }
+    if (old_mod.inactive || new_mod.inactive || !old_mod.embeds.empty() ||
+        !new_mod.embeds.empty() || !old_mod.condition_blocks.empty() ||
+        !new_mod.condition_blocks.empty() || !old_mod.target_conditions.empty() ||
+        !new_mod.target_conditions.empty() || old_mod.condition_inputs != new_mod.condition_inputs) {
+        return false;
+    }
+    if (old_mod.name != new_mod.name || old_mod.imports.size() != new_mod.imports.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < old_mod.imports.size(); ++i) {
+        const auto& oi = old_mod.imports[i];
+        const auto& ni = new_mod.imports[i];
+        if (oi.path != ni.path || oi.alias != ni.alias || oi.public_symbol != ni.public_symbol ||
+            !oi.target_conditions.empty() || !ni.target_conditions.empty()) {
+            return false;
+        }
+    }
+    if (old_mod.functions.size() != new_mod.functions.size() ||
+        old_mod.structures.size() != new_mod.structures.size() ||
+        old_mod.enumerations.size() != new_mod.enumerations.size() ||
+        old_mod.constants.size() != new_mod.constants.size() ||
+        old_mod.aliases.size() != new_mod.aliases.size() ||
+        old_mod.globals.size() != new_mod.globals.size() ||
+        old_mod.interfaces.size() != new_mod.interfaces.size() ||
+        old_mod.conformances.size() != new_mod.conformances.size() ||
+        old_mod.associated_definitions.size() != new_mod.associated_definitions.size() ||
+        old_mod.statement_records.size() != new_mod.statement_records.size() ||
+        old_mod.explicit_owner_args.size() != new_mod.explicit_owner_args.size() ||
+        old_mod.static_asserts.size() != new_mod.static_asserts.size() ||
+        old_mod.std_only.size() != new_mod.std_only.size() ||
+        old_mod.pkg_only.size() != new_mod.pkg_only.size()) {
+        return false;
+    }
+    const auto same_span_and_line = [&](Span a, Span b) {
+        if (a.start != b.start || a.end != b.end) {
+            return false;
+        }
+        return old_unit.source->locate(a).start == new_source.locate(b).start;
+    };
+    // Constants, static globals, and static_asserts keep their checked ASTs from old_unit:
+    // require their spans and lines to stay exact against new_source.
+    for (size_t i = 0; i < old_mod.constants.size(); ++i) {
+        if (!same_span_and_line(old_mod.constants[i].span, new_mod.constants[i].span)) {
+            return false;
+        }
+    }
+    for (size_t i = 0; i < old_mod.globals.size(); ++i) {
+        if (!same_span_and_line(old_mod.globals[i].span, new_mod.globals[i].span)) {
+            return false;
+        }
+    }
+    for (size_t i = 0; i < old_mod.static_asserts.size(); ++i) {
+        if (!same_span_and_line(old_mod.static_asserts[i].span, new_mod.static_asserts[i].span)) {
+            return false;
+        }
+    }
+    if (!old_mod.synthesized_methods.empty()) {
+        for (size_t i = 0; i < old_mod.conformances.size(); ++i) {
+            if (!same_span_and_line(old_mod.conformances[i].span, new_mod.conformances[i].span)) {
+                return false;
+            }
+        }
+        for (size_t i = 0; i < old_mod.interfaces.size(); ++i) {
+            if (!same_span_and_line(old_mod.interfaces[i].span, new_mod.interfaces[i].span)) {
+                return false;
+            }
+        }
+    }
+    std::vector<std::pair<Span, Span>> body_pairs;
+    body_pairs.reserve(old_mod.functions.size());
+    for (size_t i = 0; i < old_mod.functions.size(); ++i) {
+        const auto& of = old_mod.functions[i];
+        const auto& nf = new_mod.functions[i];
+        if (of.async_function || nf.async_function || of.generator || nf.generator || of.closure ||
+            nf.closure || of.placeholder || nf.placeholder || of.partial_body || nf.partial_body ||
+            of.instance || nf.instance || of.poisoned) {
+            return false;
+        }
+        if (of.name != nf.name || of.parameters.size() != nf.parameters.size() ||
+            of.public_symbol != nf.public_symbol || of.const_fn != nf.const_fn ||
+            of.c_abi != nf.c_abi || of.unsafe_function != nf.unsafe_function ||
+            of.never_result != nf.never_result || of.test != nf.test || of.bench != nf.bench ||
+            of.panic_hook != nf.panic_hook || of.inline_hint != nf.inline_hint ||
+            of.target_features != nf.target_features || of.builtin != nf.builtin ||
+            of.expression_body != nf.expression_body) {
+            return false;
+        }
+        const bool replaceable =
+            of.generics.empty() && nf.generics.empty() && of.owner_generics == 0 && !of.const_fn &&
+            !of.builtin && of.c_abi != Function::CAbi::Extern && of.body && nf.body &&
+            of.body->kind == Stmt::Block && nf.body->kind == Stmt::Block && !of.expression_body &&
+            !of.default_body_template && !of.has_default_body && !stmt_has_const_for(*nf.body);
+        if (replaceable) {
+            const Span old_sp = of.lazy_body.end != 0 ? of.lazy_body : of.body->span;
+            const Span new_sp = nf.body->span;
+            if (old_sp.start >= old_sp.end || new_sp.start >= new_sp.end) {
+                return false;
+            }
+            replaceable_fn_indices.push_back(i);
+            body_pairs.emplace_back(old_sp, new_sp);
+        } else {
+            // Non-replaceable fn (generic template, const fn, extern C fn, expression body):
+            // keeps checked AST from old_unit, so its span and line must stay identical.
+            if (!same_span_and_line(of.span, nf.span)) {
+                return false;
+            }
+        }
+    }
+    if (replaceable_fn_indices.empty()) {
+        return false;
+    }
+    std::sort(body_pairs.begin(), body_pairs.end(),
+              [](const auto& a, const auto& b) { return a.first.start < b.first.start; });
+    std::vector<Span> old_bodies, new_bodies;
+    old_bodies.reserve(body_pairs.size());
+    new_bodies.reserve(body_pairs.size());
+    for (const auto& [os, ns] : body_pairs) {
+        old_bodies.push_back(os);
+        new_bodies.push_back(ns);
+    }
+    // Lex old_unit's source into a scratch Source copy so we never touch old_unit.source state.
+    Source old_lex_src{old_unit.source->path, old_unit.source->text, {}};
+    std::vector<Token> old_tokens;
+    try {
+        old_tokens = lex(old_lex_src);
+    } catch (const Stop&) {
+        return false;
+    }
+    if (!old_lex_src.diagnostics.empty()) {
+        return false;
+    }
+    return same_tokens_outside_bodies(*old_unit.source, old_tokens, old_bodies, new_source,
+                                      new_tokens, new_bodies);
+}
+} // namespace
+
+UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
+                                               const std::vector<DirtyUnitInput>& dirty_units,
+                                               bool executable, uint64_t& borrow_work,
+                                               double* resolve_ms_out, double* borrow_ms_out) {
+    UnitBodyRecheckOutcome out;
+    if (dirty_units.empty() || program.units.size() < 2 || !program.structures ||
+        !program.enumerations || !program.phases_complete || !program.borrows_checked ||
+        program.partition_mutated_async || program.instances_forgotten || program.reclaim_failed) {
+        out.fallback_full = true;
+        return out;
+    }
+
+    // Step 1: Parse & verify body-only compatibility for every dirty non-root unit BEFORE mutating
+    // any Program state.
+    struct ParsedDirty {
+        size_t unit_index = 0;
+        std::unique_ptr<Source> source;
+        Module module;
+        std::vector<Span> inactive;
+        std::optional<FileStatMeta> read_stat;
+        std::vector<size_t> replaceable_fns;
+    };
+    std::vector<ParsedDirty> parsed;
+    parsed.reserve(dirty_units.size());
+    std::unordered_set<size_t> dirty_set;
+    dirty_set.reserve(dirty_units.size());
+    for (const auto& d : dirty_units) {
+        if (d.unit_index == 0 || d.unit_index >= program.units.size() ||
+            !dirty_set.insert(d.unit_index).second) {
+            out.fallback_full = true;
+            return out;
+        }
+        const auto& old_unit = *program.units[d.unit_index];
+        if (!old_unit.source || old_unit.shipped_std) {
+            out.fallback_full = true;
+            return out;
+        }
+        ParsedDirty item;
+        item.unit_index = d.unit_index;
+        item.read_stat = d.read_stat;
+        item.source = std::make_unique<Source>(Source{old_unit.source->path, d.source_text, {}});
+        std::vector<Token> new_tokens;
+        try {
+            item.source->validate();
+            new_tokens = lex(*item.source);
+            item.module = parse(*item.source, new_tokens);
+            if (!item.source->diagnostics.empty()) {
+                out.fallback_full = true;
+                return out;
+            }
+            Unit tmp_unit;
+            tmp_unit.source = item.source.get();
+            tmp_unit.shipped_std = old_unit.shipped_std;
+            tmp_unit.package_id = old_unit.package_id;
+            tmp_unit.module = std::move(item.module);
+            refuse_std_only(tmp_unit);
+            std::optional<BuildConfig> pkg_build;
+            select_target(*tmp_unit.source, tmp_unit.module,
+                          program.build.for_package(old_unit.package_id, pkg_build), item.inactive);
+            if (!old_unit.package_id.empty()) {
+                tmp_unit.module.name = old_unit.package_id + '.' + tmp_unit.module.name;
+            }
+            item.module = std::move(tmp_unit.module);
+        } catch (const Stop&) {
+            out.fallback_full = true;
+            return out;
+        }
+        if (!item.source->diagnostics.empty() ||
+            !is_unit_body_only_compatible(old_unit, *item.source, item.module, new_tokens,
+                                           item.replaceable_fns)) {
+            out.fallback_full = true;
+            return out;
+        }
+        parsed.push_back(std::move(item));
+    }
+
+    // Check budgets & ensure no dirty unit owns a phase_bodies result_shape.
+    size_t new_total_bytes = 0;
+    for (size_t i = 0; i < program.units.size(); ++i) {
+        if (!dirty_set.contains(i)) {
+            new_total_bytes =
+                new_total_bytes > SIZE_MAX - program.units[i]->source->text.size()
+                    ? SIZE_MAX
+                    : new_total_bytes + program.units[i]->source->text.size();
+        }
+    }
+    for (const auto& p : parsed) {
+        new_total_bytes = new_total_bytes > SIZE_MAX - p.source->text.size()
+                              ? SIZE_MAX
+                              : new_total_bytes + p.source->text.size();
+        const auto& mod_name = program.units[p.unit_index]->module.name;
+        for (const auto& shape : program.result_shapes) {
+            if (!shape->post_check_only && shape->module_name == mod_name &&
+                shape->import_phase == Program::phase_bodies) {
+                out.fallback_full = true;
+                return out;
+            }
+        }
+    }
+    const size_t per_byte = Program::type_name_bytes_per_source_byte;
+    const size_t new_type_name_budget =
+        std::max(Program::minimum_type_name_budget,
+                 new_total_bytes > SIZE_MAX / per_byte ? SIZE_MAX : new_total_bytes * per_byte);
+    const size_t new_alias_result_budget =
+        std::max(Program::minimum_alias_result_budget, new_total_bytes);
+    if (program.type_name_bytes_full > new_type_name_budget / 2 ||
+        program.alias_result_positions == SIZE_MAX ||
+        program.alias_result_positions > new_alias_result_budget) {
+        out.fallback_full = true;
+        return out;
+    }
+
+    // Step 2: Scrub any transient post-check result_shapes left over from previous partition().
+    std::erase_if(program.result_shapes, [&](const std::unique_ptr<Enumeration>& shape) {
+        if (!shape->post_check_only) {
+            return false;
+        }
+        program.enumerations->erase(shape->name);
+        if (program.nominal_layouts) {
+            program.nominal_layouts->erase(shape->name);
+        }
+        if (program.nominal_depths) {
+            program.nominal_depths->erase(shape->name);
+        }
+        return true;
+    });
+
+    // Save O(1) rollback snapshot for every dirty unit + Program append-only table sizes.
+    struct SavedPlainFn {
+        size_t fn_index = 0;
+        S body;
+        Span span{};
+        Span lazy_body{};
+        bool summary_skipped = false;
+        std::vector<Span> param_spans;
+        std::vector<int> param_symbols;
+        std::vector<bool> param_raw_address;
+        std::vector<bool> replaces_parameters;
+        std::vector<Span> replacement_spans;
+        std::vector<ReplacementCall> replacement_calls;
+        ReceiverView inferred_receiver_view;
+        std::vector<std::pair<int, std::vector<size_t>>> partial_moves;
+    };
+    struct SavedUnit {
+        size_t unit_index = 0;
+        std::string old_iface;
+        std::unique_ptr<Source> storage;
+        Source* source = nullptr;
+        std::optional<FileStatMeta> read_stat;
+        std::vector<const Module*> implicit_import_uses;
+        std::vector<Span> inactive_spans;
+        std::vector<Span> import_spans, struct_spans, enum_spans, alias_spans, iface_spans,
+            conform_spans;
+        std::vector<std::vector<Span>> struct_field_spans, enum_variant_spans;
+        std::vector<SavedPlainFn> fns;
+    };
+    std::vector<SavedUnit> snapshots;
+    snapshots.reserve(parsed.size());
+    const size_t saved_struct_insts = program.structure_instances.size();
+    const size_t saved_enum_insts = program.enumeration_instances.size();
+    const size_t saved_tuples = program.tuple_structures.size();
+    const size_t saved_result_shapes = program.result_shapes.size();
+    const size_t saved_closures = program.closure_environments.size();
+    const size_t saved_async_polls = program.async_polls.size();
+    const size_t saved_const_fns_size = program.const_functions.size();
+    const size_t saved_conformances_size = program.conformances.size();
+    const size_t saved_assoc_types_size = program.associated_types.size();
+    const size_t saved_assoc_consts_size = program.associated_consts.size();
+    const size_t saved_conformance_methods_size = program.conformance_methods.size();
+    const size_t saved_conformance_homes_size = program.conformance_homes.size();
+    const size_t saved_type_name_bytes_spent = program.type_name_bytes_spent;
+    const size_t saved_alias_result_positions = program.alias_result_positions;
+    const uint64_t saved_body_effects = program.body_effects;
+
+    // Step 3: Snapshot and install new plain bodies & updated spans into each dirty unit.
+    for (auto& p : parsed) {
+        auto& unit = *program.units[p.unit_index];
+        SavedUnit snap;
+        snap.unit_index = p.unit_index;
+        snap.old_iface = interface_text(unit.module);
+        snap.storage = std::move(unit.storage);
+        snap.source = unit.source;
+        snap.read_stat = unit.read_stat;
+        snap.implicit_import_uses = unit.implicit_import_uses;
+        snap.inactive_spans = std::move(unit.inactive_spans);
+        snap.import_spans.reserve(unit.module.imports.size());
+        for (size_t i = 0; i < unit.module.imports.size(); ++i) {
+            snap.import_spans.push_back(unit.module.imports[i].span);
+            unit.module.imports[i].span = p.module.imports[i].span;
+        }
+        snap.struct_spans.reserve(unit.module.structures.size());
+        snap.struct_field_spans.resize(unit.module.structures.size());
+        for (size_t i = 0; i < unit.module.structures.size(); ++i) {
+            snap.struct_spans.push_back(unit.module.structures[i].span);
+            unit.module.structures[i].span = p.module.structures[i].span;
+            const size_t fc = std::min(unit.module.structures[i].fields.size(),
+                                       p.module.structures[i].fields.size());
+            snap.struct_field_spans[i].reserve(fc);
+            for (size_t f = 0; f < fc; ++f) {
+                snap.struct_field_spans[i].push_back(unit.module.structures[i].fields[f].span);
+                unit.module.structures[i].fields[f].span = p.module.structures[i].fields[f].span;
+            }
+        }
+        snap.enum_spans.reserve(unit.module.enumerations.size());
+        snap.enum_variant_spans.resize(unit.module.enumerations.size());
+        for (size_t i = 0; i < unit.module.enumerations.size(); ++i) {
+            snap.enum_spans.push_back(unit.module.enumerations[i].span);
+            unit.module.enumerations[i].span = p.module.enumerations[i].span;
+            const size_t vc = std::min(unit.module.enumerations[i].variants.size(),
+                                       p.module.enumerations[i].variants.size());
+            snap.enum_variant_spans[i].reserve(vc);
+            for (size_t v = 0; v < vc; ++v) {
+                snap.enum_variant_spans[i].push_back(unit.module.enumerations[i].variants[v].span);
+                unit.module.enumerations[i].variants[v].span =
+                    p.module.enumerations[i].variants[v].span;
+            }
+        }
+        snap.alias_spans.reserve(unit.module.aliases.size());
+        for (size_t i = 0; i < unit.module.aliases.size(); ++i) {
+            snap.alias_spans.push_back(unit.module.aliases[i].span);
+            unit.module.aliases[i].span = p.module.aliases[i].span;
+        }
+        snap.iface_spans.reserve(unit.module.interfaces.size());
+        for (size_t i = 0; i < unit.module.interfaces.size(); ++i) {
+            snap.iface_spans.push_back(unit.module.interfaces[i].span);
+            unit.module.interfaces[i].span = p.module.interfaces[i].span;
+        }
+        snap.conform_spans.reserve(unit.module.conformances.size());
+        for (size_t i = 0; i < unit.module.conformances.size(); ++i) {
+            snap.conform_spans.push_back(unit.module.conformances[i].span);
+            unit.module.conformances[i].span = p.module.conformances[i].span;
+        }
+        snap.fns.reserve(p.replaceable_fns.size());
+        for (const size_t fi : p.replaceable_fns) {
+            auto& of = unit.module.functions[fi];
+            auto& nf = p.module.functions[fi];
+            SavedPlainFn sf;
+            sf.fn_index = fi;
+            sf.body = std::move(of.body);
+            sf.span = of.span;
+            sf.lazy_body = of.lazy_body;
+            sf.summary_skipped = of.summary_skipped;
+            sf.param_spans.reserve(of.parameters.size());
+            sf.param_symbols.reserve(of.parameters.size());
+            sf.param_raw_address.reserve(of.parameters.size());
+            for (size_t pi = 0; pi < of.parameters.size(); ++pi) {
+                sf.param_spans.push_back(of.parameters[pi].span);
+                sf.param_symbols.push_back(of.parameters[pi].symbol);
+                sf.param_raw_address.push_back(of.parameters[pi].raw_address);
+                of.parameters[pi].span = nf.parameters[pi].span;
+                of.parameters[pi].symbol = -1;
+                of.parameters[pi].raw_address = false;
+            }
+            sf.replaces_parameters = of.replaces_parameters;
+            sf.replacement_spans = of.replacement_spans;
+            sf.replacement_calls = std::move(of.replacement_calls);
+            sf.inferred_receiver_view = std::move(of.inferred_receiver_view);
+            sf.partial_moves = std::move(of.partial_moves);
+            of.body = std::move(nf.body);
+            of.span = nf.span;
+            of.lazy_body = {};
+            of.summary_skipped = false;
+            of.replaces_parameters.assign(of.parameters.size(), false);
+            of.replacement_spans.assign(of.parameters.size(), Span{});
+            of.replacement_calls.clear();
+            of.inferred_receiver_view = {};
+            of.partial_moves.clear();
+            snap.fns.push_back(std::move(sf));
+        }
+        unit.storage = std::move(p.source);
+        unit.source = unit.storage.get();
+        unit.read_stat = p.read_stat;
+        unit.inactive_spans = std::move(p.inactive);
+        snapshots.push_back(std::move(snap));
+    }
+
+    auto rollback = [&]() {
+        auto pop_tail = [&](auto& vec, auto& map, size_t keep) {
+            while (vec.size() > keep) {
+                const auto& key = vec.back()->type.name.str();
+                map->erase(key);
+                if (program.nominal_layouts) {
+                    program.nominal_layouts->erase(key);
+                }
+                if (program.nominal_depths) {
+                    program.nominal_depths->erase(key);
+                }
+                vec.pop_back();
+            }
+        };
+        pop_tail(program.structure_instances, program.structures, saved_struct_insts);
+        pop_tail(program.enumeration_instances, program.enumerations, saved_enum_insts);
+        pop_tail(program.tuple_structures, program.structures, saved_tuples);
+        pop_tail(program.closure_environments, program.structures, saved_closures);
+        while (program.result_shapes.size() > saved_result_shapes) {
+            const auto& key = program.result_shapes.back()->name;
+            program.enumerations->erase(key);
+            if (program.nominal_layouts) {
+                program.nominal_layouts->erase(key);
+            }
+            if (program.nominal_depths) {
+                program.nominal_depths->erase(key);
+            }
+            program.result_shapes.pop_back();
+        }
+        if (program.async_polls.size() > saved_async_polls) {
+            program.async_polls.resize(saved_async_polls);
+        }
+        program.instance_bound_checks.clear();
+        program.alias_bound_checks.clear();
+        program.deferred_storage.clear();
+        program.unsettled_instances.clear();
+        program.instance_nesting = 0;
+        program.template_fields = 0;
+        program.type_parameters = nullptr;
+        program.checking_unit = nullptr;
+        program.checking_phase = Program::phase_other;
+        program.type_name_bytes_spent = saved_type_name_bytes_spent;
+        program.alias_result_positions = saved_alias_result_positions;
+        program.body_effects = saved_body_effects;
+        for (auto& snap : snapshots) {
+            auto& unit = *program.units[snap.unit_index];
+            unit.storage = std::move(snap.storage);
+            unit.source = snap.source;
+            unit.read_stat = snap.read_stat;
+            unit.implicit_import_uses = std::move(snap.implicit_import_uses);
+            unit.inactive_spans = std::move(snap.inactive_spans);
+            for (size_t i = 0; i < snap.import_spans.size(); ++i) {
+                unit.module.imports[i].span = snap.import_spans[i];
+            }
+            for (size_t i = 0; i < snap.struct_spans.size(); ++i) {
+                unit.module.structures[i].span = snap.struct_spans[i];
+                for (size_t f = 0; f < snap.struct_field_spans[i].size(); ++f) {
+                    unit.module.structures[i].fields[f].span = snap.struct_field_spans[i][f];
+                }
+            }
+            for (size_t i = 0; i < snap.enum_spans.size(); ++i) {
+                unit.module.enumerations[i].span = snap.enum_spans[i];
+                for (size_t v = 0; v < snap.enum_variant_spans[i].size(); ++v) {
+                    unit.module.enumerations[i].variants[v].span = snap.enum_variant_spans[i][v];
+                }
+            }
+            for (size_t i = 0; i < snap.alias_spans.size(); ++i) {
+                unit.module.aliases[i].span = snap.alias_spans[i];
+            }
+            for (size_t i = 0; i < snap.iface_spans.size(); ++i) {
+                unit.module.interfaces[i].span = snap.iface_spans[i];
+            }
+            for (size_t i = 0; i < snap.conform_spans.size(); ++i) {
+                unit.module.conformances[i].span = snap.conform_spans[i];
+            }
+            for (auto& sf : snap.fns) {
+                auto& f = unit.module.functions[sf.fn_index];
+                f.body = std::move(sf.body);
+                f.span = sf.span;
+                f.lazy_body = sf.lazy_body;
+                f.summary_skipped = sf.summary_skipped;
+                for (size_t pi = 0; pi < sf.param_spans.size(); ++pi) {
+                    f.parameters[pi].span = sf.param_spans[pi];
+                    f.parameters[pi].symbol = sf.param_symbols[pi];
+                    f.parameters[pi].raw_address = sf.param_raw_address[pi];
+                }
+                f.replaces_parameters = std::move(sf.replaces_parameters);
+                f.replacement_spans = std::move(sf.replacement_spans);
+                f.replacement_calls = std::move(sf.replacement_calls);
+                f.inferred_receiver_view = std::move(sf.inferred_receiver_view);
+                f.partial_moves = std::move(sf.partial_moves);
+            }
+        }
+        program.phases_complete = true;
+        program.borrows_checked = true;
+    };
+
+    // Map unit_index -> parsed index for ordered traversal in `program.order`.
+    std::unordered_map<size_t, size_t> parsed_pos;
+    parsed_pos.reserve(parsed.size());
+    for (size_t i = 0; i < parsed.size(); ++i) {
+        parsed_pos.emplace(parsed[i].unit_index, i);
+    }
+    std::vector<size_t> ordered_dirty;
+    ordered_dirty.reserve(parsed.size());
+    for (const size_t u : program.order) {
+        if (dirty_set.contains(u)) {
+            ordered_dirty.push_back(u);
+        }
+    }
+
+    auto& root = *program.units[0]->source;
+    const size_t root_start = root.diagnostics.size();
+    std::vector<std::pair<const Source*, size_t>> starts;
+    starts.reserve(program.units.size());
+    for (const auto& unit : program.units) {
+        starts.emplace_back(unit->source, unit->source->diagnostics.size());
+    }
+
+    // Step 4: Type-check ONLY the dirty units' plain bodies!
+    const auto resolve_t0 = std::chrono::steady_clock::now();
+    bool check_stopped = false;
+    {
+        CheckIndex check_index_storage;
+        check_index_storage.build_units(program);
+        check_index_storage.build_body_indexes(program);
+        struct CheckIndexGuard {
+            Program& program;
+            CheckIndex* outer;
+            CheckIndexGuard(Program& p, CheckIndex* cur) : program(p), outer(p.check_index) {
+                program.check_index = cur;
+            }
+            ~CheckIndexGuard() {
+                program.check_index = outer;
+            }
+        } const check_index_guard(program, &check_index_storage);
+
+        reset_type_interning();
+        program.executable_build = executable;
+        program.checking_phase = Program::phase_bodies;
+        program.type_name_budget = new_type_name_budget;
+        program.alias_result_budget = new_alias_result_budget;
+        program.type_name_bytes_prior = program.type_name_bytes_full;
+        program.type_name_bytes_start = interned_type_name_bytes();
+        if (!program.nominal_contains_array) {
+            program.nominal_contains_array = std::make_unique<StringUnorderedMap<bool>>();
+            program.nominal_contains_array->reserve(program.structures->size() +
+                                                    program.enumerations->size());
+        }
+        // Ensure every unit's `constant_index` and `alias_index` are initialized (programs
+        // originally checked by `--frontend=crux` leave empty units' index maps null).
+        for (const auto& uptr : program.units) {
+            auto& m = uptr->module;
+            if (!m.constant_index) {
+                m.constant_index = std::make_unique<StringUnorderedMap<size_t>>();
+                m.constant_index->reserve(m.constants.size());
+                for (size_t i = 0; i < m.constants.size(); ++i) {
+                    if (!m.constants[i].poisoned) {
+                        (*m.constant_index)[m.constants[i].name] = i;
+                    }
+                }
+            }
+            if (!m.alias_index) {
+                m.alias_index = std::make_unique<StringUnorderedMap<size_t>>();
+                m.alias_index->reserve(m.aliases.size());
+                for (size_t i = 0; i < m.aliases.size(); ++i) {
+                    if (!m.aliases[i].poisoned) {
+                        (*m.alias_index)[m.aliases[i].name] = i;
+                    }
+                }
+            }
+        }
+        struct PhaseGuard {
+            Program& p;
+            ~PhaseGuard() {
+                p.type_name_bytes_spent = type_names_spent(p);
+                p.checking_phase = Program::phase_other;
+                p.checking_unit = nullptr;
+                p.root_rechecking = false;
+            }
+        } const phase_guard{program};
+
+        std::vector<std::unique_ptr<Checker>> dirty_checkers;
+        dirty_checkers.reserve(ordered_dirty.size());
+        try {
+            for (const size_t u : ordered_dirty) {
+                auto& unit = *program.units[u];
+                struct UnitVisit {
+                    Program& p;
+                    const Unit* outer;
+                    UnitVisit(Program& pr, const Unit* cur) : p(pr), outer(pr.checking_unit) {
+                        p.checking_unit = cur;
+                    }
+                    ~UnitVisit() {
+                        p.checking_unit = outer;
+                    }
+                } const visiting(program, &unit);
+                auto checker = std::make_unique<Checker>(program, unit);
+                checker->prepare_for_body_recheck();
+                const auto& repl = parsed[parsed_pos.at(u)].replaceable_fns;
+                for (const size_t fi : repl) {
+                    checker->check_plain_body(unit.module.functions[fi]);
+                }
+                dirty_checkers.push_back(std::move(checker));
+            }
+            // Run deferred `static_assert` and `const for` checks on concrete generic calls from
+            // the edited plain bodies against the saved non-root body checks.
+            if (program.non_root_body_checks) {
+                const auto saved_nr =
+                    std::static_pointer_cast<NonRootBodyChecksData>(program.non_root_body_checks);
+                std::unordered_map<const Function*, std::vector<Checker::ConstForReq>> reqs_by_fn;
+                std::unordered_map<const Function*, std::vector<Checker::GenericCallEdge>>
+                    edges_by_fn;
+                std::unordered_map<const Function*, std::vector<const Checker::StaticAssertReq*>>
+                    asserts_by_fn;
+                for (const auto& req : saved_nr->const_for_reqs) {
+                    reqs_by_fn[req.fn].push_back(req);
+                }
+                for (const auto& edge : saved_nr->generic_edges) {
+                    edges_by_fn[edge.caller].push_back(edge);
+                }
+                for (const auto& req : saved_nr->static_assert_reqs) {
+                    asserts_by_fn[req.fn].push_back(&req);
+                }
+                lowering::IrTypes assert_types;
+                const auto check_asserts = [&](const Function& fn, const std::vector<Type>& args,
+                                               Source& src, Span span, const std::string& where) {
+                    const auto found = asserts_by_fn.find(&fn);
+                    if (found == asserts_by_fn.end()) {
+                        return;
+                    }
+                    for (const auto& arg : args) {
+                        if (type_mentions_parameter(arg)) {
+                            return;
+                        }
+                    }
+                    for (const Checker::StaticAssertReq* req : found->second) {
+                        const auto hooks =
+                            const_generics_of(program, assert_types, req->site_module);
+                        const auto outcome = const_eval::expression_in(
+                            *req->condition,
+                            [&](const Expr& call) { return const_callee_of(program, call, false); },
+                            hooks, fn, args);
+                        if (!outcome.error.empty() || !outcome.value) {
+                            src.fail("E0835",
+                                     where + ": static_assert condition is not a constant: " +
+                                         req->message,
+                                     span);
+                        }
+                        if (*outcome.value == 0) {
+                            src.fail("E0835", where + ": static_assert failed: " + req->message,
+                                     span);
+                        }
+                    }
+                };
+                if (!asserts_by_fn.empty()) {
+                    std::unordered_set<const Function*> reaches_assert;
+                    // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
+                    for (const auto& [fn, _] : asserts_by_fn) {
+                        reaches_assert.insert(fn);
+                    }
+                    for (bool grew = true; grew;) {
+                        grew = false;
+                        // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
+                        for (const auto& [caller, edges] : edges_by_fn) {
+                            if (reaches_assert.count(caller) != 0) {
+                                continue;
+                            }
+                            for (const auto& edge : edges) {
+                                if (reaches_assert.count(edge.callee) != 0) {
+                                    reaches_assert.insert(caller);
+                                    grew = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    std::set<std::pair<const Function*, std::string>> visited;
+                    for (const auto& ch : dirty_checkers) {
+                        for (const auto& call : ch->concrete_calls()) {
+                            if (reaches_assert.count(call.fn) == 0) {
+                                continue;
+                            }
+                            std::vector<std::pair<const Function*, std::vector<Type>>> worklist{
+                                {call.fn, call.args}};
+                            recover(*call.unit->source, [&] {
+                                for (size_t pos = 0; pos < worklist.size(); ++pos) {
+                                    const auto [fn, cur_args] = worklist[pos];
+                                    std::string args_key;
+                                    for (const auto& a : cur_args) {
+                                        args_key += display_type(a) + ',';
+                                    }
+                                    if (!visited.emplace(fn, args_key).second) {
+                                        continue;
+                                    }
+                                    check_asserts(*fn, cur_args, *call.unit->source, call.call_span,
+                                                  "in call to '" + call.fn->name + "'" +
+                                                      (fn == call.fn
+                                                           ? std::string()
+                                                           : " (through '" + fn->name + "')"));
+                                    const auto found_edges = edges_by_fn.find(fn);
+                                    if (found_edges == edges_by_fn.end()) {
+                                        continue;
+                                    }
+                                    std::vector<std::optional<Type>> bound(cur_args.begin(),
+                                                                           cur_args.end());
+                                    for (const auto& edge : found_edges->second) {
+                                        if (reaches_assert.count(edge.callee) == 0) {
+                                            continue;
+                                        }
+                                        std::vector<Type> next_args;
+                                        next_args.reserve(edge.args.size());
+                                        for (const auto& a : edge.args) {
+                                            next_args.push_back(
+                                                substitute_generic(program, *fn, a, bound));
+                                        }
+                                        worklist.emplace_back(edge.callee, std::move(next_args));
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+                if (!reqs_by_fn.empty()) {
+                    for (const auto& ch : dirty_checkers) {
+                        for (const auto& call : ch->concrete_calls()) {
+                            const auto found_reqs = reqs_by_fn.find(call.fn);
+                            if (found_reqs == reqs_by_fn.end()) {
+                                continue;
+                            }
+                            std::vector<std::optional<Type>> bound(call.args.begin(),
+                                                                   call.args.end());
+                            for (const auto& req : found_reqs->second) {
+                                const Type target =
+                                    substitute_generic(program, *call.fn, req.target, bound);
+                                if (type_mentions_parameter(target)) {
+                                    continue;
+                                }
+                                if (req.is_enum) {
+                                    const auto found = program.enumerations->find(target.name);
+                                    if (found == program.enumerations->end()) {
+                                        continue;
+                                    }
+                                    recover(*call.unit->source, [&] {
+                                        for (const auto& variant : found->second->variants) {
+                                            if (variant.inactive) {
+                                                continue;
+                                            }
+                                            for (const auto& field : variant.fields) {
+                                                if (const auto why = const_for_bound_miss(
+                                                        program, req.bound, field.type);
+                                                    !why.empty()) {
+                                                    call.unit->source->fail(
+                                                        "E0806",
+                                                        "in call to '" + call.fn->name +
+                                                            "': variant '" + variant.name +
+                                                            "' field '" + field.name + "' of " +
+                                                            display_type(target) +
+                                                            " does not satisfy `const for` bound '" +
+                                                            req.bound.name + "': " + why,
+                                                        call.call_span);
+                                                }
+                                            }
+                                        }
+                                    });
+                                    continue;
+                                }
+                                const auto found = program.structures->find(target.name);
+                                if (found == program.structures->end()) {
+                                    continue;
+                                }
+                                recover(*call.unit->source, [&] {
+                                    for (const auto& field : found->second->fields) {
+                                        if (!meta_field_visible(*found->second, field,
+                                                                req.site_module)) {
+                                            continue;
+                                        }
+                                        if (const auto why = const_for_bound_miss(
+                                                program, req.bound, field.type);
+                                            !why.empty()) {
+                                            call.unit->source->fail(
+                                                "E0806",
+                                                "in call to '" + call.fn->name + "': field '" +
+                                                    field.name + "' of " + display_type(target) +
+                                                    " does not satisfy `const for` bound '" +
+                                                    req.bound.name + "': " + why,
+                                                call.call_span);
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (const Stop&) {
+            check_stopped = true;
+        }
+    }
+    if (resolve_ms_out) {
+        *resolve_ms_out =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - resolve_t0)
+                .count();
+    }
+
+    // Check if any global registry grew or transient queue is non-empty: if so, roll back cleanly
+    // and let the caller fall back to a full check so global tables stay 100% parity-identical.
+    const bool global_grew =
+        program.structure_instances.size() != saved_struct_insts ||
+        program.enumeration_instances.size() != saved_enum_insts ||
+        program.tuple_structures.size() != saved_tuples ||
+        program.result_shapes.size() != saved_result_shapes ||
+        program.closure_environments.size() != saved_closures ||
+        program.async_polls.size() != saved_async_polls ||
+        program.const_functions.size() != saved_const_fns_size ||
+        program.conformances.size() != saved_conformances_size ||
+        program.associated_types.size() != saved_assoc_types_size ||
+        program.associated_consts.size() != saved_assoc_consts_size ||
+        program.conformance_methods.size() != saved_conformance_methods_size ||
+        program.conformance_homes.size() != saved_conformance_homes_size ||
+        !program.instance_bound_checks.empty() || !program.alias_bound_checks.empty() ||
+        !program.deferred_storage.empty() || !program.unsettled_instances.empty();
+
+    bool any_dirty_diag = check_stopped;
+    bool hit_budget = false;
+    for (const size_t u : ordered_dirty) {
+        for (const auto& d : program.units[u]->source->diagnostics) {
+            any_dirty_diag = true;
+            if (d.code == "E0002") {
+                hit_budget = true;
+            }
+        }
+    }
+    if (hit_budget || (!any_dirty_diag && global_grew)) {
+        rollback();
+        out.fallback_full = true;
+        return out;
+    }
+    if (any_dirty_diag) {
+        // Merge dirty-unit type diagnostics into root with exact spelling, then roll back so the
+        // cached Program stays 100% clean for the next build (`edit -> error -> fix` stays warm!).
+        if (global_grew) {
+            // If a failing body also created a new instance/result_shape before failing, fall back
+            // cleanly just in case an instance bound error would differ on full check.
+            rollback();
+            out.fallback_full = true;
+            return out;
+        }
+        merge_diagnostics(root, root_start, starts);
+        spell_item_paths(program, root, root_start);
+        rollback();
+        out.syntax_or_check_error = true;
+        return out;
+    }
+
+    // Step 5: Run borrow checking for ONLY `ordered_dirty`!
+    const auto borrow_t0 = std::chrono::steady_clock::now();
+    bool borrow_stopped = false;
+    try {
+        check_borrows_units(program, ordered_dirty, borrow_work);
+    } catch (const Stop&) {
+        borrow_stopped = true;
+    }
+    if (borrow_ms_out) {
+        *borrow_ms_out =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - borrow_t0)
+                .count();
+    }
+    if (borrow_stopped || root.diagnostics.size() > root_start) {
+        bool borrow_budget = false;
+        for (size_t i = root_start; i < root.diagnostics.size(); ++i) {
+            if (root.diagnostics[i].code == "E0002") {
+                borrow_budget = true;
+                break;
+            }
+        }
+        rollback();
+        if (borrow_budget) {
+            root.diagnostics.resize(root_start);
+            out.fallback_full = true;
+        } else {
+            out.syntax_or_check_error = true;
+            out.failed_in_borrow = true;
+        }
+        return out;
+    }
+
+    // Step 6: Post-check interface verification (catches `replaces_parameters` flips on pub /
+    // conformance methods AND `inline_projection` changes!).
+    for (const auto& snap : snapshots) {
+        const auto& unit = *program.units[snap.unit_index];
+        if (interface_text(unit.module) != snap.old_iface) {
+            rollback();
+            out.fallback_full = true;
+            return out;
+        }
+        for (const auto& sf : snap.fns) {
+            const auto& f = unit.module.functions[sf.fn_index];
+            const bool externally_callable = f.public_symbol || f.conformance_statement.has_value() ||
+                                             !f.also_implements.empty() ||
+                                             f.conformance_qualifier.has_value();
+            if (externally_callable && f.replaces_parameters != sf.replaces_parameters) {
+                rollback();
+                out.fallback_full = true;
+                return out;
+            }
+        }
+    }
+
+    // Step 7: Commit!
+    program.phases_complete = true;
+    program.borrows_checked = true;
+    program.type_facts.reset();
+    out.applied = true;
+    out.checked_units = std::move(ordered_dirty);
+    return out;
 }
 namespace {
 template <typename Int> inline void append_int(std::string& out, Int v) {

@@ -2215,6 +2215,37 @@ int daemon_tests(const fs::path& scratch) {
         // dep.cx has changed on disk (ctime/digest drift).
         require(!daemon_validate_warm_program(entry, 1024 * 1024, 1),
                 "daemon-b1: daemon_validate_warm_program must reject drifted non-root file");
+
+        // Phase 7A: daemon_diff_warm_program classifies edited user non-root units as dirty
+        // while keeping usable=true, and forces full miss (usable=false) on shipped_std drift.
+        {
+            Source root_check;
+            root_check.path = root_src.path;
+            root_check.text = "module app;\nimport dep;\nfn main(): i32 { return dep::val(); }\n";
+            entry.root_source = std::make_unique<Source>(root_check);
+            WarmProgramDiff diff;
+            require(daemon_diff_warm_program(entry, root_check, 1024 * 1024, 1, diff),
+                    "daemon-p7a: user non-root edit must stay usable");
+            require(diff.usable && !diff.root_dirty && diff.dirty_non_root.size() == 1 &&
+                        diff.dirty_non_root[0].unit_index == 1 &&
+                        diff.dirty_non_root[0].source_text == race_text,
+                    "daemon-p7a: must classify unit 1 as dirty with freshly read text");
+
+            // Shipped std edit must force full miss (`usable == false`).
+            entry.program->units[1]->shipped_std = true;
+            WarmProgramDiff std_diff;
+            require(!daemon_diff_warm_program(entry, root_check, 1024 * 1024, 1, std_diff) &&
+                        !std_diff.usable,
+                    "daemon-p7a: shipped_std edit must force full miss");
+            entry.program->units[1]->shipped_std = false;
+
+            // Root stubbed flag forces root_dirty = true even when root text matches.
+            entry.root_stubbed = true;
+            WarmProgramDiff stub_diff;
+            require(daemon_diff_warm_program(entry, root_check, 1024 * 1024, 1, stub_diff) &&
+                        stub_diff.root_dirty,
+                    "daemon-p7a: root_stubbed must force root_dirty=true");
+        }
     }
 
     // 8. Phase 6B: Pool slot isolation, env-override request building, and non-blocking STATUS
