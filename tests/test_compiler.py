@@ -57,6 +57,9 @@ SHIPPED_ENGINE = {"CRUX_INTERNAL_SPARSE_CROSSCHECK": "0"}
 # body (units, scaling, hooks), so the cutoff is off unless a test asks for it
 # (test_borrow_harness.py SmallBodyTests covers the default).
 os.environ.setdefault("CRUX_INTERNAL_BORROW_SMALL", "0")
+# Phase 3A: isolate compiler tests from the user's real global stdlib cache unless explicitly configured.
+if "CLYNX_STD_CACHE" not in os.environ and "CRUX_STD_CACHE" not in os.environ:
+    os.environ["CLYNX_STD_CACHE"] = "off"
 
 
 def arch_rows(table):
@@ -66588,7 +66591,7 @@ fn main(): i32 {
 
         # Tampered / truncated stat-index.v1 falls back cleanly without breaking builds.
         orig = stat_file.read_bytes()
-        stat_file.write_bytes(b"crux-stat-index-1\nmac " + b"0" * 64 + b"\ncount 99999999\n")
+        stat_file.write_bytes(b"crux-stat-index-2\nmac " + b"0" * 64 + b"\ncount 99999999\n")
         t5 = build()
         self.assertTrue(t5["cache_hit"])
         stat_file.write_bytes(orig[: len(orig) // 2])
@@ -66865,6 +66868,82 @@ fn main(): i32 {
         self.assertEqual(subprocess.run([str(exe_after)], timeout=10 * SCALE).returncode, 0)
         c_after = json.loads(tim_after.read_text())["counters"]
         self.assertGreater(c_after["cgus_reused"], 0, c_after)
+
+    def test_phase3a_stdlib_cache_frontend_isolation_and_verify_fast_caches(self):
+        """Phase 3A audit: cxx vs crux frontends isolate stdlib summaries, and CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1 validates fast caches against clean builds."""
+        exe_ext = ".exe" if os.name == "nt" else ""
+        std_cache_dir = Path(tempfile.mkdtemp(prefix="crux-std-fe-test-"))
+        self.addCleanup(shutil.rmtree, std_cache_dir, True)
+        env_on = {"CLYNX_STD_CACHE": str(std_cache_dir)}
+
+        def make_app(tag, val):
+            return self.module_fixture({
+                "main.cx": (
+                    f"module app_{tag};\n"
+                    "import std::json;\n"
+                    "import std::json::typed;\n"
+                    "import std::string::String;\n"
+                    "struct Item impl typed::Decode, typed::Encode {\n"
+                    "    pub id: i64;\n"
+                    "    pub name: String;\n"
+                    "}\n"
+                    f"fn helper(x: i64): i64 {{ return x + {val}; }}\n"
+                    "fn main(): i32 {\n"
+                    '    let it = Item { id: helper(1), name: String.from("hi") };\n'
+                    "    let out = json::encode(&it, json::Format.compact());\n"
+                    "    if (out.len() == 0) { return 1; }\n"
+                    "    return 0;\n"
+                    "}\n"
+                ),
+            })
+
+        # 1. Warm global stdlib cache under --frontend=cxx.
+        src_cxx = make_app("fe_cxx", 1)
+        exe_cxx = src_cxx.parent / f"cxx{exe_ext}"
+        res_cxx = self.invoke("build", src_cxx, "--frontend=cxx", "-o", exe_cxx,
+                              "--cache-root", src_cxx.parent / "c", env=env_on)
+        self.assertEqual(res_cxx.returncode, 0, res_cxx.stdout + res_cxx.stderr)
+        self.assertEqual(subprocess.run([str(exe_cxx)], timeout=10 * SCALE).returncode, 0)
+
+        # 2. Switch to --frontend=crux against the SAME CLYNX_STD_CACHE: must miss (no cross-frontend sharing).
+        src_cx1 = make_app("fe_cx1", 2)
+        exe_cx1 = src_cx1.parent / f"cx1{exe_ext}"
+        tim_cx1 = src_cx1.parent / "t1.json"
+        res_cx1 = self.invoke("build", src_cx1, "--frontend=crux", "-o", exe_cx1,
+                              "--cache-root", src_cx1.parent / "c", "--timings", tim_cx1, env=env_on)
+        self.assertEqual(res_cx1.returncode, 0, res_cx1.stdout + res_cx1.stderr)
+        self.assertEqual(subprocess.run([str(exe_cx1)], timeout=10 * SCALE).returncode, 0)
+        c_cx1 = json.loads(tim_cx1.read_text())["counters"]
+        self.assertEqual(c_cx1["units_summarized"], 0, c_cx1)
+        self.assertEqual(c_cx1["cgus_reused"], 0, c_cx1)
+
+        # Second --frontend=crux project reuses the crux-frontend stdlib cache entries cleanly.
+        src_cx2 = make_app("fe_cx2", 3)
+        exe_cx2 = src_cx2.parent / f"cx2{exe_ext}"
+        tim_cx2 = src_cx2.parent / "t2.json"
+        res_cx2 = self.invoke("build", src_cx2, "--frontend=crux", "-o", exe_cx2,
+                              "--cache-root", src_cx2.parent / "c", "--timings", tim_cx2, env=env_on)
+        self.assertEqual(res_cx2.returncode, 0, res_cx2.stdout + res_cx2.stderr)
+        self.assertEqual(subprocess.run([str(exe_cx2)], timeout=10 * SCALE).returncode, 0)
+        c_cx2 = json.loads(tim_cx2.read_text())["counters"]
+        self.assertGreater(c_cx2["units_summarized"], 0, c_cx2)
+        self.assertGreater(c_cx2["cgus_reused"], 0, c_cx2)
+
+        # 3. CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1 keeps StdlibCache + StatIndex active during
+        #    --verify-incremental and verifies byte-for-byte parity with a pure clean build.
+        src_vf = make_app("verify_fast", 4)
+        exe_vf = src_vf.parent / f"vf{exe_ext}"
+        tim_vf = src_vf.parent / "tvf.json"
+        env_vf = {**env_on, "CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES": "1"}
+        res_vf = self.invoke("build", src_vf, "--frontend=cxx", "-o", exe_vf,
+                             "--cache-root", src_vf.parent / "c", "--timings", tim_vf,
+                             "--verify-incremental", env=env_vf)
+        self.assertEqual(res_vf.returncode, 0, res_vf.stdout + res_vf.stderr)
+        self.assertIn("matches a clean build", res_vf.stderr)
+        self.assertEqual(subprocess.run([str(exe_vf)], timeout=10 * SCALE).returncode, 0)
+        c_vf = json.loads(tim_vf.read_text())["counters"]
+        self.assertGreater(c_vf["units_summarized"], 0, c_vf)
+        self.assertGreater(c_vf["cgus_reused"], 0, c_vf)
 
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.

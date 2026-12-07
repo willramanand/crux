@@ -460,7 +460,11 @@ class Crux(Tool):
                 self.unavailable(f"{self.crux} predates --debug ({', '.join(levels)})")
 
     def env(self):
-        return os.environ | self.extra_env if self.extra_env else None
+        env = dict(os.environ)
+        env.update(self.extra_env)
+        if "CLYNX_STD_CACHE" not in env and "CRUX_STD_CACHE" not in env:
+            env["CLYNX_STD_CACHE"] = "off"
+        return env
 
     def app(self):
         return self.project / "crux" / "app"

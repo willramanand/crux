@@ -293,11 +293,12 @@ constexpr size_t stat_index_max_bytes = size_t{8} << 20;        // 8 MiB
 constexpr int64_t stat_index_racily_clean_ns = 2'000'000'000LL; // 2 seconds
 
 struct FileStatMeta {
-    uint64_t dev = 0;        // Windows: dwVolumeSerialNumber; POSIX: st_dev
-    uint64_t file_id_lo = 0; // Windows: (nFileIndexHigh << 32) | nFileIndexLow; POSIX: st_ino
-    uint64_t file_id_hi = 0; // high 64 bits (0 when 64-bit)
+    uint64_t dev = 0;        // Windows: VolumeSerialNumber; POSIX: st_dev
+    uint64_t file_id_lo = 0; // Windows: 128-bit FileId low / 64-bit FileIndex; POSIX: st_ino
+    uint64_t file_id_hi = 0; // Windows: 128-bit FileId high (0 when 64-bit); POSIX: 0
     uint64_t size = 0;
-    int64_t mtime_ns = 0; // nanoseconds since Unix epoch
+    int64_t mtime_ns = 0; // nanoseconds since Unix epoch (WriteTime / st_mtim)
+    int64_t ctime_ns = 0; // nanoseconds since Unix epoch (ChangeTime / st_ctim)
     bool operator==(const FileStatMeta&) const = default;
 };
 
@@ -369,7 +370,11 @@ class ObjectStore {
     [[nodiscard]] std::filesystem::path path(const Digest& key) const;
     // Whether the stored object for `key` is a regular file (not a link) of exactly `size` bytes
     // whose product_digest is `digest`. When `stat_index` is provided and not bypassed, unchanged
-    // objects passing the 2s racily-clean guard can be verified via their persisted stat entry.
+    // objects whose metadata (device, file ID, size, mtime, ctime) matches a persisted MAC'd entry
+    // outside the 2-second racily-clean mtime window are validated via `stat_index` without
+    // re-reading the file; `--verify-incremental` (unless `CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1`)
+    // and `CRUX_INTERNAL_NO_STAT_CACHE=1` bypass `stat_index` and force a full streaming BLAKE3
+    // re-hash.
     [[nodiscard]] bool get(const Digest& key, const Digest& digest, uint64_t size,
                            StatIndex* stat_index = nullptr) const;
     // Stores the object staged at `staged` (same volume, a unique per-build name) for `key`. An

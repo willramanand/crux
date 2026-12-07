@@ -1489,7 +1489,8 @@ int stat_index_tests(const fs::path& scratch) {
     const Digest secret = hash_bytes("stat-index-unit-test-secret");
     // 1. Format / parse round-trip and untrusted-input mitigations.
     const StatIndexEntry sample{"/tmp/sample.cx",
-                                FileStatMeta{42, 1001, 0, 123, 1700000000000000000LL},
+                                FileStatMeta{42, 1001, 0, 123, 1700000000000000000LL,
+                                             1700000000000000123LL},
                                 hash_bytes("abc"), product_digest(secret, "abc")};
     const auto formatted = format_stat_index(secret, {sample});
     require(formatted.has_value(), "stat-index: format failed");
@@ -1518,8 +1519,8 @@ int stat_index_tests(const fs::path& scratch) {
     {
         const std::string body = "count 999999999\n";
         Hasher mac(secret);
-        mac.update("crux-stat-index-mac-1\n").update(body);
-        const std::string forged = "crux-stat-index-1\nmac " + mac.hex_digest() + '\n' + body;
+        mac.update("crux-stat-index-mac-2\n").update(body);
+        const std::string forged = "crux-stat-index-2\nmac " + mac.hex_digest() + '\n' + body;
         require(!parse_stat_index(secret, forged).has_value(),
                 "stat-index: forged huge count accepted");
     }
@@ -1681,6 +1682,49 @@ int stdlib_cache_tests(const fs::path& scratch) {
             "stdlib-cache: must disable under --no-incremental");
     require(!resolve_stdlib_cache_dir(false, true).has_value(),
             "stdlib-cache: must disable under --verify-incremental");
+    require(resolve_stdlib_cache_max_bytes() == std_cache_default_max_bytes ||
+                resolve_stdlib_cache_max_bytes() == 0 ||
+                resolve_stdlib_cache_max_bytes() >= (uint64_t{1} << 20),
+            "stdlib-cache: unexpected max bytes budget");
+    // 4. Size-cap LRU eviction: evicts oldest untouched entry while preserving recently hit entry.
+    {
+        const fs::path lru_root = scratch / "std-lru";
+        const StdlibCache lru(lru_root, secret);
+        const Digest k1 = hash_bytes("lru-key-1");
+        const Digest k2 = hash_bytes("lru-key-2");
+        const Digest k3 = hash_bytes("lru-key-3");
+        const std::string blob1(2048, 'A');
+        const std::string blob2(2048, 'B');
+        const std::string blob3(2048, 'C');
+        const fs::path f1 = scratch / "lru1.o";
+        const fs::path f2 = scratch / "lru2.o";
+        const fs::path f3 = scratch / "lru3.o";
+        write_bytes(f1, blob1);
+        write_bytes(f2, blob2);
+        write_bytes(f3, blob3);
+        lru.publish_object(k1, f1, blob1.size());
+        lru.publish_object(k2, f2, blob2.size());
+        lru.publish_object(k3, f3, blob3.size());
+        // Age k1 (oldest), k2 (middle), k3 (newest).
+        const auto now = fs::file_time_type::clock::now();
+        fs::last_write_time(lru.object_path(k1), now - std::chrono::seconds(300));
+        fs::last_write_time(lru.object_meta_path(k1), now - std::chrono::seconds(300));
+        fs::last_write_time(lru.object_path(k2), now - std::chrono::seconds(200));
+        fs::last_write_time(lru.object_meta_path(k2), now - std::chrono::seconds(200));
+        fs::last_write_time(lru.object_path(k3), now - std::chrono::seconds(100));
+        fs::last_write_time(lru.object_meta_path(k3), now - std::chrono::seconds(100));
+        // Touch k1 via a cache hit so k2 becomes the oldest entry!
+        require(lru.materialize_object(k1, scratch / "lru_hit1.o").has_value(),
+                "stdlib-cache: LRU hit on k1 failed");
+        // Each entry is ~2048 + ~190 bytes (~2240 B); budget 5000 B fits 2 entries, must evict k2.
+        lru.trim_to_budget(5000);
+        require(!fs::exists(lru.object_path(k2)) && !fs::exists(lru.object_meta_path(k2)),
+                "stdlib-cache: LRU eviction must remove oldest untouched entry k2");
+        require(lru.materialize_object(k1, scratch / "lru_after1.o").has_value(),
+                "stdlib-cache: recently used entry k1 must survive LRU trim");
+        require(lru.materialize_object(k3, scratch / "lru_after3.o").has_value(),
+                "stdlib-cache: newest entry k3 must survive LRU trim");
+    }
     std::printf("ok stdlib-cache\n");
     return 0;
 }

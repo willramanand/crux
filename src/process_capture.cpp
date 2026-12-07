@@ -557,8 +557,9 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
         BOOL launched = FALSE;
         {
             const std::lock_guard<std::mutex> lock(spawn_mutex());
-            const DWORD flags =
-                EXTENDED_STARTUPINFO_PRESENT | (use_custom_env ? CREATE_UNICODE_ENVIRONMENT : 0);
+            const DWORD flags = EXTENDED_STARTUPINFO_PRESENT |
+                                (use_custom_env ? CREATE_UNICODE_ENVIRONMENT : 0) |
+                                (tune_priority ? CREATE_SUSPENDED : 0);
             launched = CreateProcessW(nullptr, wide_cmd.data(), nullptr, nullptr, TRUE, flags,
                                       use_custom_env ? static_cast<void*>(env_block.data())
                                                      : nullptr,
@@ -567,10 +568,11 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
         if (!launched) {
             throw std::runtime_error("cannot launch " + arguments[0]);
         }
-        CloseHandle(pi.hThread);
+        const HandleGuard child_thread(pi.hThread);
         child_process = HandleGuard(pi.hProcess);
         if (tune_priority) {
             tune_child(child_process.get());
+            ResumeThread(child_thread.get());
         }
     }
     {

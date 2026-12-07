@@ -43,6 +43,7 @@ Exit: 0 pass, 1 gate failure, 2 usage / setup error.
 import argparse
 import datetime
 import json
+import os
 from pathlib import Path
 import platform
 import shutil
@@ -95,7 +96,10 @@ def build(crux, app, timings):
     command = [str(crux), "build", "--manifest-path", str(app / "crux.toml"), "--offline", "--timings",
                str(timings), "--debug=none"]
     timings.unlink(missing_ok=True)  # a stale report from an earlier state must never be read back
-    run = subprocess.run(command, capture_output=True, text=True, timeout=600)
+    env = dict(os.environ)
+    if "CLYNX_STD_CACHE" not in env and "CRUX_STD_CACHE" not in env:
+        env["CLYNX_STD_CACHE"] = "off"
+    run = subprocess.run(command, capture_output=True, text=True, timeout=600, env=env)
     if run.returncode:
         raise GateError(f"build failed (exit {run.returncode}): {' '.join(command)}\n{run.stdout}{run.stderr}")
     data = json.loads(timings.read_text())

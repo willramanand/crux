@@ -27,6 +27,7 @@
 #include "hash.hpp"
 #include "summary.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -44,10 +45,15 @@ constexpr size_t std_cache_max_meta_bytes = 512;                 // .sha integri
 constexpr size_t std_cache_max_callees_bytes = size_t{1} << 20;  // 1 MiB per O2 copy callees file
 constexpr size_t std_cache_max_summary_bytes = size_t{32} << 20; // 32 MiB per summary/reach bundle
 constexpr size_t std_cache_max_summary_units = 4096;
+constexpr uint64_t std_cache_default_max_bytes = uint64_t{512} << 20; // 512 MiB total cache cap
 
 // Resolves the global stdlib cache directory, or nullopt when disabled or unavailable.
 std::optional<std::filesystem::path> resolve_stdlib_cache_dir(bool no_incremental,
                                                               bool verify_incremental);
+
+// Resolves the total global stdlib cache size budget in bytes (`CLYNX_STD_CACHE_MAX_MIB`,
+// fallback `CRUX_STD_CACHE_MAX_MIB`; `0` = unlimited, default 512 MiB).
+uint64_t resolve_stdlib_cache_max_bytes();
 
 // Returns true iff CGU `index` belongs strictly to a `shipped_std` unit (not entry, not
 // whole_program, not an `<instances>` shard, and every provider unit is also `shipped_std`).
@@ -90,9 +96,9 @@ class StdlibCache {
     [[nodiscard]] std::filesystem::path summary_path(const Digest& ctx_key) const;
     [[nodiscard]] std::filesystem::path reach_path(const Digest& ctx_key) const;
 
-    // Verifies integrity (MAC + size + BLAKE3) of the cached stdlib object for `cgu_key` and
-    // materializes it (hardlink with cross-volume copy fallback, published atomically) into
-    // `local_dest`. Returns the local `product_digest` + size on hit, nullopt on any miss/error.
+    // Verifies integrity (MAC + size + BLAKE3) of the cached stdlib object for `cgu_key` in a
+    // single streaming pass and atomically publishes an independent local copy into `local_dest`.
+    // Returns the local `product_digest` + size on hit, nullopt on any miss/error.
     [[nodiscard]] std::optional<FileDigest>
     materialize_object(const Digest& cgu_key, const std::filesystem::path& local_dest) const;
 
@@ -111,12 +117,19 @@ class StdlibCache {
     void publish_summaries(const Digest& ctx_key, const SummaryFile& fresh_std_units,
                            const SummaryReachMap& fresh_std_reach) const;
 
+    // Evicts oldest-mtime cache entries under `<root>/gc.lock` until total size <= `max_bytes`
+    // (`0` = unlimited, no-op).
+    void trim_to_budget(uint64_t max_bytes) const;
+
   private:
     bool check_dir_safe(const std::filesystem::path& leaf) const;
+    void trim_impl(uint64_t max_bytes, unsigned lock_wait_ms) const;
+    void maybe_trim() const;
 
     std::filesystem::path root_;
     Digest secret_{};
     bool enabled_ = false;
+    mutable std::atomic<uint64_t> written_bytes_{0};
 };
 
 // Collects project-independent summaries strictly for non-tainted `shipped_std` units.

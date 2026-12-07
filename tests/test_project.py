@@ -20,6 +20,9 @@ TOOL=Path(sys.argv[1]).resolve()
 COMPILER=Path(sys.argv[2]).resolve()
 WORK=work_dir(sys.argv[3])
 sys.argv[1:]=sys.argv[4:]
+# Phase 3A: isolate project tests from the user's real global stdlib cache unless explicitly configured.
+if 'CLYNX_STD_CACHE' not in os.environ and 'CRUX_STD_CACHE' not in os.environ:
+    os.environ['CLYNX_STD_CACHE'] = 'off'
 # The interim name before Crux (docs/Crux_Rename_Update.md); spelled in pieces so the rename
 # script never rewrites it.
 # D152: the TSan build runs every compile several times slower; wall-clock timeouts scale with it.
@@ -3856,6 +3859,15 @@ fn main(): i32 {
         self.assertEqual(human_par.returncode, 0, human_par.stdout + human_par.stderr)
         markers = [line.strip() for line in human_par.stdout.splitlines() if line.strip().startswith('ok-t0')]
         self.assertEqual(markers, [f'ok-t0{i}' for i in range(1, 7)], human_par.stdout)
+
+        # Quiet parallel human mode matches serial `report.emit` formatting and stays sorted.
+        quiet_par = subprocess.run(
+            [str(TOOL), 'test', '--quiet', '--manifest-path', str(manifest), '--offline'],
+            cwd=self.root, capture_output=True, text=True, encoding='utf-8', timeout=90 * SLOW,
+        )
+        self.assertEqual(quiet_par.returncode, 0, quiet_par.stdout + quiet_par.stderr)
+        q_markers = [line.strip() for line in quiet_par.stdout.splitlines() if line.strip().startswith('ok-t0')]
+        self.assertEqual(q_markers, [f'ok-t0{i}' for i in range(1, 7)], quiet_par.stdout)
 
         # Verbose parallel human mode serializes std::cerr and preserves sorted stdout markers.
         verbose_par = subprocess.run(

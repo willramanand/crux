@@ -1414,7 +1414,8 @@ static int run_compiler(int argc, char** argv) {
             }
         };
         auto make_std_summary_context = [&]() {
-            std::string ctx = "crux-std-summary-ctx-2\n" + compiler_identity +
+            std::string ctx = "crux-std-summary-ctx-3\n" + compiler_identity +
+                              "\nfrontend=" + frontend +
                               "\nllvm=" + std::to_string(llvm_identity.size()) + ':' +
                               llvm_identity + "\n" + target_description_json(*selected) +
                               "\ncommand=" + command + (test_build ? " test" : "") +
@@ -1435,7 +1436,8 @@ static int run_compiler(int argc, char** argv) {
                  {"CRUX_INTERNAL_SOURCE_LIMIT", "CRUX_INTERNAL_METADATA_LIMIT",
                   "CRUX_INTERNAL_EMBED_LIMIT", "CRUX_INTERNAL_LINK_RSP_THRESHOLD",
                   "CRUX_INTERNAL_MANIFEST_ENTRY_LIMIT", "CRUX_INTERNAL_STACK_SIZE",
-                  "CRUX_INTERNAL_STACK_THREAD"}) {
+                  "CRUX_INTERNAL_STACK_THREAD", "CRUX_INTERNAL_VENDOR_LINKS",
+                  "CRUX_INTERNAL_VENDOR_ROOT"}) {
                 const auto val = environment_value(name).value_or("\x01unset");
                 ctx += '\n' + std::to_string(val.size()) + ':' + val;
             }
@@ -3077,12 +3079,24 @@ static int run_compiler(int argc, char** argv) {
                     output.parent_path() /
                     ("." + dll.filename().string() + ".crux-staged-" + unique_suffix()));
                 fs::copy_file(dll, staged_dll.path, fs::copy_options::overwrite_existing);
+                const auto dst_dll = output.parent_path() / dll.filename();
                 try {
-                    publish_file(staged_dll.path, output.parent_path() / dll.filename());
+                    publish_file(staged_dll.path, dst_dll);
                 } catch (const std::runtime_error&) {
                     // A concurrent sibling build (e.g. parallel `tests/*.cx`) may have already
                     // published the identical DLL and started a test process holding it open.
+                    // Verify exact BLAKE3 content match before accepting the existing DLL.
                     if (sanitizer_runtime_missing(*selected, sanitize, output)) {
+                        throw;
+                    }
+                    std::error_code ec;
+                    const auto src_size = fs::file_size(dll, ec);
+                    if (ec) {
+                        throw;
+                    }
+                    const auto dst_size = fs::file_size(dst_dll, ec);
+                    if (ec || dst_size != src_size ||
+                        file_fingerprint(dst_dll) != file_fingerprint(dll)) {
                         throw;
                     }
                 }

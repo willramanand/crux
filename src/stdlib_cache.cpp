@@ -29,6 +29,7 @@
 #else
 #include <cerrno>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -434,7 +435,147 @@ std::string format_reach_map(const Digest& secret, const SummaryReachMap& map) {
     h.update("crux-summary-reach-mac-1\n").update(body);
     return std::string("crux-summary-reach-1\nmac ") + to_hex(h.digest()) + '\n' + body;
 }
+
+// Symlink-safe best-effort mtime touch so actively used cache entries stay hot for LRU eviction.
+void touch_mtime_best_effort(const fs::path& file) {
+#ifdef _WIN32
+    const HANDLE handle = CreateFileW(
+        file.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    FILE_ATTRIBUTE_TAG_INFO tag{};
+    if (GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag, sizeof tag) &&
+        (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+        ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 ||
+         !IsReparseTagNameSurrogate(tag.ReparseTag))) {
+        FILETIME ft{};
+        GetSystemTimeAsFileTime(&ft);
+        SetFileTime(handle, nullptr, nullptr, &ft);
+    }
+    CloseHandle(handle);
+#else
+    (void)::utimensat(AT_FDCWD, file.c_str(), nullptr, AT_SYMLINK_NOFOLLOW);
+#endif
+}
+
+// Best-effort cross-process exclusive advisory lock file (non-blocking or short bounded retry).
+class StdCacheLock {
+  public:
+    StdCacheLock(const fs::path& lock_file, unsigned retry_ms) {
+        std::error_code ec;
+        if (lock_file.has_parent_path()) {
+            fs::create_directories(lock_file.parent_path(), ec);
+            if (ec) {
+                return;
+            }
+        }
+#ifdef _WIN32
+        handle_ = CreateFileW(lock_file.c_str(), GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                              nullptr);
+        if (handle_ == INVALID_HANDLE_VALUE) {
+            return;
+        }
+        FILE_ATTRIBUTE_TAG_INFO tag{};
+        if (!GetFileInformationByHandleEx(handle_, FileAttributeTagInfo, &tag, sizeof tag) ||
+            (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+            ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
+             IsReparseTagNameSurrogate(tag.ReparseTag))) {
+            CloseHandle(handle_);
+            handle_ = INVALID_HANDLE_VALUE;
+            return;
+        }
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(retry_ms);
+        for (;;) {
+            OVERLAPPED ov{};
+            if (LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0,
+                           &ov)) {
+                locked_ = true;
+                return;
+            }
+            if (retry_ms == 0 || std::chrono::steady_clock::now() >= deadline) {
+                CloseHandle(handle_);
+                handle_ = INVALID_HANDLE_VALUE;
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+#else
+        fd_ = ::open(lock_file.c_str(), O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd_ < 0) {
+            return;
+        }
+        struct stat st{};
+        if (::fstat(fd_, &st) != 0 || !S_ISREG(st.st_mode)) {
+            ::close(fd_);
+            fd_ = -1;
+            return;
+        }
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(retry_ms);
+        for (;;) {
+            if (::flock(fd_, LOCK_EX | LOCK_NB) == 0) {
+                locked_ = true;
+                return;
+            }
+            if (retry_ms == 0 || std::chrono::steady_clock::now() >= deadline) {
+                ::close(fd_);
+                fd_ = -1;
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+#endif
+    }
+    StdCacheLock(const StdCacheLock&) = delete;
+    StdCacheLock& operator=(const StdCacheLock&) = delete;
+    ~StdCacheLock() {
+#ifdef _WIN32
+        if (handle_ != INVALID_HANDLE_VALUE) {
+            if (locked_) {
+                OVERLAPPED ov{};
+                UnlockFileEx(handle_, 0, 1, 0, &ov);
+            }
+            CloseHandle(handle_);
+        }
+#else
+        if (fd_ >= 0) {
+            if (locked_) {
+                (void)::flock(fd_, LOCK_UN);
+            }
+            ::close(fd_);
+        }
+#endif
+    }
+    [[nodiscard]] bool locked() const {
+        return locked_;
+    }
+
+  private:
+#ifdef _WIN32
+    HANDLE handle_ = INVALID_HANDLE_VALUE;
+#else
+    int fd_ = -1;
+#endif
+    bool locked_ = false;
+};
 } // namespace
+
+uint64_t resolve_stdlib_cache_max_bytes() {
+    if (const auto raw = clynx_env("STD_CACHE_MAX_MIB"); raw && !raw->empty()) {
+        if (*raw == "0") {
+            return 0;
+        }
+        if (const auto mib = parse_u64(*raw, uint64_t{1} << 20); mib && *mib > 0) {
+            return *mib << 20U;
+        }
+    }
+    return std_cache_default_max_bytes;
+}
 
 std::optional<fs::path> resolve_stdlib_cache_dir(bool no_incremental, bool verify_incremental) {
     if (no_incremental || verify_incremental ||
@@ -706,6 +847,8 @@ std::optional<FileDigest> StdlibCache::materialize_object(const Digest& cgu_key,
                 return std::nullopt;
             }
         }
+        touch_mtime_best_effort(obj_file);
+        touch_mtime_best_effort(meta_file);
         return FileDigest{hashed->product, meta->size};
     } catch (const std::exception&) {
         return std::nullopt;
@@ -759,7 +902,20 @@ void StdlibCache::publish_object(const Digest& cgu_key, const fs::path& local_ob
         }
         const std::string meta_text =
             format_std_object_meta(secret_, StdObjectMeta{expected_size, hashed->raw});
-        (void)write_and_publish_best_effort(meta_file, meta_text);
+        if (write_and_publish_best_effort(meta_file, meta_text)) {
+            const uint64_t budget = resolve_stdlib_cache_max_bytes();
+            if (budget > 0) {
+                const uint64_t threshold = std::min<uint64_t>(
+                    std::max<uint64_t>(budget / 4, uint64_t{64} << 10), uint64_t{4} << 20);
+                const uint64_t acc =
+                    written_bytes_.fetch_add(expected_size, std::memory_order_relaxed) +
+                    expected_size;
+                if (acc >= threshold) {
+                    written_bytes_.store(0, std::memory_order_relaxed);
+                    maybe_trim();
+                }
+            }
+        }
     } catch (const std::exception&) {
         // Best effort: never fail a build on global cache contention or permissions.
     }
@@ -784,7 +940,11 @@ std::optional<std::vector<std::string>> StdlibCache::get_callees(const Digest& b
         if (read.status != BoundedRead::Ok) {
             return std::nullopt;
         }
-        return parse_std_callees(secret_, read.text, std_cache_max_callees_bytes);
+        auto parsed = parse_std_callees(secret_, read.text, std_cache_max_callees_bytes);
+        if (parsed) {
+            touch_mtime_best_effort(file);
+        }
+        return parsed;
     } catch (const std::exception&) {
         return std::nullopt;
     }
@@ -842,7 +1002,11 @@ std::optional<SummaryFile> StdlibCache::load_summaries(const Digest& ctx_key) co
         if (read.status != BoundedRead::Ok) {
             return std::nullopt;
         }
-        return parse_summaries(secret_, read.text, std_cache_max_summary_bytes);
+        auto parsed = parse_summaries(secret_, read.text, std_cache_max_summary_bytes);
+        if (parsed) {
+            touch_mtime_best_effort(file);
+        }
+        return parsed;
     } catch (const std::exception&) {
         return std::nullopt;
     }
@@ -865,7 +1029,11 @@ std::optional<SummaryReachMap> StdlibCache::load_reach(const Digest& ctx_key) co
         if (read.status != BoundedRead::Ok) {
             return std::nullopt;
         }
-        return parse_summary_reach(secret_, read.text, std_cache_max_summary_bytes);
+        auto parsed = parse_summary_reach(secret_, read.text, std_cache_max_summary_bytes);
+        if (parsed) {
+            touch_mtime_best_effort(file);
+        }
+        return parsed;
     } catch (const std::exception&) {
         return std::nullopt;
     }
@@ -880,6 +1048,9 @@ void StdlibCache::publish_summaries(const Digest& ctx_key, const SummaryFile& fr
         if (!check_dir_safe("summary")) {
             return;
         }
+        // Serialize concurrent load-merge-write across parallel `tests/*.cx` builds so they never
+        // drop each other's newly published stdlib unit summaries.
+        const StdCacheLock merge_lock(root_ / "summary" / "merge.lock", 250);
         SummaryFile merged;
         std::unordered_set<std::string> seen_predict, seen_source;
         for (const auto& u : fresh_std_units.units) {
@@ -937,8 +1108,9 @@ void StdlibCache::publish_summaries(const Digest& ctx_key, const SummaryFile& fr
             const auto cur_reach = read_bounded(rpath, reach_text.size() + 1);
             reach_same = cur_reach.status == BoundedRead::Ok && cur_reach.text == reach_text;
         }
+        bool updated = false;
         if (!reach_same) {
-            (void)write_and_publish_best_effort(rpath, reach_text);
+            updated = write_and_publish_best_effort(rpath, reach_text) || updated;
         }
         const fs::path spath = summary_path(ctx_key);
         bool sum_same = false;
@@ -947,7 +1119,168 @@ void StdlibCache::publish_summaries(const Digest& ctx_key, const SummaryFile& fr
             sum_same = cur_sum.status == BoundedRead::Ok && cur_sum.text == sum_text;
         }
         if (!sum_same) {
-            (void)write_and_publish_best_effort(spath, sum_text);
+            updated = write_and_publish_best_effort(spath, sum_text) || updated;
+        }
+        if (updated) {
+            maybe_trim();
+        }
+    } catch (const std::exception&) {
+        // Best effort.
+    }
+}
+
+void StdlibCache::trim_to_budget(uint64_t max_bytes) const {
+    if (!enabled_ || max_bytes == 0) {
+        return;
+    }
+    trim_impl(max_bytes, 250);
+}
+
+void StdlibCache::maybe_trim() const {
+    const uint64_t budget = resolve_stdlib_cache_max_bytes();
+    if (!enabled_ || budget == 0) {
+        return;
+    }
+    try {
+        // Throttle automatic trims to at most once per 60s under production budgets (>= 16 MiB)
+        // so normal builds pay zero directory-scan cost; small explicit test budgets trim right away.
+        if (budget >= (uint64_t{16} << 20)) {
+            std::error_code ec;
+            const fs::path stamp = root_ / "gc.stamp";
+            if (fs::is_regular_file(fs::symlink_status(stamp, ec)) && !ec) {
+                const auto mt = fs::last_write_time(stamp, ec);
+                if (!ec) {
+                    const auto age = fs::file_time_type::clock::now() - mt;
+                    if (age >= std::chrono::seconds(0) && age < std::chrono::seconds(60)) {
+                        return;
+                    }
+                }
+            }
+        }
+        trim_impl(budget, 0);
+    } catch (const std::exception&) {
+        // Best effort.
+    }
+}
+
+void StdlibCache::trim_impl(uint64_t max_bytes, unsigned lock_wait_ms) const {
+    if (!enabled_ || max_bytes == 0) {
+        return;
+    }
+    try {
+        if (!check_dir_safe("obj") || !check_dir_safe("copy") || !check_dir_safe("summary")) {
+            return;
+        }
+        const StdCacheLock gc_lock(root_ / "gc.lock", lock_wait_ms);
+        if (!gc_lock.locked()) {
+            return;
+        }
+        struct CacheEntry {
+            std::string key;
+            uint64_t bytes = 0;
+            fs::file_time_type mtime = fs::file_time_type::min();
+            std::vector<fs::path> files;
+        };
+        std::unordered_map<std::string, CacheEntry> groups;
+        uint64_t total_bytes = 0;
+        const auto now = fs::file_time_type::clock::now();
+        auto scan_file = [&](const fs::path& file, const std::string& group_key) {
+            std::error_code ec;
+            const auto st = fs::symlink_status(file, ec);
+            if (ec || !fs::is_regular_file(st)) {
+                return;
+            }
+            const auto fname = file.filename().string();
+            if (fname == "merge.lock" || fname == "gc.lock" || fname == "gc.stamp") {
+                return;
+            }
+            const auto mt = fs::last_write_time(file, ec);
+            if (ec) {
+                return;
+            }
+            // Skip in-flight temp files unless abandoned for > 5 minutes.
+            if (!fname.empty() && fname[0] == '.') {
+                if (now - mt > std::chrono::minutes(5)) {
+                    fs::remove(file, ec);
+                }
+                return;
+            }
+            const uint64_t sz = fs::file_size(file, ec);
+            if (ec) {
+                return;
+            }
+            auto& g = groups[group_key];
+            if (g.key.empty()) {
+                g.key = group_key;
+            }
+            g.bytes += sz;
+            if (mt > g.mtime) {
+                g.mtime = mt;
+            }
+            g.files.push_back(file);
+            total_bytes += sz;
+        };
+        std::error_code ec;
+        for (const char* sharded : {"obj", "copy"}) {
+            const fs::path top = root_ / sharded;
+            if (!fs::is_directory(fs::symlink_status(top, ec)) || ec) {
+                continue;
+            }
+            for (const auto& shard_entry : fs::directory_iterator(top, ec)) {
+                if (ec) {
+                    break;
+                }
+                if (!fs::is_directory(fs::symlink_status(shard_entry.path(), ec)) || ec) {
+                    continue;
+                }
+                const std::string shard_name = shard_entry.path().filename().string();
+                for (const auto& f : fs::directory_iterator(shard_entry.path(), ec)) {
+                    if (ec) {
+                        break;
+                    }
+                    const std::string key = std::string(sharded) + "/" + shard_name + "/" +
+                                            f.path().stem().string();
+                    scan_file(f.path(), key);
+                }
+            }
+        }
+        const fs::path sum_dir = root_ / "summary";
+        if (fs::is_directory(fs::symlink_status(sum_dir, ec)) && !ec) {
+            for (const auto& f : fs::directory_iterator(sum_dir, ec)) {
+                if (ec) {
+                    break;
+                }
+                scan_file(f.path(), "summary/" + f.path().stem().string());
+            }
+        }
+        if (total_bytes > max_bytes) {
+            std::vector<CacheEntry*> ordered;
+            ordered.reserve(groups.size());
+            for (auto& [_, entry] : groups) {
+                ordered.push_back(&entry);
+            }
+            std::sort(ordered.begin(), ordered.end(), [](const CacheEntry* a, const CacheEntry* b) {
+                if (a->mtime != b->mtime) {
+                    return a->mtime < b->mtime;
+                }
+                return a->key < b->key;
+            });
+            for (const CacheEntry* entry : ordered) {
+                if (total_bytes <= max_bytes) {
+                    break;
+                }
+                for (const auto& f : entry->files) {
+                    fs::remove(f, ec);
+                }
+                total_bytes = total_bytes > entry->bytes ? total_bytes - entry->bytes : 0;
+            }
+        }
+        // Record last GC time in `gc.stamp` (best effort).
+        const fs::path stamp = root_ / "gc.stamp";
+        if (fs::is_regular_file(fs::symlink_status(stamp, ec)) && !ec) {
+            touch_mtime_best_effort(stamp);
+        } else {
+            (void)write_and_publish_best_effort(stamp, "1\n");
         }
     } catch (const std::exception&) {
         // Best effort.

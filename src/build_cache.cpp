@@ -1508,8 +1508,8 @@ std::optional<InputManifest> read_input_manifest(const Digest& secret, const fs:
 }
 
 namespace {
-constexpr std::string_view stat_index_header = "crux-stat-index-1\n";
-constexpr std::string_view stat_index_mac_domain = "crux-stat-index-mac-1\n";
+constexpr std::string_view stat_index_header = "crux-stat-index-2\n";
+constexpr std::string_view stat_index_mac_domain = "crux-stat-index-mac-2\n";
 
 Digest stat_index_mac(const Digest& secret, std::string_view body) {
     Hasher hasher(secret);
@@ -1614,22 +1614,51 @@ std::optional<FileStatMeta> query_file_stat(const fs::path& file) {
         (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
         return std::nullopt;
     }
+    auto filetime_to_unix_ns = [](uint64_t ft100) -> int64_t {
+        constexpr uint64_t unix_epoch_ticks = 116444736000000000ULL;
+        if (ft100 >= unix_epoch_ticks &&
+            (ft100 - unix_epoch_ticks) <=
+                static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) / 100ULL) {
+            return static_cast<int64_t>((ft100 - unix_epoch_ticks) * 100ULL);
+        }
+        return 0;
+    };
     FileStatMeta meta;
-    meta.dev = static_cast<uint64_t>(info.dwVolumeSerialNumber);
-    meta.file_id_lo = (static_cast<uint64_t>(info.nFileIndexHigh) << 32U) |
-                      static_cast<uint64_t>(info.nFileIndexLow);
-    meta.file_id_hi = 0;
+    // Prefer 128-bit FILE_ID_INFO (ReFS / NTFS) when supported, falling back to 64-bit
+    // BY_HANDLE_FILE_INFORMATION on older filesystems.
+    FILE_ID_INFO fid{};
+    if (GetFileInformationByHandleEx(handle, FileIdInfo, &fid, sizeof fid)) {
+        meta.dev = static_cast<uint64_t>(fid.VolumeSerialNumber);
+        uint64_t lo = 0;
+        uint64_t hi = 0;
+        for (size_t b = 0; b < 8; ++b) {
+            lo |= static_cast<uint64_t>(fid.FileId.Identifier[b]) << (8U * b);
+            hi |= static_cast<uint64_t>(fid.FileId.Identifier[8 + b]) << (8U * b);
+        }
+        meta.file_id_lo = lo;
+        meta.file_id_hi = hi;
+    } else {
+        meta.dev = static_cast<uint64_t>(info.dwVolumeSerialNumber);
+        meta.file_id_lo = (static_cast<uint64_t>(info.nFileIndexHigh) << 32U) |
+                          static_cast<uint64_t>(info.nFileIndexLow);
+        meta.file_id_hi = 0;
+    }
     meta.size = (static_cast<uint64_t>(info.nFileSizeHigh) << 32U) |
                 static_cast<uint64_t>(info.nFileSizeLow);
-    const uint64_t ft100 = (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32U) |
-                           static_cast<uint64_t>(info.ftLastWriteTime.dwLowDateTime);
-    constexpr uint64_t unix_epoch_ticks = 116444736000000000ULL;
-    if (ft100 >= unix_epoch_ticks &&
-        (ft100 - unix_epoch_ticks) <=
-            static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) / 100ULL) {
-        meta.mtime_ns = static_cast<int64_t>((ft100 - unix_epoch_ticks) * 100ULL);
+    FILE_BASIC_INFO basic{};
+    if (GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, sizeof basic)) {
+        meta.mtime_ns = basic.LastWriteTime.QuadPart > 0
+                            ? filetime_to_unix_ns(static_cast<uint64_t>(basic.LastWriteTime.QuadPart))
+                            : 0;
+        meta.ctime_ns = basic.ChangeTime.QuadPart > 0
+                            ? filetime_to_unix_ns(static_cast<uint64_t>(basic.ChangeTime.QuadPart))
+                            : 0;
     } else {
-        meta.mtime_ns = 0;
+        const uint64_t ft100 =
+            (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32U) |
+            static_cast<uint64_t>(info.ftLastWriteTime.dwLowDateTime);
+        meta.mtime_ns = filetime_to_unix_ns(ft100);
+        meta.ctime_ns = 0;
     }
     return meta;
 #else
@@ -1637,23 +1666,28 @@ std::optional<FileStatMeta> query_file_stat(const fs::path& file) {
     if (::lstat(file.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
         return std::nullopt;
     }
+    auto timespec_to_ns = [](int64_t sec, int64_t nsec) -> int64_t {
+        if (sec > 0 && sec < std::numeric_limits<int64_t>::max() / 1'000'000'000LL) {
+            return sec * 1'000'000'000LL + nsec;
+        }
+        return 0;
+    };
     FileStatMeta meta;
     meta.dev = static_cast<uint64_t>(st.st_dev);
     meta.file_id_lo = static_cast<uint64_t>(st.st_ino);
     meta.file_id_hi = 0;
     meta.size = static_cast<uint64_t>(st.st_size);
 #if defined(__APPLE__)
-    const int64_t sec = static_cast<int64_t>(st.st_mtimespec.tv_sec);
-    const int64_t nsec = static_cast<int64_t>(st.st_mtimespec.tv_nsec);
+    meta.mtime_ns = timespec_to_ns(static_cast<int64_t>(st.st_mtimespec.tv_sec),
+                                   static_cast<int64_t>(st.st_mtimespec.tv_nsec));
+    meta.ctime_ns = timespec_to_ns(static_cast<int64_t>(st.st_ctimespec.tv_sec),
+                                   static_cast<int64_t>(st.st_ctimespec.tv_nsec));
 #else
-    const int64_t sec = static_cast<int64_t>(st.st_mtim.tv_sec);
-    const int64_t nsec = static_cast<int64_t>(st.st_mtim.tv_nsec);
+    meta.mtime_ns = timespec_to_ns(static_cast<int64_t>(st.st_mtim.tv_sec),
+                                   static_cast<int64_t>(st.st_mtim.tv_nsec));
+    meta.ctime_ns = timespec_to_ns(static_cast<int64_t>(st.st_ctim.tv_sec),
+                                   static_cast<int64_t>(st.st_ctim.tv_nsec));
 #endif
-    if (sec > 0 && sec < std::numeric_limits<int64_t>::max() / 1'000'000'000LL) {
-        meta.mtime_ns = sec * 1'000'000'000LL + nsec;
-    } else {
-        meta.mtime_ns = 0;
-    }
     return meta;
 #endif
 }
@@ -1673,8 +1707,9 @@ std::optional<std::string> format_stat_index(const Digest& secret,
         body += "e " + std::to_string(entry.stat.dev) + ' ' +
                 std::to_string(entry.stat.file_id_lo) + ' ' +
                 std::to_string(entry.stat.file_id_hi) + ' ' + std::to_string(entry.stat.size) +
-                ' ' + std::to_string(entry.stat.mtime_ns) + ' ' + to_hex(entry.blake3_digest) +
-                ' ' + to_hex(entry.product_digest) + ' ' + std::to_string(entry.path.size()) + ':' +
+                ' ' + std::to_string(entry.stat.mtime_ns) + ' ' +
+                std::to_string(entry.stat.ctime_ns) + ' ' + to_hex(entry.blake3_digest) + ' ' +
+                to_hex(entry.product_digest) + ' ' + std::to_string(entry.path.size()) + ':' +
                 entry.path + '\n';
         if (stat_index_header.size() + 4 + hex_size + 1 + body.size() > limit) {
             return std::nullopt;
@@ -1713,8 +1748,8 @@ parse_stat_index(const Digest& secret, std::string_view bytes, size_t max_bytes)
         return std::nullopt;
     }
     const auto count = parse_u64_strict(count_line->substr(6));
-    // Minimum entry line is "e 0 0 0 0 0 <64hex> <64hex> 1:a\n" = 146 bytes.
-    constexpr size_t min_entry_bytes = 146;
+    // Minimum entry line is "e 0 0 0 0 0 0 <64hex> <64hex> 1:a\n" = 148 bytes.
+    constexpr size_t min_entry_bytes = 148;
     if (!count || *count > stat_index_entry_limit || *count > bytes.size() / min_entry_bytes) {
         return std::nullopt;
     }
@@ -1733,9 +1768,11 @@ parse_stat_index(const Digest& secret, std::string_view bytes, size_t max_bytes)
         const auto id_hi_s = stat_next_word(*line);
         const auto size_s = stat_next_word(*line);
         const auto mtime_s = stat_next_word(*line);
+        const auto ctime_s = stat_next_word(*line);
         const auto raw_s = stat_next_word(*line);
         const auto prod_s = stat_next_word(*line);
-        if (!dev_s || !id_lo_s || !id_hi_s || !size_s || !mtime_s || !raw_s || !prod_s) {
+        if (!dev_s || !id_lo_s || !id_hi_s || !size_s || !mtime_s || !ctime_s || !raw_s ||
+            !prod_s) {
             return std::nullopt;
         }
         const auto dev = parse_u64_strict(*dev_s);
@@ -1743,10 +1780,11 @@ parse_stat_index(const Digest& secret, std::string_view bytes, size_t max_bytes)
         const auto id_hi = parse_u64_strict(*id_hi_s);
         const auto size = parse_u64_strict(*size_s);
         const auto mtime = parse_i64_strict(*mtime_s);
+        const auto ctime = parse_i64_strict(*ctime_s);
         const auto raw = parse_hex(*raw_s);
         const auto prod = parse_hex(*prod_s);
         const auto colon = line->find(':');
-        if (!dev || !id_lo || !id_hi || !size || !mtime || !raw || !prod ||
+        if (!dev || !id_lo || !id_hi || !size || !mtime || !ctime || !raw || !prod ||
             colon == std::string_view::npos) {
             return std::nullopt;
         }
@@ -1758,8 +1796,10 @@ parse_stat_index(const Digest& secret, std::string_view bytes, size_t max_bytes)
         if (!seen.insert(path).second) {
             return std::nullopt;
         }
-        out.push_back(
-            StatIndexEntry{std::move(path), {*dev, *id_lo, *id_hi, *size, *mtime}, *raw, *prod});
+        out.push_back(StatIndexEntry{std::move(path),
+                                     {*dev, *id_lo, *id_hi, *size, *mtime, *ctime},
+                                     *raw,
+                                     *prod});
     }
     if (!bytes.empty()) {
         return std::nullopt;
@@ -1959,21 +1999,23 @@ fs::path ObjectStore::path(const Digest& key) const {
 bool ObjectStore::get(const Digest& key, const Digest& digest, uint64_t size,
                       StatIndex* stat_index) const {
     const auto file = path(key);
+    // Stat-index fast path (Phase 3A): when `stat_index` is active (disabled under
+    // `--verify-incremental` unless `CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1`, or under
+    // `CRUX_INTERNAL_NO_STAT_CACHE=1`), unchanged objects whose `(dev, file_id, size, mtime, ctime)`
+    // matches a MAC'd entry outside the 2-second racily-clean window skip re-reading the file.
     if (stat_index && !stat_index->bypassed()) {
         const auto got = stat_index->product_digest_of(file, size);
         return got && got->size == size && digest_equal(got->digest, digest);
     }
-    // Size guard: the recorded size while reading (the first `size` bytes are hashed and nothing
-    // may follow them), so a grown, truncated or swapped file is refused and at most size + 1
-    // bytes are ever read. stream_file refuses a link or any non-regular file (P2 b1: no separate
-    // status / size calls before it; the store check opens every reused object).
+    // Full streaming verification (used when `stat_index` is null or bypassed, e.g. under
+    // `--verify-incremental` or `ObjectStore::put`): reads at most `size + 1` bytes of a regular
+    // non-link file and compares the keyed BLAKE3 `product_digest` against the MAC'd manifest.
     Hasher hasher(secret_);
     hasher.update("crux-file-1\n");
     const auto streamed = stream_file(hasher, file, size);
     if (!streamed || streamed->size != size || streamed->more) {
         return false;
     }
-    // Digest guard: the content is the one the MAC'd manifest recorded (no mtime trust).
     return digest_equal(hasher.digest(), digest);
 }
 fs::path ObjectStore::put(const Digest& key, const fs::path& staged, const Digest& digest,

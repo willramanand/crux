@@ -2607,7 +2607,9 @@ int run_project(int argc, char** argv) {
                 }
             };
             fs::path report_path;
-            if (!timings.empty()) {
+            // Parallel `tests/*.cx` runs share `compile_into`; never pass a shared timings path
+            // across `crux test` workers.
+            if (!timings.empty() && report.command != "test") {
                 report_path = fs::absolute(timings);
                 guard_metadata(report_path, "timings report");
             }
