@@ -1661,16 +1661,16 @@ class StaticDefs {
     StaticDefs(MayDefs& classes, const borrow_cfg::Forward& graph, bool skip_m) {
         using borrow_cfg::Step;
         std::vector<int> row;
-        for (const auto& block : graph.blocks) {
+        for (uint32_t bi = 0; bi < graph.blocks.size(); ++bi) {
             first_row.push_back(static_cast<uint32_t>(offsets.size()));
-            for (const auto& step : block.steps) {
+            for (const auto& step : graph.block_steps(bi)) {
                 row.clear();
                 switch (step.kind) {
                 case Step::Simple:
                     statement(classes, *step.stmt, row, skip_m);
                     break;
                 case Step::Close: {
-                    const auto& scope = graph.scopes[step.scope];
+                    const auto scope = graph.scope_symbols(step.scope);
                     row.insert(row.end(), scope.begin(), scope.begin() + step.count);
                     break;
                 }
@@ -1691,8 +1691,9 @@ class StaticDefs {
                 add(row);
             }
             row.clear();
-            if (block.stmt && block.branch != borrow_cfg::ForwardBlock::Goto) {
-                statement(classes, *block.stmt, row, skip_m);
+            if (graph.blocks[bi].stmt &&
+                graph.blocks[bi].branch != borrow_cfg::ForwardBlock::Goto) {
+                statement(classes, *graph.blocks[bi].stmt, row, skip_m);
             }
             add(row);
         }
@@ -1838,13 +1839,13 @@ class ShareForest {
             return root;
         };
         for (uint32_t h = count; h-- > 0;) {
-            if (!blocks[h].loop_head || blocks[h].predecessors.empty()) {
+            const auto preds = graph.block_predecessors(h);
+            if (!blocks[h].loop_head || preds.empty()) {
                 continue;
             }
             head_[h] = true;
             innermost[h] = h;
             stamp[h] = h;
-            const auto& preds = blocks[h].predecessors;
             for (size_t i = 1; i < preds.size(); ++i) {
                 const uint32_t x = find(preds[i].from);
                 if (stamp[x] != h) {
@@ -1861,8 +1862,9 @@ class ShareForest {
                     innermost[x] = h;
                 }
                 rep[x] = h;
-                units += 1 + blocks[x].predecessors.size();
-                for (const auto& edge : blocks[x].predecessors) {
+                const auto x_preds = graph.block_predecessors(x);
+                units += 1 + x_preds.size();
+                for (const auto& edge : x_preds) {
                     const uint32_t y = find(edge.from);
                     if (stamp[y] != h) {
                         stamp[y] = h;
@@ -2007,13 +2009,13 @@ class ShareForest {
     // h's exit block reaches p's only latch through blocks of p itself, one successor each.
     bool linked(const borrow_cfg::Forward& graph, const std::vector<uint32_t>& innermost,
                 uint32_t h, uint32_t p) {
-        const auto& head = graph.blocks[h];
-        const auto& outer = graph.blocks[p];
-        if (outer.predecessors.size() != 2 || head.successors.size() != 2) {
+        const auto head_succs = graph.block_successors(h);
+        const auto outer_preds = graph.block_predecessors(p);
+        if (outer_preds.size() != 2 || head_succs.size() != 2) {
             return false;
         }
-        const uint32_t latch = outer.predecessors[1].from;
-        uint32_t at = head.successors[1];
+        const uint32_t latch = outer_preds[1].from;
+        uint32_t at = head_succs[1];
         for (;;) {
             ++units;
             if (at >= innermost.size() || innermost[at] != p || head_[at]) {
@@ -2022,11 +2024,11 @@ class ShareForest {
             if (at == latch) {
                 return true;
             }
-            const auto& block = graph.blocks[at];
-            if (block.successors.size() != 1) {
+            const auto succs = graph.block_successors(at);
+            if (succs.size() != 1) {
                 return false;
             }
-            at = block.successors[0];
+            at = succs[0];
         }
     }
 };
@@ -2231,7 +2233,7 @@ struct BorrowTables {
     std::unordered_map<int, std::vector<Reference>> borrowed_carried;
     std::unordered_map<int, int> returned_input_of;
     std::set<ReplacementCall> replacement_edges;
-    std::unordered_map<const Expr*, std::unique_ptr<Stmt>> spawn_sites;
+    std::unordered_map<const Expr*, S> spawn_sites;
     std::unordered_map<uint64_t, IdSet> exit_memo;
     std::unordered_map<RefRegions::Handle, PermitEntry> permit_memo;
     std::unordered_map<Root, std::vector<int>, RootHash> loans_by_root;
@@ -2244,6 +2246,9 @@ struct BorrowTables {
     std::unordered_map<std::string, int> global_roots;
     std::vector<const std::string*> global_names;
     std::unordered_set<int> destructured;
+    borrow_cfg::Graph cfg;
+    borrow_cfg::Forward forward_cfg;
+    bool forward_cfg_in_use = false;
 
     template <typename C> static void reset_hash(C& c) {
         if (!c.empty()) {
@@ -2296,6 +2301,9 @@ struct BorrowTables {
             global_names.shrink_to_fit();
         }
         reset_hash(destructured);
+        cfg.clear();
+        forward_cfg.clear();
+        forward_cfg_in_use = false;
     }
 };
 struct BorrowTablesSlot {
@@ -2413,7 +2421,7 @@ class BorrowChecker {
     std::set<ReplacementCall>& replacement_edges = tables.replacement_edges;
     const Stmt* registering_defer = nullptr;
     // R8.3 (S2): one hold site per `Scope.start` call (the Deferred join key), made on first use.
-    std::unordered_map<const Expr*, std::unique_ptr<Stmt>>& spawn_sites = tables.spawn_sites;
+    std::unordered_map<const Expr*, S>& spawn_sites = tables.spawn_sites;
     // Holders prune() dropped while the right operand of `&&` / `||` / `??` ran (null otherwise).
     // The a3 graph has no block for the operand, so its join (unite of the left state, which
     // still holds them) gets no edge-death row: the logged ids become prune candidates again.
@@ -2473,7 +2481,7 @@ class BorrowChecker {
     std::vector<std::optional<State>>* oracle_sink = nullptr;
     uint64_t spent; // units on the meter when run() starts (a replay's sparse run)
     uint64_t phase2_runs = 0, validations = 0;
-    borrow_cfg::Graph cfg;                        // outlives `liveness`, which points into it
+    borrow_cfg::Graph& cfg = tables.cfg;          // outlives `liveness`, which points into it
     std::optional<borrow_ssa::Liveness> liveness; // built by compute_liveness
     // sp6h static-defs hook (CROSSCHECK): the running forward pass's rows, the write log the
     // hook installs per block transfer and the rows' total.
@@ -5683,10 +5691,10 @@ class BorrowChecker {
     // D769: a read through rr (`let rr = &r`) also reads r (borrow_cfg referents, used at each
     // level of a chain rooted at rr): r is a prune candidate wherever rr's chain is.
     void touch_referents(State& state, int root) const {
-        if (root < 0 || static_cast<size_t>(root) >= cfg.referents.size()) {
+        if (root < 0) {
             return;
         }
-        for (const int symbol : cfg.referents[static_cast<size_t>(root)]) {
+        for (const int symbol : cfg.symbol_referents(static_cast<size_t>(root))) {
             state.touch(symbol);
         }
     }
@@ -6597,7 +6605,7 @@ class BorrowChecker {
             if (spawned && !spawned->references.empty()) {
                 auto& site = spawn_sites[&e];
                 if (!site) {
-                    site = std::make_unique<Stmt>();
+                    site = make_stmt();
                 }
                 Value held = std::move(*spawned);
                 // One hold per call site (a loop re-runs it): unite with the earlier one.
@@ -7407,7 +7415,7 @@ class BorrowChecker {
     void transfer(const borrow_cfg::Forward& graph, const borrow_cfg::ForwardBlock& block,
                   State state, std::vector<std::optional<State>>& outs) {
         using borrow_cfg::Step;
-        outs.assign(block.successors.size(), std::nullopt);
+        outs.assign(block.succ_count, std::nullopt);
         // sp6h static-defs hook: each step's writes (and the branch's) checked against its row.
         struct StaticLog {
             bool own;
@@ -7427,14 +7435,15 @@ class BorrowChecker {
             }
         } static_scope(*this);
         const auto block_at = static_cast<uint32_t>(&block - graph.blocks.data());
+        const auto steps = graph.block_steps(block_at);
         size_t step_index = 0, mark = 0;
         auto start_step = [&](size_t index) {
             step_index = index;
             mark = borrow_sparse::writes() ? borrow_sparse::writes()->size() : 0;
         };
         auto defs_check = [&] { static_defs_check(block_at, step_index, mark); };
-        for (size_t index = 0; index < block.steps.size(); ++index) {
-            const auto& step = block.steps[index];
+        for (size_t index = 0; index < steps.size(); ++index) {
+            const auto& step = steps[index];
             if (!state.reachable()) {
                 return;
             }
@@ -7448,9 +7457,11 @@ class BorrowChecker {
             case Step::Simple:
                 simple(*step.stmt, state);
                 break;
-            case Step::Close:
-                close(state, step.level, graph.scopes[step.scope].data(), step.count);
+            case Step::Close: {
+                const auto scope_syms = graph.scope_symbols(step.scope);
+                close(state, step.level, scope_syms.data(), step.count);
                 break;
+            }
             case Step::Prune:
                 prune(state, liveness->after(step.stmt));
                 break;
@@ -7491,7 +7502,7 @@ class BorrowChecker {
         if (!state.reachable()) {
             return;
         }
-        start_step(block.steps.size());
+        start_step(steps.size());
         scope = block.level;
         switch (block.branch) {
         case borrow_cfg::ForwardBlock::Goto:
@@ -7613,7 +7624,31 @@ class BorrowChecker {
     // and place, projections are bounded by type depth). Every other block is recomputed from
     // its predecessors, as the old recursive walk recomputed a loop body from its head.
     void forward(State start) {
-        const auto graph = borrow_cfg::build_forward(*function.body);
+        struct ForwardCfgScope {
+            BorrowTables& t;
+            borrow_cfg::Forward owned;
+            bool pooled = false;
+            ForwardCfgScope(BorrowTables& tables, const Stmt& body) : t(tables) {
+                if (!tables.forward_cfg_in_use) {
+                    borrow_cfg::build_forward_into(body, t.forward_cfg);
+                    t.forward_cfg_in_use = true;
+                    pooled = true;
+                } else {
+                    borrow_cfg::build_forward_into(body, owned);
+                }
+            }
+            ForwardCfgScope(const ForwardCfgScope&) = delete;
+            ForwardCfgScope& operator=(const ForwardCfgScope&) = delete;
+            ~ForwardCfgScope() {
+                if (pooled) {
+                    t.forward_cfg_in_use = false;
+                }
+            }
+            const borrow_cfg::Forward& get() const noexcept {
+                return pooled ? t.forward_cfg : owned;
+            }
+        } const forward_scope(tables, *function.body);
+        const auto& graph = forward_scope.get();
         const auto rank = borrow_cfg::forward_rank(graph);
         // sp6h: this pass's static-defs rows (CROSSCHECK; the oracle pass nests its own).
         std::optional<MayDefs> def_classes;
@@ -7662,7 +7697,8 @@ class BorrowChecker {
             if (o == h) {
                 return h;
             }
-            const auto& edge = graph.blocks[h].predecessors[0];
+            const auto h_preds = graph.block_predecessors(h);
+            const auto& edge = h_preds[0];
             if (edge.index >= outs[edge.from].size() || !outs[edge.from][edge.index]) {
                 return h;
             }
@@ -7741,9 +7777,10 @@ class BorrowChecker {
                 if (again != outs[at]) {
                     stale = true;
                     outs[at] = std::move(again);
-                    for (size_t i = 0; i < graph.blocks[at].successors.size(); ++i) {
+                    const auto succs = graph.block_successors(at);
+                    for (size_t i = 0; i < succs.size(); ++i) {
                         if (outs[at][i]) {
-                            enqueue(graph.blocks[at].successors[i]);
+                            enqueue(succs[i]);
                         }
                     }
                 }
@@ -7789,7 +7826,7 @@ class BorrowChecker {
                 joined = std::move(initial);
                 initial.reset();
             }
-            for (const auto& edge : block.predecessors) {
+            for (const auto& edge : graph.block_predecessors(at)) {
                 ++forward_scans;
                 if (edge.index >= outs[edge.from].size() || !outs[edge.from][edge.index]) {
                     continue;
@@ -7826,11 +7863,12 @@ class BorrowChecker {
             }
             entry[at] = std::move(joined);
             ++forward_runs;
-            forward_steps += block.steps.size();
+            const auto at_succs = graph.block_successors(at);
+            forward_steps += block.step_count;
             transfer(graph, block, *entry[at], outs[at]);
-            for (size_t i = 0; i < block.successors.size(); ++i) {
+            for (size_t i = 0; i < at_succs.size(); ++i) {
                 if (outs[at][i]) {
-                    enqueue(block.successors[i]);
+                    enqueue(at_succs[i]);
                 }
             }
         }
@@ -7967,7 +8005,7 @@ class BorrowChecker {
                 continue;
             }
             uint32_t point = borrow_ssa::none;
-            for (const auto& step : graph.blocks[at].steps) {
+            for (const auto& step : graph.block_steps(at)) {
                 point = record_point(step);
                 if (point != borrow_ssa::none) {
                     break;
@@ -8152,7 +8190,7 @@ class BorrowChecker {
     // Loop forest + intervals + death lists (borrow-sparse.md sp3, D155), charged as it builds.
     void compute_liveness() {
         SiteScope site_scope(Site::edge);
-        cfg = borrow_cfg::build(*function.body);
+        borrow_cfg::build_into(*function.body, cfg);
         // D401: a reference parameter's signature loans root at the parameter, so a reborrow
         // through it takes a loan there; A holds those parameters too.
         auto& addressed = cfg.addressed;

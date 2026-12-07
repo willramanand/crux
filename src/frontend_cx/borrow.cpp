@@ -574,10 +574,10 @@ class BodyWriter {
                        pairs_scratch.end());
         pairs_scratch.resize(base);
     }
-    uint32_t expr_or_none(const std::unique_ptr<Expr>& e) {
+    uint32_t expr_or_none(const E& e) {
         return e ? expr(*e) : 0;
     }
-    uint32_t stmt_or_none(const std::unique_ptr<Stmt>& s) {
+    uint32_t stmt_or_none(const S& s) {
         return s ? stmt(*s) : 0;
     }
     uint32_t stmt(const Stmt& s) {

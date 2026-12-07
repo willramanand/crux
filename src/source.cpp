@@ -1103,27 +1103,57 @@ namespace {
 // costs O(1); only a new distinct type spells a new name, and those bytes are counted.
 // The parts' alias spellings are part of the key: the stored Type keeps its parts, and a
 // diagnostic about `B?` must name `B`, not the alias of whichever use built it first.
+struct TypePartKey {
+    uint64_t name = 0;
+    SymbolId spelling = kEmptySymbolId;
+    Type::Form form = Type::Named;
+    bool self_spelled = false;
+    const TypeTraits* traits = nullptr;
+    const Type* element = nullptr;
+    const Type* error = nullptr;
+    const std::vector<TypeArgument>* args = nullptr;
+    const std::vector<Type>* params = nullptr;
+    const Expr* length_expr = nullptr;
+    uint64_t length = 0;
+    SymbolId length_text = kEmptySymbolId;
+    bool operator==(const TypePartKey&) const = default;
+};
+inline TypePartKey make_part_key(const Type& t) noexcept {
+    return {t.name.memo_key(), t.spelling.id(), t.form,           t.self_spelled,
+            t.traits.get(),    t.element.get(), t.error.get(),    t.args.get(),
+            t.params.get(),    t.length_expr.get(), t.length,     t.length_text.id()};
+}
+inline size_t hash_part_key(const TypePartKey& p) noexcept {
+    size_t h = std::hash<uint64_t>{}(p.name);
+    h = h * 1000003u ^ std::hash<SymbolId>{}(p.spelling);
+    h = h * 1000003u ^ (static_cast<size_t>(p.form) + (p.self_spelled ? 256u : 0u));
+    h = h * 1000003u ^ std::hash<const void*>{}(p.traits);
+    h = h * 1000003u ^ std::hash<const void*>{}(p.element);
+    h = h * 1000003u ^ std::hash<const void*>{}(p.error);
+    h = h * 1000003u ^ std::hash<const void*>{}(p.args);
+    h = h * 1000003u ^ std::hash<const void*>{}(p.params);
+    h = h * 1000003u ^ std::hash<const void*>{}(p.length_expr);
+    h = h * 1000003u ^ std::hash<uint64_t>{}(p.length);
+    return h * 1000003u ^ std::hash<SymbolId>{}(p.length_text);
+}
 struct TypeKey {
     Type::Form form;
-    const std::string* element;
-    const std::string* error;
+    TypePartKey element;
+    TypePartKey error;
     uint64_t length;
-    std::string element_spelling, error_spelling;
     bool operator==(const TypeKey&) const = default;
 };
 struct TypeKeyHash {
-    size_t operator()(const TypeKey& key) const {
-        size_t h = std::hash<const void*>{}(key.element);
-        h = h * 1000003u ^ std::hash<const void*>{}(key.error);
+    size_t operator()(const TypeKey& key) const noexcept {
+        size_t h = hash_part_key(key.element);
+        h = h * 1000003u ^ hash_part_key(key.error);
         h = h * 1000003u ^ std::hash<uint64_t>{}(key.length);
-        h = h * 1000003u ^ std::hash<std::string>{}(key.element_spelling);
-        h = h * 1000003u ^ std::hash<std::string>{}(key.error_spelling);
         return h * 1000003u ^ static_cast<size_t>(key.form);
     }
 };
 struct TypeTable {
     std::unordered_map<TypeKey, Type, TypeKeyHash> composites;
-    std::unordered_map<std::string, Type> primitives;
+    std::unordered_map<uint64_t, Type> primitives;
     size_t name_bytes = 0;
 };
 // Per thread: parsing may run on worker threads; the checker runs on one. Function-local so a
@@ -1142,27 +1172,6 @@ template <class Build> Type interned(const TypeKey& key, Build build) {
     return type_table().composites.emplace(key, std::move(made)).first->second;
 }
 } // namespace
-const std::shared_ptr<const std::string>* TypeName::builtin_text(std::string_view name) {
-    static const std::array<std::shared_ptr<const std::string>, 19> names = [] {
-        std::array<std::shared_ptr<const std::string>, 19> made;
-        const char* spellings[] = {"void", "bool", "i8",   "i16",   "i32",  "i64", "i128",
-                                   "u8",   "u16",  "u32",  "u64",   "u128", "f16", "bf16",
-                                   "f32",  "f64",  "char", "isize", "usize"};
-        for (size_t i = 0; i < made.size(); ++i) {
-            made[i] = std::make_shared<const std::string>(spellings[i]);
-        }
-        return made;
-    }();
-    if (name.size() < 2 || name.size() > 5) {
-        return nullptr;
-    }
-    for (const auto& candidate : names) {
-        if (*candidate == name) {
-            return &candidate;
-        }
-    }
-    return nullptr;
-}
 size_t interned_type_name_bytes() {
     return type_table().name_bytes;
 }
@@ -1174,20 +1183,21 @@ void reset_type_interning() {
     table.name_bytes = 0;
 }
 Type canonical_type(const TypeName& name) {
-    auto found = type_table().primitives.find(name.str());
+    auto found = type_table().primitives.find(name.memo_key());
     if (found == type_table().primitives.end()) {
-        found = type_table().primitives.emplace(name.str(), Type{name}).first;
+        found = type_table().primitives.emplace(name.memo_key(), Type{name}).first;
     }
     return found->second;
 }
 Type Type::simd_of(const Type& lane, uint64_t lanes) {
     const std::string spelled = "Simd<" + lane.name.str() + ", " + std::to_string(lanes) + ">";
-    auto found = type_table().primitives.find(spelled);
+    const TypeName key_name(spelled);
+    auto found = type_table().primitives.find(key_name.memo_key());
     if (found == type_table().primitives.end()) {
-        Type made{TypeName(spelled)};
+        Type made{key_name};
         made.element = std::make_shared<const Type>(canonical_type(lane.name));
         made.length = lanes;
-        found = type_table().primitives.emplace(spelled, std::move(made)).first;
+        found = type_table().primitives.emplace(key_name.memo_key(), std::move(made)).first;
     }
     return found->second;
 }
@@ -1196,29 +1206,27 @@ StorageLayout simd_layout(const Type& simd) {
     return {std::bit_ceil(lane * simd.length), std::bit_ceil(lane * simd.length)};
 }
 Type Type::result(Type value, Type error) {
-    return interned(
-        {Result, value.name.identity(), error.name.identity(), 0, value.spelling, error.spelling},
-        [&] { return make_result(std::move(value), std::move(error)); });
+    return interned({Result, make_part_key(value), make_part_key(error), 0},
+                    [&] { return make_result(std::move(value), std::move(error)); });
 }
 Type Type::array(Type element, uint64_t length, std::string length_text) {
     if (!length_text.empty()) {
         // Unresolved parser spelling: carries its own length expression, never shared.
         return make_array(std::move(element), length, std::move(length_text));
     }
-    return interned({Array, element.name.identity(), nullptr, length, element.spelling, {}},
+    return interned({Array, make_part_key(element), {}, length},
                     [&] { return make_array(std::move(element), length, {}); });
 }
 // Per thread, for one check_borrows run (crux.hpp TypeFlags): each distinct composite type's
 // facts once, built from its parts' entries, so a deep alias costs its depth once per thread
-// instead of once per question. An entry keeps its name text alive, so no other type reuses
-// the address while the run lasts; a new run (or another program) starts the memo afresh.
+// instead of once per question. A new run (or another program) starts the memo afresh.
 struct TypeFlagsMemo {
     struct Entry {
-        TypeName name;
+        TypeName name; // keeps LongTypeName* alive while in the memo (zero ABA)
         TypeFlags flags;
         bool cached = false; // false: the type holds a parameter (never answered from here)
     };
-    std::unordered_map<const std::string*, Entry> entries;
+    std::unordered_map<uint64_t, Entry> entries;
     uint64_t run = 0;
 };
 thread_local TypeFlagsMemo* active_type_flags = nullptr;
@@ -1232,7 +1240,7 @@ bool body_independent(const Type& type) {
 } // namespace
 const TypeFlags* memoized_type_flags(const Type& type) {
     auto& entries = active_type_flags->entries;
-    if (auto found = entries.find(type.name.identity()); found != entries.end()) {
+    if (auto found = entries.find(type.name.memo_key()); found != entries.end()) {
         return found->second.cached ? &found->second.flags : nullptr;
     }
     // Parts first (a leaf part answers in O(1)); then this node's walk reads their entries.
@@ -1248,7 +1256,7 @@ const TypeFlags* memoized_type_flags(const Type& type) {
         entry.flags = {type.contains_result_walk(), type.contains_linear_walk(),
                        type.contains_borrow_walk()};
     }
-    const auto& stored = entries.emplace(type.name.identity(), std::move(entry)).first->second;
+    const auto& stored = entries.emplace(type.name.memo_key(), std::move(entry)).first->second;
     return stored.cached ? &stored.flags : nullptr;
 }
 TypeFlagsMemo* type_flags_for_run(uint64_t run) {
@@ -1263,7 +1271,7 @@ uint64_t type_flags_run(const TypeFlagsMemo& memo) {
     return memo.run;
 }
 Type Type::compose(Form form, Type element) {
-    return interned({form, element.name.identity(), nullptr, 0, element.spelling, {}},
+    return interned({form, make_part_key(element), {}, 0},
                     [&] { return make_composite(form, std::move(element)); });
 }
 Type Type::make_result(Type value, Type error) {

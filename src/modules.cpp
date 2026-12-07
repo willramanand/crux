@@ -692,6 +692,7 @@ class Loader final : public LoadHost {
     // junction and reparse point resolved) must lie inside embed_root, which catches every
     // escape; it must be a regular file within embed_size_limit; embed_text checks UTF-8.
     void resolve_embeds(Unit& unit) {
+        AstArenaScope arena_scope(ensure_arena(unit.module).get());
         auto& source = *unit.source;
         for (const auto& site : unit.module.embeds) {
             auto& e = *site.node;
@@ -972,12 +973,12 @@ class Loader final : public LoadHost {
         e.args.reserve(collected.size() * 2);
         for (auto& item : collected) {
             unit.embedded.push_back({item.canon_path, item.bytes});
-            auto path_expr = std::make_unique<Expr>();
+            auto path_expr = make_expr();
             path_expr->kind = Expr::Integer;
             path_expr->literal = Expr::Literal::Text;
             path_expr->text = std::move(item.rel_path);
             path_expr->span = e.span;
-            auto bytes_expr = std::make_unique<Expr>();
+            auto bytes_expr = make_expr();
             bytes_expr->kind = Expr::Integer;
             bytes_expr->literal = Expr::Literal::Bytes;
             bytes_expr->text = std::move(item.bytes);

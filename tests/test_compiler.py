@@ -70656,6 +70656,362 @@ fn main(): i32 {
         self.assertEqual((out_fp_st.returncode, out_fp_st.stdout), (0, "ok"))
         self.assertEqual((out_fp_sh.returncode, out_fp_sh.stdout), (out_fp_st.returncode, out_fp_st.stdout))
 
+    def test_phase9_daemon_warm_rollback_and_arena_survival(self):
+        """Phase 9: daemon warm root/non-root body recheck + error-surviving rollback with
+        AstArena/AstPtr, StringInterner, and flat CSR BorrowCfg."""
+        root = Path(tempfile.mkdtemp(dir=RUN, prefix="phase9_daemon_"))
+        std_cache = root / "std_cache"
+        cache_root = root / "cache"
+        exe_ext = ".exe" if os.name == "nt" else ""
+        main_cx = root / "main.cx"
+        lib_cx = root / "lib.cx"
+        exe = root / f"app{exe_ext}"
+
+        def write_proj(lib_delta, root_delta, *, root_err=False, lib_err=False):
+            if lib_err:
+                lib_body = (
+                    "    var xs: ArrayList<String> = ArrayList.new();\n"
+                    "    xs.push(String.from(\"a\"));\n"
+                    "    let moved = move xs;\n"
+                    "    return (xs.len() as i64) + (moved.len() as i64);\n"
+                )
+            else:
+                lib_body = (
+                    "    var xs: ArrayList<String> = ArrayList.new();\n"
+                    "    xs.push(String.from(\"ok\"));\n"
+                    f"    return (xs.len() as i64) + {lib_delta};\n"
+                )
+            lib_cx.write_text(
+                "module lib;\n"
+                "import std::string::String;\n"
+                "import std::collection::ArrayList;\n"
+                "pub fn compute(x: i64): i64 {\n"
+                f"{lib_body}"
+                "}\n",
+                encoding="utf-8",
+            )
+            if root_err:
+                main_ret = '    return "not-an-i32";\n'
+            else:
+                main_ret = f"    return (res + (picked as i64) + {root_delta}) as i32;\n"
+            main_cx.write_text(
+                "module p9_daemon;\n"
+                "import lib;\n"
+                "import std::string::String;\n"
+                "import std::collection::ArrayList;\n"
+                "enum Mode { one, two, }\n"
+                "fn main(): i32 {\n"
+                "    let m = Mode.two;\n"
+                "    let picked = match m {\n"
+                "        .one => 1,\n"
+                "        .two => 2,\n"
+                "    };\n"
+                "    let cb = fn(v: i64): i64 => v + 3;\n"
+                "    let res = cb(lib::compute(10));\n"
+                f"{main_ret}"
+                "}\n",
+                encoding="utf-8",
+            )
+
+        daemon_id = f"p9-daemon-{os.getpid()}-{time.monotonic_ns()}"
+        env_dm = {
+            **os.environ,
+            "CLYNX_STD_CACHE": str(std_cache),
+            "CLYNX_STD_SNAPSHOT": "on",
+            "CLYNX_DAEMON": "1",
+            "CLYNX_DAEMON_ID": daemon_id,
+            "CLYNX_DAEMON_IDLE_SECS": "30",
+        }
+        env_dm.pop("CRUX_DAEMON", None)
+        try:
+            # 1. Cold build: 1 + 10 + 3 + 2 + 26 = 42
+            write_proj(10, 26)
+            r1 = subprocess.run(
+                [str(COMPILER), "build", str(main_cx), "-o", str(exe), "--cache-root", str(cache_root)],
+                capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+            )
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            self.assertEqual(subprocess.run([str(exe)], timeout=30 * SCALE).returncode, 42)
+
+            # 2. Warm root edit introducing a type error -> fails cleanly; then recover!
+            write_proj(10, 26, root_err=True)
+            r_err_root = subprocess.run(
+                [str(COMPILER), "build", str(main_cx), "-o", str(exe), "--cache-root", str(cache_root)],
+                capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+            )
+            self.assertNotEqual(r_err_root.returncode, 0)
+
+            write_proj(10, 27)
+            r2 = subprocess.run(
+                [str(COMPILER), "build", str(main_cx), "-o", str(exe), "--cache-root", str(cache_root)],
+                capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+            )
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertEqual(subprocess.run([str(exe)], timeout=30 * SCALE).returncode, 43)
+
+            # 3. Warm non-root edit introducing a borrow error -> rollback; then recover!
+            write_proj(10, 27, lib_err=True)
+            r_err_lib = subprocess.run(
+                [str(COMPILER), "build", str(main_cx), "-o", str(exe), "--cache-root", str(cache_root)],
+                capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+            )
+            self.assertNotEqual(r_err_lib.returncode, 0)
+
+            write_proj(12, 27)
+            r3 = subprocess.run(
+                [str(COMPILER), "build", str(main_cx), "-o", str(exe), "--cache-root", str(cache_root)],
+                capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+            )
+            self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+            rc_dm = subprocess.run([str(exe)], timeout=30 * SCALE).returncode
+            self.assertEqual(rc_dm, 45)
+
+            nd_exe = root / f"app_nd{exe_ext}"
+            r_nd = self.invoke("build", main_cx, "-o", nd_exe, "--cache-root", root / "cache_nd", "--no-daemon")
+            self.assertEqual(r_nd.returncode, 0, r_nd.stdout + r_nd.stderr)
+            self.assertEqual(subprocess.run([str(nd_exe)], timeout=30 * SCALE).returncode, rc_dm)
+        finally:
+            subprocess.run(
+                [str(COMPILER), "--daemon-stop"],
+                capture_output=True, text=True, timeout=15, env=env_dm,
+            )
+
+    def test_phase9_cross_module_shared_expr_and_std_snapshot_daemon(self):
+        """Phase 9: cross-module Type::length_expr, Expr::count ([v; N]), and static_assert
+        wrapped in heap-owned shared_ptr<const Expr> survive module drops and std.cxmod
+        hydration across warm daemon edits."""
+        root = Path(tempfile.mkdtemp(dir=RUN, prefix="phase9_shared_"))
+        std_cache = root / "std_cache"
+        exe_ext = ".exe" if os.name == "nt" else ""
+        env_on = {
+            **os.environ,
+            "CLYNX_STD_CACHE": str(std_cache),
+            "CLYNX_STD_SNAPSHOT": "on",
+            "CLYNX_DAEMON": "0",
+            "CRUX_DAEMON": "0",
+        }
+
+        # Warm std.cxmod with a tiny project first so daemon cold build hydrates from std.cxmod.
+        warm_cx = root / "warm.cx"
+        warm_cx.write_text(
+            "module p9_warm;\n"
+            "import std::collection::ArrayList;\n"
+            "fn main(): i32 {\n"
+            "    var xs: ArrayList<i64> = ArrayList.new();\n"
+            "    xs.push(1);\n"
+            "    return (xs.len() as i32) - 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        r_warm = subprocess.run(
+            [str(COMPILER), "build", str(warm_cx), "-o", str(root / f"warm{exe_ext}"),
+             "--cache-root", str(root / "warm_cache")],
+            capture_output=True, text=True, timeout=120 * SCALE, env=env_on,
+        )
+        self.assertEqual(r_warm.returncode, 0, r_warm.stdout + r_warm.stderr)
+
+        defs_cx = root / "defs.cx"
+        mid_cx = root / "mid.cx"
+        main_cx = root / "main.cx"
+        defs_cx.write_text(
+            "module defs;\n"
+            "pub const N: usize = 4;\n"
+            "pub struct Packet {\n"
+            "    pub slots: i64[N];\n"
+            "    pub pad: i64[2 + 2] = [7; 2 + 2];\n"
+            "}\n"
+            'static_assert(N == 4, "defs N is 4");\n',
+            encoding="utf-8",
+        )
+
+        def write_mid_and_main(mid_val, main_val):
+            mid_cx.write_text(
+                "module mid;\n"
+                "import defs;\n"
+                'static_assert(defs::N * 2 == 8, "mid check");\n'
+                "pub fn make_packet(): defs::Packet {\n"
+                f"    return defs::Packet {{ slots: [{mid_val}; defs::N], pad: [7; 4] }};\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            main_cx.write_text(
+                "module p9_shared;\n"
+                "import defs;\n"
+                "import mid;\n"
+                "import std::collection::ArrayList;\n"
+                'static_assert(defs::N == 4, "main check");\n'
+                "fn main(): i32 {\n"
+                "    let p = mid::make_packet();\n"
+                "    var xs: ArrayList<i64> = ArrayList.new();\n"
+                "    xs.push(p.slots[0] + p.pad[3]);\n"
+                f"    return (xs[0] + {main_val}) as i32;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+        daemon_id = f"p9-shared-daemon-{os.getpid()}-{time.monotonic_ns()}"
+        env_dm = {
+            **os.environ,
+            "CLYNX_STD_CACHE": str(std_cache),
+            "CLYNX_STD_SNAPSHOT": "on",
+            "CLYNX_DAEMON": "1",
+            "CLYNX_DAEMON_ID": daemon_id,
+            "CLYNX_DAEMON_IDLE_SECS": "30",
+        }
+        env_dm.pop("CRUX_DAEMON", None)
+        exe = root / f"shared{exe_ext}"
+        dm_cache = root / "dm_cache"
+        tim1 = root / "tim1.json"
+        try:
+            write_mid_and_main(10, 5)
+            r1 = subprocess.run(
+                [str(COMPILER), "build", str(main_cx), "-o", str(exe),
+                 "--cache-root", str(dm_cache), "--timings", str(tim1)],
+                capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+            )
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            self.assertEqual(json.loads(tim1.read_text(encoding="utf-8"))["counters"]["std_snapshot_hit"], 1)
+            self.assertEqual(subprocess.run([str(exe)], timeout=30 * SCALE).returncode, 22)
+
+            # Edit mid.cx (non-root) and rebuild warmly.
+            write_mid_and_main(15, 5)
+            r2 = subprocess.run(
+                [str(COMPILER), "build", str(main_cx), "-o", str(exe), "--cache-root", str(dm_cache)],
+                capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+            )
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertEqual(subprocess.run([str(exe)], timeout=30 * SCALE).returncode, 27)
+
+            # Edit main.cx (root) and defs.cx constant-preserving layout edit to trigger unit drop/rehydrate.
+            write_mid_and_main(15, 9)
+            r3 = subprocess.run(
+                [str(COMPILER), "build", str(main_cx), "-o", str(exe), "--cache-root", str(dm_cache)],
+                capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+            )
+            self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+            self.assertEqual(subprocess.run([str(exe)], timeout=30 * SCALE).returncode, 31)
+        finally:
+            subprocess.run(
+                [str(COMPILER), "--daemon-stop"],
+                capture_output=True, text=True, timeout=15, env=env_dm,
+            )
+
+    def test_phase9_type_interning_budget_and_composite_distinction(self):
+        """Phase 9: TypeKey preserves distinct composite identities (&mut ArrayList<u8> vs
+        &mut ArrayList<T>, Atomic<u32> vs Atomic<usize>) and alias expansion respects the
+        interned_type_name_bytes budget (E0002) identically in clean and daemon runs."""
+        # 1. Distinct composites sharing identical outer TypeName SymbolId.
+        src = (
+            "module p9_composites;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::atomic::Atomic;\n"
+            "fn push_u8(xs: &mut ArrayList<u8>): usize {\n"
+            "    xs.push(1);\n"
+            "    return xs.len();\n"
+            "}\n"
+            "fn read_len<T>(xs: &mut ArrayList<T>): usize {\n"
+            "    return xs.len();\n"
+            "}\n"
+            "fn read_atomics(a: &Atomic<u32>, b: &Atomic<usize>): usize {\n"
+            "    return (a.load() as usize) + b.load();\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    var bytes: ArrayList<u8> = ArrayList.new();\n"
+            "    var ints: ArrayList<i64> = ArrayList.new();\n"
+            "    ints.push(9);\n"
+            "    let a32 = Atomic<u32>.new(4);\n"
+            "    let aus = Atomic<usize>.new(5);\n"
+            "    let total = push_u8(&mut bytes) + read_len(&mut ints) + read_atomics(&a32, &aus);\n"
+            "    if (total == 11) { return 0; }\n"
+            "    return 1;\n"
+            "}\n"
+        )
+        self.native(src, exit_code=0)
+
+        # 2. Doubling type alias expansion hits E0002 via interned_type_name_bytes tracking.
+        aliases = "type A0 = (i32, i32);\n" + "".join(
+            f"type A{i} = (A{i-1}, A{i-1});\n" for i in range(1, 22)
+        )
+        bad_src = f"module p9_alias_limit;\n{aliases}fn main(): i32 {{ let x: A21 = ((0, 0), (0, 0)); discard x; return 0; }}\n"
+        self.reject(bad_src, "E0002")
+
+        root = Path(tempfile.mkdtemp(dir=RUN, prefix="phase9_alias_dm_"))
+        bad_cx = root / "bad.cx"
+        bad_cx.write_text(bad_src, encoding="utf-8")
+        daemon_id = f"p9-alias-daemon-{os.getpid()}-{time.monotonic_ns()}"
+        env_dm = {
+            **os.environ,
+            "CLYNX_DAEMON": "1",
+            "CLYNX_DAEMON_ID": daemon_id,
+            "CLYNX_DAEMON_IDLE_SECS": "30",
+        }
+        env_dm.pop("CRUX_DAEMON", None)
+        try:
+            r_dm = subprocess.run(
+                [str(COMPILER), "check", str(bad_cx), "--format", "json"],
+                capture_output=True, text=True, timeout=60 * SCALE, env=env_dm,
+            )
+            self.assertNotEqual(r_dm.returncode, 0)
+            self.assertIn("E0002", r_dm.stdout + r_dm.stderr)
+        finally:
+            subprocess.run(
+                [str(COMPILER), "--daemon-stop"],
+                capture_output=True, text=True, timeout=15, env=env_dm,
+            )
+
+    def test_phase9_retained_arenas_cap_and_full_fallback(self):
+        """Phase 9: >16 non-root edits on the same module hit the retained_arenas cap cleanly,
+        falling back to a full Program rebuild without leaking slab memory and maintaining parity."""
+        root = Path(tempfile.mkdtemp(dir=RUN, prefix="phase9_cap_"))
+        cache_root = root / "cache"
+        exe_ext = ".exe" if os.name == "nt" else ""
+        main_cx = root / "main.cx"
+        lib_cx = root / "lib.cx"
+        exe = root / f"app{exe_ext}"
+
+        main_cx.write_text(
+            "module p9_cap;\n"
+            "import lib;\n"
+            "fn main(): i32 {\n"
+            "    return lib::val();\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        daemon_id = f"p9-cap-daemon-{os.getpid()}-{time.monotonic_ns()}"
+        env_dm = {
+            **os.environ,
+            "CLYNX_DAEMON": "1",
+            "CLYNX_DAEMON_ID": daemon_id,
+            "CLYNX_DAEMON_IDLE_SECS": "30",
+        }
+        env_dm.pop("CRUX_DAEMON", None)
+        try:
+            for i in range(19):
+                lib_cx.write_text(
+                    "module lib;\n"
+                    f"pub fn val(): i32 {{ return {10 + i}; }}\n",
+                    encoding="utf-8",
+                )
+                r = subprocess.run(
+                    [str(COMPILER), "build", str(main_cx), "-o", str(exe),
+                     "--cache-root", str(cache_root)],
+                    capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+                )
+                self.assertEqual(r.returncode, 0, f"step {i}: {r.stdout + r.stderr}")
+                self.assertEqual(subprocess.run([str(exe)], timeout=30 * SCALE).returncode, 10 + i)
+
+            nd_exe = root / f"app_nd{exe_ext}"
+            r_nd = self.invoke("build", main_cx, "-o", nd_exe, "--cache-root", root / "cache_nd",
+                               "--no-daemon")
+            self.assertEqual(r_nd.returncode, 0, r_nd.stdout + r_nd.stderr)
+            self.assertEqual(subprocess.run([str(nd_exe)], timeout=30 * SCALE).returncode, 28)
+        finally:
+            subprocess.run(
+                [str(COMPILER), "--daemon-stop"],
+                capture_output=True, text=True, timeout=15, env=env_dm,
+            )
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 

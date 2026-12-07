@@ -101,23 +101,23 @@ std::string cfg_text(Stmt& body) {
     std::string out;
     const auto forward = borrow_cfg::build_forward(body);
     size_t edges = 0;
-    for (const auto& block : forward.blocks) {
-        edges += block.successors.size();
+    for (uint32_t i = 0; i < forward.blocks.size(); ++i) {
+        edges += forward.blocks[i].succ_count;
     }
     out +=
         "    forward " + std::to_string(forward.blocks.size()) + ' ' + std::to_string(edges) + '\n';
-    for (size_t i = 0; i < forward.blocks.size(); ++i) {
+    for (uint32_t i = 0; i < forward.blocks.size(); ++i) {
         const auto& block = forward.blocks[i];
         out += "      b " + std::to_string(i) + ' ' + branches[block.branch];
         if (block.branch != borrow_cfg::ForwardBlock::Goto) {
             out += '@' + std::to_string(block.level);
         }
         out += block.loop_head ? " head succ" : " succ";
-        for (const uint32_t to : block.successors) {
+        for (const uint32_t to : forward.block_successors(i)) {
             out += ' ' + std::to_string(to);
         }
         out += " steps";
-        for (const auto& step : block.steps) {
+        for (const auto& step : forward.block_steps(i)) {
             out += ' ';
             out += steps[step.kind];
             out += std::to_string(step.level);
@@ -127,9 +127,9 @@ std::string cfg_text(Stmt& body) {
         }
         out += '\n';
     }
-    for (size_t i = 0; i < forward.scopes.size(); ++i) {
+    for (uint32_t i = 0; i < forward.scope_counts.size(); ++i) {
         out += "      scope " + std::to_string(i);
-        for (const int symbol : forward.scopes[i]) {
+        for (const int symbol : forward.scope_symbols(i)) {
             out += ' ' + std::to_string(symbol);
         }
         out += '\n';
@@ -144,20 +144,20 @@ std::string cfg_text(Stmt& body) {
     std::vector<int> used = liveness.used_symbols();
     std::sort(used.begin(), used.end());
     edges = 0;
-    for (const auto& block : live.blocks) {
-        edges += block.successors.size();
+    for (uint32_t i = 0; i < live.blocks.size(); ++i) {
+        edges += live.blocks[i].succ_count;
     }
     out += "    live " + std::to_string(live.blocks.size()) + ' ' + std::to_string(edges) + '\n';
     static constexpr char instructions[] = "EKBAM"; // Instruction::Kind order
-    for (size_t i = 0; i < live.blocks.size(); ++i) {
+    for (uint32_t i = 0; i < live.blocks.size(); ++i) {
         const auto& block = live.blocks[i];
         out += "      b " + std::to_string(i) + (block.loop_head ? " head succ" : " succ");
-        for (const uint32_t to : block.successors) {
+        for (const uint32_t to : live.block_successors(i)) {
             out += ' ' + std::to_string(to);
         }
         // B2: the instructions; a use without a record point (a drop / referent use) is `U`.
         out += " ins";
-        for (const auto& step : block.instructions) {
+        for (const auto& step : live.block_instructions(i)) {
             const bool use = step.kind == borrow_cfg::Instruction::Evaluate && !step.expr;
             out += ' ';
             out += use ? 'U' : instructions[step.kind];
@@ -182,12 +182,13 @@ std::string cfg_text(Stmt& body) {
         out += ' ' + std::to_string(symbol);
     }
     out += '\n';
-    for (size_t i = 0; i < live.referents.size(); ++i) {
-        if (live.referents[i].empty()) {
+    for (size_t i = 0; i < live.referent_counts.size(); ++i) {
+        const auto refs = live.symbol_referents(i);
+        if (refs.empty()) {
             continue;
         }
         out += "    ref " + std::to_string(i);
-        for (const int symbol : live.referents[i]) {
+        for (const int symbol : refs) {
             out += ' ' + std::to_string(symbol);
         }
         out += '\n';

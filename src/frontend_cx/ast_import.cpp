@@ -91,6 +91,9 @@ class Reader {
     void text(std::string& s) {
         s = string(v.texts[cur().id]);
     }
+    void text(InternedString& s) {
+        s = string(v.texts[cur().id]);
+    }
     template <class K> void kind(K& k) {
         const uint32_t sub = v.subs[cur().id];
         if (sub > enum_max<K>()) {
@@ -291,7 +294,7 @@ class Reader {
             values.push_back(id ? unique<Stmt>(id) : nullptr);
         }
     }
-    void arms(uint32_t tag, std::vector<std::unique_ptr<MatchArm>>& values) {
+    void arms(uint32_t tag, std::vector<AstPtr<MatchArm>>& values) {
         const auto [first, last] = take_range(tag);
         if (first == last) {
             return;
@@ -322,6 +325,7 @@ class Reader {
     }
     template <class X> void shared_node(uint32_t tag, std::shared_ptr<X>& x) {
         if (const auto id = one(tag)) {
+            AstArenaPauseGuard pause;
             auto node_val = std::make_shared<X>();
             read(*id, *node_val);
             x = std::move(node_val);
@@ -624,10 +628,20 @@ class Reader {
         }
         return found->second;
     }
-    template <class X> std::unique_ptr<X> unique(uint32_t id) {
-        auto x = std::make_unique<X>();
-        read(id, *x);
-        return x;
+    template <class X> AstPtr<X> unique(uint32_t id) {
+        if constexpr (std::is_same_v<X, Expr>) {
+            auto x = make_expr();
+            read(id, *x);
+            return x;
+        } else if constexpr (std::is_same_v<X, Stmt>) {
+            auto x = make_stmt();
+            read(id, *x);
+            return x;
+        } else {
+            auto x = make_match_arm();
+            read(id, *x);
+            return x;
+        }
     }
     template <class X> std::shared_ptr<const X> shared(uint32_t id) {
         if (id == 0 || id >= v.node_count || v.kinds[id] != KindOf<X>::value) {
@@ -636,6 +650,7 @@ class Reader {
         if (const auto found = shared_by_id.find(id); found != shared_by_id.end()) {
             return std::static_pointer_cast<const X>(found->second);
         }
+        AstArenaPauseGuard pause;
         auto x = std::make_shared<X>();
         read(id, *x);
         shared_by_id.emplace(id, x);
@@ -644,6 +659,7 @@ class Reader {
     // A pattern tree child: never shared (the checker writes no pattern state), so a node id seen
     // twice is read twice and the open-node check still refuses a cycle.
     std::shared_ptr<MatchPattern> owned_pattern(uint32_t id) {
+        AstArenaPauseGuard pause;
         auto p = std::make_shared<MatchPattern>();
         read(id, *p);
         return p;
@@ -806,15 +822,20 @@ ImportLimits limits_for(const Source& source) {
 } // namespace
 
 ImportedModule import_module(const CxfAst& view, const ImportLimits& limits) {
-    Reader reader(view, limits);
+    auto arena = std::make_shared<AstArena>();
     ImportedModule out;
-    reader.module(reader.root(), out);
+    {
+        AstArenaScope scope(arena.get());
+        Reader reader(view, limits);
+        reader.module(reader.root(), out);
+    }
+    out.module.arena = std::move(arena);
     return out;
 }
 
-std::unique_ptr<Stmt> import_lazy_body(const CxfAst& view, const ImportLimits& limits) {
+S import_lazy_body(const CxfAst& view, const ImportLimits& limits) {
     Reader reader(view, limits);
-    auto body = std::make_unique<Stmt>();
+    auto body = make_stmt();
     reader.read(reader.root(), *body);
     return body;
 }

@@ -1,5 +1,7 @@
 #pragma once
+#include "arena.hpp"
 #include "build_cache.hpp"
+#include "interner.hpp"
 #include "target.hpp"
 
 #include <algorithm>
@@ -32,6 +34,9 @@ struct StringHash {
     }
     size_t operator()(const char* s) const noexcept {
         return std::hash<std::string_view>{}(s);
+    }
+    size_t operator()(InternedString s) const noexcept {
+        return std::hash<std::string_view>{}(s.str());
     }
 };
 template <typename Value>
@@ -515,292 +520,237 @@ struct TypeTraits {
     bool released_linear = false;
 };
 struct Expr;
-// Immutable, shared spelling of a type. A resolved name spells the whole type tree, so a chain
-// of doubling aliases (`type B = Result<A, A>`) makes names long; copying a Type shares the
-// text instead of copying it, which keeps every alias use O(1). Reads like a const std::string.
+// Hybrid 8-byte immutable spelling of a type.
+// - Bit 0 == 1: interned SymbolId ((id << 1) | 1) in StringInterner for names <= 512 bytes
+//   (zero heap allocation, zero atomic refcount, O(1) equality).
+// - Bit 0 == 0: intrusive refcounted heap LongTypeName* for huge names > 512 bytes (e.g. from
+//   doubling aliases) so long temporary/alias spellings never accumulate in the global interner
+//   and are freed deterministically when Types / memos drop.
 class TypeName {
-    std::shared_ptr<const std::string> text;
-    static const std::shared_ptr<const std::string>& empty_text() {
-        static const auto value = std::make_shared<const std::string>();
-        return value;
+    struct LongTypeName {
+        std::atomic<uint32_t> refs{1};
+        std::string text;
+    };
+    static_assert(alignof(LongTypeName) >= 8,
+                  "LongTypeName alignment must leave TypeName tag bit 0 clear");
+
+    static constexpr size_t kMaxInternedBytes = 512;
+    static constexpr uintptr_t kInternedTag = uintptr_t{1};
+    static constexpr uintptr_t kEmptyBits = (static_cast<uintptr_t>(kEmptySymbolId) << 1) | kInternedTag;
+
+    uintptr_t bits_ = kEmptyBits;
+
+    struct RawTag {};
+    TypeName(RawTag, uintptr_t bits) noexcept : bits_(bits) {}
+
+    LongTypeName* long_ptr() const noexcept {
+        return reinterpret_cast<LongTypeName*>(bits_);
     }
 
-    // Shared text of a builtin type name (bool, i32, void, ...), else null: the names spelled most
-    // often share one allocation instead of one each.
-    static const std::shared_ptr<const std::string>* builtin_text(std::string_view name);
-
-  public:
-    TypeName() : text(empty_text()) {}
-    TypeName(std::string_view value) {
+    static uintptr_t make_bits(std::string_view value) {
         if (value.empty()) {
-            text = empty_text();
-        } else if (const auto* builtin = builtin_text(value)) {
-            text = *builtin;
-        } else {
-            text = std::make_shared<const std::string>(value);
+            return kEmptyBits;
         }
-    }
-    TypeName(std::string value) {
-        if (value.empty()) {
-            text = empty_text();
-        } else if (const auto* builtin = builtin_text(value)) {
-            text = *builtin;
-        } else {
-            text = std::make_shared<const std::string>(std::move(value));
+        if (value.size() <= kMaxInternedBytes) {
+            return (static_cast<uintptr_t>(StringInterner::instance().intern(value)) << 1) |
+                   kInternedTag;
         }
-    }
-    TypeName(const char* value) : TypeName(std::string_view(value)) {}
-    static const TypeName& void_name() {
-        static const TypeName v("void");
-        return v;
-    }
-    operator const std::string&() const {
-        return *text;
-    }
-    const std::string& str() const {
-        return *text;
-    }
-    // Same shared text: names that compare equal by identity, without reading them.
-    bool shares(const TypeName& other) const {
-        return text == other.text;
-    }
-    const std::string* identity() const {
-        return text.get();
-    }
-    void swap(TypeName& other) noexcept {
-        text.swap(other.text);
-    }
-    size_t size() const {
-        return text->size();
-    }
-    bool empty() const {
-        return text->empty();
-    }
-    char operator[](size_t index) const {
-        return (*text)[index];
-    }
-    const char* c_str() const {
-        return text->c_str();
-    }
-    bool starts_with(std::string_view prefix) const {
-        return text->starts_with(prefix);
-    }
-    bool ends_with(std::string_view suffix) const {
-        return text->ends_with(suffix);
-    }
-    size_t find(std::string_view needle, size_t from = 0) const {
-        return text->find(needle, from);
-    }
-    size_t find(char needle, size_t from = 0) const {
-        return text->find(needle, from);
-    }
-    size_t rfind(char needle, size_t from = std::string::npos) const {
-        return text->rfind(needle, from);
-    }
-    std::string substr(size_t from, size_t count = std::string::npos) const {
-        return text->substr(from, count);
-    }
-    auto begin() const {
-        return text->begin();
-    }
-    auto end() const {
-        return text->end();
-    }
-    friend bool operator==(const TypeName& a, const TypeName& b) {
-        return a.text == b.text || *a.text == *b.text;
-    }
-    friend bool operator==(const TypeName& a, std::string_view b) {
-        return *a.text == b;
-    }
-    friend bool operator==(const TypeName& a, const char* b) {
-        return *a.text == b;
-    }
-    friend bool operator==(const TypeName& a, const std::string& b) {
-        return *a.text == b;
-    }
-    friend auto operator<=>(const TypeName& a, const TypeName& b) {
-        return *a.text <=> *b.text;
-    }
-    friend auto operator<=>(const TypeName& a, const std::string& b) {
-        return *a.text <=> b;
-    }
-    friend std::string operator+(const TypeName& a, const std::string& b) {
-        return *a.text + b;
-    }
-    friend std::string operator+(const std::string& a, const TypeName& b) {
-        return a + *b.text;
-    }
-    friend std::string operator+(const TypeName& a, const char* b) {
-        return *a.text + b;
-    }
-    friend std::string operator+(const char* a, const TypeName& b) {
-        return a + *b.text;
-    }
-    friend std::string operator+(const TypeName& a, char b) {
-        return *a.text + b;
-    }
-    friend std::string operator+(char a, const TypeName& b) {
-        return a + *b.text;
-    }
-    friend std::string operator+(const TypeName& a, const TypeName& b) {
-        return *a.text + *b.text;
-    }
-    friend std::ostream& operator<<(std::ostream& out, const TypeName& name) {
-        return out << *name.text;
-    }
-};
-// 8-byte cold string (null when empty): saves 24-32 bytes per rarely-populated string field in
-// Type and Stmt while remaining drop-in compatible with read/assign/compare operations.
-class CompactString {
-    std::unique_ptr<std::string> ptr;
-    static const std::string& empty_str() noexcept {
-        static const std::string s;
-        return s;
+        auto* p = new LongTypeName{1, std::string(value)};
+        assert((reinterpret_cast<uintptr_t>(p) & kInternedTag) == 0);
+        return reinterpret_cast<uintptr_t>(p);
     }
 
-  public:
-    CompactString() noexcept = default;
-    CompactString(std::string s) {
-        if (!s.empty()) {
-            ptr = std::make_unique<std::string>(std::move(s));
-        }
-    }
-    CompactString(std::string_view sv) {
-        if (!sv.empty()) {
-            ptr = std::make_unique<std::string>(sv);
-        }
-    }
-    CompactString(const char* s) {
-        if (s && *s != '\0') {
-            ptr = std::make_unique<std::string>(s);
-        }
-    }
-    CompactString(const CompactString& o)
-        : ptr(o.ptr ? std::make_unique<std::string>(*o.ptr) : nullptr) {}
-    CompactString(CompactString&&) noexcept = default;
-    CompactString& operator=(const CompactString& o) {
-        if (this != &o) {
-            if (o.ptr) {
-                if (ptr) {
-                    *ptr = *o.ptr;
-                } else {
-                    ptr = std::make_unique<std::string>(*o.ptr);
-                }
-            } else {
-                ptr.reset();
+    void release() noexcept {
+        if (!is_interned()) {
+            LongTypeName* p = long_ptr();
+            if (p && p->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                delete p;
             }
         }
-        return *this;
     }
-    CompactString& operator=(CompactString&&) noexcept = default;
-    CompactString& operator=(std::string s) {
-        if (s.empty()) {
-            ptr.reset();
-        } else if (ptr) {
-            *ptr = std::move(s);
-        } else {
-            ptr = std::make_unique<std::string>(std::move(s));
+
+  public:
+    TypeName() noexcept = default;
+    TypeName(std::string_view value) : bits_(make_bits(value)) {}
+    TypeName(const std::string& value) : bits_(make_bits(std::string_view(value))) {}
+    TypeName(const char* value)
+        : bits_(value ? make_bits(std::string_view(value)) : kEmptyBits) {}
+    TypeName(const TypeName& other) noexcept : bits_(other.bits_) {
+        if (!is_interned()) {
+            long_ptr()->refs.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    TypeName(TypeName&& other) noexcept : bits_(other.bits_) {
+        other.bits_ = kEmptyBits;
+    }
+    TypeName& operator=(const TypeName& other) noexcept {
+        if (this != &other) {
+            if (!other.is_interned()) {
+                other.long_ptr()->refs.fetch_add(1, std::memory_order_relaxed);
+            }
+            release();
+            bits_ = other.bits_;
         }
         return *this;
     }
-    CompactString& operator=(std::string_view sv) {
-        if (sv.empty()) {
-            ptr.reset();
-        } else if (ptr) {
-            ptr->assign(sv);
-        } else {
-            ptr = std::make_unique<std::string>(sv);
+    TypeName& operator=(TypeName&& other) noexcept {
+        if (this != &other) {
+            release();
+            bits_ = other.bits_;
+            other.bits_ = kEmptyBits;
         }
         return *this;
     }
-    CompactString& operator=(const char* s) {
-        return *this = (s ? std::string_view(s) : std::string_view{});
+    ~TypeName() {
+        release();
     }
-    bool empty() const noexcept {
-        return !ptr || ptr->empty();
+
+    static TypeName from_symbol_id(SymbolId id) noexcept {
+        return TypeName(RawTag{}, (static_cast<uintptr_t>(id) << 1) | kInternedTag);
     }
-    size_t size() const noexcept {
-        return ptr ? ptr->size() : 0;
+    static const TypeName& void_name() noexcept {
+        static const TypeName v = from_symbol_id(kVoidSymbolId);
+        return v;
     }
-    const char* c_str() const noexcept {
-        return str().c_str();
+    constexpr bool is_interned() const noexcept {
+        return (bits_ & kInternedTag) != 0;
     }
-    const char* data() const noexcept {
-        return str().data();
+    constexpr std::optional<SymbolId> symbol_id() const noexcept {
+        return is_interned() ? std::optional<SymbolId>(static_cast<SymbolId>(bits_ >> 1))
+                             : std::nullopt;
     }
-    const std::string& str() const noexcept {
-        return ptr ? *ptr : empty_str();
+    // Disjoint 64-bit identity key for caches/memos: odd for interned SymbolId, even aligned
+    // pointer for LongTypeName* (callers must keep TypeName alive in the memo to prevent ABA).
+    uint64_t memo_key() const noexcept {
+        return static_cast<uint64_t>(bits_);
     }
     operator const std::string&() const noexcept {
         return str();
     }
-    operator std::string_view() const noexcept {
-        return str();
+    const std::string& str() const noexcept {
+        if (is_interned()) {
+            return StringInterner::instance().str(static_cast<SymbolId>(bits_ >> 1));
+        }
+        return long_ptr()->text;
     }
-    void clear() noexcept {
-        ptr.reset();
+    // Same interned id or shared LongTypeName allocation: O(1) without comparing text.
+    constexpr bool shares(const TypeName& other) const noexcept {
+        return bits_ == other.bits_;
     }
-    void swap(CompactString& o) noexcept {
-        ptr.swap(o.ptr);
+    const std::string* identity() const noexcept {
+        return &str();
+    }
+    void swap(TypeName& other) noexcept {
+        std::swap(bits_, other.bits_);
+    }
+    size_t size() const noexcept {
+        return str().size();
+    }
+    constexpr bool empty() const noexcept {
+        return bits_ == kEmptyBits;
+    }
+    char operator[](size_t index) const noexcept {
+        return str()[index];
+    }
+    const char* c_str() const noexcept {
+        return str().c_str();
     }
     bool starts_with(std::string_view prefix) const noexcept {
+        return str().starts_with(prefix);
+    }
+    bool starts_with(char prefix) const noexcept {
         return str().starts_with(prefix);
     }
     bool ends_with(std::string_view suffix) const noexcept {
         return str().ends_with(suffix);
     }
-    std::string substr(size_t pos = 0, size_t count = std::string::npos) const {
-        return str().substr(pos, count);
+    bool ends_with(char suffix) const noexcept {
+        return str().ends_with(suffix);
     }
-    size_t find(std::string_view needle, size_t pos = 0) const noexcept {
-        return str().find(needle, pos);
+    size_t find(std::string_view needle, size_t from = 0) const noexcept {
+        return str().find(needle, from);
     }
-    size_t find(char ch, size_t pos = 0) const noexcept {
-        return str().find(ch, pos);
+    size_t find(char needle, size_t from = 0) const noexcept {
+        return str().find(needle, from);
     }
-    char operator[](size_t index) const noexcept {
-        return str()[index];
+    size_t rfind(char needle, size_t from = std::string::npos) const noexcept {
+        return str().rfind(needle, from);
     }
-    char front() const noexcept {
-        return str().front();
+    std::string substr(size_t from, size_t count = std::string::npos) const {
+        return str().substr(from, count);
     }
-    char back() const noexcept {
-        return str().back();
+    auto begin() const noexcept {
+        return str().begin();
     }
-    friend bool operator==(const CompactString& a, const CompactString& b) noexcept {
-        return a.str() == b.str();
+    auto end() const noexcept {
+        return str().end();
     }
-    friend bool operator==(const CompactString& a, std::string_view b) noexcept {
+    friend bool operator==(const TypeName& a, const TypeName& b) noexcept {
+        if (a.bits_ == b.bits_) {
+            return true;
+        }
+        if (a.is_interned() != b.is_interned() || a.is_interned()) {
+            return false;
+        }
+        return a.long_ptr()->text == b.long_ptr()->text;
+    }
+    friend bool operator==(const TypeName& a, InternedString b) noexcept {
+        if (a.is_interned()) {
+            return static_cast<SymbolId>(a.bits_ >> 1) == b.id();
+        }
+        return a.long_ptr()->text == b.str();
+    }
+    friend bool operator==(const TypeName& a, std::string_view b) noexcept {
         return std::string_view(a.str()) == b;
     }
-    friend bool operator==(const CompactString& a, const char* b) noexcept {
+    friend bool operator==(const TypeName& a, const char* b) noexcept {
+        return b ? a.str() == b : a.empty();
+    }
+    friend bool operator==(const TypeName& a, const std::string& b) noexcept {
         return a.str() == b;
     }
-    friend bool operator==(const CompactString& a, const std::string& b) noexcept {
-        return a.str() == b;
+    friend auto operator<=>(const TypeName& a, const TypeName& b) noexcept {
+        return a.bits_ == b.bits_ ? std::strong_ordering::equal
+                                  : (std::string_view(a.str()) <=> std::string_view(b.str()));
     }
-    friend std::string operator+(const CompactString& a, const std::string& b) {
+    friend auto operator<=>(const TypeName& a, const std::string& b) noexcept {
+        return std::string_view(a.str()) <=> std::string_view(b);
+    }
+    friend auto operator<=>(const TypeName& a, std::string_view b) noexcept {
+        return std::string_view(a.str()) <=> b;
+    }
+    friend auto operator<=>(const TypeName& a, const char* b) noexcept {
+        return std::string_view(a.str()) <=> (b ? std::string_view(b) : std::string_view{});
+    }
+    friend std::string operator+(const TypeName& a, const std::string& b) {
         return a.str() + b;
     }
-    friend std::string operator+(const std::string& a, const CompactString& b) {
+    friend std::string operator+(const std::string& a, const TypeName& b) {
         return a + b.str();
     }
-    friend std::string operator+(const CompactString& a, const char* b) {
+    friend std::string operator+(const TypeName& a, const char* b) {
+        return a.str() + (b ? b : "");
+    }
+    friend std::string operator+(const char* a, const TypeName& b) {
+        return std::string(a ? a : "") + b.str();
+    }
+    friend std::string operator+(const TypeName& a, char b) {
         return a.str() + b;
     }
-    friend std::string operator+(const char* a, const CompactString& b) {
+    friend std::string operator+(char a, const TypeName& b) {
         return a + b.str();
     }
-    friend std::string operator+(const CompactString& a, char b) {
-        return a.str() + b;
+    friend std::string operator+(const TypeName& a, const TypeName& b) {
+        return a.str() + b.str();
     }
-    friend std::string operator+(char a, const CompactString& b) {
-        return a + b.str();
-    }
-    friend std::ostream& operator<<(std::ostream& out, const CompactString& s) {
-        return out << s.str();
+    friend std::ostream& operator<<(std::ostream& out, const TypeName& name) {
+        return out << name.str();
     }
 };
+static_assert(sizeof(TypeName) == sizeof(uintptr_t), "TypeName must remain 8 bytes");
+// 4-byte interned string replacing cold heap strings in Type and Stmt while remaining drop-in
+// compatible with read/assign/compare operations.
+using CompactString = InternedString;
 struct TypeArgument;
 struct Type;
 // The recursive facts of one composite type (contains_result / _linear / _borrow), memoized
@@ -1678,8 +1628,8 @@ struct Expr {
     } kind;
     Span span;
     std::string text;
-    std::vector<std::unique_ptr<Expr>> args;
-    std::vector<std::unique_ptr<MatchArm>> arms;
+    std::vector<AstPtr<Expr>> args;
+    std::vector<AstPtr<MatchArm>> arms;
     // `[v; count]` repeat count: a constant expression kept outside `args` so value walkers
     // (borrowing, liveness, lowering) never evaluate it.
     std::shared_ptr<const Expr> count;
@@ -1740,7 +1690,7 @@ struct Expr {
     // 11 expression rule, D560); refused by the checker (E0901) until generics are checked.
     std::shared_ptr<const TypeArguments> type_args;
     std::shared_ptr<const InstanceCall> instance_call; // R4c c4: set on a generic fn's call
-    std::string link_name;
+    InternedString link_name;
     // IS1 A6 slice 2: a bound call's interface (Function::bound_interface), else nullptr.
     const Interface* bound_interface = nullptr;
     // R4d d1: a dynamic call through `&I` / `&mut I` (args[0] = the fat receiver): the
@@ -1810,7 +1760,7 @@ struct Expr {
     std::vector<std::string> field_names;
     std::vector<size_t> field_indices;
 };
-using E = std::unique_ptr<Expr>;
+using E = AstPtr<Expr>;
 struct Stmt {
     enum Kind : uint8_t {
         Block,
@@ -1857,7 +1807,7 @@ struct Stmt {
     // stack (0 = outermost loop of the function); -1 = the innermost loop.
     int loop_depth = -1;
     Span span;
-    std::string name;
+    InternedString name;
     CompactString op;
     // L5 (core-ergonomics.md section 5): `outer: while (...)` names its loop; `break outer;` /
     // `continue outer;` name their target. The checker resolves a named jump to `loop_depth`.
@@ -1893,10 +1843,10 @@ struct Stmt {
     OptionalType annotation;
     Type type;
     E expr, condition, place;
-    std::vector<std::unique_ptr<Stmt>> statements;
-    std::unique_ptr<Stmt> body, otherwise, init, increment;
+    std::vector<AstPtr<Stmt>> statements;
+    AstPtr<Stmt> body, otherwise, init, increment;
 };
-using S = std::unique_ptr<Stmt>;
+using S = AstPtr<Stmt>;
 // L8 (D-C220): value pattern range (inclusive or half-open).
 struct MatchValuePattern {
     E low, high;
@@ -2625,6 +2575,9 @@ struct TypeAlias {
     Span doc = {};            // `///` block directly above (doc::attach_doc_comments); empty = none
 };
 struct Module {
+    // Declared FIRST so reverse member destruction frees ASTs BEFORE releasing arenas.
+    std::shared_ptr<AstArena> arena;
+    std::vector<std::shared_ptr<AstArena>> retained_arenas;
     std::string name;
     std::vector<Function> functions;
     // UA.4: per-conformance forwarding methods synthesized for inherited interface default bodies
@@ -3063,13 +3016,13 @@ struct Program {
     bool navigating = false;
     static constexpr size_t minimum_alias_result_budget = size_t{1} << 22;
     size_t alias_result_budget = minimum_alias_result_budget;
-    // Result positions per distinct type, by name identity (the TypeName keeps the key alive).
-    // Behind a pointer (created on first use), like the maps above, so moving a Program cannot
-    // throw.
-    std::unique_ptr<std::unordered_map<const std::string*, std::pair<TypeName, size_t>>>
+    // Result positions per distinct type, by TypeName::memo_key() (the TypeName keeps LongTypeName*
+    // alive). Behind a pointer (created on first use), like the maps above, so moving a Program
+    // cannot throw.
+    std::unique_ptr<std::unordered_map<uint64_t, std::pair<TypeName, size_t>>>
         result_position_memo;
-    // Per distinct type, after traits_final (a memo: filled through const Program&).
-    mutable std::unique_ptr<std::unordered_map<const std::string*, TypeFacts>> type_facts;
+    // Per distinct parameter-free type, after traits_final (a memo: filled through const Program&).
+    mutable std::unique_ptr<std::unordered_map<uint64_t, TypeFacts>> type_facts;
     // deep_interface_hash memo by unit index ("" = not yet computed); filled through
     // const Program&, so call it on one thread (before any worker pool starts).
     mutable std::unique_ptr<std::vector<std::string>> deep_interface_hashes;
@@ -3216,8 +3169,7 @@ struct CxxParse {
     bool text_literals = false, c_text_literals = false;
 };
 CxxParse parse_unfinished(Source& source, const std::vector<Token>& tokens);
-std::unique_ptr<Stmt> parse_lazy_cxx(Source& source, const std::vector<Token>& tokens,
-                                     const Function& f);
+S parse_lazy_cxx(Source& source, const std::vector<Token>& tokens, const Function& f);
 void finish_module(Module& m, const std::vector<Token>& tokens, bool text_literals,
                    bool c_text_literals, bool layout);
 // When set (cruxc --frontend=crux, frontend_cx::install_parser), parse() without layout runs
@@ -3225,9 +3177,8 @@ void finish_module(Module& m, const std::vector<Token>& tokens, bool text_litera
 // parse_lazy_body runs the body through LazyBodyHook (nullopt = C++; a null body = refused).
 // Skipped under the test-only CRUX_INTERNAL_TYPE_SCAN=1 (it reports C++ scan counters).
 using ParseHook = std::optional<Module> (*)(Source& source, const std::vector<Token>& tokens);
-using LazyBodyHook = std::optional<std::unique_ptr<Stmt>> (*)(Source& source,
-                                                              const std::vector<Token>& tokens,
-                                                              const Function& f);
+using LazyBodyHook = std::optional<S> (*)(Source& source, const std::vector<Token>& tokens,
+                                        const Function& f);
 void set_parse_hook(ParseHook file, LazyBodyHook lazy);
 // P3.2 test-only AST dump (src/frontend_dump.cpp): with CRUX_INTERNAL_DUMP=ast:<path>, appends one
 // block per call (`file <path> <what> <cxx|crux>`, then every parsed field of `module` / of the

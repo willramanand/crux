@@ -2272,7 +2272,7 @@ struct BodyBuilder {
         if (!src) {
             return nullptr;
         }
-        auto e = std::make_unique<Expr>();
+        auto e = make_expr();
         e->kind = src->kind;
         e->text = src->text;
         e->span = src->span;
@@ -2391,7 +2391,7 @@ struct BodyBuilder {
         if (!src) {
             return nullptr;
         }
-        auto st = std::make_unique<Stmt>();
+        auto st = make_stmt();
         st->kind = src->kind;
         st->name = src->name;
         st->op = src->op;
@@ -2446,12 +2446,12 @@ struct BodyBuilder {
             if (!st->op.empty() && st->op != "=" && st->expr &&
                 !(st->expr->kind == Expr::Binary && st->expr->args.size() == 2 &&
                   st->expr->args[0] && st->expr->args[0]->kind == Expr::PlaceValue)) {
-                auto bin = std::make_unique<Expr>();
+                auto bin = make_expr();
                 bin->kind = Expr::Binary;
                 bin->text = st->op.substr(0, st->op.size() - 1);
                 bin->span = st->span;
                 bin->type = st->type;
-                auto pv = std::make_unique<Expr>();
+                auto pv = make_expr();
                 pv->kind = Expr::PlaceValue;
                 pv->type = st->type;
                 pv->span = st->span;
@@ -2558,7 +2558,7 @@ struct BodyBuilder {
         return lookup_tables.find_function(program, unit_idx, callee);
     }
 
-    bool find_static_or_const(std::string_view name, std::string& link_out, bool& place_out,
+    bool find_static_or_const(std::string_view name, InternedString& link_out, bool& place_out,
                               bool& mut_out, Type* type_out = nullptr,
                               WideConstant* const_out = nullptr,
                               std::optional<double>* fconst_out = nullptr) const {
@@ -2657,7 +2657,7 @@ struct BodyBuilder {
             if (!src_arm) {
                 continue;
             }
-            auto arm = std::make_unique<MatchArm>();
+            auto arm = make_match_arm();
             arm->span = src_arm->span;
             arm->variant = src_arm->variant;
             arm->fields = src_arm->fields;
@@ -2683,7 +2683,7 @@ struct BodyBuilder {
             if (e.text == "if" && e.arms.empty() && !arm->wildcard && arm->values.empty()) {
                 MatchArm::ValuePattern truth;
                 truth.span = arm->span;
-                truth.low = std::make_unique<Expr>();
+                truth.low = make_expr();
                 truth.low->kind = Expr::Integer;
                 truth.low->text = "1";
                 truth.low->span = arm->span;
@@ -2742,7 +2742,7 @@ struct BodyBuilder {
             }
             arm->guard = rebuild_expr(src_arm->guard.get(), canonical_type("bool"));
             if (src_arm->body && src_arm->body->kind == Stmt::Block) {
-                auto block = std::make_unique<Stmt>();
+                auto block = make_stmt();
                 block->kind = src_arm->body->kind;
                 block->name = src_arm->body->name;
                 block->op = src_arm->body->op;
@@ -3074,7 +3074,7 @@ struct BodyBuilder {
         }
         E wrapped = std::move(e->args[0]);
         for (size_t li = layers.size(); li > 0; --li) {
-            auto inner = std::make_unique<Expr>();
+            auto inner = make_expr();
             inner->kind = Expr::Present;
             inner->span = e->span;
             inner->type = layers[li - 1];
@@ -3087,7 +3087,7 @@ struct BodyBuilder {
     E build_expr(uint32_t node_idx, const std::vector<FlatNode>& nodes,
                  const Expr* orig = nullptr) {
         const FlatNode& node = nodes[node_idx];
-        auto e = std::make_unique<Expr>();
+        auto e = make_expr();
         e->kind = static_cast<Expr::Kind>(node.kind);
         e->text = std::string(node.text);
         e->span = node.span;
@@ -3124,7 +3124,7 @@ struct BodyBuilder {
     S build_stmt(uint32_t node_idx, const std::vector<FlatNode>& nodes,
                  const Stmt* orig = nullptr) {
         const FlatNode& node = nodes[node_idx];
-        auto st = std::make_unique<Stmt>();
+        auto st = make_stmt();
         st->kind = static_cast<Stmt::Kind>(node.kind);
         st->name = std::string(node.text);
         st->type = types.from_name(node.type_name, generics);
@@ -4992,10 +4992,14 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
     // 2. Parallel per-unit body rehydration where Crux body checker succeeded; clean per-body
     // fallback for any punted body when `had_phases` is true.
     const size_t unit_count = program.units.size();
+    for (size_t u = 0; u < unit_count; ++u) {
+        ensure_arena(program.units[u]->module);
+    }
     std::vector<std::vector<std::unique_ptr<Structure>>> worker_tuples(unit_count);
     std::vector<std::vector<std::unique_ptr<Enumeration>>> worker_results(unit_count);
     const size_t workers = unit_count >= 4 ? frontend_workers(unit_count) : 1;
     run_frontend_pool(workers, unit_count, [&](size_t u) {
+        AstArenaScope arena_scope(program.units[u]->module.arena.get());
         const auto& pb = bodies_units[u];
         if (pb.unsupported) {
             return true;

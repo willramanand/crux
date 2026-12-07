@@ -119,7 +119,7 @@ class Transform {
     }
     // `$awaitN` read back where the `await` stood (moved out when it owns a resource).
     static E read(const Stmt& binding, Span span) {
-        auto name = std::make_unique<Expr>();
+        auto name = make_expr();
         name->kind = Expr::Name;
         name->text = binding.name;
         name->symbol = binding.symbol;
@@ -129,7 +129,7 @@ class Transform {
         if (!binding.type.needs_cleanup()) {
             return name;
         }
-        auto moved = std::make_unique<Expr>();
+        auto moved = make_expr();
         moved->kind = Expr::Move;
         moved->type = binding.type;
         moved->span = span;
@@ -152,7 +152,7 @@ class Transform {
     }
     // A fresh local `let <name> = value;` (lowering gives it a frame slot like any binding).
     S local(const std::string& name, E value) {
-        auto st = std::make_unique<Stmt>();
+        auto st = make_stmt();
         st->kind = Stmt::Binding;
         st->span = value->span;
         st->name = name + std::to_string(next);
@@ -245,7 +245,7 @@ class Transform {
                     lift(arm->expr, value, false);
                 }
                 if (!arm->body) {
-                    arm->body = std::make_unique<Stmt>();
+                    arm->body = make_stmt();
                     arm->body->kind = Stmt::Block;
                     arm->body->span = arm->expr->span;
                 }
@@ -266,7 +266,7 @@ class Transform {
                        e->span);
             }
             const Span span = e->span;
-            auto st = std::make_unique<Stmt>();
+            auto st = make_stmt();
             st->kind = Stmt::Binding;
             st->span = span;
             st->name = "$await" + std::to_string(awaits);
@@ -339,7 +339,7 @@ class Transform {
         if (before.empty()) {
             return;
         }
-        auto wrapped = std::make_unique<Stmt>();
+        auto wrapped = make_stmt();
         wrapped->kind = Stmt::Block;
         wrapped->span = body->span;
         before.push_back(std::move(body));
@@ -405,13 +405,13 @@ class Transform {
                 }
                 if (arm->expr && !arm->body && expression_awaits(*arm->expr)) {
                     // D1124: `p => await op,` runs as the block arm `p => { discard await op; }`.
-                    auto value = std::make_unique<Stmt>();
+                    auto value = make_stmt();
                     const auto& type = arm->expr->type;
                     value->kind = type.form == Type::Named && type.name == "void" ? Stmt::Expression
                                                                                   : Stmt::Discard;
                     value->span = arm->expr->span;
                     value->expr = std::move(arm->expr);
-                    arm->body = std::make_unique<Stmt>();
+                    arm->body = make_stmt();
                     arm->body->kind = Stmt::Block;
                     arm->body->span = value->span;
                     arm->body->statements.push_back(std::move(value));
@@ -884,6 +884,7 @@ void async_transform(Program& program, bool root_only) {
     const size_t limit = root_only ? std::min<size_t>(1, program.units.size()) : program.units.size();
     for (size_t ui = 0; ui < limit; ++ui) {
         auto& unit = program.units[ui];
+        AstArenaScope arena_scope(ensure_arena(unit->module).get());
         for (auto& f : unit->module.functions) {
             if (!f.async_function || !f.async_op || !f.async_poll || !f.body ||
                 !f.generics.empty()) {

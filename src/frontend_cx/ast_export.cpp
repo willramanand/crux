@@ -74,6 +74,9 @@ class Writer {
     void text(std::string& s) {
         a.texts[frames.back().id] = intern(s);
     }
+    void text(InternedString& s) {
+        a.texts[frames.back().id] = intern(s.str());
+    }
     template <class K> void kind(K& k) {
         a.subs[frames.back().id] = static_cast<uint8_t>(k);
     }
@@ -212,7 +215,7 @@ class Writer {
             put(tag, s ? node(*s) : 0);
         }
     }
-    void arms(uint32_t tag, std::vector<std::unique_ptr<MatchArm>>& values) {
+    void arms(uint32_t tag, std::vector<AstPtr<MatchArm>>& values) {
         for (const auto& arm : values) {
             put(tag, arm ? node(*arm) : 0);
         }

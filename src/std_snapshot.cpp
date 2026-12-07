@@ -1936,14 +1936,20 @@ struct AstReader {
         for (size_t i = 0; i < n; ++i) u.segment_spans[i] = r.span();
         u.path_span = r.span();
         u.span = r.span();
-        if (auto e = read_opt_expr()) {
-            u.init = std::shared_ptr<Expr>(std::move(e));
+        if (auto e = [&] {
+                AstArenaPauseGuard pause;
+                return read_opt_expr();
+            }()) {
+            u.init = to_shared_expr(std::move(e));
         }
         u.resolved_struct = r.str();
         u.canonical_value = r.str();
         u.display_value = r.str();
-        if (auto e = read_opt_expr()) {
-            u.evaluated = std::shared_ptr<Expr>(std::move(e));
+        if (auto e = [&] {
+                AstArenaPauseGuard pause;
+                return read_opt_expr();
+            }()) {
+            u.evaluated = to_shared_expr(std::move(e));
         }
     }
     void read_user_anns(std::vector<UserAnnotation>& v) {
@@ -1958,8 +1964,11 @@ struct AstReader {
 
     void read_type_arg(TypeArgument& a) {
         read_type(a.type, false);
-        if (auto e = read_opt_expr()) {
-            a.value = std::shared_ptr<const Expr>(std::move(e));
+        if (auto e = [&] {
+                AstArenaPauseGuard pause;
+                return read_opt_expr();
+            }()) {
+            a.value = to_shared_expr(std::move(e));
         }
         a.span = r.span();
         a.resolved = r.b();
@@ -1992,6 +2001,7 @@ struct AstReader {
         if (flags & (1u << 6)) t.length_text = r.str();
         if (flags & (1u << 7)) t.spelling = r.str();
         if (flags & (1u << 8)) {
+            AstArenaPauseGuard pause;
             auto ex = std::make_shared<Expr>();
             read_expr(*ex);
             t.length_expr = std::move(ex);
@@ -2167,9 +2177,9 @@ struct AstReader {
         return out;
     }
 
-    std::unique_ptr<Expr> read_opt_expr() {
+    E read_opt_expr() {
         if (!r.b()) return nullptr;
-        auto e = std::make_unique<Expr>();
+        auto e = make_expr();
         read_expr(*e);
         if (r.failed) return nullptr;
         return e;
@@ -2185,6 +2195,7 @@ struct AstReader {
     std::shared_ptr<MatchPattern> read_match_pattern() {
         const DepthGuard dg(r);
         if (!dg.ok) return nullptr;
+        AstArenaPauseGuard pause;
         auto mp = std::make_shared<MatchPattern>();
         const uint8_t k = r.u8();
         if (k > static_cast<uint8_t>(MatchPattern::Kind::Variant)) {
@@ -2392,13 +2403,14 @@ struct AstReader {
             e.arms.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 if (r.b()) {
-                    e.arms[i] = std::make_unique<MatchArm>();
+                    e.arms[i] = make_match_arm();
                     read_match_arm(*e.arms[i]);
                     if (r.failed) return;
                 }
             }
         }
         if (ext & (1u << 2)) {
+            AstArenaPauseGuard pause;
             auto c = std::make_shared<Expr>();
             read_expr(*c);
             e.count = std::move(c);
@@ -2542,9 +2554,9 @@ struct AstReader {
         }
     }
 
-    std::unique_ptr<Stmt> read_opt_stmt() {
+    S read_opt_stmt() {
         if (!r.b()) return nullptr;
-        auto s = std::make_unique<Stmt>();
+        auto s = make_stmt();
         read_stmt(*s);
         if (r.failed) return nullptr;
         return s;
@@ -3106,8 +3118,11 @@ struct AstReader {
                 read_target_preds(v.target_conditions);
                 v.inactive = r.b();
                 read_user_anns(v.user_annotations);
-                if (auto ex = read_opt_expr()) {
-                    v.discriminant = std::shared_ptr<const Expr>(std::move(ex));
+                if (auto ex = [&] {
+                        AstArenaPauseGuard pause;
+                        return read_opt_expr();
+                    }()) {
+                    v.discriminant = to_shared_expr(std::move(ex));
                 }
                 v.has_discriminant = r.b();
                 v.discriminant_value = r.wide();
@@ -4064,8 +4079,12 @@ bool StdSnapshot::decode_unit(size_t snap_idx, const fs::path& canonical_path, S
     out_fixups = {};
     out_inactive_spans.clear();
     out_module = Module{};
-    AstReader ar{reader, &out_fixups, nullptr, nullptr};
-    ar.read_unit_blob(out_module, out_inactive_spans);
+    auto arena = ensure_arena(out_module);
+    {
+        AstArenaScope scope(arena.get());
+        AstReader ar{reader, &out_fixups, nullptr, nullptr};
+        ar.read_unit_blob(out_module, out_inactive_spans);
+    }
     if (reader.failed || reader.remaining() != 0) {
         return false;
     }
@@ -4669,7 +4688,7 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
         req.message = br.str();
         req.site_module = br.str();
         if (br.failed || !req.fn || !cond) return abort_all();
-        req.owned_condition = std::shared_ptr<Expr>(std::move(cond));
+        req.owned_condition = to_shared_expr(std::move(cond));
         req.condition = req.owned_condition.get();
         checks->static_assert_reqs.push_back(std::move(req));
     }

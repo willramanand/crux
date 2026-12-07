@@ -764,7 +764,7 @@ struct ImportedModule {
     bool text_literals = false, c_text_literals = false;
 };
 ImportedModule import_module(const CxfAst& view, const ImportLimits& limits);
-std::unique_ptr<Stmt> import_lazy_body(const CxfAst& view, const ImportLimits& limits);
+S import_lazy_body(const CxfAst& view, const ImportLimits& limits);
 // Checks every diagnostic record first (Malformed), then reports them on `source` in order
 // (Source::fail numbering, each caught), so a malformed list adds nothing.
 void replay_diagnostics(Source& source, const CxfAst& view);
