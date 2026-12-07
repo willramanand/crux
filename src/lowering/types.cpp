@@ -24,10 +24,10 @@ std::optional<IrType> ir_shape(IrTypes& types, const Type& t, const NamedShape& 
             {types.i32(), types.literal(value, false), types.literal({*error}, false)}, true);
     }
     if (t.slice()) {
-        return types.literal({types.ptr(), types.i64()}, true);
+        return types.slice_type();
     }
     if (t.interface_reference() || t.owned_closure()) {
-        return types.literal({types.ptr(), types.ptr()}, true); // R4d d1: {data, vtable}
+        return types.fat_ptr_type(); // R4d d1: {data, vtable}
     }
     // H4.2c (D889): `T*?` is one pointer word, None = null (Type::null_niche).
     if (t.reference() || t.form == Type::Owner || t.pointer() || t.fn_pointer() || t.null_niche()) {
@@ -263,6 +263,24 @@ IrType ir_type(IrTypes& types, const Program& program, const Type& t) {
     return *shape;
 }
 IrType Backend::ir(const Type& t) {
+    if (t.form == Type::Named && !t.element) {
+        const std::string_view key = t.name.str();
+        if (const auto it = ir_named_cache.find(key); it != ir_named_cache.end()) {
+            return it->second;
+        }
+        const IrType resolved = ir_type(types, program, t);
+        ir_named_cache.emplace(std::string(key), resolved);
+        return resolved;
+    }
+    if (t.slice()) {
+        return types.slice_type();
+    }
+    if (t.interface_reference() || t.owned_closure()) {
+        return types.fat_ptr_type();
+    }
+    if (t.reference() || t.form == Type::Owner || t.pointer() || t.fn_pointer() || t.null_niche()) {
+        return types.ptr();
+    }
     return ir_type(types, program, t);
 }
 std::string Backend::ty(const Type& t) {
@@ -281,8 +299,7 @@ std::string Backend::text_global_name(const std::string& bytes) {
 Value Backend::text_view(const std::string& bytes) {
     (void)text_global_name(bytes);
     const auto& global = text_constants.at(bytes).first;
-    auto view = fn.insert(fn.poison(types.literal({types.ptr(), types.i64()}, true)),
-                          global.value(types), 0);
+    auto view = fn.insert(fn.poison(types.slice_type()), global.value(types), 0);
     return fn.insert(view, fn.integer(types.i64(), std::to_string(bytes.size())), 1);
 }
 // R6a.9f: a `w"..."` literal's {ptr, len}: the UTF-8 text re-encoded as UTF-16 units in a

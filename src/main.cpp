@@ -2881,8 +2881,9 @@ static int run_compiler(int argc, char** argv) {
             auto cgu_label = [&](size_t idx) {
                 const auto& cgu = cgus.cgus[idx];
                 std::string name = cgu.whole_program ? std::string("<program>")
-                                   : cgu.instances   ? std::string("<instances>")
-                                                     : program.units[cgu.unit]->module.name;
+                                   : cgu.std_instances ? std::string("<std-instances>")
+                                   : cgu.instances     ? std::string("<instances>")
+                                                       : program.units[cgu.unit]->module.name;
                 if (cgu.buckets > 1) {
                     name += '#' + std::to_string(cgu.bucket);
                 }
@@ -3442,9 +3443,40 @@ static int run_compiler(int argc, char** argv) {
                 // Phase 3A: best-effort atomic publish of freshly built `shipped_std` CGUs into
                 // the global shared stdlib cache (never user/project units).
                 if (std_cache && std_cache->enabled()) {
+                    std::unordered_set<const Function*> std_instance_fns;
+                    if (copying) {
+                        for (const auto& c : cgus.cgus) {
+                            if (c.std_instances) {
+                                for (const auto& cf : c.fns) {
+                                    std_instance_fns.insert(cf.function);
+                                }
+                            }
+                        }
+                    }
+                    auto callees_pure_std = [&](size_t cgu_idx) {
+                        if (!copying || !callees[cgu_idx]) {
+                            return true;
+                        }
+                        for (const auto& name : *callees[cgu_idx]) {
+                            const auto fit = cgus.functions.find(name);
+                            if (fit == cgus.functions.end()) {
+                                return false;
+                            }
+                            if (fit->second->instance && !std_instance_fns.contains(fit->second)) {
+                                return false;
+                            }
+                            const auto uit = cgus.function_units.find(fit->second);
+                            if (uit == cgus.function_units.end() || uit->second == 0 ||
+                                uit->second >= program.units.size() ||
+                                !program.units[uit->second]->shipped_std) {
+                                return false;
+                            }
+                        }
+                        return true;
+                    };
                     std::vector<size_t> std_built;
                     for (const size_t cgu : misses) {
-                        if (is_std_cache_eligible(program, cgus, cgu)) {
+                        if (is_std_cache_eligible(program, cgus, cgu) && callees_pure_std(cgu)) {
                             std_built.push_back(cgu);
                         }
                     }
@@ -4066,9 +4098,10 @@ static int run_compiler(int argc, char** argv) {
         metadata += "],\"cgus\":[";
         for (size_t i = 0; i < cgu_count; ++i) {
             const auto& cgu = cgus.cgus[i];
-            std::string name = cgu.whole_program ? std::string("<program>")
-                               : cgu.instances   ? std::string("<instances>") // P2 b7 shard
-                                                 : program.units[cgu.unit]->module.name;
+            std::string name = cgu.whole_program   ? std::string("<program>")
+                               : cgu.std_instances ? std::string("<std-instances>") // Phase 7B
+                               : cgu.instances     ? std::string("<instances>")     // P2 b7 shard
+                                                   : program.units[cgu.unit]->module.name;
             if (cgu.buckets > 1) {
                 name += '#' + std::to_string(cgu.bucket);
             }

@@ -55,8 +55,10 @@ std::optional<std::filesystem::path> resolve_stdlib_cache_dir(bool no_incrementa
 // fallback `CRUX_STD_CACHE_MAX_MIB`; `0` = unlimited, default 512 MiB).
 uint64_t resolve_stdlib_cache_max_bytes();
 
-// Returns true iff CGU `index` belongs strictly to a `shipped_std` unit (not entry, not
-// whole_program, not an `<instances>` shard, and every provider unit is also `shipped_std`).
+// Returns true iff CGU `index` belongs strictly to `shipped_std` (a `shipped_std` unit CGU or a
+// canonical pure-`shipped_std` `<std-instances>` shard; never entry, whole_program, user units, or
+// user-dependent `<instances>` shards, and every provider / template / function unit is
+// `shipped_std`).
 bool is_std_cache_eligible(const Program& program, const Partition& cgus, size_t index);
 
 // Integrity metadata companion for a cached stdlib object (`<key>.sha`).

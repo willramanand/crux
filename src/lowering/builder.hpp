@@ -9,15 +9,29 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace crux::lowering {
+struct TransparentStringHash {
+    using is_transparent = void;
+    size_t operator()(std::string_view sv) const noexcept {
+        return std::hash<std::string_view>{}(sv);
+    }
+    size_t operator()(const std::string& s) const noexcept {
+        return std::hash<std::string_view>{}(s);
+    }
+    size_t operator()(const char* s) const noexcept {
+        return std::hash<std::string_view>{}(s);
+    }
+};
 // What lowering emitted, counted by the IR builder as it hands instructions to the sink: the
 // `define`s (helpers and the entry point included) and the instruction lines inside them, as the
 // perf gate's functions_lowered / ir_instructions counters (equal to counting TextSink lines).
@@ -77,6 +91,9 @@ class IrType {
     bool operator<(IrType other) const {
         return std::less<const IrTypeNode*>{}(node, other.node);
     }
+    const IrTypeNode* raw() const noexcept {
+        return node;
+    }
     explicit operator bool() const {
         return node != nullptr;
     }
@@ -85,6 +102,18 @@ class IrType {
   private:
     [[noreturn]] static void null_type();
     const IrTypeNode* node = nullptr;
+};
+
+struct IrTypeHash {
+    size_t operator()(IrType t) const noexcept {
+        return std::hash<const IrTypeNode*>{}(t.raw());
+    }
+};
+
+// A scalar inside a struct and the field indices that reach it.
+struct IrLeaf {
+    IrType type;
+    std::vector<size_t> path;
 };
 
 struct IrTypeNode {
@@ -121,12 +150,12 @@ struct IrTypeNode {
         bool is_signed = false;
     };
     std::vector<BitMember> bit_members = {};
-};
-
-// A scalar inside a struct and the field indices that reach it.
-struct IrLeaf {
-    IrType type;
-    std::vector<size_t> path;
+    // Phase 7B: per-CGU memoized layout, leaves, and flat type (cleared in IrTypes::set_body).
+    mutable uint64_t cached_size = std::numeric_limits<uint64_t>::max();
+    mutable uint64_t cached_align = 0;
+    mutable bool leaves_cached = false;
+    mutable std::vector<IrLeaf> cached_leaves = {};
+    mutable IrType cached_flat = {};
 };
 
 // Owns every type of one module.
@@ -165,6 +194,15 @@ class IrTypes {
     IrType bf16() const {
         return bfloat_;
     }
+    IrType slice_type() const {
+        return slice_type_;
+    }
+    IrType fat_ptr_type() const {
+        return fat_ptr_type_;
+    }
+    IrType empty_struct() const {
+        return empty_struct_;
+    }
     IrType integer(unsigned bits);
     // `{ a, b }` when spaced, else `{a, b}` (`{}` when empty).
     IrType literal(const std::vector<IrType>& fields, bool spaced);
@@ -201,7 +239,7 @@ class IrTypes {
     uint64_t alloc_size(IrType type) const;
     uint64_t alignment(IrType type) const;
     // The scalar leaves of a struct in field order (empty structs add none); arrays throw.
-    std::vector<IrLeaf> leaves(IrType type) const;
+    const std::vector<IrLeaf>& leaves(IrType type) const;
     // The IR result type of a Direct value of `type`: `type` itself when its fields are all
     // scalars, else the literal struct of its leaves, so every leaf is one index deep at the
     // call boundary (fast-builds-p1b-plan D26).
@@ -209,8 +247,12 @@ class IrTypes {
 
   private:
     IrType intern(IrTypeNode node);
-    std::unordered_map<std::string, std::unique_ptr<IrTypeNode>> nodes;
+    std::unordered_map<std::string, std::unique_ptr<IrTypeNode>, TransparentStringHash,
+                       std::equal_to<>>
+        nodes;
+    std::unordered_map<std::string, IrType, TransparentStringHash, std::equal_to<>> named_cache;
     IrType void_, i1_, i8_, i32_, i64_, ptr_, float_, double_, half_, bfloat_;
+    IrType slice_type_, fat_ptr_type_, empty_struct_;
     // integer(bits) for bits <= 128, filled on first use.
     std::array<IrType, 129> small_integers{};
 };
@@ -503,7 +545,9 @@ class ModuleBuilder {
     friend class FunctionBuilder;
     IrCounts counted;
     Sink& sink;
-    std::map<std::string, Callee> callees;
+    std::unordered_map<std::string, Callee, TransparentStringHash, std::equal_to<>> callees;
+    const Callee* memcpy_callee = nullptr;
+    const Callee* memset_callee = nullptr;
 };
 
 // One parameter of a definition: its attributes (between type and name, may be empty) and its
@@ -754,15 +798,19 @@ class FunctionBuilder {
     std::string name, block;
     IrType result;
     // The parameters define() named -> their signature types (argument()).
-    std::map<std::string, IrType> parameter_types;
+    std::unordered_map<std::string, IrType, TransparentStringHash, std::equal_to<>> parameter_types;
     // Per function (reset by define()); 64-bit: a function may be any size, so a 32-bit counter
     // would be a program-size cap (and signed overflow undefined).
     uint64_t label_id = 0, counter_id = 0;
     bool terminated = false;
     // The entry-block slots of this function by name: one alloca per name, one Ref per slot.
-    std::map<std::string, Ref> slots;
+    std::unordered_map<std::string, Ref, TransparentStringHash, std::equal_to<>> slots;
     // Blocks that ended in a compare chain (switch_) -> the successors they really branch to.
     // phi() checks an incoming edge from such a block against it.
-    std::map<std::string, std::vector<std::string>> chain_successors;
+    std::unordered_map<std::string, std::vector<std::string>, TransparentStringHash,
+                       std::equal_to<>>
+        chain_successors;
+    // Reusable scratch buffer for GEP index vectors (avoids heap churn in field()/at()/element()).
+    std::vector<std::pair<IrType, Ref>> gep_indices_buf;
 };
 } // namespace crux::lowering

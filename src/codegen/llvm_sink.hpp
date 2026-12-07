@@ -9,6 +9,7 @@
 #include "lowering/sink.hpp"
 #include "target.hpp"
 
+#include <array>
 #include <deque>
 #include <map>
 #include <optional>
@@ -220,7 +221,10 @@ class LlvmSink final : public lowering::Sink {
     bool keep_names;
     std::deque<Record> records;
     std::unordered_map<const lowering::IrTypeNode*, LLVMTypeRef> types;
-    std::unordered_map<std::string, unsigned> attribute_kinds;
+    std::unordered_map<std::string, unsigned, StringHash, std::equal_to<>> attribute_kinds;
+    std::array<LLVMAttributeRef, 16> enum_attr_cache{};
+    unsigned attr_byval = 0, attr_align = 0, attr_alignstack = 0, attr_deref = 0, attr_sret = 0;
+    std::unordered_map<std::string, LLVMValueRef, StringHash, std::equal_to<>> functions_by_name;
     unsigned prof_kind = 0;
     std::map<std::pair<uint32_t, uint32_t>, LLVMValueRef> branch_weights;
     // The function being built: its parameters by spelled name, its labels (a label is created
@@ -229,8 +233,9 @@ class LlvmSink final : public lowering::Sink {
     LLVMValueRef current = nullptr;
     LLVMBasicBlockRef entry = nullptr;
     LLVMValueRef frame_end = nullptr;
-    std::map<std::string, lowering::Ref> parameters;
-    std::map<std::string, std::pair<LLVMBasicBlockRef, bool>> labels;
+    std::unordered_map<std::string, lowering::Ref, StringHash, std::equal_to<>> parameters;
+    std::unordered_map<std::string, std::pair<LLVMBasicBlockRef, bool>, StringHash, std::equal_to<>>
+        labels;
     uint64_t temporary = 0;
     std::string name_buffer;
 };

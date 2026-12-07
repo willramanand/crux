@@ -642,6 +642,7 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                              const Program& program, const Partition& cgus,
                              UnitInputs& unit_input) {
     Hasher base(secret);
+    // 18: Phase 7B canonical pure-`shipped_std` `<std-instances>` shards & finer `-O2` user shards.
     // 17: Phase 5A fast_x64 non-LLVM O0 backend isolation (`backend=fast|llvm`).
     // 16: closure ABI/signature folding in layout_text & unit_provider_context_digest.
     // 15: Phase 3A per-function generic provider digests & bounded O2 cross-unit inline fanout.
@@ -651,7 +652,7 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
     // 11: entry CGU test/bench table & startup hooks (V-003), 10: user annotations (UA.1), 9:
     // owned instances (P2 b7), 8: O2 CGU strategy (P2 a3, on top of b5; a4: copies keyed by
     // copy_key), 7: early cutoff (P2 b5), 5: PF1.a layouts.
-    base.update("crux-cgu-17\n");
+    base.update("crux-cgu-18\n");
     field(base, context.build_id);
     field(base, context.llvm_identity);
     field(base, context.target_json);
@@ -708,11 +709,32 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                 field(hasher, f.function->link_name);
             }
         } else {
+            auto canonical_unit_less = [&](size_t a, size_t b) {
+                const auto& ua = *program.units[a];
+                const auto& ub = *program.units[b];
+                if (ua.module.name != ub.module.name) {
+                    return ua.module.name < ub.module.name;
+                }
+                if (ua.package_id != ub.package_id) {
+                    return ua.package_id < ub.package_id;
+                }
+                return ua.source->path < ub.source->path;
+            };
+            auto canonical_generic_less = [&](const std::pair<size_t, const Function*>& a,
+                                              const std::pair<size_t, const Function*>& b) {
+                if (a.first != b.first) {
+                    return canonical_unit_less(a.first, b.first);
+                }
+                return a.second->link_name < b.second->link_name;
+            };
             if (cgu.instances) {
-                // Phase 3A: an `<instances>#k` shard depends on its provider units' declarations /
+                // Phase 3A / 7B: an instance shard depends on its provider units' declarations /
                 // non-plain-body context and the exact generic templates it instantiates, not on
                 // unrelated plain function bodies in those provider units.
-                field(hasher, "instance_shard");
+                // Sort provider contexts and generic templates by canonical
+                // `(module.name, package_id, source->path[, link_name])` rather than per-program
+                // unit indices so `CLYNX_STD_CACHE` keys are 100% independent of import order.
+                field(hasher, cgu.std_instances ? "std_instance_shard" : "instance_shard");
                 field(hasher, "instances=" + std::to_string(cgu.fns.size()));
                 for (const auto& f : cgu.fns) {
                     field(hasher, f.function->link_name);
@@ -721,12 +743,15 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                 ctx_units.push_back(cgu.unit);
                 std::sort(ctx_units.begin(), ctx_units.end());
                 ctx_units.erase(std::unique(ctx_units.begin(), ctx_units.end()), ctx_units.end());
+                std::sort(ctx_units.begin(), ctx_units.end(), canonical_unit_less);
                 field(hasher, "provider-ctxs=" + std::to_string(ctx_units.size()));
                 for (const auto index : ctx_units) {
                     field(hasher, provider_ctx(index));
                 }
-                field(hasher, "generic-templates=" + std::to_string(cgu.generic_providers.size()));
-                for (const auto& [u, tmpl] : cgu.generic_providers) {
+                auto tmpls = cgu.generic_providers;
+                std::sort(tmpls.begin(), tmpls.end(), canonical_generic_less);
+                field(hasher, "generic-templates=" + std::to_string(tmpls.size()));
+                for (const auto& [u, tmpl] : tmpls) {
                     field(hasher, generic_template_digest(program, u, *tmpl, unit_input));
                 }
             } else {
@@ -737,12 +762,16 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                 for (const auto& f : cgu.fns) {
                     field(hasher, f.function->link_name);
                 }
-                field(hasher, "providers=" + std::to_string(cgu.providers.size()));
-                for (const auto index : cgu.providers) {
+                auto providers = cgu.providers;
+                std::sort(providers.begin(), providers.end(), canonical_unit_less);
+                field(hasher, "providers=" + std::to_string(providers.size()));
+                for (const auto index : providers) {
                     field(hasher, provider_ctx(index));
                 }
-                field(hasher, "generic-templates=" + std::to_string(cgu.generic_providers.size()));
-                for (const auto& [u, tmpl] : cgu.generic_providers) {
+                auto tmpls = cgu.generic_providers;
+                std::sort(tmpls.begin(), tmpls.end(), canonical_generic_less);
+                field(hasher, "generic-templates=" + std::to_string(tmpls.size()));
+                for (const auto& [u, tmpl] : tmpls) {
                     field(hasher, generic_template_digest(program, u, *tmpl, unit_input));
                 }
             }
@@ -825,7 +854,13 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
             }
         }
         field(hasher, cgu.entry ? "entry=1" : "entry=0");
-        field(hasher, std::to_string(cgu.bucket) + '/' + std::to_string(cgu.buckets));
+        if (cgu.std_instances) {
+            // Canonical pure-`shipped_std` shard key is independent of project-specific shard
+            // ordinal / total shard count so unrelated projects hit `CLYNX_STD_CACHE`.
+            field(hasher, "std_bucket=canonical");
+        } else {
+            field(hasher, std::to_string(cgu.bucket) + '/' + std::to_string(cgu.buckets));
+        }
         keys.push_back(hasher.digest());
     }
     return keys;
