@@ -45,6 +45,8 @@ struct FastObjTestResult {
     std::string phi_swap_coff;
     std::string phi_swap_elf;
     std::string pic_vis_elf;
+    std::string debug_lines_coff;
+    std::string debug_lines_elf;
 };
 FastObjTestResult fast_x64_selftest_objects();
 

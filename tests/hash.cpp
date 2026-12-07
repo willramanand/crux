@@ -2439,8 +2439,107 @@ int fast_x64_tests(const fs::path&) {
     }
     require(saw_xdata_12, "Win64 .xdata UNWIND_INFO present in COFF function object");
 
-    std::printf("ok fast_x64 objects (coff=%zu bytes, elf64=%zu bytes, phi_swap_coff=%zu)\n",
-                a.coff_bytes.size(), a.elf_bytes.size(), a.phi_swap_coff.size());
+    // Validate Phase 6A native --debug=lines emission (CodeView .debug$S/.debug$T + DWARF v4).
+    require(a.debug_lines_coff == b.debug_lines_coff && a.debug_lines_coff.size() >= 20,
+            "COFF --debug=lines object must be deterministic");
+    require(a.debug_lines_elf == b.debug_lines_elf && a.debug_lines_elf.size() >= 64,
+            "ELF64 --debug=lines object must be deterministic");
+    {
+        const auto& coff = a.debug_lines_coff;
+        const uint16_t nsec = rd16(coff, 2);
+        bool saw_debug_t = false, saw_debug_s = false;
+        for (uint16_t s = 0; s < nsec; ++s) {
+            const size_t sh = 20U + static_cast<size_t>(s) * 40U;
+            const std::string_view nm(coff.data() + sh, 8);
+            const uint32_t raw_sz = rd32(coff, sh + 16);
+            const uint32_t raw_ptr = rd32(coff, sh + 20);
+            const uint32_t flags = rd32(coff, sh + 36);
+            if (nm == ".debug$T") {
+                require(raw_sz >= 8 && raw_ptr + raw_sz <= coff.size(), "COFF .debug$T valid");
+                require(rd32(coff, raw_ptr) == 4U, "COFF .debug$T CV_SIGNATURE_C13 = 4");
+                require((flags & 0x02000000U) != 0, "COFF .debug$T is DISCARDABLE");
+                saw_debug_t = true;
+            } else if (nm == ".debug$S") {
+                require(raw_sz >= 16 && raw_ptr + raw_sz <= coff.size(), "COFF .debug$S valid");
+                require(rd32(coff, raw_ptr) == 4U, "COFF .debug$S CV_SIGNATURE_C13 = 4");
+                require((flags & 0x02000000U) != 0, "COFF .debug$S is DISCARDABLE");
+                // Walk CodeView subsections: must contain Symbols (0xF1), Lines (0xF2),
+                // StringTable (0xF3), and FileChecksums (0xF4).
+                bool has_f1 = false, has_f2 = false, has_f3 = false, has_f4 = false;
+                uint32_t pos = 4;
+                while (pos + 8 <= raw_sz) {
+                    const uint32_t stype = rd32(coff, raw_ptr + pos);
+                    const uint32_t slen = rd32(coff, raw_ptr + pos + 4);
+                    pos += 8;
+                    require(pos + slen <= raw_sz, "COFF .debug$S subsection in bounds");
+                    if (stype == 0xF1U) has_f1 = true;
+                    else if (stype == 0xF2U) has_f2 = true;
+                    else if (stype == 0xF3U) has_f3 = true;
+                    else if (stype == 0xF4U) has_f4 = true;
+                    pos = (pos + slen + 3U) & ~3U;
+                }
+                require(has_f1 && has_f2 && has_f3 && has_f4,
+                        "COFF .debug$S has Symbols, Lines, StringTable, FileChecksums");
+                saw_debug_s = true;
+            }
+        }
+        require(saw_debug_t && saw_debug_s, "COFF --debug=lines has .debug$T and .debug$S");
+    }
+    {
+        const auto& elf = a.debug_lines_elf;
+        const uint64_t d_shoff = rd64(elf, 40);
+        const uint16_t d_shnum = rd16(elf, 60);
+        const uint16_t d_shstrndx = rd16(elf, 62);
+        const size_t d_shstr_hdr =
+            static_cast<size_t>(d_shoff) + static_cast<size_t>(d_shstrndx) * 64U;
+        const uint64_t d_shstr_off = rd64(elf, d_shstr_hdr + 24);
+        const uint64_t d_shstr_sz = rd64(elf, d_shstr_hdr + 32);
+        auto d_sec_name = [&](uint32_t idx) -> std::string {
+            if (idx >= d_shstr_sz) return {};
+            std::string out;
+            for (size_t k = static_cast<size_t>(d_shstr_off + idx);
+                 k < static_cast<size_t>(d_shstr_off + d_shstr_sz) && elf[k] != '\0'; ++k) {
+                out.push_back(elf[k]);
+            }
+            return out;
+        };
+        bool saw_line = false, saw_rela_line = false, saw_info = false, saw_abbrev = false,
+             saw_ranges = false;
+        for (uint16_t i = 0; i < d_shnum; ++i) {
+            const size_t o = static_cast<size_t>(d_shoff) + static_cast<size_t>(i) * 64U;
+            const std::string nm = d_sec_name(rd32(elf, o));
+            const uint32_t shtype = rd32(elf, o + 4);
+            const uint64_t shflags = rd64(elf, o + 8);
+            const uint64_t foff = rd64(elf, o + 24);
+            const uint64_t fsz = rd64(elf, o + 32);
+            if (nm == ".debug_line") {
+                require(shtype == 1U && shflags == 0 && fsz >= 10, "ELF64 .debug_line valid");
+                require(rd16(elf, static_cast<size_t>(foff + 4)) == 4U,
+                        "ELF64 .debug_line DWARF version 4");
+                saw_line = true;
+            } else if (nm == ".rela.debug_line") {
+                require(shtype == 4U && fsz >= 24, "ELF64 .rela.debug_line has reloc");
+                saw_rela_line = true;
+            } else if (nm == ".debug_info") {
+                require(shtype == 1U && shflags == 0 && fsz >= 11, "ELF64 .debug_info valid");
+                require(rd16(elf, static_cast<size_t>(foff + 4)) == 4U,
+                        "ELF64 .debug_info DWARF version 4");
+                saw_info = true;
+            } else if (nm == ".debug_abbrev") {
+                require(shtype == 1U && shflags == 0 && fsz > 0, "ELF64 .debug_abbrev valid");
+                saw_abbrev = true;
+            } else if (nm == ".debug_ranges") {
+                require(shtype == 1U && shflags == 0 && fsz >= 32, "ELF64 .debug_ranges valid");
+                saw_ranges = true;
+            }
+        }
+        require(saw_line && saw_rela_line && saw_info && saw_abbrev && saw_ranges,
+                "ELF64 --debug=lines has DWARF v4 .debug_line/.debug_info/.debug_abbrev/.debug_ranges");
+    }
+
+    std::printf("ok fast_x64 objects (coff=%zu bytes, elf64=%zu bytes, phi_swap_coff=%zu, dbg_coff=%zu, dbg_elf=%zu)\n",
+                a.coff_bytes.size(), a.elf_bytes.size(), a.phi_swap_coff.size(),
+                a.debug_lines_coff.size(), a.debug_lines_elf.size());
     return 0;
 }
 } // namespace

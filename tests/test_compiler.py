@@ -68448,23 +68448,23 @@ fn main(): i32 {
         self.assertEqual(subprocess.run([str(exe)], timeout=30 * SCALE).returncode, 42)
 
     def test_phase5a_fast_x64_fallback_and_cli_options(self):
-        """Phase 5A: unsupported constructs (i128, SIMD) fall back per-CGU to LLVM seamlessly; CLI & env validation work."""
+        """Phase 5A: unsupported constructs (f16, SIMD) fall back per-CGU to LLVM seamlessly; CLI & env validation work."""
         exe_ext = ".exe" if os.name == "nt" else ""
         entry = self.module_fixture({
             "fast_mod.cx": "module fast_mod;\npub fn plain(x: i64): i64 { return x + 7; }\n",
-            "wide_mod.cx": (
-                "module wide_mod;\n"
-                "pub fn wide_add(a: i64, b: i64): i64 {\n"
-                "    let x: i128 = (a as i128) * 1000000000000 + (b as i128);\n"
-                "    return (x % 97) as i64;\n"
+            "half_mod.cx": (
+                "module half_mod;\n"
+                "pub fn half_calc(a: i64, b: i64): i64 {\n"
+                "    let h: f16 = (a as f32) as f16;\n"
+                "    return ((h as f32) as i64) + b;\n"
                 "}\n"
             ),
             "main.cx": (
                 "module main;\n"
                 "import fast_mod;\n"
-                "import wide_mod;\n"
+                "import half_mod;\n"
                 "fn main(): i32 {\n"
-                "    return (fast_mod::plain(5) + wide_mod::wide_add(12345, 67)) as i32;\n"
+                "    return (fast_mod::plain(5) + half_mod::half_calc(12, 6)) as i32;\n"
                 "}\n"
             ),
         })
@@ -68498,6 +68498,246 @@ fn main(): i32 {
                             env={"CLYNX_BACKEND": "llvm"})
         self.assertEqual(r_env.returncode, 0, r_env.stdout + r_env.stderr)
         self.assertEqual(json.loads(tim_env.read_text(encoding="utf-8"))["counters"]["fast_cgus"], 0)
+
+    def test_phase6a_fast_x64_atomics_i128_and_debug_lines(self):
+        """Phase 6A: differential parity vs LLVM for x86-64 TSO atomics, full i128/u128 + cross-CGU
+        fast_x64 <-> LLVM i128 ABI calls, native --debug=lines panic symbolization, and zero-LLVM
+        cold stdlib build."""
+        exe_ext = ".exe" if os.name == "nt" else ""
+
+        # 1. Differential parity: atomics (load/store/swap/rmw/cmpxchg/fence across 1/2/4/8B & bool)
+        #    and i128/u128 (arithmetic, overflow checks, shifts <64 & >=64, div/rem, icmp, casts,
+        #    float conversions, bit intrinsics, switch, phi).
+        parity_cases = {
+            "atomics_full": (
+                "module main;\n"
+                "import std::atomic::Atomic;\n"
+                "import std::atomic::MemoryOrder;\n"
+                "import std::atomic::fence;\n"
+                "import std::atomic::compiler_fence;\n"
+                "fn main(): i32 {\n"
+                "    let a8 = Atomic.new(10 as u8);\n"
+                "    let a16 = Atomic.new(-5 as i16);\n"
+                "    let a32 = Atomic.new(100 as i32);\n"
+                "    let a64 = Atomic.new(1000 as u64);\n"
+                "    let ab = Atomic.new(false);\n"
+                "    fence(MemoryOrder.seq_cst);\n"
+                "    compiler_fence(MemoryOrder.acq_rel);\n"
+                "    let o1 = a8.fetch_add_wrapping(5);\n"
+                "    let o2 = a8.fetch_sub_wrapping(3);\n"
+                "    let o3 = a8.fetch_or(0x40);\n"
+                "    let o4 = a8.fetch_and(0x4F);\n"
+                "    let o5 = a8.fetch_xor(0x03);\n"
+                "    let o6 = a8.fetch_nand(0x0F);\n"
+                "    let o7 = a16.fetch_min(-12);\n"
+                "    let o8 = a16.fetch_max(20);\n"
+                "    let o9 = a32.swap(250);\n"
+                "    let o10 = a64.fetch_min(500);\n"
+                "    let o11 = a64.fetch_max(900);\n"
+                "    a64.store_explicit(777, MemoryOrder.release);\n"
+                "    let l64 = a64.load_explicit(MemoryOrder.acquire);\n"
+                "    let b0 = ab.swap(true);\n"
+                "    let b1 = ab.load();\n"
+                "    let c_ok: i32 = match a32.compare_exchange(250, 300) { ok(v) => v, err(v) => -v, };\n"
+                "    let c_err: i32 = match a32.compare_exchange_weak(250, 400) { ok(v) => v, err(v) => -v, };\n"
+                "    var acc: i64 = (o1 as i64) + (o2 as i64) + (o3 as i64) + (o4 as i64) + (o5 as i64);\n"
+                "    acc = acc + (o6 as i64) + (o7 as i64) + (o8 as i64) + (o9 as i64);\n"
+                "    acc = acc + (o10 as i64) + (o11 as i64) + (l64 as i64) + (c_ok as i64) + (c_err as i64);\n"
+                "    acc = acc + (a8.load() as i64) + (a16.load() as i64) + (a32.load() as i64);\n"
+                "    if (!b0 && b1) { acc = acc + 17; }\n"
+                "    return ((acc & 0x7F) as i32);\n"
+                "}\n"
+            ),
+            "int128_full": (
+                "module main;\n"
+                "noinline fn wide_ops(a: i128, b: i128): i128 {\n"
+                "    let s = (a + b) - (a / b) + (a % b);\n"
+                "    let p = (a & 0xFFFF) * (b & 0xFFFF);\n"
+                "    let sh1 = (a << 5) >> 2;\n"
+                "    let sh2 = (a << 70) >> 68;\n"
+                "    return s + p + sh1 + sh2;\n"
+                "}\n"
+                "noinline fn wide_unsigned(a: u128, b: u128): u128 {\n"
+                "    let q = a / b;\n"
+                "    let r = a % b;\n"
+                "    let l = (a << 73) | (a >> 55);\n"
+                "    let m = (q & 0xFFFFFFFF) * (r & 0xFFFFFFFF);\n"
+                "    return (q ^ r ^ l ^ m);\n"
+                "}\n"
+                "noinline fn wide_cmp(a: i128, b: i128): i32 {\n"
+                "    var r: i32 = 0;\n"
+                "    if (a == b) { r = r | 1; }\n"
+                "    if (a != b) { r = r | 2; }\n"
+                "    if (a < b)  { r = r | 4; }\n"
+                "    if (a <= b) { r = r | 8; }\n"
+                "    if (a > b)  { r = r | 16; }\n"
+                "    if (a >= b) { r = r | 32; }\n"
+                "    return r;\n"
+                "}\n"
+                "fn main(): i32 {\n"
+                "    let x: i128 = -1000000000000000000000000;\n"
+                "    let y: i128 = 98765432101234567;\n"
+                "    let w1 = wide_ops(x, y);\n"
+                "    let u1: u128 = 340282366920938463463374607431768211450;\n"
+                "    let u2: u128 = 123456789012345678901;\n"
+                "    let w2 = wide_unsigned(u1, u2);\n"
+                "    let c1 = wide_cmp(x, y);\n"
+                "    let c2 = wide_cmp(y, x);\n"
+                "    let c3 = wide_cmp(y, y);\n"
+                "    let f: f64 = (y as f64);\n"
+                "    let back: i128 = (f as i128);\n"
+                "    let uf: f64 = (u2 as f64);\n"
+                "    let uback: u128 = (uf as u128);\n"
+                "    let mix = ((w1 as i64) ^ (w2 as i64) ^ (back as i64) ^ (uback as i64) ^ ((c1 + c2 * 3 + c3 * 7) as i64));\n"
+                "    return (mix & 0x7F) as i32;\n"
+                "}\n"
+            ),
+        }
+        for name, src in parity_cases.items():
+            with self.subTest(case=name):
+                cx = self.fixture(src, f"p6a_{name}")
+                exe_fast = cx.with_name(f"p6a_{name}_fast{exe_ext}")
+                exe_llvm = cx.with_name(f"p6a_{name}_llvm{exe_ext}")
+                tim_fast = cx.with_name(f"p6a_{name}_fast.json")
+                rf = self.invoke("build", cx, "-o", exe_fast, "--cache-root", cx.parent / f"cf_{name}",
+                                 "--backend=fast", "--timings", tim_fast)
+                self.assertEqual(rf.returncode, 0, f"{name} fast failed:\n{rf.stdout}\n{rf.stderr}")
+                tf = json.loads(tim_fast.read_text(encoding="utf-8"))
+                self.assertGreater(tf["counters"]["fast_cgus"], 0, tf["counters"])
+                self.assertEqual(tf["counters"]["llvm_cgus"], 0, tf["counters"])
+                self.assertFalse(tf["llvm_loaded"], tf)
+
+                rl = self.invoke("build", cx, "-o", exe_llvm, "--cache-root", cx.parent / f"cl_{name}",
+                                 "--backend=llvm")
+                self.assertEqual(rl.returncode, 0, f"{name} llvm failed:\n{rl.stdout}\n{rl.stderr}")
+                run_f = subprocess.run([str(exe_fast)], capture_output=True, text=True, timeout=30 * SCALE)
+                run_l = subprocess.run([str(exe_llvm)], capture_output=True, text=True, timeout=30 * SCALE)
+                self.assertEqual(run_f.returncode, run_l.returncode, f"{name} exit code mismatch")
+
+        # 2. Cross-CGU fast_x64 <-> LLVM i128 ABI test (register, split-boundary, stack args & return).
+        cross_entry = self.module_fixture({
+            "fast_abi.cx": (
+                "module fast_abi;\n"
+                "pub noinline fn fast_take(a: i64, b: i64, c: i64, d: i128, e: i128, f: i64): i128 {\n"
+                "    return d + (e * 3) + (a as i128) + (b as i128) + (c as i128) + (f as i128);\n"
+                "}\n"
+            ),
+            "llvm_abi.cx": (
+                "module llvm_abi;\n"
+                "import fast_abi;\n"
+                "pub noinline fn llvm_take(a: i64, b: i128, c: i64, d: i128, e: i128): i128 {\n"
+                "    let h: f16 = (a as f32) as f16;\n"
+                "    let back = fast_abi::fast_take(a, c, (h as f32) as i64, b, d, 11);\n"
+                "    return back + e;\n"
+                "}\n"
+            ),
+            "main.cx": (
+                "module main;\n"
+                "import llvm_abi;\n"
+                "fn main(): i32 {\n"
+                "    let x: i128 = 1000000000000000000000;\n"
+                "    let y: i128 = -77777777777777777777;\n"
+                "    let z: i128 = 55555555555555555555;\n"
+                "    let r = llvm_abi::llvm_take(3, x, 7, y, z);\n"
+                "    return ((r % 127) as i32);\n"
+                "}\n"
+            ),
+        })
+        exe_cf = cross_entry.parent / f"cross_fast{exe_ext}"
+        exe_cl = cross_entry.parent / f"cross_llvm{exe_ext}"
+        tim_cf = cross_entry.parent / "cross_fast.json"
+        r_cf = self.invoke("build", cross_entry, "-o", exe_cf, "--cache-root", cross_entry.parent / "ccf",
+                           "--backend=fast", "--timings", tim_cf)
+        self.assertEqual(r_cf.returncode, 0, r_cf.stdout + r_cf.stderr)
+        t_cf = json.loads(tim_cf.read_text(encoding="utf-8"))
+        self.assertEqual(t_cf["counters"]["fast_cgus"], 2, t_cf["counters"])
+        self.assertEqual(t_cf["counters"]["llvm_cgus"], 1, t_cf["counters"])
+        r_cl = self.invoke("build", cross_entry, "-o", exe_cl, "--cache-root", cross_entry.parent / "ccl",
+                           "--backend=llvm")
+        self.assertEqual(r_cl.returncode, 0, r_cl.stdout + r_cl.stderr)
+        self.assertEqual(subprocess.run([str(exe_cf)], timeout=30 * SCALE).returncode,
+                         subprocess.run([str(exe_cl)], timeout=30 * SCALE).returncode)
+
+        # 3. Native --debug=lines in fast_x64 (zero LLVM) + live panic trace symbolization.
+        dbg_cx = self.fixture(
+            "module main;\n"
+            "noinline fn leaf(i: usize): i32 {\n"
+            "    let a: u8[2] = [1, 2];\n"
+            "    return a[i] as i32;\n"
+            "}\n"
+            "noinline fn mid(i: usize): i32 {\n"
+            "    return leaf(i) + 1;\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    return mid(2);\n"
+            "}\n",
+            "p6a_dbg_lines",
+        )
+        exe_dbg = dbg_cx.with_name(f"p6a_dbg_lines{exe_ext}")
+        tim_dbg = dbg_cx.with_name("p6a_dbg_lines.json")
+        r_dbg = self.invoke("build", dbg_cx, "-o", exe_dbg, "--cache-root", dbg_cx.parent / "cdbg",
+                            "--debug=lines", "--backend=fast", "--timings", tim_dbg)
+        self.assertEqual(r_dbg.returncode, 0, r_dbg.stdout + r_dbg.stderr)
+        t_dbg = json.loads(tim_dbg.read_text(encoding="utf-8"))
+        self.assertEqual(t_dbg["counters"]["fast_cgus"], 1, t_dbg["counters"])
+        self.assertEqual(t_dbg["counters"]["llvm_cgus"], 0, t_dbg["counters"])
+        self.assertFalse(t_dbg["llvm_loaded"], t_dbg)
+        if os.name == "nt":
+            self.assertTrue(exe_dbg.with_suffix(".pdb").is_file(), "PDB emitted for fast_x64 --debug=lines")
+        raw_panic = subprocess.run([str(exe_dbg)], capture_output=True, text=True, timeout=30 * SCALE)
+        self.assertNotEqual(raw_panic.returncode, 0)
+        crux_bin = COMPILER.with_name(f"crux{exe_ext}")
+        if crux_bin.is_file():
+            sym = subprocess.run([str(crux_bin), "symbolize", str(exe_dbg)],
+                                 input=raw_panic.stderr, capture_output=True, text=True,
+                                 timeout=30 * SCALE)
+            self.assertEqual(sym.returncode, 0, sym.stderr)
+            self.assertRegex(sym.stdout, r"  #0 (main::)?leaf at .*main\.cx:4:")
+            self.assertRegex(sym.stdout, r"  #1 (main::)?mid at .*main\.cx:7:")
+            self.assertRegex(sym.stdout, r"  #2 (main::)?main at .*main\.cx:10:")
+
+        # 4. Zero-LLVM cold empty-std-cache stdlib build (`CLYNX_STD_CACHE=off`, `llvm_cgus == 0`,
+        #    `llvm_loaded == False`).
+        std_cx = self.fixture(
+            "module main;\n"
+            "import std::io;\n"
+            "import std::string::String;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::collection::Map;\n"
+            "import std::time::Instant;\n"
+            "import std::fs;\n"
+            "import std::atomic::Atomic;\n"
+            "import std::json;\n"
+            "import std::regex;\n"
+            "fn main(): i32 {\n"
+            "    var v: ArrayList<i64> = ArrayList.new();\n"
+            "    v.push(1);\n"
+            "    var m: Map<String, i64> = Map.new();\n"
+            "    discard m.insert(String.from(\"a\"), 42);\n"
+            "    let a = Atomic.new(10 as i64);\n"
+            "    discard a.fetch_add_wrapping(5);\n"
+            "    let t = Instant.now();\n"
+            "    discard t.elapsed();\n"
+            "    discard fs::exists(\".\");\n"
+            "    discard json::parse(\"{\\\"k\\\":1}\");\n"
+            "    discard regex::Regex.compile(\"[a-z]+\");\n"
+            "    discard io::println(\"zero-llvm\");\n"
+            "    return 0;\n"
+            "}\n",
+            "p6a_stdlib_cold",
+        )
+        exe_std = std_cx.with_name(f"p6a_stdlib_cold{exe_ext}")
+        tim_std = std_cx.with_name("p6a_stdlib_cold.json")
+        r_std = self.invoke("build", std_cx, "-o", exe_std, "--cache-root", std_cx.parent / "cstd",
+                            "--debug=none", "--timings", tim_std, env={"CLYNX_STD_CACHE": "off"})
+        self.assertEqual(r_std.returncode, 0, r_std.stdout + r_std.stderr)
+        t_std = json.loads(tim_std.read_text(encoding="utf-8"))
+        self.assertGreaterEqual(t_std["counters"]["fast_cgus"], 25, t_std["counters"])
+        self.assertEqual(t_std["counters"]["llvm_cgus"], 0, t_std["counters"])
+        self.assertFalse(t_std["llvm_loaded"], t_std)
+        run_std = subprocess.run([str(exe_std)], capture_output=True, text=True, timeout=30 * SCALE)
+        self.assertEqual(run_std.returncode, 0, run_std.stderr)
+        self.assertIn("zero-llvm", run_std.stdout)
 
     def test_phase5b_standalone_primitive_alias_and_generic_skip(self):
         """Phase 5B: standalone cxfront rehydrates primitive type aliases cleanly and skips

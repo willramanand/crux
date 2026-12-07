@@ -531,7 +531,8 @@ std::string backend_from_environment() {
 std::string resolve_backend_key(std::string_view backend, const std::string& option,
                                 std::string_view debug, bool sanitized, std::string_view library,
                                 const TargetDescription& target, bool emit_llvm) {
-    if (backend == "llvm" || option != "-O0" || debug != "none" || sanitized || emit_llvm) {
+    if (backend == "llvm" || option != "-O0" || (debug != "none" && debug != "lines") ||
+        sanitized || emit_llvm) {
         return "llvm";
     }
     if (std::string_view(target.arch) != "x86_64") {
