@@ -196,13 +196,11 @@ def main():
                 env=env_dyn,
             )
             deadline = time.monotonic() + 10.0
-            while not (sig_dir / "started").exists():
+            while not (sig_dir / "snapped").exists():
                 if time.monotonic() >= deadline or dyn.poll() is not None:
                     break
                 time.sleep(0.005)
-            check((sig_dir / "started").exists(), "jobserver-dynamic failed to start task 0")
-            # Let any spurious extra worker attempt to run while all 3 slots are still held.
-            time.sleep(0.08)
+            check((sig_dir / "snapped").exists(), "jobserver-dynamic failed to snapshot before release")
             holder.stdin.close()
             holder.wait(timeout=10)
             check(holder.returncode == 0, "jobserver-hold exited non-zero")

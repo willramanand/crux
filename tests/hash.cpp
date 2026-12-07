@@ -1376,9 +1376,10 @@ int jobserver_hold(const fs::path& path) {
 
 int jobserver_dynamic(const fs::path& sig_dir) {
     // Runs under CRUX_INTERNAL_JOBSERVER_DIR=<dyn_dir> and CRUX_MAX_GLOBAL_JOBS=3 while a sibling
-    // process (`jobserver-hold`) initially holds all 3 slots. Task 0 creates `sig_dir/started` and
-    // waits for `sig_dir/release` (written only after `jobserver-hold` exits). While slots are
-    // held, only 1 thread may run; after release, waiting workers must scale up mid-batch.
+    // process (`jobserver-hold`) holds all 3 slots. Task 0 sleeps 80 ms while slots are held,
+    // snapshots `tids_before_release` *before* creating `sig_dir/snapped`, and then waits for
+    // `sig_dir/release` (written only after `jobserver-hold` exits). While slots are held, only
+    // 1 thread may run; after release, waiting workers must scale up mid-batch.
     fs::create_directories(sig_dir);
     std::mutex tids_mutex;
     std::set<std::thread::id> tids;
@@ -1390,8 +1391,13 @@ int jobserver_dynamic(const fs::path& sig_dir) {
             tids.insert(std::this_thread::get_id());
         }
         if (first.exchange(1, std::memory_order_acq_rel) == 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(80));
             {
-                std::ofstream out(sig_dir / "started", std::ios::binary);
+                std::lock_guard lock(tids_mutex);
+                tids_before_release = tids.size();
+            }
+            {
+                std::ofstream out(sig_dir / "snapped", std::ios::binary);
                 out << "1\n";
             }
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
@@ -1401,8 +1407,6 @@ int jobserver_dynamic(const fs::path& sig_dir) {
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
-            std::lock_guard lock(tids_mutex);
-            tids_before_release = tids.size();
         } else {
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
         }
