@@ -18,9 +18,7 @@ services:
       POSTGRES_DB: crux
     ports:
       - "127.0.0.1:55432:5432"
-    command: ["postgres", "-c", "max_connections=200", "-c", "fsync=off", "-c", "synchronous_commit=off",
-              "-c", "ssl=on", "-c", "ssl_cert_file=server.crt", "-c", "ssl_key_file=server.key",
-              "-c", "ssl_ca_file=ca.crt"]
+    command: ["postgres", "-c", "max_connections=200", "-c", "fsync=off", "-c", "synchronous_commit=off"]
     volumes:
       - ./pg-init:/docker-entrypoint-initdb.d:ro
       - ./certs:/certs-src:ro
