@@ -24199,7 +24199,7 @@ fn main(): i32 {
             self.assertEqual(sorted(data["counters"]),["bodies_unparsed","borrow_work","bytes_hashed","cgus_built",
                                                        "cgus_reused","fast_cgus","functions_lowered","instances","instances_placed",
                                                        "ir_instructions","link_input_bytes","llvm_cgus","modules_checked",
-                                                       "object_bytes_rehashed","processes_spawned",
+                                                       "object_bytes_rehashed","processes_spawned","std_snapshot_hit",
                                                        "units_summarized"])
         built,reused=first["counters"],second["counters"]
         self.assertEqual((built["cgus_built"],built["cgus_reused"],reused["cgus_built"],reused["cgus_reused"]),(1,0,0,1))
@@ -69696,6 +69696,278 @@ fn main(): i32 {
                     saw_user_iface_in_local = True
         self.assertTrue(saw_user_iface_in_local,
                         "expected UserIface generic instances in local <instances> CGU")
+
+    def test_phase8a_std_cxmod_snapshot_and_parity(self):
+        """Phase 8A: MAC-verified binary stdlib snapshot (`std.cxmod`) in CLYNX_STD_CACHE:
+        1. Brand-new project with warm CLYNX_STD_CACHE hits `std.cxmod` (`std_snapshot_hit == 1`,
+           `--explain-cache`, `modules_checked == 1`, dramatically lower `borrow_work`), produces
+           identical output to `CLYNX_STD_SNAPSHOT=off`, and union-merges extra std modules cleanly.
+        2. `--verify-incremental` with `CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1` passes at both
+           O0 and -O2 (user generics instantiating stdlib types, trait conformances, closures),
+           and error diagnostics (type + borrow errors) match `CLYNX_STD_SNAPSHOT=off` identically.
+        3. Corruption mitigations (tampered bytes, truncated file, oversized >64 MiB file) fall
+           back silently (`std_snapshot_hit == 0`) and self-heal so the next build hits again.
+        """
+        root = Path(tempfile.mkdtemp(dir=RUN, prefix="phase8a_snapshot_"))
+        std_cache = root / "std_cache"
+        exe_ext = ".exe" if os.name == "nt" else ""
+        env_on = {
+            "CLYNX_STD_CACHE": str(std_cache),
+            "CLYNX_STD_SNAPSHOT": "on",
+            "CLYNX_DAEMON": "0",
+            "CRUX_DAEMON": "0",
+            "CRUX_INTERNAL_RECHECK_INSTANCES": "0",
+        }
+        env_off = {**env_on, "CLYNX_STD_SNAPSHOT": "off"}
+
+        # 1. Warm CLYNX_STD_CACHE via Project A (direct non-daemon build).
+        proj_a = root / "proj_a"
+        proj_a.mkdir()
+        src_a = proj_a / "main.cx"
+        src_a.write_text(
+            "module proj_a;\n"
+            "import std::string::String;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::collection::Map;\n"
+            "import std::io;\n"
+            "fn main(): i32 {\n"
+            "    var xs: ArrayList<String> = ArrayList.new();\n"
+            "    xs.push(String.from(\"warm\"));\n"
+            "    var m: Map<String, i64> = Map.new();\n"
+            "    discard m.insert(String.from(\"k\"), 42);\n"
+            "    discard io::println(\"warm-ok\");\n"
+            "    if (xs.len() == 1 && m.len() == 1) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        tim_a = proj_a / "timings.json"
+        ra = self.invoke("build", src_a, "-o", proj_a / f"a{exe_ext}",
+                         "--cache-root", proj_a / "cache", "--timings", tim_a,
+                         "--explain-cache", env=env_on)
+        self.assertEqual(ra.returncode, 0, ra.stdout + ra.stderr)
+        cxmods = list((std_cache / "snapshot").glob("*.cxmod"))
+        self.assertGreaterEqual(len(cxmods), 1, f"expected .cxmod published in {std_cache / 'snapshot'}")
+
+        # Brand-new Project B with rich user generics + trait conformances + closures + stdlib types.
+        proj_b = root / "proj_b"
+        proj_b.mkdir()
+        src_b = proj_b / "main.cx"
+        def write_proj_b(delta):
+            src_b.write_text(
+                "module proj_b;\n"
+                "import std::string::String;\n"
+                "import std::collection::ArrayList;\n"
+                "import std::collection::Map;\n"
+                "import std::io;\n"
+                "interface Scorable {\n"
+                "    fn score(self: &Self): i64;\n"
+                "}\n"
+                "struct Boxed<T> impl Scorable {\n"
+                "    pub val: T;\n"
+                "    pub weight: i64;\n"
+                "}\n"
+                "fn Boxed.score(self: &Self): i64 {\n"
+                f"    return self.weight + {delta};\n"
+                "}\n"
+                "fn list_len<T>(xs: &ArrayList<T>): usize {\n"
+                "    return xs.len();\n"
+                "}\n"
+                "fn apply_cb(x: i64, f: &Fn(i64): i64): i64 {\n"
+                "    return f(x);\n"
+                "}\n"
+                "fn main(): i32 {\n"
+                "    var items: ArrayList<Boxed<i64>> = ArrayList.new();\n"
+                "    var b0: Boxed<i64> = Boxed { val: 10, weight: 20 };\n"
+                "    var b1: Boxed<i64> = Boxed { val: 30, weight: 40 };\n"
+                "    items.push(move b0);\n"
+                "    items.push(move b1);\n"
+                "    var mp: Map<String, i64> = Map.new();\n"
+                "    discard mp.insert(String.from(\"s0\"), items[0].score());\n"
+                "    var base: i64 = items[1].score();\n"
+                "    var extra: i64 = 5;\n"
+                "    let cb = fn(v: i64): i64 => v + extra;\n"
+                "    var total: i64 = apply_cb(base, &cb);\n"
+                "    if (list_len(&items) == 2 && mp.len() == 1 && total == 45 + " + str(delta) + ") {\n"
+                "        discard io::println(\"proj-b-ok\");\n"
+                "        return 0;\n"
+                "    }\n"
+                "    return 1;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+        write_proj_b(1)
+
+        # Build Project B with snapshot ON vs OFF (fresh local cache roots for both).
+        exe_b_on = proj_b / f"b_on{exe_ext}"
+        tim_b_on = proj_b / "tim_on.json"
+        rb_on = self.invoke("build", src_b, "-o", exe_b_on,
+                            "--cache-root", proj_b / "cache_on", "--timings", tim_b_on,
+                            "--explain-cache", env=env_on)
+        self.assertEqual(rb_on.returncode, 0, rb_on.stdout + rb_on.stderr)
+        data_on = json.loads(tim_b_on.read_text(encoding="utf-8"))
+        self.assertEqual(data_on["counters"]["std_snapshot_hit"], 1,
+                         f"expected std_snapshot_hit==1: {rb_on.stderr}")
+        self.assertIn("std snapshot hit:", rb_on.stderr)
+        self.assertEqual(data_on["counters"]["modules_checked"], 1, data_on["counters"])
+
+        exe_b_off = proj_b / f"b_off{exe_ext}"
+        tim_b_off = proj_b / "tim_off.json"
+        rb_off = self.invoke("build", src_b, "-o", exe_b_off,
+                             "--cache-root", proj_b / "cache_off", "--timings", tim_b_off,
+                             "--explain-cache", env=env_off)
+        self.assertEqual(rb_off.returncode, 0, rb_off.stdout + rb_off.stderr)
+        data_off = json.loads(tim_b_off.read_text(encoding="utf-8"))
+        self.assertEqual(data_off["counters"]["std_snapshot_hit"], 0, data_off["counters"])
+        self.assertGreater(data_off["counters"]["modules_checked"], 10, data_off["counters"])
+        self.assertLess(data_on["counters"]["borrow_work"] * 5,
+                        data_off["counters"]["borrow_work"],
+                        f"expected huge borrow_work reduction: on={data_on['counters']} off={data_off['counters']}")
+
+        run_on = subprocess.run([str(exe_b_on)], capture_output=True, text=True, timeout=30 * SCALE)
+        run_off = subprocess.run([str(exe_b_off)], capture_output=True, text=True, timeout=30 * SCALE)
+        self.assertEqual((run_on.returncode, run_on.stdout), (0, "proj-b-ok\n"))
+        self.assertEqual((run_on.returncode, run_on.stdout), (run_off.returncode, run_off.stdout))
+
+        # Union-merge check: Project C imports an additional stdlib module (`std::math`) -> merges into
+        # `std.cxmod`; brand-new Project D importing both `std::string` and `std::math` hits fully.
+        proj_c = root / "proj_c"
+        proj_c.mkdir()
+        src_c = proj_c / "main.cx"
+        src_c.write_text(
+            "module proj_c;\n"
+            "import std::string::String;\n"
+            "import std::math;\n"
+            "fn main(): i32 {\n"
+            "    var s = String.from(\"m\");\n"
+            "    if (s.len() == 1 && math::PI > 3.0) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        rc = self.invoke("build", src_c, "-o", proj_c / f"c{exe_ext}",
+                         "--cache-root", proj_c / "cache", env=env_on)
+        self.assertEqual(rc.returncode, 0, rc.stdout + rc.stderr)
+        proj_d = root / "proj_d"
+        proj_d.mkdir()
+        src_d = proj_d / "main.cx"
+        src_d.write_text(
+            "module proj_d;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::math;\n"
+            "fn main(): i32 {\n"
+            "    var xs: ArrayList<i64> = ArrayList.new();\n"
+            "    xs.push(9);\n"
+            "    if (xs.len() == 1 && xs[0] == 9 && math::PI > 3.0) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        tim_d = proj_d / "tim_d.json"
+        rd = self.invoke("build", src_d, "-o", proj_d / f"d{exe_ext}",
+                         "--cache-root", proj_d / "cache", "--timings", tim_d, env=env_on)
+        self.assertEqual(rd.returncode, 0, rd.stdout + rd.stderr)
+        data_d = json.loads(tim_d.read_text(encoding="utf-8"))
+        self.assertEqual(data_d["counters"]["std_snapshot_hit"], 1, data_d["counters"])
+        self.assertEqual(data_d["counters"]["modules_checked"], 1, data_d["counters"])
+
+        # 2. `--verify-incremental` with `CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1` at BOTH O0 and -O2.
+        for opt_label, opt_flags in (("o0", []), ("o2", ["--release"])):
+            vcache = root / f"vcache_{opt_label}"
+            vexe = root / f"vexe_{opt_label}{exe_ext}"
+            vtim = root / f"vtim_{opt_label}.json"
+            # Warm snapshot for this opt level (O2 uses a separate context key from O0).
+            write_proj_b(10)
+            rw = self.invoke("build", src_b, "-o", vexe, "--cache-root", vcache,
+                             *opt_flags, env=env_on)
+            self.assertEqual(rw.returncode, 0, f"{opt_label} warm failed:\n{rw.stdout}\n{rw.stderr}")
+            write_proj_b(11)
+            rv = self.invoke("build", src_b, "-o", vexe, "--cache-root", vcache,
+                             "--verify-incremental", "--timings", vtim, *opt_flags,
+                             env={**env_on, "CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES": "1"})
+            self.assertEqual(rv.returncode, 0, f"{opt_label} verify-incremental failed:\n{rv.stdout}\n{rv.stderr}")
+            vdata = json.loads(vtim.read_text(encoding="utf-8"))
+            self.assertEqual(vdata["counters"]["std_snapshot_hit"], 1,
+                             f"{opt_label} verify-incremental did not exercise std_snapshot_hit: {vdata['counters']}")
+            vrun = subprocess.run([str(vexe)], capture_output=True, text=True, timeout=30 * SCALE)
+            self.assertEqual((vrun.returncode, vrun.stdout), (0, "proj-b-ok\n"))
+
+        # Exact error diagnostic parity (type error AND borrow error) with snapshot ON vs OFF.
+        err_cases = [
+            ("type_err",
+             "module err_type;\n"
+             "import std::string::String;\n"
+             "fn main(): i32 {\n"
+             "    var s: String = 123;\n"
+             "    return 0;\n"
+             "}\n"),
+            ("borrow_err",
+             "module err_borrow;\n"
+             "import std::string::String;\n"
+             "fn consume(s: String): usize { return s.len(); }\n"
+             "fn main(): i32 {\n"
+             "    var s = String.from(\"hi\");\n"
+             "    var a = consume(move s);\n"
+             "    var b = consume(move s);\n"
+             "    return (a + b) as i32;\n"
+             "}\n"),
+        ]
+        for label, code in err_cases:
+            ep = root / label
+            ep.mkdir()
+            esrc = ep / "main.cx"
+            esrc.write_text(code, encoding="utf-8")
+            e_on = self.invoke("build", esrc, "-o", ep / f"on{exe_ext}",
+                               "--cache-root", ep / "c_on", "--format", "json", env=env_on)
+            e_off = self.invoke("build", esrc, "-o", ep / f"off{exe_ext}",
+                                "--cache-root", ep / "c_off", "--format", "json", env=env_off)
+            self.assertNotEqual(e_on.returncode, 0, f"{label} expected failure")
+            self.assertEqual(e_on.returncode, e_off.returncode)
+            j_on = json.loads(e_on.stdout)
+            j_off = json.loads(e_off.stdout)
+            self.assertEqual(j_on["diagnostics"], j_off["diagnostics"],
+                             f"{label} diagnostics diverged between snapshot ON and OFF")
+
+        # 3. Corruption mitigations: tampered bytes, truncated file, oversized (>64 MiB) file.
+        cxmod_o0 = None
+        for p in (std_cache / "snapshot").glob("*.cxmod"):
+            # Pick the O0 snapshot by verifying Project B hits it; both O0 and O2 exist, so tamper ALL
+            # `.cxmod` files in each round to guarantee we hit the active O0 one!
+            cxmod_o0 = p
+        self.assertIsNotNone(cxmod_o0)
+        for mode in ("tamper", "truncate", "oversize"):
+            snap_files = list((std_cache / "snapshot").glob("*.cxmod"))
+            self.assertGreaterEqual(len(snap_files), 1)
+            for sf in snap_files:
+                raw = bytearray(sf.read_bytes())
+                if mode == "tamper":
+                    raw[len(raw) // 2] ^= 0xFF
+                    sf.write_bytes(bytes(raw))
+                elif mode == "truncate":
+                    sf.write_bytes(bytes(raw[:64]))
+                else:
+                    # > 64 MiB cap (64 MiB + 16 bytes)
+                    with sf.open("wb") as f:
+                        f.seek((64 << 20) + 15)
+                        f.write(b"\x01")
+            # Build must succeed via silent fallback (`std_snapshot_hit == 0`) and self-heal.
+            t_heal = root / f"tim_heal_{mode}.json"
+            r_heal = self.invoke("build", src_b, "-o", root / f"heal_{mode}{exe_ext}",
+                                 "--cache-root", root / f"cheal_{mode}", "--timings", t_heal,
+                                 env=env_on)
+            self.assertEqual(r_heal.returncode, 0, f"{mode} fallback failed:\n{r_heal.stdout}\n{r_heal.stderr}")
+            d_heal = json.loads(t_heal.read_text(encoding="utf-8"))
+            self.assertEqual(d_heal["counters"]["std_snapshot_hit"], 0, f"{mode} should miss: {d_heal['counters']}")
+            # Next brand-new build must hit the self-healed `.cxmod`!
+            t_after = root / f"tim_after_{mode}.json"
+            r_after = self.invoke("build", src_b, "-o", root / f"after_{mode}{exe_ext}",
+                                  "--cache-root", root / f"cafter_{mode}", "--timings", t_after,
+                                  env=env_on)
+            self.assertEqual(r_after.returncode, 0, f"{mode} post-heal failed:\n{r_after.stdout}\n{r_after.stderr}")
+            d_after = json.loads(t_after.read_text(encoding="utf-8"))
+            self.assertEqual(d_after["counters"]["std_snapshot_hit"], 1,
+                             f"{mode} did not self-heal: {d_after['counters']}")
+            self.assertEqual(d_after["counters"]["modules_checked"], 1, d_after["counters"])
 
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.

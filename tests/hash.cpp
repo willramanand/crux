@@ -23,6 +23,7 @@
 #include "daemon.hpp"
 #include "daemon_cache.hpp"
 #include "stack.hpp"
+#include "std_snapshot.hpp"
 #include "stdlib_cache.hpp"
 #include "summary.hpp"
 
@@ -2698,6 +2699,235 @@ int fast_x64_tests(const fs::path&) {
                 a.debug_lines_coff.size(), a.debug_lines_elf.size());
     return 0;
 }
+
+int std_snapshot_tests(const fs::path& scratch) {
+    fs::remove_all(scratch);
+    fs::create_directories(scratch);
+    const Digest secret = hash_bytes("std-snapshot-unit-test-secret");
+    const fs::path fake_std = scratch / "std_root";
+    fs::create_directories(fake_std / "std");
+    const fs::path unit_file = fake_std / "std" / "sample.cx";
+    const std::string src_text = "module std::sample;\npub fn add(a: i32, b: i32): i32 { return a + b; }\n";
+    write_bytes(unit_file, src_text);
+    const fs::path canon_std = fs::canonical(fake_std);
+    const fs::path canon_file = fs::canonical(unit_file);
+
+    // Build a real checked Program containing a user root unit (index 0) and a shipped_std unit
+    // (`std.sample`, index 1).
+    const fs::path main_file = scratch / "main.cx";
+    const std::string main_text = "module main;\nfn main(): i32 { return 0; }\n";
+    write_bytes(main_file, main_text);
+    const fs::path canon_main = fs::canonical(main_file);
+
+    Program prog;
+    {
+        auto root_u = std::make_unique<Unit>();
+        root_u->storage = std::make_unique<Source>(Source{canon_main.string(), main_text, {}});
+        root_u->source = root_u->storage.get();
+        auto root_toks = lex(*root_u->source);
+        root_u->module = parse(*root_u->source, root_toks);
+        root_u->module.name = "main";
+        root_u->shipped_std = false;
+        prog.units.push_back(std::move(root_u));
+    }
+    {
+        auto std_u = std::make_unique<Unit>();
+        std_u->storage = std::make_unique<Source>(Source{canon_file.string(), src_text, {}});
+        std_u->source = std_u->storage.get();
+        auto tokens = lex(*std_u->source);
+        std_u->module = parse(*std_u->source, tokens);
+        std_u->module.name = "std.sample";
+        std_u->shipped_std = true;
+        std_u->read_stat = query_file_stat(canon_file);
+        prog.units.push_back(std::move(std_u));
+    }
+    prog.order.push_back(1);
+    prog.order.push_back(0);
+    check(prog, false);
+    uint64_t borrow_work = 0;
+    check_borrows(prog, borrow_work);
+
+    const Digest ctx_digest = std_snapshot_context_digest("test-std-summary-ctx-v1", canon_std);
+    const auto bytes_a = serialize_std_snapshot(secret, ctx_digest, prog, canon_std);
+    const auto bytes_b = serialize_std_snapshot(secret, ctx_digest, prog, canon_std);
+    require(bytes_a.has_value() && bytes_b.has_value(), "std-snapshot: serialize failed");
+    require(bytes_a->size() >= std_snapshot_header_bytes, "std-snapshot: serialized too small");
+    // 1. Round-trip determinism (note stored_at_ns may differ only across wall-clock tick; compare
+    //    decoded index + manifest_digest + decoded source/module + verify identical size).
+    require(bytes_a->size() == bytes_b->size(), "std-snapshot: serialized size non-deterministic");
+    const auto snap_a = parse_std_snapshot(secret, ctx_digest, *bytes_a);
+    const auto snap_b = parse_std_snapshot(secret, ctx_digest, *bytes_b);
+    require(snap_a.has_value() && snap_b.has_value(), "std-snapshot: parse valid snapshot failed");
+    require(snap_a->units.size() == 1 && snap_b->units.size() == 1,
+            "std-snapshot: expected 1 unit");
+    require(digest_equal(snap_a->manifest_digest, snap_b->manifest_digest),
+            "std-snapshot: manifest_digest non-deterministic");
+    require(snap_a->find_rel_path("std/sample.cx") == std::optional<size_t>{0},
+            "std-snapshot: find_rel_path mismatch");
+    require(snap_a->find_module("std.sample") == std::optional<size_t>{0},
+            "std-snapshot: find_module mismatch");
+    {
+        Source out_src;
+        Module out_mod;
+        std::vector<Span> out_inactive;
+        StdSnapshotUnitFixups out_fixups;
+        require(snap_a->decode_unit(0, canon_file, out_src, out_mod, out_inactive, out_fixups),
+                "std-snapshot: decode_unit failed");
+        require(out_src.text == src_text, "std-snapshot: decoded source text mismatch");
+        require(out_mod.name == "std.sample" && out_mod.functions.size() == 1 &&
+                    out_mod.functions[0].name == "add",
+                "std-snapshot: decoded module AST mismatch");
+    }
+
+    // 2. Wrong context digest & wrong secret rejected.
+    const Digest wrong_ctx = hash_bytes("wrong-context");
+    require(!parse_std_snapshot(secret, wrong_ctx, *bytes_a).has_value(),
+            "std-snapshot: wrong context digest accepted");
+    const Digest wrong_secret = hash_bytes("wrong-secret");
+    require(!parse_std_snapshot(wrong_secret, ctx_digest, *bytes_a).has_value(),
+            "std-snapshot: wrong secret accepted");
+
+    // 3. Every single-byte flip across the entire 48-byte header (magic, version, flags, MAC).
+    for (size_t i = 0; i < std_snapshot_header_bytes; ++i) {
+        std::string flipped = *bytes_a;
+        flipped[i] = static_cast<char>(static_cast<unsigned char>(flipped[i]) ^ 0x01u);
+        require(!parse_std_snapshot(secret, ctx_digest, std::move(flipped)).has_value(),
+                "std-snapshot: header single-byte flip accepted at offset " + std::to_string(i));
+    }
+    // Payload byte flip also rejected by MAC.
+    {
+        std::string flipped = *bytes_a;
+        flipped.back() = static_cast<char>(static_cast<unsigned char>(flipped.back()) ^ 0x80u);
+        require(!parse_std_snapshot(secret, ctx_digest, std::move(flipped)).has_value(),
+                "std-snapshot: payload byte flip accepted");
+    }
+
+    // 4. Truncation at every header boundary (0..48) and mid-payload lengths.
+    for (size_t len = 0; len <= std_snapshot_header_bytes; ++len) {
+        require(!parse_std_snapshot(secret, ctx_digest, bytes_a->substr(0, len)).has_value(),
+                "std-snapshot: truncated header accepted at len " + std::to_string(len));
+    }
+    for (size_t len : {std_snapshot_header_bytes + 1, bytes_a->size() / 2, bytes_a->size() - 1}) {
+        require(!parse_std_snapshot(secret, ctx_digest, bytes_a->substr(0, len)).has_value(),
+                "std-snapshot: truncated payload accepted at len " + std::to_string(len));
+    }
+
+    // Helper to sign a forged payload with the real secret MAC (tests parser bounds BEFORE reserve).
+    auto sign_forged = [&](const std::string& payload) -> std::string {
+        std::string out(std_snapshot_header_bytes, '\0');
+        std::memcpy(out.data(), std_snapshot_magic, sizeof(std_snapshot_magic));
+        auto put_u32 = [&](size_t off, uint32_t v) {
+            out[off + 0] = static_cast<char>(v & 0xFFu);
+            out[off + 1] = static_cast<char>((v >> 8u) & 0xFFu);
+            out[off + 2] = static_cast<char>((v >> 16u) & 0xFFu);
+            out[off + 3] = static_cast<char>((v >> 24u) & 0xFFu);
+        };
+        put_u32(8, std_snapshot_version);
+        put_u32(12, 0);
+        out.append(payload);
+        Hasher h(secret);
+        h.update("crux-std-cxmod-mac-1\n")
+            .update(std::string_view(out.data(), 16))
+            .update(std::string_view(out.data() + std_snapshot_header_bytes, payload.size()));
+        const Digest mac = h.digest();
+        std::memcpy(out.data() + 16, mac.data(), hash_size);
+        return out;
+    };
+    auto append_u32 = [](std::string& dst, uint32_t v) {
+        dst.push_back(static_cast<char>(v & 0xFFu));
+        dst.push_back(static_cast<char>((v >> 8u) & 0xFFu));
+        dst.push_back(static_cast<char>((v >> 16u) & 0xFFu));
+        dst.push_back(static_cast<char>((v >> 24u) & 0xFFu));
+    };
+
+    // 5. Forged oversized vector/unit counts BEFORE .reserve(...) (even with valid MAC!).
+    {
+        std::string payload;
+        payload.append(reinterpret_cast<const char*>(ctx_digest.data()), hash_size);
+        payload.append(hash_size, '\0'); // manifest_digest
+        append_u32(payload, static_cast<uint32_t>(std_snapshot_header_bytes)); // prog_offset
+        append_u32(payload, 0);                                                // prog_size
+        append_u32(payload, 0xFFFFFFFFu); // forged huge unit_count
+        require(!parse_std_snapshot(secret, ctx_digest, sign_forged(payload)).has_value(),
+                "std-snapshot: forged 0xFFFFFFFF unit_count accepted");
+    }
+    {
+        std::string payload;
+        payload.append(reinterpret_cast<const char*>(ctx_digest.data()), hash_size);
+        payload.append(hash_size, '\0');
+        append_u32(payload, static_cast<uint32_t>(std_snapshot_header_bytes));
+        append_u32(payload, 0);
+        append_u32(payload, static_cast<uint32_t>(std_snapshot_max_units + 10)); // > max_units
+        require(!parse_std_snapshot(secret, ctx_digest, sign_forged(payload)).has_value(),
+                "std-snapshot: unit_count > max_units accepted");
+    }
+    {
+        // Forged 1 unit whose dep_modules count is 0x7FFFFFFF (valid MAC, tiny payload).
+        std::string payload;
+        payload.append(reinterpret_cast<const char*>(ctx_digest.data()), hash_size);
+        payload.append(hash_size, '\0');
+        append_u32(payload, static_cast<uint32_t>(std_snapshot_header_bytes));
+        append_u32(payload, 0);
+        append_u32(payload, 1); // unit_count = 1
+        auto append_raw_str = [&](std::string_view s) {
+            append_u32(payload, static_cast<uint32_t>(s.size()));
+            payload.append(s);
+        };
+        append_raw_str("std.sample");
+        append_raw_str("std/sample.cx");
+        append_raw_str("");
+        payload.append(hash_size, '\0'); // source_blake3
+        payload.append(7 * 8, '\0');     // 6 stat fields + stored_at_ns
+        append_u32(payload, 0x7FFFFFFFu); // forged huge dep_count
+        require(!parse_std_snapshot(secret, ctx_digest, sign_forged(payload)).has_value(),
+                "std-snapshot: forged huge dep_count accepted");
+    }
+
+    // 6. Oversized > 64 MiB cap (both parser max_bytes and StdlibCache::load_snapshot on >64 MiB).
+    require(!parse_std_snapshot(secret, ctx_digest, *bytes_a, bytes_a->size() - 1).has_value(),
+            "std-snapshot: payload > max_bytes accepted");
+    const fs::path cache_root = scratch / "std-cache";
+    const StdlibCache cache(cache_root, secret);
+    require(cache.enabled(), "std-snapshot: StdlibCache expected enabled");
+    const Digest ctx_key_over = StdlibCache::summary_context_key(secret, "oversize-ctx");
+    {
+        const fs::path over_path = cache.snapshot_path(ctx_key_over);
+        fs::create_directories(over_path.parent_path());
+        std::ofstream out(over_path, std::ios::binary | std::ios::trunc);
+        require(static_cast<bool>(out), "std-snapshot: failed to create >64 MiB test file");
+        const std::string chunk(size_t{1} << 20, '\0');
+        for (size_t mb = 0; mb < 64; ++mb) {
+            out.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+        }
+        out.put('X'); // 64 MiB + 1 byte
+        out.close();
+        require(!cache.load_snapshot(ctx_key_over, ctx_digest).has_value(),
+                "std-snapshot: >64 MiB file accepted by StdlibCache::load_snapshot");
+        fs::remove(over_path);
+    }
+
+    // 7. StdlibCache::publish_snapshot + load_snapshot round-trip + LRU GC eviction of snapshot/.
+    const Digest ctx_key_old = StdlibCache::summary_context_key(secret, "ctx-old");
+    const Digest ctx_key_new = StdlibCache::summary_context_key(secret, "ctx-new");
+    cache.publish_snapshot(ctx_key_old, ctx_digest, prog, canon_std);
+    cache.publish_snapshot(ctx_key_new, ctx_digest, prog, canon_std);
+    const fs::path path_old = cache.snapshot_path(ctx_key_old);
+    const fs::path path_new = cache.snapshot_path(ctx_key_new);
+    require(fs::exists(path_old) && fs::exists(path_new),
+            "std-snapshot: publish_snapshot did not write .cxmod files");
+    require(cache.load_snapshot(ctx_key_old, ctx_digest).has_value(),
+            "std-snapshot: load_snapshot failed on published file");
+    const uint64_t one_size = fs::file_size(path_new);
+    // Backdate path_old by 2 hours so LRU GC evicts it when budget fits only 1 file.
+    fs::last_write_time(path_old, fs::last_write_time(path_new) - std::chrono::hours(2));
+    cache.trim_to_budget(one_size + 64);
+    require(!fs::exists(path_old) && fs::exists(path_new),
+            "std-snapshot: LRU GC did not evict older .cxmod while retaining newer");
+
+    std::printf("ok std-snapshot (size=%zu bytes, header_flips=48, truncations+forged_counts+64MiB+lru_gc)\n",
+                bytes_a->size());
+    return 0;
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2705,7 +2935,7 @@ int main(int argc, char** argv) {
         require(argc == 3,
                 "usage: crux-hash-tests "
                 "vectors|stream|secret|refused|deep|manifest|workers|pool|jobserver|jobserver-leak|"
-                "jobserver-hold|jobserver-dynamic|stat-index|stdlib-cache|daemon <path>");
+                "jobserver-hold|jobserver-dynamic|stat-index|stdlib-cache|std-snapshot|daemon <path>");
         const std::string mode = argv[1];
         const fs::path path = argv[2];
         if (mode == "vectors") {
@@ -2749,6 +2979,9 @@ int main(int argc, char** argv) {
         }
         if (mode == "stdlib-cache") {
             return stdlib_cache_tests(path);
+        }
+        if (mode == "std-snapshot") {
+            return std_snapshot_tests(path);
         }
         if (mode == "daemon") {
             return daemon_tests(path);

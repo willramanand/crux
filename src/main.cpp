@@ -31,6 +31,8 @@
 #include "progress.hpp"
 #include "runtime_embed.hpp"
 #include "stack.hpp"
+#include "stage_timer.hpp"
+#include "std_snapshot.hpp"
 #include "stdlib_cache.hpp"
 #include "summary.hpp"
 #include "verify_incremental.hpp"
@@ -1885,6 +1887,37 @@ static int run_compiler(int argc, char** argv) {
             }
         }
 
+        // Phase 8A: binary precompiled checked-stdlib snapshot (`std.cxmod`) inside
+        // `CLYNX_STD_CACHE` (eliminates redundant stdlib parse, check, and borrow-check on
+        // cold and direct non-daemon builds).
+        const bool std_snapshot_want =
+            !used_warm_program && std_snapshot_enabled() && !no_incremental &&
+            !summaries_retry() && !syntax_failed && fault == IrFault::None && !dump_active &&
+            !force_cx_tables && layout_path.empty() && !lint_check && !doc_check && !doc_command &&
+            !environment_value("CRUX_INTERNAL_BORROW_FACTS");
+        fs::path std_root_canon;
+        Digest std_snap_ctx_digest{};
+        std::optional<StdSnapshot> std_snapshot;
+        if (std_snapshot_want) {
+            std::error_code std_ec;
+            auto canon = fs::weakly_canonical(fs::path(CRUX_STDLIB_DIR), std_ec);
+            if (!std_ec && fs::is_directory(canon, std_ec)) {
+                std_root_canon = std::move(canon);
+            }
+            if (!std_root_canon.empty()) {
+                const Digest sec = secret_value ? *secret_value : cache_secret();
+                secret_value = sec;
+                ensure_std_cache(sec);
+                const std::string std_ctx_str = make_std_summary_context();
+                std_ctx_key = StdlibCache::summary_context_key(sec, std_ctx_str);
+                std_snap_ctx_digest = std_snapshot_context_digest(std_ctx_str, std_root_canon);
+                if (std_cache && std_cache->enabled()) {
+                    timings.measure("load_modules.std_snapshot", [&] {
+                        std_snapshot = std_cache->load_snapshot(std_ctx_key, std_snap_ctx_digest);
+                    });
+                }
+            }
+        }
         // P2 b4 (src/summary.hpp): module summaries on builds that reach the CGU store; every
         // mode that reads checked bodies elsewhere (layout / lint / docs / header / emit-obj /
         // panic gate / borrow facts / O2's whole-program CGU) runs without them. P2 a4b
@@ -1930,7 +1963,10 @@ static int run_compiler(int argc, char** argv) {
                         daemon_store_summary_file(summary_file, summaries->secret, *file);
                         summaries->loaded = std::move(*file);
                     }
-                    if (std_cache && std_cache->enabled()) {
+                    // When `std.cxmod` snapshot is active, leave `std_loaded` off so any
+                    // unhydrated stdlib units check with complete bodies and publish a 100%
+                    // self-contained snapshot (avoiding partial/skipped bodies in `std.cxmod`).
+                    if (std_cache && std_cache->enabled() && !std_snapshot_want) {
                         if (auto std_sum = std_cache->load_summaries(std_ctx_key)) {
                             summaries->std_loaded = std::move(*std_sum);
                         }
@@ -1940,14 +1976,54 @@ static int run_compiler(int argc, char** argv) {
             summaries->index();
         }
         Program program;
+        size_t std_hydrated_units = 0;
         if (used_warm_program) {
             program = std::move(*warm_entry->program);
         } else {
             program = timings.measure("load_modules", [&] {
-                return load_program(source, std::move(module), module_root,
-                                    source_plan ? &*source_plan : nullptr, build,
-                                    summaries ? &*summaries : nullptr);
+                Program loaded = load_program(source, std::move(module), module_root,
+                                              source_plan ? &*source_plan : nullptr, build,
+                                              summaries ? &*summaries : nullptr,
+                                              std_snapshot ? &*std_snapshot : nullptr);
+                if (std_snapshot) {
+                    const bool any_attempted =
+                        std::ranges::any_of(loaded.units, [](const auto& u) {
+                            return u && u->snapshot_hydrated;
+                        });
+                    {
+                        StageScope hydrate_scope("load_modules.std_hydrate");
+                        std_hydrated_units = hydrate_std_snapshot_program(loaded, *std_snapshot);
+                    }
+                    if (any_attempted && std_hydrated_units == 0) {
+                        // A stdlib file changed on disk or a fixup failed: reload cleanly from
+                        // disk so no partially-hydrated AST reaches `check()`.
+                        std_snapshot.reset();
+                        auto fresh_tokens = lex(source);
+                        auto fresh_root = parse(source, fresh_tokens);
+                        for (size_t i = 0; i < test_modules.size(); ++i) {
+                            Import imp;
+                            imp.path = test_modules[i];
+                            imp.alias = "__crux_t" + std::to_string(i);
+                            fresh_root.imports.push_back(std::move(imp));
+                        }
+                        loaded = load_program(source, std::move(fresh_root), module_root,
+                                              source_plan ? &*source_plan : nullptr, build,
+                                              summaries ? &*summaries : nullptr, nullptr);
+                    } else if (std_hydrated_units > 0) {
+                        timings.counters.std_snapshot_hit = 1;
+                    }
+                }
+                return loaded;
             });
+            if (explain_cache && std_snapshot_want && std_cache && std_cache->enabled()) {
+                const progress::Hold quiet;
+                if (std_hydrated_units > 0) {
+                    std::cerr << "[cache] std snapshot hit: " << std_hydrated_units
+                              << " stdlib units hydrated\n";
+                } else {
+                    std::cerr << "[cache] std snapshot miss\n";
+                }
+            }
             // P3.3: CRUX_INTERNAL_DUMP=resolve:<path> (frontend_diff.py --mode resolve).
             dump_resolution(program, source_plan ? &*source_plan : nullptr, source);
             if (summaries) {
@@ -2168,7 +2244,35 @@ static int run_compiler(int argc, char** argv) {
                 }
                 timings.measure("resolve_and_typecheck", [&] { check(program, is_exec); });
             }
-            timings.counters.modules_checked = program.units.size();
+            // Phase 8A: if a non-hydrated unit triggered a parametric trait mismatch against a
+            // hydrated stdlib parametric instance, cleanly fall back to a full load + check!
+            if (std_hydrated_units > 0 && program.snapshot_reclaim_failed) {
+                source.diagnostics.clear();
+                source.warnings.clear();
+                std_hydrated_units = 0;
+                timings.counters.std_snapshot_hit = 0;
+                std_snapshot.reset();
+                auto fresh_tokens = lex(source);
+                auto fresh_root = parse(source, fresh_tokens);
+                for (size_t i = 0; i < test_modules.size(); ++i) {
+                    Import imp;
+                    imp.path = test_modules[i];
+                    imp.alias = "__crux_t" + std::to_string(i);
+                    fresh_root.imports.push_back(std::move(imp));
+                }
+                program = timings.measure("load_modules", [&] {
+                    return load_program(source, std::move(fresh_root), module_root,
+                                        source_plan ? &*source_plan : nullptr, build,
+                                        summaries ? &*summaries : nullptr, nullptr);
+                });
+                if (summaries) {
+                    summaries->begin(program);
+                    program.body_summaries = &*summaries;
+                }
+                program.library_build = library;
+                timings.measure("resolve_and_typecheck", [&] { check(program, is_exec); });
+            }
+            timings.counters.modules_checked = program.units.size() - std_hydrated_units;
             if (library && !syntax_failed) {
                 // RF2.a1 (D-C379): one root, one artifact kind; a library has no entry shim.
                 for (const auto& f : program.units[0]->module.functions) {
@@ -2227,6 +2331,25 @@ static int run_compiler(int argc, char** argv) {
             });
             // R9 step 4: the async state-machine layout needs the checked, borrow-checked bodies.
             async_transform(program);
+            // Phase 8A: best-effort atomic publish/merge of checked `shipped_std` units into
+            // `<std_cache>/snapshot/<ctx_key>.cxmod` whenever any `shipped_std` unit was checked
+            // fresh (zero write cost when all imported stdlib units hit the snapshot!).
+            if (std_snapshot_want && !std_root_canon.empty() && std_cache && std_cache->enabled() &&
+                program.phases_complete && program.borrows_checked && !program.units.empty() &&
+                !program.units[0]->shipped_std) {
+                size_t total_std = 0;
+                for (size_t i = 1; i < program.units.size(); ++i) {
+                    if (program.units[i]->shipped_std) {
+                        ++total_std;
+                    }
+                }
+                if (total_std > std_hydrated_units) {
+                    timings.measure("std_snapshot_write", [&] {
+                        std_cache->publish_snapshot(std_ctx_key, std_snap_ctx_digest, program,
+                                                    std_root_canon);
+                    });
+                }
+            }
             // P3.3c: CRUX_INTERNAL_DUMP=summaries:<path> (frontend_diff.py --mode summaries).
             dump_summaries(program, frontend == "crux");
             checks[active] = "passed";

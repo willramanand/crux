@@ -631,7 +631,8 @@ SummaryFile collect_summaries(const Program& program, const std::vector<std::str
     }
     std::unordered_map<std::string, bool> seen, seen_source;
     for (size_t index = 0; index < program.units.size(); ++index) {
-        if (summaries->tainted[index] || inputs[index].size() != hash_size ||
+        if (program.units[index]->snapshot_hydrated || summaries->tainted[index] ||
+            inputs[index].size() != hash_size ||
             !seen.emplace(digest_bytes(summaries->predict[index]), true).second) {
             continue;
         }

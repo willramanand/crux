@@ -79,7 +79,8 @@ std::string Timings::json(bool llvm_loaded) const {
         << ",\"bodies_unparsed\":" << c.bodies_unparsed
         << ",\"instances_placed\":" << c.instances_placed
         << ",\"fast_cgus\":" << c.fast_cgus
-        << ",\"llvm_cgus\":" << c.llvm_cgus;
+        << ",\"llvm_cgus\":" << c.llvm_cgus
+        << ",\"std_snapshot_hit\":" << c.std_snapshot_hit;
     return out.str() + "}}\n";
 }
 

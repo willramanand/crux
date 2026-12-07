@@ -4555,6 +4555,25 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
     const Unit* root_for_use = program.units.empty() ? nullptr : program.units[0].get();
     const bool non_root_context =
         program.checking_unit != nullptr && program.checking_unit != root_for_use;
+    const auto same_param_traits = [](const Type& a, const Type& b) -> bool {
+        if (a.form != b.form) {
+            return false;
+        }
+        if (a.form == Type::Parameter) {
+            const bool ta = a.traits != nullptr;
+            const bool tb = b.traits != nullptr;
+            if (ta != tb) {
+                return false;
+            }
+            if (ta) {
+                return a.traits->copyable == b.traits->copyable &&
+                       a.traits->borrows == b.traits->borrows &&
+                       a.traits->linear == b.traits->linear &&
+                       a.traits->linear_root == b.traits->linear_root;
+            }
+        }
+        return true;
+    };
     const auto reused = [&](auto& instance) {
         if (non_root_context) {
             instance.non_root_used = true;
@@ -4562,6 +4581,17 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         if (program.root_rechecking && !instance.root_made && instance.type.traits &&
             instance.type.traits->parametric) {
             program.reclaim_failed = true;
+        }
+        if (!program.root_rechecking && !instance.root_made && instance.type.traits &&
+            instance.type.traits->parametric && program.checking_unit &&
+            !program.checking_unit->snapshot_hydrated &&
+            instance.instance_args.size() == args.size()) {
+            for (size_t i = 0; i < args.size(); ++i) {
+                if (!same_param_traits(instance.instance_args[i], args[i])) {
+                    program.snapshot_reclaim_failed = true;
+                    break;
+                }
+            }
         }
     };
     if (auto s = program.structures->find(name); s != program.structures->end()) {
@@ -7400,34 +7430,18 @@ class Checker {
     bool generic_operator = false; // generic_call on an operator's method (`a == b`, generic owner)
 
   public:
-    struct ConstForReq {
-        const Function* fn = nullptr;
-        Type target;
-        GenericParam bound;
-        Span loop_span;
-        std::string site_module;
-        bool is_enum = false;
-    };
+    using ConstForReq = ProgramConstForReq;
     // UA2: a block `static_assert` in a generic / default body whose condition asks
     // `meta::has_hidden` about a type parameter; it holds per instance, so it is checked where the
     // body meets concrete types (a conformance using the default body, a concrete call).
-    struct StaticAssertReq {
-        const Function* fn = nullptr;
-        const Expr* condition = nullptr;
-        std::string message;
-        std::string site_module;
-    };
+    using StaticAssertReq = ProgramStaticAssertReq;
     struct ConcreteGenericCall {
         const Function* fn = nullptr;
         std::vector<Type> args;
         Unit* unit = nullptr;
         Span call_span;
     };
-    struct GenericCallEdge {
-        const Function* caller = nullptr;
-        const Function* callee = nullptr;
-        std::vector<Type> args;
-    };
+    using GenericCallEdge = ProgramGenericCallEdge;
 
   private:
     std::vector<ConstForReq> fn_const_for_reqs;
@@ -24735,11 +24749,7 @@ class Checker {
     }
 };
 namespace {
-struct NonRootBodyChecksData {
-    std::vector<Checker::ConstForReq> const_for_reqs;
-    std::vector<Checker::GenericCallEdge> generic_edges;
-    std::vector<Checker::StaticAssertReq> static_assert_reqs;
-};
+using NonRootBodyChecksData = ProgramBodyChecks;
 } // namespace
 // The semantic phases of check(), in order. Each walks every unit (declaration order or
 // dependency order) before the next starts.
@@ -24748,21 +24758,39 @@ class Phases {
     bool executable;
     // Editor root recheck (D241): every phase visits units[0] only.
     bool root_only;
+    // Phase 8A: true when at least one `shipped_std` unit was hydrated from `std.cxmod`.
+    bool has_hydrated = false;
     std::vector<std::unique_ptr<Checker>> checkers;
     // Owning indirection breaks layout recursion; direct by-value cycles remain invalid.
     std::set<std::string> active;
     // The units a phase visits, in declaration (index) order or in dependency order.
     std::vector<size_t> units_in_index_order() const {
         std::vector<size_t> indices;
-        for (size_t i = 0;
-             i < (root_only ? std::min<size_t>(1, program.units.size()) : program.units.size());
-             ++i) {
+        const size_t limit =
+            root_only ? std::min<size_t>(1, program.units.size()) : program.units.size();
+        for (size_t i = 0; i < limit; ++i) {
+            if (!root_only && program.units[i]->snapshot_hydrated) {
+                continue;
+            }
             indices.push_back(i);
         }
         return indices;
     }
     std::vector<size_t> units_in_order() const {
-        return root_only ? std::vector<size_t>{0} : program.order;
+        if (root_only) {
+            return std::vector<size_t>{0};
+        }
+        if (!has_hydrated) {
+            return program.order;
+        }
+        std::vector<size_t> out;
+        out.reserve(program.order.size());
+        for (const size_t idx : program.order) {
+            if (!program.units[idx]->snapshot_hydrated) {
+                out.push_back(idx);
+            }
+        }
+        return out;
     }
     // Program::checking_unit for one unit loop iteration (instances' root_made).
     struct Visiting {
@@ -25672,6 +25700,9 @@ class Phases {
     TypesDump* types_dump = nullptr;
     Phases(Program& program, bool executable, bool root_only = false)
         : program(program), executable(executable), root_only(root_only),
+          has_hydrated(!root_only && std::ranges::any_of(program.units, [](const auto& u) {
+              return u && u->snapshot_hydrated;
+          })),
           checkers(program.units.size()) {
         program.executable_build = executable;
     }
@@ -25747,8 +25778,10 @@ class Phases {
             return;
         }
         // Allocate semantic lookup state after loading. Moving a Program remains allocation-free.
-        program.structures = std::make_unique<StringUnorderedMap<Structure*>>();
-        program.enumerations = std::make_unique<StringUnorderedMap<Enumeration*>>();
+        if (!has_hydrated || !program.structures || !program.enumerations) {
+            program.structures = std::make_unique<StringUnorderedMap<Structure*>>();
+            program.enumerations = std::make_unique<StringUnorderedMap<Enumeration*>>();
+        }
         program.type_name_budget = std::max(
             program.type_name_budget, source_bytes > SIZE_MAX / type_name_bytes_per_source_byte
                                           ? SIZE_MAX
@@ -25757,7 +25790,7 @@ class Phases {
         // keep every earlier compilation's interned types.
         reset_type_interning();
         program.type_name_bytes_start = interned_type_name_bytes();
-        program.type_name_bytes_prior = 0;
+        program.type_name_bytes_prior = has_hydrated ? program.type_name_bytes_full : 0;
         program.alias_result_budget = std::max(program.alias_result_budget, source_bytes);
     }
     void declare() {
@@ -25768,6 +25801,29 @@ class Phases {
         }
         program.structures->reserve(program.structures->size() + struct_count);
         program.enumerations->reserve(program.enumerations->size() + enum_count);
+        // Phase 8A: seed C symbol registry from hydrated `shipped_std` units so user `extern C`
+        // twins and duplicate-symbol checks match a full check identically.
+        if (has_hydrated) {
+            for (const auto& unit : program.units) {
+                if (!unit->snapshot_hydrated) {
+                    continue;
+                }
+                for (size_t fi = 0; fi < unit->module.functions.size(); ++fi) {
+                    const auto& f = unit->module.functions[fi];
+                    if (f.c_abi == Function::CAbi::Extern || f.c_abi == Function::CAbi::Export) {
+                        c_symbols.emplace(
+                            f.link_name,
+                            CSymbol{unit->module.name,
+                                    f.c_abi == Function::CAbi::Extern ? unit.get() : nullptr, fi});
+                    }
+                }
+                for (const auto& g : unit->module.globals) {
+                    if (g.c_extern && !g.link_name.empty()) {
+                        c_symbols.emplace(g.link_name, CSymbol{unit->module.name, nullptr, 0});
+                    }
+                }
+            }
+        }
         for (size_t index : units_in_index_order()) {
             const Visiting visiting(program, program.units[index].get());
             auto& unit = program.units[index];
@@ -30152,7 +30208,7 @@ class Phases {
     }
     void layouts() {
         program.checking_phase = Program::phase_other;
-        if (!root_only || !program.nominal_layouts || !program.nominal_depths) {
+        if ((!root_only && !has_hydrated) || !program.nominal_layouts || !program.nominal_depths) {
             program.nominal_layouts = std::make_unique<StringUnorderedMap<StorageLayout>>();
             program.nominal_depths = std::make_unique<StringUnorderedMap<size_t>>();
             if (program.structures && program.enumerations) {
@@ -30198,6 +30254,9 @@ class Phases {
         }
         // R4c c5: instances the signatures made (fields resolved, traits settle next).
         const auto instance = [&](const auto& made) {
+            if (has_hydrated && program.nominal_layouts->contains(made->type.name.str())) {
+                return;
+            }
             auto& source =
                 *(made->instance_of ? made->instance_of->generic_unit : made->generic_unit)->source;
             recover(source, [&] {
@@ -30772,9 +30831,20 @@ class Phases {
         std::shared_ptr<NonRootBodyChecksData> saved_non_root;
         if (!root_only) {
             saved_non_root = std::make_shared<NonRootBodyChecksData>();
+            if (has_hydrated && program.non_root_body_checks) {
+                *saved_non_root = *program.non_root_body_checks;
+                for (const auto& req : saved_non_root->const_for_reqs) {
+                    reqs_by_fn[req.fn].push_back(req);
+                }
+                for (const auto& edge : saved_non_root->generic_edges) {
+                    edges_by_fn[edge.caller].push_back(edge);
+                }
+                for (const auto& req : saved_non_root->static_assert_reqs) {
+                    asserts_by_fn[req.fn].push_back(&req);
+                }
+            }
         } else if (program.non_root_body_checks) {
-            saved_non_root =
-                std::static_pointer_cast<NonRootBodyChecksData>(program.non_root_body_checks);
+            saved_non_root = program.non_root_body_checks;
             for (const auto& req : saved_non_root->const_for_reqs) {
                 reqs_by_fn[req.fn].push_back(req);
             }
@@ -32514,8 +32584,7 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
             // Run deferred `static_assert` and `const for` checks on concrete generic calls from
             // the edited plain bodies against the saved non-root body checks.
             if (program.non_root_body_checks) {
-                const auto saved_nr =
-                    std::static_pointer_cast<NonRootBodyChecksData>(program.non_root_body_checks);
+                const auto& saved_nr = program.non_root_body_checks;
                 std::unordered_map<const Function*, std::vector<Checker::ConstForReq>> reqs_by_fn;
                 std::unordered_map<const Function*, std::vector<Checker::GenericCallEdge>>
                     edges_by_fn;

@@ -25,6 +25,7 @@
 #include "build_cache.hpp"
 #include "codegen/reachability.hpp"
 #include "hash.hpp"
+#include "std_snapshot.hpp"
 #include "summary.hpp"
 
 #include <atomic>
@@ -97,6 +98,7 @@ class StdlibCache {
     [[nodiscard]] std::filesystem::path callees_path(const Digest& base_key) const;
     [[nodiscard]] std::filesystem::path summary_path(const Digest& ctx_key) const;
     [[nodiscard]] std::filesystem::path reach_path(const Digest& ctx_key) const;
+    [[nodiscard]] std::filesystem::path snapshot_path(const Digest& ctx_key) const;
 
     // Verifies integrity (MAC + size + BLAKE3) of the cached stdlib object for `cgu_key` in a
     // single streaming pass and atomically publishes an independent local copy into `local_dest`.
@@ -118,6 +120,12 @@ class StdlibCache {
     [[nodiscard]] std::optional<SummaryReachMap> load_reach(const Digest& ctx_key) const;
     void publish_summaries(const Digest& ctx_key, const SummaryFile& fresh_std_units,
                            const SummaryReachMap& fresh_std_reach) const;
+
+    // Phase 8A: MAC-verified binary checked-stdlib snapshot (`<root>/snapshot/<ctx_key>.cxmod`).
+    [[nodiscard]] std::optional<StdSnapshot>
+    load_snapshot(const Digest& ctx_key, const Digest& expected_context_digest) const;
+    void publish_snapshot(const Digest& ctx_key, const Digest& context_digest,
+                          const Program& program, const std::filesystem::path& std_root) const;
 
     // Evicts oldest-mtime cache entries under `<root>/gc.lock` until total size <= `max_bytes`
     // (`0` = unlimited, no-op).

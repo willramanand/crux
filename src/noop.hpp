@@ -54,6 +54,8 @@ struct Counters {
     // Phase 5A: CGUs emitted via the fast non-LLVM x86_64 backend vs LLVM this build.
     uint64_t fast_cgus = 0;
     uint64_t llvm_cgus = 0;
+    // Phase 8A: 1 when precompiled binary `std.cxmod` hydrated `shipped_std` units this build.
+    uint64_t std_snapshot_hit = 0;
     void count_ir(const std::string& ir);
 };
 // The --timings report (schema 0.2): stages, counters, cache hit, LLVM mapped. P2 a0
