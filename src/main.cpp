@@ -116,6 +116,7 @@ void help() {
                  "thread), --no-incremental (build: read no cache, like a clean build; "
                  "CLYNX_NO_INCREMENTAL=1), --verify-incremental (build: then a clean shadow "
                  "build in a temp dir, objects + executable compared; CLYNX_VERIFY_INCREMENTAL=1), "
+                 "--explain-cache (build/run: print cache hit/miss reasons to stderr), "
                  "--frontend=cxx|crux|clynx (default crux/clynx for check/build/run, cxx in doc; "
                  "CLYNX_FRONTEND), "
                  "--progress=auto|always|never (stage progress on stderr; default auto = a "
@@ -565,6 +566,7 @@ static int run_compiler(int argc, char** argv) {
     std::string diagnostic_style_flag;
     std::string priority_flag;
     bool verbose = false;
+    bool explain_cache = false;
     const progress::Session progress_session; // every exit clears the progress line
     // Detect JSON/color/style preferences even if an earlier argument is invalid.
     for (int i = 2; i < argc; ++i) {
@@ -841,6 +843,8 @@ static int run_compiler(int argc, char** argv) {
                 }
             } else if (arg == "-v" || arg == "--verbose") {
                 verbose = true;
+            } else if (arg == "--explain-cache") {
+                explain_cache = true;
             } else if (arg.starts_with('-')) {
                 source.fail("E0005", "unknown option '" + arg + "'", {0, 0});
             } else if (input.empty()) {
@@ -905,6 +909,9 @@ static int run_compiler(int argc, char** argv) {
         }
         if (lint_check && command != "check") {
             source.fail("E0005", "--lint is a check option (cruxc check FILE --lint)", {0, 0});
+        }
+        if (explain_cache && command != "build" && command != "run") {
+            source.fail("E0005", "--explain-cache is a build/run option", {0, 0});
         }
         if (command == "check" && debug_level != LoweringOptions::Debug::None) {
             source.fail("E0005", "--debug is a build option (check emits no code)", {0, 0});
@@ -1259,8 +1266,6 @@ static int run_compiler(int argc, char** argv) {
         }
         request.jobs = jobs;
         request.borrow_work_scale = borrow_work_scale();
-        const auto request_slot = slot_for(request.requested_output);
-        const auto input_manifest_file = noop_manifest_file(request);
         // H1.3a: debug level + remap are input-manifest context fields (crux-input-3), so debug
         // builds take the no-op too and a level change is a miss.
         std::optional<BoundedRead> entry_read; // the fast path's read, reused by the frontend
@@ -1274,6 +1279,8 @@ static int run_compiler(int argc, char** argv) {
         request.link_archives = link_archives;
         request.link_cpp = link_cpp;
         request.lto = lto_key;
+        const auto request_slot = slot_for(request.requested_output);
+        const auto input_manifest_file = noop_manifest_file(request);
         // P2 b1: `crux build` ran this same check in its own process to a miss just before
         // spawning cruxc: not repeated here. Removed, so nothing cruxc spawns inherits it.
         const bool noop_checked =
@@ -1289,8 +1296,22 @@ static int run_compiler(int argc, char** argv) {
             !noop_checked && !no_incremental && command != "check" && !emit_llvm && !emit_obj &&
             layout_path.empty() && panic_gate.entries.empty() &&
             panic_gate.allowlist_path.empty() && fault == IrFault::None && noop_allowed(request);
+        std::string noop_explain;
         const auto input_hit =
-            input_fast_path ? check_noop(request, timings, secret_value, entry_read) : std::nullopt;
+            input_fast_path ? check_noop(request, timings, secret_value, entry_read,
+                                         explain_cache ? &noop_explain : nullptr)
+                            : std::nullopt;
+        if (explain_cache && !noop_explain.empty()) {
+            const progress::Hold quiet;
+            std::cerr << noop_explain;
+        } else if (explain_cache && !input_fast_path && !noop_checked &&
+                   (command == "build" || command == "run")) {
+            const progress::Hold quiet;
+            std::cerr << (no_incremental
+                              ? "[cache] noop skipped: --no-incremental\n"
+                              : "[cache] noop skipped: fast path disabled by build options or "
+                                "environment\n");
+        }
         if (input_hit) {
             // D42: nothing ran, nothing is rewritten (metadata.json untouched, LLVM never
             // loaded); every check passed when the manifest was written and its inputs are equal.
@@ -1572,12 +1593,17 @@ static int run_compiler(int argc, char** argv) {
             }
         }
         const bool dump_active = !environment_value("CRUX_INTERNAL_DUMP").value_or("").empty();
-        const bool want_crux_tables = frontend == "crux" && command != "check" && command != "doc";
-        const bool crux_standalone =
-            want_crux_tables && !dump_active && !syntax_failed && !library && !test_build &&
-            !bench_build && has_entry_main && layout_path.empty() && !lint_check && !doc_check &&
-            !doc_command && panic_gate.entries.empty() && panic_gate.allowlist_path.empty() &&
-            !environment_value("CRUX_INTERNAL_BORROW_FACTS");
+        const bool force_cx_tables =
+            environment_value("CRUX_INTERNAL_FORCE_CX_TABLES") == std::optional<std::string>("1");
+        const bool standalone_eligible =
+            !dump_active && !syntax_failed && !library && !test_build && !bench_build &&
+            has_entry_main && layout_path.empty() && !lint_check && !doc_check && !doc_command &&
+            panic_gate.entries.empty() && panic_gate.allowlist_path.empty() &&
+            !environment_value("CRUX_INTERNAL_BORROW_FACTS") &&
+            (force_cx_tables || frontend_cx::can_potentially_rehydrate_standalone(program));
+        const bool want_crux_tables = frontend == "crux" && command != "check" &&
+                                      command != "doc" && (force_cx_tables || standalone_eligible);
+        const bool crux_standalone = want_crux_tables && standalone_eligible;
         bool rehydrated = false;
         if (crux_standalone) {
             const progress::Scope check_stage(progress::Stage::check, program.units.size());
@@ -1656,7 +1682,7 @@ static int run_compiler(int argc, char** argv) {
             active.clear();
             throw Stop{};
         }
-        if (want_crux_tables && !rehydrated) {
+        if (want_crux_tables && !rehydrated && (!crux_standalone || force_cx_tables)) {
             timings.measure("cx.import", [&] {
                 std::string error;
                 if (!rehydrate_program_from_crux(program, error)) {
@@ -1984,11 +2010,18 @@ static int run_compiler(int argc, char** argv) {
             const auto link = vendor_link_inputs(vendor_needed, vendor_dir);
             link_identity += "\nvendor-inputs";
             const auto notices = third_party_notices_path(output);
+            const auto is_vendor_archive = [&](const fs::path& file) {
+                return std::find(link.archives.begin(), link.archives.end(), file) !=
+                       link.archives.end();
+            };
             for (const auto& file : vendor_noop_inputs(link, vendor_dir, output)) {
                 if (file == notices) {
                     continue;
                 }
-                const auto digest = file_product_digest(secret, file, source_size_limit());
+                const auto limit = is_vendor_archive(file)
+                                       ? object_size_limit
+                                       : static_cast<uint64_t>(source_size_limit());
+                const auto digest = file_product_digest(secret, file, limit);
                 link_identity +=
                     "\n" + file.string() + "=" +
                     (digest ? std::to_string(digest->size) + ":" + to_hex(digest->digest)
@@ -2008,6 +2041,7 @@ static int run_compiler(int argc, char** argv) {
         std::vector<Digest> base_keys;
         std::vector<std::optional<std::vector<std::string>>> callees(copying ? cgu_count : 0);
         std::optional<std::vector<CopyRecord>> copy_records;
+        std::string cgu_explain;
         const bool hit = timings.measure("artifact_validation", [&] {
             keys = cgu_keys(
                 secret,
@@ -2096,7 +2130,42 @@ static int run_compiler(int argc, char** argv) {
                     misses.push_back(i);
                 }
             }
+            auto cgu_label = [&](size_t idx) {
+                const auto& cgu = cgus.cgus[idx];
+                std::string name = cgu.whole_program ? std::string("<program>")
+                                   : cgu.instances   ? std::string("<instances>")
+                                                     : program.units[cgu.unit]->module.name;
+                if (cgu.buckets > 1) {
+                    name += '#' + std::to_string(cgu.bucket);
+                }
+                return name;
+            };
             if (!misses.empty() || !manifest) {
+                if (explain_cache) {
+                    if (no_incremental) {
+                        cgu_explain += "[cache] cgu cache bypassed (--no-incremental)\n";
+                    } else if (!use_store) {
+                        cgu_explain += "[cache] cgu cache disabled (emit-llvm or fault injection)\n";
+                    } else if (!manifest) {
+                        cgu_explain += "[cache] no cgu manifest (rebuilding " +
+                                       std::to_string(cgu_count) + " cgus)\n";
+                    } else {
+                        for (const size_t i : misses) {
+                            if (copying && !callees[i]) {
+                                cgu_explain += "[cache] cgu " + std::to_string(i) + " (" +
+                                               cgu_label(i) +
+                                               ") copy callees changed (no copy record)\n";
+                            } else if (recorded.find(keys[i]) == recorded.end()) {
+                                cgu_explain += "[cache] cgu " + std::to_string(i) + " (" +
+                                               cgu_label(i) + ") key miss" +
+                                               (copying ? " or copy callees changed\n" : "\n");
+                            } else {
+                                cgu_explain += "[cache] cgu " + std::to_string(i) + " (" +
+                                               cgu_label(i) + ") store object missing/corrupt\n";
+                            }
+                        }
+                    }
+                }
                 return false;
             }
             // Every object reused: the executable is current only if its record (link
@@ -2104,12 +2173,32 @@ static int run_compiler(int argc, char** argv) {
             // A deleted PDB of a Windows debug build relinks (H1.3a), as does a deleted import
             // library of a Windows DLL (RF2.a2).
             const auto record = executable_record(secret, link_identity, keys, output);
-            return record && digest_equal(*record, manifest->executable) &&
-                   // The header is rewritten after either path (not a link product).
-                   !library_products_missing(*selected, library_kind, "", debug_name, output) &&
-                   !sanitizer_runtime_missing(*selected, sanitize, output) &&
-                   (vendor_needed.empty() || fs::is_regular_file(third_party_notices_path(output)));
+            const bool exe_match = record && digest_equal(*record, manifest->executable);
+            const bool lib_missing =
+                library_products_missing(*selected, library_kind, "", debug_name, output);
+            const bool san_missing = sanitizer_runtime_missing(*selected, sanitize, output);
+            const bool notices_missing =
+                !vendor_needed.empty() && !fs::is_regular_file(third_party_notices_path(output));
+            const bool full_hit = exe_match && !lib_missing && !san_missing && !notices_missing;
+            if (explain_cache) {
+                if (full_hit) {
+                    cgu_explain += "[cache] all " + std::to_string(cgu_count) + " cgus reused\n";
+                } else if (!exe_match) {
+                    cgu_explain += "[cache] link identity or output binary changed (relinking)\n";
+                } else if (lib_missing) {
+                    cgu_explain += "[cache] library side product missing (relinking)\n";
+                } else if (san_missing) {
+                    cgu_explain += "[cache] sanitizer runtime missing (relinking)\n";
+                } else if (notices_missing) {
+                    cgu_explain += "[cache] third-party notices missing (relinking)\n";
+                }
+            }
+            return full_hit;
         });
+        if (explain_cache && !cgu_explain.empty()) {
+            const progress::Hold quiet;
+            std::cerr << cgu_explain;
+        }
         // P2 b4: a skipped unit has no checked plain bodies to lower; its CGUs must all hit.
         if (summaries) {
             for (const auto i : misses) {
@@ -3016,8 +3105,15 @@ static int run_compiler(int argc, char** argv) {
                 const auto vendor_dir = vendor_root();
                 const auto link = vendor_link_inputs(vendor_needed, vendor_dir);
                 vendor_recorded = link.error.empty();
+                const auto is_vendor_archive = [&](const fs::path& file) {
+                    return std::find(link.archives.begin(), link.archives.end(), file) !=
+                           link.archives.end();
+                };
                 for (const auto& file : vendor_noop_inputs(link, vendor_dir, output)) {
-                    const auto digest = file_product_digest(secret, file, source_size_limit());
+                    const auto limit = is_vendor_archive(file)
+                                           ? object_size_limit
+                                           : static_cast<uint64_t>(source_size_limit());
+                    const auto digest = file_product_digest(secret, file, limit);
                     if (!digest || !vendor_recorded) {
                         vendor_recorded = false;
                         break;

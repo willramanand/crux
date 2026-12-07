@@ -1649,6 +1649,8 @@ void help() {
         << " build|run|test [--verify-incremental]  (then a clean shadow build in a temp "
            "dir; a differing object / executable is an error with a repro dump)\n"
         << "  " << cli
+        << " build|run|test [--explain-cache]  (print cache hit/miss reasons to stderr)\n"
+        << "  " << cli
         << " test [FILTER] [--exclude FILTER]... [--tag TAG]... [--exclude-tag TAG]... "
            "[-j N] [--test-jobs N] [--release]  (`test` declarations run in parallel by default, "
            "then `@test::serial` tests and standalone tests/*.cx programs; zero means success)\n"
@@ -1716,8 +1718,10 @@ noop_in_process(const fs::path& compiler, const std::string& plan_text,
                 const std::string& jobs, const std::string& borrow_scale,
                 const crux::TargetDescription& target, bool json, const std::string& library,
                 const std::string& header, const std::vector<std::string>& link_archives,
-                bool link_cpp, const std::string& lto, bool& checked_miss) {
+                bool link_cpp, const std::string& lto, bool& checked_miss, bool explain_cache,
+                std::string& explain_text) {
     checked_miss = false;
+    explain_text.clear();
     try {
         if (crux::environment_value("CRUX_INTERNAL_NOOP") == std::optional<std::string>("spawn")) {
             return std::nullopt;
@@ -1764,7 +1768,8 @@ noop_in_process(const fs::path& compiler, const std::string& plan_text,
         timings.origin = driver_start; // P2 a0: a hit's total_ms covers the driver too
         std::optional<crux::Digest> secret;
         std::optional<crux::BoundedRead> entry_read;
-        const auto hit = crux::check_noop(request, timings, secret, entry_read);
+        const auto hit = crux::check_noop(request, timings, secret, entry_read,
+                                          explain_cache ? &explain_text : nullptr);
         if (!hit) {
             checked_miss = true;
             return std::nullopt;
@@ -1773,6 +1778,9 @@ noop_in_process(const fs::path& compiler, const std::string& plan_text,
             crux::write_file(timings_path, timings.json(crux::llvm_library_mapped()));
         }
         auto [out, err] = crux::noop_hit_report(request, json, target.name, hit->output);
+        if (explain_cache && !explain_text.empty()) {
+            err += explain_text;
+        }
 #ifdef _WIN32
         // cruxc writes its report through text-mode stdout / stderr: captured, lines end CRLF.
         for (auto* text : {&out, &err}) {
@@ -1876,6 +1884,7 @@ int run_project(int argc, char** argv) {
         // P2 b8 (TOOLCHAIN.md "Incremental builds"): passed to cruxc; either skips the driver's
         // own input-manifest no-op (CRUX_NO_INCREMENTAL is inherited and read by both).
         bool no_incremental = false;
+        bool explain_cache = false;
         // CRUX_VERIFY_INCREMENTAL is the flag's alias: it must also skip the in-process no-op, or
         // the stale no-op hit it exists to catch is never compared.
         const auto verify_environment = crux::clynx_env("VERIFY_INCREMENTAL").value_or("");
@@ -2036,6 +2045,8 @@ int run_project(int argc, char** argv) {
                 }
             } else if (arg == "--no-incremental") {
                 no_incremental = true;
+            } else if (arg == "--explain-cache") {
+                explain_cache = true;
             } else if (arg == "--verify-incremental") {
                 verify_incremental = true;
             } else if (arg == "--borrow-work-scale") {
@@ -2287,7 +2298,9 @@ int run_project(int argc, char** argv) {
              report.command != "doc") ||
             ((!test_jobs_str.empty() || !test_excludes.empty() || !test_include_tags.empty() ||
               !test_exclude_tags.empty()) &&
-             report.command != "test")) {
+             report.command != "test") ||
+            (explain_cache && !executable_command && report.command != "test" && !bench_cmd &&
+             !fuzz)) {
             throw cp::Error("PKG0001", "option does not apply to the requested command");
         }
         std::string effective_cache_dir = cache_dir;
@@ -2783,12 +2796,14 @@ int run_project(int argc, char** argv) {
             }
             start = std::chrono::steady_clock::now();
             bool noop_missed = false;
+            std::string noop_explain;
             if (!checking && !panic_gated && !no_incremental && !verify_incremental) {
                 if (auto hit = noop_in_process(
                         compiler, plan_text, entry.entry, cache_root, destination, report_path,
                         crux::opt_option(opt), debug_level, sanitize_key, jobs, borrow_scale,
                         *selected, report.json, library_kind, header, link_archives,
-                        cs_build.used_cpp, effective_lto, noop_missed)) {
+                        cs_build.used_cpp, effective_lto, noop_missed, explain_cache,
+                        noop_explain)) {
                     report.compiler = std::move(hit->output);
                     report.phases.push_back({"input_manifest", elapsed(start), true});
                     destination = hit->executable;
@@ -2797,6 +2812,10 @@ int run_project(int argc, char** argv) {
                         std::cerr << "[crux] cache hit (no-op): " << destination.string() << '\n';
                     }
                 }
+            } else if (explain_cache && !checking) {
+                noop_explain = no_incremental
+                                   ? "[cache] noop skipped: --no-incremental\n"
+                                   : "[cache] noop skipped: fast path disabled by build options\n";
             }
             if (!report.compiler) {
                 PlanFile plan(plan_text);
@@ -2901,6 +2920,9 @@ int run_project(int argc, char** argv) {
                 if (no_incremental && !checking) {
                     command.push_back("--no-incremental");
                 }
+                if (explain_cache && !checking) {
+                    command.push_back("--explain-cache");
+                }
                 if (verify_incremental && !checking) {
                     command.push_back("--verify-incremental");
                 }
@@ -2939,6 +2961,20 @@ int run_project(int argc, char** argv) {
                 }
                 report.compiler =
                     crux::capture_process(command, SIZE_MAX, false, 0, nullptr, nullptr, &origin);
+                if (explain_cache && !noop_explain.empty()) {
+#ifdef _WIN32
+                    std::string translated;
+                    for (char c : noop_explain) {
+                        if (c == '\n') {
+                            translated += '\r';
+                        }
+                        translated += c;
+                    }
+                    report.compiler->err = translated + report.compiler->err;
+#else
+                    report.compiler->err = noop_explain + report.compiler->err;
+#endif
+                }
                 report.phases.push_back({checking ? "compiler_check" : "compiler_build_and_link",
                                          elapsed(start), std::nullopt});
             }

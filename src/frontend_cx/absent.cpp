@@ -16,4 +16,7 @@ void install_parser() {}
 void install_resolver() {}
 void install_checker() {}
 void install_borrow_checker() {}
+bool can_potentially_rehydrate_standalone(const Program& /*program*/) {
+    return false;
+}
 } // namespace crux::frontend_cx

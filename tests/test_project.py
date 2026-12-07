@@ -2898,6 +2898,20 @@ fn main(): i32 {
         self.assertEqual(phases(report)[-2:],['input_manifest','execution'])
         self.assertEqual(report['tests'][0]['exit_code'],0)
 
+    def test_crux_explain_cache(self):
+        """crux build --explain-cache prints [cache] noop and CGU reasons while keeping JSON clean."""
+        app=self.new('explain-app')
+        (app/'src/main.cx').write_text('module main; fn main():i32{return 5;}')
+        cold=self.invoke('build','--manifest-path',app/'crux.toml','--offline','--explain-cache')
+        self.assertIn('[cache] no input manifest',cold['compiler_stderr'])
+        self.assertIn('[cache] no cgu manifest',cold['compiler_stderr'])
+        hit=self.invoke('build','--manifest-path',app/'crux.toml','--offline','--explain-cache')
+        self.assertIn('[cache] noop manifest hit',hit['compiler_stderr'])
+        (app/'src/main.cx').write_text('module main; fn main():i32{return 6;}')
+        miss=self.invoke('build','--manifest-path',app/'crux.toml','--offline','--explain-cache')
+        self.assertIn('[cache] source/vendor file changed or exceeded limit:',miss['compiler_stderr'])
+        self.assertIn('key miss',miss['compiler_stderr'])
+
     def test_noop_miss_hint_skips_cruxc_check(self):
         """P2 b1: crux's in-process no-op miss tells the cruxc it spawns
         (CRUX_INTERNAL_NOOP_CHECKED=miss), which then skips its own repeat of the check (no stage
