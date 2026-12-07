@@ -253,9 +253,9 @@ fs::path cache_slot(const std::string& source_path, const fs::path& destination,
 // (--emit-llvm, D35) and the object store `objects/` (D40) are written through the same way.
 void check_cache_links(const fs::path& cache_root, const fs::path& slot) {
     for (const auto& leaf :
-         {slot / "staging", slot / "ir", slot / "thinlto-cache", fs::path("objects"),
-          fs::path("bundles"), fs::path("dev-deps"), fs::path("embedded-runtime"),
-          fs::path("stat-index.v1")}) {
+         {slot / "staging", slot / "ir", slot / "thinlto-cache", slot / "dev-deps-sidecar",
+          fs::path("objects"), fs::path("bundles"), fs::path("dev-deps"),
+          fs::path("embedded-runtime"), fs::path("stat-index.v1")}) {
         auto root = cache_root.lexically_normal();
         if (!root.has_filename() && root.has_relative_path()) {
             root = root.parent_path(); // "dir/" -> "dir"
@@ -545,6 +545,156 @@ bool dev_shared_deps_from_environment() {
                                               : static_cast<char>(u));
     }
     return lower == "1" || lower == "on" || lower == "true";
+}
+
+bool shared_link_configured() {
+    static const char* const captured[] = {CRUX_LINK_SHARED_ARGUMENTS nullptr};
+    return captured[0] != nullptr;
+}
+
+bool resolve_dev_shared_deps(std::optional<bool> cli_flag, int opt_level,
+                             std::string_view library_kind, std::string_view sanitize,
+                             bool no_incremental, bool verify_incremental,
+                             const TargetDescription& target) {
+    if (!shared_link_configured() || opt_level != 0 || !library_kind.empty() || !sanitize.empty() ||
+        no_incremental || incremental_disabled_by_environment() || verify_incremental) {
+        return false;
+    }
+    if (environment_value("CRUX_INTERNAL_VERIFY_INCREMENTAL") == std::optional<std::string>("1") ||
+        environment_value("CRUX_INTERNAL_DISABLE_DEV_SHARED_DEPS") ==
+            std::optional<std::string>("1")) {
+        return false;
+    }
+    const std::string_view os(target.os);
+    if (os != "windows" && os != "linux") {
+        return false;
+    }
+    return cli_flag.value_or(dev_shared_deps_from_environment());
+}
+
+namespace {
+constexpr std::string_view sidecar_header = "crux-dev-deps-sidecar-1\n";
+constexpr std::size_t sidecar_max_bytes = 512;
+constexpr std::uint64_t sidecar_max_runtime_bytes = std::uint64_t{256} << 20U;
+
+Digest sidecar_mac(const Digest& secret, std::string_view body) {
+    Hasher h(secret);
+    h.update("crux-dev-deps-sidecar-mac-1\n");
+    h.update(body);
+    return h.digest();
+}
+
+std::optional<Digest> parse_sidecar_hex64(std::string_view text) {
+    if (text.size() != hash_size * 2U) {
+        return std::nullopt;
+    }
+    Digest out{};
+    for (std::size_t i = 0; i < hash_size; ++i) {
+        auto nib = [](char c) -> int {
+            if (c >= '0' && c <= '9') {
+                return c - '0';
+            }
+            if (c >= 'a' && c <= 'f') {
+                return 10 + (c - 'a');
+            }
+            return -1;
+        };
+        const int hi = nib(text[2U * i]);
+        const int lo = nib(text[2U * i + 1U]);
+        if (hi < 0 || lo < 0) {
+            return std::nullopt;
+        }
+        out[i] = static_cast<unsigned char>((hi << 4) | lo);
+    }
+    return out;
+}
+
+bool valid_sidecar_filename(std::string_view name) {
+    if (name.empty() || name.size() > 128 || name == "." || name == "..") {
+        return false;
+    }
+    for (const char c : name) {
+        const auto u = static_cast<unsigned char>(c);
+        if (u <= 0x20U || u >= 0x7FU || c == '/' || c == '\\' || c == ':') {
+            return false;
+        }
+    }
+    return true;
+}
+} // namespace
+
+std::string format_dev_deps_sidecar(const Digest& secret, std::string_view filename,
+                                    const FileDigest& digest) {
+    const std::string body = "file " + std::string(filename) + "\nsize " +
+                             std::to_string(digest.size) + "\nproduct " + to_hex(digest.digest) +
+                             '\n';
+    return std::string(sidecar_header) + "mac " + to_hex(sidecar_mac(secret, body)) + '\n' + body;
+}
+
+std::string format_dev_deps_sidecar_none(const Digest& secret) {
+    constexpr std::string_view body = "none\n";
+    return std::string(sidecar_header) + "mac " + to_hex(sidecar_mac(secret, body)) + '\n' +
+           std::string(body);
+}
+
+std::optional<DevDepsSidecar> parse_dev_deps_sidecar(const Digest& secret, std::string_view bytes) {
+    if (bytes.size() > sidecar_max_bytes || !bytes.starts_with(sidecar_header)) {
+        return std::nullopt;
+    }
+    bytes.remove_prefix(sidecar_header.size());
+    constexpr std::string_view mac_tag = "mac ";
+    constexpr std::size_t hex_len = hash_size * 2U;
+    if (bytes.size() < mac_tag.size() + hex_len + 1U || !bytes.starts_with(mac_tag) ||
+        bytes[mac_tag.size() + hex_len] != '\n') {
+        return std::nullopt;
+    }
+    const auto recorded_mac = parse_sidecar_hex64(bytes.substr(mac_tag.size(), hex_len));
+    if (!recorded_mac) {
+        return std::nullopt;
+    }
+    bytes.remove_prefix(mac_tag.size() + hex_len + 1U);
+    if (!digest_equal(*recorded_mac, sidecar_mac(secret, bytes))) {
+        return std::nullopt;
+    }
+    if (bytes == "none\n") {
+        return DevDepsSidecar{false, {}, {}};
+    }
+    auto next_line = [&]() -> std::optional<std::string_view> {
+        const auto nl = bytes.find('\n');
+        if (nl == std::string_view::npos) {
+            return std::nullopt;
+        }
+        const std::string_view line = bytes.substr(0, nl);
+        bytes.remove_prefix(nl + 1U);
+        return line;
+    };
+    const auto l1 = next_line();
+    const auto l2 = next_line();
+    const auto l3 = next_line();
+    if (!l1 || !l2 || !l3 || !bytes.empty()) {
+        return std::nullopt;
+    }
+    if (!l1->starts_with("file ") || !l2->starts_with("size ") || !l3->starts_with("product ")) {
+        return std::nullopt;
+    }
+    const std::string_view fname = l1->substr(5);
+    const std::string_view sz_text = l2->substr(5);
+    const std::string_view prod_text = l3->substr(8);
+    if (!valid_sidecar_filename(fname) || sz_text.empty() || sz_text.size() > 20 ||
+        (sz_text.size() > 1 && sz_text[0] == '0')) {
+        return std::nullopt;
+    }
+    std::uint64_t size = 0;
+    const auto [ptr, ec] = std::from_chars(sz_text.data(), sz_text.data() + sz_text.size(), size);
+    if (ec != std::errc{} || ptr != sz_text.data() + sz_text.size() || size == 0 ||
+        size > sidecar_max_runtime_bytes) {
+        return std::nullopt;
+    }
+    const auto prod = parse_sidecar_hex64(prod_text);
+    if (!prod) {
+        return std::nullopt;
+    }
+    return DevDepsSidecar{true, std::string(fname), FileDigest{*prod, size}};
 }
 
 std::string resolve_backend_key(std::string_view backend, const std::string& option,

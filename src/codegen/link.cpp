@@ -15,6 +15,7 @@
 #include <limits>
 #include <sstream>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 
 #ifdef _WIN32
@@ -1177,8 +1178,10 @@ bool inspect_coff_object(std::string_view bytes, CoffSymbolSummary& out) {
     const std::uint32_t sym_offset = read_le32(raw + 8);
     const std::uint32_t num_symbols = read_le32(raw + 12);
     const std::uint16_t opt_header_size = read_le16(raw + 16);
-    if (machine == 0 && num_sections == 0xFFFFU) {
-        return false; // BigObj / import header
+    // Validate known COFF target machines (also rejects BigObj/import header where machine == 0).
+    if (machine != 0x8664U /*AMD64*/ && machine != 0xAA64U /*ARM64*/ &&
+        machine != 0x014CU /*I386*/) {
+        return false;
     }
     const std::size_t sec_table = 20U + static_cast<std::size_t>(opt_header_size);
     const std::size_t sec_bytes = static_cast<std::size_t>(num_sections) * 40U;
@@ -1363,6 +1366,9 @@ bool inspect_coff_archive(std::string_view bytes, CoffSymbolSummary& out) {
         if (name == "/" || name == "//" || name == "/<ECSYMBOLS>/" || name == "/SYM64/") {
             continue;
         }
+        if (name.starts_with("#1/")) {
+            return false; // BSD extended member name: reject cleanly
+        }
         CoffSymbolSummary member;
         if (!inspect_coff_object(body, member)) {
             return false;
@@ -1425,9 +1431,9 @@ std::vector<bool> partition_dev_deps_windows(const std::vector<CoffSymbolSummary
     }
     for (std::size_t i = 0; i < n; ++i) {
         const auto& c = candidates[i];
-        bool ok = c.eligible;
+        bool ok = c.eligible && !c.symbols.has_weak_external;
         if (ok && c.kind == DevDepsCandidate::Kind::StdCgu) {
-            if (c.symbols.has_crt_section || c.symbols.has_drectve || c.symbols.has_weak_external) {
+            if (c.symbols.has_crt_section || c.symbols.has_drectve) {
                 ok = false;
             }
         }
@@ -1515,7 +1521,7 @@ std::vector<bool> partition_dev_deps_windows(const std::vector<CoffSymbolSummary
 
 Digest dev_deps_key(const Digest& secret, const DevDepsKeyInput& input) {
     Hasher h(secret);
-    h.update("crux-dev-deps-1\n");
+    h.update("crux-dev-deps-2\n");
     auto push_field = [&](std::string_view field) {
         const std::string len = std::to_string(field.size());
         h.update(len).update(":").update(field).update("\n");
@@ -1622,6 +1628,245 @@ std::optional<DevDepsMeta> parse_dev_deps_meta(const Digest& secret, std::string
     return DevDepsMeta{FileDigest{*dll_prod, *dll_size}, FileDigest{*lib_prod, *lib_size}};
 }
 
+namespace {
+constexpr std::size_t dev_deps_cache_max_entries = 8;
+constexpr std::uint64_t dev_deps_cache_max_total_bytes = std::uint64_t{512} << 20U; // 512 MiB
+
+// Synthesizes a minimal deterministic Win64 COFF object whose `.CRT$XCU` constructor tail-jumps to
+// `crux_rt_mark_executable()`. Linked ONLY into `dev-deps-<key32>.dll` (which is exclusively used
+// by executable builds, never `--lib shared` DLLs), guaranteeing `crux_rt_is_executable() == 1`
+// before `main()` even when the program does not import `std::crash` / `std::os::signal`.
+std::string make_windows_mark_executable_ctor_obj() {
+    auto push_le16 = [](std::string& s, std::uint16_t v) {
+        s.push_back(static_cast<char>(v & 0xFFU));
+        s.push_back(static_cast<char>((v >> 8U) & 0xFFU));
+    };
+    auto push_le32 = [](std::string& s, std::uint32_t v) {
+        s.push_back(static_cast<char>(v & 0xFFU));
+        s.push_back(static_cast<char>((v >> 8U) & 0xFFU));
+        s.push_back(static_cast<char>((v >> 16U) & 0xFFU));
+        s.push_back(static_cast<char>((v >> 24U) & 0xFFU));
+    };
+
+    std::string strtab(4, '\0');
+    auto add_str = [&](std::string_view name) -> std::uint32_t {
+        const auto off = static_cast<std::uint32_t>(strtab.size());
+        strtab.append(name.data(), name.size());
+        strtab.push_back('\0');
+        return off;
+    };
+    const std::uint32_t sym0_off = add_str("crux_rt_mark_executable");
+    const std::uint32_t sym1_off = add_str("crux_dev_deps_mark_exe_fn");
+    const std::uint32_t sym2_off = add_str("crux_dev_deps_mark_exe_ctor");
+    const auto str_sz = static_cast<std::uint32_t>(strtab.size());
+    strtab[0] = static_cast<char>(str_sz & 0xFFU);
+    strtab[1] = static_cast<char>((str_sz >> 8U) & 0xFFU);
+    strtab[2] = static_cast<char>((str_sz >> 16U) & 0xFFU);
+    strtab[3] = static_cast<char>((str_sz >> 24U) & 0xFFU);
+
+    constexpr std::uint32_t text_off = 20U + 2U * 40U;   // 100
+    constexpr std::uint32_t text_reloc_off = text_off + 5U; // 105
+    constexpr std::uint32_t crt_off = text_reloc_off + 10U; // 115
+    constexpr std::uint32_t crt_reloc_off = crt_off + 8U;   // 123
+    constexpr std::uint32_t sym_off = crt_reloc_off + 10U;  // 133
+
+    std::string obj;
+    obj.reserve(sym_off + 3U * 18U + strtab.size());
+    // COFF header (20 bytes)
+    push_le16(obj, 0x8664U); // IMAGE_FILE_MACHINE_AMD64
+    push_le16(obj, 2U);      // NumberOfSections
+    push_le32(obj, 0U);      // TimeDateStamp
+    push_le32(obj, sym_off); // PointerToSymbolTable
+    push_le32(obj, 3U);      // NumberOfSymbols
+    push_le16(obj, 0U);      // SizeOfOptionalHeader
+    push_le16(obj, 0U);      // Characteristics
+
+    // Section 1: .text (40 bytes)
+    obj.append(".text\0\0\0", 8);
+    push_le32(obj, 0U);             // VirtualSize
+    push_le32(obj, 0U);             // VirtualAddress
+    push_le32(obj, 5U);             // SizeOfRawData
+    push_le32(obj, text_off);       // PointerToRawData
+    push_le32(obj, text_reloc_off); // PointerToRelocations
+    push_le32(obj, 0U);             // PointerToLinenumbers
+    push_le16(obj, 1U);             // NumberOfRelocations
+    push_le16(obj, 0U);             // NumberOfLinenumbers
+    push_le32(obj, 0x60500020U);    // CNT_CODE | ALIGN_16BYTES | MEM_EXECUTE | MEM_READ
+
+    // Section 2: .CRT$XCU (40 bytes)
+    obj.append(".CRT$XCU", 8);
+    push_le32(obj, 0U);            // VirtualSize
+    push_le32(obj, 0U);            // VirtualAddress
+    push_le32(obj, 8U);            // SizeOfRawData
+    push_le32(obj, crt_off);       // PointerToRawData
+    push_le32(obj, crt_reloc_off); // PointerToRelocations
+    push_le32(obj, 0U);            // PointerToLinenumbers
+    push_le16(obj, 1U);            // NumberOfRelocations
+    push_le16(obj, 0U);            // NumberOfLinenumbers
+    push_le32(obj, 0x40400040U);   // CNT_INITIALIZED_DATA | ALIGN_8BYTES | MEM_READ
+
+    // .text payload: jmp rel32 (crux_rt_mark_executable)
+    obj.push_back(static_cast<char>(0xE9U));
+    push_le32(obj, 0U);
+    // .text reloc: VirtualAddress=1, SymbolTableIndex=0, Type=IMAGE_REL_AMD64_REL32 (4)
+    push_le32(obj, 1U);
+    push_le32(obj, 0U);
+    push_le16(obj, 4U);
+
+    // .CRT$XCU payload: 8-byte pointer slot
+    push_le32(obj, 0U);
+    push_le32(obj, 0U);
+    // .CRT$XCU reloc: VirtualAddress=0, SymbolTableIndex=1, Type=IMAGE_REL_AMD64_ADDR64 (1)
+    push_le32(obj, 0U);
+    push_le32(obj, 1U);
+    push_le16(obj, 1U);
+
+    // Symbol 0: extern crux_rt_mark_executable (undefined external)
+    push_le32(obj, 0U);
+    push_le32(obj, sym0_off);
+    push_le32(obj, 0U);
+    push_le16(obj, 0U);     // IMAGE_SYM_UNDEFINED
+    push_le16(obj, 0x20U);  // function
+    obj.push_back(static_cast<char>(2U)); // IMAGE_SYM_CLASS_EXTERNAL
+    obj.push_back('\0');
+
+    // Symbol 1: static crux_dev_deps_mark_exe_fn (.text + 0)
+    push_le32(obj, 0U);
+    push_le32(obj, sym1_off);
+    push_le32(obj, 0U);
+    push_le16(obj, 1U);     // section 1 (.text)
+    push_le16(obj, 0x20U);  // function
+    obj.push_back(static_cast<char>(3U)); // IMAGE_SYM_CLASS_STATIC
+    obj.push_back('\0');
+
+    // Symbol 2: extern crux_dev_deps_mark_exe_ctor (.CRT$XCU + 0)
+    push_le32(obj, 0U);
+    push_le32(obj, sym2_off);
+    push_le32(obj, 0U);
+    push_le16(obj, 2U);     // section 2 (.CRT$XCU)
+    push_le16(obj, 0U);
+    obj.push_back(static_cast<char>(2U)); // IMAGE_SYM_CLASS_EXTERNAL
+    obj.push_back('\0');
+
+    obj += strtab;
+    return obj;
+}
+
+std::optional<std::string> extract_dev_deps_group_key(std::string_view fname) {
+    if (fname.empty() || fname.front() == '.') {
+        return std::nullopt;
+    }
+    auto is_hex32 = [](std::string_view s) {
+        if (s.size() != 32U) {
+            return false;
+        }
+        for (const char c : s) {
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (fname.starts_with("dev-deps-") && (fname.ends_with(".dll") || fname.ends_with(".lib"))) {
+        const auto k = fname.substr(9, fname.size() - 13);
+        return is_hex32(k) ? std::optional<std::string>(k) : std::nullopt;
+    }
+    if (fname.starts_with("libdevdeps-") && fname.ends_with(".so")) {
+        const auto k = fname.substr(11, fname.size() - 14);
+        return is_hex32(k) ? std::optional<std::string>(k) : std::nullopt;
+    }
+    if (fname.starts_with("idx-") && fname.ends_with(".idx")) {
+        const auto k = fname.substr(4, fname.size() - 8);
+        return is_hex32(k) ? std::optional<std::string>(k) : std::nullopt;
+    }
+    if (fname.ends_with(".sha")) {
+        const auto k = fname.substr(0, fname.size() - 4);
+        return is_hex32(k) ? std::optional<std::string>(k) : std::nullopt;
+    }
+    return std::nullopt;
+}
+
+void trim_dev_deps_cache(const fs::path& deps_dir, std::string_view keep_key32) {
+    struct Group {
+        std::string key;
+        std::vector<fs::path> files;
+        std::uint64_t total_bytes = 0;
+        fs::file_time_type newest{};
+        bool has_time = false;
+    };
+    std::unordered_map<std::string, Group> by_key;
+    std::uint64_t grand_total = 0;
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(deps_dir, ec)) {
+        if (ec) {
+            break;
+        }
+        std::error_code st_ec;
+        if (!entry.is_regular_file(st_ec) || st_ec) {
+            continue;
+        }
+        const std::string fname = entry.path().filename().string();
+        const auto key = extract_dev_deps_group_key(fname);
+        if (!key) {
+            continue;
+        }
+        const auto sz = entry.file_size(st_ec);
+        const std::uint64_t fsize = st_ec ? 0 : static_cast<std::uint64_t>(sz);
+        st_ec.clear();
+        const auto mt = entry.last_write_time(st_ec);
+        auto& g = by_key[*key];
+        g.key = *key;
+        g.files.push_back(entry.path());
+        g.total_bytes += fsize;
+        grand_total += fsize;
+        if (!st_ec && (!g.has_time || mt > g.newest)) {
+            g.newest = mt;
+            g.has_time = true;
+        }
+    }
+    if (by_key.size() <= dev_deps_cache_max_entries &&
+        grand_total <= dev_deps_cache_max_total_bytes) {
+        return;
+    }
+    std::vector<Group> victims;
+    victims.reserve(by_key.size());
+    for (auto& [k, g] : by_key) {
+        if (k != keep_key32) {
+            victims.push_back(std::move(g));
+        }
+    }
+    std::sort(victims.begin(), victims.end(), [](const Group& a, const Group& b) {
+        if (a.has_time != b.has_time) {
+            return !a.has_time;
+        }
+        if (a.newest != b.newest) {
+            return a.newest < b.newest;
+        }
+        return a.key < b.key;
+    });
+    std::size_t remaining_groups = by_key.size();
+    for (const auto& v : victims) {
+        if (remaining_groups <= dev_deps_cache_max_entries &&
+            grand_total <= dev_deps_cache_max_total_bytes) {
+            break;
+        }
+        bool any_removed = false;
+        for (const auto& f : v.files) {
+            std::error_code rm_ec;
+            if (fs::remove(f, rm_ec) && !rm_ec) {
+                any_removed = true;
+            }
+        }
+        if (any_removed) {
+            grand_total = grand_total > v.total_bytes ? grand_total - v.total_bytes : 0;
+            if (remaining_groups > 0) {
+                --remaining_groups;
+            }
+        }
+    }
+}
+} // namespace
+
 std::optional<DevDepsResult>
 prepare_dev_deps(const Digest& secret, const DevDepsKeyInput& input,
                  const std::vector<std::string>& export_symbols, const fs::path& runtime_obj,
@@ -1700,28 +1945,29 @@ prepare_dev_deps(const Digest& secret, const DevDepsKeyInput& input,
             if (meta_read.status == BoundedRead::Ok) {
                 if (const auto expected = parse_dev_deps_meta(secret, meta_read.text);
                     expected && verify_pair(*expected)) {
+                    std::error_code touch_ec;
+                    fs::last_write_time(meta_path, fs::file_time_type::clock::now(), touch_ec);
                     return DevDepsResult{dll_path, lib_path, expected->dll, true,
                                          input.include_runtime};
                 }
             }
         }
 
-        // Cache miss: link into private temp files in `deps_dir` and publish atomically.
+        // Cache miss: link into uniquely named temp files in `deps_dir` (putting `suffix` BEFORE
+        // `.lib` so lld-link's sibling `.exp` file is uniquely named per process/invocation).
         const std::string suffix = bundle_unique_suffix();
-        const fs::path staged_dll = deps_dir / ("." + dll_name + ".tmp-" + suffix);
+        const fs::path staged_dll =
+            deps_dir / ("." + key32 + "-" + suffix + (windows_os ? ".dll" : ".so"));
         const fs::path staged_lib =
-            windows_os ? (deps_dir / ("." + lib_name + ".tmp-" + suffix)) : fs::path();
+            windows_os ? (deps_dir / ("." + key32 + "-" + suffix + ".lib")) : fs::path();
         const fs::path staged_exp =
-            windows_os ? (deps_dir / ("." + lib_name + ".tmp-" + suffix + ".exp")) : fs::path();
+            windows_os ? (deps_dir / ("." + key32 + "-" + suffix + ".exp")) : fs::path();
 
         auto cleanup_staged = [&]() {
             std::error_code rm_ec;
             fs::remove(staged_dll, rm_ec);
             if (!staged_lib.empty()) {
                 fs::remove(staged_lib, rm_ec);
-                auto exp_sibling = staged_lib;
-                exp_sibling.replace_extension(".exp");
-                fs::remove(exp_sibling, rm_ec);
             }
             if (!staged_exp.empty()) {
                 fs::remove(staged_exp, rm_ec);
@@ -1729,12 +1975,18 @@ prepare_dev_deps(const Digest& secret, const DevDepsKeyInput& input,
         };
 
         std::vector<std::string> dll_inputs;
-        dll_inputs.reserve(input.std_members.size() + input.vendor_members.size() + 6);
+        dll_inputs.reserve(input.std_members.size() + input.vendor_members.size() + 8);
         for (const auto& m : input.std_members) {
             dll_inputs.push_back(m.path.string());
         }
         if (input.include_runtime && !runtime_obj.empty()) {
             dll_inputs.push_back(runtime_obj.string());
+        }
+        fs::path ctor_obj_path;
+        if (windows_os && input.include_runtime && input.arch == "x86_64") {
+            ctor_obj_path = staging_dir / ("dev-deps-mark-exe-" + suffix + ".obj");
+            write_file(ctor_obj_path, make_windows_mark_executable_ctor_obj());
+            dll_inputs.push_back(ctor_obj_path.string());
         }
         if (!input.vendor_members.empty()) {
             if (!windows_os) {
@@ -1756,15 +2008,19 @@ prepare_dev_deps(const Digest& secret, const DevDepsKeyInput& input,
             const fs::path def_path = staging_dir / ("dev-deps-" + suffix + ".def");
             std::string def_text = "LIBRARY \"" + dll_name + "\"\nEXPORTS\n";
             for (const auto& sym : export_symbols) {
-                def_text += "  ";
+                def_text += "  \"";
                 def_text += sym;
-                def_text += '\n';
+                def_text += "\"\n";
             }
             write_file(def_path, def_text);
             dll_extra.push_back("/DEF:" + def_path.string());
             dll_extra.push_back("/IMPLIB:" + staged_lib.string());
+            if (!ctor_obj_path.empty()) {
+                dll_extra.emplace_back("/INCLUDE:crux_dev_deps_mark_exe_ctor");
+            }
         } else {
             dll_extra.push_back("-soname=" + dll_name);
+            dll_extra.emplace_back("--no-undefined");
         }
         const auto tuned = release_link_arguments(0);
         dll_extra.insert(dll_extra.end(), tuned.begin(), tuned.end());
@@ -1809,11 +2065,8 @@ prepare_dev_deps(const Digest& secret, const DevDepsKeyInput& input,
                 return std::nullopt;
             }
             lib_digest = *ld;
-            // Remove sibling `.exp` file created beside `staged_lib` by lld-link.
-            auto exp_sibling = staged_lib;
-            exp_sibling.replace_extension(".exp");
             std::error_code rm_ec;
-            fs::remove(exp_sibling, rm_ec);
+            fs::remove(staged_exp, rm_ec);
         }
         const DevDepsMeta meta{*dll_digest, lib_digest};
         if (!publish_bundle_best_effort(staged_dll, dll_path)) {
@@ -1837,6 +2090,7 @@ prepare_dev_deps(const Digest& secret, const DevDepsKeyInput& input,
         } catch (const std::exception&) {
             fs::remove(staged_meta, ec);
         }
+        trim_dev_deps_cache(deps_dir, key32);
         return DevDepsResult{dll_path, lib_path, meta.dll, false, input.include_runtime};
     } catch (const std::exception&) {
         return std::nullopt;
@@ -1971,6 +2225,8 @@ try_dev_deps_fast_hit_windows(const Digest& secret, const DevDepsKeyInput& all_c
         if (!verify_file(dll_path, expected->dll) || !verify_file(lib_path, expected->implib)) {
             return std::nullopt;
         }
+        std::error_code touch_ec;
+        fs::last_write_time(meta_path, fs::file_time_type::clock::now(), touch_ec);
         return DevDepsResult{dll_path, lib_path, expected->dll, true, true};
     } catch (const std::exception&) {
         return std::nullopt;

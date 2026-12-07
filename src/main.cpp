@@ -1116,18 +1116,9 @@ static int run_compiler(int argc, char** argv) {
         const bool optimize = opt_level > 0;
         const bool thin_lto = (lto == "thin") && optimize;
         const std::string lto_key = thin_lto ? std::string("thin") : std::string();
-        const bool in_verify_incremental =
-            environment_value("CRUX_INTERNAL_VERIFY_INCREMENTAL") ==
-                std::optional<std::string>("1") ||
-            environment_value("CRUX_INTERNAL_DISABLE_DEV_SHARED_DEPS") ==
-                std::optional<std::string>("1");
-        const bool dev_shared_deps_requested =
-            dev_shared_deps_flag.value_or(dev_shared_deps_from_environment());
         const bool dev_shared_deps_active =
-            dev_shared_deps_requested && !optimize && library_kind.empty() && sanitize.empty() &&
-            !no_incremental && !in_verify_incremental && shared_link_available() &&
-            (std::string_view(selected->os) == "windows" ||
-             std::string_view(selected->os) == "linux");
+            resolve_dev_shared_deps(dev_shared_deps_flag, opt_level, library_kind, sanitize,
+                                    no_incremental, false, *selected);
         if (const auto error = target_config_error(*selected, cpu, target_feature_changes);
             !error.empty()) {
             source.fail("E0005", "--cpu / --target-feature: " + error, {0, 0});
@@ -3024,26 +3015,30 @@ static int run_compiler(int argc, char** argv) {
             const bool notices_missing =
                 !vendor_needed.empty() && !fs::is_regular_file(third_party_notices_path(output));
             bool dev_deps_missing = false;
-            if (dev_shared_deps_active && query_file_stat(dev_deps_sidecar_file)) {
-                const auto sc = read_bounded(dev_deps_sidecar_file, 128);
-                if (sc.status == BoundedRead::Ok) {
-                    std::string sc_name = sc.text;
-                    while (!sc_name.empty() &&
-                           (sc_name.back() == '\n' || sc_name.back() == '\r')) {
-                        sc_name.pop_back();
-                    }
-                    if (!sc_name.empty() && sc_name.find_first_of("/\\:") == std::string::npos &&
-                        sc_name != "..") {
-                        const fs::path rt_file = output.parent_path() / sc_name;
-                        std::error_code rt_ec;
-                        if (!fs::is_regular_file(rt_file, rt_ec) || rt_ec) {
-                            dev_deps_missing = true;
-                        } else if (const auto rt_dig =
-                                       stat_index.product_digest_of(rt_file, dev_deps_max_bytes)) {
-                            placed_dev_deps_runtime = rt_file;
-                            placed_dev_deps_digest = *rt_dig;
-                        } else {
-                            dev_deps_missing = true;
+            if (dev_shared_deps_active) {
+                require_no_links(cache, fs::path("dev-deps-sidecar"), "dev-deps sidecar");
+                dev_deps_missing = true; // Fail closed unless MAC-verified sidecar & runtime match.
+                if (query_file_stat(dev_deps_sidecar_file)) {
+                    const auto sc = read_bounded(dev_deps_sidecar_file, 512);
+                    if (sc.status == BoundedRead::Ok) {
+                        if (const auto parsed = parse_dev_deps_sidecar(secret, sc.text)) {
+                            if (!parsed->has_runtime) {
+                                dev_deps_missing = false;
+                            } else {
+                                const fs::path rt_file = output.parent_path() / parsed->filename;
+                                std::error_code rt_ec;
+                                const auto st = fs::symlink_status(rt_file, rt_ec);
+                                if (!rt_ec && fs::is_regular_file(st) && !fs::is_symlink(st)) {
+                                    if (const auto rt_dig = stat_index.product_digest_of(
+                                            rt_file, dev_deps_max_bytes);
+                                        rt_dig && rt_dig->size == parsed->digest.size &&
+                                        digest_equal(rt_dig->digest, parsed->digest.digest)) {
+                                        placed_dev_deps_runtime = rt_file;
+                                        placed_dev_deps_digest = *rt_dig;
+                                        dev_deps_missing = false;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -4343,11 +4338,19 @@ static int run_compiler(int argc, char** argv) {
                 placed_dev_deps_runtime = dst_rt;
                 placed_dev_deps_digest = dev_deps_result->runtime_digest;
                 if (use_store) {
+                    require_no_links(cache, fs::path("dev-deps-sidecar"), "dev-deps sidecar");
                     replace_file(dev_deps_sidecar_file,
-                                 dev_deps_result->runtime_lib.filename().string() + "\n");
+                                 format_dev_deps_sidecar(
+                                     secret, dev_deps_result->runtime_lib.filename().string(),
+                                     dev_deps_result->runtime_digest));
                 }
             } else if (use_store) {
-                fs::remove(dev_deps_sidecar_file, ignored);
+                if (dev_shared_deps_active) {
+                    require_no_links(cache, fs::path("dev-deps-sidecar"), "dev-deps sidecar");
+                    replace_file(dev_deps_sidecar_file, format_dev_deps_sidecar_none(secret));
+                } else {
+                    fs::remove(dev_deps_sidecar_file, ignored);
+                }
             }
             publish_file(staged_output.path, output);
             if (is_reloadable) {

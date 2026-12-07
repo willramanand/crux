@@ -22,6 +22,7 @@
 #include "crux.hpp"
 #include "daemon.hpp"
 #include "daemon_cache.hpp"
+#include "noop.hpp"
 #include "stack.hpp"
 #include "stdlib_cache.hpp"
 #include "summary.hpp"
@@ -1934,6 +1935,17 @@ int stdlib_cache_tests(const fs::path& scratch) {
         bigobj[3] = '\xFF';
         CoffSymbolSummary s_big;
         require(!inspect_coff_object(bigobj, s_big), "dev-deps: BigObj must be rejected");
+        // Unknown COFF machine value must be rejected.
+        std::string bad_mach = obj1;
+        bad_mach[0] = '\x34';
+        bad_mach[1] = '\x12';
+        CoffSymbolSummary s_badm;
+        require(!inspect_coff_object(bad_mach, s_badm),
+                "dev-deps: unknown COFF machine must be rejected");
+        // BSD `#1/` extended archive member name must be rejected.
+        CoffSymbolSummary s_bsd;
+        require(!inspect_coff_archive(make_ar({{"#1/12", obj1}}), s_bsd),
+                "dev-deps: BSD #1/ archive member must be rejected");
 
         // 2. Archive inspection merges members and strips intra-archive definitions from undefs.
         const std::string m_a = make_coff(
@@ -1993,6 +2005,46 @@ int stdlib_cache_tests(const fs::path& scratch) {
                 "dev-deps: data-exporting cand 0 and its caller cand 1 must stay in EXE");
         require(mask[2] && mask[3] && mask[4] && mask[5] && mask[6],
                 "dev-deps: internal-data & clean std CGUs + runtime must stay in DLL");
+
+        // 4b. Weak externals in a VendorArchive must keep that archive out of the DLL.
+        {
+            CoffSymbolSummary weak_v;
+            weak_v.defined_code = {"vendor_weak_fn"};
+            weak_v.has_weak_external = true;
+            std::vector<DevDepsCandidate> wc = cands;
+            wc.push_back({DevDepsCandidate::Kind::VendorArchive, weak_v, true});
+            const auto wmask = partition_dev_deps_windows({exe_obj}, wc);
+            require(wmask.size() == wc.size() && !wmask.back(),
+                    "dev-deps: vendor archive with weak externals must stay out of DLL");
+        }
+
+        // 4c. Authenticated dev-deps-sidecar round-trip and tamper/path-traversal rejection.
+        {
+            const FileDigest rfd{product_digest(secret, "runtime-dll"), 12345};
+            const std::string sc_ok =
+                format_dev_deps_sidecar(secret, "dev-deps-0123456789abcdef0123456789abcdef.dll", rfd);
+            const auto parsed_sc = parse_dev_deps_sidecar(secret, sc_ok);
+            require(parsed_sc.has_value() && parsed_sc->has_runtime &&
+                        parsed_sc->filename == "dev-deps-0123456789abcdef0123456789abcdef.dll" &&
+                        parsed_sc->digest.size == rfd.size &&
+                        digest_equal(parsed_sc->digest.digest, rfd.digest),
+                    "dev-deps-sidecar: valid sidecar round-trip failed");
+            const std::string sc_none = format_dev_deps_sidecar_none(secret);
+            const auto parsed_none = parse_dev_deps_sidecar(secret, sc_none);
+            require(parsed_none.has_value() && !parsed_none->has_runtime,
+                    "dev-deps-sidecar: none sidecar round-trip failed");
+            std::string sc_bad_mac = sc_ok;
+            const auto mp = sc_bad_mac.find("mac ");
+            sc_bad_mac[mp + 4] = sc_bad_mac[mp + 4] == 'a' ? 'b' : 'a';
+            require(!parse_dev_deps_sidecar(secret, sc_bad_mac).has_value(),
+                    "dev-deps-sidecar: tampered MAC must be rejected");
+            for (const char* bad_name : {".", "..", "a/b.dll", "a\\b.dll", "C:x.dll"}) {
+                const std::string forged = format_dev_deps_sidecar(secret, bad_name, rfd);
+                require(!parse_dev_deps_sidecar(secret, forged).has_value(),
+                        std::string("dev-deps-sidecar: unsafe filename must be rejected: ") +
+                            bad_name);
+            }
+        }
 
         // 5. DevDeps MAC sidecar & key differentiation + Bloom fast-index rejection tests.
         const DevDepsMeta dm{FileDigest{product_digest(secret, "dll-bytes"), 65536},

@@ -69789,6 +69789,27 @@ fn main(): i32 {
             self.assertTrue(placed_dll.is_file())
             self.assertEqual(subprocess.run([str(exe_shared)], timeout=10 * SCALE).returncode, 9)
 
+            # Overwriting adjacent DLL WITHOUT editing sources must fail closed and restore it!
+            placed_dll.write_bytes(b"CORRUPTED!")
+            r_corrupt_adj = self.invoke("build", src, "-o", exe_shared, "--cache-root", cache_root,
+                                        "--dev-shared-deps", "--timings", tim_noop)
+            self.assertEqual(r_corrupt_adj.returncode, 0, r_corrupt_adj.stdout + r_corrupt_adj.stderr)
+            self.assertFalse(json.loads(tim_noop.read_text())["cache_hit"])
+            self.assertEqual(placed_dll.read_bytes()[:2], b"MZ")
+            self.assertEqual(subprocess.run([str(exe_shared)], timeout=10 * SCALE).returncode, 9)
+
+            # Deleting dev-deps-sidecar WITHOUT editing sources must also fail closed and recreate it!
+            sidecars = list(cache_root.rglob("dev-deps-sidecar"))
+            self.assertGreaterEqual(len(sidecars), 1)
+            for sc in sidecars:
+                sc.unlink()
+            placed_dll.write_bytes(b"CORRUPTED2!")
+            r_no_sc = self.invoke("build", src, "-o", exe_shared, "--cache-root", cache_root,
+                                  "--dev-shared-deps")
+            self.assertEqual(r_no_sc.returncode, 0, r_no_sc.stdout + r_no_sc.stderr)
+            self.assertEqual(placed_dll.read_bytes()[:2], b"MZ")
+            self.assertEqual(subprocess.run([str(exe_shared)], timeout=10 * SCALE).returncode, 9)
+
             # Corruption mitigation: tampered .sha, .dll, and idx-*.idx cleanly rebuild.
             for sha in (cache_root / "dev-deps").glob("*.sha"):
                 sha.write_text("crux-dev-deps-meta-1\nmac " + ("0" * 64) + "\n", encoding="utf-8")
@@ -69881,11 +69902,13 @@ fn main(): i32 {
             v_rts = list((vcache / "dev-deps").glob(rt_glob))
             self.assertEqual(len(v_rts), 1, v_rts)
             v_rt_mtime = v_rts[0].stat().st_mtime_ns
-            # Static vendor archives must NOT appear in the final executable link line!
+            # Static vendor archives (without weak externals) must NOT appear in the exe link line!
             vline1_text = vline1.read_text()
             self.assertNotIn("sqlite-", vline1_text)
-            self.assertNotIn("aws-lc-", vline1_text)
+            self.assertNotIn("aws-lc-5.12.0.a", vline1_text)
             self.assertNotIn("zstd-", vline1_text)
+            self.assertNotIn("blake3-", vline1_text)
+            self.assertNotIn("lz4-", vline1_text)
 
             # Edit #2 reuses cached vendor dev-deps library untouched.
             vsrc.write_text(make_vendor_src(17), encoding="utf-8")
@@ -69990,6 +70013,42 @@ fn main(): i32 {
         self.assertEqual(run_h.returncode, 3, run_h.stdout + run_h.stderr)
         self.assertIn("P8B_HOOK_OK", run_h.stdout + run_h.stderr)
         self.assertIn("crux-trace build-id=", run_h.stderr)
+
+        # 5. Plain executable WITHOUT std::crash/std::os::signal built with --debug=lines
+        # --dev-shared-deps emits executable `crux-frame 0` AND symbolizes `main.cx:<line>` cleanly.
+        trace_src = self.module_fixture({
+            "main.cx": (
+                "module p8b_trace;\n"
+                "import std::io;\n"
+                "import std::json;\n"
+                "noinline fn boom(): i32 {\n"
+                '    assert(false, "p8b-plain-trace");\n'
+                "    return 0;\n"
+                "}\n"
+                "fn main(): i32 {\n"
+                "    var so = io::stdout();\n"
+                '    discard io::write_all(&mut so, "".bytes());\n'
+                "    return boom();\n"
+                "}\n"
+            ),
+        })
+        trace_exe = trace_src.parent / f"trace{exe_ext}"
+        trace_cache = trace_src.parent / "tcache"
+        rt_build = self.invoke("build", trace_src, "-o", trace_exe, "--cache-root", trace_cache,
+                               "--debug=lines", "--dev-shared-deps")
+        self.assertEqual(rt_build.returncode, 0, rt_build.stdout + rt_build.stderr)
+        run_t = subprocess.run([str(trace_exe)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertEqual(run_t.returncode, 3, run_t.stdout + run_t.stderr)
+        self.assertIn("crux-trace build-id=", run_t.stderr)
+        self.assertIn("crux-frame 0 ", run_t.stderr)
+        crux_tool = COMPILER.parent / f"crux{exe_ext}"
+        if crux_tool.is_file():
+            sym = subprocess.run(
+                [str(crux_tool), "symbolize", str(trace_exe)],
+                input=run_t.stderr, capture_output=True, text=True, timeout=15 * SCALE,
+            )
+            self.assertEqual(sym.returncode, 0, sym.stdout + sym.stderr)
+            self.assertIn("main.cx:5", sym.stdout, sym.stdout + sym.stderr)
 
 
 def run_parallel(jobs):

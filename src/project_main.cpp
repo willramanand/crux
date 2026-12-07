@@ -2969,12 +2969,9 @@ int run_project(int argc, char** argv) {
             const std::string effective_backend_key = crux::resolve_backend_key(
                 effective_backend_arg, crux::opt_option(opt), debug_level, !sanitize_set.empty(),
                 library_kind, *selected, false);
-            const bool effective_dev_shared_deps =
-                dev_shared_deps_flag.value_or(crux::dev_shared_deps_from_environment()) &&
-                opt == 0 && library_kind.empty() && sanitize_set.empty() && !no_incremental &&
-                !verify_incremental &&
-                (std::string_view(selected->os) == "windows" ||
-                 std::string_view(selected->os) == "linux");
+            const bool effective_dev_shared_deps = crux::resolve_dev_shared_deps(
+                dev_shared_deps_flag, opt, library_kind, sanitize_set, no_incremental,
+                verify_incremental, *selected);
             if (!checking && !panic_gated && !no_incremental && !verify_incremental) {
                 if (auto hit = noop_in_process(
                         compiler, plan_text, entry.entry, cache_root, destination, report_path,
@@ -3285,17 +3282,15 @@ int run_project(int argc, char** argv) {
                         fs::absolute(entry.entry).lexically_normal().string(),
                         fs::absolute(destination).lexically_normal(), crux::opt_option(opt), false,
                         sanitize_key, effective_lto);
-                    const auto sc =
-                        crux::read_bounded(cache_root / slot / "dev-deps-sidecar", 128);
+                    const fs::path slot_dir = cache_root / slot;
+                    crux::require_no_links(slot_dir, fs::path("dev-deps-sidecar"),
+                                           "dev-deps sidecar");
+                    const auto sc = crux::read_bounded(slot_dir / "dev-deps-sidecar", 512);
                     if (sc.status == crux::BoundedRead::Ok) {
-                        std::string sc_name = sc.text;
-                        while (!sc_name.empty() &&
-                               (sc_name.back() == '\n' || sc_name.back() == '\r')) {
-                            sc_name.pop_back();
-                        }
-                        if (!sc_name.empty() &&
-                            sc_name.find_first_of("/\\:") == std::string::npos && sc_name != "..") {
-                            copy_artifact(destination.parent_path() / sc_name,
+                        const auto secret = crux::cache_secret();
+                        if (const auto parsed = crux::parse_dev_deps_sidecar(secret, sc.text);
+                            parsed && parsed->has_runtime) {
+                            copy_artifact(destination.parent_path() / parsed->filename,
                                           "copy dev-shared-deps runtime");
                         }
                     }
