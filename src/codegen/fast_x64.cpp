@@ -692,10 +692,11 @@ struct ObjBuilder {
         push_elf_sym(0, 0, 0, 0, 0, 0, 0);
 
         std::unordered_map<std::string, uint32_t> sym_index;
+        std::vector<uint32_t> sec_sym_idx(sections.size(), 0);
         // Local section symbols
         for (size_t s = 0; s < sections.size(); ++s) {
-            push_elf_sym(0, 0 /* LOCAL */, 3 /* STT_SECTION */, 0,
-                         static_cast<uint16_t>(obj_to_elf_sec[s]), 0, 0);
+            sec_sym_idx[s] = push_elf_sym(0, 0 /* LOCAL */, 3 /* STT_SECTION */, 0,
+                                          static_cast<uint16_t>(obj_to_elf_sec[s]), 0, 0);
         }
         // Local defined symbols
         for (const auto& def : symbols) {
@@ -776,6 +777,9 @@ struct ObjBuilder {
             rela.name = ".rela" + elf_sec_name(sec);
             rela.type = 4U; // SHT_RELA
             rela.flags = 0x40U; // SHF_INFO_LINK
+            if (sec.is_comdat) {
+                rela.flags |= 0x200U; // SHF_GROUP
+            }
             rela.link = symtab_idx;
             rela.info = obj_to_elf_sec[s];
             rela.align = 8;
@@ -807,7 +811,91 @@ struct ObjBuilder {
                 append_le64(rela.data, (static_cast<uint64_t>(sidx) << 32U) | rtype);
                 append_le64(rela.data, static_cast<uint64_t>(raddend));
             }
+            const uint32_t rela_idx = static_cast<uint32_t>(elf_secs.size());
             elf_secs.push_back(std::move(rela));
+            if (sec.is_comdat) {
+                append_le32(elf_secs[comdat_group_idx[s]].data, rela_idx);
+            }
+        }
+
+        // Emit DWARF `.eh_frame` (1 CIE + 1 FDE per defined function) and `.rela.eh_frame`
+        // for Linux stack unwinding / backtraces across our uniform `push rbp; mov rbp, rsp` frames.
+        std::vector<const ObjSymbolDef*> eh_funcs;
+        for (const auto& def : symbols) {
+            if (def.is_function && def.size > 0) {
+                eh_funcs.push_back(&def);
+            }
+        }
+        if (!eh_funcs.empty()) {
+            ElfSec eh;
+            eh.name = ".eh_frame";
+            eh.type = 1U;     // SHT_PROGBITS
+            eh.flags = 0x2U;  // SHF_ALLOC
+            eh.align = 8;
+
+            // CIE (24 bytes, 8-byte aligned):
+            //   length=20, CIE_id=0, version=1, aug="zR\0", code_align=1, data_align=-8 (0x78),
+            //   ret_reg=RIP(16), aug_len=1, FDE_enc=DW_EH_PE_pcrel|DW_EH_PE_sdata4 (0x1B),
+            //   DW_CFA_def_cfa RSP(7)+8, DW_CFA_offset RIP(16) at -8, 2x DW_CFA_nop.
+            static constexpr uint8_t kCie[24] = {
+                0x14, 0x00, 0x00, 0x00, // length = 20
+                0x00, 0x00, 0x00, 0x00, // CIE_id = 0
+                0x01,                   // version = 1
+                'z',  'R',  0x00,       // augmentation "zR"
+                0x01,                   // code_alignment_factor = 1
+                0x78,                   // data_alignment_factor = -8 (SLEB128)
+                0x10,                   // return_address_register = 16 (RIP)
+                0x01,                   // augmentation_data_length = 1
+                0x1B,                   // DW_EH_PE_pcrel | DW_EH_PE_sdata4
+                0x0C, 0x07, 0x08,       // DW_CFA_def_cfa RSP(7), 8
+                0x90, 0x01,             // DW_CFA_offset RIP(16), 1 (* -8 = -8)
+                0x00, 0x00,             // DW_CFA_nop padding
+            };
+            eh.data.insert(eh.data.end(), std::begin(kCie), std::end(kCie));
+
+            ElfSec eh_rela;
+            eh_rela.name = ".rela.eh_frame";
+            eh_rela.type = 4U;      // SHT_RELA
+            eh_rela.flags = 0x40U;  // SHF_INFO_LINK
+            eh_rela.link = symtab_idx;
+            eh_rela.align = 8;
+            eh_rela.entsize = 24;
+
+            for (const ObjSymbolDef* fn : eh_funcs) {
+                const uint32_t fde_off = static_cast<uint32_t>(eh.data.size());
+                // FDE (32 bytes, 8-byte aligned): length = 28
+                append_le32(eh.data, 28U);
+                append_le32(eh.data, fde_off + 4U); // CIE_pointer (relative back to offset 0)
+                append_le32(eh.data, 0U);           // pc_begin (relocated via R_X86_64_PC32)
+                append_le32(eh.data, fn->size);     // pc_range
+                eh.data.push_back(0x00U);           // augmentation_data_length = 0
+                if (fn->size >= 4U) {
+                    // Uniform SysV prologue: `push rbp` (1B), `mov rbp, rsp` (3B)
+                    static constexpr uint8_t kFdeOps[15] = {
+                        0x41,       // DW_CFA_advance_loc(1)
+                        0x0E, 0x10, // DW_CFA_def_cfa_offset(16)
+                        0x86, 0x02, // DW_CFA_offset(RBP=6, 2 * -8 = -16)
+                        0x43,       // DW_CFA_advance_loc(3)
+                        0x0D, 0x06, // DW_CFA_def_cfa_register(RBP=6)
+                        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // DW_CFA_nop padding
+                    };
+                    eh.data.insert(eh.data.end(), std::begin(kFdeOps), std::end(kFdeOps));
+                } else {
+                    eh.data.insert(eh.data.end(), 15U, 0x00U);
+                }
+
+                // R_X86_64_PC32 at `fde_off + 8` referencing the text section symbol + fn->offset
+                // (DW_EH_PE_pcrel is relative to the relocation address P itself, so addend = fn->offset).
+                const uint32_t target_sidx = sec_sym_idx[fn->section];
+                append_le64(eh_rela.data, static_cast<uint64_t>(fde_off) + 8ULL);
+                append_le64(eh_rela.data, (static_cast<uint64_t>(target_sidx) << 32U) | 2U /* R_X86_64_PC32 */);
+                append_le64(eh_rela.data, static_cast<uint64_t>(fn->offset));
+            }
+
+            const uint32_t eh_idx = static_cast<uint32_t>(elf_secs.size());
+            elf_secs.push_back(std::move(eh));
+            eh_rela.info = eh_idx;
+            elf_secs.push_back(std::move(eh_rela));
         }
 
         // .shstrtab
@@ -1772,7 +1860,7 @@ AbiReturnPlan plan_return_abi(const IrTypes& types, const Callee& callee) {
             const uint64_t off = physical_field_offset(types, callee.result, i);
             if (is_fp_type(ft)) {
                 if (fp_idx >= 2) {
-                    unsupported("aggregate return with >2 float leaves (x87 ST0) -> LLVM fallback");
+                    unsupported("aggregate return with >2 float leaves -> LLVM fallback");
                 }
                 plan.leaves.push_back({ft, off, true, fp_idx++});
             } else {
@@ -2259,8 +2347,10 @@ class FastX64Sink final : public Sink {
                     ci_val = static_cast<int64_t>(static_cast<int32_t>(fv.imm));
                 } else if (bits == 16) {
                     ci_val = static_cast<int64_t>(static_cast<int16_t>(fv.imm));
-                } else {
+                } else if (bits == 8) {
                     ci_val = static_cast<int64_t>(static_cast<int8_t>(fv.imm));
+                } else {
+                    ci_val = (fv.imm & 1ULL) ? -1LL : 0LL;
                 }
             }
             if (i == 0) {
@@ -2634,12 +2724,19 @@ class FastX64Sink final : public Sink {
     // --- Final Codegen + Object Emission ---
 
     std::string emit_object_bytes() {
-        defined_syms_.clear();
-        for (const auto& [name, _] : obj_.defined_by_name) {
-            defined_syms_.insert(name);
+        // Track strictly DSO-local symbols (Local/Hidden/LinkOnceOdr) for ELF64 PIC safety:
+        // default-visibility (External) defined symbols and undefined symbols must go through GOT
+        // (`R_X86_64_REX_GOTPCRELX`) on ELF so static archives also link cleanly into `-shared`.
+        dso_local_syms_.clear();
+        for (const auto& def : obj_.symbols) {
+            if (def.linkage != ObjLinkage::External) {
+                dso_local_syms_.insert(def.name);
+            }
         }
         for (const auto& fn : funcs_) {
-            defined_syms_.insert(fn.name);
+            if (fn.linkage != ObjLinkage::External) {
+                dso_local_syms_.insert(fn.name);
+            }
         }
         for (auto& fn : funcs_) {
             emit_function(fn);
@@ -2661,7 +2758,7 @@ class FastX64Sink final : public Sink {
     std::optional<uint32_t> bss_sec_;
     std::optional<uint32_t> xdata_sec_;
     std::optional<uint32_t> pdata_sec_;
-    std::unordered_set<std::string> defined_syms_;
+    std::unordered_set<std::string> dso_local_syms_;
 
     std::vector<ModVal> mod_vals_;
     std::unordered_map<std::string, Ref> mod_sym_refs_;
@@ -3095,7 +3192,7 @@ class FastX64Sink final : public Sink {
         };
 
         auto emit_sym_addr = [&](Reg dst, const std::string& sym, int64_t addend) {
-            if (!is_windows_ && !defined_syms_.contains(sym)) {
+            if (!is_windows_ && !dso_local_syms_.contains(sym)) {
                 a.mov_got_sym(dst, sym, addend);
             } else {
                 a.lea_rip_sym(dst, sym, addend);
@@ -3314,6 +3411,10 @@ class FastX64Sink final : public Sink {
                 if (leaf.is_fp) {
                     a.movfp_store(leaf.type->kind == IrTypeNode::Double, RBP, dest_disp,
                                   static_cast<Xmm>(leaf.reg));
+                } else if (leaf.type->kind == IrTypeNode::Int && leaf.type->bits == 1) {
+                    a.mov_r64_r64(RAX, static_cast<Reg>(leaf.reg));
+                    a.and_r64_imm32(RAX, 1);
+                    a.store_mem(1, RBP, dest_disp, RAX);
                 } else {
                     a.store_mem(val_bytes(leaf.type), RBP, dest_disp, static_cast<Reg>(leaf.reg));
                 }
@@ -3327,6 +3428,9 @@ class FastX64Sink final : public Sink {
                     a.movfp_store(leaf.type->kind == IrTypeNode::Double, RBP, dest_disp, XMM0);
                 } else {
                     a.load_mem(val_bytes(leaf.type), RAX, RBP, caller_disp);
+                    if (leaf.type->kind == IrTypeNode::Int && leaf.type->bits == 1) {
+                        a.and_r64_imm32(RAX, 1);
+                    }
                     a.store_mem(val_bytes(leaf.type), RBP, dest_disp, RAX);
                 }
             }
@@ -3753,7 +3857,11 @@ class FastX64Sink final : public Sink {
                         a.movfp_store(leaf.type->kind == IrTypeNode::Double, RBP, d,
                                       kRetFp[leaf.reg_idx]);
                     } else {
-                        a.store_mem(val_bytes(leaf.type), RBP, d, kRetInt[leaf.reg_idx]);
+                        const Reg r = kRetInt[leaf.reg_idx];
+                        if (leaf.type->kind == IrTypeNode::Int && leaf.type->bits == 1) {
+                            a.and_r64_imm32(r, 1);
+                        }
+                        a.store_mem(val_bytes(leaf.type), RBP, d, r);
                     }
                 }
             }
@@ -3803,6 +3911,9 @@ class FastX64Sink final : public Sink {
                             const auto fi = static_cast<size_t>(fv.imm);
                             const uint64_t foff = physical_field_offset(types_, cur_ty, fi);
                             if (foff != 0) {
+                                if (foff > static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
+                                    unsupported("struct field offset exceeds int32");
+                                }
                                 a.add_r64_imm32(RAX, static_cast<int32_t>(foff));
                             }
                             cur_ty = (*types_.fields(cur_ty))[fi];
@@ -3817,7 +3928,8 @@ class FastX64Sink final : public Sink {
                             if (fv.type->bits == 64) ci = static_cast<int64_t>(fv.imm);
                             else if (fv.type->bits == 32) ci = static_cast<int32_t>(fv.imm);
                             else if (fv.type->bits == 16) ci = static_cast<int16_t>(fv.imm);
-                            else ci = static_cast<int8_t>(fv.imm);
+                            else if (fv.type->bits == 8) ci = static_cast<int8_t>(fv.imm);
+                            else ci = (fv.imm & 1ULL) ? -1LL : 0LL;
                             const int64_t byte_off = ci * static_cast<int64_t>(stride);
                             if (byte_off != 0) {
                                 if (byte_off >= std::numeric_limits<int32_t>::min() &&
@@ -3836,6 +3948,9 @@ class FastX64Sink final : public Sink {
                                 a.movsx_r64_r16(RCX, RCX);
                             } else if (idx_ty->bits == 8) {
                                 a.movsx_r64_r8(RCX, RCX);
+                            } else if (idx_ty->bits == 1) {
+                                a.and_r64_imm32(RCX, 1);
+                                a.neg_r64(RCX);
                             }
                             if (stride != 1) {
                                 a.mov_imm64(RDX, stride);
@@ -4382,6 +4497,11 @@ FastX64Result emit_cgu_fast_x64(const Program& program, const Partition& partiti
     } catch (const FastX64Unsupported& e) {
         out.supported = false;
         out.fallback_reason = e.reason;
+    } catch (const std::bad_alloc&) {
+        throw;
+    } catch (const std::exception& e) {
+        out.supported = false;
+        out.fallback_reason = e.what();
     }
     return out;
 }
@@ -4435,16 +4555,47 @@ FastObjTestResult fast_x64_selftest_objects() {
         obj.sections[bss].bss_size = 16;
         obj.add_symbol("zero_buf", bss, 0, 16, ObjLinkage::Hidden, false);
 
-        // COMDAT function
+        // COMDAT function (with a call reloc so `.rela.text.comdat_fn` joins `SHT_GROUP` with SHF_GROUP)
         const uint32_t comdat_sec =
             obj.add_section(".text$comdat_fn", ObjSectionKind::Text, 16, true, "comdat_fn");
         X64Asm ca;
+        ca.push(RBP);
+        ca.mov_r64_r64(RBP, RSP);
+        ca.sub_r64_imm32(RSP, 32);
+        ca.call_sym("ext_helper");
+        ca.mov_r64_r64(RSP, RBP);
+        ca.pop(RBP);
         ca.ret();
         obj.sections[comdat_sec].data = ca.code;
+        obj.sections[comdat_sec].relocs = ca.relocs;
         obj.add_symbol("comdat_fn", comdat_sec, 0, static_cast<uint32_t>(ca.code.size()),
                        ObjLinkage::LinkOnceOdr, true);
 
         return is_windows ? obj.emit_coff() : obj.emit_elf64();
+    };
+
+    // Exercise ELF64 PIC visibility policy through FastX64Sink: default-visibility defined
+    // symbol (`ext_def_g`) MUST use `R_X86_64_REX_GOTPCRELX` (42), while local defined symbol
+    // (`loc_def_g`) MUST use `R_X86_64_PC32` (2).
+    auto build_pic_vis_elf = []() {
+        IrTypes types;
+        FastX64Sink sink(types, false);
+        Init init_z;
+        init_z.kind = Init::Kind::Integer;
+        init_z.text = "7";
+        const Ref ext_g = sink.global("@ext_def_g", "global", types.i64(), init_z);
+        const Ref loc_g = sink.global("@loc_def_g", "internal global", types.i64(), init_z);
+        Callee c;
+        c.name = "pic_vis_fn";
+        c.result = types.i64();
+        sink.define("external", c, {}, {});
+        sink.open("pic_vis_fn", types.i64());
+        const Ref a = sink.load(types.i64(), ext_g);
+        const Ref b = sink.load(types.i64(), loc_g);
+        const Ref sum = sink.binary(BinOp::Add, types.i64(), a, b);
+        sink.ret(types.i64(), sum);
+        sink.close();
+        return sink.emit_object_bytes();
     };
 
     // Exercise parallel-safe PHI edge copies through FastX64Sink (both a write-before-read chain
@@ -4492,7 +4643,7 @@ FastObjTestResult fast_x64_selftest_objects() {
     std::string phi_coff = build_phi_swap(true, staged_win);
     std::string phi_elf = build_phi_swap(false, staged_elf);
     return FastObjTestResult{build(true), build(false), staged_win && staged_elf,
-                             std::move(phi_coff), std::move(phi_elf)};
+                             std::move(phi_coff), std::move(phi_elf), build_pic_vis_elf()};
 }
 
 } // namespace crux

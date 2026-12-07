@@ -44,6 +44,7 @@ struct FastObjTestResult {
     bool phi_swap_staged = false;
     std::string phi_swap_coff;
     std::string phi_swap_elf;
+    std::string pic_vis_elf;
 };
 FastObjTestResult fast_x64_selftest_objects();
 

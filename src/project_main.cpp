@@ -2057,8 +2057,8 @@ int run_project(int argc, char** argv) {
                     cache_dir, build_dir, copy_to;
         std::vector<std::string> test_excludes, test_include_tags, test_exclude_tags;
         std::string opt_level; // P2 a6 (D-P2.35): `--opt-level=0|1|2|3`; wins over the manifest
-        std::string lto;
-        std::string backend; // Phase 5A: `--backend=auto|fast|llvm`       // R10.3: `--lto=off|thin`; wins over the manifest
+        std::string lto;     // R10.3: `--lto=off|thin`; wins over the manifest
+        std::string backend; // Phase 5A: `--backend=auto|fast|llvm`
         std::string git_url, git_rev; // crux add --git URL --rev HASH (PK.1)
         // RF2.d.5 (F-040): forwarded to cruxc; the flags win over `[lib]` deny-panic-from /
         // panic-allowlist.

@@ -3934,7 +3934,7 @@ bool parsed_stmt_is_standalone_safe(const Stmt* s) {
     if (!s) {
         return true;
     }
-    if (s->for_in) {
+    if (s->for_in || s->kind == Stmt::ConstFor || s->const_for) {
         return false;
     }
     if (!parsed_stmt_is_standalone_safe(s->init.get()) ||
