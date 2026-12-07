@@ -457,6 +457,8 @@ OPT_LEVEL = None  # --opt-level N (P2 a7: O1 fast-dev CGUs + copies, D-P2.35) ->
 DAEMON_MODE = False  # --daemon (P4A: incremental builds via resident daemon vs --no-daemon clean)
 DAEMON_ID = None
 DAEMON_WARM_HITS = 0
+DAEMON_ROOT_WARM_HITS = 0
+DAEMON_NON_ROOT_WARM_HITS = 0
 
 
 def _daemon_env(use_daemon):
@@ -564,9 +566,10 @@ def run_sequence(args, crux, work, variants, base_dir, number, log):
     problems = compare(first, first, expected)
     steps = [f"cold built {first.get('built')}"]
     ops_done = []
-    global DAEMON_WARM_HITS
-    # Under --daemon, always exercise one deterministic root-only body edit right after cold build
-    # (without consuming `rng`, preserving replay reproducibility) to verify WarmProgramCache reuse.
+    global DAEMON_WARM_HITS, DAEMON_ROOT_WARM_HITS, DAEMON_NON_ROOT_WARM_HITS
+    # Under --daemon, always exercise one deterministic root-only body edit AND one deterministic
+    # non-root body edit right after cold build (without consuming `rng`, preserving replay
+    # reproducibility) to verify WarmProgramCache reuse for BOTH root and non-root modules.
     if DAEMON_MODE and not problems and project.main is not None:
         project.history.append(project.snapshot())
         project.root_salt = 1
@@ -574,6 +577,7 @@ def run_sequence(args, crux, work, variants, base_dir, number, log):
         warm_inc = build(crux, app, timings, True)
         if warm_inc.get("modules_checked") == 1:
             DAEMON_WARM_HITS += 1
+            DAEMON_ROOT_WARM_HITS += 1
         aside = app / ".crux-incremental"
         retried(os.replace, app / ".crux", aside)
         try:
@@ -585,6 +589,28 @@ def run_sequence(args, crux, work, variants, base_dir, number, log):
         _, expected = project.desired()
         problems = compare(warm_inc, warm_clean, expected, project.failing())
         steps.append(f"daemon_root_warm: mods {warm_inc.get('modules_checked')} built {warm_inc.get('built')} reused {warm_inc.get('reused')}")
+    if DAEMON_MODE and not problems and project.main is not None:
+        saved_variant = project.variant
+        project.variant = ("body", 2)
+        project.write()
+        nr_inc = build(crux, app, timings, True)
+        if nr_inc.get("modules_checked") == 1:
+            DAEMON_WARM_HITS += 1
+            DAEMON_NON_ROOT_WARM_HITS += 1
+        aside = app / ".crux-incremental"
+        retried(os.replace, app / ".crux", aside)
+        try:
+            nr_clean = build(crux, app, timings, False)
+        finally:
+            if (app / ".crux").exists():
+                retried(shutil.rmtree, app / ".crux")
+            retried(os.replace, aside, app / ".crux")
+        _, expected = project.desired()
+        problems = compare(nr_inc, nr_clean, expected, project.failing())
+        steps.append(f"daemon_non_root_warm: mods {nr_inc.get('modules_checked')} built {nr_inc.get('built')} reused {nr_inc.get('reused')}")
+        if not problems:
+            project.variant = saved_variant
+            project.write()
     count = 1 + rng.below(args.max_ops)
     while len(ops_done) < count and not problems:
         op = rng.pick(project.ops)
@@ -595,6 +621,10 @@ def run_sequence(args, crux, work, variants, base_dir, number, log):
         incremental = build(crux, app, timings, True) if DAEMON_MODE else build(crux, app, timings)
         if DAEMON_MODE and incremental.get("modules_checked") == 1:
             DAEMON_WARM_HITS += 1
+            if op == "root_body":
+                DAEMON_ROOT_WARM_HITS += 1
+            elif what.startswith(("gen body", "gen leaf", "keep body", "keep leaf", "revert")):
+                DAEMON_NON_ROOT_WARM_HITS += 1
         aside = app / ".crux-incremental"
         retried(os.replace, app / ".crux", aside)
         try:
@@ -658,11 +688,14 @@ def main(argv=None):
                              "and verify exact parity against clean --no-daemon builds")
     args = parser.parse_args(argv)
     global PROFILE, OPT_LEVEL, DAEMON_MODE, DAEMON_ID, DAEMON_WARM_HITS
+    global DAEMON_ROOT_WARM_HITS, DAEMON_NON_ROOT_WARM_HITS
     PROFILE = "release" if args.release else "dev"
     OPT_LEVEL = args.opt_level
     DAEMON_MODE = bool(args.daemon)
     DAEMON_ID = f"incfuzz-{os.getpid()}-{time.monotonic_ns()}" if DAEMON_MODE else None
     DAEMON_WARM_HITS = 0
+    DAEMON_ROOT_WARM_HITS = 0
+    DAEMON_NON_ROOT_WARM_HITS = 0
     crux = Path(args.crux).resolve()
     if not crux.is_file():
         print(f"incremental_fuzz: no crux at {crux}", file=sys.stderr)
@@ -749,9 +782,10 @@ def main(argv=None):
                 if info.get("status") != "running" or info.get("requests_served", 0) < done:
                     failures += 1
                     print(f"incremental_fuzz: daemon did not serve expected requests: {info}", file=sys.stderr)
-                elif DAEMON_WARM_HITS < 1:
+                elif DAEMON_NON_ROOT_WARM_HITS < 1 or (not args.annotations and DAEMON_ROOT_WARM_HITS < 1):
                     failures += 1
-                    print(f"incremental_fuzz: daemon had zero warm hits (modules_checked == 1); status={info}",
+                    print(f"incremental_fuzz: daemon missing warm hits (root={DAEMON_ROOT_WARM_HITS}, "
+                          f"non_root={DAEMON_NON_ROOT_WARM_HITS}, total={DAEMON_WARM_HITS}); status={info}",
                           file=sys.stderr)
     except SetupError as error:
         print(f"incremental_fuzz: setup: {error}", file=sys.stderr)
@@ -762,8 +796,10 @@ def main(argv=None):
                            capture_output=True, text=True, timeout=15, env=_daemon_env(True))
             DAEMON_MODE = False
             DAEMON_ID = None
-    summary = (f"incremental_fuzz: {done} sequences, {ops_total} ops, {failures} failed, "
-               f"{time.monotonic() - started:.0f} s")
+    daemon_note = (f", warm_hits={DAEMON_WARM_HITS} (root={DAEMON_ROOT_WARM_HITS}, "
+                   f"non_root={DAEMON_NON_ROOT_WARM_HITS})" if args.daemon else "")
+    summary = (f"incremental_fuzz: {done} sequences, {ops_total} ops, {failures} failed"
+               f"{daemon_note}, {time.monotonic() - started:.0f} s")
     log.write(summary + "\n")
     if log is not sys.stdout:
         print(summary)

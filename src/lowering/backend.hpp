@@ -36,9 +36,9 @@ class Backend {
     ModuleBuilder module{types, sink};
     FunctionBuilder fn{types, module};
     // One panic message global per category per module (`@.panic.Pxxxx`).
-    std::map<std::string, Addr> panic_messages;
+    std::unordered_map<std::string, Addr, TransparentStringHash, std::equal_to<>> panic_messages;
     // D931: target features asked by float_rounding / float_fma, cached per CGU.
-    std::map<std::string, bool, std::less<>> native_features;
+    std::unordered_map<std::string, bool, TransparentStringHash, std::equal_to<>> native_features;
     // L3 (D638): `@.assert.<n>` message globals, one per assert site in the CGU.
     size_t assert_messages = 0;
     struct LoopTarget {
@@ -78,27 +78,32 @@ class Backend {
     };
     // The function being lowered's partial-move paths (Function::partial_moves).
     const std::vector<std::pair<int, std::vector<size_t>>>* partial_moves = nullptr;
-    std::map<int, Local> locals;
+    std::unordered_map<int, Local> locals;
     std::vector<std::vector<CleanupAction>> scopes;
-    std::map<const Stmt*, DeferredSlot> deferred_calls;
+    std::unordered_map<const Stmt*, DeferredSlot> deferred_calls;
     struct MatchSlot {
         Addr pointer, flag;
         std::vector<std::vector<Addr>> fields;
     };
-    std::map<const Expr*, MatchSlot> matches;
+    std::unordered_map<const Expr*, MatchSlot> matches;
     std::vector<size_t> loop_scopes;
-    std::map<const Expr*, ResourceSlot> owned_temporaries;
+    std::unordered_map<const Expr*, ResourceSlot> owned_temporaries;
     std::vector<ResourceSlot> pending_temporaries;
-    std::map<std::string, std::string> drop_names;
+    std::unordered_map<std::string, std::string, TransparentStringHash, std::equal_to<>> drop_names;
     // RF2.d.6 F-044 (D1092): per unit index, the path global the drop glue's linear-field check
     // names (drop glue lowers outside any function's unit).
-    std::map<size_t, Addr> drop_sources;
+    std::unordered_map<size_t, Addr> drop_sources;
     size_t linear_checks = 0;
     void linear_field_check(const Structure& structure, const Addr& object);
     // Resource type name -> its label global (`@.resource_type.N`).
-    std::map<std::string, Addr> type_labels;
+    std::unordered_map<std::string, Addr, TransparentStringHash, std::equal_to<>> type_labels;
     // Names of the program's structs and enums: the Named types memory() keeps in memory.
-    std::unordered_set<std::string_view> memory_names;
+    // Shared read-only from Partition::memory_names (built once per program in partition()).
+    const std::unordered_set<std::string_view>& memory_names;
+    // Phase 7B: per-CGU memo for Named types (keyed by canonical TypeName string, transparent lookup).
+    std::unordered_map<std::string, IrType, TransparentStringHash, std::equal_to<>> ir_named_cache;
+    mutable std::unordered_map<std::string, uint8_t, TransparentStringHash, std::equal_to<>>
+        passing_named_cache;
     std::vector<Type> drop_types;
     // d3 slice 6 (D754): `fn(A): R` -> `&Fn` thunk names, each emitted once per module (queue).
     std::set<std::string> fn_thunks;
@@ -132,7 +137,7 @@ class Backend {
     std::vector<std::string> cross_unit_callees;
     uint64_t owned_temporary_id = 0, scratch_id = 0; // per function; 64-bit, cannot overflow
     // Scratch slots by IR type that hold nothing live: free for the next scratch().
-    std::map<IrType, std::vector<Addr>> spare_scratch;
+    std::unordered_map<IrType, std::vector<Addr>, IrTypeHash> spare_scratch;
     // Scratch slots in use, in the order taken. A statement or a scalar expression hands back
     // every slot taken since it began (release_scratch), since nothing reads a scratch copy after
     // its statement ends or its scalar result is computed.
@@ -142,24 +147,27 @@ class Backend {
     // frees them early, since its result may point into one. They share the scratch spare pool.
     std::vector<Addr> statement_slots;
     // Constant array literals by type + value text, each emitted once per module.
-    std::map<std::string, Addr> array_constants;
+    std::unordered_map<std::string, Addr, TransparentStringHash, std::equal_to<>> array_constants;
     // String literal bytes (NUL-terminated globals), each emitted once per module (R2 step 3),
     // alongside their global symbol name (VG G4 Caller records).
-    std::map<std::string, std::pair<Addr, std::string>> text_constants;
+    std::unordered_map<std::string, std::pair<Addr, std::string>, TransparentStringHash,
+                       std::equal_to<>>
+        text_constants;
     // VG G4 (std::source::Caller): distinct static call-site records emitted per site.
     size_t caller_counter = 0;
     // UA-11: runtime reflection annotation tables emitted only for queried (T, A) pairs.
     size_t reflect_ann_counter = 0;
     // R6a.9f `w"..."` literals by UTF-8 text: the UTF-16 global + its unit count.
-    std::map<std::string, std::pair<Addr, size_t>> wide_constants;
+    std::unordered_map<std::string, std::pair<Addr, size_t>, TransparentStringHash, std::equal_to<>>
+        wide_constants;
     // L4 `@build::embed_dir`: empty slice backing global + emitted array table counter.
     std::optional<Addr> embed_dir_empty;
     size_t embed_dir_constants = 0;
     // R4d d1: the `&T` -> `&I` vtables by symbol, each emitted once per module.
-    std::map<std::string, Addr> vtables;
+    std::unordered_map<std::string, Addr, TransparentStringHash, std::equal_to<>> vtables;
     // Module constants by link name: the CGU's own units' (internal), then imported ones copied
     // on first use (private, D34).
-    std::map<std::string, Addr> constants;
+    std::unordered_map<std::string, Addr, TransparentStringHash, std::equal_to<>> constants;
 
     // ir.cpp: function framing, labels, runtime guards, memory helpers. All IR goes through `fn`
     // and `module`, which check every operand's type.

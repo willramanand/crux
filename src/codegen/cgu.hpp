@@ -63,6 +63,11 @@ struct Cgu {
     // lowest unit declaring one of them. Only instances; every other CGU declares the ones it
     // calls.
     bool instances = false;
+    // Phase 7B: a canonical pure-`shipped_std` generic instance shard (all declaring units,
+    // provider units, callee units, and transitively referenced nominal types belong strictly to
+    // `shipped_std` or built-in primitives). Eligible for global `CLYNX_STD_CACHE` sharing across
+    // unrelated projects; its cache key is independent of shard ordinal / total shard count.
+    bool std_instances = false;
     // The functions this CGU defines, in program.order and declaration order, then the generic
     // instances it uses (R4c c4, D116).
     std::vector<CguFunction> fns;
@@ -124,6 +129,9 @@ struct Partition {
     std::unordered_map<const Function*, size_t> instance_indices;
     // Phase 2: whether whole-program reachability pruning was applied when partitioning.
     bool reachability_pruned = false;
+    // Phase 7B: precomputed set of nominal struct/enum names that live in memory (shared read-only
+    // by every CGU's lowering Backend instead of rebuilding per CGU).
+    std::unordered_set<std::string_view> memory_names;
 };
 // D33 / D-P2.30: O0, O1, and O2 (default `O2Cgus::module`) -> one CGU per live unit, in
 // program.order (or per bucket of a unit over 64 KB, D36); order = (program.order position,

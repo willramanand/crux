@@ -2772,8 +2772,10 @@ class FastX64Sink final : public Sink {
                     ci_val = static_cast<int64_t>(static_cast<int16_t>(fv.imm));
                 } else if (bits == 8) {
                     ci_val = static_cast<int64_t>(static_cast<int8_t>(fv.imm));
-                } else {
+                } else if (bits == 1) {
                     ci_val = (fv.imm & 1ULL) ? -1LL : 0LL;
+                } else {
+                    unsupported("unsupported GEP index width");
                 }
             }
             if (i == 0) {
@@ -3841,10 +3843,17 @@ class FastX64Sink final : public Sink {
                 const uint32_t off = static_cast<uint32_t>(rg.data.size());
                 append_le64(rg.data, 0);
                 append_le64(rg.data, 0);
-                rg.relocs.push_back(ObjReloc{off, df.link_name, 0, ObjRelocKind::Addr64});
-                rg.relocs.push_back(ObjReloc{off + 8U, df.link_name,
-                                             static_cast<int64_t>(df.code_size),
-                                             ObjRelocKind::Addr64});
+                if (df.linkage == ObjLinkage::LinkOnceOdr) {
+                    const auto sec_tgt = static_cast<int32_t>(df.text_sec);
+                    rg.relocs.push_back(ObjReloc{off, {}, 0, ObjRelocKind::Addr64, sec_tgt});
+                    rg.relocs.push_back(ObjReloc{off + 8U, {}, static_cast<int64_t>(df.code_size),
+                                                 ObjRelocKind::Addr64, sec_tgt});
+                } else {
+                    rg.relocs.push_back(ObjReloc{off, df.link_name, 0, ObjRelocKind::Addr64});
+                    rg.relocs.push_back(ObjReloc{off + 8U, df.link_name,
+                                                 static_cast<int64_t>(df.code_size),
+                                                 ObjRelocKind::Addr64});
+                }
             }
             append_le64(rg.data, 0);
             append_le64(rg.data, 0);
@@ -3917,7 +3926,12 @@ class FastX64Sink final : public Sink {
                 d.push_back(0x02U);
                 const uint32_t addr_off = static_cast<uint32_t>(d.size());
                 append_le64(d, 0);
-                ln.relocs.push_back(ObjReloc{addr_off, df.link_name, 0, ObjRelocKind::Addr64});
+                if (df.linkage == ObjLinkage::LinkOnceOdr) {
+                    ln.relocs.push_back(ObjReloc{addr_off, {}, 0, ObjRelocKind::Addr64,
+                                                 static_cast<int32_t>(df.text_sec)});
+                } else {
+                    ln.relocs.push_back(ObjReloc{addr_off, df.link_name, 0, ObjRelocKind::Addr64});
+                }
 
                 uint32_t cur_pc = 0;
                 int64_t cur_line = 1;
@@ -3995,7 +4009,12 @@ class FastX64Sink final : public Sink {
                 d.push_back(0U);
                 const uint32_t lo_off = static_cast<uint32_t>(d.size());
                 append_le64(d, 0ULL);
-                info.relocs.push_back(ObjReloc{lo_off, df.link_name, 0, ObjRelocKind::Addr64});
+                if (df.linkage == ObjLinkage::LinkOnceOdr) {
+                    info.relocs.push_back(ObjReloc{lo_off, {}, 0, ObjRelocKind::Addr64,
+                                                   static_cast<int32_t>(df.text_sec)});
+                } else {
+                    info.relocs.push_back(ObjReloc{lo_off, df.link_name, 0, ObjRelocKind::Addr64});
+                }
                 append_le32(d, df.code_size);
             }
             d.push_back(0U); // end of CU children
@@ -4177,6 +4196,9 @@ class FastX64Sink final : public Sink {
         };
 
         auto load_scalar_gpr = [&](Ref r, IrType t, Reg dst) {
+            if (t->kind == IrTypeNode::Int && t->bits > 64) {
+                unsupported("integer width > 64 in load_scalar_gpr");
+            }
             if (is_mod_ref(r)) {
                 const auto& mv = mod_vals_[decode_idx(r)];
                 if (mv.kind == ModVal::NullPtr) {
@@ -5317,7 +5339,8 @@ class FastX64Sink final : public Sink {
                             else if (fv.type->bits == 32) ci = static_cast<int32_t>(fv.imm);
                             else if (fv.type->bits == 16) ci = static_cast<int16_t>(fv.imm);
                             else if (fv.type->bits == 8) ci = static_cast<int8_t>(fv.imm);
-                            else ci = (fv.imm & 1ULL) ? -1LL : 0LL;
+                            else if (fv.type->bits == 1) ci = (fv.imm & 1ULL) ? -1LL : 0LL;
+                            else unsupported("unsupported GEP index width");
                             const int64_t byte_off = ci * static_cast<int64_t>(stride);
                             if (byte_off != 0) {
                                 if (byte_off >= std::numeric_limits<int32_t>::min() &&
@@ -5339,6 +5362,8 @@ class FastX64Sink final : public Sink {
                             } else if (idx_ty->bits == 1) {
                                 a.and_r64_imm32(RCX, 1);
                                 a.neg_r64(RCX);
+                            } else if (idx_ty->bits != 64) {
+                                unsupported("unsupported GEP index width");
                             }
                             if (stride != 1) {
                                 a.mov_imm64(RDX, stride);

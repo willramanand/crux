@@ -67784,14 +67784,15 @@ fn main(): i32 {
             self.assertTrue(any("unused_h1" in msg for _, msg in wd), wd)
             self.assertTrue(any("unused_h2" in msg for _, msg in wd), wd)
 
-            # 7. Backdated same-size non-root edit (B1): overwrite h1.cx with same-length bytes
-            #    changing 10 -> 40 and immediately backdate mtime to old_ts (>10s ago).
+            # 7. Backdated same-size non-root edit (B1 + Phase 7A): overwrite h1.cx with same-length
+            #    bytes changing 10 -> 40 and immediately backdate mtime to old_ts (>10s ago).
+            #    Must detect the edit (returning 44, not stale 14) and recheck ONLY h1.cx warm!
             h1_v2 = "module h1;\npub fn base(): i32 { let unused_h1 = 1; return 40; }\n"
             self.assertEqual(len(h1_v1), len(h1_v2))
             write_pair("h1.cx", h1_v2)
             for root_dir in (proj_d, proj_c):
                 os.utime(root_dir / "h1.cx", (old_ts, old_ts))
-            self.assertEqual(build_run("backdated_nonroot_edit", expect_warm=False), 44)
+            self.assertEqual(build_run("backdated_nonroot_edit", expect_warm=True), 44)
         finally:
             subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
                            capture_output=True, text=True, timeout=15)
@@ -68018,6 +68019,400 @@ fn main(): i32 {
                 'fn main(): i32 { discard io::println("f"); return helper::base() + 6; }\n',
             )
             run_step("check_after_err", cmd="check", expect_warm=True)
+        finally:
+            subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
+                           capture_output=True, text=True, timeout=15)
+
+    def test_phase7a_daemon_non_root_body_and_error_recovery(self):
+        # Phase 7A: Any-module warm incremental recheck in the resident daemon.
+        # Verifies `modules_checked == 1` on non-root body edits (mod_49.cx & transitive leaf),
+        # error->fix recovery staying warm (type, borrow, syntax), and 100% `--no-daemon` parity
+        # across closures, generics, result_shapes, inline_projection edits, replaces_parameters
+        # destructor flips (E0210), interface/signature edits, and `cruxc check`.
+        exe_ext = ".exe" if os.name == "nt" else ""
+        work = Path(tempfile.mkdtemp(prefix="daemon-p7a-", dir=WORK))
+        proj_d = work / "proj_d"
+        proj_c = work / "proj_c"
+        proj_d.mkdir()
+        proj_c.mkdir()
+
+        daemon_id = f"test-p7a-{os.getpid()}-{time.monotonic_ns()}"
+        env_d = {
+            **os.environ,
+            "CLYNX_DAEMON": "1",
+            "CLYNX_DAEMON_ID": daemon_id,
+            "CLYNX_DAEMON_IDLE_SECS": "60",
+            "CRUX_INTERNAL_BORROW_SMALL": "",
+        }
+        env_d.pop("CRUX_DAEMON", None)
+        env_c = {**env_d, "CLYNX_DAEMON": "off"}
+
+        def write_pair(rel, text, backdate=False):
+            for root in (proj_d, proj_c):
+                p = root / rel
+                p.write_text(text, encoding="utf-8")
+                if backdate:
+                    old_ts = time.time() - 15.0
+                    os.utime(p, (old_ts, old_ts))
+
+        def run_step(label, cmd="build", expect_ok=True, expect_mods=None):
+            tim_d = proj_d / f"tim_{label}.json"
+            if cmd == "build":
+                exe_d = proj_d / f"app_{label}{exe_ext}"
+                exe_c = proj_c / f"app_{label}{exe_ext}"
+                rd = self.invoke("build", proj_d / "main.cx", "-o", exe_d,
+                                 "--cache-root", proj_d / "cache", "--timings", tim_d,
+                                 "--daemon", env=env_d)
+                rc = self.invoke("build", proj_c / "main.cx", "-o", exe_c,
+                                 "--cache-root", proj_c / "cache", "--no-daemon", env=env_c)
+            else:
+                rd = self.invoke("check", proj_d / "main.cx", "--cache-root", proj_d / "cache",
+                                 "--timings", tim_d, "--daemon", env=env_d)
+                rc = self.invoke("check", proj_c / "main.cx", "--cache-root", proj_c / "cache",
+                                 "--no-daemon", env=env_c)
+            self.assertEqual(rd.returncode, rc.returncode, f"{label}:\nD:{rd.stderr}\nC:{rc.stderr}")
+            if expect_ok:
+                self.assertEqual(rd.returncode, 0, f"{label}: {rd.stderr}")
+                counters = json.loads(tim_d.read_text())["counters"]
+                if expect_mods is not None:
+                    if isinstance(expect_mods, int):
+                        self.assertEqual(counters["modules_checked"], expect_mods, (label, counters))
+                    elif expect_mods == "full":
+                        self.assertGreater(counters["modules_checked"], 1, (label, counters))
+                if cmd == "build":
+                    od = subprocess.run([str(exe_d)], capture_output=True, text=True, timeout=15 * SCALE)
+                    oc = subprocess.run([str(exe_c)], capture_output=True, text=True, timeout=15 * SCALE)
+                    self.assertEqual(od.returncode, oc.returncode, label)
+                    self.assertEqual(od.stdout, oc.stdout, label)
+                    return od.returncode
+                return 0
+            self.assertNotEqual(rd.returncode, 0, label)
+            self.assertEqual(re.findall(r"E\d{4}", rd.stderr), re.findall(r"E\d{4}", rc.stderr),
+                             f"{label}:\nD:{rd.stderr}\nC:{rc.stderr}")
+            return rd.returncode
+
+        try:
+            # Multi-module DAG: leaf -> mid_0..mid_4 -> mod_49 -> main, plus genmod.
+            write_pair(
+                "leaf.cx",
+                "module leaf;\n"
+                "pub fn seed(x: i32): i32 {\n"
+                "    var v: i32 = x + 3;\n"
+                "    return v;\n"
+                "}\n",
+                backdate=True,
+            )
+            write_pair(
+                "genmod.cx",
+                "module genmod;\n"
+                "pub struct Wrap<T> { pub v: T; }\n"
+                "pub fn pick<T: Copy>(a: T, b: T, flag: bool): T {\n"
+                "    if (flag) { return a; }\n"
+                "    return b;\n"
+                "}\n",
+                backdate=True,
+            )
+            for i in range(5):
+                prev = "leaf" if i == 0 else f"mid_{i - 1}"
+                call = "leaf::seed(x)" if i == 0 else f"mid_{i - 1}::step(x)"
+                write_pair(
+                    f"mid_{i}.cx",
+                    f"module mid_{i};\nimport {prev};\n"
+                    f"pub fn step(x: i32): i32 {{\n"
+                    f"    let t = {call};\n"
+                    f"    return t + 1;\n"
+                    f"}}\n",
+                    backdate=True,
+                )
+
+            def make_mod49(compute_body, proj_expr="p.a", helper_body="discard r.v;", extra_decls="",
+                           compute_sig="pub fn compute(x: i32): i32"):
+                return (
+                    "module mod_49;\n"
+                    "import mid_4;\n"
+                    "import genmod;\n"
+                    "pub struct Pair { pub a: i32; pub b: i32; }\n"
+                    "pub struct Owned { pub v: i32; }\n"
+                    "pub enum MyErr { bad, }\n"
+                    f"{extra_decls}"
+                    f"pub fn proj(p: Pair): i32 {{ return {proj_expr}; }}\n"
+                    f"pub fn touch_owned(r: &mut Owned) {{\n"
+                    f"    {helper_body}\n"
+                    f"}}\n"
+                    f"{compute_sig} {{\n"
+                    f"    {compute_body}\n"
+                    f"}}\n"
+                )
+
+            def make_main(compute_call="mod_49::compute(2)", use_owned=True):
+                owned_use = (
+                    "    var o = mod_49::Owned { v: 1 };\n"
+                    "    mod_49::touch_owned(&mut o);\n"
+                    "    discard o.v;\n"
+                    if use_owned else ""
+                )
+                return (
+                    "module app;\n"
+                    "import mod_49;\n"
+                    "import leaf;\n"
+                    "import genmod;\n"
+                    "fn main(): i32 {\n"
+                    f"{owned_use}"
+                    "    let p = mod_49::Pair { a: 4, b: 9 };\n"
+                    f"    let c = {compute_call};\n"
+                    "    return (c + mod_49::proj(p)) % 200;\n"
+                    "}\n"
+                )
+
+            write_pair("mod_49.cx", make_mod49("let base = mid_4::step(x);\n    return base + 2;"), backdate=True)
+            write_pair("main.cx", make_main())
+
+            # 1. Cold build: checks all modules.
+            # leaf::seed(2)=5 -> mid_0..4 (+5)=10 -> compute=+2=12; proj(p)=4 -> 16
+            self.assertEqual(run_step("cold", expect_mods="full"), 16)
+
+            # 2. Plain body edit in mod_49.cx -> warm hit with modules_checked == 1!
+            write_pair("mod_49.cx", make_mod49("let base = mid_4::step(x);\n    var acc: i32 = base + 5;\n    return acc;"))
+            self.assertEqual(run_step("mod49_body1", expect_mods=1), 19)
+
+            # 3. Plain body edit in transitive leaf.cx -> warm hit with modules_checked == 1!
+            write_pair(
+                "leaf.cx",
+                "module leaf;\n"
+                "pub fn seed(x: i32): i32 {\n"
+                "    var v: i32 = x + 6;\n"
+                "    return v;\n"
+                "}\n",
+            )
+            self.assertEqual(run_step("leaf_body1", expect_mods=1), 22)
+
+            # 4. Type error in mod_49.cx body -> exact parity -> fix -> stays warm (modules_checked == 1)!
+            write_pair("mod_49.cx", make_mod49('let bad: i32 = "oops";\n    return bad + mid_4::step(x);'))
+            run_step("mod49_type_err", expect_ok=False)
+            write_pair("mod_49.cx", make_mod49("let base = mid_4::step(x);\n    return base + 7;"))
+            self.assertEqual(run_step("mod49_after_type_err", expect_mods=1), 24)
+
+            # 5. Borrow error in mod_49.cx body -> exact parity -> fix -> stays warm (modules_checked == 1)!
+            write_pair(
+                "mod_49.cx",
+                make_mod49("var z: i32 = mid_4::step(x);\n    let r1 = &mut z;\n    let r2 = &mut z;\n    *r1 = 1;\n    *r2 = 2;\n    return z;"),
+            )
+            run_step("mod49_borrow_err", expect_ok=False)
+            write_pair("mod_49.cx", make_mod49("let base = mid_4::step(x);\n    return base + 8;"))
+            self.assertEqual(run_step("mod49_after_borrow_err", expect_mods=1), 25)
+
+            # 6. Syntax error in mod_49.cx -> exact parity -> fix -> stays warm (modules_checked == 1)!
+            write_pair("mod_49.cx", make_mod49("let broken = ;\n    return mid_4::step(x);"))
+            run_step("mod49_syntax_err", expect_ok=False)
+            write_pair("mod_49.cx", make_mod49("let base = mid_4::step(x);\n    return base + 9;"))
+            self.assertEqual(run_step("mod49_after_syntax_err", expect_mods=1), 26)
+
+            # 7. Calling generic fn from edited mod_49.cx body -> exact parity (and warm!).
+            write_pair(
+                "mod_49.cx",
+                make_mod49("let base = mid_4::step(x);\n    let g = genmod::pick(base + 10, base, true);\n    return g;"),
+            )
+            self.assertEqual(run_step("mod49_generic_call", expect_mods=1), 27)
+
+            # 8. Adding a closure in mod_49.cx plain body -> clean fallback & exact parity!
+            write_pair(
+                "mod_49.cx",
+                make_mod49("let base = mid_4::step(x);\n    let f = fn(n: i32): i32 => n + 11;\n    return f(base);"),
+            )
+            self.assertEqual(run_step("mod49_closure"), 28)
+
+            # 9. Adding a new generic struct instance & result_shape in mod_49.cx -> exact parity!
+            write_pair(
+                "mod_49.cx",
+                make_mod49(
+                    "let w = genmod::Wrap<i32> { v: mid_4::step(x) + 12 };\n"
+                    "    let r: Result<i32, MyErr> = ok(w.v);\n"
+                    "    return match r { ok(v) => v, err(_) => 0, };"
+                ),
+            )
+            self.assertEqual(run_step("mod49_inst_and_result"), 29)
+
+            # 10. inline_projection body edit (`p.a` -> `p.b`): must rekey main.cx and return 9 not 4!
+            write_pair(
+                "mod_49.cx",
+                make_mod49("let base = mid_4::step(x);\n    return base + 12;", proj_expr="p.b"),
+            )
+            # base=13 -> compute=25; proj=9 -> 34
+            self.assertEqual(run_step("mod49_inline_proj"), 34)
+
+            # 11. replaces_parameters flip on pub helper (`*r = Owned { v: 99 };`) changes
+            #     interface_text (`replace=0` -> `replace=1`): must fall back cleanly & match clean!
+            write_pair(
+                "mod_49.cx",
+                make_mod49("let base = mid_4::step(x);\n    return base + 12;", proj_expr="p.b",
+                           helper_body="*r = Owned { v: 99 };"),
+            )
+            self.assertEqual(run_step("mod49_replaces_flip"), 34)
+
+            # And E0210 destructor replacement error inside mod_49.cx stays warm across error -> fix!
+            write_pair(
+                "mod_49.cx",
+                make_mod49(
+                    "let base = mid_4::step(x);\n    return base + 12;",
+                    proj_expr="p.b",
+                    helper_body="*r = Owned { v: 99 };",
+                    extra_decls="drop fn Owned(self: &mut Owned) { touch_owned(self); }\n",
+                ),
+            )
+            run_step("mod49_dtor_replace_err", expect_ok=False)
+
+            # Restore non-replacing helper and verify interface/signature change + subsequent warm hit.
+            write_pair(
+                "mod_49.cx",
+                make_mod49("let base = mid_4::step(x);\n    return base + y;", proj_expr="p.b",
+                           compute_sig="pub fn compute(x: i32, y: i32): i32"),
+            )
+            write_pair("main.cx", make_main(compute_call="mod_49::compute(2, 14)"))
+            # base=13 -> compute=27; proj=9 -> 36
+            self.assertEqual(run_step("mod49_sig_change"), 36)
+
+            # Subsequent plain body edit on mod_49.cx after signature change hits warm cache (mods=1)!
+            write_pair(
+                "mod_49.cx",
+                make_mod49("let base = mid_4::step(x);\n    return base + y + 1;", proj_expr="p.b",
+                           compute_sig="pub fn compute(x: i32, y: i32): i32"),
+            )
+            self.assertEqual(run_step("mod49_warm_after_sig", expect_mods=1), 37)
+
+            # 12. `cruxc check` non-root body edit (mods=1), zero-dirty re-check (mods=0), and error->fix!
+            run_step("check_cold", cmd="check", expect_mods="full")
+            run_step("check_noop", cmd="check", expect_mods=0)
+            write_pair(
+                "mod_49.cx",
+                make_mod49("let base = mid_4::step(x);\n    return base + y + 2;", proj_expr="p.b",
+                           compute_sig="pub fn compute(x: i32, y: i32): i32"),
+            )
+            run_step("check_nr_body", cmd="check", expect_mods=1)
+            write_pair(
+                "mod_49.cx",
+                make_mod49('let bad: bool = 123;\n    return mid_4::step(x) + y;', proj_expr="p.b",
+                           compute_sig="pub fn compute(x: i32, y: i32): i32"),
+            )
+            run_step("check_nr_err", cmd="check", expect_ok=False)
+            write_pair(
+                "mod_49.cx",
+                make_mod49("let base = mid_4::step(x);\n    return base + y + 3;", proj_expr="p.b",
+                           compute_sig="pub fn compute(x: i32, y: i32): i32"),
+            )
+            run_step("check_nr_after_err", cmd="check", expect_mods=1)
+
+            # 13. RV-7A BLOCKING #3 regression: invalid `@target::...` on a root fn fails inside
+            #     `prepare_root` BEFORE `forget_root_checking`; reverting root must hit zero-dirty
+            #     warm cache cleanly with exact `--no-daemon` parity (never returning half-forgotten
+            #     Program state!).
+            good_main = make_main(compute_call="mod_49::compute(2, 14)")
+            write_pair("main.cx", good_main)
+            run_step("check_before_bad_target", cmd="check", expect_mods=0)
+            bad_target_main = good_main.replace(
+                "fn main(): i32 {",
+                '@target::os("not_a_real_os_xyz")\nfn gated_only() {}\nfn main(): i32 {',
+            )
+            write_pair("main.cx", bad_target_main)
+            run_step("check_bad_target_root", cmd="check", expect_ok=False)
+            write_pair("main.cx", good_main)
+            run_step("check_after_bad_target_revert", cmd="check", expect_mods=0)
+            self.assertEqual(run_step("build_after_bad_target_revert"), 39)
+
+            # 14. RV-7A MAJOR #4 regression: combined non-root + root edit where non-root has a
+            #     type error and root ALSO has a type error -> must match `--no-daemon` diagnostics!
+            write_pair(
+                "mod_49.cx",
+                make_mod49('let bad_nr: i32 = "err";\n    return bad_nr + y;', proj_expr="p.b",
+                           compute_sig="pub fn compute(x: i32, y: i32): i32"),
+            )
+            write_pair(
+                "main.cx",
+                good_main.replace("let c = ", 'let bad_root: bool = 42;\n    let c = '),
+            )
+            run_step("combined_nr_and_root_err", cmd="check", expect_ok=False)
+            write_pair(
+                "mod_49.cx",
+                make_mod49("let base = mid_4::step(x);\n    return base + y + 3;", proj_expr="p.b",
+                           compute_sig="pub fn compute(x: i32, y: i32): i32"),
+            )
+            write_pair("main.cx", good_main)
+            run_step("check_after_combined_err", cmd="check", expect_mods=0)
+
+            # 15. RV-7A BLOCKING #2 regression: summarized non-root module with a void expression-
+            #     body function (`fn ping() => pong();`) alongside a plain function; editing the
+            #     plain function body must fall back cleanly instead of clearing
+            #     `unit_had_skipped_bodies` while `ping` is still `summary_skipped`.
+            write_pair(
+                "expr_mod.cx",
+                "module expr_mod;\n"
+                "fn pong() {}\n"
+                "pub fn ping() => pong();\n"
+                "pub fn val(x: i32): i32 {\n"
+                "    var t: i32 = x + 1;\n"
+                "    return t;\n"
+                "}\n",
+                backdate=True,
+            )
+            expr_main_1 = (
+                "module app;\n"
+                "import expr_mod;\n"
+                "fn main(): i32 {\n"
+                "    expr_mod::ping();\n"
+                "    return expr_mod::val(10);\n"
+                "}\n"
+            )
+            write_pair("main.cx", expr_main_1)
+            # First build writes on-disk summaries for expr_mod.cx using a shared output path.
+            exe_d_expr = proj_d / f"app_expr{exe_ext}"
+            exe_c_expr = proj_c / f"app_expr{exe_ext}"
+            for (proj, exe, flag, env) in (
+                (proj_d, exe_d_expr, "--daemon", env_d),
+                (proj_c, exe_c_expr, "--no-daemon", env_c),
+            ):
+                r = self.invoke("build", proj / "main.cx", "-o", exe,
+                                "--cache-root", proj / "cache_expr", flag, env=env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+            # Stop & restart daemon so the next build loads expr_mod.cx from on-disk summaries
+            # (leaving `expr_mod::ping` with `summary_skipped = true` inside WarmProgramCache).
+            subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
+                           capture_output=True, text=True, timeout=15)
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import expr_mod;\n"
+                "fn main(): i32 {\n"
+                "    expr_mod::ping();\n"
+                "    return expr_mod::val(12);\n"
+                "}\n",
+            )
+            for (proj, exe, flag, env) in (
+                (proj_d, exe_d_expr, "--daemon", env_d),
+                (proj_c, exe_c_expr, "--no-daemon", env_c),
+            ):
+                r = self.invoke("build", proj / "main.cx", "-o", exe,
+                                "--cache-root", proj / "cache_expr", flag, env=env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+            # Now edit ONLY the plain function body `val` in summarized `expr_mod.cx`!
+            write_pair(
+                "expr_mod.cx",
+                "module expr_mod;\n"
+                "fn pong() {}\n"
+                "pub fn ping() => pong();\n"
+                "pub fn val(x: i32): i32 {\n"
+                "    var t: i32 = x + 5;\n"
+                "    return t;\n"
+                "}\n",
+            )
+            rd = self.invoke("build", proj_d / "main.cx", "-o", exe_d_expr,
+                             "--cache-root", proj_d / "cache_expr", "--daemon", env=env_d)
+            rc = self.invoke("build", proj_c / "main.cx", "-o", exe_c_expr,
+                             "--cache-root", proj_c / "cache_expr", "--no-daemon", env=env_c)
+            self.assertEqual(rd.returncode, 0, rd.stderr)
+            self.assertEqual(rc.returncode, 0, rc.stderr)
+            od = subprocess.run([str(exe_d_expr)], capture_output=True, text=True, timeout=15 * SCALE)
+            oc = subprocess.run([str(exe_c_expr)], capture_output=True, text=True, timeout=15 * SCALE)
+            self.assertEqual(od.returncode, 17)
+            self.assertEqual(od.returncode, oc.returncode)
         finally:
             subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
                            capture_output=True, text=True, timeout=15)
@@ -69085,6 +69480,222 @@ fn main(): i32 {
         res = self.envelope(self.invoke("check", src, "--format", "json"))
         codes = [d["code"] for d in res["diagnostics"]]
         self.assertIn("E0110", codes, res["diagnostics"])
+
+    def test_phase7b_std_generic_cache_and_o2_sharding(self):
+        """Phase 7B: pure-shipped_std generic instances populate and hit CLYNX_STD_CACHE across
+        unrelated projects at -O2 while user-type generic instances stay strictly local, user body
+        edits never invalidate <std-instances>, and --verify-incremental passes at O0 and O2."""
+        exe_ext = ".exe" if os.name == "nt" else ""
+        root = WORK / "p7b_std_generic_cache"
+        shutil.rmtree(root, ignore_errors=True)
+        root.mkdir(parents=True)
+        std_cache = root / "std-cache"
+        env_std = {"CLYNX_STD_CACHE": str(std_cache)}
+
+        def read_cgu_map(cache_dir):
+            metas = list(cache_dir.rglob("metadata.json"))
+            self.assertEqual(len(metas), 1, f"expected 1 metadata.json under {cache_dir}: {metas}")
+            data = json.loads(metas[0].read_text(encoding="utf-8"))
+            return {c["name"]: c for c in data["cgus"]}
+
+        # Project A: uses pure-std ArrayList<String> + Map<String, i64> plus user-type ArrayList<UserA>.
+        proj_a = root / "proj_a"
+        proj_a.mkdir()
+        src_a = proj_a / "main.cx"
+        src_a.write_text(
+            "module proj_a;\n"
+            "import std::string::String;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::collection::Map;\n"
+            "struct UserA { pub x: i64; }\n"
+            "fn helper(v: i64): i64 { return v + 1; }\n"
+            "fn main(): i32 {\n"
+            "    var ss: ArrayList<String> = ArrayList.new();\n"
+            "    ss.push(String.from(\"alpha\"));\n"
+            "    var mp: Map<String, i64> = Map.new();\n"
+            "    discard mp.insert(String.from(\"k\"), helper(41));\n"
+            "    var us: ArrayList<UserA> = ArrayList.new();\n"
+            "    us.push(UserA { x: 7 });\n"
+            "    if (ss.len() == 1 && mp.len() == 1 && us.len() == 1) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        cache_a = proj_a / "cache"
+        exe_a = proj_a / f"a{exe_ext}"
+        ra = self.invoke("build", src_a, "-o", exe_a, "--cache-root", cache_a,
+                         "--release", "--explain-cache", env=env_std)
+        self.assertEqual(ra.returncode, 0, ra.stdout + ra.stderr)
+        self.assertEqual(subprocess.run([str(exe_a)], timeout=30 * SCALE).returncode, 0)
+        cgus_a = read_cgu_map(cache_a)
+        std_inst_a = [n for n in cgus_a if n.startswith("<std-instances>")]
+        user_inst_a = [n for n in cgus_a if n.startswith("<instances>")]
+        self.assertGreaterEqual(len(std_inst_a), 2, cgus_a.keys())
+        self.assertGreaterEqual(len(user_inst_a), 1, cgus_a.keys())
+
+        # Verify user-type `<instances>` keys were NEVER published into CLYNX_STD_CACHE.
+        obj_files_after_a = list((std_cache / "obj").rglob("*.obj"))
+        self.assertGreater(len(obj_files_after_a), 0, "expected std objects published")
+
+        # Project B: brand-new project with a different user struct `UserB` & different module/imports,
+        # calling the same pure-std ArrayList<String> + Map<String, i64> operations.
+        proj_b = root / "proj_b"
+        proj_b.mkdir()
+        src_b = proj_b / "main.cx"
+        def write_proj_b(delta):
+            src_b.write_text(
+                "module proj_b;\n"
+                "import std::collection::Map;\n"
+                "import std::collection::ArrayList;\n"
+                "import std::string::String;\n"
+                "struct UserB { pub a: i64; pub b: i64; }\n"
+                f"fn bump(v: i64): i64 {{ return v + {delta}; }}\n"
+                "fn main(): i32 {\n"
+                "    var ss: ArrayList<String> = ArrayList.new();\n"
+                "    ss.push(String.from(\"beta\"));\n"
+                "    var mp: Map<String, i64> = Map.new();\n"
+                "    discard mp.insert(String.from(\"key\"), bump(10));\n"
+                "    var ub: ArrayList<UserB> = ArrayList.new();\n"
+                "    ub.push(UserB { a: 3, b: 4 });\n"
+                "    if (ss.len() == 1 && mp.len() == 1 && ub.len() == 1) { return 0; }\n"
+                "    return 1;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+        write_proj_b(1)
+        cache_b = proj_b / "cache"
+        exe_b = proj_b / f"b{exe_ext}"
+        rb = self.invoke("build", src_b, "-o", exe_b, "--cache-root", cache_b,
+                         "--release", "--explain-cache", env=env_std)
+        self.assertEqual(rb.returncode, 0, rb.stdout + rb.stderr)
+        self.assertEqual(subprocess.run([str(exe_b)], timeout=30 * SCALE).returncode, 0)
+        cgus_b = read_cgu_map(cache_b)
+        std_inst_b = [n for n in cgus_b if n.startswith("<std-instances>")]
+        user_inst_b = [n for n in cgus_b if n.startswith("<instances>")]
+        self.assertGreaterEqual(len(std_inst_b), 2, cgus_b.keys())
+        self.assertGreaterEqual(len(user_inst_b), 1, cgus_b.keys())
+        # All pure-std `<std-instances>` CGUs must hit CLYNX_STD_CACHE in brand-new Project B!
+        for name in std_inst_b:
+            self.assertTrue(cgus_b[name]["reused"], f"expected {name} to hit CLYNX_STD_CACHE: {rb.stderr}")
+            self.assertIn(f"({name}) reused from global stdlib cache", rb.stderr)
+        # User-type `<instances>` CGU MUST stay strictly local (never reused from CLYNX_STD_CACHE)!
+        for name in user_inst_b:
+            self.assertFalse(cgus_b[name]["reused"], f"user shard {name} must not hit std cache")
+            self.assertNotIn(f"({name}) reused from global stdlib cache", rb.stderr)
+
+        # User-type `<instances>` must not add any new object to CLYNX_STD_CACHE when Project B builds.
+        obj_files_after_b = list((std_cache / "obj").rglob("*.obj"))
+        self.assertEqual(len(obj_files_after_b), len(obj_files_after_a),
+                         "user-type generic instance leaked into CLYNX_STD_CACHE")
+
+        # Editing user function body in Project B at -O2 must NEVER invalidate any `<std-instances>` CGU.
+        write_proj_b(2)
+        rb_edit = self.invoke("build", src_b, "-o", exe_b, "--cache-root", cache_b,
+                              "--release", "--explain-cache", env=env_std)
+        self.assertEqual(rb_edit.returncode, 0, rb_edit.stdout + rb_edit.stderr)
+        self.assertEqual(subprocess.run([str(exe_b)], timeout=30 * SCALE).returncode, 0)
+        cgus_b_edit = read_cgu_map(cache_b)
+        for name in std_inst_b:
+            self.assertTrue(cgus_b_edit[name]["reused"], f"edit invalidated {name}: {rb_edit.stderr}")
+
+        # Verify `--verify-incremental` (plain AND with `CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1`)
+        # at BOTH `-O2` (`--release`) and `O0`!
+        for opt_label, opt_flags in (("o2", ["--release"]), ("o0", [])):
+            vcache = root / f"vcache_{opt_label}"
+            vexe = root / f"vexe_{opt_label}{exe_ext}"
+            write_proj_b(10)
+            rv1 = self.invoke("build", src_b, "-o", vexe, "--cache-root", vcache, *opt_flags,
+                              env=env_std)
+            self.assertEqual(rv1.returncode, 0, rv1.stdout + rv1.stderr)
+            write_proj_b(11)
+            rv2 = self.invoke("build", src_b, "-o", vexe, "--cache-root", vcache,
+                              "--verify-incremental", *opt_flags, env=env_std)
+            self.assertEqual(rv2.returncode, 0, f"{opt_label} plain verify failed:\n{rv2.stdout}\n{rv2.stderr}")
+            write_proj_b(12)
+            rv3 = self.invoke("build", src_b, "-o", vexe, "--cache-root", vcache,
+                              "--verify-incremental", *opt_flags,
+                              env={**env_std, "CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES": "1"})
+            self.assertEqual(rv3.returncode, 0, f"{opt_label} fast-cache verify failed:\n{rv3.stdout}\n{rv3.stderr}")
+            self.assertEqual(subprocess.run([str(vexe)], timeout=30 * SCALE).returncode, 0)
+
+        # Regression (RV-7B): user-defined `Type::Interface` (`&UserIface`) in generic arguments
+        # (`ArenaList<&UserIface>`) MUST stay in local `<instances>` and NEVER be classified as
+        # `<std-instances>` or published to CLYNX_STD_CACHE!
+        proj_c = root / "proj_c"
+        proj_c.mkdir()
+        src_c = proj_c / "main.cx"
+        src_c.write_text(
+            "module proj_c;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::string::String;\n"
+            "import std::memory::AllocRef;\n"
+            "import std::memory::arena::Arena;\n"
+            "import std::memory::arena::ArenaList;\n"
+            "interface UserIface { fn score(self: &Self): i64; }\n"
+            "struct ImplC impl UserIface { pub v: i64; }\n"
+            "fn ImplC.score(self: &Self): i64 { return self.v; }\n"
+            "fn main(): i32 {\n"
+            "    var ss: ArrayList<String> = ArrayList.new();\n"
+            "    ss.push(String.from(\"gamma\"));\n"
+            "    let arena = Arena.new(AllocRef.heap());\n"
+            "    let item = ImplC { v: 9 };\n"
+            "    let r: &UserIface = &item;\n"
+            "    var ifaces: ArenaList<&UserIface> = ArenaList.new(&arena);\n"
+            "    ifaces.push(r);\n"
+            "    if (ss.len() == 1 && ifaces.len() == 1) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        std_cache_c = root / "std-cache-iface"
+        env_std_c = {"CLYNX_STD_CACHE": str(std_cache_c)}
+        cache_c1 = proj_c / "cache1"
+        cache_c2 = proj_c / "cache2"
+        exe_c = proj_c / f"c{exe_ext}"
+        rc1 = self.invoke("build", src_c, "-o", exe_c, "--cache-root", cache_c1,
+                          "--release", "--explain-cache", env=env_std_c)
+        self.assertEqual(rc1.returncode, 0, rc1.stdout + rc1.stderr)
+        self.assertEqual(subprocess.run([str(exe_c)], timeout=30 * SCALE).returncode, 0)
+        objs_after_c1 = list((std_cache_c / "obj").rglob("*.obj"))
+        # Build into a brand-new local cache reusing std_cache_c: `<std-instances>` must hit,
+        # while `<instances>` (holding ArrayList<&UserIface> & type_name<&UserIface>) must NOT hit
+        # and must NEVER have been published into std_cache_c.
+        rc2 = self.invoke("build", src_c, "-o", exe_c, "--cache-root", cache_c2,
+                          "--release", "--explain-cache", env=env_std_c)
+        self.assertEqual(rc2.returncode, 0, rc2.stdout + rc2.stderr)
+        self.assertEqual(subprocess.run([str(exe_c)], timeout=30 * SCALE).returncode, 0)
+        cgus_c2 = read_cgu_map(cache_c2)
+        std_inst_c2 = [n for n in cgus_c2 if n.startswith("<std-instances>")]
+        user_inst_c2 = [n for n in cgus_c2 if n.startswith("<instances>")]
+        self.assertGreaterEqual(len(std_inst_c2), 1, cgus_c2.keys())
+        self.assertGreaterEqual(len(user_inst_c2), 1, cgus_c2.keys())
+        for name in std_inst_c2:
+            self.assertTrue(cgus_c2[name]["reused"], f"{name} should hit std cache: {rc2.stderr}")
+        for name in user_inst_c2:
+            self.assertFalse(cgus_c2[name]["reused"], f"UserIface instance shard {name} leaked to std cache: {rc2.stderr}")
+        objs_after_c2 = list((std_cache_c / "obj").rglob("*.obj"))
+        self.assertEqual(len(objs_after_c2), len(objs_after_c1),
+                         "UserIface generic instance leaked into CLYNX_STD_CACHE")
+        # Also verify via --emit-llvm that no `<std-instances>` CGU contains `UserIface`.
+        ir_cache_c = proj_c / "cache_ir"
+        rc_ir = self.invoke("build", src_c, "-o", exe_c, "--cache-root", ir_cache_c,
+                            "--release", "--emit-llvm", env=env_std_c)
+        self.assertEqual(rc_ir.returncode, 0, rc_ir.stdout + rc_ir.stderr)
+        metas_ir = list(ir_cache_c.rglob("metadata.json"))
+        self.assertEqual(len(metas_ir), 1, metas_ir)
+        ir_meta = json.loads(metas_ir[0].read_text(encoding="utf-8"))
+        ir_dir = metas_ir[0].parent / "ir"
+        saw_user_iface_in_local = False
+        for idx, c in enumerate(ir_meta["cgus"]):
+            ir_text = (ir_dir / f"{idx}.ll").read_text(encoding="utf-8")
+            if c["name"].startswith("<std-instances>"):
+                self.assertNotIn("UserIface", ir_text,
+                                 f"UserIface leaked into {c['name']} IR")
+            elif c["name"].startswith("<instances>"):
+                if "UserIface" in ir_text:
+                    saw_user_iface_in_local = True
+        self.assertTrue(saw_user_iface_in_local,
+                        "expected UserIface generic instances in local <instances> CGU")
 
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.

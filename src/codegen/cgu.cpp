@@ -12,6 +12,50 @@ namespace {
 // D36: the source size one bucket covers.
 constexpr size_t bucket_bytes = 65536;
 
+void populate_memory_names(const Program& program, Partition& result) {
+    auto is_memory = [&](const Type& type) -> bool {
+        if (type.form == Type::Array) {
+            return type.length != Type::unsized;
+        }
+        if (type.null_niche()) {
+            return false;
+        }
+        if (type.form == Type::Optional || type.form == Type::Result) {
+            return true;
+        }
+        return type.form == Type::Named && result.memory_names.contains(type.name.str());
+    };
+    const size_t est = (program.structures ? program.structures->size() : 0) +
+                       (program.enumerations ? program.enumerations->size() : 0);
+    result.memory_names.reserve(est);
+    if (program.structures) {
+        for (const auto& entry : *program.structures) {
+            if (!entry.second->distinct) {
+                result.memory_names.insert(entry.first);
+            }
+        }
+    }
+    if (program.enumerations) {
+        for (const auto& entry : *program.enumerations) {
+            if (!entry.second->has_backing_int()) {
+                result.memory_names.insert(entry.first);
+            }
+        }
+    }
+    if (program.structures) {
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (const auto& entry : *program.structures) {
+                if (entry.second->distinct && !result.memory_names.contains(entry.first) &&
+                    is_memory(entry.second->fields[0].type)) {
+                    result.memory_names.insert(entry.first);
+                    changed = true;
+                }
+            }
+        }
+    }
+}
+
 void mark_conformance_exports(const Program& program, Partition& result) {
     // R4d d1: a vtable (emitted in whichever CGU coerces `&T` to `&I`) points at T's
     // conformance methods, so they are `hidden`. The set depends only on the conformance's own
@@ -169,6 +213,7 @@ Partition partition(const Program& program, int opt_level, const ReachabilityOpt
         } else {
             place_instances(program, result);
         }
+        populate_memory_names(program, result);
         return result;
     }
 
@@ -306,6 +351,7 @@ Partition partition(const Program& program, int opt_level, const ReachabilityOpt
             result.instance_indices.emplace(result.instances[i].get(), i);
         }
     }
+    populate_memory_names(program, result);
     return result;
 }
 } // namespace crux

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <bit>
 #include <cctype>
+#include <charconv>
 #include <cstring>
 #include <sstream>
 #include <stdexcept>
@@ -413,14 +414,15 @@ lowering::Ref LlvmSink::static_storage(const std::string& name, lowering::IrType
 }
 
 unsigned LlvmSink::attribute_kind(const char* name) {
-    auto found = attribute_kinds.find(name);
+    const std::string_view sv(name);
+    auto found = attribute_kinds.find(sv);
     if (found == attribute_kinds.end()) {
-        const unsigned kind = api.LLVMGetEnumAttributeKindForName(name, std::strlen(name));
+        const unsigned kind = api.LLVMGetEnumAttributeKindForName(name, sv.size());
         // 0 = no such attribute in this LLVM: stop rather than drop it silently.
         if (kind == 0) {
             internal(std::string("LLVM has no attribute ") + name);
         }
-        found = attribute_kinds.emplace(name, kind).first;
+        found = attribute_kinds.emplace(std::string(sv), kind).first;
     }
     return found->second;
 }
@@ -428,14 +430,24 @@ LLVMAttributeRef LlvmSink::named_attribute(const char* name) {
     return api.LLVMCreateEnumAttribute(context, attribute_kind(name), 0);
 }
 LLVMAttributeRef LlvmSink::enum_attribute(lowering::Attribute attribute) {
-    // captures(none) is the integer attribute `captures` with CaptureInfo::none() = 0.
-    if (attribute == lowering::Attribute::CapturesNone) {
-        return api.LLVMCreateEnumAttribute(context, attribute_kind("captures"), 0);
+    const auto idx = static_cast<size_t>(attribute);
+    if (idx < enum_attr_cache.size() && enum_attr_cache[idx]) {
+        return enum_attr_cache[idx];
     }
-    return named_attribute(lowering::text(attribute));
+    // captures(none) is the integer attribute `captures` with CaptureInfo::none() = 0.
+    LLVMAttributeRef attr = (attribute == lowering::Attribute::CapturesNone)
+                                ? api.LLVMCreateEnumAttribute(context, attribute_kind("captures"), 0)
+                                : named_attribute(lowering::text(attribute));
+    if (idx < enum_attr_cache.size()) {
+        enum_attr_cache[idx] = attr;
+    }
+    return attr;
 }
 void LlvmSink::add_attributes(LLVMValueRef function_value, LLVMValueRef call_value, unsigned index,
                               const lowering::Attributes& attributes) {
+    if (attributes.empty()) {
+        return;
+    }
     const auto add = [&](LLVMAttributeRef attribute) {
         if (call_value) {
             api.LLVMAddCallSiteAttribute(call_value, index, attribute);
@@ -451,19 +463,32 @@ void LlvmSink::add_attributes(LLVMValueRef function_value, LLVMValueRef call_val
                                           text.data(), static_cast<unsigned>(text.size())));
     }
     if (attributes.byval) {
-        add(api.LLVMCreateTypeAttribute(context, attribute_kind("byval"), type(attributes.byval)));
-        add(api.LLVMCreateEnumAttribute(context, attribute_kind("align"), attributes.byval_align));
+        if (attr_byval == 0) {
+            attr_byval = attribute_kind("byval");
+        }
+        if (attr_align == 0) {
+            attr_align = attribute_kind("align");
+        }
+        add(api.LLVMCreateTypeAttribute(context, attr_byval, type(attributes.byval)));
+        add(api.LLVMCreateEnumAttribute(context, attr_align, attributes.byval_align));
     }
     if (attributes.stack_align != 0) {
-        add(api.LLVMCreateEnumAttribute(context, attribute_kind("alignstack"),
-                                        attributes.stack_align));
+        if (attr_alignstack == 0) {
+            attr_alignstack = attribute_kind("alignstack");
+        }
+        add(api.LLVMCreateEnumAttribute(context, attr_alignstack, attributes.stack_align));
     }
     if (attributes.align != 0) {
-        add(api.LLVMCreateEnumAttribute(context, attribute_kind("align"), attributes.align));
+        if (attr_align == 0) {
+            attr_align = attribute_kind("align");
+        }
+        add(api.LLVMCreateEnumAttribute(context, attr_align, attributes.align));
     }
     if (attributes.dereferenceable != 0) {
-        add(api.LLVMCreateEnumAttribute(context, attribute_kind("dereferenceable"),
-                                        attributes.dereferenceable));
+        if (attr_deref == 0) {
+            attr_deref = attribute_kind("dereferenceable");
+        }
+        add(api.LLVMCreateEnumAttribute(context, attr_deref, attributes.dereferenceable));
     }
 }
 void LlvmSink::add_signature_attributes(LLVMValueRef function_value, LLVMValueRef call_value,
@@ -480,12 +505,16 @@ void LlvmSink::add_signature_attributes(LLVMValueRef function_value, LLVMValueRe
     }
     const unsigned first = callee.sret ? 2 : 1;
     if (callee.sret) {
-        add_attributes(function_value, call_value, 1, {{lowering::Attribute::NoAlias}});
-        auto* sret =
-            api.LLVMCreateTypeAttribute(context, attribute_kind("sret"), type(callee.sret));
+        if (attr_sret == 0) {
+            attr_sret = attribute_kind("sret");
+        }
+        auto* noalias = enum_attribute(lowering::Attribute::NoAlias);
+        auto* sret = api.LLVMCreateTypeAttribute(context, attr_sret, type(callee.sret));
         if (call_value) {
+            api.LLVMAddCallSiteAttribute(call_value, 1, noalias);
             api.LLVMAddCallSiteAttribute(call_value, 1, sret);
         } else {
+            api.LLVMAddAttributeAtIndex(function_value, 1, noalias);
             api.LLVMAddAttributeAtIndex(function_value, 1, sret);
         }
         if (!callee.sret_attributes.empty()) {
@@ -493,29 +522,43 @@ void LlvmSink::add_signature_attributes(LLVMValueRef function_value, LLVMValueRe
         }
     }
     for (size_t i = 0; i < callee.param_attributes.size(); ++i) {
-        add_attributes(function_value, call_value, first + static_cast<unsigned>(i),
-                       callee.param_attributes[i]);
+        if (!callee.param_attributes[i].empty()) {
+            add_attributes(function_value, call_value, first + static_cast<unsigned>(i),
+                           callee.param_attributes[i]);
+        }
     }
 }
 LLVMValueRef LlvmSink::function(const lowering::Callee& callee) {
-    if (auto* found = api.LLVMGetNamedFunction(module, lowering::symbol_of(callee).c_str())) {
+    const std::string& sym = lowering::symbol_of(callee);
+    if (const auto it = functions_by_name.find(sym); it != functions_by_name.end()) {
+        return it->second;
+    }
+    if (auto* found = api.LLVMGetNamedFunction(module, sym.c_str())) {
+        functions_by_name.emplace(sym, found);
         return found;
     }
-    std::vector<LLVMTypeRef> params;
-    params.reserve(callee.params.size() + 1);
+    LLVMTypeRef small_params[16];
+    std::vector<LLVMTypeRef> heap_params;
+    const size_t count = callee.variadic ? callee.fixed : callee.params.size();
+    const size_t total = count + (callee.sret ? 1 : 0);
+    LLVMTypeRef* param_data = small_params;
+    if (total > std::size(small_params)) {
+        heap_params.resize(total);
+        param_data = heap_params.data();
+    }
+    size_t idx = 0;
     if (callee.sret) {
-        params.push_back(api.LLVMPointerTypeInContext(context, 0));
+        param_data[idx++] = api.LLVMPointerTypeInContext(context, 0);
     }
     // H9.1a: a variadic declares only its fixed params (`i32 (ptr, ...)`).
-    const size_t count = callee.variadic ? callee.fixed : callee.params.size();
     for (size_t i = 0; i < count; ++i) {
-        params.push_back(type(callee.params[i]));
+        param_data[idx++] = type(callee.params[i]);
     }
-    auto* signature =
-        api.LLVMFunctionType(type(callee.result), params.data(),
-                             static_cast<unsigned>(params.size()), callee.variadic ? 1 : 0);
-    auto* created = api.LLVMAddFunction(module, lowering::symbol_of(callee).c_str(), signature);
+    auto* signature = api.LLVMFunctionType(type(callee.result), param_data,
+                                           static_cast<unsigned>(total), callee.variadic ? 1 : 0);
+    auto* created = api.LLVMAddFunction(module, sym.c_str(), signature);
     add_signature_attributes(created, nullptr, callee);
+    functions_by_name.emplace(sym, created);
     return created;
 }
 void LlvmSink::declare(const lowering::Callee& callee) {
@@ -1154,10 +1197,31 @@ void LlvmSink::frame_store(Ref stored, IrType, Ref dest) {
 
 Ref LlvmSink::integer(IrType ir, const std::string& digits) {
     std::optional<bool> literal;
-    if (digits == "1" || digits == "0") {
-        literal = digits == "1";
+    if (digits.size() == 1 && (digits[0] == '0' || digits[0] == '1')) {
+        literal = (digits[0] == '1');
     }
-    auto made = make(api.LLVMConstIntOfString(type(ir), digits.c_str(), 10), literal);
+    LLVMValueRef cv = nullptr;
+    if (ir->bits <= 64 && !digits.empty()) {
+        if (digits[0] == '-') {
+            int64_t sval = 0;
+            const auto [ptr, ec] =
+                std::from_chars(digits.data(), digits.data() + digits.size(), sval);
+            if (ec == std::errc{} && ptr == digits.data() + digits.size()) {
+                cv = api.LLVMConstInt(type(ir), static_cast<unsigned long long>(sval), 1);
+            }
+        } else {
+            uint64_t uval = 0;
+            const auto [ptr, ec] =
+                std::from_chars(digits.data(), digits.data() + digits.size(), uval);
+            if (ec == std::errc{} && ptr == digits.data() + digits.size()) {
+                cv = api.LLVMConstInt(type(ir), uval, 0);
+            }
+        }
+    }
+    if (!cv) {
+        cv = api.LLVMConstIntOfString(type(ir), digits.c_str(), 10);
+    }
+    auto made = make(cv, literal);
     records.back().integer = true;
     return made;
 }
@@ -1307,26 +1371,29 @@ void LlvmSink::black_box_barrier(Ref pointer) {
 }
 Ref LlvmSink::gep(IrType source, Ref base, const std::vector<std::pair<IrType, Ref>>& indices,
                   bool inbounds) {
-    std::vector<LLVMValueRef> operands;
-    operands.reserve(indices.size());
-    for (const auto& index : indices) {
-        operands.push_back(value(index.second));
+    LLVMValueRef small_ops[8];
+    std::vector<LLVMValueRef> heap_ops;
+    LLVMValueRef* op_data = small_ops;
+    if (indices.size() > std::size(small_ops)) {
+        heap_ops.resize(indices.size());
+        op_data = heap_ops.data();
+    }
+    bool constant_indices = true;
+    for (size_t i = 0; i < indices.size(); ++i) {
+        const auto* rec = static_cast<const Record*>(indices[i].second.p);
+        op_data[i] = rec->value;
+        constant_indices = constant_indices && rec->integer;
     }
     auto* built =
-        inbounds
-            ? api.LLVMBuildInBoundsGEP2(builder, type(source), value(base), operands.data(),
-                                        static_cast<unsigned>(operands.size()), temporary_name())
-            : api.LLVMBuildGEP2(builder, type(source), value(base), operands.data(),
-                                static_cast<unsigned>(operands.size()), temporary_name());
+        inbounds ? api.LLVMBuildInBoundsGEP2(builder, type(source), value(base), op_data,
+                                             static_cast<unsigned>(indices.size()), temporary_name())
+                 : api.LLVMBuildGEP2(builder, type(source), value(base), op_data,
+                                     static_cast<unsigned>(indices.size()), temporary_name());
     // TextSink's rule (a global or null base, or such a GEP; integer() indices), decided on what
     // each operand was made as: the IRBuilder also folds a GEP on a constant TextSink prints as
     // `%vN` (an extract of a constant aggregate), which stays a counted instruction there.
     const auto* from = static_cast<const Record*>(base.p);
     const bool constant_base = from->folded_gep || from->address;
-    const bool constant_indices =
-        std::all_of(indices.begin(), indices.end(), [](const auto& entry) {
-            return static_cast<const Record*>(entry.second.p)->integer;
-        });
     auto made = make(built);
     records.back().folded_gep = constant_base && constant_indices;
     return made;
@@ -1401,19 +1468,26 @@ Ref LlvmSink::phi(IrType ir, const std::vector<std::pair<Ref, std::string>>& inc
 }
 Ref LlvmSink::call(const lowering::Callee& callee, const std::vector<Ref>& arguments, Ref sret) {
     auto* target = function(callee);
-    std::vector<LLVMValueRef> operands;
-    operands.reserve(arguments.size() + 1);
+    LLVMValueRef small_ops[16];
+    std::vector<LLVMValueRef> heap_ops;
+    const size_t total = arguments.size() + (callee.sret ? 1 : 0);
+    LLVMValueRef* op_data = small_ops;
+    if (total > std::size(small_ops)) {
+        heap_ops.resize(total);
+        op_data = heap_ops.data();
+    }
+    size_t idx = 0;
     if (callee.sret) {
-        operands.push_back(value(sret));
+        op_data[idx++] = value(sret);
     }
     for (auto argument : arguments) {
-        operands.push_back(value(argument));
+        op_data[idx++] = value(argument);
     }
     const bool none = callee.result->kind == IrTypeNode::Void;
     // A void call takes no name (W2) and, as in TextSink, no temporary number.
     auto* built =
-        api.LLVMBuildCall2(builder, api.LLVMGlobalGetValueType(target), target, operands.data(),
-                           static_cast<unsigned>(operands.size()), none ? "" : temporary_name());
+        api.LLVMBuildCall2(builder, api.LLVMGlobalGetValueType(target), target, op_data,
+                           static_cast<unsigned>(total), none ? "" : temporary_name());
     add_signature_attributes(nullptr, built, callee);
     if (none) {
         return {};
