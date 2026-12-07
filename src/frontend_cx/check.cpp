@@ -368,7 +368,6 @@ bool rehydrate_hook(Program& program, std::string& error) {
         tables = g_cached_tables;
         g_has_cached_tables = false;
         g_cached_tables = CxfTables{};
-        g_cached_tables = CxfTables{};
     } else {
         CxfSession* session = thread_session();
         if (!session) {

@@ -127,7 +127,8 @@ void help() {
                  "CLYNX_DIAGNOSTIC_STYLE), "
                  "--priority=below-normal|normal|high (OS scheduling priority; default "
                  "below-normal on >2 CPUs: clears EcoQoS and lowers workers/linker; normal leaves "
-                 "OS defaults untouched; high clears EcoQoS at normal priority; CLYNX_PRIORITY), "
+                 "OS defaults untouched; high opts out of OS EcoQoS without altering an inherited "
+                 "lower priority class; CLYNX_PRIORITY), "
                  "-v/--verbose (CLI: "
               << cli << ")\n";
 }

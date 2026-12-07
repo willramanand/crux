@@ -232,7 +232,10 @@ bool ensure_safe_lock_dir(const fs::path& dir) {
         return false;
     }
     if ((st.st_mode & 0022) != 0) {
-        return false;
+        if (::chmod(dir.c_str(), 0700) != 0 || ::lstat(dir.c_str(), &st) != 0 ||
+            !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid() || (st.st_mode & 0022) != 0) {
+            return false;
+        }
     }
     return true;
 #endif
@@ -542,12 +545,15 @@ std::vector<std::exception_ptr> run_pool_impl(bool frontend_stack, bool bypass_j
         return errors;
     }
 
-    // Dynamic per-worker jobserver acquisition: worker 0 always runs (implicit forward-progress
-    // slot) and tries best-effort slot accounting; workers 1..requested-1 dynamically try to
-    // acquire 1 slot while tasks remain, waking immediately on completion and scaling up mid-batch
-    // whenever another process frees capacity.
+    // Dynamic per-worker jobserver acquisition with a single-poller waiter queue: worker 0 always
+    // runs (implicit forward-progress slot) and tries best-effort slot accounting; among workers
+    // 1..requested-1, at most one worker polls `try_acquire_one()` with exponential backoff
+    // (2ms -> 4ms -> 8ms -> 16ms -> 32ms) while all other waiters sleep on `wait_cv` at 0% CPU.
+    // On acquiring a slot, the poller immediately notifies one sleeping waiter to cascade-claim
+    // any remaining free slots or take over polling.
     std::mutex wait_mutex;
     std::condition_variable wait_cv;
+    bool poller_active = false;
     std::atomic<bool> batch_done{false};
     const auto work_finished = [&]() noexcept {
         if (batch_done.load(std::memory_order_acquire)) {
@@ -574,10 +580,23 @@ std::vector<std::exception_ptr> run_pool_impl(bool frontend_stack, bool bypass_j
             finish_notify();
             return;
         }
-        unsigned wait_ms = 1;
+        {
+            std::unique_lock lock(wait_mutex);
+            wait_cv.wait(lock, [&] { return work_finished() || !poller_active; });
+            if (work_finished()) {
+                return;
+            }
+            poller_active = true;
+        }
+        unsigned wait_ms = 2;
         while (!work_finished()) {
             lease.slot = server.try_acquire_one();
             if (lease.slot) {
+                {
+                    std::lock_guard lock(wait_mutex);
+                    poller_active = false;
+                }
+                wait_cv.notify_one();
                 drain();
                 finish_notify();
                 return;
@@ -585,8 +604,13 @@ std::vector<std::exception_ptr> run_pool_impl(bool frontend_stack, bool bypass_j
             std::unique_lock lock(wait_mutex);
             wait_cv.wait_for(lock, std::chrono::milliseconds(wait_ms),
                              [&] { return work_finished(); });
-            wait_ms = std::min<unsigned>(wait_ms * 2, 4);
+            wait_ms = std::min<unsigned>(wait_ms * 2, 32);
         }
+        {
+            std::lock_guard lock(wait_mutex);
+            poller_active = false;
+        }
+        wait_cv.notify_all();
     };
     const size_t started = frontend_stack ? run_on_frontend_threads(requested, worker)
                                           : run_on_worker_threads(requested, worker);

@@ -1699,7 +1699,8 @@ void help() {
            "auto = a terminal only; CLYNX_PROGRESS)\n"
         << "  --priority=below-normal|normal|high  (OS scheduling priority; default below-normal "
            "on >2 CPUs: clears EcoQoS and lowers workers/linker; normal leaves OS defaults "
-           "untouched; high clears EcoQoS at normal priority; CLYNX_PRIORITY)\n"
+           "untouched; high opts out of OS EcoQoS without altering an inherited lower priority "
+           "class; CLYNX_PRIORITY)\n"
         << "Project machine reports embed compiler JSON as compiler_report_json; no human prose is "
            "parsed.\n";
 }

@@ -165,34 +165,62 @@ def main():
             code, out = run(mode, argument)
             print(out.strip())
             check(code == 0, f"{mode} failed")
-        # Dynamic non-starving jobserver: holder holds all 3 slots for ~150 ms while dynamic runs;
-        # once holder exits, run_pool must scale up mid-batch instead of staying single-threaded.
+        # Dynamic non-starving jobserver: holder holds all 3 slots (CRUX_MAX_GLOBAL_JOBS=3) until
+        # stdin closes. While slots are held, jobserver-dynamic must make forward progress on 1
+        # thread; once holder exits and `release` is signaled, remaining tasks must scale up.
+        import time
         dyn_dir = secret_root / "jobserver-dyn"
+        sig_dir = secret_root / "jobserver-sig"
+        shutil.rmtree(dyn_dir, ignore_errors=True)
+        shutil.rmtree(sig_dir, ignore_errors=True)
         env_dyn = os.environ.copy()
         env_dyn["CRUX_INTERNAL_JOBSERVER_DIR"] = str(dyn_dir)
-        env_dyn["CRUX_INTERNAL_MAX_GLOBAL_JOBS"] = "3"
+        env_dyn["CRUX_MAX_GLOBAL_JOBS"] = "3"
         holder = subprocess.Popen(
             [str(TOOL), "jobserver-hold", str(dyn_dir)],
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             env=env_dyn,
         )
+        dyn = None
         try:
             held_line = holder.stdout.readline().strip()
             check(held_line == "held", f"jobserver-hold failed to signal ready: {held_line!r}")
-            dyn = subprocess.run(
-                [str(TOOL), "jobserver-dynamic", str(dyn_dir)],
-                capture_output=True,
+            dyn = subprocess.Popen(
+                [str(TOOL), "jobserver-dynamic", str(sig_dir)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
                 env=env_dyn,
-                timeout=30,
             )
-            print(dyn.stdout.strip())
-            check(dyn.returncode == 0, f"jobserver-dynamic failed: {dyn.stdout} {dyn.stderr}")
-        finally:
+            deadline = time.monotonic() + 10.0
+            while not (sig_dir / "started").exists():
+                if time.monotonic() >= deadline or dyn.poll() is not None:
+                    break
+                time.sleep(0.005)
+            check((sig_dir / "started").exists(), "jobserver-dynamic failed to start task 0")
+            # Let any spurious extra worker attempt to run while all 3 slots are still held.
+            time.sleep(0.08)
+            holder.stdin.close()
             holder.wait(timeout=10)
             check(holder.returncode == 0, "jobserver-hold exited non-zero")
+            (sig_dir / "release").write_text("go\n", encoding="utf-8")
+            dyn_out, dyn_err = dyn.communicate(timeout=30)
+            print(dyn_out.strip())
+            check(dyn.returncode == 0, f"jobserver-dynamic failed: {dyn_out} {dyn_err}")
+        finally:
+            if holder.poll() is None:
+                try:
+                    holder.stdin.close()
+                except Exception:
+                    pass
+                holder.kill()
+                holder.wait(timeout=5)
+            if dyn is not None and dyn.poll() is None:
+                dyn.kill()
+                dyn.wait(timeout=5)
     finally:
         if secret_root != WORK:
             shutil.rmtree(secret_root, ignore_errors=True)

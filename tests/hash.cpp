@@ -1369,27 +1369,50 @@ int jobserver_hold(const fs::path& path) {
     require(slots.count() == 3, "jobserver-hold: failed to acquire all 3 slots");
     std::printf("held\n");
     std::fflush(stdout);
-    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    // Hold all 3 slots until the test driver closes stdin (deterministic handshake).
+    (void)std::getchar();
     return 0;
 }
 
-int jobserver_dynamic(const fs::path& /*unused*/) {
-    // Runs under CRUX_INTERNAL_JOBSERVER_DIR=<path> and CRUX_INTERNAL_MAX_GLOBAL_JOBS=3 while a
-    // sibling process initially holds all 3 slots for ~150 ms, then exits. Worker 0 must make
-    // immediate forward progress, and workers 1..3 must dynamically acquire freed slots mid-batch.
+int jobserver_dynamic(const fs::path& sig_dir) {
+    // Runs under CRUX_INTERNAL_JOBSERVER_DIR=<dyn_dir> and CRUX_MAX_GLOBAL_JOBS=3 while a sibling
+    // process (`jobserver-hold`) initially holds all 3 slots. Task 0 creates `sig_dir/started` and
+    // waits for `sig_dir/release` (written only after `jobserver-hold` exits). While slots are
+    // held, only 1 thread may run; after release, waiting workers must scale up mid-batch.
+    fs::create_directories(sig_dir);
     std::mutex tids_mutex;
     std::set<std::thread::id> tids;
-    const auto errors = crux::run_pool(4, 10, [&](size_t) {
+    std::atomic<int> first{0};
+    size_t tids_before_release = 0;
+    const auto errors = crux::run_pool(4, 12, [&](size_t) {
         {
             std::lock_guard lock(tids_mutex);
             tids.insert(std::this_thread::get_id());
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        if (first.exchange(1, std::memory_order_acq_rel) == 0) {
+            {
+                std::ofstream out(sig_dir / "started", std::ios::binary);
+                out << "1\n";
+            }
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (!fs::exists(sig_dir / "release")) {
+                if (std::chrono::steady_clock::now() >= deadline) {
+                    require(false, "jobserver-dynamic: timed out waiting for release signal");
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            std::lock_guard lock(tids_mutex);
+            tids_before_release = tids.size();
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        }
         return true;
     });
     for (const auto& err : errors) {
         require(!err, "jobserver-dynamic: unexpected pool exception");
     }
+    require(tids_before_release == 1,
+            "jobserver-dynamic: extra workers ran while all jobserver slots were held");
     require(tids.size() >= 2,
             "jobserver-dynamic: batch stayed serialized instead of scaling up when slots freed");
     std::printf("ok jobserver-dynamic (%zu threads)\n", tids.size());
