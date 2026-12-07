@@ -2014,6 +2014,7 @@ struct Enumeration {
     int import_phase = 5; // Program::phase_never
     bool reclaim = false;
     bool root_seen = false;
+    bool post_check_only = false; // Created post-check by partition()'s instance_result_shape
     Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
     // H4.1: as Structure (`enum E impl unsafe Share { .. }`); H4.1b conditions too.
     bool unsafe_share = false, unsafe_transfer = false, unsafe_reload_safe = false;
@@ -2311,6 +2312,9 @@ struct Unit {
         std::filesystem::file_time_type time{};
     };
     std::optional<DiskStamp> disk_stamp;
+    // Phase 4A: FileStatMeta captured when this unit's bytes were read (for mid-build edit
+    // detection before storing into WarmProgramCache).
+    std::optional<FileStatMeta> read_stat;
     // L4 (D642): the files this unit's `@build::embed` literals read (canonical path, bytes), in
     // source order. Their bytes join the unit's CGU key and the no-op input manifest.
     struct EmbeddedFile {

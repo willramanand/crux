@@ -139,6 +139,7 @@ class Loader final : public LoadHost {
         bool answered = false; // fetch() returned: a task that threw or never ran stays false
         fs::path canonical, weak;
         std::optional<bool> entry_equivalent; // canonical vs the package's entry file
+        std::optional<FileStatMeta> read_stat;
         std::unique_ptr<Source> source;
         Module module;
     };
@@ -152,6 +153,7 @@ class Loader final : public LoadHost {
     struct Parsed {
         std::unique_ptr<Source> source;
         Module module;
+        std::optional<FileStatMeta> read_stat;
         bool stopped = false; // validate / lex / parse threw Stop (diagnostics in source)
     };
     std::map<std::string, Parsed> prefetched; // by canonical path, until the walk takes it
@@ -238,6 +240,7 @@ class Loader final : public LoadHost {
         ParsedModuleLookup cached;
         const bool source_cached =
             daemon_lookup_parsed_module(fetched.canonical, source_size_limit(), cached);
+        fetched.read_stat = cached.stat;
         if (source_cached) {
             fetched.source = std::make_unique<Source>(
                 Source{fetched.canonical.string(), std::move(cached.source_text), {}});
@@ -312,8 +315,9 @@ class Loader final : public LoadHost {
             return;
         }
         auto key = fetched.source->path;
-        prefetched.emplace(std::move(key), Parsed{std::move(fetched.source),
-                                                  std::move(fetched.module), fetched.stopped});
+        prefetched.emplace(std::move(key),
+                           Parsed{std::move(fetched.source), std::move(fetched.module),
+                                  fetched.read_stat, fetched.stopped});
     }
     void release(const Source& source) const {
         if (body_skips) {
@@ -1083,6 +1087,7 @@ class Loader final : public LoadHost {
             loaded->storage->indexed_size = loaded->storage->text.size();
         }
         loaded->source = loaded->storage.get();
+        loaded->read_stat = hit ? hit->read_stat : cached.stat;
         if (before && after && before->size == after->size && before->time == after->time &&
             after->size == loaded->source->text.size()) {
             loaded->disk_stamp = after;

@@ -33,6 +33,7 @@
 #endif
 #include <windows.h>
 // windows.h first: these use its types.
+#include <aclapi.h>
 #include <io.h>
 #include <process.h>
 #include <psapi.h>
@@ -257,13 +258,16 @@ std::wstring utf8_to_utf16(std::string_view utf8) {
     if (utf8.empty()) {
         return {};
     }
-    const int needed =
-        MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                                           static_cast<int>(utf8.size()), nullptr, 0);
     if (needed <= 0) {
         return {};
     }
     std::wstring out(static_cast<size_t>(needed), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), needed);
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                            static_cast<int>(utf8.size()), out.data(), needed) <= 0) {
+        return {};
+    }
     return out;
 }
 
@@ -541,6 +545,84 @@ bool read_frame_from_pipe_overlapped(HANDLE pipe, DaemonFrame& out, DWORD timeou
     return true;
 }
 
+bool query_process_user_sid(HANDLE process, std::vector<unsigned char>& buffer, PSID& sid_out) {
+    sid_out = nullptr;
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(process, TOKEN_QUERY, &token) || !token) {
+        return false;
+    }
+    struct TokenCloser {
+        HANDLE h;
+        ~TokenCloser() {
+            if (h) {
+                CloseHandle(h);
+            }
+        }
+    } closer{token};
+    DWORD size = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+    if (size == 0) {
+        return false;
+    }
+    buffer.resize(size);
+    if (!GetTokenInformation(token, TokenUser, buffer.data(), size, &size)) {
+        return false;
+    }
+    sid_out = reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid;
+    return sid_out != nullptr && IsValidSid(sid_out) != 0;
+}
+
+// Verifies BOTH that the named pipe kernel object is owned by the current user SID AND that the
+// server process hosting the pipe runs under the current user SID (defends against pipe squatting).
+bool verify_windows_pipe_server_identity(HANDLE pipe) {
+    std::vector<unsigned char> caller_buf;
+    PSID caller_sid = nullptr;
+    if (!query_process_user_sid(GetCurrentProcess(), caller_buf, caller_sid)) {
+        return false;
+    }
+
+    // 1. Verify the pipe object's owner SID matches the caller.
+    PSID owner_sid = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    const DWORD sec_rc = GetSecurityInfo(pipe, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION,
+                                         &owner_sid, nullptr, nullptr, nullptr, &sd);
+    struct SdGuard {
+        PSECURITY_DESCRIPTOR p;
+        ~SdGuard() {
+            if (p) {
+                LocalFree(p);
+            }
+        }
+    } sd_guard{sd};
+    if (sec_rc != ERROR_SUCCESS || !owner_sid || !EqualSid(owner_sid, caller_sid)) {
+        return false;
+    }
+
+    // 2. Verify the server process PID runs under the caller's user SID.
+    ULONG server_pid = 0;
+    if (!GetNamedPipeServerProcessId(pipe, &server_pid) || server_pid == 0) {
+        return false;
+    }
+    HANDLE server_proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, server_pid);
+    if (!server_proc) {
+        return false;
+    }
+    struct ProcGuard {
+        HANDLE h;
+        ~ProcGuard() {
+            if (h) {
+                CloseHandle(h);
+            }
+        }
+    } proc_guard{server_proc};
+    std::vector<unsigned char> server_buf;
+    PSID server_sid = nullptr;
+    if (!query_process_user_sid(server_proc, server_buf, server_sid)) {
+        return false;
+    }
+    return EqualSid(server_sid, caller_sid) != 0;
+}
+
 // Opens a client handle to the daemon's named pipe, waiting up to `timeout_ms` if busy.
 HANDLE connect_windows_pipe(const std::wstring& pipe_name, uint32_t timeout_ms,
                             bool& not_found_out) {
@@ -552,6 +634,10 @@ HANDLE connect_windows_pipe(const std::wstring& pipe_name, uint32_t timeout_ms,
                                OPEN_EXISTING,
                                SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
         if (h != INVALID_HANDLE_VALUE) {
+            if (!verify_windows_pipe_server_identity(h)) {
+                CloseHandle(h);
+                return INVALID_HANDLE_VALUE;
+            }
             DWORD mode = PIPE_READMODE_BYTE;
             SetNamedPipeHandleState(h, &mode, nullptr, nullptr);
             return h;
@@ -623,7 +709,8 @@ bool ensure_secure_socket_dir(const fs::path& dir) {
             return false;
         }
     }
-    if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) {
+    const bool created = (::mkdir(dir.c_str(), 0700) == 0);
+    if (!created && errno != EEXIST) {
         return false;
     }
     struct stat st{};
@@ -631,6 +718,11 @@ bool ensure_secure_socket_dir(const fs::path& dir) {
         return false;
     }
     if ((st.st_mode & 0077) != 0) {
+        // Never chmod a pre-existing directory (e.g., shared parent dir of a custom
+        // CLYNX_DAEMON_SOCKET): only tighten a directory we just created; refuse unsafe existing.
+        if (!created) {
+            return false;
+        }
         if (::chmod(dir.c_str(), 0700) != 0 || ::lstat(dir.c_str(), &st) != 0 ||
             !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid() || (st.st_mode & 0077) != 0) {
             return false;

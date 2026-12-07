@@ -36,6 +36,8 @@ def stub_compare(incremental, clean, expected, failing=False):
     return ["injected fault"] if calls == FAIL_AT else []
 
 
+real_build = incremental_fuzz.build
+real_compare = incremental_fuzz.compare
 real_run_sequence = incremental_fuzz.run_sequence
 
 
@@ -54,6 +56,7 @@ def fuzz(work, *argv):
             rc = incremental_fuzz.main(["--crux", __file__, "--work", str(work), "--size", "10k", "--lines", "1500",
                                         "--modules", "5", *argv])
     finally:
+        incremental_fuzz.build, incremental_fuzz.compare = real_build, real_compare
         incremental_fuzz.run_sequence = real_run_sequence
     return rc, err.getvalue()
 
@@ -107,6 +110,39 @@ class Replay(unittest.TestCase):
         self.assertTrue(any("pub struct ATag" in t and "pub struct AnnRec" in t for t in provider_texts))
         main_text = (run_dir / "app" / "src" / "main.cx").read_text()
         self.assertIn("fn ann_check<T: meta::Record>(): u64", main_text)
+
+    def test_daemon_mode_live_parity(self):
+        # Phase 4A M3: live differential fuzzing comparing --daemon incremental builds against
+        # clean --no-daemon builds across gen/keep/touch/import/drop/generic/flag/conform ops.
+        exe = ".exe" if os.name == "nt" else ""
+        candidates = []
+        if WORK:
+            candidates.append(Path(WORK).resolve().parent / ("crux" + exe))
+        candidates.append(ROOT / "build-release" / ("crux" + exe))
+        candidates.append(ROOT / "build" / ("crux" + exe))
+        crux = next((p for p in candidates if p.is_file()), None)
+        if crux is None:
+            self.skipTest("crux binary not found beside WORK or build-release")
+        work = (Path(WORK) / "daemon-fuzz") if WORK else Path(tempfile.mkdtemp(prefix="fuzz-daemon-"))
+        work.mkdir(parents=True, exist_ok=True)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = incremental_fuzz.main([
+                "--crux", str(crux),
+                "--work", str(work),
+                "--seed", "7",
+                "--sequences", "2",
+                "--max-ops", "4",
+                "--size", "10k",
+                "--lines", "400",
+                "--modules", "5",
+                "--generic",
+                "--flags",
+                "--conform",
+                "--daemon",
+            ])
+        self.assertEqual(rc, 0, out.getvalue() + "\n" + err.getvalue())
+        self.assertIn("0 failed", out.getvalue())
 
 
 if __name__ == "__main__":

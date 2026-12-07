@@ -196,7 +196,8 @@ void daemon_store_summary_reach(const std::filesystem::path& file, const Digest&
 struct WarmUnitStamp {
     std::string canonical_path;
     FileStatMeta stat{};
-    std::vector<std::pair<std::string, FileStatMeta>> embedded_stats;
+    Digest compiled_raw_digest{};
+    std::vector<std::tuple<std::string, FileStatMeta, Digest>> embedded_stats;
 };
 
 struct WarmProgramEntry {
@@ -224,6 +225,11 @@ struct WarmProgramEntry {
 
 // Takes ownership of a cached warm Program matching `context_key` (if present).
 std::unique_ptr<WarmProgramEntry> daemon_take_warm_program(const std::string& context_key);
+
+// Captures & verifies non-root file stamps against the exact compiled Program bytes to reject
+// mid-build edits before storing into WarmProgramCache.
+bool daemon_capture_warm_non_root_stamps(const Program& program, size_t source_limit,
+                                         std::vector<WarmUnitStamp>& out);
 
 // Validates that all non-root files, embedded files, and deduplicated filesystem probes still match
 // the disk (respecting the 2s racily-clean guard with content byte verification fallback).

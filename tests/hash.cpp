@@ -1787,6 +1787,25 @@ int stdlib_cache_tests(const fs::path& scratch) {
         const Digest bk1 = std_bundle_key(secret, "x86_64-pc-windows-msvc", "x86_64", m1);
         const Digest bk2 = std_bundle_key(secret, "x86_64-unknown-linux-gnu", "x86_64", m1);
         require(!digest_equal(bk1, bk2), "std-bundle: triple must differentiate bundle key");
+
+        // Member product_digest mismatch on disk must be refused before bundling/caching.
+        std::vector<StdBundleMember> bad_members;
+        for (size_t i = 0; i < std_bundle_min_objects; ++i) {
+            const fs::path obj = scratch / ("bundle_m" + std::to_string(i) + ".o");
+            const std::string data = "dummy-obj-payload-" + std::to_string(i);
+            write_bytes(obj, data);
+            Digest pd = product_digest(secret, data);
+            if (i == 1) {
+                pd[0] ^= 0xFFu; // Tampered expected digest vs disk bytes.
+            }
+            bad_members.push_back(StdBundleMember{hash_bytes("bk" + std::to_string(i)), pd, obj});
+        }
+        const auto rejected =
+            prepare_std_bundle(secret, "x86_64-unknown-linux-gnu", "x86_64", bad_members,
+                               scratch / "bundle-cache-reject", scratch / "bundle-stage-reject.a",
+                               nullptr, /*coff_indexed=*/false);
+        require(!rejected.has_value(),
+                "std-bundle: prepare_std_bundle must refuse member whose on-disk bytes do not match product_digest");
     }
     // 4. Size-cap LRU eviction: evicts oldest untouched entry while preserving recently hit entry.
     {
@@ -2125,6 +2144,60 @@ int daemon_tests(const fs::path& scratch) {
                 "daemon-lru: take removes entry");
         lru.clear();
         require(lru.size() == 0 && lru.total_bytes() == 0, "daemon-lru: clear empties cache");
+    }
+
+    // 7. Mid-build edit race guard (B1): daemon_capture_warm_non_root_stamps must refuse to store
+    //    if a non-root file changed on disk between read and store, even when mtime is backdated
+    //    outside the racy window with identical byte length.
+    {
+        fs::create_directories(scratch);
+        const fs::path dep_path = scratch / "midbuild_dep.cx";
+        const std::string orig_text = "module dep;\npub fn val(): i32 { return 11; }\n";
+        const std::string race_text = "module dep;\npub fn val(): i32 { return 99; }\n";
+        require(orig_text.size() == race_text.size(), "daemon-b1: same-size fixture");
+        write_bytes(dep_path, orig_text);
+        const auto old_time = fs::file_time_type::clock::now() - std::chrono::seconds(10);
+        fs::last_write_time(dep_path, old_time);
+        const auto stat_at_read = query_file_stat(dep_path);
+        require(stat_at_read.has_value(), "daemon-b1: initial stat failed");
+
+        Program prog;
+        Source root_src;
+        root_src.path = (scratch / "midbuild_main.cx").string();
+        auto root = std::make_unique<Unit>();
+        root->source = &root_src;
+        root->module.name = "app";
+        prog.units.push_back(std::move(root));
+
+        Source dep_src;
+        dep_src.path = dep_path.string();
+        dep_src.text = orig_text;
+        auto dep = std::make_unique<Unit>();
+        dep->source = &dep_src;
+        dep->module.name = "dep";
+        dep->read_stat = stat_at_read;
+        prog.units.push_back(std::move(dep));
+
+        std::vector<WarmUnitStamp> stamps;
+        // Before any mid-build edit: capture must succeed.
+        require(daemon_capture_warm_non_root_stamps(prog, 1024 * 1024, stamps),
+                "daemon-b1: clean capture must succeed");
+        require(stamps.size() == 1 && digest_equal(stamps[0].compiled_raw_digest, hash_bytes(orig_text)),
+                "daemon-b1: captured stamp must record compiled raw digest");
+
+        // Simulate mid-build edit + backdate mtime > 10s into the past.
+        write_bytes(dep_path, race_text);
+        fs::last_write_time(dep_path, old_time);
+        std::vector<WarmUnitStamp> stamps_after;
+        require(!daemon_capture_warm_non_root_stamps(prog, 1024 * 1024, stamps_after),
+                "daemon-b1: mid-build edit (even backdated with same size) must refuse warm cache store");
+
+        // Also verify daemon_validate_warm_program rejects the previously captured entry now that
+        // dep.cx has changed on disk (ctime/digest drift).
+        WarmProgramEntry entry;
+        entry.non_root_stamps = stamps;
+        require(!daemon_validate_warm_program(entry, 1024 * 1024, 1),
+                "daemon-b1: daemon_validate_warm_program must reject drifted non-root file");
     }
 
     std::printf("ok daemon\n");

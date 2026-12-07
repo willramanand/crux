@@ -1489,7 +1489,7 @@ static int run_compiler(int argc, char** argv) {
         std::string warm_program_key;
         if (warm_program_eligible) {
             Hasher kh;
-            kh.update("clynx-warm-program-2\n");
+            kh.update("clynx-warm-program-3\n");
             const auto add_field = [&](std::string_view v) {
                 kh.update(std::to_string(v.size())).update(":").update(v).update("\n");
             };
@@ -1497,7 +1497,14 @@ static int run_compiler(int argc, char** argv) {
             add_field(module_root.string());
             add_field(std_root.string());
             add_field(selected->name);
+            add_field(target_description_json(*selected));
             add_field(build_conditions_key(build));
+            std::string profiles_key;
+            for (const auto& p : build.profiles) {
+                profiles_key += p;
+                profiles_key += ',';
+            }
+            add_field(profiles_key);
             add_field(build.resolved_cpu);
             add_field(build.resolved_features);
             add_field(source_plan ? source_plan->identity : std::string());
@@ -2057,31 +2064,8 @@ static int run_compiler(int argc, char** argv) {
                     warm_entry ? std::move(warm_entry) : std::make_unique<WarmProgramEntry>();
                 warm_store->context_key = warm_program_key;
                 if (!used_warm_program) {
-                    warm_store->non_root_stamps.clear();
-                    warm_store->non_root_stamps.reserve(program.units.size() - 1);
-                    for (size_t i = 1; i < program.units.size(); ++i) {
-                        const auto& u = *program.units[i];
-                        const auto st = query_file_stat(fs::path(u.source->path));
-                        if (!st) {
-                            can_store = false;
-                            break;
-                        }
-                        WarmUnitStamp stamp;
-                        stamp.canonical_path = u.source->path;
-                        stamp.stat = *st;
-                        for (const auto& emb : u.embedded) {
-                            const auto est = query_file_stat(fs::path(emb.path));
-                            if (!est) {
-                                can_store = false;
-                                break;
-                            }
-                            stamp.embedded_stats.emplace_back(emb.path, *est);
-                        }
-                        if (!can_store) {
-                            break;
-                        }
-                        warm_store->non_root_stamps.push_back(std::move(stamp));
-                    }
+                    can_store = daemon_capture_warm_non_root_stamps(program, source_size_limit(),
+                                                                    warm_store->non_root_stamps);
                     if (can_store) {
                         warm_store->unique_probes.clear();
                         std::set<std::tuple<char, std::string_view, std::string_view, std::string_view>>
@@ -2095,16 +2079,31 @@ static int run_compiler(int argc, char** argv) {
                             }
                         }
                         warm_store->unit_had_skipped_bodies.assign(program.units.size(), 0);
+                        // Capture non-root warnings in unit-index order matching direct compiles.
                         warm_store->non_root_warnings.clear();
+                        std::unordered_map<std::string, size_t> unit_order;
+                        for (size_t i = 1; i < program.units.size(); ++i) {
+                            unit_order.emplace(program.units[i]->source->path, i);
+                        }
+                        std::vector<std::pair<size_t, Diagnostic>> ordered_warnings;
                         for (const auto& w : source.warnings) {
                             if (w.location && w.location->file != source.path) {
-                                warm_store->non_root_warnings.push_back(w);
+                                const auto it = unit_order.find(w.location->file);
+                                ordered_warnings.emplace_back(
+                                    it != unit_order.end() ? it->second : SIZE_MAX, w);
                             }
                         }
                         for (size_t i = 1; i < program.units.size(); ++i) {
                             for (const auto& w : program.units[i]->source->warnings) {
-                                warm_store->non_root_warnings.push_back(w);
+                                ordered_warnings.emplace_back(i, w);
                             }
+                        }
+                        std::stable_sort(ordered_warnings.begin(), ordered_warnings.end(),
+                                         [](const auto& a, const auto& b) {
+                                             return a.first < b.first;
+                                         });
+                        for (auto& [_, w] : ordered_warnings) {
+                            warm_store->non_root_warnings.push_back(std::move(w));
                         }
                     }
                 }
@@ -3898,31 +3897,8 @@ static int run_compiler(int argc, char** argv) {
                 warm_entry ? std::move(warm_entry) : std::make_unique<WarmProgramEntry>();
             warm_store->context_key = warm_program_key;
             if (!used_warm_program) {
-                warm_store->non_root_stamps.clear();
-                warm_store->non_root_stamps.reserve(program.units.size() - 1);
-                for (size_t i = 1; i < program.units.size(); ++i) {
-                    const auto& u = *program.units[i];
-                    const auto st = query_file_stat(fs::path(u.source->path));
-                    if (!st) {
-                        can_store = false;
-                        break;
-                    }
-                    WarmUnitStamp stamp;
-                    stamp.canonical_path = u.source->path;
-                    stamp.stat = *st;
-                    for (const auto& emb : u.embedded) {
-                        const auto est = query_file_stat(fs::path(emb.path));
-                        if (!est) {
-                            can_store = false;
-                            break;
-                        }
-                        stamp.embedded_stats.emplace_back(emb.path, *est);
-                    }
-                    if (!can_store) {
-                        break;
-                    }
-                    warm_store->non_root_stamps.push_back(std::move(stamp));
-                }
+                can_store = daemon_capture_warm_non_root_stamps(program, source_size_limit(),
+                                                                warm_store->non_root_stamps);
                 if (can_store) {
                     warm_store->unique_probes.clear();
                     std::set<std::tuple<char, std::string_view, std::string_view, std::string_view>>
@@ -3963,16 +3939,31 @@ static int run_compiler(int argc, char** argv) {
                     } else {
                         warm_store->cached_body_summaries.reset();
                     }
+                    // Capture non-root warnings in unit-index order matching direct compiles.
                     warm_store->non_root_warnings.clear();
+                    std::unordered_map<std::string, size_t> unit_order;
+                    for (size_t i = 1; i < program.units.size(); ++i) {
+                        unit_order.emplace(program.units[i]->source->path, i);
+                    }
+                    std::vector<std::pair<size_t, Diagnostic>> ordered_warnings;
                     for (const auto& w : source.warnings) {
                         if (w.location && w.location->file != source.path) {
-                            warm_store->non_root_warnings.push_back(w);
+                            const auto it = unit_order.find(w.location->file);
+                            ordered_warnings.emplace_back(
+                                it != unit_order.end() ? it->second : SIZE_MAX, w);
                         }
                     }
                     for (size_t i = 1; i < program.units.size(); ++i) {
                         for (const auto& w : program.units[i]->source->warnings) {
-                            warm_store->non_root_warnings.push_back(w);
+                            ordered_warnings.emplace_back(i, w);
                         }
+                    }
+                    std::stable_sort(ordered_warnings.begin(), ordered_warnings.end(),
+                                     [](const auto& a, const auto& b) {
+                                         return a.first < b.first;
+                                     });
+                    for (auto& [_, w] : ordered_warnings) {
+                        warm_store->non_root_warnings.push_back(std::move(w));
                     }
                 }
             }

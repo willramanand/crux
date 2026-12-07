@@ -21,10 +21,15 @@ bool stat_outside_racy_window(const FileStatMeta& st, int64_t now_ns) {
     if (st.file_id_lo == 0 && st.file_id_hi == 0) {
         return false;
     }
-    if (st.mtime_ns <= 0 || st.mtime_ns > now_ns) {
+    if (st.mtime_ns <= 0 || st.mtime_ns > now_ns ||
+        (now_ns - st.mtime_ns) < stat_index_racily_clean_ns) {
         return false;
     }
-    return (now_ns - st.mtime_ns) >= stat_index_racily_clean_ns;
+    if (st.ctime_ns > 0 &&
+        (st.ctime_ns > now_ns || (now_ns - st.ctime_ns) < stat_index_racily_clean_ns)) {
+        return false;
+    }
+    return true;
 }
 
 std::string cache_key_with_secret(const fs::path& file, const Digest& secret) {
@@ -170,6 +175,10 @@ bool daemon_lookup_parsed_module(const fs::path& canonical_path, size_t source_l
         return false;
     }
     out.stat = *cur_stat;
+    // Always enforce `source_limit` even on cache hit (a lowered limit must still trigger TooLarge).
+    if (cur_stat->size > source_limit) {
+        return false;
+    }
     std::string key;
 
     CachedParsedModule snapshot;
@@ -251,6 +260,11 @@ void daemon_store_parsed_module(const fs::path& canonical_path, const FileStatMe
                                 const Source& source, const std::vector<Span>& skip_spans,
                                 const Module& module) {
     if (!daemon_is_server_process() || !source.diagnostics.empty() || !source.warnings.empty()) {
+        return;
+    }
+    // Verify the file was not modified concurrently between pre-read stat and store.
+    const auto st_after = query_file_stat(canonical_path);
+    if (!st_after || *st_after != stat || stat.size != source.text.size()) {
         return;
     }
     std::shared_ptr<const ParsedAstBlob> blob;
@@ -397,6 +411,62 @@ std::unique_ptr<WarmProgramEntry> daemon_take_warm_program(const std::string& co
     return nullptr;
 }
 
+bool daemon_capture_warm_non_root_stamps(const Program& program, size_t source_limit,
+                                         std::vector<WarmUnitStamp>& out) {
+    out.clear();
+    if (program.units.size() < 2) {
+        return false;
+    }
+    const int64_t now_ns = wall_now_ns();
+    out.reserve(program.units.size() - 1);
+    for (size_t i = 1; i < program.units.size(); ++i) {
+        const auto& u = *program.units[i];
+        if (!u.source) {
+            return false;
+        }
+        const fs::path upath(u.source->path);
+        const auto st = query_file_stat(upath);
+        if (!st || st->size != u.source->text.size()) {
+            return false;
+        }
+        const Digest compiled_digest = hash_bytes(u.source->text);
+        // Reject mid-build edits (B1): unless we captured `read_stat` before reading AND it still
+        // matches `st` AND `st` is safely outside the 2s mtime/ctime racy window, re-read disk
+        // bytes right now and confirm both content digest and post-read stat match!
+        const bool fast_verified =
+            u.read_stat && *u.read_stat == *st && stat_outside_racy_window(*st, now_ns);
+        if (!fast_verified) {
+            const auto disk = read_bounded(upath, source_limit);
+            const auto st_after = query_file_stat(upath);
+            if (disk.status != BoundedRead::Ok || !st_after || *st_after != *st ||
+                hash_bytes(disk.text) != compiled_digest) {
+                return false;
+            }
+        }
+        WarmUnitStamp stamp;
+        stamp.canonical_path = u.source->path;
+        stamp.stat = *st;
+        stamp.compiled_raw_digest = compiled_digest;
+        for (const auto& emb : u.embedded) {
+            const fs::path epath(emb.path);
+            const auto est = query_file_stat(epath);
+            if (!est || est->size != emb.bytes.size()) {
+                return false;
+            }
+            const Digest emb_digest = hash_bytes(emb.bytes);
+            const auto disk = read_bounded(epath, embed_size_limit());
+            const auto est_after = query_file_stat(epath);
+            if (disk.status != BoundedRead::Ok || !est_after || *est_after != *est ||
+                hash_bytes(disk.text) != emb_digest) {
+                return false;
+            }
+            stamp.embedded_stats.emplace_back(emb.path, *est, emb_digest);
+        }
+        out.push_back(std::move(stamp));
+    }
+    return true;
+}
+
 bool daemon_validate_warm_program(const WarmProgramEntry& entry, size_t source_limit,
                                   size_t workers) {
     if (!entry.program || entry.program->units.size() < 2 ||
@@ -415,13 +485,15 @@ bool daemon_validate_warm_program(const WarmProgramEntry& entry, size_t source_l
         const auto& stamp = entry.non_root_stamps[idx];
         const auto& unit = *entry.program->units[idx + 1];
         const auto cur_stat = query_file_stat(fs::path(stamp.canonical_path));
-        if (!cur_stat || *cur_stat != stamp.stat) {
+        if (!cur_stat || *cur_stat != stamp.stat || cur_stat->size > source_limit) {
             ok.store(false, std::memory_order_relaxed);
             return false;
         }
         if (!stat_outside_racy_window(*cur_stat, now_ns)) {
             const auto read = read_bounded(fs::path(stamp.canonical_path), source_limit);
-            if (read.status != BoundedRead::Ok || read.text != unit.source->text) {
+            if (read.status != BoundedRead::Ok ||
+                hash_bytes(read.text) != stamp.compiled_raw_digest ||
+                read.text != unit.source->text) {
                 ok.store(false, std::memory_order_relaxed);
                 return false;
             }
@@ -431,7 +503,7 @@ bool daemon_validate_warm_program(const WarmProgramEntry& entry, size_t source_l
             return false;
         }
         for (size_t e = 0; e < stamp.embedded_stats.size(); ++e) {
-            const auto& [epath, estat] = stamp.embedded_stats[e];
+            const auto& [epath, estat, edigest] = stamp.embedded_stats[e];
             const auto cur_estat = query_file_stat(fs::path(epath));
             if (!cur_estat || *cur_estat != estat) {
                 ok.store(false, std::memory_order_relaxed);
@@ -439,7 +511,8 @@ bool daemon_validate_warm_program(const WarmProgramEntry& entry, size_t source_l
             }
             if (!stat_outside_racy_window(*cur_estat, now_ns)) {
                 const auto read = read_bounded(fs::path(epath), embed_size_limit());
-                if (read.status != BoundedRead::Ok || read.text != unit.embedded[e].bytes) {
+                if (read.status != BoundedRead::Ok || hash_bytes(read.text) != edigest ||
+                    read.text != unit.embedded[e].bytes) {
                     ok.store(false, std::memory_order_relaxed);
                     return false;
                 }

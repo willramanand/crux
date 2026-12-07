@@ -888,6 +888,9 @@ std::optional<FileDigest> write_std_bundle_archive(const Digest& secret,
         if (read.status != BoundedRead::Ok) {
             return std::nullopt;
         }
+        if (!digest_equal(product_digest(secret, read.text), m.product_digest)) {
+            return std::nullopt;
+        }
         total_payload += read.text.size();
         blobs.push_back(std::move(read.text));
     }

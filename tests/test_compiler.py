@@ -67112,16 +67112,23 @@ fn main(): i32 {
             (proj_d / rel_path).write_text(content, encoding="utf-8")
             (proj_c / rel_path).write_text(content, encoding="utf-8")
 
-        def run_step(label, expect_ok=True):
+        def run_step(label, expect_ok=True, expect_warm=None):
             exe_d = proj_d / f"app{exe_ext}"
             exe_c = proj_c / f"app{exe_ext}"
+            tim_d = proj_d / f"tim_{label}.json"
             rd = self.invoke("build", proj_d / "main.cx", "-o", exe_d,
-                             "--cache-root", proj_d / "cache", "--daemon", env=env_d)
+                             "--cache-root", proj_d / "cache", "--timings", tim_d, "--daemon", env=env_d)
             rc = self.invoke("build", proj_c / "main.cx", "-o", exe_c,
                              "--cache-root", proj_c / "cache", "--no-daemon", env=env_c)
             self.assertEqual(rd.returncode, rc.returncode, f"{label}: exit code mismatch\nD:{rd.stderr}\nC:{rc.stderr}")
             if expect_ok:
                 self.assertEqual(rd.returncode, 0, f"{label}: expected success: {rd.stderr}")
+                if expect_warm is not None:
+                    counters = json.loads(tim_d.read_text())["counters"]
+                    if expect_warm:
+                        self.assertEqual(counters["modules_checked"], 1, (label, counters))
+                    else:
+                        self.assertGreater(counters["modules_checked"], 1, (label, counters))
                 out_d = subprocess.run([str(exe_d)], capture_output=True, text=True, timeout=15 * SCALE)
                 out_c = subprocess.run([str(exe_c)], capture_output=True, text=True, timeout=15 * SCALE)
                 self.assertEqual(out_d.returncode, out_c.returncode, label)
@@ -67157,10 +67164,11 @@ fn main(): i32 {
                 "    return 0;\n"
                 "}\n",
             )
-            self.assertEqual(run_step("step1-cold"), "v1:42:3")
+            self.assertEqual(run_step("step1-cold", expect_warm=False), "v1:42:3")
 
             st_init = json.loads(self.invoke("--daemon-status", "--format", "json", env=env_d).stdout)
             daemon_pid = st_init["pid"]
+            self.assertGreater(st_init["cache_entries"], 0, st_init)
 
             # Step 2: Plain body edit in root (hits WarmProgramCache).
             write_pair(
@@ -67178,9 +67186,9 @@ fn main(): i32 {
                 "    return 0;\n"
                 "}\n",
             )
-            self.assertEqual(run_step("step2-body"), "v2:99:3")
+            self.assertEqual(run_step("step2-body", expect_warm=True), "v2:99:3")
 
-            # Step 3: Generic struct + generic function edit in root.
+            # Step 3: Generic struct + generic function edit in root (still hits WarmProgramCache).
             write_pair(
                 "main.cx",
                 "module app;\n"
@@ -67199,9 +67207,9 @@ fn main(): i32 {
                 "    return 0;\n"
                 "}\n",
             )
-            self.assertEqual(run_step("step3-generic"), "v3:107:4")
+            self.assertEqual(run_step("step3-generic", expect_warm=True), "v3:107:4")
 
-            # Step 4: Signature edit in imported helper module + caller update.
+            # Step 4: Signature edit in imported helper module + caller update (invalidates warm program).
             write_pair(
                 "helper.cx",
                 "module helper;\n"
@@ -67221,7 +67229,7 @@ fn main(): i32 {
                 "    return 0;\n"
                 "}\n",
             )
-            self.assertEqual(run_step("step4-sig"), "v4:210:4")
+            self.assertEqual(run_step("step4-sig", expect_warm=False), "v4:210:4")
 
             # Step 5: Introduce a compile error (wrong argument type).
             write_pair(
@@ -67249,11 +67257,12 @@ fn main(): i32 {
             )
             self.assertEqual(run_step("step6-fix"), "v6:777")
 
-            # Verify the SAME daemon served all 6 requests.
+            # Verify the SAME daemon served all 6 requests and retained warm cache entries.
             st_end = json.loads(self.invoke("--daemon-status", "--format", "json", env=env_d).stdout)
             self.assertEqual(st_end["status"], "running")
             self.assertEqual(st_end["pid"], daemon_pid)
             self.assertGreaterEqual(st_end["requests_served"], 6)
+            self.assertGreater(st_end["cache_entries"], 0, st_end)
         finally:
             subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
                            capture_output=True, text=True, timeout=15)
@@ -67287,15 +67296,22 @@ fn main(): i32 {
             (proj_d / rel).write_text(text, encoding="utf-8")
             (proj_c / rel).write_text(text, encoding="utf-8")
 
-        def build_and_run_pair(label, main_rel="main.cx"):
+        def build_and_run_pair(label, main_rel="main.cx", expect_warm=None):
             exe_d = proj_d / f"app_{label}{exe_ext}"
             exe_c = proj_c / f"app_{label}{exe_ext}"
+            tim_d = proj_d / f"tim_{label}.json"
             rd = self.invoke("build", proj_d / main_rel, "-o", exe_d,
-                             "--cache-root", proj_d / "cache", "--daemon", env=env_d)
+                             "--cache-root", proj_d / "cache", "--timings", tim_d, "--daemon", env=env_d)
             rc = self.invoke("build", proj_c / main_rel, "-o", exe_c,
                              "--cache-root", proj_c / "cache", "--no-daemon", env=env_c)
             self.assertEqual(rd.returncode, rc.returncode, f"{label}:\nD:{rd.stderr}\nC:{rc.stderr}")
             self.assertEqual(rd.returncode, 0, f"{label}: expected success: {rd.stderr}")
+            if expect_warm is not None:
+                counters = json.loads(tim_d.read_text())["counters"]
+                if expect_warm:
+                    self.assertEqual(counters["modules_checked"], 1, (label, counters))
+                else:
+                    self.assertGreater(counters["modules_checked"], 1, (label, counters))
             out_d = subprocess.run([str(exe_d)], capture_output=True, text=True, timeout=15 * SCALE)
             out_c = subprocess.run([str(exe_c)], capture_output=True, text=True, timeout=15 * SCALE)
             self.assertEqual(out_d.returncode, out_c.returncode, label)
@@ -67320,7 +67336,7 @@ fn main(): i32 {
                 "    match r { ok(s) => { return s.v; }, err(_) => { return 99; } }\n"
                 "}\n",
             )
-            self.assertEqual(build_and_run_pair("partA_r1"), 7)
+            self.assertEqual(build_and_run_pair("partA_r1", expect_warm=False), 7)
 
             # Request 2: body edit while S is still a struct (warm hit + post-partition result_shape).
             write_pair(
@@ -67333,7 +67349,7 @@ fn main(): i32 {
                 "    match r { ok(s) => { return s.v; }, err(_) => { return 99; } }\n"
                 "}\n",
             )
-            self.assertEqual(build_and_run_pair("partA_r2"), 11)
+            self.assertEqual(build_and_run_pair("partA_r2", expect_warm=True), 11)
 
             # Request 3: change `struct S` to `enum S { A, B }` and match Result<S, u8>.
             write_pair(
@@ -67349,7 +67365,7 @@ fn main(): i32 {
                 "    }\n"
                 "}\n",
             )
-            self.assertEqual(build_and_run_pair("partA_r3_enum"), 23)
+            self.assertEqual(build_and_run_pair("partA_r3_enum", expect_warm=True), 23)
 
             # Part B: non-root generic `async fn` across 2 consecutive daemon builds.
             write_pair(
@@ -67429,12 +67445,15 @@ fn main(): i32 {
                 "fn main(): i32 { return dep::base() + bonus(); }\n",
                 encoding="utf-8",
             )
+            tim_feat = work / "tim_feat2.json"
             rd2 = self.invoke("build", src, "-o", exe_d, "--cache-root", work / "cd",
+                              "--timings", tim_feat,
                               "--declare-feature=extra", "--feature=extra", "--daemon", env=env_d)
             rc2 = self.invoke("build", src, "-o", exe_c, "--cache-root", work / "cc",
                               "--declare-feature=extra", "--feature=extra", "--no-daemon", env=env_c)
             self.assertEqual(rd2.returncode, 0, rd2.stderr)
             self.assertEqual(rc2.returncode, 0, rc2.stderr)
+            self.assertEqual(json.loads(tim_feat.read_text())["counters"]["modules_checked"], 1)
             self.assertEqual(subprocess.run([str(exe_d)], timeout=15 * SCALE).returncode, 22)
 
             # 3. Undeclared feature on warm path still triggers E0804 identically.
@@ -67530,6 +67549,244 @@ fn main(): i32 {
             self.assertEqual(subprocess.run([str(exe)], timeout=15 * SCALE).returncode, 5)
         finally:
             subprocess.run([str(COMPILER), "--daemon-stop"], env=base_env,
+                           capture_output=True, text=True, timeout=15)
+
+    def test_resident_daemon_edit_kinds_warnings_and_race(self):
+        # Phase 4A Opus M3 & B1/M2 regression:
+        # Exercises root impl & interface conformances (methods + associated types), closures
+        # (Fn/FnMut/FnOnce), const fn / const for / static_assert, Result<T, E>, compile error +
+        # recovery, non-root warning ordering (--lint), and backdated same-size non-root edit race,
+        # asserting BOTH warm-hit (modules_checked == 1) and exact parity with --no-daemon.
+        exe_ext = ".exe" if os.name == "nt" else ""
+        work = Path(tempfile.mkdtemp(prefix="daemon-kinds-", dir=WORK))
+        proj_d = work / "proj_d"
+        proj_c = work / "proj_c"
+        proj_d.mkdir()
+        proj_c.mkdir()
+
+        daemon_id = f"test-kinds-{os.getpid()}-{time.monotonic_ns()}"
+        env_d = {
+            **os.environ,
+            "CLYNX_DAEMON": "1",
+            "CLYNX_DAEMON_ID": daemon_id,
+            "CLYNX_DAEMON_IDLE_SECS": "60",
+            "CRUX_INTERNAL_BORROW_SMALL": "",
+        }
+        env_d.pop("CRUX_DAEMON", None)
+        env_c = {**env_d, "CLYNX_DAEMON": "off"}
+
+        def write_pair(rel, text):
+            (proj_d / rel).write_text(text, encoding="utf-8")
+            (proj_c / rel).write_text(text, encoding="utf-8")
+
+        def build_run(label, expect_ok=True, expect_warm=None):
+            exe_d = proj_d / f"app_{label}{exe_ext}"
+            exe_c = proj_c / f"app_{label}{exe_ext}"
+            tim_d = proj_d / f"tim_{label}.json"
+            rd = self.invoke("build", proj_d / "main.cx", "-o", exe_d,
+                             "--cache-root", proj_d / "cache", "--timings", tim_d, "--daemon", env=env_d)
+            rc = self.invoke("build", proj_c / "main.cx", "-o", exe_c,
+                             "--cache-root", proj_c / "cache", "--no-daemon", env=env_c)
+            self.assertEqual(rd.returncode, rc.returncode, f"{label}:\nD:{rd.stderr}\nC:{rc.stderr}")
+            if expect_ok:
+                self.assertEqual(rd.returncode, 0, f"{label}: {rd.stderr}")
+                if expect_warm is not None:
+                    counters = json.loads(tim_d.read_text())["counters"]
+                    if expect_warm:
+                        self.assertEqual(counters["modules_checked"], 1, (label, counters))
+                    else:
+                        self.assertGreater(counters["modules_checked"], 1, (label, counters))
+                od = subprocess.run([str(exe_d)], capture_output=True, text=True, timeout=15 * SCALE)
+                oc = subprocess.run([str(exe_c)], capture_output=True, text=True, timeout=15 * SCALE)
+                self.assertEqual(od.returncode, oc.returncode, label)
+                self.assertEqual(od.stdout, oc.stdout, label)
+                return od.returncode
+            self.assertNotEqual(rd.returncode, 0, label)
+            self.assertEqual(re.findall(r"E\d{4}", rd.stderr), re.findall(r"E\d{4}", rc.stderr),
+                             f"{label}:\nD:{rd.stderr}\nC:{rc.stderr}")
+            return rd.returncode
+
+        try:
+            # 1. Cold base with two helper modules (backdated >10s so non-root files are outside racy window).
+            h1_v1 = "module h1;\npub fn base(): i32 { let unused_h1 = 1; return 10; }\n"
+            h2_v1 = "module h2;\npub fn bump(x: i32): i32 { let unused_h2 = 2; return x + 3; }\n"
+            write_pair("h1.cx", h1_v1)
+            write_pair("h2.cx", h2_v1)
+            old_ts = time.time() - 15.0
+            for root_dir in (proj_d, proj_c):
+                os.utime(root_dir / "h1.cx", (old_ts, old_ts))
+                os.utime(root_dir / "h2.cx", (old_ts, old_ts))
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import h1;\n"
+                "import h2;\n"
+                "import std::meta;\n"
+                'static_assert(1 + 1 == 2, "init");\n'
+                "fn main(): i32 { return h2::bump(h1::base()); }\n",
+            )
+            self.assertEqual(build_run("cold_base", expect_warm=False), 13)
+
+            # 2. Root impl + interface conformances (methods + associated types) — warm edit #1.
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import h1;\n"
+                "import h2;\n"
+                "import std::meta;\n"
+                'static_assert(1 + 1 == 2, "impl1");\n'
+                "interface Metric { type Out; fn measure(self: &Self): Self.Out; }\n"
+                "struct Boxed impl Metric { v: i32; }\n"
+                "type Boxed.Out = i32;\n"
+                "fn Boxed.measure(self: &Self): Self.Out { return self.v * 2; }\n"
+                "fn read_m<T: Metric>(m: &T): T.Out { return m.measure(); }\n"
+                "fn main(): i32 {\n"
+                "    let b = Boxed { v: h1::base() };\n"
+                "    return h2::bump(read_m(&b));\n"
+                "}\n",
+            )
+            self.assertEqual(build_run("impl_assoc_1", expect_warm=True), 23)
+
+            # 2b. Edit associated type Boxed.Out from i32 -> i64 + method body — verifies side-table cleanup.
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import h1;\n"
+                "import h2;\n"
+                "import std::meta;\n"
+                'static_assert(1 + 1 == 2, "impl2");\n'
+                "interface Metric { type Out; fn measure(self: &Self): Self.Out; }\n"
+                "struct Boxed impl Metric { v: i32; }\n"
+                "type Boxed.Out = i64;\n"
+                "fn Boxed.measure(self: &Self): Self.Out { return (self.v as i64) * 3; }\n"
+                "fn read_m<T: Metric>(m: &T): T.Out { return m.measure(); }\n"
+                "fn main(): i32 {\n"
+                "    let b = Boxed { v: h1::base() };\n"
+                "    return h2::bump(read_m(&b) as i32);\n"
+                "}\n",
+            )
+            self.assertEqual(build_run("impl_assoc_2", expect_warm=True), 33)
+
+            # 3. Closures (Fn, FnMut, FnOnce) on warm root edit.
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import h1;\n"
+                "import h2;\n"
+                "import std::meta;\n"
+                'static_assert(1 + 1 == 2, "closures");\n'
+                "struct Tok { n: i32; }\n"
+                "fn apply_fn<F: Fn(i32): i32>(f: &F, x: i32): i32 { return f(x); }\n"
+                "fn apply_mut<F: FnMut(i32): i32>(f: &mut F, x: i32): i32 { return f(x); }\n"
+                "fn apply_once<F: FnOnce(): i32>(f: F): i32 { return f(); }\n"
+                "fn take_tok(t: Tok): i32 { return t.n; }\n"
+                "fn main(): i32 {\n"
+                "    let k = h1::base();\n"
+                "    let f_read = fn(x: i32): i32 { return x + k; };\n"
+                "    var acc: i32 = 2;\n"
+                "    var f_mut = fn(x: i32): i32 { acc += x; return acc; };\n"
+                "    let tok = Tok { n: 5 };\n"
+                "    let f_once = fn [move tok](): i32 { return take_tok(move tok); };\n"
+                "    let a = apply_fn(&f_read, 4);\n"
+                "    let b = apply_mut(&mut f_mut, 6);\n"
+                "    let c = apply_once(move f_once);\n"
+                "    return h2::bump(a + b + c);\n"
+                "}\n",
+            )
+            self.assertEqual(build_run("closures", expect_warm=True), 30)
+
+            # 4a. const fn + static_assert + Result<T, E> on warm root edit.
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import h1;\n"
+                "import h2;\n"
+                "import std::meta;\n"
+                "const fn triple(n: i32): i32 { return n * 3; }\n"
+                'static_assert(triple(4) == 12, "triple ok");\n'
+                "fn checked_add(x: i32): i32 fails u16 {\n"
+                "    if (x < 0) { return err(1 as u16); }\n"
+                "    return ok(x + triple(4));\n"
+                "}\n"
+                "fn main(): i32 {\n"
+                "    match checked_add(h1::base()) {\n"
+                "        ok(v) => { return h2::bump(v); },\n"
+                "        err(_) => { return 99; }\n"
+                "    }\n"
+                "}\n",
+            )
+            self.assertEqual(build_run("comptime_result", expect_warm=True), 25)
+
+            # 4b. const for over meta::fields<T>() on warm root edit.
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import h1;\n"
+                "import h2;\n"
+                "import std::meta;\n"
+                "const fn triple(n: i32): i32 { return n * 3; }\n"
+                'static_assert(triple(4) == 12, "triple ok");\n'
+                "struct Rec { pub a: i32; pub b: i32; pub c: i32; }\n"
+                "fn count_fields<T: meta::Record>(): i32 {\n"
+                "    var n: i32 = 0;\n"
+                "    const for (f in meta::fields<T>()) { if (f.name().byte_len() > 0) { n += 1; } }\n"
+                "    return n;\n"
+                "}\n"
+                "fn main(): i32 {\n"
+                "    return h2::bump(h1::base() + count_fields<Rec>() + triple(4));\n"
+                "}\n",
+            )
+            self.assertEqual(build_run("const_for_meta", expect_warm=True), 28)
+
+            # 5. Compile error (failed static_assert) + clean recovery.
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import h1;\n"
+                "import h2;\n"
+                "import std::meta;\n"
+                "const fn triple(n: i32): i32 { return n * 3; }\n"
+                'static_assert(triple(4) == 99, "boom");\n'
+                "fn main(): i32 { return h2::bump(h1::base()); }\n",
+            )
+            build_run("static_assert_err", expect_ok=False)
+
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import h1;\n"
+                "import h2;\n"
+                "import std::meta;\n"
+                'static_assert(1 + 1 == 2, "recovered");\n'
+                "fn main(): i32 { let unused_root = 3; return h2::bump(h1::base()) + 1; }\n",
+            )
+            self.assertEqual(build_run("recovered", expect_warm=False), 14)
+
+            # 6. Non-root warning ordering parity (--lint through daemon vs --no-daemon).
+            ld = self.invoke("check", proj_d / "main.cx", "--lint", "--format", "json", "--daemon", env=env_d)
+            lc = self.invoke("check", proj_c / "main.cx", "--lint", "--format", "json", "--no-daemon", env=env_c)
+            self.assertEqual(ld.returncode, 0, ld.stderr)
+            self.assertEqual(lc.returncode, 0, lc.stderr)
+            wd = [(w["code"], w["message"])
+                  for w in json.loads(ld.stdout).get("diagnostics", [])
+                  if w.get("severity") == "warning"]
+            wc = [(w["code"], w["message"])
+                  for w in json.loads(lc.stdout).get("diagnostics", [])
+                  if w.get("severity") == "warning"]
+            self.assertEqual(wd, wc, (wd, wc))
+            self.assertTrue(any("unused_h1" in msg for _, msg in wd), wd)
+            self.assertTrue(any("unused_h2" in msg for _, msg in wd), wd)
+
+            # 7. Backdated same-size non-root edit (B1): overwrite h1.cx with same-length bytes
+            #    changing 10 -> 40 and immediately backdate mtime to old_ts (>10s ago).
+            h1_v2 = "module h1;\npub fn base(): i32 { let unused_h1 = 1; return 40; }\n"
+            self.assertEqual(len(h1_v1), len(h1_v2))
+            write_pair("h1.cx", h1_v2)
+            for root_dir in (proj_d, proj_c):
+                os.utime(root_dir / "h1.cx", (old_ts, old_ts))
+            self.assertEqual(build_run("backdated_nonroot_edit", expect_warm=False), 44)
+        finally:
+            subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
                            capture_output=True, text=True, timeout=15)
 
     def test_phase4b_fast_dev_linking_flags_and_bundle(self):
@@ -67638,6 +67895,20 @@ fn main(): i32 {
                                  env={"CRUX_INTERNAL_LINK_LINE": str(noinc_line)})
         self.assertEqual(res_noinc2.returncode, 0, res_noinc2.stdout + res_noinc2.stderr)
         self.assertNotIn(str(bundle_file), noinc_line.read_text().splitlines())
+
+        # CRUX_INTERNAL_STD_BUNDLE=off links individual stdlib CGUs (no bundle archive) with identical runtime behavior.
+        off_exe = src.parent / f"bundle_off{exe_ext}"
+        off_line = src.parent / "bundle_off.link"
+        res_off = self.invoke("build", src, "-o", off_exe, "--cache-root", cache_root,
+                              env={"CRUX_INTERNAL_STD_BUNDLE": "off", "CRUX_INTERNAL_LINK_LINE": str(off_line)})
+        self.assertEqual(res_off.returncode, 0, res_off.stdout + res_off.stderr)
+        off_args = off_line.read_text().splitlines()
+        self.assertFalse(any("bundles" in a or "std-bundle" in a for a in off_args), off_args)
+        run_bundled = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10 * SCALE)
+        run_off = subprocess.run([str(off_exe)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertEqual(run_off.returncode, run_bundled.returncode)
+        self.assertEqual(run_off.stdout, run_bundled.stdout)
+        self.assertEqual(run_off.stderr, run_bundled.stderr)
 
         # @runtime::panic hook with >= 4 stdlib CGUs bundled still fires cleanly.
         hook_src = self.module_fixture({

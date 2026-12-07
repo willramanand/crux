@@ -5505,7 +5505,15 @@ template <typename Nominal> StorageLayout layout_with(const Type& type, const No
 // R8.1: a generic instance's clone forms `T fails E` shapes nothing spelled (`JoinHandle<bool>
 // fails i32` from `R fails i32`); lowering matches on them, so make the enum on demand.
 Type instance_result_shape(Program& program, size_t unit, const Type& result) {
-    return result_shape(program, *program.units[unit], result, Span{});
+    const bool existed = program.enumerations && program.enumerations->contains(result.name);
+    Type out = result_shape(program, *program.units[unit], result, Span{});
+    if (!existed && program.enumerations) {
+        if (auto found = program.enumerations->find(out.name);
+            found != program.enumerations->end()) {
+            found->second->post_check_only = true;
+        }
+    }
+    return out;
 }
 // R4c c5 (D473): a generic fn instance's clone maps a parametric shape (`Pair<T, u8>`) to the
 // concrete instance for its substituted arguments, made on demand after checking.
@@ -30955,34 +30963,51 @@ void forget_root_checking(Program& program) {
     }
     program.root_associated_consts.clear();
     // IS1 A2 (debt :555): entries naming a root interface (its address dies with the old
-    // root), a root target, or made by the root's conformances go too, whoever added them.
+    // root), a root target, a dropped root-only instance, or made by the root's conformances go
+    // too, whoever added them.
+    std::unordered_set<std::string> dropped_set(dropped.begin(), dropped.end());
     std::set<const Interface*> root_interfaces;
     for (const auto& interface : root_module->interfaces) {
         root_interfaces.insert(&interface);
     }
-    const auto root_key = [&](const Interface* interface, std::string_view target) {
+    const auto stale_target = [&](const Interface* interface, const std::string& target) {
         const auto dot = target.rfind('.');
         return root_interfaces.contains(interface) ||
-               (dot != std::string_view::npos && target.substr(0, dot) == name);
+               (dot != std::string::npos && std::string_view(target).substr(0, dot) == name) ||
+               names_root(target) || dropped_set.contains(target);
     };
     std::erase_if(program.conformances,
-                  [&](const auto& key) { return root_key(key.first, key.second); });
+                  [&](const auto& key) { return stale_target(key.first, key.second); });
+    std::erase_if(program.conformance_conditions, [&](const auto& entry) {
+        return stale_target(entry.first.first, entry.first.second);
+    });
     std::erase_if(program.associated_types, [&](const auto& entry) {
-        return root_key(entry.first.first, entry.first.second);
+        return stale_target(entry.first.first, entry.first.second);
+    });
+    std::erase_if(program.associated_consts, [&](const auto& entry) {
+        return stale_target(entry.first.first, entry.first.second);
     });
     std::erase_if(program.conformance_methods, [&](const auto& entry) {
-        return root_key(std::get<0>(entry.first), std::get<1>(entry.first)) ||
+        return stale_target(std::get<0>(entry.first), std::get<1>(entry.first)) ||
                entry.second.second == root_module;
     });
-    // IS1 A3: statement / list homes the root declared (or naming root parts).
+    // IS1 A3: statement / list homes the root declared (or naming root parts / dropped instances).
     std::erase_if(program.conformance_homes, [&](const auto& entry) {
-        return root_key(std::get<0>(entry.first), std::get<1>(entry.first)) ||
+        return stale_target(std::get<0>(entry.first), std::get<1>(entry.first)) ||
                entry.second == root_module;
     });
+    // Clear transient check queues so zero stale Unit*/TypeAlias*/instance entries survive.
+    program.instance_bound_checks.clear();
+    program.alias_bound_checks.clear();
+    program.deferred_storage.clear();
+    program.unsettled_instances.clear();
+    program.instance_nesting = 0;
+    program.template_fields = 0;
+    program.type_parameters = nullptr;
     std::erase_if(program.result_shapes, [&](const std::unique_ptr<Enumeration>& shape) {
         shape->root_seen = false;
         const bool mentions_root = names_root(shape->name);
-        const bool from_post_check = shape->import_phase == Program::phase_other;
+        const bool from_post_check = shape->post_check_only;
         if (shape->module_name != name && !mentions_root && !from_post_check) {
             return false;
         }

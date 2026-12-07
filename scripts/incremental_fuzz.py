@@ -439,15 +439,33 @@ class Project:
 
 PROFILE = "dev"  # --release (P2 a3: O2 per-module CGUs) -> "release"
 OPT_LEVEL = None  # --opt-level N (P2 a7: O1 fast-dev CGUs + copies, D-P2.35) -> forwarded to crux
+DAEMON_MODE = False  # --daemon (P4A: incremental builds via resident daemon vs --no-daemon clean)
+DAEMON_ID = None
 
 
-def build(crux, app, timings):
-    timings.unlink(missing_ok=True)
+def _daemon_env(use_daemon):
     env = dict(os.environ)
     if "CLYNX_STD_CACHE" not in env and "CRUX_STD_CACHE" not in env:
         env["CLYNX_STD_CACHE"] = "off"
+    if DAEMON_ID:
+        env["CLYNX_DAEMON_ID"] = DAEMON_ID
+    env.pop("CRUX_DAEMON", None)
+    if use_daemon is True:
+        env["CLYNX_DAEMON"] = "1"
+        env["CLYNX_DAEMON_IDLE_SECS"] = "300"
+        env["CRUX_INTERNAL_BORROW_SMALL"] = ""
+    elif use_daemon is False:
+        env["CLYNX_DAEMON"] = "off"
+    return env
+
+
+def build(crux, app, timings, use_daemon=None):
+    timings.unlink(missing_ok=True)
+    env = _daemon_env(use_daemon)
+    daemon_flag = ["--daemon"] if use_daemon is True else (["--no-daemon"] if use_daemon is False else [])
     run = subprocess.run([str(crux), "build", "--manifest-path", str(app / "crux.toml"), "--offline",
                           "--timings", str(timings), "--debug=none",  # D506: exe bytes compared
+                          *daemon_flag,
                           *(["--release"] if PROFILE == "release" else []),
                           *([f"--opt-level={OPT_LEVEL}"] if OPT_LEVEL is not None else [])],
                          capture_output=True, text=True, timeout=900, env=env)
@@ -524,7 +542,7 @@ def run_sequence(args, crux, work, variants, base_dir, number, log):
         project.write()  # the overlays on the base copy before the cold build
     app = app_root / "app"
     timings = work / "timings.json"
-    first = build(crux, app, timings)
+    first = build(crux, app, timings, True) if DAEMON_MODE else build(crux, app, timings)
     _, expected = project.desired()
     problems = compare(first, first, expected)
     steps = [f"cold built {first.get('built')}"]
@@ -536,11 +554,11 @@ def run_sequence(args, crux, work, variants, base_dir, number, log):
         if what is None:
             continue
         ops_done.append(what)
-        incremental = build(crux, app, timings)
+        incremental = build(crux, app, timings, True) if DAEMON_MODE else build(crux, app, timings)
         aside = app / ".crux-incremental"
         retried(os.replace, app / ".crux", aside)
         try:
-            clean = build(crux, app, timings)
+            clean = build(crux, app, timings, False) if DAEMON_MODE else build(crux, app, timings)
         finally:
             if (app / ".crux").exists():
                 retried(shutil.rmtree, app / ".crux")
@@ -595,10 +613,15 @@ def main(argv=None):
                         help="P2 a3: build every state with --release (O2 CGUs), compare as at O0")
     parser.add_argument("--opt-level", type=int, choices=(0, 1, 2),
                         help="P2 a7: build every state with --opt-level=N (1 = fast-dev O1 CGUs + copies)")
+    parser.add_argument("--daemon", action="store_true",
+                        help="P4A: run incremental builds through an isolated resident compiler daemon "
+                             "and verify exact parity against clean --no-daemon builds")
     args = parser.parse_args(argv)
-    global PROFILE, OPT_LEVEL
+    global PROFILE, OPT_LEVEL, DAEMON_MODE, DAEMON_ID
     PROFILE = "release" if args.release else "dev"
     OPT_LEVEL = args.opt_level
+    DAEMON_MODE = bool(args.daemon)
+    DAEMON_ID = f"incfuzz-{os.getpid()}-{time.monotonic_ns()}" if DAEMON_MODE else None
     crux = Path(args.crux).resolve()
     if not crux.is_file():
         print(f"incremental_fuzz: no crux at {crux}", file=sys.stderr)
@@ -622,6 +645,12 @@ def main(argv=None):
     sys.setrecursionlimit(10_000)
     failures = done = ops_total = 0
     shapes = {}
+    if DAEMON_MODE:
+        started_d = subprocess.run([str(crux), "daemon", "start", "--idle-timeout=300"],
+                                   capture_output=True, text=True, timeout=30, env=_daemon_env(True))
+        if started_d.returncode != 0:
+            print(f"incremental_fuzz: daemon start failed: {started_d.stdout}{started_d.stderr}", file=sys.stderr)
+            return 2
     try:
         for (seed, number, size, lines, modules, max_ops, recorded, generic, flags, reexport, static, conform,
              annotations) in jobs:
@@ -668,9 +697,26 @@ def main(argv=None):
                                   **({"conform": True} if conform else {}),
                                   **({"annotations": True} if annotations else {})})
                     path.write_text(json.dumps(saved, indent=1) + "\n")
+        if DAEMON_MODE and done > 0 and failures == 0:
+            st = subprocess.run([str(crux), "daemon", "status", "--format", "json"],
+                                capture_output=True, text=True, timeout=15, env=_daemon_env(True))
+            if st.returncode != 0:
+                failures += 1
+                print(f"incremental_fuzz: daemon status check failed: {st.stdout}{st.stderr}", file=sys.stderr)
+            else:
+                info = json.loads(st.stdout)
+                if info.get("status") != "running" or info.get("requests_served", 0) < done:
+                    failures += 1
+                    print(f"incremental_fuzz: daemon did not serve expected requests: {info}", file=sys.stderr)
     except SetupError as error:
         print(f"incremental_fuzz: setup: {error}", file=sys.stderr)
         return 2
+    finally:
+        if DAEMON_MODE:
+            subprocess.run([str(crux), "daemon", "stop"],
+                           capture_output=True, text=True, timeout=15, env=_daemon_env(True))
+            DAEMON_MODE = False
+            DAEMON_ID = None
     summary = (f"incremental_fuzz: {done} sequences, {ops_total} ops, {failures} failed, "
                f"{time.monotonic() - started:.0f} s")
     log.write(summary + "\n")
