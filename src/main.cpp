@@ -1552,32 +1552,84 @@ static int run_compiler(int argc, char** argv) {
             warm_program_key = kh.hex_digest();
         }
 
-        // Phase 4A: Attempt daemon root-only recheck against a cached checked Program when only
-        // the root module (`units[0]`) changed and all non-root files + probes remain identical.
+        // Phase 4A + 6B: Attempt daemon root-only recheck against a cached checked Program when
+        // only the root module (`units[0]`) changed and all non-root files + probes remain
+        // identical. On any root-only error BEFORE `partition()`, scrub partial root state via
+        // `forget_root_checking` and return the clean non-root baseline to `WarmProgramCache` so
+        // `edit -> error -> fix` stays warm (`modules_checked == 1`).
         std::unique_ptr<WarmProgramEntry> warm_entry;
         bool used_warm_program = false;
         if (warm_program_eligible) {
             if (auto candidate = daemon_take_warm_program(warm_program_key)) {
+                auto try_return_warm_candidate = [&](std::unique_ptr<WarmProgramEntry>& cand,
+                                                     bool root_was_installed) {
+                    if (!cand || !cand->program || !cand->root_source ||
+                        cand->program->units.empty() || cand->program->partition_mutated_async ||
+                        cand->program->instances_forgotten || cand->program->reclaim_failed) {
+                        cand.reset();
+                        return;
+                    }
+                    for (size_t i = 1; i < cand->program->units.size(); ++i) {
+                        if (!cand->program->units[i]->source->diagnostics.empty()) {
+                            cand.reset();
+                            return;
+                        }
+                    }
+                    try {
+                        if (root_was_installed) {
+                            forget_root_checking(*cand->program);
+                            if (cand->program->instances_forgotten ||
+                                cand->program->reclaim_failed) {
+                                cand.reset();
+                                return;
+                            }
+                            auto& root_unit = *cand->program->units[0];
+                            Module clean_stub;
+                            clean_stub.name = std::move(root_unit.module.name);
+                            clean_stub.imports = std::move(root_unit.module.imports);
+                            root_unit.module = std::move(clean_stub);
+                            root_unit.inactive_spans.clear();
+                            root_unit.implicit_import_uses.clear();
+                            root_unit.source = cand->root_source.get();
+                        } else {
+                            cand->program->units[0]->source = cand->root_source.get();
+                        }
+                        cand->program->body_summaries = nullptr;
+                        daemon_store_warm_program(std::move(cand));
+                    } catch (...) {
+                        cand.reset();
+                    }
+                };
                 const size_t val_workers = jobs ? jobs : default_workers(64);
-                const bool disk_ok = timings.measure("load_modules", [&] {
-                    return daemon_validate_warm_program(*candidate, source_size_limit(),
-                                                        val_workers) &&
-                           root_blocker(*candidate->program, module, source_plan.get(),
-                                        source.text.size())
-                               .empty();
+                bool non_root_valid = false;
+                bool blocker_clear = false;
+                timings.measure("load_modules", [&] {
+                    non_root_valid = daemon_validate_warm_program(*candidate, source_size_limit(),
+                                                                  val_workers);
+                    if (non_root_valid) {
+                        blocker_clear = root_blocker(*candidate->program, module, source_plan.get(),
+                                                     source.text.size())
+                                            .empty();
+                    }
                 });
-                if (disk_ok) {
+                if (non_root_valid && !blocker_clear) {
+                    // Non-root units & probes remain valid; only the root's imports/name/budgets
+                    // differed. Keep the untouched warm baseline for the next request.
+                    try_return_warm_candidate(candidate, false);
+                } else if (non_root_valid && blocker_clear) {
                     checks["syntax"] = "passed";
                     active = "types";
                     forget_root_checking(*candidate->program);
                     std::vector<Span> inactive;
-                    prepare_root(source, module, source_plan.get(), build, inactive);
-                    install_root(*candidate->program, source, std::move(module),
-                                 std::move(inactive));
-                    refuse_std_only(*candidate->program->units[0]);
+                    bool root_installed = false;
                     bool needs_full = false;
                     bool stopped = false;
                     try {
+                        prepare_root(source, module, source_plan.get(), build, inactive);
+                        install_root(*candidate->program, source, std::move(module),
+                                     std::move(inactive));
+                        root_installed = true;
+                        refuse_std_only(*candidate->program->units[0]);
                         timings.measure("resolve_and_typecheck", [&] {
                             recheck_root(*candidate->program, is_exec, needs_full);
                         });
@@ -1595,15 +1647,22 @@ static int run_compiler(int argc, char** argv) {
                         source.diagnostics.begin(), source.diagnostics.end(),
                         [](const Diagnostic& d) { return d.code == "E0002"; });
                     if (stopped && !needs_full && !non_root_diag && !hit_budget) {
+                        try_return_warm_candidate(candidate, root_installed);
                         throw Stop{};
                     }
                     if (!stopped && !needs_full && !non_root_diag && !hit_budget) {
                         checks["types"] = "passed";
                         active = "ownership";
-                        timings.measure("reference_loans", [&] {
-                            check_borrows(*candidate->program, timings.counters.borrow_work, true);
-                        });
-                        async_transform(*candidate->program, true);
+                        try {
+                            timings.measure("reference_loans", [&] {
+                                check_borrows(*candidate->program, timings.counters.borrow_work,
+                                              true);
+                            });
+                            async_transform(*candidate->program, true);
+                        } catch (const Stop&) {
+                            try_return_warm_candidate(candidate, true);
+                            throw;
+                        }
                         checks["ownership"] = "passed";
                         active.clear();
                         timings.counters.modules_checked = 1;
@@ -4378,6 +4437,7 @@ class DaemonRequestGuard {
 int run_daemon_serve_cli(int argc, char** argv) {
     std::optional<uint64_t> idle_override;
     std::optional<uint64_t> max_rss_override;
+    uint32_t pool_slot = 0;
     for (int i = 2; i < argc; ++i) {
         const std::string_view arg(argv[i]);
         if (arg.starts_with("--idle-timeout=")) {
@@ -4388,14 +4448,24 @@ int run_daemon_serve_cli(int argc, char** argv) {
             if (const auto v = parse_count(std::string(arg.substr(14)))) {
                 max_rss_override = *v;
             }
+        } else if (arg.starts_with("--pool-slot=")) {
+            if (const auto v = parse_count(std::string(arg.substr(12)));
+                v && *v < daemon_max_pool_workers) {
+                pool_slot = static_cast<uint32_t>(*v);
+            }
         }
     }
 
     frontend_cx::install_ast_cache_codec();
 
     DaemonServeOptions opts;
-    opts.idle_timeout_secs = resolve_daemon_idle_secs(idle_override);
+    opts.idle_timeout_secs =
+        idle_override ? resolve_daemon_idle_secs(idle_override)
+                      : (pool_slot > 0 ? std::min<uint64_t>(resolve_daemon_idle_secs(),
+                                                            daemon_pool_worker_idle_secs)
+                                       : resolve_daemon_idle_secs());
     opts.max_rss_mib = resolve_daemon_max_rss_mib(max_rss_override);
+    opts.pool_slot = pool_slot;
     opts.build_id = CRUX_BUILD_ID;
     opts.compiler_exe = executable_path();
 
@@ -4481,44 +4551,24 @@ int run_daemon_status_cli(int argc, char** argv) {
             json = true;
         }
     }
-    const auto status = daemon_query_status(CRUX_BUILD_ID, executable_path());
-    if (!status) {
-        if (json) {
-            std::cout << "{\"status\":\"stopped\",\"build_id\":" << json_string(CRUX_BUILD_ID)
-                      << ",\"endpoint\":"
-                      << json_string(daemon_endpoint_address(CRUX_BUILD_ID, executable_path()))
-                      << "}\n";
-        } else {
-            std::cout << "Daemon status: stopped\n";
-        }
-        return 1;
-    }
+    const auto workers = daemon_query_all_status(CRUX_BUILD_ID, executable_path());
     if (json) {
-        std::cout << "{\"status\":\"running\",\"pid\":" << status->pid
-                  << ",\"uptime_secs\":" << status->uptime_secs
-                  << ",\"requests_served\":" << status->requests_served
-                  << ",\"rss_mib\":" << status->rss_mib
-                  << ",\"cache_entries\":" << status->cache_entries
-                  << ",\"build_id\":" << json_string(status->build_id)
-                  << ",\"endpoint\":" << json_string(status->endpoint) << "}\n";
+        std::cout << format_daemon_status_json(
+            workers, CRUX_BUILD_ID, daemon_endpoint_address(CRUX_BUILD_ID, executable_path()));
     } else {
-        std::cout << "Daemon status: running\n"
-                  << "  pid:             " << status->pid << '\n'
-                  << "  uptime_secs:     " << status->uptime_secs << '\n'
-                  << "  requests_served: " << status->requests_served << '\n'
-                  << "  rss_mib:         " << status->rss_mib << '\n'
-                  << "  cache_entries:   " << status->cache_entries << '\n'
-                  << "  build_id:        " << status->build_id << '\n'
-                  << "  endpoint:        " << status->endpoint << '\n';
+        std::cout << format_daemon_status_human(workers);
     }
-    return 0;
+    return workers.empty() ? 1 : 0;
 }
 
 int run_daemon_stop_cli() {
-    if (daemon_request_stop(CRUX_BUILD_ID, executable_path())) {
+    const uint32_t stopped = daemon_request_stop_all(CRUX_BUILD_ID, executable_path());
+    if (stopped == 0) {
+        std::cout << "Daemon not running\n";
+    } else if (stopped == 1) {
         std::cout << "Daemon stopped\n";
     } else {
-        std::cout << "Daemon not running\n";
+        std::cout << "Daemon stopped (" << stopped << " workers)\n";
     }
     return 0;
 }

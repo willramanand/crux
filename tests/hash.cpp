@@ -29,10 +29,12 @@
 #include <atomic>
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <initializer_list>
 #include <iostream>
 #include <limits>
@@ -2213,6 +2215,129 @@ int daemon_tests(const fs::path& scratch) {
         // dep.cx has changed on disk (ctime/digest drift).
         require(!daemon_validate_warm_program(entry, 1024 * 1024, 1),
                 "daemon-b1: daemon_validate_warm_program must reject drifted non-root file");
+    }
+
+    // 8. Phase 6B: Pool slot isolation, env-override request building, and non-blocking STATUS
+    //    while a CompileReq is actively blocked inside daemon_serve.
+    {
+        const fs::path fake_exe = fs::current_path() / "cruxc";
+        const std::string k0_default = daemon_endpoint_key("build-id-p6b", fake_exe);
+        const std::string k0 = daemon_endpoint_key("build-id-p6b", fake_exe, 0);
+        const std::string k1 = daemon_endpoint_key("build-id-p6b", fake_exe, 1);
+        const std::string k2 = daemon_endpoint_key("build-id-p6b", fake_exe, 2);
+        const std::string k3 = daemon_endpoint_key("build-id-p6b", fake_exe, 3);
+        require(k0_default == k0, "daemon-p6b: slot 0 must match default primary key");
+        require(k0 != k1 && k0 != k2 && k0 != k3 && k1 != k2 && k1 != k3 && k2 != k3,
+                "daemon-p6b: pool slots 0..3 must have distinct endpoint keys");
+
+        const auto req_merged = build_daemon_compile_req(
+            {"cruxc", "build", "main.cx", "--daemon", "-o", "app.exe"},
+            {{"CRUX_INTERNAL_NOOP_CHECKED", "miss"},
+             {"CLYNX_COLOR", "never"},
+             {"CLYNX_DAEMON", "1"}},
+            true);
+        require(!req_merged.stdin_tty && !req_merged.stdout_tty && !req_merged.stderr_tty,
+                "daemon-p6b: capture_stdio must clear tty flags");
+        require(std::find(req_merged.argv.begin(), req_merged.argv.end(), "--daemon") ==
+                    req_merged.argv.end(),
+                "daemon-p6b: --daemon must be stripped from request argv");
+        bool saw_noop = false, saw_color = false, saw_daemon = false;
+        for (const auto& [ek, ev] : req_merged.env) {
+            if (ek == "CRUX_INTERNAL_NOOP_CHECKED" && ev == "miss") {
+                saw_noop = true;
+            }
+            if (ek == "CLYNX_COLOR" && ev == "never") {
+                saw_color = true;
+            }
+            if (ek == "CLYNX_DAEMON") {
+                saw_daemon = true;
+            }
+        }
+        require(saw_noop && saw_color && !saw_daemon,
+                "daemon-p6b: env overrides must merge forwarded keys and filter CLYNX_DAEMON");
+
+        // Non-blocking STATUS test against a live in-process daemon_serve server.
+        const std::string unique_bid =
+            "p6b-nonblock-" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+        std::promise<void> compile_started;
+        std::promise<void> release_compile;
+        std::shared_future<void> release_future = release_compile.get_future().share();
+        std::atomic<bool> started_once{false};
+
+        DaemonServeOptions opts;
+        opts.idle_timeout_secs = 30;
+        opts.max_rss_mib = 0; // disable RSS eviction in unit test
+        opts.pool_slot = 0;
+        opts.build_id = unique_bid;
+        opts.compiler_exe = fake_exe;
+
+        std::thread server_thread([&]() {
+            (void)daemon_serve(
+                opts,
+                [&](const DaemonCompileReq&) -> DaemonCompileResp {
+                    if (!started_once.exchange(true)) {
+                        compile_started.set_value();
+                    }
+                    (void)release_future.wait_for(std::chrono::seconds(10));
+                    DaemonCompileResp r;
+                    r.exit_code = 0;
+                    r.stdout_bytes = "compiled-ok\n";
+                    return r;
+                },
+                nullptr, []() -> uint64_t { return 7; });
+        });
+
+        // Wait for server to bind and answer initial STATUS.
+        bool ready = false;
+        const auto bind_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (std::chrono::steady_clock::now() < bind_deadline) {
+            if (daemon_query_status(unique_bid, fake_exe)) {
+                ready = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        require(ready, "daemon-p6b: in-process daemon_serve did not become ready");
+
+        DaemonCompileResp compile_resp;
+        std::atomic<bool> compile_ok{false};
+        std::thread client_thread([&]() {
+            DaemonCompileReq creq;
+            creq.argv = {"cruxc", "check", "main.cx"};
+            compile_ok.store(
+                daemon_try_compile(unique_bid, fake_exe, creq, compile_resp, false, 0));
+        });
+
+        // Wait until handler is actively executing and blocked.
+        require(compile_started.get_future().wait_for(std::chrono::seconds(3)) ==
+                    std::future_status::ready,
+                "daemon-p6b: compile handler did not start");
+
+        // Query STATUS while the compile is blocked: must answer immediately (< 1000ms).
+        const auto st_start = std::chrono::steady_clock::now();
+        const auto mid_status = daemon_query_status(unique_bid, fake_exe);
+        const auto st_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - st_start)
+                               .count();
+        release_compile.set_value();
+        client_thread.join();
+
+        require(mid_status.has_value(),
+                "daemon-p6b: STATUS must succeed while CompileReq is active");
+        require(st_ms < 1000, "daemon-p6b: STATUS blocked behind active CompileReq");
+        require(mid_status->cache_entries == 7, "daemon-p6b: STATUS cache_entries mismatch");
+        require(compile_ok.load() && compile_resp.exit_code == 0 &&
+                    compile_resp.stdout_bytes == "compiled-ok\n" &&
+                    compile_resp.requests_served == 1,
+                "daemon-p6b: blocked CompileReq must complete cleanly after release");
+
+        const auto after_status = daemon_query_status(unique_bid, fake_exe);
+        require(after_status.has_value() && after_status->requests_served == 1,
+                "daemon-p6b: requests_served must increment after compile");
+        require(daemon_request_stop(unique_bid, fake_exe),
+                "daemon-p6b: daemon_request_stop must succeed");
+        server_thread.join();
     }
 
     std::printf("ok daemon\n");

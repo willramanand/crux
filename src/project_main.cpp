@@ -1,5 +1,6 @@
 #include "bind_c/bind_c.hpp"
 #include "bind_c/manifest.hpp"
+#include "build_id.hpp"
 #include "c_source.hpp"
 #include "codegen/pool.hpp"
 #include "config.hpp"
@@ -1246,6 +1247,11 @@ fs::path find_compiler_binary() {
                                    " is missing; install both executables from the same " +
                                    (legacy ? "Crux" : "Clynx") + " toolchain");
 }
+bool is_sibling_compiler(const fs::path& compiler) {
+    const auto dir = crux::executable_path().parent_path();
+    return crux::same_path(compiler, dir / (std::string("cruxc") + executable_suffix)) ||
+           crux::same_path(compiler, dir / (std::string("clynxc") + executable_suffix));
+}
 void warn_if_legacy_cli(bool json, bool quiet) {
     static std::atomic<bool> warned{false};
     if (!json && !quiet && crux::should_warn_legacy_binary() && !warned.exchange(true)) {
@@ -1864,7 +1870,28 @@ int run_project(int argc, char** argv) {
                 return 1;
             }
             const auto compiler = find_compiler_binary();
+            const bool sibling = is_sibling_compiler(compiler);
             if (sub == "status") {
+                bool json = false;
+                for (int i = 3; i < argc; ++i) {
+                    if (std::string_view(argv[i]) == "--format" && i + 1 < argc &&
+                        std::string_view(argv[i + 1]) == "json") {
+                        json = true;
+                    } else if (std::string_view(argv[i]) == "--json") {
+                        json = true;
+                    }
+                }
+                if (sibling) {
+                    const auto workers = crux::daemon_query_all_status(CRUX_BUILD_ID, compiler);
+                    if (json) {
+                        std::cout << crux::format_daemon_status_json(
+                            workers, CRUX_BUILD_ID,
+                            crux::daemon_endpoint_address(CRUX_BUILD_ID, compiler));
+                    } else {
+                        std::cout << crux::format_daemon_status_human(workers);
+                    }
+                    return workers.empty() ? 1 : 0;
+                }
                 std::vector<std::string> cmd{compiler.string(), "--daemon-status"};
                 for (int i = 3; i < argc; ++i) {
                     cmd.emplace_back(argv[i]);
@@ -1875,6 +1902,18 @@ int run_project(int argc, char** argv) {
                 return res.exit_code;
             }
             if (sub == "stop") {
+                if (sibling) {
+                    const uint32_t stopped =
+                        crux::daemon_request_stop_all(CRUX_BUILD_ID, compiler);
+                    if (stopped == 0) {
+                        std::cout << "Daemon not running\n";
+                    } else if (stopped == 1) {
+                        std::cout << "Daemon stopped\n";
+                    } else {
+                        std::cout << "Daemon stopped (" << stopped << " workers)\n";
+                    }
+                    return 0;
+                }
                 const auto res = crux::capture_process({compiler.string(), "--daemon-stop"});
                 relay(std::cout, res.out);
                 relay(std::cerr, res.err);
@@ -1902,7 +1941,17 @@ int run_project(int argc, char** argv) {
                     return 1;
                 }
             }
-            // Check if already running first.
+            if (sibling) {
+                if (!crux::daemon_start_detached(compiler, CRUX_BUILD_ID, idle_secs, max_rss_mib,
+                                                 0)) {
+                    std::cerr << "crux: error: compiler daemon did not become ready in time\n";
+                    return 1;
+                }
+                const auto workers = crux::daemon_query_all_status(CRUX_BUILD_ID, compiler);
+                std::cout << crux::format_daemon_status_human(workers);
+                return 0;
+            }
+            // Non-sibling CLYNX_COMPILER override: spawn via shared helper and poll via child CLI.
             auto check_running = [&]() {
                 return crux::capture_process({compiler.string(), "--daemon-status"});
             };
@@ -1910,101 +1959,10 @@ int run_project(int argc, char** argv) {
                 relay(std::cout, st.out);
                 return 0;
             }
-            // Spawn detached `cruxc --daemon-serve` (using cruxc itself so build_id matches).
-            std::vector<std::string> serve_args{compiler.string(), "--daemon-serve"};
-            if (idle_secs) {
-                serve_args.push_back("--idle-timeout=" + std::to_string(*idle_secs));
-            }
-            if (max_rss_mib) {
-                serve_args.push_back("--max-rss-mib=" + std::to_string(*max_rss_mib));
-            }
-#ifdef _WIN32
-            auto quote_arg = [](const std::wstring& arg) {
-                if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) {
-                    return arg;
-                }
-                std::wstring out = L"\"";
-                for (auto it = arg.begin();; ++it) {
-                    size_t bs = 0;
-                    while (it != arg.end() && *it == L'\\') {
-                        ++it;
-                        ++bs;
-                    }
-                    if (it == arg.end()) {
-                        out.append(bs * 2, L'\\');
-                        break;
-                    }
-                    if (*it == L'"') {
-                        out.append(bs * 2 + 1, L'\\');
-                        out.push_back(L'"');
-                    } else {
-                        out.append(bs, L'\\');
-                        out.push_back(*it);
-                    }
-                }
-                out.push_back(L'"');
-                return out;
-            };
-            std::wstring cmdline = quote_arg(compiler.wstring()) + L" --daemon-serve";
-            if (idle_secs) {
-                cmdline += L" --idle-timeout=" + std::to_wstring(*idle_secs);
-            }
-            if (max_rss_mib) {
-                cmdline += L" --max-rss-mib=" + std::to_wstring(*max_rss_mib);
-            }
-            STARTUPINFOW si{};
-            si.cb = sizeof(si);
-            PROCESS_INFORMATION pi{};
-            const DWORD base_flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
-            std::wstring cmd_copy = cmdline;
-            BOOL ok = CreateProcessW(compiler.c_str(), cmd_copy.data(), nullptr, nullptr, FALSE,
-                                     base_flags | CREATE_BREAKAWAY_FROM_JOB, nullptr, nullptr, &si,
-                                     &pi);
-            if (!ok) {
-                cmd_copy = cmdline;
-                ok = CreateProcessW(compiler.c_str(), cmd_copy.data(), nullptr, nullptr, FALSE,
-                                    base_flags, nullptr, nullptr, &si, &pi);
-            }
-            if (!ok) {
+            if (!crux::daemon_spawn_server_process(compiler, idle_secs, max_rss_mib, 0)) {
                 std::cerr << "crux: error: failed to start compiler daemon\n";
                 return 1;
             }
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-#else
-            const pid_t pid = ::fork();
-            if (pid < 0) {
-                std::cerr << "crux: error: failed to fork compiler daemon\n";
-                return 1;
-            }
-            if (pid == 0) {
-                (void)::setsid();
-                const pid_t grand = ::fork();
-                if (grand != 0) {
-                    ::_exit(grand < 0 ? 1 : 0);
-                }
-                const int devnull = ::open("/dev/null", O_RDWR);
-                if (devnull >= 0) {
-                    (void)::dup2(devnull, 0);
-                    (void)::dup2(devnull, 1);
-                    (void)::dup2(devnull, 2);
-                    if (devnull > 2) {
-                        ::close(devnull);
-                    }
-                }
-                crux::daemon_close_inherited_fds();
-                std::vector<char*> cargv;
-                cargv.reserve(serve_args.size() + 1);
-                for (auto& a : serve_args) {
-                    cargv.push_back(a.data());
-                }
-                cargv.push_back(nullptr);
-                ::execv(compiler.c_str(), cargv.data());
-                ::_exit(127);
-            }
-            int wstatus = 0;
-            while (::waitpid(pid, &wstatus, 0) < 0 && errno == EINTR) {}
-#endif
             const auto deadline =
                 std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
             while (std::chrono::steady_clock::now() < deadline) {
@@ -2727,6 +2685,7 @@ int run_project(int argc, char** argv) {
         }
         cp::attach_c_imports(*report.graph, cs_build.synthetic_c_imports);
         const auto compiler = find_compiler_binary();
+        const bool compiler_matches_toolchain = is_sibling_compiler(compiler);
         // RF1.h (F-002, D-B6): a library package (entry `lib.cx`, the `clynx new --lib` layout)
         // has no `main`, so `build` checks it (no executable) instead of failing E0107.
         // RF2.a2 (library-output.md): a `[lib]` table makes `build` link that library instead.
@@ -2762,7 +2721,7 @@ int run_project(int argc, char** argv) {
         auto compile_into = [&](const cp::Graph& graph, fs::path destination,
                                 const cp::FeatureSets& active_features, bool is_unit_tests,
                                 bool is_bench_build, bool suppress_tty_progress,
-                                CompileResult& out) {
+                                CompileResult& out, uint32_t daemon_pool_slot = 0) {
             out = CompileResult{};
             const bool checking = report.command == "check" || library_build;
             const auto& entry = graph.packages.at(graph.entry);
@@ -3175,8 +3134,50 @@ int run_project(int argc, char** argv) {
                     }
                     std::cerr << '\n';
                 }
-                out.compiler =
-                    crux::capture_process(command, SIZE_MAX, false, 0, nullptr, nullptr, &origin);
+                // Phase 6B: direct `crux -> daemon` IPC eliminates the middle `cruxc.exe` spawn.
+                const bool want_daemon =
+                    daemon_flag.value_or(crux::daemon_env_enabled().value_or(false));
+                const bool try_direct_daemon = want_daemon && compiler_matches_toolchain &&
+                                               !crux::daemon_should_bypass(command);
+                bool used_direct_daemon = false;
+                if (try_direct_daemon) {
+                    std::vector<std::pair<std::string, std::string>> daemon_env = origin;
+                    if (!suppress_tty_progress &&
+                        crux::progress::mode() == crux::progress::Mode::tty) {
+                        // A detached daemon has no attached console; suppress TTY progress lines
+                        // rather than letting `\r` updates land in captured stderr.
+                        for (auto& [k, v] : daemon_env) {
+                            if (k == "CLYNX_PROGRESS" || k == "CRUX_PROGRESS") {
+                                v = "never";
+                            } else if (k == "CRUX_INTERNAL_PROGRESS_CONSOLE") {
+                                v.clear();
+                            }
+                        }
+                    }
+                    const auto req = crux::build_daemon_compile_req(command, daemon_env, true);
+                    crux::DaemonCompileResp resp;
+                    if (crux::daemon_try_compile(CRUX_BUILD_ID, compiler, req, resp, true,
+                                                 daemon_pool_slot)) {
+                        out.compiler = crux::ProcessOutput{
+                            resp.exit_code, std::move(resp.stdout_bytes),
+                            std::move(resp.stderr_bytes), false};
+                        used_direct_daemon = true;
+                    }
+                }
+                if (!used_direct_daemon) {
+                    std::vector<std::string> fallback_command = command;
+                    if (try_direct_daemon) {
+                        // Direct IPC failed or timed out: pass `--no-daemon` so the fallback
+                        // `cruxc` executes directly instead of double-attempting the daemon.
+                        fallback_command.erase(
+                            std::remove(fallback_command.begin() + 1, fallback_command.end(),
+                                        "--daemon"),
+                            fallback_command.end());
+                        fallback_command.push_back("--no-daemon");
+                    }
+                    out.compiler = crux::capture_process(fallback_command, SIZE_MAX, false, 0,
+                                                         nullptr, nullptr, &origin);
+                }
                 if (explain_cache && !noop_explain.empty()) {
 #ifdef _WIN32
                     std::string translated;
@@ -3444,6 +3445,13 @@ int run_project(int argc, char** argv) {
                     test_workers > 0 ? std::min(test_workers, std::max<size_t>(1, files.size()))
                                      : crux::default_workers(files.size());
                 const bool parallel_integration = files.size() > 1 && integration_workers > 1;
+                const uint32_t daemon_pool_size =
+                    parallel_integration
+                        ? std::min<uint32_t>(
+                              crux::resolve_daemon_max_workers(),
+                              static_cast<uint32_t>(std::min<size_t>(integration_workers,
+                                                                     files.size())))
+                        : 1U;
                 const bool tty_progress =
                     parallel_integration && crux::progress::mode() == crux::progress::Mode::tty;
                 struct IntegrationOutcome {
@@ -3518,9 +3526,12 @@ int run_project(int argc, char** argv) {
                             crux::progress::working_on(&labels[idx]);
                         }
                         auto& outcome = outcomes[idx];
+                        const uint32_t pool_slot =
+                            daemon_pool_size > 1 ? static_cast<uint32_t>(idx % daemon_pool_size)
+                                                 : 0U;
                         const int code =
                             compile_into(graph, destination, test_feature_sets, false, false,
-                                         tty_progress, outcome.result);
+                                         tty_progress, outcome.result, pool_slot);
                         outcome.rel_path = fs::relative(file, root).generic_string();
                         {
                             const std::lock_guard<std::mutex> lock(flush_mu);

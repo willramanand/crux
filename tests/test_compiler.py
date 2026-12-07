@@ -67767,7 +67767,7 @@ fn main(): i32 {
                 'static_assert(1 + 1 == 2, "recovered");\n'
                 "fn main(): i32 { let unused_root = 3; return h2::bump(h1::base()) + 1; }\n",
             )
-            self.assertEqual(build_run("recovered", expect_warm=False), 14)
+            self.assertEqual(build_run("recovered", expect_warm=True), 14)
 
             # 6. Non-root warning ordering parity (--lint through daemon vs --no-daemon).
             ld = self.invoke("check", proj_d / "main.cx", "--lint", "--format", "json", "--daemon", env=env_d)
@@ -67792,6 +67792,232 @@ fn main(): i32 {
             for root_dir in (proj_d, proj_c):
                 os.utime(root_dir / "h1.cx", (old_ts, old_ts))
             self.assertEqual(build_run("backdated_nonroot_edit", expect_warm=False), 44)
+        finally:
+            subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
+                           capture_output=True, text=True, timeout=15)
+
+    def test_resident_daemon_error_surviving_warm_cache(self):
+        # Phase 6B: WarmProgramCache survives root compile errors (parse, type, borrow, impl/
+        # conformance, and consecutive multi-error sequences) so `edit -> error -> fix` stays
+        # warm (`modules_checked == 1`) with exact `--no-daemon` parity.
+        exe_ext = ".exe" if os.name == "nt" else ""
+        work = Path(tempfile.mkdtemp(prefix="daemon-err-warm-", dir=WORK))
+        proj_d = work / "proj_d"
+        proj_c = work / "proj_c"
+        proj_d.mkdir()
+        proj_c.mkdir()
+
+        daemon_id = f"test-err-warm-{os.getpid()}-{time.monotonic_ns()}"
+        env_d = {
+            **os.environ,
+            "CLYNX_DAEMON": "1",
+            "CLYNX_DAEMON_ID": daemon_id,
+            "CLYNX_DAEMON_IDLE_SECS": "60",
+            "CRUX_INTERNAL_BORROW_SMALL": "",
+        }
+        env_d.pop("CRUX_DAEMON", None)
+        env_c = {**env_d, "CLYNX_DAEMON": "off"}
+
+        def write_pair(rel, text):
+            (proj_d / rel).write_text(text, encoding="utf-8")
+            (proj_c / rel).write_text(text, encoding="utf-8")
+
+        def run_step(label, cmd="build", expect_ok=True, expect_warm=None):
+            tim_d = proj_d / f"tim_{label}.json"
+            if cmd == "build":
+                exe_d = proj_d / f"app_{label}{exe_ext}"
+                exe_c = proj_c / f"app_{label}{exe_ext}"
+                rd = self.invoke("build", proj_d / "main.cx", "-o", exe_d,
+                                 "--cache-root", proj_d / "cache", "--timings", tim_d,
+                                 "--daemon", env=env_d)
+                rc = self.invoke("build", proj_c / "main.cx", "-o", exe_c,
+                                 "--cache-root", proj_c / "cache", "--no-daemon", env=env_c)
+            else:
+                rd = self.invoke("check", proj_d / "main.cx", "--cache-root", proj_d / "cache",
+                                 "--timings", tim_d, "--daemon", env=env_d)
+                rc = self.invoke("check", proj_c / "main.cx", "--cache-root", proj_c / "cache",
+                                 "--no-daemon", env=env_c)
+            self.assertEqual(rd.returncode, rc.returncode, f"{label}:\nD:{rd.stderr}\nC:{rc.stderr}")
+            if expect_ok:
+                self.assertEqual(rd.returncode, 0, f"{label}: {rd.stderr}")
+                if expect_warm is not None:
+                    counters = json.loads(tim_d.read_text())["counters"]
+                    if expect_warm:
+                        self.assertEqual(counters["modules_checked"], 1, (label, counters))
+                    else:
+                        self.assertGreater(counters["modules_checked"], 1, (label, counters))
+                if cmd == "build":
+                    od = subprocess.run([str(exe_d)], capture_output=True, text=True, timeout=15 * SCALE)
+                    oc = subprocess.run([str(exe_c)], capture_output=True, text=True, timeout=15 * SCALE)
+                    self.assertEqual(od.returncode, oc.returncode, label)
+                    self.assertEqual(od.stdout, oc.stdout, label)
+                    return od.returncode
+                return 0
+            self.assertNotEqual(rd.returncode, 0, label)
+            self.assertEqual(re.findall(r"E\d{4}", rd.stderr), re.findall(r"E\d{4}", rc.stderr),
+                             f"{label}:\nD:{rd.stderr}\nC:{rc.stderr}")
+            return rd.returncode
+
+        try:
+            write_pair("helper.cx", "module helper;\npub fn base(): i32 { return 10; }\n")
+            old_ts = time.time() - 15.0
+            for d in (proj_d, proj_c):
+                os.utime(d / "helper.cx", (old_ts, old_ts))
+
+            # Cold baseline with stdlib + helper module.
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import helper;\n"
+                "import std::io;\n"
+                "import std::string::String;\n"
+                'fn main(): i32 { discard io::println("ok"); return helper::base(); }\n',
+            )
+            self.assertEqual(run_step("cold", expect_warm=False), 10)
+
+            # (a) Parse error in root -> fix -> warm hit (modules_checked == 1).
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import helper;\n"
+                "import std::io;\n"
+                "import std::string::String;\n"
+                "fn main(): i32 { let x = ; return helper::base(); }\n",
+            )
+            run_step("parse_err", expect_ok=False)
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import helper;\n"
+                "import std::io;\n"
+                "import std::string::String;\n"
+                'fn main(): i32 { discard io::println("a"); return helper::base() + 1; }\n',
+            )
+            self.assertEqual(run_step("after_parse_err", expect_warm=True), 11)
+
+            # (b) Type error in root -> fix -> warm hit (modules_checked == 1).
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import helper;\n"
+                "import std::io;\n"
+                "import std::string::String;\n"
+                'fn main(): i32 { let bad: i32 = "nope"; return bad + helper::base(); }\n',
+            )
+            run_step("type_err", expect_ok=False)
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import helper;\n"
+                "import std::io;\n"
+                "import std::string::String;\n"
+                'fn main(): i32 { discard io::println("b"); return helper::base() + 2; }\n',
+            )
+            self.assertEqual(run_step("after_type_err", expect_warm=True), 12)
+
+            # (c) Borrow/ownership error in root (use-after-move on non-Copy String) -> fix -> warm hit.
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import helper;\n"
+                "import std::io;\n"
+                "import std::string::String;\n"
+                "fn consume(s: String): i32 { return s.len() as i32; }\n"
+                "fn main(): i32 {\n"
+                '    let s = String.from("tok");\n'
+                "    let a = consume(move s);\n"
+                "    let b = consume(move s);\n"
+                "    return helper::base() + a + b;\n"
+                "}\n",
+            )
+            run_step("borrow_err", expect_ok=False)
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import helper;\n"
+                "import std::io;\n"
+                "import std::string::String;\n"
+                "fn consume(s: String): i32 { return s.len() as i32; }\n"
+                "fn main(): i32 {\n"
+                '    let s = String.from("tok");\n'
+                '    discard io::println("c");\n'
+                "    return helper::base() + consume(move s);\n"
+                "}\n",
+            )
+            self.assertEqual(run_step("after_borrow_err", expect_warm=True), 13)
+
+            # (d) Error in a root impl/conformance -> fix -> warm hit.
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import helper;\n"
+                "import std::io;\n"
+                "import std::string::String;\n"
+                "interface Eval { type Out; fn run(self: &Self): Self.Out; }\n"
+                "struct Boxed impl Eval { n: i32; }\n"
+                "type Boxed.Out = i32;\n"
+                "fn Boxed.run(self: &Self): i64 { return self.n as i64; }\n"
+                "fn main(): i32 { return helper::base(); }\n",
+            )
+            run_step("impl_err", expect_ok=False)
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import helper;\n"
+                "import std::io;\n"
+                "import std::string::String;\n"
+                "interface Eval { type Out; fn run(self: &Self): Self.Out; }\n"
+                "struct Boxed impl Eval { n: i32; }\n"
+                "type Boxed.Out = i32;\n"
+                "fn Boxed.run(self: &Self): Self.Out { return self.n + 4; }\n"
+                "fn main(): i32 {\n"
+                "    let b = Boxed { n: helper::base() };\n"
+                '    discard io::println("d");\n'
+                "    return b.run();\n"
+                "}\n",
+            )
+            self.assertEqual(run_step("after_impl_err", expect_warm=True), 14)
+
+            # (e) Consecutive errors (type -> borrow -> parse -> fix) stay warm!
+            write_pair(
+                "main.cx",
+                "module app;\nimport helper;\nimport std::io;\nimport std::string::String;\n"
+                "fn main(): i32 { return unknown_ident(); }\n",
+            )
+            run_step("seq_err_1", expect_ok=False)
+            write_pair(
+                "main.cx",
+                "module app;\nimport helper;\nimport std::io;\nimport std::string::String;\n"
+                "fn main(): i32 { var x: i32 = 1; let r1 = &mut x; let r2 = &mut x; *r1 = 2; *r2 = 3; return x; }\n",
+            )
+            run_step("seq_err_2", expect_ok=False)
+            write_pair(
+                "main.cx",
+                "module app;\nimport helper;\nimport std::io;\nimport std::string::String;\n"
+                "fn main(): i32 { return (1 + ; }\n",
+            )
+            run_step("seq_err_3", expect_ok=False)
+            write_pair(
+                "main.cx",
+                "module app;\nimport helper;\nimport std::io;\nimport std::string::String;\n"
+                'fn main(): i32 { discard io::println("e"); return helper::base() + 5; }\n',
+            )
+            self.assertEqual(run_step("after_seq_err", expect_warm=True), 15)
+
+            # (f) `cruxc check` also preserves warm cache across root errors.
+            run_step("check_cold", cmd="check", expect_warm=False)
+            write_pair(
+                "main.cx",
+                "module app;\nimport helper;\nimport std::io;\nimport std::string::String;\n"
+                "fn main(): i32 { let bad: bool = 123; return helper::base(); }\n",
+            )
+            run_step("check_err", cmd="check", expect_ok=False)
+            write_pair(
+                "main.cx",
+                "module app;\nimport helper;\nimport std::io;\nimport std::string::String;\n"
+                'fn main(): i32 { discard io::println("f"); return helper::base() + 6; }\n',
+            )
+            run_step("check_after_err", cmd="check", expect_warm=True)
         finally:
             subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
                            capture_output=True, text=True, timeout=15)
