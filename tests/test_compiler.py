@@ -57,6 +57,9 @@ SHIPPED_ENGINE = {"CRUX_INTERNAL_SPARSE_CROSSCHECK": "0"}
 # body (units, scaling, hooks), so the cutoff is off unless a test asks for it
 # (test_borrow_harness.py SmallBodyTests covers the default).
 os.environ.setdefault("CRUX_INTERNAL_BORROW_SMALL", "0")
+# Phase 3A: isolate compiler tests from the user's real global stdlib cache unless explicitly configured.
+if "CLYNX_STD_CACHE" not in os.environ and "CRUX_STD_CACHE" not in os.environ:
+    os.environ["CLYNX_STD_CACHE"] = "off"
 
 
 def arch_rows(table):
@@ -66450,6 +66453,497 @@ fn main(): i32 {
         eo_res = self.invoke("build", o2_src, "--emit-obj", "-o", obj_dir, "--format", "json")
         self.assertEqual(eo_res.returncode, 0, self.envelope(eo_res))
         self.assertGreaterEqual(len(list(obj_dir.glob("cgu-*.o"))), 3)
+
+    def test_phase3a_global_stdlib_cache_cold_reuse_and_corruption(self):
+        """Phase 3A: global shared stdlib cache accelerates brand-new projects (O0 & O2) and recovers from corruption."""
+        exe_ext = ".exe" if os.name == "nt" else ""
+        std_cache_dir = Path(tempfile.mkdtemp(prefix="crux-std-cache-test-"))
+        self.addCleanup(shutil.rmtree, std_cache_dir, True)
+
+        def make_app(tag, val):
+            return self.module_fixture({
+                "main.cx": (
+                    f"module app_{tag};\n"
+                    "import std::json;\n"
+                    "import std::json::typed;\n"
+                    "import std::string::String;\n"
+                    "struct Item impl typed::Decode, typed::Encode {\n"
+                    "    pub id: i64;\n"
+                    "    pub name: String;\n"
+                    "}\n"
+                    f"fn helper(x: i64): i64 {{ return x + {val}; }}\n"
+                    "fn main(): i32 {\n"
+                    '    let it = Item { id: helper(1), name: String.from("hello") };\n'
+                    "    let out = json::encode(&it, json::Format.compact());\n"
+                    "    if (out.len() == 0) { return 1; }\n"
+                    "    return 0;\n"
+                    "}\n"
+                ),
+            })
+
+        for mode, mflags in (("o0", ()), ("o2", ("--release",))):
+            with self.subTest(mode=mode):
+                # 1. Project A warms the global stdlib cache.
+                src_a = make_app(f"a_{mode}", 10)
+                exe_a = src_a.parent / f"a{exe_ext}"
+                cache_a = src_a.parent / "cache_a"
+                tim_a = src_a.parent / "tim_a.json"
+                env_on = {"CLYNX_STD_CACHE": str(std_cache_dir)}
+                res_a = self.invoke("build", src_a, "-o", exe_a, "--cache-root", cache_a,
+                                    "--timings", tim_a, *mflags, env=env_on)
+                self.assertEqual(res_a.returncode, 0, res_a.stdout + res_a.stderr)
+                self.assertEqual(subprocess.run([str(exe_a)], timeout=10 * SCALE).returncode, 0)
+                self.assertTrue(list((std_cache_dir / "obj").rglob("*.obj")))
+                self.assertTrue(list((std_cache_dir / "summary").glob("*.sum")))
+                # Only shipped_std units may be stored in global stdlib cache (never user app).
+                sum_text = "\n".join(p.read_text(errors="replace")
+                                     for p in (std_cache_dir / "summary").glob("*.sum"))
+                self.assertNotIn(f"app_a_{mode}", sum_text)
+
+                # 2. Brand-new Project B (empty local cache) reuses stdlib summaries AND objects!
+                src_b = make_app(f"b_{mode}", 20)
+                exe_b = src_b.parent / f"b{exe_ext}"
+                cache_b = src_b.parent / "cache_b"
+                tim_b = src_b.parent / "tim_b.json"
+                res_b = self.invoke("build", src_b, "-o", exe_b, "--cache-root", cache_b,
+                                    "--timings", tim_b, "--explain-cache", *mflags, env=env_on)
+                self.assertEqual(res_b.returncode, 0, res_b.stdout + res_b.stderr)
+                self.assertEqual(subprocess.run([str(exe_b)], timeout=10 * SCALE).returncode, 0)
+                c_b = json.loads(tim_b.read_text())["counters"]
+                self.assertGreater(c_b["cgus_reused"], 0, (mode, c_b, res_b.stderr))
+                self.assertGreater(c_b["units_summarized"], 0, (mode, c_b, res_b.stderr))
+                self.assertIn("reused from global stdlib cache", res_b.stderr)
+                self.assertIn("stdlib cache hydrated", res_b.stderr)
+
+        # 3. Disabling via CLYNX_STD_CACHE=off or --no-incremental skips global reuse.
+        for label, extra_flags, env in (
+            ("env-off", (), {"CLYNX_STD_CACHE": "off"}),
+            ("no-inc", ("--no-incremental",), {"CLYNX_STD_CACHE": str(std_cache_dir)}),
+        ):
+            with self.subTest(disabled=label):
+                src_c = make_app(f"c_{label.replace('-', '_')}", 30)
+                exe_c = src_c.parent / f"c{exe_ext}"
+                cache_c = src_c.parent / "cache_c"
+                tim_c = src_c.parent / "tim_c.json"
+                res_c = self.invoke("build", src_c, "-o", exe_c, "--cache-root", cache_c,
+                                    "--timings", tim_c, *extra_flags, env=env)
+                self.assertEqual(res_c.returncode, 0, res_c.stdout + res_c.stderr)
+                c_c = json.loads(tim_c.read_text())["counters"]
+                self.assertEqual(c_c["cgus_reused"], 0, (label, c_c))
+                self.assertEqual(c_c["units_summarized"], 0, (label, c_c))
+
+        # 4. Corruption mitigation: tamper cached .obj and .sum files -> graceful local fallback.
+        for obj_file in (std_cache_dir / "obj").rglob("*.obj"):
+            data = bytearray(obj_file.read_bytes())
+            if data:
+                data[0] ^= 0xFF
+                obj_file.write_bytes(bytes(data))
+        for sum_file in (std_cache_dir / "summary").glob("*.sum"):
+            sum_file.write_bytes(sum_file.read_bytes()[:32])
+        src_e = make_app("e_corrupt", 40)
+        exe_e = src_e.parent / f"e{exe_ext}"
+        cache_e = src_e.parent / "cache_e"
+        res_e = self.invoke("build", src_e, "-o", exe_e, "--cache-root", cache_e,
+                            env={"CLYNX_STD_CACHE": str(std_cache_dir)})
+        self.assertEqual(res_e.returncode, 0, res_e.stdout + res_e.stderr)
+        self.assertEqual(subprocess.run([str(exe_e)], timeout=10 * SCALE).returncode, 0)
+
+    def test_phase3a_stat_index_hit_racily_clean_and_corruption(self):
+        """Phase 3A: stat-index.v1 accelerates unchanged builds, catches same-size racily-clean edits, and recovers from tampering."""
+        source = self.module_fixture({
+            "main.cx": "module app; import lib; fn main(): i32 { return lib::val(); }\n",
+            "lib.cx": "module lib; pub fn val(): i32 { return 11; }\n",
+        })
+        exe_ext = ".exe" if os.name == "nt" else ""
+        exe = source.parent / f"stat_app{exe_ext}"
+        cache = source.parent / "stat_cache"
+        stat_file = cache / "stat-index.v1"
+
+        def build(extra_env=None):
+            tim = source.parent / "t.json"
+            res = self.invoke("build", source, "-o", exe, "--cache-root", cache,
+                              "--timings", tim, "--format", "json", env=extra_env)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            return json.loads(tim.read_text())
+
+        build()
+        self.assertEqual(subprocess.run([str(exe)], timeout=10 * SCALE).returncode, 11)
+        # Backdate files by 30s so they pass the 2s racily-clean guard and get persisted.
+        old = time.time() - 30.0
+        for p in [source, source.parent / "lib.cx", exe, *list((cache / "objects").glob("*.o"))]:
+            os.utime(p, (old, old))
+        t2 = build()
+        self.assertTrue(t2["cache_hit"])
+        self.assertTrue(stat_file.is_file(), "stat-index.v1 should be persisted for clean files")
+        # Third build hits with stat-index.v1 populated.
+        t3 = build()
+        self.assertTrue(t3["cache_hit"])
+
+        # Same-size racily-clean edit MUST invalidate (never falsely hit)!
+        lib_path = source.parent / "lib.cx"
+        old_text = lib_path.read_text()
+        new_text = old_text.replace("11", "22")
+        self.assertEqual(len(old_text), len(new_text))
+        lib_path.write_text(new_text)
+        t4 = build()
+        self.assertFalse(t4["cache_hit"])
+        self.assertEqual(subprocess.run([str(exe)], timeout=10 * SCALE).returncode, 22)
+
+        # Tampered / truncated stat-index.v1 falls back cleanly without breaking builds.
+        orig = stat_file.read_bytes()
+        stat_file.write_bytes(b"crux-stat-index-2\nmac " + b"0" * 64 + b"\ncount 99999999\n")
+        t5 = build()
+        self.assertTrue(t5["cache_hit"])
+        stat_file.write_bytes(orig[: len(orig) // 2])
+        t6 = build()
+        self.assertTrue(t6["cache_hit"])
+
+        # CRUX_INTERNAL_NO_STAT_CACHE=1 completely bypasses stat-index.v1.
+        stat_file.unlink()
+        for p in [source, lib_path, exe]:
+            os.utime(p, (old, old))
+        t7 = build({"CRUX_INTERNAL_NO_STAT_CACHE": "1"})
+        self.assertTrue(t7["cache_hit"])
+        self.assertFalse(stat_file.exists())
+
+    def test_phase3a_per_function_generic_provider_early_cutoff(self):
+        """Phase 3A: editing an unrelated plain fn does not rebuild <instances>, while editing the generic does (--verify-incremental)."""
+        source = self.module_fixture({
+            "main.cx": (
+                "module app;\n"
+                "import dep;\n"
+                "fn main(): i32 {\n"
+                "    return dep::pick(10, 20) + dep::unrelated(5);\n"
+                "}\n"
+            ),
+            "dep.cx": (
+                "module dep;\n"
+                "pub fn pick<T: Copy>(a: T, b: T): T {\n"
+                "    return a;\n"
+                "}\n"
+                "pub fn unrelated(x: i32): i32 {\n"
+                "    let y = x + 1;\n"
+                "    return y;\n"
+                "}\n"
+            ),
+        })
+        exe_ext = ".exe" if os.name == "nt" else ""
+        exe = source.parent / f"gen_cutoff{exe_ext}"
+        cache = source.parent / "gen_cache"
+        dep_path = source.parent / "dep.cx"
+
+        def build_verify(expected_rc):
+            res = self.invoke("build", source, "-o", exe, "--cache-root", cache,
+                              "--verify-incremental", "--format", "json")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("matches a clean build", res.stderr)
+            self.assertEqual(subprocess.run([str(exe)], timeout=10 * SCALE).returncode, expected_rc)
+            metas = [json.loads(p.read_text()) for p in (cache / "cache").glob("*/metadata.json")]
+            matched = [m for m in metas if m["output"] == str(exe)]
+            self.assertEqual(len(matched), 1, metas)
+            return {c["name"]: c["reused"] for c in matched[0]["cgus"]}
+
+        c1 = build_verify(16)
+        self.assertIn("<instances>", c1)
+        self.assertFalse(c1["<instances>"])
+
+        # 1. Edit ONLY the unrelated plain function body below `pick`: `<instances>` MUST be reused!
+        dep_path.write_text(dep_path.read_text().replace("let y = x + 1;", "let y = x + 5;"))
+        c2 = build_verify(20)
+        self.assertFalse(c2["dep"], c2)
+        self.assertTrue(c2["<instances>"], c2)
+
+        # 2. Edit the generic function body: `<instances>` MUST invalidate and rebuild!
+        dep_path.write_text(dep_path.read_text().replace("return a;", "return b;"))
+        c3 = build_verify(30)
+        self.assertFalse(c3["dep"], c3)
+        self.assertFalse(c3["<instances>"], c3)
+
+    def test_phase3a_o2_bounded_cross_unit_inline_fanout(self):
+        """Phase 3A: O2 cross_unit_inline bounds per-CGU copy fanout and huge inline fns deterministically."""
+        files = {}
+        imports = []
+        calls = []
+        for m in range(4):
+            mod = f"h{m}"
+            imports.append(f"import {mod};")
+            lines = [f"module {mod};\n"]
+            for k in range(20):
+                lines.append(f"pub fn fn_{k}(x: i32): i32 {{ return x + {m * 20 + k + 1}; }}\n")
+                calls.append(f"    acc = acc + {mod}::fn_{k}(0);")
+            files[f"{mod}.cx"] = "".join(lines)
+        # Normal small explicit `inline fn` (should still be copied into main's CGU).
+        files["tiny.cx"] = "module tiny;\npub inline fn fast_add(x: i32): i32 { return x + 7; }\n"
+        # Huge explicit `inline fn` (> 4096 B: must NOT be copied across units).
+        huge_pad = "".join(f"    acc = acc + {i % 3};\n" for i in range(260))
+        self.assertGreater(len(huge_pad), 4096)
+        files["huge.cx"] = (
+            "module huge;\n"
+            "pub inline fn giant_fn(x: i32): i32 {\n"
+            "    var acc: i32 = x;\n" + huge_pad + "    return acc;\n"
+            "}\n"
+        )
+        files["main.cx"] = (
+            "module app;\n"
+            + "\n".join(imports) + "\n"
+            "import tiny;\n"
+            "import huge;\n"
+            "fn main(): i32 {\n"
+            "    var acc: i32 = 0;\n"
+            + "\n".join(calls) + "\n"
+            "    acc = acc + tiny::fast_add(3) + huge::giant_fn(1);\n"
+            "    return acc % 127;\n"
+            "}\n"
+        )
+        source = self.module_fixture(files)
+        exe_ext = ".exe" if os.name == "nt" else ""
+        exe = source.parent / f"o2_bound{exe_ext}"
+        cache_ir = source.parent / "cache_ir"
+        res_ir = self.invoke("build", source, "--opt-level=2", "--emit-llvm",
+                             "--cache-root", cache_ir, "-o", exe, "--format", "json")
+        self.assertEqual(res_ir.returncode, 0, res_ir.stdout + res_ir.stderr)
+        expected_rc = subprocess.run([str(exe)], timeout=10 * SCALE).returncode
+
+        # Inspect main's CGU IR: tiny::fast_add copied, huge::giant_fn NOT copied, total copies bounded.
+        main_ll = next(
+            (p.read_text(encoding="utf-8") for p in sorted(cache_ir.rglob("*.ll"))
+             if 'define ' in p.read_text(encoding="utf-8") and 'crux_fn_app$main' in p.read_text(encoding="utf-8")),
+            None,
+        )
+        self.assertIsNotNone(main_ll)
+        self.assertIn("define internal i32 @crux_fn_tiny$fast_add", main_ll)
+        self.assertNotIn("define internal i32 @crux_fn_huge$giant_fn", main_ll)
+        self.assertIn("declare hidden i32 @crux_fn_huge$giant_fn", main_ll)
+        copied_helpers = [line for line in main_ll.splitlines()
+                          if line.startswith("define internal i32 @crux_fn_h")]
+        self.assertEqual(len(copied_helpers), 64, len(copied_helpers))
+
+        # Incremental verification at O2 matches a clean build byte-for-byte.
+        cache_ver = source.parent / "cache_ver"
+        exe_ver = source.parent / f"o2_ver{exe_ext}"
+        res_ver = self.invoke("build", source, "--opt-level=2", "--verify-incremental",
+                              "--cache-root", cache_ver, "-o", exe_ver, "--format", "json")
+        self.assertEqual(res_ver.returncode, 0, res_ver.stdout + res_ver.stderr)
+        self.assertIn("matches a clean build", res_ver.stderr)
+        self.assertEqual(subprocess.run([str(exe_ver)], timeout=10 * SCALE).returncode, expected_rc)
+
+    def test_phase3a_closure_abi_edit_invalidates_generic_instance(self):
+        """Phase 3A regression: editing a closure ABI (Fn -> FnMut -> FnOnce) inside a plain fn invalidates <instances>."""
+        def dep_source(closure_body, closure_decl="let"):
+            return (
+                "module dep;\n"
+                "pub struct Res { pub id: i32; }\n"
+                "drop fn Res(self: &mut Res) {}\n"
+                "pub fn Res.get(self: &Res): i32 { return self.id; }\n"
+                "pub fn Res.bump(self: &mut Res) { self.id += 10; }\n"
+                "pub fn consume(r: Res): i32 { return r.id; }\n"
+                "pub fn apply<F: FnOnce(i32): i32>(f: F, x: i32): i32 { return f(x); }\n"
+                "pub fn run(x: i32): i32 {\n"
+                "    let r = Res { id: 5 };\n"
+                f"    {closure_decl} c = fn [move r](k: i32): i32 {{ {closure_body} }};\n"
+                "    return apply(move c, x);\n"
+                "}\n"
+            )
+
+        source = self.module_fixture({
+            "main.cx": "module app; import dep; fn main(): i32 { return dep::run(7); }\n",
+            "dep.cx": dep_source("return r.get() + k;"),
+        })
+        exe_ext = ".exe" if os.name == "nt" else ""
+        exe = source.parent / f"closure_abi{exe_ext}"
+        cache = source.parent / "closure_cache"
+        dep_path = source.parent / "dep.cx"
+
+        def build_verify(expected_rc):
+            res = self.invoke("build", source, "-o", exe, "--cache-root", cache,
+                              "--verify-incremental", "--format", "json")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("matches a clean build", res.stderr)
+            self.assertEqual(subprocess.run([str(exe)], timeout=10 * SCALE).returncode, expected_rc)
+            metas = [json.loads(p.read_text()) for p in (cache / "cache").glob("*/metadata.json")]
+            matched = [m for m in metas if m["output"] == str(exe)]
+            self.assertEqual(len(matched), 1, metas)
+            return {c["name"]: c["reused"] for c in matched[0]["cgus"]}
+
+        c1 = build_verify(12)
+        self.assertIn("<instances>", c1)
+        self.assertFalse(c1["<instances>"])
+
+        # Fn -> FnMut inside plain function `dep::run` MUST invalidate `<instances>`.
+        dep_path.write_text(dep_source("r.bump(); return r.get() + k;", closure_decl="var"))
+        c2 = build_verify(22)
+        self.assertFalse(c2["dep"], c2)
+        self.assertFalse(c2["<instances>"], c2)
+
+        # FnMut -> FnOnce inside plain function `dep::run` MUST invalidate `<instances>`.
+        dep_path.write_text(dep_source("return consume(move r) + k;"))
+        c3 = build_verify(12)
+        self.assertFalse(c3["dep"], c3)
+        self.assertFalse(c3["<instances>"], c3)
+
+    def test_phase3a_stdlib_cache_mode_isolation_and_self_heal(self):
+        """Phase 3A regression: mode switches (--debug=full, --trace-resources) isolate stdlib summary contexts and same-size .obj corruption self-heals."""
+        exe_ext = ".exe" if os.name == "nt" else ""
+        std_cache_dir = Path(tempfile.mkdtemp(prefix="crux-std-mode-test-"))
+        self.addCleanup(shutil.rmtree, std_cache_dir, True)
+        env_on = {"CLYNX_STD_CACHE": str(std_cache_dir)}
+
+        def make_app(tag, val):
+            return self.module_fixture({
+                "main.cx": (
+                    f"module app_{tag};\n"
+                    "import std::json;\n"
+                    "import std::json::typed;\n"
+                    "import std::string::String;\n"
+                    "struct Item impl typed::Decode, typed::Encode {\n"
+                    "    pub id: i64;\n"
+                    "    pub name: String;\n"
+                    "}\n"
+                    f"fn helper(x: i64): i64 {{ return x + {val}; }}\n"
+                    "fn main(): i32 {\n"
+                    '    let it = Item { id: helper(1), name: String.from("hi") };\n'
+                    "    let out = json::encode(&it, json::Format.compact());\n"
+                    "    if (out.len() == 0) { return 1; }\n"
+                    "    return 0;\n"
+                    "}\n"
+                ),
+            })
+
+        # 1. Warm default mode.
+        src_def = make_app("def", 1)
+        exe_def = src_def.parent / f"def{exe_ext}"
+        res_def = self.invoke("build", src_def, "-o", exe_def, "--cache-root", src_def.parent / "c",
+                              env=env_on)
+        self.assertEqual(res_def.returncode, 0, res_def.stdout + res_def.stderr)
+        self.assertEqual(subprocess.run([str(exe_def)], timeout=10 * SCALE).returncode, 0)
+
+        # 2. Switch to --debug=full against the SAME CLYNX_STD_CACHE: must NOT hydrate default
+        #    summaries (no SummaryStale retry), and a second --debug=full project must hit cleanly.
+        for label, extra in (("dbg", ("--debug=full",)), ("trace", ("--trace-resources",))):
+            with self.subTest(mode=label):
+                src_1 = make_app(f"{label}_1", 2)
+                exe_1 = src_1.parent / f"{label}_1{exe_ext}"
+                tim_1 = src_1.parent / "t1.json"
+                res_1 = self.invoke("build", src_1, "-o", exe_1, "--cache-root", src_1.parent / "c",
+                                    "--timings", tim_1, "--explain-cache", *extra, env=env_on)
+                self.assertEqual(res_1.returncode, 0, res_1.stdout + res_1.stderr)
+                self.assertEqual(subprocess.run([str(exe_1)], capture_output=True, timeout=10 * SCALE).returncode, 0)
+                c1 = json.loads(tim_1.read_text())["counters"]
+                self.assertEqual(c1["units_summarized"], 0, (label, c1, res_1.stderr))
+                self.assertEqual(c1["cgus_reused"], 0, (label, c1, res_1.stderr))
+
+                src_2 = make_app(f"{label}_2", 3)
+                exe_2 = src_2.parent / f"{label}_2{exe_ext}"
+                tim_2 = src_2.parent / "t2.json"
+                res_2 = self.invoke("build", src_2, "-o", exe_2, "--cache-root", src_2.parent / "c",
+                                    "--timings", tim_2, "--explain-cache", *extra, env=env_on)
+                self.assertEqual(res_2.returncode, 0, res_2.stdout + res_2.stderr)
+                self.assertEqual(subprocess.run([str(exe_2)], capture_output=True, timeout=10 * SCALE).returncode, 0)
+                c2 = json.loads(tim_2.read_text())["counters"]
+                self.assertGreater(c2["units_summarized"], 0, (label, c2, res_2.stderr))
+                self.assertGreater(c2["cgus_reused"], 0, (label, c2, res_2.stderr))
+
+        # 3. Same-size corruption of cached .obj files must fall back AND self-heal so the next
+        #    brand-new project hits the healed global stdlib cache.
+        objs = list((std_cache_dir / "obj").rglob("*.obj"))
+        self.assertTrue(objs)
+        for obj_file in objs:
+            raw = bytearray(obj_file.read_bytes())
+            if raw:
+                raw[0] ^= 0xFF
+                obj_file.write_bytes(bytes(raw))
+        src_heal = make_app("heal", 4)
+        exe_heal = src_heal.parent / f"heal{exe_ext}"
+        res_heal = self.invoke("build", src_heal, "-o", exe_heal, "--cache-root", src_heal.parent / "c",
+                               env=env_on)
+        self.assertEqual(res_heal.returncode, 0, res_heal.stdout + res_heal.stderr)
+        self.assertEqual(subprocess.run([str(exe_heal)], timeout=10 * SCALE).returncode, 0)
+
+        src_after = make_app("after_heal", 5)
+        exe_after = src_after.parent / f"after{exe_ext}"
+        tim_after = src_after.parent / "t.json"
+        res_after = self.invoke("build", src_after, "-o", exe_after, "--cache-root", src_after.parent / "c",
+                                "--timings", tim_after, env=env_on)
+        self.assertEqual(res_after.returncode, 0, res_after.stdout + res_after.stderr)
+        self.assertEqual(subprocess.run([str(exe_after)], timeout=10 * SCALE).returncode, 0)
+        c_after = json.loads(tim_after.read_text())["counters"]
+        self.assertGreater(c_after["cgus_reused"], 0, c_after)
+
+    def test_phase3a_stdlib_cache_frontend_isolation_and_verify_fast_caches(self):
+        """Phase 3A audit: cxx vs crux frontends isolate stdlib summaries, and CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1 validates fast caches against clean builds."""
+        exe_ext = ".exe" if os.name == "nt" else ""
+        std_cache_dir = Path(tempfile.mkdtemp(prefix="crux-std-fe-test-"))
+        self.addCleanup(shutil.rmtree, std_cache_dir, True)
+        env_on = {"CLYNX_STD_CACHE": str(std_cache_dir)}
+
+        def make_app(tag, val):
+            return self.module_fixture({
+                "main.cx": (
+                    f"module app_{tag};\n"
+                    "import std::json;\n"
+                    "import std::json::typed;\n"
+                    "import std::string::String;\n"
+                    "struct Item impl typed::Decode, typed::Encode {\n"
+                    "    pub id: i64;\n"
+                    "    pub name: String;\n"
+                    "}\n"
+                    f"fn helper(x: i64): i64 {{ return x + {val}; }}\n"
+                    "fn main(): i32 {\n"
+                    '    let it = Item { id: helper(1), name: String.from("hi") };\n'
+                    "    let out = json::encode(&it, json::Format.compact());\n"
+                    "    if (out.len() == 0) { return 1; }\n"
+                    "    return 0;\n"
+                    "}\n"
+                ),
+            })
+
+        # 1. Warm global stdlib cache under --frontend=cxx.
+        src_cxx = make_app("fe_cxx", 1)
+        exe_cxx = src_cxx.parent / f"cxx{exe_ext}"
+        res_cxx = self.invoke("build", src_cxx, "--frontend=cxx", "-o", exe_cxx,
+                              "--cache-root", src_cxx.parent / "c", env=env_on)
+        self.assertEqual(res_cxx.returncode, 0, res_cxx.stdout + res_cxx.stderr)
+        self.assertEqual(subprocess.run([str(exe_cxx)], timeout=10 * SCALE).returncode, 0)
+
+        # 2. Switch to --frontend=crux against the SAME CLYNX_STD_CACHE: must miss (no cross-frontend sharing).
+        src_cx1 = make_app("fe_cx1", 2)
+        exe_cx1 = src_cx1.parent / f"cx1{exe_ext}"
+        tim_cx1 = src_cx1.parent / "t1.json"
+        res_cx1 = self.invoke("build", src_cx1, "--frontend=crux", "-o", exe_cx1,
+                              "--cache-root", src_cx1.parent / "c", "--timings", tim_cx1, env=env_on)
+        self.assertEqual(res_cx1.returncode, 0, res_cx1.stdout + res_cx1.stderr)
+        self.assertEqual(subprocess.run([str(exe_cx1)], timeout=10 * SCALE).returncode, 0)
+        c_cx1 = json.loads(tim_cx1.read_text())["counters"]
+        self.assertEqual(c_cx1["units_summarized"], 0, c_cx1)
+        self.assertEqual(c_cx1["cgus_reused"], 0, c_cx1)
+
+        # Second --frontend=crux project reuses the crux-frontend stdlib cache entries cleanly.
+        src_cx2 = make_app("fe_cx2", 3)
+        exe_cx2 = src_cx2.parent / f"cx2{exe_ext}"
+        tim_cx2 = src_cx2.parent / "t2.json"
+        res_cx2 = self.invoke("build", src_cx2, "--frontend=crux", "-o", exe_cx2,
+                              "--cache-root", src_cx2.parent / "c", "--timings", tim_cx2, env=env_on)
+        self.assertEqual(res_cx2.returncode, 0, res_cx2.stdout + res_cx2.stderr)
+        self.assertEqual(subprocess.run([str(exe_cx2)], timeout=10 * SCALE).returncode, 0)
+        c_cx2 = json.loads(tim_cx2.read_text())["counters"]
+        self.assertGreater(c_cx2["units_summarized"], 0, c_cx2)
+        self.assertGreater(c_cx2["cgus_reused"], 0, c_cx2)
+
+        # 3. CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1 keeps StdlibCache + StatIndex active during
+        #    --verify-incremental and verifies byte-for-byte parity with a pure clean build.
+        src_vf = make_app("verify_fast", 4)
+        exe_vf = src_vf.parent / f"vf{exe_ext}"
+        tim_vf = src_vf.parent / "tvf.json"
+        env_vf = {**env_on, "CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES": "1"}
+        res_vf = self.invoke("build", src_vf, "--frontend=cxx", "-o", exe_vf,
+                             "--cache-root", src_vf.parent / "c", "--timings", tim_vf,
+                             "--verify-incremental", env=env_vf)
+        self.assertEqual(res_vf.returncode, 0, res_vf.stdout + res_vf.stderr)
+        self.assertIn("matches a clean build", res_vf.stderr)
+        self.assertEqual(subprocess.run([str(exe_vf)], timeout=10 * SCALE).returncode, 0)
+        c_vf = json.loads(tim_vf.read_text())["counters"]
+        self.assertGreater(c_vf["units_summarized"], 0, c_vf)
+        self.assertGreater(c_vf["cgus_reused"], 0, c_vf)
 
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.

@@ -617,6 +617,8 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     cache = cache_values(compiler.parent)
     env = dict(os.environ)
+    if "CLYNX_STD_CACHE" not in env and "CRUX_STD_CACHE" not in env:
+        env["CLYNX_STD_CACHE"] = "off"
     for variable in ("INCLUDE", "LIB"):
         if cache.get("CRUX_HOST_" + variable):
             env[variable] = cache["CRUX_HOST_" + variable]

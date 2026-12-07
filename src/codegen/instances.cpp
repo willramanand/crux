@@ -361,6 +361,7 @@ class Instantiator {
     std::vector<std::vector<size_t>> callees;   // per instance: the instances it calls
     std::vector<std::set<size_t>> callee_units; // per instance: units of every function it calls
     std::vector<size_t> owners;                 // per instance: the unit declaring the generic
+    std::vector<const Function*> templates;     // per instance: the generic template Function*
     std::vector<std::vector<Type>> args_of;     // per instance: its concrete type arguments
     size_t unit_declaring(const Function* f) const {
         return unit_of.at(f);
@@ -670,6 +671,7 @@ class Instantiator {
         callees.emplace_back();
         callee_units.emplace_back();
         owners.push_back(unit_of.at(call.generic));
+        templates.push_back(call.generic);
         args_of.push_back(call.args);
         generic = call.generic;
         arguments = &call.args;
@@ -749,6 +751,7 @@ class Instantiator {
             callees[index].push_back(poll_index);
             callee_units.push_back(callee_units[index]);
             owners.push_back(owners[index]);
+            templates.push_back(templates[index]);
             args_of.push_back(call.args);
             result.instances.push_back(std::move(async_poll));
             result.instance_units.push_back(current_unit);
@@ -2690,6 +2693,21 @@ void named_types(const Type& t, std::set<std::string>& out) {
         }
     }
 }
+// Phase 3A: deterministic ordering & deduplication for per-function generic providers.
+void sort_unique_generic_providers(std::vector<std::pair<size_t, const Function*>>& list) {
+    std::sort(list.begin(), list.end(), [](const auto& a, const auto& b) {
+        if (a.first != b.first) {
+            return a.first < b.first;
+        }
+        return a.second->link_name < b.second->link_name;
+    });
+    list.erase(std::unique(list.begin(), list.end(),
+                           [](const auto& a, const auto& b) {
+                               return a.first == b.first &&
+                                      a.second->link_name == b.second->link_name;
+                           }),
+               list.end());
+}
 // P2 b7 (D-P2.52): the instances one owner CGU holds before the shard count doubles.
 constexpr size_t instances_per_bucket = 128;
 // P2 b7 (D-P2.49): the instance CGUs, appended after the unit CGUs. Each instance is defined once,
@@ -2727,12 +2745,17 @@ void own_instances(const Instantiator& instantiator, Partition& result) {
         for (size_t i : members) {
             cgu.fns.push_back({result.instance_units[i], result.instances[i].get()});
             providers.insert(result.instance_units[i]);
+            if (i < instantiator.templates.size() && instantiator.templates[i]) {
+                cgu.generic_providers.emplace_back(result.instance_units[i],
+                                                   instantiator.templates[i]);
+            }
             providers.insert(instantiator.callee_units[i].begin(),
                              instantiator.callee_units[i].end());
             for (const auto& argument : instantiator.args_of[i]) {
                 named_types(argument, layout_types);
             }
         }
+        sort_unique_generic_providers(cgu.generic_providers);
         // The lowest declaring unit names the shard (metadata, the key's own-unit input); every
         // other declaring or callee unit is a provider, so any of their edits rebuilds it.
         cgu.unit = result.instance_units[members.front()];
@@ -3018,6 +3041,11 @@ void place_instances_in(const Program& program, Partition& result) {
             placed[index] = true;
             order.push_back(index);
             providers.insert(instantiator.owners[index]);
+            if ((cgu.whole_program || instantiator.owners[index] != cgu.unit) &&
+                index < instantiator.templates.size() && instantiator.templates[index]) {
+                cgu.generic_providers.emplace_back(instantiator.owners[index],
+                                                   instantiator.templates[index]);
+            }
             for (const auto& argument : instantiator.args_of[index]) {
                 named_types(argument, layout_types);
             }
@@ -3027,6 +3055,7 @@ void place_instances_in(const Program& program, Partition& result) {
                 roots.push_back(callee);
             }
         }
+        sort_unique_generic_providers(cgu.generic_providers);
         // P2 b7 (D-P2.49): owned instances live in the instance shards; this CGU only
         // declares the ones it calls. Its key keeps the providers and layouts below (coarse:
         // the declarations need only the generics' signatures, D-P2.51).
@@ -3254,6 +3283,11 @@ void finalize_reachable_instances(const Program& program, Partition& result,
                 placed[index] = true;
                 order.push_back(index);
                 providers.insert(instantiator.owners[index]);
+                if ((cgu.whole_program || instantiator.owners[index] != cgu.unit) &&
+                    index < instantiator.templates.size() && instantiator.templates[index]) {
+                    cgu.generic_providers.emplace_back(instantiator.owners[index],
+                                                       instantiator.templates[index]);
+                }
                 for (const auto& argument : instantiator.args_of[index]) {
                     named_types(argument, layout_types);
                 }
@@ -3266,6 +3300,7 @@ void finalize_reachable_instances(const Program& program, Partition& result,
                     program, *result.instances[index], result.instance_units[index], plan.reach,
                     summary_reach, instantiator, seen_nominals, roots);
             }
+            sort_unique_generic_providers(cgu.generic_providers);
             if (!result.instances_owned) {
                 for (size_t index : order) {
                     cgu.fns.push_back({result.instance_units[index], result.instances[index].get()});

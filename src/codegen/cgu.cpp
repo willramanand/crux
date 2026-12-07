@@ -71,6 +71,7 @@ Partition partition(const Program& program, int opt_level, const ReachabilityOpt
     result.instances_owned = !whole_program && instance_placement() == InstancePlacement::owned;
     const bool cross_unit = opt_level >= 2 && o2_cgus() == O2Cgus::module;
     result.cross_unit_inline = cross_unit;
+    result.cross_unit_budget = cross_unit_inline_budget();
     for (size_t index = 0; index < program.units.size(); ++index) {
         const auto& unit = program.units[index];
         auto add_fn = [&](const Function& f) {

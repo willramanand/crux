@@ -250,8 +250,8 @@ fs::path cache_slot(const std::string& source_path, const fs::path& destination,
 // absolute (user-chosen) root from its own last component. The slot's ir/ directory
 // (--emit-llvm, D35) and the object store `objects/` (D40) are written through the same way.
 void check_cache_links(const fs::path& cache_root, const fs::path& slot) {
-    for (const auto& leaf :
-         {slot / "staging", slot / "ir", slot / "thinlto-cache", fs::path("objects")}) {
+    for (const auto& leaf : {slot / "staging", slot / "ir", slot / "thinlto-cache",
+                             fs::path("objects"), fs::path("stat-index.v1")}) {
         auto root = cache_root.lexically_normal();
         if (!root.has_filename() && root.has_relative_path()) {
             root = root.parent_path(); // "dir/" -> "dir"
@@ -268,7 +268,7 @@ void check_cache_links(const fs::path& cache_root, const fs::path& slot) {
 
 // Everything outside the sources that shapes the build: toolchain (compiler, LLVM, environment,
 // linker), target, options, the source plan as resolved, roots.
-std::vector<std::string> noop_context_fields(const NoopRequest& request) {
+std::vector<std::string> noop_context_fields(const NoopRequest& request, StatIndex* stat_index) {
     const auto& output = request.requested_output;
     // crux-input-3 (H1.3a): + debug level + remap pairs, so a build of one level never takes
     // the executable another level recorded. crux-input-4 (H5.3a slice 2): + `conditions=`
@@ -319,8 +319,14 @@ std::vector<std::string> noop_context_fields(const NoopRequest& request) {
     for (const auto& archive : request.link_archives) {
         std::error_code ec;
         const auto abs = fs::weakly_canonical(fs::path(archive), ec);
-        const std::string digest =
-            (!ec && fs::is_regular_file(abs, ec)) ? file_fingerprint(abs) : std::string("missing");
+        std::string digest = "missing";
+        if (!ec && fs::is_regular_file(abs, ec)) {
+            if (stat_index) {
+                digest = stat_index->raw_fingerprint_of(abs).value_or("missing");
+            } else {
+                digest = file_fingerprint(abs);
+            }
+        }
         fields.push_back(std::string("archive=").append(archive).append(":").append(digest));
     }
     if (request.link_cpp) {
@@ -567,7 +573,16 @@ std::optional<NoopHit> check(const NoopRequest& request, Timings& timings,
                                            : "no input manifest");
         return std::nullopt;
     }
-    if (!digest_equal(recorded->context, input_context(secret, noop_context_fields(request)))) {
+    StatIndex stat_index(secret, fs::absolute(request.cache_root / "stat-index.v1"),
+                         stat_index_bypassed());
+    struct SaveStatIndex {
+        const StatIndex& index;
+        ~SaveStatIndex() {
+            index.save();
+        }
+    } save_stat_index{stat_index};
+    if (!digest_equal(recorded->context,
+                      input_context(secret, noop_context_fields(request, &stat_index)))) {
         note("request context changed");
         return std::nullopt;
     }
@@ -605,7 +620,7 @@ std::optional<NoopHit> check(const NoopRequest& request, Timings& timings,
             if (item < other_files) {
                 const auto& file = recorded->files[item + 1];
                 const auto now =
-                    file_product_digest(secret, file.path, input_file_size_limit(file.path));
+                    stat_index.product_digest_of(file.path, input_file_size_limit(file.path));
                 equal = now && now->size == file.size && digest_equal(now->digest, file.digest);
                 if (!equal && explain) {
                     const std::lock_guard<std::mutex> lock(explain_mu);
@@ -682,7 +697,7 @@ std::optional<NoopHit> check(const NoopRequest& request, Timings& timings,
     // are the ones this manifest vouches for.
     FileLock output_lock(recorded_output.parent_path() /
                          ("." + recorded_output.filename().string() + ".crux-lock"));
-    const auto executable = file_product_digest(secret, recorded_output, UINT64_MAX);
+    const auto executable = stat_index.product_digest_of(recorded_output, UINT64_MAX);
     if (!executable || !digest_equal(executable->digest, recorded->executable)) {
         note("output binary modified/missing: " + recorded_output.string());
         return std::nullopt;

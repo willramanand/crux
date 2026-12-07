@@ -12,8 +12,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace crux {
@@ -282,14 +284,99 @@ std::optional<InputManifest> parse_input_manifest(const Digest& secret, std::str
 std::optional<InputManifest>
 read_input_manifest(const Digest& secret, const std::filesystem::path& file, size_t max_bytes);
 
+// Phase 3A: persisted, MAC-verified stat-index (`<cache_root>/stat-index.v1`) for fast
+// unchanged-file digest validation. Strictly bypassed under `--verify-incremental` or
+// `CRUX_INTERNAL_NO_STAT_CACHE=1`, and guarded by a 2-second racily-clean window on both
+// record and lookup.
+constexpr size_t stat_index_entry_limit = 65536;
+constexpr size_t stat_index_max_bytes = size_t{8} << 20;        // 8 MiB
+constexpr int64_t stat_index_racily_clean_ns = 2'000'000'000LL; // 2 seconds
+
+struct FileStatMeta {
+    uint64_t dev = 0;        // Windows: VolumeSerialNumber; POSIX: st_dev
+    uint64_t file_id_lo = 0; // Windows: 128-bit FileId low / 64-bit FileIndex; POSIX: st_ino
+    uint64_t file_id_hi = 0; // Windows: 128-bit FileId high (0 when 64-bit); POSIX: 0
+    uint64_t size = 0;
+    int64_t mtime_ns = 0; // nanoseconds since Unix epoch (WriteTime / st_mtim)
+    int64_t ctime_ns = 0; // nanoseconds since Unix epoch (ChangeTime / st_ctim)
+    bool operator==(const FileStatMeta&) const = default;
+};
+
+struct StatIndexEntry {
+    std::string path;        // normalized UTF-8 path key
+    FileStatMeta stat{};
+    Digest blake3_digest{};  // raw unkeyed BLAKE3 of file bytes
+    Digest product_digest{}; // keyed BLAKE3 of "crux-file-1\n" + file bytes
+    bool operator==(const StatIndexEntry&) const = default;
+};
+
+// Returns true when stat caching must be bypassed (`--verify-incremental` or
+// `CRUX_INTERNAL_NO_STAT_CACHE=1`).
+bool stat_index_bypassed();
+
+// Queries regular-file metadata (refusing symlinks, directories, and mount points).
+std::optional<FileStatMeta> query_file_stat(const std::filesystem::path& file);
+
+// Pure formatting and strict MAC-verified parsing for `stat-index.v1` (unit-tested).
+std::optional<std::string> format_stat_index(const Digest& secret,
+                                             const std::vector<StatIndexEntry>& entries,
+                                             size_t max_bytes = stat_index_max_bytes);
+std::optional<std::vector<StatIndexEntry>>
+parse_stat_index(const Digest& secret, std::string_view bytes,
+                 size_t max_bytes = stat_index_max_bytes);
+
+class StatIndex {
+  public:
+    StatIndex(const Digest& secret, std::filesystem::path file, bool bypass = false);
+    ~StatIndex() = default;
+    StatIndex(const StatIndex&) = delete;
+    StatIndex& operator=(const StatIndex&) = delete;
+
+    [[nodiscard]] bool bypassed() const {
+        return bypass_;
+    }
+    // Thread-safe keyed `product_digest` lookup with 2s racily-clean guard and BLAKE3 fallback.
+    std::optional<FileDigest> product_digest_of(const std::filesystem::path& file, uint64_t limit,
+                                                bool* hit = nullptr);
+    // Thread-safe raw unkeyed BLAKE3 hex lookup with 2s racily-clean guard and BLAKE3 fallback.
+    std::optional<std::string> raw_fingerprint_of(const std::filesystem::path& file,
+                                                  uint64_t limit = object_size_limit,
+                                                  bool* hit = nullptr);
+    // Atomically persists `<cache_root>/stat-index.v1` when dirty and not bypassed (best effort).
+    void save() const;
+    [[nodiscard]] size_t size() const;
+
+  private:
+    struct DualResult {
+        uint64_t size = 0;
+        Digest raw{};
+        Digest product{};
+    };
+    std::optional<DualResult> resolve(const std::filesystem::path& file, uint64_t limit,
+                                      bool* hit);
+
+    Digest secret_{};
+    std::filesystem::path file_;
+    bool bypass_ = false;
+    mutable std::shared_mutex mu_;
+    std::unordered_map<std::string, StatIndexEntry> entries_;
+    bool dirty_ = false;
+};
+
 // The shared object store, `<cache root>/objects`. Names are key hex digits only.
 class ObjectStore {
   public:
     ObjectStore(std::filesystem::path directory, const Digest& secret);
     [[nodiscard]] std::filesystem::path path(const Digest& key) const;
     // Whether the stored object for `key` is a regular file (not a link) of exactly `size` bytes
-    // whose product_digest is `digest`: the content is re-hashed on every call (no mtime trust).
-    [[nodiscard]] bool get(const Digest& key, const Digest& digest, uint64_t size) const;
+    // whose product_digest is `digest`. When `stat_index` is provided and not bypassed, unchanged
+    // objects whose metadata (device, file ID, size, mtime, ctime) matches a persisted MAC'd entry
+    // outside the 2-second racily-clean mtime window are validated via `stat_index` without
+    // re-reading the file; `--verify-incremental` (unless `CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1`)
+    // and `CRUX_INTERNAL_NO_STAT_CACHE=1` bypass `stat_index` and force a full streaming BLAKE3
+    // re-hash.
+    [[nodiscard]] bool get(const Digest& key, const Digest& digest, uint64_t size,
+                           StatIndex* stat_index = nullptr) const;
     // Stores the object staged at `staged` (same volume, a unique per-build name) for `key`. An
     // entry that already verifies (get) is kept and `staged` stays where it is; otherwise
     // `staged` is renamed over the name (a damaged or planted entry is replaced, never written

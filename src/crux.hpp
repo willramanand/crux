@@ -338,16 +338,19 @@ struct ProcessOutput {
 // the last `limit` bytes instead of the first (a fuzzer's final crash report ends its output).
 // `input` (when given) is the child's whole standard input, handed over through a temporary file.
 // `unset_environment` (when given) names variables the child must not inherit, and
-// `set_environment` (when given) variables it sees with the given values; this process's own
-// values are restored afterwards (the driver is serial, like the descriptor redirection here).
+// `set_environment` (when given) variables it sees with the given values; built for the child
+// alone so this process's environment is never mutated (safe under parallel worker threads).
 // `watch` (when given) sees the child's stdout as it is written, in chunks, on a helper thread
 // (polled every 50 ms; the last chunk before this returns): live progress (`crux test`).
+// `tune_priority`: apply the active `--priority` / EcoQoS policy to the child via `tune_child`
+// (used for test runner children in `crux test`; never set for `crux run` / `crux bench`).
 ProcessOutput
 capture_process(const std::vector<std::string>& arguments, size_t limit = SIZE_MAX,
                 bool tail = false, unsigned timeout_ms = 0, const std::string* input = nullptr,
                 const std::vector<std::string>* unset_environment = nullptr,
                 const std::vector<std::pair<std::string, std::string>>* set_environment = nullptr,
-                const std::function<void(std::string_view)>* watch = nullptr);
+                const std::function<void(std::string_view)>* watch = nullptr,
+                bool tune_priority = false);
 // Two FNV-1a lanes: a deterministic partition parameter (CGU buckets, D36), not a security hash.
 std::pair<uint64_t, uint64_t> fnv_pair(std::string_view text);
 // BLAKE3 of `text` as 64 lower-case hex digits (hash.hpp, D39): content identity for caches.

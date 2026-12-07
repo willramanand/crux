@@ -1,6 +1,7 @@
 #include "bind_c/bind_c.hpp"
 #include "bind_c/manifest.hpp"
 #include "c_source.hpp"
+#include "codegen/pool.hpp"
 #include "config.hpp"
 #include "diagnostic_index.hpp"
 #include "diagnostic_render.hpp"
@@ -351,7 +352,7 @@ struct UnitTestOptions {
     std::vector<std::string> excludes;
     std::vector<std::string> include_tags;
     std::vector<std::string> exclude_tags;
-    size_t jobs = 0; // 0 = auto (hardware_concurrency)
+    size_t jobs = 0; // 0 = auto (headroom-aware default_workers)
 };
 bool valid_test_tag(std::string_view tag) {
     if (tag.empty() || tag.size() > 64) {
@@ -818,7 +819,7 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
                 run.push_back(std::move(index));
             }
             auto result = crux::capture_process(run, program_output_limit, false, 0, nullptr,
-                                                nullptr, nullptr, live ? &watch : nullptr);
+                                                nullptr, nullptr, live ? &watch : nullptr, true);
             const auto run_ended = Clock::now();
             std::optional<size_t> current;
             std::optional<std::string> skip_reason; // of `current`
@@ -909,34 +910,25 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
             ++pos;
         }
     };
-    size_t workers = opts.jobs;
-    if (workers == 0) {
-        const unsigned hw = std::thread::hardware_concurrency();
-        workers = hw > 0 ? static_cast<size_t>(hw) : 1;
-    }
-    workers = std::min(workers, std::max<size_t>(1, parallel_pending.size()));
+    const size_t workers =
+        opts.jobs > 0 ? std::min(opts.jobs, std::max<size_t>(1, parallel_pending.size()))
+                      : crux::default_workers(parallel_pending.size());
     if (!parallel_pending.empty()) {
         if (workers <= 1) {
             run_slice(parallel_pending, 0, parallel_pending.size());
         } else {
             const size_t chunk = std::clamp<size_t>(parallel_pending.size() / (workers * 4), 1, 32);
-            std::atomic<size_t> cursor{0};
-            std::vector<std::thread> pool;
-            pool.reserve(workers);
-            for (size_t w = 0; w < workers; ++w) {
-                pool.emplace_back([&] {
-                    while (true) {
-                        const size_t begin = cursor.fetch_add(chunk, std::memory_order_relaxed);
-                        if (begin >= parallel_pending.size()) {
-                            break;
-                        }
-                        const size_t end = std::min(begin + chunk, parallel_pending.size());
-                        run_slice(parallel_pending, begin, end);
-                    }
-                });
-            }
-            for (auto& worker : pool) {
-                worker.join();
+            const size_t chunk_count = (parallel_pending.size() + chunk - 1) / chunk;
+            const auto escaped = crux::run_pool(workers, chunk_count, [&](size_t chunk_idx) {
+                const size_t begin = chunk_idx * chunk;
+                const size_t end = std::min(begin + chunk, parallel_pending.size());
+                run_slice(parallel_pending, begin, end);
+                return true;
+            });
+            for (const auto& error : escaped) {
+                if (error) {
+                    std::rethrow_exception(error);
+                }
             }
         }
     }
@@ -2574,14 +2566,30 @@ int run_project(int argc, char** argv) {
         bool unit_tests = false;
         bool bench_build = false;
         const auto root_state_dir = cp::state_dir_name(root);
-        auto compile = [&](const cp::Graph& graph, fs::path destination) {
+        struct CompileResult {
+            std::optional<crux::ProcessOutput> compiler;
+            std::optional<crux::ProcessOutput> program;
+            std::vector<Phase> phases;
+            std::vector<std::string> copied_artifacts;
+            int exit_code = 0;
+        };
+        std::mutex verbose_mu;
+        const std::vector<std::pair<std::string, std::string>> suppressed_progress_environment{
+            {"CLYNX_PROGRESS", "never"},
+            {"CRUX_PROGRESS", "never"},
+            {"CRUX_INTERNAL_PROGRESS_CONSOLE", ""}};
+        auto compile_into = [&](const cp::Graph& graph, fs::path destination,
+                                const cp::FeatureSets& active_features, bool is_unit_tests,
+                                bool is_bench_build, bool suppress_tty_progress,
+                                CompileResult& out) {
+            out = CompileResult{};
             const bool checking = report.command == "check" || library_build;
             const auto& entry = graph.packages.at(graph.entry);
             if (!custom_cache) {
                 crux::require_no_links(root, fs::path(root_state_dir) / "compiler",
                                        "cache directory");
             }
-            const auto plan_text = cp::source_plan(graph, feature_sets, profile_chain);
+            const auto plan_text = cp::source_plan(graph, active_features, profile_chain);
             const auto cache_root =
                 custom_cache ? custom_cache_root : (root / root_state_dir / "compiler");
             auto guard_metadata = [&](const fs::path& written, const char* what) {
@@ -2599,14 +2607,16 @@ int run_project(int argc, char** argv) {
                 }
             };
             fs::path report_path;
-            if (!timings.empty()) {
+            // Parallel `tests/*.cx` runs share `compile_into`; never pass a shared timings path
+            // across `crux test` workers.
+            if (!timings.empty() && report.command != "test") {
                 report_path = fs::absolute(timings);
                 guard_metadata(report_path, "timings report");
             }
             // RF2.a2: the root's `[lib]` kind on `crux build` (never the test/bench runners).
             const std::string library_kind =
-                report.command == "build" && !unit_tests && !bench_build ? entry.lib_kind
-                                                                         : std::string();
+                report.command == "build" && !is_unit_tests && !is_bench_build ? entry.lib_kind
+                                                                               : std::string();
             if (library_kind == "reloadable" && release) {
                 throw cp::Error("PKG0001",
                                 "[lib] kind = \"reloadable\" is dev-only and cannot be built "
@@ -2695,8 +2705,8 @@ int run_project(int argc, char** argv) {
             std::string sanitize_key =
                 fuzz ? sanitize_set + " target=" + fuzz_target : sanitize_set;
             std::vector<std::string> test_modules;
-            if (unit_tests || bench_build) {
-                const std::string tag = bench_build ? "bench" : "test";
+            if (is_unit_tests || is_bench_build) {
+                const std::string tag = is_bench_build ? "bench" : "test";
                 sanitize_key += sanitize_key.empty() ? tag : " " + tag;
                 // Modules nothing imports still run their tests/benches: cruxc loads each as well.
                 test_modules = test_module_names(entry);
@@ -2785,9 +2795,10 @@ int run_project(int argc, char** argv) {
             // RF2.d.5: a gated build never takes the fast path (cruxc refuses it too): the
             // previous, ungated build never ran the gate.
             const bool panic_gated =
-                !unit_tests && !fuzz &&
+                !is_unit_tests && !fuzz &&
                 !(deny_panic_from.empty() ? entry.lib_deny_panic_from : deny_panic_from).empty();
             if (verbose && !report.json) {
+                const std::lock_guard<std::mutex> lock(verbose_mu);
                 const crux::progress::Hold quiet_progress;
                 const auto& effective_profile = profile_chain.empty()
                                                     ? std::string(release ? "release" : "dev")
@@ -2796,7 +2807,7 @@ int run_project(int argc, char** argv) {
                           << " opt=" << opt << " debug=" << debug_level << " lto=" << lto_mode
                           << '\n';
             }
-            start = std::chrono::steady_clock::now();
+            auto phase_start = std::chrono::steady_clock::now();
             bool noop_missed = false;
             std::string noop_explain;
             if (!checking && !panic_gated && !no_incremental && !verify_incremental) {
@@ -2806,10 +2817,11 @@ int run_project(int argc, char** argv) {
                         *selected, report.json, library_kind, header, link_archives,
                         cs_build.used_cpp, effective_lto, noop_missed, explain_cache,
                         noop_explain)) {
-                    report.compiler = std::move(hit->output);
-                    report.phases.push_back({"input_manifest", elapsed(start), true});
+                    out.compiler = std::move(hit->output);
+                    out.phases.push_back({"input_manifest", elapsed(phase_start), true});
                     destination = hit->executable;
                     if (verbose && !report.json) {
+                        const std::lock_guard<std::mutex> lock(verbose_mu);
                         const crux::progress::Hold quiet_progress;
                         std::cerr << "[crux] cache hit (no-op): " << destination.string() << '\n';
                     }
@@ -2819,7 +2831,7 @@ int run_project(int argc, char** argv) {
                                    ? "[cache] noop skipped: --no-incremental\n"
                                    : "[cache] noop skipped: fast path disabled by build options\n";
             }
-            if (!report.compiler) {
+            if (!out.compiler) {
                 PlanFile plan(plan_text);
                 std::optional<PlanFile> module_list;
                 std::vector<std::string> command{compiler.string(),    checking ? "check" : "build",
@@ -2877,7 +2889,7 @@ int run_project(int argc, char** argv) {
                     command.push_back("--fuzz-target=" + fuzz_target);
                 }
                 // RF2.d.5 (F-040): the panic gate, flags first, else the root's [lib] fields.
-                if (!unit_tests && !bench_build && !fuzz) {
+                if (!is_unit_tests && !is_bench_build && !fuzz) {
                     const bool flags = !deny_panic_from.empty();
                     const auto& entries = flags ? deny_panic_from : entry.lib_deny_panic_from;
                     if (!entries.empty()) {
@@ -2898,8 +2910,8 @@ int run_project(int argc, char** argv) {
                         command.insert(command.end(), {"--emit-header", header}); // RF2.b1
                     }
                 }
-                if (unit_tests || bench_build) {
-                    command.push_back(bench_build ? "--bench" : "--test");
+                if (is_unit_tests || is_bench_build) {
+                    command.push_back(is_bench_build ? "--bench" : "--test");
                     if (!test_modules.empty()) {
                         std::string listed;
                         for (const auto& name : test_modules) {
@@ -2937,7 +2949,7 @@ int run_project(int argc, char** argv) {
                 if (!checking) {
                     command.insert(command.end(), {"-o", destination.string()});
                 }
-                start = std::chrono::steady_clock::now();
+                phase_start = std::chrono::steady_clock::now();
                 // P2 a0: the timings report's clock starts at this driver's start; cruxc records
                 // the driver's work so far as stage `driver` (the spawn lands in untimed_ms).
                 std::vector<std::pair<std::string, std::string>> origin;
@@ -2950,18 +2962,24 @@ int run_project(int argc, char** argv) {
                 if (noop_missed) {
                     origin.emplace_back("CRUX_INTERNAL_NOOP_CHECKED", "miss");
                 }
-                origin.insert(origin.end(), progress_environment.begin(),
-                              progress_environment.end());
+                const auto& child_progress =
+                    suppress_tty_progress ? suppressed_progress_environment : progress_environment;
+                origin.insert(origin.end(), child_progress.begin(), child_progress.end());
                 origin.insert(origin.end(), diag_environment.begin(), diag_environment.end());
-                const crux::progress::Hold compiler_draws; // cruxc owns the line meanwhile
+                std::optional<crux::progress::Hold> compiler_draws;
+                if (!suppress_tty_progress) {
+                    compiler_draws.emplace(); // cruxc owns the line meanwhile
+                }
                 if (verbose && !report.json) {
+                    const std::lock_guard<std::mutex> lock(verbose_mu);
+                    const crux::progress::Hold quiet_progress;
                     std::cerr << "[crux] running:";
                     for (const auto& part : command) {
                         std::cerr << ' ' << part;
                     }
                     std::cerr << '\n';
                 }
-                report.compiler =
+                out.compiler =
                     crux::capture_process(command, SIZE_MAX, false, 0, nullptr, nullptr, &origin);
                 if (explain_cache && !noop_explain.empty()) {
 #ifdef _WIN32
@@ -2972,18 +2990,20 @@ int run_project(int argc, char** argv) {
                         }
                         translated += c;
                     }
-                    report.compiler->err = translated + report.compiler->err;
+                    out.compiler->err = translated + out.compiler->err;
 #else
-                    report.compiler->err = noop_explain + report.compiler->err;
+                    out.compiler->err = noop_explain + out.compiler->err;
 #endif
                 }
-                report.phases.push_back({checking ? "compiler_check" : "compiler_build_and_link",
-                                         elapsed(start), std::nullopt});
+                out.phases.push_back({checking ? "compiler_check" : "compiler_build_and_link",
+                                      elapsed(phase_start), std::nullopt});
             }
-            if (report.compiler->exit_code) {
-                return report.compiler->exit_code;
+            if (out.compiler->exit_code) {
+                out.exit_code = out.compiler->exit_code;
+                return out.exit_code;
             }
-            if (unit_tests || bench_build) {
+            if (is_unit_tests || is_bench_build) {
+                out.exit_code = 0;
                 return 0; // L3 / G1b: run_unit_tests / run_benchmarks drives the binary
             }
             if (executable_command && !checking && !fuzz && !effective_copy_to.empty()) {
@@ -3020,13 +3040,14 @@ int run_project(int argc, char** argv) {
                                                        copy_ec.message());
                     }
                     crux::publish_file(staged, dst_file);
-                    report.copied_artifacts.push_back(dst_file.string());
+                    out.copied_artifacts.push_back(dst_file.string());
                     if (verbose && !report.json) {
+                        const std::lock_guard<std::mutex> lock(verbose_mu);
                         const crux::progress::Hold quiet_progress;
                         std::cerr << "[crux] copied " << dst_file.string() << '\n';
                     }
                 };
-                report.copied_artifacts.clear();
+                out.copied_artifacts.clear();
                 copy_artifact(destination, "copy output");
                 if (!header.empty()) {
                     copy_artifact(fs::path(header), "copy C header");
@@ -3044,24 +3065,26 @@ int run_project(int argc, char** argv) {
                 }
             }
             if (report.command == "run" || report.command == "test") {
-                start = std::chrono::steady_clock::now();
-                report.program =
-                    crux::capture_process({destination.string()}, program_output_limit);
-                report.phases.push_back({"execution", elapsed(start), std::nullopt});
+                phase_start = std::chrono::steady_clock::now();
+                out.program = crux::capture_process(
+                    {destination.string()}, program_output_limit, false, 0, nullptr, nullptr,
+                    nullptr, nullptr, report.command == "test");
+                out.phases.push_back({"execution", elapsed(phase_start), std::nullopt});
                 // H1.6 (D85): a panic trace in stderr is symbolized against the exe just run.
-                if (report.program->err.find("crux-frame ") != std::string::npos) {
+                if (out.program->err.find("crux-frame ") != std::string::npos) {
                     std::string warning;
                     try {
-                        report.program->err =
-                            cp::symbolize_log(destination, report.program->err, warning);
+                        out.program->err =
+                            cp::symbolize_log(destination, out.program->err, warning);
                     } catch (const std::exception& error) {
                         warning = error.what();
                     }
                     if (!warning.empty()) {
-                        report.program->err += "crux: warning: " + warning + "\n";
+                        out.program->err += "crux: warning: " + warning + "\n";
                     }
                 }
-                return report.program->exit_code;
+                out.exit_code = out.program->exit_code;
+                return out.exit_code;
             }
             if (fuzz) {
                 // Slice 5e (D518): libFuzzer keeps its corpus in target/fuzz/<M.F>/corpus and
@@ -3079,27 +3102,43 @@ int run_project(int argc, char** argv) {
                                                  ((base / "artifacts").string() + "/")};
                 run.insert(run.end(), fuzz_arguments.begin(), fuzz_arguments.end());
                 run.push_back((base / "corpus").string());
-                start = std::chrono::steady_clock::now();
+                phase_start = std::chrono::steady_clock::now();
                 if (report.json) {
                     // The envelope carries the output; keep its tail (the final crash report).
-                    report.program = crux::capture_process(run, program_output_limit, true);
-                    report.phases.push_back({"execution", elapsed(start), std::nullopt});
-                    return report.program->exit_code;
+                    out.program = crux::capture_process(run, program_output_limit, true);
+                    out.phases.push_back({"execution", elapsed(phase_start), std::nullopt});
+                    out.exit_code = out.program->exit_code;
+                    return out.exit_code;
                 }
                 // Text: the fuzzer inherits stdout / stderr, so its progress shows live and
                 // Ctrl-C loses nothing. The build output prints first, then is not re-emitted.
-                relay(std::cout, report.compiler->out);
-                relay(std::cerr, report.compiler->err);
-                report.compiler.reset();
+                relay(std::cout, out.compiler->out);
+                relay(std::cerr, out.compiler->err);
+                out.compiler.reset();
                 std::cout.flush();
                 std::cerr.flush();
                 std::fflush(nullptr);
                 InterruptGuard interrupt;
                 const int code = crux::process(run);
-                report.phases.push_back({"execution", elapsed(start), std::nullopt});
+                out.phases.push_back({"execution", elapsed(phase_start), std::nullopt});
+                out.exit_code = code;
                 return code;
             }
+            out.exit_code = 0;
             return 0;
+        };
+        auto compile = [&](const cp::Graph& graph, fs::path destination) {
+            CompileResult local;
+            const int code = compile_into(graph, std::move(destination), feature_sets, unit_tests,
+                                          bench_build, false, local);
+            report.compiler = std::move(local.compiler);
+            report.program = std::move(local.program);
+            report.phases.insert(report.phases.end(), std::make_move_iterator(local.phases.begin()),
+                                 std::make_move_iterator(local.phases.end()));
+            if (executable_command) {
+                report.copied_artifacts = std::move(local.copied_artifacts);
+            }
+            return code;
         };
         if (report.command == "doc") {
             const auto& graph = *report.graph;
@@ -3157,6 +3196,9 @@ int run_project(int argc, char** argv) {
             const size_t test_workers = !test_jobs_str.empty()
                                             ? *crux::parse_count(test_jobs_str)
                                             : (!jobs.empty() ? *crux::parse_count(jobs) : 0);
+            if (test_workers > 0) {
+                crux::set_frontend_jobs(test_workers);
+            }
             const UnitTestOptions test_options{test_filter, test_excludes, test_include_tags,
                                                test_exclude_tags, test_workers};
             if (const int code = run_unit_tests(report, compile, unit_tests, effective_build_root,
@@ -3183,43 +3225,144 @@ int run_project(int argc, char** argv) {
                           << "' is not an import alias, so tests/*.cx cannot import the package "
                              "by name\n";
             }
-            for (const auto& file : files) {
-                // RF1.h (F-001, D-B6): each tests/*.cx program is the entry of its own package,
-                // a copy of the root package (source root, profiles, libraries, features kept)
-                // that also depends on the root package under its package name, so a test
-                // imports the library by name (`import rhift;`) like a downstream consumer.
-                auto graph = *report.graph;
-                const auto& own = graph.packages.at(graph.entry);
-                cp::Package program = own;
-                program.id = own.id + "_tests";
-                program.name = own.name + "-tests";
-                program.entry = file;
-                if (valid_import_alias && !own.dependencies.contains(import_alias)) {
-                    program.dependencies.emplace(import_alias, own.id);
-                }
-                if (const auto found = feature_sets.find(own.id); found != feature_sets.end()) {
-                    feature_sets[program.id] = found->second;
-                }
-                graph.entry = program.id;
-                graph.packages.emplace(program.id, std::move(program));
+            if (!files.empty()) {
                 report.compiler.reset();
                 report.program.reset();
-                const auto destination = effective_build_root / (release ? "release" : "dev") /
-                                         "tests" / (file.stem().string() + executable_suffix);
-                const int code = compile(graph, destination);
-                report.tests.push_back({fs::relative(file, root).generic_string(), code,
-                                        report.compiler ? report.compiler->out : "",
-                                        report.program ? report.program->out : "",
-                                        report.program ? report.program->err : "",
-                                        report.program && report.program->truncated});
-                if (!report.json) {
-                    report.emit(code);
-                    report.compiler.reset();
-                    report.program.reset();
+                cp::FeatureSets test_feature_sets = feature_sets;
+                {
+                    const auto& own = report.graph->packages.at(report.graph->entry);
+                    if (const auto found = feature_sets.find(own.id); found != feature_sets.end()) {
+                        test_feature_sets[own.id + "_tests"] = found->second;
+                    }
                 }
-                if (code) {
-                    report.emit(code, "PKG0010", "test failed: " + file.filename().string());
-                    return code;
+                const auto tests_dir =
+                    fs::absolute(effective_build_root / (release ? "release" : "dev") / "tests")
+                        .lexically_normal();
+                const auto inside_tests = tests_dir.lexically_relative(root);
+                if (!inside_tests.empty() &&
+                    (*inside_tests.begin() == ".clynx" || *inside_tests.begin() == ".crux")) {
+                    crux::require_no_links(root, inside_tests, "build output directory");
+                }
+                fs::create_directories(tests_dir);
+                const size_t integration_workers =
+                    test_workers > 0 ? std::min(test_workers, std::max<size_t>(1, files.size()))
+                                     : crux::default_workers(files.size());
+                const bool parallel_integration = files.size() > 1 && integration_workers > 1;
+                const bool tty_progress =
+                    parallel_integration && crux::progress::mode() == crux::progress::Mode::tty;
+                struct IntegrationOutcome {
+                    bool completed = false;
+                    CompileResult result;
+                    std::string rel_path;
+                };
+                std::vector<IntegrationOutcome> outcomes(files.size());
+                std::vector<std::string> labels;
+                std::optional<crux::progress::Scope> stage;
+                if (tty_progress) {
+                    labels.reserve(files.size());
+                    for (const auto& file : files) {
+                        labels.push_back(fs::relative(file, root).generic_string());
+                    }
+                    stage.emplace(crux::progress::Stage::tests, files.size());
+                }
+                std::mutex flush_mu;
+                size_t next_to_flush = 0;
+                bool stopped_at_failure = false;
+                const auto flush_ordered = [&] {
+                    if (report.json) {
+                        return;
+                    }
+                    while (!stopped_at_failure && next_to_flush < files.size() &&
+                           outcomes[next_to_flush].completed) {
+                        const auto& res = outcomes[next_to_flush].result;
+                        {
+                            const std::lock_guard<std::mutex> io_lock(verbose_mu);
+                            const crux::progress::Hold hold;
+                            if (res.compiler) {
+                                if (!report.quiet || res.exit_code != 0) {
+                                    relay(std::cout, res.compiler->out);
+                                }
+                                relay(std::cerr, res.compiler->err);
+                            }
+                            if (res.program) {
+                                relay(std::cout, res.program->out);
+                                relay(std::cerr, res.program->err);
+                            }
+                            std::cout.flush();
+                            std::cerr.flush();
+                        }
+                        ++next_to_flush;
+                        if (res.exit_code != 0) {
+                            stopped_at_failure = true;
+                        }
+                    }
+                };
+                const auto escaped =
+                    crux::run_pool(integration_workers, files.size(), [&](size_t idx) {
+                        const auto& file = files[idx];
+                        // RF1.h (F-001, D-B6): each tests/*.cx program is the entry of its own
+                        // package, a copy of the root package (source root, profiles, libraries,
+                        // features kept) that also depends on the root package under its package
+                        // name, so a test imports the library by name (`import rhift;`) like a
+                        // downstream consumer.
+                        auto graph = *report.graph;
+                        const auto& own = graph.packages.at(graph.entry);
+                        cp::Package program = own;
+                        program.id = own.id + "_tests";
+                        program.name = own.name + "-tests";
+                        program.entry = file;
+                        if (valid_import_alias && !own.dependencies.contains(import_alias)) {
+                            program.dependencies.emplace(import_alias, own.id);
+                        }
+                        graph.entry = program.id;
+                        graph.packages.emplace(program.id, std::move(program));
+                        const auto destination =
+                            tests_dir / (file.stem().string() + executable_suffix);
+                        if (tty_progress) {
+                            crux::progress::working_on(&labels[idx]);
+                        }
+                        auto& outcome = outcomes[idx];
+                        const int code =
+                            compile_into(graph, destination, test_feature_sets, false, false,
+                                         tty_progress, outcome.result);
+                        outcome.rel_path = fs::relative(file, root).generic_string();
+                        {
+                            const std::lock_guard<std::mutex> lock(flush_mu);
+                            outcome.completed = true;
+                            if (tty_progress) {
+                                if (code != 0) {
+                                    crux::progress::add(crux::progress::state.failed);
+                                }
+                                crux::progress::advance();
+                            }
+                            flush_ordered();
+                        }
+                        return code == 0;
+                    });
+                stage.reset();
+                for (size_t idx = 0; idx < files.size(); ++idx) {
+                    if (escaped[idx]) {
+                        std::rethrow_exception(escaped[idx]);
+                    }
+                    auto& outcome = outcomes[idx];
+                    auto& res = outcome.result;
+                    report.phases.insert(report.phases.end(),
+                                         std::make_move_iterator(res.phases.begin()),
+                                         std::make_move_iterator(res.phases.end()));
+                    report.tests.push_back({outcome.rel_path, res.exit_code,
+                                            res.compiler ? res.compiler->out : "",
+                                            res.program ? res.program->out : "",
+                                            res.program ? res.program->err : "",
+                                            res.program && res.program->truncated});
+                    if (report.json) {
+                        report.compiler = std::move(res.compiler);
+                        report.program = std::move(res.program);
+                    }
+                    if (res.exit_code != 0) {
+                        report.emit(res.exit_code, "PKG0010",
+                                    "test failed: " + files[idx].filename().string());
+                        return res.exit_code;
+                    }
                 }
             }
             report.emit(0);

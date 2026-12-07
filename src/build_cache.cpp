@@ -3,15 +3,19 @@
 #include "codegen/cgu.hpp"
 #include "codegen/pool.hpp"
 #include "crux.hpp"
+#include "summary.hpp"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <charconv>
 #include <chrono>
 #include <exception>
 #include <fstream>
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <system_error>
@@ -25,7 +29,11 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <process.h>
 #include <windows.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace crux {
@@ -117,13 +125,12 @@ std::optional<Streamed> stream_file(Hasher& hasher, const fs::path& file, uint64
             CloseHandle(handle);
         }
     } closer{handle};
-    // symlink_status's "regular file": not a directory, not a symlink / junction reparse point.
+    // symlink_status's "regular file": not a directory, not a name-surrogate reparse point.
     FILE_ATTRIBUTE_TAG_INFO tag{};
     if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag, sizeof tag) ||
         (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
         ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
-         (tag.ReparseTag == IO_REPARSE_TAG_SYMLINK ||
-          tag.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT))) {
+         IsReparseTagNameSurrogate(tag.ReparseTag))) {
         return std::nullopt;
     }
     // One block per thread, reused: a fresh 1 MiB allocation per file is a fresh mapping (page
@@ -262,6 +269,11 @@ std::string layout_text(const Program& program, const std::vector<std::string>& 
                    " linear=" + std::to_string(structure.linear) +
                    " distinct=" + std::to_string(structure.distinct) +
                    " drop=" + std::to_string(structure.has_destructor());
+            if (structure.closure != nullptr) {
+                out += " closure=" + structure.closure->link_name +
+                       " once=" + std::to_string(structure.closure_once) +
+                       " mut=" + std::to_string(structure.closure_mutable);
+            }
             directives(structure.annotations);
             user_annotations(structure.user_annotations);
             out += " {";
@@ -434,17 +446,211 @@ std::vector<std::string> unit_input_digests(const Program& program, size_t worke
     return digests;
 }
 
+namespace {
+// Phase 3A: unit-level context digest for generic instance providers: hashes all unit metadata,
+// imports' interface surfaces, types, constants, `const fn`s, `inline_projection`s, function
+// signatures/flags/`replaces_parameters`, and the unit source with unrelated plain & generic
+// function bodies masked out. Editing an unrelated plain function's body therefore preserves this
+// digest unless it shifts line numbers of a used generic template (checked separately by
+// `generic_template_digest`) or alters signatures/replacement bits/declarations.
+std::string unit_provider_context_digest(const Program& program, size_t index) {
+    const auto& unit = *program.units.at(index);
+    const auto& text = unit.source->text;
+    Hasher hasher;
+    hasher.update("crux-cgu-provider-ctx-1\n");
+    field(hasher, unit.source->path);
+    field(hasher, unit.package_id);
+    field(hasher, unit.runtime_path);
+    field(hasher, unit.module.name);
+    if (!unit.embedded.empty()) {
+        field(hasher, "embeds=" + std::to_string(unit.embedded.size()));
+        for (const auto& file : unit.embedded) {
+            field(hasher, file.path);
+            field(hasher, hash_bytes(file.bytes));
+        }
+    }
+    if (!unit.module.condition_inputs.empty()) {
+        field(hasher, "conditions=" + std::to_string(unit.module.condition_inputs.size()));
+        for (const auto& input : unit.module.condition_inputs) {
+            field(hasher, input);
+        }
+    }
+    field(hasher, imported_symbol_identities(program, index, false));
+    const auto imports = deep_import_order(program, index);
+    field(hasher, std::to_string(imports.size()));
+    for (const auto import : imports) {
+        const auto& imported = *program.units[import];
+        field(hasher, imported.module.name);
+        field(hasher, imported.package_id);
+        field(hasher, interface_surface_hash(program, import));
+    }
+    std::vector<Span> closure_spans;
+    for (const auto& cf : unit.module.functions) {
+        if (cf.closure && cf.span.start < cf.span.end) {
+            closure_spans.push_back(cf.span);
+        }
+    }
+    for (const auto& st : unit.module.structures) {
+        if (st.closure != nullptr && st.span.start < st.span.end) {
+            closure_spans.push_back(st.span);
+        }
+    }
+    auto contains_closure = [&](Span body) {
+        for (const auto& cs : closure_spans) {
+            if (cs.start < body.end && cs.end > body.start) {
+                return true;
+            }
+        }
+        return false;
+    };
+    std::vector<Span> masked_spans;
+    masked_spans.reserve(unit.module.functions.size());
+    auto hash_fn_meta = [&](const Function& f) {
+        field(hasher, f.link_name);
+        std::string flags;
+        flags += f.public_symbol ? '1' : '0';
+        flags += f.closure ? '1' : '0';
+        flags += f.never_result ? '1' : '0';
+        flags += f.unsafe_function ? '1' : '0';
+        flags += f.fresh_loan ? '1' : '0';
+        flags += f.carried_view ? '1' : '0';
+        flags += f.linear_consumer ? '1' : '0';
+        flags += f.scope_body ? '1' : '0';
+        flags += static_cast<char>('0' + static_cast<int>(f.c_abi));
+        field(hasher, flags);
+        field(hasher, f.result.name.str());
+        field(hasher, "params=" + std::to_string(f.parameters.size()));
+        for (const auto& p : f.parameters) {
+            field(hasher, p.type.name.str());
+            std::string pflags;
+            pflags += p.params ? '1' : '0';
+            pflags += p.raw_address ? '1' : '0';
+            field(hasher, pflags);
+        }
+        field(hasher, f.inline_hint);
+        field(hasher, std::to_string(static_cast<int>(f.abi)));
+        field(hasher, f.destructor_target);
+        if (!f.destructor_target.empty() && f.span.start <= text.size()) {
+            const auto [ln, col] = unit.source->position(f.span.start);
+            field(hasher, std::to_string(ln) + ':' + std::to_string(col));
+        }
+        std::string rep;
+        rep.reserve(f.replaces_parameters.size());
+        for (const bool bit : f.replaces_parameters) {
+            rep.push_back(bit ? '1' : '0');
+        }
+        field(hasher, rep);
+        field(hasher, std::to_string(f.target_features.size()));
+        for (const auto& tf : f.target_features) {
+            field(hasher, tf);
+        }
+        if (const auto* proj = inline_projection(f)) {
+            field(hasher, "proj");
+            field(hasher, projection_text(f, *proj));
+        }
+    };
+    field(hasher, "fnmeta=" + std::to_string(unit.module.functions.size()));
+    for (const auto& f : unit.module.functions) {
+        hash_fn_meta(f);
+        Span body{};
+        if (f.lazy_body.end != 0) {
+            body = f.lazy_body;
+        } else if (f.body) {
+            body = f.body->span;
+        }
+        const bool valid_span = body.start < body.end && body.end <= text.size();
+        const bool maskable_plain = !f.closure && f.generics.empty() && f.owner_generics == 0 &&
+                                    !f.const_fn && !f.async_function && !f.generator &&
+                                    !f.instance && !inline_projection(f) &&
+                                    !(f.body && contains_const_for(*f.body)) &&
+                                    !contains_closure(body);
+        const bool maskable_generic = !f.closure && !f.const_fn && !f.instance &&
+                                      (!f.generics.empty() || f.owner_generics != 0);
+        if (valid_span && (maskable_plain || maskable_generic)) {
+            masked_spans.push_back(body);
+        }
+    }
+    field(hasher, "synthmeta=" + std::to_string(unit.module.synthesized_methods.size()));
+    for (const auto& fp : unit.module.synthesized_methods) {
+        hash_fn_meta(*fp);
+    }
+    std::sort(masked_spans.begin(), masked_spans.end(), [](const Span& a, const Span& b) {
+        return a.start != b.start ? a.start < b.start : a.end > b.end;
+    });
+    Hasher masked;
+    masked.update("crux-masked-src-1\n");
+    size_t pos = 0;
+    for (const auto& span : masked_spans) {
+        if (span.end <= pos) {
+            continue;
+        }
+        if (span.start > pos) {
+            masked.update(text.data() + pos, span.start - pos);
+            masked.update("\x01BODY\x01", 6);
+        }
+        pos = span.end;
+    }
+    if (pos < text.size()) {
+        masked.update(text.data() + pos, text.size() - pos);
+    }
+    field(hasher, masked.digest());
+    const auto digest = hasher.digest();
+    return {reinterpret_cast<const char*>(digest.data()), digest.size()};
+}
+
+// Phase 3A: per-function digest of one generic template (`span` + `body` slice + exact start
+// line/col so panic/debug locations match clean builds byte-for-byte; falls back to full
+// `unit_input` for synthetic/out-of-range spans).
+std::string generic_template_digest(const Program& program, size_t unit_index, const Function& tmpl,
+                                    UnitInputs& unit_input) {
+    const auto& unit = *program.units.at(unit_index);
+    const auto& text = unit.source->text;
+    const bool has_span = tmpl.span.start < tmpl.span.end && tmpl.span.end <= text.size();
+    const bool has_body = tmpl.body && tmpl.body->span.start < tmpl.body->span.end &&
+                          tmpl.body->span.end <= text.size();
+    Hasher hasher;
+    hasher.update("crux-cgu-generic-tmpl-1\n");
+    field(hasher, tmpl.link_name);
+    if (!has_span || !has_body) {
+        field(hasher, "full-unit");
+        field(hasher, unit_input(unit_index));
+    } else {
+        const auto [fn_line, fn_col] = unit.source->position(tmpl.span.start);
+        const auto [body_line, body_col] = unit.source->position(tmpl.body->span.start);
+        field(hasher, std::to_string(fn_line) + ':' + std::to_string(fn_col));
+        field(hasher, std::to_string(body_line) + ':' + std::to_string(body_col));
+        const size_t slice_start = std::min(tmpl.span.start, tmpl.body->span.start);
+        const size_t slice_end = std::max(tmpl.span.end, tmpl.body->span.end);
+        field(hasher, std::string_view(text.data() + slice_start, slice_end - slice_start));
+        field(hasher, tmpl.inline_hint);
+        std::string rep;
+        rep.reserve(tmpl.replaces_parameters.size());
+        for (const bool bit : tmpl.replaces_parameters) {
+            rep.push_back(bit ? '1' : '0');
+        }
+        field(hasher, rep);
+        for (const auto& tf : tmpl.target_features) {
+            field(hasher, tf);
+        }
+    }
+    const auto digest = hasher.digest();
+    return {reinterpret_cast<const char*>(digest.data()), digest.size()};
+}
+} // namespace
+
 std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                              const Program& program, const Partition& cgus,
                              UnitInputs& unit_input) {
     Hasher base(secret);
+    // 16: closure ABI/signature folding in layout_text & unit_provider_context_digest.
+    // 15: Phase 3A per-function generic provider digests & bounded O2 cross-unit inline fanout.
     // 14: Phase 2 reachability pruning (key reach=1/0, CGU fns list, and statics flag).
     // 13: split Slice<T>/SliceMut<T> (ptr, i64) param ABI with alias/align attributes.
     // 12: R10 CGU bucketing + opt-level CGU strategies (cross_unit_inline keyed explicitly).
     // 11: entry CGU test/bench table & startup hooks (V-003), 10: user annotations (UA.1), 9:
     // owned instances (P2 b7), 8: O2 CGU strategy (P2 a3, on top of b5; a4: copies keyed by
     // copy_key), 7: early cutoff (P2 b5), 5: PF1.a layouts.
-    base.update("crux-cgu-14\n");
+    base.update("crux-cgu-16\n");
     field(base, context.build_id);
     field(base, context.llvm_identity);
     field(base, context.target_json);
@@ -474,6 +680,14 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
     field(base, cgus.instances_owned ? "instances=owned" : "instances=copies");
     field(base, cgus.cross_unit_inline ? "cross_unit=1" : "cross_unit=0");
     field(base, cgus.reachability_pruned ? "reach=1" : "reach=0");
+    std::vector<std::optional<std::string>> provider_ctx_memo(program.units.size());
+    auto provider_ctx = [&](size_t u) -> const std::string& {
+        auto& slot = provider_ctx_memo.at(u);
+        if (!slot) {
+            slot.emplace(unit_provider_context_digest(program, u));
+        }
+        return *slot;
+    };
     std::vector<Digest> keys;
     keys.reserve(cgus.cgus.size());
     for (const auto& cgu : cgus.cgus) {
@@ -490,24 +704,43 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                 field(hasher, f.function->link_name);
             }
         } else {
-            field(hasher, "unit");
-            field(hasher, unit_input(cgu.unit));
-            // P2 b7: an instance shard defines exactly these instances (link-name order); Phase 2:
-            // unit CGUs lower only their reachable subset of functions, so hash cgu.fns + statics.
             if (cgu.instances) {
+                // Phase 3A: an `<instances>#k` shard depends on its provider units' declarations /
+                // non-plain-body context and the exact generic templates it instantiates, not on
+                // unrelated plain function bodies in those provider units.
+                field(hasher, "instance_shard");
                 field(hasher, "instances=" + std::to_string(cgu.fns.size()));
+                for (const auto& f : cgu.fns) {
+                    field(hasher, f.function->link_name);
+                }
+                std::vector<size_t> ctx_units = cgu.providers;
+                ctx_units.push_back(cgu.unit);
+                std::sort(ctx_units.begin(), ctx_units.end());
+                ctx_units.erase(std::unique(ctx_units.begin(), ctx_units.end()), ctx_units.end());
+                field(hasher, "provider-ctxs=" + std::to_string(ctx_units.size()));
+                for (const auto index : ctx_units) {
+                    field(hasher, provider_ctx(index));
+                }
+                field(hasher, "generic-templates=" + std::to_string(cgu.generic_providers.size()));
+                for (const auto& [u, tmpl] : cgu.generic_providers) {
+                    field(hasher, generic_template_digest(program, u, *tmpl, unit_input));
+                }
             } else {
+                field(hasher, "unit");
+                field(hasher, unit_input(cgu.unit));
                 field(hasher, cgu.statics ? "statics=1" : "statics=0");
                 field(hasher, "fns=" + std::to_string(cgu.fns.size()));
-            }
-            for (const auto& f : cgu.fns) {
-                field(hasher, f.function->link_name);
-            }
-            // D116 (R4c c4): the source of each unit whose generic bodies this CGU's instances
-            // clone, so editing a provider's body rebuilds every user (coarse: a body hash is P2).
-            field(hasher, "providers=" + std::to_string(cgu.providers.size()));
-            for (auto index : cgu.providers) {
-                field(hasher, unit_input(index));
+                for (const auto& f : cgu.fns) {
+                    field(hasher, f.function->link_name);
+                }
+                field(hasher, "providers=" + std::to_string(cgu.providers.size()));
+                for (const auto index : cgu.providers) {
+                    field(hasher, provider_ctx(index));
+                }
+                field(hasher, "generic-templates=" + std::to_string(cgu.generic_providers.size()));
+                for (const auto& [u, tmpl] : cgu.generic_providers) {
+                    field(hasher, generic_template_digest(program, u, *tmpl, unit_input));
+                }
             }
             // PF1.a (P-008): the transitive layout of the instances' type arguments.
             if (!cgu.layout_types.empty()) {
@@ -598,7 +831,7 @@ Digest copy_key(const Digest& secret, const Digest& base, const Program& program
                 const Partition& cgus, const std::vector<std::string>& callees,
                 UnitInputs& inputs) {
     Hasher hasher(secret);
-    hasher.update("crux-cgu-copy-1\n");
+    hasher.update("crux-cgu-copy-2\n");
     field(hasher, base);
     field(hasher, std::to_string(callees.size()));
     for (const auto& name : callees) {
@@ -1274,24 +1507,515 @@ std::optional<InputManifest> read_input_manifest(const Digest& secret, const fs:
     }
 }
 
+namespace {
+constexpr std::string_view stat_index_header = "crux-stat-index-2\n";
+constexpr std::string_view stat_index_mac_domain = "crux-stat-index-mac-2\n";
+
+Digest stat_index_mac(const Digest& secret, std::string_view body) {
+    Hasher hasher(secret);
+    hasher.update(stat_index_mac_domain).update(body);
+    return hasher.digest();
+}
+
+std::optional<uint64_t> parse_u64_strict(std::string_view text) {
+    if (text.empty() || text.size() > 20 || (text.size() > 1 && text[0] == '0')) {
+        return std::nullopt;
+    }
+    uint64_t value = 0;
+    const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (ec != std::errc{} || ptr != text.data() + text.size()) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+std::optional<int64_t> parse_i64_strict(std::string_view text) {
+    if (text.empty() || text.size() > 20) {
+        return std::nullopt;
+    }
+    const bool neg = text[0] == '-';
+    const std::string_view digits = neg ? text.substr(1) : text;
+    if (digits.empty() || (digits.size() > 1 && digits[0] == '0') || (neg && digits == "0")) {
+        return std::nullopt;
+    }
+    int64_t value = 0;
+    const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (ec != std::errc{} || ptr != text.data() + text.size()) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+int64_t wall_now_ns() {
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
+}
+
+bool stat_is_clean(const FileStatMeta& st, int64_t now_ns) {
+    if (st.file_id_lo == 0 && st.file_id_hi == 0) {
+        return false;
+    }
+    if (st.mtime_ns <= 0 || st.mtime_ns > now_ns) {
+        return false;
+    }
+    return (now_ns - st.mtime_ns) >= stat_index_racily_clean_ns;
+}
+
+std::optional<std::string_view> stat_next_line(std::string_view& bytes) {
+    const auto end = bytes.find('\n');
+    if (end == std::string_view::npos) {
+        return std::nullopt;
+    }
+    const auto line = bytes.substr(0, end);
+    bytes.remove_prefix(end + 1);
+    return line;
+}
+
+std::optional<std::string_view> stat_next_word(std::string_view& line) {
+    const auto end = line.find(' ');
+    if (end == std::string_view::npos) {
+        return std::nullopt;
+    }
+    const auto token = line.substr(0, end);
+    line.remove_prefix(end + 1);
+    return token;
+}
+} // namespace
+
+bool stat_index_bypassed() {
+    return environment_value("CRUX_INTERNAL_VERIFY_INCREMENTAL") ==
+               std::optional<std::string>("1") ||
+           environment_value("CRUX_INTERNAL_NO_STAT_CACHE") == std::optional<std::string>("1");
+}
+
+std::optional<FileStatMeta> query_file_stat(const fs::path& file) {
+#ifdef _WIN32
+    const HANDLE handle = CreateFileW(
+        file.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return std::nullopt;
+    }
+    struct Closer {
+        HANDLE handle;
+        ~Closer() {
+            CloseHandle(handle);
+        }
+    } closer{handle};
+    FILE_ATTRIBUTE_TAG_INFO tag{};
+    if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag, sizeof tag) ||
+        (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+        ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
+         IsReparseTagNameSurrogate(tag.ReparseTag))) {
+        return std::nullopt;
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(handle, &info) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return std::nullopt;
+    }
+    auto filetime_to_unix_ns = [](uint64_t ft100) -> int64_t {
+        constexpr uint64_t unix_epoch_ticks = 116444736000000000ULL;
+        if (ft100 >= unix_epoch_ticks &&
+            (ft100 - unix_epoch_ticks) <=
+                static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) / 100ULL) {
+            return static_cast<int64_t>((ft100 - unix_epoch_ticks) * 100ULL);
+        }
+        return 0;
+    };
+    FileStatMeta meta;
+    // Prefer 128-bit FILE_ID_INFO (ReFS / NTFS) when supported, falling back to 64-bit
+    // BY_HANDLE_FILE_INFORMATION on older filesystems.
+    FILE_ID_INFO fid{};
+    if (GetFileInformationByHandleEx(handle, FileIdInfo, &fid, sizeof fid)) {
+        meta.dev = static_cast<uint64_t>(fid.VolumeSerialNumber);
+        uint64_t lo = 0;
+        uint64_t hi = 0;
+        for (size_t b = 0; b < 8; ++b) {
+            lo |= static_cast<uint64_t>(fid.FileId.Identifier[b]) << (8U * b);
+            hi |= static_cast<uint64_t>(fid.FileId.Identifier[8 + b]) << (8U * b);
+        }
+        meta.file_id_lo = lo;
+        meta.file_id_hi = hi;
+    } else {
+        meta.dev = static_cast<uint64_t>(info.dwVolumeSerialNumber);
+        meta.file_id_lo = (static_cast<uint64_t>(info.nFileIndexHigh) << 32U) |
+                          static_cast<uint64_t>(info.nFileIndexLow);
+        meta.file_id_hi = 0;
+    }
+    meta.size = (static_cast<uint64_t>(info.nFileSizeHigh) << 32U) |
+                static_cast<uint64_t>(info.nFileSizeLow);
+    FILE_BASIC_INFO basic{};
+    if (GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, sizeof basic)) {
+        meta.mtime_ns = basic.LastWriteTime.QuadPart > 0
+                            ? filetime_to_unix_ns(static_cast<uint64_t>(basic.LastWriteTime.QuadPart))
+                            : 0;
+        meta.ctime_ns = basic.ChangeTime.QuadPart > 0
+                            ? filetime_to_unix_ns(static_cast<uint64_t>(basic.ChangeTime.QuadPart))
+                            : 0;
+    } else {
+        const uint64_t ft100 =
+            (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32U) |
+            static_cast<uint64_t>(info.ftLastWriteTime.dwLowDateTime);
+        meta.mtime_ns = filetime_to_unix_ns(ft100);
+        meta.ctime_ns = 0;
+    }
+    return meta;
+#else
+    struct stat st{};
+    if (::lstat(file.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+        return std::nullopt;
+    }
+    auto timespec_to_ns = [](int64_t sec, int64_t nsec) -> int64_t {
+        if (sec > 0 && sec < std::numeric_limits<int64_t>::max() / 1'000'000'000LL) {
+            return sec * 1'000'000'000LL + nsec;
+        }
+        return 0;
+    };
+    FileStatMeta meta;
+    meta.dev = static_cast<uint64_t>(st.st_dev);
+    meta.file_id_lo = static_cast<uint64_t>(st.st_ino);
+    meta.file_id_hi = 0;
+    meta.size = static_cast<uint64_t>(st.st_size);
+#if defined(__APPLE__)
+    meta.mtime_ns = timespec_to_ns(static_cast<int64_t>(st.st_mtimespec.tv_sec),
+                                   static_cast<int64_t>(st.st_mtimespec.tv_nsec));
+    meta.ctime_ns = timespec_to_ns(static_cast<int64_t>(st.st_ctimespec.tv_sec),
+                                   static_cast<int64_t>(st.st_ctimespec.tv_nsec));
+#else
+    meta.mtime_ns = timespec_to_ns(static_cast<int64_t>(st.st_mtim.tv_sec),
+                                   static_cast<int64_t>(st.st_mtim.tv_nsec));
+    meta.ctime_ns = timespec_to_ns(static_cast<int64_t>(st.st_ctim.tv_sec),
+                                   static_cast<int64_t>(st.st_ctim.tv_nsec));
+#endif
+    return meta;
+#endif
+}
+
+std::optional<std::string> format_stat_index(const Digest& secret,
+                                             const std::vector<StatIndexEntry>& entries,
+                                             size_t max_bytes) {
+    const size_t limit = std::min(max_bytes, stat_index_max_bytes);
+    if (entries.size() > stat_index_entry_limit) {
+        return std::nullopt;
+    }
+    std::string body = "count " + std::to_string(entries.size()) + '\n';
+    for (const auto& entry : entries) {
+        if (entry.path.empty() || entry.path.find('\n') != std::string::npos) {
+            return std::nullopt;
+        }
+        body += "e " + std::to_string(entry.stat.dev) + ' ' +
+                std::to_string(entry.stat.file_id_lo) + ' ' +
+                std::to_string(entry.stat.file_id_hi) + ' ' + std::to_string(entry.stat.size) +
+                ' ' + std::to_string(entry.stat.mtime_ns) + ' ' +
+                std::to_string(entry.stat.ctime_ns) + ' ' + to_hex(entry.blake3_digest) + ' ' +
+                to_hex(entry.product_digest) + ' ' + std::to_string(entry.path.size()) + ':' +
+                entry.path + '\n';
+        if (stat_index_header.size() + 4 + hex_size + 1 + body.size() > limit) {
+            return std::nullopt;
+        }
+    }
+    std::string text = std::string(stat_index_header) + "mac " +
+                       to_hex(stat_index_mac(secret, body)) + '\n' + body;
+    if (text.size() > limit) {
+        return std::nullopt;
+    }
+    return text;
+}
+
+std::optional<std::vector<StatIndexEntry>>
+parse_stat_index(const Digest& secret, std::string_view bytes, size_t max_bytes) {
+    const size_t limit = std::min(max_bytes, stat_index_max_bytes);
+    if (bytes.size() > limit || !bytes.starts_with(stat_index_header)) {
+        return std::nullopt;
+    }
+    bytes.remove_prefix(stat_index_header.size());
+    constexpr std::string_view mac_tag = "mac ";
+    if (bytes.size() < mac_tag.size() + hex_size + 1 || !bytes.starts_with(mac_tag) ||
+        bytes[mac_tag.size() + hex_size] != '\n') {
+        return std::nullopt;
+    }
+    const auto recorded = parse_hex(bytes.substr(mac_tag.size(), hex_size));
+    if (!recorded) {
+        return std::nullopt;
+    }
+    bytes.remove_prefix(mac_tag.size() + hex_size + 1);
+    if (!digest_equal(*recorded, stat_index_mac(secret, bytes))) {
+        return std::nullopt;
+    }
+    const auto count_line = stat_next_line(bytes);
+    if (!count_line || !count_line->starts_with("count ")) {
+        return std::nullopt;
+    }
+    const auto count = parse_u64_strict(count_line->substr(6));
+    // Minimum entry line is "e 0 0 0 0 0 0 <64hex> <64hex> 1:a\n" = 148 bytes.
+    constexpr size_t min_entry_bytes = 148;
+    if (!count || *count > stat_index_entry_limit || *count > bytes.size() / min_entry_bytes) {
+        return std::nullopt;
+    }
+    std::vector<StatIndexEntry> out;
+    out.reserve(static_cast<size_t>(*count));
+    std::unordered_set<std::string> seen;
+    seen.reserve(static_cast<size_t>(*count));
+    for (uint64_t i = 0; i < *count; ++i) {
+        auto line = stat_next_line(bytes);
+        if (!line || !line->starts_with("e ")) {
+            return std::nullopt;
+        }
+        line->remove_prefix(2);
+        const auto dev_s = stat_next_word(*line);
+        const auto id_lo_s = stat_next_word(*line);
+        const auto id_hi_s = stat_next_word(*line);
+        const auto size_s = stat_next_word(*line);
+        const auto mtime_s = stat_next_word(*line);
+        const auto ctime_s = stat_next_word(*line);
+        const auto raw_s = stat_next_word(*line);
+        const auto prod_s = stat_next_word(*line);
+        if (!dev_s || !id_lo_s || !id_hi_s || !size_s || !mtime_s || !ctime_s || !raw_s ||
+            !prod_s) {
+            return std::nullopt;
+        }
+        const auto dev = parse_u64_strict(*dev_s);
+        const auto id_lo = parse_u64_strict(*id_lo_s);
+        const auto id_hi = parse_u64_strict(*id_hi_s);
+        const auto size = parse_u64_strict(*size_s);
+        const auto mtime = parse_i64_strict(*mtime_s);
+        const auto ctime = parse_i64_strict(*ctime_s);
+        const auto raw = parse_hex(*raw_s);
+        const auto prod = parse_hex(*prod_s);
+        const auto colon = line->find(':');
+        if (!dev || !id_lo || !id_hi || !size || !mtime || !ctime || !raw || !prod ||
+            colon == std::string_view::npos) {
+            return std::nullopt;
+        }
+        const auto path_len = parse_u64_strict(line->substr(0, colon));
+        if (!path_len || *path_len == 0 || *path_len != line->size() - colon - 1) {
+            return std::nullopt;
+        }
+        std::string path(line->substr(colon + 1));
+        if (!seen.insert(path).second) {
+            return std::nullopt;
+        }
+        out.push_back(StatIndexEntry{std::move(path),
+                                     {*dev, *id_lo, *id_hi, *size, *mtime, *ctime},
+                                     *raw,
+                                     *prod});
+    }
+    if (!bytes.empty()) {
+        return std::nullopt;
+    }
+    return out;
+}
+
+StatIndex::StatIndex(const Digest& secret, fs::path file, bool bypass)
+    : secret_(secret), file_(std::move(file)), bypass_(bypass || stat_index_bypassed()) {
+    if (bypass_ || file_.empty()) {
+        return;
+    }
+    try {
+        std::error_code ec;
+        if (!fs::is_regular_file(fs::symlink_status(file_, ec)) || ec) {
+            return;
+        }
+        const auto read = read_bounded(file_, stat_index_max_bytes);
+        if (read.status != BoundedRead::Ok) {
+            return;
+        }
+        if (auto parsed = parse_stat_index(secret_, read.text, stat_index_max_bytes)) {
+            entries_.reserve(parsed->size());
+            for (auto& entry : *parsed) {
+                std::string key = entry.path;
+                entries_.emplace(std::move(key), std::move(entry));
+            }
+        }
+    } catch (const std::exception&) {
+        entries_.clear();
+    }
+}
+
+std::optional<StatIndex::DualResult> StatIndex::resolve(const fs::path& file, uint64_t limit,
+                                                        bool* hit) {
+    if (hit) {
+        *hit = false;
+    }
+    std::string key;
+    std::optional<FileStatMeta> st_before;
+    if (!bypass_) {
+        st_before = query_file_stat(file);
+        if (st_before) {
+            if (st_before->size > limit) {
+                return std::nullopt;
+            }
+            const int64_t now_ns = wall_now_ns();
+            if (stat_is_clean(*st_before, now_ns)) {
+                key = probe_path_bytes(file.lexically_normal());
+                const std::shared_lock<std::shared_mutex> lock(mu_);
+                if (const auto found = entries_.find(key);
+                    found != entries_.end() && found->second.stat == *st_before) {
+                    if (hit) {
+                        *hit = true;
+                    }
+                    return DualResult{st_before->size, found->second.blake3_digest,
+                                      found->second.product_digest};
+                }
+            }
+        }
+    }
+    Hasher raw;
+    Hasher prod(secret_);
+    prod.update("crux-file-1\n");
+    const auto streamed = stream_file(raw, file, limit, &prod);
+    if (!streamed || streamed->more) {
+        return std::nullopt;
+    }
+    const Digest raw_digest = raw.digest();
+    const Digest prod_digest = prod.digest();
+    if (!bypass_ && st_before) {
+        if (const auto st_after = query_file_stat(file);
+            st_after && *st_before == *st_after && st_after->size == streamed->size &&
+            stat_is_clean(*st_after, wall_now_ns())) {
+            if (key.empty()) {
+                key = probe_path_bytes(file.lexically_normal());
+            }
+            if (!key.empty() && key.find('\n') == std::string::npos) {
+                const std::unique_lock<std::shared_mutex> lock(mu_);
+                const auto existing = entries_.find(key);
+                if (existing != entries_.end()) {
+                    existing->second.stat = *st_after;
+                    existing->second.blake3_digest = raw_digest;
+                    existing->second.product_digest = prod_digest;
+                    dirty_ = true;
+                } else if (entries_.size() < stat_index_entry_limit) {
+                    entries_.emplace(
+                        key, StatIndexEntry{key, *st_after, raw_digest, prod_digest});
+                    dirty_ = true;
+                }
+            }
+        }
+    }
+    return DualResult{streamed->size, raw_digest, prod_digest};
+}
+
+std::optional<FileDigest> StatIndex::product_digest_of(const fs::path& file, uint64_t limit,
+                                                       bool* hit) {
+    const auto got = resolve(file, limit, hit);
+    if (!got) {
+        return std::nullopt;
+    }
+    return FileDigest{got->product, got->size};
+}
+
+std::optional<std::string> StatIndex::raw_fingerprint_of(const fs::path& file, uint64_t limit,
+                                                         bool* hit) {
+    const auto got = resolve(file, limit, hit);
+    if (!got) {
+        return std::nullopt;
+    }
+    return to_hex(got->raw);
+}
+
+void StatIndex::save() const {
+    if (bypass_ || file_.empty()) {
+        return;
+    }
+    std::vector<StatIndexEntry> snapshot;
+    {
+        const std::shared_lock<std::shared_mutex> lock(mu_);
+        if (!dirty_ || entries_.empty()) {
+            return;
+        }
+        snapshot.reserve(entries_.size());
+        for (const auto& [_, entry] : entries_) {
+            snapshot.push_back(entry);
+        }
+    }
+    std::sort(snapshot.begin(), snapshot.end(),
+              [](const StatIndexEntry& a, const StatIndexEntry& b) { return a.path < b.path; });
+    try {
+        // Trim from the end if the serialized form exceeds stat_index_max_bytes.
+        std::optional<std::string> formatted = format_stat_index(secret_, snapshot);
+        while (!formatted && !snapshot.empty()) {
+            snapshot.resize(snapshot.size() * 3 / 4);
+            formatted = format_stat_index(secret_, snapshot);
+        }
+        if (formatted) {
+            std::error_code ec;
+            fs::create_directories(file_.parent_path(), ec);
+            if (!ec) {
+                // Concurrent-writer-safe atomic publish via unique per-process/counter temp file
+                // (never a shared `.staged` name that races across parallel builds).
+                static std::atomic<uint64_t> save_seq{0};
+#ifdef _WIN32
+                const auto pid = static_cast<unsigned long long>(_getpid());
+#else
+                const auto pid = static_cast<unsigned long long>(::getpid());
+#endif
+                const fs::path staged =
+                    file_.parent_path() /
+                    ("." + file_.filename().string() + ".tmp-" + std::to_string(pid) + "-" +
+                     std::to_string(++save_seq));
+                stage_file(staged, *formatted, file_);
+                bool published = false;
+                for (int attempt = 0;; ++attempt) {
+                    fs::rename(staged, file_, ec);
+                    if (!ec) {
+                        published = true;
+                        break;
+                    }
+                    if (attempt == 5) {
+                        break;
+                    }
+#ifdef _WIN32
+                    std::this_thread::sleep_for(std::chrono::milliseconds(4));
+#else
+                    break;
+#endif
+                }
+                if (!published) {
+                    try {
+                        publish_file(staged, file_);
+                    } catch (const std::exception&) {
+                        std::error_code ignored;
+                        fs::remove(staged, ignored);
+                    }
+                }
+            }
+        }
+    } catch (const std::exception&) {
+        // Best effort: never fail a build on stat-index write contention.
+    }
+}
+
+size_t StatIndex::size() const {
+    const std::shared_lock<std::shared_mutex> lock(mu_);
+    return entries_.size();
+}
+
 ObjectStore::ObjectStore(fs::path directory, const Digest& secret)
     : directory_(std::move(directory)), secret_(secret) {}
 fs::path ObjectStore::path(const Digest& key) const {
     return directory_ / (to_hex(key) + ".o");
 }
-bool ObjectStore::get(const Digest& key, const Digest& digest, uint64_t size) const {
+bool ObjectStore::get(const Digest& key, const Digest& digest, uint64_t size,
+                      StatIndex* stat_index) const {
     const auto file = path(key);
-    // Size guard: the recorded size while reading (the first `size` bytes are hashed and nothing
-    // may follow them), so a grown, truncated or swapped file is refused and at most size + 1
-    // bytes are ever read. stream_file refuses a link or any non-regular file (P2 b1: no separate
-    // status / size calls before it; the store check opens every reused object).
+    // Stat-index fast path (Phase 3A): when `stat_index` is active (disabled under
+    // `--verify-incremental` unless `CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1`, or under
+    // `CRUX_INTERNAL_NO_STAT_CACHE=1`), unchanged objects whose `(dev, file_id, size, mtime, ctime)`
+    // matches a MAC'd entry outside the 2-second racily-clean window skip re-reading the file.
+    if (stat_index && !stat_index->bypassed()) {
+        const auto got = stat_index->product_digest_of(file, size);
+        return got && got->size == size && digest_equal(got->digest, digest);
+    }
+    // Full streaming verification (used when `stat_index` is null or bypassed, e.g. under
+    // `--verify-incremental` or `ObjectStore::put`): reads at most `size + 1` bytes of a regular
+    // non-link file and compares the keyed BLAKE3 `product_digest` against the MAC'd manifest.
     Hasher hasher(secret_);
     hasher.update("crux-file-1\n");
     const auto streamed = stream_file(hasher, file, size);
     if (!streamed || streamed->size != size || streamed->more) {
         return false;
     }
-    // Digest guard: the content is the one the MAC'd manifest recorded (no mtime trust).
     return digest_equal(hasher.digest(), digest);
 }
 fs::path ObjectStore::put(const Digest& key, const fs::path& staged, const Digest& digest,

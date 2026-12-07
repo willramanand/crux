@@ -161,7 +161,8 @@ def main():
         for mode, argument in (("vectors", VENDOR / "test_vectors.json"), ("stream", WORK / "stream"),
                                ("secret", secret_root / "secret"), ("manifest", WORK / "manifest"),
                                ("pool", WORK), ("jobserver-leak", secret_root / "jobserver"),
-                               ("jobserver", secret_root / "jobserver"), ("workers", WORK)):
+                               ("jobserver", secret_root / "jobserver"), ("workers", WORK),
+                               ("stat-index", WORK / "stat-index"), ("stdlib-cache", WORK / "stdlib-cache")):
             code, out = run(mode, argument)
             print(out.strip())
             check(code == 0, f"{mode} failed")

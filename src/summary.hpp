@@ -117,32 +117,43 @@ struct SummaryStale final : std::exception {
 struct BodySummaries final : BodySkips {
     Digest secret{};
     std::string context; // check context folded into each prediction
+    // Phase 3A: project-independent check context & hydrated summaries for `shipped_std` units.
+    std::string std_context;
     std::unordered_map<std::string, const UnitSummary*> by_predict; // raw digest bytes
     std::unordered_map<std::string, const UnitSummary*> by_source;  // raw digest bytes
+    std::unordered_map<std::string, const UnitSummary*> std_by_predict;
+    std::unordered_map<std::string, const UnitSummary*> std_by_source;
     SummaryFile loaded;
+    SummaryFile std_loaded;
     bool read = true; // false: record only (the retry after SummaryStale)
     // By unit index, sized at begin():
     std::vector<const UnitSummary*> used; // the summary a skipped unit took, else null
     std::vector<Digest> predict;          // the prediction computed before its bodies
+    std::vector<Digest> std_predict;      // project-independent prediction for `shipped_std` units
+    std::vector<uint8_t> used_std;        // 1 if unit took a hydrated global stdlib summary
     std::vector<uint8_t> tainted;         // a plain body reported or had an effect
     std::size_t current = 0;              // unit whose bodies run (checker run())
     uint64_t skipped_units = 0;
+    uint64_t std_skipped_units = 0;
     // P2 a4b: the predictions (raw bytes) of the units that took a summary so far.
     std::unordered_set<std::string> taken;
+    std::unordered_set<std::string> std_taken;
     uint64_t lazy_parsed = 0; // lazy bodies a non-skipped unit had to parse
     mutable std::unordered_map<const Source*, Digest> source_keys; // computed once per source
+    mutable std::unordered_map<const Source*, Digest> std_source_keys;
     // P2 b3: the loader's prefetch workers ask skips() from several threads at once.
     mutable std::mutex source_keys_lock;
     BodySummaries() = default;
     BodySummaries(const BodySummaries&) = delete;
     BodySummaries& operator=(const BodySummaries&) = delete;
     ~BodySummaries() = default;
-    // After `loaded` is read (before the load): the lookup tables.
+    // After `loaded` (and optional `std_loaded`) is read (before the load): the lookup tables.
     void index();
     void begin(const Program& program);
     std::vector<Span> skips(const Source& source) const override;
     void forget(const Source& source) const override;
     const Digest& source_key(const Source& source) const;
+    const Digest& std_source_key(const Source& source) const;
     // Before unit `index`'s bodies: computes its prediction and takes a matching summary, or
     // parses the unit's lazy bodies.
     void enter_unit(Program& program, std::size_t index);

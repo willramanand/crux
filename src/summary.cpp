@@ -369,6 +369,8 @@ Digest summary_source_key(const Digest& secret, std::string_view context, const 
 void BodySummaries::index() {
     by_predict.clear();
     by_source.clear();
+    std_by_predict.clear();
+    std_by_source.clear();
     if (!read) {
         return;
     }
@@ -376,15 +378,23 @@ void BodySummaries::index() {
         by_predict.emplace(digest_bytes(unit.predict), &unit);
         by_source.emplace(digest_bytes(unit.source), &unit);
     }
+    for (const auto& unit : std_loaded.units) {
+        std_by_predict.emplace(digest_bytes(unit.predict), &unit);
+        std_by_source.emplace(digest_bytes(unit.source), &unit);
+    }
 }
 
 void BodySummaries::begin(const Program& program) {
     used.assign(program.units.size(), nullptr);
     predict.assign(program.units.size(), Digest{});
+    std_predict.assign(program.units.size(), Digest{});
+    used_std.assign(program.units.size(), 0);
     tainted.assign(program.units.size(), 0);
     skipped_units = 0;
+    std_skipped_units = 0;
     lazy_parsed = 0;
     taken.clear();
+    std_taken.clear();
 }
 
 const Digest& BodySummaries::source_key(const Source& source) const {
@@ -402,21 +412,47 @@ const Digest& BodySummaries::source_key(const Source& source) const {
     return source_keys.emplace(&source, key).first->second;
 }
 
+const Digest& BodySummaries::std_source_key(const Source& source) const {
+    {
+        const std::lock_guard guard(source_keys_lock);
+        const auto found = std_source_keys.find(&source);
+        if (found != std_source_keys.end()) {
+            return found->second;
+        }
+    }
+    const Digest key = summary_source_key(secret, std_context, source);
+    const std::lock_guard guard(source_keys_lock);
+    return std_source_keys.emplace(&source, key).first->second;
+}
+
 void BodySummaries::forget(const Source& source) const {
     const std::lock_guard guard(source_keys_lock);
     source_keys.erase(&source);
+    std_source_keys.erase(&source);
 }
 
 std::vector<Span> BodySummaries::skips(const Source& source) const {
     std::vector<Span> spans;
-    if (!read || by_source.empty()) {
+    if (!read || (by_source.empty() && std_by_source.empty())) {
         return spans;
     }
-    const auto found = by_source.find(digest_bytes(source_key(source)));
-    if (found == by_source.end()) {
+    const UnitSummary* matched = nullptr;
+    if (!by_source.empty()) {
+        const auto found = by_source.find(digest_bytes(source_key(source)));
+        if (found != by_source.end()) {
+            matched = found->second;
+        }
+    }
+    if (!matched && !std_by_source.empty() && !std_context.empty()) {
+        const auto found = std_by_source.find(digest_bytes(std_source_key(source)));
+        if (found != std_by_source.end()) {
+            matched = found->second;
+        }
+    }
+    if (!matched) {
         return spans;
     }
-    for (const auto& f : found->second->functions) {
+    for (const auto& f : matched->functions) {
         if (f.body_end != 0) {
             spans.push_back({f.body_start, f.body_end});
         }
@@ -453,44 +489,73 @@ void BodySummaries::enter_unit(Program& program, std::size_t index) {
 }
 
 void BodySummaries::take_summary(Program& program, std::size_t index) {
-    Hasher hasher(secret);
-    hasher.update("crux-summary-predict-1\n");
-    hasher.update(std::to_string(context.size()) + "\n").update(context);
-    hasher.update(unit_input_digest(program, index));
-    predict[index] = hasher.digest();
+    const std::string unit_digest = unit_input_digest(program, index);
+    {
+        Hasher hasher(secret);
+        hasher.update("crux-summary-predict-1\n");
+        hasher.update(std::to_string(context.size()) + "\n").update(context);
+        hasher.update(unit_digest);
+        predict[index] = hasher.digest();
+    }
+    const bool is_std = index < program.units.size() && program.units[index]->shipped_std;
+    if (is_std && !std_context.empty()) {
+        Hasher hasher(secret);
+        hasher.update("crux-summary-predict-1\n");
+        hasher.update(std::to_string(std_context.size()) + "\n").update(std_context);
+        hasher.update(unit_digest);
+        std_predict[index] = hasher.digest();
+    }
     if (!read) {
         return;
     }
-    const auto found = by_predict.find(digest_bytes(predict[index]));
-    if (found == by_predict.end()) {
-        return;
-    }
-    // Each recorded function must be a plain function of this unit (same index, name, arity);
-    // a4b: a plain function the summary leaves out (copied by another CGU) is checked.
-    auto& functions = program.units[index]->module.functions;
-    const auto& recorded = found->second->functions;
-    for (const auto& r : recorded) {
-        if (r.index >= functions.size()) {
+    auto try_apply = [&](const UnitSummary* candidate,
+                         const std::unordered_set<std::string>& taken_set, bool from_std) -> bool {
+        if (!candidate) {
+            return false;
+        }
+        auto& functions = program.units[index]->module.functions;
+        const auto& recorded = candidate->functions;
+        for (const auto& r : recorded) {
+            if (r.index >= functions.size()) {
+                return false;
+            }
+            const auto& f = functions[r.index];
+            if (!summary_plain_function(f) || r.name != f.link_name ||
+                (!r.replaces.empty() && r.replaces.size() != f.parameters.size())) {
+                return false;
+            }
+        }
+        for (const auto& dep : candidate->deps) {
+            if (!taken_set.contains(digest_bytes(dep))) {
+                return false;
+            }
+        }
+        used[index] = candidate;
+        ++skipped_units;
+        if (from_std) {
+            used_std[index] = 1;
+            ++std_skipped_units;
+        }
+        taken.insert(digest_bytes(predict[index]));
+        if (is_std && !std_context.empty()) {
+            std_taken.insert(digest_bytes(std_predict[index]));
+        }
+        for (const auto& r : recorded) {
+            functions[r.index].summary_skipped = true;
+        }
+        return true;
+    };
+    if (const auto found = by_predict.find(digest_bytes(predict[index]));
+        found != by_predict.end()) {
+        if (try_apply(found->second, taken, false)) {
             return;
         }
-        const auto& f = functions[r.index];
-        if (!summary_plain_function(f) || r.name != f.link_name ||
-            (!r.replaces.empty() && r.replaces.size() != f.parameters.size())) {
-            return;
-        }
     }
-    // a4b (D-P2.32): every unit this one's CGUs copied from must have taken its summary too,
-    // else a copy key changes, this unit's CGU misses and the build would rerun (SummaryStale).
-    for (const auto& dep : found->second->deps) {
-        if (!taken.contains(digest_bytes(dep))) {
-            return;
+    if (is_std && !std_context.empty() && !std_by_predict.empty()) {
+        if (const auto found = std_by_predict.find(digest_bytes(std_predict[index]));
+            found != std_by_predict.end()) {
+            (void)try_apply(found->second, std_taken, true);
         }
-    }
-    used[index] = found->second;
-    ++skipped_units;
-    taken.insert(digest_bytes(predict[index]));
-    for (const auto& r : recorded) {
-        functions[r.index].summary_skipped = true;
     }
 }
 

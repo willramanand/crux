@@ -235,6 +235,13 @@ int verify_incremental(const std::vector<std::string>& arguments) {
 
     std::vector<std::string> incremental{self};
     incremental.insert(incremental.end(), arguments.begin(), arguments.end());
+    // Phase 3A: disable global stdlib cache and stat-index under --verify-incremental by default
+    // so verification validates full fresh hashing and compilation cleanly. Setting
+    // `CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1` keeps both fast caches enabled on the incremental
+    // leg while still comparing byte-for-byte against the pure clean shadow build.
+    const bool keep_fast_caches = environment_value("CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES") ==
+                                  std::optional<std::string>("1");
+    set_variable("CRUX_INTERNAL_VERIFY_INCREMENTAL", keep_fast_caches ? "" : "1");
     set_variable("CRUX_INTERNAL_BUILD_RECORD", incremental_record.string());
     // A Windows debug executable cannot be compared (D-P2.57): skip the input-manifest no-op
     // (the driver's "checked to a miss" hint), so the CGU objects are compared instead.
@@ -253,9 +260,11 @@ int verify_incremental(const std::vector<std::string>& arguments) {
                  {"--no-incremental", "--cache-root", (dir / "clean" / "cache").string(), "-o",
                   (dir / "clean" / name).string(), "--timings",
                   (dir / "clean" / "timings.json").string()});
+    set_variable("CRUX_INTERNAL_VERIFY_INCREMENTAL", "1");
     set_variable("CRUX_INTERNAL_BUILD_RECORD", clean_record.string());
     const auto shadow = capture_process(clean);
     set_variable("CRUX_INTERNAL_BUILD_RECORD", "");
+    set_variable("CRUX_INTERNAL_VERIFY_INCREMENTAL", "");
     write_file(dir / "clean" / "output.txt", shadow.out + shadow.err);
     const auto clean_built = read_record(clean_record);
 

@@ -55,6 +55,14 @@ int main(int argc, char** argv) {
             std::fflush(nullptr);
             return 0;
         }
+        if (argc >= 3 && std::string(argv[1]) == "--dump-env") {
+            for (int i = 2; i < argc; ++i) {
+                const auto val = crux::environment_value(argv[i]);
+                std::printf("%s=%s\n", argv[i], val ? val->c_str() : "<unset>");
+            }
+            std::fflush(nullptr);
+            return 0;
+        }
         const std::string self = crux::executable_path().string();
         auto run = [&](size_t out, size_t err, size_t limit) {
             return crux::capture_process({self, "--emit", std::to_string(out), std::to_string(err)},
@@ -120,6 +128,27 @@ int main(int argc, char** argv) {
         for (const auto& err : errors) {
             require(err.empty(), err);
         }
+        // Child-only environment block: underscore vs letter keys (Windows CompareStringOrdinal
+        // uppercase ordinal sort) are all visible to the child without mutating the parent.
+        const std::vector<std::pair<std::string, std::string>> child_env{
+            {"CRUX_CAP_Z", "z"},
+            {"CRUX_CAP_A_B", "a_b"},
+            {"CRUX_CAP_AA", "aa"},
+            {"CRUX_CAP__UNDER", "under"},
+        };
+        const std::vector<std::string> unset_env{"CRUX_CAP_Z"};
+        const auto env_res = crux::capture_process(
+            {self, "--dump-env", "CRUX_CAP_A_B", "CRUX_CAP_AA", "CRUX_CAP__UNDER", "CRUX_CAP_Z"},
+            10000, false, 0, nullptr, &unset_env, &child_env);
+        require(env_res.exit_code == 0, "dump-env child exited nonzero");
+        std::string normalized = env_res.out;
+        normalized.erase(std::remove(normalized.begin(), normalized.end(), '\r'), normalized.end());
+        require(normalized == "CRUX_CAP_A_B=a_b\nCRUX_CAP_AA=aa\nCRUX_CAP__UNDER=under\n"
+                              "CRUX_CAP_Z=z\n",
+                "unexpected child environment output: " + normalized);
+        require(!crux::environment_value("CRUX_CAP_A_B").has_value() &&
+                    !crux::environment_value("CRUX_CAP_AA").has_value(),
+                "capture_process must not mutate parent environment");
         std::puts("Process capture tests passed.");
         return 0;
     } catch (const std::exception& error) {

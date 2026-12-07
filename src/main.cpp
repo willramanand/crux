@@ -27,6 +27,7 @@
 #include "progress.hpp"
 #include "runtime_embed.hpp"
 #include "stack.hpp"
+#include "stdlib_cache.hpp"
 #include "summary.hpp"
 #include "verify_incremental.hpp"
 
@@ -1403,6 +1404,45 @@ static int run_compiler(int argc, char** argv) {
             import.alias = "__crux_t" + std::to_string(i);
             module.imports.push_back(std::move(import));
         }
+        // Phase 3A: global shared precompiled stdlib cache (strictly `shipped_std` units only;
+        // disabled under `--no-incremental`, `--verify-incremental`, or `CLYNX_STD_CACHE=off`).
+        std::optional<StdlibCache> std_cache;
+        Digest std_ctx_key{};
+        auto ensure_std_cache = [&](const Digest& sec) {
+            if (!std_cache) {
+                std_cache.emplace(resolve_stdlib_cache_dir(no_incremental, false), sec);
+            }
+        };
+        auto make_std_summary_context = [&]() {
+            std::string ctx = "crux-std-summary-ctx-3\n" + compiler_identity +
+                              "\nfrontend=" + frontend +
+                              "\nllvm=" + std::to_string(llvm_identity.size()) + ':' +
+                              llvm_identity + "\n" + target_description_json(*selected) +
+                              "\ncommand=" + command + (test_build ? " test" : "") +
+                              (bench_build ? " bench" : "") + "\nprofiles=";
+            for (const auto& p : build.profiles) {
+                ctx += p;
+                ctx += ',';
+            }
+            ctx += "\nsanitize=" + sanitize_key + "\nunsafe=" + unsafe_checks_key +
+                   "\nrelease=" + (optimize ? o2_cgus_name(o2_cgus()) : "0") + "\nopt=" + option +
+                   (lto_key.empty() ? std::string() : "\nlto=" + lto_key) +
+                   "\ndebug=" + debug_name + "\nremap=" + std::to_string(remap_text.size()) + ':' +
+                   remap_text + "\ntrace=" + (trace_resources ? "1" : "0") +
+                   "\ninstances=" +
+                   (instance_placement() == InstancePlacement::owned ? "owned" : "copies") +
+                   "\nborrow-work-scale=" + std::to_string(request.borrow_work_scale);
+            for (const auto* name :
+                 {"CRUX_INTERNAL_SOURCE_LIMIT", "CRUX_INTERNAL_METADATA_LIMIT",
+                  "CRUX_INTERNAL_EMBED_LIMIT", "CRUX_INTERNAL_LINK_RSP_THRESHOLD",
+                  "CRUX_INTERNAL_MANIFEST_ENTRY_LIMIT", "CRUX_INTERNAL_STACK_SIZE",
+                  "CRUX_INTERNAL_STACK_THREAD", "CRUX_INTERNAL_VENDOR_LINKS",
+                  "CRUX_INTERNAL_VENDOR_ROOT"}) {
+                const auto val = environment_value(name).value_or("\x01unset");
+                ctx += '\n' + std::to_string(val.size()) + ':' + val;
+            }
+            return ctx;
+        };
         // P2 b4 (src/summary.hpp): module summaries on builds that reach the CGU store; every
         // mode that reads checked bodies elsewhere (layout / lint / docs / header / emit-obj /
         // panic gate / borrow facts / O2's whole-program CGU) runs without them. P2 a4b
@@ -1432,6 +1472,10 @@ static int run_compiler(int argc, char** argv) {
                 summaries->context += '\n' + std::to_string(field.size()) + ':' + field;
             }
             summaries->secret = secret_value ? *secret_value : cache_secret();
+            summaries->std_context = make_std_summary_context();
+            ensure_std_cache(summaries->secret);
+            std_ctx_key =
+                StdlibCache::summary_context_key(summaries->secret, summaries->std_context);
             // Slice 2: read before the load, so recorded body spans can skip lexing.
             if (summaries->read) {
                 timings.measure("summary_read", [&] {
@@ -1439,6 +1483,11 @@ static int run_compiler(int argc, char** argv) {
                     if (auto file =
                             read_summaries(summaries->secret, summary_file, summary_size_file)) {
                         summaries->loaded = std::move(*file);
+                    }
+                    if (std_cache && std_cache->enabled()) {
+                        if (auto std_sum = std_cache->load_summaries(std_ctx_key)) {
+                            summaries->std_loaded = std::move(*std_sum);
+                        }
                     }
                 });
             }
@@ -1981,6 +2030,7 @@ static int run_compiler(int argc, char** argv) {
         }
         const auto summary_reach_file = fs::absolute(cache_root / request_slot / "summaries.reach");
         std::optional<SummaryReachMap> summary_reach;
+        std::optional<SummaryReachMap> std_reach;
         if (summaries && summaries->skipped_units > 0) {
             check_cache_links(cache_root, request_slot);
             uint64_t total_source_bytes = 0;
@@ -1989,6 +2039,38 @@ static int run_compiler(int argc, char** argv) {
             }
             summary_reach = read_summary_reach(summaries->secret, summary_reach_file,
                                                summary_size_bound(total_source_bytes));
+            if (summaries->std_skipped_units > 0 && std_cache && std_cache->enabled()) {
+                std_reach = std_cache->load_reach(std_ctx_key);
+                if (std_reach) {
+                    if (!summary_reach) {
+                        summary_reach.emplace();
+                    }
+                    size_t hydrated_reach = 0;
+                    for (size_t u = 0; u < program.units.size(); ++u) {
+                        if (!summaries->used_std[u] || u >= summaries->predict.size() ||
+                            u >= summaries->std_predict.size()) {
+                            continue;
+                        }
+                        const std::string local_key(
+                            reinterpret_cast<const char*>(summaries->predict[u].data()), hash_size);
+                        const std::string std_key(
+                            reinterpret_cast<const char*>(summaries->std_predict[u].data()),
+                            hash_size);
+                        if (!summary_reach->units.contains(local_key)) {
+                            if (const auto found = std_reach->units.find(std_key);
+                                found != std_reach->units.end()) {
+                                summary_reach->units.emplace(local_key, found->second);
+                                ++hydrated_reach;
+                            }
+                        }
+                    }
+                    if (explain_cache && hydrated_reach > 0) {
+                        const progress::Hold quiet;
+                        std::cerr << "[cache] stdlib cache hydrated " << hydrated_reach
+                                  << " stdlib module summaries\n";
+                    }
+                }
+            }
         }
         const auto make_reach_options = [&]() {
             ReachabilityOptions opts;
@@ -2026,12 +2108,18 @@ static int run_compiler(int argc, char** argv) {
         // every CGU is rebuilt.
         const bool use_store = fault == IrFault::None && !emit_llvm;
         const auto secret = secret_value ? *secret_value : cache_secret();
+        if (use_store) {
+            ensure_std_cache(secret);
+        }
+        StatIndex stat_index(secret, fs::absolute(cache_root / "stat-index.v1"),
+                             no_incremental || !use_store || stat_index_bypassed());
         const ObjectStore store(object_directory, secret);
         std::vector<Digest> keys, digests(cgu_count);
         std::vector<uint64_t> sizes(cgu_count, 0);
         // Where each CGU's object is for the link: the store (reused) or staging (built).
         std::vector<fs::path> objects(cgu_count);
         std::vector<bool> reused(cgu_count, false);
+        std::vector<bool> std_reused(cgu_count, false);
         std::vector<size_t> misses;
         // The slot's previous manifest (verified), if any: its earlier entries are carried into
         // the new one (D60), so reverting an edit reuses the objects built before it.
@@ -2063,7 +2151,7 @@ static int run_compiler(int argc, char** argv) {
                 const auto limit = is_vendor_archive(file)
                                        ? object_size_limit
                                        : static_cast<uint64_t>(source_size_limit());
-                const auto digest = file_product_digest(secret, file, limit);
+                const auto digest = stat_index.product_digest_of(file, limit);
                 link_identity +=
                     "\n" + file.string() + "=" +
                     (digest ? std::to_string(digest->size) + ":" + to_hex(digest->digest)
@@ -2114,6 +2202,13 @@ static int run_compiler(int argc, char** argv) {
                         callees[i] = found->second->callees;
                         keys[i] =
                             copy_key(secret, base_keys[i], program, cgus, *callees[i], unit_input);
+                    } else if (use_store && !no_incremental && std_cache && std_cache->enabled() &&
+                               is_std_cache_eligible(program, cgus, i)) {
+                        if (auto std_callees = std_cache->get_callees(base_keys[i])) {
+                            callees[i] = std::move(*std_callees);
+                            keys[i] = copy_key(secret, base_keys[i], program, cgus, *callees[i],
+                                               unit_input);
+                        }
                     }
                 }
             }
@@ -2123,8 +2218,8 @@ static int run_compiler(int argc, char** argv) {
                     recorded.emplace(entry.key, &entry);
                 }
             }
-            // Every reused object is re-hashed against its MAC'd record (no mtime trust); P2 b1:
-            // the objects are hashed on the pool (-j), the results taken in CGU order.
+            // Every reused object is verified against its MAC'd record (with stat-index fast path
+            // under 2s racily-clean guard); P2 b1: verified on the pool (-j) in CGU order.
             std::vector<const ManifestEntry*> entries(cgu_count, nullptr);
             for (size_t i = 0; i < cgu_count; ++i) {
                 const auto found = recorded.find(keys[i]);
@@ -2136,14 +2231,43 @@ static int run_compiler(int argc, char** argv) {
             const auto escaped = run_pool(
                 jobs ? std::min(jobs, cgu_count) : default_workers(cgu_count), cgu_count,
                 [&](size_t i) {
-                    present[i] =
-                        entries[i] && store.get(keys[i], entries[i]->digest, entries[i]->size) ? 1
-                                                                                               : 0;
+                    present[i] = entries[i] && store.get(keys[i], entries[i]->digest,
+                                                         entries[i]->size, &stat_index)
+                                     ? 1
+                                     : 0;
                     return true;
                 });
             for (const auto& error : escaped) {
                 if (error) {
                     std::rethrow_exception(error);
+                }
+            }
+            // Phase 3A: on local miss for a `shipped_std` CGU, check the global stdlib cache.
+            std::vector<std::optional<FileDigest>> std_hits(cgu_count);
+            if (use_store && !no_incremental && std_cache && std_cache->enabled()) {
+                std::vector<size_t> std_candidates;
+                for (size_t i = 0; i < cgu_count; ++i) {
+                    if (present[i] == 0 && (!copying || callees[i]) &&
+                        is_std_cache_eligible(program, cgus, i)) {
+                        std_candidates.push_back(i);
+                    }
+                }
+                if (!std_candidates.empty()) {
+                    const size_t std_workers =
+                        jobs ? std::min(jobs, std_candidates.size())
+                             : default_workers(std_candidates.size());
+                    const auto std_escaped =
+                        run_pool(std_workers, std_candidates.size(), [&](size_t idx) {
+                            const size_t i = std_candidates[idx];
+                            std_hits[i] =
+                                std_cache->materialize_object(keys[i], store.path(keys[i]));
+                            return true;
+                        });
+                    for (const auto& error : std_escaped) {
+                        if (error) {
+                            std::rethrow_exception(error);
+                        }
+                    }
                 }
             }
             // Test-only stale-cache mutant (P2 b8, --verify-incremental's RED proof):
@@ -2158,6 +2282,13 @@ static int run_compiler(int argc, char** argv) {
                     reused[i] = true;
                     digests[i] = found->second->digest;
                     sizes[i] = found->second->size;
+                    objects[i] = store.path(keys[i]);
+                } else if (std_hits[i]) {
+                    timings.counters.object_bytes_rehashed += std_hits[i]->size;
+                    reused[i] = true;
+                    std_reused[i] = true;
+                    digests[i] = std_hits[i]->digest;
+                    sizes[i] = std_hits[i]->size;
                     objects[i] = store.path(keys[i]);
                 } else if (const ManifestEntry* old =
                                stale_fault && manifest && i < manifest->cgus.size()
@@ -2184,12 +2315,19 @@ static int run_compiler(int argc, char** argv) {
             };
             if (!misses.empty() || !manifest) {
                 if (explain_cache) {
+                    for (size_t i = 0; i < cgu_count; ++i) {
+                        if (std_reused[i]) {
+                            cgu_explain += "[cache] cgu " + std::to_string(i) + " (" +
+                                           cgu_label(i) + ") reused from global stdlib cache\n";
+                        }
+                    }
                     if (no_incremental) {
                         cgu_explain += "[cache] cgu cache bypassed (--no-incremental)\n";
                     } else if (!use_store) {
                         cgu_explain += "[cache] cgu cache disabled (emit-llvm or fault injection)\n";
                     } else if (!manifest) {
                         cgu_explain += "[cache] no cgu manifest (rebuilding " +
+                                       std::to_string(misses.size()) + " of " +
                                        std::to_string(cgu_count) + " cgus)\n";
                     } else {
                         for (const size_t i : misses) {
@@ -2622,6 +2760,29 @@ static int run_compiler(int argc, char** argv) {
                 for (const size_t cgu : misses) {
                     objects[cgu] = store.put(keys[cgu], objects[cgu], digests[cgu], sizes[cgu]);
                 }
+                // Phase 3A: best-effort atomic publish of freshly built `shipped_std` CGUs into
+                // the global shared stdlib cache (never user/project units).
+                if (std_cache && std_cache->enabled()) {
+                    std::vector<size_t> std_built;
+                    for (const size_t cgu : misses) {
+                        if (is_std_cache_eligible(program, cgus, cgu)) {
+                            std_built.push_back(cgu);
+                        }
+                    }
+                    if (!std_built.empty()) {
+                        const size_t pub_workers =
+                            jobs ? std::min(jobs, std_built.size())
+                                 : default_workers(std_built.size());
+                        (void)run_pool(pub_workers, std_built.size(), [&](size_t idx) {
+                            const size_t cgu = std_built[idx];
+                            std_cache->publish_object(keys[cgu], objects[cgu], sizes[cgu]);
+                            if (copying && callees[cgu]) {
+                                std_cache->publish_callees(base_keys[cgu], *callees[cgu]);
+                            }
+                            return true;
+                        });
+                    }
+                }
             }
             timings.counters.cgus_reused += cgu_count - misses.size();
             checks[active] = "passed";
@@ -2918,7 +3079,27 @@ static int run_compiler(int argc, char** argv) {
                     output.parent_path() /
                     ("." + dll.filename().string() + ".crux-staged-" + unique_suffix()));
                 fs::copy_file(dll, staged_dll.path, fs::copy_options::overwrite_existing);
-                publish_file(staged_dll.path, output.parent_path() / dll.filename());
+                const auto dst_dll = output.parent_path() / dll.filename();
+                try {
+                    publish_file(staged_dll.path, dst_dll);
+                } catch (const std::runtime_error&) {
+                    // A concurrent sibling build (e.g. parallel `tests/*.cx`) may have already
+                    // published the identical DLL and started a test process holding it open.
+                    // Verify exact BLAKE3 content match before accepting the existing DLL.
+                    if (sanitizer_runtime_missing(*selected, sanitize, output)) {
+                        throw;
+                    }
+                    std::error_code ec;
+                    const auto src_size = fs::file_size(dll, ec);
+                    if (ec) {
+                        throw;
+                    }
+                    const auto dst_size = fs::file_size(dst_dll, ec);
+                    if (ec || dst_size != src_size ||
+                        file_fingerprint(dst_dll) != file_fingerprint(dll)) {
+                        throw;
+                    }
+                }
             }
             if (fs::exists(staged_implib.path, ignored)) {
                 auto implib = output;
@@ -3134,6 +3315,16 @@ static int run_compiler(int argc, char** argv) {
                 if (reached.status != BoundedRead::Ok || reached.text != reach_text) {
                     replace_file(summary_reach_file, reach_text);
                 }
+                if (use_store && std_cache && std_cache->enabled()) {
+                    const auto fresh_std_sum =
+                        collect_std_summaries(program, cgus, unit_inputs, &copied);
+                    if (!fresh_std_sum.units.empty()) {
+                        const auto fresh_std_reach = collect_std_summary_reach(
+                            program, *summaries, summary_reach ? &*summary_reach : nullptr,
+                            std_reach ? &*std_reach : nullptr);
+                        std_cache->publish_summaries(std_ctx_key, fresh_std_sum, fresh_std_reach);
+                    }
+                }
             });
         }
         // P1c 15 (D42): the input manifest, written last: it vouches for the CGU manifest and
@@ -3165,7 +3356,7 @@ static int run_compiler(int argc, char** argv) {
                     const auto limit = is_vendor_archive(file)
                                            ? object_size_limit
                                            : static_cast<uint64_t>(source_size_limit());
-                    const auto digest = file_product_digest(secret, file, limit);
+                    const auto digest = stat_index.product_digest_of(file, limit);
                     if (!digest || !vendor_recorded) {
                         vendor_recorded = false;
                         break;
@@ -3232,6 +3423,7 @@ static int run_compiler(int argc, char** argv) {
                 fs::remove(input_manifest_file, ignored);
             }
         }
+        stat_index.save();
         records.stop();
         // Scratch space belongs to the lock holder: remove it before releasing the lock.
         staging_scope.reset();
