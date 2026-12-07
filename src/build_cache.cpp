@@ -983,6 +983,43 @@ std::string directory_listing_probe(const fs::path& dir) {
     }
     return hasher.hex_digest();
 }
+namespace {
+bool path_exact_case(const fs::path& path) {
+    const auto fname = path.filename();
+    if (fname.empty() || fname == "." || fname == "..") {
+        return true;
+    }
+#ifdef _WIN32
+    const auto& native = fname.native();
+    if (native.find_first_of(L"*?") == std::wstring::npos) {
+        WIN32_FIND_DATAW data{};
+        const HANDLE handle = FindFirstFileW(path.c_str(), &data);
+        if (handle != INVALID_HANDLE_VALUE) {
+            FindClose(handle);
+            return std::wstring_view(data.cFileName) == native;
+        }
+        const DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+            return false;
+        }
+        return true;
+    }
+#endif
+    const auto parent = path.parent_path();
+    if (parent.empty()) {
+        return true;
+    }
+    std::error_code dir_err;
+    fs::directory_iterator it(parent, dir_err);
+    for (const fs::directory_iterator end; !dir_err && it != end; it.increment(dir_err)) {
+        if (it->path().filename() == fname) {
+            return true;
+        }
+    }
+    return static_cast<bool>(dir_err);
+}
+} // namespace
+
 std::string evaluate_probe(const InputProbe& probe) {
     try {
         const fs::path path(
@@ -992,7 +1029,10 @@ std::string evaluate_probe(const InputProbe& probe) {
         switch (probe.kind) {
         case InputProbe::Exists: {
             const bool value = fs::exists(path, error);
-            return flag(value);
+            if (error) {
+                return "!";
+            }
+            return flag(value && path_exact_case(path));
         }
         case InputProbe::Regular: {
             const bool value = fs::is_regular_file(path, error);

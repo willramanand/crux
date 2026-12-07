@@ -448,6 +448,37 @@ class LspTests(unittest.TestCase):
         self.assertNotIn(2,[m['params'].get('version') for m in client.published()])
         self.assertEqual(client.stop(),0)
 
+    def test_repeated_analysis_with_persistent_pools(self):
+        # Perf P1a M3: repeated analysis of the same multi-unit workspace across versions must not
+        # leak cached Crux tables or stale thread_local state across persistent pool waves.
+        for idx in range(1, 5):
+            self.write(f'dep{idx}.cx', f'module dep{idx};\npub fn v{idx}(): i32 {{ return {idx}; }}\n')
+        path=self.root/'main.cx'
+        client=self.client()
+        clean_src=(
+            'module main;\nimport dep1;\nimport dep2;\nimport dep3;\nimport dep4;\n'
+            'fn main(): i32 { return dep1::v1() + dep2::v2() + dep3::v3() + dep4::v4(); }\n'
+        )
+        bad_src=(
+            'module main;\nimport dep1;\nimport dep2;\nimport dep3;\nimport dep4;\n'
+            'fn main(): i32 { let bad: bool = dep1::v1(); return 0; }\n'
+        )
+        change = lambda v, text: client.notify('textDocument/didChange', {
+            'textDocument': {'uri': uri(path), 'version': v},
+            'contentChanges': [{'text': text}],
+        })
+        client.open(path, clean_src)
+        self.assertEqual(errors(client.diagnostics(path, 1)), [])
+        change(2, bad_src)
+        self.assertTrue(errors(client.diagnostics(path, 2)))
+        change(3, clean_src)
+        self.assertEqual(errors(client.diagnostics(path, 3)), [])
+        change(4, bad_src)
+        self.assertTrue(errors(client.diagnostics(path, 4)))
+        change(5, clean_src)
+        self.assertEqual(errors(client.diagnostics(path, 5)), [])
+        self.assertEqual(client.stop(), 0)
+
     def test_cancellation(self):
         path=self.root/'main.cx'
         client=self.client()

@@ -41,8 +41,7 @@ std::string loader_answer(const InputProbe& probe, const SourceProvider& sources
             if (sources.text(path)) {
                 return "1";
             }
-            const bool value = fs::exists(path, error);
-            return error ? "!" : flag(value);
+            return evaluate_probe(probe);
         }
         case InputProbe::Regular: {
             if (sources.text(path)) {

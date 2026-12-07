@@ -2701,6 +2701,54 @@ class CompilerTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertEqual([d["code"] for d in json.loads(result.stdout)["diagnostics"]], ["E0005"])
 
+    def test_priority_flag_and_linker_threads(self):
+        # Perf P1a: `--priority=below-normal|normal|high`, `CLYNX_PRIORITY`, invalid `--priority`
+        # E0005, and linker thread capping (`/threads:N` on Windows, `--threads=N` on Linux lld).
+        source = self.fixture("module prio;\nfn main(): i32 { return 7; }\n", "prio_main")
+        bad = self.envelope(self.invoke("build", source, "--priority=bogus", "--format", "json"))
+        self.assertEqual([d["code"] for d in bad["diagnostics"]], ["E0005"], bad)
+
+        for level in ("below-normal", "normal", "high"):
+            with self.subTest(priority=level):
+                exe = WORK / f"prio_{level}"
+                if os.name == "nt":
+                    exe = exe.with_suffix(".exe")
+                res = self.envelope(self.invoke("build", source, "-o", exe, f"--priority={level}",
+                                                "--format", "json"))
+                self.assertEqual(res["diagnostics"], [], res)
+                self.assertEqual(subprocess.run([exe]).returncode, 7)
+
+        env_res = self.envelope(self.invoke("check", source, "--format", "json",
+                                            env={"CLYNX_PRIORITY": "normal"}))
+        self.assertEqual(env_res["diagnostics"], [], env_res)
+
+        line_explicit = WORK / "prio_j4.link"
+        exe_j4 = WORK / ("prio_j4" + (".exe" if os.name == "nt" else ""))
+        r_j4 = self.envelope(self.invoke("build", source, "-o", exe_j4, "-j", "4",
+                                         "--format", "json",
+                                         env={"CRUX_INTERNAL_LINK_LINE": str(line_explicit)}))
+        self.assertEqual(r_j4["diagnostics"], [], r_j4)
+        args_j4 = line_explicit.read_text().splitlines()
+        if os.name == "nt":
+            self.assertIn("/threads:4", args_j4)
+        elif any("lld" in a for a in args_j4):
+            self.assertIn("--threads=4", args_j4)
+
+        line_default = WORK / "prio_def.link"
+        exe_def = WORK / ("prio_def" + (".exe" if os.name == "nt" else ""))
+        r_def = self.envelope(self.invoke("build", source, "-o", exe_def, "--format", "json",
+                                          env={"CRUX_INTERNAL_LINK_LINE": str(line_default)}))
+        self.assertEqual(r_def["diagnostics"], [], r_def)
+        args_def = line_default.read_text().splitlines()
+        prefix = "/threads:" if os.name == "nt" else "--threads="
+        if os.name == "nt" or any("lld" in a for a in args_def):
+            matches = [a for a in args_def if a.startswith(prefix)]
+            self.assertEqual(len(matches), 1, args_def)
+            threads = int(matches[0][len(prefix):])
+            self.assertGreaterEqual(threads, 1)
+            if (os.cpu_count() or 1) > 16:
+                self.assertLessEqual(threads, 10)
+
     def test_parallel_codegen_contains_worker_faults(self):
         """P1c 13: an LLVM fatal error, crash or abort in CGU k on a worker thread (-j4) ends the
         build with one E9001 report and an ordinary exit (fatal 1, crash 70), never a signal or
@@ -2728,6 +2776,93 @@ class CompilerTests(unittest.TestCase):
         env = dict(os.environ, CRUX_INTERNAL_IR_FAULT="llvm-crash", CRUX_INTERNAL_IR_FAULT_CGU="8")
         result, _, _ = self.parallel_build(source, "fault", "-j", "4", env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_deep_nesting_parallel_cgu_build(self):
+        # Perf P1a B1: parallel CGU codegen (`cgu_codegen`) must run on the 256 MiB frontend stack
+        # (`run_frontend_pool`), matching `-j 1`. Deeply nested valid programs near the default
+        # nesting limit with a `std` import (multiple CGU misses) must build and run cleanly at `-j 4`.
+        depth = 550
+        src = self.fixture(
+            "module deep_parallel;\n"
+            "import std::string::String;\n"
+            "fn f(c: bool): i32 {\n"
+            "    var x: i32 = 0;\n"
+            + ("if (c) { x = x + 1; " * depth)
+            + ("} " * depth)
+            + "\n    return x;\n}\n"
+            "fn main(): i32 {\n"
+            '    let s = String.from("ok");\n'
+            f"    if (s.len() == 2) {{ return f(true) - {depth}; }}\n"
+            "    return 1;\n"
+            "}\n",
+            "deep_parallel",
+        )
+        exe = WORK / ("deep_parallel" + (".exe" if os.name == "nt" else ""))
+        cache = WORK / "deep_parallel_cache"
+        shutil.rmtree(cache, ignore_errors=True)
+        res = self.envelope(self.invoke("build", src, "-o", exe, "-j", "4",
+                                        "--cache-root", cache, "--format", "json"))
+        self.assertEqual(res["diagnostics"], [], res)
+        self.assertEqual(res["checks"]["code_generation"], "passed", res)
+        self.assertEqual(subprocess.run([exe], timeout=10 * SCALE).returncode, 0)
+
+    def test_force_cx_tables_overlay_parity(self):
+        # Perf P1a M1: non-standalone `--frontend=crux` builds skip the redundant `cx.check` +
+        # `cx.import` round-trip by default, while `CRUX_INTERNAL_FORCE_CX_TABLES=1` still exercises
+        # the overlay path with identical behavior and CGU object digests.
+        src = self.fixture(
+            "module overlay_parity;\n"
+            "import std::string::String;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::json;\n"
+            "import std::json::typed;\n"
+            "interface Measure { fn score(self: &Self): i64; }\n"
+            "struct Item impl Measure, typed::Encode, typed::Decode {\n"
+            "    pub id: i64;\n"
+            "    pub name: String;\n"
+            "}\n"
+            "fn Item.score(self: &Item): i64 { return self.id * 2; }\n"
+            "fn total<T: Measure>(x: &T): i64 { return x.score(); }\n"
+            "fn main(): i32 {\n"
+            "    var list = ArrayList<i64>.new();\n"
+            "    list.push(10);\n"
+            "    list.push(20);\n"
+            '    let it = Item { id: 7, name: String.from("crux") };\n'
+            "    let encoded = json::encode(&it, json::Format.compact());\n"
+            "    if (encoded.len() == 0) { return 1; }\n"
+            "    if (total(&it) != 14) { return 2; }\n"
+            "    if (list.len() != 2) { return 3; }\n"
+            "    return 42;\n"
+            "}\n",
+            "overlay_parity",
+        )
+        digests = {}
+        timings = {}
+        for label, force in (("normal", "0"), ("forced", "1")):
+            exe = WORK / f"overlay_{label}{'.exe' if os.name == 'nt' else ''}"
+            cache = WORK / f"overlay_{label}_cache"
+            tfile = WORK / f"overlay_{label}_timings.json"
+            shutil.rmtree(cache, ignore_errors=True)
+            env = {}
+            if force == "1":
+                env["CRUX_INTERNAL_FORCE_CX_TABLES"] = "1"
+            res = self.envelope(self.invoke("build", src, "-o", exe,
+                                            "--cache-root", cache,
+                                            "--timings", tfile,
+                                            "--format", "json", env=env))
+            self.assertEqual(res["diagnostics"], [], (label, res))
+            self.assertEqual(subprocess.run([exe], timeout=10 * SCALE).returncode, 42, label)
+            timings[label] = json.loads(tfile.read_text(encoding="utf-8"))["milliseconds"]
+            meta_files = list(cache.rglob("metadata.json"))
+            self.assertEqual(len(meta_files), 1, meta_files)
+            meta = json.loads(meta_files[0].read_text(encoding="utf-8"))
+            digests[label] = [(c["name"], c["digest"]) for c in meta["cgus"]]
+
+        self.assertNotIn("cx.check", timings["normal"])
+        self.assertNotIn("cx.import", timings["normal"])
+        self.assertIn("cx.check", timings["forced"])
+        self.assertIn("cx.import", timings["forced"])
+        self.assertEqual(digests["normal"], digests["forced"])
 
     # P1b 11c: LLVM's IR parser is reachable only through the ir-text fault hook; normal builds
     # hand LLVM the module the builder made, never text another process could have written.
@@ -24301,6 +24436,124 @@ fn main(): i32 {
                            cwd=WORK,timeout=120,capture_output=True)
         self.assertEqual(ran.returncode,22)
         self.assertEqual(set(json.loads(timing.read_text())["milliseconds"]),{"input_manifest"})
+
+    def test_stdlib_vendored_noop_lto_and_verify_incremental(self):
+        """Stdlib vendored apps (std::http + std::json + std::sql + std::validate) skip discarded
+        double-frontend cx.check, hit check_noop at O0, O2, and O2 --lto=thin (even when vendor
+        archives exceed source_size_limit), and pass --verify-incremental at O0 and O2."""
+        source=self.fixture(
+            "module main;\nimport std::http;\nimport std::json;\nimport std::sql;\n"
+            "import std::validate;\nfn main(): i32 { return 0; }\n",
+            "stdlib_noop",
+        )
+        folder=source.parent
+        exe=".exe" if os.name=="nt" else ""
+        timing=folder/"timings.json"
+        cache=folder/"cache"
+        def run_build(out_path,*extra,env=None):
+            timing.unlink(missing_ok=True)
+            res=subprocess.run(
+                [str(COMPILER),"build",str(source),"-o",str(out_path),"--cache-root",str(cache),
+                 "--timings",str(timing),"--format","json",*extra],
+                cwd=WORK,capture_output=True,text=True,encoding="utf-8",timeout=300,env=env,
+            )
+            self.assertEqual(res.returncode,0,res.stdout+res.stderr)
+            report=json.loads(res.stdout)
+            self.assertEqual(report["status"],"success",report)
+            return report,json.loads(timing.read_text()),res.stderr
+
+        out_o0=folder/("app_o0"+exe)
+        _,cold_o0,_=run_build(out_o0)
+        self.assertFalse(cold_o0["cache_hit"])
+        self.assertNotIn("cx.check",cold_o0["milliseconds"])
+        self.assertNotIn("cx.import",cold_o0["milliseconds"])
+
+        _,noop_o0,_=run_build(out_o0)
+        self.assertTrue(noop_o0["cache_hit"])
+        self.assertFalse(noop_o0["llvm_loaded"])
+        self.assertEqual(set(noop_o0["milliseconds"]),{"input_manifest"})
+
+        out_o2=folder/("app_o2"+exe)
+        _,cold_o2,_=run_build(out_o2,"--release")
+        self.assertFalse(cold_o2["cache_hit"])
+        self.assertNotIn("cx.check",cold_o2["milliseconds"])
+        _,noop_o2,_=run_build(out_o2,"--release")
+        self.assertTrue(noop_o2["cache_hit"])
+        self.assertFalse(noop_o2["llvm_loaded"])
+        self.assertEqual(set(noop_o2["milliseconds"]),{"input_manifest"})
+
+        out_lto=folder/("app_lto"+exe)
+        _,cold_lto,_=run_build(out_lto,"--release","--lto=thin")
+        self.assertFalse(cold_lto["cache_hit"])
+        _,noop_lto,_=run_build(out_lto,"--release","--lto=thin")
+        self.assertTrue(noop_lto["cache_hit"])
+        self.assertFalse(noop_lto["llvm_loaded"])
+        self.assertEqual(set(noop_lto["milliseconds"]),{"input_manifest"})
+
+        # Vendor archives (> 256 KiB, e.g. aws-lc-5.12.0.a ~5.4 MiB) still hit check_noop even
+        # when CRUX_INTERNAL_SOURCE_LIMIT is lowered below archive size (only .cx/notices use it).
+        low_limit_env={**os.environ,"CRUX_INTERNAL_SOURCE_LIMIT":str(256*1024)}
+        out_lim=folder/("app_lim"+exe)
+        _,cold_lim,_=run_build(out_lim,env=low_limit_env)
+        self.assertFalse(cold_lim["cache_hit"])
+        _,noop_lim,_=run_build(out_lim,env=low_limit_env)
+        self.assertTrue(noop_lim["cache_hit"])
+        self.assertFalse(noop_lim["llvm_loaded"])
+        self.assertEqual(set(noop_lim["milliseconds"]),{"input_manifest"})
+
+        for extra in ((),("--release",)):
+            out_v=out_o2 if extra else out_o0
+            ver=subprocess.run(
+                [str(COMPILER),"build",str(source),"-o",str(out_v),"--cache-root",str(cache),
+                 "--verify-incremental",*extra],
+                cwd=WORK,capture_output=True,text=True,encoding="utf-8",timeout=300,
+            )
+            self.assertEqual(ver.returncode,0,ver.stdout+ver.stderr)
+            self.assertIn("--verify-incremental: matches a clean build",ver.stderr)
+
+    def test_explain_cache_flag(self):
+        """--explain-cache prints [cache] reasons to stderr on cold, noop, 1-file edit, missing
+        output, and --no-incremental without breaking --format json stdout."""
+        source=self.module_fixture({
+            "main.cx":"module app; import dep; fn main():i32{return dep::v();}",
+            "dep.cx":"module dep; pub fn v():i32{return 1;}",
+        })
+        folder=source.parent
+        exe=".exe" if os.name=="nt" else ""
+        output=folder/("explain"+exe)
+        cache=folder/"cache"
+        def run_explain(*extra):
+            res=subprocess.run(
+                [str(COMPILER),"build",str(source),"-o",str(output),"--cache-root",str(cache),
+                 "--explain-cache","--format","json",*extra],
+                cwd=WORK,capture_output=True,text=True,encoding="utf-8",timeout=120,
+            )
+            self.assertEqual(res.returncode,0,res.stdout+res.stderr)
+            data=json.loads(res.stdout)
+            self.assertEqual(data["status"],"success",data)
+            return res.stderr
+
+        cold_err=run_explain()
+        self.assertIn("[cache] no input manifest",cold_err)
+        self.assertIn("[cache] no cgu manifest",cold_err)
+
+        noop_err=run_explain()
+        self.assertIn("[cache] noop manifest hit (2 inputs verified)",noop_err)
+
+        (folder/"dep.cx").write_text("module dep; pub fn v():i32{return 2;}",encoding="utf-8")
+        edit_err=run_explain()
+        self.assertIn("[cache] source/vendor file changed or exceeded limit:",edit_err)
+        self.assertIn("dep.cx",edit_err)
+        self.assertIn("key miss",edit_err)
+
+        output.unlink()
+        relink_err=run_explain()
+        self.assertIn("[cache] output binary modified/missing:",relink_err)
+        self.assertIn("[cache] link identity or output binary changed (relinking)",relink_err)
+
+        noinc_err=run_explain("--no-incremental")
+        self.assertIn("[cache] noop skipped: --no-incremental",noinc_err)
+        self.assertIn("[cache] cgu cache bypassed (--no-incremental)",noinc_err)
 
     def test_missing_toolchain_is_reported_after_the_frontend(self):
         """A missing LLVM library or linker is E9000 after the frontend (D69), never masked by the

@@ -989,12 +989,14 @@ int process(const std::vector<std::string>& arguments, unsigned timeout_ms, bool
     }
     return static_cast<int>(code);
 #else
-    (void)tool; // EcoQoS is Windows-only
     auto pid = fork();
     if (pid < 0) {
         throw std::runtime_error("fork failed");
     }
     if (pid == 0) {
+        if (tool) {
+            tune_child(nullptr);
+        }
         execv(argv[0], const_cast<char* const*>(argv.data()));
         _exit(127);
     }

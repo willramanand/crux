@@ -9002,7 +9002,7 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
                              summaries ? summaries->tainted[index] : uint8_t{0}});
         }
         std::vector<uint64_t> spent(order.size(), 0);
-        const auto errors = run_pool(workers, order.size(), [&](size_t i) {
+        const auto errors = run_frontend_pool(workers, order.size(), [&](size_t i) {
             check_unit(order[i], spent[i]);
             return true;
         });

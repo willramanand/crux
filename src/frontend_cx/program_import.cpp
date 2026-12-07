@@ -7,6 +7,7 @@
 #include "crux.hpp"
 #include "cxf_abi.h"
 #include "frontend_cx/ast_schema.hpp"
+#include "frontend_cx/bridge.hpp"
 #include "frontend_cx/host.hpp"
 #include "layout.hpp"
 #include "summary.hpp"
@@ -904,7 +905,7 @@ bool parse_bodies_dump(std::string_view text, uint32_t expected_units,
     std::vector<std::string> errors(expected_units);
     std::atomic<bool> ok{true};
     const size_t workers = expected_units >= 4 ? frontend_workers(expected_units) : 1;
-    run_pool(workers, expected_units, [&](size_t u) {
+    run_frontend_pool(workers, expected_units, [&](size_t u) {
         if (!parse_bodies_unit_slice(slices[u], static_cast<uint32_t>(u), out[u], node_counts[u],
                                      errors[u])) {
             ok.store(false, std::memory_order_relaxed);
@@ -4405,6 +4406,67 @@ struct StandaloneDeclSnapshot {
 
 } // namespace
 
+// Pre-check aligned with `can_rehydrate_standalone()`: non-standalone `--frontend=crux` builds
+// use this to skip the redundant `cx.check` + `cx.import` round-trip when C++ `check()` owns the
+// program, unless `CRUX_INTERNAL_FORCE_CX_TABLES=1` explicitly exercises the overlay path.
+bool can_potentially_rehydrate_standalone(const Program& program) {
+    for (const auto& uptr : program.units) {
+        if (!uptr) {
+            return false;
+        }
+        const auto& mod = uptr->module;
+        if (!mod.aliases.empty() || !mod.interfaces.empty() || !mod.conformances.empty() ||
+            !mod.associated_definitions.empty()) {
+            return false;
+        }
+        for (const auto& s : mod.structures) {
+            if (s.c_enum) {
+                return false;
+            }
+            if (!program.target &&
+                (s.c_union || layout::packed_cap(s.annotations) != 0 || layout::has_bitfields(s))) {
+                return false;
+            }
+        }
+        for (const auto& e : mod.enumerations) {
+            if (e.has_backing_int()) {
+                return false;
+            }
+            for (const auto& v : e.variants) {
+                if (v.inactive || !v.target_conditions.empty()) {
+                    return false;
+                }
+            }
+        }
+        for (const auto& c : mod.constants) {
+            if (!is_simple_type_name(c.type.name.str()) || !is_simple_const_expr(c.expr.get())) {
+                return false;
+            }
+        }
+        for (const auto& g : mod.globals) {
+            if ((g.is_static || g.c_extern) && !is_simple_const_expr(g.initializer.get())) {
+                return false;
+            }
+        }
+        for (const auto& f : mod.functions) {
+            if (f.async_function || f.const_fn || f.test || f.bench || f.default_body_template ||
+                f.builtin || f.closure || !f.borrow_from.empty() || !f.borrow_from_more.empty()) {
+                return false;
+            }
+            for (const auto& p : f.parameters) {
+                if (p.params) {
+                    return false;
+                }
+            }
+            if (!f.summary_skipped && f.lazy_body.end == 0 &&
+                !parsed_stmt_is_standalone_safe(f.body.get())) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool import_program_from_tables(Program& program, const CxfTables& tables, std::string& error) {
     if (!validate_tables(tables, program.units.size(), error)) {
         return false;
@@ -4749,7 +4811,7 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
     std::vector<std::vector<std::unique_ptr<Structure>>> worker_tuples(unit_count);
     std::vector<std::vector<std::unique_ptr<Enumeration>>> worker_results(unit_count);
     const size_t workers = unit_count >= 4 ? frontend_workers(unit_count) : 1;
-    run_pool(workers, unit_count, [&](size_t u) {
+    run_frontend_pool(workers, unit_count, [&](size_t u) {
         const auto& pb = bodies_units[u];
         if (pb.unsupported) {
             return true;

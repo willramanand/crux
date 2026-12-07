@@ -7,6 +7,7 @@
 #include <string>
 
 namespace crux {
+struct Program;
 struct Source;
 namespace frontend_cx {
 // False in cruxc0 and in a CRUX_FRONTEND_CX=OFF build: `--frontend=crux` is then E0005.
@@ -42,5 +43,9 @@ void install_borrow_checker();
 inline void install_recheck() {
     install_checker();
 }
+// Fast structural pre-check before invoking cxf_check_tables / cx.import: returns false whenever
+// the already-loaded AST modules contain constructs that can_rehydrate_standalone() is guaranteed
+// to reject (interfaces, conformances, type aliases, associated definitions, try/await, etc.).
+bool can_potentially_rehydrate_standalone(const Program& program);
 } // namespace frontend_cx
 } // namespace crux
