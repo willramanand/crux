@@ -34,7 +34,7 @@
 namespace crux {
 
 inline constexpr char std_snapshot_magic[8] = {'C', 'X', 'M', 'D', '0', '1', '\0', '\0'};
-inline constexpr uint32_t std_snapshot_version = 1;
+inline constexpr uint32_t std_snapshot_version = 2;
 inline constexpr size_t std_snapshot_header_bytes = 48; // 8 magic + 4 ver + 4 flags + 32 MAC
 inline constexpr size_t std_snapshot_max_bytes = size_t{64} << 20; // 64 MiB
 inline constexpr size_t std_snapshot_max_units = 4096;
@@ -99,12 +99,6 @@ struct StdSnapshotUnitFixups {
         size_t struct_idx = 0;
         SnapFnRef fn;
     };
-    struct StructIfaceMethodFixup {
-        size_t struct_idx = 0;
-        std::string method_name;
-        SnapFnRef fn;
-        SnapUnitRef home_unit;
-    };
     struct StructGenericUnitFixup {
         size_t struct_idx = 0;
         SnapUnitRef unit;
@@ -141,7 +135,6 @@ struct StdSnapshotUnitFixups {
     };
 
     std::vector<StructDestructorFixup> struct_destructors;
-    std::vector<StructIfaceMethodFixup> struct_iface_methods;
     std::vector<StructGenericUnitFixup> struct_generic_units;
     std::vector<StructClosureFixup> struct_closures;
     std::vector<EnumDestructorFixup> enum_destructors;

@@ -69969,6 +69969,119 @@ fn main(): i32 {
                              f"{mode} did not self-heal: {d_after['counters']}")
             self.assertEqual(d_after["counters"]["modules_checked"], 1, d_after["counters"])
 
+        # 4. RV-8A regression #2 (cross-module `Structure::interface_methods` preserved across
+        #    subset-filtered union-merge):
+        #    Proj P1 imports `std::string::view` + `std::path` (`StringView impl PathLike`),
+        #    Proj P2 imports `std::string::view` + `std::math` (union-merges snapshot WITHOUT
+        #    `std::path`), then Proj P3 imports `std::string::view` + `std::path` and calls
+        #    `PathLike.as_path_view` on `StringView` (both direct method call & generic bound).
+        im_cache = root / "std_cache_iface_merge"
+        env_im = {**env_on, "CLYNX_STD_CACHE": str(im_cache)}
+        p1 = root / "im_p1"
+        p1.mkdir()
+        (p1 / "main.cx").write_text(
+            "module im_p1;\n"
+            "import std::string::view as sv;\n"
+            "import std::path;\n"
+            "fn main(): i32 {\n"
+            "    let v: sv::StringView = \"a/b\";\n"
+            "    let pv = v.as_path_view();\n"
+            "    if (!pv.is_empty()) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        rp1 = self.invoke("build", p1 / "main.cx", "-o", p1 / f"p1{exe_ext}",
+                          "--cache-root", p1 / "cache", env=env_im)
+        self.assertEqual(rp1.returncode, 0, rp1.stdout + rp1.stderr)
+        p2 = root / "im_p2"
+        p2.mkdir()
+        (p2 / "main.cx").write_text(
+            "module im_p2;\n"
+            "import std::string::view as sv;\n"
+            "import std::math;\n"
+            "fn main(): i32 {\n"
+            "    let v: sv::StringView = \"hi\";\n"
+            "    if (v.byte_len() == 2 && math::PI > 3.0) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        rp2 = self.invoke("build", p2 / "main.cx", "-o", p2 / f"p2{exe_ext}",
+                          "--cache-root", p2 / "cache", env=env_im)
+        self.assertEqual(rp2.returncode, 0, rp2.stdout + rp2.stderr)
+        p3 = root / "im_p3"
+        p3.mkdir()
+        (p3 / "main.cx").write_text(
+            "module im_p3;\n"
+            "import std::string::view as sv;\n"
+            "import std::path;\n"
+            "fn check_path<ref P: path::PathLike>(p: &P): bool {\n"
+            "    let pv = p.as_path_view();\n"
+            "    return !pv.is_empty();\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    let v: sv::StringView = \"x/y/z\";\n"
+            "    let pv = v.as_path_view();\n"
+            "    if (!pv.is_empty() && check_path(&v)) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        t_p3 = p3 / "tim_p3.json"
+        rp3 = self.invoke("build", p3 / "main.cx", "-o", p3 / f"p3{exe_ext}",
+                          "--cache-root", p3 / "cache", "--timings", t_p3, env=env_im)
+        self.assertEqual(rp3.returncode, 0, rp3.stdout + rp3.stderr)
+        d_p3 = json.loads(t_p3.read_text(encoding="utf-8"))
+        self.assertEqual(d_p3["counters"]["std_snapshot_hit"], 1, d_p3["counters"])
+        self.assertEqual(d_p3["counters"]["modules_checked"], 1, d_p3["counters"])
+        self.assertEqual(subprocess.run([str(p3 / f"p3{exe_ext}")], timeout=30 * SCALE).returncode, 0)
+
+        # 5. RV-8A regression #5 (pure-stdlib tuple first created by `units[0]`):
+        #    Proj T1 creates pure-stdlib tuple `(u64, bool)` in `units[0]` alongside `std::math`,
+        #    publishes `std.cxmod`; Proj T2 imports `std::math` without mentioning `(u64, bool)`
+        #    and calls `sin_cos()` (which returns `(f64, f64)`), plus a second build mentioning
+        #    `(u64, bool)` verifies clean hydration & execution.
+        tup_cache = root / "std_cache_tuple"
+        env_tup = {**env_on, "CLYNX_STD_CACHE": str(tup_cache)}
+        t1 = root / "tup_t1"
+        t1.mkdir()
+        (t1 / "main.cx").write_text(
+            "module tup_t1;\n"
+            "import std::math;\n"
+            "fn mk_pair(): (u64, bool) { return (7, true); }\n"
+            "fn main(): i32 {\n"
+            "    let p = mk_pair();\n"
+            "    let sc = (0.0 as f64).sin_cos();\n"
+            "    if (p.0 == 7 && p.1 && sc.1 > 0.5) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        rt1 = self.invoke("build", t1 / "main.cx", "-o", t1 / f"t1{exe_ext}",
+                          "--cache-root", t1 / "cache", env=env_tup)
+        self.assertEqual(rt1.returncode, 0, rt1.stdout + rt1.stderr)
+        t2 = root / "tup_t2"
+        t2.mkdir()
+        (t2 / "main.cx").write_text(
+            "module tup_t2;\n"
+            "import std::math;\n"
+            "fn main(): i32 {\n"
+            "    let sc = (0.0 as f64).sin_cos();\n"
+            "    if (sc.1 > 0.5) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        t_t2 = t2 / "tim_t2.json"
+        rt2 = self.invoke("build", t2 / "main.cx", "-o", t2 / f"t2{exe_ext}",
+                          "--cache-root", t2 / "cache", "--timings", t_t2, env=env_tup)
+        self.assertEqual(rt2.returncode, 0, rt2.stdout + rt2.stderr)
+        d_t2 = json.loads(t_t2.read_text(encoding="utf-8"))
+        self.assertEqual(d_t2["counters"]["std_snapshot_hit"], 1, d_t2["counters"])
+        self.assertEqual(d_t2["counters"]["modules_checked"], 1, d_t2["counters"])
+        self.assertEqual(subprocess.run([str(t2 / f"t2{exe_ext}")], timeout=30 * SCALE).returncode, 0)
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 

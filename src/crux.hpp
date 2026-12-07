@@ -3055,6 +3055,7 @@ struct Program {
     // part units[0] spent, which a root recheck gives back (D243).
     size_t alias_result_positions = 0;
     size_t root_result_positions = 0;
+    size_t std_result_positions = 0;
     size_t alias_targets_resolving = 0;
     // Set only inside resolve_type_reference (editor navigation): type resolution then returns
     // poisoned nominal types instead of throwing Poisoned, so hover / definition still reach

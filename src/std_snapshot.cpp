@@ -1326,31 +1326,19 @@ struct AstWriter {
             return;
         }
         write_fn_ref(s.destructor);
-        // Filter interface_methods to ONLY those whose home module is in `shipped_std`.
-        std::vector<std::tuple<std::string, const Function*, const Module*>> std_imethods;
-        if (s.interface_methods) {
-            for (const auto& [mname, pair] : *s.interface_methods) {
-                if (pair.second && ptrs.mod_to_name.contains(pair.second) && pair.first &&
-                    ptrs.fn_to_ref.contains(pair.first)) {
-                    std_imethods.emplace_back(mname, pair.first, pair.second);
-                }
-            }
-        }
-        w.varu(std_imethods.size());
-        {
-            auto* saved_touched = touched_modules;
-            touched_modules = nullptr; // `read_structure` subset-filters `interface_methods`
-            for (const auto& [mname, fn, home] : std_imethods) {
-                w.str(mname);
-                write_fn_ref(fn);
-                write_mod_ref(home);
-            }
-            touched_modules = saved_touched;
-        }
+        // `Structure::interface_methods` is persisted in `ProgramTablesBlob::struct_interface_methods`
+        // so cross-module stdlib impls (`std.path` -> `StringView impl PathLike`, etc.) survive
+        // subset-filtered union-merges.
         if (s.tuple) {
             auto* saved_touched = touched_modules;
             touched_modules = nullptr; // tuple's `generic_unit` is an arbitrary first-creator unit
-            write_unit_ref(s.generic_unit);
+            if (s.generic_unit && ptrs.unit_to_mod.contains(s.generic_unit)) {
+                write_unit_ref(s.generic_unit);
+            } else {
+                // Pure-stdlib tuple first created by `units[0]`: serialize empty and let
+                // `read_structure` assign `fallback_std_unit`.
+                w.str("");
+            }
             touched_modules = saved_touched;
         } else {
             write_unit_ref(s.generic_unit);
@@ -2978,27 +2966,6 @@ struct AstReader {
                 }
             }
         }
-        const size_t imn = r.count(max_vec_items, 3);
-        if (r.failed) return;
-        for (size_t i = 0; i < imn; ++i) {
-            std::string mname = r.str();
-            auto fn_ref = read_fn_ref();
-            auto home_ref = read_unit_ref();
-            if (fixups) {
-                fixups->struct_iface_methods.push_back(
-                    {struct_idx, std::move(mname), std::move(fn_ref), std::move(home_ref)});
-            } else if (live_by_mod && live_program) {
-                Unit* hu = resolve_unit(home_ref);
-                Function* fn = resolve_fn(fn_ref);
-                if (hu && fn) {
-                    if (!s.interface_methods) {
-                        s.interface_methods = std::make_unique<
-                            std::map<std::string, std::pair<Function*, const Module*>>>();
-                    }
-                    (*s.interface_methods)[std::move(mname)] = {fn, &hu->module};
-                }
-            }
-        }
         auto gunit = read_unit_ref();
         if (!gunit.module_name.empty()) {
             if (fixups) {
@@ -3013,6 +2980,8 @@ struct AstReader {
                     return;
                 }
             }
+        } else if (!fixups && fallback_std_unit) {
+            s.generic_unit = fallback_std_unit;
         }
         if (is_program_owned) {
             auto inst_of = read_struct_ref();
@@ -3639,32 +3608,95 @@ bool collect_type_std_modules(const Type& t, const Program& program, const PtrLo
     return true;
 }
 
-bool collect_target_key_std_modules(const std::string& target, const PtrLookup& ptrs,
+std::string_view trim_ascii_ws(std::string_view s) {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\n' ||
+                          s.front() == '\r')) {
+        s.remove_prefix(1);
+    }
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\n' ||
+                          s.back() == '\r')) {
+        s.remove_suffix(1);
+    }
+    return s;
+}
+
+std::vector<std::string_view> split_top_level_args(std::string_view s) {
+    std::vector<std::string_view> parts;
+    size_t depth = 0;
+    size_t start = 0;
+    for (size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        if (c == '<' || c == '(' || c == '[') {
+            ++depth;
+        } else if ((c == '>' || c == ')' || c == ']') && depth > 0) {
+            --depth;
+        } else if (c == ',' && depth == 0) {
+            parts.push_back(trim_ascii_ws(s.substr(start, i - start)));
+            start = i + 1;
+        }
+    }
+    if (start <= s.size()) {
+        const auto tail = trim_ascii_ws(s.substr(start));
+        if (!tail.empty()) {
+            parts.push_back(tail);
+        }
+    }
+    return parts;
+}
+
+bool is_const_literal_arg(std::string_view s) {
+    if (s.empty()) return false;
+    if (s == "true" || s == "false") return true;
+    size_t i = (s[0] == '-' || s[0] == '+') ? 1 : 0;
+    if (i >= s.size()) return false;
+    for (; i < s.size(); ++i) {
+        if (s[i] < '0' || s[i] > '9') return false;
+    }
+    return true;
+}
+
+std::string normalize_display_dots(std::string_view tv) {
+    std::string out;
+    out.reserve(tv.size());
+    for (size_t i = 0; i < tv.size(); ++i) {
+        if (tv[i] == ':' && i + 1 < tv.size() && tv[i + 1] == ':') {
+            out.push_back('.');
+            ++i;
+        } else {
+            out.push_back(tv[i]);
+        }
+    }
+    return out;
+}
+
+bool is_simple_ident(std::string_view s) {
+    if (s.empty()) return false;
+    const unsigned char c0 = static_cast<unsigned char>(s[0]);
+    if (!((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_')) return false;
+    for (size_t i = 1; i < s.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+              c == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool collect_target_key_std_modules(const std::string& raw_target, const PtrLookup& ptrs,
                                     const std::unordered_set<std::string>& pure_nominals,
                                     const std::unordered_map<std::string, std::set<std::string>>&
                                         instance_deps,
-                                    std::set<std::string>& out_mods) {
-    if (is_builtin_nominal(target) || target == "Slice" || target == "SliceMut" ||
-        target == "Option" || target == "Result" || target.starts_with("Slice<") ||
-        target.starts_with("SliceMut<") || target.starts_with("&") || target.starts_with("own ") ||
-        target.starts_with("const ")) {
-        // Also check inner nominal if present; complex slice/ref targets in std only reference std.
-        if (const auto it = ptrs.nominal_to_mod.find(target); it != ptrs.nominal_to_mod.end()) {
-            out_mods.insert(it->second);
-            return true;
-        }
-        if (pure_nominals.contains(target)) {
-            if (const auto dit = instance_deps.find(target); dit != instance_deps.end()) {
-                out_mods.insert(dit->second.begin(), dit->second.end());
-            }
-            return true;
-        }
-        // Builtin scalar/slice/option target
-        if (is_builtin_nominal(target) || target == "Slice" || target == "SliceMut" ||
-            target == "Option" || target == "Result") {
-            return true;
-        }
+                                    std::set<std::string>& out_mods, size_t depth = 0,
+                                    bool allow_type_param = false) {
+    if (depth > 64) {
+        return false;
     }
+    const std::string_view tv = trim_ascii_ws(raw_target);
+    if (tv.empty()) {
+        return false;
+    }
+    const std::string target = normalize_display_dots(tv);
     if (const auto it = ptrs.nominal_to_mod.find(target); it != ptrs.nominal_to_mod.end()) {
         out_mods.insert(it->second);
         return true;
@@ -3675,7 +3707,108 @@ bool collect_target_key_std_modules(const std::string& target, const PtrLookup& 
         }
         return true;
     }
+    if (is_builtin_nominal(target) || target == "Slice" || target == "SliceMut" ||
+        target == "Option" || target == "Result" || target == "void" || target == "never" ||
+        target == "Self" || is_const_literal_arg(tv)) {
+        return true;
+    }
+    // Strip reference / ownership / pointer / const prefixes recursively.
+    for (const std::string_view prefix :
+         {"&mut ", "&", "own ", "const ", "*mut ", "*const ", "*"}) {
+        if (tv.starts_with(prefix)) {
+            return collect_target_key_std_modules(std::string(tv.substr(prefix.size())), ptrs,
+                                                  pure_nominals, instance_deps, out_mods, depth + 1,
+                                                  allow_type_param);
+        }
+    }
+    // Optional suffix `T?`
+    if (tv.size() > 1 && tv.back() == '?') {
+        return collect_target_key_std_modules(std::string(tv.substr(0, tv.size() - 1)), ptrs,
+                                              pure_nominals, instance_deps, out_mods, depth + 1,
+                                              allow_type_param);
+    }
+    // Array suffix `T[N]`
+    if (tv.size() > 2 && tv.back() == ']') {
+        size_t d = 0;
+        for (size_t i = tv.size(); i-- > 0;) {
+            if (tv[i] == ']') {
+                ++d;
+            } else if (tv[i] == '[') {
+                --d;
+                if (d == 0) {
+                    return collect_target_key_std_modules(std::string(tv.substr(0, i)), ptrs,
+                                                          pure_nominals, instance_deps, out_mods,
+                                                          depth + 1, allow_type_param);
+                }
+            }
+        }
+    }
+    // Tuple `(A, B, ...)`
+    if (tv.size() >= 2 && tv.front() == '(' && tv.back() == ')') {
+        const auto elems = split_top_level_args(tv.substr(1, tv.size() - 2));
+        for (const auto e : elems) {
+            if (!collect_target_key_std_modules(std::string(e), ptrs, pure_nominals, instance_deps,
+                                                out_mods, depth + 1, allow_type_param)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    // Composite generic / wrapper `Base<Arg1, Arg2, ...>` (e.g. `Slice<T>`, `SliceMut<T>`,
+    // `Option<T>`, `Result<T, E>`, `std.collection.ArrayList<T>`)
+    if (tv.back() == '>') {
+        size_t d = 0;
+        size_t lt = std::string_view::npos;
+        for (size_t i = tv.size(); i-- > 0;) {
+            if (tv[i] == '>') {
+                ++d;
+            } else if (tv[i] == '<') {
+                --d;
+                if (d == 0) {
+                    lt = i;
+                    break;
+                }
+            }
+        }
+        if (lt != std::string_view::npos && lt > 0) {
+            const std::string base(trim_ascii_ws(tv.substr(0, lt)));
+            if (!collect_target_key_std_modules(base, ptrs, pure_nominals, instance_deps, out_mods,
+                                                depth + 1, allow_type_param)) {
+                return false;
+            }
+            const auto args = split_top_level_args(tv.substr(lt + 1, tv.size() - lt - 2));
+            for (const auto a : args) {
+                if (!collect_target_key_std_modules(std::string(a), ptrs, pure_nominals,
+                                                    instance_deps, out_mods, depth + 1,
+                                                    allow_type_param)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+    if (allow_type_param && is_simple_ident(tv)) {
+        return true;
+    }
     return false;
+}
+
+bool collect_args_text_std_modules(std::string_view args_text, const PtrLookup& ptrs,
+                                   const std::unordered_set<std::string>& pure_nominals,
+                                   const std::unordered_map<std::string, std::set<std::string>>&
+                                       instance_deps,
+                                   std::set<std::string>& out_mods) {
+    const auto trimmed = trim_ascii_ws(args_text);
+    if (trimmed.empty()) {
+        return true;
+    }
+    for (const auto arg : split_top_level_args(trimmed)) {
+        if (!collect_target_key_std_modules(std::string(arg), ptrs, pure_nominals, instance_deps,
+                                            out_mods, 0, true)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // ============================================================================
@@ -3705,6 +3838,7 @@ struct ProgramTablesBlob {
     std::vector<RawProgramEntry> associated_consts;
     std::vector<RawProgramEntry> conformance_methods;
     std::vector<RawProgramEntry> conformance_homes;
+    std::vector<RawProgramEntry> struct_interface_methods;
     std::vector<RawProgramEntry> const_for_reqs;
     std::vector<RawProgramEntry> generic_edges;
     std::vector<RawProgramEntry> static_assert_reqs;
@@ -3763,6 +3897,7 @@ std::string encode_program_tables(const ProgramTablesBlob& pt) {
     write_raw_entries(w, pt.associated_consts);
     write_raw_entries(w, pt.conformance_methods);
     write_raw_entries(w, pt.conformance_homes);
+    write_raw_entries(w, pt.struct_interface_methods);
     write_raw_entries(w, pt.const_for_reqs);
     write_raw_entries(w, pt.generic_edges);
     write_raw_entries(w, pt.static_assert_reqs);
@@ -3804,7 +3939,9 @@ bool decode_program_tables(std::string_view bytes, ProgramTablesBlob& pt) {
     if (!read_raw_entries(r, pt.conformances) || !read_raw_entries(r, pt.conformance_conditions) ||
         !read_raw_entries(r, pt.associated_types) || !read_raw_entries(r, pt.associated_consts) ||
         !read_raw_entries(r, pt.conformance_methods) ||
-        !read_raw_entries(r, pt.conformance_homes) || !read_raw_entries(r, pt.const_for_reqs) ||
+        !read_raw_entries(r, pt.conformance_homes) ||
+        !read_raw_entries(r, pt.struct_interface_methods) ||
+        !read_raw_entries(r, pt.const_for_reqs) ||
         !read_raw_entries(r, pt.generic_edges) || !read_raw_entries(r, pt.static_assert_reqs)) {
         return false;
     }
@@ -4186,21 +4323,6 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
             if (!fn || f.struct_idx >= u.module.structures.size()) return abort_all();
             u.module.structures[f.struct_idx].destructor = fn;
         }
-        for (const auto& f : fx.struct_iface_methods) {
-            if (f.struct_idx >= u.module.structures.size()) return abort_all();
-            Unit* hu = resolve_unit(f.home_unit);
-            Function* fn = resolve_fn(f.fn);
-            // Subset filter: if a sibling stdlib module that defined an impl wasn't imported in
-            // this project, skip that interface_method entry cleanly!
-            if (hu && fn) {
-                auto& st = u.module.structures[f.struct_idx];
-                if (!st.interface_methods) {
-                    st.interface_methods = std::make_unique<
-                        std::map<std::string, std::pair<Function*, const Module*>>>();
-                }
-                (*st.interface_methods)[f.method_name] = {fn, &hu->module};
-            }
-        }
         for (const auto& f : fx.struct_generic_units) {
             Unit* gu = resolve_unit(f.unit);
             if (!gu || f.struct_idx >= u.module.structures.size()) return abort_all();
@@ -4316,6 +4438,7 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
     }
 
     program.has_const_for = program.has_const_for || pt.has_const_for;
+    program.std_result_positions += static_cast<size_t>(pt.alias_result_positions);
     program.alias_result_positions += static_cast<size_t>(pt.alias_result_positions);
     program.type_name_bytes_full = static_cast<size_t>(pt.type_name_bytes_spent);
 
@@ -4482,6 +4605,29 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
         Unit* home = resolve_unit(ar.read_unit_ref());
         if (br.failed || !iface || !home) return abort_all();
         program.conformance_homes.emplace(std::tuple{iface, target, args_text}, &home->module);
+    }
+    // Union-merged `Structure::interface_methods` (covers both module-owned structures and
+    // instantiated structures; cross-module impls like `std.path` -> `StringView impl PathLike`
+    // hydrate cleanly whenever both the struct and home module are live).
+    for (const auto& entry : pt.struct_interface_methods) {
+        if (!all_reqs_live(entry.req_modules, live_by_mod)) continue;
+        BinReader br(entry.payload.data(), entry.payload.size());
+        if (!br.read_string_table()) return abort_all();
+        AstReader ar{br, nullptr, &live_by_mod, &program};
+        const std::string struct_name = br.str();
+        std::string method_name = br.str();
+        Function* fn = resolve_fn(ar.read_fn_ref());
+        Unit* home = resolve_unit(ar.read_unit_ref());
+        if (br.failed || !fn || !home) return abort_all();
+        if (const auto sit = program.structures->find(struct_name);
+            sit != program.structures->end() && sit->second) {
+            auto& st = *sit->second;
+            if (!st.interface_methods) {
+                st.interface_methods = std::make_unique<
+                    std::map<std::string, std::pair<Function*, const Module*>>>();
+            }
+            (*st.interface_methods)[std::move(method_name)] = {fn, &home->module};
+        }
     }
 
     // Non-root body checks (`const for`, generic call edges, deferred `static_assert`).
@@ -4767,8 +4913,23 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
     // 3. Serialize Program-level tables into `ProgramTablesBlob`.
     ProgramTablesBlob pt;
     pt.has_const_for = program.has_const_for;
-    pt.alias_result_positions = program.alias_result_positions;
-    pt.type_name_bytes_spent = program.type_name_bytes_spent;
+    // Persist strictly `shipped_std` budget spend so union-merged snapshots never accumulate
+    // user/root `alias_result_positions` or `type_name_bytes_spent` across projects.
+    pt.alias_result_positions = program.std_result_positions;
+    uint64_t std_type_name_bytes = 0;
+    for (const size_t idx : std_unit_indices) {
+        const auto& u = *program.units[idx];
+        for (const auto& st : u.module.structures) std_type_name_bytes += st.type.name.str().size();
+        for (const auto& en : u.module.enumerations) {
+            std_type_name_bytes += en.type.name.str().size();
+        }
+    }
+    for (const Structure* s : keep_struct_insts) std_type_name_bytes += s->type.name.str().size();
+    for (const Enumeration* e : keep_enum_insts) std_type_name_bytes += e->type.name.str().size();
+    for (const Structure* s : keep_tuples) std_type_name_bytes += s->type.name.str().size();
+    for (const Structure* s : keep_closures) std_type_name_bytes += s->type.name.str().size();
+    for (const Enumeration* rs : keep_results) std_type_name_bytes += rs->name.size();
+    pt.type_name_bytes_spent = std_type_name_bytes;
 
     for (const Structure* s : keep_struct_insts) {
         std::set<std::string> deps = instance_deps[s->type.name.str()];
@@ -4833,18 +4994,24 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
         }
     }
 
-    // Track which (iface, target) pairs are owned by `shipped_std` via `conformance_homes`.
-    std::set<std::pair<const Interface*, std::string>> std_owned_conformances;
+    // Track which (iface, target[, args_text]) conformances are owned by `shipped_std` via
+    // `conformance_homes`, mapping to their defining home module(s) so cross-module stdlib
+    // conformances NEVER leak when their home module is not imported!
+    std::map<std::tuple<const Interface*, std::string, std::string>, std::string>
+        std_homes_exact;
+    std::map<std::pair<const Interface*, std::string>, std::set<std::string>> std_homes_pair;
     for (const auto& [key, home] : program.conformance_homes) {
         const auto& [iface, target, args_text] = key;
         const auto iit = ptrs.iface_to_ref.find(iface);
         const auto mit = ptrs.mod_to_name.find(home);
         if (iit == ptrs.iface_to_ref.end() || mit == ptrs.mod_to_name.end()) continue;
         std::set<std::string> deps{iit->second.module_name, mit->second};
-        if (!collect_target_key_std_modules(target, ptrs, pure_nominals, instance_deps, deps)) {
+        if (!collect_target_key_std_modules(target, ptrs, pure_nominals, instance_deps, deps) ||
+            !collect_args_text_std_modules(args_text, ptrs, pure_nominals, instance_deps, deps)) {
             continue;
         }
-        std_owned_conformances.emplace(iface, target);
+        std_homes_exact.emplace(std::tuple{iface, target, args_text}, mit->second);
+        std_homes_pair[{iface, target}].insert(mit->second);
         BinWriter bw;
         AstWriter aw{bw, ptrs, true, &deps};
         aw.write_iface_ref(iface);
@@ -4858,36 +5025,84 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
         pt.conformance_homes.push_back({k, to_sorted_vec(deps), bw.finish_with_strings()});
     }
 
+    auto split_target_args = [](const std::string& full_target, std::string& base_target,
+                                std::string& args_text) -> bool {
+        if (const auto pipe = full_target.find('|'); pipe != std::string::npos) {
+            base_target = full_target.substr(0, pipe);
+            args_text = full_target.substr(pipe + 1);
+            return true;
+        }
+        base_target = full_target;
+        args_text.clear();
+        return false;
+    };
+    auto lookup_conformance_homes = [&](const Interface* iface, const std::string& base_target,
+                                        const std::string& args_text, bool has_args,
+                                        bool allow_direct_nominal) -> std::vector<std::string> {
+        std::vector<std::string> homes;
+        if (has_args) {
+            if (const auto it = std_homes_exact.find({iface, base_target, args_text});
+                it != std_homes_exact.end()) {
+                homes.push_back(it->second);
+                return homes;
+            }
+        }
+        if (const auto pit = std_homes_pair.find({iface, base_target});
+            pit != std_homes_pair.end() && !pit->second.empty()) {
+            homes.assign(pit->second.begin(), pit->second.end());
+            return homes;
+        }
+        if (allow_direct_nominal &&
+            (ptrs.nominal_to_mod.contains(base_target) || pure_nominals.contains(base_target))) {
+            homes.emplace_back(); // empty = owned directly by the nominal's own module
+        }
+        return homes;
+    };
+
     for (const auto& [iface, target] : program.conformances) {
         const auto iit = ptrs.iface_to_ref.find(iface);
         if (iit == ptrs.iface_to_ref.end()) continue;
-        std::set<std::string> deps{iit->second.module_name};
-        if (!collect_target_key_std_modules(target, ptrs, pure_nominals, instance_deps, deps)) {
+        std::string base_target, args_text;
+        const bool has_args = split_target_args(target, base_target, args_text);
+        const auto homes = lookup_conformance_homes(iface, base_target, args_text, has_args, true);
+        if (homes.empty()) continue;
+        std::set<std::string> base_deps{iit->second.module_name};
+        if (!collect_target_key_std_modules(base_target, ptrs, pure_nominals, instance_deps,
+                                            base_deps) ||
+            !collect_args_text_std_modules(args_text, ptrs, pure_nominals, instance_deps,
+                                           base_deps)) {
             continue;
         }
-        if (!std_owned_conformances.contains({iface, target}) &&
-            !ptrs.nominal_to_mod.contains(target) && !pure_nominals.contains(target)) {
-            continue;
+        for (const auto& home_mod : homes) {
+            std::set<std::string> deps = base_deps;
+            if (!home_mod.empty()) deps.insert(home_mod);
+            BinWriter bw;
+            AstWriter aw{bw, ptrs, true, &deps};
+            aw.write_iface_ref(iface);
+            bw.str(target);
+            if (!aw.ok || bw.failed) continue;
+            std::string k = iit->second.module_name + "#" + std::to_string(iit->second.iface_idx) +
+                            "|" + target;
+            if (!home_mod.empty()) k += "|@" + home_mod;
+            pt.conformances.push_back({k, to_sorted_vec(deps), bw.finish_with_strings()});
         }
-        BinWriter bw;
-        AstWriter aw{bw, ptrs, true, &deps};
-        aw.write_iface_ref(iface);
-        bw.str(target);
-        if (!aw.ok || bw.failed) continue;
-        const std::string k =
-            iit->second.module_name + "#" + std::to_string(iit->second.iface_idx) + "|" + target;
-        pt.conformances.push_back({k, to_sorted_vec(deps), bw.finish_with_strings()});
     }
 
     for (const auto& [key, conds] : program.conformance_conditions) {
         const auto& [iface, target] = key;
         const auto iit = ptrs.iface_to_ref.find(iface);
         if (iit == ptrs.iface_to_ref.end()) continue;
-        std::set<std::string> deps{iit->second.module_name};
-        if (!collect_target_key_std_modules(target, ptrs, pure_nominals, instance_deps, deps)) {
+        std::string base_target, args_text;
+        const bool has_args = split_target_args(target, base_target, args_text);
+        const auto homes = lookup_conformance_homes(iface, base_target, args_text, has_args, false);
+        if (homes.empty()) continue;
+        std::set<std::string> base_deps{iit->second.module_name};
+        if (!collect_target_key_std_modules(base_target, ptrs, pure_nominals, instance_deps,
+                                            base_deps) ||
+            !collect_args_text_std_modules(args_text, ptrs, pure_nominals, instance_deps,
+                                           base_deps)) {
             continue;
         }
-        if (!std_owned_conformances.contains(key)) continue;
         bool ok = true;
         for (const auto& vec : conds) {
             for (const Interface* ci : vec) {
@@ -4896,62 +5111,88 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
                     ok = false;
                     break;
                 }
-                deps.insert(cit->second.module_name);
+                base_deps.insert(cit->second.module_name);
             }
         }
         if (!ok) continue;
-        BinWriter bw;
-        AstWriter aw{bw, ptrs, true, &deps};
-        aw.write_iface_ref(iface);
-        bw.str(target);
-        bw.varu(conds.size());
-        for (const auto& vec : conds) {
-            bw.varu(vec.size());
-            for (const Interface* ci : vec) aw.write_iface_ref(ci);
+        for (const auto& home_mod : homes) {
+            std::set<std::string> deps = base_deps;
+            if (!home_mod.empty()) deps.insert(home_mod);
+            BinWriter bw;
+            AstWriter aw{bw, ptrs, true, &deps};
+            aw.write_iface_ref(iface);
+            bw.str(target);
+            bw.varu(conds.size());
+            for (const auto& vec : conds) {
+                bw.varu(vec.size());
+                for (const Interface* ci : vec) aw.write_iface_ref(ci);
+            }
+            if (!aw.ok || bw.failed) continue;
+            std::string k = iit->second.module_name + "#" + std::to_string(iit->second.iface_idx) +
+                            "|" + target;
+            if (!home_mod.empty()) k += "|@" + home_mod;
+            pt.conformance_conditions.push_back(
+                {k, to_sorted_vec(deps), bw.finish_with_strings()});
         }
-        if (!aw.ok || bw.failed) continue;
-        const std::string k =
-            iit->second.module_name + "#" + std::to_string(iit->second.iface_idx) + "|" + target;
-        pt.conformance_conditions.push_back({k, to_sorted_vec(deps), bw.finish_with_strings()});
     }
 
     for (const auto& [key, mp] : program.associated_types) {
         const auto& [iface, target] = key;
         const auto iit = ptrs.iface_to_ref.find(iface);
-        if (iit == ptrs.iface_to_ref.end() || !std_owned_conformances.contains(key)) continue;
-        std::set<std::string> deps{iit->second.module_name};
-        if (!collect_target_key_std_modules(target, ptrs, pure_nominals, instance_deps, deps)) {
+        if (iit == ptrs.iface_to_ref.end()) continue;
+        std::string base_target, args_text;
+        const bool has_args = split_target_args(target, base_target, args_text);
+        const auto homes = lookup_conformance_homes(iface, base_target, args_text, has_args, false);
+        if (homes.empty()) continue;
+        std::set<std::string> base_deps{iit->second.module_name};
+        if (!collect_target_key_std_modules(base_target, ptrs, pure_nominals, instance_deps,
+                                            base_deps) ||
+            !collect_args_text_std_modules(args_text, ptrs, pure_nominals, instance_deps,
+                                           base_deps)) {
             continue;
         }
         bool ok = true;
         for (const auto& [_, t] : mp) {
-            if (!collect_type_std_modules(t, program, ptrs, pure_nominals, instance_deps, deps)) {
+            if (!collect_type_std_modules(t, program, ptrs, pure_nominals, instance_deps,
+                                          base_deps)) {
                 ok = false;
                 break;
             }
         }
         if (!ok) continue;
-        BinWriter bw;
-        AstWriter aw{bw, ptrs, true, &deps};
-        aw.write_iface_ref(iface);
-        bw.str(target);
-        bw.varu(mp.size());
-        for (const auto& [aname, t] : mp) {
-            bw.str(aname);
-            aw.write_type(t);
+        for (const auto& home_mod : homes) {
+            std::set<std::string> deps = base_deps;
+            if (!home_mod.empty()) deps.insert(home_mod);
+            BinWriter bw;
+            AstWriter aw{bw, ptrs, true, &deps};
+            aw.write_iface_ref(iface);
+            bw.str(target);
+            bw.varu(mp.size());
+            for (const auto& [aname, t] : mp) {
+                bw.str(aname);
+                aw.write_type(t);
+            }
+            if (!aw.ok || bw.failed) continue;
+            std::string k = iit->second.module_name + "#" + std::to_string(iit->second.iface_idx) +
+                            "|" + target;
+            if (!home_mod.empty()) k += "|@" + home_mod;
+            pt.associated_types.push_back({k, to_sorted_vec(deps), bw.finish_with_strings()});
         }
-        if (!aw.ok || bw.failed) continue;
-        const std::string k =
-            iit->second.module_name + "#" + std::to_string(iit->second.iface_idx) + "|" + target;
-        pt.associated_types.push_back({k, to_sorted_vec(deps), bw.finish_with_strings()});
     }
 
     for (const auto& [key, mp] : program.associated_consts) {
         const auto& [iface, target] = key;
         const auto iit = ptrs.iface_to_ref.find(iface);
-        if (iit == ptrs.iface_to_ref.end() || !std_owned_conformances.contains(key)) continue;
-        std::set<std::string> deps{iit->second.module_name};
-        if (!collect_target_key_std_modules(target, ptrs, pure_nominals, instance_deps, deps)) {
+        if (iit == ptrs.iface_to_ref.end()) continue;
+        std::string base_target, args_text;
+        const bool has_args = split_target_args(target, base_target, args_text);
+        const auto homes = lookup_conformance_homes(iface, base_target, args_text, has_args, false);
+        if (homes.empty()) continue;
+        std::set<std::string> base_deps{iit->second.module_name};
+        if (!collect_target_key_std_modules(base_target, ptrs, pure_nominals, instance_deps,
+                                            base_deps) ||
+            !collect_args_text_std_modules(args_text, ptrs, pure_nominals, instance_deps,
+                                           base_deps)) {
             continue;
         }
         bool ok = true;
@@ -4961,22 +5202,27 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
                 ok = false;
                 break;
             }
-            deps.insert(cit->second.module_name);
+            base_deps.insert(cit->second.module_name);
         }
         if (!ok) continue;
-        BinWriter bw;
-        AstWriter aw{bw, ptrs, true, &deps};
-        aw.write_iface_ref(iface);
-        bw.str(target);
-        bw.varu(mp.size());
-        for (const auto& [cname, c] : mp) {
-            bw.str(cname);
-            aw.write_const_ref(c);
+        for (const auto& home_mod : homes) {
+            std::set<std::string> deps = base_deps;
+            if (!home_mod.empty()) deps.insert(home_mod);
+            BinWriter bw;
+            AstWriter aw{bw, ptrs, true, &deps};
+            aw.write_iface_ref(iface);
+            bw.str(target);
+            bw.varu(mp.size());
+            for (const auto& [cname, c] : mp) {
+                bw.str(cname);
+                aw.write_const_ref(c);
+            }
+            if (!aw.ok || bw.failed) continue;
+            std::string k = iit->second.module_name + "#" + std::to_string(iit->second.iface_idx) +
+                            "|" + target;
+            if (!home_mod.empty()) k += "|@" + home_mod;
+            pt.associated_consts.push_back({k, to_sorted_vec(deps), bw.finish_with_strings()});
         }
-        if (!aw.ok || bw.failed) continue;
-        const std::string k =
-            iit->second.module_name + "#" + std::to_string(iit->second.iface_idx) + "|" + target;
-        pt.associated_consts.push_back({k, to_sorted_vec(deps), bw.finish_with_strings()});
     }
 
     for (const auto& [key, val] : program.conformance_methods) {
@@ -4990,7 +5236,8 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
             continue;
         }
         std::set<std::string> deps{iit->second.module_name, fit->second.module_name, mit->second};
-        if (!collect_target_key_std_modules(target, ptrs, pure_nominals, instance_deps, deps)) {
+        if (!collect_target_key_std_modules(target, ptrs, pure_nominals, instance_deps, deps) ||
+            !collect_args_text_std_modules(args_text, ptrs, pure_nominals, instance_deps, deps)) {
             continue;
         }
         BinWriter bw;
@@ -5006,6 +5253,53 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
                               std::to_string(iit->second.iface_idx) + "|" + target + "|" +
                               args_text + "|" + req;
         pt.conformance_methods.push_back({k, to_sorted_vec(deps), bw.finish_with_strings()});
+    }
+
+    // Union-merged `Structure::interface_methods` for all module-owned stdlib structures and
+    // pure-stdlib instantiated structures/tuples/closures.
+    auto emit_struct_iface_methods = [&](const Structure& st,
+                                         const std::set<std::string>& struct_deps) {
+        if (!st.interface_methods || st.type.name.empty()) {
+            return;
+        }
+        const std::string struct_name = st.type.name.str();
+        for (const auto& [mname, pair] : *st.interface_methods) {
+            const auto fit = pair.first ? ptrs.fn_to_ref.find(pair.first) : ptrs.fn_to_ref.end();
+            const auto mit =
+                pair.second ? ptrs.mod_to_name.find(pair.second) : ptrs.mod_to_name.end();
+            if (fit == ptrs.fn_to_ref.end() || mit == ptrs.mod_to_name.end()) {
+                continue;
+            }
+            std::set<std::string> deps = struct_deps;
+            deps.insert(fit->second.module_name);
+            deps.insert(mit->second);
+            BinWriter bw;
+            AstWriter aw{bw, ptrs, true, &deps};
+            bw.str(struct_name);
+            bw.str(mname);
+            aw.write_fn_ref(pair.first);
+            aw.write_mod_ref(pair.second);
+            if (!aw.ok || bw.failed) continue;
+            const std::string k = struct_name + "|" + mname + "|" + mit->second;
+            pt.struct_interface_methods.push_back(
+                {k, to_sorted_vec(deps), bw.finish_with_strings()});
+        }
+    };
+    for (const size_t idx : std_unit_indices) {
+        const auto& u = *program.units[idx];
+        const std::set<std::string> u_deps{u.module.name};
+        for (const auto& st : u.module.structures) {
+            emit_struct_iface_methods(st, u_deps);
+        }
+    }
+    for (const Structure* s : keep_struct_insts) {
+        emit_struct_iface_methods(*s, instance_deps[s->type.name.str()]);
+    }
+    for (const Structure* s : keep_tuples) {
+        emit_struct_iface_methods(*s, instance_deps[s->type.name.str()]);
+    }
+    for (const Structure* s : keep_closures) {
+        emit_struct_iface_methods(*s, instance_deps[s->type.name.str()]);
     }
 
     if (program.non_root_body_checks) {
@@ -5063,11 +5357,17 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
             bw.varu(edge.args.size());
             for (const auto& a : edge.args) aw.write_type(a);
             if (!aw.ok || bw.failed) continue;
-            std::string k = caller_it->second.module_name + ":" +
-                            std::to_string(caller_it->second.fn_idx) + "->" +
-                            callee_it->second.module_name + ":" +
-                            std::to_string(callee_it->second.fn_idx) + ":" + std::to_string(idx);
-            pt.generic_edges.push_back({k, to_sorted_vec(deps), bw.finish_with_strings()});
+            const std::string payload = bw.finish_with_strings();
+            Hasher kh;
+            kh.update(payload);
+            const std::string k = caller_it->second.module_name + ":" +
+                                  std::to_string(caller_it->second.kind) + ":" +
+                                  std::to_string(caller_it->second.fn_idx) + "->" +
+                                  callee_it->second.module_name + ":" +
+                                  std::to_string(callee_it->second.kind) + ":" +
+                                  std::to_string(callee_it->second.fn_idx) + ":" +
+                                  kh.hex_digest();
+            pt.generic_edges.push_back({k, to_sorted_vec(deps), payload});
         }
         for (size_t idx = 0; idx < checks.static_assert_reqs.size(); ++idx) {
             const auto& req = checks.static_assert_reqs[idx];
@@ -5084,8 +5384,8 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
             bw.str(req.message);
             bw.str(req.site_module);
             if (!aw.ok || bw.failed) continue;
-            const std::string k = fit->second.module_name + ":" +
-                                  std::to_string(fit->second.fn_idx) + ":" +
+            const std::string k = fit->second.module_name + ":" + std::to_string(fit->second.kind) +
+                                  ":" + std::to_string(fit->second.fn_idx) + ":" +
                                   std::to_string(req.condition->span.start) + ":" + req.message;
             pt.static_assert_reqs.push_back({k, to_sorted_vec(deps), bw.finish_with_strings()});
         }
@@ -5170,6 +5470,8 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
                 merge_raw_entries(pt.associated_consts, ept.associated_consts, valid_mods);
                 merge_raw_entries(pt.conformance_methods, ept.conformance_methods, valid_mods);
                 merge_raw_entries(pt.conformance_homes, ept.conformance_homes, valid_mods);
+                merge_raw_entries(pt.struct_interface_methods, ept.struct_interface_methods,
+                                  valid_mods);
                 merge_raw_entries(pt.const_for_reqs, ept.const_for_reqs, valid_mods);
                 merge_raw_entries(pt.generic_edges, ept.generic_edges, valid_mods);
                 merge_raw_entries(pt.static_assert_reqs, ept.static_assert_reqs, valid_mods);

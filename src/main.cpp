@@ -1461,10 +1461,15 @@ static int run_compiler(int argc, char** argv) {
             }
         };
         auto make_std_summary_context = [&]() {
-            std::string ctx = "crux-std-summary-ctx-4\n" + compiler_identity +
+            std::string ctx = "crux-std-summary-ctx-5\n" + compiler_identity +
                               "\nfrontend=" + frontend + "\nbackend=" + backend_key +
                               "\nllvm=" + std::to_string(llvm_identity.size()) + ':' +
                               llvm_identity + "\n" + target_description_json(*selected) +
+                              "\ncpu=" + build.resolved_cpu +
+                              "\nfeatures=" + build.resolved_features +
+                              "\ntarget-config=" + target_config_key(build) +
+                              "\nconditions=" + build_conditions_key(build) +
+                              "\nerror-limit=" + std::to_string(error_limit()) +
                               "\ncommand=" + command + (test_build ? " test" : "") +
                               (bench_build ? " bench" : "") + "\nprofiles=";
             for (const auto& p : build.profiles) {
@@ -1484,7 +1489,7 @@ static int run_compiler(int argc, char** argv) {
                   "CRUX_INTERNAL_EMBED_LIMIT", "CRUX_INTERNAL_LINK_RSP_THRESHOLD",
                   "CRUX_INTERNAL_MANIFEST_ENTRY_LIMIT", "CRUX_INTERNAL_STACK_SIZE",
                   "CRUX_INTERNAL_STACK_THREAD", "CRUX_INTERNAL_VENDOR_LINKS",
-                  "CRUX_INTERNAL_VENDOR_ROOT"}) {
+                  "CRUX_INTERNAL_VENDOR_ROOT", "CRUX_INTERNAL_BORROW_SMALL"}) {
                 const auto val = environment_value(name).value_or("\x01unset");
                 ctx += '\n' + std::to_string(val.size()) + ':' + val;
             }
@@ -1897,6 +1902,7 @@ static int run_compiler(int argc, char** argv) {
             !environment_value("CRUX_INTERNAL_BORROW_FACTS");
         fs::path std_root_canon;
         Digest std_snap_ctx_digest{};
+        Digest std_snap_key{};
         std::optional<StdSnapshot> std_snapshot;
         if (std_snapshot_want) {
             std::error_code std_ec;
@@ -1911,9 +1917,15 @@ static int run_compiler(int argc, char** argv) {
                 const std::string std_ctx_str = make_std_summary_context();
                 std_ctx_key = StdlibCache::summary_context_key(sec, std_ctx_str);
                 std_snap_ctx_digest = std_snapshot_context_digest(std_ctx_str, std_root_canon);
+                // Key `.cxmod` filename by `std_snap_ctx_digest` (which binds `std_root_canon`) so
+                // distinct worktrees sharing `CLYNX_STD_CACHE` never overwrite each other's snapshot.
+                std_snap_key = StdlibCache::summary_context_key(
+                    sec, std::string_view(reinterpret_cast<const char*>(std_snap_ctx_digest.data()),
+                                          hash_size));
                 if (std_cache && std_cache->enabled()) {
                     timings.measure("load_modules.std_snapshot", [&] {
-                        std_snapshot = std_cache->load_snapshot(std_ctx_key, std_snap_ctx_digest);
+                        std_snapshot =
+                            std_cache->load_snapshot(std_snap_key, std_snap_ctx_digest);
                     });
                 }
             }
@@ -1996,7 +2008,11 @@ static int run_compiler(int argc, char** argv) {
                     }
                     if (any_attempted && std_hydrated_units == 0) {
                         // A stdlib file changed on disk or a fixup failed: reload cleanly from
-                        // disk so no partially-hydrated AST reaches `check()`.
+                        // disk so no partially-hydrated AST reaches `check()`. Clear cached
+                        // `Source*` keys before destroying `loaded` to prevent pointer-ABA reuse.
+                        if (summaries) {
+                            summaries->clear_source_keys();
+                        }
                         std_snapshot.reset();
                         auto fresh_tokens = lex(source);
                         auto fresh_root = parse(source, fresh_tokens);
@@ -2242,7 +2258,13 @@ static int run_compiler(int argc, char** argv) {
                         }
                     });
                 }
-                timings.measure("resolve_and_typecheck", [&] { check(program, is_exec); });
+                try {
+                    timings.measure("resolve_and_typecheck", [&] { check(program, is_exec); });
+                } catch (const Stop&) {
+                    if (!(std_hydrated_units > 0 && program.snapshot_reclaim_failed)) {
+                        throw;
+                    }
+                }
             }
             // Phase 8A: if a non-hydrated unit triggered a parametric trait mismatch against a
             // hydrated stdlib parametric instance, cleanly fall back to a full load + check!
@@ -2252,6 +2274,9 @@ static int run_compiler(int argc, char** argv) {
                 std_hydrated_units = 0;
                 timings.counters.std_snapshot_hit = 0;
                 std_snapshot.reset();
+                if (summaries) {
+                    summaries->clear_source_keys();
+                }
                 auto fresh_tokens = lex(source);
                 auto fresh_root = parse(source, fresh_tokens);
                 for (size_t i = 0; i < test_modules.size(); ++i) {
@@ -2345,7 +2370,7 @@ static int run_compiler(int argc, char** argv) {
                 }
                 if (total_std > std_hydrated_units) {
                     timings.measure("std_snapshot_write", [&] {
-                        std_cache->publish_snapshot(std_ctx_key, std_snap_ctx_digest, program,
+                        std_cache->publish_snapshot(std_snap_key, std_snap_ctx_digest, program,
                                                     std_root_canon);
                     });
                 }

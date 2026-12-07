@@ -2839,15 +2839,24 @@ int std_snapshot_tests(const fs::path& scratch) {
         dst.push_back(static_cast<char>((v >> 16u) & 0xFFu));
         dst.push_back(static_cast<char>((v >> 24u) & 0xFFu));
     };
+    auto append_varu = [](std::string& dst, uint64_t v) {
+        do {
+            uint8_t byte = static_cast<uint8_t>(v & 0x7Fu);
+            v >>= 7u;
+            if (v != 0) byte = static_cast<uint8_t>(byte | 0x80u);
+            dst.push_back(static_cast<char>(byte));
+        } while (v != 0);
+    };
 
     // 5. Forged oversized vector/unit counts BEFORE .reserve(...) (even with valid MAC!).
+    //    Counts & raw_str lengths use LEB128 `varu` matching `BinWriter::varu`.
     {
         std::string payload;
         payload.append(reinterpret_cast<const char*>(ctx_digest.data()), hash_size);
         payload.append(hash_size, '\0'); // manifest_digest
         append_u32(payload, static_cast<uint32_t>(std_snapshot_header_bytes)); // prog_offset
         append_u32(payload, 0);                                                // prog_size
-        append_u32(payload, 0xFFFFFFFFu); // forged huge unit_count
+        append_varu(payload, 0xFFFFFFFFu); // forged huge unit_count (> std_snapshot_max_units)
         require(!parse_std_snapshot(secret, ctx_digest, sign_forged(payload)).has_value(),
                 "std-snapshot: forged 0xFFFFFFFF unit_count accepted");
     }
@@ -2857,9 +2866,21 @@ int std_snapshot_tests(const fs::path& scratch) {
         payload.append(hash_size, '\0');
         append_u32(payload, static_cast<uint32_t>(std_snapshot_header_bytes));
         append_u32(payload, 0);
-        append_u32(payload, static_cast<uint32_t>(std_snapshot_max_units + 10)); // > max_units
+        append_varu(payload, std_snapshot_max_units + 10); // > max_units
         require(!parse_std_snapshot(secret, ctx_digest, sign_forged(payload)).has_value(),
                 "std-snapshot: unit_count > max_units accepted");
+    }
+    {
+        // unit_count <= max_units (500) but exceeds remaining() / 32 on a tiny payload.
+        std::string payload;
+        payload.append(reinterpret_cast<const char*>(ctx_digest.data()), hash_size);
+        payload.append(hash_size, '\0');
+        append_u32(payload, static_cast<uint32_t>(std_snapshot_header_bytes));
+        append_u32(payload, 0);
+        append_varu(payload, 500);
+        payload.append(64, '\0');
+        require(!parse_std_snapshot(secret, ctx_digest, sign_forged(payload)).has_value(),
+                "std-snapshot: unit_count > remaining()/32 accepted");
     }
     {
         // Forged 1 unit whose dep_modules count is 0x7FFFFFFF (valid MAC, tiny payload).
@@ -2868,9 +2889,9 @@ int std_snapshot_tests(const fs::path& scratch) {
         payload.append(hash_size, '\0');
         append_u32(payload, static_cast<uint32_t>(std_snapshot_header_bytes));
         append_u32(payload, 0);
-        append_u32(payload, 1); // unit_count = 1
+        append_varu(payload, 1); // unit_count = 1
         auto append_raw_str = [&](std::string_view s) {
-            append_u32(payload, static_cast<uint32_t>(s.size()));
+            append_varu(payload, s.size());
             payload.append(s);
         };
         append_raw_str("std.sample");
@@ -2878,7 +2899,7 @@ int std_snapshot_tests(const fs::path& scratch) {
         append_raw_str("");
         payload.append(hash_size, '\0'); // source_blake3
         payload.append(7 * 8, '\0');     // 6 stat fields + stored_at_ns
-        append_u32(payload, 0x7FFFFFFFu); // forged huge dep_count
+        append_varu(payload, 0x7FFFFFFFu); // forged huge dep_count
         require(!parse_std_snapshot(secret, ctx_digest, sign_forged(payload)).has_value(),
                 "std-snapshot: forged huge dep_count accepted");
     }

@@ -2630,6 +2630,9 @@ void spend_result_positions(Program& program, const Source& source, size_t amoun
     if (!program.units.empty() && program.units[0]->source == &source) {
         program.root_result_positions = add(program.root_result_positions, amount);
     }
+    if (program.checking_unit && program.checking_unit->shipped_std) {
+        program.std_result_positions = add(program.std_result_positions, amount);
+    }
 }
 // Same type and the same alias spellings throughout (display only, so operator== ignores them).
 // Shared subtrees (element and error may name the same type) are compared once per (a, b)
@@ -4555,21 +4558,49 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
     const Unit* root_for_use = program.units.empty() ? nullptr : program.units[0].get();
     const bool non_root_context =
         program.checking_unit != nullptr && program.checking_unit != root_for_use;
-    const auto same_param_traits = [](const Type& a, const Type& b) -> bool {
+    const auto same_param_traits = [](auto&& self, const Type& a, const Type& b) -> bool {
         if (a.form != b.form) {
             return false;
         }
-        if (a.form == Type::Parameter) {
+        const bool check_traits =
+            a.form == Type::Parameter || (a.traits && a.traits->parametric) ||
+            (b.traits && b.traits->parametric);
+        if (check_traits) {
             const bool ta = a.traits != nullptr;
             const bool tb = b.traits != nullptr;
             if (ta != tb) {
                 return false;
             }
-            if (ta) {
-                return a.traits->copyable == b.traits->copyable &&
-                       a.traits->borrows == b.traits->borrows &&
-                       a.traits->linear == b.traits->linear &&
-                       a.traits->linear_root == b.traits->linear_root;
+            if (ta && (a.traits->copyable != b.traits->copyable ||
+                       a.traits->borrows != b.traits->borrows ||
+                       a.traits->linear != b.traits->linear ||
+                       a.traits->linear_root != b.traits->linear_root)) {
+                return false;
+            }
+        }
+        if (static_cast<bool>(a.element) != static_cast<bool>(b.element)) {
+            return false;
+        }
+        if (a.element && !self(self, *a.element, *b.element)) {
+            return false;
+        }
+        if (static_cast<bool>(a.error) != static_cast<bool>(b.error)) {
+            return false;
+        }
+        if (a.error && !self(self, *a.error, *b.error)) {
+            return false;
+        }
+        if (static_cast<bool>(a.params) != static_cast<bool>(b.params)) {
+            return false;
+        }
+        if (a.params) {
+            if (a.params->size() != b.params->size()) {
+                return false;
+            }
+            for (size_t j = 0; j < a.params->size(); ++j) {
+                if (!self(self, (*a.params)[j], (*b.params)[j])) {
+                    return false;
+                }
             }
         }
         return true;
@@ -4587,7 +4618,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
             !program.checking_unit->snapshot_hydrated &&
             instance.instance_args.size() == args.size()) {
             for (size_t i = 0; i < args.size(); ++i) {
-                if (!same_param_traits(instance.instance_args[i], args[i])) {
+                if (!same_param_traits(same_param_traits, instance.instance_args[i], args[i])) {
                     program.snapshot_reclaim_failed = true;
                     break;
                 }
@@ -25801,33 +25832,35 @@ class Phases {
         }
         program.structures->reserve(program.structures->size() + struct_count);
         program.enumerations->reserve(program.enumerations->size() + enum_count);
-        // Phase 8A: seed C symbol registry from hydrated `shipped_std` units so user `extern C`
-        // twins and duplicate-symbol checks match a full check identically.
-        if (has_hydrated) {
-            for (const auto& unit : program.units) {
-                if (!unit->snapshot_hydrated) {
-                    continue;
-                }
+        for (size_t index = 0; index < program.units.size(); ++index) {
+            if (root_only && index != 0) {
+                continue;
+            }
+            auto& unit = program.units[index];
+            auto& source = *unit->source;
+            // Phase 8A: register hydrated `shipped_std` units' C symbols in exact `0..N-1` index
+            // order so `units[0]` registers first and `E0611` first/twin ordering matches full check.
+            if (has_hydrated && unit->snapshot_hydrated) {
                 for (size_t fi = 0; fi < unit->module.functions.size(); ++fi) {
                     const auto& f = unit->module.functions[fi];
                     if (f.c_abi == Function::CAbi::Extern || f.c_abi == Function::CAbi::Export) {
-                        c_symbols.emplace(
-                            f.link_name,
-                            CSymbol{unit->module.name,
-                                    f.c_abi == Function::CAbi::Extern ? unit.get() : nullptr, fi});
+                        recover(source, [&] {
+                            c_symbol_name(*unit, f.link_name, f.span, true, "function",
+                                          f.c_abi == Function::CAbi::Extern ? unit.get() : nullptr,
+                                          fi);
+                        });
                     }
                 }
                 for (const auto& g : unit->module.globals) {
                     if (g.c_extern && !g.link_name.empty()) {
-                        c_symbols.emplace(g.link_name, CSymbol{unit->module.name, nullptr, 0});
+                        recover(source, [&] {
+                            c_symbol_name(*unit, g.link_name, g.span, true, "global", nullptr, 0);
+                        });
                     }
                 }
+                continue;
             }
-        }
-        for (size_t index : units_in_index_order()) {
-            const Visiting visiting(program, program.units[index].get());
-            auto& unit = program.units[index];
-            auto& source = *unit->source;
+            const Visiting visiting(program, unit.get());
             // name -> registered only by a parser placeholder (D227).
             std::map<std::string, bool> names;
             auto declare = [&](const std::string& name, Span span, bool placeholder) {
@@ -30839,9 +30872,6 @@ class Phases {
                 for (const auto& edge : saved_non_root->generic_edges) {
                     edges_by_fn[edge.caller].push_back(edge);
                 }
-                for (const auto& req : saved_non_root->static_assert_reqs) {
-                    asserts_by_fn[req.fn].push_back(&req);
-                }
             }
         } else if (program.non_root_body_checks) {
             saved_non_root = program.non_root_body_checks;
@@ -30872,14 +30902,20 @@ class Phases {
                 }
             }
             for (const auto& req : checkers[index]->static_assert_reqs()) {
-                asserts_by_fn[req.fn].push_back(&req);
                 if (!root_only && index != 0 && saved_non_root) {
                     saved_non_root->static_assert_reqs.push_back(req);
+                } else {
+                    asserts_by_fn[req.fn].push_back(&req);
                 }
             }
         }
-        if (!root_only) {
-            program.non_root_body_checks = std::move(saved_non_root);
+        if (!root_only && saved_non_root) {
+            // Populate `asserts_by_fn` from `saved_non_root->static_assert_reqs` ONLY after the
+            // append loop completes so vector reallocation can never invalidate element pointers.
+            for (const auto& req : saved_non_root->static_assert_reqs) {
+                asserts_by_fn[req.fn].push_back(&req);
+            }
+            program.non_root_body_checks = saved_non_root;
         }
         // UA2: a deferred `static_assert` of `fn`, evaluated as its instance for `args`; the
         // failure (or a condition that still does not fold) is reported at `span` of `source`.
