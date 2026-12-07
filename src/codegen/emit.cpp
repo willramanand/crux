@@ -3,6 +3,8 @@
 #include "codegen/llvm_api.hpp"
 #include "codegen/lto.hpp"
 #include "crash.hpp"
+#include "daemon.hpp"
+#include "daemon_cache.hpp"
 #include "noop.hpp"
 
 #include <algorithm>
@@ -12,6 +14,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace crux {
@@ -205,7 +208,71 @@ void ctors_to_init_array(const LlvmApi& api, LLVMModuleRef module) {
     api.LLVMSetLinkage(list_global, LLVMAppendingLinkage);
     api.LLVMSetSection(list_global, "llvm.metadata");
 }
+
+struct TargetMachinePool {
+    std::mutex mu;
+    std::unordered_map<std::string, std::vector<LLVMTargetMachineRef>> buckets;
+    size_t total = 0;
+    static constexpr size_t max_per_key = 16;
+    static constexpr size_t max_total = 64;
+
+    LLVMTargetMachineRef acquire(const std::string& key) {
+        const std::lock_guard<std::mutex> lock(mu);
+        auto it = buckets.find(key);
+        if (it == buckets.end() || it->second.empty()) {
+            return nullptr;
+        }
+        LLVMTargetMachineRef tm = it->second.back();
+        it->second.pop_back();
+        --total;
+        return tm;
+    }
+    void release(const LlvmApi& llvm, const std::string& key, LLVMTargetMachineRef tm) {
+        if (!tm) {
+            return;
+        }
+        {
+            const std::lock_guard<std::mutex> lock(mu);
+            auto& vec = buckets[key];
+            if (vec.size() < max_per_key && total < max_total) {
+                vec.push_back(tm);
+                ++total;
+                return;
+            }
+        }
+        llvm.LLVMDisposeTargetMachine(tm);
+    }
+    void evict() {
+        std::vector<LLVMTargetMachineRef> doomed;
+        {
+            const std::lock_guard<std::mutex> lock(mu);
+            for (auto& [k, vec] : buckets) {
+                doomed.insert(doomed.end(), vec.begin(), vec.end());
+            }
+            buckets.clear();
+            total = 0;
+        }
+        if (!doomed.empty() && llvm_loaded()) {
+            const LlvmApi& llvm = llvm_api();
+            for (LLVMTargetMachineRef tm : doomed) {
+                llvm.LLVMDisposeTargetMachine(tm);
+            }
+        }
+    }
+    ~TargetMachinePool() {
+        evict();
+    }
+};
+
+TargetMachinePool& target_machine_pool() {
+    static TargetMachinePool pool;
+    return pool;
+}
 } // namespace
+
+void evict_target_machine_pool() {
+    target_machine_pool().evict();
+}
 
 bool initialize_llvm_target(std::string_view triple) {
     return initialize_target(llvm_api(), triple);
@@ -328,13 +395,61 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
     api.LLVMTargetMachineOptionsSetCodeGenOptLevel(machine_options.handle, recipe.codegen);
     api.LLVMTargetMachineOptionsSetRelocMode(machine_options.handle,
                                              options.pic ? LLVMRelocPIC : LLVMRelocStatic);
-    const Owned machine(api.LLVMCreateTargetMachineWithOptions(target, options.triple.c_str(),
-                                                               machine_options.handle),
-                        api.LLVMDisposeTargetMachine);
-    if (!machine.handle) {
+    const std::string_view cpu_eff =
+        options.cpu == "native" ? std::string_view(resolved_cpu) : std::string_view(options.cpu);
+    const std::string_view feat_eff = options.cpu == "native"
+                                          ? std::string_view(resolved_features)
+                                          : std::string_view(options.features);
+    std::string tm_key;
+    tm_key.reserve(options.triple.size() + cpu_eff.size() + feat_eff.size() + 32);
+    tm_key += options.triple;
+    tm_key.push_back('\0');
+    tm_key += cpu_eff;
+    tm_key.push_back('\0');
+    tm_key += feat_eff;
+    tm_key.push_back('\0');
+    tm_key += std::to_string(static_cast<int>(recipe.codegen));
+    tm_key.push_back(options.pic ? 'P' : 'S');
+    // Code model is currently LLVMCodeModelDefault everywhere.
+    tm_key.push_back('D');
+
+    static std::once_flag evict_hook_once;
+    std::call_once(evict_hook_once,
+                   [] { daemon_register_extra_evict_hook(&evict_target_machine_pool); });
+
+    auto& tm_pool = target_machine_pool();
+    LLVMTargetMachineRef raw_tm = nullptr;
+    if (daemon_is_server_process()) {
+        raw_tm = tm_pool.acquire(tm_key);
+        if (raw_tm) {
+            daemon_note_cache_hit();
+        }
+    }
+    if (!raw_tm) {
+        raw_tm = api.LLVMCreateTargetMachineWithOptions(target, options.triple.c_str(),
+                                                        machine_options.handle);
+    }
+    if (!raw_tm) {
         result.error = "cannot create an LLVM target machine for " + options.triple;
         return result;
     }
+    struct MachineLease {
+        const LlvmApi& api;
+        TargetMachinePool& pool;
+        const std::string& key;
+        LLVMTargetMachineRef handle = nullptr;
+        bool reusable = false;
+        ~MachineLease() {
+            if (!handle) {
+                return;
+            }
+            if (reusable && daemon_is_server_process()) {
+                pool.release(api, key, handle);
+            } else {
+                api.LLVMDisposeTargetMachine(handle);
+            }
+        }
+    } machine{api, tm_pool, tm_key, raw_tm, false};
     api.LLVMSetTarget(module, options.triple.c_str());
     {
         const Owned layout(api.LLVMCreateTargetDataLayout(machine.handle),
@@ -411,6 +526,7 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
     const Owned object(buffer, api.LLVMDisposeMemoryBuffer);
     result.object.assign(api.LLVMGetBufferStart(object.handle),
                          api.LLVMGetBufferSize(object.handle));
+    machine.reusable = true;
     return result;
 }
 void warm_llvm_parallel_emit(const EmitOptions& options) {

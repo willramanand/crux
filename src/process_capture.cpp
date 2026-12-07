@@ -557,7 +557,7 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
         BOOL launched = FALSE;
         {
             const std::lock_guard<std::mutex> lock(spawn_mutex());
-            const DWORD flags = EXTENDED_STARTUPINFO_PRESENT |
+            const DWORD flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW |
                                 (use_custom_env ? CREATE_UNICODE_ENVIRONMENT : 0) |
                                 (tune_priority ? CREATE_SUSPENDED : 0);
             launched = CreateProcessW(nullptr, wide_cmd.data(), nullptr, nullptr, TRUE, flags,

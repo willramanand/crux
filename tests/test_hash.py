@@ -162,7 +162,8 @@ def main():
                                ("secret", secret_root / "secret"), ("manifest", WORK / "manifest"),
                                ("pool", WORK), ("jobserver-leak", secret_root / "jobserver"),
                                ("jobserver", secret_root / "jobserver"), ("workers", WORK),
-                               ("stat-index", WORK / "stat-index"), ("stdlib-cache", WORK / "stdlib-cache")):
+                               ("stat-index", WORK / "stat-index"), ("stdlib-cache", WORK / "stdlib-cache"),
+                               ("daemon", WORK / "daemon")):
             code, out = run(mode, argument)
             print(out.strip())
             check(code == 0, f"{mode} failed")

@@ -2,6 +2,7 @@
 #include "codegen/pool.hpp"
 #include "config.hpp"
 #include "crux.hpp"
+#include "daemon_cache.hpp"
 #include "memory_ops.hpp"
 #include "progress.hpp"
 #include "stage_timer.hpp"
@@ -50,11 +51,26 @@ class Loader final : public LoadHost {
     const SourceProvider* sources = nullptr;
     // P2 b4 slice 2: bodies an import's module summary lets the loader leave unlexed.
     const BodySkips* body_skips = nullptr;
+    static bool same_spans(const std::vector<Span>& a, const std::vector<Span>& b) {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (size_t i = 0; i < a.size(); ++i) {
+            if (a[i].start != b[i].start || a[i].end != b[i].end) {
+                return false;
+            }
+        }
+        return true;
+    }
     // Lexes + parses an imported file, its summarized bodies left lazy when it can; any
     // surprise there (a diagnostic, an unconsumed skip) falls back to the full parse.
     // Touches only `source` and `module` (and body_skips' locked key cache): the prefetch
     // workers run it in parallel.
-    void lex_and_parse(Source& source, Module& module) const {
+    void lex_and_parse(Source& source, Module& module,
+                       std::vector<Span>* used_skips = nullptr) const {
+        if (used_skips) {
+            used_skips->clear();
+        }
         if (body_skips) {
             const auto spans = body_skips->skips(source);
             if (!spans.empty()) {
@@ -81,6 +97,9 @@ class Loader final : public LoadHost {
                     taken = false; // a syntax error the full parse below reports
                 }
                 if (taken) {
+                    if (used_skips) {
+                        *used_skips = spans;
+                    }
                     return;
                 }
                 source.diagnostics.resize(diagnostics);
@@ -212,17 +231,46 @@ class Loader final : public LoadHost {
                 fetched.entry_equivalent = *identity == found->second;
             }
         }
-        auto read = read_bounded(fetched.canonical, source_size_limit());
-        if (read.status != BoundedRead::Ok) {
-            return; // the walk reads it again and reports
+        ParsedModuleLookup cached;
+        const bool source_cached =
+            daemon_lookup_parsed_module(fetched.canonical, source_size_limit(), cached);
+        if (source_cached) {
+            fetched.source = std::make_unique<Source>(
+                Source{fetched.canonical.string(), std::move(cached.source_text), {}});
+            fetched.source->line_starts = std::move(cached.line_starts);
+            fetched.source->indexed_size = fetched.source->text.size();
+            const std::vector<Span> wanted_skips =
+                body_skips ? body_skips->skips(*fetched.source) : std::vector<Span>{};
+            if (cached.ast_hit && cached.ast_blob &&
+                (cached.skip_spans.empty() || same_spans(cached.skip_spans, wanted_skips)) &&
+                daemon_decode_parsed_module(*cached.ast_blob, fetched.source->text.size(),
+                                            fetched.module)) {
+                fetched.parsed = true;
+                return;
+            }
+        } else if (!cached.source_text.empty()) {
+            fetched.source = std::make_unique<Source>(
+                Source{fetched.canonical.string(), std::move(cached.source_text), {}});
+        } else {
+            auto read = read_bounded(fetched.canonical, source_size_limit());
+            if (read.status != BoundedRead::Ok) {
+                return; // the walk reads it again and reports
+            }
+            fetched.source = std::make_unique<Source>(
+                Source{fetched.canonical.string(), std::move(read.text), {}});
         }
-        fetched.source =
-            std::make_unique<Source>(Source{fetched.canonical.string(), std::move(read.text), {}});
+        std::vector<Span> used_skips;
         try {
-            fetched.source->validate();
-            lex_and_parse(*fetched.source, fetched.module);
+            if (!source_cached) {
+                fetched.source->validate();
+            }
+            lex_and_parse(*fetched.source, fetched.module, &used_skips);
         } catch (const Stop&) {
             fetched.stopped = true;
+        }
+        if (!fetched.stopped && cached.stat) {
+            daemon_store_parsed_module(fetched.canonical, *cached.stat, *fetched.source, used_skips,
+                                       fetched.module);
         }
         fetched.parsed = true;
     }
@@ -992,13 +1040,24 @@ class Loader final : public LoadHost {
         // P2 b3: a file the prefetch parsed is taken as is (the same read, validate, lex and
         // parse ran on a worker); anything else is read and parsed here.
         auto hit = open ? std::nullopt : take_prefetched(path);
+        ParsedModuleLookup cached;
+        bool source_cached = false;
         StageScope read_scope("load_modules.read");
         const auto before = !open && sources ? disk_stamp(path) : std::nullopt;
-        auto read =
-            hit    ? BoundedRead{BoundedRead::Ok, {}}
-            : open ? (open->size() > source_size_limit() ? BoundedRead{BoundedRead::TooLarge, {}}
-                                                         : BoundedRead{BoundedRead::Ok, *open})
-                   : read_bounded(path, source_size_limit());
+        BoundedRead read{BoundedRead::Ok, {}};
+        if (!hit) {
+            if (open) {
+                read = open->size() > source_size_limit() ? BoundedRead{BoundedRead::TooLarge, {}}
+                                                          : BoundedRead{BoundedRead::Ok, *open};
+            } else {
+                source_cached = daemon_lookup_parsed_module(path, source_size_limit(), cached);
+                if (source_cached || !cached.source_text.empty()) {
+                    read = BoundedRead{BoundedRead::Ok, std::move(cached.source_text)};
+                } else {
+                    read = read_bounded(path, source_size_limit());
+                }
+            }
+        }
         const auto after = before ? disk_stamp(path) : std::nullopt;
         read_scope.stop();
         if (read.status == BoundedRead::TooLarge) {
@@ -1015,6 +1074,10 @@ class Loader final : public LoadHost {
         loaded->storage =
             hit ? std::move(hit->source)
                 : std::make_unique<Source>(Source{path.string(), std::move(read.text), {}});
+        if (!hit && source_cached) {
+            loaded->storage->line_starts = std::move(cached.line_starts);
+            loaded->storage->indexed_size = loaded->storage->text.size();
+        }
         loaded->source = loaded->storage.get();
         if (before && after && before->size == after->size && before->time == after->time &&
             after->size == loaded->source->text.size()) {
@@ -1031,8 +1094,26 @@ class Loader final : public LoadHost {
                 throw Stop{};
             }
         } else {
-            target.source->validate();
-            lex_and_parse(*target.source, target.module);
+            bool decoded = false;
+            if (source_cached && cached.ast_hit && cached.ast_blob) {
+                const std::vector<Span> wanted_skips =
+                    body_skips ? body_skips->skips(*target.source) : std::vector<Span>{};
+                if (cached.skip_spans.empty() || same_spans(cached.skip_spans, wanted_skips)) {
+                    decoded = daemon_decode_parsed_module(*cached.ast_blob,
+                                                          target.source->text.size(), target.module);
+                }
+            }
+            if (!decoded) {
+                if (!source_cached) {
+                    target.source->validate();
+                }
+                std::vector<Span> used_skips;
+                lex_and_parse(*target.source, target.module, &used_skips);
+                if (!open && cached.stat && target.source->diagnostics.empty()) {
+                    daemon_store_parsed_module(path, *cached.stat, *target.source, used_skips,
+                                               target.module);
+                }
+            }
         }
         if (!target.source->diagnostics.empty()) {
             throw Stop{};

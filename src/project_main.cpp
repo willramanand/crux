@@ -3,6 +3,7 @@
 #include "c_source.hpp"
 #include "codegen/pool.hpp"
 #include "config.hpp"
+#include "daemon.hpp"
 #include "diagnostic_index.hpp"
 #include "diagnostic_render.hpp"
 #include "formatter.hpp"
@@ -1852,6 +1853,172 @@ int run_project(int argc, char** argv) {
             return 1;
         }
     }
+    if (argc >= 2 && std::string_view(argv[1]) == "daemon") {
+        try {
+            const std::string sub = argc >= 3 ? std::string(argv[2]) : std::string();
+            if (sub != "status" && sub != "stop" && sub != "start") {
+                std::cerr << "usage: " << crux::invoked_brand_cli()
+                          << " daemon start [--idle-timeout=N] [--max-rss-mib=M] | status "
+                             "[--format json] | stop\n";
+                return 1;
+            }
+            const auto compiler = find_compiler_binary();
+            if (sub == "status") {
+                std::vector<std::string> cmd{compiler.string(), "--daemon-status"};
+                for (int i = 3; i < argc; ++i) {
+                    cmd.emplace_back(argv[i]);
+                }
+                const auto res = crux::capture_process(cmd);
+                relay(std::cout, res.out);
+                relay(std::cerr, res.err);
+                return res.exit_code;
+            }
+            if (sub == "stop") {
+                const auto res = crux::capture_process({compiler.string(), "--daemon-stop"});
+                relay(std::cout, res.out);
+                relay(std::cerr, res.err);
+                return res.exit_code;
+            }
+            // `crux daemon start [--idle-timeout=N] [--max-rss-mib=M]`
+            std::optional<uint64_t> idle_secs;
+            std::optional<uint64_t> max_rss_mib;
+            for (int i = 3; i < argc; ++i) {
+                const std::string_view arg(argv[i]);
+                if (arg.starts_with("--idle-timeout=")) {
+                    idle_secs = crux::parse_count(std::string(arg.substr(15)));
+                    if (!idle_secs) {
+                        std::cerr << "crux: error: --idle-timeout takes a positive integer\n";
+                        return 1;
+                    }
+                } else if (arg.starts_with("--max-rss-mib=")) {
+                    max_rss_mib = crux::parse_count(std::string(arg.substr(14)));
+                    if (!max_rss_mib) {
+                        std::cerr << "crux: error: --max-rss-mib takes a positive integer\n";
+                        return 1;
+                    }
+                } else {
+                    std::cerr << "crux: error: unknown daemon start option: " << arg << '\n';
+                    return 1;
+                }
+            }
+            // Check if already running first.
+            auto check_running = [&]() {
+                return crux::capture_process({compiler.string(), "--daemon-status"});
+            };
+            if (auto st = check_running(); st.exit_code == 0) {
+                relay(std::cout, st.out);
+                return 0;
+            }
+            // Spawn detached `cruxc --daemon-serve` (using cruxc itself so build_id matches).
+            std::vector<std::string> serve_args{compiler.string(), "--daemon-serve"};
+            if (idle_secs) {
+                serve_args.push_back("--idle-timeout=" + std::to_string(*idle_secs));
+            }
+            if (max_rss_mib) {
+                serve_args.push_back("--max-rss-mib=" + std::to_string(*max_rss_mib));
+            }
+#ifdef _WIN32
+            auto quote_arg = [](const std::wstring& arg) {
+                if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) {
+                    return arg;
+                }
+                std::wstring out = L"\"";
+                for (auto it = arg.begin();; ++it) {
+                    size_t bs = 0;
+                    while (it != arg.end() && *it == L'\\') {
+                        ++it;
+                        ++bs;
+                    }
+                    if (it == arg.end()) {
+                        out.append(bs * 2, L'\\');
+                        break;
+                    }
+                    if (*it == L'"') {
+                        out.append(bs * 2 + 1, L'\\');
+                        out.push_back(L'"');
+                    } else {
+                        out.append(bs, L'\\');
+                        out.push_back(*it);
+                    }
+                }
+                out.push_back(L'"');
+                return out;
+            };
+            std::wstring cmdline = quote_arg(compiler.wstring()) + L" --daemon-serve";
+            if (idle_secs) {
+                cmdline += L" --idle-timeout=" + std::to_wstring(*idle_secs);
+            }
+            if (max_rss_mib) {
+                cmdline += L" --max-rss-mib=" + std::to_wstring(*max_rss_mib);
+            }
+            STARTUPINFOW si{};
+            si.cb = sizeof(si);
+            PROCESS_INFORMATION pi{};
+            const DWORD base_flags = DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+            std::wstring cmd_copy = cmdline;
+            BOOL ok = CreateProcessW(compiler.c_str(), cmd_copy.data(), nullptr, nullptr, FALSE,
+                                     base_flags | CREATE_BREAKAWAY_FROM_JOB, nullptr, nullptr, &si,
+                                     &pi);
+            if (!ok) {
+                cmd_copy = cmdline;
+                ok = CreateProcessW(compiler.c_str(), cmd_copy.data(), nullptr, nullptr, FALSE,
+                                    base_flags, nullptr, nullptr, &si, &pi);
+            }
+            if (!ok) {
+                std::cerr << "crux: error: failed to start compiler daemon\n";
+                return 1;
+            }
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+#else
+            const pid_t pid = ::fork();
+            if (pid < 0) {
+                std::cerr << "crux: error: failed to fork compiler daemon\n";
+                return 1;
+            }
+            if (pid == 0) {
+                (void)::setsid();
+                const pid_t grand = ::fork();
+                if (grand != 0) {
+                    ::_exit(grand < 0 ? 1 : 0);
+                }
+                const int devnull = ::open("/dev/null", O_RDWR);
+                if (devnull >= 0) {
+                    (void)::dup2(devnull, 0);
+                    (void)::dup2(devnull, 1);
+                    (void)::dup2(devnull, 2);
+                    if (devnull > 2) {
+                        ::close(devnull);
+                    }
+                }
+                std::vector<char*> cargv;
+                cargv.reserve(serve_args.size() + 1);
+                for (auto& a : serve_args) {
+                    cargv.push_back(a.data());
+                }
+                cargv.push_back(nullptr);
+                ::execv(compiler.c_str(), cargv.data());
+                ::_exit(127);
+            }
+            int wstatus = 0;
+            while (::waitpid(pid, &wstatus, 0) < 0 && errno == EINTR) {}
+#endif
+            const auto deadline =
+                std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
+            while (std::chrono::steady_clock::now() < deadline) {
+                if (auto st = check_running(); st.exit_code == 0) {
+                    relay(std::cout, st.out);
+                    return 0;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            std::cerr << "crux: error: compiler daemon did not become ready in time\n";
+            return 1;
+        } catch (const std::exception& error) {
+            std::cerr << "crux: error: " << error.what() << '\n';
+            return 1;
+        }
+    }
     const crux::progress::Session progress_session; // every exit clears the progress line
     Report report;
     report.command = argc > 1 ? argv[1] : "help";
@@ -1879,6 +2046,7 @@ int run_project(int argc, char** argv) {
         // own input-manifest no-op (CRUX_NO_INCREMENTAL is inherited and read by both).
         bool no_incremental = false;
         bool explain_cache = false;
+        std::optional<bool> daemon_flag;
         // CRUX_VERIFY_INCREMENTAL is the flag's alias: it must also skip the in-process no-op, or
         // the stale no-op hit it exists to catch is never compared.
         const auto verify_environment = crux::clynx_env("VERIFY_INCREMENTAL").value_or("");
@@ -2041,6 +2209,10 @@ int run_project(int argc, char** argv) {
                 no_incremental = true;
             } else if (arg == "--explain-cache") {
                 explain_cache = true;
+            } else if (arg == "--daemon") {
+                daemon_flag = true;
+            } else if (arg == "--no-daemon") {
+                daemon_flag = false;
             } else if (arg == "--verify-incremental") {
                 verify_incremental = true;
             } else if (arg == "--borrow-work-scale") {
@@ -2945,6 +3117,9 @@ int run_project(int argc, char** argv) {
                 }
                 if (!priority_flag.empty()) {
                     command.push_back("--priority=" + priority_flag);
+                }
+                if (daemon_flag) {
+                    command.push_back(*daemon_flag ? "--daemon" : "--no-daemon");
                 }
                 if (!checking) {
                     command.insert(command.end(), {"-o", destination.string()});

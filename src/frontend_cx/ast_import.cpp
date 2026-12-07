@@ -6,6 +6,7 @@
 // `parse fallback <n> of <m>` and `lazy fallback <n> of <m>` at exit).
 // CRUX_INTERNAL_AST_ROUNDTRIP=1 (test-only) runs the C++ parser instead, exports its result with
 // ast_export.cpp and imports that back, proving the arena format carries every parsed field.
+#include "daemon_cache.hpp"
 #include "frontend_cx/ast_schema.hpp"
 #include "frontend_cx/bridge.hpp"
 #include "frontend_cx/host.hpp"
@@ -1319,5 +1320,51 @@ void install_parser() {
         static std::once_flag once;
         std::call_once(once, [] { std::atexit(print_stats); });
     }
+}
+
+namespace {
+struct ArenaAstBlob final : ParsedAstBlob {
+    ast::Arena arena;
+    [[nodiscard]] size_t estimated_bytes() const noexcept override {
+        return sizeof(ArenaAstBlob) + arena.kinds.size() + arena.subs.size() +
+               (arena.starts.size() + arena.ends.size() + arena.texts.size() +
+                arena.firsts.size() + arena.lens.size() + arena.extra.size() +
+                arena.string_ends.size() + arena.diags.size()) *
+                   sizeof(uint32_t) +
+               arena.strings.size() + arena.diag_bytes.size();
+    }
+};
+
+std::shared_ptr<const ParsedAstBlob> encode_parsed_ast(const Module& module) {
+    try {
+        auto blob = std::make_shared<ArenaAstBlob>();
+        ast::export_module(module, false, false, blob->arena);
+        return blob;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+bool decode_parsed_ast(const ParsedAstBlob& blob, size_t source_size, Module& out) {
+    const auto* arena_blob = dynamic_cast<const ArenaAstBlob*>(&blob);
+    if (!arena_blob) {
+        return false;
+    }
+    try {
+        const auto limits = depth_limits();
+        ast::ImportLimits import_limits;
+        import_limits.depth = limits.nesting + limits.expression + 256;
+        import_limits.source_size = source_size;
+        auto imported = ast::import_module(arena_blob->arena.view(), import_limits);
+        out = std::move(imported.module);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+} // namespace
+
+void install_ast_cache_codec() {
+    set_parsed_ast_codec(&encode_parsed_ast, &decode_parsed_ast);
 }
 } // namespace crux::frontend_cx

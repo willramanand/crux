@@ -60,6 +60,9 @@ os.environ.setdefault("CRUX_INTERNAL_BORROW_SMALL", "0")
 # Phase 3A: isolate compiler tests from the user's real global stdlib cache unless explicitly configured.
 if "CLYNX_STD_CACHE" not in os.environ and "CRUX_STD_CACHE" not in os.environ:
     os.environ["CLYNX_STD_CACHE"] = "off"
+# Phase 4A: keep resident daemon off by default in tests unless explicitly enabled.
+if "CLYNX_DAEMON" not in os.environ and "CRUX_DAEMON" not in os.environ:
+    os.environ["CLYNX_DAEMON"] = "off"
 
 
 def arch_rows(table):
@@ -66944,6 +66947,281 @@ fn main(): i32 {
         c_vf = json.loads(tim_vf.read_text())["counters"]
         self.assertGreater(c_vf["units_summarized"], 0, c_vf)
         self.assertGreater(c_vf["cgus_reused"], 0, c_vf)
+
+    def test_resident_daemon_lifecycle_and_bypass(self):
+        # Phase 4A: verify daemon auto-spawn, status/stop CLI, CLYNX_DAEMON_ID isolation,
+        # CLYNX_DAEMON=off & --no-daemon bypass, and clean idle-timeout exit.
+        exe_ext = ".exe" if os.name == "nt" else ""
+        work = Path(tempfile.mkdtemp(prefix="daemon-life-", dir=WORK))
+        daemon_id = f"test-life-{os.getpid()}-{time.monotonic_ns()}"
+        env_on = {
+            **os.environ,
+            "CLYNX_DAEMON": "1",
+            "CLYNX_DAEMON_ID": daemon_id,
+            "CLYNX_DAEMON_IDLE_SECS": "60",
+        }
+        env_on.pop("CRUX_DAEMON", None)
+        env_off = {**env_on, "CLYNX_DAEMON": "off"}
+        env_other = {**env_on, "CLYNX_DAEMON_ID": daemon_id + "-other"}
+
+        src = work / "main.cx"
+        src.write_text(
+            'module app;\n'
+            'import std::io;\n'
+            'fn main(): i32 { discard io::println("hello-daemon"); return 0; }\n',
+            encoding="utf-8",
+        )
+        exe = work / f"app{exe_ext}"
+        cache = work / "cache"
+
+        try:
+            # 1. Initially stopped.
+            st0 = self.invoke("--daemon-status", "--format", "json", env=env_on)
+            self.assertEqual(st0.returncode, 1, st0.stdout + st0.stderr)
+            self.assertEqual(json.loads(st0.stdout)["status"], "stopped")
+
+            # 2. First build with --daemon auto-spawns the daemon and builds cleanly.
+            b1 = self.invoke("build", src, "-o", exe, "--cache-root", cache, "--daemon", env=env_on)
+            self.assertEqual(b1.returncode, 0, b1.stdout + b1.stderr)
+            run1 = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15 * SCALE)
+            self.assertEqual(run1.returncode, 0)
+            self.assertEqual(run1.stdout.strip(), "hello-daemon")
+
+            # 3. Status reports running with requests_served >= 1 and positive RSS.
+            st1 = self.invoke("--daemon-status", "--format", "json", env=env_on)
+            self.assertEqual(st1.returncode, 0, st1.stdout + st1.stderr)
+            d1 = json.loads(st1.stdout)
+            self.assertEqual(d1["status"], "running", d1)
+            self.assertGreaterEqual(d1["requests_served"], 1, d1)
+            self.assertGreater(d1["rss_mib"], 0, d1)
+            reqs_after_b1 = d1["requests_served"]
+
+            # 4. Different CLYNX_DAEMON_ID is completely isolated.
+            st_other = self.invoke("--daemon-status", "--format", "json", env=env_other)
+            self.assertEqual(st_other.returncode, 1, st_other.stdout + st_other.stderr)
+            self.assertEqual(json.loads(st_other.stdout)["status"], "stopped")
+
+            # 5. CLYNX_DAEMON=off and --no-daemon bypass the running daemon.
+            exe_bypass = work / f"bypass{exe_ext}"
+            b_off = self.invoke("build", src, "-o", exe_bypass, "--cache-root", work / "c_off", env=env_off)
+            self.assertEqual(b_off.returncode, 0, b_off.stdout + b_off.stderr)
+            b_nod = self.invoke("build", src, "-o", exe_bypass, "--cache-root", work / "c_nod",
+                                "--no-daemon", env=env_on)
+            self.assertEqual(b_nod.returncode, 0, b_nod.stdout + b_nod.stderr)
+            st2 = self.invoke("--daemon-status", "--format", "json", env=env_on)
+            self.assertEqual(st2.returncode, 0)
+            self.assertEqual(json.loads(st2.stdout)["requests_served"], reqs_after_b1)
+
+            # 6. --daemon-stop shuts it down cleanly.
+            stop = self.invoke("--daemon-stop", env=env_on)
+            self.assertEqual(stop.returncode, 0, stop.stdout + stop.stderr)
+            st3 = self.invoke("--daemon-status", "--format", "json", env=env_on)
+            self.assertEqual(st3.returncode, 1)
+            self.assertEqual(json.loads(st3.stdout)["status"], "stopped")
+        finally:
+            subprocess.run([str(COMPILER), "--daemon-stop"], env=env_on,
+                           capture_output=True, text=True, timeout=15)
+
+        # 7. Idle-timeout self-exit check (--idle-timeout=1).
+        idle_id = f"test-idle-{os.getpid()}-{time.monotonic_ns()}"
+        env_idle = {**os.environ, "CLYNX_DAEMON_ID": idle_id, "CLYNX_DAEMON": "off"}
+        proc = subprocess.Popen(
+            [str(COMPILER), "--daemon-serve", "--idle-timeout=1"],
+            env=env_idle, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            # Wait briefly for listener to come up.
+            up = False
+            deadline = time.monotonic() + 5.0 * SCALE
+            while time.monotonic() < deadline:
+                st = subprocess.run([str(COMPILER), "--daemon-status", "--format", "json"],
+                                    env=env_idle, capture_output=True, text=True, timeout=10)
+                if st.returncode == 0 and json.loads(st.stdout).get("status") == "running":
+                    up = True
+                    break
+                time.sleep(0.05)
+            self.assertTrue(up, "idle-timeout daemon did not become ready")
+            # Now stop touching it and verify it exits cleanly after idle timeout.
+            rc = proc.wait(timeout=10.0 * SCALE)
+            self.assertEqual(rc, 0, "daemon --idle-timeout=1 must exit cleanly with code 0")
+        finally:
+            if proc.poll() is None:
+                subprocess.run([str(COMPILER), "--daemon-stop"], env=env_idle,
+                               capture_output=True, text=True, timeout=10)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+    def test_resident_daemon_multi_edit_parity(self):
+        # Phase 4A: cold -> plain body edit -> generic edit -> helper signature edit -> compile error
+        # -> fix error through the SAME warm daemon, verifying exact parity with --no-daemon.
+        exe_ext = ".exe" if os.name == "nt" else ""
+        work = Path(tempfile.mkdtemp(prefix="daemon-edits-", dir=WORK))
+        proj_d = work / "proj_daemon"
+        proj_c = work / "proj_direct"
+        proj_d.mkdir()
+        proj_c.mkdir()
+
+        daemon_id = f"test-edits-{os.getpid()}-{time.monotonic_ns()}"
+        env_d = {
+            **os.environ,
+            "CLYNX_DAEMON": "1",
+            "CLYNX_DAEMON_ID": daemon_id,
+            "CLYNX_DAEMON_IDLE_SECS": "60",
+        }
+        env_d.pop("CRUX_DAEMON", None)
+        env_c = {**env_d, "CLYNX_DAEMON": "off"}
+
+        def write_pair(rel_path, content):
+            (proj_d / rel_path).write_text(content, encoding="utf-8")
+            (proj_c / rel_path).write_text(content, encoding="utf-8")
+
+        def run_step(label, expect_ok=True):
+            exe_d = proj_d / f"app{exe_ext}"
+            exe_c = proj_c / f"app{exe_ext}"
+            rd = self.invoke("build", proj_d / "main.cx", "-o", exe_d,
+                             "--cache-root", proj_d / "cache", "--daemon", env=env_d)
+            rc = self.invoke("build", proj_c / "main.cx", "-o", exe_c,
+                             "--cache-root", proj_c / "cache", "--no-daemon", env=env_c)
+            self.assertEqual(rd.returncode, rc.returncode, f"{label}: exit code mismatch\nD:{rd.stderr}\nC:{rc.stderr}")
+            if expect_ok:
+                self.assertEqual(rd.returncode, 0, f"{label}: expected success: {rd.stderr}")
+                out_d = subprocess.run([str(exe_d)], capture_output=True, text=True, timeout=15 * SCALE)
+                out_c = subprocess.run([str(exe_c)], capture_output=True, text=True, timeout=15 * SCALE)
+                self.assertEqual(out_d.returncode, out_c.returncode, label)
+                self.assertEqual(out_d.stdout, out_c.stdout, f"{label}: runtime output mismatch")
+                return out_d.stdout.strip()
+            else:
+                self.assertNotEqual(rd.returncode, 0, f"{label}: expected compile failure")
+                # Same diagnostic error code on both paths.
+                codes_d = re.findall(r"E\d{4}", rd.stderr)
+                codes_c = re.findall(r"E\d{4}", rc.stderr)
+                self.assertEqual(codes_d, codes_c, f"{label}: error codes mismatch\nD:{rd.stderr}\nC:{rc.stderr}")
+                return rd.stderr
+
+        try:
+            # Step 1: Cold build with stdlib + local helper module.
+            write_pair(
+                "helper.cx",
+                "module helper;\n"
+                "pub fn compute(a: i64): i64 { return a * 2 + 10; }\n",
+            )
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import helper;\n"
+                "import std::io;\n"
+                "import std::collection::ArrayList;\n"
+                "fn local_val(): i64 { return 16; }\n"
+                "fn main(): i32 {\n"
+                "    var xs = ArrayList<i64>.new();\n"
+                "    xs.push(1); xs.push(2); xs.push(3);\n"
+                "    let v = helper::compute(local_val());\n"
+                '    discard io::println($"v1:{v}:{xs.len()}");\n'
+                "    return 0;\n"
+                "}\n",
+            )
+            self.assertEqual(run_step("step1-cold"), "v1:42:3")
+
+            st_init = json.loads(self.invoke("--daemon-status", "--format", "json", env=env_d).stdout)
+            daemon_pid = st_init["pid"]
+
+            # Step 2: Plain body edit in root (hits WarmProgramCache).
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import helper;\n"
+                "import std::io;\n"
+                "import std::collection::ArrayList;\n"
+                "fn local_val(): i64 { return 44; }\n"
+                "fn main(): i32 {\n"
+                "    var xs = ArrayList<i64>.new();\n"
+                "    xs.push(1); xs.push(2); xs.push(3);\n"
+                "    let v = helper::compute(local_val()) + 1;\n"
+                '    discard io::println($"v2:{v}:{xs.len()}");\n'
+                "    return 0;\n"
+                "}\n",
+            )
+            self.assertEqual(run_step("step2-body"), "v2:99:3")
+
+            # Step 3: Generic struct + generic function edit in root.
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import helper;\n"
+                "import std::io;\n"
+                "import std::collection::ArrayList;\n"
+                "struct Pair<T> { pub a: T; pub b: T; }\n"
+                "fn add_pair<T>(p: Pair<T>, extra: i64): i64 { return extra + 7; }\n"
+                "fn local_val(): i64 { return 45; }\n"
+                "fn main(): i32 {\n"
+                "    var xs = ArrayList<i64>.new();\n"
+                "    xs.push(1); xs.push(2); xs.push(3); xs.push(4);\n"
+                "    let p = Pair<i32> { a: 1, b: 2 };\n"
+                "    let v = add_pair<i32>(p, helper::compute(local_val()));\n"
+                '    discard io::println($"v3:{v}:{xs.len()}");\n'
+                "    return 0;\n"
+                "}\n",
+            )
+            self.assertEqual(run_step("step3-generic"), "v3:107:4")
+
+            # Step 4: Signature edit in imported helper module + caller update.
+            write_pair(
+                "helper.cx",
+                "module helper;\n"
+                "pub fn compute(a: i64, scale: i64): i64 { return a * scale + 10; }\n",
+            )
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import helper;\n"
+                "import std::io;\n"
+                "import std::collection::ArrayList;\n"
+                "fn main(): i32 {\n"
+                "    var xs = ArrayList<i64>.new();\n"
+                "    xs.push(1); xs.push(2); xs.push(3); xs.push(4);\n"
+                "    let v = helper::compute(40, 5);\n"
+                '    discard io::println($"v4:{v}:{xs.len()}");\n'
+                "    return 0;\n"
+                "}\n",
+            )
+            self.assertEqual(run_step("step4-sig"), "v4:210:4")
+
+            # Step 5: Introduce a compile error (wrong argument type).
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import helper;\n"
+                "fn main(): i32 {\n"
+                '    let bad: i64 = helper::compute("oops", 5);\n'
+                "    return bad as i32;\n"
+                "}\n",
+            )
+            run_step("step5-error", expect_ok=False)
+
+            # Step 6: Fix compile error and verify clean recovery.
+            write_pair(
+                "main.cx",
+                "module app;\n"
+                "import helper;\n"
+                "import std::io;\n"
+                "fn main(): i32 {\n"
+                "    let v = helper::compute(100, 7) + 67;\n"
+                '    discard io::println($"v6:{v}");\n'
+                "    return 0;\n"
+                "}\n",
+            )
+            self.assertEqual(run_step("step6-fix"), "v6:777")
+
+            # Verify the SAME daemon served all 6 requests.
+            st_end = json.loads(self.invoke("--daemon-status", "--format", "json", env=env_d).stdout)
+            self.assertEqual(st_end["status"], "running")
+            self.assertEqual(st_end["pid"], daemon_pid)
+            self.assertGreaterEqual(st_end["requests_served"], 6)
+        finally:
+            subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
+                           capture_output=True, text=True, timeout=15)
 
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.

@@ -285,14 +285,7 @@ bool valid_value(std::string_view value) {
     return value == "auto" || value == "always" || value == "never";
 }
 bool stderr_terminal() {
-#ifdef _WIN32
-    // _isatty is true for NUL too; only a real console has a console mode.
-    DWORD mode = 0;
-    auto* handle = reinterpret_cast<HANDLE>(_get_osfhandle(2)); // NOLINT(performance-no-int-to-ptr)
-    return handle != INVALID_HANDLE_VALUE && GetConsoleMode(handle, &mode) != 0;
-#else
-    return ::isatty(2) != 0;
-#endif
+    return crux::stderr_is_terminal();
 }
 std::optional<Mode> resolve(std::string_view flag, bool json) {
     std::string value(flag);

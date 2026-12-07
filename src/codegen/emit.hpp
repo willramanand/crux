@@ -61,6 +61,8 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options);
 // thread before the CGU worker pool starts (prevents lazy static init races under TSan in an
 // uninstrumented libLLVM). Throws std::runtime_error only when the LLVM library cannot be loaded.
 void warm_llvm_parallel_emit(const EmitOptions& options);
+// Disposes all pooled `LLVMTargetMachineRef` handles (called on daemon shutdown or RSS eviction).
+void evict_target_machine_pool();
 // Registers the LLVM target for `triple` (X86, AArch64, RISCV; once per process) and returns
 // whether it is available. emit_object calls it too; the driver calls it on the main thread before
 // the CGU pool starts (P1c 13), so workers only read LLVM's target registry. Throws

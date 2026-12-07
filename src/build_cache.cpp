@@ -3,6 +3,7 @@
 #include "codegen/cgu.hpp"
 #include "codegen/pool.hpp"
 #include "crux.hpp"
+#include "daemon_cache.hpp"
 #include "summary.hpp"
 
 #include <algorithm>
@@ -1812,6 +1813,9 @@ StatIndex::StatIndex(const Digest& secret, fs::path file, bool bypass)
     if (bypass_ || file_.empty()) {
         return;
     }
+    if (daemon_lookup_stat_index(file_, secret_, entries_)) {
+        return;
+    }
     try {
         std::error_code ec;
         if (!fs::is_regular_file(fs::symlink_status(file_, ec)) || ec) {
@@ -1827,6 +1831,7 @@ StatIndex::StatIndex(const Digest& secret, fs::path file, bool bypass)
                 std::string key = entry.path;
                 entries_.emplace(std::move(key), std::move(entry));
             }
+            daemon_store_stat_index(file_, secret_, entries_);
         }
     } catch (const std::exception&) {
         entries_.clear();
@@ -1974,10 +1979,15 @@ void StatIndex::save() const {
                 if (!published) {
                     try {
                         publish_file(staged, file_);
+                        published = true;
                     } catch (const std::exception&) {
                         std::error_code ignored;
                         fs::remove(staged, ignored);
                     }
+                }
+                if (published) {
+                    const std::shared_lock<std::shared_mutex> lock(mu_);
+                    daemon_store_stat_index(file_, secret_, entries_);
                 }
             }
         }

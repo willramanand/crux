@@ -1,0 +1,1835 @@
+#include "daemon.hpp"
+
+#include "crux.hpp"
+#include "hash.hpp"
+#include "process_tuning.hpp"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cctype>
+#include <cerrno>
+#include <charconv>
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <system_error>
+#include <thread>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef PSAPI_VERSION
+#define PSAPI_VERSION 2
+#endif
+#include <windows.h>
+// windows.h first: these use its types.
+#include <io.h>
+#include <process.h>
+#include <psapi.h>
+#include <sddl.h>
+#else
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/file.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+#include <sys/ucred.h>
+#endif
+extern char** environ;
+#endif
+
+namespace crux {
+namespace fs = std::filesystem;
+
+namespace {
+
+std::atomic<bool> g_is_server_process{false};
+std::atomic<bool> g_stop_requested{false};
+
+#ifdef _WIN32
+HANDLE g_stop_event = nullptr;
+
+BOOL WINAPI daemon_ctrl_handler(DWORD ctrl_type) {
+    if (ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT ||
+        ctrl_type == CTRL_CLOSE_EVENT || ctrl_type == CTRL_SHUTDOWN_EVENT) {
+        g_stop_requested.store(true, std::memory_order_release);
+        if (g_stop_event) {
+            SetEvent(g_stop_event);
+        }
+        return TRUE;
+    }
+    return FALSE;
+}
+
+void daemon_signal_handler(int) {
+    g_stop_requested.store(true, std::memory_order_release);
+    if (g_stop_event) {
+        SetEvent(g_stop_event);
+    }
+}
+#else
+void daemon_signal_handler(int) {
+    g_stop_requested.store(true, std::memory_order_release);
+}
+#endif
+
+// --- Little-endian binary serialization helpers ---
+
+void append_u8(std::string& out, uint8_t v) {
+    out.push_back(static_cast<char>(v));
+}
+
+void append_u32(std::string& out, uint32_t v) {
+    const unsigned char buf[4] = {
+        static_cast<unsigned char>(v & 0xFFU),
+        static_cast<unsigned char>((v >> 8U) & 0xFFU),
+        static_cast<unsigned char>((v >> 16U) & 0xFFU),
+        static_cast<unsigned char>((v >> 24U) & 0xFFU),
+    };
+    out.append(reinterpret_cast<const char*>(buf), 4);
+}
+
+void append_i32(std::string& out, int32_t v) {
+    append_u32(out, static_cast<uint32_t>(v));
+}
+
+void append_u64(std::string& out, uint64_t v) {
+    for (unsigned shift = 0; shift < 64; shift += 8) {
+        out.push_back(static_cast<char>((v >> shift) & 0xFFU));
+    }
+}
+
+bool append_str(std::string& out, std::string_view s, size_t max_total) {
+    if (s.size() > max_total || out.size() + 4 > max_total || s.size() > max_total - out.size() - 4) {
+        return false;
+    }
+    append_u32(out, static_cast<uint32_t>(s.size()));
+    out.append(s.data(), s.size());
+    return true;
+}
+
+class WireReader {
+  public:
+    explicit WireReader(std::string_view data) : data_(data) {}
+
+    [[nodiscard]] size_t remaining() const noexcept {
+        return data_.size() - pos_;
+    }
+
+    bool read_u8(uint8_t& out) {
+        if (remaining() < 1) {
+            return false;
+        }
+        out = static_cast<uint8_t>(data_[pos_++]);
+        return true;
+    }
+
+    bool read_bool(bool& out) {
+        uint8_t v = 0;
+        if (!read_u8(v) || v > 1) {
+            return false;
+        }
+        out = v != 0;
+        return true;
+    }
+
+    bool read_u32(uint32_t& out) {
+        if (remaining() < 4) {
+            return false;
+        }
+        const auto* p = reinterpret_cast<const unsigned char*>(data_.data() + pos_);
+        out = static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8U) |
+              (static_cast<uint32_t>(p[2]) << 16U) | (static_cast<uint32_t>(p[3]) << 24U);
+        pos_ += 4;
+        return true;
+    }
+
+    bool read_i32(int32_t& out) {
+        uint32_t u = 0;
+        if (!read_u32(u)) {
+            return false;
+        }
+        out = static_cast<int32_t>(u);
+        return true;
+    }
+
+    bool read_u64(uint64_t& out) {
+        if (remaining() < 8) {
+            return false;
+        }
+        const auto* p = reinterpret_cast<const unsigned char*>(data_.data() + pos_);
+        uint64_t v = 0;
+        for (unsigned i = 0; i < 8; ++i) {
+            v |= static_cast<uint64_t>(p[i]) << (i * 8U);
+        }
+        out = v;
+        pos_ += 8;
+        return true;
+    }
+
+    bool read_str(std::string& out) {
+        uint32_t len = 0;
+        if (!read_u32(len) || len > remaining()) {
+            return false;
+        }
+        out.assign(data_.data() + pos_, len);
+        pos_ += len;
+        return true;
+    }
+
+    [[nodiscard]] bool at_end() const noexcept {
+        return pos_ == data_.size();
+    }
+
+  private:
+    std::string_view data_;
+    size_t pos_ = 0;
+};
+
+bool valid_msg_type(uint32_t raw) {
+    return raw >= static_cast<uint32_t>(DaemonMsgType::StatusReq) &&
+           raw <= static_cast<uint32_t>(DaemonMsgType::CompileResp);
+}
+
+bool ascii_iequals(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < a.size(); ++i) {
+        const auto ca = static_cast<unsigned char>(a[i]);
+        const auto cb = static_cast<unsigned char>(b[i]);
+        const auto la = (ca >= 'A' && ca <= 'Z') ? static_cast<unsigned char>(ca - 'A' + 'a') : ca;
+        const auto lb = (cb >= 'A' && cb <= 'Z') ? static_cast<unsigned char>(cb - 'A' + 'a') : cb;
+        if (la != lb) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ascii_istarts_with(std::string_view s, std::string_view prefix) {
+    return s.size() >= prefix.size() && ascii_iequals(s.substr(0, prefix.size()), prefix);
+}
+
+std::optional<uint64_t> parse_u64_env(std::string_view text) {
+    if (text.empty() || text.size() > 20) {
+        return std::nullopt;
+    }
+    uint64_t val = 0;
+    const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), val);
+    if (ec != std::errc{} || ptr != text.data() + text.size()) {
+        return std::nullopt;
+    }
+    return val;
+}
+
+#ifdef _WIN32
+std::string utf16_to_utf8(std::wstring_view wide) {
+    if (wide.empty()) {
+        return {};
+    }
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+                                           nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) {
+        return {};
+    }
+    std::string out(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), out.data(), needed,
+                        nullptr, nullptr);
+    return out;
+}
+
+std::wstring utf8_to_utf16(std::string_view utf8) {
+    if (utf8.empty()) {
+        return {};
+    }
+    const int needed =
+        MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (needed <= 0) {
+        return {};
+    }
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), needed);
+    return out;
+}
+
+// Queries current process token user SID string (e.g. "S-1-5-21-...").
+std::wstring current_user_sid_wide() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        return {};
+    }
+    struct Closer {
+        HANDLE h;
+        ~Closer() {
+            if (h) {
+                CloseHandle(h);
+            }
+        }
+    } closer{token};
+    DWORD size = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+    if (size == 0) {
+        return {};
+    }
+    std::vector<unsigned char> buffer(size);
+    if (!GetTokenInformation(token, TokenUser, buffer.data(), size, &size)) {
+        return {};
+    }
+    PSID sid = reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid;
+    LPWSTR text = nullptr;
+    if (!ConvertSidToStringSidW(sid, &text) || !text) {
+        return {};
+    }
+    std::wstring result(text);
+    LocalFree(text);
+    return result;
+}
+
+// Builds an explicit owner-only SECURITY_DESCRIPTOR (protected DACL granting access strictly to
+// the current user SID; never NULL default DACL). Caller frees via LocalFree.
+bool build_owner_only_sd(PSECURITY_DESCRIPTOR& sd_out) {
+    sd_out = nullptr;
+    const std::wstring sid = current_user_sid_wide();
+    if (sid.empty()) {
+        return false;
+    }
+    // Protected DACL (`D:P`): no inherited ACEs, full access (`GA`) strictly to the current user.
+    const std::wstring sddl = L"O:" + sid + L"D:P(A;;GA;;;" + sid + L")";
+    return ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1,
+                                                                &sd_out, nullptr) != 0 &&
+           sd_out != nullptr;
+}
+
+std::string current_user_identity() {
+    return utf16_to_utf8(current_user_sid_wide());
+}
+
+// Overlapped exact read/write on a Windows Named Pipe handle (server side uses FILE_FLAG_OVERLAPPED).
+bool pipe_read_exact_overlapped(HANDLE pipe, void* dst, size_t len, DWORD timeout_ms) {
+    auto* bytes = static_cast<unsigned char*>(dst);
+    size_t got_total = 0;
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ev) {
+        return false;
+    }
+    struct EvGuard {
+        HANDLE h;
+        ~EvGuard() {
+            CloseHandle(h);
+        }
+    } guard{ev};
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (got_total < len) {
+        ResetEvent(ev);
+        OVERLAPPED ov{};
+        ov.hEvent = ev;
+        const DWORD want = static_cast<DWORD>(std::min<size_t>(len - got_total, 65536));
+        DWORD n = 0;
+        if (ReadFile(pipe, bytes + got_total, want, &n, &ov)) {
+            if (n == 0) {
+                return false;
+            }
+            got_total += n;
+            continue;
+        }
+        const DWORD err = GetLastError();
+        if (err != ERROR_IO_PENDING) {
+            return false;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            CancelIoEx(pipe, &ov);
+            WaitForSingleObject(ev, 500);
+            return false;
+        }
+        const auto rem =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        const DWORD wait_rc = WaitForSingleObject(ev, static_cast<DWORD>(std::max<long long>(1, rem)));
+        if (wait_rc != WAIT_OBJECT_0) {
+            CancelIoEx(pipe, &ov);
+            WaitForSingleObject(ev, 500);
+            return false;
+        }
+        if (!GetOverlappedResult(pipe, &ov, &n, FALSE) || n == 0) {
+            return false;
+        }
+        got_total += n;
+    }
+    return true;
+}
+
+bool pipe_write_exact_overlapped(HANDLE pipe, const void* src, size_t len, DWORD timeout_ms) {
+    const auto* bytes = static_cast<const unsigned char*>(src);
+    size_t sent_total = 0;
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ev) {
+        return false;
+    }
+    struct EvGuard {
+        HANDLE h;
+        ~EvGuard() {
+            CloseHandle(h);
+        }
+    } guard{ev};
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (sent_total < len) {
+        ResetEvent(ev);
+        OVERLAPPED ov{};
+        ov.hEvent = ev;
+        const DWORD want = static_cast<DWORD>(std::min<size_t>(len - sent_total, 65536));
+        DWORD n = 0;
+        if (WriteFile(pipe, bytes + sent_total, want, &n, &ov)) {
+            if (n == 0) {
+                return false;
+            }
+            sent_total += n;
+            continue;
+        }
+        const DWORD err = GetLastError();
+        if (err != ERROR_IO_PENDING) {
+            return false;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            CancelIoEx(pipe, &ov);
+            WaitForSingleObject(ev, 500);
+            return false;
+        }
+        const auto rem =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        const DWORD wait_rc = WaitForSingleObject(ev, static_cast<DWORD>(std::max<long long>(1, rem)));
+        if (wait_rc != WAIT_OBJECT_0) {
+            CancelIoEx(pipe, &ov);
+            WaitForSingleObject(ev, 500);
+            return false;
+        }
+        if (!GetOverlappedResult(pipe, &ov, &n, FALSE) || n == 0) {
+            return false;
+        }
+        sent_total += n;
+    }
+    return true;
+}
+
+// Synchronous exact read/write for the client pipe handle.
+bool pipe_read_exact_sync(HANDLE pipe, void* dst, size_t len) {
+    auto* bytes = static_cast<unsigned char*>(dst);
+    size_t got_total = 0;
+    while (got_total < len) {
+        const DWORD want = static_cast<DWORD>(std::min<size_t>(len - got_total, 65536));
+        DWORD n = 0;
+        if (!ReadFile(pipe, bytes + got_total, want, &n, nullptr) || n == 0) {
+            return false;
+        }
+        got_total += n;
+    }
+    return true;
+}
+
+bool pipe_write_exact_sync(HANDLE pipe, const void* src, size_t len) {
+    const auto* bytes = static_cast<const unsigned char*>(src);
+    size_t sent_total = 0;
+    while (sent_total < len) {
+        const DWORD want = static_cast<DWORD>(std::min<size_t>(len - sent_total, 65536));
+        DWORD n = 0;
+        if (!WriteFile(pipe, bytes + sent_total, want, &n, nullptr) || n == 0) {
+            return false;
+        }
+        sent_total += n;
+    }
+    return true;
+}
+
+bool read_frame_from_pipe_sync(HANDLE pipe, DaemonFrame& out) {
+    std::array<char, daemon_header_bytes> hdr{};
+    if (!pipe_read_exact_sync(pipe, hdr.data(), hdr.size())) {
+        return false;
+    }
+    if (std::memcmp(hdr.data(), daemon_magic, sizeof(daemon_magic)) != 0) {
+        return false;
+    }
+    WireReader r(std::string_view(hdr.data() + 8, 12));
+    uint32_t ver = 0, type_raw = 0, payload_len = 0;
+    if (!r.read_u32(ver) || !r.read_u32(type_raw) || !r.read_u32(payload_len)) {
+        return false;
+    }
+    if (ver != daemon_protocol_version || !valid_msg_type(type_raw) ||
+        payload_len > daemon_max_frame_bytes) {
+        return false;
+    }
+    out.version = ver;
+    out.type = static_cast<DaemonMsgType>(type_raw);
+    out.payload.resize(payload_len);
+    if (payload_len > 0 && !pipe_read_exact_sync(pipe, out.payload.data(), payload_len)) {
+        out.payload.clear();
+        return false;
+    }
+    return true;
+}
+
+bool read_frame_from_pipe_overlapped(HANDLE pipe, DaemonFrame& out, DWORD timeout_ms) {
+    std::array<char, daemon_header_bytes> hdr{};
+    if (!pipe_read_exact_overlapped(pipe, hdr.data(), hdr.size(), timeout_ms)) {
+        return false;
+    }
+    if (std::memcmp(hdr.data(), daemon_magic, sizeof(daemon_magic)) != 0) {
+        return false;
+    }
+    WireReader r(std::string_view(hdr.data() + 8, 12));
+    uint32_t ver = 0, type_raw = 0, payload_len = 0;
+    if (!r.read_u32(ver) || !r.read_u32(type_raw) || !r.read_u32(payload_len)) {
+        return false;
+    }
+    if (ver != daemon_protocol_version || !valid_msg_type(type_raw) ||
+        payload_len > daemon_max_frame_bytes) {
+        return false;
+    }
+    out.version = ver;
+    out.type = static_cast<DaemonMsgType>(type_raw);
+    out.payload.resize(payload_len);
+    if (payload_len > 0 &&
+        !pipe_read_exact_overlapped(pipe, out.payload.data(), payload_len, timeout_ms)) {
+        out.payload.clear();
+        return false;
+    }
+    return true;
+}
+
+// Opens a client handle to the daemon's named pipe, waiting up to `timeout_ms` if busy.
+HANDLE connect_windows_pipe(const std::wstring& pipe_name, uint32_t timeout_ms,
+                            bool& not_found_out) {
+    not_found_out = false;
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    for (;;) {
+        HANDLE h = CreateFileW(pipe_name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                               OPEN_EXISTING,
+                               SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD mode = PIPE_READMODE_BYTE;
+            SetNamedPipeHandleState(h, &mode, nullptr, nullptr);
+            return h;
+        }
+        const DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND) {
+            not_found_out = true;
+            return INVALID_HANDLE_VALUE;
+        }
+        if (err != ERROR_PIPE_BUSY) {
+            return INVALID_HANDLE_VALUE;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            return INVALID_HANDLE_VALUE;
+        }
+        const auto rem =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        if (!WaitNamedPipeW(pipe_name.c_str(), static_cast<DWORD>(std::max<long long>(1, rem)))) {
+            if (GetLastError() == ERROR_FILE_NOT_FOUND) {
+                not_found_out = true;
+            }
+            return INVALID_HANDLE_VALUE;
+        }
+    }
+}
+
+std::wstring quote_win_arg(const std::wstring& arg) {
+    if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) {
+        return arg;
+    }
+    std::wstring out = L"\"";
+    for (auto it = arg.begin();; ++it) {
+        size_t backslashes = 0;
+        while (it != arg.end() && *it == L'\\') {
+            ++it;
+            ++backslashes;
+        }
+        if (it == arg.end()) {
+            out.append(backslashes * 2, L'\\');
+            break;
+        }
+        if (*it == L'"') {
+            out.append(backslashes * 2 + 1, L'\\');
+            out.push_back(L'"');
+        } else {
+            out.append(backslashes, L'\\');
+            out.push_back(*it);
+        }
+    }
+    out.push_back(L'"');
+    return out;
+}
+
+#else // POSIX
+
+std::string current_user_identity() {
+    return std::to_string(static_cast<unsigned long long>(::geteuid()));
+}
+
+bool ensure_secure_socket_dir(const fs::path& dir) {
+    if (dir.empty() || !dir.is_absolute()) {
+        return false;
+    }
+    std::error_code ec;
+    if (const auto parent = dir.parent_path(); !parent.empty()) {
+        fs::create_directories(parent, ec);
+        if (ec) {
+            return false;
+        }
+    }
+    if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) {
+        return false;
+    }
+    struct stat st{};
+    if (::lstat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid()) {
+        return false;
+    }
+    if ((st.st_mode & 0077) != 0) {
+        if (::chmod(dir.c_str(), 0700) != 0 || ::lstat(dir.c_str(), &st) != 0 ||
+            !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid() || (st.st_mode & 0077) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool verify_peer_uid(int fd) {
+#if defined(__linux__)
+    struct ucred cred{};
+    socklen_t len = sizeof(cred);
+    if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0) {
+        return false;
+    }
+    return cred.uid == ::geteuid();
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+    uid_t euid = static_cast<uid_t>(-1);
+    gid_t egid = static_cast<gid_t>(-1);
+    if (::getpeereid(fd, &euid, &egid) != 0) {
+        return false;
+    }
+    return euid == ::geteuid();
+#else
+    (void)fd;
+    return false;
+#endif
+}
+
+bool fd_read_exact(int fd, void* dst, size_t len, int timeout_ms) {
+    auto* bytes = static_cast<unsigned char*>(dst);
+    size_t got_total = 0;
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (got_total < len) {
+        if (timeout_ms > 0) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) {
+                return false;
+            }
+            const int rem = static_cast<int>(
+                std::max<long long>(1, std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           deadline - now)
+                                           .count()));
+            struct pollfd pfd{};
+            pfd.fd = fd;
+            pfd.events = POLLIN;
+            int prc = 0;
+            do {
+                prc = ::poll(&pfd, 1, rem);
+            } while (prc < 0 && errno == EINTR);
+            if (prc <= 0) {
+                return false;
+            }
+        }
+        ssize_t n = 0;
+        do {
+            n = ::read(fd, bytes + got_total, len - got_total);
+        } while (n < 0 && errno == EINTR);
+        if (n <= 0) {
+            return false;
+        }
+        got_total += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+bool fd_write_exact(int fd, const void* src, size_t len) {
+    const auto* bytes = static_cast<const unsigned char*>(src);
+    size_t sent_total = 0;
+    while (sent_total < len) {
+        ssize_t n = 0;
+        do {
+            n = ::write(fd, bytes + sent_total, len - sent_total);
+        } while (n < 0 && errno == EINTR);
+        if (n <= 0) {
+            return false;
+        }
+        sent_total += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+bool read_frame_from_fd(int fd, DaemonFrame& out, int timeout_ms) {
+    std::array<char, daemon_header_bytes> hdr{};
+    if (!fd_read_exact(fd, hdr.data(), hdr.size(), timeout_ms)) {
+        return false;
+    }
+    if (std::memcmp(hdr.data(), daemon_magic, sizeof(daemon_magic)) != 0) {
+        return false;
+    }
+    WireReader r(std::string_view(hdr.data() + 8, 12));
+    uint32_t ver = 0, type_raw = 0, payload_len = 0;
+    if (!r.read_u32(ver) || !r.read_u32(type_raw) || !r.read_u32(payload_len)) {
+        return false;
+    }
+    if (ver != daemon_protocol_version || !valid_msg_type(type_raw) ||
+        payload_len > daemon_max_frame_bytes) {
+        return false;
+    }
+    out.version = ver;
+    out.type = static_cast<DaemonMsgType>(type_raw);
+    out.payload.resize(payload_len);
+    if (payload_len > 0 && !fd_read_exact(fd, out.payload.data(), payload_len, timeout_ms)) {
+        out.payload.clear();
+        return false;
+    }
+    return true;
+}
+
+int connect_posix_socket(const std::string& sock_path, uint32_t timeout_ms, bool& not_found_out) {
+    not_found_out = false;
+    struct sockaddr_un addr{};
+    if (sock_path.empty() || sock_path.size() >= sizeof(addr.sun_path)) {
+        return -1;
+    }
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path, sock_path.data(), sock_path.size() + 1);
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    for (;;) {
+        int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (fd < 0) {
+            return -1;
+        }
+        if (::connect(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == 0) {
+            if (!verify_peer_uid(fd)) {
+                ::close(fd);
+                return -1;
+            }
+            return fd;
+        }
+        const int err = errno;
+        ::close(fd);
+        if (err == ENOENT || err == ECONNREFUSED) {
+            not_found_out = true;
+            return -1;
+        }
+        if (err != EAGAIN && err != EINTR) {
+            return -1;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return -1;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+#endif
+
+// Generic client RPC over the platform transport.
+bool send_rpc(const std::string& endpoint_addr, const std::string& encoded_req,
+              DaemonFrame& resp_out, uint32_t connect_timeout_ms, bool& not_found_out) {
+    not_found_out = false;
+#ifdef _WIN32
+    const std::wstring wide_pipe = utf8_to_utf16(endpoint_addr);
+    HANDLE pipe = connect_windows_pipe(wide_pipe, connect_timeout_ms, not_found_out);
+    if (pipe == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    struct PipeGuard {
+        HANDLE h;
+        ~PipeGuard() {
+            CloseHandle(h);
+        }
+    } guard{pipe};
+    if (!pipe_write_exact_sync(pipe, encoded_req.data(), encoded_req.size())) {
+        return false;
+    }
+    return read_frame_from_pipe_sync(pipe, resp_out);
+#else
+    int fd = connect_posix_socket(endpoint_addr, connect_timeout_ms, not_found_out);
+    if (fd < 0) {
+        return false;
+    }
+    struct FdGuard {
+        int f;
+        ~FdGuard() {
+            ::close(f);
+        }
+    } guard{fd};
+    if (!fd_write_exact(fd, encoded_req.data(), encoded_req.size())) {
+        return false;
+    }
+    return read_frame_from_fd(fd, resp_out, 0);
+#endif
+}
+
+} // namespace
+
+// --- Wire protocol implementation ---
+
+std::optional<std::string> encode_daemon_frame(DaemonMsgType type, std::string_view payload) {
+    if (payload.size() > daemon_max_frame_bytes) {
+        return std::nullopt;
+    }
+    std::string out;
+    out.reserve(daemon_header_bytes + payload.size());
+    out.append(daemon_magic, sizeof(daemon_magic));
+    append_u32(out, daemon_protocol_version);
+    append_u32(out, static_cast<uint32_t>(type));
+    append_u32(out, static_cast<uint32_t>(payload.size()));
+    out.append(payload.data(), payload.size());
+    return out;
+}
+
+bool decode_daemon_frame(std::string_view bytes, DaemonFrame& out) {
+    if (bytes.size() < daemon_header_bytes) {
+        return false;
+    }
+    if (std::memcmp(bytes.data(), daemon_magic, sizeof(daemon_magic)) != 0) {
+        return false;
+    }
+    WireReader r(bytes.substr(8, 12));
+    uint32_t ver = 0, type_raw = 0, payload_len = 0;
+    if (!r.read_u32(ver) || !r.read_u32(type_raw) || !r.read_u32(payload_len)) {
+        return false;
+    }
+    if (ver != daemon_protocol_version || !valid_msg_type(type_raw) ||
+        payload_len > daemon_max_frame_bytes ||
+        bytes.size() != daemon_header_bytes + static_cast<size_t>(payload_len)) {
+        return false;
+    }
+    out.version = ver;
+    out.type = static_cast<DaemonMsgType>(type_raw);
+    out.payload.assign(bytes.data() + daemon_header_bytes, payload_len);
+    return true;
+}
+
+std::optional<std::string> encode_status_resp(const DaemonStatus& status) {
+    std::string out;
+    out.reserve(48 + status.build_id.size() + status.endpoint.size());
+    append_u64(out, status.pid);
+    append_u64(out, status.uptime_secs);
+    append_u64(out, status.requests_served);
+    append_u64(out, status.rss_mib);
+    append_u64(out, status.cache_entries);
+    if (!append_str(out, status.build_id, daemon_max_frame_bytes) ||
+        !append_str(out, status.endpoint, daemon_max_frame_bytes)) {
+        return std::nullopt;
+    }
+    return out;
+}
+
+bool decode_status_resp(std::string_view payload, DaemonStatus& out) {
+    WireReader r(payload);
+    DaemonStatus parsed;
+    if (!r.read_u64(parsed.pid) || !r.read_u64(parsed.uptime_secs) ||
+        !r.read_u64(parsed.requests_served) || !r.read_u64(parsed.rss_mib) ||
+        !r.read_u64(parsed.cache_entries) || !r.read_str(parsed.build_id) ||
+        !r.read_str(parsed.endpoint) || !r.at_end()) {
+        return false;
+    }
+    out = std::move(parsed);
+    return true;
+}
+
+std::optional<std::string> encode_stop_resp(bool ok) {
+    std::string out;
+    append_u8(out, ok ? 1 : 0);
+    return out;
+}
+
+bool decode_stop_resp(std::string_view payload, bool& ok_out) {
+    WireReader r(payload);
+    bool ok = false;
+    if (!r.read_bool(ok) || !r.at_end()) {
+        return false;
+    }
+    ok_out = ok;
+    return true;
+}
+
+std::optional<std::string> encode_compile_req(const DaemonCompileReq& req) {
+    if (req.argv.size() > daemon_max_argv_count || req.env.size() > daemon_max_env_count) {
+        return std::nullopt;
+    }
+    std::string out;
+    if (!append_str(out, req.cwd, daemon_max_frame_bytes)) {
+        return std::nullopt;
+    }
+    if (out.size() + 4 > daemon_max_frame_bytes) {
+        return std::nullopt;
+    }
+    append_u32(out, static_cast<uint32_t>(req.argv.size()));
+    for (const auto& arg : req.argv) {
+        if (!append_str(out, arg, daemon_max_frame_bytes)) {
+            return std::nullopt;
+        }
+    }
+    if (out.size() + 4 > daemon_max_frame_bytes) {
+        return std::nullopt;
+    }
+    append_u32(out, static_cast<uint32_t>(req.env.size()));
+    for (const auto& [k, v] : req.env) {
+        if (!append_str(out, k, daemon_max_frame_bytes) ||
+            !append_str(out, v, daemon_max_frame_bytes)) {
+            return std::nullopt;
+        }
+    }
+    if (out.size() + 3 > daemon_max_frame_bytes) {
+        return std::nullopt;
+    }
+    append_u8(out, req.stdin_tty ? 1 : 0);
+    append_u8(out, req.stdout_tty ? 1 : 0);
+    append_u8(out, req.stderr_tty ? 1 : 0);
+    return out;
+}
+
+bool decode_compile_req(std::string_view payload, DaemonCompileReq& out) {
+    if (payload.size() > daemon_max_frame_bytes) {
+        return false;
+    }
+    WireReader r(payload);
+    DaemonCompileReq parsed;
+    if (!r.read_str(parsed.cwd)) {
+        return false;
+    }
+    uint32_t argc = 0;
+    if (!r.read_u32(argc) || argc > daemon_max_argv_count || argc > r.remaining() / 4) {
+        return false;
+    }
+    parsed.argv.reserve(argc);
+    for (uint32_t i = 0; i < argc; ++i) {
+        std::string arg;
+        if (!r.read_str(arg)) {
+            return false;
+        }
+        parsed.argv.push_back(std::move(arg));
+    }
+    uint32_t envc = 0;
+    if (!r.read_u32(envc) || envc > daemon_max_env_count || envc > r.remaining() / 8) {
+        return false;
+    }
+    parsed.env.reserve(envc);
+    for (uint32_t i = 0; i < envc; ++i) {
+        std::string k, v;
+        if (!r.read_str(k) || !r.read_str(v)) {
+            return false;
+        }
+        parsed.env.emplace_back(std::move(k), std::move(v));
+    }
+    if (!r.read_bool(parsed.stdin_tty) || !r.read_bool(parsed.stdout_tty) ||
+        !r.read_bool(parsed.stderr_tty) || !r.at_end()) {
+        return false;
+    }
+    out = std::move(parsed);
+    return true;
+}
+
+std::optional<std::string> encode_compile_resp(const DaemonCompileResp& resp) {
+    std::string out;
+    const size_t approx = 4 + 4 + resp.stdout_bytes.size() + 4 + resp.stderr_bytes.size() + 1 + 24;
+    if (approx > daemon_max_frame_bytes) {
+        return std::nullopt;
+    }
+    out.reserve(approx);
+    append_i32(out, resp.exit_code);
+    if (!append_str(out, resp.stdout_bytes, daemon_max_frame_bytes) ||
+        !append_str(out, resp.stderr_bytes, daemon_max_frame_bytes)) {
+        return std::nullopt;
+    }
+    if (out.size() + 25 > daemon_max_frame_bytes) {
+        return std::nullopt;
+    }
+    append_u8(out, resp.daemon_hit ? 1 : 0);
+    append_u64(out, resp.rss_mib);
+    append_u64(out, resp.requests_served);
+    append_u64(out, resp.cache_entries);
+    return out;
+}
+
+bool decode_compile_resp(std::string_view payload, DaemonCompileResp& out) {
+    if (payload.size() > daemon_max_frame_bytes) {
+        return false;
+    }
+    WireReader r(payload);
+    DaemonCompileResp parsed;
+    if (!r.read_i32(parsed.exit_code) || !r.read_str(parsed.stdout_bytes) ||
+        !r.read_str(parsed.stderr_bytes) || !r.read_bool(parsed.daemon_hit) ||
+        !r.read_u64(parsed.rss_mib) || !r.read_u64(parsed.requests_served) ||
+        !r.read_u64(parsed.cache_entries) || !r.at_end()) {
+        return false;
+    }
+    out = std::move(parsed);
+    return true;
+}
+
+// --- Endpoint & environment policy ---
+
+std::string daemon_endpoint_key(std::string_view build_id, const fs::path& compiler_exe) {
+    std::error_code ec;
+    const fs::path canonical = fs::weakly_canonical(compiler_exe, ec);
+    const std::string exe_str = (ec ? compiler_exe : canonical).generic_string();
+    const std::string user = current_user_identity();
+    const std::string id_override = clynx_env("DAEMON_ID").value_or("");
+    const std::string sock_override = clynx_env("DAEMON_SOCKET").value_or("");
+
+    Hasher h;
+    h.update("clynx-daemon-endpoint-1\n");
+    h.update(std::to_string(build_id.size())).update(":").update(build_id).update("\n");
+    h.update(std::to_string(exe_str.size())).update(":").update(exe_str).update("\n");
+    h.update(std::to_string(user.size())).update(":").update(user).update("\n");
+    h.update(std::to_string(id_override.size())).update(":").update(id_override).update("\n");
+    h.update(std::to_string(sock_override.size())).update(":").update(sock_override).update("\n");
+    return h.hex_digest().substr(0, 32);
+}
+
+std::string daemon_endpoint_address(std::string_view build_id, const fs::path& compiler_exe) {
+    const auto sock_override = clynx_env("DAEMON_SOCKET");
+#ifdef _WIN32
+    if (sock_override && !sock_override->empty() &&
+        sock_override->starts_with(R"(\\.\pipe\)")) {
+        return *sock_override;
+    }
+    return std::string(R"(\\.\pipe\clynx-daemon-)") + daemon_endpoint_key(build_id, compiler_exe);
+#else
+    if (sock_override && !sock_override->empty()) {
+        const fs::path p(*sock_override);
+        if (p.is_absolute()) {
+            return p.string();
+        }
+    }
+    fs::path base;
+    if (const auto xdg = environment_value("XDG_RUNTIME_DIR"); xdg && !xdg->empty()) {
+        const fs::path xdg_path(*xdg);
+        if (xdg_path.is_absolute()) {
+            base = xdg_path / "clynx";
+        }
+    }
+    if (base.empty()) {
+        if (const auto home = environment_value("HOME"); home && !home->empty()) {
+            const fs::path home_path(*home);
+            if (home_path.is_absolute()) {
+                base = home_path / ".cache" / "clynx";
+            }
+        }
+    }
+    if (base.empty()) {
+        return {};
+    }
+    return (base / ("daemon-" + daemon_endpoint_key(build_id, compiler_exe) + ".sock")).string();
+#endif
+}
+
+std::optional<bool> daemon_env_enabled() {
+    const auto val = clynx_env("DAEMON");
+    if (!val || val->empty()) {
+        return std::nullopt;
+    }
+    if (ascii_iequals(*val, "1") || ascii_iequals(*val, "on") || ascii_iequals(*val, "auto") ||
+        ascii_iequals(*val, "true")) {
+        return true;
+    }
+    if (ascii_iequals(*val, "0") || ascii_iequals(*val, "off") || ascii_iequals(*val, "false")) {
+        return false;
+    }
+    return std::nullopt;
+}
+
+uint64_t resolve_daemon_idle_secs(std::optional<uint64_t> flag_override) {
+    if (flag_override) {
+        return std::clamp<uint64_t>(*flag_override, 1, 86400);
+    }
+    if (const auto env = clynx_env("DAEMON_IDLE_SECS"); env && !env->empty()) {
+        if (const auto parsed = parse_u64_env(*env)) {
+            return std::clamp<uint64_t>(*parsed, 1, 86400);
+        }
+    }
+    return daemon_default_idle_secs;
+}
+
+uint64_t resolve_daemon_max_rss_mib(std::optional<uint64_t> flag_override) {
+    if (flag_override) {
+        return std::clamp<uint64_t>(*flag_override, 64, 65536);
+    }
+    if (const auto env = clynx_env("DAEMON_MAX_RSS_MIB"); env && !env->empty()) {
+        if (const auto parsed = parse_u64_env(*env)) {
+            return std::clamp<uint64_t>(*parsed, 64, 65536);
+        }
+    }
+    return daemon_default_max_rss_mib;
+}
+
+bool daemon_should_bypass(int argc, const char* const* argv) {
+    if (argc < 2) {
+        return true;
+    }
+    // Check environment overrides that require direct execution / fault injection / verification.
+    if (const auto no_inc = clynx_env("NO_INCREMENTAL"); no_inc && !no_inc->empty() && *no_inc != "0") {
+        return true;
+    }
+    for (const char* env_name : {"CRUX_VERIFY_INCREMENTAL", "CLYNX_VERIFY_INCREMENTAL",
+                                 "CRUX_INTERNAL_VERIFY_INCREMENTAL", "CRUX_INTERNAL_IR_FAULT",
+                                 "CRUX_INTERNAL_CACHE_FAULT", "CRUX_INTERNAL_FRONTEND_SELFTEST",
+                                 "CRUX_INTERNAL_DUMP", "CRUX_INTERNAL_BORROW_FACTS",
+                                 "CRUX_INTERNAL_SINK_CHECK", "CRUX_INTERNAL_AST_ROUNDTRIP"}) {
+        if (const auto v = environment_value(env_name); v && !v->empty() && *v != "0") {
+            return true;
+        }
+    }
+
+    const std::string_view cmd = argv[1];
+    if (cmd == "help" || cmd == "--help" || cmd == "-h" || cmd == "--version" ||
+        cmd == "capabilities" || cmd == "run" || cmd == "doc" || cmd == "--lsp" ||
+        cmd == "--daemon-serve" || cmd == "--daemon-status" || cmd == "--daemon-stop") {
+        return true;
+    }
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg(argv[i]);
+        if (arg == "--no-daemon" || arg == "--no-incremental" || arg == "--verify-incremental" ||
+            arg == "--daemon-serve" || arg == "--daemon-status" || arg == "--daemon-stop" ||
+            arg == "--help" || arg == "-h" || arg == "--version" || arg == "--emit-llvm" ||
+            arg == "--lsp" || arg == "-" || arg.starts_with("--dump-")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool is_daemon_forwarded_env_key(std::string_view key) {
+    if (key.empty()) {
+        return false;
+    }
+    if (ascii_istarts_with(key, "CLYNX_") || ascii_istarts_with(key, "CRUX_")) {
+        // Never forward daemon transport/toggle vars that could recurse or confuse endpoint state.
+        if (ascii_iequals(key, "CLYNX_DAEMON") || ascii_iequals(key, "CRUX_DAEMON") ||
+            ascii_iequals(key, "CLYNX_DAEMON_ID") || ascii_iequals(key, "CRUX_DAEMON_ID") ||
+            ascii_iequals(key, "CLYNX_DAEMON_SOCKET") || ascii_iequals(key, "CRUX_DAEMON_SOCKET") ||
+            ascii_iequals(key, "CLYNX_DAEMON_IDLE_SECS") ||
+            ascii_iequals(key, "CRUX_DAEMON_IDLE_SECS") ||
+            ascii_iequals(key, "CLYNX_DAEMON_MAX_RSS_MIB") ||
+            ascii_iequals(key, "CRUX_DAEMON_MAX_RSS_MIB")) {
+            return false;
+        }
+        return true;
+    }
+    static constexpr std::string_view kAllowed[] = {
+        "PATH",         "PATHEXT",      "LOCALAPPDATA",  "APPDATA",       "USERPROFILE",
+        "HOMEDRIVE",    "HOMEPATH",     "HOME",          "XDG_CACHE_HOME","XDG_CONFIG_HOME",
+        "XDG_RUNTIME_DIR", "TEMP",      "TMP",           "TMPDIR",        "SYSTEMROOT",
+        "WINDIR",       "COMSPEC",      "VCINSTALLDIR",  "VCToolsInstallDir", "WindowsSdkDir",
+        "INCLUDE",      "LIB",          "LIBPATH",       "NO_COLOR",      "FORCE_COLOR",
+        "CLICOLOR",     "CLICOLOR_FORCE", "TERM",        "COLORTERM",     "TZ",
+        "LANG",         "LC_ALL",
+    };
+    for (const auto allowed : kAllowed) {
+        if (ascii_iequals(key, allowed)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<std::pair<std::string, std::string>> collect_daemon_client_env() {
+    std::vector<std::pair<std::string, std::string>> env;
+#ifdef _WIN32
+    LPWCH block = GetEnvironmentStringsW();
+    if (!block) {
+        return env;
+    }
+    for (const wchar_t* cur = block; *cur != L'\0';) {
+        const size_t len = std::wcslen(cur);
+        const std::wstring_view entry(cur, len);
+        cur += len + 1;
+        // Skip Windows per-drive hidden vars like `=C:=...`
+        if (entry.empty() || entry[0] == L'=') {
+            continue;
+        }
+        const size_t eq = entry.find(L'=');
+        if (eq == std::wstring_view::npos || eq == 0) {
+            continue;
+        }
+        std::string key = utf16_to_utf8(entry.substr(0, eq));
+        if (!is_daemon_forwarded_env_key(key)) {
+            continue;
+        }
+        std::string val = utf16_to_utf8(entry.substr(eq + 1));
+        env.emplace_back(std::move(key), std::move(val));
+        if (env.size() >= daemon_max_env_count) {
+            break;
+        }
+    }
+    FreeEnvironmentStringsW(block);
+#else
+    if (environ) {
+        for (char** cur = environ; *cur != nullptr; ++cur) {
+            const std::string_view entry(*cur);
+            const size_t eq = entry.find('=');
+            if (eq == std::string_view::npos || eq == 0) {
+                continue;
+            }
+            const std::string_view key = entry.substr(0, eq);
+            if (!is_daemon_forwarded_env_key(key)) {
+                continue;
+            }
+            env.emplace_back(std::string(key), std::string(entry.substr(eq + 1)));
+            if (env.size() >= daemon_max_env_count) {
+                break;
+            }
+        }
+    }
+#endif
+    return env;
+}
+
+DaemonCompileReq build_daemon_compile_req(int argc, const char* const* argv) {
+    DaemonCompileReq req;
+    std::error_code ec;
+    req.cwd = fs::current_path(ec).string();
+    req.argv.reserve(static_cast<size_t>(argc));
+    for (int i = 0; i < argc; ++i) {
+        const std::string_view arg(argv[i]);
+        if (i > 0 && arg == "--daemon") {
+            continue;
+        }
+        req.argv.emplace_back(arg);
+    }
+    req.env = collect_daemon_client_env();
+#ifdef _WIN32
+    auto is_console = [](DWORD std_handle) {
+        const HANDLE h = GetStdHandle(std_handle);
+        DWORD mode = 0;
+        return h && h != INVALID_HANDLE_VALUE && GetConsoleMode(h, &mode) != 0;
+    };
+    req.stdin_tty = is_console(STD_INPUT_HANDLE);
+    req.stdout_tty = is_console(STD_OUTPUT_HANDLE);
+    req.stderr_tty = is_console(STD_ERROR_HANDLE);
+#else
+    req.stdin_tty = ::isatty(0) != 0;
+    req.stdout_tty = ::isatty(1) != 0;
+    req.stderr_tty = ::isatty(2) != 0;
+#endif
+    return req;
+}
+
+uint64_t daemon_current_rss_mib() {
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS_EX pmc{};
+    pmc.cb = sizeof(pmc);
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc),
+                                sizeof(pmc))) {
+        return static_cast<uint64_t>(pmc.WorkingSetSize) / (1024ULL * 1024ULL);
+    }
+    return 0;
+#elif defined(__linux__)
+    std::ifstream in("/proc/self/statm");
+    uint64_t size_pages = 0, rss_pages = 0;
+    if (in >> size_pages >> rss_pages) {
+        const long page_size = ::sysconf(_SC_PAGESIZE);
+        if (page_size > 0) {
+            return (rss_pages * static_cast<uint64_t>(page_size)) / (1024ULL * 1024ULL);
+        }
+    }
+    return 0;
+#else
+    struct rusage ru{};
+    if (::getrusage(RUSAGE_SELF, &ru) == 0) {
+#if defined(__APPLE__)
+        return static_cast<uint64_t>(ru.ru_maxrss) / (1024ULL * 1024ULL);
+#else
+        return static_cast<uint64_t>(ru.ru_maxrss) / 1024ULL;
+#endif
+    }
+    return 0;
+#endif
+}
+
+bool daemon_is_server_process() noexcept {
+    return g_is_server_process.load(std::memory_order_acquire);
+}
+
+void daemon_set_server_process(bool value) noexcept {
+    g_is_server_process.store(value, std::memory_order_release);
+}
+
+// --- Client operations ---
+
+std::optional<DaemonStatus> daemon_query_status(std::string_view build_id,
+                                                const fs::path& compiler_exe) {
+    const std::string addr = daemon_endpoint_address(build_id, compiler_exe);
+    if (addr.empty()) {
+        return std::nullopt;
+    }
+    const auto req = encode_daemon_frame(DaemonMsgType::StatusReq, {});
+    if (!req) {
+        return std::nullopt;
+    }
+    DaemonFrame resp;
+    bool not_found = false;
+    if (!send_rpc(addr, *req, resp, daemon_connect_timeout_ms, not_found) ||
+        resp.type != DaemonMsgType::StatusResp) {
+        return std::nullopt;
+    }
+    DaemonStatus status;
+    if (!decode_status_resp(resp.payload, status)) {
+        return std::nullopt;
+    }
+    return status;
+}
+
+bool daemon_request_stop(std::string_view build_id, const fs::path& compiler_exe) {
+    const std::string addr = daemon_endpoint_address(build_id, compiler_exe);
+    if (addr.empty()) {
+        return false;
+    }
+    const auto req = encode_daemon_frame(DaemonMsgType::StopReq, {});
+    if (!req) {
+        return false;
+    }
+    DaemonFrame resp;
+    bool not_found = false;
+    if (!send_rpc(addr, *req, resp, daemon_connect_timeout_ms, not_found) ||
+        resp.type != DaemonMsgType::StopResp) {
+        return false;
+    }
+    bool ok = false;
+    return decode_stop_resp(resp.payload, ok) && ok;
+}
+
+bool daemon_start_detached(const fs::path& compiler_exe, std::string_view build_id,
+                           std::optional<uint64_t> idle_secs,
+                           std::optional<uint64_t> max_rss_mib) {
+    const std::string addr = daemon_endpoint_address(build_id, compiler_exe);
+    if (addr.empty()) {
+        return false;
+    }
+    // Fast check if already running.
+    if (daemon_query_status(build_id, compiler_exe)) {
+        return true;
+    }
+
+#ifdef _WIN32
+    std::wstring cmdline = quote_win_arg(compiler_exe.wstring()) + L" --daemon-serve";
+    if (idle_secs) {
+        cmdline += L" --idle-timeout=" + std::to_wstring(*idle_secs);
+    }
+    if (max_rss_mib) {
+        cmdline += L" --max-rss-mib=" + std::to_wstring(*max_rss_mib);
+    }
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    const DWORD base_flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+    std::wstring cmd_copy = cmdline;
+    BOOL ok = CreateProcessW(compiler_exe.c_str(), cmd_copy.data(), nullptr, nullptr, FALSE,
+                             base_flags | CREATE_BREAKAWAY_FROM_JOB, nullptr, nullptr, &si, &pi);
+    if (!ok) {
+        // Parent job object may disallow breakaway: retry without CREATE_BREAKAWAY_FROM_JOB.
+        cmd_copy = cmdline;
+        ok = CreateProcessW(compiler_exe.c_str(), cmd_copy.data(), nullptr, nullptr, FALSE,
+                            base_flags, nullptr, nullptr, &si, &pi);
+    }
+    if (!ok) {
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+#else
+    std::vector<std::string> args;
+    args.push_back(compiler_exe.string());
+    args.push_back("--daemon-serve");
+    if (idle_secs) {
+        args.push_back("--idle-timeout=" + std::to_string(*idle_secs));
+    }
+    if (max_rss_mib) {
+        args.push_back("--max-rss-mib=" + std::to_string(*max_rss_mib));
+    }
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        return false;
+    }
+    if (pid == 0) {
+        // Grandchild double-fork so the daemon is reparented to init (no zombies) and fully
+        // detached from the caller's session & stdio pipes.
+        (void)::setsid();
+        const pid_t grand = ::fork();
+        if (grand != 0) {
+            ::_exit(grand < 0 ? 1 : 0);
+        }
+        const int devnull = ::open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            (void)::dup2(devnull, 0);
+            (void)::dup2(devnull, 1);
+            (void)::dup2(devnull, 2);
+            if (devnull > 2) {
+                ::close(devnull);
+            }
+        }
+        const long max_fd = ::sysconf(_SC_OPEN_MAX);
+        const int limit = (max_fd > 3 && max_fd < 4096) ? static_cast<int>(max_fd) : 256;
+        for (int fd = 3; fd < limit; ++fd) {
+            ::close(fd);
+        }
+        std::vector<char*> cargv;
+        cargv.reserve(args.size() + 1);
+        for (auto& a : args) {
+            cargv.push_back(a.data());
+        }
+        cargv.push_back(nullptr);
+        ::execv(compiler_exe.c_str(), cargv.data());
+        ::_exit(127);
+    }
+    // Reap intermediate child immediately.
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+#endif
+
+    // Poll until the spawned daemon binds and answers STATUS (bounded wait).
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(daemon_spawn_wait_ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (daemon_query_status(build_id, compiler_exe)) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return false;
+}
+
+bool daemon_try_compile(std::string_view build_id, const fs::path& compiler_exe,
+                        const DaemonCompileReq& req, DaemonCompileResp& resp, bool auto_spawn) {
+    const std::string addr = daemon_endpoint_address(build_id, compiler_exe);
+    if (addr.empty()) {
+        return false;
+    }
+    const auto payload = encode_compile_req(req);
+    if (!payload) {
+        return false;
+    }
+    const auto frame = encode_daemon_frame(DaemonMsgType::CompileReq, *payload);
+    if (!frame) {
+        return false;
+    }
+
+    DaemonFrame raw_resp;
+    bool not_found = false;
+    if (!send_rpc(addr, *frame, raw_resp, daemon_connect_timeout_ms, not_found)) {
+        if (!not_found || !auto_spawn) {
+            return false;
+        }
+        if (!daemon_start_detached(compiler_exe, build_id)) {
+            return false;
+        }
+        not_found = false;
+        if (!send_rpc(addr, *frame, raw_resp, daemon_connect_timeout_ms, not_found)) {
+            return false;
+        }
+    }
+    if (raw_resp.type != DaemonMsgType::CompileResp) {
+        return false;
+    }
+    return decode_compile_resp(raw_resp.payload, resp);
+}
+
+// --- Server loop (`cruxc --daemon-serve`) ---
+
+int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& handler,
+                 const DaemonEvictCallback& on_evict,
+                 const DaemonCacheCountCallback& cache_count) {
+    const std::string endpoint_addr =
+        daemon_endpoint_address(options.build_id, options.compiler_exe);
+    if (endpoint_addr.empty()) {
+        std::fprintf(stderr, "cruxc: daemon: cannot determine local IPC endpoint\n");
+        return 1;
+    }
+
+    // Apply low background scheduling priority (BelowNormal + EcoQoS opt-out on Windows) so a
+    // resident daemon never interferes with foreground interactive apps.
+    set_process_priority(resolve_process_priority(""));
+    daemon_set_server_process(true);
+    g_stop_requested.store(false, std::memory_order_release);
+
+    struct ServerReset {
+        ~ServerReset() {
+            daemon_set_server_process(false);
+        }
+    } server_reset;
+
+    const auto started = std::chrono::steady_clock::now();
+    auto last_activity = started;
+    uint64_t requests_served = 0;
+
+    auto make_status = [&]() -> DaemonStatus {
+        DaemonStatus s;
+#ifdef _WIN32
+        s.pid = static_cast<uint64_t>(_getpid());
+#else
+        s.pid = static_cast<uint64_t>(::getpid());
+#endif
+        s.uptime_secs = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() -
+                                                             started)
+                .count());
+        s.requests_served = requests_served;
+        s.rss_mib = daemon_current_rss_mib();
+        s.cache_entries = cache_count ? cache_count() : 0;
+        s.build_id = options.build_id;
+        s.endpoint = endpoint_addr;
+        return s;
+    };
+
+    auto dispatch = [&](const DaemonFrame& req_frame, bool& should_stop) -> std::optional<std::string> {
+        switch (req_frame.type) {
+        case DaemonMsgType::StatusReq: {
+            if (!req_frame.payload.empty()) {
+                return std::nullopt;
+            }
+            const auto body = encode_status_resp(make_status());
+            return body ? encode_daemon_frame(DaemonMsgType::StatusResp, *body) : std::nullopt;
+        }
+        case DaemonMsgType::StopReq: {
+            if (!req_frame.payload.empty()) {
+                return std::nullopt;
+            }
+            should_stop = true;
+            const auto body = encode_stop_resp(true);
+            return body ? encode_daemon_frame(DaemonMsgType::StopResp, *body) : std::nullopt;
+        }
+        case DaemonMsgType::CompileReq: {
+            DaemonCompileReq creq;
+            if (!decode_compile_req(req_frame.payload, creq)) {
+                return std::nullopt;
+            }
+            DaemonCompileResp cresp = handler(creq);
+            ++requests_served;
+            cresp.requests_served = requests_served;
+            cresp.rss_mib = daemon_current_rss_mib();
+            cresp.cache_entries = cache_count ? cache_count() : 0;
+            const auto body = encode_compile_resp(cresp);
+            return body ? encode_daemon_frame(DaemonMsgType::CompileResp, *body) : std::nullopt;
+        }
+        default:
+            return std::nullopt;
+        }
+    };
+
+    auto check_rss_guardrail = [&]() -> bool {
+        if (options.max_rss_mib == 0) {
+            return false;
+        }
+        if (daemon_current_rss_mib() <= options.max_rss_mib) {
+            return false;
+        }
+        if (on_evict) {
+            on_evict();
+        }
+        // Re-check after evicting in-memory caches: if still over cap, exit cleanly so the next
+        // request spawns a fresh daemon.
+        return daemon_current_rss_mib() > options.max_rss_mib;
+    };
+
+#ifdef _WIN32
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (!build_owner_only_sd(sd)) {
+        std::fprintf(stderr, "cruxc: daemon: failed to build owner-only security descriptor\n");
+        return 1;
+    }
+    struct SdGuard {
+        PSECURITY_DESCRIPTOR p;
+        ~SdGuard() {
+            if (p) {
+                LocalFree(p);
+            }
+        }
+    } sd_guard{sd};
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = sd;
+    sa.bInheritHandle = FALSE;
+
+    const std::wstring wide_pipe = utf8_to_utf16(endpoint_addr);
+    HANDLE pipe = CreateNamedPipeW(
+        wide_pipe.c_str(),
+        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536,
+        65536, 0, &sa);
+    if (pipe == INVALID_HANDLE_VALUE) {
+        const DWORD err = GetLastError();
+        if (err == ERROR_ACCESS_DENIED || err == ERROR_PIPE_BUSY) {
+            // Another daemon already owns this endpoint: exit cleanly.
+            return 0;
+        }
+        std::fprintf(stderr, "cruxc: daemon: CreateNamedPipeW failed (error %lu)\n",
+                     static_cast<unsigned long>(err));
+        return 1;
+    }
+    struct PipeGuard {
+        HANDLE h;
+        ~PipeGuard() {
+            if (h != INVALID_HANDLE_VALUE) {
+                CloseHandle(h);
+            }
+        }
+    } pipe_guard{pipe};
+
+    HANDLE connect_ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HANDLE stop_ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!connect_ev || !stop_ev) {
+        if (connect_ev) {
+            CloseHandle(connect_ev);
+        }
+        if (stop_ev) {
+            CloseHandle(stop_ev);
+        }
+        return 1;
+    }
+    g_stop_event = stop_ev;
+    SetConsoleCtrlHandler(daemon_ctrl_handler, TRUE);
+    std::signal(SIGINT, daemon_signal_handler);
+    std::signal(SIGTERM, daemon_signal_handler);
+    struct WinCleanup {
+        HANDLE c, s;
+        ~WinCleanup() {
+            SetConsoleCtrlHandler(daemon_ctrl_handler, FALSE);
+            g_stop_event = nullptr;
+            CloseHandle(c);
+            CloseHandle(s);
+        }
+    } win_cleanup{connect_ev, stop_ev};
+
+    bool should_exit = false;
+    while (!should_exit && !g_stop_requested.load(std::memory_order_acquire)) {
+        ResetEvent(connect_ev);
+        OVERLAPPED ov{};
+        ov.hEvent = connect_ev;
+        bool connected = false;
+        if (ConnectNamedPipe(pipe, &ov)) {
+            connected = true;
+        } else {
+            const DWORD err = GetLastError();
+            if (err == ERROR_PIPE_CONNECTED) {
+                connected = true;
+            } else if (err == ERROR_IO_PENDING) {
+                HANDLE waits[2] = {connect_ev, stop_ev};
+                for (;;) {
+                    const DWORD rc = WaitForMultipleObjects(2, waits, FALSE, 250);
+                    if (rc == WAIT_OBJECT_0) {
+                        DWORD dummy = 0;
+                        connected = GetOverlappedResult(pipe, &ov, &dummy, FALSE) != 0;
+                        break;
+                    }
+                    if (rc == WAIT_OBJECT_0 + 1 ||
+                        g_stop_requested.load(std::memory_order_acquire)) {
+                        CancelIoEx(pipe, &ov);
+                        WaitForSingleObject(connect_ev, 500);
+                        should_exit = true;
+                        break;
+                    }
+                    if (rc == WAIT_TIMEOUT) {
+                        const auto idle = std::chrono::duration_cast<std::chrono::seconds>(
+                                              std::chrono::steady_clock::now() - last_activity)
+                                              .count();
+                        if (static_cast<uint64_t>(idle) >= options.idle_timeout_secs) {
+                            CancelIoEx(pipe, &ov);
+                            WaitForSingleObject(connect_ev, 500);
+                            should_exit = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    CancelIoEx(pipe, &ov);
+                    should_exit = true;
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+
+        if (!connected || should_exit) {
+            break;
+        }
+
+        DaemonFrame req_frame;
+        if (read_frame_from_pipe_overlapped(pipe, req_frame, 5000)) {
+            if (const auto resp_bytes = dispatch(req_frame, should_exit)) {
+                (void)pipe_write_exact_overlapped(pipe, resp_bytes->data(), resp_bytes->size(),
+                                                  30000);
+                FlushFileBuffers(pipe);
+            }
+        }
+        DisconnectNamedPipe(pipe);
+        last_activity = std::chrono::steady_clock::now();
+
+        if (!should_exit && check_rss_guardrail()) {
+            should_exit = true;
+        }
+    }
+    if (on_evict) {
+        on_evict();
+    }
+    return 0;
+#else
+    const fs::path sock_path(endpoint_addr);
+    if (!ensure_secure_socket_dir(sock_path.parent_path())) {
+        std::fprintf(stderr, "cruxc: daemon: cannot secure socket directory %s\n",
+                     sock_path.parent_path().c_str());
+        return 1;
+    }
+    struct sockaddr_un addr{};
+    if (endpoint_addr.size() >= sizeof(addr.sun_path)) {
+        std::fprintf(stderr, "cruxc: daemon: socket path exceeds sun_path limit\n");
+        return 1;
+    }
+
+    // Exclusive lockfile guarantees single daemon instance per endpoint and safe stale unlink.
+    const fs::path lock_path = sock_path.string() + ".lock";
+    const int lock_fd = ::open(lock_path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (lock_fd < 0) {
+        return 1;
+    }
+    struct LockGuard {
+        int fd;
+        ~LockGuard() {
+            if (fd >= 0) {
+                ::close(fd);
+            }
+        }
+    } lock_guard{lock_fd};
+    if (::flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
+        // Another daemon already holds this endpoint: exit cleanly.
+        return 0;
+    }
+
+    (void)::unlink(endpoint_addr.c_str());
+    const int listen_fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (listen_fd < 0) {
+        return 1;
+    }
+    struct ListenGuard {
+        int fd;
+        std::string path;
+        ~ListenGuard() {
+            if (fd >= 0) {
+                ::close(fd);
+            }
+            if (!path.empty()) {
+                ::unlink(path.c_str());
+            }
+        }
+    } listen_guard{listen_fd, endpoint_addr};
+
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path, endpoint_addr.data(), endpoint_addr.size() + 1);
+    const mode_t old_umask = ::umask(0077);
+    const int bind_rc =
+        ::bind(listen_fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr));
+    ::umask(old_umask);
+    if (bind_rc != 0) {
+        return 1;
+    }
+    if (::chmod(endpoint_addr.c_str(), 0600) != 0 || ::listen(listen_fd, 16) != 0) {
+        return 1;
+    }
+
+    std::signal(SIGPIPE, SIG_IGN);
+    struct sigaction sa{};
+    sa.sa_handler = daemon_signal_handler;
+    sigemptyset(&sa.sa_mask);
+    ::sigaction(SIGINT, &sa, nullptr);
+    ::sigaction(SIGTERM, &sa, nullptr);
+
+    bool should_exit = false;
+    while (!should_exit && !g_stop_requested.load(std::memory_order_acquire)) {
+        struct pollfd pfd{};
+        pfd.fd = listen_fd;
+        pfd.events = POLLIN;
+        const int prc = ::poll(&pfd, 1, 250);
+        if (prc < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        if (prc == 0) {
+            const auto idle = std::chrono::duration_cast<std::chrono::seconds>(
+                                  std::chrono::steady_clock::now() - last_activity)
+                                  .count();
+            if (static_cast<uint64_t>(idle) >= options.idle_timeout_secs) {
+                break;
+            }
+            continue;
+        }
+        int client_fd = -1;
+#ifdef __linux__
+        client_fd = ::accept4(listen_fd, nullptr, nullptr, SOCK_CLOEXEC);
+#else
+        client_fd = ::accept(listen_fd, nullptr, nullptr);
+        if (client_fd >= 0) {
+            (void)::fcntl(client_fd, F_SETFD, FD_CLOEXEC);
+        }
+#endif
+        if (client_fd < 0) {
+            if (errno == EINTR || errno == EAGAIN) {
+                continue;
+            }
+            break;
+        }
+        struct ClientGuard {
+            int fd;
+            ~ClientGuard() {
+                if (fd >= 0) {
+                    ::close(fd);
+                }
+            }
+        } client_guard{client_fd};
+
+        // Strictly verify peer UID matches current user before reading a single byte.
+        if (!verify_peer_uid(client_fd)) {
+            continue;
+        }
+        DaemonFrame req_frame;
+        if (read_frame_from_fd(client_fd, req_frame, 5000)) {
+            if (const auto resp_bytes = dispatch(req_frame, should_exit)) {
+                (void)fd_write_exact(client_fd, resp_bytes->data(), resp_bytes->size());
+            }
+        }
+        last_activity = std::chrono::steady_clock::now();
+        if (!should_exit && check_rss_guardrail()) {
+            should_exit = true;
+        }
+    }
+    if (on_evict) {
+        on_evict();
+    }
+    return 0;
+#endif
+}
+
+} // namespace crux

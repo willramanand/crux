@@ -2,6 +2,7 @@
 
 #include "codegen/cgu.hpp"
 #include "crux.hpp"
+#include "daemon_cache.hpp"
 
 #include <algorithm>
 #include <array>
@@ -994,6 +995,9 @@ std::optional<SummaryFile> StdlibCache::load_summaries(const Digest& ctx_key) co
             return std::nullopt;
         }
         const fs::path file = summary_path(ctx_key);
+        if (auto cached = daemon_lookup_summary_file(file, secret_)) {
+            return cached;
+        }
         std::error_code ec;
         if (!fs::is_regular_file(fs::symlink_status(file, ec)) || ec) {
             return std::nullopt;
@@ -1005,6 +1009,7 @@ std::optional<SummaryFile> StdlibCache::load_summaries(const Digest& ctx_key) co
         auto parsed = parse_summaries(secret_, read.text, std_cache_max_summary_bytes);
         if (parsed) {
             touch_mtime_best_effort(file);
+            daemon_store_summary_file(file, secret_, *parsed);
         }
         return parsed;
     } catch (const std::exception&) {
@@ -1021,6 +1026,9 @@ std::optional<SummaryReachMap> StdlibCache::load_reach(const Digest& ctx_key) co
             return std::nullopt;
         }
         const fs::path file = reach_path(ctx_key);
+        if (auto cached = daemon_lookup_summary_reach(file, secret_)) {
+            return cached;
+        }
         std::error_code ec;
         if (!fs::is_regular_file(fs::symlink_status(file, ec)) || ec) {
             return std::nullopt;
@@ -1032,6 +1040,7 @@ std::optional<SummaryReachMap> StdlibCache::load_reach(const Digest& ctx_key) co
         auto parsed = parse_summary_reach(secret_, read.text, std_cache_max_summary_bytes);
         if (parsed) {
             touch_mtime_best_effort(file);
+            daemon_store_summary_reach(file, secret_, *parsed);
         }
         return parsed;
     } catch (const std::exception&) {
@@ -1121,6 +1130,8 @@ void StdlibCache::publish_summaries(const Digest& ctx_key, const SummaryFile& fr
         if (!sum_same) {
             updated = write_and_publish_best_effort(spath, sum_text) || updated;
         }
+        daemon_store_summary_reach(rpath, secret_, merged_reach);
+        daemon_store_summary_file(spath, secret_, merged);
         if (updated) {
             maybe_trim();
         }

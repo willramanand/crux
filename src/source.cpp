@@ -148,6 +148,12 @@ void register_package_names(const SourcePlan& plan) {
     std::lock_guard guard(names.lock);
     names.spellings = std::move(spellings);
 }
+void clear_package_names() {
+    auto& names = default_spellings();
+    std::lock_guard guard(names.lock);
+    names.spellings.reset();
+    bound_spellings().reset();
+}
 void set_package_spellings(std::shared_ptr<const PackageSpellings> spellings) {
     bound_spellings() = std::move(spellings);
 }

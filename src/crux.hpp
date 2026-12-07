@@ -101,6 +101,7 @@ bool invoked_as_legacy_crux();
 std::string_view invoked_brand_cli();
 std::string_view invoked_brand_compiler();
 bool stderr_is_terminal();
+void set_stderr_is_terminal_override(std::optional<bool> value);
 bool should_warn_legacy_binary();
 // `ceiling`, or a lower decimal count from the test-only variable `name`; garbage, empty or larger
 // values leave `ceiling`, so the override can only tighten a bound.
@@ -1913,8 +1914,9 @@ struct Structure {
     Type type;
     bool public_symbol = false;
     // Made while a check phase visited units[0] (Program::checking_unit), for a use in it, or
-    // outside any phase: forget_root_checking then drops every instance (full check).
+    // outside any phase: forget_root_checking drops root-only instances (when !non_root_used).
     bool root_made = false;
+    bool non_root_used = false;
     bool poisoned = false;    // failed to check; uses abort silently (D201)
     bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
     // H3.1b2 (D-C57): `c struct`: target C layout (natural C = native order + natural
@@ -1989,8 +1991,9 @@ struct Enumeration {
     std::vector<Type> instance_args = {};
     size_t instance_depth = 0; // D481: as Structure
     // Made while a check phase visited units[0] (Program::checking_unit), for a use in it, or
-    // outside any phase: forget_root_checking then drops every instance (full check).
+    // outside any phase: forget_root_checking drops root-only instances (when !non_root_used).
     bool root_made = false;
+    bool non_root_used = false;
     // c5 slice 7 (D486): `drop fn Opt(self: &mut Self)`; instances keep it on the template.
     Function* destructor = nullptr;
     bool has_destructor() const {
@@ -2363,6 +2366,7 @@ std::shared_ptr<const PackageSpellings> package_spellings(const SourcePlan& plan
 // Process default for the CLI, which holds one plan; thread-safe. Used only while no scope below
 // is bound on the calling thread.
 void register_package_names(const SourcePlan& plan);
+void clear_package_names();
 // Binds `spellings` for user_text / display_name on this thread until destroyed (the editor binds
 // the analysis's own plan around an analysis, a request and a publish).
 class PackageSpellingScope {
@@ -2602,6 +2606,9 @@ struct Program {
     uint64_t body_effects = 0;
     // Optional editor output: when set, checking records use-site -> declaration links.
     ResolutionIndex* resolutions = nullptr;
+    // Phase 4A: opaque storage of non-root units' const_for/generic_edges/static_assert checks so
+    // daemon root-only rechecks still validate root conformances against non-root defaults.
+    std::shared_ptr<void> non_root_body_checks;
 };
 // RF2.d.5 (F-038, D-C387): a library's C API = the `export C fn`s of the root package (the
 // package of units[0]). A dependency package's `export C fn` keeps its C symbol and calling
@@ -2919,7 +2926,7 @@ void check_borrows(Program& program, uint64_t& work, bool root_only = false,
 // R9 step 4 (async_transform.cpp, docs/architecture/async.md 2.1): after the borrow check, lifts
 // every `await` of an `async fn` body into its own `let $awaitN = await op;` statement and lays
 // out the operation's frame (Structure::async_slots); lowering then emits the poll state machine.
-void async_transform(Program& program);
+void async_transform(Program& program, bool root_only = false);
 // R9 s5: the same transform on one instance of a generic `async fn` (codegen/instances.cpp
 // makes its operation instance + poll), then every concrete frame (and each concrete struct
 // holding one by value) re-measured once the instance frames in `extra` have their fields.
