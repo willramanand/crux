@@ -324,7 +324,7 @@ void start(Source& source, const std::string& crash_report, bool json) {
         // 8 pool threads, one session each, at once (G10 runs this under TSan).
         constexpr size_t threads = 8;
         std::array<std::atomic<bool>, threads> ok{};
-        const auto escaped = run_pool(threads, threads, [&](size_t i) {
+        const auto escaped = run_pool_unthrottled(threads, threads, [&](size_t i) {
             bool all = true;
             for (uint64_t round = 0; round < 64; ++round) {
                 all = all && selftest_passes(i * 1000 + round + 2);

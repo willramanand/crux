@@ -2777,6 +2777,93 @@ class CompilerTests(unittest.TestCase):
         result, _, _ = self.parallel_build(source, "fault", "-j", "4", env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_deep_nesting_parallel_cgu_build(self):
+        # Perf P1a B1: parallel CGU codegen (`cgu_codegen`) must run on the 256 MiB frontend stack
+        # (`run_frontend_pool`), matching `-j 1`. Deeply nested valid programs near the default
+        # nesting limit with a `std` import (multiple CGU misses) must build and run cleanly at `-j 4`.
+        depth = 550
+        src = self.fixture(
+            "module deep_parallel;\n"
+            "import std::string::String;\n"
+            "fn f(c: bool): i32 {\n"
+            "    var x: i32 = 0;\n"
+            + ("if (c) { x = x + 1; " * depth)
+            + ("} " * depth)
+            + "\n    return x;\n}\n"
+            "fn main(): i32 {\n"
+            '    let s = String.from("ok");\n'
+            f"    if (s.len() == 2) {{ return f(true) - {depth}; }}\n"
+            "    return 1;\n"
+            "}\n",
+            "deep_parallel",
+        )
+        exe = WORK / ("deep_parallel" + (".exe" if os.name == "nt" else ""))
+        cache = WORK / "deep_parallel_cache"
+        shutil.rmtree(cache, ignore_errors=True)
+        res = self.envelope(self.invoke("build", src, "-o", exe, "-j", "4",
+                                        "--cache-root", cache, "--format", "json"))
+        self.assertEqual(res["diagnostics"], [], res)
+        self.assertEqual(res["checks"]["code_generation"], "passed", res)
+        self.assertEqual(subprocess.run([exe], timeout=10 * SCALE).returncode, 0)
+
+    def test_force_cx_tables_overlay_parity(self):
+        # Perf P1a M1: non-standalone `--frontend=crux` builds skip the redundant `cx.check` +
+        # `cx.import` round-trip by default, while `CRUX_INTERNAL_FORCE_CX_TABLES=1` still exercises
+        # the overlay path with identical behavior and CGU object digests.
+        src = self.fixture(
+            "module overlay_parity;\n"
+            "import std::string::String;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::json;\n"
+            "import std::json::typed;\n"
+            "interface Measure { fn score(self: &Self): i64; }\n"
+            "struct Item impl Measure, typed::Encode, typed::Decode {\n"
+            "    pub id: i64;\n"
+            "    pub name: String;\n"
+            "}\n"
+            "fn Item.score(self: &Item): i64 { return self.id * 2; }\n"
+            "fn total<T: Measure>(x: &T): i64 { return x.score(); }\n"
+            "fn main(): i32 {\n"
+            "    var list = ArrayList<i64>.new();\n"
+            "    list.push(10);\n"
+            "    list.push(20);\n"
+            '    let it = Item { id: 7, name: String.from("crux") };\n'
+            "    let encoded = json::encode(&it, json::Format.compact());\n"
+            "    if (encoded.len() == 0) { return 1; }\n"
+            "    if (total(&it) != 14) { return 2; }\n"
+            "    if (list.len() != 2) { return 3; }\n"
+            "    return 42;\n"
+            "}\n",
+            "overlay_parity",
+        )
+        digests = {}
+        timings = {}
+        for label, force in (("normal", "0"), ("forced", "1")):
+            exe = WORK / f"overlay_{label}{'.exe' if os.name == 'nt' else ''}"
+            cache = WORK / f"overlay_{label}_cache"
+            tfile = WORK / f"overlay_{label}_timings.json"
+            shutil.rmtree(cache, ignore_errors=True)
+            env = {}
+            if force == "1":
+                env["CRUX_INTERNAL_FORCE_CX_TABLES"] = "1"
+            res = self.envelope(self.invoke("build", src, "-o", exe,
+                                            "--cache-root", cache,
+                                            "--timings", tfile,
+                                            "--format", "json", env=env))
+            self.assertEqual(res["diagnostics"], [], (label, res))
+            self.assertEqual(subprocess.run([exe], timeout=10 * SCALE).returncode, 42, label)
+            timings[label] = json.loads(tfile.read_text(encoding="utf-8"))["milliseconds"]
+            meta_files = list(cache.rglob("metadata.json"))
+            self.assertEqual(len(meta_files), 1, meta_files)
+            meta = json.loads(meta_files[0].read_text(encoding="utf-8"))
+            digests[label] = [(c["name"], c["digest"]) for c in meta["cgus"]]
+
+        self.assertNotIn("cx.check", timings["normal"])
+        self.assertNotIn("cx.import", timings["normal"])
+        self.assertIn("cx.check", timings["forced"])
+        self.assertIn("cx.import", timings["forced"])
+        self.assertEqual(digests["normal"], digests["forced"])
+
     # P1b 11c: LLVM's IR parser is reachable only through the ir-text fault hook; normal builds
     # hand LLVM the module the builder made, never text another process could have written.
     def test_ir_parser_only_under_fault_hook(self):

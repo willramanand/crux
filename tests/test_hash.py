@@ -160,11 +160,39 @@ def main():
     try:
         for mode, argument in (("vectors", VENDOR / "test_vectors.json"), ("stream", WORK / "stream"),
                                ("secret", secret_root / "secret"), ("manifest", WORK / "manifest"),
-                               ("pool", WORK), ("jobserver-leak", WORK / "jobserver"),
-                               ("jobserver", WORK / "jobserver"), ("workers", WORK)):
+                               ("pool", WORK), ("jobserver-leak", secret_root / "jobserver"),
+                               ("jobserver", secret_root / "jobserver"), ("workers", WORK)):
             code, out = run(mode, argument)
             print(out.strip())
             check(code == 0, f"{mode} failed")
+        # Dynamic non-starving jobserver: holder holds all 3 slots for ~150 ms while dynamic runs;
+        # once holder exits, run_pool must scale up mid-batch instead of staying single-threaded.
+        dyn_dir = secret_root / "jobserver-dyn"
+        env_dyn = os.environ.copy()
+        env_dyn["CRUX_INTERNAL_JOBSERVER_DIR"] = str(dyn_dir)
+        env_dyn["CRUX_INTERNAL_MAX_GLOBAL_JOBS"] = "3"
+        holder = subprocess.Popen(
+            [str(TOOL), "jobserver-hold", str(dyn_dir)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env_dyn,
+        )
+        try:
+            held_line = holder.stdout.readline().strip()
+            check(held_line == "held", f"jobserver-hold failed to signal ready: {held_line!r}")
+            dyn = subprocess.run(
+                [str(TOOL), "jobserver-dynamic", str(dyn_dir)],
+                capture_output=True,
+                text=True,
+                env=env_dyn,
+                timeout=30,
+            )
+            print(dyn.stdout.strip())
+            check(dyn.returncode == 0, f"jobserver-dynamic failed: {dyn.stdout} {dyn.stderr}")
+        finally:
+            holder.wait(timeout=10)
+            check(holder.returncode == 0, "jobserver-hold exited non-zero")
     finally:
         if secret_root != WORK:
             shutil.rmtree(secret_root, ignore_errors=True)

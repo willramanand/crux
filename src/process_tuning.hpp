@@ -31,8 +31,9 @@ ProcessPriority current_process_priority();
 void tune_worker_thread();
 uint64_t process_priority_generation();
 
-// P2 a6: applies the active priority / EcoQoS policy to a child tool this process waits on
-// (lld). `process` is the child's Windows process HANDLE; elsewhere a no-op. Best effort.
+// Applies the active priority / EcoQoS policy to a child tool this process waits on (lld).
+// On Windows `process` is the child's process HANDLE; on POSIX called in the forked child before
+// execv (with `process == nullptr`). Best effort.
 void tune_child(void* process);
 
 } // namespace crux

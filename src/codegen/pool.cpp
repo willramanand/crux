@@ -8,6 +8,8 @@
 #include <atomic>
 #include <bit>
 #include <cerrno>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <fstream>
 #include <mutex>
@@ -212,9 +214,24 @@ bool ensure_safe_lock_dir(const fs::path& dir) {
            (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
 #else
     std::error_code ec;
-    fs::create_directories(dir, ec);
+    if (const auto parent = dir.parent_path(); !parent.empty()) {
+        fs::create_directories(parent, ec);
+        if (ec) {
+            return false;
+        }
+    }
+    const bool created = ::mkdir(dir.c_str(), 0700) == 0;
+    if (!created && errno != EEXIST) {
+        return false;
+    }
+    if (created) {
+        (void)::chmod(dir.c_str(), 0700);
+    }
     struct stat st{};
     if (::lstat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid()) {
+        return false;
+    }
+    if ((st.st_mode & 0022) != 0) {
         return false;
     }
     return true;
@@ -314,13 +331,15 @@ struct SlotState {
 struct Jobserver::Impl {
     fs::path dir;
     size_t cap = 0;
+    bool custom = false;
     bool active = false;
     std::mutex mutex;
+    std::atomic<size_t> next_hint{0};
     std::vector<SlotState> slots;
 
-    Impl(fs::path dir_in, size_t cap_in)
-        : dir(std::move(dir_in)), cap(cap_in), active(cap_in > 0 && ensure_safe_lock_dir(dir)),
-          slots(active ? cap_in : 0) {}
+    Impl(fs::path dir_in, size_t cap_in, bool custom_in)
+        : dir(std::move(dir_in)), cap(cap_in), custom(custom_in),
+          active(cap_in > 0 && ensure_safe_lock_dir(dir)), slots(active ? cap_in : 0) {}
 
     ~Impl() {
         for (auto& slot : slots) {
@@ -333,10 +352,29 @@ struct Jobserver::Impl {
             }
         }
     }
+
+    bool try_lock_slot(size_t k) {
+        auto& slot = slots[k];
+        if (slot.in_use || slot.unusable) {
+            return false;
+        }
+        if (slot.handle == invalid_lock_handle()) {
+            slot.handle = open_slot_file(dir / ("slot-" + std::to_string(k) + ".lock"));
+            if (slot.handle == invalid_lock_handle()) {
+                slot.unusable = true;
+                return false;
+            }
+        }
+        if (try_lock_slot_file(slot.handle)) {
+            slot.in_use = true;
+            return true;
+        }
+        return false;
+    }
 };
 
-Jobserver::Jobserver(fs::path dir, size_t capacity)
-    : impl(std::make_unique<Impl>(std::move(dir), capacity)) {}
+Jobserver::Jobserver(fs::path dir, size_t capacity, bool custom_cap)
+    : impl(std::make_unique<Impl>(std::move(dir), capacity, custom_cap)) {}
 
 Jobserver::~Jobserver() = default;
 
@@ -348,15 +386,46 @@ bool Jobserver::enabled() const noexcept {
     return impl && impl->active;
 }
 
+bool Jobserver::custom_capacity() const noexcept {
+    return impl && impl->custom;
+}
+
+std::optional<size_t> Jobserver::try_acquire_one() {
+    if (!enabled() || impl->cap == 0) {
+        return std::nullopt;
+    }
+    std::lock_guard lock(impl->mutex);
+    const size_t start = impl->next_hint.fetch_add(1, std::memory_order_relaxed) % impl->cap;
+    for (size_t offset = 0; offset < impl->cap; ++offset) {
+        const size_t k = (start + offset) % impl->cap;
+        if (impl->try_lock_slot(k)) {
+            return k;
+        }
+    }
+    return std::nullopt;
+}
+
+void Jobserver::release_one(size_t k) {
+    if (!enabled()) {
+        return;
+    }
+    std::lock_guard lock(impl->mutex);
+    if (k < impl->slots.size() && impl->slots[k].handle != invalid_lock_handle() &&
+        impl->slots[k].in_use) {
+        unlock_slot_file(impl->slots[k].handle);
+        impl->slots[k].in_use = false;
+    }
+}
+
 namespace {
 Jobserver& default_jobserver() {
     static Jobserver instance = []() {
         if (jobserver_disabled()) {
-            return Jobserver(fs::path{}, 0);
+            return Jobserver(fs::path{}, 0, false);
         }
         bool custom = false;
         const size_t cap = max_global_jobs(custom);
-        return Jobserver(default_jobserver_dir(custom, cap), cap);
+        return Jobserver(default_jobserver_dir(custom, cap), cap, custom);
     }();
     return instance;
 }
@@ -377,19 +446,7 @@ JobserverSlot::JobserverSlot(Jobserver& srv, size_t wanted) : server(&srv) {
     held.reserve(target);
     std::lock_guard lock(impl.mutex);
     for (size_t k = 0; k < impl.cap && held.size() < target; ++k) {
-        auto& slot = impl.slots[k];
-        if (slot.in_use || slot.unusable) {
-            continue;
-        }
-        if (slot.handle == invalid_lock_handle()) {
-            slot.handle = open_slot_file(impl.dir / ("slot-" + std::to_string(k) + ".lock"));
-            if (slot.handle == invalid_lock_handle()) {
-                slot.unusable = true;
-                continue;
-            }
-        }
-        if (try_lock_slot_file(slot.handle)) {
-            slot.in_use = true;
+        if (impl.try_lock_slot(k)) {
             held.push_back(k);
         }
     }
@@ -415,7 +472,23 @@ size_t JobserverSlot::count() const noexcept {
 }
 
 namespace {
-std::vector<std::exception_ptr> run_pool_impl(bool frontend_stack, size_t workers, size_t count,
+std::atomic<size_t> frontend_jobs{0};
+
+struct SlotLease {
+    Jobserver& server;
+    std::optional<size_t> slot;
+    explicit SlotLease(Jobserver& s) noexcept : server(s) {}
+    ~SlotLease() {
+        if (slot) {
+            server.release_one(*slot);
+        }
+    }
+    SlotLease(const SlotLease&) = delete;
+    SlotLease& operator=(const SlotLease&) = delete;
+};
+
+std::vector<std::exception_ptr> run_pool_impl(bool frontend_stack, bool bypass_jobserver,
+                                              size_t workers, size_t count,
                                               const std::function<bool(size_t)>& task) {
     std::vector<std::exception_ptr> errors(count);
     std::atomic<size_t> next{0};
@@ -449,19 +522,74 @@ std::vector<std::exception_ptr> run_pool_impl(bool frontend_stack, size_t worker
         drain();
         return errors;
     }
-    const JobserverSlot slots(requested);
-    const size_t threads = std::max<size_t>(1, slots.count());
-    if (threads <= 1) {
-        drain();
+    Jobserver& server = default_jobserver();
+    // Respect explicit `-j N` unless CLYNX_MAX_GLOBAL_JOBS / CRUX_MAX_GLOBAL_JOBS was explicitly
+    // set; internal selftests can also pass bypass_jobserver=true.
+    const bool explicit_user_jobs = frontend_jobs.load(std::memory_order_relaxed) > 0;
+    const bool throttle =
+        !bypass_jobserver && server.enabled() && (!explicit_user_jobs || server.custom_capacity());
+    if (!throttle) {
+        const std::function<void(size_t)> worker = [&](size_t) {
+            const CrashGuard::ThreadScope scope;
+            const PoolTaskGuard task_guard;
+            drain();
+        };
+        const size_t started = frontend_stack ? run_on_frontend_threads(requested, worker)
+                                              : run_on_worker_threads(requested, worker);
+        if (started == 0) {
+            drain();
+        }
         return errors;
     }
-    const std::function<void(size_t)> worker = [&](size_t) {
+
+    // Dynamic per-worker jobserver acquisition: worker 0 always runs (implicit forward-progress
+    // slot) and tries best-effort slot accounting; workers 1..requested-1 dynamically try to
+    // acquire 1 slot while tasks remain, waking immediately on completion and scaling up mid-batch
+    // whenever another process frees capacity.
+    std::mutex wait_mutex;
+    std::condition_variable wait_cv;
+    std::atomic<bool> batch_done{false};
+    const auto work_finished = [&]() noexcept {
+        if (batch_done.load(std::memory_order_acquire)) {
+            return true;
+        }
+        const size_t cur = next.load(std::memory_order_relaxed);
+        const size_t fail_at = lowest_failed.load(std::memory_order_relaxed);
+        return cur >= count || cur > fail_at;
+    };
+    const auto finish_notify = [&] {
+        {
+            std::lock_guard lock(wait_mutex);
+            batch_done.store(true, std::memory_order_release);
+        }
+        wait_cv.notify_all();
+    };
+    const std::function<void(size_t)> worker = [&](size_t worker_index) {
         const CrashGuard::ThreadScope scope;
         const PoolTaskGuard task_guard;
-        drain();
+        SlotLease lease(server);
+        if (worker_index == 0) {
+            lease.slot = server.try_acquire_one();
+            drain();
+            finish_notify();
+            return;
+        }
+        unsigned wait_ms = 1;
+        while (!work_finished()) {
+            lease.slot = server.try_acquire_one();
+            if (lease.slot) {
+                drain();
+                finish_notify();
+                return;
+            }
+            std::unique_lock lock(wait_mutex);
+            wait_cv.wait_for(lock, std::chrono::milliseconds(wait_ms),
+                             [&] { return work_finished(); });
+            wait_ms = std::min<unsigned>(wait_ms * 2, 4);
+        }
     };
-    const size_t started = frontend_stack ? run_on_frontend_threads(threads, worker)
-                                          : run_on_worker_threads(threads, worker);
+    const size_t started = frontend_stack ? run_on_frontend_threads(requested, worker)
+                                          : run_on_worker_threads(requested, worker);
     if (started == 0) {
         // No thread could start (constrained host, or the stack-thread fault): the calling
         // thread does all the work, still in index order.
@@ -469,18 +597,21 @@ std::vector<std::exception_ptr> run_pool_impl(bool frontend_stack, size_t worker
     }
     return errors;
 }
-
-std::atomic<size_t> frontend_jobs{0};
 } // namespace
 
 std::vector<std::exception_ptr> run_pool(size_t workers, size_t count,
                                          const std::function<bool(size_t)>& task) {
-    return run_pool_impl(false, workers, count, task);
+    return run_pool_impl(false, false, workers, count, task);
 }
 
 std::vector<std::exception_ptr> run_frontend_pool(size_t workers, size_t count,
                                                   const std::function<bool(size_t)>& task) {
-    return run_pool_impl(true, workers, count, task);
+    return run_pool_impl(true, false, workers, count, task);
+}
+
+std::vector<std::exception_ptr> run_pool_unthrottled(size_t workers, size_t count,
+                                                     const std::function<bool(size_t)>& task) {
+    return run_pool_impl(false, true, workers, count, task);
 }
 
 size_t available_cpus() {
@@ -530,8 +661,9 @@ size_t default_codegen_workers(size_t count, int opt_level, size_t explicit_jobs
     if (const auto env_jobs = env_jobs_override()) {
         return std::max<size_t>(1, std::min(*env_jobs, count));
     }
-    const size_t cap = opt_level <= 0 ? 10 : 16;
-    const size_t budget = std::clamp<size_t>(std::min(physical_cpus(), headroom_budget()), 1, cap);
+    const size_t phys_headroom = std::min(physical_cpus(), headroom_budget());
+    const size_t cap = opt_level <= 0 ? size_t{10} : phys_headroom;
+    const size_t budget = std::clamp<size_t>(phys_headroom, 1, cap);
     return std::max<size_t>(1, std::min(budget, count));
 }
 

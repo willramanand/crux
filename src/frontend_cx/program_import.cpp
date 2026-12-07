@@ -4406,6 +4406,9 @@ struct StandaloneDeclSnapshot {
 
 } // namespace
 
+// Pre-check aligned with `can_rehydrate_standalone()`: non-standalone `--frontend=crux` builds
+// use this to skip the redundant `cx.check` + `cx.import` round-trip when C++ `check()` owns the
+// program, unless `CRUX_INTERNAL_FORCE_CX_TABLES=1` explicitly exercises the overlay path.
 bool can_potentially_rehydrate_standalone(const Program& program) {
     for (const auto& uptr : program.units) {
         if (!uptr) {

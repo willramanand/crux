@@ -126,7 +126,9 @@ void help() {
                  "--diagnostic-style=auto|short|rich (snippet style on stderr; default auto; "
                  "CLYNX_DIAGNOSTIC_STYLE), "
                  "--priority=below-normal|normal|high (OS scheduling priority; default "
-                 "below-normal on >2 CPUs; CLYNX_PRIORITY), -v/--verbose (CLI: "
+                 "below-normal on >2 CPUs: clears EcoQoS and lowers workers/linker; normal leaves "
+                 "OS defaults untouched; high clears EcoQoS at normal priority; CLYNX_PRIORITY), "
+                 "-v/--verbose (CLI: "
               << cli << ")\n";
 }
 std::string target_capabilities() {
@@ -1592,6 +1594,16 @@ static int run_compiler(int argc, char** argv) {
                 }
             }
         }
+        // Explicit overlay policy:
+        // - Standalone-eligible `--frontend=crux` builds run `cx.check` + `cx.import` to let
+        //   Crux rehydrate declarations and bodies directly without running C++ `check()`.
+        // - Non-standalone programs (anything using interfaces, conformances, type aliases,
+        //   associated definitions, async/const fns, etc. — including almost all `std` programs)
+        //   fall back to C++ `check()` anyway because `can_rehydrate_standalone()` rejects them
+        //   and leaves `Program` unmutated. By default we skip that redundant `cx.check` +
+        //   `cx.import` round-trip so C++ `check()` runs directly without wasted work.
+        // - Setting `CRUX_INTERNAL_FORCE_CX_TABLES=1` forces both `cx.check` and the post-check
+        //   `cx.import` overlay path (tested for differential parity so the overlay stays green).
         const bool dump_active = !environment_value("CRUX_INTERNAL_DUMP").value_or("").empty();
         const bool force_cx_tables =
             environment_value("CRUX_INTERNAL_FORCE_CX_TABLES") == std::optional<std::string>("1");
@@ -2505,7 +2517,10 @@ static int run_compiler(int argc, char** argv) {
                 }
                 std::vector<std::exception_ptr> escaped;
                 timings.measure("cgu_codegen", [&] {
-                    escaped = run_pool(workers, misses.size(), [&](size_t miss) {
+                    // Codegen lowers recursive AST/ConstEval/Borrow/Type graphs sized for the
+                    // 256 MiB frontend stack (matching `-j 1`); use run_frontend_pool so parallel
+                    // `-j N` builds never overflow an 8 MiB worker stack on deep valid programs.
+                    escaped = run_frontend_pool(workers, misses.size(), [&](size_t miss) {
                         const progress::Step step(nullptr);
                         return build_cgu(misses[miss]);
                     });

@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace crux {
@@ -19,13 +20,16 @@ namespace crux {
 // every lock immediately without leaking slots.
 class Jobserver {
   public:
-    Jobserver(std::filesystem::path dir, size_t capacity);
+    Jobserver(std::filesystem::path dir, size_t capacity, bool custom_cap = false);
     ~Jobserver();
     Jobserver(const Jobserver&) = delete;
     Jobserver& operator=(const Jobserver&) = delete;
 
     size_t capacity() const noexcept;
     bool enabled() const noexcept;
+    bool custom_capacity() const noexcept;
+    std::optional<size_t> try_acquire_one();
+    void release_one(size_t slot);
 
   private:
     friend class JobserverSlot;
@@ -61,6 +65,10 @@ std::vector<std::exception_ptr> run_pool(size_t workers, size_t count,
 // and budget, preserving depth_limits() for parsing/borrowing/AST walks).
 std::vector<std::exception_ptr> run_frontend_pool(size_t workers, size_t count,
                                                   const std::function<bool(size_t)>& task);
+// Unthrottled pool execution (bypasses the cross-process jobserver), reserved for internal
+// concurrency selftests that must run all threads in parallel even on a busy host.
+std::vector<std::exception_ptr> run_pool_unthrottled(size_t workers, size_t count,
+                                                     const std::function<bool(size_t)>& task);
 // Logical CPUs this process may run on: its CPU affinity (taskset, cpusets, start /affinity) where
 // the OS reports one, else std::thread::hardware_concurrency(); at least 1.
 size_t available_cpus();
@@ -70,8 +78,8 @@ size_t physical_cpus();
 // respecting CLYNX_JOBS / CRUX_JOBS and OS CPU affinity; at least 1, at most `count` (or 1 if 0).
 size_t default_workers(size_t count);
 // Headroom-aware default worker count for codegen and linking at `opt_level` (`explicit_jobs` > 0
-// overrides the default); caps O0 at 10 and O1..O3 at 16 on high-core hosts to avoid LLVM lock
-// contention while leaving headroom for foreground apps.
+// overrides the default); caps O0 at 10 and O1..O3 at min(physical_cpus(), headroom_budget())
+// to use physical cores without oversubscribing SMT threads or starving foreground apps.
 size_t default_codegen_workers(size_t count, int opt_level, size_t explicit_jobs = 0);
 // P2 b3: worker count for the parallel frontend (the loader's prefetch waves) for count items.
 // cruxc `-j N` sets the cap (set_frontend_jobs; 0 = headroom-aware default_workers);

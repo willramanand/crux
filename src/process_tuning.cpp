@@ -3,6 +3,7 @@
 #include "crux.hpp"
 
 #include <atomic>
+#include <cerrno>
 #include <cstdlib> // defines __GLIBC__ on glibc (features.h)
 #include <thread>
 #if defined(_WIN32)
@@ -38,15 +39,23 @@ void clear_ecoqos(void* process) {
 }
 
 void apply_windows_process_priority(void* process, ProcessPriority priority, bool is_child_tool) {
-    if (priority == ProcessPriority::BelowNormal && is_child_tool) {
-        SetPriorityClass(process, BELOW_NORMAL_PRIORITY_CLASS);
+    if (priority == ProcessPriority::Normal) {
+        // Leave OS default priority class and QoS untouched.
+        return;
+    }
+    const DWORD current = GetPriorityClass(process);
+    if (priority == ProcessPriority::BelowNormal) {
+        // Preserve any inherited class lower than Normal; only drop child tools (linker) to
+        // BELOW_NORMAL (unless already IDLE), and opt out of EcoQoS so idle P-cores stay usable.
+        if (is_child_tool && current != IDLE_PRIORITY_CLASS) {
+            SetPriorityClass(process, BELOW_NORMAL_PRIORITY_CLASS);
+        }
         clear_ecoqos(process);
         return;
     }
-    // Keep NORMAL_PRIORITY_CLASS and clear EcoQoS on the compiler process itself (even under
-    // BelowNormal, where background pool threads drop to THREAD_PRIORITY_BELOW_NORMAL) and on
-    // Normal/High so an inherited EcoQoS or priority class from a parent tool never traps builds.
-    SetPriorityClass(process, NORMAL_PRIORITY_CLASS);
+    // ProcessPriority::High: never raise an inherited IDLE/BELOW_NORMAL class up to NORMAL and
+    // never lower NORMAL+; explicitly opt out of EcoQoS for dedicated CI/benchmark runs.
+    (void)current;
     clear_ecoqos(process);
 }
 #endif
@@ -127,13 +136,20 @@ uint64_t process_priority_generation() {
 
 void tune_worker_thread() {
     const ProcessPriority priority = active_priority.load(std::memory_order_acquire);
+    if (priority == ProcessPriority::Normal) {
+        return;
+    }
 #if defined(_WIN32)
     const int level = priority == ProcessPriority::BelowNormal ? THREAD_PRIORITY_BELOW_NORMAL
                                                                : THREAD_PRIORITY_NORMAL;
     SetThreadPriority(GetCurrentThread(), level);
 #else
     if (priority == ProcessPriority::BelowNormal) {
-        (void)setpriority(PRIO_PROCESS, 0, 10);
+        errno = 0;
+        const int cur = getpriority(PRIO_PROCESS, 0);
+        if (errno != 0 || cur < 10) {
+            (void)setpriority(PRIO_PROCESS, 0, 10);
+        }
     }
 #endif
 }
@@ -146,6 +162,13 @@ void tune_child(void* process) {
     apply_windows_process_priority(process, active_priority.load(std::memory_order_acquire), true);
 #else
     (void)process;
+    if (active_priority.load(std::memory_order_acquire) == ProcessPriority::BelowNormal) {
+        errno = 0;
+        const int cur = getpriority(PRIO_PROCESS, 0);
+        if (errno == 0 && cur < 10) {
+            (void)setpriority(PRIO_PROCESS, 0, 10);
+        }
+    }
 #endif
 }
 

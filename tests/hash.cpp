@@ -32,6 +32,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -1344,7 +1345,54 @@ int jobserver(const fs::path& path) {
         crux::JobserverSlot all(server, 3);
         require(all.count() == 3, "jobserver: full capacity not restored after release");
     }
+    // 4. Dynamic try_acquire_one / release_one matches remaining capacity.
+    {
+        crux::JobserverSlot held(server, 2);
+        require(held.count() == 2, "jobserver: expected 2 slots held");
+        auto s1 = server.try_acquire_one();
+        require(s1.has_value(), "jobserver: expected 1 remaining slot via try_acquire_one");
+        auto s2 = server.try_acquire_one();
+        require(!s2.has_value(), "jobserver: expected no remaining slot via try_acquire_one");
+        server.release_one(*s1);
+        auto s3 = server.try_acquire_one();
+        require(s3.has_value(), "jobserver: expected released slot to be re-acquirable");
+        server.release_one(*s3);
+    }
     std::printf("ok jobserver\n");
+    return 0;
+}
+
+int jobserver_hold(const fs::path& path) {
+    crux::Jobserver server(path, 3);
+    require(server.enabled(), "jobserver-hold: server not enabled");
+    crux::JobserverSlot slots(server, 3);
+    require(slots.count() == 3, "jobserver-hold: failed to acquire all 3 slots");
+    std::printf("held\n");
+    std::fflush(stdout);
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    return 0;
+}
+
+int jobserver_dynamic(const fs::path& /*unused*/) {
+    // Runs under CRUX_INTERNAL_JOBSERVER_DIR=<path> and CRUX_INTERNAL_MAX_GLOBAL_JOBS=3 while a
+    // sibling process initially holds all 3 slots for ~150 ms, then exits. Worker 0 must make
+    // immediate forward progress, and workers 1..3 must dynamically acquire freed slots mid-batch.
+    std::mutex tids_mutex;
+    std::set<std::thread::id> tids;
+    const auto errors = crux::run_pool(4, 10, [&](size_t) {
+        {
+            std::lock_guard lock(tids_mutex);
+            tids.insert(std::this_thread::get_id());
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        return true;
+    });
+    for (const auto& err : errors) {
+        require(!err, "jobserver-dynamic: unexpected pool exception");
+    }
+    require(tids.size() >= 2,
+            "jobserver-dynamic: batch stayed serialized instead of scaling up when slots freed");
+    std::printf("ok jobserver-dynamic (%zu threads)\n", tids.size());
     return 0;
 }
 } // namespace
@@ -1353,8 +1401,8 @@ int main(int argc, char** argv) {
     try {
         require(argc == 3,
                 "usage: crux-hash-tests "
-                "vectors|stream|secret|refused|deep|manifest|workers|pool|jobserver|jobserver-leak "
-                "<path>");
+                "vectors|stream|secret|refused|deep|manifest|workers|pool|jobserver|jobserver-leak|"
+                "jobserver-hold|jobserver-dynamic <path>");
         const std::string mode = argv[1];
         const fs::path path = argv[2];
         if (mode == "vectors") {
@@ -1386,6 +1434,12 @@ int main(int argc, char** argv) {
         }
         if (mode == "jobserver") {
             return jobserver(path);
+        }
+        if (mode == "jobserver-hold") {
+            return jobserver_hold(path);
+        }
+        if (mode == "jobserver-dynamic") {
+            return jobserver_dynamic(path);
         }
         require(false, "unknown mode " + mode);
     } catch (const std::exception& error) {

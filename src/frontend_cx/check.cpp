@@ -229,6 +229,7 @@ thread_local CxfTables g_cached_tables{};
 bool run_check_program(const Program& program, bool root_only, std::string& body,
                        std::string& error, CxfTables* tables_out = nullptr) {
     g_has_cached_tables = false;
+    g_cached_tables = CxfTables{};
     CxfSession* session = thread_session();
     if (!session) {
         error = "has no session";
@@ -348,6 +349,9 @@ bool tables_selftest(bool (*prepare)(const Program&, std::string&));
 
 namespace {
 bool prepare_tables_hook(const Program& program, std::string& error) {
+    // Discard any unconsumed cached tables from a prior aborted/early-exited build on this thread.
+    g_has_cached_tables = false;
+    g_cached_tables = CxfTables{};
     std::string ignored;
     CxfTables tables{};
     if (!run_check_program(program, false, ignored, error, &tables)) {
@@ -363,6 +367,8 @@ bool rehydrate_hook(Program& program, std::string& error) {
     if (g_has_cached_tables) {
         tables = g_cached_tables;
         g_has_cached_tables = false;
+        g_cached_tables = CxfTables{};
+        g_cached_tables = CxfTables{};
     } else {
         CxfSession* session = thread_session();
         if (!session) {
@@ -401,6 +407,7 @@ bool rehydrate_hook(Program& program, std::string& error) {
         }
         tables = g_cached_tables;
         g_has_cached_tables = false;
+        g_cached_tables = CxfTables{};
         return import_program_from_tables(program, tables, error);
     }
     return true;
