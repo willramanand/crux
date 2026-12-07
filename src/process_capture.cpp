@@ -572,7 +572,11 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
         child_process = HandleGuard(pi.hProcess);
         if (tune_priority) {
             tune_child(child_process.get());
-            ResumeThread(child_thread.get());
+            if (ResumeThread(child_thread.get()) == static_cast<DWORD>(-1)) {
+                TerminateProcess(child_process.get(), 1);
+                WaitForSingleObject(child_process.get(), INFINITE);
+                throw std::runtime_error("cannot resume " + arguments[0]);
+            }
         }
     }
     {

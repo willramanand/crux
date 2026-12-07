@@ -7,10 +7,14 @@ Usage: test_incremental_fuzz.py WORK [unittest args]"""
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+
+if "CLYNX_STD_CACHE" not in os.environ and "CRUX_STD_CACHE" not in os.environ:
+    os.environ["CLYNX_STD_CACHE"] = "off"
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))

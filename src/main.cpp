@@ -1179,7 +1179,7 @@ static int run_compiler(int argc, char** argv) {
             remap_text += '\n';
         }
         const auto fault = ir_fault(environment_value("CRUX_INTERNAL_IR_FAULT"));
-        std::string llvm_identity, toolchain, runtime_context, link_identity;
+        std::string llvm_identity, toolchain, runtime_fp, int128_fp, runtime_context, link_identity;
         // D-P3.7: the frontend joins the compiler identity (summary context, CGU keys, link
         // identity), so cxx and crux builds never share cache entries.
         const std::string compiler_identity = CRUX_BUILD_ID "\nfrontend=" + frontend;
@@ -1203,14 +1203,20 @@ static int run_compiler(int argc, char** argv) {
             // trace printer. crux-runtime-6 (R1d step 2, D531): + the int128 helper archive.
             // crux-runtime-7 (H7.2): that archive (builtins.a) gains the f16 / bf16 helpers.
             // crux-runtime-8 (H7.7, D920): + the crux_math_* functions (vendored LLVM libc).
-            runtime_context =
-                "crux-runtime-8\n" + fingerprint(runtime_bytes) + "\n" + fingerprint(int128_bytes);
+            runtime_fp = fingerprint(runtime_bytes);
+            int128_fp = fingerprint(int128_bytes);
+            runtime_context = "crux-runtime-8\n" + runtime_fp + "\n" + int128_fp;
             // What the executable is linked with besides the CGU objects (D40 executable record).
             // H1.1 (D76): the debug level shapes the link (Windows /DEBUG + PDB).
             // crux-link-3: H1.6b /PDBSOURCEPATH (D523) changes the PDB.
             // crux-link-4 (VG G3a/G3b): + [c-source] archives and C++ runtime flag.
-            link_identity = "crux-link-5\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
+            // crux-link-6 (Phase 4B): fast dev link tuning (O0 NOICF, Windows lldignoreenv +
+            // winsysroot, and pre-archived stdlib bundles).
+            link_identity = "crux-link-6\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
                             runtime_context + "\ndebug=" + debug_name;
+            if (environment_value("CRUX_INTERNAL_STD_BUNDLE") == std::optional<std::string>("off")) {
+                link_identity += "\nstd_bundle=off";
+            }
             if (library) {
                 link_identity += "\nlibrary=" + library_kind; // RF2.a1: another link line
             }
@@ -2788,15 +2794,110 @@ static int run_compiler(int argc, char** argv) {
             checks[active] = "passed";
             active = "link";
             std::vector<std::string> link_inputs;
-            link_inputs.reserve(cgu_count + 2);
-            for (const auto& object : objects) {
-                link_inputs.push_back(object.string());
+            link_inputs.reserve(cgu_count + 4);
+            // Phase 4B: at O0 executable links with >= 4 `shipped_std` CGUs, collapse those stdlib
+            // objects into a single verified deterministic static archive (cached under
+            // `<cache_root>/bundles/` in incremental mode, staged under `--no-incremental` so
+            // `--verify-incremental` stays byte-identical).
+            std::optional<fs::path> std_bundle_path;
+            std::vector<bool> bundled_cgu(cgu_count, false);
+            const bool coff_indexed_bundle = std::string_view(selected->os) == "windows";
+            if (!optimize && library_kind.empty() && sanitize.empty()) {
+                std::vector<StdBundleMember> std_members;
+                for (size_t i = 0; i < cgu_count; ++i) {
+                    if (is_std_cache_eligible(program, cgus, i)) {
+                        std_members.push_back(StdBundleMember{keys[i], digests[i], objects[i]});
+                    }
+                }
+                if (std_members.size() >= std_bundle_min_objects) {
+                    StageScope bundle_stage("std_bundle");
+                    std_bundle_path = prepare_std_bundle(
+                        secret, triple, selected->arch, std::move(std_members),
+                        use_store ? cache_root : fs::path{},
+                        staging.path / (coff_indexed_bundle ? "std-bundle.lib" : "std-bundle.a"),
+                        use_store ? &stat_index : nullptr, coff_indexed_bundle);
+                    if (std_bundle_path) {
+                        for (size_t i = 0; i < cgu_count; ++i) {
+                            if (is_std_cache_eligible(program, cgus, i)) {
+                                bundled_cgu[i] = true;
+                            }
+                        }
+                    }
+                }
             }
-            // The embedded runtime goes to the private staging directory: no shared slot, so no
-            // lock, and nothing another process can swap or damage between write and link.
+            bool bundle_inserted = false;
+            for (size_t i = 0; i < cgu_count; ++i) {
+                if (bundled_cgu[i]) {
+                    if (!bundle_inserted) {
+                        if (coff_indexed_bundle) {
+                            link_inputs.push_back(std_bundle_path->string());
+                        } else {
+                            link_inputs.emplace_back("--whole-archive");
+                            link_inputs.push_back(std_bundle_path->string());
+                            link_inputs.emplace_back("--no-whole-archive");
+                        }
+                        bundle_inserted = true;
+                    }
+                    continue;
+                }
+                link_inputs.push_back(objects[i].string());
+            }
+            // The embedded runtime + builtins archive: reused content-addressed from
+            // `<cache_root>/runtime/` when `use_store` is active (verified via `stat_index` or
+            // streaming BLAKE3, atomic temp+publish on miss), falling back to private staging.
             StageScope runtime_stage("runtime_stage");
-            write_file(staged_runtime, runtime_bytes);
-            link_inputs.push_back(staged_runtime.string());
+            auto materialize_embedded_blob = [&](const fs::path& staged_fallback,
+                                                 const std::string& cached_name,
+                                                 std::string_view bytes,
+                                                 const std::string& expected_fp) -> fs::path {
+                if (use_store) {
+                    try {
+                        const fs::path rt_dir = cache_root / "runtime";
+                        std::error_code ec;
+                        const auto dir_st = fs::symlink_status(rt_dir, ec);
+                        if (!ec && fs::exists(dir_st) && !fs::is_directory(dir_st)) {
+                            throw std::runtime_error("runtime cache dir is not a directory");
+                        }
+                        if (ec || !fs::exists(dir_st)) {
+                            ec.clear();
+                            fs::create_directories(rt_dir, ec);
+                        }
+                        if (!ec && !fs::is_symlink(fs::symlink_status(rt_dir, ec)) && !ec) {
+                            const fs::path cached = rt_dir / cached_name;
+                            auto verified = [&]() {
+                                if (!fs::is_regular_file(fs::symlink_status(cached, ec)) || ec) {
+                                    return false;
+                                }
+                                const auto actual =
+                                    stat_index.raw_fingerprint_of(cached, bytes.size() + 1);
+                                return actual && *actual == expected_fp;
+                            };
+                            if (verified()) {
+                                return cached;
+                            }
+                            const fs::path tmp =
+                                rt_dir / ("." + cached_name + ".tmp-" + unique_suffix());
+                            write_file(tmp, bytes);
+                            try {
+                                publish_file(tmp, cached);
+                                return cached;
+                            } catch (const std::exception&) {
+                                fs::remove(tmp, ec);
+                                if (verified()) {
+                                    return cached;
+                                }
+                            }
+                        }
+                    } catch (const std::exception&) {
+                        // Fall back cleanly to private staging.
+                    }
+                }
+                write_file(staged_fallback, bytes);
+                return staged_fallback;
+            };
+            const fs::path linked_runtime = materialize_embedded_blob(
+                staged_runtime, "rt-" + runtime_fp + ".o", runtime_bytes, runtime_fp);
+            link_inputs.push_back(linked_runtime.string());
             // Vendored C (vendored-c.md step 6 slice 2, D-C35): the used modules' `links`
             // closure, every library before its deps, each archive once, after the objects that
             // call them and before the 128-bit helpers. No vendored module -> nothing added and
@@ -2816,8 +2917,9 @@ static int run_compiler(int argc, char** argv) {
             // R1d step 2 (D531): the 128-bit helpers, after every object that may call them
             // (an archive resolves only earlier references) and before the toolchain's own
             // libraries, so ours win over libgcc / clang_rt.
-            write_file(staged_int128, int128_bytes);
-            link_inputs.push_back(staged_int128.string());
+            const fs::path linked_int128 = materialize_embedded_blob(
+                staged_int128, "builtins-" + int128_fp + ".a", int128_bytes, int128_fp);
+            link_inputs.push_back(linked_int128.string());
             runtime_stage.stop();
             for (const size_t size : sizes) {
                 timings.counters.link_input_bytes += size;
@@ -3055,7 +3157,9 @@ static int run_compiler(int argc, char** argv) {
             }
             // Kept in the slot (unrecorded: the executable record covers its content) for
             // link-only experiments.
-            publish_file(staged_runtime, runtime_object);
+            if (fs::exists(staged_runtime, ignored)) {
+                publish_file(staged_runtime, runtime_object);
+            }
             {
                 auto pdb = is_reloadable ? output.parent_path() / (output.stem().string() + "-" +
                                                                    reload_nonce + ".pdb")
