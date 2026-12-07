@@ -4064,5 +4064,212 @@ fn main(): i32 {
             subprocess.run([str(TOOL), 'daemon', 'stop'], cwd=self.root,
                            capture_output=True, text=True, timeout=15, env=env)
 
+    def test_daemon_direct_ipc_and_fallback(self):
+        # Phase 6B: `crux build/check --daemon` connects directly to the resident daemon (zero
+        # middle `cruxc` spawn), preserves warm root rechecks across edits, and falls back
+        # cleanly on `--no-daemon` or `--no-incremental`.
+        app = self.new('daemon-direct')
+        manifest = app / 'crux.toml'
+        (app / 'src/main.cx').write_text(
+            'module main;\n'
+            'import std::io;\n'
+            'fn main(): i32 { discard io::println("direct-v1"); return 0; }\n',
+            encoding='utf-8',
+        )
+        daemon_id = f'proj-direct-{os.getpid()}-{time.monotonic_ns()}'
+        env = {**os.environ, 'CLYNX_DAEMON_ID': daemon_id, 'CLYNX_DAEMON': 'off',
+               'CLYNX_DAEMON_IDLE_SECS': '60'}
+        env.pop('CRUX_DAEMON', None)
+
+        def run_tool(*args, env_override=None):
+            return subprocess.run(
+                [str(TOOL), *map(str, args)],
+                cwd=self.root, capture_output=True, text=True,
+                encoding='utf-8', timeout=60 * SLOW, env=env_override or env,
+            )
+
+        try:
+            # Auto-spawn via direct `crux build --daemon`.
+            tim1 = app / 'tim1.json'
+            b1 = self.invoke('build', '--manifest-path', manifest, '--offline', '--daemon',
+                             '--timings', tim1, env=env)
+            self.assertEqual(b1['status'], 'success', b1)
+            st1 = json.loads(run_tool('daemon', 'status', '--format', 'json').stdout)
+            self.assertEqual(st1['status'], 'running', st1)
+            self.assertEqual(st1['active_workers'], 1, st1)
+            self.assertEqual(st1['requests_served'], 1, st1)
+
+            # Warm root edit via direct IPC -> increments requests_served and hits warm cache (modules_checked == 1).
+            (app / 'src/main.cx').write_text(
+                'module main;\n'
+                'import std::io;\n'
+                'fn main(): i32 { discard io::println("direct-v2"); return 0; }\n',
+                encoding='utf-8',
+            )
+            tim2 = app / 'tim2.json'
+            b2 = self.invoke('build', '--manifest-path', manifest, '--offline', '--daemon',
+                             '--timings', tim2, env=env)
+            self.assertEqual(b2['status'], 'success', b2)
+            self.assertEqual(json.loads(tim2.read_text())['counters']['modules_checked'], 1)
+            st2 = json.loads(run_tool('daemon', 'status', '--format', 'json').stdout)
+            self.assertEqual(st2['requests_served'], 2, st2)
+
+            # `crux check --daemon` also goes directly to the daemon.
+            c1 = self.invoke('check', '--manifest-path', manifest, '--offline', '--daemon', env=env)
+            self.assertEqual(c1['status'], 'success', c1)
+            st3 = json.loads(run_tool('daemon', 'status', '--format', 'json').stdout)
+            self.assertEqual(st3['requests_served'], 3, st3)
+
+            # Bypass flags (`--no-incremental` and `--no-daemon`) fall back cleanly without touching daemon.
+            b_noinc = self.invoke('build', '--manifest-path', manifest, '--offline', '--daemon',
+                                  '--no-incremental', env=env)
+            self.assertEqual(b_noinc['status'], 'success', b_noinc)
+            st4 = json.loads(run_tool('daemon', 'status', '--format', 'json').stdout)
+            self.assertEqual(st4['requests_served'], 3, st4)
+
+            # Unreachable/invalid custom socket falls back cleanly to direct `cruxc --no-daemon`.
+            bad_sock = ('\\\\.\\pipe\\' if os.name == 'nt'
+                        else str(app / 'no-such-dir' / 'sub' / 'bad.sock'))
+            env_bad = {**env, 'CLYNX_DAEMON': '1', 'CLYNX_DAEMON_SOCKET': bad_sock}
+            (app / 'src/main.cx').write_text(
+                'module main;\n'
+                'import std::io;\n'
+                'fn main(): i32 { discard io::println("direct-fallback"); return 0; }\n',
+                encoding='utf-8',
+            )
+            b_fb = self.invoke('run', '--manifest-path', manifest, '--offline', '--daemon', env=env_bad)
+            self.assertEqual(b_fb['status'], 'success', b_fb)
+            self.assertEqual(b_fb['program_stdout'].strip(), 'direct-fallback', b_fb)
+            st_bad = run_tool('daemon', 'status', '--format', 'json', env_override=env_bad)
+            self.assertEqual(st_bad.returncode, 1, st_bad.stdout + st_bad.stderr)
+            st5 = json.loads(run_tool('daemon', 'status', '--format', 'json').stdout)
+            self.assertEqual(st5['requests_served'], 3, st5)
+        finally:
+            subprocess.run([str(TOOL), 'daemon', 'stop'], cwd=self.root,
+                           capture_output=True, text=True, timeout=15, env=env)
+
+    def test_daemon_parallel_integration_test_pool(self):
+        # Phase 6B: parallel `crux test --daemon` (`tests/*.cx`) dispatches across warm daemon
+        # pool workers (bounded by CLYNX_DAEMON_MAX_WORKERS), preserves deterministic output, and
+        # `crux daemon stop` cleanly shuts down primary + all pool workers leaving 0 stray daemons.
+        lib = self.new('daemon-pool-lib', '--lib')
+        manifest = lib / 'crux.toml'
+        (lib / 'src/lib.cx').write_text(
+            'module lib;\n'
+            'pub fn mul(a: i32, b: i32): i32 { return a * b; }\n',
+            encoding='utf-8',
+        )
+        tests_dir = lib / 'tests'
+        tests_dir.mkdir(exist_ok=True)
+        n_files = 8
+        for i in range(n_files):
+            (tests_dir / f't0{i}.cx').write_text(
+                'module main;\n'
+                'import daemon_pool_lib;\n'
+                'import std::io;\n'
+                f'fn main(): i32 {{ discard io::println("pool-test-{i}"); '
+                f'if (daemon_pool_lib::mul({i}, 2) == {i * 2}) {{ return 0; }} return 1; }}\n',
+                encoding='utf-8',
+            )
+
+        daemon_id = f'proj-pool-{os.getpid()}-{time.monotonic_ns()}'
+        env = {
+            **os.environ,
+            'CLYNX_DAEMON_ID': daemon_id,
+            'CLYNX_DAEMON': '1',
+            'CLYNX_DAEMON_MAX_WORKERS': '3',
+            'CLYNX_DAEMON_IDLE_SECS': '60',
+        }
+        env.pop('CRUX_DAEMON', None)
+
+        def run_tool(*args):
+            return subprocess.run(
+                [str(TOOL), *map(str, args)],
+                cwd=self.root, capture_output=True, text=True,
+                encoding='utf-8', timeout=120 * SLOW, env=env,
+            )
+
+        worker_pids = []
+        try:
+            res = self.invoke('test', '--manifest-path', manifest, '--offline', '--daemon',
+                              '--test-jobs', '4', env=env)
+            self.assertEqual(res['status'], 'success', res)
+            self.assertEqual([t['path'] for t in res['tests']],
+                             [f'tests/t0{i}.cx' for i in range(n_files)], res)
+            self.assertEqual([t['stdout'].strip() for t in res['tests']],
+                             [f'pool-test-{i}' for i in range(n_files)], res)
+
+            st_proc = run_tool('daemon', 'status', '--format', 'json')
+            self.assertEqual(st_proc.returncode, 0, st_proc.stdout + st_proc.stderr)
+            st = json.loads(st_proc.stdout)
+            self.assertEqual(st['status'], 'running', st)
+            self.assertGreaterEqual(st['active_workers'], 2, st)
+            self.assertLessEqual(st['active_workers'], 3, st)
+            self.assertGreaterEqual(st['total_requests_served'], n_files, st)
+            worker_pids = [w['pid'] for w in st['workers']]
+            self.assertEqual(len(set(worker_pids)), len(worker_pids), st)
+
+            # Stop primary + all pool workers cleanly.
+            stop_proc = run_tool('daemon', 'stop')
+            self.assertEqual(stop_proc.returncode, 0, stop_proc.stdout + stop_proc.stderr)
+            st_after = run_tool('daemon', 'status', '--format', 'json')
+            self.assertEqual(st_after.returncode, 1, st_after.stdout + st_after.stderr)
+            after_json = json.loads(st_after.stdout)
+            self.assertEqual(after_json['status'], 'stopped', after_json)
+            self.assertEqual(after_json['active_workers'], 0, after_json)
+            self.assertEqual(after_json['workers'], [], after_json)
+        finally:
+            subprocess.run([str(TOOL), 'daemon', 'stop'], cwd=self.root,
+                           capture_output=True, text=True, timeout=15, env=env)
+
+    def test_daemon_status_nonblocking_during_build(self):
+        # Phase 6B: `crux daemon status` responds immediately without blocking behind an active compile.
+        app = self.new('daemon-nonblock')
+        manifest = app / 'crux.toml'
+        (app / 'src/main.cx').write_text(
+            'module main;\n'
+            'import std::json;\n'
+            'import std::io;\n'
+            'import std::string::String;\n'
+            'fn main(): i32 { let s = String.from("nb"); discard io::println("nb"); return s.len() as i32 - 2; }\n',
+            encoding='utf-8',
+        )
+        daemon_id = f'proj-nonblock-{os.getpid()}-{time.monotonic_ns()}'
+        env = {**os.environ, 'CLYNX_DAEMON_ID': daemon_id, 'CLYNX_DAEMON': 'off',
+               'CLYNX_DAEMON_IDLE_SECS': '60'}
+        env.pop('CRUX_DAEMON', None)
+
+        def run_tool(*args):
+            return subprocess.run(
+                [str(TOOL), *map(str, args)],
+                cwd=self.root, capture_output=True, text=True,
+                encoding='utf-8', timeout=60 * SLOW, env=env,
+            )
+
+        try:
+            self.assertEqual(run_tool('daemon', 'start', '--idle-timeout=60').returncode, 0)
+            build_proc = subprocess.Popen(
+                [str(TOOL), 'build', '--manifest-path', str(manifest), '--offline', '--daemon'],
+                cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+            )
+            probes = 0
+            while build_proc.poll() is None and probes < 5:
+                t0 = time.monotonic()
+                st = run_tool('daemon', 'status', '--format', 'json')
+                dt = time.monotonic() - t0
+                self.assertEqual(st.returncode, 0, st.stdout + st.stderr)
+                self.assertEqual(json.loads(st.stdout)['status'], 'running')
+                self.assertLess(dt, 2.0 * SLOW, f'daemon status took {dt:.2f}s during build')
+                probes += 1
+                time.sleep(0.02)
+            out, err = build_proc.communicate(timeout=60 * SLOW)
+            self.assertEqual(build_proc.returncode, 0, out + err)
+            st_final = json.loads(run_tool('daemon', 'status', '--format', 'json').stdout)
+            self.assertEqual(st_final['status'], 'running', st_final)
+            self.assertGreaterEqual(st_final['requests_served'], 1, st_final)
+        finally:
+            subprocess.run([str(TOOL), 'daemon', 'stop'], cwd=self.root,
+                           capture_output=True, text=True, timeout=15, env=env)
+
 if __name__=='__main__':
     unittest.main(verbosity=2,failfast=True)

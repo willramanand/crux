@@ -11,15 +11,19 @@
 #include <cerrno>
 #include <charconv>
 #include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <system_error>
 #include <thread>
+#include <unordered_map>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -1227,7 +1231,7 @@ bool decode_compile_resp(std::string_view payload, DaemonCompileResp& out) {
 
 std::string daemon_endpoint_key_for_identity(std::string_view build_id, const fs::path& compiler_exe,
                                              std::string_view user_identity, uint32_t integrity_rid,
-                                             bool elevated) {
+                                             bool elevated, uint32_t pool_slot) {
     std::error_code ec;
     const fs::path canonical = fs::weakly_canonical(compiler_exe, ec);
     const std::string exe_str = (ec ? compiler_exe : canonical).generic_string();
@@ -1243,10 +1247,14 @@ std::string daemon_endpoint_key_for_identity(std::string_view build_id, const fs
     h.update("elev:").update(elevated ? "1\n" : "0\n");
     h.update(std::to_string(id_override.size())).update(":").update(id_override).update("\n");
     h.update(std::to_string(sock_override.size())).update(":").update(sock_override).update("\n");
+    if (pool_slot > 0) {
+        h.update("pool:").update(std::to_string(pool_slot)).update("\n");
+    }
     return h.hex_digest().substr(0, 32);
 }
 
-std::string daemon_endpoint_key(std::string_view build_id, const fs::path& compiler_exe) {
+std::string daemon_endpoint_key(std::string_view build_id, const fs::path& compiler_exe,
+                                uint32_t pool_slot) {
     const std::string user = current_user_identity();
     uint32_t integrity_rid = 0;
     bool elevated = false;
@@ -1257,21 +1265,30 @@ std::string daemon_endpoint_key(std::string_view build_id, const fs::path& compi
         elevated = self_id.elevated;
     }
 #endif
-    return daemon_endpoint_key_for_identity(build_id, compiler_exe, user, integrity_rid, elevated);
+    return daemon_endpoint_key_for_identity(build_id, compiler_exe, user, integrity_rid, elevated,
+                                            pool_slot);
 }
 
-std::string daemon_endpoint_address(std::string_view build_id, const fs::path& compiler_exe) {
+std::string daemon_endpoint_address(std::string_view build_id, const fs::path& compiler_exe,
+                                    uint32_t pool_slot) {
     const auto sock_override = clynx_env("DAEMON_SOCKET");
 #ifdef _WIN32
     if (sock_override && !sock_override->empty() &&
         sock_override->starts_with(R"(\\.\pipe\)")) {
+        if (pool_slot > 0) {
+            return *sock_override + "-pool-" + std::to_string(pool_slot);
+        }
         return *sock_override;
     }
-    return std::string(R"(\\.\pipe\clynx-daemon-)") + daemon_endpoint_key(build_id, compiler_exe);
+    return std::string(R"(\\.\pipe\clynx-daemon-)") +
+           daemon_endpoint_key(build_id, compiler_exe, pool_slot);
 #else
     if (sock_override && !sock_override->empty()) {
         const fs::path p(*sock_override);
         if (p.is_absolute()) {
+            if (pool_slot > 0) {
+                return p.string() + ".pool-" + std::to_string(pool_slot);
+            }
             return p.string();
         }
     }
@@ -1293,7 +1310,8 @@ std::string daemon_endpoint_address(std::string_view build_id, const fs::path& c
     if (base.empty()) {
         return {};
     }
-    return (base / ("daemon-" + daemon_endpoint_key(build_id, compiler_exe) + ".sock")).string();
+    return (base / ("daemon-" + daemon_endpoint_key(build_id, compiler_exe, pool_slot) + ".sock"))
+        .string();
 #endif
 }
 
@@ -1334,6 +1352,16 @@ uint64_t resolve_daemon_max_rss_mib(std::optional<uint64_t> flag_override) {
         }
     }
     return daemon_default_max_rss_mib;
+}
+
+uint32_t resolve_daemon_max_workers() {
+    if (const auto env = clynx_env("DAEMON_MAX_WORKERS"); env && !env->empty()) {
+        if (const auto parsed = parse_u64_env(*env)) {
+            return static_cast<uint32_t>(
+                std::clamp<uint64_t>(*parsed, 1, daemon_max_pool_workers));
+        }
+    }
+    return daemon_max_pool_workers;
 }
 
 bool daemon_should_bypass(int argc, const char* const* argv) {
@@ -1425,6 +1453,15 @@ bool daemon_should_bypass(int argc, const char* const* argv) {
     return false;
 }
 
+bool daemon_should_bypass(const std::vector<std::string>& argv) {
+    std::vector<const char*> ptrs;
+    ptrs.reserve(argv.size());
+    for (const auto& a : argv) {
+        ptrs.push_back(a.c_str());
+    }
+    return daemon_should_bypass(static_cast<int>(ptrs.size()), ptrs.data());
+}
+
 bool is_daemon_forwarded_env_key(std::string_view key) {
     if (key.empty()) {
         return false;
@@ -1437,7 +1474,9 @@ bool is_daemon_forwarded_env_key(std::string_view key) {
             ascii_iequals(key, "CLYNX_DAEMON_IDLE_SECS") ||
             ascii_iequals(key, "CRUX_DAEMON_IDLE_SECS") ||
             ascii_iequals(key, "CLYNX_DAEMON_MAX_RSS_MIB") ||
-            ascii_iequals(key, "CRUX_DAEMON_MAX_RSS_MIB")) {
+            ascii_iequals(key, "CRUX_DAEMON_MAX_RSS_MIB") ||
+            ascii_iequals(key, "CLYNX_DAEMON_MAX_WORKERS") ||
+            ascii_iequals(key, "CRUX_DAEMON_MAX_WORKERS")) {
             return false;
         }
         return true;
@@ -1511,33 +1550,84 @@ std::vector<std::pair<std::string, std::string>> collect_daemon_client_env() {
     return env;
 }
 
+namespace {
+std::string canonical_env_lookup_key(std::string_view key) {
+    std::string out(key);
+#ifdef _WIN32
+    for (char& c : out) {
+        if (c >= 'a' && c <= 'z') {
+            c = static_cast<char>(c - 'a' + 'A');
+        }
+    }
+#endif
+    return out;
+}
+} // namespace
+
 DaemonCompileReq build_daemon_compile_req(int argc, const char* const* argv) {
+    std::vector<std::string> vec;
+    vec.reserve(static_cast<size_t>(std::max(argc, 0)));
+    for (int i = 0; i < argc; ++i) {
+        vec.emplace_back(argv[i] ? argv[i] : "");
+    }
+    return build_daemon_compile_req(vec, {}, false);
+}
+
+DaemonCompileReq
+build_daemon_compile_req(const std::vector<std::string>& argv,
+                         const std::vector<std::pair<std::string, std::string>>& env_overrides,
+                         bool capture_stdio) {
     DaemonCompileReq req;
     std::error_code ec;
     req.cwd = fs::current_path(ec).string();
-    req.argv.reserve(static_cast<size_t>(argc));
-    for (int i = 0; i < argc; ++i) {
-        const std::string_view arg(argv[i]);
-        if (i > 0 && arg == "--daemon") {
+    req.argv.reserve(argv.size());
+    for (size_t i = 0; i < argv.size(); ++i) {
+        if (i > 0 && argv[i] == "--daemon") {
             continue;
         }
-        req.argv.emplace_back(arg);
+        req.argv.push_back(argv[i]);
     }
     req.env = collect_daemon_client_env();
+    if (!env_overrides.empty()) {
+        std::unordered_map<std::string, size_t> index_by_key;
+        index_by_key.reserve(req.env.size() + env_overrides.size());
+        for (size_t i = 0; i < req.env.size(); ++i) {
+            index_by_key[canonical_env_lookup_key(req.env[i].first)] = i;
+        }
+        for (const auto& [k, v] : env_overrides) {
+            if (!is_daemon_forwarded_env_key(k)) {
+                continue;
+            }
+            const std::string canon = canonical_env_lookup_key(k);
+            if (const auto it = index_by_key.find(canon); it != index_by_key.end()) {
+                req.env[it->second].first = k;
+                req.env[it->second].second = v;
+            } else if (req.env.size() < daemon_max_env_count) {
+                index_by_key.emplace(canon, req.env.size());
+                req.env.emplace_back(k, v);
+            }
+        }
+    }
+    if (capture_stdio) {
+        req.stdin_tty = false;
+        req.stdout_tty = false;
+        req.stderr_tty = false;
+    } else {
 #ifdef _WIN32
-    auto is_console = [](DWORD std_handle) {
-        const HANDLE h = GetStdHandle(std_handle);
-        DWORD mode = 0;
-        return h && h != INVALID_HANDLE_VALUE && GetConsoleMode(h, &mode) != 0;
-    };
-    req.stdin_tty = is_console(STD_INPUT_HANDLE);
-    req.stdout_tty = is_console(STD_OUTPUT_HANDLE);
-    req.stderr_tty = is_console(STD_ERROR_HANDLE);
+        auto is_console = [](DWORD std_handle) {
+            const HANDLE h = GetStdHandle(std_handle);
+            DWORD mode = 0;
+            return h && h != INVALID_HANDLE_VALUE && GetConsoleMode(h, &mode) != 0;
+        };
+        req.stdin_tty = is_console(STD_INPUT_HANDLE);
+        req.stdout_tty = is_console(STD_OUTPUT_HANDLE);
+        req.stderr_tty = is_console(STD_ERROR_HANDLE);
 #else
-    req.stdin_tty = ::isatty(0) != 0;
-    req.stdout_tty = ::isatty(1) != 0;
-    req.stderr_tty = ::isatty(2) != 0;
+        req.stdin_tty = ::isatty(0) != 0;
+        req.stdout_tty = ::isatty(1) != 0;
+        req.stderr_tty = ::isatty(2) != 0;
 #endif
+    }
     return req;
 }
 
@@ -1584,8 +1674,8 @@ void daemon_set_server_process(bool value) noexcept {
 // --- Client operations ---
 
 std::optional<DaemonStatus> daemon_query_status(std::string_view build_id,
-                                                const fs::path& compiler_exe) {
-    const std::string addr = daemon_endpoint_address(build_id, compiler_exe);
+                                                const fs::path& compiler_exe, uint32_t pool_slot) {
+    const std::string addr = daemon_endpoint_address(build_id, compiler_exe, pool_slot);
     if (addr.empty()) {
         return std::nullopt;
     }
@@ -1606,8 +1696,22 @@ std::optional<DaemonStatus> daemon_query_status(std::string_view build_id,
     return status;
 }
 
-bool daemon_request_stop(std::string_view build_id, const fs::path& compiler_exe) {
-    const std::string addr = daemon_endpoint_address(build_id, compiler_exe);
+std::vector<DaemonWorkerStatus> daemon_query_all_status(std::string_view build_id,
+                                                        const fs::path& compiler_exe) {
+    std::vector<DaemonWorkerStatus> active;
+    active.reserve(daemon_max_pool_workers);
+    for (uint32_t slot = 0; slot < daemon_max_pool_workers; ++slot) {
+        if (auto st = daemon_query_status(build_id, compiler_exe, slot)) {
+            active.push_back(DaemonWorkerStatus{slot, std::move(*st)});
+        }
+    }
+    return active;
+}
+
+namespace {
+bool daemon_send_stop_once(std::string_view build_id, const fs::path& compiler_exe,
+                           uint32_t pool_slot) {
+    const std::string addr = daemon_endpoint_address(build_id, compiler_exe, pool_slot);
     if (addr.empty()) {
         return false;
     }
@@ -1625,20 +1729,48 @@ bool daemon_request_stop(std::string_view build_id, const fs::path& compiler_exe
     return decode_stop_resp(resp.payload, ok) && ok;
 }
 
-bool daemon_start_detached(const fs::path& compiler_exe, std::string_view build_id,
-                           std::optional<uint64_t> idle_secs,
-                           std::optional<uint64_t> max_rss_mib) {
-    const std::string addr = daemon_endpoint_address(build_id, compiler_exe);
-    if (addr.empty()) {
+void wait_endpoint_gone(std::string_view build_id, const fs::path& compiler_exe,
+                        uint32_t pool_slot, uint32_t max_wait_ms) {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(max_wait_ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (!daemon_query_status(build_id, compiler_exe, pool_slot)) {
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+} // namespace
+
+bool daemon_request_stop(std::string_view build_id, const fs::path& compiler_exe,
+                         uint32_t pool_slot) {
+    if (!daemon_send_stop_once(build_id, compiler_exe, pool_slot)) {
         return false;
     }
-    // Fast check if already running.
-    if (daemon_query_status(build_id, compiler_exe)) {
-        return true;
-    }
+    wait_endpoint_gone(build_id, compiler_exe, pool_slot, 500);
+    return true;
+}
 
+uint32_t daemon_request_stop_all(std::string_view build_id, const fs::path& compiler_exe) {
+    std::vector<uint32_t> stopped_slots;
+    for (uint32_t slot = 0; slot < daemon_max_pool_workers; ++slot) {
+        if (daemon_send_stop_once(build_id, compiler_exe, slot)) {
+            stopped_slots.push_back(slot);
+        }
+    }
+    for (const uint32_t slot : stopped_slots) {
+        wait_endpoint_gone(build_id, compiler_exe, slot, 500);
+    }
+    return static_cast<uint32_t>(stopped_slots.size());
+}
+
+bool daemon_spawn_server_process(const fs::path& compiler_exe, std::optional<uint64_t> idle_secs,
+                                 std::optional<uint64_t> max_rss_mib, uint32_t pool_slot) {
 #ifdef _WIN32
     std::wstring cmdline = quote_win_arg(compiler_exe.wstring()) + L" --daemon-serve";
+    if (pool_slot > 0) {
+        cmdline += L" --pool-slot=" + std::to_wstring(pool_slot);
+    }
     if (idle_secs) {
         cmdline += L" --idle-timeout=" + std::to_wstring(*idle_secs);
     }
@@ -1663,10 +1795,14 @@ bool daemon_start_detached(const fs::path& compiler_exe, std::string_view build_
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+    return true;
 #else
     std::vector<std::string> args;
     args.push_back(compiler_exe.string());
     args.push_back("--daemon-serve");
+    if (pool_slot > 0) {
+        args.push_back("--pool-slot=" + std::to_string(pool_slot));
+    }
     if (idle_secs) {
         args.push_back("--idle-timeout=" + std::to_string(*idle_secs));
     }
@@ -1707,13 +1843,36 @@ bool daemon_start_detached(const fs::path& compiler_exe, std::string_view build_
     // Reap intermediate child immediately.
     int status = 0;
     while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    return true;
 #endif
+}
+
+bool daemon_start_detached(const fs::path& compiler_exe, std::string_view build_id,
+                           std::optional<uint64_t> idle_secs, std::optional<uint64_t> max_rss_mib,
+                           uint32_t pool_slot) {
+    const std::string addr = daemon_endpoint_address(build_id, compiler_exe, pool_slot);
+    if (addr.empty()) {
+        return false;
+    }
+    // Fast check if already running.
+    if (daemon_query_status(build_id, compiler_exe, pool_slot)) {
+        return true;
+    }
+
+    std::optional<uint64_t> effective_idle = idle_secs;
+    if (!effective_idle && pool_slot > 0) {
+        effective_idle = std::min<uint64_t>(resolve_daemon_idle_secs(),
+                                            daemon_pool_worker_idle_secs);
+    }
+    if (!daemon_spawn_server_process(compiler_exe, effective_idle, max_rss_mib, pool_slot)) {
+        return false;
+    }
 
     // Poll until the spawned daemon binds and answers STATUS (bounded wait).
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(daemon_spawn_wait_ms);
     while (std::chrono::steady_clock::now() < deadline) {
-        if (daemon_query_status(build_id, compiler_exe)) {
+        if (daemon_query_status(build_id, compiler_exe, pool_slot)) {
             return true;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1722,8 +1881,10 @@ bool daemon_start_detached(const fs::path& compiler_exe, std::string_view build_
 }
 
 bool daemon_try_compile(std::string_view build_id, const fs::path& compiler_exe,
-                        const DaemonCompileReq& req, DaemonCompileResp& resp, bool auto_spawn) {
-    const std::string addr = daemon_endpoint_address(build_id, compiler_exe);
+                        const DaemonCompileReq& req, DaemonCompileResp& resp, bool auto_spawn,
+                        uint32_t pool_slot) {
+    const uint32_t clamped_slot = pool_slot < daemon_max_pool_workers ? pool_slot : 0;
+    const std::string addr = daemon_endpoint_address(build_id, compiler_exe, clamped_slot);
     if (addr.empty()) {
         return false;
     }
@@ -1738,15 +1899,20 @@ bool daemon_try_compile(std::string_view build_id, const fs::path& compiler_exe,
 
     DaemonFrame raw_resp;
     bool not_found = false;
-    if (!send_rpc(addr, *frame, raw_resp, daemon_connect_timeout_ms, not_found)) {
+    if (!send_rpc(addr, *frame, raw_resp, daemon_compile_connect_timeout_ms, not_found)) {
         if (!not_found || !auto_spawn) {
             return false;
         }
-        if (!daemon_start_detached(compiler_exe, build_id)) {
-            return false;
+        {
+            static std::array<std::mutex, daemon_max_pool_workers> slot_spawn_mu;
+            const std::lock_guard<std::mutex> lock(slot_spawn_mu[clamped_slot]);
+            if (!daemon_start_detached(compiler_exe, build_id, std::nullopt, std::nullopt,
+                                       clamped_slot)) {
+                return false;
+            }
         }
         not_found = false;
-        if (!send_rpc(addr, *frame, raw_resp, daemon_connect_timeout_ms, not_found)) {
+        if (!send_rpc(addr, *frame, raw_resp, daemon_compile_connect_timeout_ms, not_found)) {
             return false;
         }
     }
@@ -1756,13 +1922,89 @@ bool daemon_try_compile(std::string_view build_id, const fs::path& compiler_exe,
     return decode_compile_resp(raw_resp.payload, resp);
 }
 
+std::string format_daemon_status_json(const std::vector<DaemonWorkerStatus>& workers,
+                                      std::string_view build_id,
+                                      std::string_view primary_endpoint) {
+    std::ostringstream oss;
+    if (workers.empty()) {
+        oss << "{\"status\":\"stopped\",\"build_id\":" << json_string(std::string(build_id))
+            << ",\"endpoint\":" << json_string(std::string(primary_endpoint))
+            << ",\"active_workers\":0,\"workers\":[]}\n";
+        return oss.str();
+    }
+    const DaemonWorkerStatus* primary = &workers.front();
+    uint64_t total_requests = 0;
+    for (const auto& w : workers) {
+        total_requests += w.status.requests_served;
+        if (w.slot == 0) {
+            primary = &w;
+        }
+    }
+    const auto& s = primary->status;
+    oss << "{\"status\":\"running\",\"pid\":" << s.pid << ",\"uptime_secs\":" << s.uptime_secs
+        << ",\"requests_served\":" << s.requests_served
+        << ",\"total_requests_served\":" << total_requests << ",\"rss_mib\":" << s.rss_mib
+        << ",\"cache_entries\":" << s.cache_entries << ",\"build_id\":" << json_string(s.build_id)
+        << ",\"endpoint\":" << json_string(s.endpoint)
+        << ",\"active_workers\":" << workers.size() << ",\"workers\":[";
+    for (size_t i = 0; i < workers.size(); ++i) {
+        const auto& w = workers[i];
+        if (i > 0) {
+            oss << ',';
+        }
+        oss << "{\"slot\":" << w.slot << ",\"pid\":" << w.status.pid
+            << ",\"uptime_secs\":" << w.status.uptime_secs
+            << ",\"requests_served\":" << w.status.requests_served
+            << ",\"rss_mib\":" << w.status.rss_mib
+            << ",\"cache_entries\":" << w.status.cache_entries
+            << ",\"endpoint\":" << json_string(w.status.endpoint) << '}';
+    }
+    oss << "]}\n";
+    return oss.str();
+}
+
+std::string format_daemon_status_human(const std::vector<DaemonWorkerStatus>& workers) {
+    std::ostringstream oss;
+    if (workers.empty()) {
+        oss << "Daemon status: stopped\n";
+        return oss.str();
+    }
+    const DaemonWorkerStatus* primary = &workers.front();
+    uint64_t total_requests = 0;
+    for (const auto& w : workers) {
+        total_requests += w.status.requests_served;
+        if (w.slot == 0) {
+            primary = &w;
+        }
+    }
+    const auto& s = primary->status;
+    oss << "Daemon status: running\n"
+        << "  pid:             " << s.pid << '\n'
+        << "  uptime_secs:     " << s.uptime_secs << '\n'
+        << "  requests_served: " << s.requests_served << '\n'
+        << "  rss_mib:         " << s.rss_mib << '\n'
+        << "  cache_entries:   " << s.cache_entries << '\n'
+        << "  build_id:        " << s.build_id << '\n'
+        << "  endpoint:        " << s.endpoint << '\n'
+        << "  active_workers:  " << workers.size() << '\n';
+    if (workers.size() > 1) {
+        oss << "  total_requests:  " << total_requests << '\n';
+        for (const auto& w : workers) {
+            oss << "  worker " << w.slot << ": pid=" << w.status.pid
+                << " requests=" << w.status.requests_served << " rss_mib=" << w.status.rss_mib
+                << " cache_entries=" << w.status.cache_entries << '\n';
+        }
+    }
+    return oss.str();
+}
+
 // --- Server loop (`cruxc --daemon-serve`) ---
 
 int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& handler,
                  const DaemonEvictCallback& on_evict,
                  const DaemonCacheCountCallback& cache_count) {
     const std::string endpoint_addr =
-        daemon_endpoint_address(options.build_id, options.compiler_exe);
+        daemon_endpoint_address(options.build_id, options.compiler_exe, options.pool_slot);
     if (endpoint_addr.empty()) {
         std::fprintf(stderr, "cruxc: daemon: cannot determine local IPC endpoint\n");
         return 1;
@@ -1781,8 +2023,14 @@ int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& 
     } server_reset;
 
     const auto started = std::chrono::steady_clock::now();
-    auto last_activity = started;
-    uint64_t requests_served = 0;
+    auto elapsed_since_start_ms = [&]() -> int64_t {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - started)
+            .count();
+    };
+    std::atomic<int64_t> last_activity_ms{0};
+    std::atomic<uint64_t> requests_served{0};
+    std::atomic<uint32_t> inflight_compiles{0};
 
     auto make_status = [&]() -> DaemonStatus {
         DaemonStatus s;
@@ -1795,47 +2043,12 @@ int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& 
             std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() -
                                                              started)
                 .count());
-        s.requests_served = requests_served;
+        s.requests_served = requests_served.load(std::memory_order_acquire);
         s.rss_mib = daemon_current_rss_mib();
         s.cache_entries = cache_count ? cache_count() : 0;
         s.build_id = options.build_id;
         s.endpoint = endpoint_addr;
         return s;
-    };
-
-    auto dispatch = [&](const DaemonFrame& req_frame, bool& should_stop) -> std::optional<std::string> {
-        switch (req_frame.type) {
-        case DaemonMsgType::StatusReq: {
-            if (!req_frame.payload.empty()) {
-                return std::nullopt;
-            }
-            const auto body = encode_status_resp(make_status());
-            return body ? encode_daemon_frame(DaemonMsgType::StatusResp, *body) : std::nullopt;
-        }
-        case DaemonMsgType::StopReq: {
-            if (!req_frame.payload.empty()) {
-                return std::nullopt;
-            }
-            should_stop = true;
-            const auto body = encode_stop_resp(true);
-            return body ? encode_daemon_frame(DaemonMsgType::StopResp, *body) : std::nullopt;
-        }
-        case DaemonMsgType::CompileReq: {
-            DaemonCompileReq creq;
-            if (!decode_compile_req(req_frame.payload, creq)) {
-                return std::nullopt;
-            }
-            DaemonCompileResp cresp = handler(creq);
-            ++requests_served;
-            cresp.requests_served = requests_served;
-            cresp.rss_mib = daemon_current_rss_mib();
-            cresp.cache_entries = cache_count ? cache_count() : 0;
-            const auto body = encode_compile_resp(cresp);
-            return body ? encode_daemon_frame(DaemonMsgType::CompileResp, *body) : std::nullopt;
-        }
-        default:
-            return std::nullopt;
-        }
     };
 
     auto check_rss_guardrail = [&]() -> bool {
@@ -1852,6 +2065,109 @@ int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& 
         // request spawns a fresh daemon.
         return daemon_current_rss_mib() > options.max_rss_mib;
     };
+
+    // Dedicated serialized compile worker thread so STATUS and STOP requests answer immediately
+    // on the listener thread without ever blocking behind an active compile, while CompileReq
+    // execution remains strictly single-threaded per daemon process (zero shared-global races).
+    constexpr size_t kMaxQueuedCompiles = 12;
+    struct PendingCompile {
+#ifdef _WIN32
+        HANDLE pipe = INVALID_HANDLE_VALUE;
+#else
+        int client_fd = -1;
+#endif
+        DaemonCompileReq req;
+    };
+    std::mutex queue_mu;
+    std::condition_variable queue_cv;
+    std::deque<PendingCompile> compile_queue;
+    bool queue_shutdown = false;
+
+    auto close_pending_item = [](PendingCompile& item) {
+#ifdef _WIN32
+        if (item.pipe != INVALID_HANDLE_VALUE) {
+            DisconnectNamedPipe(item.pipe);
+            CloseHandle(item.pipe);
+            item.pipe = INVALID_HANDLE_VALUE;
+        }
+#else
+        if (item.client_fd >= 0) {
+            ::close(item.client_fd);
+            item.client_fd = -1;
+        }
+#endif
+    };
+
+    std::thread compile_thread([&]() {
+        for (;;) {
+            PendingCompile item;
+            {
+                std::unique_lock<std::mutex> lock(queue_mu);
+                queue_cv.wait(lock, [&] { return queue_shutdown || !compile_queue.empty(); });
+                if (compile_queue.empty()) {
+                    if (queue_shutdown) {
+                        break;
+                    }
+                    continue;
+                }
+                item = std::move(compile_queue.front());
+                compile_queue.pop_front();
+            }
+            DaemonCompileResp cresp = handler(item.req);
+            const uint64_t served = requests_served.fetch_add(1, std::memory_order_acq_rel) + 1;
+            cresp.requests_served = served;
+            cresp.rss_mib = daemon_current_rss_mib();
+            cresp.cache_entries = cache_count ? cache_count() : 0;
+            if (const auto body = encode_compile_resp(cresp)) {
+                if (const auto resp_bytes =
+                        encode_daemon_frame(DaemonMsgType::CompileResp, *body)) {
+#ifdef _WIN32
+                    if (pipe_write_exact_overlapped(item.pipe, resp_bytes->data(),
+                                                    resp_bytes->size(), 30000)) {
+                        pipe_wait_client_close_bounded(item.pipe, 500);
+                    }
+#else
+                    (void)fd_write_exact(item.client_fd, resp_bytes->data(), resp_bytes->size(),
+                                         30000);
+#endif
+                }
+            }
+            close_pending_item(item);
+            last_activity_ms.store(elapsed_since_start_ms(), std::memory_order_release);
+            inflight_compiles.fetch_sub(1, std::memory_order_acq_rel);
+            if (!g_stop_requested.load(std::memory_order_acquire) && check_rss_guardrail()) {
+                g_stop_requested.store(true, std::memory_order_release);
+#ifdef _WIN32
+                if (g_stop_event) {
+                    SetEvent(g_stop_event);
+                }
+#endif
+            }
+        }
+    });
+
+    auto stop_and_join_worker = [&]() {
+        std::deque<PendingCompile> leftover;
+        {
+            const std::lock_guard<std::mutex> lock(queue_mu);
+            queue_shutdown = true;
+            leftover.swap(compile_queue);
+        }
+        queue_cv.notify_all();
+        for (auto& item : leftover) {
+            close_pending_item(item);
+            inflight_compiles.fetch_sub(1, std::memory_order_acq_rel);
+        }
+        if (compile_thread.joinable()) {
+            compile_thread.join();
+        }
+    };
+    struct WorkerGuard {
+        decltype(stop_and_join_worker)& stop;
+        ~WorkerGuard() {
+            stop();
+        }
+    } worker_guard{stop_and_join_worker};
 
 #ifdef _WIN32
     PSECURITY_DESCRIPTOR sd = nullptr;
@@ -1873,12 +2189,18 @@ int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& 
     sa.lpSecurityDescriptor = sd;
     sa.bInheritHandle = FALSE;
 
+    constexpr DWORD kMaxPipeInstances = 16;
     const std::wstring wide_pipe = utf8_to_utf16(endpoint_addr);
-    HANDLE pipe = CreateNamedPipeW(
-        wide_pipe.c_str(),
-        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536,
-        65536, 0, &sa);
+    auto create_pipe_instance = [&](bool first) -> HANDLE {
+        const DWORD open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
+                                (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0);
+        return CreateNamedPipeW(
+            wide_pipe.c_str(), open_mode,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            kMaxPipeInstances, 65536, 65536, 0, &sa);
+    };
+
+    HANDLE pipe = create_pipe_instance(true);
     if (pipe == INVALID_HANDLE_VALUE) {
         const DWORD err = GetLastError();
         if (err == ERROR_ACCESS_DENIED || err == ERROR_PIPE_BUSY) {
@@ -1953,15 +2275,19 @@ int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& 
                         break;
                     }
                     if (rc == WAIT_TIMEOUT) {
-                        const auto idle = std::chrono::duration_cast<std::chrono::seconds>(
-                                              std::chrono::steady_clock::now() - last_activity)
-                                              .count();
-                        if (static_cast<uint64_t>(idle) >= options.idle_timeout_secs) {
-                            CancelIoEx(pipe, &ov);
-                            DWORD canceled_n = 0;
-                            (void)GetOverlappedResult(pipe, &ov, &canceled_n, TRUE);
-                            should_exit = true;
-                            break;
+                        if (inflight_compiles.load(std::memory_order_acquire) == 0) {
+                            const int64_t now_ms = elapsed_since_start_ms();
+                            const int64_t last_ms =
+                                last_activity_ms.load(std::memory_order_acquire);
+                            if (now_ms >= last_ms &&
+                                static_cast<uint64_t>((now_ms - last_ms) / 1000) >=
+                                    options.idle_timeout_secs) {
+                                CancelIoEx(pipe, &ov);
+                                DWORD canceled_n = 0;
+                                (void)GetOverlappedResult(pipe, &ov, &canceled_n, TRUE);
+                                should_exit = true;
+                                break;
+                            }
                         }
                         continue;
                     }
@@ -1988,20 +2314,79 @@ int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& 
 
         DaemonFrame req_frame;
         if (read_frame_from_pipe_overlapped(pipe, req_frame, 5000)) {
-            if (const auto resp_bytes = dispatch(req_frame, should_exit)) {
-                if (pipe_write_exact_overlapped(pipe, resp_bytes->data(), resp_bytes->size(),
-                                                30000)) {
-                    pipe_wait_client_close_bounded(pipe, 500);
+            if (req_frame.type == DaemonMsgType::StatusReq) {
+                if (req_frame.payload.empty()) {
+                    if (const auto body = encode_status_resp(make_status())) {
+                        if (const auto resp_bytes =
+                                encode_daemon_frame(DaemonMsgType::StatusResp, *body)) {
+                            if (pipe_write_exact_overlapped(pipe, resp_bytes->data(),
+                                                            resp_bytes->size(), 5000)) {
+                                pipe_wait_client_close_bounded(pipe, 500);
+                            }
+                        }
+                    }
                 }
+                DisconnectNamedPipe(pipe);
+                last_activity_ms.store(elapsed_since_start_ms(), std::memory_order_release);
+                continue;
+            }
+            if (req_frame.type == DaemonMsgType::StopReq) {
+                if (req_frame.payload.empty()) {
+                    should_exit = true;
+                    if (const auto body = encode_stop_resp(true)) {
+                        if (const auto resp_bytes =
+                                encode_daemon_frame(DaemonMsgType::StopResp, *body)) {
+                            if (pipe_write_exact_overlapped(pipe, resp_bytes->data(),
+                                                            resp_bytes->size(), 5000)) {
+                                pipe_wait_client_close_bounded(pipe, 500);
+                            }
+                        }
+                    }
+                }
+                DisconnectNamedPipe(pipe);
+                continue;
+            }
+            if (req_frame.type == DaemonMsgType::CompileReq) {
+                DaemonCompileReq creq;
+                bool queued = false;
+                if (decode_compile_req(req_frame.payload, creq)) {
+                    bool under_cap = false;
+                    {
+                        const std::lock_guard<std::mutex> lock(queue_mu);
+                        under_cap = compile_queue.size() < kMaxQueuedCompiles;
+                    }
+                    if (under_cap) {
+                        HANDLE next_pipe = create_pipe_instance(false);
+                        if (next_pipe != INVALID_HANDLE_VALUE) {
+                            last_activity_ms.store(elapsed_since_start_ms(),
+                                                   std::memory_order_release);
+                            inflight_compiles.fetch_add(1, std::memory_order_acq_rel);
+                            {
+                                const std::lock_guard<std::mutex> lock(queue_mu);
+                                compile_queue.push_back(PendingCompile{pipe, std::move(creq)});
+                            }
+                            queue_cv.notify_one();
+                            pipe = next_pipe;
+                            pipe_guard.h = pipe;
+                            queued = true;
+                        }
+                    }
+                }
+                if (!queued) {
+                    DisconnectNamedPipe(pipe);
+                }
+                continue;
             }
         }
         DisconnectNamedPipe(pipe);
-        last_activity = std::chrono::steady_clock::now();
-
-        if (!should_exit && check_rss_guardrail()) {
-            should_exit = true;
-        }
     }
+    // Close the listening pipe handle before joining compile_thread so the endpoint disappears
+    // promptly on StopReq.
+    if (pipe_guard.h != INVALID_HANDLE_VALUE) {
+        CloseHandle(pipe_guard.h);
+        pipe_guard.h = INVALID_HANDLE_VALUE;
+    }
+    stop_and_join_worker();
     if (on_evict) {
         on_evict();
     }
@@ -2101,11 +2486,13 @@ int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& 
             break;
         }
         if (prc == 0) {
-            const auto idle = std::chrono::duration_cast<std::chrono::seconds>(
-                                  std::chrono::steady_clock::now() - last_activity)
-                                  .count();
-            if (static_cast<uint64_t>(idle) >= options.idle_timeout_secs) {
-                break;
+            if (inflight_compiles.load(std::memory_order_acquire) == 0) {
+                const int64_t now_ms = elapsed_since_start_ms();
+                const int64_t last_ms = last_activity_ms.load(std::memory_order_acquire);
+                if (now_ms >= last_ms &&
+                    static_cast<uint64_t>((now_ms - last_ms) / 1000) >= options.idle_timeout_secs) {
+                    break;
+                }
             }
             continue;
         }
@@ -2145,15 +2532,65 @@ int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& 
 #endif
         DaemonFrame req_frame;
         if (read_frame_from_fd(client_fd, req_frame, 5000)) {
-            if (const auto resp_bytes = dispatch(req_frame, should_exit)) {
-                (void)fd_write_exact(client_fd, resp_bytes->data(), resp_bytes->size(), 30000);
+            if (req_frame.type == DaemonMsgType::StatusReq) {
+                if (req_frame.payload.empty()) {
+                    if (const auto body = encode_status_resp(make_status())) {
+                        if (const auto resp_bytes =
+                                encode_daemon_frame(DaemonMsgType::StatusResp, *body)) {
+                            (void)fd_write_exact(client_fd, resp_bytes->data(), resp_bytes->size(),
+                                                 5000);
+                        }
+                    }
+                }
+                last_activity_ms.store(elapsed_since_start_ms(), std::memory_order_release);
+                continue;
+            }
+            if (req_frame.type == DaemonMsgType::StopReq) {
+                if (req_frame.payload.empty()) {
+                    should_exit = true;
+                    if (const auto body = encode_stop_resp(true)) {
+                        if (const auto resp_bytes =
+                                encode_daemon_frame(DaemonMsgType::StopResp, *body)) {
+                            (void)fd_write_exact(client_fd, resp_bytes->data(), resp_bytes->size(),
+                                                 5000);
+                        }
+                    }
+                }
+                continue;
+            }
+            if (req_frame.type == DaemonMsgType::CompileReq) {
+                DaemonCompileReq creq;
+                if (decode_compile_req(req_frame.payload, creq)) {
+                    bool queued = false;
+                    {
+                        const std::lock_guard<std::mutex> lock(queue_mu);
+                        if (compile_queue.size() < kMaxQueuedCompiles) {
+                            last_activity_ms.store(elapsed_since_start_ms(),
+                                                   std::memory_order_release);
+                            inflight_compiles.fetch_add(1, std::memory_order_acq_rel);
+                            compile_queue.push_back(PendingCompile{client_fd, std::move(creq)});
+                            client_guard.fd = -1; // transferred to compile_thread
+                            queued = true;
+                        }
+                    }
+                    if (queued) {
+                        queue_cv.notify_one();
+                    }
+                }
+                continue;
             }
         }
-        last_activity = std::chrono::steady_clock::now();
-        if (!should_exit && check_rss_guardrail()) {
-            should_exit = true;
-        }
     }
+    // Unlink and close listening socket before joining compile_thread so status sees stopped immediately.
+    if (listen_guard.fd >= 0) {
+        ::close(listen_guard.fd);
+        listen_guard.fd = -1;
+    }
+    if (!listen_guard.path.empty()) {
+        ::unlink(listen_guard.path.c_str());
+        listen_guard.path.clear();
+    }
+    stop_and_join_worker();
     if (on_evict) {
         on_evict();
     }

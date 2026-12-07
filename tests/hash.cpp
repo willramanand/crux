@@ -29,10 +29,12 @@
 #include <atomic>
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <initializer_list>
 #include <iostream>
 #include <limits>
@@ -2215,6 +2217,129 @@ int daemon_tests(const fs::path& scratch) {
                 "daemon-b1: daemon_validate_warm_program must reject drifted non-root file");
     }
 
+    // 8. Phase 6B: Pool slot isolation, env-override request building, and non-blocking STATUS
+    //    while a CompileReq is actively blocked inside daemon_serve.
+    {
+        const fs::path fake_exe = fs::current_path() / "cruxc";
+        const std::string k0_default = daemon_endpoint_key("build-id-p6b", fake_exe);
+        const std::string k0 = daemon_endpoint_key("build-id-p6b", fake_exe, 0);
+        const std::string k1 = daemon_endpoint_key("build-id-p6b", fake_exe, 1);
+        const std::string k2 = daemon_endpoint_key("build-id-p6b", fake_exe, 2);
+        const std::string k3 = daemon_endpoint_key("build-id-p6b", fake_exe, 3);
+        require(k0_default == k0, "daemon-p6b: slot 0 must match default primary key");
+        require(k0 != k1 && k0 != k2 && k0 != k3 && k1 != k2 && k1 != k3 && k2 != k3,
+                "daemon-p6b: pool slots 0..3 must have distinct endpoint keys");
+
+        const auto req_merged = build_daemon_compile_req(
+            {"cruxc", "build", "main.cx", "--daemon", "-o", "app.exe"},
+            {{"CRUX_INTERNAL_NOOP_CHECKED", "miss"},
+             {"CLYNX_COLOR", "never"},
+             {"CLYNX_DAEMON", "1"}},
+            true);
+        require(!req_merged.stdin_tty && !req_merged.stdout_tty && !req_merged.stderr_tty,
+                "daemon-p6b: capture_stdio must clear tty flags");
+        require(std::find(req_merged.argv.begin(), req_merged.argv.end(), "--daemon") ==
+                    req_merged.argv.end(),
+                "daemon-p6b: --daemon must be stripped from request argv");
+        bool saw_noop = false, saw_color = false, saw_daemon = false;
+        for (const auto& [ek, ev] : req_merged.env) {
+            if (ek == "CRUX_INTERNAL_NOOP_CHECKED" && ev == "miss") {
+                saw_noop = true;
+            }
+            if (ek == "CLYNX_COLOR" && ev == "never") {
+                saw_color = true;
+            }
+            if (ek == "CLYNX_DAEMON") {
+                saw_daemon = true;
+            }
+        }
+        require(saw_noop && saw_color && !saw_daemon,
+                "daemon-p6b: env overrides must merge forwarded keys and filter CLYNX_DAEMON");
+
+        // Non-blocking STATUS test against a live in-process daemon_serve server.
+        const std::string unique_bid =
+            "p6b-nonblock-" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+        std::promise<void> compile_started;
+        std::promise<void> release_compile;
+        std::shared_future<void> release_future = release_compile.get_future().share();
+        std::atomic<bool> started_once{false};
+
+        DaemonServeOptions opts;
+        opts.idle_timeout_secs = 30;
+        opts.max_rss_mib = 0; // disable RSS eviction in unit test
+        opts.pool_slot = 0;
+        opts.build_id = unique_bid;
+        opts.compiler_exe = fake_exe;
+
+        std::thread server_thread([&]() {
+            (void)daemon_serve(
+                opts,
+                [&](const DaemonCompileReq&) -> DaemonCompileResp {
+                    if (!started_once.exchange(true)) {
+                        compile_started.set_value();
+                    }
+                    (void)release_future.wait_for(std::chrono::seconds(10));
+                    DaemonCompileResp r;
+                    r.exit_code = 0;
+                    r.stdout_bytes = "compiled-ok\n";
+                    return r;
+                },
+                nullptr, []() -> uint64_t { return 7; });
+        });
+
+        // Wait for server to bind and answer initial STATUS.
+        bool ready = false;
+        const auto bind_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (std::chrono::steady_clock::now() < bind_deadline) {
+            if (daemon_query_status(unique_bid, fake_exe)) {
+                ready = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        require(ready, "daemon-p6b: in-process daemon_serve did not become ready");
+
+        DaemonCompileResp compile_resp;
+        std::atomic<bool> compile_ok{false};
+        std::thread client_thread([&]() {
+            DaemonCompileReq creq;
+            creq.argv = {"cruxc", "check", "main.cx"};
+            compile_ok.store(
+                daemon_try_compile(unique_bid, fake_exe, creq, compile_resp, false, 0));
+        });
+
+        // Wait until handler is actively executing and blocked.
+        require(compile_started.get_future().wait_for(std::chrono::seconds(3)) ==
+                    std::future_status::ready,
+                "daemon-p6b: compile handler did not start");
+
+        // Query STATUS while the compile is blocked: must answer immediately (< 1000ms).
+        const auto st_start = std::chrono::steady_clock::now();
+        const auto mid_status = daemon_query_status(unique_bid, fake_exe);
+        const auto st_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - st_start)
+                               .count();
+        release_compile.set_value();
+        client_thread.join();
+
+        require(mid_status.has_value(),
+                "daemon-p6b: STATUS must succeed while CompileReq is active");
+        require(st_ms < 1000, "daemon-p6b: STATUS blocked behind active CompileReq");
+        require(mid_status->cache_entries == 7, "daemon-p6b: STATUS cache_entries mismatch");
+        require(compile_ok.load() && compile_resp.exit_code == 0 &&
+                    compile_resp.stdout_bytes == "compiled-ok\n" &&
+                    compile_resp.requests_served == 1,
+                "daemon-p6b: blocked CompileReq must complete cleanly after release");
+
+        const auto after_status = daemon_query_status(unique_bid, fake_exe);
+        require(after_status.has_value() && after_status->requests_served == 1,
+                "daemon-p6b: requests_served must increment after compile");
+        require(daemon_request_stop(unique_bid, fake_exe),
+                "daemon-p6b: daemon_request_stop must succeed");
+        server_thread.join();
+    }
+
     std::printf("ok daemon\n");
     return 0;
 }
@@ -2439,8 +2564,107 @@ int fast_x64_tests(const fs::path&) {
     }
     require(saw_xdata_12, "Win64 .xdata UNWIND_INFO present in COFF function object");
 
-    std::printf("ok fast_x64 objects (coff=%zu bytes, elf64=%zu bytes, phi_swap_coff=%zu)\n",
-                a.coff_bytes.size(), a.elf_bytes.size(), a.phi_swap_coff.size());
+    // Validate Phase 6A native --debug=lines emission (CodeView .debug$S/.debug$T + DWARF v4).
+    require(a.debug_lines_coff == b.debug_lines_coff && a.debug_lines_coff.size() >= 20,
+            "COFF --debug=lines object must be deterministic");
+    require(a.debug_lines_elf == b.debug_lines_elf && a.debug_lines_elf.size() >= 64,
+            "ELF64 --debug=lines object must be deterministic");
+    {
+        const auto& coff = a.debug_lines_coff;
+        const uint16_t nsec = rd16(coff, 2);
+        bool saw_debug_t = false, saw_debug_s = false;
+        for (uint16_t s = 0; s < nsec; ++s) {
+            const size_t sh = 20U + static_cast<size_t>(s) * 40U;
+            const std::string_view nm(coff.data() + sh, 8);
+            const uint32_t raw_sz = rd32(coff, sh + 16);
+            const uint32_t raw_ptr = rd32(coff, sh + 20);
+            const uint32_t flags = rd32(coff, sh + 36);
+            if (nm == ".debug$T") {
+                require(raw_sz >= 8 && raw_ptr + raw_sz <= coff.size(), "COFF .debug$T valid");
+                require(rd32(coff, raw_ptr) == 4U, "COFF .debug$T CV_SIGNATURE_C13 = 4");
+                require((flags & 0x02000000U) != 0, "COFF .debug$T is DISCARDABLE");
+                saw_debug_t = true;
+            } else if (nm == ".debug$S") {
+                require(raw_sz >= 16 && raw_ptr + raw_sz <= coff.size(), "COFF .debug$S valid");
+                require(rd32(coff, raw_ptr) == 4U, "COFF .debug$S CV_SIGNATURE_C13 = 4");
+                require((flags & 0x02000000U) != 0, "COFF .debug$S is DISCARDABLE");
+                // Walk CodeView subsections: must contain Symbols (0xF1), Lines (0xF2),
+                // StringTable (0xF3), and FileChecksums (0xF4).
+                bool has_f1 = false, has_f2 = false, has_f3 = false, has_f4 = false;
+                uint32_t pos = 4;
+                while (pos + 8 <= raw_sz) {
+                    const uint32_t stype = rd32(coff, raw_ptr + pos);
+                    const uint32_t slen = rd32(coff, raw_ptr + pos + 4);
+                    pos += 8;
+                    require(pos + slen <= raw_sz, "COFF .debug$S subsection in bounds");
+                    if (stype == 0xF1U) has_f1 = true;
+                    else if (stype == 0xF2U) has_f2 = true;
+                    else if (stype == 0xF3U) has_f3 = true;
+                    else if (stype == 0xF4U) has_f4 = true;
+                    pos = (pos + slen + 3U) & ~3U;
+                }
+                require(has_f1 && has_f2 && has_f3 && has_f4,
+                        "COFF .debug$S has Symbols, Lines, StringTable, FileChecksums");
+                saw_debug_s = true;
+            }
+        }
+        require(saw_debug_t && saw_debug_s, "COFF --debug=lines has .debug$T and .debug$S");
+    }
+    {
+        const auto& elf = a.debug_lines_elf;
+        const uint64_t d_shoff = rd64(elf, 40);
+        const uint16_t d_shnum = rd16(elf, 60);
+        const uint16_t d_shstrndx = rd16(elf, 62);
+        const size_t d_shstr_hdr =
+            static_cast<size_t>(d_shoff) + static_cast<size_t>(d_shstrndx) * 64U;
+        const uint64_t d_shstr_off = rd64(elf, d_shstr_hdr + 24);
+        const uint64_t d_shstr_sz = rd64(elf, d_shstr_hdr + 32);
+        auto d_sec_name = [&](uint32_t idx) -> std::string {
+            if (idx >= d_shstr_sz) return {};
+            std::string out;
+            for (size_t k = static_cast<size_t>(d_shstr_off + idx);
+                 k < static_cast<size_t>(d_shstr_off + d_shstr_sz) && elf[k] != '\0'; ++k) {
+                out.push_back(elf[k]);
+            }
+            return out;
+        };
+        bool saw_line = false, saw_rela_line = false, saw_info = false, saw_abbrev = false,
+             saw_ranges = false;
+        for (uint16_t i = 0; i < d_shnum; ++i) {
+            const size_t o = static_cast<size_t>(d_shoff) + static_cast<size_t>(i) * 64U;
+            const std::string nm = d_sec_name(rd32(elf, o));
+            const uint32_t shtype = rd32(elf, o + 4);
+            const uint64_t shflags = rd64(elf, o + 8);
+            const uint64_t foff = rd64(elf, o + 24);
+            const uint64_t fsz = rd64(elf, o + 32);
+            if (nm == ".debug_line") {
+                require(shtype == 1U && shflags == 0 && fsz >= 10, "ELF64 .debug_line valid");
+                require(rd16(elf, static_cast<size_t>(foff + 4)) == 4U,
+                        "ELF64 .debug_line DWARF version 4");
+                saw_line = true;
+            } else if (nm == ".rela.debug_line") {
+                require(shtype == 4U && fsz >= 24, "ELF64 .rela.debug_line has reloc");
+                saw_rela_line = true;
+            } else if (nm == ".debug_info") {
+                require(shtype == 1U && shflags == 0 && fsz >= 11, "ELF64 .debug_info valid");
+                require(rd16(elf, static_cast<size_t>(foff + 4)) == 4U,
+                        "ELF64 .debug_info DWARF version 4");
+                saw_info = true;
+            } else if (nm == ".debug_abbrev") {
+                require(shtype == 1U && shflags == 0 && fsz > 0, "ELF64 .debug_abbrev valid");
+                saw_abbrev = true;
+            } else if (nm == ".debug_ranges") {
+                require(shtype == 1U && shflags == 0 && fsz >= 32, "ELF64 .debug_ranges valid");
+                saw_ranges = true;
+            }
+        }
+        require(saw_line && saw_rela_line && saw_info && saw_abbrev && saw_ranges,
+                "ELF64 --debug=lines has DWARF v4 .debug_line/.debug_info/.debug_abbrev/.debug_ranges");
+    }
+
+    std::printf("ok fast_x64 objects (coff=%zu bytes, elf64=%zu bytes, phi_swap_coff=%zu, dbg_coff=%zu, dbg_elf=%zu)\n",
+                a.coff_bytes.size(), a.elf_bytes.size(), a.phi_swap_coff.size(),
+                a.debug_lines_coff.size(), a.debug_lines_elf.size());
     return 0;
 }
 } // namespace
