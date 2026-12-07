@@ -2286,15 +2286,25 @@ struct BorrowTables {
         reset_hash(loan_bases);
         reset_hash(escape_memo);
         summary_types.clear();
+        if (summary_types.capacity() > 256) {
+            summary_types.shrink_to_fit();
+        }
         reset_hash(summary_index);
         reset_hash(global_roots);
         global_names.clear();
+        if (global_names.capacity() > 256) {
+            global_names.shrink_to_fit();
+        }
         reset_hash(destructured);
     }
 };
 struct BorrowTablesSlot {
     static std::vector<std::unique_ptr<BorrowTables>>& pool() {
-        thread_local std::vector<std::unique_ptr<BorrowTables>> free_list;
+        thread_local std::vector<std::unique_ptr<BorrowTables>> free_list = [] {
+            std::vector<std::unique_ptr<BorrowTables>> v;
+            v.reserve(4);
+            return v;
+        }();
         return free_list;
     }
     std::unique_ptr<BorrowTables> owned;
@@ -2311,10 +2321,14 @@ struct BorrowTablesSlot {
     BorrowTablesSlot& operator=(const BorrowTablesSlot&) = delete;
     ~BorrowTablesSlot() {
         if (owned) {
-            owned->reset();
-            auto& fl = pool();
-            if (fl.size() < 4) {
-                fl.push_back(std::move(owned));
+            try {
+                owned->reset();
+                auto& fl = pool();
+                if (fl.size() < 4) {
+                    fl.push_back(std::move(owned));
+                }
+            } catch (...) {
+                // Destructor must never throw; drop table cleanly on OOM.
             }
         }
     }

@@ -3968,6 +3968,26 @@ bool is_simple_primitive_alias(const TypeAlias& alias) {
 }
 
 bool decl_type_needs_cross_unit_alias(const Program& program, const Unit& unit, const Type& t) {
+    if (t.element && decl_type_needs_cross_unit_alias(program, unit, *t.element)) {
+        return true;
+    }
+    if (t.error && decl_type_needs_cross_unit_alias(program, unit, *t.error)) {
+        return true;
+    }
+    if (t.params) {
+        for (const auto& p : *t.params) {
+            if (decl_type_needs_cross_unit_alias(program, unit, p)) {
+                return true;
+            }
+        }
+    }
+    if (t.args) {
+        for (const auto& a : *t.args) {
+            if (decl_type_needs_cross_unit_alias(program, unit, a.type)) {
+                return true;
+            }
+        }
+    }
     if (t.form != Type::Named) {
         return false;
     }
@@ -3987,14 +4007,89 @@ bool decl_type_needs_cross_unit_alias(const Program& program, const Unit& unit, 
             target_unit = path->second;
         }
         if (target_unit < program.units.size()) {
-            for (const auto& a : program.units[target_unit]->module.aliases) {
+            const auto& target = *program.units[target_unit];
+            for (const auto& a : target.module.aliases) {
                 if (a.name == member) {
                     return true;
                 }
             }
+            if (const auto re = target.imported_symbols.find(std::string(member));
+                re != target.imported_symbols.end() && re->second.reexported &&
+                re->second.kind == Unit::ImportedSymbol::Alias) {
+                return true;
+            }
         }
     }
     return false;
+}
+
+bool is_valid_standalone_const(const Module& mod, const Constant& c) {
+    if (!c.expr || !is_simple_const_expr(c.expr.get()) || c.type.form != Type::Named ||
+        c.type.args) {
+        return false;
+    }
+    std::string_view target_name = c.type.name.str();
+    if (!is_primitive_scalar_name(target_name)) {
+        bool found = false;
+        for (const auto& a : mod.aliases) {
+            if (a.name == target_name && is_simple_primitive_alias(a)) {
+                target_name = a.target.name.str();
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return false;
+        }
+    }
+    const Expr* inner = c.expr.get();
+    bool neg = false;
+    if (inner->kind == Expr::Unary && inner->text == "-" && inner->args.size() == 1 &&
+        inner->args[0]) {
+        neg = true;
+        inner = inner->args[0].get();
+    }
+    if (target_name == "bool") {
+        return !neg && inner->kind == Expr::Boolean;
+    }
+    if (target_name == "char") {
+        if (neg || inner->kind != Expr::Integer || inner->literal != Expr::Literal::Char) {
+            return false;
+        }
+        Wide val = 0;
+        return parse_wide(inner->text, val) && val >= Wide{0} && val <= Wide{0x10FFFF} &&
+               !(val >= Wide{0xD800} && val <= Wide{0xDFFF});
+    }
+    if (target_name == "f32" || target_name == "f64") {
+        if (inner->kind != Expr::Float) {
+            return false;
+        }
+        double fv = 0.0;
+        bool overflow = false;
+        if (!parse_float_text(inner->text, fv, overflow) || overflow) {
+            return false;
+        }
+        if (target_name == "f32" && std::fabs(fv) > static_cast<double>(FLT_MAX)) {
+            return false;
+        }
+        return true;
+    }
+    if (inner->kind != Expr::Integer) {
+        return false;
+    }
+    if (inner->literal != Expr::Literal::Number &&
+        !(inner->literal == Expr::Literal::Byte && !neg && target_name == "u8")) {
+        return false;
+    }
+    Wide val = 0;
+    if (!parse_wide(inner->text, val)) {
+        return false;
+    }
+    if (neg) {
+        val = -val;
+    }
+    const Type resolved{TypeName(target_name)};
+    return resolved.integer() && val >= minimum(resolved) && val <= maximum(resolved);
 }
 
 bool can_rehydrate_standalone(const Program& program, const CxfTables& tables,
@@ -4093,13 +4188,14 @@ bool can_rehydrate_standalone(const Program& program, const CxfTables& tables,
             }
         }
         for (const auto& c : unit.module.constants) {
-            if (!is_simple_type_name(c.type.name.str()) || !is_simple_const_expr(c.expr.get()) ||
+            if (!is_simple_type_name(c.type.name.str()) ||
+                !is_valid_standalone_const(unit.module, c) ||
                 decl_type_needs_cross_unit_alias(program, unit, c.type)) {
                 return false;
             }
         }
         for (const auto& g : unit.module.globals) {
-            if (((g.is_static || g.c_extern) && !is_simple_const_expr(g.initializer.get())) ||
+            if (g.is_static || (g.c_extern && !is_simple_const_expr(g.initializer.get())) ||
                 decl_type_needs_cross_unit_alias(program, unit, g.type)) {
                 return false;
             }
@@ -4413,10 +4509,10 @@ struct StandaloneDeclSnapshot {
                 }
             }
             for (size_t i = 0; i < m.aliases.size(); ++i) {
-            m.aliases[i].resolved.reset();
-        }
-        m.alias_index.reset();
-        for (size_t i = 0; i < m.functions.size() && i < us.fns.size(); ++i) {
+                m.aliases[i].resolved.reset();
+            }
+            m.alias_index.reset();
+            for (size_t i = 0; i < m.functions.size() && i < us.fns.size(); ++i) {
                 auto& f = m.functions[i];
                 auto& fs = us.fns[i];
                 f.link_name = std::move(fs.link_name);
@@ -4498,13 +4594,13 @@ bool can_potentially_rehydrate_standalone(const Program& program) {
             }
         }
         for (const auto& c : mod.constants) {
-            if (!is_simple_type_name(c.type.name.str()) || !is_simple_const_expr(c.expr.get()) ||
+            if (!is_simple_type_name(c.type.name.str()) || !is_valid_standalone_const(mod, c) ||
                 decl_type_needs_cross_unit_alias(program, *uptr, c.type)) {
                 return false;
             }
         }
         for (const auto& g : mod.globals) {
-            if (((g.is_static || g.c_extern) && !is_simple_const_expr(g.initializer.get())) ||
+            if (g.is_static || (g.c_extern && !is_simple_const_expr(g.initializer.get())) ||
                 decl_type_needs_cross_unit_alias(program, *uptr, g.type)) {
                 return false;
             }
@@ -4557,7 +4653,7 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
     }
 
     StandaloneDeclSnapshot decl_snapshot;
-    if (!had_phases && program.body_summaries && !program.body_summaries->used.empty()) {
+    if (!had_phases) {
         decl_snapshot.capture(program);
     }
 
@@ -4986,7 +5082,7 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
     if (!had_phases && added_nominals) {
         settle_program_traits(program);
         if (!compute_nominal_layouts(program)) {
-            program.phases_complete = false;
+            decl_snapshot.restore(program);
             return true;
         }
     }

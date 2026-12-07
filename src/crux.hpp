@@ -1533,8 +1533,8 @@ class alignas(16) WideConstant {
     void reset() noexcept {
         if (state == 2) {
             delete big_value;
-            big_value = nullptr;
         }
+        small_value = 0;
         state = 0;
     }
 };

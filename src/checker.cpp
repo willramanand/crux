@@ -69,8 +69,9 @@ struct CheckIndex {
                                      u.get()});
             }
         }
-        std::sort(fn_ranges.begin(), fn_ranges.end(),
-                  [](const FnRange& a, const FnRange& b) { return a.begin < b.begin; });
+        std::sort(fn_ranges.begin(), fn_ranges.end(), [](const FnRange& a, const FnRange& b) {
+            return std::less<const Function*>{}(a.begin, b.begin);
+        });
     }
     void build_body_indexes(Program& program) {
         mod_fns.clear();
@@ -112,13 +113,24 @@ struct CheckIndex {
         }
         body_indexes_ready = true;
     }
+    static bool in_module_functions(const Module& m, const Function* f) noexcept {
+        if (m.functions.empty()) {
+            return false;
+        }
+        constexpr std::less<const Function*> ptr_less{};
+        return !ptr_less(f, m.functions.data()) &&
+               ptr_less(f, m.functions.data() + m.functions.size());
+    }
     const Unit* unit_for_fn(const Function* f) const {
+        constexpr std::less<const Function*> ptr_less{};
         auto it = std::upper_bound(
             fn_ranges.begin(), fn_ranges.end(), f,
-            [](const Function* ptr, const FnRange& r) { return ptr < r.begin; });
+            [](const Function* ptr, const FnRange& r) {
+                return std::less<const Function*>{}(ptr, r.begin);
+            });
         if (it != fn_ranges.begin()) {
             --it;
-            if (f >= it->begin && f < it->end) {
+            if (!ptr_less(f, it->begin) && ptr_less(f, it->end)) {
                 return it->unit;
             }
         }
@@ -10370,7 +10382,9 @@ class Checker {
                     if (auto fit = mit->second.by_name.find(name);
                         fit != mit->second.by_name.end()) {
                         for (Function* f : fit->second) {
-                            visit(*f);
+                            if (CheckIndex::in_module_functions(*home, f)) {
+                                visit(*f);
+                            }
                         }
                     }
                 }
@@ -10445,8 +10459,7 @@ class Checker {
                     for (Function* fp : fit->second) {
                         // Only match functions from target->functions (not synthesized_methods),
                         // preserving exact find_function semantics.
-                        if (!target->functions.empty() && fp >= target->functions.data() &&
-                            fp < target->functions.data() + target->functions.size()) {
+                        if (CheckIndex::in_module_functions(*target, fp)) {
                             if (target != &module && !fp->public_symbol) {
                                 s.fail("E0111",
                                        "function '" + name + "' is private to module " +
@@ -11738,15 +11751,10 @@ class Checker {
                 s.fail("E0111", "containing type is private to module " + e->second->module_name,
                        span);
             }
+            std::vector<Module*> enum_homes;
             const auto add_enum_home = [&](Module* m) {
-                if (std::ranges::find(base_homes, m) == base_homes.end()) {
-                    if (extra_homes.empty()) {
-                        extra_homes.reserve(base_homes.size() + 2);
-                        extra_homes.push_back(&module);
-                    }
-                    if (std::ranges::find(extra_homes, m) == extra_homes.end()) {
-                        extra_homes.push_back(m);
-                    }
+                if (m != &module && std::ranges::find(enum_homes, m) == enum_homes.end()) {
+                    enum_homes.push_back(m);
                 }
             };
             if (program.check_index) {
@@ -11763,7 +11771,16 @@ class Checker {
                     }
                 }
             }
-            if (!extra_homes.empty()) {
+            const bool already_first =
+                enum_homes.empty() ||
+                (enum_homes.size() == 1 && base_homes.size() >= 2 &&
+                 base_homes[1] == enum_homes[0]);
+            if (!already_first) {
+                extra_homes.reserve(base_homes.size() + enum_homes.size());
+                extra_homes.push_back(&module);
+                for (Module* m : enum_homes) {
+                    extra_homes.push_back(m);
+                }
                 for (Module* h : base_homes) {
                     if (std::ranges::find(extra_homes, h) == extra_homes.end()) {
                         extra_homes.push_back(h);
@@ -17801,8 +17818,7 @@ class Checker {
                     if (auto fit = mit->second.impl_by_method.find(method);
                         fit != mit->second.impl_by_method.end()) {
                         for (Function* g : fit->second) {
-                            if (!home->functions.empty() && g >= home->functions.data() &&
-                                g < home->functions.data() + home->functions.size()) {
+                            if (CheckIndex::in_module_functions(*home, g)) {
                                 visit_fn(*g);
                             }
                         }
@@ -32744,13 +32760,11 @@ struct PrecomputedSurface {
     Hasher hasher;
     std::pair<std::string, size_t> fp;
     std::vector<size_t> named;
-    std::vector<size_t> imports;
 };
 void prepare_unit_surface(const Program& program, const Program::InterfaceSurfaces& surfaces,
-                          size_t at, PrecomputedSurface& out) {
+                          size_t at, const std::vector<size_t>& imports, PrecomputedSurface& out) {
     const auto& here = *program.units[at];
     const auto& module = here.module;
-    out.imports = deep_import_order(program, at);
     const std::string surface = interface_text(module);
     out.fp = {fingerprint(surface), surface.size()};
     const std::string reexports = imported_symbol_identities(program, at, true);
@@ -32773,7 +32787,7 @@ void prepare_unit_surface(const Program& program, const Program::InterfaceSurfac
         }
     }
     if (std::ranges::any_of(module.functions, [](const Function& f) { return f.const_fn; })) {
-        out.named.insert(out.named.end(), out.imports.begin(), out.imports.end());
+        out.named.insert(out.named.end(), imports.begin(), imports.end());
     }
     out.ready = true;
 }
@@ -32814,7 +32828,7 @@ void precompute_interface_surfaces(const Program& program, size_t workers) {
     const auto errors =
         run_pool(std::min(workers, to_compute.size()), to_compute.size(), [&](size_t idx) {
             const size_t at = to_compute[idx];
-            prepare_unit_surface(program, surfaces, at, pre[at]);
+            prepare_unit_surface(program, surfaces, at, unit_imports[at], pre[at]);
             return true;
         });
     for (const auto& err : errors) {
@@ -32840,7 +32854,7 @@ void precompute_interface_surfaces(const Program& program, size_t workers) {
                 if (!memo[at].empty()) {
                     continue;
                 }
-                const auto& imports = pre[at].ready ? pre[at].imports : unit_imports[at];
+                const auto& imports = unit_imports[at];
                 if (!imports_done) {
                     if (open[at]) {
                         throw std::logic_error("interface_surface_hash: import cycle");
@@ -32858,7 +32872,7 @@ void precompute_interface_surfaces(const Program& program, size_t workers) {
                     continue;
                 }
                 if (!pre[at].ready) {
-                    prepare_unit_surface(program, surfaces, at, pre[at]);
+                    prepare_unit_surface(program, surfaces, at, unit_imports[at], pre[at]);
                 }
                 surfaces.interface_fingerprints[at] = std::move(pre[at].fp);
                 folded.clear();

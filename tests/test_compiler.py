@@ -68050,6 +68050,74 @@ fn main(): i32 {
         self.assertNotIn("cx.import", ms_gen, ms_gen)
         self.assertEqual(subprocess.run([gen_exe], timeout=10 * SCALE).returncode, 0)
 
+        # 3. Re-exported cross-unit primitive alias (`pub import a::UserId;` + `const BASE: b::UserId = 42;`).
+        reexp_dir = WORK / "p5b_reexp_alias"
+        shutil.rmtree(reexp_dir, ignore_errors=True)
+        reexp_dir.mkdir(parents=True)
+        (reexp_dir / "a.cx").write_text("module a;\npub type UserId = i64;\n", encoding="utf-8")
+        (reexp_dir / "b.cx").write_text("module b;\npub import a::UserId;\n", encoding="utf-8")
+        reexp_main = reexp_dir / "main.cx"
+        reexp_main.write_text(
+            "module main;\n"
+            "import b;\n"
+            "const BASE: b::UserId = 42;\n"
+            "fn main(): i32 {\n"
+            "    if (BASE == 42) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        reexp_exe = reexp_dir / f"reexp{exe_ext}"
+        res_reexp = self.invoke("build", reexp_main, "-o", reexp_exe,
+                                "--cache-root", reexp_dir / "cache")
+        self.assertEqual(res_reexp.returncode, 0, res_reexp.stdout + res_reexp.stderr)
+        self.assertEqual(subprocess.run([reexp_exe], timeout=10 * SCALE).returncode, 0)
+
+        # 4. Initialized `static` global with primitive alias must populate static_bytes and run cleanly.
+        stat_src = self.fixture(
+            "module p5b_static_alias;\n"
+            "type UserId = i64;\n"
+            "static S: UserId = 5000000000;\n"
+            "fn main(): i32 {\n"
+            "    if (S == 5000000000) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            "p5b_static_alias",
+        )
+        stat_exe = WORK / f"p5b_static_alias{exe_ext}"
+        stat_cache = WORK / "p5b_static_alias_cache"
+        shutil.rmtree(stat_cache, ignore_errors=True)
+        res_stat = self.invoke("build", stat_src, "-o", stat_exe, "--cache-root", stat_cache)
+        self.assertEqual(res_stat.returncode, 0, res_stat.stdout + res_stat.stderr)
+        self.assertEqual(subprocess.run([stat_exe], timeout=10 * SCALE).returncode, 0)
+
+        # 5. Out-of-range and type-mismatched const initializers behind primitive aliases must reject
+        # with exact --frontend=cxx parity (E0501 for out-of-range integer, E0102 for type mismatch).
+        for label, expected_code, bad_body in [
+            ("tiny_range", "E0501", "type Tiny = i8;\nconst BAD: Tiny = 999;\nfn main(): i32 { return 0; }\n"),
+            ("flag_mismatch", "E0102", "type Flag = bool;\nconst BAD: Flag = 999;\nfn main(): i32 { return 0; }\n"),
+        ]:
+            bad_src = self.fixture(f"module p5b_{label};\n" + bad_body, f"p5b_{label}")
+            bad_crux = self.envelope(self.invoke("check", bad_src, "--format", "json"))
+            bad_cxx = self.envelope(self.invoke("check", "--frontend=cxx", bad_src, "--format", "json"))
+            crux_codes = [d["code"] for d in bad_crux["diagnostics"]]
+            cxx_codes = [d["code"] for d in bad_cxx["diagnostics"]]
+            self.assertIn(expected_code, crux_codes, (label, bad_crux["diagnostics"]))
+            self.assertEqual(crux_codes, cxx_codes, (label, bad_crux["diagnostics"], bad_cxx["diagnostics"]))
+
+    def test_phase5b_scalar_static_skips_synthesized_methods(self):
+        """Phase 5B: CheckIndex lookup in scalar_static must ignore synthesized_methods."""
+        src = self.fixture(
+            "module p5b_scalar_synth;\n"
+            "interface Zero { fn zero(): Self { return 0; } }\n"
+            "i32 impl Zero;\n"
+            "fn main(): i32 { return i32.zero(); }\n",
+            "p5b_scalar_synth",
+        )
+        res = self.envelope(self.invoke("check", src, "--format", "json"))
+        codes = [d["code"] for d in res["diagnostics"]]
+        self.assertIn("E0110", codes, res["diagnostics"])
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 
