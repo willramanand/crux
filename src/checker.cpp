@@ -30962,40 +30962,6 @@ void forget_root_checking(Program& program) {
         program.associated_consts.erase(key);
     }
     program.root_associated_consts.clear();
-    // IS1 A2 (debt :555): entries naming a root interface (its address dies with the old
-    // root), a root target, a dropped root-only instance, or made by the root's conformances go
-    // too, whoever added them.
-    std::unordered_set<std::string> dropped_set(dropped.begin(), dropped.end());
-    std::set<const Interface*> root_interfaces;
-    for (const auto& interface : root_module->interfaces) {
-        root_interfaces.insert(&interface);
-    }
-    const auto stale_target = [&](const Interface* interface, const std::string& target) {
-        const auto dot = target.rfind('.');
-        return root_interfaces.contains(interface) ||
-               (dot != std::string::npos && std::string_view(target).substr(0, dot) == name) ||
-               names_root(target) || dropped_set.contains(target);
-    };
-    std::erase_if(program.conformances,
-                  [&](const auto& key) { return stale_target(key.first, key.second); });
-    std::erase_if(program.conformance_conditions, [&](const auto& entry) {
-        return stale_target(entry.first.first, entry.first.second);
-    });
-    std::erase_if(program.associated_types, [&](const auto& entry) {
-        return stale_target(entry.first.first, entry.first.second);
-    });
-    std::erase_if(program.associated_consts, [&](const auto& entry) {
-        return stale_target(entry.first.first, entry.first.second);
-    });
-    std::erase_if(program.conformance_methods, [&](const auto& entry) {
-        return stale_target(std::get<0>(entry.first), std::get<1>(entry.first)) ||
-               entry.second.second == root_module;
-    });
-    // IS1 A3: statement / list homes the root declared (or naming root parts / dropped instances).
-    std::erase_if(program.conformance_homes, [&](const auto& entry) {
-        return stale_target(std::get<0>(entry.first), std::get<1>(entry.first)) ||
-               entry.second == root_module;
-    });
     // Clear transient check queues so zero stale Unit*/TypeAlias*/instance entries survive.
     program.instance_bound_checks.clear();
     program.alias_bound_checks.clear();
@@ -31034,6 +31000,40 @@ void forget_root_checking(Program& program) {
         }
         dropped.push_back(entry.first);
         return true;
+    });
+    // IS1 A2 (debt :555): entries naming a root interface (its address dies with the old
+    // root), a root target, any dropped root-only instance or post-check result shape, or made by
+    // the root's conformances go too, whoever added them.
+    std::unordered_set<std::string> dropped_set(dropped.begin(), dropped.end());
+    std::set<const Interface*> root_interfaces;
+    for (const auto& interface : root_module->interfaces) {
+        root_interfaces.insert(&interface);
+    }
+    const auto stale_target = [&](const Interface* interface, const std::string& target) {
+        const auto dot = target.rfind('.');
+        return root_interfaces.contains(interface) ||
+               (dot != std::string::npos && std::string_view(target).substr(0, dot) == name) ||
+               names_root(target) || dropped_set.contains(target);
+    };
+    std::erase_if(program.conformances,
+                  [&](const auto& key) { return stale_target(key.first, key.second); });
+    std::erase_if(program.conformance_conditions, [&](const auto& entry) {
+        return stale_target(entry.first.first, entry.first.second);
+    });
+    std::erase_if(program.associated_types, [&](const auto& entry) {
+        return stale_target(entry.first.first, entry.first.second);
+    });
+    std::erase_if(program.associated_consts, [&](const auto& entry) {
+        return stale_target(entry.first.first, entry.first.second);
+    });
+    std::erase_if(program.conformance_methods, [&](const auto& entry) {
+        return stale_target(std::get<0>(entry.first), std::get<1>(entry.first)) ||
+               entry.second.second == root_module;
+    });
+    // IS1 A3: statement / list homes the root declared (or naming root parts / dropped instances).
+    std::erase_if(program.conformance_homes, [&](const auto& entry) {
+        return stale_target(std::get<0>(entry.first), std::get<1>(entry.first)) ||
+               entry.second == root_module;
     });
     for (const auto& key : dropped) {
         if (program.nominal_layouts) {

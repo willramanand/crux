@@ -304,16 +304,87 @@ std::wstring current_user_sid_wide() {
     return result;
 }
 
+struct WindowsProcessIdentity {
+    std::vector<unsigned char> sid_buf;
+    PSID sid = nullptr;
+    DWORD integrity_rid = 0;
+    bool elevated = false;
+};
+
+bool query_process_identity(HANDLE process, WindowsProcessIdentity& out) {
+    out = WindowsProcessIdentity{};
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(process, TOKEN_QUERY, &token) || !token) {
+        return false;
+    }
+    struct TokenCloser {
+        HANDLE h;
+        ~TokenCloser() {
+            if (h) {
+                CloseHandle(h);
+            }
+        }
+    } closer{token};
+
+    // 1. User SID
+    DWORD size = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+    if (size == 0) {
+        return false;
+    }
+    out.sid_buf.resize(size);
+    if (!GetTokenInformation(token, TokenUser, out.sid_buf.data(), size, &size)) {
+        return false;
+    }
+    out.sid = reinterpret_cast<TOKEN_USER*>(out.sid_buf.data())->User.Sid;
+    if (!out.sid || !IsValidSid(out.sid)) {
+        return false;
+    }
+
+    // 2. Mandatory Integrity Level RID (e.g. Medium=8192, High=12288)
+    DWORD il_size = 0;
+    GetTokenInformation(token, TokenIntegrityLevel, nullptr, 0, &il_size);
+    if (il_size == 0) {
+        return false;
+    }
+    std::vector<unsigned char> il_buf(il_size);
+    if (!GetTokenInformation(token, TokenIntegrityLevel, il_buf.data(), il_size, &il_size)) {
+        return false;
+    }
+    PSID il_sid = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(il_buf.data())->Label.Sid;
+    if (!il_sid || !IsValidSid(il_sid)) {
+        return false;
+    }
+    const PUCHAR sub_count = GetSidSubAuthorityCount(il_sid);
+    if (!sub_count || *sub_count == 0) {
+        return false;
+    }
+    out.integrity_rid = *GetSidSubAuthority(il_sid, static_cast<DWORD>(*sub_count - 1));
+
+    // 3. UAC Elevation flag
+    TOKEN_ELEVATION elev{};
+    DWORD elev_size = sizeof(elev);
+    if (!GetTokenInformation(token, TokenElevation, &elev, sizeof(elev), &elev_size)) {
+        return false;
+    }
+    out.elevated = (elev.TokenIsElevated != 0);
+    return true;
+}
+
 // Builds an explicit owner-only SECURITY_DESCRIPTOR (protected DACL granting access strictly to
-// the current user SID; never NULL default DACL). Caller frees via LocalFree.
+// the current user SID + explicit Mandatory Integrity Label matching this process's integrity RID
+// with NO_WRITE_UP/NO_READ_UP/NO_EXECUTE_UP; never NULL default DACL). Caller frees via LocalFree.
 bool build_owner_only_sd(PSECURITY_DESCRIPTOR& sd_out) {
     sd_out = nullptr;
     const std::wstring sid = current_user_sid_wide();
-    if (sid.empty()) {
+    WindowsProcessIdentity self_id;
+    if (sid.empty() || !query_process_identity(GetCurrentProcess(), self_id)) {
         return false;
     }
-    // Protected DACL (`D:P`): no inherited ACEs, full access (`GA`) strictly to the current user.
-    const std::wstring sddl = L"O:" + sid + L"D:P(A;;GA;;;" + sid + L")";
+    // Protected DACL (`D:P`) granting full access (`GA`) strictly to the current user, plus
+    // Mandatory Integrity Label (`S:(ML;;NWNRNX;;;S-1-16-<rid>)`) enforced by the Windows kernel.
+    const std::wstring sddl = L"O:" + sid + L"D:P(A;;GA;;;" + sid + L")S:(ML;;NWNRNX;;;S-1-16-" +
+                              std::to_wstring(self_id.integrity_rid) + L")";
     return ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1,
                                                                 &sd_out, nullptr) != 0 &&
            sd_out != nullptr;
@@ -545,39 +616,12 @@ bool read_frame_from_pipe_overlapped(HANDLE pipe, DaemonFrame& out, DWORD timeou
     return true;
 }
 
-bool query_process_user_sid(HANDLE process, std::vector<unsigned char>& buffer, PSID& sid_out) {
-    sid_out = nullptr;
-    HANDLE token = nullptr;
-    if (!OpenProcessToken(process, TOKEN_QUERY, &token) || !token) {
-        return false;
-    }
-    struct TokenCloser {
-        HANDLE h;
-        ~TokenCloser() {
-            if (h) {
-                CloseHandle(h);
-            }
-        }
-    } closer{token};
-    DWORD size = 0;
-    GetTokenInformation(token, TokenUser, nullptr, 0, &size);
-    if (size == 0) {
-        return false;
-    }
-    buffer.resize(size);
-    if (!GetTokenInformation(token, TokenUser, buffer.data(), size, &size)) {
-        return false;
-    }
-    sid_out = reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid;
-    return sid_out != nullptr && IsValidSid(sid_out) != 0;
-}
-
-// Verifies BOTH that the named pipe kernel object is owned by the current user SID AND that the
-// server process hosting the pipe runs under the current user SID (defends against pipe squatting).
+// Verifies that the named pipe kernel object is owned by the current user SID AND that the
+// server process hosting the pipe runs under the exact same user SID, integrity level RID, and
+// UAC elevation state (defends against pipe squatting and cross-elevation privilege confusion).
 bool verify_windows_pipe_server_identity(HANDLE pipe) {
-    std::vector<unsigned char> caller_buf;
-    PSID caller_sid = nullptr;
-    if (!query_process_user_sid(GetCurrentProcess(), caller_buf, caller_sid)) {
+    WindowsProcessIdentity caller;
+    if (!query_process_identity(GetCurrentProcess(), caller)) {
         return false;
     }
 
@@ -594,11 +638,11 @@ bool verify_windows_pipe_server_identity(HANDLE pipe) {
             }
         }
     } sd_guard{sd};
-    if (sec_rc != ERROR_SUCCESS || !owner_sid || !EqualSid(owner_sid, caller_sid)) {
+    if (sec_rc != ERROR_SUCCESS || !owner_sid || !EqualSid(owner_sid, caller.sid)) {
         return false;
     }
 
-    // 2. Verify the server process PID runs under the caller's user SID.
+    // 2. Verify the server process PID runs under the exact same user SID, integrity RID & UAC state.
     ULONG server_pid = 0;
     if (!GetNamedPipeServerProcessId(pipe, &server_pid) || server_pid == 0) {
         return false;
@@ -615,12 +659,43 @@ bool verify_windows_pipe_server_identity(HANDLE pipe) {
             }
         }
     } proc_guard{server_proc};
-    std::vector<unsigned char> server_buf;
-    PSID server_sid = nullptr;
-    if (!query_process_user_sid(server_proc, server_buf, server_sid)) {
+    WindowsProcessIdentity server;
+    if (!query_process_identity(server_proc, server)) {
         return false;
     }
-    return EqualSid(server_sid, caller_sid) != 0;
+    return EqualSid(server.sid, caller.sid) != 0 && server.integrity_rid == caller.integrity_rid &&
+           server.elevated == caller.elevated;
+}
+
+// Server-side counterpart: verifies the connected client process runs under the exact same user
+// SID, integrity level RID, and UAC elevation state before reading any request bytes.
+bool verify_windows_pipe_client_identity(HANDLE pipe) {
+    WindowsProcessIdentity server;
+    if (!query_process_identity(GetCurrentProcess(), server)) {
+        return false;
+    }
+    ULONG client_pid = 0;
+    if (!GetNamedPipeClientProcessId(pipe, &client_pid) || client_pid == 0) {
+        return false;
+    }
+    HANDLE client_proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, client_pid);
+    if (!client_proc) {
+        return false;
+    }
+    struct ProcGuard {
+        HANDLE h;
+        ~ProcGuard() {
+            if (h) {
+                CloseHandle(h);
+            }
+        }
+    } proc_guard{client_proc};
+    WindowsProcessIdentity client;
+    if (!query_process_identity(client_proc, client)) {
+        return false;
+    }
+    return EqualSid(client.sid, server.sid) != 0 && client.integrity_rid == server.integrity_rid &&
+           client.elevated == server.elevated;
 }
 
 // Opens a client handle to the daemon's named pipe, waiting up to `timeout_ms` if busy.
@@ -1150,22 +1225,39 @@ bool decode_compile_resp(std::string_view payload, DaemonCompileResp& out) {
 
 // --- Endpoint & environment policy ---
 
-std::string daemon_endpoint_key(std::string_view build_id, const fs::path& compiler_exe) {
+std::string daemon_endpoint_key_for_identity(std::string_view build_id, const fs::path& compiler_exe,
+                                             std::string_view user_identity, uint32_t integrity_rid,
+                                             bool elevated) {
     std::error_code ec;
     const fs::path canonical = fs::weakly_canonical(compiler_exe, ec);
     const std::string exe_str = (ec ? compiler_exe : canonical).generic_string();
-    const std::string user = current_user_identity();
     const std::string id_override = clynx_env("DAEMON_ID").value_or("");
     const std::string sock_override = clynx_env("DAEMON_SOCKET").value_or("");
 
     Hasher h;
-    h.update("clynx-daemon-endpoint-1\n");
+    h.update("clynx-daemon-endpoint-2\n");
     h.update(std::to_string(build_id.size())).update(":").update(build_id).update("\n");
     h.update(std::to_string(exe_str.size())).update(":").update(exe_str).update("\n");
-    h.update(std::to_string(user.size())).update(":").update(user).update("\n");
+    h.update(std::to_string(user_identity.size())).update(":").update(user_identity).update("\n");
+    h.update("il:").update(std::to_string(integrity_rid)).update("\n");
+    h.update("elev:").update(elevated ? "1\n" : "0\n");
     h.update(std::to_string(id_override.size())).update(":").update(id_override).update("\n");
     h.update(std::to_string(sock_override.size())).update(":").update(sock_override).update("\n");
     return h.hex_digest().substr(0, 32);
+}
+
+std::string daemon_endpoint_key(std::string_view build_id, const fs::path& compiler_exe) {
+    const std::string user = current_user_identity();
+    uint32_t integrity_rid = 0;
+    bool elevated = false;
+#ifdef _WIN32
+    WindowsProcessIdentity self_id;
+    if (query_process_identity(GetCurrentProcess(), self_id)) {
+        integrity_rid = static_cast<uint32_t>(self_id.integrity_rid);
+        elevated = self_id.elevated;
+    }
+#endif
+    return daemon_endpoint_key_for_identity(build_id, compiler_exe, user, integrity_rid, elevated);
 }
 
 std::string daemon_endpoint_address(std::string_view build_id, const fs::path& compiler_exe) {
@@ -1886,6 +1978,12 @@ int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& 
 
         if (!connected || should_exit) {
             break;
+        }
+
+        // Reject any client with a mismatched user SID, integrity level RID, or UAC elevation.
+        if (!verify_windows_pipe_client_identity(pipe)) {
+            DisconnectNamedPipe(pipe);
+            continue;
         }
 
         DaemonFrame req_frame;

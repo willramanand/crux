@@ -194,7 +194,7 @@ class Project:
     `cnf_get<T: Cnf>`)."""
 
     def __init__(self, root, variants, generic=False, flags=False, reexport=False, static=False,
-                 conform=False, annotations=False):
+                 conform=False, annotations=False, root_edits=False):
         self.root = root
         self.variants = variants
         self.variant = ("none", 1)
@@ -205,6 +205,7 @@ class Project:
         self.static = REEXPORT_STATES[0] if static else None  # Sroot field order; None = no overlay
         self.conform = CONFORM_STATES[0] if conform else None  # Cnfs.N value; None = no overlay
         self.annotations = ANNOTATION_STATES[0] if annotations else None
+        self.root_salt = 0  # root-only body edit salt (exercises WarmProgramCache root recheck)
         self.history = []
         base, _ = variants.get("none", 1)
         self.leaves = sorted(path for path, data in base.items()
@@ -232,7 +233,8 @@ class Project:
         self.ops = (OPS + (("generic",) if generic else ()) + (("flag",) if flags else ())
                     + (("reexport",) if reexport else ()) + (("static",) if static else ())
                     + (("conform",) if conform else ())
-                    + (("annotations",) if annotations else ()))
+                    + (("annotations",) if annotations else ())
+                    + (("root_body",) if root_edits and self.main is not None else ()))
 
     def failing(self):
         """The flag overlay's current state makes main's check fail (E0830 / E0851)."""
@@ -324,6 +326,12 @@ class Project:
                                  f"        }}\n"
                                  f"    }}\n"
                                  f"    return sum;\n}}\n").encode())
+        if self.root_salt and self.main is not None:
+            ret = b"    return (total % 200) as i32;\n"
+            if ret not in files[self.main]:
+                raise SetupError("root_body overlay: main has no return line")
+            bump = f"    let _root_salt: u64 = {self.root_salt};\n    total = total + _root_salt - _root_salt;\n".encode()
+            files[self.main] = files[self.main].replace(ret, bump + ret)
         return files, expected
 
     def write(self, keep_mtime=False):
@@ -343,7 +351,7 @@ class Project:
 
     def snapshot(self):
         return (self.variant, list(self.added), self.generic, self.flags, self.reexport, self.static,
-                self.conform, self.annotations)
+                self.conform, self.annotations, self.root_salt)
 
     def apply(self, op, rng):
         """Applies `op`; returns a short description (or None when it does not apply here)."""
@@ -357,12 +365,12 @@ class Project:
             return f"gen {edit} {salt} ({len(self.write())} files)"
         if op == "revert":
             (self.variant, self.added, self.generic, self.flags, self.reexport, self.static,
-             self.conform, self.annotations) = (
+             self.conform, self.annotations, self.root_salt) = (
                 self.history.pop() if self.history else
                 (("none", 1), [], 1 if self.generic else 0, ("plain", "never") if self.flags else None,
                  REEXPORT_STATES[0] if self.reexport else None, REEXPORT_STATES[0] if self.static else None,
                  CONFORM_STATES[0] if self.conform else None,
-                 ANNOTATION_STATES[0] if self.annotations else None))
+                 ANNOTATION_STATES[0] if self.annotations else None, 0))
             return f"revert ({len(self.write())} files)"
         if op == "touch":
             path = rng.pick(sorted(self.desired()[0]))
@@ -434,6 +442,13 @@ class Project:
             self.history.append(self.snapshot())
             self.annotations = state
             return f"annotations {state} ({len(self.write())} files)"
+        if op == "root_body":
+            salt = 1 + rng.below(9)
+            if salt == self.root_salt:
+                return None
+            self.history.append(self.snapshot())
+            self.root_salt = salt
+            return f"root_body {salt} ({len(self.write())} files)"
         raise ValueError(op)
 
 
@@ -441,6 +456,7 @@ PROFILE = "dev"  # --release (P2 a3: O2 per-module CGUs) -> "release"
 OPT_LEVEL = None  # --opt-level N (P2 a7: O1 fast-dev CGUs + copies, D-P2.35) -> forwarded to crux
 DAEMON_MODE = False  # --daemon (P4A: incremental builds via resident daemon vs --no-daemon clean)
 DAEMON_ID = None
+DAEMON_WARM_HITS = 0
 
 
 def _daemon_env(use_daemon):
@@ -477,6 +493,7 @@ def build(crux, app, timings, use_daemon=None):
     counters = json.loads(timings.read_text()).get("counters", {})
     result["built"] = counters.get("cgus_built")
     result["reused"] = counters.get("cgus_reused")
+    result["modules_checked"] = counters.get("modules_checked")
     exe = app / ".crux" / "build" / PROFILE / ("app" + EXE)
     program = subprocess.run([str(exe)], capture_output=True, timeout=120)
     result["exit"] = program.returncode
@@ -537,7 +554,7 @@ def run_sequence(args, crux, work, variants, base_dir, number, log):
         retried(shutil.rmtree, app_root)
     shutil.copytree(base_dir, app_root)
     project = Project(app_root, variants, args.generic, args.flags, args.reexport, args.static, args.conform,
-                      args.annotations)
+                      args.annotations, root_edits=DAEMON_MODE)
     if args.generic or args.flags or args.reexport or args.static or args.conform or args.annotations:
         project.write()  # the overlays on the base copy before the cold build
     app = app_root / "app"
@@ -547,6 +564,27 @@ def run_sequence(args, crux, work, variants, base_dir, number, log):
     problems = compare(first, first, expected)
     steps = [f"cold built {first.get('built')}"]
     ops_done = []
+    global DAEMON_WARM_HITS
+    # Under --daemon, always exercise one deterministic root-only body edit right after cold build
+    # (without consuming `rng`, preserving replay reproducibility) to verify WarmProgramCache reuse.
+    if DAEMON_MODE and not problems and project.main is not None:
+        project.history.append(project.snapshot())
+        project.root_salt = 1
+        project.write()
+        warm_inc = build(crux, app, timings, True)
+        if warm_inc.get("modules_checked") == 1:
+            DAEMON_WARM_HITS += 1
+        aside = app / ".crux-incremental"
+        retried(os.replace, app / ".crux", aside)
+        try:
+            warm_clean = build(crux, app, timings, False)
+        finally:
+            if (app / ".crux").exists():
+                retried(shutil.rmtree, app / ".crux")
+            retried(os.replace, aside, app / ".crux")
+        _, expected = project.desired()
+        problems = compare(warm_inc, warm_clean, expected, project.failing())
+        steps.append(f"daemon_root_warm: mods {warm_inc.get('modules_checked')} built {warm_inc.get('built')} reused {warm_inc.get('reused')}")
     count = 1 + rng.below(args.max_ops)
     while len(ops_done) < count and not problems:
         op = rng.pick(project.ops)
@@ -555,6 +593,8 @@ def run_sequence(args, crux, work, variants, base_dir, number, log):
             continue
         ops_done.append(what)
         incremental = build(crux, app, timings, True) if DAEMON_MODE else build(crux, app, timings)
+        if DAEMON_MODE and incremental.get("modules_checked") == 1:
+            DAEMON_WARM_HITS += 1
         aside = app / ".crux-incremental"
         retried(os.replace, app / ".crux", aside)
         try:
@@ -617,11 +657,12 @@ def main(argv=None):
                         help="P4A: run incremental builds through an isolated resident compiler daemon "
                              "and verify exact parity against clean --no-daemon builds")
     args = parser.parse_args(argv)
-    global PROFILE, OPT_LEVEL, DAEMON_MODE, DAEMON_ID
+    global PROFILE, OPT_LEVEL, DAEMON_MODE, DAEMON_ID, DAEMON_WARM_HITS
     PROFILE = "release" if args.release else "dev"
     OPT_LEVEL = args.opt_level
     DAEMON_MODE = bool(args.daemon)
     DAEMON_ID = f"incfuzz-{os.getpid()}-{time.monotonic_ns()}" if DAEMON_MODE else None
+    DAEMON_WARM_HITS = 0
     crux = Path(args.crux).resolve()
     if not crux.is_file():
         print(f"incremental_fuzz: no crux at {crux}", file=sys.stderr)
@@ -708,6 +749,10 @@ def main(argv=None):
                 if info.get("status") != "running" or info.get("requests_served", 0) < done:
                     failures += 1
                     print(f"incremental_fuzz: daemon did not serve expected requests: {info}", file=sys.stderr)
+                elif DAEMON_WARM_HITS < 1:
+                    failures += 1
+                    print(f"incremental_fuzz: daemon had zero warm hits (modules_checked == 1); status={info}",
+                          file=sys.stderr)
     except SetupError as error:
         print(f"incremental_fuzz: setup: {error}", file=sys.stderr)
         return 2

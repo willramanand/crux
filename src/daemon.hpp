@@ -99,6 +99,10 @@ std::optional<std::string> encode_compile_resp(const DaemonCompileResp& resp);
 bool decode_compile_resp(std::string_view payload, DaemonCompileResp& out);
 
 // Endpoint identity & address helpers.
+std::string daemon_endpoint_key_for_identity(std::string_view build_id,
+                                             const std::filesystem::path& compiler_exe,
+                                             std::string_view user_identity,
+                                             uint32_t integrity_rid, bool elevated);
 std::string daemon_endpoint_key(std::string_view build_id,
                                 const std::filesystem::path& compiler_exe);
 std::string daemon_endpoint_address(std::string_view build_id,

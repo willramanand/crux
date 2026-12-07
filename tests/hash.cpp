@@ -2075,6 +2075,16 @@ int daemon_tests(const fs::path& scratch) {
         const std::string k2 = daemon_endpoint_key("build-id-2", fake_exe);
         require(k1.size() == 32 && k2.size() == 32 && k1 != k2,
                 "daemon: endpoint key must change when build_id changes");
+        // UAC / Integrity-Level boundary: medium vs high integrity and non-elevated vs elevated
+        // must never share a daemon endpoint key.
+        const std::string k_med =
+            daemon_endpoint_key_for_identity("build-id-1", fake_exe, "S-1-5-21-1000", 8192, false);
+        const std::string k_high =
+            daemon_endpoint_key_for_identity("build-id-1", fake_exe, "S-1-5-21-1000", 12288, false);
+        const std::string k_elev =
+            daemon_endpoint_key_for_identity("build-id-1", fake_exe, "S-1-5-21-1000", 12288, true);
+        require(k_med != k_high && k_high != k_elev && k_med != k_elev,
+                "daemon: endpoint key must separate integrity RIDs and UAC elevation");
         const std::string addr = daemon_endpoint_address("build-id-1", fake_exe);
         require(!addr.empty(), "daemon: endpoint address non-empty");
 #ifdef _WIN32
@@ -2179,23 +2189,27 @@ int daemon_tests(const fs::path& scratch) {
         prog.units.push_back(std::move(dep));
 
         std::vector<WarmUnitStamp> stamps;
-        // Before any mid-build edit: capture must succeed.
+        // Before any mid-build edit: capture AND warm-program validation must both succeed.
         require(daemon_capture_warm_non_root_stamps(prog, 1024 * 1024, stamps),
                 "daemon-b1: clean capture must succeed");
         require(stamps.size() == 1 && digest_equal(stamps[0].compiled_raw_digest, hash_bytes(orig_text)),
                 "daemon-b1: captured stamp must record compiled raw digest");
 
+        WarmProgramEntry entry;
+        entry.program = std::make_unique<Program>(std::move(prog));
+        entry.non_root_stamps = stamps;
+        require(daemon_validate_warm_program(entry, 1024 * 1024, 1),
+                "daemon-b1: daemon_validate_warm_program must accept unchanged non-root file");
+
         // Simulate mid-build edit + backdate mtime > 10s into the past.
         write_bytes(dep_path, race_text);
         fs::last_write_time(dep_path, old_time);
         std::vector<WarmUnitStamp> stamps_after;
-        require(!daemon_capture_warm_non_root_stamps(prog, 1024 * 1024, stamps_after),
+        require(!daemon_capture_warm_non_root_stamps(*entry.program, 1024 * 1024, stamps_after),
                 "daemon-b1: mid-build edit (even backdated with same size) must refuse warm cache store");
 
-        // Also verify daemon_validate_warm_program rejects the previously captured entry now that
+        // Also verify daemon_validate_warm_program rejects the populated entry now that
         // dep.cx has changed on disk (ctime/digest drift).
-        WarmProgramEntry entry;
-        entry.non_root_stamps = stamps;
         require(!daemon_validate_warm_program(entry, 1024 * 1024, 1),
                 "daemon-b1: daemon_validate_warm_program must reject drifted non-root file");
     }

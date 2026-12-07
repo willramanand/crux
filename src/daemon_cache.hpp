@@ -196,6 +196,7 @@ void daemon_store_summary_reach(const std::filesystem::path& file, const Digest&
 struct WarmUnitStamp {
     std::string canonical_path;
     FileStatMeta stat{};
+    int64_t stored_at_ns = 0;
     Digest compiled_raw_digest{};
     std::vector<std::tuple<std::string, FileStatMeta, Digest>> embedded_stats;
 };

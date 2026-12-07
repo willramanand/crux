@@ -17,16 +17,16 @@ int64_t wall_now_ns() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
 }
 
-bool stat_outside_racy_window(const FileStatMeta& st, int64_t now_ns) {
+bool stat_outside_racy_window(const FileStatMeta& st, int64_t ref_ns) {
     if (st.file_id_lo == 0 && st.file_id_hi == 0) {
         return false;
     }
-    if (st.mtime_ns <= 0 || st.mtime_ns > now_ns ||
-        (now_ns - st.mtime_ns) < stat_index_racily_clean_ns) {
+    if (st.mtime_ns <= 0 || st.mtime_ns > ref_ns ||
+        (ref_ns - st.mtime_ns) <= stat_index_racily_clean_ns) {
         return false;
     }
     if (st.ctime_ns > 0 &&
-        (st.ctime_ns > now_ns || (now_ns - st.ctime_ns) < stat_index_racily_clean_ns)) {
+        (st.ctime_ns > ref_ns || (ref_ns - st.ctime_ns) <= stat_index_racily_clean_ns)) {
         return false;
     }
     return true;
@@ -88,6 +88,7 @@ size_t estimate_warm_program_bytes(const WarmProgramEntry& entry) {
 
 struct CachedParsedModule {
     FileStatMeta stat{};
+    int64_t stored_at_ns = 0;
     std::string source_text;
     std::vector<uint32_t> line_starts;
     std::vector<Span> skip_spans;
@@ -96,16 +97,19 @@ struct CachedParsedModule {
 
 struct CachedStatIndex {
     FileStatMeta stat{};
+    int64_t stored_at_ns = 0;
     std::unordered_map<std::string, StatIndexEntry> entries;
 };
 
 struct CachedSummaryFile {
     FileStatMeta stat{};
+    int64_t stored_at_ns = 0;
     SummaryFile summary;
 };
 
 struct CachedSummaryReach {
     FileStatMeta stat{};
+    int64_t stored_at_ns = 0;
     SummaryReachMap reach;
 };
 
@@ -206,7 +210,8 @@ bool daemon_lookup_parsed_module(const fs::path& canonical_path, size_t source_l
     }
 
     const int64_t now_ns = wall_now_ns();
-    if (stat_exact && stat_outside_racy_window(*cur_stat, now_ns)) {
+    if (stat_exact && stat_outside_racy_window(*cur_stat, snapshot.stored_at_ns) &&
+        stat_outside_racy_window(*cur_stat, now_ns)) {
         out.source_hit = true;
         out.ast_hit = snapshot.ast_blob != nullptr;
         out.source_text = std::move(snapshot.source_text);
@@ -217,18 +222,20 @@ bool daemon_lookup_parsed_module(const fs::path& canonical_path, size_t source_l
         return true;
     }
 
-    // Inside the 2-second racily-clean window or mtime-touched with same size: read once from OS
-    // page cache and compare bytes.
+    // Inside the 2-second racily-clean window (at store time or lookup time) or mtime-touched with
+    // same size: read once from OS page cache and compare bytes.
     auto read = read_bounded(canonical_path, source_limit);
+    const auto st_after_read = query_file_stat(canonical_path);
     if (read.status != BoundedRead::Ok) {
         return false;
     }
     if (read.text == snapshot.source_text) {
-        if (!stat_exact) {
+        if (st_after_read && *st_after_read == *cur_stat) {
             const std::lock_guard<std::mutex> lock(state().parsed_mu);
             if (auto* entry = state().parsed.get(key)) {
                 if (entry->source_text == read.text) {
                     entry->stat = *cur_stat;
+                    entry->stored_at_ns = now_ns;
                 }
             }
         }
@@ -267,12 +274,14 @@ void daemon_store_parsed_module(const fs::path& canonical_path, const FileStatMe
     if (!st_after || *st_after != stat || stat.size != source.text.size()) {
         return;
     }
+    const int64_t stored_ns = wall_now_ns();
     std::shared_ptr<const ParsedAstBlob> blob;
     if (const auto encode = state().encode_hook.load(std::memory_order_acquire)) {
         blob = encode(module);
     }
     CachedParsedModule entry;
     entry.stat = stat;
+    entry.stored_at_ns = stored_ns;
     entry.source_text = source.text;
     entry.line_starts = source.line_starts;
     entry.skip_spans = skip_spans;
@@ -293,14 +302,15 @@ bool daemon_lookup_stat_index(const fs::path& file, const Digest& secret,
     if (!daemon_is_server_process()) {
         return false;
     }
+    const int64_t now_ns = wall_now_ns();
     const auto cur_stat = query_file_stat(file);
-    if (!cur_stat || !stat_cache_trustworthy(*cur_stat, wall_now_ns())) {
+    if (!cur_stat || !stat_cache_trustworthy(*cur_stat, now_ns)) {
         return false;
     }
     const std::string key = cache_key_with_secret(file, secret);
     const std::lock_guard<std::mutex> lock(state().stat_mu);
     if (auto* entry = state().stat_indices.get(key)) {
-        if (entry->stat == *cur_stat) {
+        if (entry->stat == *cur_stat && stat_cache_trustworthy(*cur_stat, entry->stored_at_ns)) {
             out = entry->entries;
             daemon_note_cache_hit();
             return true;
@@ -318,7 +328,7 @@ void daemon_store_stat_index(const fs::path& file, const Digest& secret,
     if (!cur_stat) {
         return;
     }
-    CachedStatIndex item{*cur_stat, entries};
+    CachedStatIndex item{*cur_stat, wall_now_ns(), entries};
     const size_t bytes = estimate_stat_index_bytes(item.entries);
     const std::string key = cache_key_with_secret(file, secret);
     const std::lock_guard<std::mutex> lock(state().stat_mu);
@@ -331,14 +341,15 @@ std::optional<SummaryFile> daemon_lookup_summary_file(const fs::path& file, cons
     if (!daemon_is_server_process()) {
         return std::nullopt;
     }
+    const int64_t now_ns = wall_now_ns();
     const auto cur_stat = query_file_stat(file);
-    if (!cur_stat || !stat_cache_trustworthy(*cur_stat, wall_now_ns())) {
+    if (!cur_stat || !stat_cache_trustworthy(*cur_stat, now_ns)) {
         return std::nullopt;
     }
     const std::string key = cache_key_with_secret(file, secret);
     const std::lock_guard<std::mutex> lock(state().summary_mu);
     if (auto* entry = state().summaries.get(key)) {
-        if (entry->stat == *cur_stat) {
+        if (entry->stat == *cur_stat && stat_cache_trustworthy(*cur_stat, entry->stored_at_ns)) {
             daemon_note_cache_hit();
             return entry->summary;
         }
@@ -355,7 +366,7 @@ void daemon_store_summary_file(const fs::path& file, const Digest& secret,
     if (!cur_stat) {
         return;
     }
-    CachedSummaryFile item{*cur_stat, summary};
+    CachedSummaryFile item{*cur_stat, wall_now_ns(), summary};
     const size_t bytes = estimate_summary_bytes(item.summary);
     const std::string key = cache_key_with_secret(file, secret);
     const std::lock_guard<std::mutex> lock(state().summary_mu);
@@ -367,14 +378,15 @@ std::optional<SummaryReachMap> daemon_lookup_summary_reach(const fs::path& file,
     if (!daemon_is_server_process()) {
         return std::nullopt;
     }
+    const int64_t now_ns = wall_now_ns();
     const auto cur_stat = query_file_stat(file);
-    if (!cur_stat || !stat_cache_trustworthy(*cur_stat, wall_now_ns())) {
+    if (!cur_stat || !stat_cache_trustworthy(*cur_stat, now_ns)) {
         return std::nullopt;
     }
     const std::string key = cache_key_with_secret(file, secret);
     const std::lock_guard<std::mutex> lock(state().summary_mu);
     if (auto* entry = state().reaches.get(key)) {
-        if (entry->stat == *cur_stat) {
+        if (entry->stat == *cur_stat && stat_cache_trustworthy(*cur_stat, entry->stored_at_ns)) {
             daemon_note_cache_hit();
             return entry->reach;
         }
@@ -391,7 +403,7 @@ void daemon_store_summary_reach(const fs::path& file, const Digest& secret,
     if (!cur_stat) {
         return;
     }
-    CachedSummaryReach item{*cur_stat, reach};
+    CachedSummaryReach item{*cur_stat, wall_now_ns(), reach};
     const size_t bytes = estimate_reach_bytes(item.reach);
     const std::string key = cache_key_with_secret(file, secret);
     const std::lock_guard<std::mutex> lock(state().summary_mu);
@@ -446,6 +458,7 @@ bool daemon_capture_warm_non_root_stamps(const Program& program, size_t source_l
         WarmUnitStamp stamp;
         stamp.canonical_path = u.source->path;
         stamp.stat = *st;
+        stamp.stored_at_ns = now_ns;
         stamp.compiled_raw_digest = compiled_digest;
         for (const auto& emb : u.embedded) {
             const fs::path epath(emb.path);
@@ -489,7 +502,8 @@ bool daemon_validate_warm_program(const WarmProgramEntry& entry, size_t source_l
             ok.store(false, std::memory_order_relaxed);
             return false;
         }
-        if (!stat_outside_racy_window(*cur_stat, now_ns)) {
+        if (!stat_outside_racy_window(*cur_stat, stamp.stored_at_ns) ||
+            !stat_outside_racy_window(*cur_stat, now_ns)) {
             const auto read = read_bounded(fs::path(stamp.canonical_path), source_limit);
             if (read.status != BoundedRead::Ok ||
                 hash_bytes(read.text) != stamp.compiled_raw_digest ||
@@ -509,7 +523,8 @@ bool daemon_validate_warm_program(const WarmProgramEntry& entry, size_t source_l
                 ok.store(false, std::memory_order_relaxed);
                 return false;
             }
-            if (!stat_outside_racy_window(*cur_estat, now_ns)) {
+            if (!stat_outside_racy_window(*cur_estat, stamp.stored_at_ns) ||
+                !stat_outside_racy_window(*cur_estat, now_ns)) {
                 const auto read = read_bounded(fs::path(epath), embed_size_limit());
                 if (read.status != BoundedRead::Ok || hash_bytes(read.text) != edigest ||
                     read.text != unit.embedded[e].bytes) {
