@@ -92,7 +92,4 @@ void escape_fatal_reason(const char* reason, bool json, FatalReasonWriter write,
 void raise_crash_for_test();
 // Test-only abort (CRUX_INTERNAL_IR_FAULT=llvm-abort): std::abort() inside the guard.
 [[noreturn]] void abort_for_test();
-// Registers a lock-free, async-signal-safe cleanup callback invoked right before CrashGuard ends
-// the process (used by the cross-process jobserver so faulted processes release semaphore slots).
-void set_crash_cleanup_hook(void (*hook)() noexcept) noexcept;
 } // namespace crux
