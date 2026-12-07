@@ -24302,6 +24302,124 @@ fn main(): i32 {
         self.assertEqual(ran.returncode,22)
         self.assertEqual(set(json.loads(timing.read_text())["milliseconds"]),{"input_manifest"})
 
+    def test_stdlib_vendored_noop_lto_and_verify_incremental(self):
+        """Stdlib vendored apps (std::http + std::json + std::sql + std::validate) skip discarded
+        double-frontend cx.check, hit check_noop at O0, O2, and O2 --lto=thin (even when vendor
+        archives exceed source_size_limit), and pass --verify-incremental at O0 and O2."""
+        source=self.fixture(
+            "module main;\nimport std::http;\nimport std::json;\nimport std::sql;\n"
+            "import std::validate;\nfn main(): i32 { return 0; }\n",
+            "stdlib_noop",
+        )
+        folder=source.parent
+        exe=".exe" if os.name=="nt" else ""
+        timing=folder/"timings.json"
+        cache=folder/"cache"
+        def run_build(out_path,*extra,env=None):
+            timing.unlink(missing_ok=True)
+            res=subprocess.run(
+                [str(COMPILER),"build",str(source),"-o",str(out_path),"--cache-root",str(cache),
+                 "--timings",str(timing),"--format","json",*extra],
+                cwd=WORK,capture_output=True,text=True,encoding="utf-8",timeout=300,env=env,
+            )
+            self.assertEqual(res.returncode,0,res.stdout+res.stderr)
+            report=json.loads(res.stdout)
+            self.assertEqual(report["status"],"success",report)
+            return report,json.loads(timing.read_text()),res.stderr
+
+        out_o0=folder/("app_o0"+exe)
+        _,cold_o0,_=run_build(out_o0)
+        self.assertFalse(cold_o0["cache_hit"])
+        self.assertNotIn("cx.check",cold_o0["milliseconds"])
+        self.assertNotIn("cx.import",cold_o0["milliseconds"])
+
+        _,noop_o0,_=run_build(out_o0)
+        self.assertTrue(noop_o0["cache_hit"])
+        self.assertFalse(noop_o0["llvm_loaded"])
+        self.assertEqual(set(noop_o0["milliseconds"]),{"input_manifest"})
+
+        out_o2=folder/("app_o2"+exe)
+        _,cold_o2,_=run_build(out_o2,"--release")
+        self.assertFalse(cold_o2["cache_hit"])
+        self.assertNotIn("cx.check",cold_o2["milliseconds"])
+        _,noop_o2,_=run_build(out_o2,"--release")
+        self.assertTrue(noop_o2["cache_hit"])
+        self.assertFalse(noop_o2["llvm_loaded"])
+        self.assertEqual(set(noop_o2["milliseconds"]),{"input_manifest"})
+
+        out_lto=folder/("app_lto"+exe)
+        _,cold_lto,_=run_build(out_lto,"--release","--lto=thin")
+        self.assertFalse(cold_lto["cache_hit"])
+        _,noop_lto,_=run_build(out_lto,"--release","--lto=thin")
+        self.assertTrue(noop_lto["cache_hit"])
+        self.assertFalse(noop_lto["llvm_loaded"])
+        self.assertEqual(set(noop_lto["milliseconds"]),{"input_manifest"})
+
+        # Vendor archives (> 256 KiB, e.g. aws-lc-5.12.0.a ~5.4 MiB) still hit check_noop even
+        # when CRUX_INTERNAL_SOURCE_LIMIT is lowered below archive size (only .cx/notices use it).
+        low_limit_env={**os.environ,"CRUX_INTERNAL_SOURCE_LIMIT":str(256*1024)}
+        out_lim=folder/("app_lim"+exe)
+        _,cold_lim,_=run_build(out_lim,env=low_limit_env)
+        self.assertFalse(cold_lim["cache_hit"])
+        _,noop_lim,_=run_build(out_lim,env=low_limit_env)
+        self.assertTrue(noop_lim["cache_hit"])
+        self.assertFalse(noop_lim["llvm_loaded"])
+        self.assertEqual(set(noop_lim["milliseconds"]),{"input_manifest"})
+
+        for extra in ((),("--release",)):
+            out_v=out_o2 if extra else out_o0
+            ver=subprocess.run(
+                [str(COMPILER),"build",str(source),"-o",str(out_v),"--cache-root",str(cache),
+                 "--verify-incremental",*extra],
+                cwd=WORK,capture_output=True,text=True,encoding="utf-8",timeout=300,
+            )
+            self.assertEqual(ver.returncode,0,ver.stdout+ver.stderr)
+            self.assertIn("--verify-incremental: matches a clean build",ver.stderr)
+
+    def test_explain_cache_flag(self):
+        """--explain-cache prints [cache] reasons to stderr on cold, noop, 1-file edit, missing
+        output, and --no-incremental without breaking --format json stdout."""
+        source=self.module_fixture({
+            "main.cx":"module app; import dep; fn main():i32{return dep::v();}",
+            "dep.cx":"module dep; pub fn v():i32{return 1;}",
+        })
+        folder=source.parent
+        exe=".exe" if os.name=="nt" else ""
+        output=folder/("explain"+exe)
+        cache=folder/"cache"
+        def run_explain(*extra):
+            res=subprocess.run(
+                [str(COMPILER),"build",str(source),"-o",str(output),"--cache-root",str(cache),
+                 "--explain-cache","--format","json",*extra],
+                cwd=WORK,capture_output=True,text=True,encoding="utf-8",timeout=120,
+            )
+            self.assertEqual(res.returncode,0,res.stdout+res.stderr)
+            data=json.loads(res.stdout)
+            self.assertEqual(data["status"],"success",data)
+            return res.stderr
+
+        cold_err=run_explain()
+        self.assertIn("[cache] no input manifest",cold_err)
+        self.assertIn("[cache] no cgu manifest",cold_err)
+
+        noop_err=run_explain()
+        self.assertIn("[cache] noop manifest hit (2 inputs verified)",noop_err)
+
+        (folder/"dep.cx").write_text("module dep; pub fn v():i32{return 2;}",encoding="utf-8")
+        edit_err=run_explain()
+        self.assertIn("[cache] source/vendor file changed or exceeded limit:",edit_err)
+        self.assertIn("dep.cx",edit_err)
+        self.assertIn("key miss",edit_err)
+
+        output.unlink()
+        relink_err=run_explain()
+        self.assertIn("[cache] output binary modified/missing:",relink_err)
+        self.assertIn("[cache] link identity or output binary changed (relinking)",relink_err)
+
+        noinc_err=run_explain("--no-incremental")
+        self.assertIn("[cache] noop skipped: --no-incremental",noinc_err)
+        self.assertIn("[cache] cgu cache bypassed (--no-incremental)",noinc_err)
+
     def test_missing_toolchain_is_reported_after_the_frontend(self):
         """A missing LLVM library or linker is E9000 after the frontend (D69), never masked by the
         no-op fast path (D68), and the build output says which one. CRUX_INTERNAL_MISSING_TOOL

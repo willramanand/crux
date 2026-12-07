@@ -226,7 +226,8 @@ struct NoopHit {
 // the slow path. On a hit `timings` holds the hit's counters, `hit` and stage.
 std::optional<NoopHit> check_noop(const NoopRequest& request, Timings& timings,
                                   std::optional<Digest>& secret,
-                                  std::optional<BoundedRead>& entry_read);
+                                  std::optional<BoundedRead>& entry_read,
+                                  std::string* explain = nullptr);
 // What cruxc prints for a hit (stdout, stderr): the build report and, in human mode, "Built".
 std::pair<std::string, std::string> noop_hit_report(const NoopRequest& request, bool json,
                                                     const std::string& target,
