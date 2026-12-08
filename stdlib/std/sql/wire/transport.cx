@@ -11,6 +11,7 @@ module std::sql::wire::transport;
 import std::io;
 import std::memory::core as memory;
 import std::net::tcp::TcpStream;
+import std::net::unix::UnixStream;
 import std::sql::wire::boxed::box_value;
 import std::sql::wire::boxed::BoxPtr;
 import std::sql::wire::boxed::RawParts;
@@ -66,7 +67,9 @@ pub(std) fn StreamBox.new<S: WireStream + Transfer>(stream: S): StreamBox {
 
 pub(std) fn StreamBox.get(self: &mut Self): &mut WireStream from self {
     unsafe {
-        return memory::transmute<DynStreamMut>(RawParts { data: self.data, table: self.table });
+        return memory::transmute<DynStreamMut>(
+            RawParts { data: self.data, table: self.table }
+        );
     }
 }
 
@@ -90,6 +93,29 @@ pub(std) enum Transport {
 /// A transport over `stream` (TLS session, test pipe).
 pub(std) fn Transport.of_stream<S: WireStream + Transfer>(stream: S): Transport {
     return Transport.stream { b: StreamBox.new(move stream) };
+}
+
+/// `WireStream` adapter over `UnixStream` so PG & MySQL `Transport` wrap Unix sockets
+/// transparently without adding a `unix` arm to `Transport` (preserves A6 pay-for-what-you-use).
+pub(std) struct UnixWireStream impl WireStream, unsafe Transfer {
+    pub inner: UnixStream;
+}
+
+pub(std) fn UnixWireStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error {
+    return self.inner.read(buf);
+}
+
+pub(std) fn UnixWireStream.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error {
+    return self.inner.write(bytes);
+}
+
+pub(std) fn UnixWireStream.flush(self: &mut Self) fails io::Error {
+    return self.inner.flush();
+}
+
+/// Wraps a `UnixStream` in `Transport.stream`.
+pub(std) fn Transport.of_unix(stream: UnixStream): Transport {
+    return Transport.of_stream(UnixWireStream { inner: move stream });
 }
 
 /// Reads at most `buf.len()` bytes; 0 = end of stream.

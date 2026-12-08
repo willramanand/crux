@@ -525,6 +525,15 @@ fn ssl_reply_into_tcp(reply: TcpSslReply): AsyncTcpStream {
 }
 
 async fn open_async_state_owned(var cfg: PgConfig): PgConnectState fails SqlError {
+    if (cfg.unix_socket_path() != null) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "async PostgreSQL driver does not support Unix domain sockets yet"
+            )
+        );
+    }
     let mode = cfg.effective_sslmode();
     match cfg.sslnegotiation {
         .direct => {

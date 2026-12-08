@@ -13,7 +13,13 @@ module std::sql::mysql::packet;
 
 import std::collection::ArrayList;
 import std::fmt;
+import std::memory::core as memory;
 import std::ops::Eq;
+import std::sql::wire::boxed::box_value;
+import std::sql::wire::boxed::BoxPtr;
+import std::sql::wire::boxed::RawParts;
+import std::sql::wire::boxed::release_boxed;
+import std::sql::wire::boxed::ReleaseFn;
 import std::sql::wire::buf;
 import std::sql::wire::buf::BufError;
 import std::sql::wire::buf::RecvBuf;
@@ -30,6 +36,12 @@ const MULTI_BUF_SHRINK_THRESHOLD: usize = 65536;
 
 /// Length of the MySQL packet header (3-byte length + 1-byte sequence id).
 pub const HEADER_LEN: usize = 4;
+
+/// Length of the MySQL compressed packet header (3B compressed len + 1B seq + 3B uncompressed len).
+pub const COMPRESS_HEADER_LEN: usize = 7;
+
+/// Minimum payload length before MySQL compresses a frame (`MIN_COMPRESS_LENGTH = 50`).
+pub const MIN_COMPRESS_LENGTH: usize = 50;
 
 /// Why incoming packet framing or reassembly failed.
 pub enum PacketError impl fmt::Describe, Eq {
@@ -313,4 +325,124 @@ pub fn PacketReader.payload(self: &Self, recv: &RecvBuf): Slice<u8> from self, r
         return unread[0..0];
     }
     return unread[0..self.last_len];
+}
+
+/// Decoded 7-byte MySQL compressed packet header.
+pub struct CompressHeader {
+    pub compressed_len: usize;
+    pub seq_id: u8;
+    pub uncompressed_len: usize;
+}
+
+/// Parses a 7-byte MySQL compressed packet header from `hdr[0..7]`.
+pub fn parse_compress_header(hdr: Slice<u8>): CompressHeader fails PacketError {
+    if (hdr.len() < COMPRESS_HEADER_LEN) {
+        return err(PacketError.malformed);
+    }
+    let comp_len = (hdr[0] as usize) | ((hdr[1] as usize) << 8) | ((hdr[2] as usize) << 16);
+    let seq_id = hdr[3];
+    let uncomp_len = (hdr[4] as usize) | ((hdr[5] as usize) << 8) | ((hdr[6] as usize) << 16);
+    return ok(
+        CompressHeader {
+            compressed_len: comp_len,
+            seq_id: seq_id,
+            uncompressed_len: uncomp_len,
+        }
+    );
+}
+
+/// Appends a 7-byte MySQL compressed packet header to `out`.
+pub fn write_compress_header(
+    out: &mut ArrayList<u8>,
+    compressed_len: usize,
+    seq_id: u8,
+    uncompressed_len: usize
+) fails PacketError {
+    if (compressed_len > MAX_PAYLOAD_SPLIT || uncompressed_len > MAX_PAYLOAD_SPLIT) {
+        return err(PacketError.too_large);
+    }
+    out.push((compressed_len & 0xFF) as u8);
+    out.push(((compressed_len >> 8) & 0xFF) as u8);
+    out.push(((compressed_len >> 16) & 0xFF) as u8);
+    out.push(seq_id);
+    out.push((uncompressed_len & 0xFF) as u8);
+    out.push(((uncompressed_len >> 8) & 0xFF) as u8);
+    out.push(((uncompressed_len >> 16) & 0xFF) as u8);
+    return ok();
+}
+
+/// Type-erased MySQL wire compression codec (preserves A6 pay-for-what-you-use so plain
+/// `mysql://` builds link neither `zlib-ng` nor `zstd`).
+pub(std) interface MySqlCompressCodec {
+    /// Frames `payload` into 7-byte MySQL compressed packets appended to `out`.
+    fn encode_packets(
+        self: &mut Self,
+        out: &mut ArrayList<u8>,
+        seq: &mut u8,
+        payload: Slice<u8>,
+        max_cap: usize
+    ) fails PacketError;
+    /// Decodes one compressed packet from `wire_recv` into `plain_recv`.
+    fn pump_one(self: &mut Self, wire_recv: &mut RecvBuf, plain_recv: &mut RecvBuf): bool fails PacketError;
+    /// Expected sequence id of the next incoming compressed packet.
+    fn seq(self: &Self): u8;
+    /// Sets the expected incoming compressed sequence id.
+    fn set_seq(self: &mut Self, seq: u8);
+    /// Resets the expected compressed sequence id to `0` at command start.
+    fn reset_command(self: &mut Self);
+    /// Updates the maximum uncompressed/compressed packet limit enforced on incoming frames.
+    fn set_limit(self: &mut Self, max_packet: usize);
+    /// Clones this codec into a fresh boxed instance.
+    fn clone_box(self: &Self): CompressCodecBox;
+}
+
+type DynCodec = &MySqlCompressCodec;
+type DynCodecMut = &mut MySqlCompressCodec;
+
+/// Owned type-erased `MySqlCompressCodec`.
+pub(std) struct CompressCodecBox {
+    data: u8*;
+    table: usize*;
+    release: ReleaseFn;
+}
+
+/// SAFETY: All concrete codecs implementing `MySqlCompressCodec` passed to `new` are `Transfer`.
+CompressCodecBox impl unsafe Transfer;
+
+/// Boxes `codec` into a type-erased `CompressCodecBox`.
+pub(std) fn CompressCodecBox.new<C: MySqlCompressCodec + Transfer>(codec: C): CompressCodecBox {
+    let raw = box_value<C>(move codec);
+    unsafe {
+        let typed = memory::transmute<BoxPtr<C>>(raw);
+        let erased: &mut MySqlCompressCodec = &mut *typed;
+        let parts = memory::transmute<RawParts>(move erased);
+        let rel: ReleaseFn = release_boxed<C>;
+        return CompressCodecBox { data: parts.data, table: parts.table, release: rel };
+    }
+}
+
+/// Returns a mutable reference to the boxed `MySqlCompressCodec`.
+pub(std) fn CompressCodecBox.get(self: &mut Self): &mut MySqlCompressCodec from self {
+    unsafe {
+        return memory::transmute<DynCodecMut>(
+            RawParts { data: self.data, table: self.table }
+        );
+    }
+}
+
+/// Returns a shared reference to the boxed `MySqlCompressCodec`.
+pub(std) fn CompressCodecBox.get_ref(self: &Self): &MySqlCompressCodec from self {
+    unsafe {
+        return memory::transmute<DynCodec>(RawParts { data: self.data, table: self.table });
+    }
+}
+
+/// Deep-clones the boxed codec via its vtable.
+pub(std) fn CompressCodecBox.clone(self: &Self): CompressCodecBox {
+    return self.get_ref().clone_box();
+}
+
+drop fn CompressCodecBox(self: &mut CompressCodecBox) {
+    let f = self.release;
+    f(self.data);
 }

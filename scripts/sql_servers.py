@@ -1,11 +1,12 @@
 """Start / stop / inspect the throwaway server databases used by the std::sql ODBC & native
 conformance tests and benchmarks (tests/sql_servers/docker-compose.yml: postgres:17, mysql:8.4,
-SQL Server 2022).
+SQL Server 2022, and optional --mariadb profile with mariadb:11).
 
-    python scripts/sql_servers.py up       # generate test TLS certs if missing, start, wait healthy
-    python scripts/sql_servers.py down     # stop + remove containers (images kept)
-    python scripts/sql_servers.py status   # TLS cert status + container health + connection status
-    python scripts/sql_servers.py certs    # generate test-only CA + server TLS certs (in tests/sql_servers/certs/)
+    python scripts/sql_servers.py up             # generate test TLS certs if missing, start, wait healthy
+    python scripts/sql_servers.py up --mariadb  # also start optional mariadb:11 container (port 53307)
+    python scripts/sql_servers.py down           # stop + remove containers (images kept)
+    python scripts/sql_servers.py status         # TLS cert status + container health + connection status
+    python scripts/sql_servers.py certs          # generate test-only CA + server TLS certs (in tests/sql_servers/certs/)
 
 Never needed by the default test suite: live tests skip when a backend is unavailable.
 """
@@ -31,11 +32,15 @@ COMPOSE = ["docker", "compose", "-f", sql_backends.COMPOSE_FILE]
 CERT_FILES = ("ca.crt", "ca.key", "server.crt", "server.key")
 
 
-def compose(*args, timeout=900):
+def compose(*args, profiles=(), timeout=900):
+    cmd = list(COMPOSE)
+    for prof in profiles:
+        cmd.extend(["--profile", prof])
+    cmd.extend(args)
     try:
-        return subprocess.run(COMPOSE + list(args), capture_output=True, text=True, timeout=timeout, check=False)
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return subprocess.CompletedProcess(COMPOSE + list(args), 1, "", str(exc))
+        return subprocess.CompletedProcess(cmd, 1, "", str(exc))
 
 
 def certs_ready():
@@ -362,9 +367,9 @@ def ensure_certs(force=False):
         return "python-ecdsa"
 
 
-def health():
+def health(profiles=()):
     """{service: health or state} from `docker compose ps`."""
-    r = compose("ps", "--all", "--format", "json", timeout=60)
+    r = compose("ps", "--all", "--format", "json", profiles=profiles, timeout=60)
     out = {}
     if r.returncode != 0:
         return out
@@ -384,16 +389,17 @@ def health():
     return out
 
 
-def up(wait_s):
+def up(wait_s, with_mariadb=False):
     how = ensure_certs(force=False)
     print(f"tls certs: {how} ({os.path.relpath(sql_backends.CERTS_DIR, ROOT)})")
-    r = compose("up", "-d")
+    profiles = ("mariadb",) if with_mariadb else ()
+    r = compose("up", "-d", profiles=profiles)
     if r.returncode != 0:
         print(r.stdout + r.stderr, file=sys.stderr)
         return 1
     deadline = time.monotonic() + wait_s
     while True:
-        h = health()
+        h = health(profiles=profiles)
         if h and all(v == "healthy" for v in h.values()):
             print("healthy:", ", ".join(sorted(h)))
             return 0
@@ -404,7 +410,7 @@ def up(wait_s):
 
 
 def status():
-    h = health()
+    h = health(profiles=("mariadb",))
     cert_state = "ready" if certs_ready() else "missing (generated on 'up' or 'certs')"
     print(f"tls certs:     {cert_state} ({os.path.relpath(sql_backends.CERTS_DIR, ROOT)})")
     for backend in sql_backends.BACKENDS:
@@ -424,15 +430,16 @@ def main():
     ap.add_argument("action", choices=("up", "down", "status", "certs"))
     ap.add_argument("--wait", type=int, default=300, help="seconds to wait for healthy containers (up)")
     ap.add_argument("--force", action="store_true", help="regenerate TLS certificates even if present (certs)")
+    ap.add_argument("--mariadb", action="store_true", help="include optional MariaDB 11 service (port 53307)")
     args = ap.parse_args()
     if args.action == "certs":
         how = ensure_certs(force=args.force)
         print(f"tls certs: {how} ({os.path.relpath(sql_backends.CERTS_DIR, ROOT)})")
         return 0
     if args.action == "up":
-        return up(args.wait)
+        return up(args.wait, with_mariadb=args.mariadb)
     if args.action == "down":
-        r = compose("down")
+        r = compose("down", profiles=("mariadb",))
         sys.stdout.write(r.stdout + r.stderr)
         return r.returncode
     return status()

@@ -55495,6 +55495,9 @@ fn main(): i32 {
     def test_std_sql_conformance_mysql_native(self):
         self.sql_conformance("mysql_native")
 
+    def test_std_sql_conformance_mariadb_native(self):
+        self.sql_conformance("mariadb_native")
+
     _SQL_DIFF_EXES = {}
 
     def sql_diff(self, dialect, odbc_backend, native_backend):
@@ -55861,6 +55864,127 @@ fn main(): i32 {
                 map_text = map_file.read_text(encoding="utf-8", errors="replace")
                 leaked = [sym for sym in forbidden if sym in map_text]
                 self.assertEqual(leaked, [], (label, leaked))
+
+    def test_std_sql_unix_url(self):
+        # P3.6: PostgreSQL and MySQL Unix domain socket URL parsing, path resolution, and error handling.
+        self.sql_wire_fixture("unix_url_unit")
+
+    def test_std_sql_mysql_compress(self):
+        # M2.5: MySQL compressed packet framing vectors, zstd_compression_level, seq checks, zip-bomb cap.
+        self.sql_wire_fixture("mysql_compress_unit")
+
+    def test_std_sql_mysql_compress_live(self):
+        # M2.5: Live MySQL 8.4 wire compression (compress=zlib and compress=zstd, small & >100 KiB).
+        port = sql_backends.PORTS["mysql"]
+        if not sql_backends.port_open(port):
+            self.skipTest(f"MySQL server not listening on 127.0.0.1:{port}")
+        EXE = ".exe" if os.name == "nt" else ""
+        source = ROOT / "tests" / "fixtures" / "sql_wire" / "mysql_compress_live.cx"
+        env = dict(os.environ, CRUX_MYSQL_PORT=str(port))
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_mysql_compress_live_{fe}{EXE}"
+            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=60 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
+            self.assertIn("mysql_compress_live PASS", run.stdout, fe)
+
+    def test_std_sql_mysql_compress_link_size(self):
+        # M2.5 A6 pay-for-what-you-use: SQLite, ODBC, PG, and plain MySQL builds (including
+        # Connection.connect("mysql://...") and MySqlConn.connect) must NOT link std::compress::zstd /
+        # std::compress::gzip / ZSTD_* / zng_* symbols, whereas opt-in with_zstd()/with_zlib() links them.
+        EXE = ".exe" if os.name == "nt" else ""
+        forbidden = (
+            "std.compress.zstd",
+            "std.compress.gzip",
+            "ZSTD_compress",
+            "ZSTD_decompress",
+            "ZSTD_createCCtx",
+            "zng_deflate",
+            "zng_inflate",
+        )
+        neg_cases = (
+            (
+                "sqlite",
+                "module t::a6_cmp_sq;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    discard sql::Connection.open_sqlite_memory();\n"
+                "    return 0;\n"
+                "}\n",
+            ),
+            (
+                "odbc",
+                "module t::a6_cmp_odbc;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    discard sql::Connection.connect_odbc(\"Driver={Missing};\", sql::Dialect.mysql);\n"
+                "    return 0;\n"
+                "}\n",
+            ),
+            (
+                "pg_only",
+                "module t::a6_cmp_pg;\n"
+                "import std::sql;\n"
+                "import std::sql::pg::conn::PgConfig;\n"
+                "fn main(): i32 {\n"
+                "    let cfg = PgConfig.new(\"127.0.0.1\", \"crux\");\n"
+                "    discard sql::Connection.connect_pg(&cfg);\n"
+                "    return 0;\n"
+                "}\n",
+            ),
+            (
+                "mysql_plain",
+                "module t::a6_cmp_mysql_plain;\n"
+                "import std::sql;\n"
+                "import std::sql::mysql::conn::MySqlConfig;\n"
+                "import std::sql::mysql::conn::MySqlConn;\n"
+                "fn main(): i32 {\n"
+                "    discard sql::Connection.connect(\"mysql://u:p@127.0.0.1:53306/db\");\n"
+                "    let cfg = MySqlConfig.default();\n"
+                "    discard MySqlConn.connect(&cfg);\n"
+                "    return 0;\n"
+                "}\n",
+            ),
+        )
+        for label, code in neg_cases:
+            with self.subTest(kind="negative", case=label):
+                src = self.fixture(code, name=f"sql_a6_cmp_{label}.cx")
+                exe = RUN / f"sql_a6_cmp_{label}{EXE}"
+                map_file = RUN / f"sql_a6_cmp_{label}.map"
+                map_file.unlink(missing_ok=True)
+                r = self.invoke("build", src, "--release", "-o", exe, "--format", "json",
+                                timeout=240, env={"CRUX_INTERNAL_LINK_MAP": str(map_file)})
+                self.assertEqual(r.returncode, 0, (label, self.envelope(r)))
+                self.assertTrue(map_file.is_file(), f"missing linker map {map_file}")
+                text = map_file.read_text(encoding="utf-8", errors="replace")
+                leaked = [sym for sym in forbidden if sym in text]
+                self.assertEqual(leaked, [], (label, leaked))
+
+        pos_src = self.fixture(
+            "module t::a6_cmp_pos;\n"
+            "import std::sql;\n"
+            "import std::sql::mysql::conn::MySqlConfig;\n"
+            "fn main(): i32 {\n"
+            "    var cfg1 = MySqlConfig.default();\n"
+            "    cfg1.with_zstd(3);\n"
+            "    discard sql::Connection.connect_mysql(&cfg1);\n"
+            "    var cfg2 = MySqlConfig.default();\n"
+            "    cfg2.with_zlib();\n"
+            "    discard sql::Connection.connect_mysql(&cfg2);\n"
+            "    return 0;\n"
+            "}\n",
+            name="sql_a6_cmp_pos.cx",
+        )
+        pos_exe = RUN / f"sql_a6_cmp_pos{EXE}"
+        pos_map = RUN / "sql_a6_cmp_pos.map"
+        pos_map.unlink(missing_ok=True)
+        r = self.invoke("build", pos_src, "--release", "-o", pos_exe, "--format", "json",
+                        timeout=240, env={"CRUX_INTERNAL_LINK_MAP": str(pos_map)})
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        pos_text = pos_map.read_text(encoding="utf-8", errors="replace")
+        for sym in forbidden:
+            self.assertIn(sym, pos_text, f"positive control missing {sym}")
 
     def test_std_sql_link_size(self):
         # Combined A6 pay-for-what-you-use check with positive controls:
@@ -59362,6 +59486,111 @@ fn main(): i32 {
             notices = exe.parent / (exe.name + ".THIRD_PARTY_NOTICES.txt")
             self.assertTrue(notices.exists(), f"TLS binary must emit THIRD_PARTY_NOTICES.txt: {notices}")
             self.assertIn("aws-lc", notices.read_text(encoding="utf-8").lower())
+
+    def test_std_net_unix(self):
+        # P3.6: UnixAddr validation (sun_path <= 107, NUL/empty rejection) and UnixListener/UnixStream round-trip.
+        EXE = ".exe" if os.name == "nt" else ""
+        sock_path = RUN / f"unix_sock_{os.getpid()}.sock"
+        sock_path.unlink(missing_ok=True)
+        sock_str = str(sock_path).replace("\\", "/")
+        self.assertLessEqual(len(sock_str.encode("utf-8")), 107, sock_str)
+        code = (
+            "module t::net_unix;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::io;\n"
+            "import std::net::unix;\n"
+            "import std::string::String;\n"
+            "import std::string::StringView;\n"
+            "import std::thread;\n"
+            "import std::time::Duration;\n"
+            "fn main(): i32 {\n"
+            "    // 1. UnixAddr validation (empty, NUL, 107 ok, 108 rejected)\n"
+            "    match unix::UnixAddr.from_path(\"\") {\n"
+            "        ok(_) => { return 1; },\n"
+            "        err(e) => { match e.kind { .invalid_input => {}, _ => { return 2; } } },\n"
+            "    }\n"
+            "    let nul_bytes: u8[3] = [b'a', 0, b'b'];\n"
+            "    match unix::UnixAddr.from_path(String.from_utf8_lossy(nul_bytes[0..3]).view()) {\n"
+            "        ok(_) => { return 3; },\n"
+            "        err(e) => { match e.kind { .invalid_input => {}, _ => { return 4; } } },\n"
+            "    }\n"
+            "    var p107 = ArrayList<u8>.with_capacity(107);\n"
+            "    p107.push(b'/');\n"
+            "    var pi: usize = 1;\n"
+            "    while (pi < 107) { p107.push(b'x'); pi += 1; }\n"
+            "    let s107 = String.from_utf8_lossy(p107.as_slice());\n"
+            "    let a107 = match unix::UnixAddr.from_path(s107.view()) {\n"
+            "        ok(a) => move a,\n"
+            "        err(_) => { return 5; },\n"
+            "    };\n"
+            "    if (a107.path().byte_len() != 107) { return 6; }\n"
+            "    var p108 = ArrayList<u8>.with_capacity(108);\n"
+            "    p108.extend_from_slice(p107.as_slice());\n"
+            "    p108.push(b'y');\n"
+            "    let s108 = String.from_utf8_lossy(p108.as_slice());\n"
+            "    match unix::UnixAddr.from_path(s108.view()) {\n"
+            "        ok(_) => { return 7; },\n"
+            "        err(e) => { match e.kind { .invalid_filename => {}, _ => { return 8; } } },\n"
+            "    }\n"
+            "    let a_dup = match unix::UnixAddr.new(s107.view()) { ok(a) => move a, err(_) => { return 9; } };\n"
+            "    if (a107 != a_dup || a107.description() != s107.view()) { return 10; }\n"
+            "\n"
+            "    // 2. UnixListener + UnixStream bind/connect_timeout/read/write/shutdown/timeouts\n"
+            f"    let spath: StringView = \"{sock_str}\";\n"
+            "    let listener = match unix::UnixListener.bind(spath) {\n"
+            "        ok(l) => move l,\n"
+            "        err(_) => { return 11; },\n"
+            "    };\n"
+            "    let laddr = match listener.local_addr() { ok(a) => move a, err(_) => { return 12; } };\n"
+            "    if (laddr.path().byte_len() == 0) { return 13; }\n"
+            "    let h = thread::start(fn [move listener] (): i32 {\n"
+            "        let acc = match listener.accept() { ok(p) => move p, err(_) => { return 100; } };\n"
+            "        var srv = move acc.0;\n"
+            "        match srv.set_read_timeout(Duration.from_secs(5)) { ok() => {}, err(_) => { return 101; } }\n"
+            "        match srv.set_write_timeout(Duration.from_secs(5)) { ok() => {}, err(_) => { return 102; } }\n"
+            "        var buf: u8[32] = [0; 32];\n"
+            "        let n = match srv.read(&mut buf[..]) { ok(r) => r, err(_) => { return 103; } };\n"
+            "        if (n != 5 || buf[0] != b'h' || buf[4] != b'o') { return 104; }\n"
+            "        match io::write_all(&mut srv, \"world\".bytes()) { ok() => {}, err(_) => { return 105; } }\n"
+            "        match srv.flush() { ok() => {}, err(_) => { return 106; } }\n"
+            "        match srv.shutdown(.write) { ok() => {}, err(_) => { return 107; } }\n"
+            "        return 0;\n"
+            "    });\n"
+            "    var cli = match unix::UnixStream.connect_timeout(spath, Duration.from_secs(5)) {\n"
+            "        ok(s) => move s,\n"
+            "        err(_) => { return 14; },\n"
+            "    };\n"
+            "    match cli.set_read_timeout(Duration.from_secs(5)) { ok() => {}, err(_) => { return 15; } }\n"
+            "    match io::write_all(&mut cli, \"hello\".bytes()) { ok() => {}, err(_) => { return 16; } }\n"
+            "    var rbuf: u8[16] = [0; 16];\n"
+            "    var got: usize = 0;\n"
+            "    while (got < 5) {\n"
+            "        let n = match cli.read(&mut rbuf[got..16]) { ok(r) => r, err(_) => { return 17; } };\n"
+            "        if (n == 0) { break; }\n"
+            "        got += n;\n"
+            "    }\n"
+            "    if (got != 5 || rbuf[0] != b'w' || rbuf[4] != b'd') { return 18; }\n"
+            "    let eof_n = match cli.read(&mut rbuf[..]) { ok(r) => r, err(_) => { return 19; } };\n"
+            "    if (eof_n != 0) { return 20; }\n"
+            "    match cli.shutdown(.both) { ok() => {}, err(_) => { return 21; } }\n"
+            "    if ((move h).join() != 0) { return 22; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        fixture = self.fixture(code, name="net_unix.cx")
+        try:
+            for fe, flag in (("cxx", "--debug=full"), ("clynx", "--debug=full"), ("cxx", "--release")):
+                tag = f"{fe}_{'rel' if flag == '--release' else 'dbg'}"
+                sock_path.unlink(missing_ok=True)
+                exe = RUN / f"net_unix_{tag}{EXE}"
+                r = self.invoke("build", fixture, f"--frontend={fe}", flag, "-o", exe, "--format", "json")
+                self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
+                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+                self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr))
+                notices = exe.parent / (exe.name + ".THIRD_PARTY_NOTICES.txt")
+                self.assertFalse(notices.exists(), f"Unix-only binary should not emit vendor notices: {notices}")
+        finally:
+            sock_path.unlink(missing_ok=True)
 
     def test_std_async_tcp_1000_echo(self):
         # Milestone A1: 1000 concurrent single-threaded echo connections via OsReactor + Poller,

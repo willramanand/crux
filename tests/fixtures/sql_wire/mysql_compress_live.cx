@@ -1,0 +1,242 @@
+// M2.5: Live MySQL 8.4 wire compression tests (`compress=zlib` and `compress=zstd`).
+// Env: CRUX_MYSQL_PORT (default "53306").
+// Exit code = index of first failed check (0 = all pass).
+module t::sql_wire_mysql_compress_live;
+
+import std::collection::ArrayList;
+import std::env;
+import std::io::stdio;
+import std::sql;
+import std::sql::error::SqlErrorKind;
+import std::sql::mysql::conn::MySqlCompressMode;
+import std::sql::mysql::conn::MySqlConfig;
+import std::string::String;
+import std::string::StringView;
+import std::time::Duration;
+
+struct T {
+    n: i32;
+    first: i32;
+}
+
+fn T.ok(self: &mut Self, good: bool, what: StringView) {
+    self.n += 1;
+    if (!good) {
+        discard stdio::println($"FAIL #{self.n}: {what}");
+        if (self.first == 0) {
+            self.first = self.n;
+        }
+    }
+}
+
+fn env_or(name: StringView, fallback: StringView): String {
+    match env::var_os(name) {
+        ok(v) => {
+            if let s = &v {
+                let st = s.to_string_lossy();
+                if (!st.is_empty()) {
+                    return move st;
+                }
+            }
+        },
+        err(_) => {},
+    }
+    return String.from(fallback);
+}
+
+fn verify_mode(
+    t: &mut T,
+    port: StringView,
+    query: StringView,
+    want_mode: MySqlCompressMode,
+    zstd_lvl: i32,
+    label: StringView
+) {
+    var url = String.from("mysql://crux:crux_test_pw_1@127.0.0.1:");
+    url.push_str(port);
+    url.push_str("/crux?");
+    url.push_str(query);
+
+    var cfg = MySqlConfig.default();
+    match MySqlConfig.from_url(url.view()) {
+        ok(c) => {
+            cfg = move c;
+        },
+        err(e) => {
+            discard stdio::eprintln($"  from_url({label}) err: {e}");
+            t.ok(false, label);
+            return;
+        },
+    }
+    if (want_mode == MySqlCompressMode.zlib) {
+        cfg.with_zlib();
+    } else if (want_mode == MySqlCompressMode.zstd) {
+        cfg.with_zstd(zstd_lvl);
+    }
+
+    match sql::Connection.connect_mysql(&cfg) {
+        ok(c) => {
+            var conn = move c;
+            verify_conn(t, &mut conn, want_mode, label);
+        },
+        err(e) => {
+            discard stdio::eprintln($"  connect({label}) err: {e}");
+            t.ok(false, label);
+        },
+    }
+}
+
+fn verify_conn(
+    t: &mut T,
+    conn: &mut sql::Connection,
+    want_mode: MySqlCompressMode,
+    label: StringView
+) {
+    if let my = conn.as_mysql() {
+        t.ok(my.compression_mode() == want_mode, label);
+    } else {
+        t.ok(false, label);
+        return;
+    }
+
+    // 1. Small COM_QUERY & prepared COM_STMT_EXECUTE
+    let empty: sql::SqlParam[0] = [];
+    match conn.scalar<i64>("SELECT 40 + 2", &empty) {
+        ok(v) => {
+            t.ok(v == 42, label);
+        },
+        err(e) => {
+            discard stdio::eprintln($"  small scalar({label}) err: {e}");
+            t.ok(false, label);
+        },
+    }
+    let add_params: sql::SqlParam[2] = [
+        sql::SqlParam.of_i64(19),
+        sql::SqlParam.of_i64(23)
+    ];
+    match conn.scalar<i64>("SELECT CAST(? + ? AS SIGNED)", &add_params) {
+        ok(v) => {
+            t.ok(v == 42, label);
+        },
+        err(e) => {
+            discard stdio::eprintln($"  prep scalar({label}) err: {e}");
+            t.ok(false, label);
+        },
+    }
+
+    // 2. Large (> 100 KiB) compressible payload round-trip via prepared statement & text query
+    var big = ArrayList<u8>.with_capacity(131072);
+    var i: usize = 0;
+    while (i < 131072) {
+        big.push(b'A' + ((i % 8) as u8));
+        i += 1;
+    }
+    let big_str = String.from_utf8_lossy(big.as_slice());
+    let big_param: sql::SqlParam[1] = [sql::SqlParam.of_text(big_str.view())];
+    match conn.scalar<i64>("SELECT LENGTH(?)", &big_param) {
+        ok(len_val) => {
+            t.ok(len_val == 131072, label);
+        },
+        err(e) => {
+            discard stdio::eprintln($"  big prep len({label}) err: {e}");
+            t.ok(false, label);
+        },
+    }
+    match conn.scalar<String>("SELECT ?", &big_param) {
+        ok(got_txt) => {
+            t.ok(got_txt.view() == big_str.view(), label);
+        },
+        err(e) => {
+            discard stdio::eprintln($"  big prep echo({label}) err: {e}");
+            t.ok(false, label);
+        },
+    }
+
+    match conn.scalar<String>("SELECT REPEAT('X', 131072)", &empty) {
+        ok(got) => {
+            t.ok(
+                got.view().byte_len() == 131072 && got.view().bytes()[0] == b'X' && got.view().bytes()[131071] == b'X',
+                label
+            );
+        },
+        err(e) => {
+            discard stdio::eprintln($"  big text({label}) err: {e}");
+            t.ok(false, label);
+        },
+    }
+
+    // 3. Compressed KILL QUERY timeout + recovery on same connection
+    discard conn.set_query_timeout(Duration.from_millis(200));
+    match conn.scalar<i64>("SELECT SLEEP(3)", &empty) {
+        ok(_) => {
+            t.ok(false, label);
+        },
+        err(_) => {
+            t.ok(true, label);
+        },
+    }
+    discard conn.set_query_timeout(null);
+    match conn.scalar<i64>("SELECT 99", &empty) {
+        ok(v) => {
+            t.ok(v == 99, label);
+        },
+        err(e) => {
+            discard stdio::eprintln($"  post-kill recovery({label}) err: {e}");
+            t.ok(false, label);
+        },
+    }
+}
+
+fn main(): i32 {
+    var t = T { n: 0, first: 0 };
+    let port = env_or("CRUX_MYSQL_PORT", "53306");
+    // URL ?compress=... without opt-in with_zlib()/with_zstd() fails closed cleanly (A6 guard).
+    var bad_url = String.from("mysql://crux:crux_test_pw_1@127.0.0.1:");
+    bad_url.push_str(port.view());
+    bad_url.push_str("/crux?compress=zlib");
+    match sql::Connection.connect(bad_url.view()) {
+        ok(_) => {
+            t.ok(false, "url compress without codec must fail");
+        },
+        err(e) => {
+            t.ok(e.kind == SqlErrorKind.invalid_argument, "url compress without codec error");
+        },
+    }
+
+    verify_mode(
+        &mut t,
+        port.view(),
+        "ssl-mode=DISABLED",
+        MySqlCompressMode.zlib,
+        0,
+        "zlib plain"
+    );
+    verify_mode(
+        &mut t,
+        port.view(),
+        "",
+        MySqlCompressMode.zlib,
+        0,
+        "zlib preferred tls"
+    );
+    verify_mode(
+        &mut t,
+        port.view(),
+        "ssl-mode=DISABLED",
+        MySqlCompressMode.zstd,
+        3,
+        "zstd plain"
+    );
+    verify_mode(
+        &mut t,
+        port.view(),
+        "",
+        MySqlCompressMode.zstd,
+        5,
+        "zstd preferred tls"
+    );
+    if (t.first == 0) {
+        discard stdio::println("mysql_compress_live PASS");
+    }
+    return t.first;
+}

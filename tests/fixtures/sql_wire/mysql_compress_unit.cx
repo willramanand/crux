@@ -1,0 +1,549 @@
+// M2.5: MySQL compressed packet framing unit tests (7-byte headers, zstd_compression_level
+// handshake byte, small-packet <50B uncompressed, zlib & zstd round-trips, seq mismatch,
+// uncompressed len==0 passthrough, and zip-bomb cap rejection).
+// Exit code = index of first failed check (0 = all pass).
+module t::sql_wire_mysql_compress;
+
+import std::collection::ArrayList;
+import std::compress::gzip;
+import std::compress::zstd;
+import std::io::stdio;
+import std::sql;
+import std::sql::error::SqlErrorKind;
+import std::sql::mysql::compress;
+import std::sql::mysql::compress::CompressAlgo;
+import std::sql::mysql::compress::CompressReader;
+import std::sql::mysql::conn::MySqlCompressMode;
+import std::sql::mysql::conn::MySqlConfig;
+import std::sql::mysql::packet;
+import std::sql::mysql::packet::PacketError;
+import std::sql::mysql::packet::PacketReader;
+import std::sql::mysql::proto;
+import std::sql::wire::buf::RecvBuf;
+import std::sql::wire::buf::WriteBuf;
+import std::string::String;
+import std::string::StringView;
+
+struct T {
+    n: i32;
+    first: i32;
+}
+
+fn T.ok(self: &mut Self, good: bool, what: StringView) {
+    self.n += 1;
+    if (!good) {
+        discard stdio::println($"FAIL #{self.n}: {what}");
+        if (self.first == 0) {
+            self.first = self.n;
+        }
+    }
+}
+
+fn same(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn test_headers_and_config(t: &mut T) {
+    // 1. 7-byte header round-trip vector
+    var hdr_buf = ArrayList<u8>.new();
+    match packet::write_compress_header(&mut hdr_buf, 0x010203, 7, 0x040506) {
+        ok() => {
+            t.ok(hdr_buf.len() == 7, "header 7 bytes");
+            let exp: u8[7] = [0x03, 0x02, 0x01, 7, 0x06, 0x05, 0x04];
+            t.ok(same(hdr_buf.as_slice(), exp[0..7]), "header le24 layout");
+            match packet::parse_compress_header(hdr_buf.as_slice()) {
+                ok(h) => {
+                    t.ok(
+                        h.compressed_len == 0x010203 && h.seq_id == 7 && h.uncompressed_len == 0x040506,
+                        "header decode match"
+                    );
+                },
+                err(_) => {
+                    t.ok(false, "parse_compress_header ok");
+                },
+            }
+        },
+        err(_) => {
+            t.ok(false, "write_compress_header ok");
+        },
+    }
+
+    // 2. HandshakeResponse41 zstd_compression_level byte presence/absence
+    var wb_plain = WriteBuf.new(256);
+    var seq_p: u8 = 1;
+    let base_caps = proto::negotiate_capabilities_with_compress(
+        0xFFFFFFFF,
+        true,
+        true,
+        false,
+        false,
+        false
+    );
+    let auth_bytes: u8[4] = [1, 2, 3, 4];
+    discard proto::write_handshake_response41_zstd(
+        &mut wb_plain,
+        &mut seq_p,
+        base_caps,
+        16777216,
+        proto::COLL_UTF8MB4_0900_AI_CI,
+        "crux",
+        auth_bytes[0..4],
+        "db",
+        "caching_sha2_password",
+        9
+    );
+
+    var wb_zstd = WriteBuf.new(256);
+    var seq_z: u8 = 1;
+    let zstd_caps = proto::negotiate_capabilities_with_compress(
+        0xFFFFFFFF,
+        true,
+        true,
+        false,
+        false,
+        true
+    );
+    t.ok((zstd_caps & proto::CLIENT_ZSTD_COMPRESSION_ALGORITHM) != 0, "zstd cap negotiated");
+    t.ok((zstd_caps & proto::CLIENT_COMPRESS) == 0, "zlib cap not set with zstd");
+    discard proto::write_handshake_response41_zstd(
+        &mut wb_zstd,
+        &mut seq_z,
+        zstd_caps,
+        16777216,
+        proto::COLL_UTF8MB4_0900_AI_CI,
+        "crux",
+        auth_bytes[0..4],
+        "db",
+        "caching_sha2_password",
+        9
+    );
+    t.ok(wb_zstd.len() == wb_plain.len() + 1, "zstd appends 1 byte compression level");
+    t.ok(
+        wb_zstd.as_slice()[wb_zstd.len() - 1] == 9,
+        "zstd compression level byte == 9"
+    );
+
+    // 3. MySqlConfig URL parsing
+    match MySqlConfig.from_url("mysql://crux@127.0.0.1/crux") {
+        ok(c) => {
+            t.ok(
+                c.compress == MySqlCompressMode.off && c.zstd_compression_level == 3,
+                "default off/3"
+            );
+        },
+        err(_) => {
+            t.ok(false, "default url");
+        },
+    }
+    match MySqlConfig.from_url("mysql://crux@127.0.0.1/crux?compress=true") {
+        ok(c) => {
+            t.ok(c.compress == MySqlCompressMode.zlib, "compress=true -> zlib");
+        },
+        err(_) => {
+            t.ok(false, "compress=true url");
+        },
+    }
+    match MySqlConfig.from_url("mysql://crux@127.0.0.1/crux?compress=zlib") {
+        ok(c) => {
+            t.ok(c.compress == MySqlCompressMode.zlib, "compress=zlib");
+        },
+        err(_) => {
+            t.ok(false, "compress=zlib url");
+        },
+    }
+    match MySqlConfig.from_url(
+        "mysql://crux@127.0.0.1/crux?compress=zstd&zstd-compression-level=11"
+    ) {
+        ok(c) => {
+            t.ok(
+                c.compress == MySqlCompressMode.zstd && c.zstd_compression_level == 11,
+                "compress=zstd/11"
+            );
+        },
+        err(_) => {
+            t.ok(false, "compress=zstd url");
+        },
+    }
+    match MySqlConfig.from_url("mysql://crux@127.0.0.1/crux?compress=lz4") {
+        ok(_) => {
+            t.ok(false, "invalid compress algo must fail");
+        },
+        err(e) => {
+            t.ok(e.kind == SqlErrorKind.invalid_argument, "invalid compress invalid_argument");
+        },
+    }
+    match MySqlConfig.from_url("mysql://crux@127.0.0.1/crux?zstd-compression-level=23") {
+        ok(_) => {
+            t.ok(false, "zstd level 23 must fail");
+        },
+        err(e) => {
+            t.ok(e.kind == SqlErrorKind.invalid_argument, "zstd level 23 invalid_argument");
+        },
+    }
+    match MySqlConfig.from_url("mysql://crux@127.0.0.1/crux?zstd-compression-level=0") {
+        ok(_) => {
+            t.ok(false, "zstd level 0 must fail");
+        },
+        err(e) => {
+            t.ok(e.kind == SqlErrorKind.invalid_argument, "zstd level 0 invalid_argument");
+        },
+    }
+}
+
+fn test_round_trip(t: &mut T, algo: CompressAlgo, label: StringView) {
+    // Small packet (< 50B) must be sent uncompressed (uncompressed_len == 0).
+    var small_pkt = WriteBuf.new(64);
+    var pseq: u8 = 0;
+    let small_payload = "SELECT 1".bytes();
+    discard packet::write_packet(&mut small_pkt, &mut pseq, small_payload);
+    var small_wire = ArrayList<u8>.new();
+    var cseq: u8 = 0;
+    match compress::write_compressed_packets(
+        &mut small_wire,
+        &mut cseq,
+        small_pkt.as_slice(),
+        algo,
+        3,
+        4096
+    ) {
+        ok() => {
+            let hdr = match packet::parse_compress_header(small_wire.as_slice()[0..7]) {
+                ok(h) => h,
+                err(_) => {
+                    t.ok(false, label);
+                    return;
+                },
+            };
+            t.ok(
+                hdr.uncompressed_len == 0 && hdr.compressed_len == small_pkt.len() && hdr.seq_id == 0,
+                label
+            );
+        },
+        err(_) => {
+            t.ok(false, label);
+        },
+    }
+
+    // Large compressible payload (> 100 KiB) shrinks and round-trips through CompressReader + PacketReader.
+    var big_raw = ArrayList<u8>.with_capacity(131072);
+    var bi: usize = 0;
+    while (bi < 131072) {
+        big_raw.push(b'A' + ((bi % 16) as u8));
+        bi += 1;
+    }
+    var inner_buf = WriteBuf.new(131072 + 64);
+    var iseq: u8 = 0;
+    discard packet::write_packet(&mut inner_buf, &mut iseq, big_raw.as_slice());
+
+    var comp_wire = ArrayList<u8>.new();
+    var wseq: u8 = 0;
+    match compress::write_compressed_packets(
+        &mut comp_wire,
+        &mut wseq,
+        inner_buf.as_slice(),
+        algo,
+        3,
+        1024 * 1024
+    ) {
+        ok() => {
+            t.ok(comp_wire.len() < inner_buf.len() / 2, label);
+        },
+        err(_) => {
+            t.ok(false, label);
+            return;
+        },
+    }
+
+    var wire_recv = RecvBuf.new(1024 * 1024);
+    var plain_recv = RecvBuf.new(1024 * 1024);
+    discard wire_recv.feed(comp_wire.as_slice());
+    var cr = CompressReader.new(algo, 1024 * 1024);
+    var pr = PacketReader.new(1024 * 1024);
+    match cr.pump_one(&mut wire_recv, &mut plain_recv) {
+        ok(pumped) => {
+            t.ok(pumped && cr.seq() == 1, label);
+        },
+        err(_) => {
+            t.ok(false, label);
+            return;
+        },
+    }
+    match pr.next_packet(&mut plain_recv) {
+        ok(ready) => {
+            t.ok(ready && same(pr.payload(&plain_recv), big_raw.as_slice()), label);
+        },
+        err(_) => {
+            t.ok(false, label);
+        },
+    }
+}
+
+fn test_guards(t: &mut T) {
+    // 1. Sequence id mismatch
+    var wire_seq = RecvBuf.new(1024);
+    var plain_seq = RecvBuf.new(1024);
+    var pkt_seq = ArrayList<u8>.new();
+    discard packet::write_compress_header(&mut pkt_seq, 2, 5, 0);
+    pkt_seq.push(0x01);
+    pkt_seq.push(0x02);
+    discard wire_seq.feed(pkt_seq.as_slice());
+    var cr_seq = CompressReader.new(CompressAlgo.zlib, 1024);
+    match cr_seq.pump_one(&mut wire_seq, &mut plain_seq) {
+        ok(_) => {
+            t.ok(false, "seq mismatch must fail");
+        },
+        err(e) => {
+            t.ok(e == PacketError.bad_seq { expected: 0, got: 5 }, "bad_seq error");
+        },
+    }
+
+    // 2. Uncompressed passthrough (uncompressed_len == 0)
+    var wire_pas = RecvBuf.new(1024);
+    var plain_pas = RecvBuf.new(1024);
+    var pkt_pas = ArrayList<u8>.new();
+    discard packet::write_compress_header(&mut pkt_pas, 3, 0, 0);
+    pkt_pas.push(0xAA);
+    pkt_pas.push(0xBB);
+    pkt_pas.push(0xCC);
+    discard wire_pas.feed(pkt_pas.as_slice());
+    var cr_pas = CompressReader.new(CompressAlgo.zstd, 1024);
+    match cr_pas.pump_one(&mut wire_pas, &mut plain_pas) {
+        ok(pumped) => {
+            let exp: u8[3] = [0xAA, 0xBB, 0xCC];
+            t.ok(
+                pumped && same(plain_pas.unread(), exp[0..3]),
+                "uncompressed passthrough"
+            );
+        },
+        err(_) => {
+            t.ok(false, "uncompressed passthrough ok");
+        },
+    }
+
+    // 3. Zip-bomb header cap: uncompressed_len > max_packet
+    var wire_zb1 = RecvBuf.new(4096);
+    var plain_zb1 = RecvBuf.new(4096);
+    var pkt_zb1 = ArrayList<u8>.new();
+    discard packet::write_compress_header(&mut pkt_zb1, 10, 0, 2048);
+    var zi: usize = 0;
+    while (zi < 10) {
+        pkt_zb1.push(0);
+        zi += 1;
+    }
+    discard wire_zb1.feed(pkt_zb1.as_slice());
+    var cr_zb1 = CompressReader.new(CompressAlgo.zlib, 1024);
+    match cr_zb1.pump_one(&mut wire_zb1, &mut plain_zb1) {
+        ok(_) => {
+            t.ok(false, "uncompressed_len > max_packet must fail");
+        },
+        err(e) => {
+            t.ok(e == PacketError.too_large, "zip bomb header too_large");
+        },
+    }
+
+    // 4. Forged header zip-bomb: claims uncompressed_len == 32, but payload decompresses to 4096B
+    var bomb_plain = ArrayList<u8>.with_capacity(4096);
+    var bi: usize = 0;
+    while (bi < 4096) {
+        bomb_plain.push(b'Z');
+        bi += 1;
+    }
+    let bomb_zlib = match gzip::deflate_compress(bomb_plain.as_slice(), -1) {
+        ok(b) => move b,
+        err(_) => {
+            t.ok(false, "deflate bomb setup");
+            return;
+        },
+    };
+    var pkt_zb2 = ArrayList<u8>.new();
+    discard packet::write_compress_header(&mut pkt_zb2, bomb_zlib.len(), 0, 32);
+    pkt_zb2.extend_from_slice(bomb_zlib.as_slice());
+    var wire_zb2 = RecvBuf.new(8192);
+    var plain_zb2 = RecvBuf.new(8192);
+    discard wire_zb2.feed(pkt_zb2.as_slice());
+    var cr_zb2 = CompressReader.new(CompressAlgo.zlib, 4096);
+    match cr_zb2.pump_one(&mut wire_zb2, &mut plain_zb2) {
+        ok(_) => {
+            t.ok(false, "forged zlib bomb must fail");
+        },
+        err(e) => {
+            t.ok(e == PacketError.too_large, "forged zlib bomb too_large");
+        },
+    }
+
+    // Same forged header zip-bomb check for zstd
+    var bomb_zstd = ArrayList<u8>.new();
+    match zstd::compress_to(bomb_plain.as_slice(), &mut bomb_zstd, 3) {
+        ok() => {},
+        err(_) => {
+            t.ok(false, "zstd bomb setup");
+            return;
+        },
+    }
+    var pkt_zb3 = ArrayList<u8>.new();
+    discard packet::write_compress_header(&mut pkt_zb3, bomb_zstd.len(), 0, 32);
+    pkt_zb3.extend_from_slice(bomb_zstd.as_slice());
+    var wire_zb3 = RecvBuf.new(8192);
+    var plain_zb3 = RecvBuf.new(8192);
+    discard wire_zb3.feed(pkt_zb3.as_slice());
+    var cr_zb3 = CompressReader.new(CompressAlgo.zstd, 4096);
+    match cr_zb3.pump_one(&mut wire_zb3, &mut plain_zb3) {
+        ok(_) => {
+            t.ok(false, "forged zstd bomb must fail");
+        },
+        err(e) => {
+            t.ok(e == PacketError.too_large, "forged zstd bomb too_large");
+        },
+    }
+}
+
+fn test_multi_packet_split_and_kill_frame(t: &mut T) {
+    // 1. > 16 MiB payload must split into >= 2 compressed packets with incrementing seq_id
+    //    and round-trip cleanly back through CompressReader.
+    let huge_len = packet::MAX_PAYLOAD_SPLIT + 128;
+    var huge = ArrayList<u8>.with_capacity(huge_len);
+    var hi: usize = 0;
+    while (hi < huge_len) {
+        huge.push(b'K');
+        hi += 1;
+    }
+    var wire = ArrayList<u8>.new();
+    var wseq: u8 = 0;
+    match compress::write_compressed_packets(
+        &mut wire,
+        &mut wseq,
+        huge.as_slice(),
+        CompressAlgo.zstd,
+        1,
+        huge_len + 4096
+    ) {
+        ok() => {
+            t.ok(wseq == 2, ">16 MiB splits into 2 compressed frames");
+            let hdr0 = match packet::parse_compress_header(wire.as_slice()[0..7]) {
+                ok(h) => h,
+                err(_) => {
+                    t.ok(false, ">16 MiB parse hdr0");
+                    return;
+                },
+            };
+            t.ok(
+                hdr0.seq_id == 0 && hdr0.uncompressed_len == packet::MAX_PAYLOAD_SPLIT,
+                ">16 MiB frame 0 covers MAX_PAYLOAD_SPLIT"
+            );
+            let off1 = 7 + hdr0.compressed_len;
+            let hdr1 = match packet::parse_compress_header(
+                wire.as_slice()[off1..off1 + 7]
+            ) {
+                ok(h) => h,
+                err(_) => {
+                    t.ok(false, ">16 MiB parse hdr1");
+                    return;
+                },
+            };
+            t.ok(
+                hdr1.seq_id == 1 && hdr1.uncompressed_len == 128,
+                ">16 MiB frame 1 carries tail"
+            );
+
+            var wire_recv = RecvBuf.new(wire.len() + 64);
+            var plain_recv = RecvBuf.new(huge_len + 64);
+            discard wire_recv.feed(wire.as_slice());
+            var cr = CompressReader.new(CompressAlgo.zstd, huge_len + 64);
+            var pumps: i32 = 0;
+            while (true) {
+                match cr.pump_one(&mut wire_recv, &mut plain_recv) {
+                    ok(got) => {
+                        if (!got) {
+                            break;
+                        }
+                        pumps += 1;
+                    },
+                    err(_) => {
+                        t.ok(false, ">16 MiB pump_one ok");
+                        return;
+                    },
+                }
+            }
+            t.ok(
+                pumps == 2 && plain_recv.len() == huge_len && plain_recv.unread()[huge_len - 1] == b'K',
+                ">16 MiB round-trip reassembled"
+            );
+        },
+        err(_) => {
+            t.ok(false, ">16 MiB write_compressed_packets ok");
+        },
+    }
+
+    // 2. Compressed KILL QUERY framing stays < 50B uncompressed passthrough (seq 0)
+    var kbuf = WriteBuf.new(64);
+    var kseq: u8 = 0;
+    discard proto::write_com_query(&mut kbuf, &mut kseq, "KILL QUERY 4242");
+    var kwire = ArrayList<u8>.new();
+    var kcseq: u8 = 0;
+    match compress::write_compressed_packets(
+        &mut kwire,
+        &mut kcseq,
+        kbuf.as_slice(),
+        CompressAlgo.zlib,
+        3,
+        256
+    ) {
+        ok() => {
+            let kh = match packet::parse_compress_header(kwire.as_slice()[0..7]) {
+                ok(h) => h,
+                err(_) => {
+                    t.ok(false, "kill query compress hdr");
+                    return;
+                },
+            };
+            t.ok(
+                kh.uncompressed_len == 0 && kh.seq_id == 0 && kh.compressed_len == kbuf.len(),
+                "kill query framed cleanly"
+            );
+        },
+        err(_) => {
+            t.ok(false, "kill query write_compressed_packets");
+        },
+    }
+
+    // 3. URL ?compress=zlib without opt-in codec fails closed at connect
+    match sql::Connection.connect("mysql://crux@127.0.0.1:53306/crux?compress=zlib") {
+        ok(_) => {
+            t.ok(false, "url compress without codec must fail");
+        },
+        err(e) => {
+            t.ok(e.kind == SqlErrorKind.invalid_argument, "url compress missing codec");
+        },
+    }
+
+    // 4. Opt-in with_zlib / with_zstd configuration
+    var cz = MySqlConfig.default();
+    cz.with_zlib();
+    t.ok(cz.compress == MySqlCompressMode.zlib, "with_zlib sets mode");
+    var cz2 = MySqlConfig.default();
+    cz2.with_zstd(7);
+    t.ok(
+        cz2.compress == MySqlCompressMode.zstd && cz2.zstd_compression_level == 7,
+        "with_zstd sets mode and level"
+    );
+}
+
+fn main(): i32 {
+    var t = T { n: 0, first: 0 };
+    test_headers_and_config(&mut t);
+    test_round_trip(&mut t, CompressAlgo.zlib, "zlib round trip");
+    test_round_trip(&mut t, CompressAlgo.zstd, "zstd round trip");
+    test_guards(&mut t);
+    test_multi_packet_split_and_kill_frame(&mut t);
+    return t.first;
+}
