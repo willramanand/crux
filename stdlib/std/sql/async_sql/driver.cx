@@ -578,10 +578,10 @@ pub(std) fn AsyncIoRecvOp.new(io: AsyncIoPair): AsyncIoRecvOp {
 }
 
 pub(std) fn AsyncIoRecvOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<AsyncIoRecvReply> {
-    var scratch: u8[16384] = [0; 16384];
     var res_out: AsyncIoResult<usize>? = null;
     if let p = &mut self.io {
-        match p.tr.poll_read(cx, &mut scratch[..]) {
+        let scratch = p.recv.io_scratch_mut(65536);
+        match p.tr.poll_read(cx, scratch) {
             .pending => {
                 self.pending = true;
                 return task::Poll<AsyncIoRecvReply>.pending;
@@ -593,7 +593,7 @@ pub(std) fn AsyncIoRecvOp.poll(self: &mut Self, cx: &mut task::Context): task::P
                         if (n == 0) {
                             res_out = AsyncIoResult.ok { value: 0 };
                         } else {
-                            match p.recv.feed(scratch[0..n]) {
+                            match p.recv.feed_io_scratch(n) {
                                 ok() => {
                                     res_out = AsyncIoResult.ok { value: n };
                                 },

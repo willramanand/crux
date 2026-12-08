@@ -9,6 +9,7 @@ publish = false
 #   rust_pg    : tokio-postgres + deadpool-postgres (PostgreSQL)
 #   rust_sqlx  : sqlx MySqlPool (MySQL async)
 #   rust_mysql : mysql sync crate (MySQL sync)
+#   rust_mssql : tiberius + bb8-tiberius (SQL Server async/TDS)
 # Exact versions pinned via Cargo.lock.
 
 [[bin]]
@@ -27,7 +28,13 @@ path = "src/bin/rust_sqlx.rs"
 name = "rust_mysql"
 path = "src/bin/rust_mysql.rs"
 
+[[bin]]
+name = "rust_mssql"
+path = "src/bin/rust_mssql.rs"
+
 [dependencies]
+bb8 = "0.9"
+bb8-tiberius = { version = "0.17", default-features = false, features = ["with-tokio", "chrono", "tds73", "tls"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 deadpool-postgres = "0.15"
 futures = "0.3"
@@ -35,8 +42,10 @@ mysql = { version = "28.0", default-features = false, features = ["default-rust"
 odbc-api = "=30.1.0"
 rust_decimal = { version = "1", features = ["db-tokio-postgres"] }
 sqlx = { version = "0.9", default-features = false, features = ["mysql", "runtime-tokio", "tls-none", "chrono", "rust_decimal", "uuid"] }
+tiberius = { version = "0.13", default-features = false, features = ["rustls", "tds73", "tds80", "chrono", "rust_decimal"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "net", "time"] }
 tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-uuid-1"] }
+tokio-util = { version = "0.7", features = ["compat"] }
 uuid = "1"
 
 [profile.release]

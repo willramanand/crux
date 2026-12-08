@@ -1,7 +1,8 @@
-// std::sql native wire bench twin (PostgreSQL, MySQL). Driven by ../run.py.
-// Usage: crux_native <workload> <n> <setup_rows> <threads>
-//   $SQL_BENCH_URL     = postgres://... or mysql://...
-//   $SQL_BENCH_DIALECT = postgres | mysql
+// std::sql native wire bench twin (PostgreSQL, MySQL, SQL Server). Driven by ../run.py.
+// Usage: crux_native <workload> <n> <setup_rows> <threads> [--mysql-compress off|zlib|zstd]
+//   $SQL_BENCH_URL            = postgres://... | mysql://... | sqlserver://...
+//   $SQL_BENCH_DIALECT        = postgres | mysql | mssql
+//   $SQL_BENCH_MYSQL_COMPRESS = off (default) | zlib | zstd
 module sql_remote_native;
 
 import std::collection::ArrayList;
@@ -11,6 +12,7 @@ import std::fmt::Buffer;
 import std::io;
 import std::slice;
 import std::sql;
+import std::sql::mysql::conn::MySqlConfig;
 import std::string::String;
 import std::string::StringView;
 import std::thread;
@@ -39,6 +41,16 @@ const MYSQL_RICH_DROP: StringView = "DROP TABLE IF EXISTS crux_remote_rich";
 const MYSQL_RICH_CREATE: StringView = "CREATE TABLE crux_remote_rich (id BIGINT NOT NULL PRIMARY KEY, b_flag BOOLEAN NOT NULL, i32_val INT NOT NULL, i64_val BIGINT NOT NULL, f64_val DOUBLE NOT NULL, dec_val DECIMAL(18,4) NULL, d_val DATE NULL, ts_val DATETIME(6) NULL, u_val CHAR(36) NULL, bin_val VARBINARY(32) NULL)";
 const MYSQL_RICH_HEAD: StringView = "INSERT INTO crux_remote_rich (id, b_flag, i32_val, i64_val, f64_val, dec_val, d_val, ts_val, u_val, bin_val) WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ";
 const MYSQL_RICH_TAIL: StringView = ") SELECT n, (n % 2 = 0), (n * 3 - 500), n * 7, n * 0.5, CASE WHEN n % 5 = 0 THEN NULL ELSE CAST(100000 + (n % 997) + 0.1234 AS DECIMAL(18,4)) END, CASE WHEN n % 7 = 0 THEN NULL ELSE DATE_ADD('2024-01-01', INTERVAL (n % 365) DAY) END, CASE WHEN n % 11 = 0 THEN NULL ELSE DATE_ADD('2024-06-15 12:30:00.123456', INTERVAL (n % 60) SECOND) END, CASE WHEN n % 13 = 0 THEN NULL ELSE CONCAT('6f9619ff-8b86-d011-b42d-00c04fc964', LPAD(LOWER(HEX(n % 16)), 2, '0')) END, CASE WHEN n % 17 = 0 THEN NULL ELSE CAST(REPEAT(CHAR(65 + n % 16), 32) AS BINARY(32)) END FROM seq";
+
+const MSSQL_DROP: StringView = "IF OBJECT_ID(N'crux_remote_bench', N'U') IS NOT NULL DROP TABLE crux_remote_bench";
+const MSSQL_CREATE: StringView = "CREATE TABLE crux_remote_bench (id BIGINT NOT NULL PRIMARY KEY, i BIGINT NOT NULL, s NVARCHAR(64) NOT NULL, r FLOAT NOT NULL, b VARBINARY(32) NOT NULL)";
+const MSSQL_SETUP_HEAD: StringView = "INSERT INTO crux_remote_bench (id, i, s, r, b) SELECT n, n * 7, CONCAT(N'sqlbench-text-payload-', RIGHT(CONCAT('0', n % 16), 2)), n * 0.5, CAST(REPLICATE(CHAR(65 + n % 16), 32) AS VARBINARY(32)) FROM (SELECT TOP (";
+const MSSQL_SETUP_TAIL: StringView = ") ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_objects a CROSS JOIN sys.all_objects b) x";
+
+const MSSQL_RICH_DROP: StringView = "IF OBJECT_ID(N'crux_remote_rich', N'U') IS NOT NULL DROP TABLE crux_remote_rich";
+const MSSQL_RICH_CREATE: StringView = "CREATE TABLE crux_remote_rich (id BIGINT NOT NULL PRIMARY KEY, b_flag BIT NOT NULL, i32_val INT NOT NULL, i64_val BIGINT NOT NULL, f64_val FLOAT NOT NULL, dec_val DECIMAL(18,4) NULL, d_val DATE NULL, ts_val DATETIME2(6) NULL, u_val UNIQUEIDENTIFIER NULL, bin_val VARBINARY(32) NULL)";
+const MSSQL_RICH_HEAD: StringView = "INSERT INTO crux_remote_rich (id, b_flag, i32_val, i64_val, f64_val, dec_val, d_val, ts_val, u_val, bin_val) SELECT n, CASE WHEN n % 2 = 0 THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END, CAST(n * 3 - 500 AS INT), n * 7, n * 0.5, CASE WHEN n % 5 = 0 THEN NULL ELSE CAST(100000 + (n % 997) + 0.1234 AS DECIMAL(18,4)) END, CASE WHEN n % 7 = 0 THEN NULL ELSE DATEADD(day, CAST(n % 365 AS INT), CAST('2024-01-01' AS DATE)) END, CASE WHEN n % 11 = 0 THEN NULL ELSE DATEADD(second, CAST(n % 60 AS INT), CAST('2024-06-15 12:30:00.123456' AS DATETIME2(6))) END, CASE WHEN n % 13 = 0 THEN NULL ELSE CAST(CONCAT('6f9619ff-8b86-d011-b42d-00c04fc964', RIGHT(CONCAT('0', FORMAT(n % 16, 'x')), 2)) AS UNIQUEIDENTIFIER) END, CASE WHEN n % 17 = 0 THEN NULL ELSE CAST(REPLICATE(CHAR(65 + n % 16), 32) AS VARBINARY(32)) END FROM (SELECT TOP (";
+const MSSQL_RICH_TAIL: StringView = ") ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_objects a CROSS JOIN sys.all_objects b) x";
 
 struct Rec {
     pub id: i64;
@@ -188,6 +200,8 @@ fn dialect(): sql::Dialect {
                 let b = s.as_bytes();
                 if (slice::eq<u8>(b, "mysql".bytes())) {
                     d = .mysql;
+                } else if (slice::eq<u8>(b, "mssql".bytes())) {
+                    d = .mssql;
                 }
             }
         },
@@ -196,8 +210,60 @@ fn dialect(): sql::Dialect {
     return d;
 }
 
-fn connect(url: StringView): sql::Connection fails sql::SqlError {
+fn mysql_compress_mode(args: &ArrayList<OsString>): u8 {
+    var i: usize = 5;
+    while (i < args.len()) {
+        let b = args[i].as_bytes();
+        if (slice::eq<u8>(b, "--mysql-compress".bytes()) && i + 1 < args.len()) {
+            let v = args[i + 1].as_bytes();
+            if (slice::eq<u8>(v, "zlib".bytes())) {
+                return 1;
+            }
+            if (slice::eq<u8>(v, "zstd".bytes())) {
+                return 2;
+            }
+            return 0;
+        }
+        i += 1;
+    }
+    match env::var_os("SQL_BENCH_MYSQL_COMPRESS") {
+        ok(v) => {
+            if let s = &v {
+                let b = s.as_bytes();
+                if (slice::eq<u8>(b, "zlib".bytes())) {
+                    return 1;
+                }
+                if (slice::eq<u8>(b, "zstd".bytes())) {
+                    return 2;
+                }
+            }
+        },
+        err(_) => {},
+    }
+    return 0;
+}
+
+fn mysql_cfg_for(url: StringView, comp_mode: u8): MySqlConfig fails sql::SqlError {
+    var cfg = try MySqlConfig.from_url(url);
+    if (comp_mode == 1) {
+        cfg.with_zlib();
+    } else if (comp_mode == 2) {
+        cfg.with_zstd(3);
+    }
+    return ok(move cfg);
+}
+
+fn connect_with_compress(url: StringView, comp_mode: u8): sql::Connection fails sql::SqlError {
+    if (dialect() == .mysql && comp_mode != 0) {
+        let cfg = try mysql_cfg_for(url, comp_mode);
+        return sql::Connection.connect_mysql(&cfg);
+    }
     return sql::Connection.connect(url);
+}
+
+fn connect(url: StringView): sql::Connection fails sql::SqlError {
+    let empty: ArrayList<OsString> = ArrayList.new();
+    return connect_with_compress(url, mysql_compress_mode(&empty));
 }
 
 fn reset_table(db: &mut sql::Connection, rows: u64) fails sql::SqlError {
@@ -205,6 +271,7 @@ fn reset_table(db: &mut sql::Connection, rows: u64) fails sql::SqlError {
     let d = dialect();
     let (drop_sql, create_sql, head, tail) = match d {
         .mysql => (MYSQL_DROP, MYSQL_CREATE, MYSQL_SETUP_HEAD, MYSQL_SETUP_TAIL),
+        .mssql => (MSSQL_DROP, MSSQL_CREATE, MSSQL_SETUP_HEAD, MSSQL_SETUP_TAIL),
         _ => (PG_DROP, PG_CREATE, PG_SETUP_HEAD, PG_SETUP_TAIL),
     };
     discard try db.exec(drop_sql, &empty);
@@ -226,6 +293,7 @@ fn reset_rich_table(db: &mut sql::Connection, rows: u64) fails sql::SqlError {
     let d = dialect();
     let (drop_sql, create_sql, head, tail) = match d {
         .mysql => (MYSQL_RICH_DROP, MYSQL_RICH_CREATE, MYSQL_RICH_HEAD, MYSQL_RICH_TAIL),
+        .mssql => (MSSQL_RICH_DROP, MSSQL_RICH_CREATE, MSSQL_RICH_HEAD, MSSQL_RICH_TAIL),
         _ => (PG_RICH_DROP, PG_RICH_CREATE, PG_RICH_HEAD, PG_RICH_TAIL),
     };
     discard try db.exec(drop_sql, &empty);
@@ -246,9 +314,9 @@ fn pk_of(op: u64, rows: u64): i64 {
     return ((op *% 2654435761) % rows + 1) as i64;
 }
 
-fn w_insert_bulk(url: StringView, n: u64) fails sql::SqlError {
+fn w_insert_bulk(url: StringView, n: u64, comp_mode: u8) fails sql::SqlError {
     let data = make_data();
-    var db = try connect(url);
+    var db = try connect_with_compress(url, comp_mode);
     try reset_table(&mut db, 0);
     let t0 = Instant.now();
     {
@@ -282,8 +350,8 @@ fn w_insert_bulk(url: StringView, n: u64) fails sql::SqlError {
     return ok();
 }
 
-fn w_insert_batch(url: StringView, n: u64) fails sql::SqlError {
-    var db = try connect(url);
+fn w_insert_batch(url: StringView, n: u64, comp_mode: u8) fails sql::SqlError {
+    var db = try connect_with_compress(url, comp_mode);
     try reset_table(&mut db, 0);
     let rows = make_bench_rows(n);
     let t0 = Instant.now();
@@ -299,8 +367,8 @@ fn w_insert_batch(url: StringView, n: u64) fails sql::SqlError {
     return ok();
 }
 
-fn w_bulk(url: StringView, n: u64) fails sql::SqlError {
-    var db = try connect(url);
+fn w_bulk(url: StringView, n: u64, comp_mode: u8) fails sql::SqlError {
+    var db = try connect_with_compress(url, comp_mode);
     try reset_table(&mut db, 0);
     let rows = make_bench_rows(n);
     let t0 = Instant.now();
@@ -316,9 +384,9 @@ fn w_bulk(url: StringView, n: u64) fails sql::SqlError {
     return ok();
 }
 
-fn w_batch(url: StringView, n: u64) fails sql::SqlError {
+fn w_batch(url: StringView, n: u64, comp_mode: u8) fails sql::SqlError {
     let data = make_data();
-    var db = try connect(url);
+    var db = try connect_with_compress(url, comp_mode);
     try reset_table(&mut db, 0);
     let total_pairs = n / 2;
     let ins_sql: StringView = "INSERT INTO crux_remote_bench (id, i, s, r, b) VALUES (?, ?, ?, ?, ?)";
@@ -374,8 +442,8 @@ fn w_batch(url: StringView, n: u64) fails sql::SqlError {
     return ok();
 }
 
-fn w_select_pk(url: StringView, n: u64, rows: u64) fails sql::SqlError {
-    var db = try connect(url);
+fn w_select_pk(url: StringView, n: u64, rows: u64, comp_mode: u8) fails sql::SqlError {
+    var db = try connect_with_compress(url, comp_mode);
     try reset_table(&mut db, rows);
     var check: u64 = 0;
     let t0 = Instant.now();
@@ -436,8 +504,8 @@ fn rich_check(acc: u64, r: &RichRec): u64 {
     return c;
 }
 
-fn w_scan(url: StringView, rows: u64) fails sql::SqlError {
-    var db = try connect(url);
+fn w_scan(url: StringView, rows: u64, comp_mode: u8) fails sql::SqlError {
+    var db = try connect_with_compress(url, comp_mode);
     try reset_table(&mut db, rows);
     var out = ArrayList<Rec>.with_capacity(rows as usize);
     let t0 = Instant.now();
@@ -472,8 +540,8 @@ fn w_scan(url: StringView, rows: u64) fails sql::SqlError {
     return ok();
 }
 
-fn w_scan_rich(url: StringView, rows: u64) fails sql::SqlError {
-    var db = try connect(url);
+fn w_scan_rich(url: StringView, rows: u64, comp_mode: u8) fails sql::SqlError {
+    var db = try connect_with_compress(url, comp_mode);
     try reset_rich_table(&mut db, rows);
     var out = ArrayList<RichRec>.with_capacity(rows as usize);
     let t0 = Instant.now();
@@ -527,14 +595,19 @@ fn pool_worker(pool: sql::Pool, tid: u64, ops: u64, rows: u64): Result<u64, sql:
     return pool_worker_run(&pool, tid, ops, rows);
 }
 
-fn w_pool_read(url: StringView, n: u64, rows: u64, threads: u64) fails sql::SqlError {
+fn w_pool_read(url: StringView, n: u64, rows: u64, threads: u64, comp_mode: u8) fails sql::SqlError {
     {
-        var db = try connect(url);
+        var db = try connect_with_compress(url, comp_mode);
         try reset_table(&mut db, rows);
     }
     var cfg = sql::PoolConfig.default();
     cfg.max_size = threads as usize;
-    let pool = try sql::Pool.connect(url, cfg);
+    let pool = if (dialect() == .mysql && comp_mode != 0) {
+        let mcfg = try mysql_cfg_for(url, comp_mode);
+        try sql::Pool.connect_mysql(&mcfg, cfg)
+    } else {
+        try sql::Pool.connect(url, cfg)
+    };
     {
         var held = ArrayList<sql::PooledConn>.new();
         var w: u64 = 0;
@@ -589,25 +662,26 @@ fn run(args: &ArrayList<OsString>, url: StringView): i32 fails sql::SqlError {
     let n = parse_u64(args[2].as_bytes());
     let rows = parse_u64(args[3].as_bytes());
     let threads = parse_u64(args[4].as_bytes());
+    let comp_mode = mysql_compress_mode(args);
     if (slice::eq<u8>(w, "insert_bulk".bytes())) {
-        try w_insert_bulk(url, n);
+        try w_insert_bulk(url, n, comp_mode);
     } else if (slice::eq<u8>(w, "insert_batch".bytes())) {
-        try w_insert_batch(url, n);
+        try w_insert_batch(url, n, comp_mode);
     } else if (slice::eq<u8>(w, "bulk".bytes())) {
-        try w_bulk(url, n);
+        try w_bulk(url, n, comp_mode);
     } else if (slice::eq<u8>(w, "batch".bytes())) {
-        try w_batch(url, n);
+        try w_batch(url, n, comp_mode);
     } else if (slice::eq<u8>(w, "select_pk".bytes())) {
-        try w_select_pk(url, n, rows);
+        try w_select_pk(url, n, rows, comp_mode);
     } else if (slice::eq<u8>(w, "scan".bytes())) {
-        try w_scan(url, rows);
+        try w_scan(url, rows, comp_mode);
     } else if (slice::eq<u8>(w, "scan_rich".bytes())) {
-        try w_scan_rich(url, rows);
+        try w_scan_rich(url, rows, comp_mode);
     } else if (slice::eq<u8>(w, "pool_read".bytes())) {
         if (threads == 0) {
             return ok(2);
         }
-        try w_pool_read(url, n, rows, threads);
+        try w_pool_read(url, n, rows, threads, comp_mode);
     } else {
         return ok(3);
     }

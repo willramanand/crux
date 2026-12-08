@@ -505,6 +505,7 @@ fn mysql_finish_connect(var st: MySqlConnectState): AsyncMySqlConn {
         timeout_sleep: null,
         drain_sleep: null,
         kill_box: null,
+        controls_armed: false,
     };
 }
 
@@ -768,11 +769,16 @@ async fn open_and_handshake_state(var cfg: MySqlConfig): MySqlConnectState fails
     discard tcp.set_nodelay(true);
 
     let max_pkt = cfg.max_packet;
+    let recv_cap = if (max_pkt + 65536 > DEFAULT_RECV_CAP) {
+        max_pkt + 65536
+    } else {
+        DEFAULT_RECV_CAP
+    };
     var st = MySqlConnectState {
         cfg: move cfg,
         io: AsyncIoPair {
             tr: AsyncTransport.tcp { s: move tcp },
-            recv: RecvBuf.new(DEFAULT_RECV_CAP),
+            recv: RecvBuf.new(recv_cap),
         },
         pkt: PacketReader.new(max_pkt),
         seq: 0,
@@ -1234,6 +1240,7 @@ pub struct AsyncMySqlConn impl AsyncDriver, ColReader, unsafe Transfer {
     timeout_sleep: timer::Sleep?;
     drain_sleep: timer::Sleep?;
     kill_box: AsyncUnitBox?;
+    controls_armed: bool;
 }
 
 drop fn AsyncMySqlConn(self: &mut AsyncMySqlConn) {
@@ -1362,8 +1369,12 @@ fn AsyncMySqlConn.poll_next_pkt_step(self: &mut Self, cx: &mut task::Context): i
                 return -1;
             },
         }
-        var scratch: u8[16384] = [0; 16384];
-        match self.transport.poll_read(cx, &mut scratch[..]) {
+        if (!self.controls_armed) {
+            self.begin_call_controls();
+            self.wake_slot.get().arm(cx.waker());
+        }
+        let scratch = self.recv.io_scratch_mut(65536);
+        match self.transport.poll_read(cx, scratch) {
             .pending => {
                 return 0;
             },
@@ -1377,7 +1388,7 @@ fn AsyncMySqlConn.poll_next_pkt_step(self: &mut Self, cx: &mut task::Context): i
                             self.op_err = move se;
                             return -1;
                         }
-                        match self.recv.feed(scratch[0..n]) {
+                        match self.recv.feed_io_scratch(n) {
                             ok() => {},
                             err(_) => {
                                 self.mark_broken();
@@ -1594,6 +1605,7 @@ fn AsyncMySqlConn.set_timeout_error(self: &mut Self, is_cursor: bool) {
 }
 
 fn AsyncMySqlConn.begin_call_controls(self: &mut Self) {
+    self.controls_armed = true;
     self.call_timed_out = false;
     self.call_cancelled = false;
     self.cancel_dispatched = false;
@@ -1615,14 +1627,18 @@ fn AsyncMySqlConn.begin_call_controls(self: &mut Self) {
 }
 
 fn AsyncMySqlConn.end_call_controls(self: &mut Self) {
+    self.op_kind = OP_NONE;
+    self.tx_isolation_applied = false;
+    self.in_flight_closes.clear();
+    if (!self.controls_armed) {
+        return;
+    }
+    self.controls_armed = false;
     self.ctl.get().end_wire_call();
     self.wake_slot.get().disarm();
     self.timeout_sleep = null;
     self.drain_sleep = null;
     self.kill_box = null;
-    self.op_kind = OP_NONE;
-    self.tx_isolation_applied = false;
-    self.in_flight_closes.clear();
 }
 
 /// Polls wake/timeout state, launches out-of-band `KILL QUERY`, and checks drain expiration.
@@ -2750,7 +2766,7 @@ pub fn AsyncMySqlConn.AsyncDriver.start_fetch(self: &mut Self) fails SqlError {
     self.active_want_rows = true;
     self.active_is_binary = self.cursor_binary;
     self.phase = PH_READ_ROW;
-    self.begin_call_controls();
+    self.controls_armed = false;
     return ok();
 }
 
@@ -2760,11 +2776,16 @@ pub fn AsyncMySqlConn.AsyncDriver.poll_fetch(self: &mut Self, cx: &mut task::Con
         return task::Poll<Result<bool, SqlError>>.ready { value: ok(self.first_row_ready) };
     }
     while (true) {
-        if (self.poll_cancel_step(cx, true)) {
-            self.mark_broken();
-            let err_out = self.take_op_error(true);
-            self.finish_cursor_end();
-            return task::Poll<Result<bool, SqlError>>.ready { value: err(move err_out) };
+        if (self.controls_armed || self.ctl.get().cancel_was_sent()) {
+            if (!self.controls_armed) {
+                self.begin_call_controls();
+            }
+            if (self.poll_cancel_step(cx, true)) {
+                self.mark_broken();
+                let err_out = self.take_op_error(true);
+                self.finish_cursor_end();
+                return task::Poll<Result<bool, SqlError>>.ready { value: err(move err_out) };
+            }
         }
         let rc = self.step_io(cx);
         if (rc == STEP_WAIT) {

@@ -194,3 +194,23 @@ pub fn multi_insert_sql_pg(rows: usize) -> String {
     }
     sql
 }
+
+pub fn multi_insert_sql_at(rows: usize) -> String {
+    let mut sql = String::with_capacity(64 + rows * 32);
+    sql.push_str("INSERT INTO crux_remote_bench (id, i, s, r, b) VALUES ");
+    for idx in 0..rows {
+        if idx > 0 {
+            sql.push_str(", ");
+        }
+        let base = idx * 5;
+        sql.push_str(&format!(
+            "(@P{}, @P{}, @P{}, @P{}, @P{})",
+            base + 1,
+            base + 2,
+            base + 3,
+            base + 4,
+            base + 5
+        ));
+    }
+    sql
+}

@@ -14,6 +14,7 @@ module std::sql::wire::buf;
 import std::collection::ArrayList;
 import std::fmt;
 import std::math;
+import std::slice;
 import std::string::StringView;
 
 /// Largest up-front reservation a buffer takes from an untrusted size hint (16 MiB).
@@ -307,11 +308,17 @@ pub struct RecvBuf {
     data: ArrayList<u8>;
     start: usize;
     limit: usize;
+    io_scratch: ArrayList<u8>;
 }
 
 /// An empty buffer holding at most `cap` unread bytes. Allocates nothing yet.
 pub fn RecvBuf.new(cap: usize): Self {
-    return RecvBuf { data: ArrayList<u8>.new(), start: 0, limit: cap };
+    return RecvBuf {
+        data: ArrayList<u8>.new(),
+        start: 0,
+        limit: cap,
+        io_scratch: ArrayList<u8>.new(),
+    };
 }
 
 /// The cap on unread bytes.
@@ -386,6 +393,44 @@ pub fn RecvBuf.consume(self: &mut Self, n: usize) fails BufError {
     return ok();
 }
 
+/// Returns a persistent mutable scratch slice of `want` bytes (lazily allocated once) for
+/// reading from a socket without per-call stack zeroing, followed by `feed_io_scratch(n)`.
+pub fn RecvBuf.io_scratch_mut(self: &mut Self, want: usize): SliceMut<u8> from self {
+    let held = self.data.len() - self.start;
+    var take = want;
+    if (held >= self.limit) {
+        take = 1;
+    } else if (take > self.limit - held) {
+        take = self.limit - held;
+    }
+    if (self.io_scratch.len() < take) {
+        self.io_scratch.resize_zeroed(take);
+    }
+    return self.io_scratch.as_mut_slice()[0..take];
+}
+
+/// Appends the first `n` bytes from `io_scratch` into the unread stream (`too_large` if
+/// `held + n` would exceed `limit`).
+pub fn RecvBuf.feed_io_scratch(self: &mut Self, n: usize) fails BufError {
+    if (n == 0) {
+        return ok();
+    }
+    let held = self.data.len() - self.start;
+    if (n > self.limit - held) {
+        return err(BufError.too_large);
+    }
+    if (self.start > 0 && self.start >= self.data.len() / 2) {
+        self.compact();
+    }
+    match self.data.try_extend_from_slice(self.io_scratch.as_slice()[0..n]) {
+        ok() => {},
+        err(_) => {
+            return err(BufError.too_large);
+        },
+    }
+    return ok();
+}
+
 /// Moves the unread bytes to the front of the allocation.
 fn RecvBuf.compact(self: &mut Self) {
     if (self.start == 0) {
@@ -393,12 +438,9 @@ fn RecvBuf.compact(self: &mut Self) {
     }
     let held = self.data.len() - self.start;
     if (held > 0) {
+        let end = self.data.len();
         let all = self.data.as_mut_slice();
-        var i: usize = 0;
-        while (i < held) {
-            all[i] = all[self.start + i];
-            i += 1;
-        }
+        slice::copy_within<u8>(all, self.start, end, 0);
     }
     self.data.truncate(held);
     self.start = 0;

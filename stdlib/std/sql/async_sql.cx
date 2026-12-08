@@ -1650,17 +1650,465 @@ pub fn AsyncConnection.query_args<T: meta::Record + Transfer>(
     return into_result_op(erase_op(move op));
 }
 
+const QO_INIT: u8 = 0;
+const QO_DRAIN_CURSOR: u8 = 1;
+const QO_PREP: u8 = 2;
+const QO_POLL_OPEN: u8 = 3;
+const QO_POLL_FETCH1: u8 = 4;
+const QO_POLL_FETCH2: u8 = 5;
+const QO_POLL_CLOSE: u8 = 6;
+
+/// Single-allocation state machine executing `query_one` end-to-end without spawning nested
+/// `async fn` coroutines or allocating `AsyncRows` / `RowHeader` / column name `String`s.
+/// SAFETY: holds `AtomicShared<AsyncConnBox>` which enforces single-flight `busy` access.
+struct QueryOneOp<T: meta::Record + Transfer> impl task::Operation, unsafe Transfer {
+    conn: AtomicShared<AsyncConnBox>;
+    sql: String?;
+    params_res: Result<ArrayList<SqlParam>, SqlError>?;
+    params: ArrayList<SqlParam>;
+    stmt_id: u32;
+    stmt_is_open: bool;
+    owns_stmt: bool;
+    phase: u8;
+    acquired: bool;
+    done: bool;
+    col_map: ArrayList<usize>;
+    first_val: T?;
+    pending_err: SqlError?;
+}
+
+type QueryOneOp.Output = Result<T, SqlError>;
+
+drop fn QueryOneOp(self: &mut QueryOneOp<T>) {
+    if (!self.done && self.acquired) {
+        let bx = self.conn.get();
+        {
+            var g = bx.inner.lock();
+            let st = g.get_mut();
+            st.wire.driver().abort_inflight();
+            if (st.wire.driver_ref().is_broken()) {
+                st.broken = true;
+            }
+            if (st.wire.driver_ref().has_open_cursor()) {
+                st.open_cursor_dropped = true;
+            }
+            if (self.owns_stmt && self.stmt_id != 0) {
+                st.wire.driver().close_stmt(self.stmt_id);
+            }
+            st.cursor_stmt_id = 0;
+            st.cursor_owns_stmt = false;
+        }
+        bx.release();
+        self.acquired = false;
+        self.done = true;
+    }
+}
+
+fn QueryOneOp.finish_err(
+    self: &mut Self,
+    bx: &AsyncConnBox,
+    st: &mut AsyncConnState,
+    e: SqlError
+): task::Poll<Result<T, SqlError>> {
+    if (st.wire.driver_ref().is_broken()) {
+        st.broken = true;
+    }
+    if (self.owns_stmt && self.stmt_id != 0) {
+        st.wire.driver().close_stmt(self.stmt_id);
+        self.stmt_id = 0;
+    }
+    st.cursor_stmt_id = 0;
+    st.cursor_owns_stmt = false;
+    bx.release();
+    self.acquired = false;
+    self.done = true;
+    return task::Poll<Result<T, SqlError>>.ready { value: err(move e) };
+}
+
+fn QueryOneOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<Result<T, SqlError>> {
+    if (self.done) {
+        return task::Poll<Result<T, SqlError>>.ready { value: err(conn_err_busy()), };
+    }
+    let conn_ref = self.conn.clone();
+    let bx = conn_ref.get();
+    if (!self.acquired) {
+        if let pr = memory::replace(&mut self.params_res, null) {
+            match move pr {
+                ok(plist) => {
+                    self.params = move plist;
+                },
+                err(e) => {
+                    self.done = true;
+                    return task::Poll<Result<T, SqlError>>.ready { value: err(move e) };
+                },
+            }
+        }
+        if (!self.owns_stmt && (!self.stmt_is_open || self.stmt_id == 0)) {
+            self.done = true;
+            return task::Poll<Result<T, SqlError>>.ready {
+                value: err(
+                    SqlError.with_detail(.invalid_argument, 0, "AsyncStatement is closed")
+                ),
+            };
+        }
+        if (!bx.try_acquire()) {
+            self.done = true;
+            return task::Poll<Result<T, SqlError>>.ready { value: err(conn_err_busy()) };
+        }
+        self.acquired = true;
+    }
+
+    var g = bx.inner.lock();
+    let st = g.get_mut();
+    while (true) {
+        if (self.phase == QO_INIT) {
+            if (st.uncommitted_tx_dropped) {
+                return self.finish_err(
+                    bx,
+                    st,
+                    conn_err_broken("async connection poisoned by dropped uncommitted transaction")
+                );
+            }
+            if (st.broken || st.wire.driver_ref().is_broken()) {
+                st.broken = true;
+                return self.finish_err(
+                    bx,
+                    st,
+                    conn_err_broken("async SQL connection is broken")
+                );
+            }
+            flush_deferred_closes_locked(st);
+            if (st.open_cursor_dropped) {
+                st.wire.driver().start_close_cursor();
+                self.phase = QO_DRAIN_CURSOR;
+                continue;
+            }
+            if (st.wire.driver_ref().has_open_cursor()) {
+                return self.finish_err(bx, st, conn_err_busy());
+            }
+            if (self.owns_stmt) {
+                let s = if let sq = &self.sql { sq.view() } else { "" };
+                match st.wire.driver().start_prepare(s) {
+                    ok() => {
+                        self.phase = QO_PREP;
+                        continue;
+                    },
+                    err(e) => {
+                        return self.finish_err(bx, st, move e);
+                    },
+                }
+            }
+            st.cursor_stmt_id = self.stmt_id;
+            st.cursor_owns_stmt = false;
+            let wa = WireArgs.params { p: self.params.as_slice() };
+            match st.wire.driver().start_open_cursor(self.stmt_id, &wa) {
+                ok() => {
+                    self.phase = QO_POLL_OPEN;
+                    continue;
+                },
+                err(e) => {
+                    return self.finish_err(bx, st, move e);
+                },
+            }
+        }
+        if (self.phase == QO_DRAIN_CURSOR) {
+            match st.wire.driver().poll_close_cursor(cx) {
+                .pending => {
+                    return task::Poll<Result<T, SqlError>>.pending;
+                },
+                .ready { value: _ } => {
+                    st.open_cursor_dropped = false;
+                    if (st.wire.driver_ref().is_broken()) {
+                        st.broken = true;
+                        return self.finish_err(
+                            bx,
+                            st,
+                            conn_err_broken("async SQL connection is broken")
+                        );
+                    }
+                    if (self.owns_stmt) {
+                        let s = if let sq = &self.sql { sq.view() } else { "" };
+                        match st.wire.driver().start_prepare(s) {
+                            ok() => {
+                                self.phase = QO_PREP;
+                                continue;
+                            },
+                            err(e) => {
+                                return self.finish_err(bx, st, move e);
+                            },
+                        }
+                    }
+                    st.cursor_stmt_id = self.stmt_id;
+                    st.cursor_owns_stmt = false;
+                    let wa = WireArgs.params { p: self.params.as_slice() };
+                    match st.wire.driver().start_open_cursor(self.stmt_id, &wa) {
+                        ok() => {
+                            self.phase = QO_POLL_OPEN;
+                            continue;
+                        },
+                        err(e) => {
+                            return self.finish_err(bx, st, move e);
+                        },
+                    }
+                },
+            }
+        }
+        if (self.phase == QO_PREP) {
+            match st.wire.driver().poll_prepare(cx) {
+                .pending => {
+                    return task::Poll<Result<T, SqlError>>.pending;
+                },
+                .ready { value: f1_res } => {
+                    match move f1_res {
+                        ok(id) => {
+                            self.stmt_id = id;
+                            st.cursor_stmt_id = id;
+                            st.cursor_owns_stmt = true;
+                            let wa = WireArgs.params { p: self.params.as_slice() };
+                            match st.wire.driver().start_open_cursor(id, &wa) {
+                                ok() => {
+                                    self.phase = QO_POLL_OPEN;
+                                    continue;
+                                },
+                                err(e) => {
+                                    return self.finish_err(bx, st, move e);
+                                },
+                            }
+                        },
+                        err(e) => {
+                            return self.finish_err(bx, st, move e);
+                        },
+                    }
+                },
+            }
+        }
+        if (self.phase == QO_POLL_OPEN) {
+            match st.wire.driver().poll_open_cursor(cx) {
+                .pending => {
+                    return task::Poll<Result<T, SqlError>>.pending;
+                },
+                .ready { value: open_err } => {
+                    if let oe = move open_err {
+                        return self.finish_err(bx, st, move oe);
+                    }
+                    match value::build_col_map<T>(
+                        st.wire.driver_ref().header(),
+                        &mut self.col_map
+                    ) {
+                        ok() => {
+                            match st.wire.driver().start_fetch() {
+                                ok() => {
+                                    self.phase = QO_POLL_FETCH1;
+                                    continue;
+                                },
+                                err(e) => {
+                                    self.pending_err = move e;
+                                    st.wire.driver().start_close_cursor();
+                                    self.phase = QO_POLL_CLOSE;
+                                    continue;
+                                },
+                            }
+                        },
+                        err(e) => {
+                            self.pending_err = move e;
+                            st.wire.driver().start_close_cursor();
+                            self.phase = QO_POLL_CLOSE;
+                            continue;
+                        },
+                    }
+                },
+            }
+        }
+        if (self.phase == QO_POLL_FETCH1) {
+            match st.wire.driver().poll_fetch(cx) {
+                .pending => {
+                    return task::Poll<Result<T, SqlError>>.pending;
+                },
+                .ready { value: f1_res } => {
+                    match move f1_res {
+                        ok(has_row) => {
+                            if (!has_row) {
+                                self.pending_err = SqlError.of(.not_found);
+                                if (st.wire.driver_ref().has_open_cursor()) {
+                                    st.wire.driver().start_close_cursor();
+                                    self.phase = QO_POLL_CLOSE;
+                                    continue;
+                                }
+                                let err_out = memory::replace(&mut self.pending_err, null);
+                                if let se = move err_out {
+                                    return self.finish_err(bx, st, move se);
+                                }
+                                return self.finish_err(bx, st, SqlError.of(.not_found));
+                            }
+                            match value::decode_reader_row<T>(
+                                st.wire.driver_ref().row(),
+                                self.col_map.as_slice()
+                            ) {
+                                ok(v) => {
+                                    self.first_val = move v;
+                                    match st.wire.driver().start_fetch() {
+                                        ok() => {
+                                            self.phase = QO_POLL_FETCH2;
+                                            continue;
+                                        },
+                                        err(e) => {
+                                            self.pending_err = move e;
+                                            if (st.wire.driver_ref().has_open_cursor()) {
+                                                st.wire.driver().start_close_cursor();
+                                                self.phase = QO_POLL_CLOSE;
+                                                continue;
+                                            }
+                                            let err_out = memory::replace(
+                                                &mut self.pending_err,
+                                                null
+                                            );
+                                            if let se = move err_out {
+                                                return self.finish_err(bx, st, move se);
+                                            }
+                                            return self.finish_err(
+                                                bx,
+                                                st,
+                                                SqlError.of(.not_found)
+                                            );
+                                        },
+                                    }
+                                },
+                                err(e) => {
+                                    self.pending_err = move e;
+                                    st.wire.driver().start_close_cursor();
+                                    self.phase = QO_POLL_CLOSE;
+                                    continue;
+                                },
+                            }
+                        },
+                        err(e) => {
+                            self.pending_err = move e;
+                            if (st.wire.driver_ref().has_open_cursor()) {
+                                st.wire.driver().start_close_cursor();
+                                self.phase = QO_POLL_CLOSE;
+                                continue;
+                            }
+                            let err_out = memory::replace(&mut self.pending_err, null);
+                            if let se = move err_out {
+                                return self.finish_err(bx, st, move se);
+                            }
+                            return self.finish_err(bx, st, SqlError.of(.not_found));
+                        },
+                    }
+                },
+            }
+        }
+        if (self.phase == QO_POLL_FETCH2) {
+            match st.wire.driver().poll_fetch(cx) {
+                .pending => {
+                    return task::Poll<Result<T, SqlError>>.pending;
+                },
+                .ready { value: f1_res } => {
+                    match move f1_res {
+                        ok(has_extra) => {
+                            if (has_extra) {
+                                self.pending_err = SqlError.of(.multiple_rows);
+                                st.wire.driver().start_close_cursor();
+                                self.phase = QO_POLL_CLOSE;
+                                continue;
+                            }
+                            if (st.wire.driver_ref().has_open_cursor()) {
+                                st.wire.driver().start_close_cursor();
+                                self.phase = QO_POLL_CLOSE;
+                                continue;
+                            }
+                            if (st.wire.driver_ref().is_broken()) {
+                                st.broken = true;
+                            }
+                            if (self.owns_stmt && self.stmt_id != 0) {
+                                st.wire.driver().close_stmt(self.stmt_id);
+                                self.stmt_id = 0;
+                            }
+                            st.cursor_stmt_id = 0;
+                            st.cursor_owns_stmt = false;
+                            bx.release();
+                            self.acquired = false;
+                            self.done = true;
+                            let val_opt = memory::replace(&mut self.first_val, null);
+                            if let val = move val_opt {
+                                return task::Poll<Result<T, SqlError>>.ready {
+                                    value: ok(move val)
+                                };
+                            }
+                            return task::Poll<Result<T, SqlError>>.ready {
+                                value: err(SqlError.of(.not_found))
+                            };
+                        },
+                        err(e) => {
+                            self.pending_err = move e;
+                            if (st.wire.driver_ref().has_open_cursor()) {
+                                st.wire.driver().start_close_cursor();
+                                self.phase = QO_POLL_CLOSE;
+                                continue;
+                            }
+                            let err_out = memory::replace(&mut self.pending_err, null);
+                            if let se = move err_out {
+                                return self.finish_err(bx, st, move se);
+                            }
+                            return self.finish_err(bx, st, SqlError.of(.not_found));
+                        },
+                    }
+                },
+            }
+        }
+        match st.wire.driver().poll_close_cursor(cx) {
+            .pending => {
+                return task::Poll<Result<T, SqlError>>.pending;
+            },
+            .ready { value: _ } => {
+                if (st.wire.driver_ref().is_broken()) {
+                    st.broken = true;
+                }
+                if let se = memory::replace(&mut self.pending_err, null) {
+                    return self.finish_err(bx, st, move se);
+                }
+                if (self.owns_stmt && self.stmt_id != 0) {
+                    st.wire.driver().close_stmt(self.stmt_id);
+                    self.stmt_id = 0;
+                }
+                st.cursor_stmt_id = 0;
+                st.cursor_owns_stmt = false;
+                bx.release();
+                self.acquired = false;
+                self.done = true;
+                let val_opt = memory::replace(&mut self.first_val, null);
+                if let val = move val_opt {
+                    return task::Poll<Result<T, SqlError>>.ready { value: ok(move val) };
+                }
+                return task::Poll<Result<T, SqlError>>.ready {
+                    value: err(SqlError.of(.not_found))
+                };
+            },
+        }
+    }
+}
+
 /// Executes `sql` with `params` and decodes the single result row as `T` asynchronously.
 pub fn AsyncConnection.query_one<T: meta::Record + Transfer>(
     self: &mut Self,
     sql: StringView,
     params: Slice<SqlParam>
 ): AsyncResultOp<T> {
-    let op = query_one_typed_owned<T>(
-        self.conn.clone(),
-        String.from(sql),
-        ok(clone_params_owned(params))
-    );
+    let op = QueryOneOp<T> {
+        conn: self.conn.clone(),
+        sql: String.from(sql),
+        params_res: ok(clone_params_owned(params)),
+        params: ArrayList<SqlParam>.new(),
+        stmt_id: 0,
+        stmt_is_open: true,
+        owns_stmt: true,
+        phase: QO_INIT,
+        acquired: false,
+        done: false,
+        col_map: ArrayList<usize>.new(),
+        first_val: null,
+        pending_err: null,
+    };
     return into_result_op(erase_op(move op));
 }
 
@@ -1670,11 +2118,21 @@ pub fn AsyncConnection.query_one_args<T: meta::Record + Transfer>(
     sql: StringView,
     params args: Slice<&SqlEncode>
 ): AsyncResultOp<T> {
-    let op = query_one_typed_owned<T>(
-        self.conn.clone(),
-        String.from(sql),
-        encode_args_owned(args)
-    );
+    let op = QueryOneOp<T> {
+        conn: self.conn.clone(),
+        sql: String.from(sql),
+        params_res: encode_args_owned(args),
+        params: ArrayList<SqlParam>.new(),
+        stmt_id: 0,
+        stmt_is_open: true,
+        owns_stmt: true,
+        phase: QO_INIT,
+        acquired: false,
+        done: false,
+        col_map: ArrayList<usize>.new(),
+        first_val: null,
+        pending_err: null,
+    };
     return into_result_op(erase_op(move op));
 }
 
@@ -2075,12 +2533,21 @@ pub fn AsyncStatement.query_one<T: meta::Record + Transfer>(
     self: &mut Self,
     params: Slice<SqlParam>
 ): AsyncResultOp<T> {
-    let op = stmt_query_one_typed_owned<T>(
-        self.conn.clone(),
-        self.stmt_id,
-        !self.closed,
-        ok(clone_params_owned(params))
-    );
+    let op = QueryOneOp<T> {
+        conn: self.conn.clone(),
+        sql: null,
+        params_res: ok(clone_params_owned(params)),
+        params: ArrayList<SqlParam>.new(),
+        stmt_id: self.stmt_id,
+        stmt_is_open: !self.closed,
+        owns_stmt: false,
+        phase: QO_INIT,
+        acquired: false,
+        done: false,
+        col_map: ArrayList<usize>.new(),
+        first_val: null,
+        pending_err: null,
+    };
     return into_result_op(erase_op(move op));
 }
 
@@ -2089,12 +2556,21 @@ pub fn AsyncStatement.query_one_args<T: meta::Record + Transfer>(
     self: &mut Self,
     params args: Slice<&SqlEncode>
 ): AsyncResultOp<T> {
-    let op = stmt_query_one_typed_owned<T>(
-        self.conn.clone(),
-        self.stmt_id,
-        !self.closed,
-        encode_args_owned(args)
-    );
+    let op = QueryOneOp<T> {
+        conn: self.conn.clone(),
+        sql: null,
+        params_res: encode_args_owned(args),
+        params: ArrayList<SqlParam>.new(),
+        stmt_id: self.stmt_id,
+        stmt_is_open: !self.closed,
+        owns_stmt: false,
+        phase: QO_INIT,
+        acquired: false,
+        done: false,
+        col_map: ArrayList<usize>.new(),
+        first_val: null,
+        pending_err: null,
+    };
     return into_result_op(erase_op(move op));
 }
 
@@ -3751,27 +4227,42 @@ fn PoolReleaseOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<bool>
 /// Explicitly resets and returns the connection asynchronously to the pool (draining any
 /// abandoned cursor or open transaction cleanly before returning it idle). Dropping the
 /// returned operation mid-flight discards the connection cleanly without leaking pool capacity.
+struct ReadyBoolOp impl task::Operation, unsafe Transfer {
+    val: bool;
+}
+
+type ReadyBoolOp.Output = bool;
+
+fn ReadyBoolOp.poll(self: &mut Self, _cx: &mut task::Context): task::Poll<bool> {
+    return task::Poll<bool>.ready { value: self.val };
+}
+
 pub fn AsyncPooledConn.release(self: &mut Self): AsyncOp<bool> {
     let opt = memory::replace(&mut self.inner, null);
     if (opt == null) {
-        return erase_op(unit_result_to_bool(async_noop()));
+        return erase_op(ReadyBoolOp { val: true });
     }
     let f = self.release_fn;
     let c = unwrap_conn_opt(move opt);
+    if (self.discard_flag) {
+        discard move c;
+        f(self.pool_ptr, null, false);
+        return erase_op(ReadyBoolOp { val: false });
+    }
+    if (c.is_clean_for_idle_sync()) {
+        f(self.pool_ptr, move c, true);
+        return erase_op(ReadyBoolOp { val: true });
+    }
     let box_handle = c.conn.clone();
     discard move c;
-    let reset_op: AsyncOp<bool>? = if (self.discard_flag) {
-        null
-    } else {
-        erase_op(reset_conn_box_bool(box_handle.clone()))
-    };
+    let reset_op: AsyncOp<bool>? = erase_op(reset_conn_box_bool(box_handle.clone()));
     return erase_op(
         PoolReleaseOp {
             conn: move box_handle,
             reset_op: move reset_op,
             pool_ptr: self.pool_ptr,
             release_fn: f,
-            force_discard: self.discard_flag,
+            force_discard: false,
             done: false,
         }
     );

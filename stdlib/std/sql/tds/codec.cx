@@ -1592,7 +1592,14 @@ pub fn decode_utf16le_to_scratch(raw: Slice<u8>, scratch: &mut ArrayList<u8>): (
     var enc: u8[4] = [0; 4];
     var i: usize = 0;
     while (i < raw.len()) {
-        let u = (raw[i] as u16) | ((raw[i + 1] as u16) << 8);
+        let lo0 = raw[i];
+        let hi0 = raw[i + 1];
+        if (hi0 == 0 && lo0 <= 0x7F) {
+            scratch.push(lo0);
+            i += 2;
+            continue;
+        }
+        let u = (lo0 as u16) | ((hi0 as u16) << 8);
         i += 2;
         var cp: u32 = u as u32;
         if (u >= 0xD800 && u <= 0xDBFF) {

@@ -115,7 +115,7 @@ const DEFAULT_WRITE_CAP: usize = 1073741824 + 64;
 const DEFAULT_STMT_CACHE_CAP: usize = 128;
 const CANCEL_DRAIN_MS: u64 = 5000;
 const CANCEL_CONNECT_MS: u64 = 5000;
-const IO_SCRATCH_BYTES: usize = 16384;
+const IO_SCRATCH_BYTES: usize = 65536;
 
 /// PostgreSQL TLS verification mode (`sslmode`).
 pub enum SslMode: u8 {
@@ -865,6 +865,7 @@ fn open_transport(cfg: &PgConfig): (Transport, usize, bool, ArrayList<u8>?) fail
 enum CellSlot {
     raw,
     text_slot { idx: usize },
+    scratch_slot { start: usize, end: usize },
     blob_slot { idx: usize },
     synthetic_bool { v: bool },
     synthetic_i64 { v: i64 },
@@ -883,6 +884,7 @@ struct PgRowReader impl ColReader {
     cell_kinds: ArrayList<i32>;
     cell_slots: ArrayList<CellSlot>;
     text_bufs: ArrayList<String>;
+    scratch: ArrayList<u8>;
     blob_bufs: ArrayList<ArrayList<u8>>;
 }
 
@@ -895,6 +897,7 @@ fn PgRowReader.new(): PgRowReader {
         cell_kinds: ArrayList<i32>.new(),
         cell_slots: ArrayList<CellSlot>.new(),
         text_bufs: ArrayList<String>.new(),
+        scratch: ArrayList<u8>.new(),
         blob_bufs: ArrayList<ArrayList<u8>>.new(),
     };
 }
@@ -908,6 +911,7 @@ fn PgRowReader.release_current_row(self: &mut Self) {
     self.cell_kinds.clear();
     self.cell_slots.clear();
     self.text_bufs.clear();
+    self.scratch.clear();
     self.blob_bufs.clear();
 }
 
@@ -1016,6 +1020,7 @@ fn PgRowReader.bind_row(self: &mut Self, total_len: usize) fails SqlError {
     self.cell_kinds.clear();
     self.cell_slots.clear();
     self.text_bufs.clear();
+    self.scratch.clear();
     self.blob_bufs.clear();
     let unread = self.recv.unread();
     let body = unread[5..total_len];
@@ -1129,13 +1134,15 @@ fn PgRowReader.bind_row(self: &mut Self, total_len: usize) fails SqlError {
                     },
                 }
             } else if (oid == codec::OID_NUMERIC) {
-                let nv = try codec::decode_numeric_bin(raw);
-                match move nv {
-                    .finite { text } => {
-                        let sidx = self.text_bufs.len();
-                        self.text_bufs.push(move text);
+                let s_start = self.scratch.len();
+                let nk = try codec::decode_numeric_bin_into(raw, &mut self.scratch);
+                match nk {
+                    .finite => {
+                        let s_end = self.scratch.len();
                         self.cell_kinds.push(COL_DECIMAL);
-                        self.cell_slots.push(CellSlot.text_slot { idx: sidx });
+                        self.cell_slots.push(
+                            CellSlot.scratch_slot { start: s_start, end: s_end }
+                        );
                     },
                     .nan => {
                         let sidx = self.text_bufs.len();
@@ -1331,6 +1338,21 @@ fn PgRowReader.col_text(self: &Self, idx: usize): StringView fails SqlError from
         .text_slot { idx: sidx } => {
             return ok(self.text_bufs[*sidx].view());
         },
+        .scratch_slot { start, end } => {
+            let sv = match utf8::view(self.scratch.as_slice()[*start..*end]) {
+                ok(v) => v,
+                err(_) => {
+                    return err(
+                        SqlError.with_detail(
+                            .protocol_error,
+                            0,
+                            "invalid UTF-8 in scratch text cell"
+                        )
+                    );
+                },
+            };
+            return ok(sv);
+        },
         _ => {
             let raw = self.raw_cell(idx);
             if (self.col_descs[idx].format == 1 && self.col_descs[idx].type_oid == codec::OID_JSONB) {
@@ -1428,6 +1450,12 @@ fn PgRowReader.col_decimal(self: &Self, idx: usize): StringView from self {
     match &self.cell_slots[idx] {
         .text_slot { idx: sidx } => {
             return self.text_bufs[*sidx].view();
+        },
+        .scratch_slot { start, end } => {
+            return match utf8::view(self.scratch.as_slice()[*start..*end]) {
+                ok(v) => v,
+                err(_) => "0",
+            };
         },
         _ => {
             assert(false, "PgRowReader: not a DECIMAL cell");
@@ -2376,9 +2404,9 @@ fn PgConn.write_all_nonblocking(self: &mut Self, bytes: Slice<u8>, deadline: Ins
 }
 
 fn PgConn.read_more(self: &mut Self, deadline: Instant?) fails SqlError {
-    var tmp: u8[IO_SCRATCH_BYTES] = [0; IO_SCRATCH_BYTES];
     while (true) {
-        match self.transport.read(&mut tmp[..]) {
+        let scratch = self.row_reader.recv.io_scratch_mut(IO_SCRATCH_BYTES);
+        match self.transport.read(scratch) {
             ok(n) => {
                 if (n == 0) {
                     self.mark_broken();
@@ -2386,7 +2414,7 @@ fn PgConn.read_more(self: &mut Self, deadline: Instant?) fails SqlError {
                     se.cause = .connection_lost;
                     return err(move se);
                 }
-                match self.row_reader.recv.feed(tmp[0..n]) {
+                match self.row_reader.recv.feed_io_scratch(n) {
                     ok() => {
                         return ok();
                     },
@@ -2418,7 +2446,12 @@ fn PgConn.read_more(self: &mut Self, deadline: Instant?) fails SqlError {
 
 /// Reads and decodes the next PostgreSQL backend frame without consuming it when `keep_frame` is true
 /// (used for `DataRow` zero-copy reading).
-fn PgConn.next_msg(self: &mut Self, deadline: Instant?, keep_data_row: bool): (u8, usize, BackendMsg) fails SqlError {
+struct LazyCall {
+    armed: bool;
+    deadline: Instant?;
+}
+
+fn PgConn.next_msg_lazy(self: &mut Self, call: &mut LazyCall, keep_data_row: bool): (u8, usize, BackendMsg) fails SqlError {
     while (true) {
         let st = match proto::next_frame(&mut self.row_reader.recv) {
             ok(s) => s,
@@ -2429,9 +2462,23 @@ fn PgConn.next_msg(self: &mut Self, deadline: Instant?, keep_data_row: bool): (u
         };
         match st {
             .incomplete { hint: _ } => {
-                try self.read_more(deadline);
+                if (!call.armed) {
+                    call.deadline = self.begin_call();
+                    call.armed = true;
+                }
+                try self.read_more(call.deadline);
             },
             .ready { tag, total_len } => {
+                if (keep_data_row && tag == b'D') {
+                    match self.proto_state.on_data_row() {
+                        ok() => {},
+                        err(e) => {
+                            self.mark_broken();
+                            return err(move e);
+                        },
+                    }
+                    return ok((tag, total_len, BackendMsg.data_row { col_count: 0 }));
+                }
                 let unread = self.row_reader.recv.unread();
                 let body = unread[5..total_len];
                 let msg = match proto::decode_body(tag, body, &mut self.server_params) {
@@ -2478,6 +2525,11 @@ fn PgConn.next_msg(self: &mut Self, deadline: Instant?, keep_data_row: bool): (u
             },
         }
     }
+}
+
+fn PgConn.next_msg(self: &mut Self, deadline: Instant?, keep_data_row: bool): (u8, usize, BackendMsg) fails SqlError {
+    var call = LazyCall { armed: true, deadline: deadline };
+    return self.next_msg_lazy(&mut call, keep_data_row);
 }
 
 fn PgConn.adjust_error_cause(self: &Self, e: SqlError): SqlError {
@@ -3577,16 +3629,30 @@ pub fn PgConn.fetch(self: &mut Self): bool fails SqlError {
     // Release previous row's frame before reading next frame.
     self.row_reader.release_current_row();
 
-    let deadline = self.begin_call();
+    var call = LazyCall { armed: false, deadline: null };
     var err_out: SqlError? = null;
     while (true) {
-        let (_tag, total_len, msg) = match self.next_msg(deadline, true) {
-            ok(t) => move t,
+        var next_opt: (u8, usize, BackendMsg)? = null;
+        match self.next_msg_lazy(&mut call, true) {
+            ok(t) => {
+                next_opt = move t;
+            },
             err(e) => {
-                self.end_call();
+                if (call.armed) {
+                    self.end_call();
+                }
                 self.cursor_open = false;
                 return err(move e);
             },
+        }
+        let (_tag, total_len, msg) = if let t = move next_opt {
+            move t
+        } else {
+            if (call.armed) {
+                self.end_call();
+            }
+            self.cursor_open = false;
+            return ok(false);
         };
         match move msg {
             .row_description { cols: rcols } => {
@@ -3604,7 +3670,9 @@ pub fn PgConn.fetch(self: &mut Self): bool fails SqlError {
                 self.cur_header = RowHeader.new(ArrayList<String>.new());
             },
             .data_row { col_count: _ } => {
-                self.end_call();
+                if (call.armed) {
+                    self.end_call();
+                }
                 match self.row_reader.bind_row(total_len) {
                     ok() => {
                         return ok(true);
@@ -3635,7 +3703,9 @@ pub fn PgConn.fetch(self: &mut Self): bool fails SqlError {
                 let err_val = self.adjust_error_cause(fields.to_sql_error());
                 if (fields.breaks_connection()) {
                     self.mark_broken();
-                    self.end_call();
+                    if (call.armed) {
+                        self.end_call();
+                    }
                     self.cursor_open = false;
                     if let prev = move err_out {
                         return err(move prev);
@@ -3647,7 +3717,9 @@ pub fn PgConn.fetch(self: &mut Self): bool fails SqlError {
                 }
             },
             .ready_for_query { status: _ } => {
-                self.end_call();
+                if (call.armed) {
+                    self.end_call();
+                }
                 self.cursor_ready_seen = true;
                 self.cursor_open = false;
                 self.cursor_cancelled = false;
@@ -3659,7 +3731,9 @@ pub fn PgConn.fetch(self: &mut Self): bool fails SqlError {
             },
             _ => {
                 self.mark_broken();
-                self.end_call();
+                if (call.armed) {
+                    self.end_call();
+                }
                 self.cursor_open = false;
                 return err(
                     SqlError.with_detail(
@@ -6207,7 +6281,6 @@ fn PgConn.drain_async_frames(self: &mut Self, blocking_deadline: Instant?) fails
         e.cause = .connection_lost;
         return err(move e);
     }
-    var tmp: u8[IO_SCRATCH_BYTES] = [0; IO_SCRATCH_BYTES];
     while (true) {
         while (true) {
             let st = match proto::next_frame(&mut self.row_reader.recv) {
@@ -6266,7 +6339,8 @@ fn PgConn.drain_async_frames(self: &mut Self, blocking_deadline: Instant?) fails
         if (self.notify_head < self.notifications.len()) {
             return ok();
         }
-        match self.transport.read(&mut tmp[..]) {
+        let scratch = self.row_reader.recv.io_scratch_mut(IO_SCRATCH_BYTES);
+        match self.transport.read(scratch) {
             ok(n) => {
                 if (n == 0) {
                     self.mark_broken();
@@ -6274,7 +6348,7 @@ fn PgConn.drain_async_frames(self: &mut Self, blocking_deadline: Instant?) fails
                     se.cause = .connection_lost;
                     return err(move se);
                 }
-                match self.row_reader.recv.feed(tmp[0..n]) {
+                match self.row_reader.recv.feed_io_scratch(n) {
                     ok() => {},
                     err(be) => {
                         self.mark_broken();

@@ -1,0 +1,795 @@
+{
+  "date": "2026-12-08",
+  "git_rev": "4e64a59d7",
+  "host": "windows",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "cpu_count": 32,
+  "server": "SQL Server 2022 (docker, scripts/sql_servers.py)",
+  "server_key": "mssql",
+  "odbc_driver": "ODBC Driver 18 for SQL Server",
+  "host_noisy": true,
+  "cpu_load_pct_at_start": 100.0,
+  "cpu_load_pct_at_end": 51.0,
+  "deps": {
+    "rust": {
+      "bb8": "0.9.1",
+      "bb8-tiberius": "0.17.0",
+      "deadpool-postgres": "0.15.0",
+      "mysql": "28.0.4",
+      "odbc-api": "30.1.0",
+      "sqlx": "0.9.1",
+      "tiberius": "0.13.0",
+      "tokio": "1.54.1",
+      "tokio-postgres": "0.7.19"
+    },
+    "go": {
+      "github.com/jackc/pgx/v5": "v5.13.0",
+      "github.com/go-sql-driver/mysql": "v1.11.0",
+      "github.com/microsoft/go-mssqldb": "v1.12.0"
+    }
+  },
+  "config": {
+    "repeats": 3,
+    "threads": 4,
+    "concurrency": 256,
+    "bulk_rows": 5000,
+    "select_ops": 5000,
+    "select_rows": 10000,
+    "scan_rows": 50000,
+    "pool_ops": 20000,
+    "batch_ops": 5000,
+    "copy_rows": 100000,
+    "concurrent_ops": 20480,
+    "quiet_pct": 30.0,
+    "smoke": false
+  },
+  "workloads": [
+    "insert_bulk",
+    "insert_batch",
+    "select_pk",
+    "scan",
+    "scan_rich",
+    "pool_read",
+    "batch",
+    "bulk",
+    "concurrent"
+  ],
+  "workload_desc": {
+    "insert_bulk": "N prepared INSERTs in one transaction (one round trip each)",
+    "insert_batch": "N rows via chunked multi-row INSERT VALUES (1000 rows/stmt on PG/MySQL, 400 on MSSQL)",
+    "select_pk": "N point lookups by primary key, one prepared statement, single connection",
+    "scan": "SELECT all rows, decode 5 columns into structs",
+    "scan_rich": "SELECT all rows across bool, i32, i64, f64, Decimal, Date, Timestamp, Uuid, Bytea + nulls",
+    "pool_read": "N point lookups across T OS threads over a warm pool",
+    "batch": "N heterogeneous ops in 50-op batches (25 INSERT + 25 SELECT; SqlBatch / pgx.Batch / tokio-postgres pipeline)",
+    "bulk": "N rows via native bulk load (PG binary COPY / bulk_insert<T> / CopyFrom / BinaryCopyInWriter; MySQL 2000-row chunked INSERT)",
+    "concurrent": "N point lookups across C concurrent tasks on 1 OS thread over a 32-conn pool"
+  },
+  "impls": {
+    "crux_native": {
+      "clean_build_s": 20.52289819996804,
+      "incr_build_s": 0.1582516001071781,
+      "toolchain": "cruxc 0.4.1-prototype",
+      "binary_bytes": 5690368,
+      "label": "Crux std::sql (native)"
+    },
+    "crux_async": {
+      "clean_build_s": 13.791078499983996,
+      "incr_build_s": 0.1819076999090612,
+      "toolchain": "cruxc 0.4.1-prototype",
+      "binary_bytes": 5513216,
+      "label": "Crux std::sql (async)"
+    },
+    "crux_native_preopt": {
+      "clean_build_s": 0.0,
+      "incr_build_s": 0.0,
+      "toolchain": "prebuilt",
+      "binary_bytes": 5690880,
+      "label": "Crux [crux_native_preopt]"
+    },
+    "crux_async_preopt": {
+      "clean_build_s": 0.0,
+      "incr_build_s": 0.0,
+      "toolchain": "prebuilt",
+      "binary_bytes": 5518336,
+      "label": "Crux [crux_async_preopt]"
+    }
+  },
+  "results": {
+    "crux_native": {
+      "insert_bulk": {
+        "runs": 3,
+        "ops": 5000,
+        "ns_per_op_median": 1669052.88,
+        "ns_per_op_min": 1361058.74,
+        "ns_per_op_max": 2492268.38,
+        "spread_pct": 67.77554225843342,
+        "ops_per_s_median": 599.1421913486648,
+        "samples_ns": [
+          12461341900,
+          8345264400,
+          6805293700
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "5000"
+      },
+      "insert_batch": {
+        "runs": 3,
+        "ops": 5000,
+        "ns_per_op_median": 222719.84,
+        "ns_per_op_min": 107597.28,
+        "ns_per_op_max": 534351.28,
+        "spread_pct": 191.61023104183263,
+        "ops_per_s_median": 4489.945754271375,
+        "samples_ns": [
+          1113599200,
+          2671756400,
+          537986400
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "5000"
+      },
+      "select_pk": {
+        "runs": 3,
+        "ops": 5000,
+        "ns_per_op_median": 2100981.68,
+        "ns_per_op_min": 1161565.98,
+        "ns_per_op_max": 2469579.72,
+        "spread_pct": 62.2572653751079,
+        "ops_per_s_median": 475.96797702681533,
+        "samples_ns": [
+          12347898600,
+          5807829900,
+          10504908400
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "187797500"
+      },
+      "scan": {
+        "runs": 3,
+        "ops": 50000,
+        "ns_per_op_median": 4694.428,
+        "ns_per_op_min": 1113.728,
+        "ns_per_op_max": 4912.528,
+        "spread_pct": 80.92146689649942,
+        "ops_per_s_median": 213018.49767426404,
+        "samples_ns": [
+          55686400,
+          245626400,
+          234721400
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "10628000000"
+      },
+      "scan_rich": {
+        "runs": 3,
+        "ops": 50000,
+        "ns_per_op_median": 2609.842,
+        "ns_per_op_min": 725.124,
+        "ns_per_op_max": 4663.472,
+        "spread_pct": 150.90369455315684,
+        "ops_per_s_median": 383164.9578786762,
+        "samples_ns": [
+          36256200,
+          130492100,
+          233173600
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "113624497755"
+      },
+      "pool_read": {
+        "runs": 3,
+        "ops": 20000,
+        "ns_per_op_median": 291191.705,
+        "ns_per_op_min": 174748.855,
+        "ns_per_op_max": 763548.98,
+        "spread_pct": 202.203605009971,
+        "ops_per_s_median": 3434.1637582018348,
+        "samples_ns": [
+          3494977100,
+          5823834100,
+          15270979600
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "751115000"
+      },
+      "batch": {
+        "runs": 3,
+        "ops": 5000,
+        "ns_per_op_median": 1131105.36,
+        "ns_per_op_min": 917539.64,
+        "ns_per_op_max": 1196824.76,
+        "spread_pct": 24.69134440314207,
+        "ops_per_s_median": 884.090939150001,
+        "samples_ns": [
+          5655526800,
+          5984123800,
+          4587698200
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "23586250"
+      },
+      "bulk": {
+        "runs": 3,
+        "ops": 100000,
+        "ns_per_op_median": 5074.659,
+        "ns_per_op_min": 3403.863,
+        "ns_per_op_max": 5476.077,
+        "spread_pct": 40.834546715355664,
+        "ops_per_s_median": 197057.57569129276,
+        "samples_ns": [
+          547607700,
+          507465900,
+          340386300
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "100000"
+      },
+      "concurrent": {
+        "skip": "sync client (see crux_async)"
+      }
+    },
+    "crux_async": {
+      "insert_bulk": {
+        "runs": 3,
+        "ops": 5000,
+        "ns_per_op_median": 1481856.92,
+        "ns_per_op_min": 1216838.34,
+        "ns_per_op_max": 2463486.02,
+        "spread_pct": 84.12739875048126,
+        "ops_per_s_median": 674.8289841640042,
+        "samples_ns": [
+          12317430100,
+          6084191700,
+          7409284600
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "5000"
+      },
+      "insert_batch": {
+        "skip": "async twin covers insert_bulk/select_pk/scan/pool_read/concurrent"
+      },
+      "select_pk": {
+        "runs": 3,
+        "ops": 5000,
+        "ns_per_op_median": 1126026.2,
+        "ns_per_op_min": 565847.16,
+        "ns_per_op_max": 2448105.1,
+        "spread_pct": 167.159337855549,
+        "ops_per_s_median": 888.0788031397493,
+        "samples_ns": [
+          12240525500,
+          5630131000,
+          2829235800
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "187797500"
+      },
+      "scan": {
+        "runs": 3,
+        "ops": 50000,
+        "ns_per_op_median": 3836.07,
+        "ns_per_op_min": 1337.016,
+        "ns_per_op_max": 7210.188,
+        "spread_pct": 153.10387975193362,
+        "ops_per_s_median": 260683.4598951531,
+        "samples_ns": [
+          66850800,
+          191803500,
+          360509400
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "10628000000"
+      },
+      "scan_rich": {
+        "skip": "async twin covers insert_bulk/select_pk/scan/pool_read/concurrent"
+      },
+      "pool_read": {
+        "runs": 3,
+        "ops": 20000,
+        "ns_per_op_median": 319645.075,
+        "ns_per_op_min": 191746.205,
+        "ns_per_op_max": 878338.135,
+        "spread_pct": 214.79821955648777,
+        "ops_per_s_median": 3128.4699130746812,
+        "samples_ns": [
+          3834924100,
+          6392901500,
+          17566762700
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "751115000"
+      },
+      "batch": {
+        "skip": "async twin covers insert_bulk/select_pk/scan/pool_read/concurrent"
+      },
+      "bulk": {
+        "skip": "async twin covers insert_bulk/select_pk/scan/pool_read/concurrent"
+      },
+      "concurrent": {
+        "runs": 3,
+        "ops": 20480,
+        "ns_per_op_median": 91054.6044921875,
+        "ns_per_op_min": 46106.09375,
+        "ns_per_op_max": 162283.1298828125,
+        "spread_pct": 127.59051206771264,
+        "ops_per_s_median": 10982.420994270533,
+        "samples_ns": [
+          3323558500,
+          1864798300,
+          944252800
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "769332560"
+      }
+    },
+    "crux_native_preopt": {
+      "insert_bulk": {
+        "runs": 3,
+        "ops": 5000,
+        "ns_per_op_median": 1377099.88,
+        "ns_per_op_min": 1314670.82,
+        "ns_per_op_max": 2594870.0,
+        "spread_pct": 92.96342252240993,
+        "ops_per_s_median": 726.1637405705097,
+        "samples_ns": [
+          12974350000,
+          6885499400,
+          6573354100
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "5000"
+      },
+      "insert_batch": {
+        "runs": 3,
+        "ops": 5000,
+        "ns_per_op_median": 443592.94,
+        "ns_per_op_min": 129082.26,
+        "ns_per_op_max": 461973.96,
+        "spread_pct": 75.04440895745546,
+        "ops_per_s_median": 2254.319015987946,
+        "samples_ns": [
+          2217964700,
+          2309869800,
+          645411300
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "5000"
+      },
+      "select_pk": {
+        "runs": 3,
+        "ops": 5000,
+        "ns_per_op_median": 1652570.92,
+        "ns_per_op_min": 655043.84,
+        "ns_per_op_max": 1834705.98,
+        "spread_pct": 71.38345021828172,
+        "ops_per_s_median": 605.1177519207466,
+        "samples_ns": [
+          9173529900,
+          8262854600,
+          3275219200
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "187797500"
+      },
+      "scan": {
+        "runs": 3,
+        "ops": 50000,
+        "ns_per_op_median": 4175.86,
+        "ns_per_op_min": 2486.19,
+        "ns_per_op_max": 7046.618,
+        "spread_pct": 109.20931257273952,
+        "ops_per_s_median": 239471.6297960181,
+        "samples_ns": [
+          124309500,
+          208793000,
+          352330900
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "10628000000"
+      },
+      "scan_rich": {
+        "runs": 3,
+        "ops": 50000,
+        "ns_per_op_median": 3486.516,
+        "ns_per_op_min": 2380.29,
+        "ns_per_op_max": 8223.726,
+        "spread_pct": 167.60100914494586,
+        "ops_per_s_median": 286819.2774678217,
+        "samples_ns": [
+          119014500,
+          174325800,
+          411186300
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "113624497755"
+      },
+      "pool_read": {
+        "runs": 3,
+        "ops": 20000,
+        "ns_per_op_median": 331393.335,
+        "ns_per_op_min": 249393.465,
+        "ns_per_op_max": 633627.585,
+        "spread_pct": 115.9450355270422,
+        "ops_per_s_median": 3017.562196898136,
+        "samples_ns": [
+          4987869300,
+          6627866700,
+          12672551700
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "751115000"
+      },
+      "batch": {
+        "runs": 3,
+        "ops": 5000,
+        "ns_per_op_median": 1295018.1,
+        "ns_per_op_min": 1064620.26,
+        "ns_per_op_max": 1629269.68,
+        "spread_pct": 43.60166240147531,
+        "ops_per_s_median": 772.1899794296311,
+        "samples_ns": [
+          6475090500,
+          5323101300,
+          8146348400
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "23586250"
+      },
+      "bulk": {
+        "runs": 3,
+        "ops": 100000,
+        "ns_per_op_median": 7964.097,
+        "ns_per_op_min": 4603.945,
+        "ns_per_op_max": 8273.245,
+        "spread_pct": 46.07301995442799,
+        "ops_per_s_median": 125563.5133524868,
+        "samples_ns": [
+          827324500,
+          796409700,
+          460394500
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "100000"
+      },
+      "concurrent": {
+        "skip": "sync client (see crux_async)"
+      }
+    },
+    "crux_async_preopt": {
+      "insert_bulk": {
+        "runs": 3,
+        "ops": 5000,
+        "ns_per_op_median": 1365394.26,
+        "ns_per_op_min": 1274605.4,
+        "ns_per_op_max": 2282348.68,
+        "spread_pct": 73.80602874366853,
+        "ops_per_s_median": 732.389192847493,
+        "samples_ns": [
+          11411743400,
+          6826971300,
+          6373027000
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "5000"
+      },
+      "insert_batch": {
+        "skip": "async twin covers insert_bulk/select_pk/scan/pool_read/concurrent"
+      },
+      "select_pk": {
+        "runs": 3,
+        "ops": 5000,
+        "ns_per_op_median": 1170394.64,
+        "ns_per_op_min": 785722.16,
+        "ns_per_op_max": 3741036.6,
+        "spread_pct": 252.50580778462898,
+        "ops_per_s_median": 854.4126620402159,
+        "samples_ns": [
+          3928610800,
+          5851973200,
+          18705183000
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "187797500"
+      },
+      "scan": {
+        "runs": 3,
+        "ops": 50000,
+        "ns_per_op_median": 3732.422,
+        "ns_per_op_min": 1249.438,
+        "ns_per_op_max": 6220.56,
+        "spread_pct": 133.18756560753312,
+        "ops_per_s_median": 267922.5446640278,
+        "samples_ns": [
+          62471900,
+          186621100,
+          311028000
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "10628000000"
+      },
+      "scan_rich": {
+        "skip": "async twin covers insert_bulk/select_pk/scan/pool_read/concurrent"
+      },
+      "pool_read": {
+        "runs": 3,
+        "ops": 20000,
+        "ns_per_op_median": 357400.13,
+        "ns_per_op_min": 342791.375,
+        "ns_per_op_max": 1193828.495,
+        "spread_pct": 238.11886134456643,
+        "ops_per_s_median": 2797.984432742092,
+        "samples_ns": [
+          7148002600,
+          6855827500,
+          23876569900
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "751115000"
+      },
+      "batch": {
+        "skip": "async twin covers insert_bulk/select_pk/scan/pool_read/concurrent"
+      },
+      "bulk": {
+        "skip": "async twin covers insert_bulk/select_pk/scan/pool_read/concurrent"
+      },
+      "concurrent": {
+        "runs": 3,
+        "ops": 20480,
+        "ns_per_op_median": 100086.630859375,
+        "ns_per_op_min": 51178.6865234375,
+        "ns_per_op_max": 106505.2490234375,
+        "spread_pct": 55.278674109567774,
+        "ops_per_s_median": 9991.34441247236,
+        "samples_ns": [
+          2049774200,
+          2181227500,
+          1048139500
+        ],
+        "rounds": [
+          0,
+          1,
+          2
+        ],
+        "check": "769332560"
+      }
+    }
+  },
+  "check_mismatches": [],
+  "cpu_load_pct_per_round": [
+    100.0,
+    100.0,
+    100.0
+  ],
+  "paired": {
+    "crux_native": {
+      "insert_bulk": null,
+      "insert_batch": null,
+      "select_pk": null,
+      "scan": null,
+      "scan_rich": null,
+      "pool_read": null,
+      "batch": null,
+      "bulk": null,
+      "concurrent": null
+    },
+    "crux_async": {
+      "insert_bulk": {
+        "median": 0.9884513400599337,
+        "min": 0.7290591895446716,
+        "max": 1.0887530981947187,
+        "pairs": 3
+      },
+      "insert_batch": null,
+      "select_pk": {
+        "median": 0.9694035632827331,
+        "min": 0.2693251280515687,
+        "max": 0.9913043422627393,
+        "pairs": 3
+      },
+      "scan": {
+        "median": 1.2004870129870129,
+        "min": 0.7808749385245234,
+        "max": 1.5359034157090066,
+        "pairs": 3
+      },
+      "scan_rich": null,
+      "pool_read": {
+        "median": 1.0977135320527074,
+        "min": 1.0972673039831933,
+        "max": 1.1503363346775737,
+        "pairs": 3
+      },
+      "batch": null,
+      "bulk": null,
+      "concurrent": null
+    },
+    "crux_native_preopt": {
+      "insert_bulk": {
+        "median": 0.9659177678106678,
+        "min": 0.8250786398091833,
+        "max": 1.0411679660278,
+        "pairs": 3
+      },
+      "insert_batch": {
+        "median": 1.1996795829783058,
+        "min": 0.8645510496391063,
+        "max": 1.9917082375777568,
+        "pairs": 3
+      },
+      "select_pk": {
+        "median": 0.7429223544158355,
+        "min": 0.3117798913886769,
+        "max": 1.422709470192989,
+        "pairs": 3
+      },
+      "scan": {
+        "median": 1.5010599800444273,
+        "min": 0.8500429921213679,
+        "max": 2.2323134553499595,
+        "pairs": 3
+      },
+      "scan_rich": {
+        "median": 1.7634341966672045,
+        "min": 1.3359107562833306,
+        "max": 3.282597183378291,
+        "pairs": 3
+      },
+      "pool_read": {
+        "median": 1.1380589807666397,
+        "min": 0.8298453689244664,
+        "max": 1.427153642866501,
+        "pairs": 3
+      },
+      "batch": {
+        "median": 1.14491376824525,
+        "min": 0.8895372953346988,
+        "max": 1.7756940506679362,
+        "pairs": 3
+      },
+      "bulk": {
+        "median": 1.5107977846184413,
+        "min": 1.3525647183802638,
+        "max": 1.5693856473902976,
+        "pairs": 3
+      },
+      "concurrent": null
+    },
+    "crux_async_preopt": {
+      "insert_bulk": {
+        "median": 0.9264711313441918,
+        "min": 0.8601406672919542,
+        "max": 1.1220835300110612,
+        "pairs": 3
+      },
+      "insert_batch": null,
+      "select_pk": {
+        "median": 1.0394026710923778,
+        "min": 0.32095115524247714,
+        "max": 6.611390609435947,
+        "pairs": 3
+      },
+      "scan": {
+        "median": 0.9344974181311219,
+        "min": 0.8627458812447054,
+        "max": 0.9729806807487872,
+        "pairs": 3
+      },
+      "scan_rich": null,
+      "pool_read": {
+        "median": 1.3591900971030935,
+        "min": 1.0724125031490004,
+        "max": 1.8639228348743593,
+        "pairs": 3
+      },
+      "batch": null,
+      "bulk": null,
+      "concurrent": {
+        "median": 1.1100200073539628,
+        "min": 0.6167408216223665,
+        "max": 1.1696854828750112,
+        "pairs": 3
+      }
+    }
+  }
+}

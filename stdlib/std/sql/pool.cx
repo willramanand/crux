@@ -19,6 +19,7 @@ import std::sql::conn::SqlExecutor;
 import std::sql::conn::Tx;
 import std::sql::error::SqlError;
 import std::sql::error::SqlErrorKind;
+import std::sql::mysql::conn as mysql_conn;
 import std::sql::mysql::conn::MySqlConfig;
 import std::sql::pg::conn::PgConfig;
 import std::sql::tds::login::TdsConfig;
@@ -427,6 +428,15 @@ pub fn Pool.odbc_auto(conn_str: StringView, cfg: PoolConfig): Pool fails SqlErro
 /// @fails SqlError as `Connection.connect`.
 pub fn Pool.connect(url: StringView, cfg: PoolConfig): Pool fails SqlError {
     let connector = try wire::connector_for_url(url);
+    let max_conns: usize = if (cfg.max_size == 0) { 1 as usize } else { cfg.max_size };
+    return build_pool(PoolBackend.wire { connector: move connector }, cfg, max_conns);
+}
+
+/// Opens a synchronous connection pool to MySQL using `mysql_cfg` (supporting `with_zlib()` /
+/// `with_zstd()` while preserving A6 link isolation for callers that do not use compression).
+/// @fails SqlError as `Connection.connect_mysql`.
+pub fn Pool.connect_mysql(mysql_cfg: &MySqlConfig, cfg: PoolConfig): Pool fails SqlError {
+    let connector = WireConnector.new(mysql_conn::MySqlConnector.of(mysql_cfg.clone()));
     let max_conns: usize = if (cfg.max_size == 0) { 1 as usize } else { cfg.max_size };
     return build_pool(PoolBackend.wire { connector: move connector }, cfg, max_conns);
 }
