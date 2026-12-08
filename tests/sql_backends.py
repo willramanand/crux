@@ -19,10 +19,10 @@ CERTS_DIR = os.path.join(os.path.dirname(COMPOSE_FILE), "certs")
 CA_CERT = os.path.join(CERTS_DIR, "ca.crt")
 
 # Fixed host ports from docker-compose.yml.
-PORTS = {"postgres": 55432, "mysql": 53306, "mssql": 51433}
+PORTS = {"postgres": 55432, "mysql": 53306, "mariadb": 53307, "mssql": 51433}
 
 # Native wire driver backends (N0.8): use URLs directly without an ODBC driver.
-NATIVE_BACKENDS = ("pg_native", "mysql_native", "tds_native")
+NATIVE_BACKENDS = ("pg_native", "mysql_native", "mariadb_native", "tds_native")
 
 # Map backend name -> compose service name (when backed by a container).
 SERVER_OF = {
@@ -31,13 +31,24 @@ SERVER_OF = {
     "mysql": "mysql",
     "pg_native": "postgres",
     "mysql_native": "mysql",
+    "mariadb_native": "mariadb",
     "tds_native": "mssql",
 }
 
 # Backends of the conformance suite, in run order. `sqlite` needs nothing; `mssql_localdb` needs
 # Windows + SQL Server LocalDB; ODBC server backends need a container plus the matching ODBC driver;
 # `*_native` backends need only the container (URL connection, no ODBC driver required).
-BACKENDS = ("sqlite", "mssql_localdb", "mssql", "postgres", "mysql", "pg_native", "mysql_native", "tds_native")
+BACKENDS = (
+    "sqlite",
+    "mssql_localdb",
+    "mssql",
+    "postgres",
+    "mysql",
+    "pg_native",
+    "mysql_native",
+    "mariadb_native",
+    "tds_native",
+)
 
 # Preferred ODBC driver names per server, best first (64-bit names as registered on Windows).
 DRIVERS = {
@@ -145,11 +156,14 @@ def conn_str(backend):
     if backend in NATIVE_BACKENDS:
         server = SERVER_OF[backend]
         if not port_open(PORTS[server]):
-            return None, f"{server} container not running (python scripts/sql_servers.py up)"
+            hint = "python scripts/sql_servers.py up --mariadb" if server == "mariadb" else "python scripts/sql_servers.py up"
+            return None, f"{server} container not running ({hint})"
         if backend == "pg_native":
             return f"postgres://crux:crux_test_pw_1@127.0.0.1:{PORTS['postgres']}/crux", None
         if backend == "mysql_native":
             return f"mysql://crux:crux_test_pw_1@127.0.0.1:{PORTS['mysql']}/crux", None
+        if backend == "mariadb_native":
+            return f"mysql://crux:crux_test_pw_1@127.0.0.1:{PORTS['mariadb']}/crux", None
         return f"sqlserver://sa:Crux_test_pw_1@127.0.0.1:{PORTS['mssql']}/tempdb", None
     server = backend
     driver = pick_driver(server)

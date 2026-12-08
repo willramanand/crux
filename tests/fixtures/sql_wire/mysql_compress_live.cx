@@ -1,0 +1,183 @@
+// M2.5: Live MySQL 8.4 wire compression tests (`compress=zlib` and `compress=zstd`).
+// Env: CRUX_MYSQL_PORT (default "53306").
+// Exit code = index of first failed check (0 = all pass).
+module t::sql_wire_mysql_compress_live;
+
+import std::collection::ArrayList;
+import std::env;
+import std::io::stdio;
+import std::sql;
+import std::sql::mysql::conn::MySqlCompressMode;
+import std::string::String;
+import std::string::StringView;
+
+struct T {
+    n: i32;
+    first: i32;
+}
+
+fn T.ok(self: &mut Self, good: bool, what: StringView) {
+    self.n += 1;
+    if (!good) {
+        discard stdio::println($"FAIL #{self.n}: {what}");
+        if (self.first == 0) {
+            self.first = self.n;
+        }
+    }
+}
+
+fn env_or(name: StringView, fallback: StringView): String {
+    match env::var_os(name) {
+        ok(v) => {
+            if let s = &v {
+                let st = s.to_string_lossy();
+                if (!st.is_empty()) {
+                    return move st;
+                }
+            }
+        },
+        err(_) => {},
+    }
+    return String.from(fallback);
+}
+
+fn verify_mode(
+    t: &mut T,
+    port: StringView,
+    query: StringView,
+    want_mode: MySqlCompressMode,
+    label: StringView
+) {
+    var url = String.from("mysql://crux:crux_test_pw_1@127.0.0.1:");
+    url.push_str(port);
+    url.push_str("/crux?");
+    url.push_str(query);
+
+    match sql::Connection.connect(url.view()) {
+        ok(c) => {
+            var conn = move c;
+            verify_conn(t, &mut conn, want_mode, label);
+        },
+        err(e) => {
+            discard stdio::eprintln($"  connect({label}) err: {e}");
+            t.ok(false, label);
+        },
+    }
+}
+
+fn verify_conn(
+    t: &mut T,
+    conn: &mut sql::Connection,
+    want_mode: MySqlCompressMode,
+    label: StringView
+) {
+    if let my = conn.as_mysql() {
+        t.ok(my.compression_mode() == want_mode, label);
+    } else {
+        t.ok(false, label);
+        return;
+    }
+
+    // 1. Small COM_QUERY & prepared COM_STMT_EXECUTE
+    let empty: sql::SqlParam[0] = [];
+    match conn.scalar<i64>("SELECT 40 + 2", &empty) {
+        ok(v) => {
+            t.ok(v == 42, label);
+        },
+        err(e) => {
+            discard stdio::eprintln($"  small scalar({label}) err: {e}");
+            t.ok(false, label);
+        },
+    }
+    let add_params: sql::SqlParam[2] = [
+        sql::SqlParam.of_i64(19),
+        sql::SqlParam.of_i64(23)
+    ];
+    match conn.scalar<i64>("SELECT CAST(? + ? AS SIGNED)", &add_params) {
+        ok(v) => {
+            t.ok(v == 42, label);
+        },
+        err(e) => {
+            discard stdio::eprintln($"  prep scalar({label}) err: {e}");
+            t.ok(false, label);
+        },
+    }
+
+    // 2. Large (> 100 KiB) compressible payload round-trip via prepared statement & text query
+    var big = ArrayList<u8>.with_capacity(131072);
+    var i: usize = 0;
+    while (i < 131072) {
+        big.push(b'A' + ((i % 8) as u8));
+        i += 1;
+    }
+    let big_str = String.from_utf8_lossy(big.as_slice());
+    let big_param: sql::SqlParam[1] = [sql::SqlParam.of_text(big_str.view())];
+    match conn.scalar<i64>("SELECT LENGTH(?)", &big_param) {
+        ok(len_val) => {
+            t.ok(len_val == 131072, label);
+        },
+        err(e) => {
+            discard stdio::eprintln($"  big prep len({label}) err: {e}");
+            t.ok(false, label);
+        },
+    }
+    match conn.scalar<String>("SELECT ?", &big_param) {
+        ok(got_txt) => {
+            t.ok(got_txt.view() == big_str.view(), label);
+        },
+        err(e) => {
+            discard stdio::eprintln($"  big prep echo({label}) err: {e}");
+            t.ok(false, label);
+        },
+    }
+
+    match conn.scalar<String>("SELECT REPEAT('X', 131072)", &empty) {
+        ok(got) => {
+            t.ok(
+                got.view().byte_len() == 131072 && got.view().bytes()[0] == b'X' && got.view().bytes()[131071] == b'X',
+                label
+            );
+        },
+        err(e) => {
+            discard stdio::eprintln($"  big text({label}) err: {e}");
+            t.ok(false, label);
+        },
+    }
+}
+
+fn main(): i32 {
+    var t = T { n: 0, first: 0 };
+    let port = env_or("CRUX_MYSQL_PORT", "53306");
+    verify_mode(
+        &mut t,
+        port.view(),
+        "compress=zlib&ssl-mode=DISABLED",
+        MySqlCompressMode.zlib,
+        "zlib plain"
+    );
+    verify_mode(
+        &mut t,
+        port.view(),
+        "compress=zlib",
+        MySqlCompressMode.zlib,
+        "zlib preferred tls"
+    );
+    verify_mode(
+        &mut t,
+        port.view(),
+        "compress=zstd&zstd-compression-level=3&ssl-mode=DISABLED",
+        MySqlCompressMode.zstd,
+        "zstd plain"
+    );
+    verify_mode(
+        &mut t,
+        port.view(),
+        "compress=zstd&zstd-compression-level=5",
+        MySqlCompressMode.zstd,
+        "zstd preferred tls"
+    );
+    if (t.first == 0) {
+        discard stdio::println("mysql_compress_live PASS");
+    }
+    return t.first;
+}

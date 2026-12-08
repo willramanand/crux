@@ -22,6 +22,7 @@ pub const CLIENT_LONG_PASSWORD: u32 = 0x00000001;
 pub const CLIENT_FOUND_ROWS: u32 = 0x00000002;
 pub const CLIENT_LONG_FLAG: u32 = 0x00000004;
 pub const CLIENT_CONNECT_WITH_DB: u32 = 0x00000008;
+pub const CLIENT_COMPRESS: u32 = 0x00000020;
 pub const CLIENT_LOCAL_FILES: u32 = 0x00000080;
 pub const CLIENT_PROTOCOL_41: u32 = 0x00000200;
 pub const CLIENT_SSL: u32 = 0x00000800;
@@ -34,6 +35,9 @@ pub const CLIENT_PLUGIN_AUTH: u32 = 0x00080000;
 pub const CLIENT_CONNECT_ATTRS: u32 = 0x00100000;
 pub const CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA: u32 = 0x00200000;
 pub const CLIENT_DEPRECATE_EOF: u32 = 0x01000000;
+pub const CLIENT_ZSTD_COMPRESSION_ALGORITHM: u32 = 0x04000000;
+
+pub const DEFAULT_ZSTD_COMPRESSION_LEVEL: u8 = 3;
 
 // ---- Server Status Flags ----
 
@@ -1093,6 +1097,26 @@ pub fn negotiate_capabilities(
     found_rows: bool,
     use_ssl: bool
 ): u32 {
+    return negotiate_capabilities_with_compress(
+        server_caps,
+        has_db,
+        found_rows,
+        use_ssl,
+        false,
+        false
+    );
+}
+
+/// Computes client capabilities including optional zlib (`CLIENT_COMPRESS`) or zstd
+/// (`CLIENT_ZSTD_COMPRESSION_ALGORITHM`) compression negotiation.
+pub fn negotiate_capabilities_with_compress(
+    server_caps: u32,
+    has_db: bool,
+    found_rows: bool,
+    use_ssl: bool,
+    want_zlib: bool,
+    want_zstd: bool
+): u32 {
     var desired = CLIENT_LONG_PASSWORD | CLIENT_LONG_FLAG | CLIENT_PROTOCOL_41 | CLIENT_TRANSACTIONS | CLIENT_SECURE_CONNECTION | CLIENT_MULTI_RESULTS | CLIENT_PS_MULTI_RESULTS | CLIENT_PLUGIN_AUTH | CLIENT_CONNECT_ATTRS | CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA | CLIENT_DEPRECATE_EOF;
     if (has_db) {
         desired = desired | CLIENT_CONNECT_WITH_DB;
@@ -1102,6 +1126,11 @@ pub fn negotiate_capabilities(
     }
     if (use_ssl) {
         desired = desired | CLIENT_SSL;
+    }
+    if (want_zstd) {
+        desired = desired | CLIENT_ZSTD_COMPRESSION_ALGORITHM;
+    } else if (want_zlib) {
+        desired = desired | CLIENT_COMPRESS;
     }
     return desired & server_caps;
 }
@@ -1167,7 +1196,8 @@ fn build_handshake_response_raw(
     username: StringView,
     auth_response: Slice<u8>,
     database: StringView,
-    auth_plugin_name: StringView
+    auth_plugin_name: StringView,
+    zstd_compression_level: u8
 ) fails ProtoError {
     write_handshake_header_raw(body, caps, max_packet, charset);
     if (!put_cstr_raw(body, username.bytes())) {
@@ -1201,6 +1231,9 @@ fn build_handshake_response_raw(
         put_lenenc_bytes_raw(&mut attrs, "_client_name".bytes());
         put_lenenc_bytes_raw(&mut attrs, "crux".bytes());
         put_lenenc_bytes_raw(body, attrs.as_slice());
+    }
+    if ((caps & CLIENT_ZSTD_COMPRESSION_ALGORITHM) != 0) {
+        body.push(zstd_compression_level);
     }
     return ok();
 }
@@ -1246,6 +1279,34 @@ pub fn write_handshake_response41(
     database: StringView,
     auth_plugin_name: StringView
 ) fails ProtoError {
+    return write_handshake_response41_zstd(
+        out,
+        seq,
+        caps,
+        max_packet,
+        charset,
+        username,
+        auth_response,
+        database,
+        auth_plugin_name,
+        DEFAULT_ZSTD_COMPRESSION_LEVEL
+    );
+}
+
+/// Appends a `HandshakeResponse41` packet with explicit `zstd_compression_level` (emitted only
+/// when `CLIENT_ZSTD_COMPRESSION_ALGORITHM` is set in `caps`).
+pub fn write_handshake_response41_zstd(
+    out: &mut WriteBuf,
+    seq: &mut u8,
+    caps: u32,
+    max_packet: u32,
+    charset: u8,
+    username: StringView,
+    auth_response: Slice<u8>,
+    database: StringView,
+    auth_plugin_name: StringView,
+    zstd_compression_level: u8
+) fails ProtoError {
     var body = ArrayList<u8>.with_capacity(
         handshake_response_body_cap(username, auth_response, database, auth_plugin_name)
     );
@@ -1257,7 +1318,8 @@ pub fn write_handshake_response41(
         username,
         auth_response,
         database,
-        auth_plugin_name
+        auth_plugin_name,
+        zstd_compression_level
     ) {
         ok() => {},
         err(e) => {
@@ -1290,6 +1352,36 @@ pub fn write_handshake_response41_secret(
     auth_plugin_name: StringView,
     buf_cap: usize
 ) fails ProtoError {
+    return write_handshake_response41_secret_zstd(
+        out,
+        seq,
+        caps,
+        max_packet,
+        charset,
+        username,
+        auth_response,
+        database,
+        auth_plugin_name,
+        DEFAULT_ZSTD_COMPRESSION_LEVEL,
+        buf_cap
+    );
+}
+
+/// Appends a `HandshakeResponse41` packet into an erasable `ArrayList<u8>` buffer with explicit
+/// `zstd_compression_level` (emitted only when `CLIENT_ZSTD_COMPRESSION_ALGORITHM` is set in `caps`).
+pub fn write_handshake_response41_secret_zstd(
+    out: &mut ArrayList<u8>,
+    seq: &mut u8,
+    caps: u32,
+    max_packet: u32,
+    charset: u8,
+    username: StringView,
+    auth_response: Slice<u8>,
+    database: StringView,
+    auth_plugin_name: StringView,
+    zstd_compression_level: u8,
+    buf_cap: usize
+) fails ProtoError {
     var body = ArrayList<u8>.with_capacity(
         handshake_response_body_cap(username, auth_response, database, auth_plugin_name)
     );
@@ -1301,7 +1393,8 @@ pub fn write_handshake_response41_secret(
         username,
         auth_response,
         database,
-        auth_plugin_name
+        auth_plugin_name,
+        zstd_compression_level
     ) {
         ok() => {},
         err(e) => {

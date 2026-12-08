@@ -2536,3 +2536,619 @@ pub(std) fn decode_inotify_bytes(
         off += 16 + name_len;
     }
 }
+
+// ---- AF_UNIX domain sockets (P3.6) ----
+
+extern C fn socket(domain: c_int, sock_type: c_int, protocol: c_int): c_int;
+extern C fn bind(fd: c_int, addr: (const u8*)?, len: u32): c_int;
+extern C fn listen(fd: c_int, backlog: c_int): c_int;
+extern C fn accept(fd: c_int, addr: u8*?, addrlen: u32*?): c_int;
+extern C fn connect(fd: c_int, addr: (const u8*)?, len: u32): c_int;
+extern C fn getsockname(fd: c_int, addr: u8*?, len: u32*?): c_int;
+extern C fn getpeername(fd: c_int, addr: u8*?, len: u32*?): c_int;
+extern C fn setsockopt(
+    fd: c_int,
+    level: c_int,
+    optname: c_int,
+    optval: (const u8*)?,
+    optlen: u32
+): c_int;
+extern C fn getsockopt(
+    fd: c_int,
+    level: c_int,
+    optname: c_int,
+    optval: u8*?,
+    optlen: u32*?
+): c_int;
+extern C fn recv(fd: c_int, buf: u8*?, len: c_size, flags: c_int): c_ptrdiff;
+extern C fn send(fd: c_int, buf: (const u8*)?, len: c_size, flags: c_int): c_ptrdiff;
+extern C fn shutdown(fd: c_int, how: c_int): c_int;
+extern C fn fcntl(fd: c_int, cmd: c_int, ...): c_int;
+
+const AF_UNIX: c_int = 1;
+const SOCK_STREAM: c_int = 1;
+const SOCK_F_SETFD: c_int = 2;
+const SOCK_F_GETFL: c_int = 3;
+const SOCK_F_SETFL: c_int = 4;
+const SOCK_FD_CLOEXEC: c_int = 1;
+const SOCK_POLLOUT: i16 = 4;
+const SOCK_EINVAL: i32 = 22;
+
+@target::os("linux")
+fn sock_sol_socket(): c_int {
+    return 1;
+}
+@target::os("macos")
+fn sock_sol_socket(): c_int {
+    return 65535;
+}
+@target::os("windows")
+fn sock_sol_socket(): c_int {
+    return 1;
+}
+
+@target::os("linux")
+fn sock_so_error(): c_int {
+    return 4;
+}
+@target::os("macos")
+fn sock_so_error(): c_int {
+    return 0x1007;
+}
+@target::os("windows")
+fn sock_so_error(): c_int {
+    return 4;
+}
+
+@target::os("linux")
+fn sock_so_rcvtimeo(): c_int {
+    return 20;
+}
+@target::os("macos")
+fn sock_so_rcvtimeo(): c_int {
+    return 0x1006;
+}
+@target::os("windows")
+fn sock_so_rcvtimeo(): c_int {
+    return 20;
+}
+
+@target::os("linux")
+fn sock_so_sndtimeo(): c_int {
+    return 21;
+}
+@target::os("macos")
+fn sock_so_sndtimeo(): c_int {
+    return 0x1005;
+}
+@target::os("windows")
+fn sock_so_sndtimeo(): c_int {
+    return 21;
+}
+
+@target::os("linux")
+fn sock_o_nonblock(): c_int {
+    return 0x800;
+}
+@target::os("macos")
+fn sock_o_nonblock(): c_int {
+    return 0x4;
+}
+@target::os("windows")
+fn sock_o_nonblock(): c_int {
+    return 0x800;
+}
+
+@target::os("linux")
+fn sock_msg_nosignal(): c_int {
+    return 0x4000;
+}
+@target::os("macos")
+fn sock_msg_nosignal(): c_int {
+    return 0;
+}
+@target::os("windows")
+fn sock_msg_nosignal(): c_int {
+    return 0;
+}
+
+@target::os("linux")
+fn sock_einprogress(): i32 {
+    return 115;
+}
+@target::os("macos")
+fn sock_einprogress(): i32 {
+    return 36;
+}
+@target::os("windows")
+fn sock_einprogress(): i32 {
+    return 115;
+}
+
+@target::os("linux")
+fn sock_etimedout(): i32 {
+    return 110;
+}
+@target::os("macos")
+fn sock_etimedout(): i32 {
+    return 60;
+}
+@target::os("windows")
+fn sock_etimedout(): i32 {
+    return 110;
+}
+
+@target::os("linux")
+fn sock_enametoolong(): i32 {
+    return 36;
+}
+@target::os("macos")
+fn sock_enametoolong(): i32 {
+    return 63;
+}
+@target::os("windows")
+fn sock_enametoolong(): i32 {
+    return 36;
+}
+
+/// Maximum filesystem path length in bytes for `sockaddr_un.sun_path` (excluding trailing NUL).
+pub(std) fn unix_max_path_len(): usize {
+    @target::os("macos") {
+        return 103;
+    }
+    return 107;
+}
+
+c struct PosixSockAddrUn {
+    pub data: u8[110];
+}
+
+@target::os("linux")
+c struct SockTimeval {
+    pub tv_sec: i64;
+    pub tv_usec: i64;
+}
+
+@target::os("macos")
+c struct SockTimeval {
+    pub tv_sec: i64;
+    pub tv_usec: i32;
+    pub _pad: i32;
+}
+
+@target::os("windows")
+c struct SockTimeval {
+    pub tv_sec: i64;
+    pub tv_usec: i64;
+}
+
+fn zero_sockaddr_un(sa: &mut PosixSockAddrUn) {
+    var i: usize = 0;
+    while (i < 110) {
+        sa.data[i] = 0;
+        i += 1;
+    }
+}
+
+fn fill_sockaddr_un(path: Slice<u8>, sa: &mut PosixSockAddrUn): u32 fails i32 {
+    if (path.len() == 0) {
+        return err(SOCK_EINVAL);
+    }
+    if (path.len() > unix_max_path_len()) {
+        return err(sock_enametoolong());
+    }
+    if (path.contains(&0)) {
+        return err(SOCK_EINVAL);
+    }
+    zero_sockaddr_un(sa);
+    let salen = 2 + path.len() + 1;
+    @target::os("macos") {
+        sa.data[0] = salen as u8;
+        sa.data[1] = AF_UNIX as u8;
+    }
+    @target::os("linux") {
+        sa.data[0] = (AF_UNIX & 0xFF) as u8;
+        sa.data[1] = ((AF_UNIX >> 8) & 0xFF) as u8;
+    }
+    @target::os("windows") {
+        sa.data[0] = (AF_UNIX & 0xFF) as u8;
+        sa.data[1] = ((AF_UNIX >> 8) & 0xFF) as u8;
+    }
+    var i: usize = 0;
+    while (i < path.len()) {
+        sa.data[2 + i] = path[i];
+        i += 1;
+    }
+    sa.data[2 + path.len()] = 0;
+    return ok(salen as u32); // bounded: <= 110
+}
+
+fn decode_sockaddr_un(sa: &PosixSockAddrUn, len: u32, out: &mut ArrayList<u8>) {
+    out.clear();
+    if (len <= 2) {
+        return;
+    }
+    var cap = len as usize;
+    if (cap > 110) {
+        cap = 110;
+    }
+    var i: usize = 2;
+    while (i < cap) {
+        if (sa.data[i] == 0) {
+            break;
+        }
+        out.push(sa.data[i]);
+        i += 1;
+    }
+}
+
+fn configure_unix_fd(fd: c_int) {
+    unsafe {
+        discard fcntl(fd, SOCK_F_SETFD, SOCK_FD_CLOEXEC);
+    }
+    @target::os("macos") {
+        var one: i32 = 1;
+        unsafe {
+            discard setsockopt(
+                fd,
+                sock_sol_socket(),
+                0x1022,
+                (&raw one).cast<u8>(),
+                4
+            );
+        }
+    }
+}
+
+/// Sets or clears `O_NONBLOCK` on a socket fd.
+pub(std) fn unix_set_nonblocking(fd: i32, nonblocking: bool) fails i32 {
+    unsafe {
+        let cur = fcntl(fd, SOCK_F_GETFL, 0 as c_int);
+        if (cur < 0) {
+            return err(errno());
+        }
+        let nb = sock_o_nonblock();
+        var next = cur & (~nb);
+        if (nonblocking) {
+            next = cur | nb;
+        }
+        if (fcntl(fd, SOCK_F_SETFL, next) < 0) {
+            return err(errno());
+        }
+    }
+    return ok();
+}
+
+/// Sets `SO_RCVTIMEO` or `SO_SNDTIMEO` (`secs == 0 && nanos == 0` clears when `has_timeout == false`).
+pub(std) fn unix_set_timeout(
+    fd: i32,
+    is_recv: bool,
+    has_timeout: bool,
+    secs: u64,
+    nanos: u32
+) fails i32 {
+    var tv_sec: i64 = 0;
+    var tv_usec: i64 = 0;
+    if (has_timeout) {
+        tv_sec = secs as i64; // ffi: range checked for C ABI / wire boundary
+        tv_usec = (nanos / 1000) as i64;
+        if (tv_sec == 0 && tv_usec == 0) {
+            tv_usec = 1;
+        }
+    }
+    let opt = if (is_recv) { sock_so_rcvtimeo() } else { sock_so_sndtimeo() };
+    @target::os("macos") {
+        var tv = SockTimeval { tv_sec: tv_sec, tv_usec: tv_usec as i32, _pad: 0 };
+        unsafe {
+            if (setsockopt(fd, sock_sol_socket(), opt, (&raw tv).cast<u8>(), 16) != 0) {
+                return err(errno());
+            }
+        }
+        return ok();
+    }
+    @target::os("linux") {
+        var tv = SockTimeval { tv_sec: tv_sec, tv_usec: tv_usec };
+        unsafe {
+            if (setsockopt(fd, sock_sol_socket(), opt, (&raw tv).cast<u8>(), 16) != 0) {
+                return err(errno());
+            }
+        }
+        return ok();
+    }
+    @target::os("windows") {
+        var tv = SockTimeval { tv_sec: tv_sec, tv_usec: tv_usec };
+        unsafe {
+            if (setsockopt(fd, sock_sol_socket(), opt, (&raw tv).cast<u8>(), 16) != 0) {
+                return err(errno());
+            }
+        }
+        return ok();
+    }
+}
+
+/// Creates, binds, and listens on an `AF_UNIX` `SOCK_STREAM` socket at `path`.
+pub(std) fn unix_bind_listen(path: Slice<u8>, backlog: i32, nonblocking: bool): i32 fails i32 {
+    var sa = PosixSockAddrUn { data: [0; 110] };
+    let salen = try fill_sockaddr_un(path, &mut sa);
+    var fd: c_int = -1;
+    unsafe {
+        fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    }
+    if (fd < 0) {
+        return err(errno());
+    }
+    configure_unix_fd(fd);
+    if (nonblocking) {
+        match unix_set_nonblocking(fd, true) {
+            ok() => {},
+            err(e) => {
+                unsafe {
+                    discard close(fd);
+                }
+                return err(e);
+            },
+        }
+    }
+    unsafe {
+        if (bind(fd, &raw sa.data[0], salen) != 0) {
+            let e = errno();
+            discard close(fd);
+            return err(e);
+        }
+        if (listen(fd, backlog) != 0) {
+            let e = errno();
+            discard close(fd);
+            return err(e);
+        }
+    }
+    return ok(fd);
+}
+
+/// Accepts an incoming `AF_UNIX` connection on `fd` and writes peer path (if any) to `peer_out`.
+pub(std) fn unix_accept(fd: i32, nonblocking: bool, peer_out: &mut ArrayList<u8>): i32 fails i32 {
+    var sa = PosixSockAddrUn { data: [0; 110] };
+    var addr_len: u32 = 110;
+    var client: c_int = -1;
+    while (true) {
+        unsafe {
+            client = accept(fd, &raw mut sa.data[0], &raw mut addr_len);
+        }
+        if (client >= 0) {
+            break;
+        }
+        let code = errno();
+        if (code != EINTR) {
+            return err(code);
+        }
+    }
+    configure_unix_fd(client);
+    if (nonblocking) {
+        match unix_set_nonblocking(client, true) {
+            ok() => {},
+            err(e) => {
+                unsafe {
+                    discard close(client);
+                }
+                return err(e);
+            },
+        }
+    }
+    decode_sockaddr_un(&sa, addr_len, peer_out);
+    return ok(client);
+}
+
+/// Connects an `AF_UNIX` `SOCK_STREAM` socket to `path` (blocking).
+pub(std) fn unix_connect(path: Slice<u8>): i32 fails i32 {
+    var sa = PosixSockAddrUn { data: [0; 110] };
+    let salen = try fill_sockaddr_un(path, &mut sa);
+    var fd: c_int = -1;
+    unsafe {
+        fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    }
+    if (fd < 0) {
+        return err(errno());
+    }
+    configure_unix_fd(fd);
+    while (true) {
+        var rc: c_int = 0;
+        unsafe {
+            rc = connect(fd, &raw sa.data[0], salen);
+        }
+        if (rc == 0) {
+            return ok(fd);
+        }
+        let code = errno();
+        if (code != EINTR) {
+            unsafe {
+                discard close(fd);
+            }
+            return err(code);
+        }
+    }
+    return ok(fd);
+}
+
+/// Connects an `AF_UNIX` `SOCK_STREAM` socket to `path` with a timeout in milliseconds.
+pub(std) fn unix_connect_timeout(path: Slice<u8>, timeout_ms: u64): i32 fails i32 {
+    var sa = PosixSockAddrUn { data: [0; 110] };
+    let salen = try fill_sockaddr_un(path, &mut sa);
+    var fd: c_int = -1;
+    unsafe {
+        fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    }
+    if (fd < 0) {
+        return err(errno());
+    }
+    configure_unix_fd(fd);
+    match unix_set_nonblocking(fd, true) {
+        ok() => {},
+        err(e) => {
+            unsafe {
+                discard close(fd);
+            }
+            return err(e);
+        },
+    }
+    var imm = false;
+    unsafe {
+        if (connect(fd, &raw sa.data[0], salen) == 0) {
+            imm = true;
+        } else {
+            let code = errno();
+            if (code != sock_einprogress()) {
+                discard close(fd);
+                return err(code);
+            }
+        }
+    }
+    if (!imm) {
+        let start_ns = monotonic_nanos();
+        while (true) {
+            let elapsed_ms = (monotonic_nanos() - start_ns) / 1000000;
+            if (elapsed_ms >= timeout_ms) {
+                unsafe {
+                    discard close(fd);
+                }
+                return err(sock_etimedout());
+            }
+            var rem_ms = timeout_ms - elapsed_ms;
+            if (rem_ms > MAX_POLL_MILLIS) {
+                rem_ms = MAX_POLL_MILLIS;
+            }
+            var pfd = PollFd { fd: fd, events: SOCK_POLLOUT, revents: 0 };
+            var rc: c_int = 0;
+            unsafe {
+                rc = poll(&raw mut pfd, 1, rem_ms as c_int); // ffi: range checked for C ABI / wire boundary
+            }
+            if (rc > 0) {
+                var so_err: i32 = 0;
+                var slen: u32 = 4;
+                unsafe {
+                    if (getsockopt(
+                        fd,
+                        sock_sol_socket(),
+                        sock_so_error(),
+                        (&raw mut so_err).cast<u8>(),
+                        &raw mut slen
+                    ) != 0) {
+                        so_err = errno();
+                    }
+                }
+                if (so_err != 0) {
+                    unsafe {
+                        discard close(fd);
+                    }
+                    return err(so_err);
+                }
+                break;
+            }
+            if (rc == 0) {
+                unsafe {
+                    discard close(fd);
+                }
+                return err(sock_etimedout());
+            }
+            let code = errno();
+            if (code != EINTR) {
+                unsafe {
+                    discard close(fd);
+                }
+                return err(code);
+            }
+        }
+    }
+    match unix_set_nonblocking(fd, false) {
+        ok() => {},
+        err(e) => {
+            unsafe {
+                discard close(fd);
+            }
+            return err(e);
+        },
+    }
+    return ok(fd);
+}
+
+/// Receives up to `buf.len()` bytes from an `AF_UNIX` socket fd (retrying `EINTR`).
+pub(std) fn unix_recv(fd: i32, buf: SliceMut<u8>): usize fails i32 {
+    if (buf.len() == 0) {
+        return ok(0);
+    }
+    var count = buf.len();
+    if (count > MAX_CHUNK) {
+        count = MAX_CHUNK;
+    }
+    while (true) {
+        var n: c_ptrdiff = -1;
+        unsafe {
+            n = recv(fd, buf.as_mut_ptr(), count, 0);
+        }
+        if (n >= 0) {
+            return ok(n as usize); // ffi: range checked for C ABI / wire boundary
+        }
+        let code = errno();
+        if (code != EINTR) {
+            return err(code);
+        }
+    }
+}
+
+/// Sends up to `bytes.len()` bytes on an `AF_UNIX` socket fd with `MSG_NOSIGNAL` (retrying `EINTR`).
+pub(std) fn unix_send(fd: i32, bytes: Slice<u8>): usize fails i32 {
+    if (bytes.len() == 0) {
+        return ok(0);
+    }
+    var count = bytes.len();
+    if (count > MAX_CHUNK) {
+        count = MAX_CHUNK;
+    }
+    while (true) {
+        var n: c_ptrdiff = -1;
+        unsafe {
+            n = send(fd, bytes.as_ptr(), count, sock_msg_nosignal());
+        }
+        if (n >= 0) {
+            return ok(n as usize); // ffi: range checked for C ABI / wire boundary
+        }
+        let code = errno();
+        if (code != EINTR) {
+            return err(code);
+        }
+    }
+}
+
+/// Calls `shutdown(fd, how)` on an `AF_UNIX` socket.
+pub(std) fn unix_shutdown(fd: i32, how: i32) fails i32 {
+    unsafe {
+        if (shutdown(fd, how) != 0) {
+            return err(errno());
+        }
+    }
+    return ok();
+}
+
+/// Queries `getsockname` on an `AF_UNIX` socket into `out`.
+pub(std) fn unix_local_addr(fd: i32, out: &mut ArrayList<u8>) fails i32 {
+    var sa = PosixSockAddrUn { data: [0; 110] };
+    var len: u32 = 110;
+    unsafe {
+        if (getsockname(fd, &raw mut sa.data[0], &raw mut len) != 0) {
+            return err(errno());
+        }
+    }
+    decode_sockaddr_un(&sa, len, out);
+    return ok();
+}
+
+/// Queries `getpeername` on an `AF_UNIX` socket into `out`.
+pub(std) fn unix_peer_addr(fd: i32, out: &mut ArrayList<u8>) fails i32 {
+    var sa = PosixSockAddrUn { data: [0; 110] };
+    var len: u32 = 110;
+    unsafe {
+        if (getpeername(fd, &raw mut sa.data[0], &raw mut len) != 0) {
+            return err(errno());
+        }
+    }
+    decode_sockaddr_un(&sa, len, out);
+    return ok();
+}

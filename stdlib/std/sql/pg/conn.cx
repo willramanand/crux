@@ -21,6 +21,7 @@ import std::memory::core as memory;
 import std::memory::AllocRef;
 import std::net::addr::IpAddr;
 import std::net::tcp::TcpStream;
+import std::net::unix::UnixStream;
 import std::net::tls;
 import std::net::tls::ClientConfig;
 import std::net::tls::ClientContext;
@@ -295,11 +296,31 @@ pub fn PgConfig.from_url(raw_url: StringView): PgConfig fails SqlError {
             );
         },
     }
-    let host = if (parsed.host.is_empty()) {
+    var host = if (parsed.host.is_empty()) {
         String.from("127.0.0.1")
     } else {
         String.from(parsed.host.view())
     };
+    if let h_param = parsed.param("host") {
+        if (!h_param.is_empty()) {
+            host = String.from(h_param);
+        }
+    }
+    var port = parsed.port;
+    if let p_param = parsed.param("port") {
+        if let pv = parse_usize_strict(p_param) {
+            if (pv == 0 || pv > 65535) {
+                return err(
+                    SqlError.with_detail(.invalid_argument, 0, "invalid PostgreSQL port")
+                );
+            }
+            port = pv as u16; // bounded: 1..=65535
+        } else {
+            return err(
+                SqlError.with_detail(.invalid_argument, 0, "invalid PostgreSQL port")
+            );
+        }
+    }
     let user = if (parsed.user.is_empty()) {
         String.from("postgres")
     } else {
@@ -316,7 +337,7 @@ pub fn PgConfig.from_url(raw_url: StringView): PgConfig fails SqlError {
 
     var cfg = PgConfig {
         host: move host,
-        port: parsed.port,
+        port: port,
         user: move user,
         password: Secret.from_bytes(parsed.password.expose()),
         database: move db,
@@ -411,6 +432,85 @@ pub fn PgConfig.from_url(raw_url: StringView): PgConfig fails SqlError {
     return ok(move cfg);
 }
 
+fn is_unix_socket_host(host: StringView): bool {
+    let b = host.bytes();
+    if (b.len() > 0 && b[0] == b'/') {
+        return true;
+    }
+    @target::os("windows") {
+        if (b.len() >= 3 && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Resolves the Unix domain socket path for `self`, or `null` for TCP connections.
+/// Follows libpq convention: if `host` names a directory, returns `<host>/.s.PGSQL.<port>`;
+/// if `host` already names a socket file (`.s.PGSQL.*`, `*.sock`, or non-dir path), returns it as-is.
+pub fn PgConfig.unix_socket_path(self: &Self): String? {
+    let h = self.host.view();
+    if (!is_unix_socket_host(h)) {
+        return null;
+    }
+    let b = h.bytes();
+    var last_sep: usize = 0;
+    var has_sep = false;
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (b[i] == b'/' || b[i] == b'\\') {
+            last_sep = i;
+            has_sep = true;
+        }
+        i += 1;
+    }
+    let base = if (has_sep && last_sep + 1 < b.len()) {
+        h[last_sep + 1..b.len()]
+    } else {
+        h
+    };
+    if (base.starts_with(".s.PGSQL.") || h.ends_with(".sock")) {
+        return String.from(h);
+    }
+    match fs::metadata(h) {
+        ok(meta) => {
+            if (!meta.is_dir()) {
+                return String.from(h);
+            }
+        },
+        err(_) => {},
+    }
+    var trimmed = h;
+    while (trimmed.byte_len() > 1 && (trimmed.bytes()[trimmed.byte_len() - 1] == b'/' || trimmed.bytes()[trimmed.byte_len() - 1] == b'\\')) {
+        trimmed = trimmed[0..trimmed.byte_len() - 1];
+    }
+    var out = String.from(trimmed);
+    if (!out.view().ends_with("/") && !out.view().ends_with("\\")) {
+        out.push_str("/");
+    }
+    out.push_str(".s.PGSQL.");
+    var digits: u8[6] = [0; 6];
+    var dc: usize = 0;
+    var pv = self.port;
+    if (pv == 0) {
+        digits[0] = b'0';
+        dc = 1;
+    } else {
+        while (pv > 0) {
+            digits[dc] = b'0' + ((pv % 10) as u8);
+            pv = pv / 10;
+            dc += 1;
+        }
+    }
+    var pbytes = ArrayList<u8>.with_capacity(dc);
+    while (dc > 0) {
+        dc -= 1;
+        pbytes.push(digits[dc]);
+    }
+    out.push_str(String.from_utf8_lossy(pbytes.as_slice()).view());
+    return move out;
+}
+
 fn is_loopback_host(host: StringView): bool {
     if (eq_ascii_ci(host, "localhost")) {
         return true;
@@ -432,12 +532,12 @@ fn is_loopback_host(host: StringView): bool {
     }
 }
 
-/// Returns the effective `sslmode` (resolving `null` to `.prefer` for loopback hosts and `.verify_full` for remote hosts).
+/// Returns the effective `sslmode` (resolving `null` to `.prefer` for loopback/unix hosts and `.verify_full` for remote hosts).
 pub fn PgConfig.effective_sslmode(self: &Self): SslMode {
     if let m = self.sslmode {
         return m;
     }
-    if (is_loopback_host(self.host.view())) {
+    if (is_unix_socket_host(self.host.view()) || is_loopback_host(self.host.view())) {
         return SslMode.prefer;
     }
     return SslMode.verify_full;
@@ -617,6 +717,28 @@ fn open_transport(cfg: &PgConfig): (Transport, usize, bool, ArrayList<u8>?) fail
             }
         },
         _ => {},
+    }
+
+    if let sock_path = cfg.unix_socket_path() {
+        if (mode != .disable && mode != .prefer) {
+            return err(io_err("TLS is not supported on PostgreSQL Unix domain sockets", 0));
+        }
+        var unix = match UnixStream.connect_timeout(sock_path.view(), cfg.connect_timeout) {
+            ok(s) => move s,
+            err(e) => {
+                return err(io_err("failed to connect to PostgreSQL Unix socket", e.code));
+            },
+        };
+        discard unix.set_read_timeout(cfg.connect_timeout);
+        discard unix.set_write_timeout(cfg.connect_timeout);
+        let raw_sock = unix.raw_socket();
+        match unix.set_nonblocking(true) {
+            ok() => {},
+            err(e) => {
+                return err(io_err("failed to set Unix socket non-blocking", e.code));
+            },
+        }
+        return ok((Transport.of_unix(move unix), raw_sock, false, null));
     }
 
     var tcp = match TcpStream.connect_host_timeout(
@@ -1963,6 +2085,24 @@ fn PgConn.send_cancel_packet(self: &Self) {
     }
     var cancel_cfg = self.cfg.clone();
     cancel_cfg.connect_timeout = Duration.from_millis(CANCEL_CONNECT_MS);
+    if let sock_path = cancel_cfg.unix_socket_path() {
+        var unix = match UnixStream.connect_timeout(
+            sock_path.view(),
+            cancel_cfg.connect_timeout
+        ) {
+            ok(s) => move s,
+            err(_) => {
+                return;
+            },
+        };
+        discard unix.set_read_timeout(cancel_cfg.connect_timeout);
+        discard unix.set_write_timeout(cancel_cfg.connect_timeout);
+        var tr = Transport.of_unix(move unix);
+        discard tr.write_all(wb.as_slice());
+        discard tr.flush();
+        return;
+    }
+
     var tcp = match TcpStream.connect_host_timeout(
         cancel_cfg.host.view(),
         cancel_cfg.port,

@@ -1,0 +1,969 @@
+/// Cross-platform Unix domain stream sockets (`UnixAddr`, `UnixListener`, `UnixStream`)
+/// and `std::io::{Read, Write, Flush}` integration (`docs/architecture/sql-native-drivers.md`, P3.6).
+///
+/// Layer: os.
+module std::net::unix;
+
+import std::collection::ArrayList;
+import std::fmt;
+import std::io;
+import std::memory;
+import std::net::tcp::Shutdown;
+import std::ops::Eq;
+import std::os::wait;
+import std::string::String;
+import std::string::StringView;
+import std::sync::Once;
+import std::time::Duration;
+import std::time::Instant;
+@target::family("posix")
+import std::sys::posix;
+
+/// Maximum filesystem path length in bytes for `sockaddr_un.sun_path` on Linux/Windows (`107`).
+pub const MAX_SUN_PATH_LEN: usize = 107;
+
+const EMPTY_BYTE: u8 = 0;
+const MAX_IO_CHUNK: usize = 1073741824;
+
+fn max_sun_path_for_target(): usize {
+    @target::os("macos") {
+        return 103;
+    }
+    return MAX_SUN_PATH_LEN;
+}
+
+fn shutdown_id(s: Shutdown): c_int {
+    return match s {
+        .read => 0,
+        .write => 1,
+        .both => 2,
+    };
+}
+
+fn clamp_timeout_ms(d: Duration): u64 {
+    var ms = d.as_millis();
+    if (d.subsec_nanos() % 1000000 != 0 && ms < 2147483647) {
+        ms += 1;
+    }
+    if (ms > 2147483647) {
+        ms = 2147483647;
+    }
+    return ms;
+}
+
+fn payload_ptr_const(bytes: Slice<u8>): const u8* {
+    if (bytes.len() == 0) {
+        unsafe {
+            return &raw EMPTY_BYTE;
+        }
+    }
+    unsafe {
+        return &raw bytes[0];
+    }
+}
+
+fn payload_ptr_mut(buf: SliceMut<u8>): u8* {
+    if (buf.len() == 0) {
+        unsafe {
+            return (&raw EMPTY_BYTE).cast_mut();
+        }
+    }
+    unsafe {
+        return &raw mut buf[0];
+    }
+}
+
+/// Filesystem address for a Unix domain socket (`sun_path` bounded by `MAX_SUN_PATH_LEN`).
+pub struct UnixAddr impl fmt::Describe, Eq {
+    path_str: String;
+}
+
+/// Parses and validates a filesystem Unix domain socket path.
+///
+/// @fails Returns `io::Error` (`invalid_input` if empty or contains NUL; `invalid_filename` if > `sun_path` max).
+pub fn UnixAddr.from_path(path: StringView): Self fails io::Error {
+    let raw = path.bytes();
+    if (raw.len() == 0 || raw.contains(&0)) {
+        return err(io::Error { kind: .invalid_input, code: 0 });
+    }
+    if (raw.len() > max_sun_path_for_target()) {
+        return err(io::Error { kind: .invalid_filename, code: 0 });
+    }
+    return ok(UnixAddr { path_str: String.from(path) });
+}
+
+/// Alias for `UnixAddr.from_path`.
+pub fn UnixAddr.new(path: StringView): Self fails io::Error {
+    return UnixAddr.from_path(path);
+}
+
+/// Returns the socket filesystem path (empty for unnamed client peers).
+pub fn UnixAddr.path(self: &Self): StringView from self {
+    return self.path_str.view();
+}
+
+/// Clones this `UnixAddr`.
+pub fn UnixAddr.clone(self: &Self): Self {
+    return UnixAddr { path_str: String.from(self.path_str.view()) };
+}
+
+/// Human-readable description of this address.
+pub fn UnixAddr.description(self: &Self): StringView from self {
+    return self.path_str.view();
+}
+
+/// Equality check for `UnixAddr`.
+pub fn UnixAddr.Eq.eq(self: &Self, other: &Self): bool {
+    return self.path_str == other.path_str;
+}
+
+fn addr_from_raw_bytes(bytes: Slice<u8>): UnixAddr {
+    return UnixAddr { path_str: String.from_utf8_lossy(bytes) };
+}
+
+/// Configuration options for binding a `UnixListener`.
+pub struct UnixOptions {
+    /// Kernel listen backlog passed to `listen(2)`.
+    pub backlog: i32;
+    /// Put the listener in non-blocking mode immediately after binding.
+    pub nonblocking: bool;
+}
+
+/// Default Unix listener options (`backlog: 128`, `nonblocking: false`).
+pub fn UnixOptions.default(): Self {
+    return UnixOptions { backlog: 128, nonblocking: false };
+}
+
+// ---------- Windows Winsock2 AF_UNIX backend (Win10 1803+) ----------
+
+@target::os("windows")
+const WIN_AF_UNIX: c_int = 1;
+@target::os("windows")
+const WIN_SOCK_STREAM: c_int = 1;
+@target::os("windows")
+const WIN_SOL_SOCKET: c_int = 65535;
+@target::os("windows")
+const WIN_SO_SNDTIMEO: c_int = 0x1005;
+@target::os("windows")
+const WIN_SO_RCVTIMEO: c_int = 0x1006;
+@target::os("windows")
+const WIN_SO_ERROR: c_int = 0x1007;
+@target::os("windows")
+const WIN_FIONBIO: u32 = 0x8004667E;
+@target::os("windows")
+const WIN_INVALID_SOCKET: usize = 0xFFFFFFFFFFFFFFFF;
+@target::os("windows")
+const WIN_WSAEWOULDBLOCK: i32 = 10035;
+@target::os("windows")
+const WIN_WSAETIMEDOUT: i32 = 10060;
+@target::os("windows")
+const WIN_POLLRDNORM: i16 = 256;
+@target::os("windows")
+const WIN_POLLWRNORM: i16 = 16;
+
+@target::os("windows")
+c struct WinWsaData {
+    pub raw: u8[408];
+}
+
+@target::os("windows")
+c struct WinPollFd {
+    pub fd: usize;
+    pub events: i16;
+    pub revents: i16;
+}
+
+@target::os("windows")
+c struct WinSockAddrUn {
+    pub data: u8[110];
+}
+
+@target::os("windows")
+@link::name("WSAStartup")
+extern C fn wsa_startup(version: u16, data: WinWsaData*?): c_int;
+@target::os("windows")
+@link::name("WSAGetLastError")
+extern C fn wsa_get_last_error(): c_int;
+@target::os("windows")
+@link::name("WSASocketW")
+extern C fn wsa_socket_w(
+    af: c_int,
+    sock_type: c_int,
+    proto: c_int,
+    info: void*?,
+    group: u32,
+    flags: u32
+): usize;
+@target::os("windows")
+@link::name("bind")
+extern C fn wsa_bind(sock: usize, name: (const u8*)?, namelen: c_int): c_int;
+@target::os("windows")
+@link::name("listen")
+extern C fn wsa_listen(sock: usize, backlog: c_int): c_int;
+@target::os("windows")
+@link::name("accept")
+extern C fn wsa_accept(sock: usize, addr: u8*?, addrlen: c_int*?): usize;
+@target::os("windows")
+@link::name("connect")
+extern C fn wsa_connect(sock: usize, name: (const u8*)?, namelen: c_int): c_int;
+@target::os("windows")
+@link::name("getsockname")
+extern C fn wsa_getsockname(sock: usize, name: u8*?, namelen: c_int*?): c_int;
+@target::os("windows")
+@link::name("getpeername")
+extern C fn wsa_getpeername(sock: usize, name: u8*?, namelen: c_int*?): c_int;
+@target::os("windows")
+@link::name("setsockopt")
+extern C fn wsa_setsockopt(
+    sock: usize,
+    level: c_int,
+    optname: c_int,
+    optval: (const u8*)?,
+    optlen: c_int
+): c_int;
+@target::os("windows")
+@link::name("getsockopt")
+extern C fn wsa_getsockopt(
+    sock: usize,
+    level: c_int,
+    optname: c_int,
+    optval: u8*?,
+    optlen: c_int*?
+): c_int;
+@target::os("windows")
+@link::name("ioctlsocket")
+extern C fn wsa_ioctlsocket(sock: usize, cmd: u32, argp: u32*?): c_int;
+@target::os("windows")
+@link::name("WSAPoll")
+extern C fn wsa_poll(fds: WinPollFd*?, nfds: u32, timeout: c_int): c_int;
+@target::os("windows")
+@link::name("recv")
+extern C fn wsa_recv(sock: usize, buf: u8*?, len: c_int, flags: c_int): c_int;
+@target::os("windows")
+@link::name("send")
+extern C fn wsa_send(sock: usize, buf: (const u8*)?, len: c_int, flags: c_int): c_int;
+@target::os("windows")
+@link::name("shutdown")
+extern C fn wsa_shutdown(sock: usize, how: c_int): c_int;
+@target::os("windows")
+@link::name("closesocket")
+extern C fn wsa_closesocket(sock: usize): c_int;
+
+@target::os("windows")
+static UNIX_WSA_ONCE: Once<i32> = Once.new();
+
+@target::os("windows")
+fn win_wsa_startup_once(): i32 {
+    var data = memory::c_zeroed<WinWsaData>();
+    unsafe {
+        return wsa_startup(0x0202, &raw mut data);
+    }
+}
+
+@target::os("windows")
+fn ensure_wsa() fails io::Error {
+    let code = *UNIX_WSA_ONCE.get_or_init(win_wsa_startup_once);
+    if (code != 0) {
+        return err(io::Error.from_os(code));
+    }
+    return ok();
+}
+
+@target::os("windows")
+fn win_fill_sockaddr_un(addr: &UnixAddr, sa: &mut WinSockAddrUn): c_int fails io::Error {
+    let raw = addr.path().bytes();
+    if (raw.len() == 0 || raw.contains(&0)) {
+        return err(io::Error { kind: .invalid_input, code: 0 });
+    }
+    if (raw.len() > MAX_SUN_PATH_LEN) {
+        return err(io::Error { kind: .invalid_filename, code: 0 });
+    }
+    *sa = memory::c_zeroed<WinSockAddrUn>();
+    sa.data[0] = (WIN_AF_UNIX & 0xFF) as u8;
+    sa.data[1] = ((WIN_AF_UNIX >> 8) & 0xFF) as u8;
+    var i: usize = 0;
+    while (i < raw.len()) {
+        sa.data[2 + i] = raw[i];
+        i += 1;
+    }
+    sa.data[2 + raw.len()] = 0;
+    return ok((2 + raw.len() + 1) as c_int); // bounded: <= 110
+}
+
+@target::os("windows")
+fn win_decode_sockaddr_un(sa: &WinSockAddrUn, len: c_int): UnixAddr {
+    if (len <= 2) {
+        return UnixAddr { path_str: String.new() };
+    }
+    var cap = len as usize;
+    if (cap > 110) {
+        cap = 110;
+    }
+    var bytes = ArrayList<u8>.new();
+    var i: usize = 2;
+    while (i < cap) {
+        if (sa.data[i] == 0) {
+            break;
+        }
+        bytes.push(sa.data[i]);
+        i += 1;
+    }
+    return addr_from_raw_bytes(bytes.as_slice());
+}
+
+@target::os("windows")
+fn win_set_nonblocking(sock: usize, nonblocking: bool) fails io::Error {
+    var nb: u32 = if (nonblocking) { 1 } else { 0 };
+    unsafe {
+        if (wsa_ioctlsocket(sock, WIN_FIONBIO, &raw mut nb) != 0) {
+            return err(io::Error.from_os(wsa_get_last_error()));
+        }
+    }
+    return ok();
+}
+
+@target::os("windows")
+fn win_set_timeout(sock: usize, opt: c_int, timeout: Duration?) fails io::Error {
+    var ms: u32 = 0;
+    if let d = timeout {
+        var m = clamp_timeout_ms(d);
+        if (m == 0) {
+            m = 1;
+        }
+        ms = m as u32; // ffi: range checked for C ABI / wire boundary
+    }
+    unsafe {
+        if (wsa_setsockopt(sock, WIN_SOL_SOCKET, opt, (&raw ms).cast<u8>(), 4) != 0) {
+            return err(io::Error.from_os(wsa_get_last_error()));
+        }
+    }
+    return ok();
+}
+
+@target::os("windows")
+fn win_get_so_error(sock: usize): i32 {
+    var err_val: i32 = 0;
+    var len: c_int = 4;
+    unsafe {
+        if (wsa_getsockopt(
+            sock,
+            WIN_SOL_SOCKET,
+            WIN_SO_ERROR,
+            (&raw mut err_val).cast<u8>(),
+            &raw mut len
+        ) != 0) {
+            return wsa_get_last_error();
+        }
+    }
+    return err_val;
+}
+
+@target::family("posix")
+fn posix_adopt(fd: i32): wait::WaitHandle {
+    unsafe {
+        return wait::WaitHandle.from_raw(fd);
+    }
+}
+
+// ---------- UnixListener ----------
+
+/// A listening Unix domain socket accepting incoming stream connections.
+@target::os("windows")
+pub struct UnixListener impl unsafe Transfer {
+    sock: usize;
+}
+
+/// A listening Unix domain socket accepting incoming stream connections.
+@target::family("posix")
+pub struct UnixListener impl unsafe Transfer {
+    fd_handle: wait::WaitHandle;
+}
+
+@target::os("windows")
+drop fn UnixListener(self: &mut UnixListener) {
+    if (self.sock != WIN_INVALID_SOCKET) {
+        unsafe {
+            discard wsa_closesocket(self.sock);
+        }
+        self.sock = WIN_INVALID_SOCKET;
+    }
+}
+
+/// Binds a Unix domain stream listener to filesystem `path` with `UnixOptions.default()`.
+pub fn UnixListener.bind(path: StringView): Self fails io::Error {
+    let addr = try UnixAddr.from_path(path);
+    return UnixListener.bind_with(&addr, UnixOptions.default());
+}
+
+/// Binds a Unix domain stream listener to `addr` with `UnixOptions.default()`.
+pub fn UnixListener.bind_addr(addr: &UnixAddr): Self fails io::Error {
+    return UnixListener.bind_with(addr, UnixOptions.default());
+}
+
+/// Binds a Unix domain stream listener to `addr` configured with `options`.
+pub fn UnixListener.bind_with(addr: &UnixAddr, options: UnixOptions): Self fails io::Error {
+    var backlog = options.backlog;
+    if (backlog <= 0) {
+        backlog = 128;
+    }
+    @target::os("windows") {
+        try ensure_wsa();
+        var sa = memory::c_zeroed<WinSockAddrUn>();
+        let salen = try win_fill_sockaddr_un(addr, &mut sa);
+        var sock: usize = WIN_INVALID_SOCKET;
+        unsafe {
+            sock = wsa_socket_w(WIN_AF_UNIX, WIN_SOCK_STREAM, 0, null, 0, 1);
+            if (sock == WIN_INVALID_SOCKET) {
+                return err(io::Error.from_os(wsa_get_last_error()));
+            }
+            if (wsa_bind(sock, &raw sa.data[0], salen) != 0) {
+                let code = wsa_get_last_error();
+                discard wsa_closesocket(sock);
+                return err(io::Error.from_os(code));
+            }
+            if (wsa_listen(sock, backlog) != 0) {
+                let code = wsa_get_last_error();
+                discard wsa_closesocket(sock);
+                return err(io::Error.from_os(code));
+            }
+        }
+        if (options.nonblocking) {
+            match win_set_nonblocking(sock, true) {
+                ok() => {},
+                err(e) => {
+                    unsafe {
+                        discard wsa_closesocket(sock);
+                    }
+                    return err(e);
+                },
+            }
+        }
+        return ok(UnixListener { sock: sock });
+    }
+    @target::family("posix") {
+        let verified = try UnixAddr.from_path(addr.path());
+        let fd = match posix::unix_bind_listen(
+            verified.path().bytes(),
+            backlog,
+            options.nonblocking
+        ) {
+            ok(f) => f,
+            err(code) => {
+                return err(io::Error.from_os(code));
+            },
+        };
+        var handle = posix_adopt(fd);
+        return ok(UnixListener { fd_handle: move handle });
+    }
+}
+
+/// Accepts an incoming connection and returns `(stream, peer_addr)`.
+pub fn UnixListener.accept(self: &Self): (UnixStream, UnixAddr) fails io::Error {
+    @target::os("windows") {
+        var sa = memory::c_zeroed<WinSockAddrUn>();
+        var addr_len: c_int = 110;
+        var client: usize = WIN_INVALID_SOCKET;
+        var err_code: i32 = 0;
+        unsafe {
+            client = wsa_accept(self.sock, &raw mut sa.data[0], &raw mut addr_len);
+            if (client == WIN_INVALID_SOCKET) {
+                err_code = wsa_get_last_error();
+            }
+        }
+        if (err_code != 0) {
+            return err(io::Error.from_os(err_code));
+        }
+        discard win_set_nonblocking(client, false);
+        let peer = win_decode_sockaddr_un(&sa, addr_len);
+        return ok((UnixStream { sock: client }, move peer));
+    }
+    @target::family("posix") {
+        var peer_bytes = ArrayList<u8>.new();
+        let client = match posix::unix_accept(
+            self.fd_handle.as_raw(),
+            false,
+            &mut peer_bytes
+        ) {
+            ok(c) => c,
+            err(code) => {
+                return err(io::Error.from_os(code));
+            },
+        };
+        var handle = posix_adopt(client);
+        return ok(
+            (
+                UnixStream { fd_handle: move handle },
+                addr_from_raw_bytes(peer_bytes.as_slice())
+            )
+        );
+    }
+}
+
+/// Returns the local bound `UnixAddr` of this listener.
+pub fn UnixListener.local_addr(self: &Self): UnixAddr fails io::Error {
+    @target::os("windows") {
+        var sa = memory::c_zeroed<WinSockAddrUn>();
+        var len: c_int = 110;
+        unsafe {
+            if (wsa_getsockname(self.sock, &raw mut sa.data[0], &raw mut len) != 0) {
+                return err(io::Error.from_os(wsa_get_last_error()));
+            }
+        }
+        return ok(win_decode_sockaddr_un(&sa, len));
+    }
+    @target::family("posix") {
+        var out = ArrayList<u8>.new();
+        match posix::unix_local_addr(self.fd_handle.as_raw(), &mut out) {
+            ok() => {},
+            err(code) => {
+                return err(io::Error.from_os(code));
+            },
+        }
+        return ok(addr_from_raw_bytes(out.as_slice()));
+    }
+}
+
+/// Toggles non-blocking mode on this listener.
+pub fn UnixListener.set_nonblocking(self: &Self, nonblocking: bool) fails io::Error {
+    @target::os("windows") {
+        return win_set_nonblocking(self.sock, nonblocking);
+    }
+    @target::family("posix") {
+        match posix::unix_set_nonblocking(self.fd_handle.as_raw(), nonblocking) {
+            ok() => {
+                return ok();
+            },
+            err(code) => {
+                return err(io::Error.from_os(code));
+            },
+        }
+    }
+}
+
+/// Returns the underlying OS socket handle / fd.
+pub fn UnixListener.raw_socket(self: &Self): usize {
+    @target::os("windows") {
+        return self.sock;
+    }
+    @target::family("posix") {
+        return self.fd_handle.as_raw() as usize; // ffi: range checked for C ABI / wire boundary
+    }
+}
+
+// ---------- UnixStream ----------
+
+/// A connected Unix domain stream socket supporting blocking/non-blocking I/O,
+/// timeouts, and `std::io::{Read, Write, Flush}`.
+@target::os("windows")
+pub struct UnixStream impl io::Read, io::Write, io::Flush, unsafe Transfer {
+    sock: usize;
+}
+
+/// A connected Unix domain stream socket supporting blocking/non-blocking I/O,
+/// timeouts, and `std::io::{Read, Write, Flush}`.
+@target::family("posix")
+pub struct UnixStream impl io::Read, io::Write, io::Flush, unsafe Transfer {
+    fd_handle: wait::WaitHandle;
+}
+
+@target::os("windows")
+drop fn UnixStream(self: &mut UnixStream) {
+    if (self.sock != WIN_INVALID_SOCKET) {
+        unsafe {
+            discard wsa_closesocket(self.sock);
+        }
+        self.sock = WIN_INVALID_SOCKET;
+    }
+}
+
+/// Connects to a Unix domain stream socket at `path`.
+pub fn UnixStream.connect(path: StringView): Self fails io::Error {
+    let addr = try UnixAddr.from_path(path);
+    return UnixStream.connect_addr(&addr);
+}
+
+/// Connects to a Unix domain stream socket at `addr`.
+pub fn UnixStream.connect_addr(addr: &UnixAddr): Self fails io::Error {
+    @target::os("windows") {
+        try ensure_wsa();
+        var sa = memory::c_zeroed<WinSockAddrUn>();
+        let salen = try win_fill_sockaddr_un(addr, &mut sa);
+        var sock: usize = WIN_INVALID_SOCKET;
+        unsafe {
+            sock = wsa_socket_w(WIN_AF_UNIX, WIN_SOCK_STREAM, 0, null, 0, 1);
+            if (sock == WIN_INVALID_SOCKET) {
+                return err(io::Error.from_os(wsa_get_last_error()));
+            }
+            if (wsa_connect(sock, &raw sa.data[0], salen) != 0) {
+                let code = wsa_get_last_error();
+                discard wsa_closesocket(sock);
+                return err(io::Error.from_os(code));
+            }
+        }
+        return ok(UnixStream { sock: sock });
+    }
+    @target::family("posix") {
+        let verified = try UnixAddr.from_path(addr.path());
+        let fd = match posix::unix_connect(verified.path().bytes()) {
+            ok(f) => f,
+            err(code) => {
+                return err(io::Error.from_os(code));
+            },
+        };
+        var handle = posix_adopt(fd);
+        return ok(UnixStream { fd_handle: move handle });
+    }
+}
+
+/// Connects to a Unix domain stream socket at `path` within `timeout`.
+pub fn UnixStream.connect_timeout(path: StringView, timeout: Duration): Self fails io::Error {
+    let addr = try UnixAddr.from_path(path);
+    return UnixStream.connect_addr_timeout(&addr, timeout);
+}
+
+/// Connects to a Unix domain stream socket at `addr` within `timeout`.
+pub fn UnixStream.connect_addr_timeout(addr: &UnixAddr, timeout: Duration): Self fails io::Error {
+    let total_ms = clamp_timeout_ms(timeout);
+    @target::os("windows") {
+        try ensure_wsa();
+        var sa = memory::c_zeroed<WinSockAddrUn>();
+        let salen = try win_fill_sockaddr_un(addr, &mut sa);
+        var sock: usize = WIN_INVALID_SOCKET;
+        unsafe {
+            sock = wsa_socket_w(WIN_AF_UNIX, WIN_SOCK_STREAM, 0, null, 0, 1);
+            if (sock == WIN_INVALID_SOCKET) {
+                return err(io::Error.from_os(wsa_get_last_error()));
+            }
+        }
+        match win_set_nonblocking(sock, true) {
+            ok() => {},
+            err(e) => {
+                unsafe {
+                    discard wsa_closesocket(sock);
+                }
+                return err(e);
+            },
+        }
+        var imm = false;
+        unsafe {
+            if (wsa_connect(sock, &raw sa.data[0], salen) == 0) {
+                imm = true;
+            } else {
+                let code = wsa_get_last_error();
+                if (code != WIN_WSAEWOULDBLOCK) {
+                    discard wsa_closesocket(sock);
+                    return err(io::Error.from_os(code));
+                }
+            }
+        }
+        if (!imm) {
+            let start = Instant.now();
+            let elapsed_ms = start.elapsed().as_millis();
+            var rem_ms: u64 = 0;
+            if (total_ms > elapsed_ms) {
+                rem_ms = total_ms - elapsed_ms;
+            }
+            var pfd = WinPollFd { fd: sock, events: WIN_POLLWRNORM, revents: 0 };
+            var rc: c_int = 0;
+            var poll_err: i32 = 0;
+            unsafe {
+                rc = wsa_poll(&raw mut pfd, 1, rem_ms as c_int); // ffi: range checked for C ABI / wire boundary
+                if (rc < 0) {
+                    poll_err = wsa_get_last_error();
+                }
+            }
+            if (rc < 0) {
+                unsafe {
+                    discard wsa_closesocket(sock);
+                }
+                return err(io::Error.from_os(poll_err));
+            }
+            if (rc == 0) {
+                unsafe {
+                    discard wsa_closesocket(sock);
+                }
+                return err(io::Error.from_os(WIN_WSAETIMEDOUT));
+            }
+            let so_err = win_get_so_error(sock);
+            if (so_err != 0) {
+                unsafe {
+                    discard wsa_closesocket(sock);
+                }
+                return err(io::Error.from_os(so_err));
+            }
+        }
+        match win_set_nonblocking(sock, false) {
+            ok() => {},
+            err(e) => {
+                unsafe {
+                    discard wsa_closesocket(sock);
+                }
+                return err(e);
+            },
+        }
+        return ok(UnixStream { sock: sock });
+    }
+    @target::family("posix") {
+        let verified = try UnixAddr.from_path(addr.path());
+        let fd = match posix::unix_connect_timeout(verified.path().bytes(), total_ms) {
+            ok(f) => f,
+            err(code) => {
+                return err(io::Error.from_os(code));
+            },
+        };
+        var handle = posix_adopt(fd);
+        return ok(UnixStream { fd_handle: move handle });
+    }
+}
+
+/// Returns the underlying OS socket handle / fd (valid while `self` lives).
+pub fn UnixStream.raw_socket(self: &Self): usize {
+    @target::os("windows") {
+        return self.sock;
+    }
+    @target::family("posix") {
+        return self.fd_handle.as_raw() as usize; // ffi: range checked for C ABI / wire boundary
+    }
+}
+
+/// Returns the local bound `UnixAddr` of this stream.
+pub fn UnixStream.local_addr(self: &Self): UnixAddr fails io::Error {
+    @target::os("windows") {
+        var sa = memory::c_zeroed<WinSockAddrUn>();
+        var len: c_int = 110;
+        unsafe {
+            if (wsa_getsockname(self.sock, &raw mut sa.data[0], &raw mut len) != 0) {
+                return err(io::Error.from_os(wsa_get_last_error()));
+            }
+        }
+        return ok(win_decode_sockaddr_un(&sa, len));
+    }
+    @target::family("posix") {
+        var out = ArrayList<u8>.new();
+        match posix::unix_local_addr(self.fd_handle.as_raw(), &mut out) {
+            ok() => {},
+            err(code) => {
+                return err(io::Error.from_os(code));
+            },
+        }
+        return ok(addr_from_raw_bytes(out.as_slice()));
+    }
+}
+
+/// Returns the remote peer's `UnixAddr`.
+pub fn UnixStream.peer_addr(self: &Self): UnixAddr fails io::Error {
+    @target::os("windows") {
+        var sa = memory::c_zeroed<WinSockAddrUn>();
+        var len: c_int = 110;
+        unsafe {
+            if (wsa_getpeername(self.sock, &raw mut sa.data[0], &raw mut len) != 0) {
+                return err(io::Error.from_os(wsa_get_last_error()));
+            }
+        }
+        return ok(win_decode_sockaddr_un(&sa, len));
+    }
+    @target::family("posix") {
+        var out = ArrayList<u8>.new();
+        match posix::unix_peer_addr(self.fd_handle.as_raw(), &mut out) {
+            ok() => {},
+            err(code) => {
+                return err(io::Error.from_os(code));
+            },
+        }
+        return ok(addr_from_raw_bytes(out.as_slice()));
+    }
+}
+
+/// Sets the blocking read timeout (`SO_RCVTIMEO`), or clears it when `null`.
+pub fn UnixStream.set_read_timeout(self: &Self, timeout: Duration?) fails io::Error {
+    @target::os("windows") {
+        return win_set_timeout(self.sock, WIN_SO_RCVTIMEO, timeout);
+    }
+    @target::family("posix") {
+        var has = false;
+        var secs: u64 = 0;
+        var nanos: u32 = 0;
+        if let d = timeout {
+            has = true;
+            secs = d.as_secs();
+            nanos = d.subsec_nanos();
+        }
+        match posix::unix_set_timeout(self.fd_handle.as_raw(), true, has, secs, nanos) {
+            ok() => {
+                return ok();
+            },
+            err(code) => {
+                return err(io::Error.from_os(code));
+            },
+        }
+    }
+}
+
+/// Sets the blocking write timeout (`SO_SNDTIMEO`), or clears it when `null`.
+pub fn UnixStream.set_write_timeout(self: &Self, timeout: Duration?) fails io::Error {
+    @target::os("windows") {
+        return win_set_timeout(self.sock, WIN_SO_SNDTIMEO, timeout);
+    }
+    @target::family("posix") {
+        var has = false;
+        var secs: u64 = 0;
+        var nanos: u32 = 0;
+        if let d = timeout {
+            has = true;
+            secs = d.as_secs();
+            nanos = d.subsec_nanos();
+        }
+        match posix::unix_set_timeout(self.fd_handle.as_raw(), false, has, secs, nanos) {
+            ok() => {
+                return ok();
+            },
+            err(code) => {
+                return err(io::Error.from_os(code));
+            },
+        }
+    }
+}
+
+/// Toggles non-blocking mode on this stream.
+pub fn UnixStream.set_nonblocking(self: &Self, nonblocking: bool) fails io::Error {
+    @target::os("windows") {
+        return win_set_nonblocking(self.sock, nonblocking);
+    }
+    @target::family("posix") {
+        match posix::unix_set_nonblocking(self.fd_handle.as_raw(), nonblocking) {
+            ok() => {
+                return ok();
+            },
+            err(code) => {
+                return err(io::Error.from_os(code));
+            },
+        }
+    }
+}
+
+/// Shuts down the read, write, or both halves of the connection.
+pub fn UnixStream.shutdown(self: &Self, how: Shutdown) fails io::Error {
+    let how_i = shutdown_id(how);
+    @target::os("windows") {
+        unsafe {
+            if (wsa_shutdown(self.sock, how_i) != 0) {
+                return err(io::Error.from_os(wsa_get_last_error()));
+            }
+        }
+        return ok();
+    }
+    @target::family("posix") {
+        match posix::unix_shutdown(self.fd_handle.as_raw(), how_i) {
+            ok() => {
+                return ok();
+            },
+            err(code) => {
+                return err(io::Error.from_os(code));
+            },
+        }
+    }
+}
+
+/// Returns whether a `read` would return immediately without blocking.
+pub fn UnixStream.read_ready(self: &Self): bool fails io::Error {
+    @target::os("windows") {
+        var pfd = WinPollFd { fd: self.sock, events: WIN_POLLRDNORM, revents: 0 };
+        var rc: c_int = 0;
+        var err_code: i32 = 0;
+        unsafe {
+            rc = wsa_poll(&raw mut pfd, 1, 0);
+            if (rc < 0) {
+                err_code = wsa_get_last_error();
+            }
+        }
+        if (rc < 0) {
+            return err(io::Error.from_os(err_code));
+        }
+        return ok(rc > 0 && (pfd.revents & (WIN_POLLRDNORM | 3)) != 0);
+    }
+    @target::family("posix") {
+        match posix::fd_wait(self.fd_handle.as_raw() as usize, 0) { // ffi: range checked for C ABI / wire boundary
+            ok(ready) => {
+                return ok(ready);
+            },
+            err(code) => {
+                return err(io::Error.from_os(code));
+            },
+        }
+    }
+}
+
+/// Reads incoming bytes into `buf`; returns `0` at peer end-of-stream or for an empty buffer.
+pub fn UnixStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error {
+    if (buf.len() == 0) {
+        return ok(0);
+    }
+    var count = buf.len();
+    if (count > MAX_IO_CHUNK) {
+        count = MAX_IO_CHUNK;
+    }
+    @target::os("windows") {
+        var n: c_int = -1;
+        var err_code: i32 = 0;
+        unsafe {
+            n = wsa_recv(self.sock, payload_ptr_mut(buf), count as c_int, 0); // ffi: range checked for C ABI / wire boundary
+            if (n < 0) {
+                err_code = wsa_get_last_error();
+            }
+        }
+        if (n < 0) {
+            return err(io::Error.from_os(err_code));
+        }
+        return ok(n as usize); // ffi: range checked for C ABI / wire boundary
+    }
+    @target::family("posix") {
+        match posix::unix_recv(self.fd_handle.as_raw(), buf[0..count]) {
+            ok(n) => {
+                return ok(n);
+            },
+            err(code) => {
+                return err(io::Error.from_os(code));
+            },
+        }
+    }
+}
+
+/// Writes a prefix of `bytes` to the socket and returns how many bytes were accepted.
+pub fn UnixStream.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error {
+    if (bytes.len() == 0) {
+        return ok(0);
+    }
+    var count = bytes.len();
+    if (count > MAX_IO_CHUNK) {
+        count = MAX_IO_CHUNK;
+    }
+    @target::os("windows") {
+        var n: c_int = -1;
+        var err_code: i32 = 0;
+        unsafe {
+            n = wsa_send(self.sock, payload_ptr_const(bytes), count as c_int, 0); // ffi: range checked for C ABI / wire boundary
+            if (n < 0) {
+                err_code = wsa_get_last_error();
+            }
+        }
+        if (n < 0) {
+            return err(io::Error.from_os(err_code));
+        }
+        return ok(n as usize); // ffi: range checked for C ABI / wire boundary
+    }
+    @target::family("posix") {
+        match posix::unix_send(self.fd_handle.as_raw(), bytes[0..count]) {
+            ok(n) => {
+                return ok(n);
+            },
+            err(code) => {
+                return err(io::Error.from_os(code));
+            },
+        }
+    }
+}
+
+/// Flushes buffered outgoing data (no-op for unbuffered kernel Unix sockets).
+pub fn UnixStream.flush(self: &mut Self) fails io::Error {
+    return ok();
+}

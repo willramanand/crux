@@ -18,6 +18,8 @@ import std::io;
 import std::memory::AllocRef;
 import std::memory::core as memory;
 import std::net::tcp::TcpStream;
+import std::net::unix::UnixAddr;
+import std::net::unix::UnixStream;
 import std::net::tls;
 import std::net::tls::ClientContext;
 import std::net::tls::Identity;
@@ -43,6 +45,9 @@ import std::sql::mysql::auth::AuthPolicy;
 import std::sql::mysql::codec;
 import std::sql::mysql::codec::DecodedCell;
 import std::sql::mysql::codec::MySqlParamSink;
+import std::sql::mysql::compress;
+import std::sql::mysql::compress::CompressAlgo;
+import std::sql::mysql::compress::CompressReader;
 import std::sql::mysql::packet;
 import std::sql::mysql::packet::PacketError;
 import std::sql::mysql::packet::PacketReader;
@@ -132,12 +137,37 @@ pub fn MySqlSslMode.eq(self: &Self, other: &Self): bool {
     return ssl_mode_id(self) == ssl_mode_id(other);
 }
 
+/// Wire compression mode for native MySQL connections (`compress` URL parameter).
+pub enum MySqlCompressMode impl Eq {
+    /// No wire compression (default).
+    off,
+    /// RFC 1950 zlib compression (`CLIENT_COMPRESS`).
+    zlib,
+    /// Zstandard compression (`CLIENT_ZSTD_COMPRESSION_ALGORITHM`).
+    zstd,
+}
+
+fn compress_mode_id(m: &MySqlCompressMode): u8 {
+    return match *m {
+        .off => 0,
+        .zlib => 1,
+        .zstd => 2,
+    };
+}
+
+/// Equality check for `MySqlCompressMode`.
+pub fn MySqlCompressMode.eq(self: &Self, other: &Self): bool {
+    return compress_mode_id(self) == compress_mode_id(other);
+}
+
 /// Configuration for a native MySQL connection (`Connection.connect_mysql`).
 pub struct MySqlConfig {
     /// Hostname or IP address (default `"127.0.0.1"`).
     pub host: String;
     /// TCP port (default `3306`).
     pub port: u16;
+    /// Optional Unix domain socket path (e.g. `"/var/run/mysqld/mysqld.sock"`).
+    pub socket: String?;
     /// Username.
     pub user: String;
     /// Password (cleansed on drop).
@@ -162,6 +192,10 @@ pub struct MySqlConfig {
     pub found_rows: bool;
     /// Connect/handshake timeout (`null` = 10s default).
     pub connect_timeout: Duration?;
+    /// Wire compression mode (`off` by default; `zlib` or `zstd`).
+    pub compress: MySqlCompressMode;
+    /// Zstandard compression level (`1..=22`, default `3`).
+    pub zstd_compression_level: u8;
     /// Maximum MySQL packet size (`DEFAULT_MAX_PACKET` = 64 MiB).
     pub max_packet: usize;
     /// LRU prepared-statement cache capacity (`64` by default, `0` disables caching).
@@ -173,6 +207,7 @@ pub fn MySqlConfig.default(): MySqlConfig {
     return MySqlConfig {
         host: String.from("127.0.0.1"),
         port: 3306,
+        socket: null,
         user: String.new(),
         password: Secret.empty(),
         database: String.new(),
@@ -185,6 +220,8 @@ pub fn MySqlConfig.default(): MySqlConfig {
         allow_native_password: true,
         found_rows: true,
         connect_timeout: Duration.from_secs(10),
+        compress: MySqlCompressMode.off,
+        zstd_compression_level: proto::DEFAULT_ZSTD_COMPRESSION_LEVEL,
         max_packet: packet::DEFAULT_MAX_PACKET,
         stmt_cache_capacity: DEFAULT_STMT_CACHE_CAPACITY,
     };
@@ -208,9 +245,14 @@ pub fn MySqlConfig.clone(self: &Self): MySqlConfig {
     if let rsa = &self.server_rsa_public_key {
         rsa_copy = String.from(rsa.view());
     }
+    var sock_copy: String? = null;
+    if let sock = &self.socket {
+        sock_copy = String.from(sock.view());
+    }
     return MySqlConfig {
         host: String.from(self.host.view()),
         port: self.port,
+        socket: move sock_copy,
         user: String.from(self.user.view()),
         password: Secret.from_bytes(self.password.expose()),
         database: String.from(self.database.view()),
@@ -223,6 +265,8 @@ pub fn MySqlConfig.clone(self: &Self): MySqlConfig {
         allow_native_password: self.allow_native_password,
         found_rows: self.found_rows,
         connect_timeout: self.connect_timeout,
+        compress: self.compress,
+        zstd_compression_level: self.zstd_compression_level,
         max_packet: self.max_packet,
         stmt_cache_capacity: self.stmt_cache_capacity,
     };
@@ -323,6 +367,31 @@ fn read_pem_secret(path: StringView, label: StringView): Secret fails SqlError {
     return ok(Secret.from_list(move bytes));
 }
 
+fn parse_compress_mode_str(val: StringView): MySqlCompressMode fails SqlError {
+    if (eq_ascii_ci(val, "off") || eq_ascii_ci(val, "false") || val == "0" || eq_ascii_ci(
+        val,
+        "no"
+    )) {
+        return ok(MySqlCompressMode.off);
+    }
+    if (eq_ascii_ci(val, "zlib") || eq_ascii_ci(val, "true") || val == "1" || eq_ascii_ci(
+        val,
+        "yes"
+    )) {
+        return ok(MySqlCompressMode.zlib);
+    }
+    if (eq_ascii_ci(val, "zstd")) {
+        return ok(MySqlCompressMode.zstd);
+    }
+    return err(
+        SqlError.with_detail(
+            .invalid_argument,
+            0,
+            "unsupported MySQL compress value (expected off, zlib, zstd, or true)"
+        )
+    );
+}
+
 fn parse_ssl_mode_str(val: StringView): MySqlSslMode fails SqlError {
     if (eq_ascii_ci(val, "disabled") || eq_ascii_ci(val, "disable")) {
         return ok(MySqlSslMode.disabled);
@@ -366,6 +435,9 @@ pub fn MySqlConfig.from_url(url_str: StringView): MySqlConfig fails SqlError {
     var cfg = MySqlConfig.default();
     if (!parsed.host.is_empty()) {
         cfg.host = String.from(parsed.host.view());
+        if (is_unix_socket_path(parsed.host.view())) {
+            cfg.socket = String.from(parsed.host.view());
+        }
     }
     cfg.port = parsed.port;
     cfg.user = String.from(parsed.user.view());
@@ -376,7 +448,20 @@ pub fn MySqlConfig.from_url(url_str: StringView): MySqlConfig fails SqlError {
     while (i < parsed.params.len()) {
         let k = parsed.params[i].key.view();
         let v = parsed.params[i].value.view();
-        if (eq_ascii_ci(k, "ssl-mode") || eq_ascii_ci(k, "sslmode") || eq_ascii_ci(k, "ssl_mode")) {
+        if (eq_ascii_ci(k, "socket") || eq_ascii_ci(k, "unix-socket") || eq_ascii_ci(
+            k,
+            "unix_socket"
+        ) || eq_ascii_ci(k, "unixSocket")) {
+            cfg.socket = String.from(v);
+        } else if (eq_ascii_ci(k, "host")) {
+            cfg.host = String.from(v);
+            if (is_unix_socket_path(v)) {
+                cfg.socket = String.from(v);
+            }
+        } else if (eq_ascii_ci(k, "ssl-mode") || eq_ascii_ci(k, "sslmode") || eq_ascii_ci(
+            k,
+            "ssl_mode"
+        )) {
             cfg.ssl_mode = try parse_ssl_mode_str(v);
         } else if (eq_ascii_ci(k, "ssl-ca") || eq_ascii_ci(k, "sslca") || eq_ascii_ci(
             k,
@@ -415,11 +500,54 @@ pub fn MySqlConfig.from_url(url_str: StringView): MySqlConfig fails SqlError {
             "max_packet"
         )) {
             cfg.max_packet = try parse_uint_param(v, k);
+        } else if (eq_ascii_ci(k, "compress")) {
+            cfg.compress = try parse_compress_mode_str(v);
+        } else if (eq_ascii_ci(k, "zstd-compression-level") || eq_ascii_ci(
+            k,
+            "zstd_compression_level"
+        ) || eq_ascii_ci(k, "zstdCompressionLevel")) {
+            let lvl = try parse_uint_param(v, k);
+            if (lvl < 1 || lvl > 22) {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "MySQL zstd-compression-level must be between 1 and 22"
+                    )
+                );
+            }
+            cfg.zstd_compression_level = lvl as u8; // bounded: 1..=22
         }
         i += 1;
     }
     try validate_config(&cfg);
     return ok(move cfg);
+}
+
+fn is_unix_socket_path(path: StringView): bool {
+    let b = path.bytes();
+    if (b.len() > 0 && b[0] == b'/') {
+        return true;
+    }
+    @target::os("windows") {
+        if (b.len() >= 3 && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Returns the configured Unix domain socket path, or `null` for TCP connections.
+pub fn MySqlConfig.unix_socket_path(self: &Self): StringView? from self {
+    if let sp = &self.socket {
+        if (!sp.is_empty()) {
+            return sp.view();
+        }
+    }
+    if (is_unix_socket_path(self.host.view())) {
+        return self.host.view();
+    }
+    return null;
 }
 
 fn validate_config(cfg: &MySqlConfig) fails SqlError {
@@ -431,6 +559,25 @@ fn validate_config(cfg: &MySqlConfig) fails SqlError {
                 "MySQL max_packet must be between 1 and 1 GiB"
             )
         );
+    }
+    if (cfg.zstd_compression_level < 1 || cfg.zstd_compression_level > 22) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "MySQL zstd_compression_level must be between 1 and 22"
+            )
+        );
+    }
+    if let sp = &cfg.socket {
+        match UnixAddr.from_path(sp.view()) {
+            ok(_) => {},
+            err(_) => {
+                return err(
+                    SqlError.with_detail(.invalid_argument, 0, "invalid MySQL Unix socket path")
+                );
+            },
+        }
     }
     let has_cert = cfg.ssl_cert_pem != null;
     let has_key = cfg.ssl_key_pem != null;
@@ -457,7 +604,7 @@ fn effective_ssl_mode(cfg: &MySqlConfig): MySqlSslMode {
     if let m = cfg.ssl_mode {
         return m;
     }
-    if (is_loopback_host(cfg.host.view())) {
+    if (cfg.unix_socket_path() != null || is_loopback_host(cfg.host.view())) {
         return MySqlSslMode.preferred;
     }
     return MySqlSslMode.verify_identity;
@@ -658,6 +805,50 @@ fn apply_blocking_timeouts(tcp: &mut TcpStream, deadline: Instant?) fails SqlErr
     return ok();
 }
 
+fn read_blocking_packet_io<S: io::Read>(
+    stream: &mut S,
+    recv: &mut RecvBuf,
+    reader: &mut PacketReader,
+    deadline: Instant?
+) fails SqlError {
+    var scratch: u8[16384] = [0; 16384];
+    while (true) {
+        match reader.next_packet(recv) {
+            ok(ready) => {
+                if (ready) {
+                    return ok();
+                }
+            },
+            err(e) => {
+                return err(pkt_err_to_sql(e));
+            },
+        }
+        discard try remaining_timeout(deadline);
+        let n = match stream.read(scratch[0..16384]) {
+            ok(got) => got,
+            err(e) => {
+                return err(io_err_from(e, "MySQL handshake read failed"));
+            },
+        };
+        if (n == 0) {
+            return err(io_lost_err("MySQL server closed connection during handshake"));
+        }
+        match recv.feed(scratch[0..n]) {
+            ok() => {},
+            err(_) => {
+                return err(
+                    SqlError.with_detail(
+                        .protocol_error,
+                        0,
+                        "MySQL receive buffer limit exceeded"
+                    )
+                );
+            },
+        }
+    }
+    return ok();
+}
+
 fn read_blocking_packet(
     transport: &mut Transport,
     recv: &mut RecvBuf,
@@ -732,7 +923,12 @@ pub struct MySqlConn impl WireDriver, ColReader, unsafe Transfer {
     wake_box: own WakeBox;
     ctl: AtomicShared<QueryControl>;
     recv: RecvBuf;
+    wire_recv: RecvBuf;
     reader: PacketReader;
+    comp_reader: CompressReader;
+    compress_active: bool;
+    comp_algo: CompressAlgo;
+    comp_seq: u8;
     seq: u8;
     proto_state: ProtoState;
     conn_id: u32;
@@ -761,12 +957,43 @@ drop fn MySqlConn(self: &mut MySqlConn) {
         var qseq: u8 = 0;
         match proto::write_com_quit(&mut out, &mut qseq) {
             ok() => {
-                discard self.transport.write_all(out.as_slice());
-                discard self.transport.flush();
+                if (self.compress_active) {
+                    var comp_out = ArrayList<u8>.new();
+                    var cseq: u8 = 0;
+                    match compress::write_compressed_packets(
+                        &mut comp_out,
+                        &mut cseq,
+                        out.as_slice(),
+                        self.comp_algo,
+                        self.config.zstd_compression_level as i32,
+                        64
+                    ) {
+                        ok() => {
+                            discard self.transport.write_all(comp_out.as_slice());
+                            discard self.transport.flush();
+                        },
+                        err(_) => {},
+                    }
+                } else {
+                    discard self.transport.write_all(out.as_slice());
+                    discard self.transport.flush();
+                }
             },
             err(_) => {},
         }
     }
+}
+
+/// Returns the active wire compression mode negotiated with the server.
+pub fn MySqlConn.compression_mode(self: &Self): MySqlCompressMode {
+    if (!self.compress_active) {
+        return MySqlCompressMode.off;
+    }
+    return match self.comp_algo {
+        .off => MySqlCompressMode.off,
+        .zlib => MySqlCompressMode.zlib,
+        .zstd => MySqlCompressMode.zstd,
+    };
 }
 
 fn MySqlConn.wake_addr(self: &Self): usize {
@@ -780,6 +1007,78 @@ pub fn MySqlConn.connect(cfg: &MySqlConfig): MySqlConn fails SqlError {
     try validate_config(cfg);
     let deadline = make_connect_deadline(cfg);
     let connect_to = if let d = cfg.connect_timeout { d } else { Duration.from_secs(10) };
+    let eff_ssl = effective_ssl_mode(cfg);
+
+    if let sock_path = cfg.unix_socket_path() {
+        let require_tls = match eff_ssl {
+            .disabled => false,
+            .preferred => false,
+            _ => true,
+        };
+        if (require_tls) {
+            return err(
+                SqlError.with_detail(
+                    .io_error,
+                    0,
+                    "TLS is not supported on MySQL Unix domain sockets"
+                )
+            );
+        }
+        var unix = match UnixStream.connect_timeout(sock_path, connect_to) {
+            ok(s) => move s,
+            err(e) => {
+                return err(io_err_from(e, "MySQL Unix socket connect failed"));
+            },
+        };
+        let rem = try remaining_timeout(deadline);
+        discard unix.set_read_timeout(rem);
+        discard unix.set_write_timeout(rem);
+        let raw_sock = unix.raw_socket();
+
+        var recv = RecvBuf.new(cfg.max_packet + 65536);
+        var pr = PacketReader.new(cfg.max_packet);
+        try read_blocking_packet_io(&mut unix, &mut recv, &mut pr, deadline);
+        let hs = match proto::parse_initial_packet(pr.payload(&recv)) {
+            ok(init) => match move init {
+                .handshake { v10 } => move v10,
+                .err_pkt { e } => {
+                    var b = false;
+                    return err(err_pkt_to_sql(&e, &mut b));
+                },
+            },
+            err(e) => {
+                return err(proto_err_to_sql(e));
+            },
+        };
+        pr.release_current(&mut recv);
+        discard unix.set_read_timeout(null);
+        discard unix.set_write_timeout(null);
+        discard unix.set_nonblocking(true);
+        let transport = Transport.of_unix(move unix);
+        let caps = proto::negotiate_capabilities_with_compress(
+            hs.capabilities,
+            !cfg.database.is_empty(),
+            cfg.found_rows,
+            false,
+            cfg.compress == MySqlCompressMode.zlib,
+            cfg.compress == MySqlCompressMode.zstd
+        );
+        var conn = try MySqlConn.handshake_after_initial(
+            move transport,
+            raw_sock,
+            cfg.clone(),
+            move recv,
+            move pr,
+            &hs,
+            caps,
+            1,
+            false,
+            deadline
+        );
+        try conn.init_session(deadline);
+        return ok(move conn);
+    }
+
     var tcp = match TcpStream.connect_host_timeout(cfg.host.view(), cfg.port, connect_to) {
         ok(s) => move s,
         err(e) => {
@@ -790,8 +1089,7 @@ pub fn MySqlConn.connect(cfg: &MySqlConfig): MySqlConn fails SqlError {
     try apply_blocking_timeouts(&mut tcp, deadline);
     let raw_sock = tcp.raw_socket();
 
-    let eff_ssl = effective_ssl_mode(cfg);
-    var recv = RecvBuf.new(cfg.max_packet + 1024);
+    var recv = RecvBuf.new(cfg.max_packet + 65536);
     var pr = PacketReader.new(cfg.max_packet);
     var transport = Transport.tcp { s: move tcp };
 
@@ -823,11 +1121,13 @@ pub fn MySqlConn.connect(cfg: &MySqlConfig): MySqlConn fails SqlError {
     }
 
     var seq: u8 = 1;
-    let caps = proto::negotiate_capabilities(
+    let caps = proto::negotiate_capabilities_with_compress(
         hs.capabilities,
         !cfg.database.is_empty(),
         cfg.found_rows,
-        use_tls
+        use_tls,
+        cfg.compress == MySqlCompressMode.zlib,
+        cfg.compress == MySqlCompressMode.zstd
     );
 
     if (use_tls) {
@@ -941,7 +1241,7 @@ pub(std) fn MySqlConn.connect_over_transport(
 ): MySqlConn fails SqlError {
     try validate_config(cfg);
     let deadline = make_connect_deadline(cfg);
-    var recv = RecvBuf.new(cfg.max_packet + 1024);
+    var recv = RecvBuf.new(cfg.max_packet + 65536);
     var pr = PacketReader.new(cfg.max_packet);
     var transport = move transport_in;
 
@@ -959,11 +1259,13 @@ pub(std) fn MySqlConn.connect_over_transport(
         },
     };
     pr.release_current(&mut recv);
-    let caps = proto::negotiate_capabilities(
+    let caps = proto::negotiate_capabilities_with_compress(
         hs.capabilities,
         !cfg.database.is_empty(),
         cfg.found_rows,
-        tls_active
+        tls_active,
+        cfg.compress == MySqlCompressMode.zlib,
+        cfg.compress == MySqlCompressMode.zstd
     );
     return MySqlConn.handshake_after_initial(
         move transport,
@@ -999,6 +1301,13 @@ fn MySqlConn.handshake_after_initial(
     };
     let intr = waiter.interrupter();
     let cache_cap = cfg.stmt_cache_capacity;
+    let wire_cap = if (cfg.compress != MySqlCompressMode.off) {
+        cfg.max_packet + 65536
+    } else {
+        1024
+    };
+    let zstd_lvl = cfg.zstd_compression_level;
+    let max_pkt = cfg.max_packet;
     var conn = MySqlConn {
         config: move cfg,
         transport: move transport,
@@ -1007,7 +1316,12 @@ fn MySqlConn.handshake_after_initial(
         wake_box: new WakeBox { intr: move intr },
         ctl: QueryControl.new(),
         recv: move recv,
+        wire_recv: RecvBuf.new(wire_cap),
         reader: move pr,
+        comp_reader: CompressReader.new(CompressAlgo.off, max_pkt + 1024),
+        compress_active: false,
+        comp_algo: CompressAlgo.off,
+        comp_seq: 0,
         seq: seq_in,
         proto_state: ProtoState.new(),
         conn_id: hs.connection_id,
@@ -1051,7 +1365,7 @@ fn MySqlConn.handshake_after_initial(
     let init_out_cap = init_body_bound + (init_body_bound / packet::MAX_PAYLOAD_SPLIT + 2) * packet::HEADER_LEN;
     var out = ArrayList<u8>.with_capacity(init_out_cap);
     let out_cap = conn.config.max_packet + 1024;
-    match proto::write_handshake_response41_secret(
+    match proto::write_handshake_response41_secret_zstd(
         &mut out,
         &mut conn.seq,
         caps,
@@ -1061,6 +1375,7 @@ fn MySqlConn.handshake_after_initial(
         init_resp.as_slice(),
         conn.config.database.view(),
         auth::plugin_wire_name(hs.auth_plugin_name.view()),
+        zstd_lvl,
         out_cap
     ) {
         ok() => {},
@@ -1129,6 +1444,18 @@ fn MySqlConn.handshake_after_initial(
                 break;
             },
         }
+    }
+    let neg_algo = if ((caps & proto::CLIENT_ZSTD_COMPRESSION_ALGORITHM) != 0) {
+        CompressAlgo.zstd
+    } else if ((caps & proto::CLIENT_COMPRESS) != 0) {
+        CompressAlgo.zlib
+    } else {
+        CompressAlgo.off
+    };
+    if (neg_algo != CompressAlgo.off) {
+        conn.comp_algo = neg_algo;
+        conn.compress_active = true;
+        conn.comp_reader = CompressReader.new(neg_algo, conn.config.max_packet + 1024);
     }
     return ok(move conn);
 }
@@ -1298,6 +1625,49 @@ fn MySqlConn.write_all_deadlined(
     return ok();
 }
 
+fn MySqlConn.begin_command_seq(self: &mut Self) {
+    self.reader.reset_command(&mut self.recv);
+    self.seq = 0;
+    if (self.compress_active) {
+        self.comp_reader.reset_command();
+    }
+}
+
+fn MySqlConn.send_wire_packet(
+    self: &mut Self,
+    bytes: Slice<u8>,
+    reset_comp_seq: bool,
+    deadline: Instant?,
+    allow_interrupt: bool
+) fails SqlError {
+    if (!self.compress_active) {
+        return self.write_all_deadlined(bytes, deadline, allow_interrupt);
+    }
+    if (reset_comp_seq) {
+        self.comp_seq = 0;
+    } else {
+        self.comp_seq = self.comp_reader.seq();
+    }
+    var comp_out = ArrayList<u8>.new();
+    let max_cap = bytes.len() + (bytes.len() / packet::MAX_PAYLOAD_SPLIT + 2) * packet::COMPRESS_HEADER_LEN + 1024;
+    match compress::write_compressed_packets(
+        &mut comp_out,
+        &mut self.comp_seq,
+        bytes,
+        self.comp_algo,
+        self.config.zstd_compression_level as i32,
+        max_cap
+    ) {
+        ok() => {},
+        err(e) => {
+            self.broken = true;
+            return err(pkt_err_to_sql(e));
+        },
+    }
+    self.comp_reader.set_seq(self.comp_seq);
+    return self.write_all_deadlined(comp_out.as_slice(), deadline, allow_interrupt);
+}
+
 fn MySqlConn.read_next_packet(self: &mut Self, deadline: Instant?, allow_interrupt: bool) fails SqlError {
     var tmp: u8[16384] = [0; 16384];
     while (true) {
@@ -1312,6 +1682,19 @@ fn MySqlConn.read_next_packet(self: &mut Self, deadline: Instant?, allow_interru
                 return err(pkt_err_to_sql(e));
             },
         }
+        if (self.compress_active) {
+            match self.comp_reader.pump_one(&mut self.wire_recv, &mut self.recv) {
+                ok(pumped) => {
+                    if (pumped) {
+                        continue;
+                    }
+                },
+                err(e) => {
+                    self.broken = true;
+                    return err(pkt_err_to_sql(e));
+                },
+            }
+        }
         if (allow_interrupt && self.ctl.get().cancel_was_sent()) {
             self.interrupted_kind = 1;
             return err(SqlError.with_detail(.server_error, 1317, "query cancelled"));
@@ -1322,7 +1705,12 @@ fn MySqlConn.read_next_packet(self: &mut Self, deadline: Instant?, allow_interru
                     self.broken = true;
                     return err(io_lost_err("MySQL server closed connection"));
                 }
-                match self.recv.feed(tmp[0..n]) {
+                let feed_res = if (self.compress_active) {
+                    self.wire_recv.feed(tmp[0..n])
+                } else {
+                    self.recv.feed(tmp[0..n])
+                };
+                match feed_res {
                     ok() => {},
                     err(_) => {
                         self.broken = true;
@@ -1662,7 +2050,7 @@ fn MySqlConn.refuse_local_infile(self: &mut Self, deadline: Instant?) fails SqlE
             return err(proto_err_to_sql(e));
         },
     }
-    try self.write_all_deadlined(out.as_slice(), deadline, false);
+    try self.send_wire_packet(out.as_slice(), false, deadline, false);
     self.reader.set_seq(self.seq);
     // Read final OK/ERR from server so the connection stays synchronized.
     match self.read_next_packet(deadline, false) {
@@ -1736,8 +2124,9 @@ fn MySqlConn.flush_pending_closes(self: &mut Self) {
         var cseq: u8 = 0;
         match proto::write_com_stmt_close(&mut out, &mut cseq, sid) {
             ok() => {
-                match self.write_all_deadlined(
+                match self.send_wire_packet(
                     out.as_slice(),
+                    true,
                     make_connect_deadline(&self.config),
                     false
                 ) {
@@ -1804,8 +2193,9 @@ fn MySqlConn.queue_or_close_stmt_id(self: &mut Self, stmt_id: u32) {
     var cseq: u8 = 0;
     match proto::write_com_stmt_close(&mut out, &mut cseq, stmt_id) {
         ok() => {
-            match self.write_all_deadlined(
+            match self.send_wire_packet(
                 out.as_slice(),
+                true,
                 make_connect_deadline(&self.config),
                 false
             ) {
@@ -1830,8 +2220,7 @@ fn MySqlConn.exec_text_inner(
     allow_interrupt: bool
 ): u64 fails SqlError {
     self.proto_state.reset_skipped_results();
-    self.reader.reset_command(&mut self.recv);
-    self.seq = 0;
+    self.begin_command_seq();
     self.resp_phase = RESP_NOT_SENT;
     self.resp_is_text = true;
     var out = WriteBuf.with_hint(self.config.max_packet + 1024, 16 + sql.byte_len());
@@ -1841,7 +2230,7 @@ fn MySqlConn.exec_text_inner(
             return err(proto_err_to_sql(e));
         },
     }
-    try self.write_all_deadlined(out.as_slice(), deadline, allow_interrupt);
+    try self.send_wire_packet(out.as_slice(), true, deadline, allow_interrupt);
     self.resp_phase = RESP_AWAITING_START;
     self.reader.set_seq(self.seq);
 
@@ -2020,8 +2409,7 @@ pub fn MySqlConn.query_text(self: &mut Self, sql: StringView): ArrayList<Row> fa
 
 fn MySqlConn.open_text_cursor_inner(self: &mut Self, sql: StringView, deadline: Instant?) fails SqlError {
     self.proto_state.reset_skipped_results();
-    self.reader.reset_command(&mut self.recv);
-    self.seq = 0;
+    self.begin_command_seq();
     self.resp_phase = RESP_NOT_SENT;
     self.resp_is_text = true;
     var out = WriteBuf.with_hint(self.config.max_packet + 1024, 16 + sql.byte_len());
@@ -2031,7 +2419,7 @@ fn MySqlConn.open_text_cursor_inner(self: &mut Self, sql: StringView, deadline: 
             return err(proto_err_to_sql(e));
         },
     }
-    try self.write_all_deadlined(out.as_slice(), deadline, true);
+    try self.send_wire_packet(out.as_slice(), true, deadline, true);
     self.resp_phase = RESP_AWAITING_START;
     self.reader.set_seq(self.seq);
 
@@ -2111,8 +2499,7 @@ pub fn MySqlConn.ping(self: &mut Self) fails SqlError {
     self.close_cursor();
     self.flush_pending_closes();
     let deadline = self.current_deadline();
-    self.reader.reset_command(&mut self.recv);
-    self.seq = 0;
+    self.begin_command_seq();
     var out = WriteBuf.new(16);
     match proto::write_com_ping(&mut out, &mut self.seq) {
         ok() => {},
@@ -2120,7 +2507,7 @@ pub fn MySqlConn.ping(self: &mut Self) fails SqlError {
             return err(proto_err_to_sql(e));
         },
     }
-    try self.write_all_deadlined(out.as_slice(), deadline, false);
+    try self.send_wire_packet(out.as_slice(), true, deadline, false);
     self.reader.set_seq(self.seq);
     try self.read_next_packet(deadline, false);
     let p = self.reader.payload(&self.recv);
@@ -2153,8 +2540,7 @@ pub fn MySqlConn.select_db(self: &mut Self, db: StringView) fails SqlError {
     self.close_cursor();
     self.flush_pending_closes();
     let deadline = self.current_deadline();
-    self.reader.reset_command(&mut self.recv);
-    self.seq = 0;
+    self.begin_command_seq();
     var out = WriteBuf.with_hint(self.config.max_packet + 1024, 16 + db.byte_len());
     match proto::write_com_init_db(&mut out, &mut self.seq, db) {
         ok() => {},
@@ -2162,7 +2548,7 @@ pub fn MySqlConn.select_db(self: &mut Self, db: StringView) fails SqlError {
             return err(proto_err_to_sql(e));
         },
     }
-    try self.write_all_deadlined(out.as_slice(), deadline, false);
+    try self.send_wire_packet(out.as_slice(), true, deadline, false);
     self.reader.set_seq(self.seq);
     try self.read_next_packet(deadline, false);
     let p = self.reader.payload(&self.recv);
@@ -2226,8 +2612,7 @@ fn MySqlConn.prepare_on_wire(
     param_count: usize,
     deadline: Instant?
 ): (u32, u16, ArrayList<ColumnDef>, bool) fails SqlError {
-    self.reader.reset_command(&mut self.recv);
-    self.seq = 0;
+    self.begin_command_seq();
     self.resp_phase = RESP_NOT_SENT;
     self.resp_is_text = false;
     var out = WriteBuf.with_hint(self.config.max_packet + 1024, 16 + sql.byte_len());
@@ -2237,7 +2622,7 @@ fn MySqlConn.prepare_on_wire(
             return err(proto_err_to_sql(e));
         },
     }
-    try self.write_all_deadlined(out.as_slice(), deadline, true);
+    try self.send_wire_packet(out.as_slice(), true, deadline, true);
     self.resp_phase = RESP_UNSYNCED;
     self.reader.set_seq(self.seq);
     try self.read_next_packet(deadline, true);
@@ -2399,8 +2784,7 @@ fn MySqlConn.send_stmt_execute(
     let payload = try sink.finish();
 
     self.proto_state.reset_skipped_results();
-    self.reader.reset_command(&mut self.recv);
-    self.seq = 0;
+    self.begin_command_seq();
     self.resp_phase = RESP_NOT_SENT;
     self.resp_is_text = false;
     var out = WriteBuf.with_hint(self.config.max_packet + 1024, 16 + payload.len());
@@ -2417,7 +2801,7 @@ fn MySqlConn.send_stmt_execute(
             return err(proto_err_to_sql(e));
         },
     }
-    try self.write_all_deadlined(out.as_slice(), deadline, true);
+    try self.send_wire_packet(out.as_slice(), true, deadline, true);
     self.resp_phase = RESP_AWAITING_START;
     self.reader.set_seq(self.seq);
     return ok();
