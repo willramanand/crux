@@ -200,7 +200,105 @@ fn map_tls_err(e: TlsError): SqlError {
     return SqlError.with_detail(.io_error, 0, msg.view());
 }
 
-fn build_pg_tls_context(cfg: &PgConfig, mode: SslMode, use_alpn: bool): ClientContext fails SqlError {
+struct PgTlsAssets {
+    ca_pem: ArrayList<u8>?;
+    cert_pem: ArrayList<u8>?;
+    key_pem: ArrayList<u8>?;
+}
+
+fn empty_pg_tls_assets(): PgTlsAssets {
+    return PgTlsAssets { ca_pem: null, cert_pem: null, key_pem: null };
+}
+
+fn clone_bytes_opt(src: &ArrayList<u8>?): ArrayList<u8>? {
+    if let b = src {
+        var out = ArrayList<u8>.with_capacity(b.len());
+        out.extend_from_slice(b.as_slice());
+        return move out;
+    }
+    return null;
+}
+
+fn clone_addrs(addrs: &ArrayList<SocketAddr>): ArrayList<SocketAddr> {
+    var out = ArrayList<SocketAddr>.with_capacity(addrs.len());
+    var i: usize = 0;
+    while (i < addrs.len()) {
+        out.push(addrs[i]);
+        i += 1;
+    }
+    return move out;
+}
+
+fn load_pg_tls_assets(cfg: &PgConfig, mode: SslMode): PgTlsAssets fails SqlError {
+    let verify_peer = match mode {
+        .verify_ca => true,
+        .verify_full => true,
+        _ => false,
+    };
+    var ca_pem: ArrayList<u8>? = null;
+    if (verify_peer && !cfg.sslrootcert.is_empty() && !eq_ascii_ci(
+        cfg.sslrootcert.view(),
+        "system"
+    )) {
+        match fs::read_file(cfg.sslrootcert.view(), AllocRef.heap()) {
+            ok(bytes) => {
+                ca_pem = move bytes;
+            },
+            err(_) => {
+                return err(io_err("cannot read sslrootcert file", 0));
+            },
+        }
+    }
+    var cert_pem: ArrayList<u8>? = null;
+    var key_pem: ArrayList<u8>? = null;
+    if (!cfg.sslcert.is_empty() || !cfg.sslkey.is_empty()) {
+        if (cfg.sslcert.is_empty() || cfg.sslkey.is_empty()) {
+            return err(
+                SqlError.with_detail(
+                    .invalid_argument,
+                    0,
+                    "both sslcert and sslkey are required for client certificate auth"
+                )
+            );
+        }
+        match fs::read_file(cfg.sslcert.view(), AllocRef.heap()) {
+            ok(b) => {
+                cert_pem = move b;
+            },
+            err(_) => {
+                return err(io_err("cannot read sslcert file", 0));
+            },
+        }
+        match fs::read_file(cfg.sslkey.view(), AllocRef.heap()) {
+            ok(b) => {
+                key_pem = move b;
+            },
+            err(_) => {
+                return err(io_err("cannot read sslkey file", 0));
+            },
+        }
+    }
+    return ok(
+        PgTlsAssets { ca_pem: move ca_pem, cert_pem: move cert_pem, key_pem: move key_pem }
+    );
+}
+
+fn finish_pg_client_identity(var cc: ClientConfig, assets: &PgTlsAssets): ClientConfig fails SqlError {
+    if let cp = &assets.cert_pem {
+        if let kp = &assets.key_pem {
+            let id = match Identity.from_pem(cp.as_slice(), kp.as_slice()) {
+                ok(i) => move i,
+                err(e) => {
+                    return err(map_tls_err(move e));
+                },
+            };
+            return ok((move cc).with_identity(move id));
+        }
+    }
+    return ok(move cc);
+}
+
+fn build_pg_tls_context(mode: SslMode, use_alpn: bool, assets: &PgTlsAssets): ClientContext fails SqlError {
     let verify_peer = match mode {
         .verify_ca => true,
         .verify_full => true,
@@ -212,17 +310,10 @@ fn build_pg_tls_context(cfg: &PgConfig, mode: SslMode, use_alpn: bool): ClientCo
     };
 
     var trust = Trust.system();
-    if (verify_peer && !cfg.sslrootcert.is_empty() && !eq_ascii_ci(
-        cfg.sslrootcert.view(),
-        "system"
-    )) {
-        let pem = match fs::read_file(cfg.sslrootcert.view(), AllocRef.heap()) {
-            ok(bytes) => move bytes,
-            err(_) => {
-                return err(io_err("cannot read sslrootcert file", 0));
-            },
-        };
-        trust = Trust.from_ca_pem(pem.as_slice());
+    if (verify_peer) {
+        if let pem = &assets.ca_pem {
+            trust = Trust.from_ca_pem(pem.as_slice());
+        }
     }
 
     let cc0 = ClientConfig.new(move trust);
@@ -244,38 +335,7 @@ fn build_pg_tls_context(cfg: &PgConfig, mode: SslMode, use_alpn: bool): ClientCo
     } else {
         move cc1
     };
-    let cc3 = if (!cfg.sslcert.is_empty() || !cfg.sslkey.is_empty()) {
-        if (cfg.sslcert.is_empty() || cfg.sslkey.is_empty()) {
-            return err(
-                SqlError.with_detail(
-                    .invalid_argument,
-                    0,
-                    "both sslcert and sslkey are required for client certificate auth"
-                )
-            );
-        }
-        let cert_pem = match fs::read_file(cfg.sslcert.view(), AllocRef.heap()) {
-            ok(b) => move b,
-            err(_) => {
-                return err(io_err("cannot read sslcert file", 0));
-            },
-        };
-        let key_pem = match fs::read_file(cfg.sslkey.view(), AllocRef.heap()) {
-            ok(b) => move b,
-            err(_) => {
-                return err(io_err("cannot read sslkey file", 0));
-            },
-        };
-        let id = match Identity.from_pem(cert_pem.as_slice(), key_pem.as_slice()) {
-            ok(i) => move i,
-            err(e) => {
-                return err(map_tls_err(move e));
-            },
-        };
-        (move cc2).with_identity(move id)
-    } else {
-        move cc2
-    };
+    let cc3 = try finish_pg_client_identity(move cc2, assets);
 
     return match ClientContext.new(move cc3) {
         ok(ctx) => ok(move ctx),
@@ -285,6 +345,8 @@ fn build_pg_tls_context(cfg: &PgConfig, mode: SslMode, use_alpn: bool): ClientCo
 
 struct PgConnectState {
     cfg: PgConfig;
+    addrs: ArrayList<SocketAddr>;
+    tls_assets: PgTlsAssets;
     io: AsyncIoPair?;
     tls_active: bool;
     cb_data: ArrayList<u8>?;
@@ -297,6 +359,8 @@ struct PgConnectState {
 
 fn build_pg_connect_state(
     cfg: PgConfig,
+    addrs: ArrayList<SocketAddr>,
+    tls_assets: PgTlsAssets,
     tr: AsyncTransport,
     tls_active: bool,
     cb_data: ArrayList<u8>?
@@ -304,6 +368,8 @@ fn build_pg_connect_state(
     let ver = cfg.protocol_version;
     return PgConnectState {
         cfg: move cfg,
+        addrs: move addrs,
+        tls_assets: move tls_assets,
         io: AsyncIoPair { tr: move tr, recv: RecvBuf.new(DEFAULT_RECV_CAP) },
         tls_active: tls_active,
         cb_data: move cb_data,
@@ -333,6 +399,8 @@ fn finish_pg_connect(var st: PgConnectState): AsyncPgConn {
     let io = pg_take_io(&mut st);
     return AsyncPgConn {
         cfg: move st.cfg,
+        addrs: move st.addrs,
+        tls_assets: move st.tls_assets,
         transport: move io.tr,
         tls_active: st.tls_active,
         ctl: QueryControl.new(),
@@ -381,6 +449,8 @@ fn finish_pg_connect(var st: PgConnectState): AsyncPgConn {
         cancel_dispatched: false,
         timeout_sleep: null,
         drain_sleep: null,
+        cancel_addr_idx: 0,
+        cancel_deadline: null,
         cancel_connect_op: null,
         cancel_tls_op: null,
         cancel_tcp: null,
@@ -396,10 +466,12 @@ fn finish_pg_connect(var st: PgConnectState): AsyncPgConn {
 async fn upgrade_async_tls(
     tcp: AsyncTcpStream,
     var cfg: PgConfig,
+    var addrs: ArrayList<SocketAddr>,
+    var assets: PgTlsAssets,
     mode: SslMode,
     use_alpn: bool
 ): PgConnectState fails SqlError {
-    let ctx = try build_pg_tls_context(&cfg, mode, use_alpn);
+    let ctx = try build_pg_tls_context(mode, use_alpn, &assets);
     let verify_host = match mode {
         .verify_full => true,
         _ => false,
@@ -435,7 +507,9 @@ async fn upgrade_async_tls(
         }
     }
     let tr = AsyncTransport.of_stream(AsyncPgTlsStream { inner: move stream });
-    return ok(build_pg_connect_state(move cfg, move tr, true, move cb_data));
+    return ok(
+        build_pg_connect_state(move cfg, move addrs, move assets, move tr, true, move cb_data)
+    );
 }
 
 fn ssl_reply_into_tcp(reply: TcpSslReply): AsyncTcpStream {
@@ -458,6 +532,18 @@ async fn open_async_state_owned(var cfg: PgConfig): PgConnectState fails SqlErro
         },
         _ => {},
     }
+
+    var assets = if (mode == .disable) {
+        empty_pg_tls_assets()
+    } else {
+        match load_pg_tls_assets(&cfg, mode) {
+            ok(a) => move a,
+            err(e) => {
+                cfg.password.wipe();
+                return err(move e);
+            },
+        }
+    };
 
     let deadline = Instant.now().checked_add(cfg.connect_timeout);
     let addrs = match tcp::resolve_host(cfg.host.view(), cfg.port) {
@@ -497,13 +583,27 @@ async fn open_async_state_owned(var cfg: PgConfig): PgConnectState fails SqlErro
 
     if (mode == .disable) {
         return ok(
-            build_pg_connect_state(move cfg, AsyncTransport.tcp { s: move tcp }, false, null)
+            build_pg_connect_state(
+                move cfg,
+                move addrs,
+                move assets,
+                AsyncTransport.tcp { s: move tcp },
+                false,
+                null
+            )
         );
     }
 
     match cfg.sslnegotiation {
         .direct => {
-            return await upgrade_async_tls(move tcp, move cfg, mode, true);
+            return await upgrade_async_tls(
+                move tcp,
+                move cfg,
+                move addrs,
+                move assets,
+                mode,
+                true
+            );
         },
         .postgres => {
             var wb = WriteBuf.new(64);
@@ -522,7 +622,14 @@ async fn open_async_state_owned(var cfg: PgConfig): PgConnectState fails SqlErro
             }
             let tcp_s = ssl_reply_into_tcp(move reply);
             if (rep_byte == b'S') {
-                return await upgrade_async_tls(move tcp_s, move cfg, mode, false);
+                return await upgrade_async_tls(
+                    move tcp_s,
+                    move cfg,
+                    move addrs,
+                    move assets,
+                    mode,
+                    false
+                );
             }
             if (rep_byte == b'N') {
                 let require_tls = match mode {
@@ -535,6 +642,8 @@ async fn open_async_state_owned(var cfg: PgConfig): PgConnectState fails SqlErro
                 return ok(
                     build_pg_connect_state(
                         move cfg,
+                        move addrs,
+                        move assets,
                         AsyncTransport.tcp { s: move tcp_s },
                         false,
                         null
@@ -1454,6 +1563,8 @@ struct PgPreparedHandle {
 /// Live asynchronous PostgreSQL connection.
 pub struct AsyncPgConn impl AsyncDriver {
     cfg: PgConfig;
+    addrs: ArrayList<SocketAddr>;
+    tls_assets: PgTlsAssets;
     transport: AsyncTransport;
     tls_active: bool;
     ctl: AtomicShared<QueryControl>;
@@ -1504,6 +1615,8 @@ pub struct AsyncPgConn impl AsyncDriver {
     cancel_dispatched: bool;
     timeout_sleep: timer::Sleep?;
     drain_sleep: timer::Sleep?;
+    cancel_addr_idx: usize;
+    cancel_deadline: Instant?;
     cancel_connect_op: async_tcp::TcpConnectOp?;
     cancel_tls_op: TlsConnectOp<AsyncTcpStream>?;
     cancel_tcp: AsyncTcpStream?;
@@ -2012,7 +2125,7 @@ fn AsyncPgConn.start_async_cancel(self: &mut Self) {
     }
     self.cancel_dispatched = true;
     self.drain_sleep = timer::sleep(Duration.from_millis(CANCEL_DRAIN_MS));
-    if (self.pid_val == 0 || self.backend_secret.is_empty()) {
+    if (self.pid_val == 0 || self.backend_secret.is_empty() || self.addrs.is_empty()) {
         self.io_phase = IO_CANCEL_DRAIN;
         return;
     }
@@ -2028,19 +2141,10 @@ fn AsyncPgConn.start_async_cancel(self: &mut Self) {
             return;
         },
     }
-    let addrs = match tcp::resolve_host(self.cfg.host.view(), self.cfg.port) {
-        ok(a) => move a,
-        err(_) => {
-            self.io_phase = IO_CANCEL_DRAIN;
-            return;
-        },
-    };
-    if (addrs.is_empty()) {
-        self.io_phase = IO_CANCEL_DRAIN;
-        return;
-    }
+    self.cancel_addr_idx = 0;
     let dl = Instant.now().checked_add(Duration.from_millis(CANCEL_CONNECT_MS));
-    self.cancel_connect_op = async_tcp::TcpConnectOp.new(addrs[0], dl);
+    self.cancel_deadline = dl;
+    self.cancel_connect_op = async_tcp::TcpConnectOp.new(self.addrs[0], dl);
     self.cancel_pos = 0;
     self.io_phase = IO_CANCEL_CONNECT;
 }
@@ -2099,7 +2203,7 @@ fn AsyncPgConn.step_cancel_io(self: &mut Self, cx: &mut task::Context): task::Po
                             .direct => {
                                 let mode = self.cfg.effective_sslmode();
                                 let verify_host = mode == .verify_full;
-                                match build_pg_tls_context(&self.cfg, mode, true) {
+                                match build_pg_tls_context(mode, true, &self.tls_assets) {
                                     ok(ctx) => {
                                         match ctx.new_session_sql(
                                             self.cfg.host.view(),
@@ -2146,6 +2250,17 @@ fn AsyncPgConn.step_cancel_io(self: &mut Self, cx: &mut task::Context): task::Po
                         }
                     },
                     .err { error: _ } => {
+                        let next_idx = self.cancel_addr_idx + 1;
+                        let dl = self.cancel_deadline;
+                        let can_retry = if let d = dl { Instant.now() < d } else { true };
+                        if (next_idx < self.addrs.len() && can_retry) {
+                            self.cancel_addr_idx = next_idx;
+                            self.cancel_connect_op = async_tcp::TcpConnectOp.new(
+                                self.addrs[next_idx],
+                                dl
+                            );
+                            continue;
+                        }
                         self.io_phase = IO_CANCEL_DRAIN;
                         return task::Poll<bool>.ready { value: true };
                     },
@@ -2173,6 +2288,7 @@ fn AsyncPgConn.step_cancel_io(self: &mut Self, cx: &mut task::Context): task::Po
                                     return task::Poll<bool>.ready { value: true };
                                 }
                                 self.cancel_ssl_pos += n;
+                                continue;
                             },
                             .err { error: _ } => {
                                 self.cancel_tcp = null;
@@ -2182,6 +2298,9 @@ fn AsyncPgConn.step_cancel_io(self: &mut Self, cx: &mut task::Context): task::Po
                         }
                     },
                 }
+            } else {
+                self.io_phase = IO_CANCEL_DRAIN;
+                return task::Poll<bool>.ready { value: true };
             }
         } else if (self.io_phase == IO_CANCEL_SSL_READ) {
             if let s = &mut self.cancel_tcp {
@@ -2197,7 +2316,11 @@ fn AsyncPgConn.step_cancel_io(self: &mut Self, cx: &mut task::Context): task::Po
                                     if let tcp_s = move sock {
                                         let mode = self.cfg.effective_sslmode();
                                         let verify_host = mode == .verify_full;
-                                        match build_pg_tls_context(&self.cfg, mode, false) {
+                                        match build_pg_tls_context(
+                                            mode,
+                                            false,
+                                            &self.tls_assets
+                                        ) {
                                             ok(ctx) => {
                                                 match ctx.new_session_sql(
                                                     self.cfg.host.view(),
@@ -2232,6 +2355,9 @@ fn AsyncPgConn.step_cancel_io(self: &mut Self, cx: &mut task::Context): task::Po
                         }
                     },
                 }
+            } else {
+                self.io_phase = IO_CANCEL_DRAIN;
+                return task::Poll<bool>.ready { value: true };
             }
         } else if (self.io_phase == IO_CANCEL_TLS) {
             var res_opt: AsyncTlsResult<AsyncTlsStream<AsyncTcpStream>>? = null;
@@ -2276,13 +2402,20 @@ fn AsyncPgConn.step_cancel_io(self: &mut Self, cx: &mut task::Context): task::Po
                         match value {
                             .ok { value: n } => {
                                 if (n == 0) {
+                                    if (self.cancel_pos > 0) {
+                                        self.mark_broken_internal();
+                                    }
                                     self.cancel_tr = null;
                                     self.io_phase = IO_CANCEL_DRAIN;
                                     return task::Poll<bool>.ready { value: true };
                                 }
                                 self.cancel_pos += n;
+                                continue;
                             },
                             .err { error: _ } => {
+                                if (self.cancel_pos > 0) {
+                                    self.mark_broken_internal();
+                                }
                                 self.cancel_tr = null;
                                 self.io_phase = IO_CANCEL_DRAIN;
                                 return task::Poll<bool>.ready { value: true };
@@ -2290,6 +2423,9 @@ fn AsyncPgConn.step_cancel_io(self: &mut Self, cx: &mut task::Context): task::Po
                         }
                     },
                 }
+            } else {
+                self.io_phase = IO_CANCEL_DRAIN;
+                return task::Poll<bool>.ready { value: true };
             }
         } else if (self.io_phase == IO_CANCEL_FLUSH) {
             if let tr = &mut self.cancel_tr {
@@ -2714,6 +2850,14 @@ pub fn AsyncPgConn.AsyncDriver.driver_tag(self: &Self): u32 {
 pub fn AsyncPgConn.AsyncDriver.dialect(self: &Self): Dialect {
     discard self;
     return Dialect.postgres;
+}
+
+pub fn AsyncPgConn.AsyncDriver.is_tls(self: &Self): bool {
+    return self.tls_active;
+}
+
+pub fn AsyncPgConn.AsyncDriver.stmt_cache_len(self: &Self): usize {
+    return self.stmt_cache.len();
 }
 
 pub fn AsyncPgConn.AsyncDriver.last_insert_id(self: &Self): u64? {
@@ -3925,6 +4069,7 @@ pub fn AsyncPgConn.AsyncDriver.cancel_handle(self: &mut Self): SqlCancel {
 }
 
 pub fn AsyncPgConn.AsyncDriver.reset_controls(self: &mut Self) {
+    self.ctl.get().end_wire_call();
     self.ctl = QueryControl.new();
 }
 

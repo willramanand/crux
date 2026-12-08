@@ -134,6 +134,8 @@ const PH_READ_ROW: i32 = 10;
 const PH_DRAIN_MORE: i32 = 11;
 const PH_DRAIN_CURSOR: i32 = 12;
 const PH_LOCAL_INFILE_ERR: i32 = 13;
+const PH_BEGIN_ISOLATION: i32 = 14;
+const MAX_ALLOWED_PACKET_LIMIT: usize = 1024 * 1024 * 1024;
 
 // Step return codes
 const STEP_WAIT: i32 = 0;
@@ -220,25 +222,75 @@ fn sqlstate_str_from_arr(st: u8[5]): String {
     return String.from_utf8_lossy(buf.as_slice());
 }
 
+fn is_mysql_conn_lost_code(code: u16): bool {
+    return code == 2006 || code == 2013 || code == 4031 || code == 1927 || code == 1053;
+}
+
 fn map_err_packet(e: &ErrPacket): SqlError {
-    if let st = e.sqlstate {
+    var out = if let st = e.sqlstate {
         let ss = sqlstate_str_from_arr(st);
-        return SqlError.server(
-            .mysql,
-            ss.view(),
-            e.error_code as i32,
-            e.message.view()
+        SqlError.server(.mysql, ss.view(), e.error_code as i32, e.message.view())
+    } else {
+        SqlError.server(.mysql, "", e.error_code as i32, e.message.view())
+    };
+    if (is_mysql_conn_lost_code(e.error_code)) {
+        out.cause = .connection_lost;
+    }
+    return move out;
+}
+
+fn eq_ascii_ci(a: StringView, b: StringView): bool {
+    let ab = a.bytes();
+    let bb = b.bytes();
+    if (ab.len() != bb.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < ab.len()) {
+        if (ab[i].to_ascii_lowercase() != bb[i].to_ascii_lowercase()) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn is_mysql_loopback_host(host: StringView): bool {
+    return host.is_empty() || host == "127.0.0.1" || host == "::1" || host == "[::1]" || eq_ascii_ci(
+        host,
+        "localhost"
+    );
+}
+
+fn validate_mysql_config(cfg: &MySqlConfig) fails SqlError {
+    if (cfg.max_packet == 0 || cfg.max_packet > MAX_ALLOWED_PACKET_LIMIT) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "MySQL max_packet must be between 1 and 1 GiB"
+            )
         );
     }
-    return SqlError.server(.mysql, "", e.error_code as i32, e.message.view());
+    let has_cert = if let c = &cfg.ssl_cert_pem { !c.is_empty() } else { false };
+    let has_key = if let k = &cfg.ssl_key_pem { !k.is_empty() } else { false };
+    if (has_cert != has_key) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "MySQL TLS client authentication requires both ssl-cert and ssl-key"
+            )
+        );
+    }
+    return ok();
 }
 
 fn mysql_eff_ssl_mode(cfg: &MySqlConfig): MySqlSslMode {
     if let m = cfg.ssl_mode {
         return m;
     }
-    let h = cfg.host.view();
-    if (h == "localhost" || h == "127.0.0.1" || h == "::1") {
+    if (is_mysql_loopback_host(cfg.host.view())) {
         return .preferred;
     }
     return .verify_identity;
@@ -321,6 +373,8 @@ struct MySqlPreparedHandle {
     wire_sql: String;
     param_count: usize;
     is_text_only: bool;
+    stmt_id: u32;
+    cached: bool;
 }
 
 struct MySqlConnectState {
@@ -416,6 +470,9 @@ fn mysql_finish_connect(var st: MySqlConnectState): AsyncMySqlConn {
         cursor_open: false,
         cursor_binary: false,
         cursor_want_more: false,
+        cursor_draining_more: false,
+        uncached_stmt_id: 0,
+        pending_tx_start_sql: String.new(),
         op_kind: OP_NONE,
         phase: PH_READY_IMMEDIATE,
         next_phase: PH_QUERY_START,
@@ -657,6 +714,10 @@ fn mysql_check_startup_query_pkt(payload: Slice<u8>, proto_state: &mut ProtoStat
 }
 
 async fn open_and_handshake_state(var cfg: MySqlConfig): MySqlConnectState fails SqlError {
+    if let err(e) = validate_mysql_config(&cfg) {
+        cfg.password.wipe();
+        return err(move e);
+    }
     let ct = cfg.connect_timeout ?? Duration.from_secs(10);
     let deadline = Instant.now().checked_add(ct);
     let addrs = match tcp::resolve_host(cfg.host.view(), cfg.port) {
@@ -1126,6 +1187,9 @@ pub struct AsyncMySqlConn impl AsyncDriver, ColReader, unsafe Transfer {
     cursor_open: bool;
     cursor_binary: bool;
     cursor_want_more: bool;
+    cursor_draining_more: bool;
+    uncached_stmt_id: u32;
+    pending_tx_start_sql: String;
     op_kind: i32;
     phase: i32;
     next_phase: i32;
@@ -1159,6 +1223,7 @@ pub struct AsyncMySqlConn impl AsyncDriver, ColReader, unsafe Transfer {
 }
 
 drop fn AsyncMySqlConn(self: &mut AsyncMySqlConn) {
+    self.ctl.get().end_wire_call();
     self.transport.clear_watches();
     self.wake_slot.get().disarm();
     self.timeout_sleep = null;
@@ -1435,7 +1500,9 @@ fn AsyncMySqlConn.allocate_handle(
     raw_sql: String,
     wire_sql: String,
     params: usize,
-    is_text_only: bool
+    is_text_only: bool,
+    stmt_id: u32,
+    cached: bool
 ): u32 {
     var i: usize = 0;
     while (i < self.handles.len()) {
@@ -1446,6 +1513,8 @@ fn AsyncMySqlConn.allocate_handle(
                 wire_sql: move wire_sql,
                 param_count: params,
                 is_text_only: is_text_only,
+                stmt_id: stmt_id,
+                cached: cached,
             };
             return (i + 1) as u32;
         }
@@ -1458,9 +1527,19 @@ fn AsyncMySqlConn.allocate_handle(
             wire_sql: move wire_sql,
             param_count: params,
             is_text_only: is_text_only,
+            stmt_id: stmt_id,
+            cached: cached,
         }
     );
     return self.handles.len() as u32;
+}
+
+fn AsyncMySqlConn.record_server_err(self: &mut Self, e: &ErrPacket) {
+    let err_val = map_err_packet(e);
+    if (is_mysql_conn_lost_code(e.error_code) || err_val.cause == .connection_lost) {
+        self.mark_broken();
+    }
+    self.op_err = move err_val;
 }
 
 fn AsyncMySqlConn.handle_ref(self: &Self, id: u32): &MySqlPreparedHandle fails SqlError from self {
@@ -1566,6 +1645,12 @@ fn AsyncMySqlConn.poll_cancel_step(
         };
         if (triggered) {
             self.cancel_dispatched = true;
+            if (!is_cursor && self.phase == PH_WRITE_BYTES && self.write_pos == 0) {
+                return false;
+            }
+            if (!is_cursor && self.phase >= PH_PREPARE_PARAMS && self.phase <= PH_PREPARE_COL_EOF) {
+                return true;
+            }
             self.drain_sleep = timer::sleep(Duration.from_secs(5));
             if (self.conn_id != 0) {
                 self.kill_box = AsyncUnitBox.new(
@@ -1593,18 +1678,29 @@ fn AsyncMySqlConn.poll_cancel_step(
     return false;
 }
 
+fn AsyncMySqlConn.queue_uncached_close_if_any(self: &mut Self) {
+    if (self.uncached_stmt_id != 0) {
+        self.pending_closes.push(self.uncached_stmt_id);
+        self.uncached_stmt_id = 0;
+    }
+}
+
 fn AsyncMySqlConn.finish_call_ok(self: &mut Self) {
+    self.queue_uncached_close_if_any();
     self.pkt.reset_command(&mut self.recv);
     self.end_call_controls();
 }
 
 fn AsyncMySqlConn.finish_call_err(self: &mut Self) {
+    self.queue_uncached_close_if_any();
     self.pkt.reset_command(&mut self.recv);
     self.end_call_controls();
 }
 
 fn AsyncMySqlConn.finish_cursor_end(self: &mut Self) {
+    self.queue_uncached_close_if_any();
     self.cursor_open = false;
+    self.cursor_draining_more = false;
     self.row_has_current = false;
     self.pkt.reset_command(&mut self.recv);
     self.end_call_controls();
@@ -1637,6 +1733,10 @@ fn AsyncMySqlConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
             return STEP_DONE;
         }
         if (self.phase == PH_WRITE_BYTES) {
+            if (self.write_pos == 0 && (self.call_cancelled || self.call_timed_out)) {
+                self.set_timeout_error(false);
+                return STEP_ERR;
+            }
             let wrc = self.flush_write_step(cx);
             if (wrc == 0) {
                 return STEP_WAIT;
@@ -1647,12 +1747,66 @@ fn AsyncMySqlConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
             self.phase = self.next_phase;
             continue;
         }
+        if (self.phase == PH_DRAIN_MORE) {
+            // Extra resultset: route through PH_QUERY_START logic with active_want_rows=false
+            self.active_want_rows = false;
+            self.phase = PH_QUERY_START;
+            continue;
+        }
+        if (self.phase == PH_DRAIN_CURSOR) {
+            self.active_want_rows = false;
+            self.active_is_binary = self.cursor_binary;
+            if (self.cursor_draining_more) {
+                self.cursor_draining_more = false;
+                self.phase = PH_DRAIN_MORE;
+            } else {
+                self.phase = PH_READ_ROW;
+            }
+            continue;
+        }
         let prc = self.poll_next_pkt_step(cx);
         if (prc == 0) {
             return STEP_WAIT;
         }
         if (prc < 0) {
             return STEP_ERR;
+        }
+
+        if (self.phase == PH_BEGIN_ISOLATION) {
+            let qrs = match proto::parse_query_response_start(
+                self.pkt.payload(&self.recv)
+            ) {
+                ok(v) => move v,
+                err(e) => {
+                    self.mark_broken();
+                    self.op_err = map_proto_err(e);
+                    return STEP_ERR;
+                },
+            };
+            self.pkt.release_current(&mut self.recv);
+            match move qrs {
+                .ok_pkt { ok_p } => {
+                    self.proto_state.update_from_ok(&ok_p);
+                    if (!self.begin_com_query(
+                        self.pending_tx_start_sql.view(),
+                        PH_QUERY_START
+                    )) {
+                        return STEP_ERR;
+                    }
+                    continue;
+                },
+                .err_pkt { e } => {
+                    self.record_server_err(&e);
+                    return STEP_ERR;
+                },
+                _ => {
+                    self.mark_broken();
+                    self.op_err = proto_err(
+                        "unexpected response to SET TRANSACTION ISOLATION LEVEL"
+                    );
+                    return STEP_ERR;
+                },
+            }
         }
 
         if (self.phase == PH_PREPARE_RESP) {
@@ -1675,11 +1829,13 @@ fn AsyncMySqlConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
                             String.from(self.active_sql.view()),
                             String.from(self.active_wire_sql.view()),
                             0,
-                            true
+                            true,
+                            0,
+                            false
                         );
                         return STEP_DONE;
                     }
-                    self.op_err = map_err_packet(&e);
+                    self.record_server_err(&e);
                     return STEP_ERR;
                 },
                 .ok_p { prep } => {
@@ -1706,6 +1862,11 @@ fn AsyncMySqlConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
 
         if (self.phase == PH_PREPARE_PARAMS) {
             self.pkt.release_current(&mut self.recv);
+            if (self.call_cancelled || self.call_timed_out) {
+                self.mark_broken();
+                self.set_timeout_error(false);
+                return STEP_ERR;
+            }
             self.prep_param_left -= 1;
             if (self.prep_param_left == 0) {
                 if (!self.proto_state.deprecate_eof) {
@@ -1724,6 +1885,11 @@ fn AsyncMySqlConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
 
         if (self.phase == PH_PREPARE_PARAM_EOF) {
             self.pkt.release_current(&mut self.recv);
+            if (self.call_cancelled || self.call_timed_out) {
+                self.mark_broken();
+                self.set_timeout_error(false);
+                return STEP_ERR;
+            }
             if (self.prep_col_left > 0) {
                 self.phase = PH_PREPARE_COLS;
                 continue;
@@ -1736,6 +1902,12 @@ fn AsyncMySqlConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
         }
 
         if (self.phase == PH_PREPARE_COLS) {
+            if (self.call_cancelled || self.call_timed_out) {
+                self.pkt.release_current(&mut self.recv);
+                self.mark_broken();
+                self.set_timeout_error(false);
+                return STEP_ERR;
+            }
             match proto::parse_column_def41(self.pkt.payload(&self.recv)) {
                 ok(cd) => {
                     self.prep_col_defs.push(move cd);
@@ -1763,6 +1935,11 @@ fn AsyncMySqlConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
 
         if (self.phase == PH_PREPARE_COL_EOF) {
             self.pkt.release_current(&mut self.recv);
+            if (self.call_cancelled || self.call_timed_out) {
+                self.mark_broken();
+                self.set_timeout_error(false);
+                return STEP_ERR;
+            }
             let rc = self.finish_prepare_and_continue();
             if (rc != 99) {
                 return rc;
@@ -1775,7 +1952,7 @@ fn AsyncMySqlConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
             if (payload.len() > 0 && payload[0] == proto::PKT_ERR) {
                 match proto::parse_err_packet(payload) {
                     ok(e) => {
-                        self.op_err = map_err_packet(&e);
+                        self.record_server_err(&e);
                     },
                     err(pe) => {
                         self.mark_broken();
@@ -1830,7 +2007,7 @@ fn AsyncMySqlConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
                     if (e.error_code == ER_NEED_REPREPARE && self.handle_reprepare_retry()) {
                         continue;
                     }
-                    self.op_err = map_err_packet(&e);
+                    self.record_server_err(&e);
                     return STEP_ERR;
                 },
                 .local_infile { filename: _ } => {
@@ -2000,24 +2177,10 @@ fn AsyncMySqlConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
                 },
                 .err_pkt { e } => {
                     self.pkt.release_current(&mut self.recv);
-                    self.op_err = map_err_packet(&e);
+                    self.record_server_err(&e);
                     return STEP_ERR;
                 },
             }
-        }
-
-        if (self.phase == PH_DRAIN_MORE) {
-            // Extra resultset: route through PH_QUERY_START logic without overwriting active_want_rows=false
-            self.active_want_rows = false;
-            self.phase = PH_QUERY_START;
-            continue;
-        }
-
-        if (self.phase == PH_DRAIN_CURSOR) {
-            self.active_want_rows = false;
-            self.active_is_binary = self.cursor_binary;
-            self.phase = PH_READ_ROW;
-            continue;
         }
     }
 }
@@ -2034,19 +2197,19 @@ fn clone_column_def(cd: &ColumnDef): ColumnDef {
 }
 
 fn AsyncMySqlConn.finish_prepare_and_continue(self: &mut Self): i32 {
-    var col_copy = ArrayList<ColumnDef>.with_capacity(self.prep_col_defs.len());
-    var i: usize = 0;
-    while (i < self.prep_col_defs.len()) {
-        col_copy.push(clone_column_def(&self.prep_col_defs[i]));
-        i += 1;
-    }
-    let cached = MySqlCachedStmt {
-        stmt_id: self.active_stmt_id,
-        num_params: self.prep_expected_params,
-        col_defs: move col_copy,
-        is_text_only: false,
-    };
     if (self.stmt_cache.capacity() > 0) {
+        var col_copy = ArrayList<ColumnDef>.with_capacity(self.prep_col_defs.len());
+        var i: usize = 0;
+        while (i < self.prep_col_defs.len()) {
+            col_copy.push(clone_column_def(&self.prep_col_defs[i]));
+            i += 1;
+        }
+        let cached = MySqlCachedStmt {
+            stmt_id: self.active_stmt_id,
+            num_params: self.prep_expected_params,
+            col_defs: move col_copy,
+            is_text_only: false,
+        };
         let evicted = self.stmt_cache.insert(self.active_sql.view(), move cached);
         if let ev = move evicted {
             if (ev.value.stmt_id != 0) {
@@ -2054,15 +2217,30 @@ fn AsyncMySqlConn.finish_prepare_and_continue(self: &mut Self): i32 {
             }
         }
     }
+    if (self.call_cancelled || self.call_timed_out) {
+        if (self.stmt_cache.capacity() == 0 && self.active_stmt_id != 0) {
+            self.pending_closes.push(self.active_stmt_id);
+            self.active_stmt_id = 0;
+        }
+        self.pkt.reset_command(&mut self.recv);
+        self.set_timeout_error(false);
+        return STEP_ERR;
+    }
     if (self.op_kind == OP_PREPARE) {
+        let is_cached = self.stmt_cache.capacity() > 0;
         self.pkt.reset_command(&mut self.recv);
         self.op_ready_handle = self.allocate_handle(
             String.from(self.active_sql.view()),
             String.from(self.active_wire_sql.view()),
             self.prep_expected_params,
-            false
+            false,
+            if (is_cached) { 0 } else { self.active_stmt_id },
+            is_cached
         );
         return STEP_DONE;
+    }
+    if (self.stmt_cache.capacity() == 0 && self.active_stmt_id != 0) {
+        self.uncached_stmt_id = self.active_stmt_id;
     }
     if (self.prep_expected_params != self.active_param_count) {
         self.pkt.reset_command(&mut self.recv);
@@ -2180,6 +2358,14 @@ pub fn AsyncMySqlConn.AsyncDriver.dialect(self: &Self): Dialect {
     return Dialect.mysql;
 }
 
+pub fn AsyncMySqlConn.AsyncDriver.is_tls(self: &Self): bool {
+    return self.tls_active;
+}
+
+pub fn AsyncMySqlConn.AsyncDriver.stmt_cache_len(self: &Self): usize {
+    return self.stmt_cache.len();
+}
+
 pub fn AsyncMySqlConn.AsyncDriver.last_insert_id(self: &Self): u64? {
     return self.proto_state.last_insert_id;
 }
@@ -2248,7 +2434,9 @@ pub fn AsyncMySqlConn.AsyncDriver.start_prepare(self: &mut Self, sql: StringView
                 String.from(self.active_sql.view()),
                 String.from(self.active_wire_sql.view()),
                 hit.num_params,
-                hit.is_text_only
+                hit.is_text_only,
+                0,
+                true
             );
             self.phase = PH_READY_IMMEDIATE;
             return ok();
@@ -2305,10 +2493,14 @@ pub fn AsyncMySqlConn.AsyncDriver.close_stmt(self: &mut Self, id: u32) {
     }
     let idx = (id - 1) as usize;
     if (idx < self.handles.len() && self.handles[idx].live) {
+        if (!self.handles[idx].cached && self.handles[idx].stmt_id != 0) {
+            self.pending_closes.push(self.handles[idx].stmt_id);
+        }
+        self.handles[idx].stmt_id = 0;
+        self.handles[idx].cached = false;
         self.handles[idx].live = false;
         self.handles[idx].raw_sql = String.new();
         self.handles[idx].wire_sql = String.new();
-        // Server statement ID stays cached in StmtCache until evicted by LRU or replaced!
     }
 }
 
@@ -2324,6 +2516,8 @@ fn AsyncMySqlConn.start_exec_or_cursor(
     let wire_sql = String.from(h.wire_sql.view());
     let expected_params = h.param_count;
     let is_text_only = h.is_text_only;
+    let handle_stmt_id = h.stmt_id;
+    let handle_cached = h.cached;
 
     if (args.len() != expected_params) {
         return err(
@@ -2333,6 +2527,7 @@ fn AsyncMySqlConn.start_exec_or_cursor(
 
     self.op_err = null;
     self.op_affected = 0;
+    self.uncached_stmt_id = 0;
     self.active_handle = id;
     self.active_sql = move raw_sql;
     self.active_wire_sql = move wire_sql;
@@ -2364,6 +2559,20 @@ fn AsyncMySqlConn.start_exec_or_cursor(
     try args.bind_all(&mut sink);
     self.active_param_payload = try sink.finish();
     self.active_is_binary = true;
+
+    if (!handle_cached && handle_stmt_id != 0) {
+        self.active_stmt_id = handle_stmt_id;
+        if (!self.begin_com_stmt_execute(
+            self.active_stmt_id,
+            self.active_param_payload.as_slice()
+        )) {
+            let err_out = self.take_op_error(false);
+            self.op_kind = OP_NONE;
+            return err(move err_out);
+        }
+        self.begin_call_controls();
+        return ok();
+    }
 
     if (self.stmt_cache.capacity() > 0) {
         if let hit = self.stmt_cache.get(self.active_sql.view()) {
@@ -2587,6 +2796,7 @@ pub fn AsyncMySqlConn.AsyncDriver.try_close_cursor_nowait(self: &mut Self): bool
                             self.finish_cursor_end();
                             return true;
                         }
+                        self.cursor_draining_more = true;
                         return false;
                     },
                     .eof_pkt { eof } => {
@@ -2595,6 +2805,7 @@ pub fn AsyncMySqlConn.AsyncDriver.try_close_cursor_nowait(self: &mut Self): bool
                             self.finish_cursor_end();
                             return true;
                         }
+                        self.cursor_draining_more = true;
                         return false;
                     },
                     .err_pkt { e: _ } => {
@@ -2680,35 +2891,37 @@ fn AsyncMySqlConn.start_simple_unit(self: &mut Self, sql: StringView) fails SqlE
 }
 
 pub fn AsyncMySqlConn.AsyncDriver.start_begin(self: &mut Self, opts: &TxOptions) fails SqlError {
+    try self.check_ready_for_cmd();
     if (self.in_transaction()) {
         return err(
             SqlError.server(.mysql, "25000", 0, "MySQL transaction already active")
         );
     }
-    var sql = String.from("START TRANSACTION");
-    if (opts.read_only) {
-        sql.push_str(" READ ONLY");
-    }
-    // Note: in MySQL SET TRANSACTION ISOLATION LEVEL applies to next tx, so if isolation is set,
-    // use a tiny helper or disallow unsupported isolation cleanly.
+    let start_sql: StringView = if (opts.read_only) {
+        "START TRANSACTION READ ONLY"
+    } else {
+        "START TRANSACTION READ WRITE"
+    };
     if let iso = opts.isolation {
-        // MySQL accepts session/next-tx SET TRANSACTION ISOLATION LEVEL; prefix before START TRANSACTION?
-        // MySQL doesn't support multiple statements without CLIENT_MULTI_STATEMENTS, so match sync driver's
-        // two-step isolation support or use standard START TRANSACTION when default/serializable/repeatable_read.
-        match iso {
-            .snapshot => {
-                return err(
-                    SqlError.with_detail(
-                        .invalid_argument,
-                        0,
-                        "MySQL does not support snapshot isolation"
-                    )
-                );
-            },
-            _ => {},
+        if (iso == .snapshot) {
+            return err(SqlError.of(.unsupported_dialect_feature));
         }
+        var set_sql = String.from("SET TRANSACTION ISOLATION LEVEL ");
+        set_sql.push_str(iso.sql_name());
+        self.pending_tx_start_sql = String.from(start_sql);
+        self.op_err = null;
+        self.op_kind = OP_UNIT;
+        self.active_want_rows = false;
+        self.active_is_binary = false;
+        if (!self.begin_com_query(set_sql.view(), PH_BEGIN_ISOLATION)) {
+            let err_out = self.take_op_error(false);
+            self.op_kind = OP_NONE;
+            return err(move err_out);
+        }
+        self.begin_call_controls();
+        return ok();
     }
-    return self.start_simple_unit(sql.view());
+    return self.start_simple_unit(start_sql);
 }
 
 pub fn AsyncMySqlConn.AsyncDriver.start_commit(self: &mut Self) fails SqlError {
@@ -2775,6 +2988,7 @@ pub fn AsyncMySqlConn.AsyncDriver.cancel_handle(self: &mut Self): SqlCancel {
 }
 
 pub fn AsyncMySqlConn.AsyncDriver.reset_controls(self: &mut Self) {
+    self.ctl.get().end_wire_call();
     self.ctl = QueryControl.new();
 }
 

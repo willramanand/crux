@@ -59254,6 +59254,40 @@ fn main(): i32 {
                 "    return 0;\n"
                 "}\n",
             ),
+            (
+                "sync_conn_sqlite",
+                "module t::a6_sync_conn_sq;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    var c = match sql::Connection.open_sqlite_memory() {\n"
+                "        ok(v) => move v,\n"
+                "        err(_) => { return 1; },\n"
+                "    };\n"
+                "    discard c.scalar_args<i64>(\"SELECT 1\");\n"
+                "    return 0;\n"
+                "}\n",
+            ),
+            (
+                "sync_conn_pg_pool_ops",
+                "module t::a6_sync_conn_pg_pool_ops;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    discard sql::Connection.connect(\"postgres://127.0.0.1:1/db?sslmode=disable\");\n"
+                "    var pool = match sql::Pool.sqlite_memory(sql::PoolConfig.default()) {\n"
+                "        ok(p) => move p,\n"
+                "        err(_) => { return 1; },\n"
+                "    };\n"
+                "    match pool.acquire() {\n"
+                "        ok(lease) => {\n"
+                "            var l = move lease;\n"
+                "            discard l.scalar_args<i64>(\"SELECT 2\");\n"
+                "        },\n"
+                "        err(_) => {},\n"
+                "    }\n"
+                "    pool.close();\n"
+                "    return 0;\n"
+                "}\n",
+            ),
         )
         forbidden = (
             "AsyncConnection",

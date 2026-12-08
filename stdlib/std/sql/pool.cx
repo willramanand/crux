@@ -38,6 +38,7 @@ import std::sync::Condvar;
 import std::sync::Mutex;
 import std::task;
 import std::task::timer;
+import std::thread;
 import std::time::Duration;
 import std::time::Instant;
 
@@ -228,9 +229,6 @@ fn wake_one_async_waiter_locked(st: &mut PoolState): task::Waker? {
             return st.async_waiters[i].waker.clone();
         }
         i += 1;
-    }
-    if (!st.async_waiters.is_empty()) {
-        return st.async_waiters[0].waker.clone();
     }
     return null;
 }
@@ -1021,7 +1019,17 @@ fn PoolAcquireWaitOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<R
             wake_list[wi].wake();
             wi += 1;
         }
-        discard move evicted_sync;
+        if (!evicted_sync.is_empty()) {
+            // Avoid blocking the async executor thread on sync Connection.close() wire teardown.
+            discard thread::start(
+                fn [move evicted_sync](): i32 {
+                    discard move evicted_sync;
+                    return 0;
+                }
+            );
+        } else {
+            discard move evicted_sync;
+        }
         discard move evicted_async;
 
         if let out = move ready_res {
@@ -1052,14 +1060,6 @@ fn PoolAcquireWaitOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<R
             }
             if (sleep_fired) {
                 self.sleep = null;
-                var guard = inner.state.lock();
-                let st = guard.get_mut();
-                if let owner = st.timer_owner_id {
-                    if (owner == self.waiter_id) {
-                        st.timer_owner_id = null;
-                        st.timer_deadline = null;
-                    }
-                }
                 continue;
             }
         }
@@ -1130,7 +1130,12 @@ async fn check_idle_async_conn(mut_c: &mut AsyncConnection, test_on_acquire: boo
 
 async fn pool_acquire_async_impl(inner: AtomicShared<PoolInner>, max_connections: usize): AsyncPooledConn fails SqlError {
     let url = try wire_url_for_pool(inner.get());
-    var deadline: Instant? = null;
+    let now0 = Instant.now();
+    let deadline: Instant? = if let d = now0.checked_add(inner.get().cfg.acquire_timeout) {
+        d
+    } else {
+        now0
+    };
     while (true) {
         let step = try await (PoolAcquireWaitOp {
             inner: inner.clone(),
@@ -1162,12 +1167,6 @@ async fn pool_acquire_async_impl(inner: AtomicShared<PoolInner>, max_connections
                 if (!healthy) {
                     discard move c;
                     discard move guard;
-                    if (deadline == null) {
-                        let now = Instant.now();
-                        deadline = if let d = now.checked_add(
-                            inner.get().cfg.acquire_timeout
-                        ) { d } else { now };
-                    }
                     if let dl = deadline {
                         if (Instant.now() >= dl) {
                             var sg = inner.get().state.lock();

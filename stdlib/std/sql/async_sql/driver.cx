@@ -402,6 +402,8 @@ pub(std) fn async_wire_wake(addr: usize) {
 pub(std) interface AsyncDriver {
     fn driver_tag(self: &Self): u32;
     fn dialect(self: &Self): Dialect;
+    fn is_tls(self: &Self): bool;
+    fn stmt_cache_len(self: &Self): usize;
     fn last_insert_id(self: &Self): u64?;
     fn start_prepare(self: &mut Self, sql: StringView) fails SqlError;
     fn poll_prepare(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u32, SqlError>>;
@@ -857,11 +859,7 @@ pub(std) fn AsyncReadChunkOp.poll(self: &mut Self, cx: &mut task::Context): task
             match value {
                 .ok { value: n } => {
                     var chunk = ArrayList<u8>.with_capacity(n);
-                    var i: usize = 0;
-                    while (i < n) {
-                        chunk.push(scratch[i]);
-                        i += 1;
-                    }
+                    chunk.extend_from_slice(scratch[0..n]);
                     return task::Poll<AsyncIoResult<ArrayList<u8>>>.ready {
                         value: AsyncIoResult.ok { value: move chunk },
                     };
