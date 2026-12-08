@@ -311,8 +311,9 @@ pub fn native_cause(dialect: Dialect, code: i32): SqlCause {
             if (code == 1317) {
                 return .cancelled;
             }
-            // Client errors: server has gone away, lost connection during query.
-            if (code == 2006 || code == 2013) {
+            // Client errors: server has gone away, lost connection during query,
+            // interaction timeout disconnect.
+            if (code == 2006 || code == 2013 || code == 4031) {
                 return .connection_lost;
             }
             if (code == 1045) {

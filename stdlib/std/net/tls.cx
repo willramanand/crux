@@ -23,6 +23,7 @@ pub const TLS1_3_VERSION: u16 = 0x0304;
 /// TLS 1.2 protocol version constant (`0x0303`).
 pub const TLS1_2_VERSION: u16 = 0x0303;
 
+const SSL_VERIFY_NONE: c_int = 0;
 const SSL_VERIFY_PEER: c_int = 1;
 const SSL_ERROR_WANT_READ: c_int = 2;
 const SSL_ERROR_WANT_WRITE: c_int = 3;
@@ -918,6 +919,9 @@ pub struct ClientConfig {
     pub min_version: ProtocolVersion;
     /// Maximum TLS protocol version (default TLS 1.3).
     pub max_version: ProtocolVersion;
+    identity: Identity?;
+    verify_hostname: bool;
+    skip_verify: bool;
 }
 
 /// Creates a `ClientConfig` using the specified `trust` policy and TLS 1.2..=1.3.
@@ -927,7 +931,34 @@ pub fn ClientConfig.new(trust: Trust): Self {
         alpn: ArrayList<String>.new(),
         min_version: .tls1_2,
         max_version: .tls1_3,
+        identity: null,
+        verify_hostname: true,
+        skip_verify: false,
     };
+}
+
+/// Configures a client certificate and private key for mutual TLS (mTLS).
+pub fn ClientConfig.with_identity(self: Self, identity: Identity): Self {
+    var next = move self;
+    next.identity = move identity;
+    return move next;
+}
+
+/// Disables peer hostname/IP matching while still verifying the certificate chain (for SQL
+/// `sslmode=verify-ca`).
+pub(std) fn ClientConfig.without_hostname_check(self: Self): Self {
+    var next = move self;
+    next.verify_hostname = false;
+    return move next;
+}
+
+/// Disables server certificate verification while keeping TLS encryption (for SQL
+/// `sslmode=prefer` / `require` without a CA bundle).
+pub(std) fn ClientConfig.without_cert_verify(self: Self): Self {
+    var next = move self;
+    next.skip_verify = true;
+    next.verify_hostname = false;
+    return move next;
 }
 
 /// Creates a `ClientConfig` verifying against the OS trust store.
@@ -1134,6 +1165,41 @@ drop fn ServerContext(self: &mut ServerContext) {
     }
 }
 
+fn configure_ctx_identity(ctx: awslc::SSL_CTX*, identity: &Identity, role: StringView) fails TlsError {
+    unsafe {
+        if (awslc::SSL_CTX_use_certificate(ctx, identity.x509) != 1 || awslc::SSL_CTX_use_PrivateKey(
+            ctx,
+            identity.pkey
+        ) != 1 || awslc::SSL_CTX_check_private_key(ctx.cast_const()) != 1) {
+            var msg = String.from("failed to configure ");
+            msg.push_str(role);
+            msg.push_str(" certificate or key");
+            return err(TlsError.with_detail(.invalid_input, msg.view()));
+        }
+        var i: usize = 0;
+        while (i < identity.extra_chain_der.len()) {
+            let der = identity.extra_chain_der[i].as_slice();
+            if (der.len() > 0) {
+                var cur: const u8* = &raw der[0];
+                if let ex = awslc::d2i_X509(
+                    null,
+                    (&raw mut cur).cast<(const u8*)>(),
+                    der.len() as c_long // ffi: range checked for C ABI / wire boundary
+                ) {
+                    if (awslc::SSL_CTX_add_extra_chain_cert(ctx, ex) != 1) {
+                        awslc::X509_free(ex);
+                        return err(TlsError.of(.internal));
+                    }
+                } else {
+                    return err(TlsError.of(.internal));
+                }
+            }
+            i += 1;
+        }
+    }
+    return ok();
+}
+
 /// Builds a reusable `ServerContext` from `config`.
 ///
 /// @fails Returns `TlsError` if version bounds are invalid or certificate setup fails.
@@ -1158,39 +1224,12 @@ pub fn ServerContext.new(config: ServerConfig): Self fails TlsError {
                 awslc::SSL_CTX_free(ctx);
                 return err(TlsError.of(.internal));
             }
-            if (awslc::SSL_CTX_use_certificate(ctx, config.identity.x509) != 1 || awslc::SSL_CTX_use_PrivateKey(
-                ctx,
-                config.identity.pkey
-            ) != 1 || awslc::SSL_CTX_check_private_key(ctx.cast_const()) != 1) {
-                awslc::SSL_CTX_free(ctx);
-                return err(
-                    TlsError.with_detail(
-                        .invalid_input,
-                        "failed to configure server certificate or key"
-                    )
-                );
-            }
-            var i: usize = 0;
-            while (i < config.identity.extra_chain_der.len()) {
-                let der = config.identity.extra_chain_der[i].as_slice();
-                if (der.len() > 0) {
-                    var cur: const u8* = &raw der[0];
-                    if let ex = awslc::d2i_X509(
-                        null,
-                        (&raw mut cur).cast<(const u8*)>(),
-                        der.len() as c_long // ffi: range checked for C ABI / wire boundary
-                    ) {
-                        if (awslc::SSL_CTX_add_extra_chain_cert(ctx, ex) != 1) {
-                            awslc::X509_free(ex);
-                            awslc::SSL_CTX_free(ctx);
-                            return err(TlsError.of(.internal));
-                        }
-                    } else {
-                        awslc::SSL_CTX_free(ctx);
-                        return err(TlsError.of(.internal));
-                    }
-                }
-                i += 1;
+            match configure_ctx_identity(ctx, &config.identity, "server") {
+                ok() => {},
+                err(e) => {
+                    awslc::SSL_CTX_free(ctx);
+                    return err(move e);
+                },
             }
             if (has_alpn) {
                 let wire_ptr: &mut AlpnWire = &mut *wire;
@@ -1257,6 +1296,7 @@ pub fn ServerContext.new_session(self: &Self): TlsSession fails TlsError {
                             state: move st,
                             client_side: false,
                             expect_alpn: self.has_alpn,
+                            verify_peer: false,
                             handshake_done: false,
                             failed: false,
                             shutdown_sent: false,
@@ -1403,6 +1443,8 @@ pub struct ClientContext impl unsafe Transfer, unsafe Share {
     pins: ArrayList<u8[32]>;
     use_pins: bool;
     has_alpn: bool;
+    verify_hostname: bool;
+    skip_verify: bool;
 }
 
 drop fn ClientContext(self: &mut ClientContext) {
@@ -1414,10 +1456,10 @@ drop fn ClientContext(self: &mut ClientContext) {
     }
 }
 
-/// Builds a reusable `ClientContext` from `config`.
-///
-/// @fails Returns `TlsError` if trust store loading, ALPN encoding, or SSL_CTX setup fails.
-pub fn ClientContext.new(config: ClientConfig): Self fails TlsError {
+fn build_client_context(
+    config: ClientConfig,
+    client_identity: &Identity?
+): ClientContext fails TlsError {
     let min_v = proto_version_id(config.min_version);
     let max_v = proto_version_id(config.max_version);
     if (min_v > max_v) {
@@ -1431,24 +1473,26 @@ pub fn ClientContext.new(config: ClientConfig): Self fails TlsError {
     var wire = try encode_alpn_wire(&config.alpn);
     var use_pins = false;
     var pin_hashes = ArrayList<u8[32]>.new();
-    match &config.trust {
-        .pinned { hashes } => {
-            use_pins = true;
-            if (hashes.len() == 0) {
-                return err(
-                    TlsError.with_detail(
-                        .invalid_input,
-                        "Trust.pinned requires at least one certificate hash"
-                    )
-                );
-            }
-            var i: usize = 0;
-            while (i < hashes.len()) {
-                pin_hashes.push((*hashes)[i]);
-                i += 1;
-            }
-        },
-        _ => {},
+    if (!config.skip_verify) {
+        match &config.trust {
+            .pinned { hashes } => {
+                use_pins = true;
+                if (hashes.len() == 0) {
+                    return err(
+                        TlsError.with_detail(
+                            .invalid_input,
+                            "Trust.pinned requires at least one certificate hash"
+                        )
+                    );
+                }
+                var i: usize = 0;
+                while (i < hashes.len()) {
+                    pin_hashes.push((*hashes)[i]);
+                    i += 1;
+                }
+            },
+            _ => {},
+        }
     }
     unsafe {
         if let ctx = awslc::SSL_CTX_new(awslc::TLS_client_method()) {
@@ -1466,32 +1510,57 @@ pub fn ClientContext.new(config: ClientConfig): Self fails TlsError {
                     return err(TlsError.of(.internal));
                 }
             }
-            match &config.trust {
-                .system => {
-                    if (!load_system_roots(ctx)) {
-                        awslc::SSL_CTX_free(ctx);
-                        return err(
-                            TlsError.with_detail(
-                                .internal,
-                                "failed to load OS root certificate store"
-                            )
-                        );
-                    }
-                    awslc::SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, null);
-                },
-                .ca_pem { pem } => {
-                    match load_ca_pem_into_store(ctx, (*pem).as_slice()) {
-                        ok(_cnt) => {},
-                        err(e) => {
+            if (config.skip_verify) {
+                awslc::SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, null);
+            } else {
+                match &config.trust {
+                    .system => {
+                        if (!load_system_roots(ctx)) {
                             awslc::SSL_CTX_free(ctx);
-                            return err(move e);
-                        },
-                    }
-                    awslc::SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, null);
-                },
-                .pinned { hashes: _ } => {
-                    awslc::SSL_CTX_set_custom_verify(ctx, SSL_VERIFY_PEER, client_pin_verify_cb);
-                },
+                            return err(
+                                TlsError.with_detail(
+                                    .internal,
+                                    "failed to load OS root certificate store"
+                                )
+                            );
+                        }
+                        awslc::SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, null);
+                    },
+                    .ca_pem { pem } => {
+                        match load_ca_pem_into_store(ctx, (*pem).as_slice()) {
+                            ok(_cnt) => {},
+                            err(e) => {
+                                awslc::SSL_CTX_free(ctx);
+                                return err(move e);
+                            },
+                        }
+                        awslc::SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, null);
+                    },
+                    .pinned { hashes: _ } => {
+                        awslc::SSL_CTX_set_custom_verify(
+                            ctx,
+                            SSL_VERIFY_PEER,
+                            client_pin_verify_cb
+                        );
+                    },
+                }
+            }
+            if let id = &config.identity {
+                match configure_ctx_identity(ctx, id, "client") {
+                    ok() => {},
+                    err(e) => {
+                        awslc::SSL_CTX_free(ctx);
+                        return err(move e);
+                    },
+                }
+            } else if let id = client_identity {
+                match configure_ctx_identity(ctx, id, "client") {
+                    ok() => {},
+                    err(e) => {
+                        awslc::SSL_CTX_free(ctx);
+                        return err(move e);
+                    },
+                }
             }
             return ok(
                 ClientContext {
@@ -1500,11 +1569,38 @@ pub fn ClientContext.new(config: ClientConfig): Self fails TlsError {
                     pins: move pin_hashes,
                     use_pins: use_pins,
                     has_alpn: has_alpn,
+                    verify_hostname: config.verify_hostname,
+                    skip_verify: config.skip_verify,
                 }
             );
         }
         return err(TlsError.of(.internal));
     }
+}
+
+/// Builds a reusable `ClientContext` from `config`.
+///
+/// @fails Returns `TlsError` if trust store loading, ALPN encoding, or SSL_CTX setup fails.
+pub fn ClientContext.new(config: ClientConfig): Self fails TlsError {
+    return build_client_context(move config, null);
+}
+
+/// Builds a `ClientContext` for `std::sql` native drivers with optional peer verification
+/// (`verify_peer = false` encrypts without checking server certs) and optional mTLS `Identity`.
+///
+/// @fails Returns `TlsError` if trust store loading, identity setup, or SSL_CTX setup fails.
+pub(std) fn ClientContext.new_sql(
+    trust: Trust,
+    verify_peer: bool,
+    client_identity: &Identity?
+): Self fails TlsError {
+    if (!verify_peer) {
+        return build_client_context(
+            ClientConfig.new(move trust).without_cert_verify(),
+            client_identity
+        );
+    }
+    return build_client_context(ClientConfig.new(move trust), client_identity);
 }
 
 /// Wraps `stream` in TLS and performs a client handshake verifying `server_name` (hostname SNI or IP SAN).
@@ -1519,20 +1615,47 @@ pub fn ClientContext.connect<S: io::Read + io::Write>(
     return TlsStream<S>.from_session(move stream, move session);
 }
 
+/// Wraps `stream` in TLS for `std::sql` drivers, optionally verifying `server_name`.
+///
+/// @fails Returns `TlsError` if `server_name` is invalid, verification fails, or handshake fails.
+pub(std) fn ClientContext.connect_sql<S: io::Read + io::Write>(
+    self: &Self,
+    server_name: StringView,
+    verify_hostname: bool,
+    stream: S
+): TlsStream<S> fails TlsError {
+    let session = try self.new_session_sql(server_name, verify_hostname);
+    return TlsStream<S>.from_session(move stream, move session);
+}
+
 /// Creates a sans-IO client `TlsSession` verifying `server_name` (hostname SNI or IP SAN): the
 /// caller moves ciphertext in and out itself (`feed` / `take_output`) and drives `handshake`
 /// until it returns `true`.
 ///
 /// @fails Returns `TlsError` if `server_name` is invalid or AWS-LC cannot allocate the session.
 pub fn ClientContext.new_session(self: &Self, server_name: StringView): TlsSession fails TlsError {
-    if (server_name.byte_len() == 0) {
+    return self.new_session_sql(server_name, self.verify_hostname);
+}
+
+/// Creates a sans-IO client `TlsSession` for `std::sql` drivers, optionally verifying `server_name`.
+///
+/// @fails Returns `TlsError` if `server_name` is invalid or AWS-LC cannot allocate the session.
+pub(std) fn ClientContext.new_session_sql(
+    self: &Self,
+    server_name: StringView,
+    verify_hostname: bool
+): TlsSession fails TlsError {
+    let check_host = verify_hostname && self.verify_hostname && !self.skip_verify && !self.use_pins;
+    if (check_host && server_name.byte_len() == 0) {
         return err(TlsError.with_detail(.invalid_input, "server_name cannot be empty"));
     }
     var name_z = ArrayList<u8>.new();
-    if let nz = make_cstr(server_name) {
-        name_z = move nz;
-    } else {
-        return err(TlsError.with_detail(.invalid_input, "server_name contains NUL byte"));
+    if (server_name.byte_len() > 0) {
+        if let nz = make_cstr(server_name) {
+            name_z = move nz;
+        } else {
+            return err(TlsError.with_detail(.invalid_input, "server_name contains NUL byte"));
+        }
     }
     var pin_copy = ArrayList<u8[32]>.new();
     pin_copy.reserve(self.pins.len());
@@ -1548,9 +1671,13 @@ pub fn ClientContext.new_session(self: &Self, server_name: StringView): TlsSessi
         has_pins: self.use_pins,
     };
     let st_ptr: &mut TlsConnState = &mut *st;
-    let is_ip = match net_addr::IpAddr.parse(server_name) {
-        ok(_) => true,
-        err(_) => false, // fallback: error translated to domain error type
+    let is_ip = if (server_name.byte_len() > 0) {
+        match net_addr::IpAddr.parse(server_name) {
+            ok(_) => true,
+            err(_) => false, // fallback: error translated to domain error type
+        }
+    } else {
+        false
     };
     unsafe {
         if let ssl = awslc::SSL_new(self.ctx) {
@@ -1574,13 +1701,13 @@ pub fn ClientContext.new_session(self: &Self, server_name: StringView): TlsSessi
                         (&raw mut *st_ptr).cast<void>()
                     );
                     awslc::SSL_set_connect_state(ssl);
-                    if (!is_ip) {
+                    if (server_name.byte_len() > 0 && !is_ip) {
                         discard awslc::SSL_set_tlsext_host_name(
                             ssl,
                             (&raw name_z[0]).cast<c_char>()
                         );
                     }
-                    if (!self.use_pins) {
+                    if (check_host) {
                         if let vparam = awslc::SSL_get0_param(ssl) {
                             var v_rc: c_int = 0;
                             if (is_ip) {
@@ -1616,6 +1743,7 @@ pub fn ClientContext.new_session(self: &Self, server_name: StringView): TlsSessi
                             state: move st,
                             client_side: true,
                             expect_alpn: self.has_alpn,
+                            verify_peer: !self.skip_verify,
                             handshake_done: false,
                             failed: false,
                             shutdown_sent: false,
@@ -1671,6 +1799,7 @@ pub struct TlsSession impl unsafe Transfer {
     state: own TlsConnState;
     client_side: bool;
     expect_alpn: bool;
+    verify_peer: bool;
     handshake_done: bool;
     failed: bool;
     shutdown_sent: bool;
@@ -1826,7 +1955,8 @@ pub fn TlsSession.handshake(self: &mut Self): bool fails TlsError {
                 ssl,
                 &*self.state,
                 self.client_side,
-                self.expect_alpn
+                self.expect_alpn,
+                self.verify_peer
             )
         );
     }
@@ -2279,7 +2409,8 @@ fn classify_handshake_failure(
     ssl: awslc::SSL*,
     state: &TlsConnState,
     is_client: bool,
-    expect_alpn: bool
+    expect_alpn: bool,
+    verify_peer: bool
 ): TlsError {
     if (state.pin_failed) {
         return TlsError.of(.pin_mismatch);
@@ -2287,7 +2418,7 @@ fn classify_handshake_failure(
     if (state.alpn_failed) {
         return TlsError.of(.alpn_mismatch);
     }
-    if (is_client) {
+    if (is_client && verify_peer) {
         var vr: c_long = 0;
         unsafe {
             vr = awslc::SSL_get_verify_result(ssl.cast_const());

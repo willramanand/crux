@@ -1002,7 +1002,7 @@ fn case_transactions(ctx: &Ctx): i32 fails sql::SqlError {
         return ok(9);
     }
     // closure transaction
-    let n = try c.transaction<i64>(
+    let n = try c.transaction(
         fn(tx: &mut sql::Tx): Result<i64, sql::SqlError> {
             let none: sql::SqlParam[0] = [];
             discard try tx.exec("INSERT INTO crux_conf_tx (v) VALUES (10)", &none);

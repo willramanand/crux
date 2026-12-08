@@ -23,9 +23,20 @@ pub(std) interface WireStream {
     fn read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error;
     /// Writes a prefix of `bytes`; returns its length.
     fn write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error;
+    /// Flushes any buffered outgoing bytes (no-op by default).
+    fn flush(self: &mut Self) fails io::Error {
+        return ok();
+    }
+    /// True when the stream already holds buffered input that `read` can inspect without waiting
+    /// on the underlying socket (for example a `TlsStream`).
+    fn has_buffered_input(self: &Self): bool {
+        discard self;
+        return false;
+    }
 }
 
 /// Spelling for `transmute` type arguments (fmt-cx cannot parse reference type arguments yet).
+type DynStream = &WireStream;
 type DynStreamMut = &mut WireStream;
 
 /// An owned `WireStream`.
@@ -59,6 +70,12 @@ pub(std) fn StreamBox.get(self: &mut Self): &mut WireStream from self {
     }
 }
 
+pub(std) fn StreamBox.get_ref(self: &Self): &WireStream from self {
+    unsafe {
+        return memory::transmute<DynStream>(RawParts { data: self.data, table: self.table });
+    }
+}
+
 drop fn StreamBox(self: &mut StreamBox) {
     let f = self.release;
     f(self.data);
@@ -87,13 +104,37 @@ pub(std) fn Transport.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::
     }
 }
 
-fn Transport.write_some(self: &mut Self, bytes: Slice<u8>): usize fails io::Error {
+pub(std) fn Transport.write_some(self: &mut Self, bytes: Slice<u8>): usize fails io::Error {
     match self {
         .tcp { s } => {
             return s.write(bytes);
         },
         .stream { b } => {
             return b.get().write(bytes);
+        },
+    }
+}
+
+/// Flushes any buffered outgoing bytes.
+pub(std) fn Transport.flush(self: &mut Self) fails io::Error {
+    match self {
+        .tcp { s: _ } => {
+            return ok();
+        },
+        .stream { b } => {
+            return b.get().flush();
+        },
+    }
+}
+
+/// True when the transport already holds buffered input readable without socket polling.
+pub(std) fn Transport.has_buffered_input(self: &Self): bool {
+    match self {
+        .tcp { s: _ } => {
+            return false;
+        },
+        .stream { b } => {
+            return b.get_ref().has_buffered_input();
         },
     }
 }
