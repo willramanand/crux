@@ -154,6 +154,7 @@ struct StdSnapshotHydration {
     std::vector<std::optional<StdSnapshotUnitFixups>> unit_fixups;
 };
 
+// NOLINTNEXTLINE(bugprone-exception-escape): StringUnorderedMap move allocates on MSVC
 struct StdSnapshot {
     Digest context_digest{};
     Digest manifest_digest{};

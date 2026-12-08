@@ -1,4 +1,5 @@
 #include "arena.hpp"
+
 #include "crux.hpp"
 #include "stack.hpp"
 
@@ -128,8 +129,7 @@ bool stmt_has_arena_nodes(const Stmt* s, size_t depth, size_t max_depth) {
     return s->body.is_arena() || stmt_has_arena_nodes(s->body.get(), depth + 1, max_depth) ||
            s->otherwise.is_arena() ||
            stmt_has_arena_nodes(s->otherwise.get(), depth + 1, max_depth) || s->init.is_arena() ||
-           stmt_has_arena_nodes(s->init.get(), depth + 1, max_depth) ||
-           s->increment.is_arena() ||
+           stmt_has_arena_nodes(s->init.get(), depth + 1, max_depth) || s->increment.is_arena() ||
            stmt_has_arena_nodes(s->increment.get(), depth + 1, max_depth);
 }
 
@@ -137,7 +137,7 @@ E clone_expr_heap(const Expr& src, size_t depth, size_t max_depth);
 S clone_stmt_heap(const Stmt& src, size_t depth, size_t max_depth);
 
 std::shared_ptr<MatchPattern> clone_pattern_heap(const MatchPattern* src, size_t depth,
-                                                   size_t max_depth) {
+                                                 size_t max_depth) {
     if (!src) {
         return nullptr;
     }
@@ -299,16 +299,19 @@ S clone_stmt_heap(const Stmt& src, size_t depth, size_t max_depth) {
     out->annotation = src.annotation;
     out->type = src.type;
     out->expr = src.expr ? clone_expr_heap(*src.expr, depth + 1, max_depth) : nullptr;
-    out->condition = src.condition ? clone_expr_heap(*src.condition, depth + 1, max_depth) : nullptr;
+    out->condition =
+        src.condition ? clone_expr_heap(*src.condition, depth + 1, max_depth) : nullptr;
     out->place = src.place ? clone_expr_heap(*src.place, depth + 1, max_depth) : nullptr;
     out->statements.reserve(src.statements.size());
     for (const auto& sub : src.statements) {
         out->statements.push_back(sub ? clone_stmt_heap(*sub, depth + 1, max_depth) : nullptr);
     }
     out->body = src.body ? clone_stmt_heap(*src.body, depth + 1, max_depth) : nullptr;
-    out->otherwise = src.otherwise ? clone_stmt_heap(*src.otherwise, depth + 1, max_depth) : nullptr;
+    out->otherwise =
+        src.otherwise ? clone_stmt_heap(*src.otherwise, depth + 1, max_depth) : nullptr;
     out->init = src.init ? clone_stmt_heap(*src.init, depth + 1, max_depth) : nullptr;
-    out->increment = src.increment ? clone_stmt_heap(*src.increment, depth + 1, max_depth) : nullptr;
+    out->increment =
+        src.increment ? clone_stmt_heap(*src.increment, depth + 1, max_depth) : nullptr;
     return out;
 }
 

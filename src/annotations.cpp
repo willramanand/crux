@@ -92,7 +92,8 @@ constexpr std::array<Entry, 23> table = {{
      "extern / export C fn, extern C let / var, c struct fields",
      CFunction | Static | CField,
      {}},
-    // L4: compile-time file / directory embed (core-ergonomics.md section 4); expression position only.
+    // L4: compile-time file / directory embed (core-ergonomics.md section 4); expression position
+    // only.
     {"build", "embed", Expression, Argument::EmbedPath, {}, "expressions", Expression, {}},
     {"build", "embed_text", Expression, Argument::EmbedPath, {}, "expressions", Expression, {}},
     {"build", "embed_dir", Expression, Argument::EmbedPath, {}, "expressions", Expression, {}},

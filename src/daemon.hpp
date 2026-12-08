@@ -110,12 +110,10 @@ bool decode_compile_resp(std::string_view payload, DaemonCompileResp& out);
 // `pool_slot == 1..daemon_max_pool_workers-1` are keyed pool workers `pool-1..pool-3`).
 std::string daemon_endpoint_key_for_identity(std::string_view build_id,
                                              const std::filesystem::path& compiler_exe,
-                                             std::string_view user_identity,
-                                             uint32_t integrity_rid, bool elevated,
-                                             uint32_t pool_slot = 0);
+                                             std::string_view user_identity, uint32_t integrity_rid,
+                                             bool elevated, uint32_t pool_slot = 0);
 std::string daemon_endpoint_key(std::string_view build_id,
-                                const std::filesystem::path& compiler_exe,
-                                uint32_t pool_slot = 0);
+                                const std::filesystem::path& compiler_exe, uint32_t pool_slot = 0);
 std::string daemon_endpoint_address(std::string_view build_id,
                                     const std::filesystem::path& compiler_exe,
                                     uint32_t pool_slot = 0);
@@ -182,8 +180,7 @@ bool daemon_try_compile(std::string_view build_id, const std::filesystem::path& 
 
 // Formats status reports consistently across `crux daemon status` and `cruxc --daemon-status`.
 std::string format_daemon_status_json(const std::vector<DaemonWorkerStatus>& workers,
-                                      std::string_view build_id,
-                                      std::string_view primary_endpoint);
+                                      std::string_view build_id, std::string_view primary_endpoint);
 std::string format_daemon_status_human(const std::vector<DaemonWorkerStatus>& workers);
 
 // Server entry point (`cruxc --daemon-serve`).
@@ -200,7 +197,6 @@ using DaemonEvictCallback = std::function<void()>;
 using DaemonCacheCountCallback = std::function<uint64_t()>;
 
 int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& handler,
-                 const DaemonEvictCallback& on_evict,
-                 const DaemonCacheCountCallback& cache_count);
+                 const DaemonEvictCallback& on_evict, const DaemonCacheCountCallback& cache_count);
 
 } // namespace crux

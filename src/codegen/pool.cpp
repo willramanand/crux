@@ -87,9 +87,8 @@ size_t compute_physical_cpus() {
             size_t cores = 0;
             size_t offset = 0;
             while (offset < len) {
-                const auto* info =
-                    reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buffer.data() +
-                                                                                     offset);
+                const auto* info = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(
+                    buffer.data() + offset);
                 if (info->Relationship == RelationProcessorCore) {
                     ++cores;
                 }
@@ -176,8 +175,8 @@ fs::path default_jobserver_dir(bool custom, size_t cap) {
         override_dir && !override_dir->empty()) {
         return fs::path(*override_dir);
     }
-    const std::string leaf = custom ? ("clynx-jobserver-v1-" + std::to_string(cap))
-                                    : std::string("clynx-jobserver-v1");
+    const std::string leaf =
+        custom ? ("clynx-jobserver-v1-" + std::to_string(cap)) : std::string("clynx-jobserver-v1");
 #ifdef _WIN32
     if (const auto local = environment_value("LOCALAPPDATA"); local && !local->empty()) {
         return fs::path(*local) / "clynx" / leaf;
@@ -248,10 +247,10 @@ inline LockHandle invalid_lock_handle() noexcept {
 }
 
 LockHandle open_slot_file(const fs::path& path) {
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
-                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
-                           nullptr);
+    HANDLE h =
+        CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
+                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         return INVALID_HANDLE_VALUE;
     }

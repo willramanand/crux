@@ -15,8 +15,9 @@
 //   3. `WarmStatIndexCache` & `WarmSummaryCache`: keep parsed `StatIndex`, `SummaryFile`, and
 //      `SummaryReachMap` warm in RAM keyed by `(path, secret)` + disk `FileStatMeta`.
 //   4. `WarmProgramCache`: keeps recently checked & borrow-checked `Program` snapshots warm for
-//      fast root-only rechecks (`forget_root_checking` + `recheck_root` + `check_borrows(..., true)`)
-//      when only the entry module (`units[0]`) changed and all non-root files & probes match.
+//      fast root-only rechecks (`forget_root_checking` + `recheck_root` + `check_borrows(...,
+//      true)`) when only the entry module (`units[0]`) changed and all non-root files & probes
+//      match.
 
 #include "build_cache.hpp"
 #include "codegen/reachability.hpp"
@@ -55,9 +56,8 @@ template <typename Key, typename Value> class DaemonLru {
             order_.erase(it->second);
             map_.erase(it);
         }
-        while (!order_.empty() &&
-               (order_.size() >= max_entries_ ||
-                (max_bytes_ > 0 && total_bytes_ + bytes > max_bytes_))) {
+        while (!order_.empty() && (order_.size() >= max_entries_ ||
+                                   (max_bytes_ > 0 && total_bytes_ + bytes > max_bytes_))) {
             const auto& back = order_.back();
             total_bytes_ -= back.bytes;
             map_.erase(back.key);
@@ -114,6 +114,7 @@ template <typename Key, typename Value> class DaemonLru {
     }
 
   private:
+    // NOLINTNEXTLINE(bugprone-exception-escape): Value move may allocate on MSVC
     struct Node {
         Key key;
         Value value;
@@ -161,8 +162,8 @@ struct ParsedModuleLookup {
 // - If inside the 2s racily-clean window: reads the file once, compares bytes to cached text, and
 //   returns `source_hit = true` if identical (or returns the freshly read bytes in `source_text`
 //   with `source_hit = false` so the caller avoids re-reading).
-bool daemon_lookup_parsed_module(const std::filesystem::path& canonical_path,
-                                 size_t source_limit, ParsedModuleLookup& out);
+bool daemon_lookup_parsed_module(const std::filesystem::path& canonical_path, size_t source_limit,
+                                 ParsedModuleLookup& out);
 
 // Attempts to decode `ast_blob` into a fresh `Module` (returns false on any codec failure).
 bool daemon_decode_parsed_module(const ParsedAstBlob& blob, size_t source_size, Module& out);
@@ -237,7 +238,8 @@ struct WarmProgramEntry {
     // Minimal BodySummaries holding `predict` digests for units with `f.summary_skipped`, so
     // reachability/instances can look up skipped bodies in `cached_summary_reach` on warm hits.
     std::unique_ptr<BodySummaries> cached_body_summaries;
-    // Per-unit warnings captured during the check so warm hits emit identical warnings in unit order.
+    // Per-unit warnings captured during the check so warm hits emit identical warnings in unit
+    // order.
     std::vector<std::vector<Diagnostic>> unit_warnings;
     std::vector<Diagnostic> extra_non_root_warnings;
 };

@@ -518,8 +518,7 @@ class Loader final : public LoadHost {
                     if (!dep_idx) {
                         continue;
                     }
-                    const fs::path dep_path =
-                        std_root() / std_snapshot->units[*dep_idx].rel_path;
+                    const fs::path dep_path = std_root() / std_snapshot->units[*dep_idx].rel_path;
                     if (seen.insert(dep_path).second) {
                         wave.push_back({dep_path, package, true});
                         stack.push_back(*dep_idx);
@@ -563,8 +562,8 @@ class Loader final : public LoadHost {
                 try {
                     fetch(fetched[0]);
                     fetched[0].answered = true;
-                } catch (...) {
-                    // Leave answered=false so the walk refetches on the main thread.
+                } catch (...) { // NOLINT(bugprone-empty-catch): leave answered=false so the
+                                // walk refetches on the main thread.
                 }
             } else {
                 (void)run_frontend_pool(std::min(workers, fetched.size()), fetched.size(),
@@ -871,7 +870,16 @@ class Loader final : public LoadHost {
         const size_t max_files = embed_dir_file_limit();
         const size_t max_total = embed_dir_size_limit();
         const size_t max_file = embed_size_limit();
-        auto walk = [&](auto& self, const fs::path& cur_dir, const std::string& rel_prefix) -> void {
+        const auto msg_spelled = [&](const auto&... parts) {
+            std::string out;
+            (out.append(parts), ...);
+            out.append(" (");
+            out.append(spelled);
+            out.push_back(')');
+            return out;
+        };
+        auto walk = [&](auto& self, const fs::path& cur_dir,
+                        const std::string& rel_prefix) -> void {
             note(InputProbe::DirListing, cur_dir, directory_listing_probe(cur_dir));
             std::error_code dir_ec;
             fs::directory_iterator it(cur_dir, dir_ec);
@@ -882,8 +890,8 @@ class Loader final : public LoadHost {
             std::vector<std::pair<std::string, fs::path>> children;
             for (; it != fs::directory_iterator(); it.increment(dir_ec)) {
                 if (dir_ec) {
-                    source.fail("E0891",
-                                "cannot read directory '" + written + "' (" + spelled + ")", e.span);
+                    source.fail("E0891", msg_spelled("cannot read directory '", written, "'"),
+                                e.span);
                 }
                 const auto entry_path = it->path();
                 const std::string name = probe_path_bytes(entry_path.filename());
@@ -909,7 +917,7 @@ class Loader final : public LoadHost {
                 note(InputProbe::Canonical, entry_path,
                      ce ? std::string("!") : probe_path_bytes(canon));
                 if (ce) {
-                    source.fail("E0891", "cannot resolve '" + rel + "' (" + spelled + ")", e.span);
+                    source.fail("E0891", msg_spelled("cannot resolve '", rel, "'"), e.span);
                 }
                 if (!within_root(canon, allowed)) {
                     refuse("'" + rel +
@@ -928,14 +936,13 @@ class Loader final : public LoadHost {
                 const bool child_reg = fs::is_regular_file(canon, st_ec);
                 if (st_ec || !child_reg) {
                     source.fail("E0891",
-                                "'" + rel + "' is not a regular file or directory (" + spelled +
-                                    ")",
+                                msg_spelled("'", rel, "' is not a regular file or directory"),
                                 e.span);
                 }
                 if (collected.size() >= max_files) {
                     source.fail("E0892",
-                                "'" + written + "' exceeds the embed_dir file limit of " +
-                                    std::to_string(max_files) + " files (" + spelled + ")",
+                                msg_spelled("'", written, "' exceeds the embed_dir file limit of ",
+                                            std::to_string(max_files), " files"),
                                 e.span);
                 }
                 auto read = read_bounded_confined(canon, max_file, allowed);
@@ -949,17 +956,17 @@ class Loader final : public LoadHost {
                 }
                 if (read.status == BoundedRead::TooLarge) {
                     source.fail("E0892",
-                                "'" + rel + "' exceeds the embed limit of " +
-                                    std::to_string(max_file) + " bytes (" + spelled + ")",
+                                msg_spelled("'", rel, "' exceeds the embed limit of ",
+                                            std::to_string(max_file), " bytes"),
                                 e.span);
                 }
                 if (read.status != BoundedRead::Ok) {
-                    source.fail("E0891", "cannot read '" + rel + "' (" + spelled + ")", e.span);
+                    source.fail("E0891", msg_spelled("cannot read '", rel, "'"), e.span);
                 }
                 if (read.text.size() > max_total - total_bytes) {
                     source.fail("E0892",
-                                "'" + written + "' exceeds the embed_dir limit of " +
-                                    std::to_string(max_total) + " bytes (" + spelled + ")",
+                                msg_spelled("'", written, "' exceeds the embed_dir limit of ",
+                                            std::to_string(max_total), " bytes"),
                                 e.span);
                 }
                 total_bytes += read.text.size();
@@ -1341,8 +1348,8 @@ class Loader final : public LoadHost {
                 const std::vector<Span> wanted_skips =
                     body_skips ? body_skips->skips(*target.source) : std::vector<Span>{};
                 if (cached.skip_spans.empty() || same_spans(cached.skip_spans, wanted_skips)) {
-                    decoded = daemon_decode_parsed_module(*cached.ast_blob,
-                                                          target.source->text.size(), target.module);
+                    decoded = daemon_decode_parsed_module(
+                        *cached.ast_blob, target.source->text.size(), target.module);
                 }
             }
             if (!decoded) {
@@ -2274,8 +2281,8 @@ class Loader final : public LoadHost {
     }
 };
 Program run_loader(Source& entry, Module module, const fs::path& root,
-                   const SourcePlan* source_plan, const BuildConfig& build,
-                   const BodySkips* skips, const StdSnapshot* std_snapshot = nullptr) {
+                   const SourcePlan* source_plan, const BuildConfig& build, const BodySkips* skips,
+                   const StdSnapshot* std_snapshot = nullptr) {
     Loader loader(entry, std::move(module), root, source_plan, build);
     loader.skip_bodies(skips);
     loader.use_std_snapshot(std_snapshot);

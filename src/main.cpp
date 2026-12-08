@@ -107,9 +107,8 @@ struct CoffSummaryCache {
 CoffSummaryCache& coff_summary_cache() {
     static CoffSummaryCache cache;
     static std::once_flag once;
-    std::call_once(once, [] {
-        daemon_register_extra_evict_hook([] { coff_summary_cache().evict(); });
-    });
+    std::call_once(once,
+                   [] { daemon_register_extra_evict_hook([] { coff_summary_cache().evict(); }); });
     return cache;
 }
 
@@ -1278,9 +1277,8 @@ static int run_compiler(int argc, char** argv) {
         const std::string debug_name = debug_level == LoweringOptions::Debug::Full    ? "full"
                                        : debug_level == LoweringOptions::Debug::Lines ? "lines"
                                                                                       : "none";
-        const std::string backend_key =
-            resolve_backend_key(backend, option, debug_name, !sanitize.empty(), library_kind,
-                                *selected, emit_llvm);
+        const std::string backend_key = resolve_backend_key(
+            backend, option, debug_name, !sanitize.empty(), library_kind, *selected, emit_llvm);
         std::string remap_text;
         for (const auto& [from, to] : remap) {
             remap_text += from;
@@ -1325,7 +1323,8 @@ static int run_compiler(int argc, char** argv) {
             // crux-link-7 (Phase 5A): fast_x64 vs LLVM backend isolation.
             link_identity = "crux-link-7\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
                             runtime_context + "\ndebug=" + debug_name + "\nbackend=" + backend_key;
-            if (environment_value("CRUX_INTERNAL_STD_BUNDLE") == std::optional<std::string>("off")) {
+            if (environment_value("CRUX_INTERNAL_STD_BUNDLE") ==
+                std::optional<std::string>("off")) {
                 link_identity += "\nstd_bundle=off";
             }
             if (library) {
@@ -1424,10 +1423,10 @@ static int run_compiler(int argc, char** argv) {
             layout_path.empty() && panic_gate.entries.empty() &&
             panic_gate.allowlist_path.empty() && fault == IrFault::None && noop_allowed(request);
         std::string noop_explain;
-        const auto input_hit =
-            input_fast_path ? check_noop(request, timings, secret_value, entry_read,
-                                         explain_cache ? &noop_explain : nullptr)
-                            : std::nullopt;
+        const auto input_hit = input_fast_path
+                                   ? check_noop(request, timings, secret_value, entry_read,
+                                                explain_cache ? &noop_explain : nullptr)
+                                   : std::nullopt;
         if (explain_cache && !noop_explain.empty()) {
             const progress::Hold quiet;
             std::cerr << noop_explain;
@@ -1536,17 +1535,15 @@ static int run_compiler(int argc, char** argv) {
             }
         };
         auto make_std_summary_context = [&]() {
-            std::string ctx = "crux-std-summary-ctx-5\n" + compiler_identity +
-                              "\nfrontend=" + frontend + "\nbackend=" + backend_key +
-                              "\nllvm=" + std::to_string(llvm_identity.size()) + ':' +
-                              llvm_identity + "\n" + target_description_json(*selected) +
-                              "\ncpu=" + build.resolved_cpu +
-                              "\nfeatures=" + build.resolved_features +
-                              "\ntarget-config=" + target_config_key(build) +
-                              "\nconditions=" + build_conditions_key(build) +
-                              "\nerror-limit=" + std::to_string(error_limit()) +
-                              "\ncommand=" + command + (test_build ? " test" : "") +
-                              (bench_build ? " bench" : "") + "\nprofiles=";
+            std::string ctx =
+                "crux-std-summary-ctx-5\n" + compiler_identity + "\nfrontend=" + frontend +
+                "\nbackend=" + backend_key + "\nllvm=" + std::to_string(llvm_identity.size()) +
+                ':' + llvm_identity + "\n" + target_description_json(*selected) +
+                "\ncpu=" + build.resolved_cpu + "\nfeatures=" + build.resolved_features +
+                "\ntarget-config=" + target_config_key(build) +
+                "\nconditions=" + build_conditions_key(build) +
+                "\nerror-limit=" + std::to_string(error_limit()) + "\ncommand=" + command +
+                (test_build ? " test" : "") + (bench_build ? " bench" : "") + "\nprofiles=";
             for (const auto& p : build.profiles) {
                 ctx += p;
                 ctx += ',';
@@ -1555,8 +1552,7 @@ static int run_compiler(int argc, char** argv) {
                    "\nrelease=" + (optimize ? o2_cgus_name(o2_cgus()) : "0") + "\nopt=" + option +
                    (lto_key.empty() ? std::string() : "\nlto=" + lto_key) +
                    "\ndebug=" + debug_name + "\nremap=" + std::to_string(remap_text.size()) + ':' +
-                   remap_text + "\ntrace=" + (trace_resources ? "1" : "0") +
-                   "\ninstances=" +
+                   remap_text + "\ntrace=" + (trace_resources ? "1" : "0") + "\ninstances=" +
                    (instance_placement() == InstancePlacement::owned ? "owned" : "copies") +
                    "\nborrow-work-scale=" + std::to_string(request.borrow_work_scale);
             for (const auto* name :
@@ -1573,9 +1569,8 @@ static int run_compiler(int argc, char** argv) {
         const bool dump_active = !environment_value("CRUX_INTERNAL_DUMP").value_or("").empty();
         const bool force_cx_tables =
             environment_value("CRUX_INTERNAL_FORCE_CX_TABLES") == std::optional<std::string>("1");
-        const bool root_has_async =
-            std::any_of(module.functions.begin(), module.functions.end(),
-                        [](const Function& f) { return f.async_function; });
+        const bool root_has_async = std::any_of(module.functions.begin(), module.functions.end(),
+                                                [](const Function& f) { return f.async_function; });
         const bool root_has_conds =
             !module.target_conditions.empty() || !module.condition_blocks.empty() ||
             std::any_of(module.imports.begin(), module.imports.end(),
@@ -1765,8 +1760,9 @@ static int run_compiler(int argc, char** argv) {
                         candidate->unit_warnings.resize(candidate->program->units.size());
                     }
                     if (diff.root_dirty && !blocker_clear) {
-                        // Non-root units & probes remain valid; only the root's imports/name/budgets
-                        // differed. Keep the untouched warm baseline for the next request.
+                        // Non-root units & probes remain valid; only the root's
+                        // imports/name/budgets differed. Keep the untouched warm baseline for the
+                        // next request.
                         try_return_warm_candidate(candidate, false);
                     } else if (!diff.root_dirty && diff.dirty_non_root.empty()) {
                         // Zero units changed (e.g. repeated `crux check` or `touch` on non-root).
@@ -1783,7 +1779,8 @@ static int run_compiler(int argc, char** argv) {
                         daemon_note_cache_hit();
                     } else {
                         // Phase 7A: If any non-root user units changed, attempt isolated plain-body
-                        // recheck first (preserves clean baseline on syntax/interface/check error!).
+                        // recheck first (preserves clean baseline on syntax/interface/check
+                        // error!).
                         bool non_root_ok = true;
                         std::vector<size_t> checked_non_root;
                         if (!diff.dirty_non_root.empty()) {
@@ -1872,18 +1869,17 @@ static int run_compiler(int argc, char** argv) {
                                     }
                                 }
                                 if (u < candidate->unit_inputs.size()) {
-                                    candidate->unit_inputs[u] =
-                                        unit_input_digest(*candidate->program, u,
-                                                          &timings.counters.bytes_hashed);
+                                    candidate->unit_inputs[u] = unit_input_digest(
+                                        *candidate->program, u, &timings.counters.bytes_hashed);
                                 }
                                 if (u < candidate->source_fingerprints.size()) {
                                     candidate->source_fingerprints[u] =
                                         fingerprint(candidate->program->units[u]->source->text);
                                 }
                                 if (u < candidate->source_digests.size()) {
-                                    candidate->source_digests[u] = product_digest(
-                                        candidate->secret,
-                                        candidate->program->units[u]->source->text);
+                                    candidate->source_digests[u] =
+                                        product_digest(candidate->secret,
+                                                       candidate->program->units[u]->source->text);
                                 }
                             }
                             checks["syntax"] = "passed";
@@ -1915,9 +1911,9 @@ static int run_compiler(int argc, char** argv) {
                                     break;
                                 }
                             }
-                            const bool hit_budget = std::any_of(
-                                source.diagnostics.begin(), source.diagnostics.end(),
-                                [](const Diagnostic& d) { return d.code == "E0002"; });
+                            const bool hit_budget =
+                                std::any_of(source.diagnostics.begin(), source.diagnostics.end(),
+                                            [](const Diagnostic& d) { return d.code == "E0002"; });
                             if (candidate->program->snapshot_reclaim_failed) {
                                 needs_full = true;
                             }
@@ -1955,6 +1951,7 @@ static int run_compiler(int argc, char** argv) {
                                 timings.counters.modules_checked = warm_dirty_units.size();
                                 warm_entry = std::move(candidate);
                                 used_warm_program = true;
+                                module = Module{};
                                 daemon_note_cache_hit();
                             } else {
                                 // Fall back cleanly to a full load + check from the freshly parsed
@@ -1977,9 +1974,9 @@ static int run_compiler(int argc, char** argv) {
         // `CLYNX_STD_CACHE` (eliminates redundant stdlib parse, check, and borrow-check on
         // cold and direct non-daemon builds).
         const bool std_snapshot_want =
-            !used_warm_program && std_snapshot_enabled() && !no_incremental &&
-            !summaries_retry() && !syntax_failed && fault == IrFault::None && !dump_active &&
-            !force_cx_tables && layout_path.empty() && !lint_check && !doc_check && !doc_command &&
+            !used_warm_program && std_snapshot_enabled() && !no_incremental && !summaries_retry() &&
+            !syntax_failed && fault == IrFault::None && !dump_active && !force_cx_tables &&
+            layout_path.empty() && !lint_check && !doc_check && !doc_command &&
             !environment_value("CRUX_INTERNAL_BORROW_FACTS");
         fs::path std_root_canon;
         Digest std_snap_ctx_digest{};
@@ -1999,14 +1996,14 @@ static int run_compiler(int argc, char** argv) {
                 std_ctx_key = StdlibCache::summary_context_key(sec, std_ctx_str);
                 std_snap_ctx_digest = std_snapshot_context_digest(std_ctx_str, std_root_canon);
                 // Key `.cxmod` filename by `std_snap_ctx_digest` (which binds `std_root_canon`) so
-                // distinct worktrees sharing `CLYNX_STD_CACHE` never overwrite each other's snapshot.
+                // distinct worktrees sharing `CLYNX_STD_CACHE` never overwrite each other's
+                // snapshot.
                 std_snap_key = StdlibCache::summary_context_key(
                     sec, std::string_view(reinterpret_cast<const char*>(std_snap_ctx_digest.data()),
                                           hash_size));
                 if (std_cache && std_cache->enabled()) {
                     timings.measure("load_modules.std_snapshot", [&] {
-                        std_snapshot =
-                            std_cache->load_snapshot(std_snap_key, std_snap_ctx_digest);
+                        std_snapshot = std_cache->load_snapshot(std_snap_key, std_snap_ctx_digest);
                     });
                 }
             }
@@ -2079,10 +2076,8 @@ static int run_compiler(int argc, char** argv) {
                                               summaries ? &*summaries : nullptr,
                                               std_snapshot ? &*std_snapshot : nullptr);
                 if (std_snapshot) {
-                    const bool any_attempted =
-                        std::ranges::any_of(loaded.units, [](const auto& u) {
-                            return u && u->snapshot_hydrated;
-                        });
+                    const bool any_attempted = std::ranges::any_of(
+                        loaded.units, [](const auto& u) { return u && u->snapshot_hydrated; });
                     {
                         StageScope hydrate_scope("load_modules.std_hydrate");
                         std_hydrated_units = hydrate_std_snapshot_program(loaded, *std_snapshot);
@@ -2272,12 +2267,14 @@ static int run_compiler(int argc, char** argv) {
             // - Standalone-eligible `--frontend=crux` builds run `cx.check` + `cx.import` to let
             //   Crux rehydrate declarations and bodies directly without running C++ `check()`.
             // - Non-standalone programs (anything using interfaces, conformances, type aliases,
-            //   associated definitions, async/const fns, etc. — including almost all `std` programs)
-            //   fall back to C++ `check()` anyway because `can_rehydrate_standalone()` rejects them
-            //   and leaves `Program` unmutated. By default we skip that redundant `cx.check` +
-            //   `cx.import` round-trip so C++ `check()` runs directly without wasted work.
+            //   associated definitions, async/const fns, etc. — including almost all `std`
+            //   programs) fall back to C++ `check()` anyway because `can_rehydrate_standalone()`
+            //   rejects them and leaves `Program` unmutated. By default we skip that redundant
+            //   `cx.check` + `cx.import` round-trip so C++ `check()` runs directly without wasted
+            //   work.
             // - Setting `CRUX_INTERNAL_FORCE_CX_TABLES=1` forces both `cx.check` and the post-check
-            //   `cx.import` overlay path (tested for differential parity so the overlay stays green).
+            //   `cx.import` overlay path (tested for differential parity so the overlay stays
+            //   green).
             const bool standalone_eligible =
                 std_hydrated_units == 0 && !dump_active && !syntax_failed && !library &&
                 !test_build && !bench_build && has_entry_main && layout_path.empty() &&
@@ -2584,7 +2581,8 @@ static int run_compiler(int argc, char** argv) {
                                                                     warm_store->non_root_stamps);
                     if (can_store) {
                         warm_store->unique_probes.clear();
-                        std::set<std::tuple<char, std::string_view, std::string_view, std::string_view>>
+                        std::set<
+                            std::tuple<char, std::string_view, std::string_view, std::string_view>>
                             seen_probes;
                         for (const auto& probe : program.inputs_log) {
                             if (seen_probes
@@ -2717,9 +2715,8 @@ static int run_compiler(int argc, char** argv) {
             const progress::Scope codegen_stage(progress::Stage::codegen, cgus.cgus.size());
             for (size_t cgu = 0; cgu < cgus.cgus.size(); ++cgu) {
                 const progress::Step step(nullptr);
-                if (allow_fast_obj &&
-                    fast_x64_eligible(*selected, opt_level, lowering_options, cgus.cgus[cgu],
-                                      false, thin_lto, false)) {
+                if (allow_fast_obj && fast_x64_eligible(*selected, opt_level, lowering_options,
+                                                        cgus.cgus[cgu], false, thin_lto, false)) {
                     auto fast = emit_cgu_fast_x64(program, cgus, cgu, lowering_options);
                     if (fast.supported) {
                         write_file(output / ("cgu-" + std::to_string(cgu) + ".o"), fast.object);
@@ -3043,15 +3040,15 @@ static int run_compiler(int argc, char** argv) {
                     found == recorded.end() || (copying && !callees[i]) ? nullptr : found->second;
             }
             std::vector<char> present(cgu_count, 0);
-            const auto escaped = run_pool(
-                jobs ? std::min(jobs, cgu_count) : default_workers(cgu_count), cgu_count,
-                [&](size_t i) {
-                    present[i] = entries[i] && store.get(keys[i], entries[i]->digest,
-                                                         entries[i]->size, &stat_index)
-                                     ? 1
-                                     : 0;
-                    return true;
-                });
+            const auto escaped =
+                run_pool(jobs ? std::min(jobs, cgu_count) : default_workers(cgu_count), cgu_count,
+                         [&](size_t i) {
+                             present[i] = entries[i] && store.get(keys[i], entries[i]->digest,
+                                                                  entries[i]->size, &stat_index)
+                                              ? 1
+                                              : 0;
+                             return true;
+                         });
             for (const auto& error : escaped) {
                 if (error) {
                     std::rethrow_exception(error);
@@ -3068,9 +3065,8 @@ static int run_compiler(int argc, char** argv) {
                     }
                 }
                 if (!std_candidates.empty()) {
-                    const size_t std_workers =
-                        jobs ? std::min(jobs, std_candidates.size())
-                             : default_workers(std_candidates.size());
+                    const size_t std_workers = jobs ? std::min(jobs, std_candidates.size())
+                                                    : default_workers(std_candidates.size());
                     const auto std_escaped =
                         run_pool(std_workers, std_candidates.size(), [&](size_t idx) {
                             const size_t i = std_candidates[idx];
@@ -3120,7 +3116,7 @@ static int run_compiler(int argc, char** argv) {
             }
             auto cgu_label = [&](size_t idx) {
                 const auto& cgu = cgus.cgus[idx];
-                std::string name = cgu.whole_program ? std::string("<program>")
+                std::string name = cgu.whole_program   ? std::string("<program>")
                                    : cgu.std_instances ? std::string("<std-instances>")
                                    : cgu.instances     ? std::string("<instances>")
                                                        : program.units[cgu.unit]->module.name;
@@ -3140,7 +3136,8 @@ static int run_compiler(int argc, char** argv) {
                     if (no_incremental) {
                         cgu_explain += "[cache] cgu cache bypassed (--no-incremental)\n";
                     } else if (!use_store) {
-                        cgu_explain += "[cache] cgu cache disabled (emit-llvm or fault injection)\n";
+                        cgu_explain +=
+                            "[cache] cgu cache disabled (emit-llvm or fault injection)\n";
                     } else if (!manifest) {
                         cgu_explain += "[cache] no cgu manifest (rebuilding " +
                                        std::to_string(misses.size()) + " of " +
@@ -3218,8 +3215,7 @@ static int run_compiler(int argc, char** argv) {
                 } else if (notices_missing) {
                     cgu_explain += "[cache] third-party notices missing (relinking)\n";
                 } else if (dev_deps_missing) {
-                    cgu_explain +=
-                        "[cache] dev-shared-deps runtime library missing (relinking)\n";
+                    cgu_explain += "[cache] dev-shared-deps runtime library missing (relinking)\n";
                 }
             }
             return full_hit;
@@ -3532,9 +3528,9 @@ static int run_compiler(int argc, char** argv) {
                 std::vector<size_t> fast_candidates;
                 std::vector<size_t> llvm_misses;
                 for (const size_t cgu : misses) {
-                    if (allow_fast && fast_x64_eligible(*selected, opt_level, options_for(cgu),
-                                                        cgus.cgus[cgu], emit_llvm, thin_lto,
-                                                        check_sinks_enabled)) {
+                    if (allow_fast &&
+                        fast_x64_eligible(*selected, opt_level, options_for(cgu), cgus.cgus[cgu],
+                                          emit_llvm, thin_lto, check_sinks_enabled)) {
                         fast_candidates.push_back(cgu);
                     } else {
                         llvm_misses.push_back(cgu);
@@ -3596,18 +3592,16 @@ static int run_compiler(int argc, char** argv) {
                                 initialize_fuzzer_coverage();
                             }
                         }
-                        std::stable_sort(llvm_misses.begin(), llvm_misses.end(),
-                                         [&](size_t a, size_t b) {
-                                             return miss_weights[a] > miss_weights[b];
-                                         });
+                        std::stable_sort(
+                            llvm_misses.begin(), llvm_misses.end(),
+                            [&](size_t a, size_t b) { return miss_weights[a] > miss_weights[b]; });
                         const size_t workers =
                             default_codegen_workers(llvm_misses.size(), opt_level, jobs);
                         if (workers > 1) {
-                            warm_llvm_parallel_emit({triple, optimize, true, false,
-                                                     address_sanitizer, fuzzer, thread_sanitizer,
-                                                     llvm_target_cpu(build),
-                                                     llvm_target_features(build), opt_level,
-                                                     thin_lto});
+                            warm_llvm_parallel_emit(
+                                {triple, optimize, true, false, address_sanitizer, fuzzer,
+                                 thread_sanitizer, llvm_target_cpu(build),
+                                 llvm_target_features(build), opt_level, thin_lto});
                         }
                         // Codegen lowers recursive AST/ConstEval/Borrow/Type graphs sized for the
                         // 256 MiB frontend stack (matching `-j 1`); use run_frontend_pool so
@@ -3754,9 +3748,8 @@ static int run_compiler(int argc, char** argv) {
                         }
                     }
                     if (!std_built.empty()) {
-                        const size_t pub_workers =
-                            jobs ? std::min(jobs, std_built.size())
-                                 : default_workers(std_built.size());
+                        const size_t pub_workers = jobs ? std::min(jobs, std_built.size())
+                                                        : default_workers(std_built.size());
                         (void)run_pool(pub_workers, std_built.size(), [&](size_t idx) {
                             const size_t cgu = std_built[idx];
                             std_cache->publish_object(keys[cgu], objects[cgu], sizes[cgu]);
@@ -3779,10 +3772,9 @@ static int run_compiler(int argc, char** argv) {
             // (never `<cache_root>/runtime/`, verified via `require_no_links` + `stat_index` or
             // streaming BLAKE3, atomic temp+publish on miss), falling back to private staging.
             StageScope runtime_stage("runtime_stage");
-            auto materialize_embedded_blob = [&](const fs::path& staged_fallback,
-                                                 const std::string& cached_name,
-                                                 std::string_view bytes,
-                                                 const std::string& expected_fp) -> fs::path {
+            auto materialize_embedded_blob =
+                [&](const fs::path& staged_fallback, const std::string& cached_name,
+                    std::string_view bytes, const std::string& expected_fp) -> fs::path {
                 if (use_persistent_link_cache) {
                     fs::path tmp;
                     std::error_code ec;
@@ -3885,8 +3877,7 @@ static int run_compiler(int argc, char** argv) {
             std::optional<DevDepsResult> dev_deps_result;
             std::vector<bool> in_dev_deps_cgu(cgu_count, false);
             std::vector<bool> in_dev_deps_vendor(vendored.archives.size(), false);
-            if (dev_shared_deps_active && use_persistent_link_cache &&
-                !(windows_os && link_cpp)) {
+            if (dev_shared_deps_active && use_persistent_link_cache && !(windows_os && link_cpp)) {
                 StageScope dev_deps_stage("dev_deps");
                 if (windows_os) {
                     std::vector<CoffSymbolSummary> exe_summaries;
@@ -3909,7 +3900,8 @@ static int run_compiler(int argc, char** argv) {
                             break;
                         }
                         CoffSymbolSummary sum;
-                        const auto raw_dig = stat_index.raw_fingerprint_of(archive, object_size_limit);
+                        const auto raw_dig =
+                            stat_index.raw_fingerprint_of(archive, object_size_limit);
                         const std::string key_str = raw_dig ? ("a:" + *raw_dig) : std::string();
                         if (!inspect_coff_cached(key_str, archive, object_size_limit, true, sum)) {
                             exe_ok = false;
@@ -3946,9 +3938,9 @@ static int run_compiler(int argc, char** argv) {
                                                                                object_size_limit);
                             if (raw_dig) {
                                 vendor_digests[v] = *raw_dig;
-                                all_cand_key.vendor_members.push_back(DevDepsVendorMember{
-                                    vendored.archives[v].filename().string(), *raw_dig,
-                                    vendored.archives[v]});
+                                all_cand_key.vendor_members.push_back(
+                                    DevDepsVendorMember{vendored.archives[v].filename().string(),
+                                                        *raw_dig, vendored.archives[v]});
                             } else {
                                 all_vendor_digests_ok = false;
                             }
@@ -3991,9 +3983,9 @@ static int run_compiler(int argc, char** argv) {
                             {
                                 DevDepsCandidate rt_cand;
                                 rt_cand.kind = DevDepsCandidate::Kind::Runtime;
-                                rt_cand.eligible = inspect_coff_cached(
-                                    "rt:" + runtime_fp, linked_runtime, object_size_limit, false,
-                                    rt_cand.symbols);
+                                rt_cand.eligible =
+                                    inspect_coff_cached("rt:" + runtime_fp, linked_runtime,
+                                                        object_size_limit, false, rt_cand.symbols);
                                 candidates.push_back(std::move(rt_cand));
                             }
                             const auto mask = partition_dev_deps_windows(exe_summaries, candidates);
@@ -4055,8 +4047,8 @@ static int run_compiler(int argc, char** argv) {
                                         }
                                     }
                                     if (all_in_dll) {
-                                        write_dev_deps_fast_index_windows(
-                                            secret, all_cand_key, candidates, cache_root);
+                                        write_dev_deps_fast_index_windows(secret, all_cand_key,
+                                                                          candidates, cache_root);
                                     }
                                 }
                             }
@@ -4235,9 +4227,10 @@ static int run_compiler(int argc, char** argv) {
                     link_extra.insert(link_extra.end(), crt_args.begin(), crt_args.end());
                     if (dev_deps_result->includes_runtime) {
                         // Moving runtime objects into dev-deps-*.dll removes their embedded
-                        // `#pragma comment(lib, ...)` directives (`runtime/{panic,crash,os_random}.c`)
-                        // from the EXE link; kicked-out stdlib CGUs (e.g. `std.sys.windows`) still
-                        // rely on these SDK import libs (zero overhead when unreferenced).
+                        // `#pragma comment(lib, ...)` directives
+                        // (`runtime/{panic,crash,os_random}.c`) from the EXE link; kicked-out
+                        // stdlib CGUs (e.g. `std.sys.windows`) still rely on these SDK import libs
+                        // (zero overhead when unreferenced).
                         auto ascii_lower = [](std::string_view s) {
                             std::string out(s);
                             for (char& ch : out) {
@@ -4502,8 +4495,7 @@ static int run_compiler(int argc, char** argv) {
                     output.parent_path() / dev_deps_result->runtime_lib.filename();
                 bool need_place = true;
                 if (query_file_stat(dst_rt)) {
-                    const auto existing =
-                        stat_index.product_digest_of(dst_rt, dev_deps_max_bytes);
+                    const auto existing = stat_index.product_digest_of(dst_rt, dev_deps_max_bytes);
                     if (existing && existing->size == dev_deps_result->runtime_digest.size &&
                         digest_equal(existing->digest, dev_deps_result->runtime_digest.digest)) {
                         need_place = false;
@@ -4633,8 +4625,8 @@ static int run_compiler(int argc, char** argv) {
             }
         }
         if (need_iface.size() >= 4) {
-            const size_t w = jobs ? std::min(jobs, need_iface.size())
-                                  : default_workers(need_iface.size());
+            const size_t w =
+                jobs ? std::min(jobs, need_iface.size()) : default_workers(need_iface.size());
             for (const auto& error : run_pool(w, need_iface.size(), [&](size_t idx) {
                      const size_t u = need_iface[idx];
                      const std::string text = interface_text(program.units[u]->module);
@@ -4716,9 +4708,8 @@ static int run_compiler(int argc, char** argv) {
             if (build_record) {
                 // Where the linked object is kept: the store (a built one that could not be
                 // stored stays in staging, removed below; the verifier then copies nothing).
-                *build_record +=
-                    build_record_cgu(i, name, key_hex, digest_hex, reused[i],
-                                     reused[i] ? objects[i] : store.path(keys[i]));
+                *build_record += build_record_cgu(i, name, key_hex, digest_hex, reused[i],
+                                                  reused[i] ? objects[i] : store.path(keys[i]));
             }
         }
         metadata += "]}\n";
@@ -4815,15 +4806,15 @@ static int run_compiler(int argc, char** argv) {
                 if (sized.status != BoundedRead::Ok || sized.text != size_text) {
                     replace_file(summary_size_file, size_text);
                 }
-                const auto reach_text = format_summary_reach(
-                    summaries->secret, program, *summaries,
-                    summary_reach ? &*summary_reach : nullptr);
+                const auto reach_text =
+                    format_summary_reach(summaries->secret, program, *summaries,
+                                         summary_reach ? &*summary_reach : nullptr);
                 const auto reached = read_bounded(summary_reach_file, reach_text.size() + 1);
                 if (reached.status != BoundedRead::Ok || reached.text != reach_text) {
                     replace_file(summary_reach_file, reach_text);
                 }
-                if (auto parsed_reach = parse_summary_reach(summaries->secret, reach_text,
-                                                            reach_text.size() + 1)) {
+                if (auto parsed_reach =
+                        parse_summary_reach(summaries->secret, reach_text, reach_text.size() + 1)) {
                     daemon_store_summary_reach(summary_reach_file, summaries->secret,
                                                *parsed_reach);
                 }
@@ -5016,7 +5007,7 @@ static int run_compiler(int argc, char** argv) {
                     }
                     warm_store->secret = secret;
                     if (!unit_inputs.empty() && unit_inputs.size() == program.units.size()) {
-                        warm_store->unit_inputs = unit_inputs;
+                        warm_store->unit_inputs = std::move(unit_inputs);
                     } else {
                         warm_store->unit_inputs.clear();
                     }
@@ -5068,10 +5059,8 @@ static int run_compiler(int argc, char** argv) {
                         warm_store->source_digests[u] = saved_source_digests[u];
                     }
                 }
-                if (can_store && warm_root_dirty &&
-                    !warm_store->interface_surface_hashes.empty()) {
-                    if (program.interface_surfaces &&
-                        !program.interface_surfaces->hashes.empty()) {
+                if (can_store && warm_root_dirty && !warm_store->interface_surface_hashes.empty()) {
+                    if (program.interface_surfaces && !program.interface_surfaces->hashes.empty()) {
                         warm_store->interface_surface_hashes[0] =
                             program.interface_surfaces->hashes[0];
                     } else {
@@ -5159,8 +5148,8 @@ void set_process_env_var(const std::string& key, const std::string& val) {
 
 void unset_process_env_var(const std::string& key) {
 #ifdef _WIN32
-    const int n = MultiByteToWideChar(CP_UTF8, 0, key.data(), static_cast<int>(key.size()), nullptr,
-                                      0);
+    const int n =
+        MultiByteToWideChar(CP_UTF8, 0, key.data(), static_cast<int>(key.size()), nullptr, 0);
     std::wstring wk(n > 0 ? static_cast<size_t>(n) : 0, L'\0');
     if (n > 0) {
         MultiByteToWideChar(CP_UTF8, 0, key.data(), static_cast<int>(key.size()), wk.data(), n);
@@ -5255,26 +5244,29 @@ class DaemonRequestGuard {
     }
 
     ~DaemonRequestGuard() {
-        progress::stop();
-        progress::set_capture_stderr(false);
-        std::cout.flush();
-        std::cerr.flush();
-        std::cout.rdbuf(saved_cout_);
-        std::cerr.rdbuf(saved_cerr_);
-        reset_compiler_globals();
-        set_stderr_is_terminal_override(std::nullopt);
-        set_invoked_program(daemon_argv0_.c_str());
-        set_process_priority(daemon_priority_);
-        for (const auto& canon : touched_keys_) {
-            if (const auto it = baseline_env_.find(canon); it != baseline_env_.end()) {
-                set_process_env_var(it->second.first, it->second.second);
-            } else {
-                unset_process_env_var(canon);
+        try {
+            progress::stop();
+            progress::set_capture_stderr(false);
+            std::cout.flush();
+            std::cerr.flush();
+            std::cout.rdbuf(saved_cout_);
+            std::cerr.rdbuf(saved_cerr_);
+            reset_compiler_globals();
+            set_stderr_is_terminal_override(std::nullopt);
+            set_invoked_program(daemon_argv0_.c_str());
+            set_process_priority(daemon_priority_);
+            for (const auto& canon : touched_keys_) {
+                if (const auto it = baseline_env_.find(canon); it != baseline_env_.end()) {
+                    set_process_env_var(it->second.first, it->second.second);
+                } else {
+                    unset_process_env_var(canon);
+                }
             }
-        }
-        if (!saved_cwd_.empty()) {
-            std::error_code ec;
-            fs::current_path(saved_cwd_, ec);
+            if (!saved_cwd_.empty()) {
+                std::error_code ec;
+                fs::current_path(saved_cwd_, ec);
+            }
+        } catch (...) { // NOLINT(bugprone-empty-catch): destructor must not throw
         }
     }
 
@@ -5321,11 +5313,11 @@ int run_daemon_serve_cli(int argc, char** argv) {
     frontend_cx::install_ast_cache_codec();
 
     DaemonServeOptions opts;
-    opts.idle_timeout_secs =
-        idle_override ? resolve_daemon_idle_secs(idle_override)
-                      : (pool_slot > 0 ? std::min<uint64_t>(resolve_daemon_idle_secs(),
-                                                            daemon_pool_worker_idle_secs)
-                                       : resolve_daemon_idle_secs());
+    opts.idle_timeout_secs = idle_override
+                                 ? resolve_daemon_idle_secs(idle_override)
+                                 : (pool_slot > 0 ? std::min<uint64_t>(resolve_daemon_idle_secs(),
+                                                                       daemon_pool_worker_idle_secs)
+                                                  : resolve_daemon_idle_secs());
     opts.max_rss_mib = resolve_daemon_max_rss_mib(max_rss_override);
     opts.pool_slot = pool_slot;
     opts.build_id = CRUX_BUILD_ID;
@@ -5406,10 +5398,9 @@ int run_daemon_serve_cli(int argc, char** argv) {
 int run_daemon_status_cli(int argc, char** argv) {
     bool json = false;
     for (int i = 2; i < argc; ++i) {
-        if (std::string_view(argv[i]) == "--format" && i + 1 < argc &&
-            std::string_view(argv[i + 1]) == "json") {
-            json = true;
-        } else if (std::string_view(argv[i]) == "--json") {
+        const std::string_view arg(argv[i]);
+        if ((arg == "--format" && i + 1 < argc && std::string_view(argv[i + 1]) == "json") ||
+            arg == "--json") {
             json = true;
         }
     }
@@ -5463,9 +5454,8 @@ int main(int argc, char** argv) {
                 cli_daemon = false;
             }
         }
-        const bool use_daemon =
-            cli_daemon.value_or(crux::daemon_env_enabled().value_or(false)) &&
-            !crux::daemon_should_bypass(argc, argv);
+        const bool use_daemon = cli_daemon.value_or(crux::daemon_env_enabled().value_or(false)) &&
+                                !crux::daemon_should_bypass(argc, argv);
         if (use_daemon) {
             const auto req = crux::build_daemon_compile_req(argc, argv);
             crux::DaemonCompileResp resp;

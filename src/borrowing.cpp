@@ -2335,8 +2335,8 @@ struct BorrowTablesSlot {
                 if (fl.size() < 4) {
                     fl.push_back(std::move(owned));
                 }
-            } catch (...) {
-                // Destructor must never throw; drop table cleanly on OOM.
+            } catch (...) { // NOLINT(bugprone-empty-catch): destructor must never throw; drop
+                            // table cleanly on OOM.
             }
         }
     }
@@ -3712,7 +3712,8 @@ class BorrowChecker {
     }
     // A global's root: its link name interned to an index (one per name and body).
     std::unordered_map<std::string, int>& global_roots = tables.global_roots;
-    std::vector<const std::string*>& global_names = tables.global_names; // index -> link name (keys of global_roots)
+    std::vector<const std::string*>& global_names =
+        tables.global_names; // index -> link name (keys of global_roots)
     Root global_root(const std::string& name) {
         charge(1);
         const auto [found, fresh] =
@@ -5704,9 +5705,8 @@ class BorrowChecker {
             (e.literal == Expr::Literal::Text || e.literal == Expr::Literal::CText ||
              e.literal == Expr::Literal::WText) &&
             e.type.ref_struct();
-        if (e.kind == Expr::Integer &&
-            (e.literal == Expr::Literal::Bytes || e.literal == Expr::Literal::DirEntries ||
-             lang_text)) {
+        if (e.kind == Expr::Integer && (e.literal == Expr::Literal::Bytes ||
+                                        e.literal == Expr::Literal::DirEntries || lang_text)) {
             // L4: `@build::embed` bytes: a shared loan on the static-text root (program
             // lifetime, never written); a text literal's StringView alike (D427, D776), the
             // loan at its one field (`data`, D781: an ordinary ref struct value). SA.5: a

@@ -435,9 +435,10 @@ LLVMAttributeRef LlvmSink::enum_attribute(lowering::Attribute attribute) {
         return enum_attr_cache[idx];
     }
     // captures(none) is the integer attribute `captures` with CaptureInfo::none() = 0.
-    LLVMAttributeRef attr = (attribute == lowering::Attribute::CapturesNone)
-                                ? api.LLVMCreateEnumAttribute(context, attribute_kind("captures"), 0)
-                                : named_attribute(lowering::text(attribute));
+    LLVMAttributeRef attr =
+        (attribute == lowering::Attribute::CapturesNone)
+            ? api.LLVMCreateEnumAttribute(context, attribute_kind("captures"), 0)
+            : named_attribute(lowering::text(attribute));
     if (idx < enum_attr_cache.size()) {
         enum_attr_cache[idx] = attr;
     }
@@ -1385,10 +1386,11 @@ Ref LlvmSink::gep(IrType source, Ref base, const std::vector<std::pair<IrType, R
         constant_indices = constant_indices && rec->integer;
     }
     auto* built =
-        inbounds ? api.LLVMBuildInBoundsGEP2(builder, type(source), value(base), op_data,
-                                             static_cast<unsigned>(indices.size()), temporary_name())
-                 : api.LLVMBuildGEP2(builder, type(source), value(base), op_data,
-                                     static_cast<unsigned>(indices.size()), temporary_name());
+        inbounds
+            ? api.LLVMBuildInBoundsGEP2(builder, type(source), value(base), op_data,
+                                        static_cast<unsigned>(indices.size()), temporary_name())
+            : api.LLVMBuildGEP2(builder, type(source), value(base), op_data,
+                                static_cast<unsigned>(indices.size()), temporary_name());
     // TextSink's rule (a global or null base, or such a GEP; integer() indices), decided on what
     // each operand was made as: the IRBuilder also folds a GEP on a constant TextSink prints as
     // `%vN` (an extract of a constant aggregate), which stays a counted instruction there.
@@ -1485,9 +1487,8 @@ Ref LlvmSink::call(const lowering::Callee& callee, const std::vector<Ref>& argum
     }
     const bool none = callee.result->kind == IrTypeNode::Void;
     // A void call takes no name (W2) and, as in TextSink, no temporary number.
-    auto* built =
-        api.LLVMBuildCall2(builder, api.LLVMGlobalGetValueType(target), target, op_data,
-                           static_cast<unsigned>(total), none ? "" : temporary_name());
+    auto* built = api.LLVMBuildCall2(builder, api.LLVMGlobalGetValueType(target), target, op_data,
+                                     static_cast<unsigned>(total), none ? "" : temporary_name());
     add_signature_attributes(nullptr, built, callee);
     if (none) {
         return {};

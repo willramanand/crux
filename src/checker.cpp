@@ -37,6 +37,7 @@ struct CheckIndex {
                    (std::hash<std::string_view>{}(p.second) * 0x9e3779b97f4a7c15ULL);
         }
     };
+    // NOLINTNEXTLINE(bugprone-exception-escape): std::unordered_map move allocates on MSVC
     struct ModuleFnIndex {
         StringUnorderedMap<std::vector<Function*>> by_name;
         StringUnorderedMap<std::vector<Function*>> impl_by_method;
@@ -124,11 +125,10 @@ struct CheckIndex {
     }
     const Unit* unit_for_fn(const Function* f) const {
         constexpr std::less<const Function*> ptr_less{};
-        auto it = std::upper_bound(
-            fn_ranges.begin(), fn_ranges.end(), f,
-            [](const Function* ptr, const FnRange& r) {
-                return std::less<const Function*>{}(ptr, r.begin);
-            });
+        auto it = std::upper_bound(fn_ranges.begin(), fn_ranges.end(), f,
+                                   [](const Function* ptr, const FnRange& r) {
+                                       return std::less<const Function*>{}(ptr, r.begin);
+                                   });
         if (it != fn_ranges.begin()) {
             --it;
             if (!ptr_less(f, it->begin) && ptr_less(f, it->end)) {
@@ -472,10 +472,10 @@ std::optional<std::string> spelling_key(Program& program, Unit& unit, const Type
             text += ',' + *error;
         }
         if (type.form == Type::Array) {
-            text += '[' +
-                    (type.length_text.empty() ? std::to_string(type.length)
-                                              : type.length_text.str()) +
-                    ']';
+            text +=
+                '[' +
+                (type.length_text.empty() ? std::to_string(type.length) : type.length_text.str()) +
+                ']';
         }
         return text + ')';
     }
@@ -601,8 +601,7 @@ static void validate_caller_parameters(Source& source, const std::vector<Paramet
         }
     }
 }
-static E synthesize_caller(Span span, const Type& caller_type,
-                           const Function* current_function) {
+static E synthesize_caller(Span span, const Type& caller_type, const Function* current_function) {
     auto call = make_expr();
     call->kind = Expr::PointerMethod;
     call->text = "caller_location";
@@ -4567,19 +4566,18 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         if (a.form != b.form) {
             return false;
         }
-        const bool check_traits =
-            a.form == Type::Parameter || (a.traits && a.traits->parametric) ||
-            (b.traits && b.traits->parametric);
+        const bool check_traits = a.form == Type::Parameter || (a.traits && a.traits->parametric) ||
+                                  (b.traits && b.traits->parametric);
         if (check_traits) {
             const bool ta = a.traits != nullptr;
             const bool tb = b.traits != nullptr;
             if (ta != tb) {
                 return false;
             }
-            if (ta && (a.traits->copyable != b.traits->copyable ||
-                       a.traits->borrows != b.traits->borrows ||
-                       a.traits->linear != b.traits->linear ||
-                       a.traits->linear_root != b.traits->linear_root)) {
+            if (ta &&
+                (a.traits->copyable != b.traits->copyable ||
+                 a.traits->borrows != b.traits->borrows || a.traits->linear != b.traits->linear ||
+                 a.traits->linear_root != b.traits->linear_root)) {
                 return false;
             }
         }
@@ -7317,7 +7315,7 @@ struct ExpectedType {
     constexpr const Type* operator->() const noexcept {
         return ptr;
     }
-    const Type& value_or(const Type& fallback) const noexcept {
+    Type value_or(const Type& fallback) const noexcept {
         return ptr ? *ptr : fallback;
     }
     operator std::optional<Type>() const {
@@ -10425,9 +10423,9 @@ class Checker {
         }
         Function* match = nullptr;
         const Module* match_home = nullptr;
-        const auto* ci =
-            program.check_index && program.check_index->body_indexes_ready ? program.check_index
-                                                                           : nullptr;
+        const auto* ci = program.check_index && program.check_index->body_indexes_ready
+                             ? program.check_index
+                             : nullptr;
         for (auto* home : homes) {
             auto visit = [&](Function& f) {
                 if (f.name != name || f.receiver || &f == match ||
@@ -10520,8 +10518,7 @@ class Checker {
         if (!keyed && program.check_index && program.check_index->body_indexes_ready) {
             if (auto mit = program.check_index->mod_fns.find(target);
                 mit != program.check_index->mod_fns.end()) {
-                if (auto fit = mit->second.by_name.find(member);
-                    fit != mit->second.by_name.end()) {
+                if (auto fit = mit->second.by_name.find(member); fit != mit->second.by_name.end()) {
                     for (Function* fp : fit->second) {
                         // Only match functions from target->functions (not synthesized_methods),
                         // preserving exact find_function semantics.
@@ -10953,13 +10950,13 @@ class Checker {
                 s.fail("E0423", mismatch + ": the signature differs", e->span);
             }
         };
-        const auto erased_cast = [&](std::string link) {
+        const auto erased_cast = [&](std::string_view link) {
             auto cast = make_expr();
             cast->kind = Expr::Cast;
             cast->type = target;
             cast->cast_type = target;
             cast->span = e->span;
-            cast->link_name = std::move(link);
+            cast->link_name = link;
             // A `&mut` place (`f: &mut F` passed on) is not copyable: reborrow it as `&mut *f`
             // like any `&mut` argument, so the source stays usable after the call.
             if (e->type.form == Type::MutableReference &&
@@ -11022,7 +11019,7 @@ class Checker {
             }
             exclusive();
             same_signature(*concrete.params, *concrete.element);
-            erased_cast(std::string(fn_pointer_vtable));
+            erased_cast(fn_pointer_vtable);
             return;
         }
         if (concrete.form != Type::Named || found == program.structures->end() ||
@@ -11714,7 +11711,7 @@ class Checker {
             // D-C216 / D824: a Linear argument needs a `<linear P>` parameter; a plain one may
             // drop or leak it (`Shared.new(move v)` with a `<linear T>` v).
             if (std::optional<std::unordered_set<std::string_view>> seen;
-            !p.linear && holds_linear(argument, seen)) {
+                !p.linear && holds_linear(argument, seen)) {
                 s.fail("E0102",
                        "type " + display_type(argument) + " is linear, but '" + p.name + "' in '" +
                            e->text + "' does not admit linear types (declare `<linear " + p.name +
@@ -11838,9 +11835,8 @@ class Checker {
                 }
             }
             const bool already_first =
-                enum_homes.empty() ||
-                (enum_homes.size() == 1 && base_homes.size() >= 2 &&
-                 base_homes[1] == enum_homes[0]);
+                enum_homes.empty() || (enum_homes.size() == 1 && base_homes.size() >= 2 &&
+                                       base_homes[1] == enum_homes[0]);
             if (!already_first) {
                 extra_homes.reserve(base_homes.size() + enum_homes.size());
                 extra_homes.push_back(&module);
@@ -11862,9 +11858,9 @@ class Checker {
         // (D719): only with no plain match, one key -> it, several -> E0416.
         std::vector<Function*> qualified;
         const Module* qualified_home = nullptr;
-        const auto* ci =
-            program.check_index && program.check_index->body_indexes_ready ? program.check_index
-                                                                           : nullptr;
+        const auto* ci = program.check_index && program.check_index->body_indexes_ready
+                             ? program.check_index
+                             : nullptr;
         for (auto* home : homes) {
             auto visit_fn = [&](Function& g) {
                 const bool target_match =
@@ -13874,7 +13870,7 @@ class Checker {
             s.fail("E0101", "duplicate name in the same block: '" + name + "'", span);
         }
         int id = fresh_id(span);
-        scopes.back()[name] = {type, id, mut, constant, floating_constant, {}};
+        scopes.back()[name] = {type, id, mut, std::move(constant), floating_constant, {}};
         index_binding(name, type, mut, span, id);
         return id;
     }
@@ -14422,7 +14418,7 @@ class Checker {
             orders = "seq_cst,seq_cst";
         }
         e->kind = Expr::PointerMethod;
-        e->link_name = std::move(orders);
+        e->link_name = orders;
         e->cast_type = value;
         e->is_place = false;
         if (op->name == "store") {
@@ -16622,7 +16618,7 @@ class Checker {
         e->args.resize(1);
         e->kind = Expr::PointerMethod;
         e->text = "assert";
-        e->link_name = std::move(text);
+        e->link_name = text;
         e->type = Type{"void"};
         e->is_place = false;
     }
@@ -17850,9 +17846,9 @@ class Checker {
                               operand->literal == Expr::Literal::Number;
         const auto& homes = reexport_homes();
         std::vector<Function*> found;
-        const auto* ci =
-            program.check_index && program.check_index->body_indexes_ready ? program.check_index
-                                                                           : nullptr;
+        const auto* ci = program.check_index && program.check_index->body_indexes_ready
+                             ? program.check_index
+                             : nullptr;
         for (auto* home : homes) {
             auto visit_fn = [&](Function& g) {
                 // An untyped literal left operand (`2.0 * v`) takes any scalar of its kind.
@@ -20741,10 +20737,11 @@ class Checker {
                 bool stores_linear = false;
                 if (base->traits && base->traits->never_drops) {
                     std::optional<std::unordered_set<std::string_view>> seen;
-                    stores_linear = std::any_of(e->args.begin() + 1, e->args.end(), [&](const E& arg) {
-                        return !arg->type.reference() && (holds_linear(arg->type, seen) ||
-                                                          arg->type.contains_released_linear());
-                    });
+                    stores_linear =
+                        std::any_of(e->args.begin() + 1, e->args.end(), [&](const E& arg) {
+                            return !arg->type.reference() && (holds_linear(arg->type, seen) ||
+                                                              arg->type.contains_released_linear());
+                        });
                 }
                 if (stores_linear) {
                     std::string message = "'";
@@ -21452,28 +21449,31 @@ class Checker {
         E iterator;
         E place; // `&mut w` over a ref-struct iterator: `w.next()` runs on the place itself
         if (has_method(base, "next")) {
-            iterator = std::move(receiver);
-            if (!exclusive && iterator->kind == Expr::Name && iterator->text.starts_with("$a")) {
-                // `for (v in make())`: the call result lives in the hidden `$aN`; the loop's
-                // iterator takes it over (a noncopyable iterator would otherwise be E0205).
-                auto moved = make_expr();
-                moved->kind = Expr::Move;
-                moved->text = "move";
-                moved->span = iterator->span;
-                moved->args.push_back(std::move(iterator));
-                iterator = std::move(moved);
-            }
             if (exclusive && base.ref_struct()) {
                 // A reference to a ref struct cannot be bound (E0902), so no `$sN = &mut w`;
                 // each step borrows `w` for its `next()` call only.
-                place = std::move(iterator);
-            } else if (exclusive) {
-                auto borrow = make_expr();
-                borrow->kind = Expr::Borrow;
-                borrow->text = "&mut";
-                borrow->span = head;
-                borrow->args.push_back(std::move(iterator));
-                iterator = std::move(borrow);
+                place = std::move(receiver);
+            } else {
+                iterator = std::move(receiver);
+                if (!exclusive && iterator->kind == Expr::Name &&
+                    iterator->text.starts_with("$a")) {
+                    // `for (v in make())`: the call result lives in the hidden `$aN`; the loop's
+                    // iterator takes it over (a noncopyable iterator would otherwise be E0205).
+                    auto moved = make_expr();
+                    moved->kind = Expr::Move;
+                    moved->text = "move";
+                    moved->span = iterator->span;
+                    moved->args.push_back(std::move(iterator));
+                    iterator = std::move(moved);
+                }
+                if (exclusive) {
+                    auto borrow = make_expr();
+                    borrow->kind = Expr::Borrow;
+                    borrow->text = "&mut";
+                    borrow->span = head;
+                    borrow->args.push_back(std::move(iterator));
+                    iterator = std::move(borrow);
+                }
             }
         } else if (const char* slice = exclusive ? "as_mut_slice" : "as_slice";
                    has_method(base, slice)) {
@@ -24785,7 +24785,8 @@ class Checker {
         }
         if (f.bench && !f.poisoned) {
             if (f.parameters.size() != 1 || f.parameters[0].type.form != Type::MutableReference ||
-                !f.parameters[0].type.element || f.parameters[0].type.element->form != Type::Named) {
+                !f.parameters[0].type.element ||
+                f.parameters[0].type.element->form != Type::Named) {
                 s.fail("E0880", "a bench takes one parameter `(b: &mut std::test::Bencher)`",
                        f.span);
             }
@@ -25758,9 +25759,9 @@ class Phases {
     TypesDump* types_dump = nullptr;
     Phases(Program& program, bool executable, bool root_only = false)
         : program(program), executable(executable), root_only(root_only),
-          has_hydrated(!root_only && std::ranges::any_of(program.units, [](const auto& u) {
-              return u && u->snapshot_hydrated;
-          })),
+          has_hydrated(!root_only &&
+                       std::ranges::any_of(
+                           program.units, [](const auto& u) { return u && u->snapshot_hydrated; })),
           checkers(program.units.size()) {
         program.executable_build = executable;
     }
@@ -25866,7 +25867,8 @@ class Phases {
             auto& unit = program.units[index];
             auto& source = *unit->source;
             // Phase 8A: register hydrated `shipped_std` units' C symbols in exact `0..N-1` index
-            // order so `units[0]` registers first and `E0611` first/twin ordering matches full check.
+            // order so `units[0]` registers first and `E0611` first/twin ordering matches full
+            // check.
             if (has_hydrated && unit->snapshot_hydrated) {
                 for (size_t fi = 0; fi < unit->module.functions.size(); ++fi) {
                     const auto& f = unit->module.functions[fi];
@@ -26602,11 +26604,9 @@ class Phases {
                             break;
                         }
                     }
-                    const bool static_slice_result =
-                        !has_borrowed_input && f.result.slice() &&
-                        !references_borrowing(*f.result.element);
-                    if (references_borrowing(f.result) && !sealed_carrier &&
-                        !static_slice_result) {
+                    const bool static_slice_result = !has_borrowed_input && f.result.slice() &&
+                                                     !references_borrowing(*f.result.element);
+                    if (references_borrowing(f.result) && !sealed_carrier && !static_slice_result) {
                         unit->source->fail("E0902",
                                            "returning a reference to a ref struct is not "
                                            "supported yet",
@@ -31588,7 +31588,8 @@ void forget_root_checking(Program& program) {
     // Phase 4A: selectively drop ONLY root-only instances (`!non_root_used`) without discarding
     // non-root instances or forcing a full recheck! Any instance used by a non-root unit that
     // does not name the root stays alive; only the (DAG-impossible) case where a non-root unit
-    // used an instance naming the root falls back to dropping all instances (`instances_forgotten`).
+    // used an instance naming the root falls back to dropping all instances
+    // (`instances_forgotten`).
     const auto poisoned_shared = [&](const auto& instance) {
         return instance->non_root_used && names_root(instance->type.name.str());
     };
@@ -31639,9 +31640,8 @@ void forget_root_checking(Program& program) {
         for (const auto& fn : root_fns) {
             root_fn_ptrs.insert(&fn);
         }
-        std::erase_if(program.const_functions, [&](const auto& entry) {
-            return root_fn_ptrs.contains(entry.second);
-        });
+        std::erase_if(program.const_functions,
+                      [&](const auto& entry) { return root_fn_ptrs.contains(entry.second); });
     }
     // The kept instances' names stay spent; the recheck's new ones add to them.
     program.instance_name_bytes = 0;
@@ -31965,7 +31965,8 @@ bool is_unit_body_only_compatible(const Unit& old_unit, const Source& new_source
     if (old_mod.inactive || new_mod.inactive || !old_mod.embeds.empty() ||
         !new_mod.embeds.empty() || !old_mod.condition_blocks.empty() ||
         !new_mod.condition_blocks.empty() || !old_mod.target_conditions.empty() ||
-        !new_mod.target_conditions.empty() || old_mod.condition_inputs != new_mod.condition_inputs) {
+        !new_mod.target_conditions.empty() ||
+        old_mod.condition_inputs != new_mod.condition_inputs) {
         return false;
     }
     if (old_mod.name != new_mod.name || old_mod.imports.size() != new_mod.imports.size()) {
@@ -32072,7 +32073,8 @@ bool is_unit_body_only_compatible(const Unit& old_unit, const Source& new_source
             // Non-replaceable fn (generic template, const fn, extern C fn, expression body):
             // keeps checked AST from old_unit, so it must NOT have been summary-skipped and its
             // span, line, and exact source substring must stay identical.
-            if (of.summary_skipped || of.lazy_body.end != 0 || !same_span_and_line(of.span, nf.span)) {
+            if (of.summary_skipped || of.lazy_body.end != 0 ||
+                !same_span_and_line(of.span, nf.span)) {
                 return false;
             }
         }
@@ -32175,7 +32177,7 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
         }
         if (!item.source->diagnostics.empty() ||
             !is_unit_body_only_compatible(old_unit, *item.source, item.module, new_tokens,
-                                           item.replaceable_fns)) {
+                                          item.replaceable_fns)) {
             out.fallback_full = true;
             return out;
         }
@@ -32186,10 +32188,9 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
     size_t new_total_bytes = 0;
     for (size_t i = 0; i < program.units.size(); ++i) {
         if (!dirty_set.contains(i)) {
-            new_total_bytes =
-                new_total_bytes > SIZE_MAX - program.units[i]->source->text.size()
-                    ? SIZE_MAX
-                    : new_total_bytes + program.units[i]->source->text.size();
+            new_total_bytes = new_total_bytes > SIZE_MAX - program.units[i]->source->text.size()
+                                  ? SIZE_MAX
+                                  : new_total_bytes + program.units[i]->source->text.size();
         }
     }
     for (const auto& p : parsed) {
@@ -32355,16 +32356,16 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
         // because check_borrows_units visits every function & synthesized method in dirty units.
         snap.all_fn_borrows.reserve(unit.module.functions.size());
         for (const auto& f : unit.module.functions) {
-            snap.all_fn_borrows.push_back(SavedBorrowState{
-                f.replaces_parameters, f.replacement_spans, f.replacement_calls,
-                f.inferred_receiver_view});
+            snap.all_fn_borrows.push_back(SavedBorrowState{f.replaces_parameters,
+                                                           f.replacement_spans, f.replacement_calls,
+                                                           f.inferred_receiver_view});
         }
         snap.synth_borrows.reserve(unit.module.synthesized_methods.size());
         for (const auto& fp : unit.module.synthesized_methods) {
             if (fp) {
-                snap.synth_borrows.push_back(SavedBorrowState{
-                    fp->replaces_parameters, fp->replacement_spans, fp->replacement_calls,
-                    fp->inferred_receiver_view});
+                snap.synth_borrows.push_back(
+                    SavedBorrowState{fp->replaces_parameters, fp->replacement_spans,
+                                     fp->replacement_calls, fp->inferred_receiver_view});
             } else {
                 snap.synth_borrows.emplace_back();
             }
@@ -32806,7 +32807,8 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
                                                             "': variant '" + variant.name +
                                                             "' field '" + field.name + "' of " +
                                                             display_type(target) +
-                                                            " does not satisfy `const for` bound '" +
+                                                            " does not satisfy `const for` bound "
+                                                            "'" +
                                                             req.bound.name + "': " + why,
                                                         call.call_span);
                                                 }
@@ -32974,7 +32976,7 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
     // Step 7: Cap retained_arenas growth per unit so many warm non-root edits cannot hoard
     // slab memory; if pushing would exceed the budget, roll back and ask for a clean rebuild.
     static constexpr size_t kMaxRetainedArenasPerUnit = 16;
-    static constexpr size_t kMaxRetainedArenaBytes = 8 * 1024 * 1024;
+    static constexpr size_t kMaxRetainedArenaBytes = size_t{8} * 1024 * 1024;
     for (const auto& p : parsed) {
         if (!p.module.arena) {
             continue;
@@ -34393,8 +34395,7 @@ const std::string& interface_surface_hash(const Program& program, size_t unit) {
         folded.erase(std::unique(folded.begin(), folded.end()), folded.end());
         const size_t total_len = surface.size() + 10 + reexports.size();
         char len_buf[32];
-        const auto [len_end, ec] =
-            std::to_chars(len_buf, len_buf + sizeof(len_buf) - 1, total_len);
+        const auto [len_end, ec] = std::to_chars(len_buf, len_buf + sizeof(len_buf) - 1, total_len);
         size_t len_chars = ec == std::errc{} ? static_cast<size_t>(len_end - len_buf) : 0;
         len_buf[len_chars++] = '\n';
         Hasher hasher;

@@ -303,7 +303,8 @@ struct ObjSection {
     uint32_t align = 16;
     bool is_comdat = false;
     std::string comdat_symbol;
-    uint16_t associative_section = 0; // 1-based COFF section index for IMAGE_COMDAT_SELECT_ASSOCIATIVE
+    uint16_t associative_section =
+        0; // 1-based COFF section index for IMAGE_COMDAT_SELECT_ASSOCIATIVE
     std::vector<uint8_t> data;
     uint32_t bss_size = 0;
     std::vector<ObjReloc> relocs;
@@ -318,8 +319,15 @@ struct ObjBuilder {
                          bool is_comdat = false, std::string comdat_sym = {},
                          uint16_t assoc_sec_1based = 0) {
         const auto idx = static_cast<uint32_t>(sections.size());
-        sections.push_back(ObjSection{std::move(name), kind, align, is_comdat,
-                                      std::move(comdat_sym), assoc_sec_1based, {}, 0, {}});
+        sections.push_back(ObjSection{std::move(name),
+                                      kind,
+                                      align,
+                                      is_comdat,
+                                      std::move(comdat_sym),
+                                      assoc_sec_1based,
+                                      {},
+                                      0,
+                                      {}});
         return idx;
     }
 
@@ -419,19 +427,21 @@ struct ObjBuilder {
 
         for (size_t s = 0; s < sections.size(); ++s) {
             const auto& sec = sections[s];
-            const uint32_t raw_size =
-                sec.kind == ObjSectionKind::Bss ? sec.bss_size : static_cast<uint32_t>(sec.data.size());
+            const uint32_t raw_size = sec.kind == ObjSectionKind::Bss
+                                          ? sec.bss_size
+                                          : static_cast<uint32_t>(sec.data.size());
             push_sym(sec.name, 0, static_cast<int16_t>(s + 1), 0, 3 /* STATIC */, 1);
             // Aux section definition (18 bytes)
             append_le32(symtab, raw_size);
-            append_le16(symtab, static_cast<uint16_t>(
-                                    std::min<size_t>(sec.relocs.size(), 0xFFFFU)));
-            append_le16(symtab, 0); // NumberOfLinenumbers
-            append_le32(symtab, 0); // CheckSum
+            append_le16(symtab,
+                        static_cast<uint16_t>(std::min<size_t>(sec.relocs.size(), 0xFFFFU)));
+            append_le16(symtab, 0);                       // NumberOfLinenumbers
+            append_le32(symtab, 0);                       // CheckSum
             append_le16(symtab, sec.associative_section); // Number (1-based for ASSOCIATIVE)
-            const uint8_t sel = sec.associative_section != 0 ? 5U /* IMAGE_COMDAT_SELECT_ASSOCIATIVE */
-                                : sec.is_comdat              ? 2U /* IMAGE_COMDAT_SELECT_ANY */
-                                                             : 0U;
+            const uint8_t sel = sec.associative_section != 0
+                                    ? 5U             /* IMAGE_COMDAT_SELECT_ASSOCIATIVE */
+                                : sec.is_comdat ? 2U /* IMAGE_COMDAT_SELECT_ANY */
+                                                : 0U;
             symtab.push_back(sel);
             symtab.push_back(0);
             symtab.push_back(0);
@@ -442,9 +452,8 @@ struct ObjBuilder {
         for (const auto& def : symbols) {
             const uint8_t sclass = def.linkage == ObjLinkage::Local ? 3 : 2;
             const uint16_t type = def.is_function ? 0x20U : 0U;
-            const uint32_t idx =
-                push_sym(def.name, def.offset, static_cast<int16_t>(def.section + 1), type, sclass,
-                         0);
+            const uint32_t idx = push_sym(def.name, def.offset,
+                                          static_cast<int16_t>(def.section + 1), type, sclass, 0);
             sym_index.emplace(def.name, idx);
         }
 
@@ -564,8 +573,9 @@ struct ObjBuilder {
             out.insert(out.end(), sec_short_names[s].begin(), sec_short_names[s].end());
             append_le32(out, 0); // VirtualSize
             append_le32(out, 0); // VirtualAddress
-            const uint32_t raw_size =
-                sec.kind == ObjSectionKind::Bss ? sec.bss_size : static_cast<uint32_t>(sec_raw[s].size());
+            const uint32_t raw_size = sec.kind == ObjSectionKind::Bss
+                                          ? sec.bss_size
+                                          : static_cast<uint32_t>(sec_raw[s].size());
             append_le32(out, raw_size);
             append_le32(out, raw_offsets[s]);
             append_le32(out, rel_offsets[s]);
@@ -701,7 +711,7 @@ struct ObjBuilder {
             es.align = std::max<uint32_t>(1, sec.align);
             switch (sec.kind) {
             case ObjSectionKind::Text:
-                es.type = 1U; // SHT_PROGBITS
+                es.type = 1U;           // SHT_PROGBITS
                 es.flags = 0x2U | 0x4U; // SHF_ALLOC | SHF_EXECINSTR
                 es.data = sec.data;
                 break;
@@ -861,7 +871,7 @@ struct ObjBuilder {
             }
             ElfSec rela;
             rela.name = ".rela" + elf_sec_name(sec);
-            rela.type = 4U; // SHT_RELA
+            rela.type = 4U;     // SHT_RELA
             rela.flags = 0x40U; // SHF_INFO_LINK
             if (sec.is_comdat) {
                 rela.flags |= 0x200U; // SHF_GROUP
@@ -912,7 +922,8 @@ struct ObjBuilder {
         }
 
         // Emit DWARF `.eh_frame` (1 CIE + 1 FDE per defined function) and `.rela.eh_frame`
-        // for Linux stack unwinding / backtraces across our uniform `push rbp; mov rbp, rsp` frames.
+        // for Linux stack unwinding / backtraces across our uniform `push rbp; mov rbp, rsp`
+        // frames.
         std::vector<const ObjSymbolDef*> eh_funcs;
         for (const auto& def : symbols) {
             if (def.is_function && def.size > 0) {
@@ -922,8 +933,8 @@ struct ObjBuilder {
         if (!eh_funcs.empty()) {
             ElfSec eh;
             eh.name = ".eh_frame";
-            eh.type = 1U;     // SHT_PROGBITS
-            eh.flags = 0x2U;  // SHF_ALLOC
+            eh.type = 1U;    // SHT_PROGBITS
+            eh.flags = 0x2U; // SHF_ALLOC
             eh.align = 8;
 
             // CIE (24 bytes, 8-byte aligned):
@@ -948,8 +959,8 @@ struct ObjBuilder {
 
             ElfSec eh_rela;
             eh_rela.name = ".rela.eh_frame";
-            eh_rela.type = 4U;      // SHT_RELA
-            eh_rela.flags = 0x40U;  // SHF_INFO_LINK
+            eh_rela.type = 4U;     // SHT_RELA
+            eh_rela.flags = 0x40U; // SHF_INFO_LINK
             eh_rela.link = symtab_idx;
             eh_rela.align = 8;
             eh_rela.entsize = 24;
@@ -978,10 +989,12 @@ struct ObjBuilder {
                 }
 
                 // R_X86_64_PC32 at `fde_off + 8` referencing the text section symbol + fn->offset
-                // (DW_EH_PE_pcrel is relative to the relocation address P itself, so addend = fn->offset).
+                // (DW_EH_PE_pcrel is relative to the relocation address P itself, so addend =
+                // fn->offset).
                 const uint32_t target_sidx = sec_sym_idx[fn->section];
                 append_le64(eh_rela.data, static_cast<uint64_t>(fde_off) + 8ULL);
-                append_le64(eh_rela.data, (static_cast<uint64_t>(target_sidx) << 32U) | 2U /* R_X86_64_PC32 */);
+                append_le64(eh_rela.data,
+                            (static_cast<uint64_t>(target_sidx) << 32U) | 2U /* R_X86_64_PC32 */);
                 append_le64(eh_rela.data, static_cast<uint64_t>(fn->offset));
             }
 
@@ -1109,20 +1122,20 @@ enum Xmm : uint8_t {
 enum Cc : uint8_t {
     CC_O = 0x0,
     CC_NO = 0x1,
-    CC_B = 0x2,   // CF=1 (ult)
-    CC_AE = 0x3,  // CF=0 (uge)
-    CC_E = 0x4,   // ZF=1 (eq)
-    CC_NE = 0x5,  // ZF=0 (ne)
-    CC_BE = 0x6,  // CF=1 || ZF=1 (ule)
-    CC_A = 0x7,   // CF=0 && ZF=0 (ugt)
+    CC_B = 0x2,  // CF=1 (ult)
+    CC_AE = 0x3, // CF=0 (uge)
+    CC_E = 0x4,  // ZF=1 (eq)
+    CC_NE = 0x5, // ZF=0 (ne)
+    CC_BE = 0x6, // CF=1 || ZF=1 (ule)
+    CC_A = 0x7,  // CF=0 && ZF=0 (ugt)
     CC_S = 0x8,
     CC_NS = 0x9,
-    CC_P = 0xA,   // PF=1 (parity / NaN)
-    CC_NP = 0xB,  // PF=0
-    CC_L = 0xC,   // SF!=OF (slt)
-    CC_GE = 0xD,  // SF==OF (sge)
-    CC_LE = 0xE,  // ZF=1 || SF!=OF (sle)
-    CC_G = 0xF,   // ZF=0 && SF==OF (sgt)
+    CC_P = 0xA,  // PF=1 (parity / NaN)
+    CC_NP = 0xB, // PF=0
+    CC_L = 0xC,  // SF!=OF (slt)
+    CC_GE = 0xD, // SF==OF (sge)
+    CC_LE = 0xE, // ZF=1 || SF!=OF (sle)
+    CC_G = 0xF,  // ZF=0 && SF==OF (sgt)
 };
 
 class X64Asm {
@@ -1442,15 +1455,33 @@ class X64Asm {
         }
     }
 
-    void add_rr(unsigned b, Reg d, Reg s) { alu_rr(b, 0x00U, 0x01U, d, s); }
-    void adc_r64_r64(Reg d, Reg s) { alu_rr(8, 0x10U, 0x11U, d, s); }
-    void sbb_r64_r64(Reg d, Reg s) { alu_rr(8, 0x18U, 0x19U, d, s); }
-    void or_rr(unsigned b, Reg d, Reg s) { alu_rr(b, 0x08U, 0x09U, d, s); }
-    void and_rr(unsigned b, Reg d, Reg s) { alu_rr(b, 0x20U, 0x21U, d, s); }
-    void sub_rr(unsigned b, Reg d, Reg s) { alu_rr(b, 0x28U, 0x29U, d, s); }
-    void xor_rr(unsigned b, Reg d, Reg s) { alu_rr(b, 0x30U, 0x31U, d, s); }
-    void cmp_rr(unsigned b, Reg a, Reg breg) { alu_rr(b, 0x38U, 0x39U, a, breg); }
-    void test_rr(unsigned b, Reg a, Reg breg) { alu_rr(b, 0x84U, 0x85U, a, breg); }
+    void add_rr(unsigned b, Reg d, Reg s) {
+        alu_rr(b, 0x00U, 0x01U, d, s);
+    }
+    void adc_r64_r64(Reg d, Reg s) {
+        alu_rr(8, 0x10U, 0x11U, d, s);
+    }
+    void sbb_r64_r64(Reg d, Reg s) {
+        alu_rr(8, 0x18U, 0x19U, d, s);
+    }
+    void or_rr(unsigned b, Reg d, Reg s) {
+        alu_rr(b, 0x08U, 0x09U, d, s);
+    }
+    void and_rr(unsigned b, Reg d, Reg s) {
+        alu_rr(b, 0x20U, 0x21U, d, s);
+    }
+    void sub_rr(unsigned b, Reg d, Reg s) {
+        alu_rr(b, 0x28U, 0x29U, d, s);
+    }
+    void xor_rr(unsigned b, Reg d, Reg s) {
+        alu_rr(b, 0x30U, 0x31U, d, s);
+    }
+    void cmp_rr(unsigned b, Reg a, Reg breg) {
+        alu_rr(b, 0x38U, 0x39U, a, breg);
+    }
+    void test_rr(unsigned b, Reg a, Reg breg) {
+        alu_rr(b, 0x84U, 0x85U, a, breg);
+    }
 
     void not_r(unsigned bytes, Reg r) {
         if (bytes == 1) {
@@ -1654,7 +1685,8 @@ class X64Asm {
         emit8(static_cast<uint8_t>(imm));
     }
 
-    // Signed multiply: 16/32/64 two-operand imul dst, src; for 8-bit uses `imul src` (AL * src -> AX).
+    // Signed multiply: 16/32/64 two-operand imul dst, src; for 8-bit uses `imul src` (AL * src ->
+    // AX).
     void imul_rr(unsigned bytes, Reg dst, Reg src) {
         if (bytes == 1) {
             assert(dst == RAX);
@@ -1929,6 +1961,7 @@ class X64Asm {
 //   tag 1: module value index (globals, null ptr, function addresses)
 //   tag 2: function value index (params, allocas, constants, SSA results)
 Ref encode_ref(uint32_t idx, uintptr_t tag) {
+    // NOLINTNEXTLINE(performance-no-int-to-ptr): tagged 2-bit Ref handle
     return Ref{reinterpret_cast<const void*>((static_cast<uintptr_t>(idx) << 2U) | tag)};
 }
 bool is_mod_ref(Ref r) {
@@ -1999,10 +2032,11 @@ struct FastInst {
     InstKind kind = InstKind::Unreachable;
     uint32_t result = 0; // fn val index (0 = void)
     IrType type;
-    IrType type2; // from-type for Cast, source-type for Gep, aggregate for Extract/Insert, elem for CmpXchg
+    IrType type2; // from-type for Cast, source-type for Gep, aggregate for Extract/Insert, elem for
+                  // CmpXchg
     Ref a{};
     Ref b{};
-    Ref c{}; // sret or select-false or insert-elem or cmpxchg-desired
+    Ref c{};         // sret or select-false or insert-elem or cmpxchg-desired
     uint32_t op = 0; // Pred / FPred / BinOp / CastOp / AtomicOrder / AtomicRmw / field index
     Callee callee;
     std::vector<Ref> args;
@@ -2026,12 +2060,13 @@ struct FastBlock {
     std::vector<FastInst> insts;
 };
 
+// NOLINTNEXTLINE(bugprone-exception-escape): std::unordered_map/std::map move allocates on MSVC
 struct FastFunc {
     std::string name;
     ObjLinkage linkage = ObjLinkage::Local;
     Callee callee;
-    std::vector<std::string> param_names; // includes "%ret" first if callee.sret
-    std::vector<uint32_t> param_vals;     // fn val index per param
+    std::vector<std::string> param_names;          // includes "%ret" first if callee.sret
+    std::vector<uint32_t> param_vals;              // fn val index per param
     std::vector<std::pair<Ref, Ref>> frame_stores; // (val, dest)
     std::vector<IrType> frame_store_types;
     std::vector<FnVal> vals;
@@ -2193,9 +2228,9 @@ AbiCallPlan plan_call_abi(const IrTypes& types, const Callee& callee, bool is_wi
             return;
         }
         if (is_scalar_type(pt)) {
-            plan.leaves.push_back(
-                {p_idx, 0, pt, is_fp_type(pt), zext || (pt->kind == IrTypeNode::Int && pt->bits == 1),
-                 sext, false, 0, 0, 0});
+            plan.leaves.push_back({p_idx, 0, pt, is_fp_type(pt),
+                                   zext || (pt->kind == IrTypeNode::Int && pt->bits == 1), sext,
+                                   false, 0, 0, 0});
             ++p_idx;
             return;
         }
@@ -2219,9 +2254,9 @@ AbiCallPlan plan_call_abi(const IrTypes& types, const Callee& callee, bool is_wi
                     plan.leaves.push_back(
                         {p_idx, off + 8, types.i64(), false, false, false, false, 0, 0, 2});
                 } else {
-                    plan.leaves.push_back(
-                        {p_idx, off, ft, is_fp_type(ft),
-                         ft->kind == IrTypeNode::Int && ft->bits == 1, false, false, 0, 0, 0});
+                    plan.leaves.push_back({p_idx, off, ft, is_fp_type(ft),
+                                           ft->kind == IrTypeNode::Int && ft->bits == 1, false,
+                                           false, 0, 0, 0});
                 }
             }
             ++p_idx;
@@ -2426,7 +2461,8 @@ class FastX64Sink final : public Sink {
         check_supported_type(types_, type);
         const std::string sym = unsigiled(name);
         if (init) {
-            const uint32_t a = static_cast<uint32_t>(std::max<uint64_t>(align, types_.alignment(type)));
+            const uint32_t a =
+                static_cast<uint32_t>(std::max<uint64_t>(align, types_.alignment(type)));
             add_data_global(sym, type, init, writable, a, ObjLinkage::Hidden, false);
         }
         return intern_mod_sym(sym);
@@ -2452,7 +2488,8 @@ class FastX64Sink final : public Sink {
         open("main", types_.i32());
         debug_artificial("main");
 
-        auto call_hook = [&](const char* nm, std::vector<IrType> pts, std::vector<Ref> args) {
+        auto call_hook = [&](const char* nm, std::vector<IrType> pts,
+                             const std::vector<Ref>& args) {
             Callee hc;
             hc.name = nm;
             hc.result = types_.void_type();
@@ -2485,8 +2522,8 @@ class FastX64Sink final : public Sink {
             if (main_callee.result->bits > 32) {
                 status = cast(CastOp::Trunc, main_callee.result, res, types_.i32());
             } else if (main_callee.result->bits < 32) {
-                status = cast(hooks.signed_status ? CastOp::Sext : CastOp::Zext,
-                              main_callee.result, res, types_.i32());
+                status = cast(hooks.signed_status ? CastOp::Sext : CastOp::Zext, main_callee.result,
+                              res, types_.i32());
             }
             ret(types_.i32(), status);
         } else {
@@ -2771,7 +2808,9 @@ class FastX64Sink final : public Sink {
                 } else if (bits == 16) {
                     ci_val = static_cast<int64_t>(static_cast<int16_t>(fv.imm));
                 } else if (bits == 8) {
-                    ci_val = static_cast<int64_t>(static_cast<int8_t>(fv.imm));
+                    const uint8_t u8 = static_cast<uint8_t>(fv.imm);
+                    ci_val =
+                        (u8 & 0x80U) ? (static_cast<int64_t>(u8) - 256) : static_cast<int64_t>(u8);
                 } else if (bits == 1) {
                     ci_val = (fv.imm & 1ULL) ? -1LL : 0LL;
                 } else {
@@ -3051,8 +3090,8 @@ class FastX64Sink final : public Sink {
         std::vector<ObjReloc> rels;
         for (const auto& s : slots) {
             if (!s.name.empty()) {
-                rels.push_back(ObjReloc{static_cast<uint32_t>(bytes.size()),
-                                        lowering::symbol_of(s), 0, ObjRelocKind::Addr64});
+                rels.push_back(ObjReloc{static_cast<uint32_t>(bytes.size()), lowering::symbol_of(s),
+                                        0, ObjRelocKind::Addr64});
             }
             append_le64(bytes, 0);
         }
@@ -3063,15 +3102,15 @@ class FastX64Sink final : public Sink {
             append_le64(bytes, 0);
         }
         if (comdat) {
-            const uint32_t sec = obj_.add_section(".rdata$" + name, ObjSectionKind::RData, 8, true,
-                                                  name);
+            const uint32_t sec =
+                obj_.add_section(".rdata$" + name, ObjSectionKind::RData, 8, true, name);
             obj_.sections[sec].data = std::move(bytes);
             obj_.sections[sec].relocs = std::move(rels);
             obj_.add_symbol(name, sec, 0, static_cast<uint32_t>(obj_.sections[sec].data.size()),
                             ObjLinkage::LinkOnceOdr, false);
         } else {
-            const uint32_t sec = rels.empty() ? ensure_rdata_section(8)
-                                              : ensure_rdata_rel_section(8);
+            const uint32_t sec =
+                rels.empty() ? ensure_rdata_section(8) : ensure_rdata_rel_section(8);
             const uint32_t off = align_section_data(sec, 8);
             for (auto& r : rels) {
                 r.offset += off;
@@ -3271,7 +3310,8 @@ class FastX64Sink final : public Sink {
     }
     uint32_t ensure_rdata_section(uint32_t align) {
         if (!rdata_sec_) {
-            rdata_sec_ = obj_.add_section(".rdata", ObjSectionKind::RData, std::max<uint32_t>(1, align));
+            rdata_sec_ =
+                obj_.add_section(".rdata", ObjSectionKind::RData, std::max<uint32_t>(1, align));
         } else {
             obj_.sections[*rdata_sec_].align = std::max(obj_.sections[*rdata_sec_].align, align);
         }
@@ -3292,7 +3332,8 @@ class FastX64Sink final : public Sink {
     }
     uint32_t ensure_data_section(uint32_t align) {
         if (!data_sec_) {
-            data_sec_ = obj_.add_section(".data", ObjSectionKind::Data, std::max<uint32_t>(1, align));
+            data_sec_ =
+                obj_.add_section(".data", ObjSectionKind::Data, std::max<uint32_t>(1, align));
         } else {
             obj_.sections[*data_sec_].align = std::max(obj_.sections[*data_sec_].align, align);
         }
@@ -3311,14 +3352,15 @@ class FastX64Sink final : public Sink {
             return;
         }
         xdata_sec_ = obj_.add_section(".xdata", ObjSectionKind::RData, 4);
-        // UNWIND_INFO for uniform Win64 6-byte prologue `push rbp; push rdi; push rsi; mov rbp, rsp`:
+        // UNWIND_INFO for uniform Win64 6-byte prologue `push rbp; push rdi; push rsi; mov rbp,
+        // rsp`:
         //   Version=1, Flags=0, SizeOfProlog=6, CountOfCodes=4, FrameReg=RBP(5), FrameOff=0
         //   Code[0]: offset=6, UWOP_SET_FPREG(3), info=0
         //   Code[1]: offset=3, UWOP_PUSH_NONVOL(0), info=RSI(6)
         //   Code[2]: offset=2, UWOP_PUSH_NONVOL(0), info=RDI(7)
         //   Code[3]: offset=1, UWOP_PUSH_NONVOL(0), info=RBP(5)
-        static constexpr uint8_t kUnwindInfo[12] = {
-            0x01, 0x06, 0x04, 0x05, 0x06, 0x03, 0x03, 0x60, 0x02, 0x70, 0x01, 0x50};
+        static constexpr uint8_t kUnwindInfo[12] = {0x01, 0x06, 0x04, 0x05, 0x06, 0x03,
+                                                    0x03, 0x60, 0x02, 0x70, 0x01, 0x50};
         obj_.sections[*xdata_sec_].data.assign(std::begin(kUnwindInfo), std::end(kUnwindInfo));
         obj_.add_symbol(".fast_x64.unwind", *xdata_sec_, 0, 12, ObjLinkage::Local, false);
     }
@@ -3341,14 +3383,15 @@ class FastX64Sink final : public Sink {
         append_le32(pd.data, 0);
         append_le32(pd.data, 0);
         pd.relocs.push_back(ObjReloc{off + 0, fn_sym, 0, ObjRelocKind::Addr32Nb});
-        pd.relocs.push_back(ObjReloc{off + 4, fn_sym, static_cast<int64_t>(fn_size),
-                                     ObjRelocKind::Addr32Nb});
+        pd.relocs.push_back(
+            ObjReloc{off + 4, fn_sym, static_cast<int64_t>(fn_size), ObjRelocKind::Addr32Nb});
         pd.relocs.push_back(ObjReloc{off + 8, ".fast_x64.unwind", 0, ObjRelocKind::Addr32Nb});
     }
 
     uint32_t align_section_data(uint32_t sec, uint32_t align) {
         auto& data = obj_.sections[sec].data;
-        const uint32_t off = static_cast<uint32_t>(round_up_u64(data.size(), std::max<uint32_t>(1, align)));
+        const uint32_t off =
+            static_cast<uint32_t>(round_up_u64(data.size(), std::max<uint32_t>(1, align)));
         data.resize(off, 0);
         return off;
     }
@@ -3443,9 +3486,9 @@ class FastX64Sink final : public Sink {
         if (init && sz64 > 0) {
             serialize_init(type, *init, bytes, rels, 0);
         }
-        const uint32_t sec = writable          ? ensure_data_section(align)
-                             : !rels.empty()   ? ensure_rdata_rel_section(align)
-                                               : ensure_rdata_section(align);
+        const uint32_t sec = writable        ? ensure_data_section(align)
+                             : !rels.empty() ? ensure_rdata_rel_section(align)
+                                             : ensure_rdata_section(align);
         const uint32_t off = align_section_data(sec, align);
         for (auto& r : rels) {
             r.offset += off;
@@ -3469,8 +3512,8 @@ class FastX64Sink final : public Sink {
         if (table_bytes.empty()) {
             append_le64(table_bytes, 0);
         }
-        const uint32_t rsec = table_rels.empty() ? ensure_rdata_section(8)
-                                                 : ensure_rdata_rel_section(8);
+        const uint32_t rsec =
+            table_rels.empty() ? ensure_rdata_section(8) : ensure_rdata_rel_section(8);
         const uint32_t toff = align_section_data(rsec, 8);
         for (auto& r : table_rels) {
             r.offset += toff;
@@ -3535,19 +3578,16 @@ class FastX64Sink final : public Sink {
         }
         if (sym == "llvm.fabs.f32" || sym == "llvm.fabs.f64" || sym == "llvm.sqrt.f32" ||
             sym == "llvm.sqrt.f64" || sym == "llvm.copysign.f32" || sym == "llvm.copysign.f64" ||
-            sym == "llvm.x86.sse2.pause" ||
-            sym == "llvm.bswap.i16" || sym == "llvm.bswap.i32" || sym == "llvm.bswap.i64" ||
-            sym == "llvm.bswap.i128" ||
-            sym == "llvm.ctlz.i8" || sym == "llvm.ctlz.i16" || sym == "llvm.ctlz.i32" ||
-            sym == "llvm.ctlz.i64" || sym == "llvm.ctlz.i128" ||
-            sym == "llvm.cttz.i8" || sym == "llvm.cttz.i16" || sym == "llvm.cttz.i32" ||
-            sym == "llvm.cttz.i64" || sym == "llvm.cttz.i128" ||
+            sym == "llvm.x86.sse2.pause" || sym == "llvm.bswap.i16" || sym == "llvm.bswap.i32" ||
+            sym == "llvm.bswap.i64" || sym == "llvm.bswap.i128" || sym == "llvm.ctlz.i8" ||
+            sym == "llvm.ctlz.i16" || sym == "llvm.ctlz.i32" || sym == "llvm.ctlz.i64" ||
+            sym == "llvm.ctlz.i128" || sym == "llvm.cttz.i8" || sym == "llvm.cttz.i16" ||
+            sym == "llvm.cttz.i32" || sym == "llvm.cttz.i64" || sym == "llvm.cttz.i128" ||
             sym == "llvm.ctpop.i8" || sym == "llvm.ctpop.i16" || sym == "llvm.ctpop.i32" ||
-            sym == "llvm.ctpop.i64" || sym == "llvm.ctpop.i128" ||
-            sym == "llvm.fshl.i8" || sym == "llvm.fshl.i16" || sym == "llvm.fshl.i32" ||
-            sym == "llvm.fshl.i64" || sym == "llvm.fshl.i128" ||
-            sym == "llvm.fshr.i8" || sym == "llvm.fshr.i16" || sym == "llvm.fshr.i32" ||
-            sym == "llvm.fshr.i64" || sym == "llvm.fshr.i128") {
+            sym == "llvm.ctpop.i64" || sym == "llvm.ctpop.i128" || sym == "llvm.fshl.i8" ||
+            sym == "llvm.fshl.i16" || sym == "llvm.fshl.i32" || sym == "llvm.fshl.i64" ||
+            sym == "llvm.fshl.i128" || sym == "llvm.fshr.i8" || sym == "llvm.fshr.i16" ||
+            sym == "llvm.fshr.i32" || sym == "llvm.fshr.i64" || sym == "llvm.fshr.i128") {
             return;
         }
         unsupported("unsupported intrinsic: " + std::string(sym));
@@ -3651,24 +3691,24 @@ class FastX64Sink final : public Sink {
                 std::vector<uint8_t> sub;
                 std::vector<ObjReloc> rels;
                 std::vector<uint8_t> body;
-                append_le32(body, 0U);            // PtrParent
-                append_le32(body, 0U);            // PtrEnd
-                append_le32(body, 0U);            // PtrNext
-                append_le32(body, df.code_size);  // CodeSize
-                append_le32(body, 0U);            // DbgStart
-                append_le32(body, 0U);            // DbgEnd
-                append_le32(body, func_id_ti);    // FunctionType (LF_FUNC_ID)
+                append_le32(body, 0U);           // PtrParent
+                append_le32(body, 0U);           // PtrEnd
+                append_le32(body, 0U);           // PtrNext
+                append_le32(body, df.code_size); // CodeSize
+                append_le32(body, 0U);           // DbgStart
+                append_le32(body, 0U);           // DbgEnd
+                append_le32(body, func_id_ti);   // FunctionType (LF_FUNC_ID)
                 const uint32_t code_off_in_body = static_cast<uint32_t>(body.size());
-                append_le32(body, 0U);            // CodeOffset (SECREL)
+                append_le32(body, 0U); // CodeOffset (SECREL)
                 const uint32_t seg_off_in_body = static_cast<uint32_t>(body.size());
-                append_le16(body, 0U);            // Segment (SECTION)
-                body.push_back(0U);               // Flags
+                append_le16(body, 0U); // Segment (SECTION)
+                body.push_back(0U);    // Flags
                 body.insert(body.end(), df.dbg_name.begin(), df.dbg_name.end());
                 body.push_back(0U);
 
-                const uint16_t proc_kind =
-                    df.linkage == ObjLinkage::Local ? 0x1146U /* S_LPROC32_ID */
-                                                    : 0x1147U /* S_GPROC32_ID */;
+                const uint16_t proc_kind = df.linkage == ObjLinkage::Local
+                                               ? 0x1146U /* S_LPROC32_ID */
+                                               : 0x1147U /* S_GPROC32_ID */;
                 const uint32_t rec_start = append_cv_sym_record(sub, proc_kind, body);
                 rels.push_back(ObjReloc{rec_start + 4U + code_off_in_body, df.link_name, 0,
                                         ObjRelocKind::CoffSecRel});
@@ -3694,8 +3734,8 @@ class FastX64Sink final : public Sink {
 
                 // File block header (12 bytes)
                 const uint32_t nlines = static_cast<uint32_t>(df.lines.size());
-                append_le32(sub, df.file_idx * 8U);            // FileChecksumOffset
-                append_le32(sub, nlines);                      // NumLines
+                append_le32(sub, df.file_idx * 8U);                // FileChecksumOffset
+                append_le32(sub, nlines);                          // NumLines
                 append_le32(sub, 12U + nlines * 8U + nlines * 4U); // BlockSize (lines + cols)
 
                 for (const auto& le : df.lines) {
@@ -3773,9 +3813,8 @@ class FastX64Sink final : public Sink {
             const auto& df = dbg_funcs_[i];
             const uint32_t func_id_ti = 0x1002U + static_cast<uint32_t>(i);
             if (df.is_comdat) {
-                const uint32_t csec = obj_.add_section(
-                    ".debug$S", ObjSectionKind::Debug, 4, false, {},
-                    static_cast<uint16_t>(df.text_sec + 1U));
+                const uint32_t csec = obj_.add_section(".debug$S", ObjSectionKind::Debug, 4, false,
+                                                       {}, static_cast<uint16_t>(df.text_sec + 1U));
                 append_le32(obj_.sections[csec].data, 4U); // CV_SIGNATURE_C13
                 emit_func_cv(csec, df, func_id_ti);
             } else {
@@ -3846,8 +3885,11 @@ class FastX64Sink final : public Sink {
                 if (df.linkage == ObjLinkage::LinkOnceOdr) {
                     const auto sec_tgt = static_cast<int32_t>(df.text_sec);
                     rg.relocs.push_back(ObjReloc{off, {}, 0, ObjRelocKind::Addr64, sec_tgt});
-                    rg.relocs.push_back(ObjReloc{off + 8U, {}, static_cast<int64_t>(df.code_size),
-                                                 ObjRelocKind::Addr64, sec_tgt});
+                    rg.relocs.push_back(ObjReloc{off + 8U,
+                                                 {},
+                                                 static_cast<int64_t>(df.code_size),
+                                                 ObjRelocKind::Addr64,
+                                                 sec_tgt});
                 } else {
                     rg.relocs.push_back(ObjReloc{off, df.link_name, 0, ObjRelocKind::Addr64});
                     rg.relocs.push_back(ObjReloc{off + 8U, df.link_name,
@@ -3868,12 +3910,12 @@ class FastX64Sink final : public Sink {
             const size_t hdr_len_off = d.size();
             append_le32(d, 0U); // header_length placeholder
             const size_t hdr_start = d.size();
-            d.push_back(1U);                      // min_inst_len
-            d.push_back(1U);                      // max_ops_per_inst
-            d.push_back(1U);                      // default_is_stmt
+            d.push_back(1U);                       // min_inst_len
+            d.push_back(1U);                       // max_ops_per_inst
+            d.push_back(1U);                       // default_is_stmt
             d.push_back(static_cast<uint8_t>(-5)); // line_base
-            d.push_back(14U);                     // line_range
-            d.push_back(13U);                     // opcode_base
+            d.push_back(14U);                      // line_range
+            d.push_back(13U);                      // opcode_base
             static constexpr uint8_t kStdOps[12] = {0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1};
             d.insert(d.end(), std::begin(kStdOps), std::end(kStdOps));
 
@@ -3927,8 +3969,8 @@ class FastX64Sink final : public Sink {
                 const uint32_t addr_off = static_cast<uint32_t>(d.size());
                 append_le64(d, 0);
                 if (df.linkage == ObjLinkage::LinkOnceOdr) {
-                    ln.relocs.push_back(ObjReloc{addr_off, {}, 0, ObjRelocKind::Addr64,
-                                                 static_cast<int32_t>(df.text_sec)});
+                    ln.relocs.push_back(ObjReloc{
+                        addr_off, {}, 0, ObjRelocKind::Addr64, static_cast<int32_t>(df.text_sec)});
                 } else {
                     ln.relocs.push_back(ObjReloc{addr_off, df.link_name, 0, ObjRelocKind::Addr64});
                 }
@@ -4010,8 +4052,8 @@ class FastX64Sink final : public Sink {
                 const uint32_t lo_off = static_cast<uint32_t>(d.size());
                 append_le64(d, 0ULL);
                 if (df.linkage == ObjLinkage::LinkOnceOdr) {
-                    info.relocs.push_back(ObjReloc{lo_off, {}, 0, ObjRelocKind::Addr64,
-                                                   static_cast<int32_t>(df.text_sec)});
+                    info.relocs.push_back(ObjReloc{
+                        lo_off, {}, 0, ObjRelocKind::Addr64, static_cast<int32_t>(df.text_sec)});
                 } else {
                     info.relocs.push_back(ObjReloc{lo_off, df.link_name, 0, ObjRelocKind::Addr64});
                 }
@@ -4426,8 +4468,7 @@ class FastX64Sink final : public Sink {
             } else {
                 // Win64: [RBP+0]=RSI, +8=RDI, +16=RBP, +24=retaddr, +32..+63=shadow, +64=arg5.
                 // SysV:  [RBP+0]=RBP, +8=retaddr, +16=stack arg0.
-                const int32_t caller_disp =
-                    (is_windows_ ? 64 : 16) + leaf.stack_slot * 8;
+                const int32_t caller_disp = (is_windows_ ? 64 : 16) + leaf.stack_slot * 8;
                 if (leaf.is_fp) {
                     a.movfp_load(leaf.type->kind == IrTypeNode::Double, XMM0, RBP, caller_disp);
                     a.movfp_store(leaf.type->kind == IrTypeNode::Double, RBP, dest_disp, XMM0);
@@ -4798,9 +4839,13 @@ class FastX64Sink final : public Sink {
                 const unsigned bits = inst.type->bits;
                 load_scalar_gpr(inst.args[0], inst.type, RAX);
                 if (bits < 64) {
-                    if (bits == 8) a.movzx_r64_r8(RAX, RAX);
-                    else if (bits == 16) a.movzx_r64_r16(RAX, RAX);
-                    else a.mov_r32_r32(RAX, RAX);
+                    if (bits == 8) {
+                        a.movzx_r64_r8(RAX, RAX);
+                    } else if (bits == 16) {
+                        a.movzx_r64_r16(RAX, RAX);
+                    } else {
+                        a.mov_r32_r32(RAX, RAX);
+                    }
                 }
                 const uint32_t nonz = a.new_label(), done = a.new_label();
                 a.test_rr(8, RAX, RAX);
@@ -4840,9 +4885,13 @@ class FastX64Sink final : public Sink {
                 const unsigned bits = inst.type->bits;
                 load_scalar_gpr(inst.args[0], inst.type, RAX);
                 if (bits < 64) {
-                    if (bits == 8) a.movzx_r64_r8(RAX, RAX);
-                    else if (bits == 16) a.movzx_r64_r16(RAX, RAX);
-                    else a.mov_r32_r32(RAX, RAX);
+                    if (bits == 8) {
+                        a.movzx_r64_r8(RAX, RAX);
+                    } else if (bits == 16) {
+                        a.movzx_r64_r16(RAX, RAX);
+                    } else {
+                        a.mov_r32_r32(RAX, RAX);
+                    }
                 }
                 const uint32_t nonz = a.new_label(), done = a.new_label();
                 a.test_rr(8, RAX, RAX);
@@ -4879,9 +4928,13 @@ class FastX64Sink final : public Sink {
                 }
                 const unsigned bits = inst.type->bits;
                 load_scalar_gpr(inst.args[0], inst.type, RAX);
-                if (bits == 8) a.movzx_r64_r8(RAX, RAX);
-                else if (bits == 16) a.movzx_r64_r16(RAX, RAX);
-                else if (bits == 32) a.mov_r32_r32(RAX, RAX);
+                if (bits == 8) {
+                    a.movzx_r64_r8(RAX, RAX);
+                } else if (bits == 16) {
+                    a.movzx_r64_r16(RAX, RAX);
+                } else if (bits == 32) {
+                    a.mov_r32_r32(RAX, RAX);
+                }
                 // Portable Kernighan bit-count loop (works on all x86_64 CPUs, zero ISA req).
                 a.xor_r32_r32(RCX, RCX);
                 const uint32_t lp = a.new_label(), dn = a.new_label();
@@ -5321,7 +5374,8 @@ class FastX64Sink final : public Sink {
                             const auto fi = static_cast<size_t>(fv.imm);
                             const uint64_t foff = physical_field_offset(types_, cur_ty, fi);
                             if (foff != 0) {
-                                if (foff > static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
+                                if (foff >
+                                    static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
                                     unsupported("struct field offset exceeds int32");
                                 }
                                 a.add_r64_imm32(RAX, static_cast<int32_t>(foff));
@@ -5335,12 +5389,21 @@ class FastX64Sink final : public Sink {
                         if (is_fn_ref(idx_ref) && fn.vals[decode_idx(idx_ref)].is_const_int) {
                             const auto& fv = fn.vals[decode_idx(idx_ref)];
                             int64_t ci = 0;
-                            if (fv.type->bits == 64) ci = static_cast<int64_t>(fv.imm);
-                            else if (fv.type->bits == 32) ci = static_cast<int32_t>(fv.imm);
-                            else if (fv.type->bits == 16) ci = static_cast<int16_t>(fv.imm);
-                            else if (fv.type->bits == 8) ci = static_cast<int8_t>(fv.imm);
-                            else if (fv.type->bits == 1) ci = (fv.imm & 1ULL) ? -1LL : 0LL;
-                            else unsupported("unsupported GEP index width");
+                            if (fv.type->bits == 64) {
+                                ci = static_cast<int64_t>(fv.imm);
+                            } else if (fv.type->bits == 32) {
+                                ci = static_cast<int32_t>(fv.imm);
+                            } else if (fv.type->bits == 16) {
+                                ci = static_cast<int16_t>(fv.imm);
+                            } else if (fv.type->bits == 8) {
+                                const uint8_t u8 = static_cast<uint8_t>(fv.imm);
+                                ci = (u8 & 0x80U) ? (static_cast<int64_t>(u8) - 256)
+                                                  : static_cast<int64_t>(u8);
+                            } else if (fv.type->bits == 1) {
+                                ci = (fv.imm & 1ULL) ? -1LL : 0LL;
+                            } else {
+                                unsupported("unsupported GEP index width");
+                            }
                             const int64_t byte_off = ci * static_cast<int64_t>(stride);
                             if (byte_off != 0) {
                                 if (byte_off >= std::numeric_limits<int32_t>::min() &&
@@ -5389,15 +5452,40 @@ class FastX64Sink final : public Sink {
                             Cc hi_cc = CC_L;
                             Cc lo_cc = CC_B;
                             switch (pred) {
-                            case Pred::Slt: hi_cc = CC_L; lo_cc = CC_B; break;
-                            case Pred::Sle: hi_cc = CC_L; lo_cc = CC_BE; break;
-                            case Pred::Sgt: hi_cc = CC_G; lo_cc = CC_A; break;
-                            case Pred::Sge: hi_cc = CC_G; lo_cc = CC_AE; break;
-                            case Pred::Ult: hi_cc = CC_B; lo_cc = CC_B; break;
-                            case Pred::Ule: hi_cc = CC_B; lo_cc = CC_BE; break;
-                            case Pred::Ugt: hi_cc = CC_A; lo_cc = CC_A; break;
-                            case Pred::Uge: hi_cc = CC_A; lo_cc = CC_AE; break;
-                            default: break;
+                            case Pred::Slt:
+                                hi_cc = CC_L;
+                                lo_cc = CC_B;
+                                break;
+                            case Pred::Sle:
+                                hi_cc = CC_L;
+                                lo_cc = CC_BE;
+                                break;
+                            case Pred::Sgt:
+                                hi_cc = CC_G;
+                                lo_cc = CC_A;
+                                break;
+                            case Pred::Sge:
+                                hi_cc = CC_G;
+                                lo_cc = CC_AE;
+                                break;
+                            case Pred::Ult:
+                                hi_cc = CC_B;
+                                lo_cc = CC_B;
+                                break;
+                            case Pred::Ule:
+                                hi_cc = CC_B;
+                                lo_cc = CC_BE;
+                                break;
+                            case Pred::Ugt:
+                                hi_cc = CC_A;
+                                lo_cc = CC_A;
+                                break;
+                            case Pred::Uge:
+                                hi_cc = CC_A;
+                                lo_cc = CC_AE;
+                                break;
+                            default:
+                                break;
                             }
                             const uint32_t hi_eq = a.new_label(), done = a.new_label();
                             a.cmp_rr(8, RDX, R8);
@@ -5427,16 +5515,36 @@ class FastX64Sink final : public Sink {
                     a.cmp_rr(b, RAX, RCX);
                     Cc cc = CC_E;
                     switch (pred) {
-                    case Pred::Eq: cc = CC_E; break;
-                    case Pred::Ne: cc = CC_NE; break;
-                    case Pred::Slt: cc = CC_L; break;
-                    case Pred::Sle: cc = CC_LE; break;
-                    case Pred::Sgt: cc = CC_G; break;
-                    case Pred::Sge: cc = CC_GE; break;
-                    case Pred::Ult: cc = CC_B; break;
-                    case Pred::Ule: cc = CC_BE; break;
-                    case Pred::Ugt: cc = CC_A; break;
-                    case Pred::Uge: cc = CC_AE; break;
+                    case Pred::Eq:
+                        cc = CC_E;
+                        break;
+                    case Pred::Ne:
+                        cc = CC_NE;
+                        break;
+                    case Pred::Slt:
+                        cc = CC_L;
+                        break;
+                    case Pred::Sle:
+                        cc = CC_LE;
+                        break;
+                    case Pred::Sgt:
+                        cc = CC_G;
+                        break;
+                    case Pred::Sge:
+                        cc = CC_GE;
+                        break;
+                    case Pred::Ult:
+                        cc = CC_B;
+                        break;
+                    case Pred::Ule:
+                        cc = CC_BE;
+                        break;
+                    case Pred::Ugt:
+                        cc = CC_A;
+                        break;
+                    case Pred::Uge:
+                        cc = CC_AE;
+                        break;
                     }
                     a.setcc(cc, RAX);
                     store_slot_gpr(inst.result, types_.i1(), RAX);
@@ -5502,9 +5610,13 @@ class FastX64Sink final : public Sink {
                         load_fp_xmm(inst.a, is_f64, XMM0, RAX);
                         load_fp_xmm(inst.b, is_f64, XMM1, RAX);
                         uint8_t fp_op = 0x58U;
-                        if (bop == BinOp::FSub) fp_op = 0x5CU;
-                        else if (bop == BinOp::FMul) fp_op = 0x59U;
-                        else if (bop == BinOp::FDiv) fp_op = 0x5EU;
+                        if (bop == BinOp::FSub) {
+                            fp_op = 0x5CU;
+                        } else if (bop == BinOp::FMul) {
+                            fp_op = 0x59U;
+                        } else if (bop == BinOp::FDiv) {
+                            fp_op = 0x5EU;
+                        }
                         a.fp_binop(is_f64, fp_op, XMM0, XMM1);
                         store_slot_fp(inst.result, is_f64, XMM0);
                         break;
@@ -5546,7 +5658,7 @@ class FastX64Sink final : public Sink {
                             a.imul_rr(8, R8, RCX); // a_hi * b_lo
                             a.imul_rr(8, R9, RAX); // b_hi * a_lo
                             a.add_rr(8, R8, R9);
-                            a.mul_r(8, RCX);       // a_lo * b_lo -> RDX:RAX
+                            a.mul_r(8, RCX); // a_lo * b_lo -> RDX:RAX
                             a.add_rr(8, RDX, R8);
                             store_slot_i128(inst.result, RAX, RDX);
                             break;
@@ -5626,21 +5738,48 @@ class FastX64Sink final : public Sink {
                     load_scalar_gpr(inst.a, inst.type, RAX);
                     load_scalar_gpr(inst.b, inst.type, RCX);
                     switch (bop) {
-                    case BinOp::Add: a.add_rr(b, RAX, RCX); break;
-                    case BinOp::Sub: a.sub_rr(b, RAX, RCX); break;
-                    case BinOp::Mul: a.imul_rr(b, RAX, RCX); break;
+                    case BinOp::Add:
+                        a.add_rr(b, RAX, RCX);
+                        break;
+                    case BinOp::Sub:
+                        a.sub_rr(b, RAX, RCX);
+                        break;
+                    case BinOp::Mul:
+                        a.imul_rr(b, RAX, RCX);
+                        break;
                     case BinOp::SDiv:
-                    case BinOp::ExactSDiv: a.divmod(b, true, false, RCX); break;
-                    case BinOp::UDiv: a.divmod(b, false, false, RCX); break;
-                    case BinOp::SRem: a.divmod(b, true, true, RCX); break;
-                    case BinOp::URem: a.divmod(b, false, true, RCX); break;
-                    case BinOp::Shl: a.shift_cl(b, 4, RAX); break;
-                    case BinOp::LShr: a.shift_cl(b, 5, RAX); break;
-                    case BinOp::AShr: a.shift_cl(b, 7, RAX); break;
-                    case BinOp::And: a.and_rr(b, RAX, RCX); break;
-                    case BinOp::Or: a.or_rr(b, RAX, RCX); break;
-                    case BinOp::Xor: a.xor_rr(b, RAX, RCX); break;
-                    default: unsupported("unsupported binary op");
+                    case BinOp::ExactSDiv:
+                        a.divmod(b, true, false, RCX);
+                        break;
+                    case BinOp::UDiv:
+                        a.divmod(b, false, false, RCX);
+                        break;
+                    case BinOp::SRem:
+                        a.divmod(b, true, true, RCX);
+                        break;
+                    case BinOp::URem:
+                        a.divmod(b, false, true, RCX);
+                        break;
+                    case BinOp::Shl:
+                        a.shift_cl(b, 4, RAX);
+                        break;
+                    case BinOp::LShr:
+                        a.shift_cl(b, 5, RAX);
+                        break;
+                    case BinOp::AShr:
+                        a.shift_cl(b, 7, RAX);
+                        break;
+                    case BinOp::And:
+                        a.and_rr(b, RAX, RCX);
+                        break;
+                    case BinOp::Or:
+                        a.or_rr(b, RAX, RCX);
+                        break;
+                    case BinOp::Xor:
+                        a.xor_rr(b, RAX, RCX);
+                        break;
+                    default:
+                        unsupported("unsupported binary op");
                     }
                     if (inst.type->kind == IrTypeNode::Int && inst.type->bits == 1) {
                         a.and_r64_imm32(RAX, 1);
@@ -5664,10 +5803,15 @@ class FastX64Sink final : public Sink {
                     switch (cop) {
                     case CastOp::Zext:
                         load_scalar_gpr(inst.a, from, RAX);
-                        if (from->bits == 1) a.and_r64_imm32(RAX, 1);
-                        else if (from->bits == 8) a.movzx_r64_r8(RAX, RAX);
-                        else if (from->bits == 16) a.movzx_r64_r16(RAX, RAX);
-                        else if (from->bits == 32) a.mov_r32_r32(RAX, RAX);
+                        if (from->bits == 1) {
+                            a.and_r64_imm32(RAX, 1);
+                        } else if (from->bits == 8) {
+                            a.movzx_r64_r8(RAX, RAX);
+                        } else if (from->bits == 16) {
+                            a.movzx_r64_r16(RAX, RAX);
+                        } else if (from->bits == 32) {
+                            a.mov_r32_r32(RAX, RAX);
+                        }
                         if (is_i128(to)) {
                             a.xor_r32_r32(RDX, RDX);
                             store_slot_i128(inst.result, RAX, RDX);
@@ -5752,9 +5896,13 @@ class FastX64Sink final : public Sink {
                         if (from->bits == 1) {
                             a.and_r64_imm32(RAX, 1);
                             a.neg_r64(RAX);
-                        } else if (from->bits == 8) a.movsx_r64_r8(RAX, RAX);
-                        else if (from->bits == 16) a.movsx_r64_r16(RAX, RAX);
-                        else if (from->bits == 32) a.movsx_r64_r32(RAX, RAX);
+                        } else if (from->bits == 8) {
+                            a.movsx_r64_r8(RAX, RAX);
+                        } else if (from->bits == 16) {
+                            a.movsx_r64_r16(RAX, RAX);
+                        } else if (from->bits == 32) {
+                            a.movsx_r64_r32(RAX, RAX);
+                        }
                         a.cvt_si2fp(is_f64, true, XMM0, RAX);
                         store_slot_fp(inst.result, is_f64, XMM0);
                         break;
@@ -5778,10 +5926,15 @@ class FastX64Sink final : public Sink {
                         }
                         load_scalar_gpr(inst.a, from, RAX);
                         if (from->bits < 64) {
-                            if (from->bits == 1) a.and_r64_imm32(RAX, 1);
-                            else if (from->bits == 8) a.movzx_r64_r8(RAX, RAX);
-                            else if (from->bits == 16) a.movzx_r64_r16(RAX, RAX);
-                            else if (from->bits == 32) a.mov_r32_r32(RAX, RAX);
+                            if (from->bits == 1) {
+                                a.and_r64_imm32(RAX, 1);
+                            } else if (from->bits == 8) {
+                                a.movzx_r64_r8(RAX, RAX);
+                            } else if (from->bits == 16) {
+                                a.movzx_r64_r16(RAX, RAX);
+                            } else if (from->bits == 32) {
+                                a.mov_r32_r32(RAX, RAX);
+                            }
                             a.cvt_si2fp(is_f64, true, XMM0, RAX);
                         } else {
                             const uint32_t big = a.new_label(), done = a.new_label();
@@ -5996,20 +6149,31 @@ class FastX64Sink final : public Sink {
                                             RAX);
                             } else {
                                 load_scalar_gpr(inst.a, leaf.type, RAX);
-                                bool zext = (leaf.type->kind == IrTypeNode::Int &&
-                                             leaf.type->bits == 1);
+                                bool zext =
+                                    (leaf.type->kind == IrTypeNode::Int && leaf.type->bits == 1);
                                 bool sext = false;
                                 for (const auto k : fn.callee.result_attributes.kinds) {
-                                    if (k == Attribute::ZeroExt) zext = true;
-                                    if (k == Attribute::SignExt) sext = true;
+                                    if (k == Attribute::ZeroExt) {
+                                        zext = true;
+                                    }
+                                    if (k == Attribute::SignExt) {
+                                        sext = true;
+                                    }
                                 }
                                 if (zext) {
-                                    if (leaf.type->bits == 1) a.and_r64_imm32(RAX, 1);
-                                    else if (leaf.type->bits == 8) a.movzx_r64_r8(RAX, RAX);
-                                    else if (leaf.type->bits == 16) a.movzx_r64_r16(RAX, RAX);
+                                    if (leaf.type->bits == 1) {
+                                        a.and_r64_imm32(RAX, 1);
+                                    } else if (leaf.type->bits == 8) {
+                                        a.movzx_r64_r8(RAX, RAX);
+                                    } else if (leaf.type->bits == 16) {
+                                        a.movzx_r64_r16(RAX, RAX);
+                                    }
                                 } else if (sext) {
-                                    if (leaf.type->bits == 8) a.movsx_r64_r8(RAX, RAX);
-                                    else if (leaf.type->bits == 16) a.movsx_r64_r16(RAX, RAX);
+                                    if (leaf.type->bits == 8) {
+                                        a.movsx_r64_r8(RAX, RAX);
+                                    } else if (leaf.type->bits == 16) {
+                                        a.movsx_r64_r16(RAX, RAX);
+                                    }
                                 }
                             }
                         } else {
@@ -6219,8 +6383,8 @@ FastObjTestResult fast_x64_selftest_objects() {
         const std::string msg = "hello";
         obj.sections[rdata].data.assign(msg.begin(), msg.end());
         obj.sections[rdata].data.push_back(0);
-        obj.add_symbol("msg_ro", rdata, 0, static_cast<uint32_t>(msg.size() + 1),
-                       ObjLinkage::Local, false);
+        obj.add_symbol("msg_ro", rdata, 0, static_cast<uint32_t>(msg.size() + 1), ObjLinkage::Local,
+                       false);
 
         // Relocated RData section: must map to `.data.rel.ro.vtab` with SHF_WRITE on ELF64.
         append_le64(obj.sections[rdata_vtab].data, 0);
@@ -6235,7 +6399,8 @@ FastObjTestResult fast_x64_selftest_objects() {
         obj.sections[bss].bss_size = 16;
         obj.add_symbol("zero_buf", bss, 0, 16, ObjLinkage::Hidden, false);
 
-        // COMDAT function (with a call reloc so `.rela.text.comdat_fn` joins `SHT_GROUP` with SHF_GROUP)
+        // COMDAT function (with a call reloc so `.rela.text.comdat_fn` joins `SHT_GROUP` with
+        // SHF_GROUP)
         const uint32_t comdat_sec =
             obj.add_section(".text$comdat_fn", ObjSectionKind::Text, 16, true, "comdat_fn");
         X64Asm ca;
@@ -6343,9 +6508,14 @@ FastObjTestResult fast_x64_selftest_objects() {
     bool staged_win = false, staged_elf = false;
     std::string phi_coff = build_phi_swap(true, staged_win);
     std::string phi_elf = build_phi_swap(false, staged_elf);
-    return FastObjTestResult{build(true),          build(false),          staged_win && staged_elf,
-                             std::move(phi_coff),  std::move(phi_elf),    build_pic_vis_elf(),
-                             build_debug_lines(true), build_debug_lines(false)};
+    return FastObjTestResult{build(true),
+                             build(false),
+                             staged_win && staged_elf,
+                             std::move(phi_coff),
+                             std::move(phi_elf),
+                             build_pic_vis_elf(),
+                             build_debug_lines(true),
+                             build_debug_lines(false)};
 }
 
 } // namespace crux

@@ -45,8 +45,8 @@ std::string root_blocker(const Program& program, const Module& module, const Sou
 // target selection (into the unit's inactive spans) and the package prefix on the module name.
 void prepare_root(Source& source, Module& module, const SourcePlan* plan,
                   const TargetDescription& target, std::vector<Span>& inactive_spans);
-void prepare_root(Source& source, Module& module, const SourcePlan* plan,
-                  const BuildConfig& build, std::vector<Span>& inactive_spans);
+void prepare_root(Source& source, Module& module, const SourcePlan* plan, const BuildConfig& build,
+                  std::vector<Span>& inactive_spans);
 
 // Replaces units[0] by the new root (after forget_root_checking): its source, module and
 // inactive spans; the import bookkeeping the loader derived from it stays (root_blocker proved

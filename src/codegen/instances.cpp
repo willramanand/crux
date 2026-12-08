@@ -2068,8 +2068,7 @@ class Instantiator {
         // RF1.d (D1027): a generic-side transmute / bitcast, sized now that T is concrete.
         if (e.kind == Expr::PointerMethod && (e.text == "transmute" || e.text == "bitcast") &&
             c->args.size() == 1 &&
-            (type_mentions_any_parameter(e.args[0]->type) ||
-             type_mentions_any_parameter(e.type))) {
+            (type_mentions_any_parameter(e.args[0]->type) || type_mentions_any_parameter(e.type))) {
             if (const auto why =
                     byte_cast_instance_error(program, e.text, c->args[0]->type, c->type);
                 !why.empty()) {
@@ -2780,9 +2779,8 @@ std::vector<bool> classify_pure_std_instances(const Program& program,
             }
             for (const auto& iface : mod.interfaces) {
                 std_ifaces.insert(&iface);
-                std_iface_names.insert(iface.module_name.empty()
-                                           ? iface.name
-                                           : iface.module_name + "." + iface.name);
+                std_iface_names.insert(
+                    iface.module_name.empty() ? iface.name : iface.module_name + "." + iface.name);
             }
         }
         for (const auto& c : mod.constants) {
@@ -3085,10 +3083,9 @@ std::vector<bool> classify_pure_std_instances(const Program& program,
                         }
                     }
                     const bool skip_link_name =
-                        is_vtable_cast ||
-                        (e.kind == Expr::PointerMethod &&
-                         (e.text == "assert" || e.text.starts_with("atomic.") ||
-                          e.text == "caller_location"));
+                        is_vtable_cast || (e.kind == Expr::PointerMethod &&
+                                           (e.text == "assert" || e.text.starts_with("atomic.") ||
+                                            e.text == "caller_location"));
                     if (!skip_link_name && !e.link_name.empty()) {
                         if (const auto u = inst.maybe_unit_of_link(e.link_name)) {
                             if (!check_unit(*u)) {
@@ -3120,8 +3117,7 @@ std::vector<bool> classify_pure_std_instances(const Program& program,
                                    !e.link_name.starts_with("crux_math_") &&
                                    !e.link_name.starts_with("crux_cpu_") &&
                                    !e.link_name.starts_with("crux_try_") &&
-                                   e.link_name != "crux_panic" &&
-                                   e.link_name != "crux_allocate" &&
+                                   e.link_name != "crux_panic" && e.link_name != "crux_allocate" &&
                                    e.link_name != "crux_deallocate" &&
                                    e.link_name != "crux_note_drop") {
                             // Unrecognized external symbol: fail closed.
@@ -3130,9 +3126,9 @@ std::vector<bool> classify_pure_std_instances(const Program& program,
                         }
                     }
                 }
-            } checker{ok,          is_pure_type, is_std_unit,  instantiator,
-                      std_ifaces,  const_units,  static_units, foreign_global_units,
-                      instance_by_link, extra_edges[i]};
+            } checker{
+                ok,          is_pure_type, is_std_unit,          instantiator,     std_ifaces,
+                const_units, static_units, foreign_global_units, instance_by_link, extra_edges[i]};
             walk_stmt(*f.body, checker);
         }
         pure[i] = ok;
@@ -3257,8 +3253,11 @@ void own_instances(const Program& program, const Instantiator& instantiator, Par
                                              instantiator.args_of[i].begin() +
                                                  static_cast<std::ptrdiff_t>(owner_arity));
                 const std::string owner_name = owner_type_key(tmpl);
-                const std::string stem =
-                    owner_name.empty() ? mod_name : mod_name + "." + owner_name;
+                std::string stem = mod_name;
+                if (!owner_name.empty()) {
+                    stem.push_back('.');
+                    stem += owner_name;
+                }
                 group_key = instance_link_name(stem, owner_args);
             } else {
                 group_key = mod_name + "$free";
@@ -3629,6 +3628,7 @@ struct ReachableInstances {
 
 ReachablePlan::ReachablePlan() = default;
 ReachablePlan::~ReachablePlan() = default;
+// NOLINTNEXTLINE(bugprone-exception-escape): Reachability move allocates on MSVC
 ReachablePlan::ReachablePlan(ReachablePlan&&) noexcept = default;
 ReachablePlan& ReachablePlan::operator=(ReachablePlan&&) noexcept = default;
 
@@ -3692,8 +3692,7 @@ void collect_generic_destructors_for_fn(
             const std::string pbytes(reinterpret_cast<const char*>(pred.data()), pred.size());
             if (const auto u_it = summary_reach->units.find(pbytes);
                 u_it != summary_reach->units.end()) {
-                if (const auto f_it = u_it->second.find(f.link_name);
-                    f_it != u_it->second.end()) {
+                if (const auto f_it = u_it->second.find(f.link_name); f_it != u_it->second.end()) {
                     for (const auto& nom : f_it->second.nominal_types) {
                         push_nominal(nom);
                     }
@@ -3756,8 +3755,8 @@ void collect_generic_destructors_for_fn(
 }
 } // namespace
 
-void finalize_reachable_instances(const Program& program, Partition& result,
-                                  ReachablePlan& plan, const SummaryReachMap* summary_reach) {
+void finalize_reachable_instances(const Program& program, Partition& result, ReachablePlan& plan,
+                                  const SummaryReachMap* summary_reach) {
     if (!plan.state || !plan.state->instantiator) {
         return;
     }
@@ -3834,7 +3833,8 @@ void finalize_reachable_instances(const Program& program, Partition& result,
             sort_unique_generic_providers(cgu.generic_providers);
             if (!result.instances_owned) {
                 for (size_t index : order) {
-                    cgu.fns.push_back({result.instance_units[index], result.instances[index].get()});
+                    cgu.fns.push_back(
+                        {result.instance_units[index], result.instances[index].get()});
                 }
                 result.instances_placed += order.size();
             }

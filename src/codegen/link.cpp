@@ -672,8 +672,10 @@ void append_ar_header(std::string& out, std::string_view name, std::size_t size)
     header[16] = '0'; // mtime
     header[28] = '0'; // uid
     header[34] = '0'; // gid
+    // NOLINTNEXTLINE(bugprone-not-null-terminated-result): fixed ar mode field
     std::memcpy(header + 40, "100644", 6);
     const std::string sz = std::to_string(size);
+    // NOLINTNEXTLINE(bugprone-not-null-terminated-result): fixed ar size field
     std::memcpy(header + 48, sz.data(), std::min<std::size_t>(sz.size(), 10));
     header[58] = '`';
     header[59] = '\n';
@@ -738,7 +740,7 @@ bool extract_coff_defined_externals(std::string_view bytes, std::vector<std::str
         const std::size_t nul = raw_name.find('\0');
         std::string_view sec_name =
             nul == std::string_view::npos ? raw_name : raw_name.substr(0, nul);
-        if (sec_name.starts_with("/")) {
+        if (sec_name.starts_with('/')) {
             // COFF long section name (`/<decimal-offset>` into the string table).
             const auto off = parse_bundle_u64(sec_name.substr(1), str_size);
             if (!off) {
@@ -886,7 +888,7 @@ std::optional<FileDigest> write_std_bundle_archive(const Digest& secret,
         }
         const std::uint64_t remaining =
             total_payload < std_bundle_max_bytes ? (std_bundle_max_bytes - total_payload) : 0;
-        const auto read = read_bounded(m.path, static_cast<std::size_t>(remaining));
+        auto read = read_bounded(m.path, static_cast<std::size_t>(remaining));
         if (read.status != BoundedRead::Ok) {
             return std::nullopt;
         }
@@ -1029,7 +1031,7 @@ std::optional<fs::path> prepare_std_bundle(const Digest& secret, std::string_vie
         const std::string meta_name = hex + ".sha";
         require_no_links(bundles_dir, fs::path(bundle_name), "bundle cache file");
         require_no_links(bundles_dir, fs::path(meta_name), "bundle metadata file");
-        const fs::path bundle_path = bundles_dir / bundle_name;
+        fs::path bundle_path = bundles_dir / bundle_name;
         const fs::path meta_path = bundles_dir / meta_name;
 
         auto verify_existing = [&](const FileDigest& expected) -> bool {
@@ -1108,9 +1110,8 @@ void sort_unique_strings(std::vector<std::string>& v) {
 // never exported across DLL boundaries; they must not trigger Rule 3/4 duplicate-definition
 // kick-outs between EXE and DLL candidates.
 bool is_msvc_private_comdat_symbol(std::string_view name) {
-    if (name.starts_with("??_C@") || name.starts_with("__real@") ||
-        name.starts_with("__xmm@") || name.starts_with("__ymm@") ||
-        name.starts_with("__zmm@")) {
+    if (name.starts_with("??_C@") || name.starts_with("__real@") || name.starts_with("__xmm@") ||
+        name.starts_with("__ymm@") || name.starts_with("__zmm@")) {
         return true;
     }
     static constexpr std::string_view kPrivateExact[] = {
@@ -1142,10 +1143,9 @@ bool is_msvc_private_comdat_symbol(std::string_view name) {
         }
     }
     static constexpr std::string_view kPrivatePrefixes[] = {
-        "__security_",          "__chkstk",    "_chkstk",
-        "__C_specific_handler", "__GSHandler", "__isa_available",
-        "__vcrt_",              "__acrt_",     "__scrt_",
-        "_RTC_",                "__report_",
+        "__security_", "__chkstk",        "_chkstk",   "__C_specific_handler",
+        "__GSHandler", "__isa_available", "__vcrt_",   "__acrt_",
+        "__scrt_",     "_RTC_",           "__report_",
     };
     for (const auto prefix : kPrivatePrefixes) {
         if (name.starts_with(prefix)) {
@@ -1206,10 +1206,9 @@ bool is_exportable_dev_deps_symbol(std::string_view name) {
         }
     }
     static constexpr std::string_view kBlockedPrefixes[] = {
-        "__security_",          "__chkstk",    "_chkstk",
-        "__C_specific_handler", "__GSHandler", "__isa_available",
-        "__vcrt_",              "__acrt_",     "__scrt_",
-        "_RTC_",                "__report_",
+        "__security_", "__chkstk",        "_chkstk",   "__C_specific_handler",
+        "__GSHandler", "__isa_available", "__vcrt_",   "__acrt_",
+        "__scrt_",     "_RTC_",           "__report_",
     };
     for (const auto prefix : kBlockedPrefixes) {
         if (name.starts_with(prefix)) {
@@ -1278,7 +1277,7 @@ bool inspect_coff_object(std::string_view bytes, CoffSymbolSummary& out) {
         const std::size_t nul = raw_name.find('\0');
         std::string_view sec_name =
             nul == std::string_view::npos ? raw_name : raw_name.substr(0, nul);
-        if (sec_name.starts_with("/")) {
+        if (sec_name.starts_with('/')) {
             const auto off = parse_bundle_u64(sec_name.substr(1), str_size);
             if (!off) {
                 return false;
@@ -1535,7 +1534,8 @@ std::vector<bool> partition_dev_deps_windows(const std::vector<CoffSymbolSummary
                 }
             }
             // Rule 4: never define the same symbol in BOTH the EXE and the DLL (prevents duplicate
-            // definitions, COMDAT/linkonce_odr identity splits, dyn/vtable splits, or user overrides).
+            // definitions, COMDAT/linkonce_odr identity splits, dyn/vtable splits, or user
+            // overrides).
             if (!kick) {
                 for (const auto& sym : s.defined_code) {
                     if (exe_defs.contains(sym)) {
@@ -1738,7 +1738,7 @@ std::string make_windows_mark_executable_ctor_obj() {
     strtab[2] = static_cast<char>((str_sz >> 16U) & 0xFFU);
     strtab[3] = static_cast<char>((str_sz >> 24U) & 0xFFU);
 
-    constexpr std::uint32_t text_off = 20U + 2U * 40U;   // 100
+    constexpr std::uint32_t text_off = 20U + 2U * 40U;      // 100
     constexpr std::uint32_t text_reloc_off = text_off + 5U; // 105
     constexpr std::uint32_t crt_off = text_reloc_off + 10U; // 115
     constexpr std::uint32_t crt_reloc_off = crt_off + 8U;   // 123
@@ -1799,8 +1799,8 @@ std::string make_windows_mark_executable_ctor_obj() {
     push_le32(obj, 0U);
     push_le32(obj, sym0_off);
     push_le32(obj, 0U);
-    push_le16(obj, 0U);     // IMAGE_SYM_UNDEFINED
-    push_le16(obj, 0x20U);  // function
+    push_le16(obj, 0U);                   // IMAGE_SYM_UNDEFINED
+    push_le16(obj, 0x20U);                // function
     obj.push_back(static_cast<char>(2U)); // IMAGE_SYM_CLASS_EXTERNAL
     obj.push_back('\0');
 
@@ -1808,8 +1808,8 @@ std::string make_windows_mark_executable_ctor_obj() {
     push_le32(obj, 0U);
     push_le32(obj, sym1_off);
     push_le32(obj, 0U);
-    push_le16(obj, 1U);     // section 1 (.text)
-    push_le16(obj, 0x20U);  // function
+    push_le16(obj, 1U);                   // section 1 (.text)
+    push_le16(obj, 0x20U);                // function
     obj.push_back(static_cast<char>(3U)); // IMAGE_SYM_CLASS_STATIC
     obj.push_back('\0');
 
@@ -1817,7 +1817,7 @@ std::string make_windows_mark_executable_ctor_obj() {
     push_le32(obj, 0U);
     push_le32(obj, sym2_off);
     push_le32(obj, 0U);
-    push_le16(obj, 2U);     // section 2 (.CRT$XCU)
+    push_le16(obj, 2U); // section 2 (.CRT$XCU)
     push_le16(obj, 0U);
     obj.push_back(static_cast<char>(2U)); // IMAGE_SYM_CLASS_EXTERNAL
     obj.push_back('\0');
@@ -2110,7 +2110,8 @@ prepare_dev_deps(const Digest& secret, const DevDepsKeyInput& input,
             // Exporting all code symbols of a vendored C archive (e.g. aws-lc socket BIOs) can
             // pull archive members that import standard Windows SDK libraries beyond what the
             // user's current call graph reached; import libs add zero overhead when unreferenced.
-            for (const char* sdk_lib : {"ws2_32.lib", "advapi32.lib", "bcrypt.lib", "crypt32.lib"}) {
+            for (const char* sdk_lib :
+                 {"ws2_32.lib", "advapi32.lib", "bcrypt.lib", "crypt32.lib"}) {
                 if (std::none_of(dll_extra.begin(), dll_extra.end(), [&](const std::string& a) {
                         return ascii_icontains(a, sdk_lib);
                     })) {
@@ -2191,7 +2192,7 @@ std::vector<std::string> windows_dev_deps_dynamic_crt_args() {
 
 namespace {
 constexpr std::string_view dev_deps_idx_header = "crux-dev-deps-idx-2\n";
-constexpr std::size_t dev_deps_data_bloom_bytes = 16384; // 131,072 bits
+constexpr std::size_t dev_deps_data_bloom_bytes = 16384;  // 131,072 bits
 constexpr std::size_t dev_deps_undef_bloom_bytes = 16384; // 131,072 bits (Rules 3 & 4)
 constexpr std::size_t dev_deps_idx_payload_bytes =
     32U + dev_deps_data_bloom_bytes + dev_deps_undef_bloom_bytes;
@@ -2358,7 +2359,8 @@ void write_dev_deps_fast_index_windows(const Digest& secret,
                 if (!is_exportable_dev_deps_symbol(sym)) {
                     bloom_add(data_bloom, dev_deps_data_bloom_bytes, sym);
                 }
-                // Rule 4: EXE defining any non-CRT code symbol also defined in DLL must miss fast path.
+                // Rule 4: EXE defining any non-CRT code symbol also defined in DLL must miss fast
+                // path.
                 if (!is_msvc_private_comdat_symbol(sym)) {
                     bloom_add(undef_bloom, dev_deps_undef_bloom_bytes, sym);
                 }
@@ -2376,11 +2378,10 @@ void write_dev_deps_fast_index_windows(const Digest& secret,
         bytes.append(reinterpret_cast<const char*>(mac.data()), hash_size);
         bytes.append(payload);
 
-        const fs::path staged =
-            deps_dir / ("." + idx_name + ".tmp-" + bundle_unique_suffix());
+        const fs::path staged = deps_dir / ("." + idx_name + ".tmp-" + bundle_unique_suffix());
         write_file(staged, bytes);
         (void)publish_bundle_best_effort(staged, deps_dir / idx_name);
-    } catch (const std::exception&) {
+    } catch (const std::exception&) { // NOLINT(bugprone-empty-catch): best-effort fast-path index
         // Best-effort fast-path index: failure only means next build runs exact COFF scan.
     }
 }

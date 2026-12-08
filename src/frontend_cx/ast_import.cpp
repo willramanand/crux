@@ -188,8 +188,8 @@ class Reader {
         }
         values.reserve(values.size() + count);
         for (size_t i = 0; i < count; ++i) {
-            values.push_back(checked_span(pair_pool[s_first + i].second,
-                                          pair_pool[e_first + i].second));
+            values.push_back(
+                checked_span(pair_pool[s_first + i].second, pair_pool[e_first + i].second));
         }
     }
     void type(uint32_t tag, Type& t) {
@@ -442,7 +442,7 @@ class Reader {
         stack.reserve(64);
         pair_pool.reserve(256);
     }
-    Cursor& cur() {
+    Cursor& cur() noexcept {
         return stack.back();
     }
     void enter(uint32_t id, Kind kind) {
@@ -512,6 +512,7 @@ class Reader {
             malformed("node " + std::to_string(c.id) + " has an unknown tag");
         }
     }
+    // NOLINTNEXTLINE(bugprone-exception-escape): only shrinks pair_pool and pops stack from ~Enter
     void leave() noexcept {
         const Cursor c = cur();
         open[c.id] = 0;
@@ -532,8 +533,8 @@ class Reader {
         } else {
             const auto first_it = pair_pool.begin() + static_cast<std::ptrdiff_t>(c.begin);
             const auto last_it = pair_pool.begin() + static_cast<std::ptrdiff_t>(c.end);
-            const auto it = std::lower_bound(
-                first_it, last_it, tag, [](const auto& p, uint32_t t) { return p.first < t; });
+            const auto it = std::lower_bound(first_it, last_it, tag,
+                                             [](const auto& p, uint32_t t) { return p.first < t; });
             lo = static_cast<size_t>(it - pair_pool.begin());
         }
         size_t hi = lo;
@@ -1489,9 +1490,9 @@ struct ArenaAstBlob final : ParsedAstBlob {
     ast::Arena arena;
     [[nodiscard]] size_t estimated_bytes() const noexcept override {
         return sizeof(ArenaAstBlob) + arena.kinds.size() + arena.subs.size() +
-               (arena.starts.size() + arena.ends.size() + arena.texts.size() +
-                arena.firsts.size() + arena.lens.size() + arena.extra.size() +
-                arena.string_ends.size() + arena.diags.size()) *
+               (arena.starts.size() + arena.ends.size() + arena.texts.size() + arena.firsts.size() +
+                arena.lens.size() + arena.extra.size() + arena.string_ends.size() +
+                arena.diags.size()) *
                    sizeof(uint32_t) +
                arena.strings.size() + arena.diag_bytes.size();
     }

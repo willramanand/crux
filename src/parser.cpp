@@ -1899,7 +1899,7 @@ class Parser {
                 text += piece;
             }
             need("]");
-            result = Type::array(std::move(result), 0, std::move(text));
+            result = Type::array(std::move(result), 0, text);
             result.length_expr = std::move(length);
         }
         if (pending_const) {
@@ -2466,10 +2466,10 @@ class Parser {
         e->span = span;
         return e;
     }
-    static S hidden_binding(std::string name, bool mutable_binding, E value, Span span) {
+    static S hidden_binding(std::string_view name, bool mutable_binding, E value, Span span) {
         auto st = make_stmt();
         st->kind = Stmt::Binding;
-        st->name = std::move(name);
+        st->name = name;
         st->mutable_binding = mutable_binding;
         st->expr = std::move(value);
         st->span = span;
@@ -2599,8 +2599,13 @@ class Parser {
             const bool end_first = literal_bound(*first);
             auto start = hidden_binding(index, true, std::move(first), head);
             auto stop = hidden_binding(end, false, std::move(last), head);
-            wrapper->statements.push_back(end_first ? std::move(stop) : std::move(start));
-            wrapper->statements.push_back(end_first ? std::move(start) : std::move(stop));
+            if (end_first) {
+                wrapper->statements.push_back(std::move(stop));
+                wrapper->statements.push_back(std::move(start));
+            } else {
+                wrapper->statements.push_back(std::move(start));
+                wrapper->statements.push_back(std::move(stop));
+            }
             auto compare = synthetic(Expr::Binary, inclusive ? "<=" : "<", head);
             compare->args.push_back(synthetic(Expr::Name, index, head));
             compare->args.push_back(synthetic(Expr::Name, end, head));

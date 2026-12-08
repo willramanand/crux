@@ -240,7 +240,8 @@ struct InputProbe {
     bool operator==(const InputProbe&) const = default;
 };
 std::string probe_path_bytes(const std::filesystem::path& path);
-// Deterministic digest of immediate directory entries + type tags ("!empty" when empty, "!" on error).
+// Deterministic digest of immediate directory entries + type tags ("!empty" when empty, "!" on
+// error).
 std::string directory_listing_probe(const std::filesystem::path& dir);
 // The probe's result now (same encoding as InputProbe::result); never throws on the filesystem.
 std::string evaluate_probe(const InputProbe& probe);
@@ -305,7 +306,7 @@ struct FileStatMeta {
 };
 
 struct StatIndexEntry {
-    std::string path;        // normalized UTF-8 path key
+    std::string path; // normalized UTF-8 path key
     FileStatMeta stat{};
     Digest blake3_digest{};  // raw unkeyed BLAKE3 of file bytes
     Digest product_digest{}; // keyed BLAKE3 of "crux-file-1\n" + file bytes
@@ -354,8 +355,7 @@ class StatIndex {
         Digest raw{};
         Digest product{};
     };
-    std::optional<DualResult> resolve(const std::filesystem::path& file, uint64_t limit,
-                                      bool* hit);
+    std::optional<DualResult> resolve(const std::filesystem::path& file, uint64_t limit, bool* hit);
 
     Digest secret_{};
     std::filesystem::path file_;
@@ -374,9 +374,9 @@ class ObjectStore {
     // whose product_digest is `digest`. When `stat_index` is provided and not bypassed, unchanged
     // objects whose metadata (device, file ID, size, mtime, ctime) matches a persisted MAC'd entry
     // outside the 2-second racily-clean mtime window are validated via `stat_index` without
-    // re-reading the file; `--verify-incremental` (unless `CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1`)
-    // and `CRUX_INTERNAL_NO_STAT_CACHE=1` bypass `stat_index` and force a full streaming BLAKE3
-    // re-hash.
+    // re-reading the file; `--verify-incremental` (unless
+    // `CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1`) and `CRUX_INTERNAL_NO_STAT_CACHE=1` bypass
+    // `stat_index` and force a full streaming BLAKE3 re-hash.
     [[nodiscard]] bool get(const Digest& key, const Digest& digest, uint64_t size,
                            StatIndex* stat_index = nullptr) const;
     // Stores the object staged at `staged` (same volume, a unique per-build name) for `key`. An

@@ -70,21 +70,51 @@ uint32_t read_u32_le_raw(const char* p) {
 
 uint16_t pack_traits(const TypeTraits& t) {
     uint16_t bits = 0;
-    if (t.copyable) bits |= (1u << 0);
-    if (t.cleanup) bits |= (1u << 1);
-    if (t.destructor) bits |= (1u << 2);
-    if (t.enumeration) bits |= (1u << 3);
-    if (t.results) bits |= (1u << 4);
-    if (t.parametric) bits |= (1u << 5);
-    if (t.never_drops) bits |= (1u << 6);
-    if (t.interior_root) bits |= (1u << 7);
-    if (t.interior) bits |= (1u << 8);
-    if (t.borrows) bits |= (1u << 9);
-    if (t.mutable_borrows) bits |= (1u << 10);
-    if (t.loan_drop) bits |= (1u << 11);
-    if (t.linear_root) bits |= (1u << 12);
-    if (t.linear) bits |= (1u << 13);
-    if (t.released_linear) bits |= (1u << 14);
+    if (t.copyable) {
+        bits |= (1u << 0);
+    }
+    if (t.cleanup) {
+        bits |= (1u << 1);
+    }
+    if (t.destructor) {
+        bits |= (1u << 2);
+    }
+    if (t.enumeration) {
+        bits |= (1u << 3);
+    }
+    if (t.results) {
+        bits |= (1u << 4);
+    }
+    if (t.parametric) {
+        bits |= (1u << 5);
+    }
+    if (t.never_drops) {
+        bits |= (1u << 6);
+    }
+    if (t.interior_root) {
+        bits |= (1u << 7);
+    }
+    if (t.interior) {
+        bits |= (1u << 8);
+    }
+    if (t.borrows) {
+        bits |= (1u << 9);
+    }
+    if (t.mutable_borrows) {
+        bits |= (1u << 10);
+    }
+    if (t.loan_drop) {
+        bits |= (1u << 11);
+    }
+    if (t.linear_root) {
+        bits |= (1u << 12);
+    }
+    if (t.linear) {
+        bits |= (1u << 13);
+    }
+    if (t.released_linear) {
+        bits |= (1u << 14);
+    }
     return bits;
 }
 
@@ -273,8 +303,8 @@ class BinReader {
             failed = true;
             return 0;
         }
-        const uint16_t v = static_cast<uint16_t>(
-            static_cast<uint32_t>(ptr[0]) | (static_cast<uint32_t>(ptr[1]) << 8u));
+        const uint16_t v = static_cast<uint16_t>(static_cast<uint32_t>(ptr[0]) |
+                                                 (static_cast<uint32_t>(ptr[1]) << 8u));
         ptr += 2;
         return v;
     }
@@ -455,6 +485,7 @@ class BinReader {
 // Pointer Lookup Maps for Serialization (fail-closed)
 // ============================================================================
 
+// NOLINTNEXTLINE(bugprone-exception-escape): unordered_set move allocates on MSVC
 struct PtrLookup {
     std::unordered_set<std::string> std_modules;
     std::unordered_map<const Unit*, std::string> unit_to_mod;
@@ -714,26 +745,62 @@ struct AstWriter {
     }
     void write_type(const Type& t) {
         uint16_t flags = static_cast<uint16_t>(t.form) & 0x0Fu;
-        if (t.self_spelled) flags |= (1u << 4);
-        if (t.length != 0) flags |= (1u << 5);
-        if (!t.length_text.empty()) flags |= (1u << 6);
-        if (!t.spelling.empty()) flags |= (1u << 7);
-        if (t.length_expr) flags |= (1u << 8);
-        if (t.element) flags |= (1u << 9);
-        if (t.error) flags |= (1u << 10);
-        if (t.traits) flags |= (1u << 11);
-        if (t.args) flags |= (1u << 12);
-        if (t.params) flags |= (1u << 13);
+        if (t.self_spelled) {
+            flags |= (1u << 4);
+        }
+        if (t.length != 0) {
+            flags |= (1u << 5);
+        }
+        if (!t.length_text.empty()) {
+            flags |= (1u << 6);
+        }
+        if (!t.spelling.empty()) {
+            flags |= (1u << 7);
+        }
+        if (t.length_expr) {
+            flags |= (1u << 8);
+        }
+        if (t.element) {
+            flags |= (1u << 9);
+        }
+        if (t.error) {
+            flags |= (1u << 10);
+        }
+        if (t.traits) {
+            flags |= (1u << 11);
+        }
+        if (t.args) {
+            flags |= (1u << 12);
+        }
+        if (t.params) {
+            flags |= (1u << 13);
+        }
         w.u16(flags);
         w.str(t.name.str());
-        if (t.length != 0) w.varu(t.length);
-        if (!t.length_text.empty()) w.str(t.length_text);
-        if (!t.spelling.empty()) w.str(t.spelling);
-        if (t.length_expr) write_expr(*t.length_expr);
-        if (t.element) write_type(*t.element);
-        if (t.error) write_type(*t.error);
-        if (t.traits) w.u16(pack_traits(*t.traits));
-        if (t.args) write_type_args(*t.args);
+        if (t.length != 0) {
+            w.varu(t.length);
+        }
+        if (!t.length_text.empty()) {
+            w.str(t.length_text);
+        }
+        if (!t.spelling.empty()) {
+            w.str(t.spelling);
+        }
+        if (t.length_expr) {
+            write_expr(*t.length_expr);
+        }
+        if (t.element) {
+            write_type(*t.element);
+        }
+        if (t.error) {
+            write_type(*t.error);
+        }
+        if (t.traits) {
+            w.u16(pack_traits(*t.traits));
+        }
+        if (t.args) {
+            write_type_args(*t.args);
+        }
         if (t.params) {
             w.varu(t.params->size());
             for (const auto& p : *t.params) {
@@ -764,18 +831,42 @@ struct AstWriter {
             write_iface_ref(iface);
         }
         uint16_t flags = 0;
-        if (g.linear) flags |= (1u << 0);
-        if (g.ref) flags |= (1u << 1);
-        if (g.copy_bound) flags |= (1u << 2);
-        if (g.linear_bound) flags |= (1u << 3);
-        if (g.plain_bound) flags |= (1u << 4);
-        if (g.share_bound) flags |= (1u << 5);
-        if (g.transfer_bound) flags |= (1u << 6);
-        if (g.reload_safe_bound) flags |= (1u << 7);
-        if (g.record_bound) flags |= (1u << 8);
-        if (g.enum_bound) flags |= (1u << 9);
-        if (g.fn_bound_mutable) flags |= (1u << 10);
-        if (g.fn_bound_once) flags |= (1u << 11);
+        if (g.linear) {
+            flags |= (1u << 0);
+        }
+        if (g.ref) {
+            flags |= (1u << 1);
+        }
+        if (g.copy_bound) {
+            flags |= (1u << 2);
+        }
+        if (g.linear_bound) {
+            flags |= (1u << 3);
+        }
+        if (g.plain_bound) {
+            flags |= (1u << 4);
+        }
+        if (g.share_bound) {
+            flags |= (1u << 5);
+        }
+        if (g.transfer_bound) {
+            flags |= (1u << 6);
+        }
+        if (g.reload_safe_bound) {
+            flags |= (1u << 7);
+        }
+        if (g.record_bound) {
+            flags |= (1u << 8);
+        }
+        if (g.enum_bound) {
+            flags |= (1u << 9);
+        }
+        if (g.fn_bound_mutable) {
+            flags |= (1u << 10);
+        }
+        if (g.fn_bound_once) {
+            flags |= (1u << 11);
+        }
         w.u16(flags);
         w.varu(g.bound_args.size());
         for (const auto& ba : g.bound_args) {
@@ -814,9 +905,15 @@ struct AstWriter {
         for (const auto& si : *sp) {
             w.varu(si.dest);
             uint8_t flags = 0;
-            if (si.exact) flags |= 1u;
-            if (si.whole) flags |= 2u;
-            if (si.opaque) flags |= 4u;
+            if (si.exact) {
+                flags |= 1u;
+            }
+            if (si.whole) {
+                flags |= 2u;
+            }
+            if (si.opaque) {
+                flags |= 4u;
+            }
             w.u8(flags);
             w.varu(si.sources.size());
             for (const auto& src : si.sources) {
@@ -875,40 +972,68 @@ struct AstWriter {
         w.span(arm.span);
         w.str(arm.variant);
         w.varu(arm.fields.size());
-        for (const auto& s : arm.fields) w.str(s);
+        for (const auto& s : arm.fields) {
+            w.str(s);
+        }
         w.varu(arm.bindings.size());
-        for (const auto& s : arm.bindings) w.str(s);
+        for (const auto& s : arm.bindings) {
+            w.str(s);
+        }
         w.varu(arm.field_indices.size());
-        for (const size_t idx : arm.field_indices) w.varu(idx);
+        for (const size_t idx : arm.field_indices) {
+            w.varu(idx);
+        }
         w.varu(arm.symbols.size());
-        for (const int sym : arm.symbols) w.vari(sym);
+        for (const int sym : arm.symbols) {
+            w.vari(sym);
+        }
         w.varu(arm.types.size());
-        for (const auto& t : arm.types) write_type(t);
+        for (const auto& t : arm.types) {
+            write_type(t);
+        }
         w.varu(arm.variant_index);
         uint8_t flags = 0;
-        if (arm.wildcard) flags |= (1u << 0);
-        if (arm.terminates) flags |= (1u << 1);
-        if (arm.positional) flags |= (1u << 2);
-        if (arm.is_struct_pattern) flags |= (1u << 3);
+        if (arm.wildcard) {
+            flags |= (1u << 0);
+        }
+        if (arm.terminates) {
+            flags |= (1u << 1);
+        }
+        if (arm.positional) {
+            flags |= (1u << 2);
+        }
+        if (arm.is_struct_pattern) {
+            flags |= (1u << 3);
+        }
         w.u8(flags);
         w.varu(arm.values.size());
-        for (const auto& vp : arm.values) write_match_value_pattern(vp);
+        for (const auto& vp : arm.values) {
+            write_match_value_pattern(vp);
+        }
         w.b(arm.pattern != nullptr);
-        if (arm.pattern) write_match_pattern(*arm.pattern);
+        if (arm.pattern) {
+            write_match_pattern(*arm.pattern);
+        }
         w.varu(arm.payload_patterns.size());
         for (const auto& pp : arm.payload_patterns) {
             w.b(pp != nullptr);
-            if (pp) write_match_pattern(*pp);
+            if (pp) {
+                write_match_pattern(*pp);
+            }
         }
         w.varu(arm.field_paths.size());
         for (const auto& fp : arm.field_paths) {
             w.varu(fp.size());
-            for (const size_t step : fp) w.varu(step);
+            for (const size_t step : fp) {
+                w.varu(step);
+            }
         }
         w.varu(arm.field_tests.size());
         for (const auto& ft : arm.field_tests) {
             w.varu(ft.path.size());
-            for (const size_t step : ft.path) w.varu(step);
+            for (const size_t step : ft.path) {
+                w.varu(step);
+            }
             w.varu(ft.ranges.size());
             for (const auto& r : ft.ranges) {
                 w.wide(r.low);
@@ -924,7 +1049,9 @@ struct AstWriter {
         w.varu(arm.drop_paths.size());
         for (const auto& [dp, dt] : arm.drop_paths) {
             w.varu(dp.size());
-            for (const size_t step : dp) w.varu(step);
+            for (const size_t step : dp) {
+                w.varu(step);
+            }
             write_type(dt);
         }
         write_opt_expr(arm.guard.get());
@@ -939,76 +1066,170 @@ struct AstWriter {
         w.span(e.span);
         w.str(e.text);
         uint32_t flags = 0;
-        if (e.parenthesized) flags |= (1u << 0);
-        if (e.raw_value_read) flags |= (1u << 1);
-        if (e.range_index) flags |= (1u << 2);
-        if (e.rest_defaults) flags |= (1u << 3);
-        if (e.type_args_on_type) flags |= (1u << 4);
-        if (e.self_spelled) flags |= (1u << 5);
-        if (e.params_pack) flags |= (1u << 6);
-        if (e.borrow_carried) flags |= (1u << 7);
-        if (e.is_place) flags |= (1u << 8);
-        if (e.mutable_place) flags |= (1u << 9);
-        if (e.yield_value) flags |= (1u << 10);
-        if (e.redundant_cast) flags |= (1u << 11);
-        if (e.union_member) flags |= (1u << 12);
-        if (e.terminates) flags |= (1u << 13);
-        if (e.statement_match) flags |= (1u << 14);
-        if (e.operands_first) flags |= (1u << 15);
-        if (e.fresh_loan) flags |= (1u << 16);
-        if (e.carried_view) flags |= (1u << 17);
-        if (e.store_result) flags |= (1u << 18);
-        if (e.scoped_spawn) flags |= (1u << 19);
-        if (e.interpolation) flags |= (1u << 20);
-        if (e.prechecked) flags |= (1u << 21);
-        if (e.result_constructor) flags |= (1u << 22);
-        if (e.layout_query) flags |= (1u << 23);
-        if (e.embed_pending) flags |= (1u << 24);
+        if (e.parenthesized) {
+            flags |= (1u << 0);
+        }
+        if (e.raw_value_read) {
+            flags |= (1u << 1);
+        }
+        if (e.range_index) {
+            flags |= (1u << 2);
+        }
+        if (e.rest_defaults) {
+            flags |= (1u << 3);
+        }
+        if (e.type_args_on_type) {
+            flags |= (1u << 4);
+        }
+        if (e.self_spelled) {
+            flags |= (1u << 5);
+        }
+        if (e.params_pack) {
+            flags |= (1u << 6);
+        }
+        if (e.borrow_carried) {
+            flags |= (1u << 7);
+        }
+        if (e.is_place) {
+            flags |= (1u << 8);
+        }
+        if (e.mutable_place) {
+            flags |= (1u << 9);
+        }
+        if (e.yield_value) {
+            flags |= (1u << 10);
+        }
+        if (e.redundant_cast) {
+            flags |= (1u << 11);
+        }
+        if (e.union_member) {
+            flags |= (1u << 12);
+        }
+        if (e.terminates) {
+            flags |= (1u << 13);
+        }
+        if (e.statement_match) {
+            flags |= (1u << 14);
+        }
+        if (e.operands_first) {
+            flags |= (1u << 15);
+        }
+        if (e.fresh_loan) {
+            flags |= (1u << 16);
+        }
+        if (e.carried_view) {
+            flags |= (1u << 17);
+        }
+        if (e.store_result) {
+            flags |= (1u << 18);
+        }
+        if (e.scoped_spawn) {
+            flags |= (1u << 19);
+        }
+        if (e.interpolation) {
+            flags |= (1u << 20);
+        }
+        if (e.prechecked) {
+            flags |= (1u << 21);
+        }
+        if (e.result_constructor) {
+            flags |= (1u << 22);
+        }
+        if (e.layout_query) {
+            flags |= (1u << 23);
+        }
+        if (e.embed_pending) {
+            flags |= (1u << 24);
+        }
         // Optional-section presence bits in top bits / second mask to keep common Exprs tiny:
         uint16_t ext = 0;
-        if (!e.args.empty()) ext |= (1u << 0);
-        if (!e.arms.empty()) ext |= (1u << 1);
-        if (e.count) ext |= (1u << 2);
-        if (e.cast_type.present()) ext |= (1u << 3);
-        if (e.constant) ext |= (1u << 4);
-        if (e.floating_constant) ext |= (1u << 5);
-        if (e.symbol != -1 || e.dyn_slot != -1 || e.wrap != -1) ext |= (1u << 6);
-        if (!e.link_name.empty()) ext |= (1u << 7);
-        if (e.type_args) ext |= (1u << 8);
-        if (e.instance_call) ext |= (1u << 9);
-        if (e.bound_interface || e.dyn_interface || e.dyn_slot_calls || e.bound_arguments)
+        if (!e.args.empty()) {
+            ext |= (1u << 0);
+        }
+        if (!e.arms.empty()) {
+            ext |= (1u << 1);
+        }
+        if (e.count) {
+            ext |= (1u << 2);
+        }
+        if (e.cast_type.present()) {
+            ext |= (1u << 3);
+        }
+        if (e.constant) {
+            ext |= (1u << 4);
+        }
+        if (e.floating_constant) {
+            ext |= (1u << 5);
+        }
+        if (e.symbol != -1 || e.dyn_slot != -1 || e.wrap != -1) {
+            ext |= (1u << 6);
+        }
+        if (!e.link_name.empty()) {
+            ext |= (1u << 7);
+        }
+        if (e.type_args) {
+            ext |= (1u << 8);
+        }
+        if (e.instance_call) {
+            ext |= (1u << 9);
+        }
+        if (e.bound_interface || e.dyn_interface || e.dyn_slot_calls || e.bound_arguments) {
             ext |= (1u << 10);
-        if (e.borrow_source || !e.borrow_field.empty() || e.borrow_sources_more || e.store_into)
+        }
+        if (e.borrow_source || !e.borrow_field.empty() || e.borrow_sources_more || e.store_into) {
             ext |= (1u << 11);
-        if (e.packed_align != 0 || e.bit_width != 0 || e.tree_depth != 1 || e.module_segments != 0)
+        }
+        if (e.packed_align != 0 || e.bit_width != 0 || e.tree_depth != 1 ||
+            e.module_segments != 0) {
             ext |= (1u << 12);
-        if (!e.field_names.empty() || !e.field_indices.empty()) ext |= (1u << 13);
+        }
+        if (!e.field_names.empty() || !e.field_indices.empty()) {
+            ext |= (1u << 13);
+        }
         w.varu(flags);
         w.u16(ext);
         write_type(e.type);
         if (ext & (1u << 0)) {
             w.varu(e.args.size());
-            for (const auto& a : e.args) write_opt_expr(a.get());
+            for (const auto& a : e.args) {
+                write_opt_expr(a.get());
+            }
         }
         if (ext & (1u << 1)) {
             w.varu(e.arms.size());
             for (const auto& arm : e.arms) {
                 w.b(arm != nullptr);
-                if (arm) write_match_arm(*arm);
+                if (arm) {
+                    write_match_arm(*arm);
+                }
             }
         }
-        if (ext & (1u << 2)) write_expr(*e.count);
-        if (ext & (1u << 3)) write_type(e.cast_type.get());
-        if (ext & (1u << 4)) w.wide(*e.constant);
-        if (ext & (1u << 5)) w.f64(*e.floating_constant);
+        if (ext & (1u << 2)) {
+            write_expr(*e.count);
+        }
+        if (ext & (1u << 3)) {
+            write_type(e.cast_type.get());
+        }
+        if (ext & (1u << 4)) {
+            w.wide(*e.constant);
+        }
+        if (ext & (1u << 5)) {
+            w.f64(*e.floating_constant);
+        }
         if (ext & (1u << 6)) {
             w.vari(e.symbol);
             w.vari(e.dyn_slot);
             w.vari(e.wrap);
         }
-        if (ext & (1u << 7)) w.str(e.link_name);
-        if (ext & (1u << 8)) write_type_args(*e.type_args);
-        if (ext & (1u << 9)) write_instance_call(*e.instance_call);
+        if (ext & (1u << 7)) {
+            w.str(e.link_name);
+        }
+        if (ext & (1u << 8)) {
+            write_type_args(*e.type_args);
+        }
+        if (ext & (1u << 9)) {
+            write_instance_call(*e.instance_call);
+        }
         if (ext & (1u << 10)) {
             write_iface_ref(e.bound_interface);
             write_iface_ref(e.dyn_interface);
@@ -1017,24 +1238,34 @@ struct AstWriter {
                 w.varu(e.dyn_slot_calls->size());
                 for (const auto& sc : *e.dyn_slot_calls) {
                     w.b(sc != nullptr);
-                    if (sc) write_instance_call(*sc);
+                    if (sc) {
+                        write_instance_call(*sc);
+                    }
                 }
             }
             w.b(e.bound_arguments != nullptr);
             if (e.bound_arguments) {
                 w.varu(e.bound_arguments->size());
-                for (const auto& ba : *e.bound_arguments) write_type(ba);
+                for (const auto& ba : *e.bound_arguments) {
+                    write_type(ba);
+                }
             }
         }
         if (ext & (1u << 11)) {
             w.b(e.borrow_source.has_value());
-            if (e.borrow_source) w.varu(*e.borrow_source);
+            if (e.borrow_source) {
+                w.varu(*e.borrow_source);
+            }
             w.varu(e.borrow_field.size());
-            for (const size_t bf : e.borrow_field) w.varu(bf);
+            for (const size_t bf : e.borrow_field) {
+                w.varu(bf);
+            }
             w.b(e.borrow_sources_more != nullptr);
             if (e.borrow_sources_more) {
                 w.varu(e.borrow_sources_more->size());
-                for (const size_t bs : *e.borrow_sources_more) w.varu(bs);
+                for (const size_t bs : *e.borrow_sources_more) {
+                    w.varu(bs);
+                }
             }
             write_store_plan(e.store_into);
         }
@@ -1046,9 +1277,13 @@ struct AstWriter {
         }
         if (ext & (1u << 13)) {
             w.varu(e.field_names.size());
-            for (const auto& fn : e.field_names) w.str(fn);
+            for (const auto& fn : e.field_names) {
+                w.str(fn);
+            }
             w.varu(e.field_indices.size());
-            for (const size_t fi : e.field_indices) w.varu(fi);
+            for (const size_t fi : e.field_indices) {
+                w.varu(fi);
+            }
         }
     }
 
@@ -1062,20 +1297,48 @@ struct AstWriter {
     void write_stmt(const Stmt& s) {
         w.u8(static_cast<uint8_t>(s.kind));
         uint16_t flags = 0;
-        if (s.mutable_binding) flags |= (1u << 0);
-        if (s.value_first) flags |= (1u << 1);
-        if (s.unsafe_block) flags |= (1u << 2);
-        if (s.if_let_pattern) flags |= (1u << 3);
-        if (s.range_for) flags |= (1u << 4);
-        if (s.for_in) flags |= (1u << 5);
-        if (s.for_exclusive) flags |= (1u << 6);
-        if (s.for_enumerate) flags |= (1u << 7);
-        if (s.destructure_part) flags |= (1u << 8);
-        if (s.destructure_end) flags |= (1u << 9);
-        if (s.destructure) flags |= (1u << 10);
-        if (s.const_for) flags |= (1u << 11);
-        if (s.annotation) flags |= (1u << 12);
-        if (!s.op.empty() || !s.label.empty()) flags |= (1u << 13);
+        if (s.mutable_binding) {
+            flags |= (1u << 0);
+        }
+        if (s.value_first) {
+            flags |= (1u << 1);
+        }
+        if (s.unsafe_block) {
+            flags |= (1u << 2);
+        }
+        if (s.if_let_pattern) {
+            flags |= (1u << 3);
+        }
+        if (s.range_for) {
+            flags |= (1u << 4);
+        }
+        if (s.for_in) {
+            flags |= (1u << 5);
+        }
+        if (s.for_exclusive) {
+            flags |= (1u << 6);
+        }
+        if (s.for_enumerate) {
+            flags |= (1u << 7);
+        }
+        if (s.destructure_part) {
+            flags |= (1u << 8);
+        }
+        if (s.destructure_end) {
+            flags |= (1u << 9);
+        }
+        if (s.destructure) {
+            flags |= (1u << 10);
+        }
+        if (s.const_for) {
+            flags |= (1u << 11);
+        }
+        if (s.annotation) {
+            flags |= (1u << 12);
+        }
+        if (!s.op.empty() || !s.label.empty()) {
+            flags |= (1u << 13);
+        }
         w.u16(flags);
         w.span(s.span);
         w.vari(s.symbol);
@@ -1089,13 +1352,21 @@ struct AstWriter {
             const auto& d = *s.destructure;
             write_type(d.type);
             w.varu(d.fields.size());
-            for (const auto& x : d.fields) w.str(x);
+            for (const auto& x : d.fields) {
+                w.str(x);
+            }
             w.varu(d.names.size());
-            for (const auto& x : d.names) w.str(x);
+            for (const auto& x : d.names) {
+                w.str(x);
+            }
             w.varu(d.spans.size());
-            for (const auto& x : d.spans) w.span(x);
+            for (const auto& x : d.spans) {
+                w.span(x);
+            }
             w.varu(d.indices.size());
-            for (const size_t x : d.indices) w.varu(x);
+            for (const size_t x : d.indices) {
+                w.varu(x);
+            }
             w.varu(d.arity);
             w.b(d.rest);
             w.b(d.tuple);
@@ -1109,7 +1380,9 @@ struct AstWriter {
             w.str(cf.param_name);
             write_generic_params(cf.bounds);
             w.varu(cf.prefix_types.size());
-            for (const auto& pt : cf.prefix_types) write_type(pt);
+            for (const auto& pt : cf.prefix_types) {
+                write_type(pt);
+            }
             write_type(cf.target_type);
             write_type(cf.field_type);
             w.vari(cf.parent_variant_symbol);
@@ -1122,7 +1395,9 @@ struct AstWriter {
         write_opt_expr(s.condition.get());
         write_opt_expr(s.place.get());
         w.varu(s.statements.size());
-        for (const auto& st : s.statements) write_opt_stmt(st.get());
+        for (const auto& st : s.statements) {
+            write_opt_stmt(st.get());
+        }
         write_opt_stmt(s.body.get());
         write_opt_stmt(s.otherwise.get());
         write_opt_stmt(s.init.get());
@@ -1134,9 +1409,13 @@ struct AstWriter {
         w.varu(rv.entries.size());
         for (const auto& e : rv.entries) {
             w.varu(e.field_names.size());
-            for (const auto& fn : e.field_names) w.str(fn);
+            for (const auto& fn : e.field_names) {
+                w.str(fn);
+            }
             w.varu(e.field_indices.size());
-            for (const size_t fi : e.field_indices) w.varu(fi);
+            for (const size_t fi : e.field_indices) {
+                w.varu(fi);
+            }
             w.b(e.exclusive);
             w.span(e.span);
         }
@@ -1155,29 +1434,43 @@ struct AstWriter {
         w.str(f.destructor_target);
         w.str(f.borrow_from);
         w.varu(f.borrow_from_fields.size());
-        for (const auto& s : f.borrow_from_fields) w.str(s);
+        for (const auto& s : f.borrow_from_fields) {
+            w.str(s);
+        }
         w.varu(f.borrow_field.size());
-        for (const size_t x : f.borrow_field) w.varu(x);
+        for (const size_t x : f.borrow_field) {
+            w.varu(x);
+        }
         w.u8(static_cast<uint8_t>(f.abi));
         w.vari(f.dyn_slot);
         w.b(f.borrow_source.has_value());
-        if (f.borrow_source) w.varu(*f.borrow_source);
+        if (f.borrow_source) {
+            w.varu(*f.borrow_source);
+        }
         w.varu(f.borrow_from_more.size());
-        for (const auto& s : f.borrow_from_more) w.str(s);
+        for (const auto& s : f.borrow_from_more) {
+            w.str(s);
+        }
         w.b(f.borrow_sources_more != nullptr);
         if (f.borrow_sources_more) {
             w.varu(f.borrow_sources_more->size());
-            for (const size_t x : *f.borrow_sources_more) w.varu(x);
+            for (const size_t x : *f.borrow_sources_more) {
+                w.varu(x);
+            }
         }
         w.span(f.receiver_view_span);
         w.varu(f.receiver_view_entries.size());
-        for (const auto& s : f.receiver_view_entries) w.str(s);
+        for (const auto& s : f.receiver_view_entries) {
+            w.str(s);
+        }
         write_receiver_view(f.exported_receiver_view);
         write_receiver_view(f.inferred_receiver_view);
         w.span(f.span);
         uint64_t flags = 0;
         auto set_bit = [&](unsigned bit, bool v) {
-            if (v) flags |= (uint64_t{1} << bit);
+            if (v) {
+                flags |= (uint64_t{1} << bit);
+            }
         };
         set_bit(0, f.borrow_carried);
         set_bit(1, f.c_variadic);
@@ -1223,18 +1516,26 @@ struct AstWriter {
         w.u8(static_cast<uint8_t>(f.c_abi));
         write_store_plan(f.store_into);
         w.varu(f.target_features.size());
-        for (const auto& s : f.target_features) w.str(s);
+        for (const auto& s : f.target_features) {
+            w.str(s);
+        }
         w.varu(f.inherited_target_features.size());
-        for (const auto& s : f.inherited_target_features) w.str(s);
+        for (const auto& s : f.inherited_target_features) {
+            w.str(s);
+        }
         write_generic_params(f.generics);
         write_generic_params(f.owner_bounds);
         w.span(f.owner_bounds_span);
         w.varu(f.owner_generics);
         write_opt_type(f.method_type);
         w.b(f.conformance_statement.has_value());
-        if (f.conformance_statement) w.varu(*f.conformance_statement);
+        if (f.conformance_statement) {
+            w.varu(*f.conformance_statement);
+        }
         w.varu(f.also_implements.size());
-        for (const size_t x : f.also_implements) w.varu(x);
+        for (const size_t x : f.also_implements) {
+            w.varu(x);
+        }
         write_opt_type(f.receiver_path);
         write_opt_type(f.conformance_qualifier);
         write_iface_ref(f.bound_interface);
@@ -1243,7 +1544,9 @@ struct AstWriter {
         w.b(f.bound_arguments != nullptr);
         if (f.bound_arguments) {
             w.varu(f.bound_arguments->size());
-            for (const auto& t : *f.bound_arguments) write_type(t);
+            for (const auto& t : *f.bound_arguments) {
+                write_type(t);
+            }
         }
         write_type(f.result);
         w.varu(f.parameters.size());
@@ -1257,9 +1560,13 @@ struct AstWriter {
             w.b(p.params);
         }
         w.varu(f.replaces_parameters.size());
-        for (const bool bit : f.replaces_parameters) w.b(bit);
+        for (const bool bit : f.replaces_parameters) {
+            w.b(bit);
+        }
         w.varu(f.replacement_spans.size());
-        for (const auto& sp : f.replacement_spans) w.span(sp);
+        for (const auto& sp : f.replacement_spans) {
+            w.span(sp);
+        }
         w.varu(f.replacement_calls.size());
         for (const auto& rc : f.replacement_calls) {
             w.str(rc.callee);
@@ -1271,24 +1578,44 @@ struct AstWriter {
         w.span(f.lazy_body);
         write_target_preds(f.target_conditions);
         w.varu(f.closure_outer.size());
-        for (const auto& s : f.closure_outer) w.str(s);
+        for (const auto& s : f.closure_outer) {
+            w.str(s);
+        }
         w.varu(f.closure_moves.size());
-        for (const auto& s : f.closure_moves) w.str(s);
+        for (const auto& s : f.closure_moves) {
+            w.str(s);
+        }
         w.varu(f.closure_captures.size());
         for (const auto& cap : f.closure_captures) {
             w.str(cap.name);
             uint8_t cflags = 0;
-            if (cap.assigned) cflags |= (1u << 0);
-            if (cap.receiver) cflags |= (1u << 1);
-            if (cap.called) cflags |= (1u << 2);
-            if (cap.by_copy) cflags |= (1u << 3);
-            if (cap.written_through) cflags |= (1u << 4);
-            if (cap.moved) cflags |= (1u << 5);
-            if (cap.consumed) cflags |= (1u << 6);
+            if (cap.assigned) {
+                cflags |= (1u << 0);
+            }
+            if (cap.receiver) {
+                cflags |= (1u << 1);
+            }
+            if (cap.called) {
+                cflags |= (1u << 2);
+            }
+            if (cap.by_copy) {
+                cflags |= (1u << 3);
+            }
+            if (cap.written_through) {
+                cflags |= (1u << 4);
+            }
+            if (cap.moved) {
+                cflags |= (1u << 5);
+            }
+            if (cap.consumed) {
+                cflags |= (1u << 6);
+            }
             w.u8(cflags);
             w.u8(cap.reborrow);
             w.varu(cap.methods.size());
-            for (const auto& m : cap.methods) w.str(m);
+            for (const auto& m : cap.methods) {
+                w.str(m);
+            }
             w.varu(cap.passed.size());
             for (const auto& [cn, ci] : cap.passed) {
                 w.str(cn);
@@ -1299,13 +1626,17 @@ struct AstWriter {
         for (const auto& [sym, path] : f.partial_moves) {
             w.vari(sym);
             w.varu(path.size());
-            for (const size_t x : path) w.varu(x);
+            for (const size_t x : path) {
+                w.varu(x);
+            }
         }
         w.span(f.doc);
         w.str(f.test_name);
         w.str(f.test_panics);
         w.varu(f.test_tags.size());
-        for (const auto& s : f.test_tags) w.str(s);
+        for (const auto& s : f.test_tags) {
+            w.str(s);
+        }
     }
 
     void write_field(const Field& f) {
@@ -1326,9 +1657,9 @@ struct AstWriter {
             return;
         }
         write_fn_ref(s.destructor);
-        // `Structure::interface_methods` is persisted in `ProgramTablesBlob::struct_interface_methods`
-        // so cross-module stdlib impls (`std.path` -> `StringView impl PathLike`, etc.) survive
-        // subset-filtered union-merges.
+        // `Structure::interface_methods` is persisted in
+        // `ProgramTablesBlob::struct_interface_methods` so cross-module stdlib impls (`std.path` ->
+        // `StringView impl PathLike`, etc.) survive subset-filtered union-merges.
         if (s.tuple) {
             auto* saved_touched = touched_modules;
             touched_modules = nullptr; // tuple's `generic_unit` is an arbitrary first-creator unit
@@ -1351,12 +1682,18 @@ struct AstWriter {
         w.span(s.span);
         w.span(s.doc);
         w.varu(s.fields.size());
-        for (const auto& fld : s.fields) write_field(fld);
+        for (const auto& fld : s.fields) {
+            write_field(fld);
+        }
         write_generic_params(s.generics);
         w.varu(s.written_fields.size());
-        for (const auto& wf : s.written_fields) write_type(wf);
+        for (const auto& wf : s.written_fields) {
+            write_type(wf);
+        }
         w.varu(s.instance_args.size());
-        for (const auto& ia : s.instance_args) write_type(ia);
+        for (const auto& ia : s.instance_args) {
+            write_type(ia);
+        }
         write_target_preds(s.target_conditions);
         write_builtin_anns(s.annotations);
         write_user_anns(s.user_annotations);
@@ -1368,13 +1705,17 @@ struct AstWriter {
             w.span(m.span);
         }
         w.varu(s.linear_consumers.size());
-        for (const auto& lc : s.linear_consumers) w.str(lc);
+        for (const auto& lc : s.linear_consumers) {
+            w.str(lc);
+        }
         w.str(s.name);
         w.str(s.module_name);
         write_type(s.type);
         uint32_t flags = 0;
         auto set_bit = [&](unsigned bit, bool v) {
-            if (v) flags |= (uint32_t{1} << bit);
+            if (v) {
+                flags |= (uint32_t{1} << bit);
+            }
         };
         set_bit(0, s.public_symbol);
         set_bit(1, s.poisoned);
@@ -1395,11 +1736,17 @@ struct AstWriter {
         set_bit(16, s.unsafe_reload_safe);
         w.varu(flags);
         w.varu(s.share_needs.size());
-        for (const uint8_t x : s.share_needs) w.u8(x);
+        for (const uint8_t x : s.share_needs) {
+            w.u8(x);
+        }
         w.varu(s.transfer_needs.size());
-        for (const uint8_t x : s.transfer_needs) w.u8(x);
+        for (const uint8_t x : s.transfer_needs) {
+            w.u8(x);
+        }
         w.varu(s.reload_safe_needs.size());
-        for (const uint8_t x : s.reload_safe_needs) w.u8(x);
+        for (const uint8_t x : s.reload_safe_needs) {
+            w.u8(x);
+        }
     }
 
     void write_enumeration(const Enumeration& e, bool is_program_owned,
@@ -1416,7 +1763,9 @@ struct AstWriter {
             w.str(v.name);
             w.span(v.span);
             w.varu(v.fields.size());
-            for (const auto& f : v.fields) write_field(f);
+            for (const auto& f : v.fields) {
+                write_field(f);
+            }
             w.span(v.doc);
             w.b(v.wraps);
             write_target_preds(v.target_conditions);
@@ -1432,33 +1781,57 @@ struct AstWriter {
         w.varu(e.written_fields.size());
         for (const auto& wf : e.written_fields) {
             w.varu(wf.size());
-            for (const auto& t : wf) write_type(t);
+            for (const auto& t : wf) {
+                write_type(t);
+            }
         }
         if (is_program_owned) {
             write_enum_ref(e.instance_of);
         }
         w.varu(e.instance_args.size());
-        for (const auto& ia : e.instance_args) write_type(ia);
+        for (const auto& ia : e.instance_args) {
+            write_type(ia);
+        }
         w.varu(e.instance_depth);
         write_fn_ref(e.destructor);
         write_target_preds(e.target_conditions);
         uint16_t flags = 0;
-        if (e.ref_enum) flags |= (1u << 0);
-        if (e.linear) flags |= (1u << 1);
-        if (e.poisoned) flags |= (1u << 2);
-        if (e.placeholder) flags |= (1u << 3);
-        if (e.unsafe_share) flags |= (1u << 4);
-        if (e.unsafe_transfer) flags |= (1u << 5);
-        if (e.unsafe_reload_safe) flags |= (1u << 6);
+        if (e.ref_enum) {
+            flags |= (1u << 0);
+        }
+        if (e.linear) {
+            flags |= (1u << 1);
+        }
+        if (e.poisoned) {
+            flags |= (1u << 2);
+        }
+        if (e.placeholder) {
+            flags |= (1u << 3);
+        }
+        if (e.unsafe_share) {
+            flags |= (1u << 4);
+        }
+        if (e.unsafe_transfer) {
+            flags |= (1u << 5);
+        }
+        if (e.unsafe_reload_safe) {
+            flags |= (1u << 6);
+        }
         w.u16(flags);
         w.vari(e.import_phase);
         w.span(e.doc);
         w.varu(e.share_needs.size());
-        for (const uint8_t x : e.share_needs) w.u8(x);
+        for (const uint8_t x : e.share_needs) {
+            w.u8(x);
+        }
         w.varu(e.transfer_needs.size());
-        for (const uint8_t x : e.transfer_needs) w.u8(x);
+        for (const uint8_t x : e.transfer_needs) {
+            w.u8(x);
+        }
         w.varu(e.reload_safe_needs.size());
-        for (const uint8_t x : e.reload_safe_needs) w.u8(x);
+        for (const uint8_t x : e.reload_safe_needs) {
+            w.u8(x);
+        }
     }
 
     void write_assoc_type(const AssociatedType& a) {
@@ -1493,9 +1866,13 @@ struct AstWriter {
         w.b(m.inactive);
         write_target_preds(m.target_conditions);
         w.varu(m.condition_inputs.size());
-        for (const auto& ci : m.condition_inputs) w.str(ci);
+        for (const auto& ci : m.condition_inputs) {
+            w.str(ci);
+        }
         w.varu(u.inactive_spans.size());
-        for (const auto& sp : u.inactive_spans) w.span(sp);
+        for (const auto& sp : u.inactive_spans) {
+            w.span(sp);
+        }
         w.varu(u.implicit_import_uses.size());
         for (const Module* im : u.implicit_import_uses) {
             write_mod_ref(im);
@@ -1525,10 +1902,14 @@ struct AstWriter {
 
         // Structures, Enumerations, Interfaces, Functions, Synthesized Methods
         w.varu(m.structures.size());
-        for (const auto& s : m.structures) write_structure(s, false);
+        for (const auto& s : m.structures) {
+            write_structure(s, false);
+        }
 
         w.varu(m.enumerations.size());
-        for (const auto& e : m.enumerations) write_enumeration(e, false);
+        for (const auto& e : m.enumerations) {
+            write_enumeration(e, false);
+        }
 
         w.varu(m.interfaces.size());
         for (const auto& iface : m.interfaces) {
@@ -1538,11 +1919,17 @@ struct AstWriter {
             w.b(iface.public_symbol);
             write_generic_params(iface.generics);
             w.varu(iface.requirements.size());
-            for (const auto& req : iface.requirements) write_function(req);
+            for (const auto& req : iface.requirements) {
+                write_function(req);
+            }
             w.varu(iface.types.size());
-            for (const auto& at : iface.types) write_assoc_type(at);
+            for (const auto& at : iface.types) {
+                write_assoc_type(at);
+            }
             w.varu(iface.constants.size());
-            for (const auto& ac : iface.constants) write_assoc_const(ac);
+            for (const auto& ac : iface.constants) {
+                write_assoc_const(ac);
+            }
             write_target_preds(iface.target_conditions);
             w.b(iface.poisoned);
             w.b(iface.placeholder);
@@ -1551,12 +1938,16 @@ struct AstWriter {
         }
 
         w.varu(m.functions.size());
-        for (const auto& f : m.functions) write_function(f);
+        for (const auto& f : m.functions) {
+            write_function(f);
+        }
 
         w.varu(m.synthesized_methods.size());
         for (const auto& fp : m.synthesized_methods) {
             w.b(fp != nullptr);
-            if (fp) write_function(*fp);
+            if (fp) {
+                write_function(*fp);
+            }
         }
 
         // Constants
@@ -1610,14 +2001,30 @@ struct AstWriter {
             w.u8(g.meta_annotation_targets);
             w.span(g.doc);
             uint16_t gflags = 0;
-            if (g.mutable_binding) gflags |= (1u << 0);
-            if (g.public_symbol) gflags |= (1u << 1);
-            if (g.c_extern) gflags |= (1u << 2);
-            if (g.dllimport) gflags |= (1u << 3);
-            if (g.poisoned) gflags |= (1u << 4);
-            if (g.is_static) gflags |= (1u << 5);
-            if (g.writable) gflags |= (1u << 6);
-            if (g.per_thread) gflags |= (1u << 7);
+            if (g.mutable_binding) {
+                gflags |= (1u << 0);
+            }
+            if (g.public_symbol) {
+                gflags |= (1u << 1);
+            }
+            if (g.c_extern) {
+                gflags |= (1u << 2);
+            }
+            if (g.dllimport) {
+                gflags |= (1u << 3);
+            }
+            if (g.poisoned) {
+                gflags |= (1u << 4);
+            }
+            if (g.is_static) {
+                gflags |= (1u << 5);
+            }
+            if (g.writable) {
+                gflags |= (1u << 6);
+            }
+            if (g.per_thread) {
+                gflags |= (1u << 7);
+            }
             w.u16(gflags);
             w.varu(g.size);
             w.varu(g.align);
@@ -1633,7 +2040,9 @@ struct AstWriter {
             w.span(sr.interface_span);
             w.span(sr.target_span);
             w.varu(sr.types.size());
-            for (const auto& at : sr.types) write_assoc_type(at);
+            for (const auto& at : sr.types) {
+                write_assoc_type(at);
+            }
             write_target_preds(sr.target_conditions);
             write_generic_params(sr.statement_generics);
             write_opt_type(sr.resolved_target);
@@ -1656,9 +2065,13 @@ struct AstWriter {
             w.span(cd.doc);
             write_opt_type(cd.resolved_target);
             w.b(cd.statement_record.has_value());
-            if (cd.statement_record) w.varu(*cd.statement_record);
+            if (cd.statement_record) {
+                w.varu(*cd.statement_record);
+            }
             w.b(cd.owner.has_value());
-            if (cd.owner) w.varu(*cd.owner);
+            if (cd.owner) {
+                w.varu(*cd.owner);
+            }
             w.b(cd.owner_enumeration);
             w.b(cd.poisoned);
         }
@@ -1684,7 +2097,9 @@ struct AstWriter {
             w.str(eo.suggestion);
             w.span(eo.span);
             w.varu(eo.respell.size());
-            for (const auto& rs : eo.respell) w.str(rs);
+            for (const auto& rs : eo.respell) {
+                w.str(rs);
+            }
         }
 
         // Static assertions
@@ -1879,7 +2294,9 @@ struct AstReader {
 
     void read_target_pred(TargetPredicate& p) {
         const DepthGuard dg(r);
-        if (!dg.ok) return;
+        if (!dg.ok) {
+            return;
+        }
         const uint8_t k = r.u8();
         if (k > static_cast<uint8_t>(TargetPredicate::Not)) {
             r.fail();
@@ -1890,50 +2307,76 @@ struct AstReader {
         p.value = r.str();
         p.span = r.span();
         const size_t n = r.count(max_vec_items, 4);
-        if (r.failed) return;
+        if (r.failed) {
+            return;
+        }
         p.children.resize(n);
         for (size_t i = 0; i < n; ++i) {
             read_target_pred(p.children[i]);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
         }
     }
     void read_target_preds(std::vector<TargetPredicate>& v) {
         const size_t n = r.count(max_vec_items, 4);
-        if (r.failed) return;
+        if (r.failed) {
+            return;
+        }
         v.resize(n);
         for (size_t i = 0; i < n; ++i) {
             read_target_pred(v[i]);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
         }
     }
     void read_builtin_ann(BuiltinAnnotation& a) {
         a.space = r.str();
         a.name = r.str();
-        if (r.b()) a.number = static_cast<unsigned long long>(r.varu());
-        if (r.b()) a.text = r.str();
+        if (r.b()) {
+            a.number = static_cast<unsigned long long>(r.varu());
+        }
+        if (r.b()) {
+            a.text = r.str();
+        }
         a.span = r.span();
         const size_t n = r.count(max_vec_items, 1);
-        if (r.failed) return;
+        if (r.failed) {
+            return;
+        }
         a.more_texts.resize(n);
-        for (size_t i = 0; i < n; ++i) a.more_texts[i] = r.str();
-        if (r.b()) a.constant = r.str();
+        for (size_t i = 0; i < n; ++i) {
+            a.more_texts[i] = r.str();
+        }
+        if (r.b()) {
+            a.constant = r.str();
+        }
         a.constant_span = r.span();
     }
     void read_builtin_anns(std::vector<BuiltinAnnotation>& v) {
         const size_t n = r.count(max_vec_items, 4);
-        if (r.failed) return;
+        if (r.failed) {
+            return;
+        }
         v.resize(n);
         for (size_t i = 0; i < n; ++i) {
             read_builtin_ann(v[i]);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
         }
     }
     void read_user_ann(UserAnnotation& u) {
         u.path = r.str();
         const size_t n = r.count(max_vec_items, 2);
-        if (r.failed) return;
+        if (r.failed) {
+            return;
+        }
         u.segment_spans.resize(n);
-        for (size_t i = 0; i < n; ++i) u.segment_spans[i] = r.span();
+        for (size_t i = 0; i < n; ++i) {
+            u.segment_spans[i] = r.span();
+        }
         u.path_span = r.span();
         u.span = r.span();
         if (auto e = [&] {
@@ -1954,11 +2397,15 @@ struct AstReader {
     }
     void read_user_anns(std::vector<UserAnnotation>& v) {
         const size_t n = r.count(max_vec_items, 4);
-        if (r.failed) return;
+        if (r.failed) {
+            return;
+        }
         v.resize(n);
         for (size_t i = 0; i < n; ++i) {
             read_user_ann(v[i]);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
         }
     }
 
@@ -1975,20 +2422,28 @@ struct AstReader {
     }
     std::shared_ptr<const TypeArguments> read_type_args() {
         const size_t n = r.count(max_vec_items, 4);
-        if (r.failed) return nullptr;
+        if (r.failed) {
+            return nullptr;
+        }
         auto vec = std::make_shared<TypeArguments>();
         vec->resize(n);
         for (size_t i = 0; i < n; ++i) {
             read_type_arg((*vec)[i]);
-            if (r.failed) return nullptr;
+            if (r.failed) {
+                return nullptr;
+            }
         }
         return vec;
     }
     void read_type(Type& t, bool own_traits) {
         const DepthGuard dg(r);
-        if (!dg.ok) return;
+        if (!dg.ok) {
+            return;
+        }
         const uint16_t flags = r.u16();
-        if (r.failed) return;
+        if (r.failed) {
+            return;
+        }
         const uint8_t form = static_cast<uint8_t>(flags & 0x0Fu);
         if (form > static_cast<uint8_t>(Type::Tuple)) {
             r.fail();
@@ -1998,8 +2453,12 @@ struct AstReader {
         t.self_spelled = (flags & (1u << 4)) != 0;
         t.name = r.type_name();
         t.length = (flags & (1u << 5)) != 0 ? r.varu() : 0;
-        if (flags & (1u << 6)) t.length_text = r.str();
-        if (flags & (1u << 7)) t.spelling = r.str();
+        if (flags & (1u << 6)) {
+            t.length_text = r.str();
+        }
+        if (flags & (1u << 7)) {
+            t.spelling = r.str();
+        }
         if (flags & (1u << 8)) {
             AstArenaPauseGuard pause;
             auto ex = std::make_shared<Expr>();
@@ -2029,12 +2488,16 @@ struct AstReader {
         }
         if (flags & (1u << 13)) {
             const size_t n = r.count(max_vec_items, 3);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             auto ps = std::make_shared<std::vector<Type>>();
             ps->resize(n);
             for (size_t i = 0; i < n; ++i) {
                 read_type((*ps)[i], false);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
             }
             t.params = std::move(ps);
         }
@@ -2051,21 +2514,31 @@ struct AstReader {
 
     void read_generic_param(GenericParam& g) {
         const DepthGuard dg(r);
-        if (!dg.ok) return;
+        if (!dg.ok) {
+            return;
+        }
         g.name = r.str();
         g.span = r.span();
         const size_t bn = r.count(max_vec_items, 1);
-        if (r.failed) return;
+        if (r.failed) {
+            return;
+        }
         g.bounds.resize(bn);
-        for (size_t i = 0; i < bn; ++i) g.bounds[i] = r.str();
+        for (size_t i = 0; i < bn; ++i) {
+            g.bounds[i] = r.str();
+        }
         read_opt_type(g.const_type);
         read_opt_type(g.default_type);
         read_type(g.type, false);
         const size_t in = r.count(max_vec_items, 1);
-        if (r.failed) return;
+        if (r.failed) {
+            return;
+        }
         if (in > 0) {
             std::vector<SnapIfaceRef> refs(in);
-            for (size_t i = 0; i < in; ++i) refs[i] = read_iface_ref();
+            for (size_t i = 0; i < in; ++i) {
+                refs[i] = read_iface_ref();
+            }
             if (fixups) {
                 fixups->generic_param_ifaces.push_back({&g, std::move(refs)});
             } else if (live_by_mod && live_program) {
@@ -2095,50 +2568,72 @@ struct AstReader {
         g.fn_bound_once = (flags & (1u << 11)) != 0;
 
         const size_t ban = r.count(max_vec_items, 1);
-        if (r.failed) return;
+        if (r.failed) {
+            return;
+        }
         g.bound_args.resize(ban);
         for (size_t i = 0; i < ban; ++i) {
             if (r.b()) {
                 g.bound_args[i] = read_type_args();
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
             }
         }
         const size_t ian = r.count(max_vec_items, 1);
-        if (r.failed) return;
+        if (r.failed) {
+            return;
+        }
         g.interface_args.resize(ian);
         for (size_t i = 0; i < ian; ++i) {
             const size_t tn = r.count(max_vec_items, 3);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             g.interface_args[i].resize(tn);
             for (size_t j = 0; j < tn; ++j) {
                 read_type(g.interface_args[i][j], false);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
             }
         }
         read_opt_type(g.fn_bound);
         read_opt_type(g.fn_signature);
         const size_t pn = r.count(max_vec_items, 4);
-        if (r.failed) return;
+        if (r.failed) {
+            return;
+        }
         g.projections.resize(pn);
         for (size_t i = 0; i < pn; ++i) {
             read_generic_param(g.projections[i]);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
         }
     }
     void read_generic_params(std::vector<GenericParam>& v) {
         const size_t n = r.count(max_vec_items, 4);
-        if (r.failed) return;
+        if (r.failed) {
+            return;
+        }
         v.resize(n);
         for (size_t i = 0; i < n; ++i) {
             read_generic_param(v[i]);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
         }
     }
 
     StorePlan read_store_plan() {
-        if (!r.b()) return nullptr;
+        if (!r.b()) {
+            return nullptr;
+        }
         const size_t n = r.count(max_vec_items, 3);
-        if (r.failed) return nullptr;
+        if (r.failed) {
+            return nullptr;
+        }
         auto vec = std::make_shared<std::vector<StoreInto>>();
         vec->resize(n);
         for (size_t i = 0; i < n; ++i) {
@@ -2149,7 +2644,9 @@ struct AstReader {
             si.whole = (flags & 2u) != 0;
             si.opaque = (flags & 4u) != 0;
             const size_t sn = r.count(max_vec_items, 2);
-            if (r.failed) return nullptr;
+            if (r.failed) {
+                return nullptr;
+            }
             si.sources.resize(sn);
             for (size_t j = 0; j < sn; ++j) {
                 si.sources[j].index = static_cast<size_t>(r.varu());
@@ -2168,20 +2665,28 @@ struct AstReader {
         std::pair<SnapFnRef, std::vector<Type>> out;
         out.first = read_fn_ref();
         const size_t n = r.count(max_vec_items, 3);
-        if (r.failed) return out;
+        if (r.failed) {
+            return out;
+        }
         out.second.resize(n);
         for (size_t i = 0; i < n; ++i) {
             read_type(out.second[i], false);
-            if (r.failed) return out;
+            if (r.failed) {
+                return out;
+            }
         }
         return out;
     }
 
     E read_opt_expr() {
-        if (!r.b()) return nullptr;
+        if (!r.b()) {
+            return nullptr;
+        }
         auto e = make_expr();
         read_expr(*e);
-        if (r.failed) return nullptr;
+        if (r.failed) {
+            return nullptr;
+        }
         return e;
     }
 
@@ -2194,7 +2699,9 @@ struct AstReader {
 
     std::shared_ptr<MatchPattern> read_match_pattern() {
         const DepthGuard dg(r);
-        if (!dg.ok) return nullptr;
+        if (!dg.ok) {
+            return nullptr;
+        }
         AstArenaPauseGuard pause;
         auto mp = std::make_shared<MatchPattern>();
         const uint8_t k = r.u8();
@@ -2207,22 +2714,30 @@ struct AstReader {
         mp->name = r.str();
         read_opt_type(mp->struct_type);
         const size_t en = r.count(max_vec_items, 3);
-        if (r.failed) return nullptr;
+        if (r.failed) {
+            return nullptr;
+        }
         mp->entries.resize(en);
         for (size_t i = 0; i < en; ++i) {
             mp->entries[i].key = r.str();
             mp->entries[i].span = r.span();
             if (r.b()) {
                 mp->entries[i].sub = read_match_pattern();
-                if (r.failed) return nullptr;
+                if (r.failed) {
+                    return nullptr;
+                }
             }
         }
         const size_t vn = r.count(max_vec_items, 3);
-        if (r.failed) return nullptr;
+        if (r.failed) {
+            return nullptr;
+        }
         mp->values.resize(vn);
         for (size_t i = 0; i < vn; ++i) {
             read_match_value_pattern(mp->values[i]);
-            if (r.failed) return nullptr;
+            if (r.failed) {
+                return nullptr;
+            }
         }
         mp->bool_val = r.b();
         mp->arity = static_cast<size_t>(r.varu());
@@ -2232,34 +2747,52 @@ struct AstReader {
 
     void read_match_arm(MatchArm& arm) {
         const DepthGuard dg(r);
-        if (!dg.ok) return;
+        if (!dg.ok) {
+            return;
+        }
         arm.span = r.span();
         arm.variant = r.str();
         auto read_strs = [&](std::vector<std::string>& v) {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             v.resize(n);
-            for (size_t i = 0; i < n; ++i) v[i] = r.str();
+            for (size_t i = 0; i < n; ++i) {
+                v[i] = r.str();
+            }
         };
         read_strs(arm.fields);
         read_strs(arm.bindings);
         {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             arm.field_indices.resize(n);
-            for (size_t i = 0; i < n; ++i) arm.field_indices[i] = static_cast<size_t>(r.varu());
+            for (size_t i = 0; i < n; ++i) {
+                arm.field_indices[i] = static_cast<size_t>(r.varu());
+            }
         }
         {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             arm.symbols.resize(n);
-            for (size_t i = 0; i < n; ++i) arm.symbols[i] = static_cast<int>(r.vari());
+            for (size_t i = 0; i < n; ++i) {
+                arm.symbols[i] = static_cast<int>(r.vari());
+            }
         }
         {
             const size_t n = r.count(max_vec_items, 3);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             arm.types.resize(n);
-            for (size_t i = 0; i < n; ++i) read_type(arm.types[i], false);
+            for (size_t i = 0; i < n; ++i) {
+                read_type(arm.types[i], false);
+            }
         }
         arm.variant_index = static_cast<size_t>(r.varu());
         const uint8_t flags = r.u8();
@@ -2269,49 +2802,72 @@ struct AstReader {
         arm.is_struct_pattern = (flags & (1u << 3)) != 0;
         {
             const size_t n = r.count(max_vec_items, 3);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             arm.values.resize(n);
-            for (size_t i = 0; i < n; ++i) read_match_value_pattern(arm.values[i]);
+            for (size_t i = 0; i < n; ++i) {
+                read_match_value_pattern(arm.values[i]);
+            }
         }
         if (r.b()) {
             arm.pattern = read_match_pattern();
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
         }
         {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             arm.payload_patterns.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 if (r.b()) {
                     arm.payload_patterns[i] = read_match_pattern();
-                    if (r.failed) return;
+                    if (r.failed) {
+                        return;
+                    }
                 }
             }
         }
         {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             arm.field_paths.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 const size_t pn = r.count(max_vec_items, 1);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
                 arm.field_paths[i].resize(pn);
-                for (size_t j = 0; j < pn; ++j)
+                for (size_t j = 0; j < pn; ++j) {
                     arm.field_paths[i][j] = static_cast<size_t>(r.varu());
+                }
             }
         }
         {
             const size_t n = r.count(max_vec_items, 4);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             arm.field_tests.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 auto& ft = arm.field_tests[i];
                 const size_t pn = r.count(max_vec_items, 1);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
                 ft.path.resize(pn);
-                for (size_t j = 0; j < pn; ++j) ft.path[j] = static_cast<size_t>(r.varu());
+                for (size_t j = 0; j < pn; ++j) {
+                    ft.path[j] = static_cast<size_t>(r.varu());
+                }
                 const size_t rn = r.count(max_vec_items, 2);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
                 ft.ranges.resize(rn);
                 for (size_t j = 0; j < rn; ++j) {
                     ft.ranges[j].low = r.wide();
@@ -2327,14 +2883,19 @@ struct AstReader {
         }
         {
             const size_t n = r.count(max_vec_items, 3);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             arm.drop_paths.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 const size_t pn = r.count(max_vec_items, 1);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
                 arm.drop_paths[i].first.resize(pn);
-                for (size_t j = 0; j < pn; ++j)
+                for (size_t j = 0; j < pn; ++j) {
                     arm.drop_paths[i].first[j] = static_cast<size_t>(r.varu());
+                }
                 read_type(arm.drop_paths[i].second, false);
             }
         }
@@ -2346,7 +2907,9 @@ struct AstReader {
 
     void read_expr(Expr& e) {
         const DepthGuard dg(r);
-        if (!dg.ok) return;
+        if (!dg.ok) {
+            return;
+        }
         const uint8_t k = r.u8();
         const uint8_t lit = r.u8();
         if (r.failed || k > static_cast<uint8_t>(Expr::PointerMethod) ||
@@ -2360,7 +2923,9 @@ struct AstReader {
         e.text = r.str();
         const uint32_t flags = static_cast<uint32_t>(r.varu());
         const uint16_t ext = r.u16();
-        if (r.failed) return;
+        if (r.failed) {
+            return;
+        }
         e.parenthesized = (flags & (1u << 0)) != 0;
         e.raw_value_read = (flags & (1u << 1)) != 0;
         e.range_index = (flags & (1u << 2)) != 0;
@@ -2390,22 +2955,30 @@ struct AstReader {
         read_type(e.type, false);
         if (ext & (1u << 0)) {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             e.args.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 e.args[i] = read_opt_expr();
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
             }
         }
         if (ext & (1u << 1)) {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             e.arms.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 if (r.b()) {
                     e.arms[i] = make_match_arm();
                     read_match_arm(*e.arms[i]);
-                    if (r.failed) return;
+                    if (r.failed) {
+                        return;
+                    }
                 }
             }
         }
@@ -2420,15 +2993,23 @@ struct AstReader {
             read_type(ct, false);
             e.cast_type = std::move(ct);
         }
-        if (ext & (1u << 4)) e.constant = r.wide();
-        if (ext & (1u << 5)) e.floating_constant = r.f64();
+        if (ext & (1u << 4)) {
+            e.constant = r.wide();
+        }
+        if (ext & (1u << 5)) {
+            e.floating_constant = r.f64();
+        }
         if (ext & (1u << 6)) {
             e.symbol = static_cast<int>(r.vari());
             e.dyn_slot = static_cast<int>(r.vari());
             e.wrap = static_cast<int>(r.vari());
         }
-        if (ext & (1u << 7)) e.link_name = r.str();
-        if (ext & (1u << 8)) e.type_args = read_type_args();
+        if (ext & (1u << 7)) {
+            e.link_name = r.str();
+        }
+        if (ext & (1u << 8)) {
+            e.type_args = read_type_args();
+        }
 
         StdSnapshotUnitFixups::ExprPtrFixup efix;
         efix.expr = &e;
@@ -2478,7 +3059,9 @@ struct AstReader {
             }
             if (r.b()) {
                 const size_t n = r.count(max_vec_items, 1);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
                 if (fixups) {
                     efix.has_dyn_slot_calls = true;
                     efix.dyn_slot_calls.resize(n);
@@ -2489,8 +3072,7 @@ struct AstReader {
                     }
                     need_efix = true;
                 } else {
-                    auto vec = std::make_shared<
-                        std::vector<std::shared_ptr<const InstanceCall>>>();
+                    auto vec = std::make_shared<std::vector<std::shared_ptr<const InstanceCall>>>();
                     vec->resize(n);
                     for (size_t i = 0; i < n; ++i) {
                         if (r.b()) {
@@ -2510,10 +3092,14 @@ struct AstReader {
             }
             if (r.b()) {
                 const size_t n = r.count(max_vec_items, 3);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
                 auto ba = std::make_shared<std::vector<Type>>();
                 ba->resize(n);
-                for (size_t i = 0; i < n; ++i) read_type((*ba)[i], false);
+                for (size_t i = 0; i < n; ++i) {
+                    read_type((*ba)[i], false);
+                }
                 e.bound_arguments = std::move(ba);
             }
         }
@@ -2521,17 +3107,27 @@ struct AstReader {
             fixups->expr_ptrs.push_back(std::move(efix));
         }
         if (ext & (1u << 11)) {
-            if (r.b()) e.borrow_source = static_cast<size_t>(r.varu());
+            if (r.b()) {
+                e.borrow_source = static_cast<size_t>(r.varu());
+            }
             const size_t bfn = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             e.borrow_field.resize(bfn);
-            for (size_t i = 0; i < bfn; ++i) e.borrow_field[i] = static_cast<size_t>(r.varu());
+            for (size_t i = 0; i < bfn; ++i) {
+                e.borrow_field[i] = static_cast<size_t>(r.varu());
+            }
             if (r.b()) {
                 const size_t bmn = r.count(max_vec_items, 1);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
                 auto bm = std::make_shared<std::vector<size_t>>();
                 bm->resize(bmn);
-                for (size_t i = 0; i < bmn; ++i) (*bm)[i] = static_cast<size_t>(r.varu());
+                for (size_t i = 0; i < bmn; ++i) {
+                    (*bm)[i] = static_cast<size_t>(r.varu());
+                }
                 e.borrow_sources_more = std::move(bm);
             }
             e.store_into = read_store_plan();
@@ -2544,27 +3140,41 @@ struct AstReader {
         }
         if (ext & (1u << 13)) {
             const size_t fnn = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             e.field_names.resize(fnn);
-            for (size_t i = 0; i < fnn; ++i) e.field_names[i] = r.str();
+            for (size_t i = 0; i < fnn; ++i) {
+                e.field_names[i] = r.str();
+            }
             const size_t fin = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             e.field_indices.resize(fin);
-            for (size_t i = 0; i < fin; ++i) e.field_indices[i] = static_cast<size_t>(r.varu());
+            for (size_t i = 0; i < fin; ++i) {
+                e.field_indices[i] = static_cast<size_t>(r.varu());
+            }
         }
     }
 
     S read_opt_stmt() {
-        if (!r.b()) return nullptr;
+        if (!r.b()) {
+            return nullptr;
+        }
         auto s = make_stmt();
         read_stmt(*s);
-        if (r.failed) return nullptr;
+        if (r.failed) {
+            return nullptr;
+        }
         return s;
     }
 
     void read_stmt(Stmt& s) {
         const DepthGuard dg(r);
-        if (!dg.ok) return;
+        if (!dg.ok) {
+            return;
+        }
         const uint8_t k = r.u8();
         if (r.failed || k > static_cast<uint8_t>(Stmt::ConstFor)) {
             r.fail();
@@ -2572,7 +3182,9 @@ struct AstReader {
         }
         s.kind = static_cast<Stmt::Kind>(k);
         const uint16_t flags = r.u16();
-        if (r.failed) return;
+        if (r.failed) {
+            return;
+        }
         s.mutable_binding = (flags & (1u << 0)) != 0;
         s.value_first = (flags & (1u << 1)) != 0;
         s.unsafe_block = (flags & (1u << 2)) != 0;
@@ -2595,21 +3207,37 @@ struct AstReader {
             auto d = std::make_shared<Stmt::Destructure>();
             read_type(d->type, false);
             const size_t fn = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             d->fields.resize(fn);
-            for (size_t i = 0; i < fn; ++i) d->fields[i] = r.str();
+            for (size_t i = 0; i < fn; ++i) {
+                d->fields[i] = r.str();
+            }
             const size_t nn = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             d->names.resize(nn);
-            for (size_t i = 0; i < nn; ++i) d->names[i] = r.str();
+            for (size_t i = 0; i < nn; ++i) {
+                d->names[i] = r.str();
+            }
             const size_t sn = r.count(max_vec_items, 2);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             d->spans.resize(sn);
-            for (size_t i = 0; i < sn; ++i) d->spans[i] = r.span();
+            for (size_t i = 0; i < sn; ++i) {
+                d->spans[i] = r.span();
+            }
             const size_t in = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             d->indices.resize(in);
-            for (size_t i = 0; i < in; ++i) d->indices[i] = static_cast<size_t>(r.varu());
+            for (size_t i = 0; i < in; ++i) {
+                d->indices[i] = static_cast<size_t>(r.varu());
+            }
             d->arity = static_cast<size_t>(r.varu());
             d->rest = r.b();
             d->tuple = r.b();
@@ -2629,9 +3257,13 @@ struct AstReader {
             cf->param_name = r.str();
             read_generic_params(cf->bounds);
             const size_t pn = r.count(max_vec_items, 3);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             cf->prefix_types.resize(pn);
-            for (size_t i = 0; i < pn; ++i) read_type(cf->prefix_types[i], false);
+            for (size_t i = 0; i < pn; ++i) {
+                read_type(cf->prefix_types[i], false);
+            }
             read_type(cf->target_type, false);
             read_type(cf->field_type, false);
             cf->parent_variant_symbol = static_cast<int>(r.vari());
@@ -2647,11 +3279,15 @@ struct AstReader {
         s.condition = read_opt_expr();
         s.place = read_opt_expr();
         const size_t stn = r.count(max_vec_items, 1);
-        if (r.failed) return;
+        if (r.failed) {
+            return;
+        }
         s.statements.resize(stn);
         for (size_t i = 0; i < stn; ++i) {
             s.statements[i] = read_opt_stmt();
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
         }
         s.body = read_opt_stmt();
         s.otherwise = read_opt_stmt();
@@ -2662,18 +3298,28 @@ struct AstReader {
     void read_receiver_view(ReceiverView& rv) {
         rv.active = r.b();
         const size_t n = r.count(max_vec_items, 3);
-        if (r.failed) return;
+        if (r.failed) {
+            return;
+        }
         rv.entries.resize(n);
         for (size_t i = 0; i < n; ++i) {
             auto& e = rv.entries[i];
             const size_t fn = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             e.field_names.resize(fn);
-            for (size_t j = 0; j < fn; ++j) e.field_names[j] = r.str();
+            for (size_t j = 0; j < fn; ++j) {
+                e.field_names[j] = r.str();
+            }
             const size_t fi = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             e.field_indices.resize(fi);
-            for (size_t j = 0; j < fi; ++j) e.field_indices[j] = static_cast<size_t>(r.varu());
+            for (size_t j = 0; j < fi; ++j) {
+                e.field_indices[j] = static_cast<size_t>(r.varu());
+            }
             e.exclusive = r.b();
             e.span = r.span();
         }
@@ -2689,15 +3335,23 @@ struct AstReader {
         f.borrow_from = r.str();
         {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             f.borrow_from_fields.resize(n);
-            for (size_t i = 0; i < n; ++i) f.borrow_from_fields[i] = r.str();
+            for (size_t i = 0; i < n; ++i) {
+                f.borrow_from_fields[i] = r.str();
+            }
         }
         {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             f.borrow_field.resize(n);
-            for (size_t i = 0; i < n; ++i) f.borrow_field[i] = static_cast<size_t>(r.varu());
+            for (size_t i = 0; i < n; ++i) {
+                f.borrow_field[i] = static_cast<size_t>(r.varu());
+            }
         }
         const uint8_t abi = r.u8();
         if (abi > static_cast<uint8_t>(Abi::VectorCall)) {
@@ -2706,27 +3360,41 @@ struct AstReader {
         }
         f.abi = static_cast<Abi>(abi);
         f.dyn_slot = static_cast<int>(r.vari());
-        if (r.b()) f.borrow_source = static_cast<size_t>(r.varu());
+        if (r.b()) {
+            f.borrow_source = static_cast<size_t>(r.varu());
+        }
         {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             f.borrow_from_more.resize(n);
-            for (size_t i = 0; i < n; ++i) f.borrow_from_more[i] = r.str();
+            for (size_t i = 0; i < n; ++i) {
+                f.borrow_from_more[i] = r.str();
+            }
         }
         if (r.b()) {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             auto bsm = std::make_shared<std::vector<size_t>>();
             bsm->resize(n);
-            for (size_t i = 0; i < n; ++i) (*bsm)[i] = static_cast<size_t>(r.varu());
+            for (size_t i = 0; i < n; ++i) {
+                (*bsm)[i] = static_cast<size_t>(r.varu());
+            }
             f.borrow_sources_more = std::move(bsm);
         }
         f.receiver_view_span = r.span();
         {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             f.receiver_view_entries.resize(n);
-            for (size_t i = 0; i < n; ++i) f.receiver_view_entries[i] = r.str();
+            for (size_t i = 0; i < n; ++i) {
+                f.receiver_view_entries[i] = r.str();
+            }
         }
         read_receiver_view(f.exported_receiver_view);
         read_receiver_view(f.inferred_receiver_view);
@@ -2782,27 +3450,41 @@ struct AstReader {
         f.store_into = read_store_plan();
         {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             f.target_features.resize(n);
-            for (size_t i = 0; i < n; ++i) f.target_features[i] = r.str();
+            for (size_t i = 0; i < n; ++i) {
+                f.target_features[i] = r.str();
+            }
         }
         {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             f.inherited_target_features.resize(n);
-            for (size_t i = 0; i < n; ++i) f.inherited_target_features[i] = r.str();
+            for (size_t i = 0; i < n; ++i) {
+                f.inherited_target_features[i] = r.str();
+            }
         }
         read_generic_params(f.generics);
         read_generic_params(f.owner_bounds);
         f.owner_bounds_span = r.span();
         f.owner_generics = static_cast<size_t>(r.varu());
         read_opt_type(f.method_type);
-        if (r.b()) f.conformance_statement = static_cast<size_t>(r.varu());
+        if (r.b()) {
+            f.conformance_statement = static_cast<size_t>(r.varu());
+        }
         {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             f.also_implements.resize(n);
-            for (size_t i = 0; i < n; ++i) f.also_implements[i] = static_cast<size_t>(r.varu());
+            for (size_t i = 0; i < n; ++i) {
+                f.also_implements[i] = static_cast<size_t>(r.varu());
+            }
         }
         read_opt_type(f.receiver_path);
         read_opt_type(f.conformance_qualifier);
@@ -2838,16 +3520,22 @@ struct AstReader {
         }
         if (r.b()) {
             const size_t n = r.count(max_vec_items, 3);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             auto ba = std::make_shared<std::vector<Type>>();
             ba->resize(n);
-            for (size_t i = 0; i < n; ++i) read_type((*ba)[i], false);
+            for (size_t i = 0; i < n; ++i) {
+                read_type((*ba)[i], false);
+            }
             f.bound_arguments = std::move(ba);
         }
         read_type(f.result, false);
         {
             const size_t n = r.count(max_vec_items, 5);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             f.parameters.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 auto& p = f.parameters[i];
@@ -2862,19 +3550,29 @@ struct AstReader {
         }
         {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             f.replaces_parameters.resize(n);
-            for (size_t i = 0; i < n; ++i) f.replaces_parameters[i] = r.b();
+            for (size_t i = 0; i < n; ++i) {
+                f.replaces_parameters[i] = r.b();
+            }
         }
         {
             const size_t n = r.count(max_vec_items, 2);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             f.replacement_spans.resize(n);
-            for (size_t i = 0; i < n; ++i) f.replacement_spans[i] = r.span();
+            for (size_t i = 0; i < n; ++i) {
+                f.replacement_spans[i] = r.span();
+            }
         }
         {
             const size_t n = r.count(max_vec_items, 4);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             f.replacement_calls.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 auto& rc = f.replacement_calls[i];
@@ -2889,19 +3587,29 @@ struct AstReader {
         read_target_preds(f.target_conditions);
         {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             f.closure_outer.resize(n);
-            for (size_t i = 0; i < n; ++i) f.closure_outer[i] = r.str();
+            for (size_t i = 0; i < n; ++i) {
+                f.closure_outer[i] = r.str();
+            }
         }
         {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             f.closure_moves.resize(n);
-            for (size_t i = 0; i < n; ++i) f.closure_moves[i] = r.str();
+            for (size_t i = 0; i < n; ++i) {
+                f.closure_moves[i] = r.str();
+            }
         }
         {
             const size_t n = r.count(max_vec_items, 3);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             f.closure_captures.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 auto& cap = f.closure_captures[i];
@@ -2916,11 +3624,17 @@ struct AstReader {
                 cap.consumed = (cflags & (1u << 6)) != 0;
                 cap.reborrow = r.u8();
                 const size_t mn = r.count(max_vec_items, 1);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
                 cap.methods.resize(mn);
-                for (size_t j = 0; j < mn; ++j) cap.methods[j] = r.str();
+                for (size_t j = 0; j < mn; ++j) {
+                    cap.methods[j] = r.str();
+                }
                 const size_t pn = r.count(max_vec_items, 2);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
                 cap.passed.resize(pn);
                 for (size_t j = 0; j < pn; ++j) {
                     cap.passed[j].first = r.str();
@@ -2930,15 +3644,20 @@ struct AstReader {
         }
         {
             const size_t n = r.count(max_vec_items, 2);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             f.partial_moves.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 f.partial_moves[i].first = static_cast<int>(r.vari());
                 const size_t pn = r.count(max_vec_items, 1);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
                 f.partial_moves[i].second.resize(pn);
-                for (size_t j = 0; j < pn; ++j)
+                for (size_t j = 0; j < pn; ++j) {
                     f.partial_moves[i].second[j] = static_cast<size_t>(r.varu());
+                }
             }
         }
         f.doc = r.span();
@@ -2946,9 +3665,13 @@ struct AstReader {
         f.test_panics = r.str();
         {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             f.test_tags.resize(n);
-            for (size_t i = 0; i < n; ++i) f.test_tags[i] = r.str();
+            for (size_t i = 0; i < n; ++i) {
+                f.test_tags[i] = r.str();
+            }
         }
     }
 
@@ -3022,22 +3745,34 @@ struct AstReader {
         s.doc = r.span();
         {
             const size_t n = r.count(max_vec_items, 4);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             s.fields.resize(n);
-            for (size_t i = 0; i < n; ++i) read_field(s.fields[i]);
+            for (size_t i = 0; i < n; ++i) {
+                read_field(s.fields[i]);
+            }
         }
         read_generic_params(s.generics);
         {
             const size_t n = r.count(max_vec_items, 3);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             s.written_fields.resize(n);
-            for (size_t i = 0; i < n; ++i) read_type(s.written_fields[i], false);
+            for (size_t i = 0; i < n; ++i) {
+                read_type(s.written_fields[i], false);
+            }
         }
         {
             const size_t n = r.count(max_vec_items, 3);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             s.instance_args.resize(n);
-            for (size_t i = 0; i < n; ++i) read_type(s.instance_args[i], false);
+            for (size_t i = 0; i < n; ++i) {
+                read_type(s.instance_args[i], false);
+            }
         }
         read_target_preds(s.target_conditions);
         read_builtin_anns(s.annotations);
@@ -3045,7 +3780,9 @@ struct AstReader {
         s.meta_annotation_targets = r.u8();
         {
             const size_t n = r.count(max_vec_items, 4);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             s.c_enum_members.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 s.c_enum_members[i].name = r.str();
@@ -3055,9 +3792,13 @@ struct AstReader {
         }
         {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             s.linear_consumers.resize(n);
-            for (size_t i = 0; i < n; ++i) s.linear_consumers[i] = r.str();
+            for (size_t i = 0; i < n; ++i) {
+                s.linear_consumers[i] = r.str();
+            }
         }
         s.name = r.str();
         s.module_name = r.str();
@@ -3084,9 +3825,13 @@ struct AstReader {
         s.non_root_used = true;
         auto read_u8_vec = [&](std::vector<uint8_t>& v) {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             v.resize(n);
-            for (size_t i = 0; i < n; ++i) v[i] = r.u8();
+            for (size_t i = 0; i < n; ++i) {
+                v[i] = r.u8();
+            }
         };
         read_u8_vec(s.share_needs);
         read_u8_vec(s.transfer_needs);
@@ -3103,16 +3848,22 @@ struct AstReader {
         e.repr_span = r.span();
         {
             const size_t n = r.count(max_vec_items, 4);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             e.variants.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 auto& v = e.variants[i];
                 v.name = r.str();
                 v.span = r.span();
                 const size_t fn = r.count(max_vec_items, 4);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
                 v.fields.resize(fn);
-                for (size_t j = 0; j < fn; ++j) read_field(v.fields[j]);
+                for (size_t j = 0; j < fn; ++j) {
+                    read_field(v.fields[j]);
+                }
                 v.doc = r.span();
                 v.wraps = r.b();
                 read_target_preds(v.target_conditions);
@@ -3144,13 +3895,19 @@ struct AstReader {
         }
         {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             e.written_fields.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 const size_t fn = r.count(max_vec_items, 3);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
                 e.written_fields[i].resize(fn);
-                for (size_t j = 0; j < fn; ++j) read_type(e.written_fields[i][j], false);
+                for (size_t j = 0; j < fn; ++j) {
+                    read_type(e.written_fields[i][j], false);
+                }
             }
         }
         if (is_program_owned) {
@@ -3165,9 +3922,13 @@ struct AstReader {
         }
         {
             const size_t n = r.count(max_vec_items, 3);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             e.instance_args.resize(n);
-            for (size_t i = 0; i < n; ++i) read_type(e.instance_args[i], false);
+            for (size_t i = 0; i < n; ++i) {
+                read_type(e.instance_args[i], false);
+            }
         }
         e.instance_depth = static_cast<size_t>(r.varu());
         auto dtor = read_fn_ref();
@@ -3200,9 +3961,13 @@ struct AstReader {
         e.doc = r.span();
         auto read_u8_vec = [&](std::vector<uint8_t>& v) {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             v.resize(n);
-            for (size_t i = 0; i < n; ++i) v[i] = r.u8();
+            for (size_t i = 0; i < n; ++i) {
+                v[i] = r.u8();
+            }
         };
         read_u8_vec(e.share_needs);
         read_u8_vec(e.transfer_needs);
@@ -3237,29 +4002,45 @@ struct AstReader {
         read_target_preds(m.target_conditions);
         {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             m.condition_inputs.resize(n);
-            for (size_t i = 0; i < n; ++i) m.condition_inputs[i] = r.str();
+            for (size_t i = 0; i < n; ++i) {
+                m.condition_inputs[i] = r.str();
+            }
         }
         {
             const size_t n = r.count(max_vec_items, 2);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             inactive_spans.resize(n);
-            for (size_t i = 0; i < n; ++i) inactive_spans[i] = r.span();
+            for (size_t i = 0; i < n; ++i) {
+                inactive_spans[i] = r.span();
+            }
         }
         {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             if (fixups) {
                 fixups->implicit_import_modules.resize(n);
-                for (size_t i = 0; i < n; ++i) fixups->implicit_import_modules[i] = r.str();
+                for (size_t i = 0; i < n; ++i) {
+                    fixups->implicit_import_modules[i] = r.str();
+                }
             } else {
-                for (size_t i = 0; i < n; ++i) (void)r.str();
+                for (size_t i = 0; i < n; ++i) {
+                    (void)r.str();
+                }
             }
         }
         {
             const size_t n = r.count(max_vec_items, 4);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             m.imports.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 auto& imp = m.imports[i];
@@ -3272,7 +4053,9 @@ struct AstReader {
         }
         {
             const size_t n = r.count(max_vec_items, 3);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             m.std_only.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 m.std_only[i].first = r.str();
@@ -3281,7 +4064,9 @@ struct AstReader {
         }
         {
             const size_t n = r.count(max_vec_items, 3);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             m.pkg_only.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 m.pkg_only[i].first = r.str();
@@ -3290,25 +4075,35 @@ struct AstReader {
         }
         {
             const size_t n = r.count(max_vec_items, 8);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             m.structures.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 read_structure(m.structures[i], false, i);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
             }
         }
         {
             const size_t n = r.count(max_vec_items, 8);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             m.enumerations.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 read_enumeration(m.enumerations[i], false, i);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
             }
         }
         {
             const size_t n = r.count(max_vec_items, 8);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             m.interfaces.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 auto& iface = m.interfaces[i];
@@ -3318,25 +4113,37 @@ struct AstReader {
                 iface.public_symbol = r.b();
                 read_generic_params(iface.generics);
                 const size_t rn = r.count(max_vec_items, 8);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
                 iface.requirements.resize(rn);
                 for (size_t j = 0; j < rn; ++j) {
                     read_function(iface.requirements[j]);
-                    if (r.failed) return;
+                    if (r.failed) {
+                        return;
+                    }
                 }
                 const size_t tn = r.count(max_vec_items, 4);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
                 iface.types.resize(tn);
                 for (size_t j = 0; j < tn; ++j) {
                     read_assoc_type(iface.types[j]);
-                    if (r.failed) return;
+                    if (r.failed) {
+                        return;
+                    }
                 }
                 const size_t cn = r.count(max_vec_items, 4);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
                 iface.constants.resize(cn);
                 for (size_t j = 0; j < cn; ++j) {
                     read_assoc_const(iface.constants[j]);
-                    if (r.failed) return;
+                    if (r.failed) {
+                        return;
+                    }
                 }
                 read_target_preds(iface.target_conditions);
                 iface.poisoned = r.b();
@@ -3347,28 +4154,38 @@ struct AstReader {
         }
         {
             const size_t n = r.count(max_vec_items, 8);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             m.functions.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 read_function(m.functions[i]);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
             }
         }
         {
             const size_t n = r.count(max_vec_items, 1);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             m.synthesized_methods.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 if (r.b()) {
                     m.synthesized_methods[i] = std::make_unique<Function>();
                     read_function(*m.synthesized_methods[i]);
-                    if (r.failed) return;
+                    if (r.failed) {
+                        return;
+                    }
                 }
             }
         }
         {
             const size_t n = r.count(max_vec_items, 8);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             m.constants.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 auto& c = m.constants[i];
@@ -3388,7 +4205,9 @@ struct AstReader {
         }
         {
             const size_t n = r.count(max_vec_items, 8);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             m.aliases.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 auto& al = m.aliases[i];
@@ -3410,7 +4229,9 @@ struct AstReader {
         }
         {
             const size_t n = r.count(max_vec_items, 8);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             m.globals.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 auto& g = m.globals[i];
@@ -3441,7 +4262,9 @@ struct AstReader {
         }
         {
             const size_t n = r.count(max_vec_items, 8);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             m.statement_records.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 auto& sr = m.statement_records[i];
@@ -3451,9 +4274,13 @@ struct AstReader {
                 sr.interface_span = r.span();
                 sr.target_span = r.span();
                 const size_t tn = r.count(max_vec_items, 4);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
                 sr.types.resize(tn);
-                for (size_t j = 0; j < tn; ++j) read_assoc_type(sr.types[j]);
+                for (size_t j = 0; j < tn; ++j) {
+                    read_assoc_type(sr.types[j]);
+                }
                 read_target_preds(sr.target_conditions);
                 read_generic_params(sr.statement_generics);
                 read_opt_type(sr.resolved_target);
@@ -3463,7 +4290,9 @@ struct AstReader {
         }
         {
             const size_t n = r.count(max_vec_items, 8);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             m.conformances.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 auto& cd = m.conformances[i];
@@ -3478,15 +4307,21 @@ struct AstReader {
                 read_generic_params(cd.statement_generics);
                 cd.doc = r.span();
                 read_opt_type(cd.resolved_target);
-                if (r.b()) cd.statement_record = static_cast<size_t>(r.varu());
-                if (r.b()) cd.owner = static_cast<size_t>(r.varu());
+                if (r.b()) {
+                    cd.statement_record = static_cast<size_t>(r.varu());
+                }
+                if (r.b()) {
+                    cd.owner = static_cast<size_t>(r.varu());
+                }
                 cd.owner_enumeration = r.b();
                 cd.poisoned = r.b();
             }
         }
         {
             const size_t n = r.count(max_vec_items, 8);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             m.associated_definitions.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 auto& ad = m.associated_definitions[i];
@@ -3503,7 +4338,9 @@ struct AstReader {
         }
         {
             const size_t n = r.count(max_vec_items, 4);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             m.explicit_owner_args.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 auto& eo = m.explicit_owner_args[i];
@@ -3511,14 +4348,20 @@ struct AstReader {
                 eo.suggestion = r.str();
                 eo.span = r.span();
                 const size_t rn = r.count(max_vec_items, 1);
-                if (r.failed) return;
+                if (r.failed) {
+                    return;
+                }
                 eo.respell.resize(rn);
-                for (size_t j = 0; j < rn; ++j) eo.respell[j] = r.str();
+                for (size_t j = 0; j < rn; ++j) {
+                    eo.respell[j] = r.str();
+                }
             }
         }
         {
             const size_t n = r.count(max_vec_items, 3);
-            if (r.failed) return;
+            if (r.failed) {
+                return;
+            }
             m.static_asserts.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 m.static_asserts[i].expr = read_opt_expr();
@@ -3548,20 +4391,19 @@ bool is_builtin_nominal(std::string_view name) {
 
 // Extracts every `shipped_std` module referenced by `type` (returns false if it references any
 // non-std nominal or interface type!).
-bool collect_type_std_modules(const Type& t, const Program& program, const PtrLookup& ptrs,
-                              const std::unordered_set<std::string>& pure_nominals,
-                              const std::unordered_map<std::string, std::set<std::string>>&
-                                  instance_deps,
-                              std::set<std::string>& out_mods) {
+bool collect_type_std_modules(
+    const Type& t, const Program& program, const PtrLookup& ptrs,
+    const std::unordered_set<std::string>& pure_nominals,
+    const std::unordered_map<std::string, std::set<std::string>>& instance_deps,
+    std::set<std::string>& out_mods) {
     if (t.form == Type::Parameter) {
         return true;
     }
     if (t.form == Type::Named) {
         const std::string& n = t.name.str();
         if (is_builtin_nominal(n)) {
-            if (t.element &&
-                !collect_type_std_modules(*t.element, program, ptrs, pure_nominals, instance_deps,
-                                          out_mods)) {
+            if (t.element && !collect_type_std_modules(*t.element, program, ptrs, pure_nominals,
+                                                       instance_deps, out_mods)) {
                 return false;
             }
             return true;
@@ -3586,9 +4428,8 @@ bool collect_type_std_modules(const Type& t, const Program& program, const PtrLo
                     return false;
                 }
             }
-            if (t.element &&
-                !collect_type_std_modules(*t.element, program, ptrs, pure_nominals, instance_deps,
-                                          out_mods)) {
+            if (t.element && !collect_type_std_modules(*t.element, program, ptrs, pure_nominals,
+                                                       instance_deps, out_mods)) {
                 return false;
             }
             return true;
@@ -3624,12 +4465,12 @@ bool collect_type_std_modules(const Type& t, const Program& program, const PtrLo
 }
 
 std::string_view trim_ascii_ws(std::string_view s) {
-    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\n' ||
-                          s.front() == '\r')) {
+    while (!s.empty() &&
+           (s.front() == ' ' || s.front() == '\t' || s.front() == '\n' || s.front() == '\r')) {
         s.remove_prefix(1);
     }
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\n' ||
-                          s.back() == '\r')) {
+    while (!s.empty() &&
+           (s.back() == ' ' || s.back() == '\t' || s.back() == '\n' || s.back() == '\r')) {
         s.remove_suffix(1);
     }
     return s;
@@ -3660,12 +4501,20 @@ std::vector<std::string_view> split_top_level_args(std::string_view s) {
 }
 
 bool is_const_literal_arg(std::string_view s) {
-    if (s.empty()) return false;
-    if (s == "true" || s == "false") return true;
+    if (s.empty()) {
+        return false;
+    }
+    if (s == "true" || s == "false") {
+        return true;
+    }
     size_t i = (s[0] == '-' || s[0] == '+') ? 1 : 0;
-    if (i >= s.size()) return false;
+    if (i >= s.size()) {
+        return false;
+    }
     for (; i < s.size(); ++i) {
-        if (s[i] < '0' || s[i] > '9') return false;
+        if (s[i] < '0' || s[i] > '9') {
+            return false;
+        }
     }
     return true;
 }
@@ -3685,9 +4534,13 @@ std::string normalize_display_dots(std::string_view tv) {
 }
 
 bool is_simple_ident(std::string_view s) {
-    if (s.empty()) return false;
+    if (s.empty()) {
+        return false;
+    }
     const unsigned char c0 = static_cast<unsigned char>(s[0]);
-    if (!((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_')) return false;
+    if (!((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_')) {
+        return false;
+    }
     for (size_t i = 1; i < s.size(); ++i) {
         const unsigned char c = static_cast<unsigned char>(s[i]);
         if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
@@ -3698,12 +4551,11 @@ bool is_simple_ident(std::string_view s) {
     return true;
 }
 
-bool collect_target_key_std_modules(const std::string& raw_target, const PtrLookup& ptrs,
-                                    const std::unordered_set<std::string>& pure_nominals,
-                                    const std::unordered_map<std::string, std::set<std::string>>&
-                                        instance_deps,
-                                    std::set<std::string>& out_mods, size_t depth = 0,
-                                    bool allow_type_param = false) {
+bool collect_target_key_std_modules(
+    const std::string& raw_target, const PtrLookup& ptrs,
+    const std::unordered_set<std::string>& pure_nominals,
+    const std::unordered_map<std::string, std::set<std::string>>& instance_deps,
+    std::set<std::string>& out_mods, size_t depth = 0, bool allow_type_param = false) {
     if (depth > 64) {
         return false;
     }
@@ -3808,11 +4660,11 @@ bool collect_target_key_std_modules(const std::string& raw_target, const PtrLook
     return false;
 }
 
-bool collect_args_text_std_modules(std::string_view args_text, const PtrLookup& ptrs,
-                                   const std::unordered_set<std::string>& pure_nominals,
-                                   const std::unordered_map<std::string, std::set<std::string>>&
-                                       instance_deps,
-                                   std::set<std::string>& out_mods) {
+bool collect_args_text_std_modules(
+    std::string_view args_text, const PtrLookup& ptrs,
+    const std::unordered_set<std::string>& pure_nominals,
+    const std::unordered_map<std::string, std::set<std::string>>& instance_deps,
+    std::set<std::string>& out_mods) {
     const auto trimmed = trim_ascii_ws(args_text);
     if (trimmed.empty()) {
         return true;
@@ -3864,23 +4716,33 @@ void write_raw_entries(BinWriter& w, const std::vector<RawProgramEntry>& v) {
     for (const auto& e : v) {
         w.raw_str(e.key);
         w.varu(e.req_modules.size());
-        for (const auto& m : e.req_modules) w.raw_str(m);
+        for (const auto& m : e.req_modules) {
+            w.raw_str(m);
+        }
         w.raw_str(e.payload);
     }
 }
 
 bool read_raw_entries(BinReader& r, std::vector<RawProgramEntry>& v) {
     const size_t n = r.count(max_vec_items, 3);
-    if (r.failed) return false;
+    if (r.failed) {
+        return false;
+    }
     v.resize(n);
     for (size_t i = 0; i < n; ++i) {
         v[i].key = r.raw_str();
         const size_t mn = r.count(std_snapshot_max_units, 1);
-        if (r.failed) return false;
+        if (r.failed) {
+            return false;
+        }
         v[i].req_modules.resize(mn);
-        for (size_t j = 0; j < mn; ++j) v[i].req_modules[j] = r.raw_str();
+        for (size_t j = 0; j < mn; ++j) {
+            v[i].req_modules[j] = r.raw_str();
+        }
         v[i].payload = r.raw_str();
-        if (r.failed) return false;
+        if (r.failed) {
+            return false;
+        }
     }
     return true;
 }
@@ -3931,23 +4793,31 @@ bool decode_program_tables(std::string_view bytes, ProgramTablesBlob& pt) {
     }
     {
         const size_t n = r.count(max_vec_items, 3);
-        if (r.failed) return false;
+        if (r.failed) {
+            return false;
+        }
         for (size_t i = 0; i < n; ++i) {
             std::string k = r.raw_str();
             StorageLayout lay;
             lay.size = r.varu();
             lay.align = r.varu();
-            if (r.failed) return false;
+            if (r.failed) {
+                return false;
+            }
             pt.nominal_layouts.emplace(std::move(k), lay);
         }
     }
     {
         const size_t n = r.count(max_vec_items, 2);
-        if (r.failed) return false;
+        if (r.failed) {
+            return false;
+        }
         for (size_t i = 0; i < n; ++i) {
             std::string k = r.raw_str();
             const uint64_t d = r.varu();
-            if (r.failed) return false;
+            if (r.failed) {
+                return false;
+            }
             pt.nominal_depths.emplace(std::move(k), d);
         }
     }
@@ -3956,21 +4826,24 @@ bool decode_program_tables(std::string_view bytes, ProgramTablesBlob& pt) {
         !read_raw_entries(r, pt.conformance_methods) ||
         !read_raw_entries(r, pt.conformance_homes) ||
         !read_raw_entries(r, pt.struct_interface_methods) ||
-        !read_raw_entries(r, pt.const_for_reqs) ||
-        !read_raw_entries(r, pt.generic_edges) || !read_raw_entries(r, pt.static_assert_reqs)) {
+        !read_raw_entries(r, pt.const_for_reqs) || !read_raw_entries(r, pt.generic_edges) ||
+        !read_raw_entries(r, pt.static_assert_reqs)) {
         return false;
     }
     return !r.failed && r.remaining() == 0;
 }
 
-void merge_raw_entries(std::vector<RawProgramEntry>& dst,
-                       const std::vector<RawProgramEntry>& extra,
+void merge_raw_entries(std::vector<RawProgramEntry>& dst, const std::vector<RawProgramEntry>& extra,
                        const std::unordered_set<std::string>& valid_modules) {
     std::unordered_set<std::string> seen;
     seen.reserve(dst.size() + extra.size());
-    for (const auto& e : dst) seen.insert(e.key);
+    for (const auto& e : dst) {
+        seen.insert(e.key);
+    }
     for (const auto& e : extra) {
-        if (seen.contains(e.key)) continue;
+        if (seen.contains(e.key)) {
+            continue;
+        }
         bool all_valid = true;
         for (const auto& m : e.req_modules) {
             if (!valid_modules.contains(m)) {
@@ -4138,8 +5011,7 @@ std::optional<StdSnapshot> parse_std_snapshot(const Digest& secret,
     snap.prog_offset = r.u32();
     snap.prog_size = r.u32();
     const size_t unit_count = r.count(std_snapshot_max_units, 32);
-    if (r.failed ||
-        static_cast<uint64_t>(snap.prog_offset) + snap.prog_size > bytes.size() ||
+    if (r.failed || static_cast<uint64_t>(snap.prog_offset) + snap.prog_size > bytes.size() ||
         snap.prog_offset < std_snapshot_header_bytes) {
         return std::nullopt;
     }
@@ -4162,9 +5034,13 @@ std::optional<StdSnapshot> parse_std_snapshot(const Digest& secret,
         u.stat.ctime_ns = r.i64();
         u.stored_at_ns = r.i64();
         const size_t dep_n = r.count(std_snapshot_max_units, 1);
-        if (r.failed) return std::nullopt;
+        if (r.failed) {
+            return std::nullopt;
+        }
         u.dep_modules.resize(dep_n);
-        for (size_t j = 0; j < dep_n; ++j) u.dep_modules[j] = r.raw_str();
+        for (size_t j = 0; j < dep_n; ++j) {
+            u.dep_modules[j] = r.raw_str();
+        }
         u.source_offset = r.u32();
         u.source_size = r.u32();
         u.blob_offset = r.u32();
@@ -4273,22 +5149,34 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
 
     // Helpers to resolve references into `live_by_mod`.
     auto resolve_unit = [&](const SnapUnitRef& ref) -> Unit* {
-        if (ref.module_name.empty()) return nullptr;
+        if (ref.module_name.empty()) {
+            return nullptr;
+        }
         const auto it = live_by_mod.find(ref.module_name);
         return it == live_by_mod.end() ? nullptr : program.units[it->second].get();
     };
     auto resolve_iface = [&](const SnapIfaceRef& ref) -> std::pair<Unit*, const Interface*> {
-        if (ref.module_name.empty()) return {nullptr, nullptr};
+        if (ref.module_name.empty()) {
+            return {nullptr, nullptr};
+        }
         const auto it = live_by_mod.find(ref.module_name);
-        if (it == live_by_mod.end()) return {nullptr, nullptr};
+        if (it == live_by_mod.end()) {
+            return {nullptr, nullptr};
+        }
         Unit* u = program.units[it->second].get();
-        if (ref.iface_idx >= u->module.interfaces.size()) return {nullptr, nullptr};
+        if (ref.iface_idx >= u->module.interfaces.size()) {
+            return {nullptr, nullptr};
+        }
         return {u, &u->module.interfaces[ref.iface_idx]};
     };
     auto resolve_fn = [&](const SnapFnRef& ref) -> Function* {
-        if (ref.kind == 0 || ref.module_name.empty()) return nullptr;
+        if (ref.kind == 0 || ref.module_name.empty()) {
+            return nullptr;
+        }
         const auto it = live_by_mod.find(ref.module_name);
-        if (it == live_by_mod.end()) return nullptr;
+        if (it == live_by_mod.end()) {
+            return nullptr;
+        }
         Unit* u = program.units[it->second].get();
         if (ref.kind == 1) {
             return ref.fn_idx < u->module.functions.size() ? &u->module.functions[ref.fn_idx]
@@ -4302,9 +5190,13 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
         return nullptr;
     };
     auto resolve_const = [&](const SnapConstRef& ref) -> const Constant* {
-        if (ref.module_name.empty()) return nullptr;
+        if (ref.module_name.empty()) {
+            return nullptr;
+        }
         const auto it = live_by_mod.find(ref.module_name);
-        if (it == live_by_mod.end()) return nullptr;
+        if (it == live_by_mod.end()) {
+            return nullptr;
+        }
         const Unit& u = *program.units[it->second];
         return ref.const_idx < u.module.constants.size() ? &u.module.constants[ref.const_idx]
                                                          : nullptr;
@@ -4335,27 +5227,37 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
         }
         for (const auto& f : fx.struct_destructors) {
             Function* fn = resolve_fn(f.fn);
-            if (!fn || f.struct_idx >= u.module.structures.size()) return abort_all();
+            if (!fn || f.struct_idx >= u.module.structures.size()) {
+                return abort_all();
+            }
             u.module.structures[f.struct_idx].destructor = fn;
         }
         for (const auto& f : fx.struct_generic_units) {
             Unit* gu = resolve_unit(f.unit);
-            if (!gu || f.struct_idx >= u.module.structures.size()) return abort_all();
+            if (!gu || f.struct_idx >= u.module.structures.size()) {
+                return abort_all();
+            }
             u.module.structures[f.struct_idx].generic_unit = gu;
         }
         for (const auto& f : fx.struct_closures) {
             Function* fn = resolve_fn(f.fn);
-            if (!fn || f.struct_idx >= u.module.structures.size()) return abort_all();
+            if (!fn || f.struct_idx >= u.module.structures.size()) {
+                return abort_all();
+            }
             u.module.structures[f.struct_idx].closure = fn;
         }
         for (const auto& f : fx.enum_destructors) {
             Function* fn = resolve_fn(f.fn);
-            if (!fn || f.enum_idx >= u.module.enumerations.size()) return abort_all();
+            if (!fn || f.enum_idx >= u.module.enumerations.size()) {
+                return abort_all();
+            }
             u.module.enumerations[f.enum_idx].destructor = fn;
         }
         for (const auto& f : fx.enum_generic_units) {
             Unit* gu = resolve_unit(f.unit);
-            if (!gu || f.enum_idx >= u.module.enumerations.size()) return abort_all();
+            if (!gu || f.enum_idx >= u.module.enumerations.size()) {
+                return abort_all();
+            }
             u.module.enumerations[f.enum_idx].generic_unit = gu;
         }
         for (const auto& f : fx.generic_param_ifaces) {
@@ -4363,49 +5265,64 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
             f.param->interfaces.reserve(f.ifaces.size());
             for (const auto& ref : f.ifaces) {
                 const auto resolved = resolve_iface(ref);
-                if (!resolved.second) return abort_all();
+                if (!resolved.second) {
+                    return abort_all();
+                }
                 f.param->interfaces.push_back(resolved);
             }
         }
         for (const auto& f : fx.fn_ptrs) {
             if (!f.bound_iface.module_name.empty()) {
                 f.fn->bound_interface = resolve_iface(f.bound_iface).second;
-                if (!f.fn->bound_interface) return abort_all();
+                if (!f.fn->bound_interface) {
+                    return abort_all();
+                }
             }
             if (!f.dyn_iface.module_name.empty()) {
                 f.fn->dyn_interface = resolve_iface(f.dyn_iface).second;
-                if (!f.fn->dyn_interface) return abort_all();
+                if (!f.fn->dyn_interface) {
+                    return abort_all();
+                }
             }
             if (f.default_template.kind != 0) {
                 f.fn->default_template = resolve_fn(f.default_template);
-                if (!f.fn->default_template) return abort_all();
+                if (!f.fn->default_template) {
+                    return abort_all();
+                }
             }
         }
         for (const auto& f : fx.expr_ptrs) {
             if (!f.bound_iface.module_name.empty()) {
                 f.expr->bound_interface = resolve_iface(f.bound_iface).second;
-                if (!f.expr->bound_interface) return abort_all();
+                if (!f.expr->bound_interface) {
+                    return abort_all();
+                }
             }
             if (!f.dyn_iface.module_name.empty()) {
                 f.expr->dyn_interface = resolve_iface(f.dyn_iface).second;
-                if (!f.expr->dyn_interface) return abort_all();
+                if (!f.expr->dyn_interface) {
+                    return abort_all();
+                }
             }
             if (f.instance_call) {
                 Function* g = resolve_fn(f.instance_call->first);
-                if (!g) return abort_all();
+                if (!g) {
+                    return abort_all();
+                }
                 auto ic = std::make_shared<InstanceCall>();
                 ic->generic = g;
                 ic->args = f.instance_call->second;
                 f.expr->instance_call = std::move(ic);
             }
             if (f.has_dyn_slot_calls) {
-                auto vec =
-                    std::make_shared<std::vector<std::shared_ptr<const InstanceCall>>>();
+                auto vec = std::make_shared<std::vector<std::shared_ptr<const InstanceCall>>>();
                 vec->resize(f.dyn_slot_calls.size());
                 for (size_t k = 0; k < f.dyn_slot_calls.size(); ++k) {
                     if (f.dyn_slot_calls[k]) {
                         Function* g = resolve_fn(f.dyn_slot_calls[k]->first);
-                        if (!g) return abort_all();
+                        if (!g) {
+                            return abort_all();
+                        }
                         auto ic = std::make_shared<InstanceCall>();
                         ic->generic = g;
                         ic->args = f.dyn_slot_calls[k]->second;
@@ -4469,13 +5386,19 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
                                   std::vector<std::unique_ptr<Structure>>& dst,
                                   bool count_name_bytes, bool is_tuple_list = false) -> bool {
         for (const auto& entry : src) {
-            if (!all_reqs_live(entry.req_modules, live_by_mod)) continue;
+            if (!all_reqs_live(entry.req_modules, live_by_mod)) {
+                continue;
+            }
             BinReader br(entry.payload.data(), entry.payload.size());
-            if (!br.read_string_table()) return false;
+            if (!br.read_string_table()) {
+                return false;
+            }
             auto made = std::make_unique<Structure>();
             AstReader ar{br, nullptr, &live_by_mod, &program};
             ar.read_structure(*made, true, 0, is_tuple_list ? fallback_std_unit : nullptr);
-            if (br.failed || br.remaining() != 0) return false;
+            if (br.failed || br.remaining() != 0) {
+                return false;
+            }
             if (count_name_bytes) {
                 program.instance_name_bytes += made->type.name.str().size();
             }
@@ -4488,13 +5411,19 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
                                 std::vector<std::unique_ptr<Enumeration>>& dst,
                                 bool count_name_bytes, bool key_by_name) -> bool {
         for (const auto& entry : src) {
-            if (!all_reqs_live(entry.req_modules, live_by_mod)) continue;
+            if (!all_reqs_live(entry.req_modules, live_by_mod)) {
+                continue;
+            }
             BinReader br(entry.payload.data(), entry.payload.size());
-            if (!br.read_string_table()) return false;
+            if (!br.read_string_table()) {
+                return false;
+            }
             auto made = std::make_unique<Enumeration>();
             AstReader ar{br, nullptr, &live_by_mod, &program};
             ar.read_enumeration(*made, true, 0);
-            if (br.failed || br.remaining() != 0) return false;
+            if (br.failed || br.remaining() != 0) {
+                return false;
+            }
             if (key_by_name && fallback_std_unit && !live_by_mod.contains(made->module_name)) {
                 made->module_name = fallback_std_unit->module.name;
             }
@@ -4529,75 +5458,111 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
 
     // Conformances
     for (const auto& entry : pt.conformances) {
-        if (!all_reqs_live(entry.req_modules, live_by_mod)) continue;
+        if (!all_reqs_live(entry.req_modules, live_by_mod)) {
+            continue;
+        }
         BinReader br(entry.payload.data(), entry.payload.size());
-        if (!br.read_string_table()) return abort_all();
+        if (!br.read_string_table()) {
+            return abort_all();
+        }
         AstReader ar{br, nullptr, &live_by_mod, &program};
         const auto iface = resolve_iface(ar.read_iface_ref()).second;
         const std::string target = br.str();
-        if (br.failed || !iface) return abort_all();
+        if (br.failed || !iface) {
+            return abort_all();
+        }
         program.conformances.emplace(iface, target);
     }
     for (const auto& entry : pt.conformance_conditions) {
-        if (!all_reqs_live(entry.req_modules, live_by_mod)) continue;
+        if (!all_reqs_live(entry.req_modules, live_by_mod)) {
+            continue;
+        }
         BinReader br(entry.payload.data(), entry.payload.size());
-        if (!br.read_string_table()) return abort_all();
+        if (!br.read_string_table()) {
+            return abort_all();
+        }
         AstReader ar{br, nullptr, &live_by_mod, &program};
         const auto iface = resolve_iface(ar.read_iface_ref()).second;
         const std::string target = br.str();
         const size_t pn = br.count(max_vec_items, 1);
-        if (br.failed || !iface) return abort_all();
+        if (br.failed || !iface) {
+            return abort_all();
+        }
         std::vector<std::vector<const Interface*>> conds(pn);
         for (size_t i = 0; i < pn; ++i) {
             const size_t bn = br.count(max_vec_items, 1);
-            if (br.failed) return abort_all();
+            if (br.failed) {
+                return abort_all();
+            }
             conds[i].resize(bn);
             for (size_t j = 0; j < bn; ++j) {
                 conds[i][j] = resolve_iface(ar.read_iface_ref()).second;
-                if (br.failed || !conds[i][j]) return abort_all();
+                if (br.failed || !conds[i][j]) {
+                    return abort_all();
+                }
             }
         }
         program.conformance_conditions.emplace(std::pair{iface, target}, std::move(conds));
     }
     for (const auto& entry : pt.associated_types) {
-        if (!all_reqs_live(entry.req_modules, live_by_mod)) continue;
+        if (!all_reqs_live(entry.req_modules, live_by_mod)) {
+            continue;
+        }
         BinReader br(entry.payload.data(), entry.payload.size());
-        if (!br.read_string_table()) return abort_all();
+        if (!br.read_string_table()) {
+            return abort_all();
+        }
         AstReader ar{br, nullptr, &live_by_mod, &program};
         const auto iface = resolve_iface(ar.read_iface_ref()).second;
         const std::string target = br.str();
         const size_t n = br.count(max_vec_items, 4);
-        if (br.failed || !iface) return abort_all();
+        if (br.failed || !iface) {
+            return abort_all();
+        }
         auto& mp = program.associated_types[{iface, target}];
         for (size_t i = 0; i < n; ++i) {
             std::string aname = br.str();
             Type t;
             ar.read_type(t, false);
-            if (br.failed) return abort_all();
+            if (br.failed) {
+                return abort_all();
+            }
             mp.emplace(std::move(aname), std::move(t));
         }
     }
     for (const auto& entry : pt.associated_consts) {
-        if (!all_reqs_live(entry.req_modules, live_by_mod)) continue;
+        if (!all_reqs_live(entry.req_modules, live_by_mod)) {
+            continue;
+        }
         BinReader br(entry.payload.data(), entry.payload.size());
-        if (!br.read_string_table()) return abort_all();
+        if (!br.read_string_table()) {
+            return abort_all();
+        }
         AstReader ar{br, nullptr, &live_by_mod, &program};
         const auto iface = resolve_iface(ar.read_iface_ref()).second;
         const std::string target = br.str();
         const size_t n = br.count(max_vec_items, 2);
-        if (br.failed || !iface) return abort_all();
+        if (br.failed || !iface) {
+            return abort_all();
+        }
         auto& mp = program.associated_consts[{iface, target}];
         for (size_t i = 0; i < n; ++i) {
             std::string cname = br.str();
             const Constant* c = resolve_const(ar.read_const_ref());
-            if (br.failed || !c) return abort_all();
+            if (br.failed || !c) {
+                return abort_all();
+            }
             mp.emplace(std::move(cname), c);
         }
     }
     for (const auto& entry : pt.conformance_methods) {
-        if (!all_reqs_live(entry.req_modules, live_by_mod)) continue;
+        if (!all_reqs_live(entry.req_modules, live_by_mod)) {
+            continue;
+        }
         BinReader br(entry.payload.data(), entry.payload.size());
-        if (!br.read_string_table()) return abort_all();
+        if (!br.read_string_table()) {
+            return abort_all();
+        }
         AstReader ar{br, nullptr, &live_by_mod, &program};
         const auto iface = resolve_iface(ar.read_iface_ref()).second;
         const std::string target = br.str();
@@ -4605,41 +5570,55 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
         const std::string req = br.str();
         Function* fn = resolve_fn(ar.read_fn_ref());
         Unit* home = resolve_unit(ar.read_unit_ref());
-        if (br.failed || !iface || !fn || !home) return abort_all();
+        if (br.failed || !iface || !fn || !home) {
+            return abort_all();
+        }
         program.conformance_methods.emplace(std::tuple{iface, target, args_text, req},
                                             std::pair{fn, &home->module});
     }
     for (const auto& entry : pt.conformance_homes) {
-        if (!all_reqs_live(entry.req_modules, live_by_mod)) continue;
+        if (!all_reqs_live(entry.req_modules, live_by_mod)) {
+            continue;
+        }
         BinReader br(entry.payload.data(), entry.payload.size());
-        if (!br.read_string_table()) return abort_all();
+        if (!br.read_string_table()) {
+            return abort_all();
+        }
         AstReader ar{br, nullptr, &live_by_mod, &program};
         const auto iface = resolve_iface(ar.read_iface_ref()).second;
         const std::string target = br.str();
         const std::string args_text = br.str();
         Unit* home = resolve_unit(ar.read_unit_ref());
-        if (br.failed || !iface || !home) return abort_all();
+        if (br.failed || !iface || !home) {
+            return abort_all();
+        }
         program.conformance_homes.emplace(std::tuple{iface, target, args_text}, &home->module);
     }
     // Union-merged `Structure::interface_methods` (covers both module-owned structures and
     // instantiated structures; cross-module impls like `std.path` -> `StringView impl PathLike`
     // hydrate cleanly whenever both the struct and home module are live).
     for (const auto& entry : pt.struct_interface_methods) {
-        if (!all_reqs_live(entry.req_modules, live_by_mod)) continue;
+        if (!all_reqs_live(entry.req_modules, live_by_mod)) {
+            continue;
+        }
         BinReader br(entry.payload.data(), entry.payload.size());
-        if (!br.read_string_table()) return abort_all();
+        if (!br.read_string_table()) {
+            return abort_all();
+        }
         AstReader ar{br, nullptr, &live_by_mod, &program};
         const std::string struct_name = br.str();
         std::string method_name = br.str();
         Function* fn = resolve_fn(ar.read_fn_ref());
         Unit* home = resolve_unit(ar.read_unit_ref());
-        if (br.failed || !fn || !home) return abort_all();
+        if (br.failed || !fn || !home) {
+            return abort_all();
+        }
         if (const auto sit = program.structures->find(struct_name);
             sit != program.structures->end() && sit->second) {
             auto& st = *sit->second;
             if (!st.interface_methods) {
-                st.interface_methods = std::make_unique<
-                    std::map<std::string, std::pair<Function*, const Module*>>>();
+                st.interface_methods =
+                    std::make_unique<std::map<std::string, std::pair<Function*, const Module*>>>();
             }
             (*st.interface_methods)[std::move(method_name)] = {fn, &home->module};
         }
@@ -4648,9 +5627,13 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
     // Non-root body checks (`const for`, generic call edges, deferred `static_assert`).
     auto checks = std::make_shared<ProgramBodyChecks>();
     for (const auto& entry : pt.const_for_reqs) {
-        if (!all_reqs_live(entry.req_modules, live_by_mod)) continue;
+        if (!all_reqs_live(entry.req_modules, live_by_mod)) {
+            continue;
+        }
         BinReader br(entry.payload.data(), entry.payload.size());
-        if (!br.read_string_table()) return abort_all();
+        if (!br.read_string_table()) {
+            return abort_all();
+        }
         AstReader ar{br, nullptr, &live_by_mod, &program};
         ProgramConstForReq req;
         req.fn = resolve_fn(ar.read_fn_ref());
@@ -4659,35 +5642,53 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
         req.loop_span = br.span();
         req.site_module = br.str();
         req.is_enum = br.b();
-        if (br.failed || !req.fn) return abort_all();
+        if (br.failed || !req.fn) {
+            return abort_all();
+        }
         checks->const_for_reqs.push_back(std::move(req));
     }
     for (const auto& entry : pt.generic_edges) {
-        if (!all_reqs_live(entry.req_modules, live_by_mod)) continue;
+        if (!all_reqs_live(entry.req_modules, live_by_mod)) {
+            continue;
+        }
         BinReader br(entry.payload.data(), entry.payload.size());
-        if (!br.read_string_table()) return abort_all();
+        if (!br.read_string_table()) {
+            return abort_all();
+        }
         AstReader ar{br, nullptr, &live_by_mod, &program};
         ProgramGenericCallEdge edge;
         edge.caller = resolve_fn(ar.read_fn_ref());
         edge.callee = resolve_fn(ar.read_fn_ref());
         const size_t n = br.count(max_vec_items, 3);
-        if (br.failed || !edge.caller || !edge.callee) return abort_all();
+        if (br.failed || !edge.caller || !edge.callee) {
+            return abort_all();
+        }
         edge.args.resize(n);
-        for (size_t i = 0; i < n; ++i) ar.read_type(edge.args[i], false);
-        if (br.failed) return abort_all();
+        for (size_t i = 0; i < n; ++i) {
+            ar.read_type(edge.args[i], false);
+        }
+        if (br.failed) {
+            return abort_all();
+        }
         checks->generic_edges.push_back(std::move(edge));
     }
     for (const auto& entry : pt.static_assert_reqs) {
-        if (!all_reqs_live(entry.req_modules, live_by_mod)) continue;
+        if (!all_reqs_live(entry.req_modules, live_by_mod)) {
+            continue;
+        }
         BinReader br(entry.payload.data(), entry.payload.size());
-        if (!br.read_string_table()) return abort_all();
+        if (!br.read_string_table()) {
+            return abort_all();
+        }
         AstReader ar{br, nullptr, &live_by_mod, &program};
         ProgramStaticAssertReq req;
         req.fn = resolve_fn(ar.read_fn_ref());
         auto cond = ar.read_opt_expr();
         req.message = br.str();
         req.site_module = br.str();
-        if (br.failed || !req.fn || !cond) return abort_all();
+        if (br.failed || !req.fn || !cond) {
+            return abort_all();
+        }
         req.owned_condition = to_shared_expr(std::move(cond));
         req.condition = req.owned_condition.get();
         checks->static_assert_reqs.push_back(std::move(req));
@@ -4700,8 +5701,7 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
 
 std::optional<std::string> serialize_std_snapshot(const Digest& secret,
                                                   const Digest& context_digest,
-                                                  const Program& program,
-                                                  const fs::path& std_root,
+                                                  const Program& program, const fs::path& std_root,
                                                   const StdSnapshot* existing_to_merge) {
     if (!program.phases_complete || !program.borrows_checked || program.units.empty() ||
         program.units[0]->shipped_std || std_root.empty()) {
@@ -4718,7 +5718,9 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
     std::vector<size_t> std_unit_indices;
     for (size_t i = 1; i < program.units.size(); ++i) {
         const auto& u = *program.units[i];
-        if (!u.shipped_std) continue;
+        if (!u.shipped_std) {
+            continue;
+        }
         if (!u.source || !u.source->diagnostics.empty() || !u.source->warnings.empty() ||
             !u.embedded.empty() || !u.module.embeds.empty() || !u.module.condition_blocks.empty()) {
             return std::nullopt;
@@ -4820,10 +5822,16 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
     while (grew) {
         grew = false;
         for (const auto& s : program.structure_instances) {
-            if (!s || added.contains(s.get()) || s->poisoned) continue;
-            if (!s->instance_of || !ptrs.struct_to_ref.contains(s->instance_of)) continue;
+            if (!s || added.contains(s.get()) || s->poisoned) {
+                continue;
+            }
+            if (!s->instance_of || !ptrs.struct_to_ref.contains(s->instance_of)) {
+                continue;
+            }
             const bool parametric = s->type.traits && s->type.traits->parametric;
-            if (parametric && s->root_made && !s->non_root_used) continue;
+            if (parametric && s->root_made && !s->non_root_used) {
+                continue;
+            }
             std::set<std::string> deps;
             deps.insert(ptrs.struct_to_ref.at(s->instance_of).module_name);
             bool ok = true;
@@ -4843,10 +5851,16 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
             }
         }
         for (const auto& e : program.enumeration_instances) {
-            if (!e || added.contains(e.get()) || e->poisoned) continue;
-            if (!e->instance_of || !ptrs.enum_to_ref.contains(e->instance_of)) continue;
+            if (!e || added.contains(e.get()) || e->poisoned) {
+                continue;
+            }
+            if (!e->instance_of || !ptrs.enum_to_ref.contains(e->instance_of)) {
+                continue;
+            }
             const bool parametric = e->type.traits && e->type.traits->parametric;
-            if (parametric && e->root_made && !e->non_root_used) continue;
+            if (parametric && e->root_made && !e->non_root_used) {
+                continue;
+            }
             std::set<std::string> deps;
             deps.insert(ptrs.enum_to_ref.at(e->instance_of).module_name);
             bool ok = true;
@@ -4866,9 +5880,13 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
             }
         }
         for (const auto& t : program.tuple_structures) {
-            if (!t || added.contains(t.get()) || t->poisoned) continue;
+            if (!t || added.contains(t.get()) || t->poisoned) {
+                continue;
+            }
             const bool parametric = t->type.traits && t->type.traits->parametric;
-            if (parametric && t->root_made && !t->non_root_used) continue;
+            if (parametric && t->root_made && !t->non_root_used) {
+                continue;
+            }
             std::set<std::string> deps;
             bool ok = true;
             for (const auto& fld : t->fields) {
@@ -4887,8 +5905,12 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
             }
         }
         for (const auto& c : program.closure_environments) {
-            if (!c || added.contains(c.get()) || c->poisoned) continue;
-            if (!c->closure || !ptrs.fn_to_ref.contains(c->closure)) continue;
+            if (!c || added.contains(c.get()) || c->poisoned) {
+                continue;
+            }
+            if (!c->closure || !ptrs.fn_to_ref.contains(c->closure)) {
+                continue;
+            }
             std::set<std::string> deps;
             deps.insert(ptrs.fn_to_ref.at(c->closure).module_name);
             bool ok = true;
@@ -4908,7 +5930,9 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
             }
         }
         for (const auto& rs : program.result_shapes) {
-            if (!rs || added.contains(rs.get()) || rs->poisoned || rs->post_check_only) continue;
+            if (!rs || added.contains(rs.get()) || rs->poisoned || rs->post_check_only) {
+                continue;
+            }
             if (!ptrs.std_modules.contains(rs->module_name) &&
                 rs->import_phase == Program::phase_never) {
                 continue;
@@ -4935,16 +5959,28 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
     uint64_t std_type_name_bytes = 0;
     for (const size_t idx : std_unit_indices) {
         const auto& u = *program.units[idx];
-        for (const auto& st : u.module.structures) std_type_name_bytes += st.type.name.str().size();
+        for (const auto& st : u.module.structures) {
+            std_type_name_bytes += st.type.name.str().size();
+        }
         for (const auto& en : u.module.enumerations) {
             std_type_name_bytes += en.type.name.str().size();
         }
     }
-    for (const Structure* s : keep_struct_insts) std_type_name_bytes += s->type.name.str().size();
-    for (const Enumeration* e : keep_enum_insts) std_type_name_bytes += e->type.name.str().size();
-    for (const Structure* s : keep_tuples) std_type_name_bytes += s->type.name.str().size();
-    for (const Structure* s : keep_closures) std_type_name_bytes += s->type.name.str().size();
-    for (const Enumeration* rs : keep_results) std_type_name_bytes += rs->name.size();
+    for (const Structure* s : keep_struct_insts) {
+        std_type_name_bytes += s->type.name.str().size();
+    }
+    for (const Enumeration* e : keep_enum_insts) {
+        std_type_name_bytes += e->type.name.str().size();
+    }
+    for (const Structure* s : keep_tuples) {
+        std_type_name_bytes += s->type.name.str().size();
+    }
+    for (const Structure* s : keep_closures) {
+        std_type_name_bytes += s->type.name.str().size();
+    }
+    for (const Enumeration* rs : keep_results) {
+        std_type_name_bytes += rs->name.size();
+    }
     pt.type_name_bytes_spent = std_type_name_bytes;
 
     for (const Structure* s : keep_struct_insts) {
@@ -4952,7 +5988,9 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
         BinWriter bw;
         AstWriter aw{bw, ptrs, true, &deps};
         aw.write_structure(*s, true);
-        if (!aw.ok || bw.failed) continue;
+        if (!aw.ok || bw.failed) {
+            continue;
+        }
         pt.struct_instances.push_back(
             {s->type.name.str(), to_sorted_vec(deps), bw.finish_with_strings()});
     }
@@ -4961,7 +5999,9 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
         BinWriter bw;
         AstWriter aw{bw, ptrs, true, &deps};
         aw.write_enumeration(*e, true);
-        if (!aw.ok || bw.failed) continue;
+        if (!aw.ok || bw.failed) {
+            continue;
+        }
         pt.enum_instances.push_back(
             {e->type.name.str(), to_sorted_vec(deps), bw.finish_with_strings()});
     }
@@ -4970,7 +6010,9 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
         BinWriter bw;
         AstWriter aw{bw, ptrs, true, &deps};
         aw.write_structure(*s, true);
-        if (!aw.ok || bw.failed) continue;
+        if (!aw.ok || bw.failed) {
+            continue;
+        }
         pt.tuple_structures.push_back(
             {s->type.name.str(), to_sorted_vec(deps), bw.finish_with_strings()});
     }
@@ -4979,7 +6021,9 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
         BinWriter bw;
         AstWriter aw{bw, ptrs, true, &deps};
         aw.write_structure(*s, true);
-        if (!aw.ok || bw.failed) continue;
+        if (!aw.ok || bw.failed) {
+            continue;
+        }
         pt.closure_environments.push_back(
             {s->type.name.str(), to_sorted_vec(deps), bw.finish_with_strings()});
     }
@@ -4991,7 +6035,9 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
         BinWriter bw;
         AstWriter aw{bw, ptrs, true, &deps};
         aw.write_enumeration(*rs, true, &norm_mod);
-        if (!aw.ok || bw.failed) continue;
+        if (!aw.ok || bw.failed) {
+            continue;
+        }
         pt.result_shapes.push_back({rs->name, to_sorted_vec(deps), bw.finish_with_strings()});
     }
 
@@ -5013,14 +6059,15 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
     // Track which (iface, target[, args_text]) conformances are owned by `shipped_std` via
     // `conformance_homes`, mapping to their defining home module(s) so cross-module stdlib
     // conformances NEVER leak when their home module is not imported!
-    std::map<std::tuple<const Interface*, std::string, std::string>, std::string>
-        std_homes_exact;
+    std::map<std::tuple<const Interface*, std::string, std::string>, std::string> std_homes_exact;
     std::map<std::pair<const Interface*, std::string>, std::set<std::string>> std_homes_pair;
     for (const auto& [key, home] : program.conformance_homes) {
         const auto& [iface, target, args_text] = key;
         const auto iit = ptrs.iface_to_ref.find(iface);
         const auto mit = ptrs.mod_to_name.find(home);
-        if (iit == ptrs.iface_to_ref.end() || mit == ptrs.mod_to_name.end()) continue;
+        if (iit == ptrs.iface_to_ref.end() || mit == ptrs.mod_to_name.end()) {
+            continue;
+        }
         std::set<std::string> deps{iit->second.module_name, mit->second};
         if (!collect_target_key_std_modules(target, ptrs, pure_nominals, instance_deps, deps) ||
             !collect_args_text_std_modules(args_text, ptrs, pure_nominals, instance_deps, deps)) {
@@ -5034,11 +6081,18 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
         bw.str(target);
         bw.str(args_text);
         aw.write_mod_ref(home);
-        if (!aw.ok || bw.failed) continue;
-        const std::string k = iit->second.module_name + "#" +
-                              std::to_string(iit->second.iface_idx) + "|" + target + "|" +
-                              args_text;
-        pt.conformance_homes.push_back({k, to_sorted_vec(deps), bw.finish_with_strings()});
+        if (!aw.ok || bw.failed) {
+            continue;
+        }
+        std::string k = iit->second.module_name;
+        k.push_back('#');
+        k += std::to_string(iit->second.iface_idx);
+        k.push_back('|');
+        k += target;
+        k.push_back('|');
+        k += args_text;
+        pt.conformance_homes.push_back(
+            {std::move(k), to_sorted_vec(deps), bw.finish_with_strings()});
     }
 
     auto split_target_args = [](const std::string& full_target, std::string& base_target,
@@ -5077,11 +6131,15 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
 
     for (const auto& [iface, target] : program.conformances) {
         const auto iit = ptrs.iface_to_ref.find(iface);
-        if (iit == ptrs.iface_to_ref.end()) continue;
+        if (iit == ptrs.iface_to_ref.end()) {
+            continue;
+        }
         std::string base_target, args_text;
         const bool has_args = split_target_args(target, base_target, args_text);
         const auto homes = lookup_conformance_homes(iface, base_target, args_text, has_args, true);
-        if (homes.empty()) continue;
+        if (homes.empty()) {
+            continue;
+        }
         std::set<std::string> base_deps{iit->second.module_name};
         if (!collect_target_key_std_modules(base_target, ptrs, pure_nominals, instance_deps,
                                             base_deps) ||
@@ -5091,15 +6149,21 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
         }
         for (const auto& home_mod : homes) {
             std::set<std::string> deps = base_deps;
-            if (!home_mod.empty()) deps.insert(home_mod);
+            if (!home_mod.empty()) {
+                deps.insert(home_mod);
+            }
             BinWriter bw;
             AstWriter aw{bw, ptrs, true, &deps};
             aw.write_iface_ref(iface);
             bw.str(target);
-            if (!aw.ok || bw.failed) continue;
+            if (!aw.ok || bw.failed) {
+                continue;
+            }
             std::string k = iit->second.module_name + "#" + std::to_string(iit->second.iface_idx) +
                             "|" + target;
-            if (!home_mod.empty()) k += "|@" + home_mod;
+            if (!home_mod.empty()) {
+                k += "|@" + home_mod;
+            }
             pt.conformances.push_back({k, to_sorted_vec(deps), bw.finish_with_strings()});
         }
     }
@@ -5107,11 +6171,15 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
     for (const auto& [key, conds] : program.conformance_conditions) {
         const auto& [iface, target] = key;
         const auto iit = ptrs.iface_to_ref.find(iface);
-        if (iit == ptrs.iface_to_ref.end()) continue;
+        if (iit == ptrs.iface_to_ref.end()) {
+            continue;
+        }
         std::string base_target, args_text;
         const bool has_args = split_target_args(target, base_target, args_text);
         const auto homes = lookup_conformance_homes(iface, base_target, args_text, has_args, false);
-        if (homes.empty()) continue;
+        if (homes.empty()) {
+            continue;
+        }
         std::set<std::string> base_deps{iit->second.module_name};
         if (!collect_target_key_std_modules(base_target, ptrs, pure_nominals, instance_deps,
                                             base_deps) ||
@@ -5130,10 +6198,14 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
                 base_deps.insert(cit->second.module_name);
             }
         }
-        if (!ok) continue;
+        if (!ok) {
+            continue;
+        }
         for (const auto& home_mod : homes) {
             std::set<std::string> deps = base_deps;
-            if (!home_mod.empty()) deps.insert(home_mod);
+            if (!home_mod.empty()) {
+                deps.insert(home_mod);
+            }
             BinWriter bw;
             AstWriter aw{bw, ptrs, true, &deps};
             aw.write_iface_ref(iface);
@@ -5141,25 +6213,34 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
             bw.varu(conds.size());
             for (const auto& vec : conds) {
                 bw.varu(vec.size());
-                for (const Interface* ci : vec) aw.write_iface_ref(ci);
+                for (const Interface* ci : vec) {
+                    aw.write_iface_ref(ci);
+                }
             }
-            if (!aw.ok || bw.failed) continue;
+            if (!aw.ok || bw.failed) {
+                continue;
+            }
             std::string k = iit->second.module_name + "#" + std::to_string(iit->second.iface_idx) +
                             "|" + target;
-            if (!home_mod.empty()) k += "|@" + home_mod;
-            pt.conformance_conditions.push_back(
-                {k, to_sorted_vec(deps), bw.finish_with_strings()});
+            if (!home_mod.empty()) {
+                k += "|@" + home_mod;
+            }
+            pt.conformance_conditions.push_back({k, to_sorted_vec(deps), bw.finish_with_strings()});
         }
     }
 
     for (const auto& [key, mp] : program.associated_types) {
         const auto& [iface, target] = key;
         const auto iit = ptrs.iface_to_ref.find(iface);
-        if (iit == ptrs.iface_to_ref.end()) continue;
+        if (iit == ptrs.iface_to_ref.end()) {
+            continue;
+        }
         std::string base_target, args_text;
         const bool has_args = split_target_args(target, base_target, args_text);
         const auto homes = lookup_conformance_homes(iface, base_target, args_text, has_args, false);
-        if (homes.empty()) continue;
+        if (homes.empty()) {
+            continue;
+        }
         std::set<std::string> base_deps{iit->second.module_name};
         if (!collect_target_key_std_modules(base_target, ptrs, pure_nominals, instance_deps,
                                             base_deps) ||
@@ -5175,10 +6256,14 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
                 break;
             }
         }
-        if (!ok) continue;
+        if (!ok) {
+            continue;
+        }
         for (const auto& home_mod : homes) {
             std::set<std::string> deps = base_deps;
-            if (!home_mod.empty()) deps.insert(home_mod);
+            if (!home_mod.empty()) {
+                deps.insert(home_mod);
+            }
             BinWriter bw;
             AstWriter aw{bw, ptrs, true, &deps};
             aw.write_iface_ref(iface);
@@ -5188,10 +6273,14 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
                 bw.str(aname);
                 aw.write_type(t);
             }
-            if (!aw.ok || bw.failed) continue;
+            if (!aw.ok || bw.failed) {
+                continue;
+            }
             std::string k = iit->second.module_name + "#" + std::to_string(iit->second.iface_idx) +
                             "|" + target;
-            if (!home_mod.empty()) k += "|@" + home_mod;
+            if (!home_mod.empty()) {
+                k += "|@" + home_mod;
+            }
             pt.associated_types.push_back({k, to_sorted_vec(deps), bw.finish_with_strings()});
         }
     }
@@ -5199,11 +6288,15 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
     for (const auto& [key, mp] : program.associated_consts) {
         const auto& [iface, target] = key;
         const auto iit = ptrs.iface_to_ref.find(iface);
-        if (iit == ptrs.iface_to_ref.end()) continue;
+        if (iit == ptrs.iface_to_ref.end()) {
+            continue;
+        }
         std::string base_target, args_text;
         const bool has_args = split_target_args(target, base_target, args_text);
         const auto homes = lookup_conformance_homes(iface, base_target, args_text, has_args, false);
-        if (homes.empty()) continue;
+        if (homes.empty()) {
+            continue;
+        }
         std::set<std::string> base_deps{iit->second.module_name};
         if (!collect_target_key_std_modules(base_target, ptrs, pure_nominals, instance_deps,
                                             base_deps) ||
@@ -5220,10 +6313,14 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
             }
             base_deps.insert(cit->second.module_name);
         }
-        if (!ok) continue;
+        if (!ok) {
+            continue;
+        }
         for (const auto& home_mod : homes) {
             std::set<std::string> deps = base_deps;
-            if (!home_mod.empty()) deps.insert(home_mod);
+            if (!home_mod.empty()) {
+                deps.insert(home_mod);
+            }
             BinWriter bw;
             AstWriter aw{bw, ptrs, true, &deps};
             aw.write_iface_ref(iface);
@@ -5233,10 +6330,14 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
                 bw.str(cname);
                 aw.write_const_ref(c);
             }
-            if (!aw.ok || bw.failed) continue;
+            if (!aw.ok || bw.failed) {
+                continue;
+            }
             std::string k = iit->second.module_name + "#" + std::to_string(iit->second.iface_idx) +
                             "|" + target;
-            if (!home_mod.empty()) k += "|@" + home_mod;
+            if (!home_mod.empty()) {
+                k += "|@" + home_mod;
+            }
             pt.associated_consts.push_back({k, to_sorted_vec(deps), bw.finish_with_strings()});
         }
     }
@@ -5264,11 +6365,20 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
         bw.str(req);
         aw.write_fn_ref(fn);
         aw.write_mod_ref(home);
-        if (!aw.ok || bw.failed) continue;
-        const std::string k = iit->second.module_name + "#" +
-                              std::to_string(iit->second.iface_idx) + "|" + target + "|" +
-                              args_text + "|" + req;
-        pt.conformance_methods.push_back({k, to_sorted_vec(deps), bw.finish_with_strings()});
+        if (!aw.ok || bw.failed) {
+            continue;
+        }
+        std::string k = iit->second.module_name;
+        k.push_back('#');
+        k += std::to_string(iit->second.iface_idx);
+        k.push_back('|');
+        k += target;
+        k.push_back('|');
+        k += args_text;
+        k.push_back('|');
+        k += req;
+        pt.conformance_methods.push_back(
+            {std::move(k), to_sorted_vec(deps), bw.finish_with_strings()});
     }
 
     // Union-merged `Structure::interface_methods` for all module-owned stdlib structures and
@@ -5295,10 +6405,16 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
             bw.str(mname);
             aw.write_fn_ref(pair.first);
             aw.write_mod_ref(pair.second);
-            if (!aw.ok || bw.failed) continue;
-            const std::string k = struct_name + "|" + mname + "|" + mit->second;
+            if (!aw.ok || bw.failed) {
+                continue;
+            }
+            std::string k = struct_name;
+            k.push_back('|');
+            k += mname;
+            k.push_back('|');
+            k += mit->second;
             pt.struct_interface_methods.push_back(
-                {k, to_sorted_vec(deps), bw.finish_with_strings()});
+                {std::move(k), to_sorted_vec(deps), bw.finish_with_strings()});
         }
     };
     for (const size_t idx : std_unit_indices) {
@@ -5344,7 +6460,9 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
             bw.span(req.loop_span);
             bw.str(req.site_module);
             bw.b(req.is_enum);
-            if (!aw.ok || bw.failed) continue;
+            if (!aw.ok || bw.failed) {
+                continue;
+            }
             const std::string k = fit->second.module_name + ":" + std::to_string(fit->second.kind) +
                                   ":" + std::to_string(fit->second.fn_idx) + ":" +
                                   std::to_string(req.loop_span.start) + ":" + req.bound.name;
@@ -5354,7 +6472,9 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
             const auto& edge = checks.generic_edges[idx];
             const auto caller_it = ptrs.fn_to_ref.find(edge.caller);
             const auto callee_it = ptrs.fn_to_ref.find(edge.callee);
-            if (caller_it == ptrs.fn_to_ref.end() || callee_it == ptrs.fn_to_ref.end()) continue;
+            if (caller_it == ptrs.fn_to_ref.end() || callee_it == ptrs.fn_to_ref.end()) {
+                continue;
+            }
             std::set<std::string> deps{caller_it->second.module_name,
                                        callee_it->second.module_name};
             bool ok = true;
@@ -5365,24 +6485,28 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
                     break;
                 }
             }
-            if (!ok) continue;
+            if (!ok) {
+                continue;
+            }
             BinWriter bw;
             AstWriter aw{bw, ptrs, true, &deps};
             aw.write_fn_ref(edge.caller);
             aw.write_fn_ref(edge.callee);
             bw.varu(edge.args.size());
-            for (const auto& a : edge.args) aw.write_type(a);
-            if (!aw.ok || bw.failed) continue;
+            for (const auto& a : edge.args) {
+                aw.write_type(a);
+            }
+            if (!aw.ok || bw.failed) {
+                continue;
+            }
             const std::string payload = bw.finish_with_strings();
             Hasher kh;
             kh.update(payload);
-            const std::string k = caller_it->second.module_name + ":" +
-                                  std::to_string(caller_it->second.kind) + ":" +
-                                  std::to_string(caller_it->second.fn_idx) + "->" +
-                                  callee_it->second.module_name + ":" +
-                                  std::to_string(callee_it->second.kind) + ":" +
-                                  std::to_string(callee_it->second.fn_idx) + ":" +
-                                  kh.hex_digest();
+            const std::string k =
+                caller_it->second.module_name + ":" + std::to_string(caller_it->second.kind) + ":" +
+                std::to_string(caller_it->second.fn_idx) + "->" + callee_it->second.module_name +
+                ":" + std::to_string(callee_it->second.kind) + ":" +
+                std::to_string(callee_it->second.fn_idx) + ":" + kh.hex_digest();
             pt.generic_edges.push_back({k, to_sorted_vec(deps), payload});
         }
         for (size_t idx = 0; idx < checks.static_assert_reqs.size(); ++idx) {
@@ -5399,7 +6523,9 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
             aw.write_opt_expr(req.condition);
             bw.str(req.message);
             bw.str(req.site_module);
-            if (!aw.ok || bw.failed) continue;
+            if (!aw.ok || bw.failed) {
+                continue;
+            }
             const std::string k = fit->second.module_name + ":" + std::to_string(fit->second.kind) +
                                   ":" + std::to_string(fit->second.fn_idx) + ":" +
                                   std::to_string(req.condition->span.start) + ":" + req.message;
@@ -5410,8 +6536,12 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
     // 4. Optional union-merge of untouched valid units & Program tables from `existing_to_merge`.
     if (existing_to_merge && digest_equal(existing_to_merge->context_digest, context_digest)) {
         for (const auto& eu : existing_to_merge->units) {
-            if (merged_units.contains(eu.module_name)) continue;
-            if (merged_units.size() >= std_snapshot_max_units) break;
+            if (merged_units.contains(eu.module_name)) {
+                continue;
+            }
+            if (merged_units.size() >= std_snapshot_max_units) {
+                break;
+            }
             FileStatMeta dummy{};
             const fs::path full = std_root / fs::path(eu.rel_path);
             if (!verify_std_snapshot_unit_fresh(eu, full, now_ns, dummy)) {
@@ -5456,13 +6586,15 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
         if (static_cast<size_t>(existing_to_merge->prog_offset) + existing_to_merge->prog_size <=
             existing_to_merge->raw_bytes.size()) {
             ProgramTablesBlob ept;
-            const std::string_view ebytes(
-                existing_to_merge->raw_bytes.data() + existing_to_merge->prog_offset,
-                existing_to_merge->prog_size);
+            const std::string_view ebytes(existing_to_merge->raw_bytes.data() +
+                                              existing_to_merge->prog_offset,
+                                          existing_to_merge->prog_size);
             if (decode_program_tables(ebytes, ept)) {
                 std::unordered_set<std::string> valid_mods;
                 valid_mods.reserve(merged_units.size());
-                for (const auto& [m, _] : merged_units) valid_mods.insert(m);
+                for (const auto& [m, _] : merged_units) {
+                    valid_mods.insert(m);
+                }
                 pt.has_const_for = pt.has_const_for || ept.has_const_for;
                 pt.alias_result_positions =
                     std::max(pt.alias_result_positions, ept.alias_result_positions);
@@ -5536,7 +6668,9 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
             w.i64(idx.stat.ctime_ns);
             w.i64(idx.stored_at_ns);
             w.varu(idx.dep_modules.size());
-            for (const auto& d : idx.dep_modules) w.raw_str(d);
+            for (const auto& d : idx.dep_modules) {
+                w.raw_str(d);
+            }
             w.u32(src_offs[i].first);
             w.u32(src_offs[i].second);
             w.u32(blob_offs[i].first);

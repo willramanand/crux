@@ -95,6 +95,7 @@ struct CachedParsedModule {
     std::shared_ptr<const ParsedAstBlob> ast_blob;
 };
 
+// NOLINTNEXTLINE(bugprone-exception-escape): std::unordered_map move allocates on MSVC
 struct CachedStatIndex {
     FileStatMeta stat{};
     int64_t stored_at_ns = 0;
@@ -107,6 +108,7 @@ struct CachedSummaryFile {
     SummaryFile summary;
 };
 
+// NOLINTNEXTLINE(bugprone-exception-escape): SummaryReachMap move allocates on MSVC
 struct CachedSummaryReach {
     FileStatMeta stat{};
     int64_t stored_at_ns = 0;
@@ -127,16 +129,17 @@ struct CacheState {
     DaemonLru<std::string, CachedSummaryReach> reaches{32, size_t{64} << 20};
 
     std::mutex program_mu;
-    // Keep up to 4 recent checked programs (e.g. O0 + O2, or two active projects), capped at 384 MiB.
+    // Keep up to 4 recent checked programs (e.g. O0 + O2, or two active projects), capped at 384
+    // MiB.
     DaemonLru<std::string, std::unique_ptr<WarmProgramEntry>> programs{4, size_t{384} << 20};
 
     std::mutex hooks_mu;
     std::vector<DaemonExtraEvictHook> extra_evict_hooks;
-
-    std::atomic<ParsedAstEncodeHook> encode_hook{nullptr};
-    std::atomic<ParsedAstDecodeHook> decode_hook{nullptr};
-    std::atomic<bool> request_hit{false};
 };
+
+std::atomic<ParsedAstEncodeHook> g_encode_hook{nullptr};
+std::atomic<ParsedAstDecodeHook> g_decode_hook{nullptr};
+std::atomic<bool> g_request_hit{false};
 
 CacheState& state() {
     static CacheState instance;
@@ -146,13 +149,13 @@ CacheState& state() {
 } // namespace
 
 void set_parsed_ast_codec(ParsedAstEncodeHook encode, ParsedAstDecodeHook decode) {
-    state().encode_hook.store(encode, std::memory_order_release);
-    state().decode_hook.store(decode, std::memory_order_release);
+    g_encode_hook.store(encode, std::memory_order_release);
+    g_decode_hook.store(decode, std::memory_order_release);
 }
 
 bool parsed_ast_codec_available() noexcept {
-    return state().encode_hook.load(std::memory_order_acquire) != nullptr &&
-           state().decode_hook.load(std::memory_order_acquire) != nullptr;
+    return g_encode_hook.load(std::memory_order_acquire) != nullptr &&
+           g_decode_hook.load(std::memory_order_acquire) != nullptr;
 }
 
 // --- 1. Parsed-Module Cache ---
@@ -179,7 +182,8 @@ bool daemon_lookup_parsed_module(const fs::path& canonical_path, size_t source_l
         return false;
     }
     out.stat = *cur_stat;
-    // Always enforce `source_limit` even on cache hit (a lowered limit must still trigger TooLarge).
+    // Always enforce `source_limit` even on cache hit (a lowered limit must still trigger
+    // TooLarge).
     if (cur_stat->size > source_limit) {
         return false;
     }
@@ -256,7 +260,7 @@ bool daemon_lookup_parsed_module(const fs::path& canonical_path, size_t source_l
 }
 
 bool daemon_decode_parsed_module(const ParsedAstBlob& blob, size_t source_size, Module& out) {
-    const auto decode = state().decode_hook.load(std::memory_order_acquire);
+    const auto decode = g_decode_hook.load(std::memory_order_acquire);
     if (!decode) {
         return false;
     }
@@ -315,7 +319,7 @@ void daemon_store_parsed_module(const fs::path& canonical_path, const FileStatMe
     };
     std::shared_ptr<const ParsedAstBlob> blob;
     if (!has_user_annotations(module)) {
-        if (const auto encode = state().encode_hook.load(std::memory_order_acquire)) {
+        if (const auto encode = g_encode_hook.load(std::memory_order_acquire)) {
             blob = encode(module);
         }
     }
@@ -326,8 +330,7 @@ void daemon_store_parsed_module(const fs::path& canonical_path, const FileStatMe
     entry.line_starts = source.line_starts;
     entry.skip_spans = skip_spans;
     entry.ast_blob = std::move(blob);
-    const size_t bytes = entry.source_text.size() +
-                         entry.line_starts.size() * sizeof(uint32_t) +
+    const size_t bytes = entry.source_text.size() + entry.line_starts.size() * sizeof(uint32_t) +
                          entry.skip_spans.size() * sizeof(Span) +
                          (entry.ast_blob ? entry.ast_blob->estimated_bytes() : 0) + 128;
     const std::lock_guard<std::mutex> lock(state().parsed_mu);
@@ -549,8 +552,8 @@ bool daemon_diff_warm_program(const WarmProgramEntry& entry, const Source& root_
     std::vector<std::optional<std::pair<FileStatMeta, int64_t>>> refreshed_slots(unit_count);
 
     // Validate all non-root source files and embedded files (stat + 2s racily-clean content check).
-    // Embedded file drift or shipped_std drift or deleted/too-large file => full miss (`ok = false`).
-    // User non-root source content change => classified as dirty in `dirty_slots[idx]`.
+    // Embedded file drift or shipped_std drift or deleted/too-large file => full miss (`ok =
+    // false`). User non-root source content change => classified as dirty in `dirty_slots[idx]`.
     const auto check_unit = [&](size_t idx) {
         if (!ok.load(std::memory_order_relaxed)) {
             return false;
@@ -608,7 +611,8 @@ bool daemon_diff_warm_program(const WarmProgramEntry& entry, const Source& root_
             // Bytes unchanged (touch or racily-clean match): refresh stat + stored_at_ns so this
             // clean file can re-enter the zero-read stat fast path once outside the 2s window.
             if (post_stat && *post_stat == *cur_stat &&
-                (*cur_stat != stamp.stat || !stat_outside_racy_window(*cur_stat, stamp.stored_at_ns))) {
+                (*cur_stat != stamp.stat ||
+                 !stat_outside_racy_window(*cur_stat, stamp.stored_at_ns))) {
                 refreshed_slots[idx] = std::pair<FileStatMeta, int64_t>{*cur_stat, read_start_ns};
             }
             return true;
@@ -713,11 +717,11 @@ void daemon_store_warm_program(std::unique_ptr<WarmProgramEntry> entry) {
 // --- Management & stats ---
 
 void daemon_note_cache_hit() noexcept {
-    state().request_hit.store(true, std::memory_order_relaxed);
+    g_request_hit.store(true, std::memory_order_relaxed);
 }
 
 bool daemon_consume_cache_hit() noexcept {
-    return state().request_hit.exchange(false, std::memory_order_acq_rel);
+    return g_request_hit.exchange(false, std::memory_order_acq_rel);
 }
 
 uint64_t daemon_cache_total_entries() {

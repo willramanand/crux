@@ -98,8 +98,7 @@ std::optional<std::string_view> parse_len_str(std::string_view& bytes, size_t li
     return str;
 }
 
-template <class OnName>
-bool collect_concrete_nominals_impl(const Type& t, OnName&& on_name) {
+template <class OnName> bool collect_concrete_nominals_impl(const Type& t, OnName&& on_name) {
     // Fast-path primitive leaf types (i32, u64, bool, void, ...): never in structures/enumerations.
     if (t.form == Type::Named && !t.element && !t.error && !t.params) {
         const std::string_view sv = t.name.str();
@@ -221,15 +220,17 @@ void walk_reach_expr_impl(const Expr& e, OnExpr&& on_expr, OnStmt&& on_stmt, OnT
             on_type(dp.second);
         }
         if (arm->pattern) {
-            walk_pattern_impl(*arm->pattern, [&](const Expr& ex) {
-                walk_reach_expr_impl(ex, on_expr, on_stmt, on_type);
-            }, on_type);
+            walk_pattern_impl(
+                *arm->pattern,
+                [&](const Expr& ex) { walk_reach_expr_impl(ex, on_expr, on_stmt, on_type); },
+                on_type);
         }
         for (const auto& pp : arm->payload_patterns) {
             if (pp) {
-                walk_pattern_impl(*pp, [&](const Expr& ex) {
-                    walk_reach_expr_impl(ex, on_expr, on_stmt, on_type);
-                }, on_type);
+                walk_pattern_impl(
+                    *pp,
+                    [&](const Expr& ex) { walk_reach_expr_impl(ex, on_expr, on_stmt, on_type); },
+                    on_type);
             }
         }
         for (const auto& v : arm->values) {
@@ -357,8 +358,8 @@ SummaryFunctionReach extract_function_reach(const Program& program, const Functi
         if (!e.link_name.empty() && e.kind != Expr::Cast) {
             record_link(e.link_name);
         }
-        if (e.kind == Expr::Cast && (e.dyn_interface || e.type.interface_reference() ||
-                                     e.type.owned_closure())) {
+        if (e.kind == Expr::Cast &&
+            (e.dyn_interface || e.type.interface_reference() || e.type.owned_closure())) {
             for (const auto& slot : e.field_names) {
                 record_link(slot);
             }
@@ -470,9 +471,8 @@ std::optional<SummaryReachMap> parse_summary_reach(const Digest& secret, std::st
     return map;
 }
 
-std::optional<SummaryReachMap> read_summary_reach(const Digest& secret,
-                                                  const std::filesystem::path& file,
-                                                  size_t max_bytes) {
+std::optional<SummaryReachMap>
+read_summary_reach(const Digest& secret, const std::filesystem::path& file, size_t max_bytes) {
     const auto read = read_bounded(file, max_bytes);
     if (read.status != BoundedRead::Ok) {
         return std::nullopt;
@@ -481,8 +481,7 @@ std::optional<SummaryReachMap> read_summary_reach(const Digest& secret,
 }
 
 std::string format_summary_reach(const Digest& secret, const Program& program,
-                                 const BodySummaries& summaries,
-                                 const SummaryReachMap* previous) {
+                                 const BodySummaries& summaries, const SummaryReachMap* previous) {
     std::string body;
     std::unordered_set<std::string> seen_predict;
     for (size_t index = 0; index < program.units.size(); ++index) {
@@ -732,8 +731,8 @@ Reachability compute_reachability(const Program& program, Partition& partition,
         if (!e.link_name.empty() && e.kind != Expr::Cast) {
             mark_link_name(e.link_name);
         }
-        if (e.kind == Expr::Cast && (e.dyn_interface || e.type.interface_reference() ||
-                                     e.type.owned_closure())) {
+        if (e.kind == Expr::Cast &&
+            (e.dyn_interface || e.type.interface_reference() || e.type.owned_closure())) {
             for (const auto& slot : e.field_names) {
                 mark_link_name(slot);
             }
@@ -768,8 +767,8 @@ Reachability compute_reachability(const Program& program, Partition& partition,
                 unit_idx >= program.body_summaries->predict.size()) {
                 throw SummaryStale{};
             }
-            const auto u_it = summary_reach->units.find(
-                digest_bytes(program.body_summaries->predict[unit_idx]));
+            const auto u_it =
+                summary_reach->units.find(digest_bytes(program.body_summaries->predict[unit_idx]));
             if (u_it == summary_reach->units.end()) {
                 throw SummaryStale{};
             }
@@ -815,11 +814,9 @@ Reachability compute_reachability(const Program& program, Partition& partition,
         const auto& unit = *program.units[u];
         const bool root_user_unit = !unit.shipped_std && unit.package_id == root_pkg;
         for (const auto& f : unit.module.functions) {
-            if (f.c_abi == Function::CAbi::Export || f.panic_hook) {
-                mark_fn(&f);
-            } else if (opts.test_build && root_user_unit && (f.test || f.bench)) {
-                mark_fn(&f);
-            } else if (opts.bench_build && root_user_unit && f.bench) {
+            if (f.c_abi == Function::CAbi::Export || f.panic_hook ||
+                (root_user_unit &&
+                 ((opts.test_build && (f.test || f.bench)) || (opts.bench_build && f.bench)))) {
                 mark_fn(&f);
             }
         }
@@ -933,9 +930,8 @@ Reachability compute_reachability(const Program& program, Partition& partition,
             }
             while (walked_instances < partition.instances.size()) {
                 const size_t idx = walked_instances++;
-                const size_t inst_unit = idx < partition.instance_units.size()
-                                             ? partition.instance_units[idx]
-                                             : 0;
+                const size_t inst_unit =
+                    idx < partition.instance_units.size() ? partition.instance_units[idx] : 0;
                 walk_function_body(*partition.instances[idx], inst_unit);
             }
         }

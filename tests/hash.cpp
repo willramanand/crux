@@ -29,7 +29,6 @@
 #include "summary.hpp"
 
 #include <atomic>
-
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -1140,10 +1139,9 @@ void summary_reach_format(const Digest& secret, const fs::path& directory) {
     const auto p = to_hex(test_key(5));
     const std::string valid = signed_reach("unit " + p + " 1\nfn 3:foo 1 1\nc 3:bar\nt 3:Baz\n");
     const auto parsed = parse_summary_reach(secret, valid, valid.size());
-    const std::string pbytes(reinterpret_cast<const char*>(test_key(5).data()),
-                             test_key(5).size());
-    require(parsed && parsed->units.size() == 1 && parsed->units.at(pbytes).at("foo").callees ==
-                                                       std::vector<std::string>{"bar"} &&
+    const std::string pbytes(reinterpret_cast<const char*>(test_key(5).data()), test_key(5).size());
+    require(parsed && parsed->units.size() == 1 &&
+                parsed->units.at(pbytes).at("foo").callees == std::vector<std::string>{"bar"} &&
                 parsed->units.at(pbytes).at("foo").nominal_types == std::vector<std::string>{"Baz"},
             "summary_reach round trip");
     // 1. Tampered MAC / wrong secret / single flipped byte.
@@ -1533,10 +1531,10 @@ int stat_index_tests(const fs::path& scratch) {
     fs::create_directories(scratch);
     const Digest secret = hash_bytes("stat-index-unit-test-secret");
     // 1. Format / parse round-trip and untrusted-input mitigations.
-    const StatIndexEntry sample{"/tmp/sample.cx",
-                                FileStatMeta{42, 1001, 0, 123, 1700000000000000000LL,
-                                             1700000000000000123LL},
-                                hash_bytes("abc"), product_digest(secret, "abc")};
+    const StatIndexEntry sample{
+        "/tmp/sample.cx",
+        FileStatMeta{42, 1001, 0, 123, 1700000000000000000LL, 1700000000000000123LL},
+        hash_bytes("abc"), product_digest(secret, "abc")};
     const auto formatted = format_stat_index(secret, {sample});
     require(formatted.has_value(), "stat-index: format failed");
     const auto parsed = parse_stat_index(secret, *formatted);
@@ -1809,8 +1807,8 @@ int stdlib_cache_tests(const fs::path& scratch) {
             prepare_std_bundle(secret, "x86_64-unknown-linux-gnu", "x86_64", bad_members,
                                scratch / "bundle-cache-reject", scratch / "bundle-stage-reject.a",
                                nullptr, /*coff_indexed=*/false);
-        require(!rejected.has_value(),
-                "std-bundle: prepare_std_bundle must refuse member whose on-disk bytes do not match product_digest");
+        require(!rejected.has_value(), "std-bundle: prepare_std_bundle must refuse member whose "
+                                       "on-disk bytes do not match product_digest");
     }
     // 3c. Phase 8B: COFF code-vs-data symbol classification, sound Windows partitioning fixpoint,
     // and dev-deps MAC sidecar / Bloom fast-index mitigations.
@@ -1855,6 +1853,7 @@ int stdlib_cache_tests(const fs::path& scratch) {
             push_le16(obj, 0);
             for (const auto& sec : secs) {
                 char nm[8]{};
+                // NOLINTNEXTLINE(bugprone-not-null-terminated-result): COFF section name field
                 std::memcpy(nm, sec.name.data(), std::min<size_t>(8, sec.name.size()));
                 obj.append(nm, 8);
                 for (int k = 0; k < 7; ++k) {
@@ -1865,6 +1864,7 @@ int stdlib_cache_tests(const fs::path& scratch) {
             for (const auto& sym : syms) {
                 if (sym.name.size() <= 8) {
                     char nm[8]{};
+                    // NOLINTNEXTLINE(bugprone-not-null-terminated-result): COFF symbol name field
                     std::memcpy(nm, sym.name.data(), sym.name.size());
                     obj.append(nm, 8);
                 } else {
@@ -1890,12 +1890,15 @@ int stdlib_cache_tests(const fs::path& scratch) {
             for (const auto& [name, body] : members) {
                 char hdr[60];
                 std::memset(hdr, ' ', sizeof(hdr));
+                // NOLINTNEXTLINE(bugprone-not-null-terminated-result): ar 16-byte name field
                 std::memcpy(hdr, name.data(), std::min<size_t>(16, name.size()));
                 hdr[16] = '0';
                 hdr[28] = '0';
                 hdr[34] = '0';
+                // NOLINTNEXTLINE(bugprone-not-null-terminated-result): ar 8-byte mode field
                 std::memcpy(hdr + 40, "100644", 6);
                 const std::string sz = std::to_string(body.size());
+                // NOLINTNEXTLINE(bugprone-not-null-terminated-result): ar 10-byte size field
                 std::memcpy(hdr + 48, sz.data(), std::min<size_t>(10, sz.size()));
                 hdr[58] = '`';
                 hdr[59] = '\n';
@@ -1909,13 +1912,13 @@ int stdlib_cache_tests(const fs::path& scratch) {
         };
 
         // 1. Single COFF object code vs data + undef classification.
-        const std::string obj1 = make_coff(
-            {{".text", 0x60000020U}, {".data", 0xC0000040U}},
-            {{"my_long_function_name", 0, 1, 2},
-             {"my_long_global_data", 0, 2, 2},
-             {"ext_dep_fn", 0, 0, 2}});
+        const std::string obj1 = make_coff({{".text", 0x60000020U}, {".data", 0xC0000040U}},
+                                           {{"my_long_function_name", 0, 1, 2},
+                                            {"my_long_global_data", 0, 2, 2},
+                                            {"ext_dep_fn", 0, 0, 2}});
         CoffSymbolSummary s1;
-        require(inspect_coff_object(obj1, s1), "dev-deps: inspect_coff_object failed on valid COFF");
+        require(inspect_coff_object(obj1, s1),
+                "dev-deps: inspect_coff_object failed on valid COFF");
         require(s1.defined_code == std::vector<std::string>{"my_long_function_name"},
                 "dev-deps: code symbol misclassified");
         require(s1.defined_data == std::vector<std::string>{"my_long_global_data"},
@@ -1949,11 +1952,11 @@ int stdlib_cache_tests(const fs::path& scratch) {
                 "dev-deps: BSD #1/ archive member must be rejected");
 
         // 2. Archive inspection merges members and strips intra-archive definitions from undefs.
-        const std::string m_a = make_coff(
-            {{".text", 0x60000020U}}, {{"fn_a", 0, 1, 2}, {"internal_tbl", 0, 0, 2}});
-        const std::string m_b = make_coff(
-            {{".text", 0x60000020U}, {".rdata", 0x40000040U}},
-            {{"fn_b", 0, 1, 2}, {"internal_tbl", 0, 2, 2}, {"outside_fn", 0, 0, 2}});
+        const std::string m_a =
+            make_coff({{".text", 0x60000020U}}, {{"fn_a", 0, 1, 2}, {"internal_tbl", 0, 0, 2}});
+        const std::string m_b =
+            make_coff({{".text", 0x60000020U}, {".rdata", 0x40000040U}},
+                      {{"fn_b", 0, 1, 2}, {"internal_tbl", 0, 2, 2}, {"outside_fn", 0, 0, 2}});
         CoffSymbolSummary ar_sum;
         require(inspect_coff_archive(make_ar({{"a.o/", m_a}, {"b.o/", m_b}}), ar_sum),
                 "dev-deps: inspect_coff_archive failed");
@@ -1983,17 +1986,13 @@ int stdlib_cache_tests(const fs::path& scratch) {
         exe_obj.undefined = {"data_sym_0", "fn_safe_2", "fn_internal_holder"};
         std::vector<DevDepsCandidate> cands;
         // cand 0: defines data_sym_0 (referenced by EXE -> must move to EXE!)
-        cands.push_back({DevDepsCandidate::Kind::StdCgu,
-                         {{"fn_from_0"}, {"data_sym_0"}, {}},
-                         true});
+        cands.push_back(
+            {DevDepsCandidate::Kind::StdCgu, {{"fn_from_0"}, {"data_sym_0"}, {}}, true});
         // cand 1: calls fn_from_0 (now in EXE -> must transitively move to EXE!)
-        cands.push_back({DevDepsCandidate::Kind::StdCgu,
-                         {{"fn_from_1"}, {}, {"fn_from_0"}},
-                         true});
+        cands.push_back({DevDepsCandidate::Kind::StdCgu, {{"fn_from_1"}, {}, {"fn_from_0"}}, true});
         // cand 2..5: clean std CGUs + one with internal-only data NOT referenced by EXE
-        cands.push_back({DevDepsCandidate::Kind::StdCgu,
-                         {{"fn_safe_2"}, {"internal_only_static"}, {}},
-                         true});
+        cands.push_back(
+            {DevDepsCandidate::Kind::StdCgu, {{"fn_safe_2"}, {"internal_only_static"}, {}}, true});
         cands.push_back({DevDepsCandidate::Kind::StdCgu,
                          {{"fn_internal_holder"}, {}, {"internal_only_static"}},
                          true});
@@ -2030,8 +2029,8 @@ int stdlib_cache_tests(const fs::path& scratch) {
             dc.push_back({DevDepsCandidate::Kind::StdCgu, {{"fn_safe_6"}, {}, {}}, true});
             dc.push_back({DevDepsCandidate::Kind::StdCgu, {{"fn_safe_7"}, {}, {}}, true});
             // Add a candidate that calls `fn_safe_2` so we also test cascading fixpoint kick-out.
-            dc.push_back({DevDepsCandidate::Kind::StdCgu,
-                          {{"fn_caller_of_2"}, {}, {"fn_safe_2"}}, true});
+            dc.push_back(
+                {DevDepsCandidate::Kind::StdCgu, {{"fn_caller_of_2"}, {}, {"fn_safe_2"}}, true});
             const auto dmask = partition_dev_deps_windows({dup_exe}, dc);
             require(dmask.size() == dc.size() && !dmask[2] && !dmask[3] && !dmask.back(),
                     "dev-deps: duplicate EXE+DLL code symbol must kick cand & dependents to EXE");
@@ -2046,8 +2045,8 @@ int stdlib_cache_tests(const fs::path& scratch) {
         // 4c. Authenticated dev-deps-sidecar round-trip and tamper/path-traversal rejection.
         {
             const FileDigest rfd{product_digest(secret, "runtime-dll"), 12345};
-            const std::string sc_ok =
-                format_dev_deps_sidecar(secret, "dev-deps-0123456789abcdef0123456789abcdef.dll", rfd);
+            const std::string sc_ok = format_dev_deps_sidecar(
+                secret, "dev-deps-0123456789abcdef0123456789abcdef.dll", rfd);
             const auto parsed_sc = parse_dev_deps_sidecar(secret, sc_ok);
             require(parsed_sc.has_value() && parsed_sc->has_runtime &&
                         parsed_sc->filename == "dev-deps-0123456789abcdef0123456789abcdef.dll" &&
@@ -2116,12 +2115,12 @@ int stdlib_cache_tests(const fs::path& scratch) {
         const std::string dummy_lib = "dummy-lib-payload";
         write_bytes(dd_cache / "dev-deps" / ("dev-deps-" + ki1_hex + ".dll"), dummy_dll);
         write_bytes(dd_cache / "dev-deps" / ("dev-deps-" + ki1_hex + ".lib"), dummy_lib);
-        write_bytes(dd_cache / "dev-deps" / (ki1_hex + ".sha"),
-                    format_dev_deps_meta(secret,
-                                         DevDepsMeta{FileDigest{product_digest(secret, dummy_dll),
-                                                                dummy_dll.size()},
-                                                     FileDigest{product_digest(secret, dummy_lib),
-                                                                dummy_lib.size()}}));
+        write_bytes(
+            dd_cache / "dev-deps" / (ki1_hex + ".sha"),
+            format_dev_deps_meta(
+                secret,
+                DevDepsMeta{FileDigest{product_digest(secret, dummy_dll), dummy_dll.size()},
+                            FileDigest{product_digest(secret, dummy_lib), dummy_lib.size()}}));
         // Clean EXE (references only code symbol) hits fast path!
         CoffSymbolSummary clean_exe;
         clean_exe.defined_code = {"main"};
@@ -2152,12 +2151,11 @@ int stdlib_cache_tests(const fs::path& scratch) {
         }
         // Tampering idx MAC MUST miss fast path!
         auto idx_bytes = read_bounded(idx_file, 1U << 20U).text;
-        idx_bytes[24] ^= 0xFF;
+        idx_bytes[24] = static_cast<char>(static_cast<unsigned char>(idx_bytes[24]) ^ 0xFFU);
         write_bytes(idx_file, idx_bytes);
         const auto fast_tampered =
             try_dev_deps_fast_hit_windows(secret, ki1, {clean_exe}, dd_cache, nullptr);
-        require(!fast_tampered.has_value(),
-                "dev-deps: tampered fast-index MAC must be rejected");
+        require(!fast_tampered.has_value(), "dev-deps: tampered fast-index MAC must be rejected");
     }
     // 4. Size-cap LRU eviction: evicts oldest untouched entry while preserving recently hit entry.
     {
@@ -2228,7 +2226,8 @@ int daemon_tests(const fs::path& scratch) {
         require(frame_bytes.has_value(), "daemon: encode StatusResp frame failed");
 
         DaemonFrame decoded_frame;
-        require(decode_daemon_frame(*frame_bytes, decoded_frame), "daemon: decode StatusResp frame");
+        require(decode_daemon_frame(*frame_bytes, decoded_frame),
+                "daemon: decode StatusResp frame");
         require(decoded_frame.type == DaemonMsgType::StatusResp, "daemon: StatusResp type");
 
         DaemonStatus st_out;
@@ -2272,8 +2271,7 @@ int daemon_tests(const fs::path& scratch) {
 
         DaemonCompileReq req_out;
         require(decode_compile_req(decoded.payload, req_out), "daemon: decode CompileReq");
-        require(req_out.stdin_tty == req_in.stdin_tty &&
-                    req_out.stdout_tty == req_in.stdout_tty &&
+        require(req_out.stdin_tty == req_in.stdin_tty && req_out.stdout_tty == req_in.stdout_tty &&
                     req_out.stderr_tty == req_in.stderr_tty && req_out.cwd == req_in.cwd &&
                     req_out.argv == req_in.argv && req_out.env == req_in.env,
                 "daemon: CompileReq round-trip mismatch");
@@ -2369,7 +2367,7 @@ int daemon_tests(const fs::path& scratch) {
         std::string bad_argc_cap;
         push_u32(bad_argc_cap, 0u); // cwd_len = 0
         push_u32(bad_argc_cap, daemon_max_argv_count + 1);
-        bad_argc_cap.append((daemon_max_argv_count + 2) * 4, '\0');
+        bad_argc_cap.append((static_cast<size_t>(daemon_max_argv_count) + 2U) * 4U, '\0');
         require(!decode_compile_req(bad_argc_cap, req), "daemon: reject argc > cap");
 
         // Forged argc > remaining / 4 (e.g. argc=100 with only 20 bytes left)
@@ -2391,7 +2389,7 @@ int daemon_tests(const fs::path& scratch) {
         push_u32(bad_envc_cap, 0u); // cwd_len = 0
         push_u32(bad_envc_cap, 0u); // argc = 0
         push_u32(bad_envc_cap, daemon_max_env_count + 1);
-        bad_envc_cap.append((daemon_max_env_count + 2) * 8, '\0');
+        bad_envc_cap.append((static_cast<size_t>(daemon_max_env_count) + 2U) * 8U, '\0');
         require(!decode_compile_req(bad_envc_cap, req), "daemon: reject envc > cap");
 
         // Forged envc > remaining / 8
@@ -2487,7 +2485,8 @@ int daemon_tests(const fs::path& scratch) {
         // Promote "a" to MRU so "b" is LRU.
         auto* got_a = lru.get("a");
         require(got_a != nullptr && *got_a == "111", "daemon-lru: get(a) promotes MRU");
-        // Insert "d" (30 bytes) -> exceeds entry cap (3) and byte cap (100), evicts "b" (and "c" for bytes).
+        // Insert "d" (30 bytes) -> exceeds entry cap (3) and byte cap (100), evicts "b" (and "c"
+        // for bytes).
         lru.put("d", "444", 30);
         require(lru.get("b") == nullptr, "daemon-lru: LRU entry b must be evicted");
         require(lru.get("a") != nullptr && lru.get("d") != nullptr,
@@ -2542,27 +2541,30 @@ int daemon_tests(const fs::path& scratch) {
 
         std::vector<WarmUnitStamp> stamps;
         // Before any mid-build edit: capture AND warm-program validation must both succeed.
-        require(daemon_capture_warm_non_root_stamps(prog, 1024 * 1024, stamps),
+        require(daemon_capture_warm_non_root_stamps(prog, size_t{1024} * 1024, stamps),
                 "daemon-b1: clean capture must succeed");
-        require(stamps.size() == 1 && digest_equal(stamps[0].compiled_raw_digest, hash_bytes(orig_text)),
+        require(stamps.size() == 1 &&
+                    digest_equal(stamps[0].compiled_raw_digest, hash_bytes(orig_text)),
                 "daemon-b1: captured stamp must record compiled raw digest");
 
         WarmProgramEntry entry;
         entry.program = std::make_unique<Program>(std::move(prog));
         entry.non_root_stamps = stamps;
-        require(daemon_validate_warm_program(entry, 1024 * 1024, 1),
+        require(daemon_validate_warm_program(entry, size_t{1024} * 1024, 1),
                 "daemon-b1: daemon_validate_warm_program must accept unchanged non-root file");
 
         // Simulate mid-build edit + backdate mtime > 10s into the past.
         write_bytes(dep_path, race_text);
         fs::last_write_time(dep_path, old_time);
         std::vector<WarmUnitStamp> stamps_after;
-        require(!daemon_capture_warm_non_root_stamps(*entry.program, 1024 * 1024, stamps_after),
-                "daemon-b1: mid-build edit (even backdated with same size) must refuse warm cache store");
+        require(
+            !daemon_capture_warm_non_root_stamps(*entry.program, size_t{1024} * 1024, stamps_after),
+            "daemon-b1: mid-build edit (even backdated with same size) must refuse warm cache "
+            "store");
 
         // Also verify daemon_validate_warm_program rejects the populated entry now that
         // dep.cx has changed on disk (ctime/digest drift).
-        require(!daemon_validate_warm_program(entry, 1024 * 1024, 1),
+        require(!daemon_validate_warm_program(entry, size_t{1024} * 1024, 1),
                 "daemon-b1: daemon_validate_warm_program must reject drifted non-root file");
 
         // Phase 7A: daemon_diff_warm_program classifies edited user non-root units as dirty
@@ -2573,7 +2575,7 @@ int daemon_tests(const fs::path& scratch) {
             root_check.text = "module app;\nimport dep;\nfn main(): i32 { return dep::val(); }\n";
             entry.root_source = std::make_unique<Source>(root_check);
             WarmProgramDiff diff;
-            require(daemon_diff_warm_program(entry, root_check, 1024 * 1024, 1, diff),
+            require(daemon_diff_warm_program(entry, root_check, size_t{1024} * 1024, 1, diff),
                     "daemon-p7a: user non-root edit must stay usable");
             require(diff.usable && !diff.root_dirty && diff.dirty_non_root.size() == 1 &&
                         diff.dirty_non_root[0].unit_index == 1 &&
@@ -2583,17 +2585,19 @@ int daemon_tests(const fs::path& scratch) {
             // Shipped std edit must force full miss (`usable == false`).
             entry.program->units[1]->shipped_std = true;
             WarmProgramDiff std_diff;
-            require(!daemon_diff_warm_program(entry, root_check, 1024 * 1024, 1, std_diff) &&
-                        !std_diff.usable,
-                    "daemon-p7a: shipped_std edit must force full miss");
+            require(
+                !daemon_diff_warm_program(entry, root_check, size_t{1024} * 1024, 1, std_diff) &&
+                    !std_diff.usable,
+                "daemon-p7a: shipped_std edit must force full miss");
             entry.program->units[1]->shipped_std = false;
 
             // Root stubbed flag forces root_dirty = true even when root text matches.
             entry.root_stubbed = true;
             WarmProgramDiff stub_diff;
-            require(daemon_diff_warm_program(entry, root_check, 1024 * 1024, 1, stub_diff) &&
-                        stub_diff.root_dirty,
-                    "daemon-p7a: root_stubbed must force root_dirty=true");
+            require(
+                daemon_diff_warm_program(entry, root_check, size_t{1024} * 1024, 1, stub_diff) &&
+                    stub_diff.root_dirty,
+                "daemon-p7a: root_stubbed must force root_dirty=true");
         }
     }
 
@@ -2610,12 +2614,12 @@ int daemon_tests(const fs::path& scratch) {
         require(k0 != k1 && k0 != k2 && k0 != k3 && k1 != k2 && k1 != k3 && k2 != k3,
                 "daemon-p6b: pool slots 0..3 must have distinct endpoint keys");
 
-        const auto req_merged = build_daemon_compile_req(
-            {"cruxc", "build", "main.cx", "--daemon", "-o", "app.exe"},
-            {{"CRUX_INTERNAL_NOOP_CHECKED", "miss"},
-             {"CLYNX_COLOR", "never"},
-             {"CLYNX_DAEMON", "1"}},
-            true);
+        const auto req_merged =
+            build_daemon_compile_req({"cruxc", "build", "main.cx", "--daemon", "-o", "app.exe"},
+                                     {{"CRUX_INTERNAL_NOOP_CHECKED", "miss"},
+                                      {"CLYNX_COLOR", "never"},
+                                      {"CLYNX_DAEMON", "1"}},
+                                     true);
         require(!req_merged.stdin_tty && !req_merged.stdout_tty && !req_merged.stderr_tty,
                 "daemon-p6b: capture_stdio must clear tty flags");
         require(std::find(req_merged.argv.begin(), req_merged.argv.end(), "--daemon") ==
@@ -2857,9 +2861,8 @@ int fast_x64_tests(const fs::path&) {
     require(saw_rodata && saw_relro && saw_gotpcrelx,
             "ELF64 has .rodata (RO), .data.rel.ro.vtab (SHF_WRITE), and R_X86_64_REX_GOTPCRELX");
     require(saw_eh_frame && saw_rela_eh_frame, "ELF64 has .eh_frame and .rela.eh_frame");
-    require(comdat_rela_idx != 0 &&
-                std::find(group_members.begin(), group_members.end(), comdat_rela_idx) !=
-                    group_members.end(),
+    require(comdat_rela_idx != 0 && std::find(group_members.begin(), group_members.end(),
+                                              comdat_rela_idx) != group_members.end(),
             "ELF64 COMDAT .rela.text.comdat_fn is a member of SHT_GROUP");
 
     // Validate ELF64 PIC visibility policy via FastX64Sink: default-visibility defined symbol
@@ -2872,11 +2875,14 @@ int fast_x64_tests(const fs::path&) {
         const uint64_t p_shoff = rd64(elf, 40);
         const uint16_t p_shnum = rd16(elf, 60);
         const uint16_t p_shstrndx = rd16(elf, 62);
-        const size_t p_shstr_hdr = static_cast<size_t>(p_shoff) + static_cast<size_t>(p_shstrndx) * 64U;
+        const size_t p_shstr_hdr =
+            static_cast<size_t>(p_shoff) + static_cast<size_t>(p_shstrndx) * 64U;
         const uint64_t p_shstr_off = rd64(elf, p_shstr_hdr + 24);
         const uint64_t p_shstr_sz = rd64(elf, p_shstr_hdr + 32);
         auto p_str = [&](uint64_t tbl_off, uint64_t tbl_sz, uint32_t idx) -> std::string {
-            if (idx >= tbl_sz) return {};
+            if (idx >= tbl_sz) {
+                return {};
+            }
             std::string out;
             for (size_t k = static_cast<size_t>(tbl_off + idx);
                  k < static_cast<size_t>(tbl_off + tbl_sz) && elf[k] != '\0'; ++k) {
@@ -2905,11 +2911,14 @@ int fast_x64_tests(const fs::path&) {
             const uint64_t rinfo = rd64(elf, static_cast<size_t>(rela_off + p + 8));
             const uint32_t sidx = static_cast<uint32_t>(rinfo >> 32U);
             const uint32_t rtype = static_cast<uint32_t>(rinfo & 0xFFFFFFFFULL);
-            require(static_cast<uint64_t>(sidx) * 24U + 24U <= sym_sz, "PIC vis sym index in range");
-            const uint32_t st_name = rd32(elf, static_cast<size_t>(sym_off + static_cast<uint64_t>(sidx) * 24U));
+            require(static_cast<uint64_t>(sidx) * 24U + 24U <= sym_sz,
+                    "PIC vis sym index in range");
+            const uint32_t st_name =
+                rd32(elf, static_cast<size_t>(sym_off + static_cast<uint64_t>(sidx) * 24U));
             const std::string sname = p_str(str_off, str_sz, st_name);
             if (sname == "ext_def_g") {
-                require(rtype == 42U, "default-visibility defined symbol must use R_X86_64_REX_GOTPCRELX");
+                require(rtype == 42U,
+                        "default-visibility defined symbol must use R_X86_64_REX_GOTPCRELX");
                 saw_ext_got = true;
             } else if (sname == "loc_def_g") {
                 require(rtype == 2U, "local defined symbol must use R_X86_64_PC32");
@@ -2933,7 +2942,8 @@ int fast_x64_tests(const fs::path&) {
         if (std::string_view(a.phi_swap_coff.data() + sh, 6) == ".xdata") {
             const uint32_t sz = rd32(a.phi_swap_coff, sh + 16);
             const uint32_t ptr = rd32(a.phi_swap_coff, sh + 20);
-            require(sz == 12 && ptr + 12 <= a.phi_swap_coff.size(), "Win64 .xdata 12-byte UNWIND_INFO");
+            require(sz == 12 && ptr + 12 <= a.phi_swap_coff.size(),
+                    "Win64 .xdata 12-byte UNWIND_INFO");
             require(static_cast<uint8_t>(a.phi_swap_coff[ptr + 0]) == 0x01U &&
                         static_cast<uint8_t>(a.phi_swap_coff[ptr + 1]) == 0x06U &&
                         static_cast<uint8_t>(a.phi_swap_coff[ptr + 2]) == 0x04U &&
@@ -2977,10 +2987,15 @@ int fast_x64_tests(const fs::path&) {
                     const uint32_t slen = rd32(coff, raw_ptr + pos + 4);
                     pos += 8;
                     require(pos + slen <= raw_sz, "COFF .debug$S subsection in bounds");
-                    if (stype == 0xF1U) has_f1 = true;
-                    else if (stype == 0xF2U) has_f2 = true;
-                    else if (stype == 0xF3U) has_f3 = true;
-                    else if (stype == 0xF4U) has_f4 = true;
+                    if (stype == 0xF1U) {
+                        has_f1 = true;
+                    } else if (stype == 0xF2U) {
+                        has_f2 = true;
+                    } else if (stype == 0xF3U) {
+                        has_f3 = true;
+                    } else if (stype == 0xF4U) {
+                        has_f4 = true;
+                    }
                     pos = (pos + slen + 3U) & ~3U;
                 }
                 require(has_f1 && has_f2 && has_f3 && has_f4,
@@ -3000,7 +3015,9 @@ int fast_x64_tests(const fs::path&) {
         const uint64_t d_shstr_off = rd64(elf, d_shstr_hdr + 24);
         const uint64_t d_shstr_sz = rd64(elf, d_shstr_hdr + 32);
         auto d_sec_name = [&](uint32_t idx) -> std::string {
-            if (idx >= d_shstr_sz) return {};
+            if (idx >= d_shstr_sz) {
+                return {};
+            }
             std::string out;
             for (size_t k = static_cast<size_t>(d_shstr_off + idx);
                  k < static_cast<size_t>(d_shstr_off + d_shstr_sz) && elf[k] != '\0'; ++k) {
@@ -3038,11 +3055,13 @@ int fast_x64_tests(const fs::path&) {
                 saw_ranges = true;
             }
         }
-        require(saw_line && saw_rela_line && saw_info && saw_abbrev && saw_ranges,
-                "ELF64 --debug=lines has DWARF v4 .debug_line/.debug_info/.debug_abbrev/.debug_ranges");
+        require(
+            saw_line && saw_rela_line && saw_info && saw_abbrev && saw_ranges,
+            "ELF64 --debug=lines has DWARF v4 .debug_line/.debug_info/.debug_abbrev/.debug_ranges");
     }
 
-    std::printf("ok fast_x64 objects (coff=%zu bytes, elf64=%zu bytes, phi_swap_coff=%zu, dbg_coff=%zu, dbg_elf=%zu)\n",
+    std::printf("ok fast_x64 objects (coff=%zu bytes, elf64=%zu bytes, phi_swap_coff=%zu, "
+                "dbg_coff=%zu, dbg_elf=%zu)\n",
                 a.coff_bytes.size(), a.elf_bytes.size(), a.phi_swap_coff.size(),
                 a.debug_lines_coff.size(), a.debug_lines_elf.size());
     return 0;
@@ -3055,7 +3074,8 @@ int std_snapshot_tests(const fs::path& scratch) {
     const fs::path fake_std = scratch / "std_root";
     fs::create_directories(fake_std / "std");
     const fs::path unit_file = fake_std / "std" / "sample.cx";
-    const std::string src_text = "module std::sample;\npub fn add(a: i32, b: i32): i32 { return a + b; }\n";
+    const std::string src_text =
+        "module std::sample;\npub fn add(a: i32, b: i32): i32 { return a + b; }\n";
     write_bytes(unit_file, src_text);
     const fs::path canon_std = fs::canonical(fake_std);
     const fs::path canon_file = fs::canonical(unit_file);
@@ -3160,7 +3180,8 @@ int std_snapshot_tests(const fs::path& scratch) {
                 "std-snapshot: truncated payload accepted at len " + std::to_string(len));
     }
 
-    // Helper to sign a forged payload with the real secret MAC (tests parser bounds BEFORE reserve).
+    // Helper to sign a forged payload with the real secret MAC (tests parser bounds BEFORE
+    // reserve).
     auto sign_forged = [&](const std::string& payload) -> std::string {
         std::string out(std_snapshot_header_bytes, '\0');
         std::memcpy(out.data(), std_snapshot_magic, sizeof(std_snapshot_magic));
@@ -3191,7 +3212,9 @@ int std_snapshot_tests(const fs::path& scratch) {
         do {
             uint8_t byte = static_cast<uint8_t>(v & 0x7Fu);
             v >>= 7u;
-            if (v != 0) byte = static_cast<uint8_t>(byte | 0x80u);
+            if (v != 0) {
+                byte = static_cast<uint8_t>(byte | 0x80u);
+            }
             dst.push_back(static_cast<char>(byte));
         } while (v != 0);
     };
@@ -3201,7 +3224,7 @@ int std_snapshot_tests(const fs::path& scratch) {
     {
         std::string payload;
         payload.append(reinterpret_cast<const char*>(ctx_digest.data()), hash_size);
-        payload.append(hash_size, '\0'); // manifest_digest
+        payload.append(hash_size, '\0');                                       // manifest_digest
         append_u32(payload, static_cast<uint32_t>(std_snapshot_header_bytes)); // prog_offset
         append_u32(payload, 0);                                                // prog_size
         append_varu(payload, 0xFFFFFFFFu); // forged huge unit_count (> std_snapshot_max_units)
@@ -3245,9 +3268,9 @@ int std_snapshot_tests(const fs::path& scratch) {
         append_raw_str("std.sample");
         append_raw_str("std/sample.cx");
         append_raw_str("");
-        payload.append(hash_size, '\0'); // source_blake3
-        payload.append(7 * 8, '\0');     // 6 stat fields + stored_at_ns
-        append_varu(payload, 0x7FFFFFFFu); // forged huge dep_count
+        payload.append(hash_size, '\0');     // source_blake3
+        payload.append(size_t{7} * 8, '\0'); // 6 stat fields + stored_at_ns
+        append_varu(payload, 0x7FFFFFFFu);   // forged huge dep_count
         require(!parse_std_snapshot(secret, ctx_digest, sign_forged(payload)).has_value(),
                 "std-snapshot: forged huge dep_count accepted");
     }
@@ -3338,12 +3361,12 @@ int std_snapshot_tests(const fs::path& scratch) {
                     !partial_prog.units[1]->snapshot_hydrated &&
                     !partial_prog.units[2]->snapshot_hydrated,
                 "std-snapshot: atomic abort must clear snapshot_hydrated on every unit");
-        require(partial_prog.alias_result_positions == 0 &&
-                    partial_prog.type_name_bytes_full == 0,
+        require(partial_prog.alias_result_positions == 0 && partial_prog.type_name_bytes_full == 0,
                 "std-snapshot: atomic abort must not mutate budget counters");
     }
 
-    std::printf("ok std-snapshot (size=%zu bytes, header_flips=48, truncations+forged_counts+64MiB+lru_gc+atomic_abort)\n",
+    std::printf("ok std-snapshot (size=%zu bytes, header_flips=48, "
+                "truncations+forged_counts+64MiB+lru_gc+atomic_abort)\n",
                 bytes_a->size());
     return 0;
 }
@@ -3351,10 +3374,11 @@ int std_snapshot_tests(const fs::path& scratch) {
 
 int main(int argc, char** argv) {
     try {
-        require(argc == 3,
-                "usage: crux-hash-tests "
-                "vectors|stream|secret|refused|deep|manifest|workers|pool|jobserver|jobserver-leak|"
-                "jobserver-hold|jobserver-dynamic|stat-index|stdlib-cache|std-snapshot|daemon <path>");
+        require(
+            argc == 3,
+            "usage: crux-hash-tests "
+            "vectors|stream|secret|refused|deep|manifest|workers|pool|jobserver|jobserver-leak|"
+            "jobserver-hold|jobserver-dynamic|stat-index|stdlib-cache|std-snapshot|daemon <path>");
         const std::string mode = argv[1];
         const fs::path path = argv[2];
         if (mode == "vectors") {

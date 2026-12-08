@@ -912,9 +912,9 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
             ++pos;
         }
     };
-    const size_t workers =
-        opts.jobs > 0 ? std::min(opts.jobs, std::max<size_t>(1, parallel_pending.size()))
-                      : crux::default_workers(parallel_pending.size());
+    const size_t workers = opts.jobs > 0
+                               ? std::min(opts.jobs, std::max<size_t>(1, parallel_pending.size()))
+                               : crux::default_workers(parallel_pending.size());
     if (!parallel_pending.empty()) {
         if (workers <= 1) {
             run_slice(parallel_pending, 0, parallel_pending.size());
@@ -1380,8 +1380,7 @@ int run_fix_command(const fs::path& root, const cp::Graph& graph,
                     const fs::path& custom_cache_root, bool custom_cache,
                     const crux::TargetDescription& selected, bool release, const std::string& cpu,
                     const std::vector<std::string>& target_features, const std::string& error_limit,
-                    const std::string& borrow_scale, const std::string& priority_flag,
-                    bool dry_run,
+                    const std::string& borrow_scale, const std::string& priority_flag, bool dry_run,
                     const std::vector<std::pair<std::string, std::string>>& diag_environment,
                     Report& report) {
     const auto compiler = find_compiler_binary();
@@ -1714,17 +1713,15 @@ struct InProcessHit {
     crux::ProcessOutput output;
     fs::path executable;
 };
-std::optional<InProcessHit>
-noop_in_process(const fs::path& compiler, const std::string& plan_text,
-                const fs::path& entry_source, const fs::path& cache_root,
-                const fs::path& destination, const fs::path& timings_path,
-                const std::string& option, const std::string& debug, const std::string& sanitize,
-                const std::string& jobs, const std::string& borrow_scale,
-                const crux::TargetDescription& target, bool json, const std::string& library,
-                const std::string& header, const std::vector<std::string>& link_archives,
-                bool link_cpp, const std::string& lto, const std::string& backend_key,
-                bool dev_shared_deps, bool& checked_miss, bool explain_cache,
-                std::string& explain_text) {
+std::optional<InProcessHit> noop_in_process(
+    const fs::path& compiler, const std::string& plan_text, const fs::path& entry_source,
+    const fs::path& cache_root, const fs::path& destination, const fs::path& timings_path,
+    const std::string& option, const std::string& debug, const std::string& sanitize,
+    const std::string& jobs, const std::string& borrow_scale, const crux::TargetDescription& target,
+    bool json, const std::string& library, const std::string& header,
+    const std::vector<std::string>& link_archives, bool link_cpp, const std::string& lto,
+    const std::string& backend_key, bool dev_shared_deps, bool& checked_miss, bool explain_cache,
+    std::string& explain_text) {
     checked_miss = false;
     explain_text.clear();
     try {
@@ -1879,10 +1876,10 @@ int run_project(int argc, char** argv) {
             if (sub == "status") {
                 bool json = false;
                 for (int i = 3; i < argc; ++i) {
-                    if (std::string_view(argv[i]) == "--format" && i + 1 < argc &&
-                        std::string_view(argv[i + 1]) == "json") {
-                        json = true;
-                    } else if (std::string_view(argv[i]) == "--json") {
+                    const std::string_view arg(argv[i]);
+                    if ((arg == "--format" && i + 1 < argc &&
+                         std::string_view(argv[i + 1]) == "json") ||
+                        arg == "--json") {
                         json = true;
                     }
                 }
@@ -1908,8 +1905,7 @@ int run_project(int argc, char** argv) {
             }
             if (sub == "stop") {
                 if (sibling) {
-                    const uint32_t stopped =
-                        crux::daemon_request_stop_all(CRUX_BUILD_ID, compiler);
+                    const uint32_t stopped = crux::daemon_request_stop_all(CRUX_BUILD_ID, compiler);
                     if (stopped == 0) {
                         std::cout << "Daemon not running\n";
                     } else if (stopped == 1) {
@@ -2020,9 +2016,10 @@ int run_project(int argc, char** argv) {
                     cache_dir, build_dir, copy_to;
         std::vector<std::string> test_excludes, test_include_tags, test_exclude_tags;
         std::string opt_level; // P2 a6 (D-P2.35): `--opt-level=0|1|2|3`; wins over the manifest
-        std::string lto;     // R10.3: `--lto=off|thin`; wins over the manifest
-        std::string backend; // Phase 5A: `--backend=auto|fast|llvm`
-        std::optional<bool> dev_shared_deps_flag; // Phase 8B: `--dev-shared-deps|--no-dev-shared-deps`
+        std::string lto;       // R10.3: `--lto=off|thin`; wins over the manifest
+        std::string backend;   // Phase 5A: `--backend=auto|fast|llvm`
+        std::optional<bool>
+            dev_shared_deps_flag;     // Phase 8B: `--dev-shared-deps|--no-dev-shared-deps`
         std::string git_url, git_rev; // crux add --git URL --rev HASH (PK.1)
         // RF2.d.5 (F-040): forwarded to cruxc; the flags win over `[lib]` deny-panic-from /
         // panic-allowlist.
@@ -2730,8 +2727,8 @@ int run_project(int argc, char** argv) {
             {"CRUX_INTERNAL_PROGRESS_CONSOLE", ""}};
         auto compile_into = [&](const cp::Graph& graph, fs::path destination,
                                 const cp::FeatureSets& active_features, bool is_unit_tests,
-                                bool is_bench_build, bool suppress_tty_progress,
-                                CompileResult& out, uint32_t daemon_pool_slot = 0) {
+                                bool is_bench_build, bool suppress_tty_progress, CompileResult& out,
+                                uint32_t daemon_pool_slot = 0) {
             out = CompileResult{};
             const bool checking = report.command == "check" || library_build;
             const auto& entry = graph.packages.at(graph.entry);
@@ -2966,12 +2963,12 @@ int run_project(int argc, char** argv) {
                 effective_backend_arg != "llvm") {
                 throw cp::Error("PKG0001", "--backend takes auto, fast or llvm");
             }
-            const std::string effective_backend_key = crux::resolve_backend_key(
-                effective_backend_arg, crux::opt_option(opt), debug_level, !sanitize_set.empty(),
-                library_kind, *selected, false);
-            const bool effective_dev_shared_deps = crux::resolve_dev_shared_deps(
-                dev_shared_deps_flag, opt, library_kind, sanitize_set, no_incremental,
-                verify_incremental, *selected);
+            const std::string effective_backend_key =
+                crux::resolve_backend_key(effective_backend_arg, crux::opt_option(opt), debug_level,
+                                          !sanitize_set.empty(), library_kind, *selected, false);
+            const bool effective_dev_shared_deps =
+                crux::resolve_dev_shared_deps(dev_shared_deps_flag, opt, library_kind, sanitize_set,
+                                              no_incremental, verify_incremental, *selected);
             if (!checking && !panic_gated && !no_incremental && !verify_incremental) {
                 if (auto hit = noop_in_process(
                         compiler, plan_text, entry.entry, cache_root, destination, report_path,
@@ -3175,9 +3172,9 @@ int run_project(int argc, char** argv) {
                     crux::DaemonCompileResp resp;
                     if (crux::daemon_try_compile(CRUX_BUILD_ID, compiler, req, resp, true,
                                                  daemon_pool_slot)) {
-                        out.compiler = crux::ProcessOutput{
-                            resp.exit_code, std::move(resp.stdout_bytes),
-                            std::move(resp.stderr_bytes), false};
+                        out.compiler =
+                            crux::ProcessOutput{resp.exit_code, std::move(resp.stdout_bytes),
+                                                std::move(resp.stderr_bytes), false};
                         used_direct_daemon = true;
                     }
                 }
@@ -3186,10 +3183,9 @@ int run_project(int argc, char** argv) {
                     if (try_direct_daemon) {
                         // Direct IPC failed or timed out: pass `--no-daemon` so the fallback
                         // `cruxc` executes directly instead of double-attempting the daemon.
-                        fallback_command.erase(
-                            std::remove(fallback_command.begin() + 1, fallback_command.end(),
-                                        "--daemon"),
-                            fallback_command.end());
+                        fallback_command.erase(std::remove(fallback_command.begin() + 1,
+                                                           fallback_command.end(), "--daemon"),
+                                               fallback_command.end());
                         fallback_command.push_back("--no-daemon");
                     }
                     out.compiler = crux::capture_process(fallback_command, SIZE_MAX, false, 0,
@@ -3271,27 +3267,25 @@ int run_project(int argc, char** argv) {
                 };
                 std::optional<StagedDevDepsCopy> staged_dev_deps;
                 if (effective_dev_shared_deps) {
-                    const fs::path slot = crux::cache_slot(
-                        fs::absolute(entry.entry).lexically_normal().string(),
-                        fs::absolute(destination).lexically_normal(), crux::opt_option(opt), false,
-                        sanitize_key, effective_lto);
+                    const fs::path slot =
+                        crux::cache_slot(fs::absolute(entry.entry).lexically_normal().string(),
+                                         fs::absolute(destination).lexically_normal(),
+                                         crux::opt_option(opt), false, sanitize_key, effective_lto);
                     const fs::path slot_dir = cache_root / slot;
                     crux::require_no_links(slot_dir, fs::path("dev-deps-sidecar"),
                                            "dev-deps sidecar");
                     const auto sc = crux::read_bounded(slot_dir / "dev-deps-sidecar", 512);
                     if (sc.status != crux::BoundedRead::Ok) {
                         throw cp::Error(
-                            "PKG0002",
-                            "cannot copy dev-shared-deps runtime: missing or unreadable "
-                            "dev-deps-sidecar");
+                            "PKG0002", "cannot copy dev-shared-deps runtime: missing or unreadable "
+                                       "dev-deps-sidecar");
                     }
                     const auto secret = crux::cache_secret();
                     const auto parsed = crux::parse_dev_deps_sidecar(secret, sc.text);
                     if (!parsed) {
-                        throw cp::Error(
-                            "PKG0002",
-                            "cannot copy dev-shared-deps runtime: invalid or tampered "
-                            "dev-deps-sidecar");
+                        throw cp::Error("PKG0002",
+                                        "cannot copy dev-shared-deps runtime: invalid or tampered "
+                                        "dev-deps-sidecar");
                     }
                     if (parsed->has_runtime) {
                         const fs::path rt_src = destination.parent_path() / parsed->filename;
@@ -3319,9 +3313,9 @@ int run_project(int argc, char** argv) {
                             if (copy_ec) {
                                 std::error_code ignored;
                                 fs::remove(rt_staged, ignored);
-                                throw cp::Error("PKG0002",
-                                                "cannot copy " + rt_src.string() + " to " +
-                                                    rt_dst.string() + ": " + copy_ec.message());
+                                throw cp::Error("PKG0002", "cannot copy " + rt_src.string() +
+                                                               " to " + rt_dst.string() + ": " +
+                                                               copy_ec.message());
                             }
                             constexpr uint64_t dev_deps_copy_max_bytes = uint64_t{512} << 20;
                             const auto actual = crux::file_product_digest(secret, rt_staged,
@@ -3339,8 +3333,8 @@ int run_project(int argc, char** argv) {
                             staged_dev_deps = StagedDevDepsCopy{rt_staged, rt_dst};
                         } else {
                             constexpr uint64_t dev_deps_copy_max_bytes = uint64_t{512} << 20;
-                            const auto actual = crux::file_product_digest(secret, rt_src,
-                                                                          dev_deps_copy_max_bytes);
+                            const auto actual =
+                                crux::file_product_digest(secret, rt_src, dev_deps_copy_max_bytes);
                             if (!actual || actual->size != parsed->digest.size ||
                                 !crux::digest_equal(actual->digest, parsed->digest.digest)) {
                                 throw cp::Error(
@@ -3388,9 +3382,9 @@ int run_project(int argc, char** argv) {
             }
             if (report.command == "run" || report.command == "test") {
                 phase_start = std::chrono::steady_clock::now();
-                out.program = crux::capture_process(
-                    {destination.string()}, program_output_limit, false, 0, nullptr, nullptr,
-                    nullptr, nullptr, report.command == "test");
+                out.program = crux::capture_process({destination.string()}, program_output_limit,
+                                                    false, 0, nullptr, nullptr, nullptr, nullptr,
+                                                    report.command == "test");
                 out.phases.push_back({"execution", elapsed(phase_start), std::nullopt});
                 // H1.6 (D85): a panic trace in stderr is symbolized against the exe just run.
                 if (out.program->err.find("crux-frame ") != std::string::npos) {
@@ -3572,10 +3566,9 @@ int run_project(int argc, char** argv) {
                 const bool parallel_integration = files.size() > 1 && integration_workers > 1;
                 const uint32_t daemon_pool_size =
                     parallel_integration
-                        ? std::min<uint32_t>(
-                              crux::resolve_daemon_max_workers(),
-                              static_cast<uint32_t>(std::min<size_t>(integration_workers,
-                                                                     files.size())))
+                        ? std::min<uint32_t>(crux::resolve_daemon_max_workers(),
+                                             static_cast<uint32_t>(std::min<size_t>(
+                                                 integration_workers, files.size())))
                         : 1U;
                 const bool tty_progress =
                     parallel_integration && crux::progress::mode() == crux::progress::Mode::tty;
@@ -3681,11 +3674,10 @@ int run_project(int argc, char** argv) {
                     report.phases.insert(report.phases.end(),
                                          std::make_move_iterator(res.phases.begin()),
                                          std::make_move_iterator(res.phases.end()));
-                    report.tests.push_back({outcome.rel_path, res.exit_code,
-                                            res.compiler ? res.compiler->out : "",
-                                            res.program ? res.program->out : "",
-                                            res.program ? res.program->err : "",
-                                            res.program && res.program->truncated});
+                    report.tests.push_back(
+                        {outcome.rel_path, res.exit_code, res.compiler ? res.compiler->out : "",
+                         res.program ? res.program->out : "", res.program ? res.program->err : "",
+                         res.program && res.program->truncated});
                     if (report.json) {
                         report.compiler = std::move(res.compiler);
                         report.program = std::move(res.program);

@@ -1170,11 +1170,12 @@ void FunctionBuilder::memcpy(const Addr& dest, const Addr& from) {
 }
 void FunctionBuilder::memset0(const Addr& dest) {
     if (!module.memset_callee) {
-        module.memset_callee = &module.intrinsic({"llvm.memset.p0.i64",
-                                                  types.void_type(),
-                                                  {types.ptr(), types.i8(), types.i64(), types.i1()},
-                                                  {{}, {}, {}, {}},
-                                                  {}});
+        module.memset_callee =
+            &module.intrinsic({"llvm.memset.p0.i64",
+                               types.void_type(),
+                               {types.ptr(), types.i8(), types.i64(), types.i1()},
+                               {{}, {}, {}, {}},
+                               {}});
     }
     static const std::string kZero = "0";
     call(*module.memset_callee,

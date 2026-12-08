@@ -1,5 +1,6 @@
 #include "interner.hpp"
 
+#include <cstdlib>
 #include <cstring>
 #include <ostream>
 #include <stdexcept>
@@ -56,14 +57,26 @@ size_t StringInterner::SvHash::operator()(std::string_view sv) const noexcept {
 }
 
 const std::string& StringInterner::empty_string() noexcept {
-    static const std::string* s = new std::string();
+    static const std::string* s = []() noexcept {
+        try {
+            return new std::string();
+        } catch (...) {
+            std::abort();
+        }
+    }();
     return *s;
 }
 
-StringInterner& StringInterner::instance() {
+StringInterner& StringInterner::instance() noexcept {
     // Immortal singleton: avoids static destruction order issues while remaining reachable
     // from a static pointer root for leak sanitizers.
-    static StringInterner* inst = new StringInterner(true);
+    static StringInterner* inst = []() noexcept {
+        try {
+            return new StringInterner(true);
+        } catch (...) {
+            std::abort();
+        }
+    }();
     return *inst;
 }
 
@@ -96,8 +109,8 @@ void StringInterner::seed_builtins() {
     Page* page0 = new Page();
     page0->slots[kEmptySymbolId] = "";
     static constexpr const char* kBuiltins[kBuiltinSymbolCount] = {
-        "void", "bool", "i8",   "i16",   "i32",  "i64", "i128", "u8",   "u16",  "u32",
-        "u64",  "u128", "f16",  "bf16",  "f32",  "f64", "char", "isize", "usize",
+        "void", "bool", "i8",  "i16",  "i32", "i64", "i128", "u8",    "u16",   "u32",
+        "u64",  "u128", "f16", "bf16", "f32", "f64", "char", "isize", "usize",
     };
     for (uint32_t i = 0; i < kBuiltinSymbolCount; ++i) {
         const SymbolId id = i + 1;
@@ -137,8 +150,8 @@ SymbolId StringInterner::intern(std::string_view sv) {
     TlsCacheSlot* tls_slot = nullptr;
     if (is_singleton_) {
         tls_slot = &tls_cache[h & (kTlsCacheSize - 1)];
-        if (tls_slot->id != kEmptySymbolId && tls_slot->hash64 == h &&
-            tls_slot->len == sv.size() && str(tls_slot->id) == sv) {
+        if (tls_slot->id != kEmptySymbolId && tls_slot->hash64 == h && tls_slot->len == sv.size() &&
+            str(tls_slot->id) == sv) {
             return tls_slot->id;
         }
     }

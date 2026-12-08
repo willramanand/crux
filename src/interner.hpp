@@ -47,7 +47,7 @@ class StringInterner {
     StringInterner(const StringInterner&) = delete;
     StringInterner& operator=(const StringInterner&) = delete;
 
-    static StringInterner& instance();
+    static StringInterner& instance() noexcept;
 
     SymbolId intern(std::string_view sv);
 

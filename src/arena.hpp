@@ -18,8 +18,7 @@ class AstArena;
 // 8-byte tagged AST pointer:
 // - bit 0 == 1 => slab-allocated inside an AstArena (destructor is a no-op; ~AstArena destroys)
 // - bit 0 == 0 => heap-owned (destructor calls delete)
-template <typename T>
-class AstPtr {
+template <typename T> class AstPtr {
     uintptr_t ptr_ = 0;
 
     static constexpr uintptr_t kArenaBit = uintptr_t{1};
@@ -27,6 +26,7 @@ class AstPtr {
     explicit constexpr AstPtr(uintptr_t raw) noexcept : ptr_(raw) {}
 
     T* raw_ptr() const noexcept {
+        // NOLINTNEXTLINE(performance-no-int-to-ptr): bit-0 tagged 8-byte AST pointer
         return reinterpret_cast<T*>(ptr_ & ~kArenaBit);
     }
 
@@ -135,8 +135,7 @@ class AstPtr {
     }
 };
 
-template <typename T, size_t SlabCount = 128>
-class TypedSlabPool {
+template <typename T, size_t SlabCount = 128> class TypedSlabPool {
     struct Slab {
         std::byte* storage = nullptr;
         uint32_t used = 0;
@@ -171,11 +170,11 @@ class TypedSlabPool {
         return reinterpret_cast<T*>(slab.storage) + slab.used;
     }
 
-    template <typename... Args>
-    T* create(Args&&... args) {
+    template <typename... Args> T* create(Args&&... args) {
         T* slot = reserve_slot();
         // AST node constructors never re-enter this pool, so committing `used` post-construction
-        // preserves exception safety without leaving an unconstructed slot visible to destroy_all().
+        // preserves exception safety without leaving an unconstructed slot visible to
+        // destroy_all().
         T* constructed = ::new (static_cast<void*>(slot)) T(std::forward<Args>(args)...);
         ++slabs_.back().used;
         return constructed;
@@ -258,16 +257,14 @@ class AstArenaPauseGuard {
     AstArenaPauseGuard& operator=(const AstArenaPauseGuard&) = delete;
 };
 
-template <typename Holder>
-inline std::shared_ptr<AstArena>& ensure_arena(Holder& holder) {
+template <typename Holder> inline std::shared_ptr<AstArena>& ensure_arena(Holder& holder) {
     if (!holder.arena) {
         holder.arena = std::make_shared<AstArena>();
     }
     return holder.arena;
 }
 
-template <typename Node = Expr, typename... Args>
-inline AstPtr<Node> make_expr(Args&&... args) {
+template <typename Node = Expr, typename... Args> inline AstPtr<Node> make_expr(Args&&... args) {
     if (current_ast_arena) {
         return AstPtr<Node>::from_arena(
             current_ast_arena->exprs.create(std::forward<Args>(args)...));
@@ -275,8 +272,7 @@ inline AstPtr<Node> make_expr(Args&&... args) {
     return AstPtr<Node>::from_heap(new Node(std::forward<Args>(args)...));
 }
 
-template <typename Node = Stmt, typename... Args>
-inline AstPtr<Node> make_stmt(Args&&... args) {
+template <typename Node = Stmt, typename... Args> inline AstPtr<Node> make_stmt(Args&&... args) {
     if (current_ast_arena) {
         return AstPtr<Node>::from_arena(
             current_ast_arena->stmts.create(std::forward<Args>(args)...));

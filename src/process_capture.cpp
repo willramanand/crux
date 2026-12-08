@@ -378,15 +378,12 @@ build_windows_environment(const std::vector<std::string>* unset_environment,
             auto wname = utf8_to_wide(name);
             auto wvalue = utf8_to_wide(value);
             drop_keys.push_back(wname);
-            bool replaced = false;
-            for (auto& existing : updates) {
-                if (wide_ieq(existing.first, wname)) {
-                    existing.second = std::move(wvalue);
-                    replaced = true;
-                    break;
-                }
-            }
-            if (!replaced) {
+            auto it = std::find_if(updates.begin(), updates.end(), [&](const auto& existing) {
+                return wide_ieq(existing.first, wname);
+            });
+            if (it != updates.end()) {
+                it->second = std::move(wvalue);
+            } else {
                 updates.emplace_back(std::move(wname), std::move(wvalue));
             }
         }
@@ -416,7 +413,12 @@ build_windows_environment(const std::vector<std::string>* unset_environment,
     }
     for (const auto& [name, value] : updates) {
         if (!value.empty()) {
-            entries.push_back(name + L"=" + value);
+            std::wstring entry;
+            entry.reserve(name.size() + 1 + value.size());
+            entry = name;
+            entry.push_back(L'=');
+            entry += value;
+            entries.push_back(std::move(entry));
         }
     }
     std::sort(entries.begin(), entries.end(), [](const std::wstring& a, const std::wstring& b) {
@@ -503,9 +505,8 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
             throw std::runtime_error("cannot prepare tool input");
         }
     }
-    const bool use_custom_env =
-        (unset_environment && !unset_environment->empty()) ||
-        (set_environment && !set_environment->empty());
+    const bool use_custom_env = (unset_environment && !unset_environment->empty()) ||
+                                (set_environment && !set_environment->empty());
     int status = 0;
 #ifdef _WIN32
     HandleGuard child_process;
@@ -560,10 +561,10 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
             const DWORD flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW |
                                 (use_custom_env ? CREATE_UNICODE_ENVIRONMENT : 0) |
                                 (tune_priority ? CREATE_SUSPENDED : 0);
-            launched = CreateProcessW(nullptr, wide_cmd.data(), nullptr, nullptr, TRUE, flags,
-                                      use_custom_env ? static_cast<void*>(env_block.data())
-                                                     : nullptr,
-                                      nullptr, &si.StartupInfo, &pi);
+            launched =
+                CreateProcessW(nullptr, wide_cmd.data(), nullptr, nullptr, TRUE, flags,
+                               use_custom_env ? static_cast<void*>(env_block.data()) : nullptr,
+                               nullptr, &si.StartupInfo, &pi);
         }
         if (!launched) {
             throw std::runtime_error("cannot launch " + arguments[0]);

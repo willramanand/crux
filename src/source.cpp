@@ -1119,9 +1119,9 @@ struct TypePartKey {
     bool operator==(const TypePartKey&) const = default;
 };
 inline TypePartKey make_part_key(const Type& t) noexcept {
-    return {t.name.memo_key(), t.spelling.id(), t.form,           t.self_spelled,
-            t.traits.get(),    t.element.get(), t.error.get(),    t.args.get(),
-            t.params.get(),    t.length_expr.get(), t.length,     t.length_text.id()};
+    return {t.name.memo_key(), t.spelling.id(),     t.form,        t.self_spelled,
+            t.traits.get(),    t.element.get(),     t.error.get(), t.args.get(),
+            t.params.get(),    t.length_expr.get(), t.length,      t.length_text.id()};
 }
 inline size_t hash_part_key(const TypePartKey& p) noexcept {
     size_t h = std::hash<uint64_t>{}(p.name);
@@ -1209,10 +1209,10 @@ Type Type::result(Type value, Type error) {
     return interned({Result, make_part_key(value), make_part_key(error), 0},
                     [&] { return make_result(std::move(value), std::move(error)); });
 }
-Type Type::array(Type element, uint64_t length, std::string length_text) {
+Type Type::array(Type element, uint64_t length, std::string_view length_text) {
     if (!length_text.empty()) {
         // Unresolved parser spelling: carries its own length expression, never shared.
-        return make_array(std::move(element), length, std::move(length_text));
+        return make_array(std::move(element), length, length_text);
     }
     return interned({Array, make_part_key(element), {}, length},
                     [&] { return make_array(std::move(element), length, {}); });
@@ -1284,11 +1284,11 @@ Type Type::make_result(Type value, Type error) {
     result.traits->enumeration = true;
     return result;
 }
-Type Type::make_array(Type element, uint64_t length, std::string length_text) {
+Type Type::make_array(Type element, uint64_t length, std::string_view length_text) {
     Type result;
     result.form = Array;
     result.length = length;
-    result.length_text = std::move(length_text);
+    result.length_text = length_text;
     const std::string count = result.length_text.empty() && length != unsized
                                   ? std::to_string(length)
                                   : result.length_text.str();
@@ -1351,7 +1351,7 @@ Type Type::function_pointer(std::vector<Type> params, Type result, bool c_abi, b
     if (result.name != "void") {
         name += ':' + result.name;
     }
-    made.name = std::move(name);
+    made.name = name;
     made.params = std::make_shared<const std::vector<Type>>(std::move(params));
     made.element = std::make_shared<const Type>(std::move(result));
     return made;
@@ -1407,7 +1407,7 @@ Type Type::tuple(std::vector<Type> elements) {
         name += elements[i].name.str();
     }
     name += ')';
-    made.name = std::move(name);
+    made.name = name;
     made.params = std::make_shared<const std::vector<Type>>(std::move(elements));
     return made;
 }

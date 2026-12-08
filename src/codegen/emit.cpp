@@ -237,8 +237,7 @@ struct TargetMachinePool {
     static size_t pass_opts_key(const OptRecipe& recipe) noexcept {
         return (static_cast<size_t>(recipe.loop_vectorize) << 3U) |
                (static_cast<size_t>(recipe.slp_vectorize) << 2U) |
-               (static_cast<size_t>(recipe.interleave) << 1U) |
-               static_cast<size_t>(recipe.unroll);
+               (static_cast<size_t>(recipe.interleave) << 1U) | static_cast<size_t>(recipe.unroll);
     }
 
     PooledMachine acquire(const std::string& key) {
@@ -331,7 +330,10 @@ struct TargetMachinePool {
         }
     }
     ~TargetMachinePool() {
-        evict();
+        try {
+            evict();
+        } catch (...) { // NOLINT(bugprone-empty-catch): destructor must not throw
+        }
     }
 };
 
@@ -457,9 +459,8 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
     }
     const std::string_view cpu_eff =
         options.cpu == "native" ? std::string_view(resolved_cpu) : std::string_view(options.cpu);
-    const std::string_view feat_eff = options.cpu == "native"
-                                          ? std::string_view(resolved_features)
-                                          : std::string_view(options.features);
+    const std::string_view feat_eff = options.cpu == "native" ? std::string_view(resolved_features)
+                                                              : std::string_view(options.features);
     std::string tm_key;
     tm_key.reserve(options.triple.size() + cpu_eff.size() + feat_eff.size() + 32);
     tm_key += options.triple;
@@ -485,9 +486,9 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
     if (!raw_pm.tm) {
         const Owned machine_options(api.LLVMCreateTargetMachineOptions(),
                                     api.LLVMDisposeTargetMachineOptions);
-        api.LLVMTargetMachineOptionsSetCPU(machine_options.handle,
-                                           options.cpu == "native" ? resolved_cpu.c_str()
-                                                                   : options.cpu.c_str());
+        api.LLVMTargetMachineOptionsSetCPU(machine_options.handle, options.cpu == "native"
+                                                                       ? resolved_cpu.c_str()
+                                                                       : options.cpu.c_str());
         api.LLVMTargetMachineOptionsSetFeatures(machine_options.handle,
                                                 options.cpu == "native" ? resolved_features.c_str()
                                                                         : options.features.c_str());
@@ -512,13 +513,16 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
             if (!pm.tm) {
                 return;
             }
-            if (reusable) {
-                pool.release(api, key, pm);
-            } else {
-                if (pm.data_layout) {
-                    api.LLVMDisposeTargetData(pm.data_layout);
+            try {
+                if (reusable) {
+                    pool.release(api, key, pm);
+                } else {
+                    if (pm.data_layout) {
+                        api.LLVMDisposeTargetData(pm.data_layout);
+                    }
+                    api.LLVMDisposeTargetMachine(pm.tm);
                 }
-                api.LLVMDisposeTargetMachine(pm.tm);
+            } catch (...) { // NOLINT(bugprone-empty-catch): destructor must not throw
             }
         }
     } machine{api, tm_pool, tm_key, raw_pm, false};
@@ -540,8 +544,12 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
         const OptRecipe& recipe;
         LLVMPassBuilderOptionsRef handle = nullptr;
         ~PassOptsLease() {
-            if (handle) {
+            if (!handle) {
+                return;
+            }
+            try {
                 pool.release_pass_options(api, recipe, handle);
+            } catch (...) { // NOLINT(bugprone-empty-catch): destructor must not throw
             }
         }
     } pass_options{api, tm_pool, recipe, raw_pass_opts};

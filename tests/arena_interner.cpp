@@ -4,7 +4,9 @@
 #include "interner.hpp"
 
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -37,15 +39,15 @@ void check_preseeded_builtins() {
     CHECK(empty == "");
     CHECK(empty.str().empty());
 
-    const TypeName v = TypeName::void_name();
+    const TypeName& v = TypeName::void_name();
     CHECK(v.is_interned());
     CHECK(v.symbol_id() == kVoidSymbolId);
     CHECK(v == "void");
     CHECK(v.shares(TypeName("void")));
     CHECK(v == InternedString("void"));
 
-    const char* builtins[] = {"void", "bool", "i8",   "i16",  "i32",  "i64", "i128",
-                              "u8",   "u16",  "u32",  "u64",  "u128", "f16", "bf16",
+    const char* builtins[] = {"void", "bool", "i8",   "i16",   "i32",  "i64", "i128",
+                              "u8",   "u16",  "u32",  "u64",   "u128", "f16", "bf16",
                               "f32",  "f64",  "char", "isize", "usize"};
     for (uint32_t i = 0; i < 19; ++i) {
         const TypeName tn(builtins[i]);
@@ -90,7 +92,8 @@ void check_pointer_stability_and_pages() {
 void check_multithread_interner() {
     constexpr int kThreads = 8;
     constexpr int kShared = 600;
-    constexpr int kPerThreadUnique = 4500; // > kTlsCacheSize to force TLS evictions + page expansion
+    constexpr int kPerThreadUnique =
+        4500; // > kTlsCacheSize to force TLS evictions + page expansion
 
     std::vector<std::vector<SymbolId>> shared_ids(kThreads, std::vector<SymbolId>(kShared, 0));
     std::atomic<bool> start{false};
@@ -111,7 +114,8 @@ void check_multithread_interner() {
                 if (shared_ids[static_cast<size_t>(t)][static_cast<size_t>(s_idx)] == 0) {
                     shared_ids[static_cast<size_t>(t)][static_cast<size_t>(s_idx)] = sh.id();
                 } else {
-                    CHECK(shared_ids[static_cast<size_t>(t)][static_cast<size_t>(s_idx)] == sh.id());
+                    CHECK(shared_ids[static_cast<size_t>(t)][static_cast<size_t>(s_idx)] ==
+                          sh.id());
                 }
                 CHECK(sh.str() == shared_str);
 
@@ -396,7 +400,8 @@ void check_hybrid_long_type_name() {
         CHECK((a1 <=> long_b.c_str()) < 0);
 
         TypeName moved = std::move(a3);
-        CHECK(a3.empty());
+        CHECK(a3.empty()); // NOLINT(bugprone-use-after-move): intentional test of moved-from
+                           // TypeName
         CHECK(moved == long_a);
         a2 = b1;
         CHECK(a2 == long_b);
@@ -410,14 +415,22 @@ void check_hybrid_long_type_name() {
 } // namespace
 
 int main() {
-    check_preseeded_builtins();
-    check_pointer_stability_and_pages();
-    check_multithread_interner();
-    check_arena_and_to_shared_expr();
-    check_borrow_cfg_csr();
-    check_ast_ptr_self_child_move();
-    check_typed_slab_pool_exception_safety();
-    check_hybrid_long_type_name();
-    std::cout << "arena_interner tests passed\n";
-    return 0;
+    try {
+        check_preseeded_builtins();
+        check_pointer_stability_and_pages();
+        check_multithread_interner();
+        check_arena_and_to_shared_expr();
+        check_borrow_cfg_csr();
+        check_ast_ptr_self_child_move();
+        check_typed_slab_pool_exception_safety();
+        check_hybrid_long_type_name();
+        std::cout << "arena_interner tests passed\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "arena_interner failed: %s\n", error.what());
+        return 1;
+    } catch (...) {
+        std::fputs("arena_interner failed: unknown exception\n", stderr);
+        return 1;
+    }
 }

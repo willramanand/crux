@@ -245,7 +245,8 @@ std::string source_size_limit_text();
 constexpr size_t embed_size_representation_limit = size_t{UINT32_MAX};
 size_t embed_size_limit();
 // Bound on one `@build::embed_dir` directory: 64 MiB total bytes and 4096 files by default,
-// lowered (never raised) by test-only CRUX_INTERNAL_EMBED_DIR_LIMIT / CRUX_INTERNAL_EMBED_DIR_MAX_FILES.
+// lowered (never raised) by test-only CRUX_INTERNAL_EMBED_DIR_LIMIT /
+// CRUX_INTERNAL_EMBED_DIR_MAX_FILES.
 constexpr size_t embed_dir_size_ceiling = size_t{64} * 1024 * 1024;
 size_t embed_dir_size_limit();
 constexpr size_t embed_dir_file_ceiling = 4096;
@@ -536,7 +537,8 @@ class TypeName {
 
     static constexpr size_t kMaxInternedBytes = 512;
     static constexpr uintptr_t kInternedTag = uintptr_t{1};
-    static constexpr uintptr_t kEmptyBits = (static_cast<uintptr_t>(kEmptySymbolId) << 1) | kInternedTag;
+    static constexpr uintptr_t kEmptyBits =
+        (static_cast<uintptr_t>(kEmptySymbolId) << 1) | kInternedTag;
 
     uintptr_t bits_ = kEmptyBits;
 
@@ -544,6 +546,7 @@ class TypeName {
     TypeName(RawTag, uintptr_t bits) noexcept : bits_(bits) {}
 
     LongTypeName* long_ptr() const noexcept {
+        // NOLINTNEXTLINE(performance-no-int-to-ptr): bit-0 tagged 8-byte hybrid TypeName
         return reinterpret_cast<LongTypeName*>(bits_);
     }
 
@@ -573,8 +576,7 @@ class TypeName {
     TypeName() noexcept = default;
     TypeName(std::string_view value) : bits_(make_bits(value)) {}
     TypeName(const std::string& value) : bits_(make_bits(std::string_view(value))) {}
-    TypeName(const char* value)
-        : bits_(value ? make_bits(std::string_view(value)) : kEmptyBits) {}
+    TypeName(const char* value) : bits_(value ? make_bits(std::string_view(value)) : kEmptyBits) {}
     TypeName(const TypeName& other) noexcept : bits_(other.bits_) {
         if (!is_interned()) {
             long_ptr()->refs.fetch_add(1, std::memory_order_relaxed);
@@ -877,10 +879,10 @@ struct Type {
     // the identity of the parts' names (see interned_type_name_bytes): the same parts return the
     // same shared Type.
     static Type compose(Form form, Type element);
-    static Type array(Type element, uint64_t length, std::string length_text = {});
+    static Type array(Type element, uint64_t length, std::string_view length_text = {});
     static Type result(Type value, Type error);
     static Type make_composite(Form form, Type element);
-    static Type make_array(Type element, uint64_t length, std::string length_text);
+    static Type make_array(Type element, uint64_t length, std::string_view length_text);
     static Type make_result(Type value, Type error);
     // Whether a value of this type carries result obligations. A reference does not: the
     // obligation stays with the owner of the referent (R4a.7, D148).
@@ -1120,8 +1122,9 @@ struct Type {
                                                        length_text == other.length_text)));
     }
 };
-// 8-byte boxed optional<Type>: avoids embedding a full ~144-byte Type when absent (Stmt::annotation,
-// Function::method_type / receiver_path / conformance_qualifier, GenericParam, etc.).
+// 8-byte boxed optional<Type>: avoids embedding a full ~144-byte Type when absent
+// (Stmt::annotation, Function::method_type / receiver_path / conformance_qualifier, GenericParam,
+// etc.).
 class OptionalType {
     std::unique_ptr<Type> ptr;
 
@@ -1132,8 +1135,7 @@ class OptionalType {
     OptionalType(Type&& v) : ptr(std::make_unique<Type>(std::move(v))) {}
     OptionalType(const OptionalType& o) : ptr(o.ptr ? std::make_unique<Type>(*o.ptr) : nullptr) {}
     OptionalType(OptionalType&&) noexcept = default;
-    OptionalType(const std::optional<Type>& o)
-        : ptr(o ? std::make_unique<Type>(*o) : nullptr) {}
+    OptionalType(const std::optional<Type>& o) : ptr(o ? std::make_unique<Type>(*o) : nullptr) {}
     OptionalType(std::optional<Type>&& o)
         : ptr(o ? std::make_unique<Type>(std::move(*o)) : nullptr) {}
     OptionalType& operator=(std::nullopt_t) noexcept {
@@ -1332,11 +1334,11 @@ struct Unit;
 struct GenericParam {
     std::string name;
     Span span;
-    std::vector<std::string> bounds;  // interface paths, `+`-joined in source
-    OptionalType const_type;          // set for `const N: T`
-    bool linear = false;              // D-C216: the `<linear T>` prefix
-    bool ref = false;                 // DF.3a (D122): the `<ref T>` prefix (borrowed args)
-    OptionalType default_type;        // R4c c7: `<Rhs = Self>` (interface params only)
+    std::vector<std::string> bounds; // interface paths, `+`-joined in source
+    OptionalType const_type;         // set for `const N: T`
+    bool linear = false;             // D-C216: the `<linear T>` prefix
+    bool ref = false;                // DF.3a (D122): the `<ref T>` prefix (borrowed args)
+    OptionalType default_type;       // R4c c7: `<Rhs = Self>` (interface params only)
     // Checker (c3): the opaque Type::Parameter type, and each bound's interface + its unit.
     Type type = {};
     std::vector<std::pair<Unit*, const Interface*>> interfaces = {};
@@ -2456,8 +2458,8 @@ struct AssociatedType {
     OptionalType type;
     Span span;
     OptionalType resolved = {}; // checker: an impl's `type Name = X;` target (D475)
-    bool ref = false; // DF.3b (D124): `ref type Name;` (an impl may give a borrowed type)
-    Span doc = {};    // `///` block directly above (doc::attach_doc_comments); empty = none
+    bool ref = false;           // DF.3b (D124): `ref type Name;` (an impl may give a borrowed type)
+    Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
     size_t head = std::string::npos; // interface member: start of `[ref] type`; npos = unset
     // R4-2 (D1013): `type Name: B1 + B2;` = one parameter named Name holding the written
     // bounds (parser), resolved once in the interface's unit (checker, `bound_resolved`).
@@ -2470,8 +2472,8 @@ struct AssociatedConst {
     Type type;
     Span span;
     Span doc = {};
-    size_t head = std::string::npos;   // start of `const`
-    OptionalType resolved = {}; // checker: `type` in the interface's unit
+    size_t head = std::string::npos; // start of `const`
+    OptionalType resolved = {};      // checker: `type` in the interface's unit
 };
 // `[pub] interface I { fn m(self: &Self, ..): R; type Item; }`: requirement signatures only
 // (bodies are empty statements); `Self` / `Self.Name` stay unresolved, the impl check
@@ -3019,8 +3021,7 @@ struct Program {
     // Result positions per distinct type, by TypeName::memo_key() (the TypeName keeps LongTypeName*
     // alive). Behind a pointer (created on first use), like the maps above, so moving a Program
     // cannot throw.
-    std::unique_ptr<std::unordered_map<uint64_t, std::pair<TypeName, size_t>>>
-        result_position_memo;
+    std::unique_ptr<std::unordered_map<uint64_t, std::pair<TypeName, size_t>>> result_position_memo;
     // Per distinct parameter-free type, after traits_final (a memo: filled through const Program&).
     mutable std::unique_ptr<std::unordered_map<uint64_t, TypeFacts>> type_facts;
     // deep_interface_hash memo by unit index ("" = not yet computed); filled through
@@ -3051,7 +3052,8 @@ struct Program {
     // (which store pointers into transient Partition::instances), disqualifying WarmProgramCache.
     bool partition_mutated_async = false;
     // Phase 5B: true if any unit's checked body contains a `Stmt::ConstFor`, letting reachability
-    // skip whole-AST `contains_const_for` pre-scans on programs without compile-time reflection loops.
+    // skip whole-AST `contains_const_for` pre-scans on programs without compile-time reflection
+    // loops.
     bool has_const_for = false;
     // Phase 8A: true when >= 1 `shipped_std` unit in `program` was hydrated from `std.cxmod`.
     bool has_snapshot_hydrated = false;
@@ -3178,7 +3180,7 @@ void finish_module(Module& m, const std::vector<Token>& tokens, bool text_litera
 // Skipped under the test-only CRUX_INTERNAL_TYPE_SCAN=1 (it reports C++ scan counters).
 using ParseHook = std::optional<Module> (*)(Source& source, const std::vector<Token>& tokens);
 using LazyBodyHook = std::optional<S> (*)(Source& source, const std::vector<Token>& tokens,
-                                        const Function& f);
+                                          const Function& f);
 void set_parse_hook(ParseHook file, LazyBodyHook lazy);
 // P3.2 test-only AST dump (src/frontend_dump.cpp): with CRUX_INTERNAL_DUMP=ast:<path>, appends one
 // block per call (`file <path> <what> <cxx|crux>`, then every parsed field of `module` / of the
@@ -3577,7 +3579,8 @@ const std::string& deep_interface_hash(const Program& program, size_t unit);
 // an import cycle throws std::logic_error.
 const std::string& interface_surface_hash(const Program& program, size_t unit);
 // Phase 5B: fills program.interface_surfaces for all units in parallel across `workers` threads
-// before concurrent unit_input_digest calls read it. Exact match with serial interface_surface_hash.
+// before concurrent unit_input_digest calls read it. Exact match with serial
+// interface_surface_hash.
 void precompute_interface_surfaces(const Program& program, size_t workers);
 // The unit's distinct direct imports (unit indices) in a stable order: module name, then package
 // id, then source path, never unit index. Build-cache keys fold import deep hashes in this order.

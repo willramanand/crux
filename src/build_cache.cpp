@@ -559,11 +559,10 @@ std::string unit_provider_context_digest(const Program& program, size_t index) {
             body = f.body->span;
         }
         const bool valid_span = body.start < body.end && body.end <= text.size();
-        const bool maskable_plain = !f.closure && f.generics.empty() && f.owner_generics == 0 &&
-                                    !f.const_fn && !f.async_function && !f.generator &&
-                                    !f.instance && !inline_projection(f) &&
-                                    !(f.body && contains_const_for(*f.body)) &&
-                                    !contains_closure(body);
+        const bool maskable_plain =
+            !f.closure && f.generics.empty() && f.owner_generics == 0 && !f.const_fn &&
+            !f.async_function && !f.generator && !f.instance && !inline_projection(f) &&
+            !(f.body && contains_const_for(*f.body)) && !contains_closure(body);
         const bool maskable_generic = !f.closure && !f.const_fn && !f.instance &&
                                       (!f.generics.empty() || f.owner_generics != 0);
         if (valid_span && (maskable_plain || maskable_generic)) {
@@ -1687,16 +1686,16 @@ std::optional<FileStatMeta> query_file_stat(const fs::path& file) {
                 static_cast<uint64_t>(info.nFileSizeLow);
     FILE_BASIC_INFO basic{};
     if (GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, sizeof basic)) {
-        meta.mtime_ns = basic.LastWriteTime.QuadPart > 0
-                            ? filetime_to_unix_ns(static_cast<uint64_t>(basic.LastWriteTime.QuadPart))
-                            : 0;
+        meta.mtime_ns =
+            basic.LastWriteTime.QuadPart > 0
+                ? filetime_to_unix_ns(static_cast<uint64_t>(basic.LastWriteTime.QuadPart))
+                : 0;
         meta.ctime_ns = basic.ChangeTime.QuadPart > 0
                             ? filetime_to_unix_ns(static_cast<uint64_t>(basic.ChangeTime.QuadPart))
                             : 0;
     } else {
-        const uint64_t ft100 =
-            (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32U) |
-            static_cast<uint64_t>(info.ftLastWriteTime.dwLowDateTime);
+        const uint64_t ft100 = (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32U) |
+                               static_cast<uint64_t>(info.ftLastWriteTime.dwLowDateTime);
         meta.mtime_ns = filetime_to_unix_ns(ft100);
         meta.ctime_ns = 0;
     }
@@ -1744,13 +1743,12 @@ std::optional<std::string> format_stat_index(const Digest& secret,
         if (entry.path.empty() || entry.path.find('\n') != std::string::npos) {
             return std::nullopt;
         }
-        body += "e " + std::to_string(entry.stat.dev) + ' ' +
-                std::to_string(entry.stat.file_id_lo) + ' ' +
-                std::to_string(entry.stat.file_id_hi) + ' ' + std::to_string(entry.stat.size) +
-                ' ' + std::to_string(entry.stat.mtime_ns) + ' ' +
-                std::to_string(entry.stat.ctime_ns) + ' ' + to_hex(entry.blake3_digest) + ' ' +
-                to_hex(entry.product_digest) + ' ' + std::to_string(entry.path.size()) + ':' +
-                entry.path + '\n';
+        body +=
+            "e " + std::to_string(entry.stat.dev) + ' ' + std::to_string(entry.stat.file_id_lo) +
+            ' ' + std::to_string(entry.stat.file_id_hi) + ' ' + std::to_string(entry.stat.size) +
+            ' ' + std::to_string(entry.stat.mtime_ns) + ' ' + std::to_string(entry.stat.ctime_ns) +
+            ' ' + to_hex(entry.blake3_digest) + ' ' + to_hex(entry.product_digest) + ' ' +
+            std::to_string(entry.path.size()) + ':' + entry.path + '\n';
         if (stat_index_header.size() + 4 + hex_size + 1 + body.size() > limit) {
             return std::nullopt;
         }
@@ -1836,10 +1834,8 @@ parse_stat_index(const Digest& secret, std::string_view bytes, size_t max_bytes)
         if (!seen.insert(path).second) {
             return std::nullopt;
         }
-        out.push_back(StatIndexEntry{std::move(path),
-                                     {*dev, *id_lo, *id_hi, *size, *mtime, *ctime},
-                                     *raw,
-                                     *prod});
+        out.push_back(StatIndexEntry{
+            std::move(path), {*dev, *id_lo, *id_hi, *size, *mtime, *ctime}, *raw, *prod});
     }
     if (!bytes.empty()) {
         return std::nullopt;
@@ -1915,9 +1911,9 @@ std::optional<StatIndex::DualResult> StatIndex::resolve(const fs::path& file, ui
     const Digest raw_digest = raw.digest();
     const Digest prod_digest = prod.digest();
     if (!bypass_ && st_before) {
-        if (const auto st_after = query_file_stat(file);
-            st_after && *st_before == *st_after && st_after->size == streamed->size &&
-            stat_is_clean(*st_after, wall_now_ns())) {
+        if (const auto st_after = query_file_stat(file); st_after && *st_before == *st_after &&
+                                                         st_after->size == streamed->size &&
+                                                         stat_is_clean(*st_after, wall_now_ns())) {
             if (key.empty()) {
                 key = probe_path_bytes(file.lexically_normal());
             }
@@ -1930,8 +1926,7 @@ std::optional<StatIndex::DualResult> StatIndex::resolve(const fs::path& file, ui
                     existing->second.product_digest = prod_digest;
                     dirty_ = true;
                 } else if (entries_.size() < stat_index_entry_limit) {
-                    entries_.emplace(
-                        key, StatIndexEntry{key, *st_after, raw_digest, prod_digest});
+                    entries_.emplace(key, StatIndexEntry{key, *st_after, raw_digest, prod_digest});
                     dirty_ = true;
                 }
             }
@@ -1995,9 +1990,8 @@ void StatIndex::save() const {
                 const auto pid = static_cast<unsigned long long>(::getpid());
 #endif
                 const fs::path staged =
-                    file_.parent_path() /
-                    ("." + file_.filename().string() + ".tmp-" + std::to_string(pid) + "-" +
-                     std::to_string(++save_seq));
+                    file_.parent_path() / ("." + file_.filename().string() + ".tmp-" +
+                                           std::to_string(pid) + "-" + std::to_string(++save_seq));
                 stage_file(staged, *formatted, file_);
                 bool published = false;
                 for (int attempt = 0;; ++attempt) {
@@ -2030,7 +2024,7 @@ void StatIndex::save() const {
                 }
             }
         }
-    } catch (const std::exception&) {
+    } catch (const std::exception&) { // NOLINT(bugprone-empty-catch): best-effort stat-index write
         // Best effort: never fail a build on stat-index write contention.
     }
 }
@@ -2050,8 +2044,9 @@ bool ObjectStore::get(const Digest& key, const Digest& digest, uint64_t size,
     const auto file = path(key);
     // Stat-index fast path (Phase 3A): when `stat_index` is active (disabled under
     // `--verify-incremental` unless `CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1`, or under
-    // `CRUX_INTERNAL_NO_STAT_CACHE=1`), unchanged objects whose `(dev, file_id, size, mtime, ctime)`
-    // matches a MAC'd entry outside the 2-second racily-clean window skip re-reading the file.
+    // `CRUX_INTERNAL_NO_STAT_CACHE=1`), unchanged objects whose `(dev, file_id, size, mtime,
+    // ctime)` matches a MAC'd entry outside the 2-second racily-clean window skip re-reading the
+    // file.
     if (stat_index && !stat_index->bypassed()) {
         const auto got = stat_index->product_digest_of(file, size);
         return got && got->size == size && digest_equal(got->digest, digest);

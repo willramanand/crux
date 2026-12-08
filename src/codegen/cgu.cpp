@@ -228,12 +228,10 @@ Partition partition(const Program& program, int opt_level, const ReachabilityOpt
     for (size_t index : program.order) {
         const auto& unit = *program.units[index];
         const auto& functions = unit.module.functions;
-        const bool has_static = std::any_of(unit.module.globals.begin(), unit.module.globals.end(),
-                                            [&](const auto& g) {
-                                                return g.is_static &&
-                                                       (!reach ||
-                                                        reach->reachable_statics.contains(&g));
-                                            });
+        const bool has_static =
+            std::any_of(unit.module.globals.begin(), unit.module.globals.end(), [&](const auto& g) {
+                return g.is_static && (!reach || reach->reachable_statics.contains(&g));
+            });
         std::vector<const Function*> live_fns;
         live_fns.reserve(functions.size() + unit.module.synthesized_methods.size());
         for (const auto& f : functions) {
@@ -251,8 +249,7 @@ Partition partition(const Program& program, int opt_level, const ReachabilityOpt
         }
         // D36: a unit over bucket_bytes splits into K = ceil(bytes / bucket_bytes) buckets.
         const size_t bytes = unit.source->text.size();
-        const size_t buckets =
-            std::max<size_t>(1, bytes == 0 ? 0 : (bytes - 1) / bucket_bytes + 1);
+        const size_t buckets = std::max<size_t>(1, bytes == 0 ? 0 : (bytes - 1) / bucket_bytes + 1);
         const size_t first = result.cgus.size();
         if (cross_unit) {
             result.unit_buckets[index] = buckets;

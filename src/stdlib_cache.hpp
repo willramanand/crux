@@ -111,8 +111,7 @@ class StdlibCache {
                         uint64_t expected_size) const;
 
     // O2 `cross_unit_inline` callees lookup / publish for a `shipped_std` CGU's `base_key`.
-    [[nodiscard]] std::optional<std::vector<std::string>>
-    get_callees(const Digest& base_key) const;
+    [[nodiscard]] std::optional<std::vector<std::string>> get_callees(const Digest& base_key) const;
     void publish_callees(const Digest& base_key, const std::vector<std::string>& callees) const;
 
     // Project-independent `shipped_std` module summary & reachability bundle load / merge-publish.

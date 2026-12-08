@@ -479,7 +479,7 @@ class Writer {
 std::optional<Type> replay_type(TypeParts parts) {
     switch (parts.recipe) {
     case ty_named:
-        return Type{TypeName(std::move(parts.text))};
+        return Type{TypeName(parts.text)};
     case ty_compose:
         if (!parts.element ||
             (parts.form != Type::Optional && parts.form != Type::SharedReference &&
@@ -492,7 +492,7 @@ std::optional<Type> replay_type(TypeParts parts) {
         if (!parts.element) {
             return std::nullopt;
         }
-        return Type::array(std::move(*parts.element), parts.length, std::move(parts.length_text));
+        return Type::array(std::move(*parts.element), parts.length, parts.length_text);
     case ty_result:
         if (!parts.element || !parts.error) {
             return std::nullopt;

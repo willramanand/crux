@@ -881,7 +881,8 @@ bool holds(const Type& type, const Structure& target, std::set<const Structure*>
 
 void async_transform(Program& program, bool root_only) {
     std::vector<std::pair<Unit*, Function*>> done;
-    const size_t limit = root_only ? std::min<size_t>(1, program.units.size()) : program.units.size();
+    const size_t limit =
+        root_only ? std::min<size_t>(1, program.units.size()) : program.units.size();
     for (size_t ui = 0; ui < limit; ++ui) {
         auto& unit = program.units[ui];
         AstArenaScope arena_scope(ensure_arena(unit->module).get());

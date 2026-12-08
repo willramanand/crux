@@ -12,9 +12,9 @@
 // Native link (scripts/link_command.cmake): the linker the clang driver would run and its
 // arguments, captured at configure time with placeholder input and output names.
 #define CRUX_LINKER_PATH R"(@CRUX_LINKER@)"
+// clang-format off: CMake substitutes @...@ at configure time; the formatter splits it.
 // Phase 4B: 1 when configure captured explicit Windows MSVC/SDK CRUX_HOST_LIB search paths.
 #define CRUX_HAS_HOST_LIB @CRUX_HAS_HOST_LIB@
-// clang-format off: CMake substitutes @...@ at configure time; the formatter splits it.
 #define CRUX_LINK_ARGUMENTS @CRUX_LINK_ARGUMENTS_CXX@
 // H1.5 (D82): what the driver's -fsanitize=address line adds (empty: no ASan on this host).
 #define CRUX_LINK_ASAN_ARGUMENTS @CRUX_LINK_ASAN_ARGUMENTS_CXX@

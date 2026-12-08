@@ -193,9 +193,8 @@ std::optional<DualHash> stream_regular_file(const fs::path& file, uint64_t limit
     HANDLE out_handle = INVALID_HANDLE_VALUE;
     Closer out_closer{INVALID_HANDLE_VALUE};
     if (copy_to) {
-        out_handle =
-            CreateFileW(copy_to->c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
-                        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        out_handle = CreateFileW(copy_to->c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
         if (out_handle == INVALID_HANDLE_VALUE) {
             return std::nullopt;
         }
@@ -306,9 +305,8 @@ std::optional<DualHash> stream_regular_file(const fs::path& file, uint64_t limit
         if (out_fd >= 0) {
             size_t written_total = 0;
             while (written_total < static_cast<size_t>(got)) {
-                const ssize_t chunk =
-                    ::write(out_fd, buffer.data() + written_total,
-                            static_cast<size_t>(got) - written_total);
+                const ssize_t chunk = ::write(out_fd, buffer.data() + written_total,
+                                              static_cast<size_t>(got) - written_total);
                 if (chunk < 0 && errno == EINTR) {
                     continue;
                 }
@@ -384,8 +382,8 @@ bool write_and_publish_best_effort(const fs::path& destination, const std::strin
     if (ec) {
         return false;
     }
-    const fs::path staged = destination.parent_path() /
-                            ("." + destination.filename().string() + ".tmp-" + unique_temp_suffix());
+    const fs::path staged = destination.parent_path() / ("." + destination.filename().string() +
+                                                         ".tmp-" + unique_temp_suffix());
     try {
         stage_file(staged, content, destination);
     } catch (const std::exception&) {
@@ -473,10 +471,10 @@ class StdCacheLock {
             }
         }
 #ifdef _WIN32
-        handle_ = CreateFileW(lock_file.c_str(), GENERIC_READ | GENERIC_WRITE,
-                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
-                              nullptr);
+        handle_ =
+            CreateFileW(lock_file.c_str(), GENERIC_READ | GENERIC_WRITE,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
         if (handle_ == INVALID_HANDLE_VALUE) {
             return;
         }
@@ -700,9 +698,8 @@ std::string format_std_callees(const Digest& secret, const std::vector<std::stri
     return std::string(callees_header) + "mac " + to_hex(callees_mac(secret, body)) + '\n' + body;
 }
 
-std::optional<std::vector<std::string>> parse_std_callees(const Digest& secret,
-                                                          std::string_view bytes,
-                                                          size_t max_bytes) {
+std::optional<std::vector<std::string>>
+parse_std_callees(const Digest& secret, std::string_view bytes, size_t max_bytes) {
     const size_t limit = std::min(max_bytes, std_cache_max_callees_bytes);
     if (bytes.size() > limit || !bytes.starts_with(callees_header)) {
         return std::nullopt;
@@ -852,9 +849,8 @@ std::optional<FileDigest> StdlibCache::materialize_object(const Digest& cgu_key,
                 return std::nullopt;
             }
         }
-        const fs::path staged =
-            local_dest.parent_path() /
-            ("." + local_dest.filename().string() + ".std-" + unique_temp_suffix());
+        const fs::path staged = local_dest.parent_path() / ("." + local_dest.filename().string() +
+                                                            ".std-" + unique_temp_suffix());
         const auto hashed = stream_regular_file(obj_file, meta->size, &secret_, &staged);
         if (!hashed || hashed->size != meta->size || !digest_equal(hashed->raw, meta->blake3)) {
             fs::remove(staged, ec);
@@ -937,7 +933,7 @@ void StdlibCache::publish_object(const Digest& cgu_key, const fs::path& local_ob
                 }
             }
         }
-    } catch (const std::exception&) {
+    } catch (const std::exception&) { // NOLINT(bugprone-empty-catch): best-effort global cache
         // Best effort: never fail a build on global cache contention or permissions.
     }
 }
@@ -1001,7 +997,7 @@ void StdlibCache::publish_callees(const Digest& base_key,
             }
         }
         (void)write_and_publish_best_effort(file, text);
-    } catch (const std::exception&) {
+    } catch (const std::exception&) { // NOLINT(bugprone-empty-catch): best-effort callees cache
         // Best effort.
     }
 }
@@ -1164,7 +1160,7 @@ void StdlibCache::publish_summaries(const Digest& ctx_key, const SummaryFile& fr
         if (updated) {
             maybe_trim();
         }
-    } catch (const std::exception&) {
+    } catch (const std::exception&) { // NOLINT(bugprone-empty-catch): best-effort summary publish
         // Best effort.
     }
 }
@@ -1258,8 +1254,8 @@ static std::optional<std::string> read_regular_file_bounded(const fs::path& file
 #endif
 }
 
-std::optional<StdSnapshot>
-StdlibCache::load_snapshot(const Digest& ctx_key, const Digest& expected_context_digest) const {
+std::optional<StdSnapshot> StdlibCache::load_snapshot(const Digest& ctx_key,
+                                                      const Digest& expected_context_digest) const {
     if (!enabled_) {
         return std::nullopt;
     }
@@ -1299,8 +1295,8 @@ void StdlibCache::publish_snapshot(const Digest& ctx_key, const Digest& context_
                 return;
             }
             const auto existing = load_snapshot(ctx_key, context_digest);
-            const auto encoded = serialize_std_snapshot(
-                secret_, context_digest, program, std_root, existing ? &*existing : nullptr);
+            const auto encoded = serialize_std_snapshot(secret_, context_digest, program, std_root,
+                                                        existing ? &*existing : nullptr);
             if (!encoded || encoded->size() > std_snapshot_max_bytes) {
                 return;
             }
@@ -1310,7 +1306,7 @@ void StdlibCache::publish_snapshot(const Digest& ctx_key, const Digest& context_
         if (updated) {
             maybe_trim();
         }
-    } catch (const std::exception&) {
+    } catch (const std::exception&) { // NOLINT(bugprone-empty-catch): best-effort snapshot publish
         // Best effort.
     }
 }
@@ -1329,7 +1325,8 @@ void StdlibCache::maybe_trim() const {
     }
     try {
         // Throttle automatic trims to at most once per 60s under production budgets (>= 16 MiB)
-        // so normal builds pay zero directory-scan cost; small explicit test budgets trim right away.
+        // so normal builds pay zero directory-scan cost; small explicit test budgets trim right
+        // away.
         if (budget >= (uint64_t{16} << 20)) {
             std::error_code ec;
             const fs::path stamp = root_ / "gc.stamp";
@@ -1338,7 +1335,8 @@ void StdlibCache::maybe_trim() const {
                 if (!ec) {
                     const auto now = fs::file_time_type::clock::now();
                     if (mt > now) {
-                        // Clock stepped backward: reset future stamp instead of scanning every call.
+                        // Clock stepped backward: reset future stamp instead of scanning every
+                        // call.
                         touch_mtime_best_effort(stamp);
                         return;
                     }
@@ -1349,7 +1347,7 @@ void StdlibCache::maybe_trim() const {
             }
         }
         trim_impl(budget, 0);
-    } catch (const std::exception&) {
+    } catch (const std::exception&) { // NOLINT(bugprone-empty-catch): best-effort cache trim
         // Best effort.
     }
 }
@@ -1428,8 +1426,8 @@ void StdlibCache::trim_impl(uint64_t max_bytes, unsigned lock_wait_ms) const {
                     if (ec) {
                         break;
                     }
-                    const std::string key = std::string(sharded) + "/" + shard_name + "/" +
-                                            f.path().stem().string();
+                    const std::string key =
+                        std::string(sharded) + "/" + shard_name + "/" + f.path().stem().string();
                     scan_file(f.path(), key);
                 }
             }
@@ -1484,7 +1482,7 @@ void StdlibCache::trim_impl(uint64_t max_bytes, unsigned lock_wait_ms) const {
         } else {
             (void)write_and_publish_best_effort(stamp, "1\n");
         }
-    } catch (const std::exception&) {
+    } catch (const std::exception&) { // NOLINT(bugprone-empty-catch): best-effort gc stamp
         // Best effort.
     }
 }
@@ -1517,7 +1515,8 @@ SummaryFile collect_std_summaries(const Program& program, const Partition& cgus,
             continue;
         }
         const auto& functions = unit_ptr->module.functions;
-        if (functions.size() > summary_function_limit || file.units.size() >= std_cache_max_summary_units) {
+        if (functions.size() > summary_function_limit ||
+            file.units.size() >= std_cache_max_summary_units) {
             continue;
         }
         bool fits = true;
@@ -1584,8 +1583,9 @@ SummaryReachMap collect_std_summary_reach(const Program& program, const BodySumm
             continue;
         }
         const std::string std_pbytes = digest_bytes(summaries.std_predict[index]);
-        const std::string local_pbytes =
-            index < summaries.predict.size() ? digest_bytes(summaries.predict[index]) : std::string();
+        const std::string local_pbytes = index < summaries.predict.size()
+                                             ? digest_bytes(summaries.predict[index])
+                                             : std::string();
         const std::unordered_map<std::string, SummaryFunctionReach>* prev_local_unit = nullptr;
         if (previous_local && !local_pbytes.empty()) {
             if (const auto it = previous_local->units.find(local_pbytes);

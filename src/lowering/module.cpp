@@ -611,11 +611,11 @@ void Backend::run() {
             auto& known = unit_sources[index]; // an imported body's unit is new here (P2 a3)
             if (!known) {
                 const std::string src_sym =
-                    (cgu.std_instances || (unit.shipped_std && (cgu.whole_program || index != cgu.unit)))
+                    (cgu.std_instances ||
+                     (unit.shipped_std && (cgu.whole_program || index != cgu.unit)))
                         ? "@.source." + unit.module.name
-                    : cgu.whole_program || index != cgu.unit
-                        ? "@.source." + std::to_string(index)
-                        : std::string("@.source");
+                    : cgu.whole_program || index != cgu.unit ? "@.source." + std::to_string(index)
+                                                             : std::string("@.source");
                 known = module.global(src_sym, "private unnamed_addr constant",
                                       types.array(path.size() + 1, types.i8()), Init::bytes(path));
             }

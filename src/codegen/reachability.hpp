@@ -48,6 +48,7 @@ struct SummaryFunctionReach {
     std::vector<std::string> nominal_types;
 };
 
+// NOLINTNEXTLINE(bugprone-exception-escape): std::unordered_map move allocates on MSVC
 struct SummaryReachMap {
     // Keyed by raw predict digest bytes -> function link_name -> SummaryFunctionReach.
     std::unordered_map<std::string, std::unordered_map<std::string, SummaryFunctionReach>> units;
@@ -59,15 +60,14 @@ std::optional<SummaryReachMap> parse_summary_reach(const Digest& secret, std::st
 
 // Reads and MAC-verifies `<cache>/summaries.reach`; returns nullopt if missing, unreadable, or
 // malformed/unauthenticated.
-std::optional<SummaryReachMap> read_summary_reach(const Digest& secret,
-                                                  const std::filesystem::path& file,
-                                                  size_t max_bytes);
+std::optional<SummaryReachMap>
+read_summary_reach(const Digest& secret, const std::filesystem::path& file, size_t max_bytes);
 
 // Formats and MAC-signs `summaries.reach` for every non-tainted unit of `program`.
 std::string format_summary_reach(const Digest& secret, const Program& program,
-                                 const BodySummaries& summaries,
-                                 const SummaryReachMap* previous);
+                                 const BodySummaries& summaries, const SummaryReachMap* previous);
 
+// NOLINTNEXTLINE(bugprone-exception-escape): unordered_set move allocates on MSVC
 struct Reachability {
     bool pruned = false;
     std::unordered_set<const Function*> reachable_functions;
@@ -87,8 +87,7 @@ bool type_mentions_any_parameter(const Type& t);
 
 // Single O(nodes) pass collecting concrete nominal type names (`std::string_view` referencing
 // `TypeName::str()`, no copy) from subtrees that contain no type parameters.
-void collect_concrete_nominals(const Type& t,
-                               const std::function<void(std::string_view)>& on_name);
+void collect_concrete_nominals(const Type& t, const std::function<void(std::string_view)>& on_name);
 
 // Shared AST walk visiting every reachable expression and embedded type annotation (including
 // match patterns, guard expressions, drop paths, and `const for` metadata).
@@ -97,13 +96,14 @@ void walk_reach_expr(const Expr& e, const std::function<void(const Expr&)>& on_e
 void walk_reach_stmt(const Stmt& s, const std::function<void(const Expr&)>& on_expr,
                      const std::function<void(const Type&)>& on_type);
 
-// Computes the conservative whole-program reachability closure over `program`, driving demand-driven
-// `const for` expansion and generic monomorphization through `expander`.
+// Computes the conservative whole-program reachability closure over `program`, driving
+// demand-driven `const for` expansion and generic monomorphization through `expander`.
 Reachability compute_reachability(const Program& program, Partition& partition,
                                   const ReachabilityOptions& opts,
                                   const ReachabilityExpander& expander,
                                   const SummaryReachMap* summary_reach = nullptr);
 
-// Extracts direct outgoing reachability targets from a checked function (used for `summaries.reach`).
+// Extracts direct outgoing reachability targets from a checked function (used for
+// `summaries.reach`).
 SummaryFunctionReach extract_function_reach(const Program& program, const Function& f);
 } // namespace crux

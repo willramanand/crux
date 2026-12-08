@@ -77,10 +77,8 @@ std::string Timings::json(bool llvm_loaded) const {
         << ",\"link_input_bytes\":" << c.link_input_bytes
         << ",\"units_summarized\":" << c.units_summarized
         << ",\"bodies_unparsed\":" << c.bodies_unparsed
-        << ",\"instances_placed\":" << c.instances_placed
-        << ",\"fast_cgus\":" << c.fast_cgus
-        << ",\"llvm_cgus\":" << c.llvm_cgus
-        << ",\"std_snapshot_hit\":" << c.std_snapshot_hit;
+        << ",\"instances_placed\":" << c.instances_placed << ",\"fast_cgus\":" << c.fast_cgus
+        << ",\"llvm_cgus\":" << c.llvm_cgus << ",\"std_snapshot_hit\":" << c.std_snapshot_hit;
     return out.str() + "}}\n";
 }
 
@@ -543,7 +541,7 @@ bool dev_shared_deps_from_environment() {
     for (const char c : value) {
         const auto u = static_cast<unsigned char>(c);
         lower.push_back((u >= 'A' && u <= 'Z') ? static_cast<char>(u + ('a' - 'A'))
-                                              : static_cast<char>(u));
+                                               : static_cast<char>(u));
     }
     return lower == "1" || lower == "on" || lower == "true";
 }
@@ -764,13 +762,12 @@ std::optional<NoopHit> check(const NoopRequest& request, Timings& timings,
     };
     secret_value = cache_secret();
     const auto& secret = *secret_value;
-    const auto request_slot = cache_slot(request.source_path, request.requested_output,
-                                         request.option, request.trace, request.sanitize,
-                                         request.lto);
+    const auto request_slot =
+        cache_slot(request.source_path, request.requested_output, request.option, request.trace,
+                   request.sanitize, request.lto);
     check_cache_links(request.cache_root, request_slot);
     const auto manifest_path = noop_manifest_file(request);
-    const auto recorded =
-        read_input_manifest(secret, manifest_path, input_manifest_size_bound());
+    const auto recorded = read_input_manifest(secret, manifest_path, input_manifest_size_bound());
     if (!recorded) {
         std::error_code ec;
         note(fs::exists(manifest_path, ec) ? "input manifest unreadable or invalid"

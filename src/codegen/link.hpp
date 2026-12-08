@@ -125,7 +125,7 @@ std::vector<bool> partition_dev_deps_windows(const std::vector<CoffSymbolSummary
                                              const std::vector<DevDepsCandidate>& candidates);
 
 struct DevDepsVendorMember {
-    std::string name;      // archive filename (sorted into key)
+    std::string name;       // archive filename (sorted into key)
     std::string raw_digest; // raw BLAKE3 hex digest of the archive bytes
     std::filesystem::path path;
 };
@@ -163,15 +163,13 @@ struct DevDepsResult {
 // Reuses a MAC-verified cached dynamic dependency library from `<cache_root>/dev-deps/`, or links
 // and publishes it atomically on a miss. Returns nullopt on any failure (caller falls back cleanly
 // to static linking).
-std::optional<DevDepsResult>
-prepare_dev_deps(const Digest& secret, const DevDepsKeyInput& input,
-                 const std::vector<std::string>& export_symbols,
-                 const std::filesystem::path& runtime_obj,
-                 const std::filesystem::path& int128_archive,
-                 const std::vector<std::string>& system_link_args,
-                 const std::filesystem::path& cache_root,
-                 const std::filesystem::path& staging_dir, StatIndex* stat_index, bool windows_os,
-                 std::size_t link_threads, bool* spawned_linker = nullptr);
+std::optional<DevDepsResult> prepare_dev_deps(
+    const Digest& secret, const DevDepsKeyInput& input,
+    const std::vector<std::string>& export_symbols, const std::filesystem::path& runtime_obj,
+    const std::filesystem::path& int128_archive, const std::vector<std::string>& system_link_args,
+    const std::filesystem::path& cache_root, const std::filesystem::path& staging_dir,
+    StatIndex* stat_index, bool windows_os, std::size_t link_threads,
+    bool* spawned_linker = nullptr);
 
 // Phase 8B: Windows dynamic-CRT linker overrides used symmetrically for BOTH `dev-deps-*.dll`
 // and the `--dev-shared-deps` EXE when the captured link line defaults to static `libcmt`, so EXE

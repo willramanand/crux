@@ -31,6 +31,6 @@ ReachablePlan plan_reachable_instances(const Program& program, Partition& result
 
 // Phase 2: after CGUs are partitioned from `plan.reach`, computes per-CGU instance roots,
 // providers, layout_types, and instance shards (or whole-program / copy placement).
-void finalize_reachable_instances(const Program& program, Partition& result,
-                                  ReachablePlan& plan, const SummaryReachMap* summary_reach);
+void finalize_reachable_instances(const Program& program, Partition& result, ReachablePlan& plan,
+                                  const SummaryReachMap* summary_reach);
 } // namespace crux
