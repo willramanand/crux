@@ -2281,71 +2281,6 @@ pub fn TcpReadable.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io:
 
 // ---------- Non-blocking async helpers (for std::net::async_tcp) ----------
 
-/// Blocks up to `timeout` until the stream becomes readable (data, EOF, or socket error).
-pub(std) fn TcpStream.wait_readable(self: &Self, timeout: Duration): bool fails io::Error {
-    var ms = clamp_timeout_ms(timeout);
-    @target::os("windows") {
-        var pfd = WsaPollFd { fd: self.sock, events: WIN_POLLRDNORM, revents: 0 };
-        var rc: c_int = 0;
-        var err_code: i32 = 0;
-        unsafe {
-            rc = wsa_poll(&raw mut pfd, 1, ms as c_int); // ffi: range checked for C ABI / wire boundary
-            if (rc < 0) {
-                err_code = wsa_get_last_error();
-            }
-        }
-        if (rc < 0) {
-            return err(io::Error.from_os(err_code));
-        }
-        return ok(rc > 0 && (pfd.revents & (WIN_POLLRDNORM | 3)) != 0);
-    }
-    @target::family("posix") {
-        match posix::fd_wait(self.fd_handle.as_raw() as usize, ms) { // ffi: range checked for C ABI / wire boundary
-            ok(ready) => {
-                return ok(ready);
-            },
-            err(code) => {
-                return err(io::Error.from_os(code));
-            },
-        }
-    }
-}
-
-/// Blocks up to `timeout` until the stream becomes writable (send buffer space or socket error).
-pub(std) fn TcpStream.wait_writable(self: &Self, timeout: Duration): bool fails io::Error {
-    var ms = clamp_timeout_ms(timeout);
-    @target::os("windows") {
-        var pfd = WsaPollFd { fd: self.sock, events: WIN_POLLWRNORM, revents: 0 };
-        var rc: c_int = 0;
-        var err_code: i32 = 0;
-        unsafe {
-            rc = wsa_poll(&raw mut pfd, 1, ms as c_int); // ffi: range checked for C ABI / wire boundary
-            if (rc < 0) {
-                err_code = wsa_get_last_error();
-            }
-        }
-        if (rc < 0) {
-            return err(io::Error.from_os(err_code));
-        }
-        return ok(rc > 0 && (pfd.revents & (WIN_POLLWRNORM | 3)) != 0);
-    }
-    @target::family("posix") {
-        var pfd = PosixPollFd { fd: self.fd_handle.as_raw(), events: POSIX_POLLOUT, revents: 0 };
-        var rc: c_int = 0;
-        unsafe {
-            rc = sys_poll(&raw mut pfd, 1, ms as c_int); // ffi: range checked for C ABI / wire boundary
-        }
-        if (rc < 0) {
-            let code = posix_errno();
-            if (code == POSIX_EINTR) {
-                return ok(false);
-            }
-            return err(io::Error.from_os(code));
-        }
-        return ok(rc > 0 && pfd.revents != 0);
-    }
-}
-
 /// Accepts an incoming TCP connection in non-blocking mode (`FIONBIO` / `O_NONBLOCK`),
 /// without arming `WSAEventSelect` on the accepted socket.
 pub(std) fn TcpListener.accept_nonblocking(self: &Self): (TcpStream, SocketAddr) fails io::Error {
@@ -2578,14 +2513,6 @@ pub(std) fn PendingConnect.poll_ready(self: &mut Self): bool fails io::Error {
         return ok(true);
     }
     return self.poll_connect_ms(0);
-}
-
-/// Blocks up to `timeout_ms` (`-1` = infinite) until the connect finishes.
-pub(std) fn PendingConnect.wait_blocking(self: &mut Self, timeout_ms: i32): bool fails io::Error {
-    if (self.connected) {
-        return ok(true);
-    }
-    return self.poll_connect_ms(timeout_ms);
 }
 
 fn PendingConnect.poll_connect_ms(self: &mut Self, timeout_ms: i32): bool fails io::Error {

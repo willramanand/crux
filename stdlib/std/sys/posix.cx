@@ -1866,10 +1866,11 @@ pub(std) fn epoll_ctl_events(
     interest: u32,
     token: u64
 ) fails i32 {
-    // EPOLLRDHUP: peer half-close reported without a read.
-    var events: u32 = 8192;
+    // EPOLLRDHUP: request peer half-close only when watching readability (avoids busy-waking
+    // write-only watchers after peer FIN, matching Windows AFD).
+    var events: u32 = 0;
     if ((interest & 1) != 0) {
-        events = events | EPOLLIN;
+        events = events | EPOLLIN | 8192;
     }
     if ((interest & 2) != 0) {
         events = events | 4;

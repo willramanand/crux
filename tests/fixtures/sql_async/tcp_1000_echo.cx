@@ -18,9 +18,12 @@ import std::task;
 import std::task::local::LocalExecutor;
 import std::task::local::Task;
 import std::task::reactor::OsReactor;
+import std::thread;
 import std::time::Duration;
 
-const CONN_COUNT: usize = 1000;
+const BATCH_SIZE: usize = 250;
+const BATCH_COUNT: usize = 4;
+const CONN_COUNT: usize = BATCH_SIZE * BATCH_COUNT;
 const SIMUL_SOCKS: usize = 200;
 
 fn encode_tag(dst: SliceMut<u8>, idx: usize) {
@@ -302,94 +305,102 @@ fn AcceptLoopOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<bool> 
 
 fn test_1000_echo(reactor: &mut OsReactor): i32 {
     var opts = tcp::TcpOptions.default();
-    opts.backlog = 1024;
-    var listener = match AsyncTcpListener.bind_with(SocketAddr.v4(127, 0, 0, 1, 0), opts) {
-        ok(l) => move l,
-        err(_) => {
-            return 1;
-        },
-    };
-    let addr = match listener.local_addr() {
-        ok(a) => a,
-        err(_) => {
-            return 2;
-        },
-    };
+    opts.backlog = 512;
+    var round: usize = 0;
+    while (round < BATCH_COUNT) {
+        var listener = match AsyncTcpListener.bind_with(
+            SocketAddr.v4(127, 0, 0, 1, 0),
+            opts
+        ) {
+            ok(l) => move l,
+            err(_) => {
+                return 1;
+            },
+        };
+        let addr = match listener.local_addr() {
+            ok(a) => a,
+            err(_) => {
+                return 2;
+            },
+        };
 
-    var ex = LocalExecutor.new(CONN_COUNT * 2 + 4);
-    var client_tasks = ArrayList<Task<ClientEchoOp>>.new();
-    client_tasks.reserve(CONN_COUNT);
-    var server_tasks = ArrayList<Task<ServerEchoOp>>.new();
-    server_tasks.reserve(CONN_COUNT);
+        var ex = LocalExecutor.new(BATCH_SIZE * 2 + 4);
+        var client_tasks = ArrayList<Task<ClientEchoOp>>.new();
+        client_tasks.reserve(BATCH_SIZE);
+        var server_tasks = ArrayList<Task<ServerEchoOp>>.new();
+        server_tasks.reserve(BATCH_SIZE);
 
-    var accept_task = Task.new(
-        AcceptLoopOp {
-            listener: move listener,
-            target: CONN_COUNT,
-            accepted: 0,
-            server_tasks: &raw mut server_tasks,
-            executor: &raw mut ex,
-        }
-    );
-    unsafe {
-        if (!ex.spawn_in(&mut accept_task)) {
-            return 3;
-        }
-    }
-
-    var i: usize = 0;
-    while (i < CONN_COUNT) {
-        client_tasks.push(Task.new(ClientEchoOp.new(addr, i)));
+        var accept_task = Task.new(
+            AcceptLoopOp {
+                listener: move listener,
+                target: BATCH_SIZE,
+                accepted: 0,
+                server_tasks: &raw mut server_tasks,
+                executor: &raw mut ex,
+            }
+        );
         unsafe {
-            if (!ex.spawn_in(&mut client_tasks[i])) {
-                return 4;
+            if (!ex.spawn_in(&mut accept_task)) {
+                return 3;
             }
         }
-        i += 1;
-    }
 
-    match reactor.run_local(&mut ex) {
-        ok() => {},
-        err(_) => {
-            return 5;
-        },
-    }
-
-    if let ok_accept = accept_task.take() {
-        if (!ok_accept) {
-            return 6;
+        var i: usize = 0;
+        while (i < BATCH_SIZE) {
+            let tag_id = round * BATCH_SIZE + i;
+            client_tasks.push(Task.new(ClientEchoOp.new(addr, tag_id)));
+            unsafe {
+                if (!ex.spawn_in(&mut client_tasks[i])) {
+                    return 4;
+                }
+            }
+            i += 1;
         }
-    } else {
-        return 7;
-    }
 
-    if (server_tasks.len() != CONN_COUNT) {
-        return 8;
-    }
+        match reactor.run_local(&mut ex) {
+            ok() => {},
+            err(_) => {
+                return 5;
+            },
+        }
 
-    i = 0;
-    while (i < CONN_COUNT) {
-        if let ok_c = client_tasks[i].take() {
-            if (!ok_c) {
-                return 9;
+        if let ok_accept = accept_task.take() {
+            if (!ok_accept) {
+                return 6;
             }
         } else {
-            return 10;
+            return 7;
         }
-        if let ok_s = server_tasks[i].take() {
-            if (!ok_s) {
-                return 11;
-            }
-        } else {
-            return 12;
-        }
-        i += 1;
-    }
 
-    client_tasks.clear();
-    server_tasks.clear();
-    if (reactor.len() != 0) {
-        return 13;
+        if (server_tasks.len() != BATCH_SIZE) {
+            return 8;
+        }
+
+        i = 0;
+        while (i < BATCH_SIZE) {
+            if let ok_c = client_tasks[i].take() {
+                if (!ok_c) {
+                    return 9;
+                }
+            } else {
+                return 10;
+            }
+            if let ok_s = server_tasks[i].take() {
+                if (!ok_s) {
+                    return 11;
+                }
+            } else {
+                return 12;
+            }
+            i += 1;
+        }
+
+        client_tasks.clear();
+        server_tasks.clear();
+        if (reactor.len() != 0) {
+            return 13;
+        }
+        round += 1;
     }
     return 0;
 }
@@ -654,6 +665,262 @@ fn test_async_api(reactor: &mut OsReactor): i32 {
     return 0;
 }
 
+async fn connect_tcp_opt(addr: SocketAddr): AsyncTcpStream? {
+    match await AsyncTcpStream.connect(addr) {
+        ok(s) => {
+            return move s;
+        },
+        err(_) => {
+            return null;
+        },
+    }
+}
+
+fn connect_pair(reactor: &mut OsReactor, listener: &mut AsyncTcpListener, addr: SocketAddr): (AsyncTcpStream, AsyncTcpStream) fails io::Error {
+    var ex = LocalExecutor.new(4);
+    var c_task = Task.new(connect_tcp_opt(addr));
+    unsafe {
+        discard ex.spawn_in(&mut c_task);
+    }
+    discard ex.run_until_stalled_with(&mut *reactor);
+    var acc_op = listener.accept();
+    let srv_res = try reactor.block_on(move acc_op);
+    let srv = try move srv_res;
+    try reactor.run_local(&mut ex);
+    if let cli_res = c_task.take() {
+        if let cli = move cli_res {
+            return ok((move cli, move srv));
+        }
+    }
+    return err(io::Error { kind: .other, code: 0 });
+}
+
+fn test_reactor_lifecycle_and_cancel(reactor: &mut OsReactor): i32 {
+    var listener = match AsyncTcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            return 50;
+        },
+    };
+    let addr = match listener.local_addr() {
+        ok(a) => a,
+        err(_) => {
+            return 51;
+        },
+    };
+
+    // 1. No-reactor fallback returns .would_block immediately without blocking.
+    {
+        let nw = task::Waker.noop();
+        var ncx = task::Context.from_waker(&nw);
+        match listener.poll_accept(&mut ncx) {
+            .ready { value } => {
+                match move value {
+                    .err { error } => {
+                        match error.kind {
+                            .would_block => {},
+                            _ => {
+                                return 52;
+                            },
+                        }
+                    },
+                    .ok { value: _ } => {
+                        return 52;
+                    },
+                }
+            },
+            .pending => {
+                return 52;
+            },
+        }
+    }
+
+    // 2. Cancel pending async_tcp::read op borrowing AsyncTcpStream -> reactor.len() == 0.
+    {
+        var pair = match connect_pair(reactor, &mut listener, addr) {
+            ok(p) => move p,
+            err(_) => {
+                return 53;
+            },
+        };
+        var cli = move pair.0;
+        let _srv = move pair.1;
+        let nw = task::Waker.noop();
+        var ncx = task::Context.from_waker(&nw);
+        var buf: u8[8] = [0; 8];
+        match cli.poll_read(&mut ncx, (&mut buf)[0..8]) {
+            .ready { value } => {
+                match value {
+                    .err { error } => {
+                        match error.kind {
+                            .would_block => {},
+                            _ => {
+                                return 54;
+                            },
+                        }
+                    },
+                    .ok { value: _ } => {
+                        return 54;
+                    },
+                }
+            },
+            .pending => {
+                return 54;
+            },
+        }
+        {
+            var rop = async_tcp::read(&mut cli, (&mut buf)[0..8]);
+            let rw = reactor.waker();
+            var rcx = task::Context.with_reactor(&rw, &mut *reactor);
+            match rop.poll(&mut rcx) {
+                .pending => {},
+                .ready { value: res } => {
+                    discard res;
+                    return 55;
+                },
+            }
+            if (reactor.len() != 1) {
+                return 56;
+            }
+        }
+        if (reactor.len() != 0) {
+            return 57;
+        }
+    }
+
+    // 3. Drop OsReactor while AsyncTcpStream still holds an armed read_reg -> drop stream safely.
+    {
+        var temp_rx = match OsReactor.new() {
+            ok(r) => move r,
+            err(_) => {
+                return 58;
+            },
+        };
+        var pair = match connect_pair(&mut temp_rx, &mut listener, addr) {
+            ok(p) => move p,
+            err(_) => {
+                return 59;
+            },
+        };
+        var cli = move pair.0;
+        let _srv = move pair.1;
+        {
+            var buf: u8[8] = [0; 8];
+            let rw = temp_rx.waker();
+            var rcx = task::Context.with_reactor(&rw, &mut temp_rx);
+            match cli.poll_read(&mut rcx, (&mut buf)[0..8]) {
+                .pending => {},
+                .ready { value: _ } => {
+                    return 60;
+                },
+            }
+            if (temp_rx.len() != 1) {
+                return 61;
+            }
+        }
+        // Move `temp_rx` while a watch is armed, then drop `moved_rx` BEFORE `cli` drops!
+        var moved_rx = move temp_rx;
+        if (moved_rx.len() != 1) {
+            return 62;
+        }
+        discard move moved_rx;
+        // `cli` drops here with its armed `Registration` outliving `moved_rx`.
+    }
+
+    // 4. Cross-thread drop of AsyncTcpStream holding an armed read_reg while `reactor` lives.
+    {
+        var pair = match connect_pair(reactor, &mut listener, addr) {
+            ok(p) => move p,
+            err(_) => {
+                return 63;
+            },
+        };
+        var cli = move pair.0;
+        let _srv = move pair.1;
+        var buf: u8[8] = [0; 8];
+        {
+            let rw = reactor.waker();
+            var rcx = task::Context.with_reactor(&rw, &mut *reactor);
+            match cli.poll_read(&mut rcx, (&mut buf)[0..8]) {
+                .pending => {},
+                .ready { value: _ } => {
+                    return 64;
+                },
+            }
+        }
+        if (reactor.len() != 1) {
+            return 65;
+        }
+        let h = thread::start(
+            fn [move cli](): i32 {
+                let _dropped = move cli;
+                return 0;
+            }
+        );
+        discard (move h).join();
+        if (reactor.len() != 0) {
+            return 66;
+        }
+    }
+
+    // 5. Blocked/active writer when peer half-closes write side (`shutdown(.write)`): no busy spin.
+    {
+        var pair = match connect_pair(reactor, &mut listener, addr) {
+            ok(p) => move p,
+            err(_) => {
+                return 67;
+            },
+        };
+        var cli = move pair.0;
+        var srv = move pair.1;
+        match srv.get_ref().shutdown(.write) {
+            ok() => {},
+            err(_) => {
+                return 68;
+            },
+        }
+        let msg: u8[4] = [1, 2, 3, 4];
+        var w_op = cli.write_all((&msg)[0..4]);
+        match reactor.block_on(move w_op) {
+            ok(r) => {
+                match r {
+                    ok() => {},
+                    err(_) => {
+                        return 69;
+                    },
+                }
+            },
+            err(_) => {
+                return 69;
+            },
+        }
+        var rbuf: u8[4] = [0; 4];
+        var rr_op = srv.read((&mut rbuf)[0..4]);
+        match reactor.block_on(move rr_op) {
+            ok(r) => {
+                match r {
+                    ok(n) => {
+                        if (n != 4 || rbuf[0] != 1 || rbuf[3] != 4) {
+                            return 70;
+                        }
+                    },
+                    err(_) => {
+                        return 70;
+                    },
+                }
+            },
+            err(_) => {
+                return 70;
+            },
+        }
+    }
+
+    if (reactor.len() != 0) {
+        return 71;
+    }
+    return 0;
+}
+
 fn main(): i32 {
     var reactor = match OsReactor.new() {
         ok(r) => move r,
@@ -672,6 +939,10 @@ fn main(): i32 {
     let rc3 = test_async_api(&mut reactor);
     if (rc3 != 0) {
         return rc3;
+    }
+    let rc4 = test_reactor_lifecycle_and_cancel(&mut reactor);
+    if (rc4 != 0) {
+        return rc4;
     }
     return 0;
 }

@@ -183,8 +183,8 @@ pub struct Registration {
 
 /// A registration that runs `release(owner, id)` when dropped.
 ///
-/// SAFETY: `release` tolerates an `id` that already fired, and `owner` stays valid until the
-/// registration drops (a reactor outlives the operations it drives).
+/// SAFETY: `release` is thread-safe and tolerates an `id` that already fired as well as a reactor
+/// that was moved, already destroyed, or lives on another thread (no-op or safe deferred release).
 pub unsafe fn Registration.from_raw(owner: usize, id: u64, release: fn(usize, u64)): Registration {
     return Registration { owner: owner, id: id, release: release };
 }

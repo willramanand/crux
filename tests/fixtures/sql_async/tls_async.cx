@@ -712,6 +712,17 @@ pub fn FragPipeStream.AsyncRead.poll_read(
     }
 }
 
+pub fn FragPipeStream.AsyncRead.clear_read_watch(self: &mut Self) {
+    unsafe {
+        let c = self.core.get().get_ptr();
+        if (self.is_client) {
+            (*c).c_read_waker = null;
+        } else {
+            (*c).s_read_waker = null;
+        }
+    }
+}
+
 pub fn FragPipeStream.AsyncWrite.poll_write(
     self: &mut Self,
     cx: &mut task::Context,
@@ -793,6 +804,17 @@ pub fn FragPipeStream.AsyncWrite.poll_shutdown(self: &mut Self, _cx: &mut task::
         }
     }
     return task::Poll<io::Error?>.ready { value: null };
+}
+
+pub fn FragPipeStream.AsyncWrite.clear_write_watch(self: &mut Self) {
+    unsafe {
+        let c = self.core.get().get_ptr();
+        if (self.is_client) {
+            (*c).c_write_waker = null;
+        } else {
+            (*c).s_write_waker = null;
+        }
+    }
 }
 
 struct FragClientOut {
@@ -2050,6 +2072,584 @@ fn test_async_fn_tls_over_tcp(reactor: &mut OsReactor): i32 {
     return 0;
 }
 
+// ---------- 5. Reviewer regressions: full-duplex small-buffer deadlock, reactor drop while armed,
+//               cancellation cleanup, MAX_SESSION_OUTPUT_BYTES backpressure, half-closed writer ----------
+
+struct DuplexPeerOp impl task::Operation {
+    conn_op: TlsConnectOp<FragPipeStream>?;
+    tls: AsyncTlsStream<FragPipeStream>?;
+    tx: ArrayList<u8>;
+    tx_off: usize;
+    rx_off: usize;
+    write_done: bool;
+    read_done: bool;
+    seed: u8;
+}
+
+type DuplexPeerOp.Output = i32;
+
+fn DuplexPeerOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<i32> {
+    if (self.tls == null) {
+        var res_opt: AsyncTlsResult<AsyncTlsStream<FragPipeStream>>? = null;
+        if let cop = &mut self.conn_op {
+            match cop.poll(cx) {
+                .pending => {
+                    return task::Poll<i32>.pending;
+                },
+                .ready { value } => {
+                    res_opt = move value;
+                },
+            }
+        }
+        self.conn_op = null;
+        if let res = move res_opt {
+            match move res {
+                .ok { value: s } => {
+                    self.tls = move s;
+                },
+                .err { error: _ } => {
+                    return task::Poll<i32>.ready { value: 101 };
+                },
+            }
+        } else {
+            return task::Poll<i32>.ready { value: 101 };
+        }
+    }
+
+    if let s = &mut self.tls {
+        var rbuf: u8[512] = [0; 512];
+        while (!self.write_done || !self.read_done) {
+            var progressed = false;
+            var write_blocked = false;
+            var read_blocked = false;
+
+            if (!self.write_done) {
+                if (self.tx_off < self.tx.len()) {
+                    var end = self.tx_off + 700;
+                    if (end > self.tx.len()) {
+                        end = self.tx.len();
+                    }
+                    match s.poll_write(cx, self.tx.as_slice()[self.tx_off..end]) {
+                        .pending => {
+                            write_blocked = true;
+                        },
+                        .ready { value } => {
+                            match value {
+                                .ok { value: n } => {
+                                    if (n == 0) {
+                                        return task::Poll<i32>.ready { value: 102 };
+                                    }
+                                    self.tx_off += n;
+                                    progressed = true;
+                                },
+                                .err { error: _ } => {
+                                    return task::Poll<i32>.ready { value: 103 };
+                                },
+                            }
+                        },
+                    }
+                } else {
+                    match s.poll_shutdown(cx) {
+                        .pending => {
+                            write_blocked = true;
+                        },
+                        .ready { value: err_opt } => {
+                            if (err_opt != null) {
+                                return task::Poll<i32>.ready { value: 104 };
+                            }
+                            self.write_done = true;
+                            progressed = true;
+                        },
+                    }
+                }
+            }
+
+            if (!self.read_done) {
+                match s.poll_read(cx, (&mut rbuf)[0..512]) {
+                    .pending => {
+                        read_blocked = true;
+                    },
+                    .ready { value } => {
+                        match value {
+                            .ok { value: n } => {
+                                if (n == 0) {
+                                    if (self.rx_off != self.tx.len()) {
+                                        return task::Poll<i32>.ready { value: 105 };
+                                    }
+                                    self.read_done = true;
+                                } else {
+                                    var i: usize = 0;
+                                    while (i < n) {
+                                        let expected = ((self.rx_off + i) % 251) as u8 ^ self.seed;
+                                        if (rbuf[i] != expected) {
+                                            return task::Poll<i32>.ready { value: 106 };
+                                        }
+                                        i += 1;
+                                    }
+                                    self.rx_off += n;
+                                }
+                                progressed = true;
+                            },
+                            .err { error: _ } => {
+                                return task::Poll<i32>.ready { value: 107 };
+                            },
+                        }
+                    },
+                }
+            }
+
+            if (!progressed && (write_blocked || self.write_done) && (read_blocked || self.read_done)) {
+                return task::Poll<i32>.pending;
+            }
+        }
+    }
+    return task::Poll<i32>.ready { value: 0 };
+}
+
+fn fill_pattern(n: usize, seed: u8): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    out.reserve(n);
+    var i: usize = 0;
+    while (i < n) {
+        out.push(((i % 251) as u8) ^ seed);
+        i += 1;
+    }
+    return move out;
+}
+
+// Exercises simultaneous full-duplex writes + reads over a small-capacity pipe (`cap = 4096`)
+// AND >`MAX_SESSION_OUTPUT_BYTES` backpressure in `poll_write`.
+fn test_full_duplex_and_output_cap(): i32 {
+    let names: StringView[1] = ["localhost"];
+    let id = match tls::Identity.self_signed(&names[..], Duration.from_secs(3600)) {
+        ok(v) => move v,
+        err(_) => {
+            return 100;
+        },
+    };
+    let pin = id.cert_hash();
+    let srv_ctx = match tls::ServerContext.new(tls::ServerConfig.new(move id)) {
+        ok(c) => move c,
+        err(_) => {
+            return 100;
+        },
+    };
+    let cli_ctx = match tls::ClientContext.new(
+        tls::ClientConfig.new(tls::Trust.pinned_one(pin))
+    ) {
+        ok(c) => move c,
+        err(_) => {
+            return 100;
+        },
+    };
+
+    // 1. Full-duplex simultaneous write + read with cap = 4096 and 48 KiB each way (no deadlock).
+    {
+        let core = PipeCore.new(97, 131, 4096);
+        let c_pipe = FragPipeStream {
+            core: core.clone(),
+            is_client: true,
+            closed_local: false
+        };
+        let s_pipe = FragPipeStream { core: move core, is_client: false, closed_local: false };
+        let cs = match cli_ctx.new_session("localhost") {
+            ok(s) => move s,
+            err(_) => {
+                return 100;
+            },
+        };
+        let ss = match srv_ctx.new_session() {
+            ok(s) => move s,
+            err(_) => {
+                return 100;
+            },
+        };
+        var ex = LocalExecutor.new(4);
+        var ct = Task.new(
+            DuplexPeerOp {
+                conn_op: TlsConnectOp<FragPipeStream>.new(
+                    AsyncTlsStream<FragPipeStream>.unstarted(move c_pipe, move cs)
+                ),
+                tls: null,
+                tx: fill_pattern(49152, 90),
+                tx_off: 0,
+                rx_off: 0,
+                write_done: false,
+                read_done: false,
+                seed: 165,
+            }
+        );
+        var st = Task.new(
+            DuplexPeerOp {
+                conn_op: TlsConnectOp<FragPipeStream>.new(
+                    AsyncTlsStream<FragPipeStream>.unstarted(move s_pipe, move ss)
+                ),
+                tls: null,
+                tx: fill_pattern(49152, 165),
+                tx_off: 0,
+                rx_off: 0,
+                write_done: false,
+                read_done: false,
+                seed: 90,
+            }
+        );
+        unsafe {
+            discard ex.spawn_in(&mut ct);
+            discard ex.spawn_in(&mut st);
+        }
+        ex.run();
+        if ((ct.take() ?? -1) != 0 || (st.take() ?? -1) != 0) {
+            return 108;
+        }
+    }
+
+    // 2. MAX_SESSION_OUTPUT_BYTES backpressure in `poll_write` (`cap = 512`, payload > output cap).
+    {
+        let core = PipeCore.new(128, 128, 512);
+        let c_pipe = FragPipeStream {
+            core: core.clone(),
+            is_client: true,
+            closed_local: false
+        };
+        let s_pipe = FragPipeStream { core: move core, is_client: false, closed_local: false };
+        let cs = match cli_ctx.new_session("localhost") {
+            ok(s) => move s,
+            err(_) => {
+                return 109;
+            },
+        };
+        let ss = match srv_ctx.new_session() {
+            ok(s) => move s,
+            err(_) => {
+                return 109;
+            },
+        };
+        let total = tls::MAX_SESSION_OUTPUT_BYTES + 16384;
+        var ex = LocalExecutor.new(4);
+        var ct = Task.new(
+            DuplexPeerOp {
+                conn_op: TlsConnectOp<FragPipeStream>.new(
+                    AsyncTlsStream<FragPipeStream>.unstarted(move c_pipe, move cs)
+                ),
+                tls: null,
+                tx: fill_pattern(total, 51),
+                tx_off: 0,
+                rx_off: 0,
+                write_done: false,
+                read_done: false,
+                seed: 77,
+            }
+        );
+        var st = Task.new(
+            DuplexPeerOp {
+                conn_op: TlsConnectOp<FragPipeStream>.new(
+                    AsyncTlsStream<FragPipeStream>.unstarted(move s_pipe, move ss)
+                ),
+                tls: null,
+                tx: fill_pattern(total, 77),
+                tx_off: 0,
+                rx_off: 0,
+                write_done: false,
+                read_done: false,
+                seed: 51,
+            }
+        );
+        unsafe {
+            discard ex.spawn_in(&mut ct);
+            discard ex.spawn_in(&mut st);
+        }
+        ex.run();
+        if ((ct.take() ?? -1) != 0 || (st.take() ?? -1) != 0) {
+            return 110;
+        }
+    }
+
+    return 0;
+}
+
+// Exercises: (a) dropping OsReactor while AsyncTlsStream holds an armed write_reg over a
+// backpressured socket without UAF; (b) cancelling async_tcp::read / TlsHandshakeOp leaving
+// reactor.len() == 0; (c) no dangling write_reg when poll_write returns .ready; (d) blocked
+// TLS writer with half-closed peer.
+fn take_tls_from_task(opt: (AsyncTlsStream<AsyncTcpStream>?)?): AsyncTlsStream<AsyncTcpStream> fails io::Error {
+    if let inner = move opt {
+        if let s = move inner {
+            return ok(move s);
+        }
+    }
+    return err(io::Error { kind: .other, code: 0 });
+}
+
+fn test_tls_drop_cancel_and_halfclose(reactor: &mut OsReactor): i32 {
+    let names: StringView[1] = ["localhost"];
+    let id_a = match tls::Identity.self_signed(&names[..], Duration.from_secs(3600)) {
+        ok(v) => move v,
+        err(_) => {
+            return 111;
+        },
+    };
+    let pin_a = id_a.cert_hash();
+    let srv_ctx_a = match tls::ServerContext.new(tls::ServerConfig.new(move id_a)) {
+        ok(c) => move c,
+        err(_) => {
+            return 112;
+        },
+    };
+    let cli_ctx_a = match tls::ClientContext.new(
+        tls::ClientConfig.new(tls::Trust.pinned_one(pin_a))
+    ) {
+        ok(c) => move c,
+        err(_) => {
+            return 113;
+        },
+    };
+    let id_b = match tls::Identity.self_signed(&names[..], Duration.from_secs(3600)) {
+        ok(v) => move v,
+        err(_) => {
+            return 111;
+        },
+    };
+    let pin_b = id_b.cert_hash();
+    let srv_ctx = match tls::ServerContext.new(tls::ServerConfig.new(move id_b)) {
+        ok(c) => move c,
+        err(_) => {
+            return 112;
+        },
+    };
+    let cli_ctx = match tls::ClientContext.new(
+        tls::ClientConfig.new(tls::Trust.pinned_one(pin_b))
+    ) {
+        ok(c) => move c,
+        err(_) => {
+            return 113;
+        },
+    };
+    var listener = match AsyncTcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            return 114;
+        },
+    };
+    let addr = match listener.local_addr() {
+        ok(a) => a,
+        err(_) => {
+            return 115;
+        },
+    };
+
+    // (a) Cancel pending async_tcp::read on AsyncTlsStream + no dangling write_reg on .ready.
+    {
+        var ex = LocalExecutor.new(4);
+        var ct = Task.new(spawn_tls_connect_tcp(move cli_ctx_a, addr));
+        var st = Task.new(
+            ServerAcceptTlsOp {
+                srv_ctx: move srv_ctx_a,
+                listener: move listener,
+                conn_op: null,
+            }
+        );
+        unsafe {
+            discard ex.spawn_in(&mut ct);
+            discard ex.spawn_in(&mut st);
+        }
+        match reactor.run_local(&mut ex) {
+            ok() => {},
+            err(_) => {
+                return 116;
+            },
+        }
+        var cli_tls = match take_tls_from_task(ct.take()) {
+            ok(s) => move s,
+            err(_) => {
+                return 117;
+            },
+        };
+        var srv_tls = match take_tls_from_task(st.take()) {
+            ok(s) => move s,
+            err(_) => {
+                return 118;
+            },
+        };
+        // A fast .ready poll_write must NOT leave any write_reg armed in `reactor`.
+        let sample: u8[8] = [1, 2, 3, 4, 5, 6, 7, 8];
+        {
+            let rw = reactor.waker();
+            var rcx = task::Context.with_reactor(&rw, &mut *reactor);
+            match cli_tls.poll_write(&mut rcx, (&sample)[0..8]) {
+                .ready { value: _ } => {},
+                .pending => {
+                    return 119;
+                },
+            }
+        }
+        if (reactor.len() != 0) {
+            return 120;
+        }
+        // Cancelling a pending async_tcp::read on `srv_tls` clears `read_reg`.
+        var rbuf: u8[32] = [0; 32];
+        {
+            // Drain the 8 bytes first.
+            var sr_op = srv_tls.read((&mut rbuf)[0..32]);
+            match reactor.block_on(move sr_op) {
+                ok(r) => {
+                    match r {
+                        ok(n) => {
+                            if (n != 8) {
+                                return 121;
+                            }
+                        },
+                        err(_) => {
+                            return 121;
+                        },
+                    }
+                },
+                err(_) => {
+                    return 121;
+                },
+            }
+            var rop = async_tcp::read(&mut srv_tls, (&mut rbuf)[0..32]);
+            let rw = reactor.waker();
+            var rcx = task::Context.with_reactor(&rw, &mut *reactor);
+            match rop.poll(&mut rcx) {
+                .pending => {},
+                .ready { value: res } => {
+                    discard res;
+                    return 122;
+                },
+            }
+            if (reactor.len() != 1) {
+                return 123;
+            }
+        }
+        if (reactor.len() != 0) {
+            return 124;
+        }
+        // Peer half-closes underlying TCP write half while `srv_tls` writes back: no busy spin.
+        match cli_tls.get_ref().get_ref().shutdown(.write) {
+            ok() => {},
+            err(_) => {
+                return 125;
+            },
+        }
+        var sw_op = srv_tls.write_all((&sample)[0..8]);
+        match reactor.block_on(move sw_op) {
+            ok(r) => {
+                match r {
+                    ok() => {},
+                    err(_) => {
+                        return 126;
+                    },
+                }
+            },
+            err(_) => {
+                return 126;
+            },
+        }
+        var cr_op = cli_tls.read((&mut rbuf)[0..32]);
+        match reactor.block_on(move cr_op) {
+            ok(r) => {
+                match r {
+                    ok(n) => {
+                        if (n != 8) {
+                            return 127;
+                        }
+                    },
+                    err(_) => {
+                        return 127;
+                    },
+                }
+            },
+            err(_) => {
+                return 127;
+            },
+        }
+    }
+    if (reactor.len() != 0) {
+        return 128;
+    }
+
+    // (b) Drop OsReactor BEFORE AsyncTlsStream while `tls.poll_write` has an armed `write_reg`.
+    {
+        var temp_rx = match OsReactor.new() {
+            ok(r) => move r,
+            err(_) => {
+                return 129;
+            },
+        };
+        var l2 = match AsyncTcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+            ok(l) => move l,
+            err(_) => {
+                return 130;
+            },
+        };
+        let a2 = match l2.local_addr() {
+            ok(a) => a,
+            err(_) => {
+                return 131;
+            },
+        };
+        var ex = LocalExecutor.new(4);
+        var ct = Task.new(spawn_tls_connect_tcp(move cli_ctx, a2));
+        var st = Task.new(
+            ServerAcceptTlsOp { srv_ctx: move srv_ctx, listener: move l2, conn_op: null }
+        );
+        unsafe {
+            discard ex.spawn_in(&mut ct);
+            discard ex.spawn_in(&mut st);
+        }
+        match temp_rx.run_local(&mut ex) {
+            ok() => {},
+            err(_) => {
+                return 132;
+            },
+        }
+        var cli_tls = match take_tls_from_task(ct.take()) {
+            ok(s) => move s,
+            err(_) => {
+                return 133;
+            },
+        };
+        let _srv_tls = match take_tls_from_task(st.take()) {
+            ok(s) => move s,
+            err(_) => {
+                return 134;
+            },
+        };
+        // Pump client writes without server reading until underlying TCP send buffer fills and
+        // `cli_tls.poll_write` arms `write_reg` and returns `.pending`.
+        var chunk = fill_pattern(16384, 33);
+        var armed = false;
+        var tries: usize = 0;
+        while (tries < 512) {
+            let rw = temp_rx.waker();
+            var rcx = task::Context.with_reactor(&rw, &mut temp_rx);
+            match cli_tls.poll_write(&mut rcx, chunk.as_slice()) {
+                .pending => {
+                    armed = true;
+                    break;
+                },
+                .ready { value } => {
+                    match value {
+                        .ok { value: _ } => {},
+                        .err { error: _ } => {
+                            break;
+                        },
+                    }
+                },
+            }
+            tries += 1;
+        }
+        if (!armed || temp_rx.len() == 0) {
+            return 135;
+        }
+        // Explicitly destroy `temp_rx` BEFORE `cli_tls` drops!
+        discard move temp_rx;
+        // `cli_tls` and `_srv_tls` drop here with `write_reg` still holding a Registration.
+    }
+
+    return 0;
+}
+
 fn main(): i32 {
     var reactor = match OsReactor.new() {
         ok(r) => move r,
@@ -2072,6 +2672,14 @@ fn main(): i32 {
     let rc4 = test_async_fn_tls_over_tcp(&mut reactor);
     if (rc4 != 0) {
         return rc4;
+    }
+    let rc5 = test_full_duplex_and_output_cap();
+    if (rc5 != 0) {
+        return rc5;
+    }
+    let rc6 = test_tls_drop_cancel_and_halfclose(&mut reactor);
+    if (rc6 != 0) {
+        return rc6;
     }
     return 0;
 }
