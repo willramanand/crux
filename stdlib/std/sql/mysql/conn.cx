@@ -3563,7 +3563,10 @@ fn eq_word_ascii_ci(word: Slice<u8>, target: StringView): bool {
 }
 
 fn scan_mysql_barrier_kind(sql: StringView): u8 {
-    // Returns: 0 = regular DML/DQL, 1 = non-tx-restarting barrier, 2 = tx-restarting (`BEGIN`/`START`/`XA`) or conditional `/*!...*/`
+    // Returns:
+    //   0 = regular DML/DQL
+    //   1 = non-tx-ending barrier (DDL, SET, USE, SAVEPOINT, RELEASE, CALL, ROLLBACK TO ...)
+    //   2 = tx-ending/restarting barrier (`BEGIN`, `START`, `XA`, `COMMIT`, non-`TO` `ROLLBACK`)
     let b = sql.bytes();
     let n = b.len();
     var i: usize = 0;
@@ -3596,8 +3599,13 @@ fn scan_mysql_barrier_kind(sql: StringView): u8 {
         }
         if (ch == b'/' && i + 1 < n && b[i + 1] == b'*') {
             if (i + 2 < n && b[i + 2] == b'!') {
-                // Do not skip MySQL conditional comments `/*! ... */`: isolate as barrier.
-                return 2;
+                // MySQL conditional comment `/*!50000 ... */`: step past `/*!` + version digits
+                // and continue scanning the tokens inside.
+                i += 3;
+                while (i < n && b[i] >= b'0' && b[i] <= b'9') {
+                    i += 1;
+                }
+                continue;
             }
             i += 2;
             while (i + 1 < n && !(b[i] == b'*' && b[i + 1] == b'/')) {
@@ -3608,6 +3616,10 @@ fn scan_mysql_barrier_kind(sql: StringView): u8 {
             } else {
                 i = n;
             }
+            continue;
+        }
+        if (ch == b'*' && i + 1 < n && b[i + 1] == b'/') {
+            i += 2;
             continue;
         }
         if (ch == b'\'' || ch == b'"' || ch == b'`') {
@@ -3641,8 +3653,24 @@ fn scan_mysql_barrier_kind(sql: StringView): u8 {
             if (eq_word_ascii_ci(w, "begin") || eq_word_ascii_ci(w, "start") || eq_word_ascii_ci(
                 w,
                 "xa"
-            )) {
+            ) || eq_word_ascii_ci(w, "commit")) {
                 return 2;
+            }
+            if (eq_word_ascii_ci(w, "rollback")) {
+                var j = i;
+                while (j < n && (b[j] == b' ' || b[j] == b'\t' || b[j] == b'\n' || b[j] == b'\r')) {
+                    j += 1;
+                }
+                let next_start = j;
+                while (j < n && is_sql_ident_byte(b[j])) {
+                    j += 1;
+                }
+                if (!eq_word_ascii_ci(b[next_start..j], "to")) {
+                    return 2;
+                }
+                kind = 1;
+                at_stmt_start = false;
+                continue;
             }
             if (eq_word_ascii_ci(w, "create") || eq_word_ascii_ci(w, "drop") || eq_word_ascii_ci(
                 w,
@@ -3653,19 +3681,19 @@ fn scan_mysql_barrier_kind(sql: StringView): u8 {
             ) || eq_word_ascii_ci(w, "revoke") || eq_word_ascii_ci(w, "lock") || eq_word_ascii_ci(
                 w,
                 "unlock"
-            ) || eq_word_ascii_ci(w, "commit") || eq_word_ascii_ci(w, "rollback") || eq_word_ascii_ci(
+            ) || eq_word_ascii_ci(w, "savepoint") || eq_word_ascii_ci(w, "release") || eq_word_ascii_ci(
                 w,
-                "savepoint"
-            ) || eq_word_ascii_ci(w, "release") || eq_word_ascii_ci(w, "set") || eq_word_ascii_ci(
+                "set"
+            ) || eq_word_ascii_ci(w, "use") || eq_word_ascii_ci(w, "call") || eq_word_ascii_ci(
                 w,
-                "use"
-            ) || eq_word_ascii_ci(w, "call") || eq_word_ascii_ci(w, "flush") || eq_word_ascii_ci(
+                "flush"
+            ) || eq_word_ascii_ci(w, "analyze") || eq_word_ascii_ci(w, "optimize") || eq_word_ascii_ci(
                 w,
-                "analyze"
-            ) || eq_word_ascii_ci(w, "optimize") || eq_word_ascii_ci(w, "repair") || eq_word_ascii_ci(
+                "repair"
+            ) || eq_word_ascii_ci(w, "install") || eq_word_ascii_ci(w, "uninstall") || eq_word_ascii_ci(
                 w,
-                "install"
-            ) || eq_word_ascii_ci(w, "uninstall") || eq_word_ascii_ci(w, "load")) {
+                "load"
+            )) {
                 kind = 1;
             }
             at_stmt_start = false;
@@ -4787,7 +4815,7 @@ pub fn MySqlConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<
                 if (seg_end < ops.len() && !now_in_tx) {
                     try self.begin(&TxOptions.default());
                     tx_started_by_batch = true;
-                } else if (tx_restarted && now_in_tx) {
+                } else if (seg_end < ops.len() && tx_restarted && now_in_tx) {
                     tx_started_by_batch = true;
                 }
             }

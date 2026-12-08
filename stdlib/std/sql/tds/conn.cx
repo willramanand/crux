@@ -1258,9 +1258,31 @@ fn TdsConn.connect_internal(
                 .col_metadata { cols } => {
                     conn.cursor_cols = move cols;
                 },
-                .featureextack { utf8_supported, fedauth_acked: fa_ack, fedauth_nonce: _ } => {
+                .featureextack { utf8_supported, fedauth_acked: fa_ack, fedauth_nonce: fa_nonce } => {
                     conn.utf8_ext_ack = utf8_supported;
                     if (fa_ack) {
+                        if (fa_nonce.len() > 0) {
+                            var nonce_ok = prelogin_nonce.len() == 32 && fa_nonce.len() == 32;
+                            if (nonce_ok) {
+                                var ni: usize = 0;
+                                while (ni < 32) {
+                                    if (fa_nonce[ni] != prelogin_nonce[ni]) {
+                                        nonce_ok = false;
+                                        break;
+                                    }
+                                    ni += 1;
+                                }
+                            }
+                            if (!nonce_ok) {
+                                return err(
+                                    SqlError.with_detail(
+                                        .protocol_error,
+                                        0,
+                                        "TDS FEDAUTH FEATUREEXTACK nonce mismatch"
+                                    )
+                                );
+                            }
+                        }
                         fedauth_acked = true;
                     }
                 },

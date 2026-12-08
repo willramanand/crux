@@ -621,6 +621,23 @@ fn check_ntlmv2_vectors_and_bounds(t: &mut T) {
         err(_) => true,
     };
     t.ok(ntlm_tok_1 && ntlm_tok_2, "NTLM + access-token rejected regardless of URL param order");
+
+    let ntlm_is_1 = match TdsConfig.from_url(
+        "sqlserver://127.0.0.1/tempdb?Authentication=ActiveDirectoryIntegrated&IntegratedSecurity=false"
+    ) {
+        ok(_) => false,
+        err(e) => e.kind == SqlErrorKind.invalid_argument,
+    };
+    let ntlm_is_2 = match TdsConfig.from_url(
+        "sqlserver://127.0.0.1/tempdb?IntegratedSecurity=false&Authentication=ActiveDirectoryIntegrated"
+    ) {
+        ok(_) => false,
+        err(e) => e.kind == SqlErrorKind.invalid_argument,
+    };
+    t.ok(
+        ntlm_is_1 && ntlm_is_2,
+        "Authentication=ActiveDirectoryIntegrated + IntegratedSecurity=false rejected both ways"
+    );
 }
 
 fn make_mock_tls_ctx(t: &mut T): (ServerContext, String)? {
@@ -1239,11 +1256,16 @@ fn check_mock_tds_sspi_and_fedauth(t: &mut T) {
                 ni += 1;
             }
 
-            // Acknowledge SECURITYTOKEN inline with FEATUREEXTACK + LOGINACK + DONE
+            // Acknowledge SECURITYTOKEN inline with FEATUREEXTACK (echoing matching 32B nonce) + LOGINACK + DONE
             var resp = ArrayList<u8>.new();
             resp.push(token::TOK_FEATUREEXTACK);
             resp.push(login::FEATURE_FEDAUTH);
-            push_u32_le(&mut resp, 0);
+            push_u32_le(&mut resp, 32);
+            ni = 0;
+            while (ni < 32) {
+                resp.push((0xA0 + ni) as u8);
+                ni += 1;
+            }
             resp.push(login::FEATURE_UTF8_SUPPORT);
             push_u32_le(&mut resp, 1);
             resp.push(1);
@@ -1415,6 +1437,138 @@ fn check_mock_tds_sspi_and_fedauth(t: &mut T) {
     };
     t.ok(rej_ee, "reject unexpected TOK_FEDAUTHINFO during SECURITYTOKEN login");
     t.ok((move th_unexp).join() == 0, "unexpected TOK_FEDAUTHINFO server exit 0");
+
+    // --- 2d. Mismatched FEDAUTH FEATUREEXTACK nonce must fail with protocol_error ---
+    let bad_n_listener = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "TcpListener.bind bad_n");
+            return;
+        },
+    };
+    let bad_n_port = match bad_n_listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => 0,
+    };
+    let (srv_ctx_bad_n, bad_n_pin_hex) = if let pair = make_mock_tls_ctx(t) {
+        move pair
+    } else {
+        return;
+    };
+    let th_bad_n = thread::start(
+        fn [move bad_n_listener, move srv_ctx_bad_n](): i32 {
+            var tcp = match bad_n_listener.accept() {
+                ok(a) => move a.0,
+                err(_) => {
+                    return 1;
+                }
+            };
+            discard tcp.set_read_timeout(Duration.from_secs(5));
+            discard tcp.set_write_timeout(Duration.from_secs(5));
+            var recv = RecvBuf.new(65536);
+            var pr = PacketReader.new(65536);
+            let pre = if let m = read_tds_msg(&mut tcp, &mut recv, &mut pr) {
+                move m
+            } else {
+                return 2;
+            };
+            if (pre.0 != packet::PKT_PRELOGIN) {
+                return 3;
+            }
+            var srv_nonce: u8[32] = [0xA5; 32];
+            var pw = WriteBuf.new(128);
+            discard prelogin::write_prelogin_full(
+                &mut pw,
+                prelogin::ENCRYPT_ON,
+                "",
+                1,
+                true,
+                &srv_nonce
+            );
+            if (!send_tds_msg(&mut tcp, packet::PKT_PRELOGIN, pw.as_slice())) {
+                return 4;
+            }
+            var sess = match srv_ctx_bad_n.new_session() {
+                ok(s) => move s,
+                err(_) => {
+                    return 5;
+                }
+            };
+            var out_chunk: u8[8192] = [0; 8192];
+            while (!sess.is_handshake_done()) {
+                if (sess.pending_output() == 0 && !sess.has_buffered_input()) {
+                    let msg = if let m = read_tds_msg(&mut tcp, &mut recv, &mut pr) {
+                        move m
+                    } else {
+                        return 6;
+                    };
+                    var fed: usize = 0;
+                    while (fed < msg.1.len()) {
+                        match sess.feed(msg.1.as_slice()[fed..msg.1.len()]) {
+                            ok(n) => {
+                                if (n == 0) {
+                                    break;
+                                }
+                                fed += n;
+                            },
+                            err(_) => {
+                                return 7;
+                            },
+                        }
+                    }
+                }
+                discard sess.handshake();
+                while (sess.pending_output() > 0) {
+                    let n = sess.take_output(&mut out_chunk);
+                    if (n > 0 && !send_tds_msg(
+                        &mut tcp,
+                        packet::PKT_PRELOGIN,
+                        &out_chunk[0..n]
+                    )) {
+                        return 8;
+                    }
+                }
+            }
+            var ts = match TlsStream<TcpStream>.from_session(move tcp, move sess) {
+                ok(s) => move s,
+                err(_) => {
+                    return 9;
+                }
+            };
+            let login_msg = if let m = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move m
+            } else {
+                return 10;
+            };
+            if (login_msg.0 != packet::PKT_LOGIN7) {
+                return 11;
+            }
+            var resp = ArrayList<u8>.new();
+            resp.push(token::TOK_FEATUREEXTACK);
+            resp.push(login::FEATURE_FEDAUTH);
+            push_u32_le(&mut resp, 32);
+            var ni: usize = 0;
+            while (ni < 32) {
+                resp.push(0xB6); // mismatch vs 0xA5
+                ni += 1;
+            }
+            resp.push(login::FEATURE_TERMINATOR);
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, resp.as_slice());
+            return 0;
+        }
+    );
+    var ubuf2d: u8[512] = [0; 512];
+    var fb2d = fmt::Buffer.over(&mut ubuf2d);
+    discard fb2d.try_write(
+        $"sqlserver://127.0.0.1:{bad_n_port}/tempdb?auth=fedauth&fedauth-token=eyJ-test-token-123&encrypt=mandatory&trust-cert-sha256={bad_n_pin_hex}"
+    );
+    let url_bad_n = String.from_utf8_lossy(fb2d.as_bytes());
+    let rej_bad_n = match sql::Connection.connect(url_bad_n.view()) {
+        ok(_) => false,
+        err(e) => e.kind == SqlErrorKind.protocol_error,
+    };
+    t.ok(rej_bad_n, "reject mismatched FEDAUTH FEATUREEXTACK nonce");
+    t.ok((move th_bad_n).join() == 0, "mismatched FEDAUTH nonce server exit 0");
 
     // --- 3. FEDAUTH MUST refuse cleartext when server disables TLS ---
     let clear_listener = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
