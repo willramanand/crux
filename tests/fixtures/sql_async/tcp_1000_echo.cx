@@ -863,7 +863,9 @@ fn test_reactor_lifecycle_and_cancel(reactor: &mut OsReactor): i32 {
         }
     }
 
-    // 5. Blocked/active writer when peer half-closes write side (`shutdown(.write)`): no busy spin.
+    // 5. Blocked writer when peer half-closes write side (`shutdown(.write)` / EPOLLRDHUP):
+    //    fill send buffer until `poll_write` returns `.pending` (arming `WRITABLE` watch), verify
+    //    `reactor.wait(20ms)` does NOT spuriously fire or busy-spin on `EPOLLRDHUP`, then drain.
     {
         var pair = match connect_pair(reactor, &mut listener, addr) {
             ok(p) => move p,
@@ -879,44 +881,124 @@ fn test_reactor_lifecycle_and_cancel(reactor: &mut OsReactor): i32 {
                 return 68;
             },
         }
-        let msg: u8[4] = [1, 2, 3, 4];
-        var w_op = cli.write_all((&msg)[0..4]);
+        var chunk: u8[16384] = [90; 16384];
+        var sent: usize = 0;
+        var blocked = false;
+        var fills: usize = 0;
+        while (fills < 1024) {
+            let rw = reactor.waker();
+            var rcx = task::Context.with_reactor(&rw, &mut *reactor);
+            match cli.poll_write(&mut rcx, (&chunk)[0..16384]) {
+                .pending => {
+                    blocked = true;
+                    break;
+                },
+                .ready { value } => {
+                    match value {
+                        .ok { value: n } => {
+                            if (n == 0) {
+                                return 69;
+                            }
+                            sent += n;
+                        },
+                        .err { error: _ } => {
+                            return 69;
+                        },
+                    }
+                },
+            }
+            fills += 1;
+        }
+        if (!blocked || reactor.len() != 1) {
+            return 70;
+        }
+        // Peer has already sent FIN (`EPOLLRDHUP` / `AFD_POLL_DISCONNECT`). Waiting briefly on
+        // the reactor must NOT falsely fire the `WRITABLE` watch while `srv` isn't draining.
+        var waits: usize = 0;
+        while (waits < 2) {
+            match reactor.wait(Duration.from_millis(20)) {
+                ok() => {},
+                err(_) => {
+                    return 72;
+                },
+            }
+            if (reactor.len() != 1) {
+                return 73;
+            }
+            waits += 1;
+        }
+        // Now drain `srv` cleanly and finish one final write after `WRITABLE` fires.
+        var total_rx: usize = 0;
+        var rbuf: u8[16384] = [0; 16384];
+        while (total_rx < sent) {
+            var rr_op = srv.read((&mut rbuf)[0..16384]);
+            match reactor.block_on(move rr_op) {
+                ok(r) => {
+                    match r {
+                        ok(n) => {
+                            if (n == 0) {
+                                return 74;
+                            }
+                            total_rx += n;
+                        },
+                        err(_) => {
+                            return 74;
+                        },
+                    }
+                },
+                err(_) => {
+                    return 74;
+                },
+            }
+        }
+        let tail: u8[4] = [1, 2, 3, 4];
+        var w_op = cli.write_all((&tail)[0..4]);
         match reactor.block_on(move w_op) {
             ok(r) => {
                 match r {
                     ok() => {},
                     err(_) => {
-                        return 69;
+                        return 75;
                     },
                 }
             },
             err(_) => {
-                return 69;
+                return 75;
             },
         }
-        var rbuf: u8[4] = [0; 4];
-        var rr_op = srv.read((&mut rbuf)[0..4]);
-        match reactor.block_on(move rr_op) {
-            ok(r) => {
-                match r {
-                    ok(n) => {
-                        if (n != 4 || rbuf[0] != 1 || rbuf[3] != 4) {
-                            return 70;
-                        }
-                    },
-                    err(_) => {
-                        return 70;
-                    },
-                }
-            },
-            err(_) => {
-                return 70;
-            },
+        var got_tail: usize = 0;
+        while (got_tail < 4) {
+            var tr_op = srv.read((&mut rbuf)[0..(4 - got_tail)]);
+            match reactor.block_on(move tr_op) {
+                ok(r) => {
+                    match r {
+                        ok(n) => {
+                            if (n == 0) {
+                                return 76;
+                            }
+                            var ti: usize = 0;
+                            while (ti < n) {
+                                if (rbuf[ti] != tail[got_tail + ti]) {
+                                    return 77;
+                                }
+                                ti += 1;
+                            }
+                            got_tail += n;
+                        },
+                        err(_) => {
+                            return 76;
+                        },
+                    }
+                },
+                err(_) => {
+                    return 76;
+                },
+            }
         }
     }
 
     if (reactor.len() != 0) {
-        return 71;
+        return 78;
     }
     return 0;
 }

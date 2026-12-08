@@ -701,21 +701,14 @@ pub fn AsyncTlsStream.AsyncWrite.poll_write(
     if (bytes.len() == 0) {
         return task::Poll<AsyncIoResult<usize>>.ready { value: .ok { value: 0 } };
     }
-    var read_armed = false;
     while (true) {
         if (self.out_pos < self.out_buf.len() || self.sess.pending_output() >= tls::MAX_SESSION_OUTPUT_BYTES) {
             match self.poll_flush_output(cx) {
                 .pending => {
-                    if (read_armed) {
-                        self.inner.clear_read_watch();
-                    }
                     return task::Poll<AsyncIoResult<usize>>.pending;
                 },
                 .ready { value: io_opt } => {
                     if let fe = io_opt {
-                        if (read_armed) {
-                            self.inner.clear_read_watch();
-                        }
                         return task::Poll<AsyncIoResult<usize>>.ready {
                             value: .err { error: fe },
                         };
@@ -725,9 +718,6 @@ pub fn AsyncTlsStream.AsyncWrite.poll_write(
         }
         match self.sess.write(bytes) {
             ok(n) => {
-                if (read_armed) {
-                    self.inner.clear_read_watch();
-                }
                 // `sess.write` already accepted `n` plaintext bytes: flush best-effort without
                 // leaving a `write_reg` armed on `.ready`.
                 self.try_flush_output_nowait();
@@ -735,9 +725,6 @@ pub fn AsyncTlsStream.AsyncWrite.poll_write(
             },
             err(e) => {
                 if (!is_would_block(&e)) {
-                    if (read_armed) {
-                        self.inner.clear_read_watch();
-                    }
                     self.try_flush_output_nowait();
                     return task::Poll<AsyncIoResult<usize>>.ready { value: .err { error: e } };
                 }
@@ -752,9 +739,6 @@ pub fn AsyncTlsStream.AsyncWrite.poll_write(
                 },
                 .ready { value: io_opt } => {
                     if let fe = io_opt {
-                        if (read_armed) {
-                            self.inner.clear_read_watch();
-                        }
                         return task::Poll<AsyncIoResult<usize>>.ready {
                             value: .err { error: fe }
                         };
@@ -764,9 +748,6 @@ pub fn AsyncTlsStream.AsyncWrite.poll_write(
             }
         }
         if (write_pending && queued >= tls::MAX_SESSION_OUTPUT_BYTES) {
-            if (read_armed) {
-                self.inner.clear_read_watch();
-            }
             return task::Poll<AsyncIoResult<usize>>.pending;
         }
         match self.poll_fill_input(cx) {
@@ -774,7 +755,6 @@ pub fn AsyncTlsStream.AsyncWrite.poll_write(
                 return task::Poll<AsyncIoResult<usize>>.pending;
             },
             .ready { value } => {
-                read_armed = false;
                 match value {
                     .ok { value: fed } => {
                         if (!fed) {

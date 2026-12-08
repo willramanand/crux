@@ -58944,6 +58944,19 @@ fn main(): i32 {
             self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr))
             notices = exe.parent / (exe.name + ".THIRD_PARTY_NOTICES.txt")
             self.assertFalse(notices.exists(), f"Async TCP binary should not emit vendor notices: {notices}")
+        # OsReactor must statically reject cross-thread Transfer and Share (E0863).
+        for snippet in (
+            "let h = thread::start(fn [move rx](): i32 { return 0; }); (move h).join();\n",
+            "thread::scope(fn(s: &thread::Scope) { let h = s.start(fn(): usize { return rx.len(); }); discard (move h).join(); });\n",
+        ):
+            bad = self.fixture(
+                "module main;\nimport std::task::reactor::OsReactor;\nimport std::thread;\n"
+                "fn main() {\n"
+                "    var rx = match OsReactor.new() { ok(r) => move r, err(_) => { return; } };\n"
+                "    " + snippet + "}\n"
+            )
+            data = self.envelope(self.invoke("check", bad, "--format", "json"))
+            self.assertTrue(any(d["code"] == "E0863" for d in data["diagnostics"]), (snippet, data))
 
     def test_std_async_tls(self):
         # Milestone A2: AsyncTlsStream<S> over AsyncTcpStream and fragmented mock AsyncRead/AsyncWrite

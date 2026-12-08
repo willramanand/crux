@@ -112,9 +112,12 @@ struct ReactorPin impl unsafe Share, unsafe Transfer {
     core: InteriorMut<ReactorCore?>;
 }
 
-/// Registered wake sources, watched sockets, and the wakers they fire.
+/// Registered wake sources, watched sockets, and the wakers they fire (single-thread only:
+/// `!Share + !Transfer` via `local_only`).
 pub struct OsReactor impl task::Reactor {
     pin: AtomicShared<ReactorPin>;
+    // Non-thread-safe marker so `OsReactor` is statically neither `Share` nor `Transfer`.
+    local_only: (const u8*)?;
 }
 
 type SharedWakePtr = const AtomicShared<ReactorWake>*;
@@ -247,7 +250,7 @@ pub fn OsReactor.new(): OsReactor fails io::Error {
             core: InteriorMut.new(move core),
         }
     );
-    return ok(OsReactor { pin: move pin });
+    return ok(OsReactor { pin: move pin, local_only: null });
 }
 
 fn pin_into_raw(p: AtomicShared<ReactorPin>): usize {
@@ -263,13 +266,6 @@ fn pin_from_raw(data: usize): AtomicShared<ReactorPin> {
     // SAFETY: consumes the `AtomicShared<ReactorPin>` strong ref created by `pin_into_raw`.
     unsafe {
         return (&raw data).cast<AtomicShared<ReactorPin>>().read();
-    }
-}
-
-fn bind_owner(pin: &ReactorPin, core: &mut ReactorCore) {
-    drain_cross(pin, core);
-    if (core.ids.len() == 0 && core.sock_live == 0) {
-        pin.owner_thread.store_explicit(sys::current_thread_id(), .release);
     }
 }
 
@@ -342,7 +338,7 @@ pub fn OsReactor.register(
         var anchor: u8 = 0;
         let view = SliceMut.from_raw_parts_mut(&mut anchor, pin.core.get_ptr(), 1);
         if let core = &mut view[0] {
-            bind_owner(pin, core);
+            drain_cross(pin, core);
             let id = core.next;
             core.next += 1;
             @target::os("windows") {
@@ -378,7 +374,7 @@ pub fn OsReactor.register_socket(
         var anchor: u8 = 0;
         let view = SliceMut.from_raw_parts_mut(&mut anchor, pin.core.get_ptr(), 1);
         if let core = &mut view[0] {
-            bind_owner(pin, core);
+            drain_cross(pin, core);
             let watch_idx = alloc_watch(core);
             var slot_idx: usize = 0;
             if let existing = map_find(&*core, socket) {
@@ -449,7 +445,7 @@ pub fn OsReactor.wait(self: &mut Self, timeout: Duration?) fails io::Error {
         var anchor: u8 = 0;
         let view = SliceMut.from_raw_parts_mut(&mut anchor, pin.core.get_ptr(), 1);
         if let core = &mut view[0] {
-            bind_owner(pin, core);
+            drain_cross(pin, core);
             let res = wait_backend(core, timeout, millis);
             drain_cross(pin, core);
             return res;
