@@ -18,12 +18,14 @@ import std::sql::async_sql::driver::AsyncDriver;
 import std::sql::async_sql::driver::AsyncWireConn;
 import std::sql::async_sql::mysql as async_mysql;
 import std::sql::async_sql::pg as async_pg;
+import std::sql::async_sql::tds as async_tds;
 import std::sql::control::SqlCancel;
 import std::sql::dialect::Dialect;
 import std::sql::error::SqlError;
 import std::sql::error::SqlErrorKind;
 import std::sql::mysql::conn::MySqlConfig;
 import std::sql::pg::conn::PgConfig;
+import std::sql::tds::login::TdsConfig;
 import std::sql::value;
 import std::sql::value::ColReader;
 import std::sql::value::Row;
@@ -1148,7 +1150,37 @@ async fn connect_mysql_owned_async(var cfg: MySqlConfig): AsyncConnection fails 
     return ok(AsyncConnection.from_wire(move wire));
 }
 
-/// Connects asynchronously using `url` (`postgres://` / `postgresql://` / `mysql://`).
+async fn connect_tds_owned_async(var cfg: TdsConfig): AsyncConnection fails SqlError {
+    let wire = try await async_tds::connect_wire_cfg_owned_async(move cfg);
+    return ok(AsyncConnection.from_wire(move wire));
+}
+
+fn looks_like_url_scheme(s: StringView): bool {
+    let b = s.bytes();
+    var i: usize = 0;
+    while (i + 2 < b.len()) {
+        if (b[i] == b':' && b[i + 1] == b'/' && b[i + 2] == b'/') {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn contains_eq_byte(s: StringView): bool {
+    let b = s.bytes();
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (b[i] == b'=') {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Connects asynchronously using `url` (`postgres://` / `postgresql://` / `mysql://` /
+/// `sqlserver://`, or ADO SQL Server `Server=...;...`).
 pub fn AsyncConnection.connect(url: StringView): AsyncResultOp<AsyncConnection> {
     return into_result_op(erase_op(connect_for_pool_owned_async(String.from(url))));
 }
@@ -1161,6 +1193,11 @@ pub fn AsyncConnection.connect_pg(cfg: &PgConfig): AsyncResultOp<AsyncConnection
 /// Connects asynchronously to MySQL using `cfg`.
 pub fn AsyncConnection.connect_mysql(cfg: &MySqlConfig): AsyncResultOp<AsyncConnection> {
     return into_result_op(erase_op(connect_mysql_owned_async(cfg.clone())));
+}
+
+/// Connects asynchronously to SQL Server using `cfg`.
+pub fn AsyncConnection.connect_tds(cfg: &TdsConfig): AsyncResultOp<AsyncConnection> {
+    return into_result_op(erase_op(connect_tds_owned_async(cfg.clone())));
 }
 
 /// Pool helper: opens an async connection from `url` cleanly.
@@ -1180,11 +1217,18 @@ pub(std) async fn connect_for_pool_owned_async(url: String): AsyncConnection fai
         let wire = try await async_mysql::connect_wire_cfg_owned_async(move cfg);
         return ok(AsyncConnection.from_wire(move wire));
     }
+    if (scheme_is_ci(url.view(), "sqlserver") || (!looks_like_url_scheme(url.view()) && contains_eq_byte(
+        url.view()
+    ))) {
+        let cfg = try TdsConfig.from_url(url.view());
+        let wire = try await async_tds::connect_wire_cfg_owned_async(move cfg);
+        return ok(AsyncConnection.from_wire(move wire));
+    }
     return err(
         SqlError.with_detail(
             .invalid_argument,
             0,
-            "AsyncConnection.connect supports postgres://, postgresql://, and mysql:// URLs"
+            "AsyncConnection.connect supports postgres://, postgresql://, mysql://, and sqlserver:// URLs"
         )
     );
 }
@@ -3417,11 +3461,17 @@ AsyncSavepointState impl unsafe Transfer;
 async fn tx_savepoint_owned(tx: AtomicShared<Mutex<AsyncTxState>>, name: String): AsyncSavepoint fails SqlError {
     try validate_savepoint_name(name.view());
     let conn = try tx_active_conn(&tx);
-    match await exec_prefixed_owned(
-        move conn,
-        String.from("SAVEPOINT "),
-        String.from(name.view())
-    ) {
+    var is_mssql = false;
+    {
+        let cg = conn.get().inner.lock();
+        is_mssql = cg.get().wire.driver_ref().dialect() == Dialect.mssql;
+    }
+    let prefix = if (is_mssql) {
+        String.from("SAVE TRANSACTION ")
+    } else {
+        String.from("SAVEPOINT ")
+    };
+    match await exec_prefixed_owned(move conn, move prefix, String.from(name.view())) {
         ok(_) => {},
         err(e) => {
             var tg = tx.get().lock();
@@ -3506,6 +3556,29 @@ async fn savepoint_finish_owned(
         return err(SqlError.of(.invalid_argument));
     };
     let conn = try tx_active_conn(&tx);
+    var is_mssql = false;
+    {
+        let cg = conn.get().inner.lock();
+        is_mssql = cg.get().wire.driver_ref().dialect() == Dialect.mssql;
+    }
+    if (is_mssql) {
+        if (is_rollback) {
+            match await exec_prefixed_owned(
+                move conn,
+                String.from("ROLLBACK TRANSACTION "),
+                move sp_name
+            ) {
+                ok(_) => {},
+                err(e) => {
+                    tx_state_mark_failed(&tx);
+                    return err(move e);
+                },
+            }
+        }
+        var sg = state.get().lock();
+        sg.get_mut().active = false;
+        return ok(true);
+    }
     if (is_rollback) {
         match await exec_prefixed_owned(
             conn.clone(),

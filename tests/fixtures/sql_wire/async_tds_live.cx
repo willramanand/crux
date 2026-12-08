@@ -1,0 +1,561 @@
+// T2.4: Live SQL Server 2022 async TDS 7.4/8.0 test (`CRUX_TDS_PORT`, `CRUX_TDS_CA`).
+// Exercises:
+// - AsyncConnection.connect("sqlserver://...") with SHA-256 pin mismatch -> peer SHA-256 -> pin match (encrypt_option=TRUE)
+// - AsyncConnection.connect_tds(&TdsConfig) with CA PEM, parameterized queries, LRU stmt cache, timeout + recovery
+// - Transactions: READ COMMITTED (+ AsyncSavepoint) and SNAPSHOT isolation in a temp DB
+// - 1,000 concurrent async queries running on 1 OS thread (LocalExecutor + OsReactor + Pool.acquire_async)
+//   returning exact deterministic checksum (1505500).
+// Exit code 0 = pass; non-zero identifies the failing check.
+module t::sql_wire_async_tds_live;
+
+import std::collection::ArrayList;
+import std::env;
+import std::fmt;
+import std::fs;
+import std::io::stdio;
+import std::memory::AllocRef;
+import std::sql;
+import std::sql::async_sql::AsyncOp;
+import std::sql::async_sql::AsyncResultOp;
+import std::sql::AsyncConnection;
+import std::sql::AsyncPooledConn;
+import std::sql::error::SqlCause;
+import std::sql::error::SqlError;
+import std::sql::IsolationLevel;
+import std::sql::tds::login::TdsConfig;
+import std::sql::tds::login::TdsEncrypt;
+import std::sql::TxOptions;
+import std::sql::value::SqlParam;
+import std::sql::wire::secret::Secret;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+import std::task;
+import std::task::local::LocalExecutor;
+import std::task::local::Task;
+import std::task::reactor::OsReactor;
+import std::time::Duration;
+
+struct T {
+    n: i32;
+    first: i32;
+}
+
+fn T.ok(self: &mut Self, good: bool, what: StringView) {
+    self.n += 1;
+    if (!good) {
+        discard stdio::eprintln($"FAIL #{self.n}: {what}");
+        if (self.first == 0) {
+            self.first = self.n;
+        }
+    }
+}
+
+fn wait_op<ref O: task::Operation>(rx: &mut OsReactor, op: O): O.Output {
+    match rx.block_on(move op) {
+        ok(v) => {
+            return move v;
+        },
+        err(_) => {
+            assert(false, "OsReactor.block_on failed");
+            while (true) {}
+        },
+    }
+}
+
+fn parse_port_u16(s: StringView, fallback: u16): u16 {
+    let b = s.bytes();
+    if (b.is_empty()) {
+        return fallback;
+    }
+    var acc: u32 = 0;
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (b[i] < b'0' || b[i] > b'9') {
+            return fallback;
+        }
+        acc = acc * 10 + ((b[i] - b'0') as u32);
+        if (acc > 65535) {
+            return fallback;
+        }
+        i += 1;
+    }
+    if (acc == 0) {
+        return fallback;
+    }
+    return acc as u16;
+}
+
+fn env_or(name: StringView, fallback: StringView): String {
+    match env::var_os(name) {
+        ok(v) => {
+            if let s = &v {
+                let txt = s.to_string_lossy();
+                if (!txt.is_empty()) {
+                    return move txt;
+                }
+            }
+        },
+        err(_) => {},
+    }
+    return String.from(fallback);
+}
+
+fn extract_sha256_64hex(detail: StringView): String? {
+    let b = detail.bytes();
+    if (b.len() < 64) {
+        return null;
+    }
+    var i: usize = 0;
+    while (i + 64 <= b.len()) {
+        var j: usize = 0;
+        var ok_hex = true;
+        while (j < 64) {
+            let c = b[i + j];
+            let is_h = (c >= b'0' && c <= b'9') || (c >= b'a' && c <= b'f');
+            if (!is_h) {
+                ok_hex = false;
+                break;
+            }
+            j += 1;
+        }
+        if (ok_hex) {
+            let before_ok = (i == 0) || !((b[i - 1] >= b'0' && b[i - 1] <= b'9') || (b[i - 1] >= b'a' && b[i - 1] <= b'f'));
+            let after_ok = (i + 64 == b.len()) || !((b[i + 64] >= b'0' && b[i + 64] <= b'9') || (b[i + 64] >= b'a' && b[i + 64] <= b'f'));
+            if (before_ok && after_ok) {
+                match utf8::view(b[i..i + 64]) {
+                    ok(sv) => {
+                        return String.from(sv);
+                    },
+                    err(_) => {},
+                }
+            }
+        }
+        i += 1;
+    }
+    return null;
+}
+
+struct QueryChecksumOut {
+    pub ok: bool;
+    pub value: i64;
+}
+
+/// SAFETY: owns `Pool` (`Share + Transfer`) and erased async op / lease handles (`Transfer`).
+struct PoolQueryTaskOp impl task::Operation, unsafe Transfer {
+    pool: sql::Pool;
+    idx: i64;
+    phase: u8; // 0=acquire, 1=query, 2=release
+    acq_op: AsyncResultOp<AsyncPooledConn>?;
+    lease: AsyncPooledConn?;
+    query_op: AsyncResultOp<i64>?;
+    rel_op: AsyncOp<bool>?;
+    out: QueryChecksumOut;
+}
+
+type PoolQueryTaskOp.Output = QueryChecksumOut;
+
+fn PoolQueryTaskOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<QueryChecksumOut> {
+    while (true) {
+        if (self.phase == 0) {
+            if (self.acq_op == null) {
+                self.acq_op = self.pool.acquire_async();
+            }
+            var got: AsyncPooledConn? = null;
+            var failed = false;
+            if let op = &mut self.acq_op {
+                match op.poll(cx) {
+                    .pending => {
+                        return task::Poll<QueryChecksumOut>.pending;
+                    },
+                    .ready { value } => {
+                        match move value {
+                            ok(c) => {
+                                got = move c;
+                            },
+                            err(_) => {
+                                failed = true;
+                            },
+                        }
+                    },
+                }
+            }
+            self.acq_op = null;
+            if (failed) {
+                return task::Poll<QueryChecksumOut>.ready {
+                    value: QueryChecksumOut { ok: false, value: 0 },
+                };
+            }
+            self.lease = move got;
+            self.phase = 1;
+            continue;
+        } else if (self.phase == 1) {
+            if (self.query_op == null) {
+                if let l = &mut self.lease {
+                    let params: SqlParam[1] = [SqlParam.i64_val { v: self.idx }];
+                    self.query_op = l.scalar<i64>("SELECT CAST(? AS BIGINT) * 3 + 7", &params);
+                } else {
+                    return task::Poll<QueryChecksumOut>.ready {
+                        value: QueryChecksumOut { ok: false, value: 0 },
+                    };
+                }
+            }
+            if let op = &mut self.query_op {
+                match op.poll(cx) {
+                    .pending => {
+                        return task::Poll<QueryChecksumOut>.pending;
+                    },
+                    .ready { value } => {
+                        match move value {
+                            ok(v) => {
+                                self.out = QueryChecksumOut { ok: true, value: v };
+                            },
+                            err(_) => {
+                                self.out = QueryChecksumOut { ok: false, value: 0 };
+                            },
+                        }
+                    },
+                }
+            }
+            self.query_op = null;
+            if let l = &mut self.lease {
+                self.rel_op = l.release();
+                self.phase = 2;
+                continue;
+            }
+            return task::Poll<QueryChecksumOut>.ready { value: self.out };
+        } else {
+            if let op = &mut self.rel_op {
+                match op.poll(cx) {
+                    .pending => {
+                        return task::Poll<QueryChecksumOut>.pending;
+                    },
+                    .ready { value: _ } => {},
+                }
+            }
+            self.rel_op = null;
+            self.lease = null;
+            return task::Poll<QueryChecksumOut>.ready { value: self.out };
+        }
+    }
+}
+
+fn new_pool_query_task(pool: sql::Pool, idx: i64): PoolQueryTaskOp {
+    return PoolQueryTaskOp {
+        pool: move pool,
+        idx: idx,
+        phase: 0,
+        acq_op: null,
+        lease: null,
+        query_op: null,
+        rel_op: null,
+        out: QueryChecksumOut { ok: false, value: 0 },
+    };
+}
+
+fn run_checks(t: &mut T, rx: &mut OsReactor) {
+    let port_s = env_or("CRUX_TDS_PORT", "51433");
+    let ca_path = env_or("CRUX_TDS_CA", "");
+    let host = "127.0.0.1";
+    let user = "sa";
+    let pw = "Crux_test_pw_1";
+
+    // 1. AsyncConnection.connect wrong SHA-256 pin reports peer SHA-256 -> pin match -> TLS TRUE
+    let wrong_pin = "0000000000000000000000000000000000000000000000000000000000000000";
+    var bad_buf: u8[256] = [0; 256];
+    var bad_fb = fmt::Buffer.over(&mut bad_buf);
+    discard bad_fb.try_write(
+        $"sqlserver://{user}:{pw}@{host}:{port_s}/tempdb?encrypt=mandatory&trust-cert-sha256={wrong_pin}"
+    );
+    let bad_url = String.from_utf8_lossy(bad_fb.as_bytes());
+    var discovered_pin: String? = null;
+    match wait_op(rx, AsyncConnection.connect(bad_url.view())) {
+        ok(_) => t.ok(false, "expected async SHA-256 pin mismatch"),
+        err(e) => {
+            discovered_pin = extract_sha256_64hex(e.detail.view());
+            t.ok(discovered_pin != null, "async TLS mismatch reports peer SHA-256");
+        },
+    }
+
+    var pin_url_saved = String.new();
+    if let pin_hex = move discovered_pin {
+        var pin_buf: u8[256] = [0; 256];
+        var pin_fb = fmt::Buffer.over(&mut pin_buf);
+        discard pin_fb.try_write(
+            $"sqlserver://{user}:{pw}@{host}:{port_s}/tempdb?encrypt=mandatory&trust-cert-sha256={pin_hex}"
+        );
+        pin_url_saved = String.from_utf8_lossy(pin_fb.as_bytes());
+        match wait_op(rx, AsyncConnection.connect(pin_url_saved.view())) {
+            ok(c_val) => {
+                var c_pin = move c_val;
+                t.ok(c_pin.is_tls(), "c_pin.is_tls() == true");
+                match wait_op(
+                    rx,
+                    c_pin.scalar_sv<String>(
+                        "SELECT CAST(encrypt_option AS NVARCHAR(16)) FROM sys.dm_exec_connections WHERE session_id = @@SPID"
+                    )
+                ) {
+                    ok(enc_opt) => t.ok(
+                        enc_opt.view() == "TRUE",
+                        "live encrypt_option == TRUE"
+                    ),
+                    err(e) => t.ok(false, e.detail.view()),
+                }
+            },
+            err(e) => t.ok(false, e.detail.view()),
+        }
+    }
+
+    // 2. AsyncConnection.connect_tds(&cfg) + CA PEM + transactions (READ COMMITTED + savepoint + SNAPSHOT)
+    var cfg = TdsConfig.default();
+    cfg.host = String.from(host);
+    cfg.port = parse_port_u16(port_s.view(), 51433);
+    cfg.user = String.from(user);
+    cfg.password = Secret.from_text(pw);
+    cfg.database = String.from("tempdb");
+    cfg.encrypt = TdsEncrypt.mandatory;
+    if (!ca_path.is_empty()) {
+        match fs::read_file(ca_path.view(), AllocRef.heap()) {
+            ok(pem_bytes) => {
+                cfg.ssl_ca_pem = String.from_utf8_lossy(pem_bytes.as_slice());
+            },
+            err(_) => {},
+        }
+    }
+    var conn = match wait_op(rx, AsyncConnection.connect_tds(&cfg)) {
+        ok(c) => move c,
+        err(e) => {
+            t.ok(false, e.detail.view());
+            return;
+        },
+    };
+    t.ok(conn.is_tls(), "connect_tds is_tls()");
+
+    // Create tempdb table for READ COMMITTED + AsyncSavepoint test
+    discard wait_op(rx, conn.exec_sv("DROP TABLE IF EXISTS dbo.crux_async_tds_tx"));
+    discard wait_op(
+        rx,
+        conn.exec_sv("CREATE TABLE dbo.crux_async_tds_tx (id INT PRIMARY KEY, v INT NOT NULL)")
+    );
+    {
+        var opts_rc = TxOptions.default();
+        opts_rc.isolation = IsolationLevel.read_committed;
+        var tx = match wait_op(rx, conn.begin_with(&opts_rc)) {
+            ok(v) => move v,
+            err(e) => {
+                t.ok(false, e.detail.view());
+                return;
+            },
+        };
+        discard wait_op(rx, tx.exec_sv("INSERT INTO dbo.crux_async_tds_tx VALUES (1, 100)"));
+        var sp = match wait_op(rx, tx.savepoint("sp1")) {
+            ok(v) => move v,
+            err(e) => {
+                t.ok(false, e.detail.view());
+                discard wait_op(rx, tx.rollback());
+                return;
+            },
+        };
+        discard wait_op(rx, tx.exec_sv("INSERT INTO dbo.crux_async_tds_tx VALUES (2, 200)"));
+        t.ok(
+            match wait_op(rx, sp.rollback()) {
+                ok(b) => b,
+                err(_) => false,
+            },
+            "AsyncSavepoint rollback"
+        );
+        t.ok(
+            match wait_op(rx, tx.commit()) {
+                ok(_) => true,
+                err(_) => false,
+            },
+            "READ COMMITTED commit"
+        );
+    }
+    t.ok(
+        match wait_op(rx, conn.scalar_sv<i64>("SELECT SUM(v) FROM dbo.crux_async_tds_tx")) {
+            ok(s) => s == 100,
+            err(_) => false,
+        },
+        "READ COMMITTED + savepoint rollback SUM == 100"
+    );
+    discard wait_op(rx, conn.exec_sv("DROP TABLE IF EXISTS dbo.crux_async_tds_tx"));
+
+    // SNAPSHOT isolation transaction in dedicated temp DB
+    discard wait_op(
+        rx,
+        conn.exec_sv(
+            "IF DB_ID('crux_async_tds_snap_db') IS NULL CREATE DATABASE crux_async_tds_snap_db"
+        )
+    );
+    discard wait_op(
+        rx,
+        conn.exec_sv("ALTER DATABASE crux_async_tds_snap_db SET ALLOW_SNAPSHOT_ISOLATION ON")
+    );
+    discard wait_op(rx, conn.exec_sv("USE crux_async_tds_snap_db"));
+    discard wait_op(rx, conn.exec_sv("DROP TABLE IF EXISTS dbo.crux_snap_t"));
+    discard wait_op(
+        rx,
+        conn.exec_sv("CREATE TABLE dbo.crux_snap_t (id INT PRIMARY KEY, v INT NOT NULL)")
+    );
+    discard wait_op(rx, conn.exec_sv("INSERT INTO dbo.crux_snap_t VALUES (1, 321)"));
+    {
+        var opts_sn = TxOptions.default();
+        opts_sn.isolation = IsolationLevel.snapshot;
+        var tx_sn = match wait_op(rx, conn.begin_with(&opts_sn)) {
+            ok(v) => move v,
+            err(e) => {
+                t.ok(false, e.detail.view());
+                return;
+            },
+        };
+        let empty_tx: SqlParam[0] = [];
+        t.ok(
+            match wait_op(
+                rx,
+                tx_sn.scalar<i64>("SELECT v FROM dbo.crux_snap_t WHERE id = 1", &empty_tx)
+            ) {
+                ok(v) => v == 321,
+                err(_) => false,
+            },
+            "SNAPSHOT isolation read == 321"
+        );
+        t.ok(
+            match wait_op(rx, tx_sn.commit()) {
+                ok(_) => true,
+                err(_) => false,
+            },
+            "SNAPSHOT commit"
+        );
+    }
+    discard wait_op(rx, conn.exec_sv("USE tempdb"));
+    discard wait_op(
+        rx,
+        conn.exec_sv(
+            "ALTER DATABASE crux_async_tds_snap_db SET SINGLE_USER WITH ROLLBACK IMMEDIATE"
+        )
+    );
+    discard wait_op(rx, conn.exec_sv("DROP DATABASE IF EXISTS crux_async_tds_snap_db"));
+
+    // Timeout recovery check
+    discard conn.set_query_timeout(Duration.from_millis(80));
+    var timed_out = false;
+    match wait_op(rx, conn.exec_sv("WAITFOR DELAY '00:00:05'")) {
+        ok(_) => {},
+        err(e) => {
+            timed_out = e.cause == SqlCause.timeout && !conn.is_broken();
+        },
+    }
+    t.ok(timed_out, "live async query timeout");
+    discard conn.set_query_timeout(null);
+    t.ok(
+        match wait_op(rx, conn.scalar_sv<i64>("SELECT 777")) {
+            ok(v) => v == 777,
+            err(_) => false,
+        },
+        "live recovery after timeout"
+    );
+    discard move conn;
+
+    // 3. URL Pool.connect("sqlserver://...") + acquire_async check
+    if (!pin_url_saved.is_empty()) {
+        var ucfg = sql::PoolConfig.default();
+        ucfg.max_size = 2;
+        match sql::Pool.connect(pin_url_saved.view(), ucfg) {
+            ok(p_val) => {
+                var p = move p_val;
+                match wait_op(rx, p.acquire_async()) {
+                    ok(l_val) => {
+                        var l = move l_val;
+                        t.ok(
+                            match wait_op(rx, l.scalar_sv<i64>("SELECT 1234")) {
+                                ok(v) => v == 1234,
+                                err(_) => false,
+                            },
+                            "Pool.connect(sqlserver://).acquire_async == 1234"
+                        );
+                        discard wait_op(rx, l.release());
+                    },
+                    err(e) => t.ok(false, e.detail.view()),
+                }
+                p.close();
+            },
+            err(e) => t.ok(false, e.detail.view()),
+        }
+    }
+
+    // 4. 1,000 concurrent async queries running on 1 OS thread via LocalExecutor + OsReactor + Pool.acquire_async
+    var pcfg = sql::PoolConfig.default();
+    pcfg.max_size = 24;
+    pcfg.min_idle = 4;
+    pcfg.acquire_timeout = Duration.from_secs(30);
+    var pool = match wait_op(rx, sql::Pool.connect_tds_async(&cfg, pcfg)) {
+        ok(p) => move p,
+        err(e) => {
+            t.ok(false, e.detail.view());
+            return;
+        },
+    };
+
+    let n_tasks: usize = 1000;
+    var qtasks = ArrayList<Task<PoolQueryTaskOp>>.with_capacity(n_tasks);
+    var i: usize = 0;
+    while (i < n_tasks) {
+        qtasks.push(Task.new(new_pool_query_task(pool.clone(), i as i64)));
+        i += 1;
+    }
+
+    var ex = LocalExecutor.new(1024);
+    i = 0;
+    while (i < n_tasks) {
+        unsafe {
+            if (!ex.spawn_in(&mut qtasks[i])) {
+                t.ok(false, "spawn_in 1000 async TDS tasks");
+                pool.close();
+                return;
+            }
+        }
+        i += 1;
+    }
+
+    match rx.run_local(&mut ex) {
+        ok() => {},
+        err(_) => t.ok(false, "run_local failed"),
+    }
+
+    var passed: usize = 0;
+    var checksum: i64 = 0;
+    i = 0;
+    while (i < n_tasks) {
+        if let res = qtasks[i].take() {
+            if (res.ok) {
+                passed += 1;
+                checksum += res.value;
+            }
+        }
+        i += 1;
+    }
+    // sum_{i=0..999} (3*i + 7) = 3 * (999 * 1000 / 2) + 7000 = 1505500
+    t.ok(passed == n_tasks, "1000 concurrent async queries succeeded");
+    t.ok(checksum == 1505500, "1000-query deterministic checksum == 1505500");
+    t.ok(pool.active_count() == 0, "pool active_count == 0");
+    pool.close();
+    discard move qtasks;
+    discard move pool;
+}
+
+fn main(): i32 {
+    var t = T { n: 0, first: 0 };
+    var rx = match OsReactor.new() {
+        ok(r) => move r,
+        err(_) => {
+            return 1;
+        },
+    };
+    run_checks(&mut t, &mut rx);
+    t.ok(rx.len() == 0, "reactor.len() == 0");
+    if (t.first == 0) {
+        discard stdio::println("async_tds_live PASS");
+    }
+    return t.first;
+}

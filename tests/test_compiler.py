@@ -59800,10 +59800,47 @@ fn main(): i32 {
             self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr[-2000:]))
             self.assertIn("SQL_ASYNC_PG_MYSQL_PASS", run.stdout, tag)
 
+    def test_std_sql_async_tds(self):
+        # T2.4: Async SQL Server TDS 7.4/8.0 unit & mock wire protocol suite (PRELOGIN, 7.x/8.0 ALPN TLS,
+        # SHA-256 pinning, ROUTING<=1, LRU sp_prepexec/sp_unprepare, 8179 re-prepare, NULL typing,
+        # ATTENTION cancel mid-split-ROW & timeout, deadlock 1205, class>=20 & unknown-token broken guards).
+        self.sql_wire_fixture("async_tds_unit")
+
+    def test_std_sql_async_tds_live(self):
+        # T2.4: Live SQL Server 2022 async TDS 7.4/8.0 tests (AsyncConnection.connect + SHA-256 mismatch/pin,
+        # AsyncConnection.connect_tds, READ COMMITTED + AsyncSavepoint, SNAPSHOT isolation, timeout recovery,
+        # Pool.connect_tds_async + 1000 concurrent async queries on 1 OS thread with deterministic checksum).
+        port = sql_backends.PORTS["mssql"]
+        if not sql_backends.port_open(port):
+            self.skipTest(f"SQL Server not listening on 127.0.0.1:{port}")
+        EXE = ".exe" if os.name == "nt" else ""
+        source = ROOT / "tests" / "fixtures" / "sql_wire" / "async_tds_live.cx"
+        ca_path = ROOT / "tests" / "sql_servers" / "certs" / "ca.crt"
+        if not ca_path.exists():
+            alt_ca = ROOT.parent.parent.parent / "tests" / "sql_servers" / "certs" / "ca.crt"
+            if alt_ca.exists():
+                ca_path = alt_ca
+        env = dict(os.environ, CRUX_TDS_PORT=str(port), CRUX_TDS_CA=str(ca_path) if ca_path.is_file() else "")
+        for fe, flag in (
+            ("cxx", "--debug=full"),
+            ("cxx", "--release"),
+            ("clynx", "--debug=full"),
+            ("clynx", "--release"),
+        ):
+            tag = f"{fe}_{'rel' if flag == '--release' else 'dbg'}"
+            exe = RUN / f"sql_async_tds_live_{tag}{EXE}"
+            r = self.invoke("build", source, f"--frontend={fe}", flag, "-o", exe, "--format", "json", timeout=180)
+            self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
+            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=120 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr[-2000:]))
+            self.assertIn("async_tds_live PASS", run.stdout, tag)
+
     def test_std_sql_async_link_size(self):
-        # A6 pay-for-what-you-use: sync-only Connection and Pool binaries using std::sql without
-        # calling acquire_async / AsyncConnection must NOT link async_sql, AsyncPgConn, AsyncMySqlConn,
-        # or OsReactor.
+        # A6 pay-for-what-you-use:
+        # 1. Sync-only Connection and Pool binaries (SQLite, ODBC, PG, MySQL, TDS) must NOT link
+        #    async_sql, AsyncPgConn, AsyncMySqlConn, AsyncTdsConn, or OsReactor.
+        # 2. Typed async binaries isolate drivers: async PG/MySQL exclude AsyncTdsConn, and
+        #    async TDS excludes AsyncPgConn and AsyncMySqlConn (with positive controls verifying symbols exist).
         EXE = ".exe" if os.name == "nt" else ""
         cases = (
             (
@@ -59848,6 +59885,35 @@ fn main(): i32 {
                 "}\n",
             ),
             (
+                "sync_conn_odbc",
+                "module t::a6_sync_conn_odbc;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    discard sql::Connection.connect_odbc(\"Driver={Missing};\", sql::Dialect.mssql);\n"
+                "    return 0;\n"
+                "}\n",
+            ),
+            (
+                "sync_conn_mysql",
+                "module t::a6_sync_conn_mysql;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    discard sql::Connection.connect(\"mysql://u:p@127.0.0.1:1/db\");\n"
+                "    return 0;\n"
+                "}\n",
+            ),
+            (
+                "sync_conn_tds",
+                "module t::a6_sync_conn_tds;\n"
+                "import std::sql;\n"
+                "import std::sql::tds::login::TdsConfig;\n"
+                "fn main(): i32 {\n"
+                "    let cfg = TdsConfig.default();\n"
+                "    discard sql::Connection.connect_tds(&cfg);\n"
+                "    return 0;\n"
+                "}\n",
+            ),
+            (
                 "sync_conn_pg_pool_ops",
                 "module t::a6_sync_conn_pg_pool_ops;\n"
                 "import std::sql;\n"
@@ -59875,6 +59941,7 @@ fn main(): i32 {
             "async_sql",
             "AsyncPgConn",
             "AsyncMySqlConn",
+            "AsyncTdsConn",
             "OsReactor",
         )
         for label, code in cases:
@@ -59888,6 +59955,68 @@ fn main(): i32 {
                 self.assertTrue(link_map.exists(), (label, link_map))
                 text = link_map.read_text(encoding="utf-8", errors="ignore")
                 for sym in forbidden:
+                    self.assertNotIn(sym, text, (label, sym, f"size={out_exe.stat().st_size}"))
+
+        driver_isolation = (
+            (
+                "async_pg_only",
+                "module t::a6_async_pg_only;\n"
+                "import std::sql::async_sql::AsyncConnection;\n"
+                "import std::sql::pg::conn::PgConfig;\n"
+                "import std::task::reactor::OsReactor;\n"
+                "fn main(): i32 {\n"
+                "    let cfg = PgConfig.new(\"127.0.0.1\", \"crux\");\n"
+                "    var rx = match OsReactor.new() { ok(v) => move v, err(_) => { return 1; }, };\n"
+                "    discard rx.block_on(AsyncConnection.connect_pg(&cfg));\n"
+                "    return 0;\n"
+                "}\n",
+                ("AsyncPgConn",),
+                ("AsyncMySqlConn", "AsyncTdsConn"),
+            ),
+            (
+                "async_mysql_only",
+                "module t::a6_async_mysql_only;\n"
+                "import std::sql::async_sql::AsyncConnection;\n"
+                "import std::sql::mysql::conn::MySqlConfig;\n"
+                "import std::task::reactor::OsReactor;\n"
+                "fn main(): i32 {\n"
+                "    let cfg = MySqlConfig.default();\n"
+                "    var rx = match OsReactor.new() { ok(v) => move v, err(_) => { return 1; }, };\n"
+                "    discard rx.block_on(AsyncConnection.connect_mysql(&cfg));\n"
+                "    return 0;\n"
+                "}\n",
+                ("AsyncMySqlConn",),
+                ("AsyncPgConn", "AsyncTdsConn"),
+            ),
+            (
+                "async_tds_only",
+                "module t::a6_async_tds_only;\n"
+                "import std::sql::async_sql::AsyncConnection;\n"
+                "import std::sql::tds::login::TdsConfig;\n"
+                "import std::task::reactor::OsReactor;\n"
+                "fn main(): i32 {\n"
+                "    let cfg = TdsConfig.default();\n"
+                "    var rx = match OsReactor.new() { ok(v) => move v, err(_) => { return 1; }, };\n"
+                "    discard rx.block_on(AsyncConnection.connect_tds(&cfg));\n"
+                "    return 0;\n"
+                "}\n",
+                ("AsyncTdsConn",),
+                ("AsyncPgConn", "AsyncMySqlConn"),
+            ),
+        )
+        for label, code, must_have, must_exclude in driver_isolation:
+            with self.subTest(case=label):
+                src = self.fixture(code)
+                out_exe = src.with_name(f"a6_async_{label}{EXE}")
+                link_map = src.with_name(f"a6_async_{label}.map")
+                env = {"CRUX_INTERNAL_LINK_MAP": str(link_map)}
+                r = self.invoke("build", src, "--release", "-o", out_exe, "--format", "json", env=env, timeout=180)
+                self.assertEqual(r.returncode, 0, (label, self.envelope(r)))
+                self.assertTrue(link_map.exists(), (label, link_map))
+                text = link_map.read_text(encoding="utf-8", errors="ignore")
+                for sym in must_have:
+                    self.assertIn(sym, text, (label, f"positive control missing {sym}"))
+                for sym in must_exclude:
                     self.assertNotIn(sym, text, (label, sym, f"size={out_exe.stat().st_size}"))
 
     def test_std_validate(self):

@@ -1,0 +1,1745 @@
+// T2.4: Asynchronous SQL Server TDS 7.4/8.0 unit & mock wire protocol test suite.
+// Covers:
+// - PRELOGIN bounds & ENCRYPT_OFF / mandatory ENCRYPT_NOT_SUP refusal
+// - TDS 7.x in-PRELOGIN async TLS + SHA-256 pinning & mismatch peer SHA-256 reporting
+// - TDS 8.0 encrypt=strict ALPN `tds/8.0` handshake + verification
+// - ENVCHANGE ROUTING <= 1 hop preserving SHA-256 pin/CA/encrypt (>1 hop rejected)
+// - SQLBatch (0-param), LRU sp_prepare/sp_prepexec/sp_execute + piggybacked sp_unprepare,
+//   8179 stale handle automatic re-prepare, NULL param typing via sp_describe_undeclared_parameters
+// - ATTENTION cancel mid-split-ROW & timeout drain preserving cursor_cols & keeping conn healthy
+// - Deadlock 1205 in_transaction() auto-abort, ERROR class >= 20 -> broken, unknown token fail-closed
+// All mock server sockets use 5-second timeouts so mismatches never hang.
+module t::sql_wire_async_tds_unit;
+
+import std::collection::ArrayList;
+import std::io;
+import std::io::stdio;
+import std::net::addr::SocketAddr;
+import std::net::tcp::TcpListener;
+import std::net::tcp::TcpStream;
+import std::net::tls;
+import std::net::tls::Identity;
+import std::net::tls::ServerConfig;
+import std::net::tls::ServerContext;
+import std::net::tls::TlsStream;
+import std::sql;
+import std::sql::async_sql::AsyncOp;
+import std::sql::async_sql::AsyncResultOp;
+import std::sql::AsyncConnection;
+import std::sql::error::SqlCause;
+import std::sql::error::SqlError;
+import std::sql::error::SqlErrorKind;
+import std::sql::tds::login::TdsConfig;
+import std::sql::tds::login::TdsEncrypt;
+import std::sql::tds::packet;
+import std::sql::tds::packet::PacketReader;
+import std::sql::tds::prelogin;
+import std::sql::tds::token;
+import std::sql::value::SqlParam;
+import std::sql::wire::buf::RecvBuf;
+import std::sql::wire::buf::WriteBuf;
+import std::string::String;
+import std::string::StringView;
+import std::task;
+import std::task::local::LocalExecutor;
+import std::task::local::Task;
+import std::task::reactor::OsReactor;
+import std::task::timer;
+import std::thread;
+import std::time::Duration;
+
+struct T {
+    n: i32;
+    first: i32;
+}
+
+fn T.ok(self: &mut Self, good: bool, what: StringView) {
+    self.n += 1;
+    if (!good) {
+        discard stdio::eprintln($"FAIL #{self.n}: {what}");
+        if (self.first == 0) {
+            self.first = self.n;
+        }
+    }
+}
+
+fn wait_op<ref O: task::Operation>(rx: &mut OsReactor, op: O): O.Output {
+    match rx.block_on(move op) {
+        ok(v) => {
+            return move v;
+        },
+        err(_) => {
+            assert(false, "OsReactor.block_on failed");
+            while (true) {}
+        },
+    }
+}
+
+fn push_u16_le(out: &mut ArrayList<u8>, v: u16) {
+    out.push((v & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+}
+
+fn push_u32_le(out: &mut ArrayList<u8>, v: u32) {
+    out.push((v & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+    out.push(((v >> 16) & 0xFF) as u8);
+    out.push(((v >> 24) & 0xFF) as u8);
+}
+
+fn push_u64_le(out: &mut ArrayList<u8>, v: u64) {
+    var i: usize = 0;
+    while (i < 8) {
+        out.push(((v >> (i * 8)) & 0xFF) as u8);
+        i += 1;
+    }
+}
+
+fn push_utf16le_ascii(out: &mut ArrayList<u8>, s: StringView) {
+    let b = s.bytes();
+    var i: usize = 0;
+    while (i < b.len()) {
+        out.push(b[i]);
+        out.push(0);
+        i += 1;
+    }
+}
+
+fn hash_to_hex(h: &u8[32]): String {
+    let hex = "0123456789abcdef".bytes();
+    var out = ArrayList<u8>.with_capacity(64);
+    var i: usize = 0;
+    while (i < 32) {
+        let b = h[i];
+        out.push(hex[(b >> 4) as usize]);
+        out.push(hex[(b & 0x0F) as usize]);
+        i += 1;
+    }
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+fn write_all<S: io::Write>(s: &mut S, bytes: Slice<u8>): bool {
+    var at: usize = 0;
+    while (at < bytes.len()) {
+        match s.write(bytes[at..bytes.len()]) {
+            ok(n) => {
+                if (n == 0) {
+                    return false;
+                }
+                at += n;
+            },
+            err(_) => {
+                return false;
+            },
+        }
+    }
+    return true;
+}
+
+fn read_tds_msg<S: io::Read>(s: &mut S, recv: &mut RecvBuf, pr: &mut PacketReader): (u8, ArrayList<u8>)? {
+    var tmp: u8[4096] = [0; 4096];
+    while (true) {
+        match pr.next_message(recv) {
+            ok(ready) => {
+                if (ready) {
+                    let mtype = pr.msg_type();
+                    var copy = ArrayList<u8>.new();
+                    copy.extend_from_slice(pr.payload(&*recv));
+                    pr.release_current(recv);
+                    return (mtype, move copy);
+                }
+            },
+            err(_) => {
+                return null;
+            },
+        }
+        match s.read(&mut tmp) {
+            ok(n) => {
+                if (n == 0) {
+                    return null;
+                }
+                match recv.feed(&tmp[0..n]) {
+                    ok() => {},
+                    err(_) => {
+                        return null;
+                    },
+                }
+            },
+            err(_) => {
+                return null;
+            },
+        }
+    }
+    return null;
+}
+
+fn send_tds_pkt<S: io::Write>(s: &mut S, ptype: u8, status: u8, payload: Slice<u8>): bool {
+    var pkt = ArrayList<u8>.with_capacity(8 + payload.len());
+    pkt.push(ptype);
+    pkt.push(status);
+    let total = (8 + payload.len()) as u16;
+    pkt.push(((total >> 8) & 0xFF) as u8);
+    pkt.push((total & 0xFF) as u8);
+    pkt.push(0);
+    pkt.push(0);
+    pkt.push(1);
+    pkt.push(0);
+    pkt.extend_from_slice(payload);
+    return write_all(s, pkt.as_slice());
+}
+
+fn send_tds_msg<S: io::Write>(s: &mut S, ptype: u8, payload: Slice<u8>): bool {
+    var wb = WriteBuf.new(payload.len() + 32);
+    match packet::write_message(&mut wb, ptype, payload, 4096, false) {
+        ok() => {},
+        err(_) => {
+            return false;
+        },
+    }
+    return write_all(s, wb.as_slice());
+}
+
+fn local_port(l: &TcpListener): u16 {
+    return match l.local_addr() {
+        ok(a) => a.port,
+        err(_) => 0,
+    };
+}
+
+fn accept_timeout_tcp(listener: &TcpListener): TcpStream? {
+    var tcp = match listener.accept() {
+        ok(a) => move a.0,
+        err(_) => {
+            return null;
+        },
+    };
+    discard tcp.set_read_timeout(Duration.from_secs(5));
+    discard tcp.set_write_timeout(Duration.from_secs(5));
+    return move tcp;
+}
+
+fn build_login_ack_response(): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    // ENVCHANGE DATABASE: "tempdb" <- "master"
+    out.push(token::TOK_ENVCHANGE);
+    let new_db = "tempdb";
+    let old_db = "master";
+    push_u16_le(
+        &mut out,
+        (1 + 1 + new_db.byte_len() * 2 + 1 + old_db.byte_len() * 2) as u16
+    );
+    out.push(token::ENV_DATABASE);
+    out.push(new_db.byte_len() as u8);
+    push_utf16le_ascii(&mut out, new_db);
+    out.push(old_db.byte_len() as u8);
+    push_utf16le_ascii(&mut out, old_db);
+
+    // LOGINACK
+    let prog = "MockSQL";
+    out.push(token::TOK_LOGINACK);
+    push_u16_le(&mut out, (1 + 4 + 1 + prog.byte_len() * 2 + 4) as u16);
+    out.push(1);
+    out.push(0x74);
+    out.push(0x00);
+    out.push(0x00);
+    out.push(0x04);
+    out.push(prog.byte_len() as u8);
+    push_utf16le_ascii(&mut out, prog);
+    out.push(16);
+    out.push(0);
+    out.push(0);
+    out.push(0);
+
+    // DONE
+    out.push(token::TOK_DONE);
+    push_u16_le(&mut out, token::DONE_FINAL);
+    push_u16_le(&mut out, 0);
+    push_u64_le(&mut out, 0);
+    return move out;
+}
+
+fn build_routing_response(port: u16): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    let host = "127.0.0.1";
+    let rval_len = 1 + 2 + 2 + host.byte_len() * 2;
+    let env_len = 1 + 2 + rval_len + 2;
+    out.push(token::TOK_ENVCHANGE);
+    push_u16_le(&mut out, env_len as u16);
+    out.push(token::ENV_ROUTING);
+    push_u16_le(&mut out, rval_len as u16);
+    out.push(0);
+    push_u16_le(&mut out, port);
+    push_u16_le(&mut out, host.byte_len() as u16);
+    push_utf16le_ascii(&mut out, host);
+    push_u16_le(&mut out, 0);
+
+    out.push(token::TOK_DONE);
+    push_u16_le(&mut out, token::DONE_FINAL);
+    push_u16_le(&mut out, 0);
+    push_u64_le(&mut out, 0);
+    return move out;
+}
+
+fn accept_tds7(listener: &TcpListener, srv_ctx: &ServerContext): TlsStream<TcpStream>? {
+    var tcp = if let s = accept_timeout_tcp(listener) {
+        move s
+    } else {
+        return null;
+    };
+    var recv = RecvBuf.new(65536);
+    var pr = PacketReader.new(65536);
+    if (read_tds_msg(&mut tcp, &mut recv, &mut pr) == null) {
+        return null;
+    }
+    var pw = WriteBuf.new(64);
+    discard prelogin::write_prelogin(&mut pw, prelogin::ENCRYPT_ON, "", 1);
+    if (!send_tds_msg(&mut tcp, packet::PKT_PRELOGIN, pw.as_slice())) {
+        return null;
+    }
+    var sess = match srv_ctx.new_session() {
+        ok(s) => move s,
+        err(_) => {
+            return null;
+        },
+    };
+    var out_chunk: u8[8192] = [0; 8192];
+    while (!sess.is_handshake_done()) {
+        if (sess.pending_output() == 0 && !sess.has_buffered_input()) {
+            let m = if let x = read_tds_msg(&mut tcp, &mut recv, &mut pr) {
+                move x
+            } else {
+                return null;
+            };
+            var f: usize = 0;
+            while (f < m.1.len()) {
+                match sess.feed(m.1.as_slice()[f..m.1.len()]) {
+                    ok(n) => {
+                        if (n == 0) {
+                            break;
+                        }
+                        f += n;
+                    },
+                    err(_) => {
+                        return null;
+                    },
+                }
+            }
+        }
+        discard sess.handshake();
+        while (sess.pending_output() > 0) {
+            let n = sess.take_output(&mut out_chunk);
+            if (n > 0) {
+                discard send_tds_msg(&mut tcp, packet::PKT_PRELOGIN, &out_chunk[0..n]);
+            }
+        }
+    }
+    var ts = match TlsStream<TcpStream>.from_session(move tcp, move sess) {
+        ok(s) => move s,
+        err(_) => {
+            return null;
+        },
+    };
+    if (read_tds_msg(&mut ts, &mut recv, &mut pr) == null) {
+        return null;
+    }
+    discard send_tds_msg(
+        &mut ts,
+        packet::PKT_TABULAR_RESULT,
+        build_login_ack_response().as_slice()
+    );
+    return move ts;
+}
+
+fn push_colmeta_int(out: &mut ArrayList<u8>, name: StringView) {
+    out.push(token::TOK_COLMETADATA);
+    push_u16_le(out, 1);
+    push_u32_le(out, 0);
+    push_u16_le(out, 0x09);
+    out.push(token::TY_INTN);
+    out.push(4);
+    out.push(name.byte_len() as u8);
+    push_utf16le_ascii(out, name);
+}
+
+fn build_select_int_response(val: i32): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    push_colmeta_int(&mut out, "v");
+    out.push(token::TOK_ROW);
+    out.push(4);
+    push_u32_le(&mut out, val as u32);
+    out.push(token::TOK_DONE);
+    push_u16_le(&mut out, token::DONE_COUNT);
+    push_u16_le(&mut out, 0x00C1);
+    push_u64_le(&mut out, 1);
+    return move out;
+}
+
+fn build_done_ok(rows: u64): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    out.push(token::TOK_DONE);
+    push_u16_le(&mut out, token::DONE_COUNT);
+    push_u16_le(&mut out, 0x00C1);
+    push_u64_le(&mut out, rows);
+    return move out;
+}
+
+fn build_error_done(number: u32, class: u8, msg: StringView, in_tx: bool): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    let srv = "MockSQL";
+    let proc_n = "mock_proc";
+    let body_len = 4 + 1 + 1 + 2 + msg.byte_len() * 2 + 1 + srv.byte_len() * 2 + 1 + proc_n.byte_len() * 2 + 4;
+    out.push(token::TOK_ERROR);
+    push_u16_le(&mut out, body_len as u16);
+    push_u32_le(&mut out, number);
+    out.push(1);
+    out.push(class);
+    push_u16_le(&mut out, msg.byte_len() as u16);
+    push_utf16le_ascii(&mut out, msg);
+    out.push(srv.byte_len() as u8);
+    push_utf16le_ascii(&mut out, srv);
+    out.push(proc_n.byte_len() as u8);
+    push_utf16le_ascii(&mut out, proc_n);
+    push_u32_le(&mut out, 1);
+
+    out.push(token::TOK_DONE);
+    var status: u16 = token::DONE_ERROR;
+    if (in_tx) {
+        status |= token::DONE_INXACT;
+    }
+    push_u16_le(&mut out, status);
+    push_u16_le(&mut out, 0);
+    push_u64_le(&mut out, 0);
+    return move out;
+}
+
+fn build_prepare_return(handle: i32): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    push_colmeta_int(&mut out, "r");
+    out.push(token::TOK_DONEPROC);
+    push_u16_le(&mut out, token::DONE_MORE);
+    push_u16_le(&mut out, 0);
+    push_u64_le(&mut out, 0);
+    out.push(token::TOK_RETURNSTATUS);
+    push_u32_le(&mut out, 0);
+    out.push(token::TOK_RETURNVALUE);
+    push_u16_le(&mut out, 0);
+    out.push(0); // param name len
+    out.push(1); // output param
+    push_u32_le(&mut out, 0); // user type
+    push_u16_le(&mut out, 0); // flags
+    out.push(token::TY_INTN);
+    out.push(4);
+    out.push(4);
+    push_u32_le(&mut out, handle as u32);
+    out.push(token::TOK_DONEPROC);
+    push_u16_le(&mut out, token::DONE_FINAL);
+    push_u16_le(&mut out, 0);
+    push_u64_le(&mut out, 0);
+    return move out;
+}
+
+fn build_prepexec_return(handle: i32, col_val: i32?): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    if let v = col_val {
+        push_colmeta_int(&mut out, "r");
+        out.push(token::TOK_ROW);
+        out.push(4);
+        push_u32_le(&mut out, v as u32);
+    }
+    out.push(token::TOK_RETURNVALUE);
+    push_u16_le(&mut out, 0);
+    out.push(0); // param name len
+    out.push(1); // output param
+    push_u32_le(&mut out, 0); // user type
+    push_u16_le(&mut out, 0); // flags
+    out.push(token::TY_INTN);
+    out.push(4);
+    out.push(4);
+    push_u32_le(&mut out, handle as u32);
+
+    out.push(token::TOK_DONEPROC);
+    push_u16_le(&mut out, token::DONE_COUNT);
+    push_u16_le(&mut out, 0);
+    push_u64_le(&mut out, 1);
+    return move out;
+}
+
+fn build_describe_params_int_response(): ArrayList<u8> {
+    // sp_describe_undeclared_parameters returns resultset containing metadata rows:
+    // col 0: parameter_ordinal INT, col 1: name NVARCHAR, col 2: suggested_tds_type INT,
+    // col 3: suggested_max_length INT, col 4: suggested_precision TINYINT, col 5: suggested_scale TINYINT
+    var out = ArrayList<u8>.new();
+    out.push(token::TOK_COLMETADATA);
+    push_u16_le(&mut out, 4);
+    // col 0: parameter_ordinal INTN
+    push_u32_le(&mut out, 0);
+    push_u16_le(&mut out, 0);
+    out.push(token::TY_INTN);
+    out.push(4);
+    out.push(17);
+    push_utf16le_ascii(&mut out, "parameter_ordinal");
+    // col 1: suggested_tds_type INTN
+    push_u32_le(&mut out, 0);
+    push_u16_le(&mut out, 0);
+    out.push(token::TY_INTN);
+    out.push(4);
+    let col1 = "suggested_tds_type";
+    out.push(col1.byte_len() as u8);
+    push_utf16le_ascii(&mut out, col1);
+    // col 2: suggested_max_length INTN
+    push_u32_le(&mut out, 0);
+    push_u16_le(&mut out, 0);
+    out.push(token::TY_INTN);
+    out.push(4);
+    let col2 = "suggested_max_length";
+    out.push(col2.byte_len() as u8);
+    push_utf16le_ascii(&mut out, col2);
+    // col 3: suggested_type_name NVARCHAR
+    push_u32_le(&mut out, 0);
+    push_u16_le(&mut out, 0);
+    out.push(token::TY_NVARCHAR);
+    push_u16_le(&mut out, 64);
+    out.push(0x09);
+    out.push(0x04);
+    out.push(0xD0);
+    out.push(0x00);
+    out.push(0x34);
+    let col3 = "suggested_type_name";
+    out.push(col3.byte_len() as u8);
+    push_utf16le_ascii(&mut out, col3);
+
+    // 1 row: ordinal=1, tds_type=0x26, max_len=4, type_name="int"
+    out.push(token::TOK_ROW);
+    out.push(4);
+    push_u32_le(&mut out, 1);
+    out.push(4);
+    push_u32_le(&mut out, 0x26);
+    out.push(4);
+    push_u32_le(&mut out, 4);
+    let ty_s = "int";
+    push_u16_le(&mut out, (ty_s.byte_len() * 2) as u16);
+    push_utf16le_ascii(&mut out, ty_s);
+
+    out.push(token::TOK_DONEPROC);
+    push_u16_le(&mut out, 0);
+    push_u16_le(&mut out, 0);
+    push_u64_le(&mut out, 1);
+    return move out;
+}
+
+fn read_rpc_proc_id(payload: Slice<u8>): u16 {
+    if (payload.len() < 4) {
+        return 0;
+    }
+    let hdr_len = (payload[0] as usize) | ((payload[1] as usize) << 8) | ((payload[2] as usize) << 16) | ((payload[3] as usize) << 24);
+    if (hdr_len + 4 > payload.len()) {
+        return 0;
+    }
+    let name_len = (payload[hdr_len] as u16) | ((payload[hdr_len + 1] as u16) << 8);
+    if (name_len != 0xFFFF) {
+        return 0;
+    }
+    return (payload[hdr_len + 2] as u16) | ((payload[hdr_len + 3] as u16) << 8);
+}
+
+fn payload_has_unprepare_then_proc(payload: Slice<u8>, next_proc: u16): bool {
+    if (read_rpc_proc_id(payload) != 15) {
+        return false;
+    }
+    let lo = (next_proc & 0xFF) as u8;
+    let hi = ((next_proc >> 8) & 0xFF) as u8;
+    var i: usize = 0;
+    while (i + 5 < payload.len()) {
+        if ((payload[i] == 0xFF || payload[i] == 0xFE) && payload[i + 1] == 0xFF && payload[i + 2] == 0xFF && payload[i + 3] == lo && payload[i + 4] == hi) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn check_prelogin_refusals(t: &mut T, rx: &mut OsReactor) {
+    // 1a. ENCRYPT_OFF refused (fail-closed, zero login downgrade)
+    let l1 = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "listen_enc_off");
+            return;
+        },
+    };
+    let p1 = local_port(&l1);
+    let th1 = thread::start(
+        fn [move l1](): i32 {
+            var tcp = if let s = accept_timeout_tcp(&l1) {
+                move s
+            } else {
+                return 1;
+            };
+            var recv = RecvBuf.new(65536);
+            var pr = PacketReader.new(65536);
+            discard read_tds_msg(&mut tcp, &mut recv, &mut pr);
+            var pw = WriteBuf.new(64);
+            discard prelogin::write_prelogin(&mut pw, prelogin::ENCRYPT_OFF, "", 1);
+            discard send_tds_msg(&mut tcp, packet::PKT_PRELOGIN, pw.as_slice());
+            return 0;
+        }
+    );
+    var cfg1 = TdsConfig.default();
+    cfg1.host = String.from("127.0.0.1");
+    cfg1.port = p1;
+    match wait_op(rx, AsyncConnection.connect_tds(&cfg1)) {
+        ok(_) => t.ok(false, "ENCRYPT_OFF must fail"),
+        err(e) => t.ok(e.cause == SqlCause.auth_failed, "ENCRYPT_OFF yields auth_failed"),
+    }
+    discard (move th1).join();
+
+    // 1b. mandatory refuses ENCRYPT_NOT_SUP
+    let l2 = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "listen_notsup");
+            return;
+        },
+    };
+    let p2 = local_port(&l2);
+    let th2 = thread::start(
+        fn [move l2](): i32 {
+            var tcp = if let s = accept_timeout_tcp(&l2) {
+                move s
+            } else {
+                return 1;
+            };
+            var recv = RecvBuf.new(65536);
+            var pr = PacketReader.new(65536);
+            discard read_tds_msg(&mut tcp, &mut recv, &mut pr);
+            var pw = WriteBuf.new(64);
+            discard prelogin::write_prelogin(&mut pw, prelogin::ENCRYPT_NOT_SUP, "", 1);
+            discard send_tds_msg(&mut tcp, packet::PKT_PRELOGIN, pw.as_slice());
+            return 0;
+        }
+    );
+    var cfg2 = TdsConfig.default();
+    cfg2.host = String.from("127.0.0.1");
+    cfg2.port = p2;
+    cfg2.encrypt = TdsEncrypt.mandatory;
+    match wait_op(rx, AsyncConnection.connect_tds(&cfg2)) {
+        ok(_) => t.ok(false, "mandatory must reject ENCRYPT_NOT_SUP"),
+        err(e) => t.ok(e.cause == SqlCause.auth_failed, "mandatory rejects ENCRYPT_NOT_SUP"),
+    }
+    discard (move th2).join();
+}
+
+fn check_tds7_tls_pinning_and_tds8_alpn(t: &mut T, rx: &mut OsReactor) {
+    // TDS 7.x in-PRELOGIN TLS: wrong pin reports SHA-256 hex, right pin connects + queries
+    let names2: StringView[2] = ["127.0.0.1", "localhost"];
+    let id7 = match Identity.self_signed(&names2, Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            t.ok(false, "id7");
+            return;
+        },
+    };
+    let pin7 = id7.cert_hash();
+    let pin7_hex = hash_to_hex(&pin7);
+    let srv7 = match ServerContext.new(ServerConfig.new(move id7)) {
+        ok(c) => move c,
+        err(_) => {
+            t.ok(false, "srv7");
+            return;
+        },
+    };
+    let l7 = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "listen7");
+            return;
+        },
+    };
+    let port7 = local_port(&l7);
+    let th7 = thread::start(
+        fn [move l7, move srv7](): i32 {
+            // Conn 1: mismatch triggers early close during TLS handshake
+            if let s = accept_timeout_tcp(&l7) {
+                var tcp1 = move s;
+                var recv1 = RecvBuf.new(65536);
+                var pr1 = PacketReader.new(65536);
+                discard read_tds_msg(&mut tcp1, &mut recv1, &mut pr1);
+                var pw = WriteBuf.new(64);
+                discard prelogin::write_prelogin(&mut pw, prelogin::ENCRYPT_ON, "", 1);
+                discard send_tds_msg(&mut tcp1, packet::PKT_PRELOGIN, pw.as_slice());
+                var sess1 = match srv7.new_session() {
+                    ok(v) => move v,
+                    err(_) => {
+                        return 1;
+                    }
+                };
+                var ch: u8[8192] = [0; 8192];
+                while (!sess1.is_handshake_done()) {
+                    if (sess1.pending_output() == 0 && !sess1.has_buffered_input()) {
+                        if let m = read_tds_msg(&mut tcp1, &mut recv1, &mut pr1) {
+                            var f: usize = 0;
+                            while (f < m.1.len()) {
+                                match sess1.feed(m.1.as_slice()[f..m.1.len()]) {
+                                    ok(n) => {
+                                        if (n == 0) {
+                                            break;
+                                        }
+                                        f += n;
+                                    },
+                                    err(_) => {
+                                        break;
+                                    },
+                                }
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    discard sess1.handshake();
+                    var progressed = true;
+                    while (progressed && sess1.pending_output() > 0) {
+                        let n = sess1.take_output(&mut ch);
+                        if (n == 0) {
+                            progressed = false;
+                        } else {
+                            if (!send_tds_msg(
+                                &mut tcp1,
+                                packet::PKT_PRELOGIN,
+                                &ch[0..n]
+                            )) {
+                                progressed = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (!progressed) {
+                        break;
+                    }
+                }
+                discard move tcp1;
+            }
+            // Conn 2: pinned success
+            var ts = if let s = accept_tds7(&l7, &srv7) {
+                move s
+            } else {
+                return 2;
+            };
+            var recv = RecvBuf.new(65536);
+            var pr = PacketReader.new(65536);
+            discard read_tds_msg(&mut ts, &mut recv, &mut pr);
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_select_int_response(42).as_slice()
+            );
+            return 0;
+        }
+    );
+
+    var bad_cfg = TdsConfig.default();
+    bad_cfg.host = String.from("127.0.0.1");
+    bad_cfg.port = port7;
+    var wrong_pin: u8[32] = [0xAA; 32];
+    bad_cfg.server_cert_sha256 = wrong_pin;
+    match wait_op(rx, AsyncConnection.connect_tds(&bad_cfg)) {
+        ok(_) => t.ok(false, "tds7 wrong pin must fail"),
+        err(e) => t.ok(
+            e.detail.view().find(pin7_hex.view()) != null,
+            "tds7 wrong pin reports peer SHA-256"
+        ),
+    }
+
+    var good_cfg = TdsConfig.default();
+    good_cfg.host = String.from("127.0.0.1");
+    good_cfg.port = port7;
+    good_cfg.server_cert_sha256 = pin7;
+    match wait_op(rx, AsyncConnection.connect_tds(&good_cfg)) {
+        ok(c_val) => {
+            var c = move c_val;
+            t.ok(c.is_tls(), "tds7 is_tls() == true");
+            match wait_op(rx, c.scalar_sv<i64>("SELECT 42")) {
+                ok(v) => t.ok(v == 42, "tds7 scalar_sv == 42"),
+                err(e) => t.ok(false, e.detail.view()),
+            }
+        },
+        err(e) => t.ok(false, e.detail.view()),
+    }
+    t.ok((move th7).join() == 0, "tds7 server rc == 0");
+
+    // TDS 8.0 encrypt=strict: ALPN tds/8.0 required + inner PRELOGIN ENCRYPT_NOT_SUP
+    let id8 = match Identity.self_signed(&names2, Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            t.ok(false, "id8");
+            return;
+        },
+    };
+    let pin8 = id8.cert_hash();
+    let alpn_list: StringView[1] = ["tds/8.0"];
+    let scfg8 = match ServerConfig.new(move id8).with_alpn(&alpn_list) {
+        ok(c) => move c,
+        err(_) => {
+            t.ok(false, "scfg8");
+            return;
+        },
+    };
+    let srv8 = match ServerContext.new(move scfg8) {
+        ok(c) => move c,
+        err(_) => {
+            t.ok(false, "srv8");
+            return;
+        },
+    };
+    let l8 = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "listen8");
+            return;
+        },
+    };
+    let port8 = local_port(&l8);
+    let th8 = thread::start(
+        fn [move l8, move srv8](): i32 {
+            var tcp = if let s = accept_timeout_tcp(&l8) {
+                move s
+            } else {
+                return 1;
+            };
+            var ts = match srv8.accept(move tcp) {
+                ok(s) => move s,
+                err(_) => {
+                    return 2;
+                },
+            };
+            var recv = RecvBuf.new(65536);
+            var pr = PacketReader.new(65536);
+            let m_pre = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 3;
+            };
+            if (m_pre.0 != packet::PKT_PRELOGIN) {
+                return 4;
+            }
+            var pw = WriteBuf.new(64);
+            discard prelogin::write_prelogin(&mut pw, prelogin::ENCRYPT_NOT_SUP, "", 1);
+            discard send_tds_msg(&mut ts, packet::PKT_PRELOGIN, pw.as_slice());
+            let m_log = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 5;
+            };
+            if (m_log.0 != packet::PKT_LOGIN7) {
+                return 6;
+            }
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_login_ack_response().as_slice()
+            );
+            discard read_tds_msg(&mut ts, &mut recv, &mut pr);
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_select_int_response(88).as_slice()
+            );
+            return 0;
+        }
+    );
+    var cfg8 = TdsConfig.default();
+    cfg8.host = String.from("127.0.0.1");
+    cfg8.port = port8;
+    cfg8.encrypt = TdsEncrypt.strict;
+    cfg8.server_cert_sha256 = pin8;
+    match wait_op(rx, AsyncConnection.connect_tds(&cfg8)) {
+        ok(c_val) => {
+            var c = move c_val;
+            t.ok(c.is_tls(), "tds8 strict is_tls()");
+            match wait_op(rx, c.scalar_sv<i64>("SELECT 88")) {
+                ok(v) => t.ok(v == 88, "tds8 scalar_sv == 88"),
+                err(e) => t.ok(false, e.detail.view()),
+            }
+        },
+        err(e) => t.ok(false, e.detail.view()),
+    }
+    t.ok((move th8).join() == 0, "tds8 server rc == 0");
+
+    // Server missing ALPN tds/8.0 must fail strict mode
+    let id8_bad = match Identity.self_signed(&names2, Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            t.ok(false, "id8_bad");
+            return;
+        },
+    };
+    let pin8_bad = id8_bad.cert_hash();
+    let srv8_bad = match ServerContext.new(ServerConfig.new(move id8_bad)) {
+        ok(c) => move c,
+        err(_) => {
+            t.ok(false, "srv8_bad");
+            return;
+        },
+    };
+    let l8b = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "listen8b");
+            return;
+        },
+    };
+    let port8b = local_port(&l8b);
+    let th8b = thread::start(
+        fn [move l8b, move srv8_bad](): i32 {
+            if let s = accept_timeout_tcp(&l8b) {
+                var tcp = move s;
+                discard srv8_bad.accept(move tcp);
+            }
+            return 0;
+        }
+    );
+    var cfg8b = TdsConfig.default();
+    cfg8b.host = String.from("127.0.0.1");
+    cfg8b.port = port8b;
+    cfg8b.encrypt = TdsEncrypt.strict;
+    cfg8b.server_cert_sha256 = pin8_bad;
+    match wait_op(rx, AsyncConnection.connect_tds(&cfg8b)) {
+        ok(_) => t.ok(false, "tds8 without ALPN must fail"),
+        err(e) => t.ok(
+            e.kind == SqlErrorKind.protocol_error,
+            "tds8 missing ALPN yields protocol_error"
+        ),
+    }
+    discard (move th8b).join();
+}
+
+fn check_routing_hop_limit(t: &mut T, rx: &mut OsReactor) {
+    let names1: StringView[1] = ["127.0.0.1"];
+    let id = match Identity.self_signed(&names1, Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            t.ok(false, "id_rt");
+            return;
+        },
+    };
+    let pin = id.cert_hash();
+    let srv = match ServerContext.new(ServerConfig.new(move id)) {
+        ok(c) => move c,
+        err(_) => {
+            t.ok(false, "srv_rt");
+            return;
+        },
+    };
+    let l_front = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "listen_rt1");
+            return;
+        },
+    };
+    let l_back = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "listen_rt2");
+            return;
+        },
+    };
+    let p_front = local_port(&l_front);
+    let p_back = local_port(&l_back);
+
+    // Connect 1: 1 hop routes p_front -> p_back and preserves SHA-256 pin.
+    // Connect 2: 2nd hop from p_back -> p_back triggers >1 hop rejection.
+    let th = thread::start(
+        fn [move l_front, move l_back, move srv, move p_back](): i32 {
+            // Conn 1 front: send ROUTING to p_back
+            var tcp1 = if let s = accept_timeout_tcp(&l_front) {
+                move s
+            } else {
+                return 1;
+            };
+            var recv1 = RecvBuf.new(65536);
+            var pr1 = PacketReader.new(65536);
+            discard read_tds_msg(&mut tcp1, &mut recv1, &mut pr1);
+            var pw1 = WriteBuf.new(64);
+            discard prelogin::write_prelogin(&mut pw1, prelogin::ENCRYPT_ON, "", 1);
+            discard send_tds_msg(&mut tcp1, packet::PKT_PRELOGIN, pw1.as_slice());
+            var sess1 = match srv.new_session() {
+                ok(v) => move v,
+                err(_) => {
+                    return 2;
+                }
+            };
+            var ch: u8[8192] = [0; 8192];
+            while (!sess1.is_handshake_done()) {
+                if (sess1.pending_output() == 0 && !sess1.has_buffered_input()) {
+                    let m = if let x = read_tds_msg(&mut tcp1, &mut recv1, &mut pr1) {
+                        move x
+                    } else {
+                        return 3;
+                    };
+                    var f: usize = 0;
+                    while (f < m.1.len()) {
+                        match sess1.feed(m.1.as_slice()[f..m.1.len()]) {
+                            ok(n) => {
+                                if (n == 0) {
+                                    break;
+                                }
+                                f += n;
+                            },
+                            err(_) => {
+                                return 4;
+                            },
+                        }
+                    }
+                }
+                discard sess1.handshake();
+                while (sess1.pending_output() > 0) {
+                    let n = sess1.take_output(&mut ch);
+                    if (n > 0) {
+                        discard send_tds_msg(&mut tcp1, packet::PKT_PRELOGIN, &ch[0..n]);
+                    }
+                }
+            }
+            var ts1 = match TlsStream<TcpStream>.from_session(move tcp1, move sess1) {
+                ok(s) => move s,
+                err(_) => {
+                    return 5;
+                },
+            };
+            discard read_tds_msg(&mut ts1, &mut recv1, &mut pr1);
+            discard send_tds_msg(
+                &mut ts1,
+                packet::PKT_TABULAR_RESULT,
+                build_routing_response(p_back).as_slice()
+            );
+            discard move ts1;
+
+            // Conn 1 back: accept routed connection & answer SELECT 99
+            var ts1b = if let s = accept_tds7(&l_back, &srv) {
+                move s
+            } else {
+                return 6;
+            };
+            var recv1b = RecvBuf.new(65536);
+            var pr1b = PacketReader.new(65536);
+            discard read_tds_msg(&mut ts1b, &mut recv1b, &mut pr1b);
+            discard send_tds_msg(
+                &mut ts1b,
+                packet::PKT_TABULAR_RESULT,
+                build_select_int_response(99).as_slice()
+            );
+            discard move ts1b;
+
+            // Conn 2 front -> ROUTING p_back, then Conn 2 back -> 2nd ROUTING p_back (rejected)
+            var hops_left: i32 = 2;
+            while (hops_left > 0) {
+                let use_front = hops_left == 2;
+                let acc = accept_timeout_tcp(if (use_front) { &l_front } else { &l_back });
+                var tcp2 = if let s = move acc {
+                    move s
+                } else {
+                    return 7;
+                };
+                var recv2 = RecvBuf.new(65536);
+                var pr2 = PacketReader.new(65536);
+                discard read_tds_msg(&mut tcp2, &mut recv2, &mut pr2);
+                var pw2 = WriteBuf.new(64);
+                discard prelogin::write_prelogin(&mut pw2, prelogin::ENCRYPT_ON, "", 1);
+                discard send_tds_msg(&mut tcp2, packet::PKT_PRELOGIN, pw2.as_slice());
+                var sess2 = match srv.new_session() {
+                    ok(v) => move v,
+                    err(_) => {
+                        return 9;
+                    }
+                };
+                while (!sess2.is_handshake_done()) {
+                    if (sess2.pending_output() == 0 && !sess2.has_buffered_input()) {
+                        let m = if let x = read_tds_msg(&mut tcp2, &mut recv2, &mut pr2) {
+                            move x
+                        } else {
+                            return 10;
+                        };
+                        var f: usize = 0;
+                        while (f < m.1.len()) {
+                            match sess2.feed(m.1.as_slice()[f..m.1.len()]) {
+                                ok(n) => {
+                                    if (n == 0) {
+                                        break;
+                                    }
+                                    f += n;
+                                },
+                                err(_) => {
+                                    return 11;
+                                },
+                            }
+                        }
+                    }
+                    discard sess2.handshake();
+                    while (sess2.pending_output() > 0) {
+                        let n = sess2.take_output(&mut ch);
+                        if (n > 0) {
+                            discard send_tds_msg(
+                                &mut tcp2,
+                                packet::PKT_PRELOGIN,
+                                &ch[0..n]
+                            );
+                        }
+                    }
+                }
+                var ts2 = match TlsStream<TcpStream>.from_session(move tcp2, move sess2) {
+                    ok(s) => move s,
+                    err(_) => {
+                        return 12;
+                    },
+                };
+                discard read_tds_msg(&mut ts2, &mut recv2, &mut pr2);
+                discard send_tds_msg(
+                    &mut ts2,
+                    packet::PKT_TABULAR_RESULT,
+                    build_routing_response(p_back).as_slice()
+                );
+                hops_left -= 1;
+            }
+            return 0;
+        }
+    );
+
+    var cfg = TdsConfig.default();
+    cfg.host = String.from("127.0.0.1");
+    cfg.port = p_front;
+    cfg.server_cert_sha256 = pin;
+    match wait_op(rx, AsyncConnection.connect_tds(&cfg)) {
+        ok(c_val) => {
+            var c = move c_val;
+            t.ok(c.is_tls(), "routed conn preserves TLS");
+            match wait_op(rx, c.scalar_sv<i64>("SELECT 99")) {
+                ok(v) => t.ok(v == 99, "routed query == 99"),
+                err(e) => t.ok(false, e.detail.view()),
+            }
+        },
+        err(e) => t.ok(false, e.detail.view()),
+    }
+    match wait_op(rx, AsyncConnection.connect_tds(&cfg)) {
+        ok(_) => t.ok(false, "2nd routing hop must fail"),
+        err(e) => t.ok(
+            e.kind == SqlErrorKind.protocol_error,
+            "routing >1 hop yields protocol_error"
+        ),
+    }
+    t.ok((move th).join() == 0, "routing mock server rc == 0");
+}
+
+fn check_batch_lru_reprepare_null_and_errors(t: &mut T, rx: &mut OsReactor) {
+    let names1: StringView[1] = ["127.0.0.1"];
+    let id = match Identity.self_signed(&names1, Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            t.ok(false, "id_exec");
+            return;
+        },
+    };
+    let pin = id.cert_hash();
+    let srv = match ServerContext.new(ServerConfig.new(move id)) {
+        ok(c) => move c,
+        err(_) => {
+            t.ok(false, "srv_exec");
+            return;
+        },
+    };
+    let listener = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "listen_exec");
+            return;
+        },
+    };
+    let port = local_port(&listener);
+
+    let th = thread::start(
+        fn [move listener, move srv](): i32 {
+            var ts = if let s = accept_tds7(&listener, &srv) {
+                move s
+            } else {
+                return 1;
+            };
+            var recv = RecvBuf.new(65536);
+            var pr = PacketReader.new(65536);
+
+            // 1. 0-param exec -> PKT_SQL_BATCH
+            let m1 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 2;
+            };
+            if (m1.0 != packet::PKT_SQL_BATCH) {
+                return 3;
+            }
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_done_ok(1).as_slice()
+            );
+
+            // 2. exec 1 param -> sp_prepexec (13), handle=101, rows=1
+            let m2 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 4;
+            };
+            if (m2.0 != packet::PKT_RPC || read_rpc_proc_id(m2.1.as_slice()) != 13) {
+                return 5;
+            }
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_prepexec_return(101, null).as_slice()
+            );
+
+            // 3. repeat same exec SQL -> sp_execute (12), rows=2
+            let m3 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 6;
+            };
+            if (m3.0 != packet::PKT_RPC || read_rpc_proc_id(m3.1.as_slice()) != 12) {
+                return 7;
+            }
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_done_ok(2).as_slice()
+            );
+
+            // 4. 2nd distinct SQL (scalar cursor) -> sp_prepare (11 -> handle=102) + sp_execute (12 -> 20)
+            let m4p = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 8;
+            };
+            if (m4p.0 != packet::PKT_RPC || read_rpc_proc_id(m4p.1.as_slice()) != 11) {
+                return 9;
+            }
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_prepare_return(102).as_slice()
+            );
+            let m4 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 22;
+            };
+            if (m4.0 != packet::PKT_RPC || read_rpc_proc_id(m4.1.as_slice()) != 12) {
+                return 23;
+            }
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_select_int_response(20).as_slice()
+            );
+
+            // 5. 3rd distinct SQL (exec) -> sp_prepexec (13 -> handle=103). Inserting 103 into LRU(2)
+            // evicts LRU handle 101 into pending_unprepares for the NEXT RPC!
+            let m5 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 10;
+            };
+            if (m5.0 != packet::PKT_RPC || read_rpc_proc_id(m5.1.as_slice()) != 13) {
+                return 11;
+            }
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_prepexec_return(103, null).as_slice()
+            );
+
+            // 6. Execute cached 2nd SQL (scalar) -> piggybacked sp_unprepare(101) + sp_execute(102) ->
+            // return DONEPROC(DONE_MORE) + error 8179 (stale handle 102) -> client re-prepares via sp_prepare(11 -> 104) + sp_execute(12 -> 21)!
+            let m6 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 12;
+            };
+            if (m6.0 != packet::PKT_RPC || !payload_has_unprepare_then_proc(
+                m6.1.as_slice(),
+                12
+            )) {
+                return 13;
+            }
+            var stale_resp = ArrayList<u8>.new();
+            stale_resp.push(token::TOK_DONEPROC);
+            push_u16_le(&mut stale_resp, token::DONE_MORE);
+            push_u16_le(&mut stale_resp, 0);
+            push_u64_le(&mut stale_resp, 0);
+            let err_8179 = build_error_done(
+                8179,
+                16,
+                "Could not find prepared statement with handle 102",
+                false
+            );
+            stale_resp.extend_from_slice(err_8179.as_slice());
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                stale_resp.as_slice()
+            );
+
+            let m7p = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 14;
+            };
+            if (m7p.0 != packet::PKT_RPC || read_rpc_proc_id(m7p.1.as_slice()) != 11) {
+                return 15;
+            }
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_prepare_return(104).as_slice()
+            );
+            let m7 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 24;
+            };
+            if (m7.0 != packet::PKT_RPC || read_rpc_proc_id(m7.1.as_slice()) != 12) {
+                return 25;
+            }
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_select_int_response(21).as_slice()
+            );
+
+            // 7. NULL param exec -> sp_describe_undeclared_parameters, then sp_prepexec(13 -> 105) -> rows=1
+            let m8 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 16;
+            };
+            if (m8.0 != packet::PKT_RPC) {
+                return 17;
+            }
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_describe_params_int_response().as_slice()
+            );
+            let m9 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 18;
+            };
+            if (m9.0 != packet::PKT_RPC || read_rpc_proc_id(m9.1.as_slice()) != 13) {
+                return 19;
+            }
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_prepexec_return(105, null).as_slice()
+            );
+
+            // 8. Deadlock 1205 inside a tx -> auto-aborts in_transaction() to false
+            let m10 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 20;
+            };
+            if (m10.0 != packet::PKT_TX_MANAGER) {
+                return 21;
+            }
+            var env_tx = ArrayList<u8>.new();
+            env_tx.push(token::TOK_ENVCHANGE);
+            push_u16_le(&mut env_tx, 1 + 1 + 8 + 1);
+            env_tx.push(token::ENV_BEGIN_TRANS);
+            env_tx.push(8);
+            var ti: usize = 0;
+            while (ti < 8) {
+                env_tx.push((ti + 1) as u8);
+                ti += 1;
+            }
+            env_tx.push(0);
+            env_tx.push(token::TOK_DONE);
+            push_u16_le(&mut env_tx, token::DONE_INXACT);
+            push_u16_le(&mut env_tx, 0);
+            push_u64_le(&mut env_tx, 0);
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, env_tx.as_slice());
+
+            discard read_tds_msg(&mut ts, &mut recv, &mut pr);
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_error_done(1205, 13, "deadlock victim", false).as_slice()
+            );
+
+            // 9. ERROR class >= 20 -> broken
+            discard read_tds_msg(&mut ts, &mut recv, &mut pr);
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_error_done(9001, 20, "fatal corruption", false).as_slice()
+            );
+            return 0;
+        }
+    );
+
+    var cfg = TdsConfig.default();
+    cfg.host = String.from("127.0.0.1");
+    cfg.port = port;
+    cfg.server_cert_sha256 = pin;
+    cfg.stmt_cache_capacity = 2;
+    var conn = match wait_op(rx, AsyncConnection.connect_tds(&cfg)) {
+        ok(c) => move c,
+        err(e) => {
+            t.ok(false, e.detail.view());
+            discard (move th).join();
+            return;
+        },
+    };
+    let n1 = match wait_op(rx, conn.exec_sv("INSERT INTO t VALUES (1)")) {
+        ok(v) => v,
+        err(_) => 999,
+    };
+    t.ok(n1 == 1, "SQLBatch exec_sv == 1");
+
+    let p10: SqlParam[1] = [SqlParam.i64_val { v: 1 }];
+    let r_exec1 = wait_op(rx, conn.exec("UPDATE t SET v = ?", &p10));
+    match move r_exec1 {
+        ok(v) => t.ok(v == 1, "prepexec exec1 == 1"),
+        err(e) => {
+            discard stdio::eprintln($"exec1 err: {e.detail.view()}");
+            t.ok(false, "prepexec exec1 == 1");
+        },
+    }
+    let r_exec2 = wait_op(rx, conn.exec("UPDATE t SET v = ?", &p10));
+    match move r_exec2 {
+        ok(v) => t.ok(v == 2, "sp_execute exec1 == 2"),
+        err(e) => {
+            discard stdio::eprintln($"exec2 err: {e.detail.view()}");
+            t.ok(false, "sp_execute exec1 == 2");
+        },
+    }
+    t.ok(conn.stmt_cache_len() == 1, "cache len == 1");
+    let r_q2 = wait_op(rx, conn.scalar<i64>("SELECT ? + 1", &p10));
+    match move r_q2 {
+        ok(v) => t.ok(v == 20, "sp_prepare+execute q2 == 20"),
+        err(e) => {
+            discard stdio::eprintln($"q2 err: {e.detail.view()}");
+            t.ok(false, "sp_prepare+execute q2 == 20");
+        },
+    }
+    t.ok(conn.stmt_cache_len() == 2, "cache len == 2");
+    let r_q3 = wait_op(rx, conn.exec("DELETE FROM t WHERE v = ?", &p10));
+    match move r_q3 {
+        ok(v) => t.ok(v == 1, "prepexec q3 == 1"),
+        err(e) => {
+            discard stdio::eprintln($"q3 err: {e.detail.view()}");
+            t.ok(false, "prepexec q3 == 1");
+        },
+    }
+    let r_q2_re = wait_op(rx, conn.scalar<i64>("SELECT ? + 1", &p10));
+    match move r_q2_re {
+        ok(v) => t.ok(v == 21, "8179 reprepare q2 == 21"),
+        err(e) => {
+            discard stdio::eprintln($"8179 err: {e.detail.view()}");
+            t.ok(false, "8179 reprepare q2 == 21");
+        },
+    }
+
+    let pnull: SqlParam[1] = [SqlParam.null_val];
+    let r_null = wait_op(rx, conn.exec("UPDATE t SET a = COALESCE(?, 77)", &pnull));
+    match move r_null {
+        ok(v) => t.ok(v == 1, "NULL describe+prepexec == 1"),
+        err(e) => {
+            discard stdio::eprintln($"null err: {e.detail.view()}");
+            t.ok(false, "NULL describe+prepexec == 1");
+        },
+    }
+
+    // Begin tx -> deadlock 1205 clears in_transaction()
+    match wait_op(rx, conn.begin()) {
+        ok(tx_val) => {
+            var tx = move tx_val;
+            t.ok(conn.in_transaction(), "in_transaction true after begin");
+            match wait_op(rx, tx.exec_sv("UPDATE t SET v=2")) {
+                ok(_) => t.ok(false, "1205 must fail"),
+                err(e) => t.ok(e.cause == SqlCause.deadlock, "deadlock cause"),
+            }
+            discard wait_op(rx, tx.rollback());
+            t.ok(!conn.in_transaction(), "deadlock auto-aborts in_transaction");
+        },
+        err(e) => t.ok(false, e.detail.view()),
+    }
+
+    // Class 20 fatal error -> is_broken()
+    match wait_op(rx, conn.exec_sv("SELECT 1")) {
+        ok(_) => t.ok(false, "class 20 must fail"),
+        err(e) => t.ok(
+            e.cause == SqlCause.connection_lost && conn.is_broken(),
+            "class 20 breaks conn"
+        ),
+    }
+    let exec_srv_rc = (move th).join();
+    if (exec_srv_rc != 0) {
+        discard stdio::eprintln($"exec/lru/err server rc = {exec_srv_rc}");
+    }
+    t.ok(exec_srv_rc == 0, "exec/lru/err server rc == 0");
+}
+
+/// SAFETY: `SqlCancel` is `Share + Transfer` and `timer::Sleep` is `Transfer`.
+struct DelayedCancelOp impl task::Operation, unsafe Transfer {
+    cancel_h: sql::SqlCancel;
+    delay_ms: u64;
+    sleep: timer::Sleep?;
+    done: bool;
+}
+type DelayedCancelOp.Output = bool;
+fn DelayedCancelOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<bool> {
+    if (self.sleep == null) {
+        self.sleep = timer::sleep(Duration.from_millis(self.delay_ms));
+    }
+    if let s = &mut self.sleep {
+        match s.poll(cx) {
+            .pending => {
+                return task::Poll<bool>.pending;
+            },
+            .ready { value: _ } => {},
+        }
+    }
+    self.sleep = null;
+    if (!self.done) {
+        self.done = true;
+        self.cancel_h.cancel();
+    }
+    return task::Poll<bool>.ready { value: true };
+}
+
+struct QueryUnitOut {
+    pub cancelled: bool;
+}
+
+/// SAFETY: `AsyncResultOp<u64>` is `Transfer`.
+struct QueryUnitTaskOp impl task::Operation, unsafe Transfer {
+    op: AsyncResultOp<u64>;
+}
+type QueryUnitTaskOp.Output = QueryUnitOut;
+fn QueryUnitTaskOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<QueryUnitOut> {
+    match self.op.poll(cx) {
+        .pending => {
+            return task::Poll<QueryUnitOut>.pending;
+        },
+        .ready { value } => {
+            let cancelled = match move value {
+                ok(_) => false,
+                err(e) => e.cause == SqlCause.cancelled,
+            };
+            return task::Poll<QueryUnitOut>.ready {
+                value: QueryUnitOut { cancelled: cancelled },
+            };
+        },
+    }
+}
+
+fn check_attention_mid_row_timeout_and_unknown_token(t: &mut T, rx: &mut OsReactor) {
+    let names1: StringView[1] = ["127.0.0.1"];
+    let id = match Identity.self_signed(&names1, Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            t.ok(false, "id_mid");
+            return;
+        },
+    };
+    let pin = id.cert_hash();
+    let srv = match ServerContext.new(ServerConfig.new(move id)) {
+        ok(c) => move c,
+        err(_) => {
+            t.ok(false, "srv_mid");
+            return;
+        },
+    };
+    let listener = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "listen_mid");
+            return;
+        },
+    };
+    let port = local_port(&listener);
+
+    let th = thread::start(
+        fn [move listener, move srv](): i32 {
+            var ts = if let s = accept_tds7(&listener, &srv) {
+                move s
+            } else {
+                return 1;
+            };
+            var recv = RecvBuf.new(65536);
+            var pr = PacketReader.new(65536);
+
+            // 1. Mid-split-ROW cancel: send COLMETADATA + half of TOK_ROW without EOM, wait PKT_ATTENTION, then complete + DONE_ATTN
+            let m1 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 2;
+            };
+            if (m1.0 != packet::PKT_SQL_BATCH) {
+                return 3;
+            }
+            var p1 = ArrayList<u8>.new();
+            push_colmeta_int(&mut p1, "v");
+            p1.push(token::TOK_ROW);
+            p1.push(4);
+            p1.push(0x2A);
+            p1.push(0x00);
+            discard send_tds_pkt(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                packet::STATUS_NORMAL,
+                p1.as_slice()
+            );
+
+            let attn1 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 4;
+            };
+            if (attn1.0 != packet::PKT_ATTENTION) {
+                return 5;
+            }
+            var p2 = ArrayList<u8>.new();
+            p2.push(0x00);
+            p2.push(0x00);
+            p2.push(token::TOK_DONE);
+            push_u16_le(&mut p2, token::DONE_ATTN);
+            push_u16_le(&mut p2, 0);
+            push_u64_le(&mut p2, 0);
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, p2.as_slice());
+
+            // 2. Follow-up query must succeed cleanly on the same connection
+            let m2 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 6;
+            };
+            if (m2.0 != packet::PKT_SQL_BATCH) {
+                return 7;
+            }
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_select_int_response(55).as_slice()
+            );
+
+            // 3. Query timeout -> client sends PKT_ATTENTION without server reply -> server replies DONE_ATTN
+            let m3 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 8;
+            };
+            if (m3.0 != packet::PKT_SQL_BATCH) {
+                return 9;
+            }
+            let attn2 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 10;
+            };
+            if (attn2.0 != packet::PKT_ATTENTION) {
+                return 11;
+            }
+            var p_to = ArrayList<u8>.new();
+            p_to.push(token::TOK_DONE);
+            push_u16_le(&mut p_to, token::DONE_ATTN);
+            push_u16_le(&mut p_to, 0);
+            push_u64_le(&mut p_to, 0);
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, p_to.as_slice());
+
+            // 4. Unknown token 0x05 fail-closed
+            discard read_tds_msg(&mut ts, &mut recv, &mut pr);
+            var bad_tok = ArrayList<u8>.new();
+            bad_tok.push(0x05);
+            bad_tok.push(0x01);
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, bad_tok.as_slice());
+            return 0;
+        }
+    );
+
+    var cfg = TdsConfig.default();
+    cfg.host = String.from("127.0.0.1");
+    cfg.port = port;
+    cfg.server_cert_sha256 = pin;
+    var conn = match wait_op(rx, AsyncConnection.connect_tds(&cfg)) {
+        ok(c) => move c,
+        err(e) => {
+            t.ok(false, e.detail.view());
+            discard (move th).join();
+            return;
+        },
+    };
+
+    // Single-thread concurrent query + delayed cancel task on LocalExecutor
+    let cancel_h = conn.cancel_handle();
+    var t_q = Task.new(QueryUnitTaskOp { op: conn.exec_sv("SELECT v FROM split") });
+    var t_c = Task.new(
+        DelayedCancelOp { cancel_h: move cancel_h, delay_ms: 80, sleep: null, done: false }
+    );
+    var ex = LocalExecutor.new(8);
+    unsafe {
+        discard ex.spawn_in(&mut t_q);
+        discard ex.spawn_in(&mut t_c);
+    }
+    discard rx.run_local(&mut ex);
+    let cancelled = if let r = t_q.take() { r.cancelled } else { false };
+    var mid_ok = false;
+    if (cancelled && !conn.is_broken()) {
+        match wait_op(rx, conn.scalar_sv<i64>("SELECT 55")) {
+            ok(v) => {
+                mid_ok = v == 55;
+            },
+            err(_) => {},
+        }
+    }
+    t.ok(mid_ok, "mid-split-ROW cancel drains and keeps conn healthy");
+
+    // Per-query timeout -> PKT_ATTENTION -> timeout error + healthy conn
+    discard conn.set_query_timeout(Duration.from_millis(80));
+    var to_ok = false;
+    match wait_op(rx, conn.exec_sv("WAITFOR DELAY '00:00:05'")) {
+        ok(_) => {},
+        err(e) => {
+            to_ok = e.cause == SqlCause.timeout && !conn.is_broken();
+        },
+    }
+    t.ok(to_ok, "async query timeout sends ATTENTION and stays healthy");
+    discard conn.set_query_timeout(null);
+
+    // Unknown token -> fail-closed protocol_error + broken
+    match wait_op(rx, conn.exec_sv("SELECT bad_token")) {
+        ok(_) => t.ok(false, "unknown token must fail"),
+        err(e) => t.ok(
+            e.kind == SqlErrorKind.protocol_error && conn.is_broken(),
+            "unknown token fail-closed"
+        ),
+    }
+    t.ok((move th).join() == 0, "mid-row/timeout/unknown mock server rc == 0");
+}
+
+fn main(): i32 {
+    var t = T { n: 0, first: 0 };
+    var rx = match OsReactor.new() {
+        ok(r) => move r,
+        err(_) => {
+            return 1;
+        },
+    };
+    check_prelogin_refusals(&mut t, &mut rx);
+    check_tds7_tls_pinning_and_tds8_alpn(&mut t, &mut rx);
+    check_routing_hop_limit(&mut t, &mut rx);
+    check_batch_lru_reprepare_null_and_errors(&mut t, &mut rx);
+    check_attention_mid_row_timeout_and_unknown_token(&mut t, &mut rx);
+    t.ok(rx.len() == 0, "reactor.len() == 0");
+    if (t.first == 0) {
+        discard stdio::println("async_tds_unit PASS");
+    }
+    return t.first;
+}

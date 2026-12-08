@@ -1,0 +1,4155 @@
+/// Asynchronous native SQL Server (`TDS 7.4 / 8.0`) driver (`AsyncTdsConn`,
+/// `docs/architecture/sql-native-drivers.md` A3 / T2.4).
+///
+/// Drives the sans-IO TDS state machine (`std::sql::tds::{packet,prelogin,login,token,codec,rpc}`)
+/// over `AsyncTcpStream` / `AsyncTlsStream<AsyncTcpStream>` without blocking the executor thread:
+/// - TDS 8.0 `encrypt=strict` (direct TLS with ALPN `tds/8.0` before `PRELOGIN`) AND TDS 7.x
+///   `mandatory` / `optional` TLS-in-PRELOGIN via sans-IO `TlsSession` + async `AsyncIoSendOp` /
+///   `AsyncIoRecvOp` + `AsyncTlsStream.from_session`.
+/// - Explicit refusal of `ENCRYPT_OFF` login-only TLS drop and blind `TrustServerCertificate=true`,
+///   SHA-256 certificate pinning (`?trust-cert-sha256` / `TrustServerCertificate=<hex>`) with peer
+///   SHA-256 hash surfaced on verification failures, and `ENVCHANGE ROUTING` (`<= 1` hop) preserving
+///   pin / CA / encrypt policy.
+/// - `SQLBatch` (`0x01`) for parameterless SQL, `RPCRequest` (`0x03`) `sp_prepexec` /
+///   `sp_prepare` + `sp_execute` LRU 64 cache with piggybacked `sp_unprepare`, `586`/`8179` stale
+///   handle auto re-prepare, and `sp_describe_undeclared_parameters` NULL parameter typing cache.
+/// - `TMRequest` (`0x0E`) transactions (incl. `SNAPSHOT` `0x05` and server-side deadlock/conflict
+///   auto-abort tracking), and `ATTENTION` (`0x06`) cancel/timeout drain preserving active
+///   `cursor_cols` across drains so mid-row cancel never desyncs.
+///
+/// Layer: os.
+module std::sql::async_sql::tds;
+
+import std::collection::ArrayList;
+import std::crypto;
+import std::io;
+import std::memory::core as memory;
+import std::net::async_tcp;
+import std::net::async_tcp::AsyncIoResult;
+import std::net::async_tcp::AsyncTcpStream;
+import std::net::async_tls::AsyncTlsStream;
+import std::net::tcp;
+import std::net::tls;
+import std::net::tls::ClientConfig;
+import std::net::tls::ClientContext;
+import std::net::tls::Identity;
+import std::net::tls::TlsError;
+import std::net::tls::TlsSession;
+import std::net::tls::Trust;
+import std::sql::async_sql::driver::async_io_recv_into_io;
+import std::sql::async_sql::driver::async_io_send_into_io;
+import std::sql::async_sql::driver::async_transport_into_tcp;
+import std::sql::async_sql::driver::async_wire_wake;
+import std::sql::async_sql::driver::AsyncDriver;
+import std::sql::async_sql::driver::AsyncIoPair;
+import std::sql::async_sql::driver::AsyncIoRecvOp;
+import std::sql::async_sql::driver::AsyncIoRecvReply;
+import std::sql::async_sql::driver::AsyncIoSendOp;
+import std::sql::async_sql::driver::AsyncIoSendReply;
+import std::sql::async_sql::driver::AsyncStream;
+import std::sql::async_sql::driver::AsyncTransport;
+import std::sql::async_sql::driver::AsyncWakeSlot;
+import std::sql::async_sql::driver::AsyncWireConn;
+import std::sql::control;
+import std::sql::control::QueryControl;
+import std::sql::control::SqlCancel;
+import std::sql::dialect::Dialect;
+import std::sql::error::native_cause;
+import std::sql::error::SqlCause;
+import std::sql::error::SqlError;
+import std::sql::tds::codec;
+import std::sql::tds::codec::DecodedCell;
+import std::sql::tds::codec::TdsParam;
+import std::sql::tds::codec::TdsParamSink;
+import std::sql::tds::login;
+import std::sql::tds::login::TdsConfig;
+import std::sql::tds::login::TdsEncrypt;
+import std::sql::tds::packet;
+import std::sql::tds::packet::PacketReader;
+import std::sql::tds::prelogin;
+import std::sql::tds::rpc;
+import std::sql::tds::rpc::TdsParamType;
+import std::sql::tds::token;
+import std::sql::tds::token::CellSpan;
+import std::sql::tds::token::ColumnMeta;
+import std::sql::tds::token::EnvChange;
+import std::sql::tds::token::RowStreamState;
+import std::sql::tds::token::TdsCollation;
+import std::sql::tds::token::TdsDiag;
+import std::sql::tds::token::TdsToken;
+import std::sql::types::Date;
+import std::sql::types::Time;
+import std::sql::types::Timestamp;
+import std::sql::types::Uuid;
+import std::sql::value;
+import std::sql::value::COL_NULL;
+import std::sql::value::ColReader;
+import std::sql::value::RowHeader;
+import std::sql::value::SqlValue;
+import std::sql::value::TxOptions;
+import std::sql::wire::buf::RecvBuf;
+import std::sql::wire::buf::WriteBuf;
+import std::sql::wire::cache::StmtCache;
+import std::sql::wire::driver::WireArgs;
+import std::sql::wire::sqltext;
+import std::sql::wire::sqltext::ParamStyle;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+import std::sync::arc::AtomicShared;
+import std::task;
+import std::task::timer;
+import std::time::Duration;
+import std::time::Instant;
+
+pub(std) const ASYNC_TDS_DRIVER_TAG: u32 = 3;
+
+const STREAM_READ_CHUNK: usize = 16384;
+const ATTENTION_DRAIN_SECS: u64 = 5;
+const MAX_REPREPARE_ATTEMPTS: usize = 1;
+
+// Response framing phases (for safe ATTENTION cancel/timeout tracking)
+const RESP_NOT_SENT: u8 = 0;
+const RESP_PARTIAL_WRITE: u8 = 1;
+const RESP_AWAITING_TOKENS: u8 = 2;
+
+// Driver operation kinds
+const OP_NONE: i32 = 0;
+const OP_PREPARE: i32 = 1;
+const OP_EXEC: i32 = 2;
+const OP_CURSOR_OPEN: i32 = 3;
+const OP_FETCH: i32 = 4;
+const OP_CLOSE_CURSOR: i32 = 5;
+const OP_UNIT: i32 = 6;
+
+// Protocol step phases
+const PH_READY_IMMEDIATE: i32 = 0;
+const PH_WRITE_BYTES: i32 = 1;
+const PH_READ_DESCRIBE_NULLS: i32 = 2;
+const PH_READ_SP_PREPARE: i32 = 3;
+const PH_READ_EXEC: i32 = 4;
+const PH_READ_OPEN_CURSOR: i32 = 5;
+const PH_READ_FETCH: i32 = 6;
+const PH_READ_TM_BEGIN: i32 = 7;
+const PH_READ_TM_COMMIT: i32 = 8;
+const PH_READ_TM_ROLLBACK: i32 = 9;
+const PH_ATTENTION_WRITE: i32 = 10;
+const PH_ATTENTION_DRAIN: i32 = 11;
+
+// Step return codes
+const STEP_WAIT: i32 = 0;
+const STEP_DONE: i32 = 1;
+const STEP_ROW: i32 = 2;
+const STEP_ERR: i32 = 3;
+
+// ---------------------------------------------------------------------------------------------
+// Async TLS stream wrapper & error helpers
+// ---------------------------------------------------------------------------------------------
+
+struct AsyncTdsTlsStream impl AsyncStream {
+    inner: AsyncTlsStream<AsyncTcpStream>;
+}
+
+/// SAFETY: `AsyncTlsStream<AsyncTcpStream>` is `Transfer`.
+AsyncTdsTlsStream impl unsafe Transfer;
+
+fn AsyncTdsTlsStream.poll_read(
+    self: &mut Self,
+    cx: &mut task::Context,
+    buf: SliceMut<u8>
+): task::Poll<AsyncIoResult<usize>> {
+    return self.inner.poll_read(cx, move buf);
+}
+
+fn AsyncTdsTlsStream.poll_write(
+    self: &mut Self,
+    cx: &mut task::Context,
+    bytes: Slice<u8>
+): task::Poll<AsyncIoResult<usize>> {
+    return self.inner.poll_write(cx, bytes);
+}
+
+fn AsyncTdsTlsStream.poll_flush(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?> {
+    return self.inner.poll_flush(cx);
+}
+
+fn AsyncTdsTlsStream.poll_shutdown(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?> {
+    return self.inner.poll_shutdown(cx);
+}
+
+fn AsyncTdsTlsStream.clear_read_watch(self: &mut Self) {
+    self.inner.clear_read_watch();
+}
+
+fn AsyncTdsTlsStream.clear_write_watch(self: &mut Self) {
+    self.inner.clear_write_watch();
+}
+
+fn AsyncTdsTlsStream.has_buffered_input(self: &Self): bool {
+    return self.inner.has_buffered_input();
+}
+
+fn io_lost_err(msg: StringView): SqlError {
+    var e = SqlError.with_detail(.io_error, 0, msg);
+    e.cause = SqlCause.connection_lost;
+    return move e;
+}
+
+fn io_err_from(e: io::Error, what: StringView): SqlError {
+    var msg = String.from(what);
+    msg.push_str(": ");
+    msg.push_str(e.description());
+    var se = SqlError.with_detail(.io_error, e.code, msg.view());
+    se.cause = SqlCause.connection_lost;
+    return move se;
+}
+
+fn format_sha256_hex(digest: u8[32]): String {
+    let hex = "0123456789abcdef".bytes();
+    var out = ArrayList<u8>.with_capacity(64);
+    var i: usize = 0;
+    while (i < 32) {
+        let b = digest[i];
+        out.push(hex[((b >> 4) & 0x0F) as usize]);
+        out.push(hex[(b & 0x0F) as usize]);
+        i += 1;
+    }
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+fn tls_err_with_peer_hash(what: StringView, e: &TlsError, sess: &TlsSession?): SqlError {
+    var msg = String.from(what);
+    msg.push_str(": ");
+    msg.push_str(e.description());
+    if let s = sess {
+        if let sha = s.peer_cert_sha256() {
+            msg.push_str(" (server cert SHA-256: ");
+            msg.push_str(format_sha256_hex(sha).view());
+            msg.push_str("; pass ?trust-cert-sha256=<hex> to pin)");
+        }
+    }
+    var se = SqlError.with_detail(.io_error, 0, msg.view());
+    se.cause = SqlCause.connection_lost;
+    return move se;
+}
+
+fn diag_to_sql(d: &TdsDiag, broken: &mut bool): SqlError {
+    var se = SqlError.server(.mssql, "", d.number, d.message.view());
+    let nc = native_cause(.mssql, d.number);
+    if (nc != SqlCause.other) {
+        se.cause = nc;
+    }
+    if (d.class >= 20) {
+        se.cause = SqlCause.connection_lost;
+        *broken = true;
+    }
+    return move se;
+}
+
+fn make_interrupt_err(is_cancel: bool, cancel_msg: StringView, timeout_msg: StringView): SqlError {
+    if (is_cancel) {
+        var e = SqlError.with_detail(.io_error, 0, cancel_msg);
+        e.cause = SqlCause.cancelled;
+        return move e;
+    }
+    var e = SqlError.with_detail(.io_error, 0, timeout_msg);
+    e.cause = SqlCause.timeout;
+    return move e;
+}
+
+fn is_stale_handle_err(number: i32): bool {
+    return number == 586 || number == 8179;
+}
+
+fn is_auto_abort_err(number: i32): bool {
+    // 1205 = deadlock victim, 3960 = snapshot update conflict (server auto-aborts active xact).
+    return number == 1205 || number == 3960;
+}
+
+fn is_word_byte(c: u8): bool {
+    return (c >= b'A' && c <= b'Z') || (c >= b'a' && c <= b'z') || (c >= b'0' && c <= b'9') || c == b'_';
+}
+
+fn eq_ci(a: StringView, b: StringView): bool {
+    let ab = a.bytes();
+    let bb = b.bytes();
+    if (ab.len() != bb.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < ab.len()) {
+        if (ab[i].to_ascii_lowercase() != bb[i].to_ascii_lowercase()) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn contains_ddl_keyword(sql: StringView): bool {
+    let b = sql.bytes();
+    var i: usize = 0;
+    while (i < b.len()) {
+        while (i < b.len() && !is_word_byte(b[i])) {
+            i += 1;
+        }
+        let start = i;
+        while (i < b.len() && is_word_byte(b[i])) {
+            i += 1;
+        }
+        if (i > start) {
+            let word = sql.slice(start, i);
+            if (eq_ci(word, "CREATE") || eq_ci(word, "DROP") || eq_ci(word, "ALTER") || eq_ci(
+                word,
+                "TRUNCATE"
+            ) || eq_ci(word, "SP_RENAME")) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+fn clone_param_types(src: Slice<TdsParamType>): ArrayList<TdsParamType> {
+    var out = ArrayList<TdsParamType>.with_capacity(src.len());
+    var i: usize = 0;
+    while (i < src.len()) {
+        out.push(src[i].clone());
+        i += 1;
+    }
+    return move out;
+}
+
+fn decode_returnvalue_i32(rv: &token::ReturnValueToken): i32? {
+    if (rv.is_null || rv.data.len() != 4) {
+        return null;
+    }
+    let b = rv.data.as_slice();
+    let u = (b[0] as u32) | ((b[1] as u32) << 8) | ((b[2] as u32) << 16) | ((b[3] as u32) << 24);
+    return u.cast_signed();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Startup deadline & TLS handshake Operations (zero blocking I/O on reactor)
+// ---------------------------------------------------------------------------------------------
+
+fn check_deadline_timeout(deadline: Instant?): SqlError? {
+    if let dl = deadline {
+        if (Instant.now() >= dl) {
+            var e = SqlError.with_detail(.io_error, 0, "SQL Server connect/handshake timed out");
+            e.cause = SqlCause.timeout;
+            return move e;
+        }
+    }
+    return null;
+}
+
+struct DeadlineTimer {
+    deadline: Instant?;
+    sleep: timer::Sleep?;
+}
+
+fn DeadlineTimer.new(deadline: Instant?): DeadlineTimer {
+    return DeadlineTimer { deadline: deadline, sleep: null };
+}
+
+drop fn DeadlineTimer(self: &mut DeadlineTimer) {
+    self.sleep = null;
+}
+
+fn DeadlineTimer.is_expired(self: &mut Self, cx: &mut task::Context): bool {
+    if let dl = self.deadline {
+        let now = Instant.now();
+        if (now >= dl) {
+            self.sleep = null;
+            return true;
+        }
+        if (self.sleep == null) {
+            self.sleep = timer::sleep(dl.duration_since(now));
+        }
+        if let slp = &mut self.sleep {
+            match slp.poll(cx) {
+                .ready { value: _ } => {
+                    self.sleep = null;
+                    return true;
+                },
+                .pending => {},
+            }
+        }
+    }
+    return false;
+}
+
+enum TimedSendOutcome {
+    done { pub reply: AsyncIoSendReply },
+    timed_out,
+}
+
+/// SAFETY: owns `AsyncIoSendOp` and `DeadlineTimer` (`timer::Sleep`), both `Transfer`.
+struct TimedIoSendOp impl task::Operation, unsafe Transfer {
+    op: AsyncIoSendOp;
+    timer: DeadlineTimer;
+}
+
+type TimedIoSendOp.Output = TimedSendOutcome;
+
+fn TimedIoSendOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<TimedSendOutcome> {
+    match self.op.poll(cx) {
+        .ready { value } => {
+            self.timer.sleep = null;
+            return task::Poll<TimedSendOutcome>.ready {
+                value: TimedSendOutcome.done { reply: move value },
+            };
+        },
+        .pending => {},
+    }
+    if (self.timer.is_expired(cx)) {
+        return task::Poll<TimedSendOutcome>.ready { value: TimedSendOutcome.timed_out };
+    }
+    return task::Poll<TimedSendOutcome>.pending;
+}
+
+enum TimedRecvOutcome {
+    done { pub reply: AsyncIoRecvReply },
+    timed_out,
+}
+
+/// SAFETY: owns `AsyncIoRecvOp` and `DeadlineTimer` (`timer::Sleep`), both `Transfer`.
+struct TimedIoRecvOp impl task::Operation, unsafe Transfer {
+    op: AsyncIoRecvOp;
+    timer: DeadlineTimer;
+}
+
+type TimedIoRecvOp.Output = TimedRecvOutcome;
+
+fn TimedIoRecvOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<TimedRecvOutcome> {
+    match self.op.poll(cx) {
+        .ready { value } => {
+            self.timer.sleep = null;
+            return task::Poll<TimedRecvOutcome>.ready {
+                value: TimedRecvOutcome.done { reply: move value },
+            };
+        },
+        .pending => {},
+    }
+    if (self.timer.is_expired(cx)) {
+        return task::Poll<TimedRecvOutcome>.ready { value: TimedRecvOutcome.timed_out };
+    }
+    return task::Poll<TimedRecvOutcome>.pending;
+}
+
+struct TdsSecretSendReply {
+    pub io: AsyncIoPair;
+    pub err: io::Error?;
+    pub timed_out: bool;
+}
+
+fn secret_send_into_io(reply: TdsSecretSendReply): AsyncIoPair {
+    return move reply.io;
+}
+
+/// SAFETY: owns `io`, `bytes`, and `DeadlineTimer` exclusively (`Transfer`).
+struct TdsSecretSendOp impl task::Operation, unsafe Transfer {
+    io: AsyncIoPair?;
+    bytes: ArrayList<u8>;
+    pos: usize;
+    flushing: bool;
+    pending: bool;
+    timer: DeadlineTimer;
+    timed_out: bool;
+}
+
+type TdsSecretSendOp.Output = TdsSecretSendReply;
+
+drop fn TdsSecretSendOp(self: &mut TdsSecretSendOp) {
+    crypto::cleanse(self.bytes.as_mut_slice());
+    self.bytes.clear();
+    self.timer.sleep = null;
+    if (self.pending) {
+        if let p = &mut self.io {
+            p.tr.clear_watches();
+        }
+        self.pending = false;
+    }
+}
+
+fn TdsSecretSendOp.new(io: AsyncIoPair, bytes: ArrayList<u8>, deadline: Instant?): TdsSecretSendOp {
+    return TdsSecretSendOp {
+        io: move io,
+        bytes: move bytes,
+        pos: 0,
+        flushing: false,
+        pending: false,
+        timer: DeadlineTimer.new(deadline),
+        timed_out: false,
+    };
+}
+
+fn TdsSecretSendOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<TdsSecretSendReply> {
+    var err_out: io::Error? = null;
+    var done = false;
+    if let p = &mut self.io {
+        while (!done) {
+            if (!self.flushing && self.pos < self.bytes.len()) {
+                let rem = self.bytes.len() - self.pos;
+                match p.tr.poll_write(
+                    cx,
+                    self.bytes.as_slice()[self.pos..self.bytes.len()]
+                ) {
+                    .pending => {
+                        if (self.timer.is_expired(cx)) {
+                            self.timed_out = true;
+                            done = true;
+                        } else {
+                            self.pending = true;
+                            return task::Poll<TdsSecretSendReply>.pending;
+                        }
+                    },
+                    .ready { value } => {
+                        self.pending = false;
+                        match value {
+                            .ok { value: n } => {
+                                if (n == 0) {
+                                    err_out = io::Error { kind: .write_zero, code: 0 };
+                                    done = true;
+                                } else if (n > rem) {
+                                    err_out = io::Error { kind: .other, code: 0 };
+                                    done = true;
+                                } else {
+                                    self.pos += n;
+                                }
+                            },
+                            .err { error: e } => {
+                                err_out = e;
+                                done = true;
+                            },
+                        }
+                    },
+                }
+            } else {
+                self.flushing = true;
+                match p.tr.poll_flush(cx) {
+                    .pending => {
+                        if (self.timer.is_expired(cx)) {
+                            self.timed_out = true;
+                            done = true;
+                        } else {
+                            self.pending = true;
+                            return task::Poll<TdsSecretSendReply>.pending;
+                        }
+                    },
+                    .ready { value: e_opt } => {
+                        self.pending = false;
+                        err_out = e_opt;
+                        done = true;
+                    },
+                }
+            }
+        }
+    }
+    self.timer.sleep = null;
+    crypto::cleanse(self.bytes.as_mut_slice());
+    self.bytes.clear();
+    let io_out = memory::replace(&mut self.io, null);
+    if let io_v = move io_out {
+        return task::Poll<TdsSecretSendReply>.ready {
+            value: TdsSecretSendReply {
+                io: move io_v,
+                err: err_out,
+                timed_out: self.timed_out
+            },
+        };
+    }
+    assert(false, "TdsSecretSendOp: polled after completion");
+    while (true) {}
+}
+
+struct TdsTls8HandshakeReply {
+    pub tcp: AsyncTcpStream?;
+    pub sess: TlsSession?;
+    pub tls_err: TlsError?;
+    pub io_err: io::Error?;
+    pub timed_out: bool;
+}
+
+fn tls8_reply_check_error(hs: &TdsTls8HandshakeReply) fails SqlError {
+    if (hs.timed_out) {
+        var te = SqlError.with_detail(.io_error, 0, "TDS 8.0 TLS handshake timed out");
+        te.cause = SqlCause.timeout;
+        return err(move te);
+    }
+    if let te = &hs.tls_err {
+        if let s = &hs.sess {
+            return err(tls_err_with_peer_hash("TDS 8.0 TLS handshake failed", te, s));
+        }
+        return err(tls_err_with_peer_hash("TDS 8.0 TLS handshake failed", te, null));
+    }
+    if let ie = hs.io_err {
+        return err(io_err_from(ie, "TDS 8.0 TLS handshake I/O failed"));
+    }
+    return ok();
+}
+
+fn tls8_reply_take_tcp(hs: &mut TdsTls8HandshakeReply): AsyncTcpStream {
+    if let t = memory::replace(&mut hs.tcp, null) {
+        return move t;
+    }
+    assert(false, "tls8_reply_take_tcp: already taken");
+    while (true) {}
+}
+
+fn tls8_reply_take_sess(hs: &mut TdsTls8HandshakeReply): TlsSession {
+    if let s = memory::replace(&mut hs.sess, null) {
+        return move s;
+    }
+    assert(false, "tls8_reply_take_sess: already taken");
+    while (true) {}
+}
+
+/// SAFETY: owns TCP socket, TLS session, and I/O buffers exclusively across polls (`Transfer`).
+struct TdsTls8HandshakeOp impl task::Operation, unsafe Transfer {
+    tcp: AsyncTcpStream?;
+    sess: TlsSession?;
+    out_buf: ArrayList<u8>;
+    out_pos: usize;
+    deadline: Instant?;
+    sleep: timer::Sleep?;
+    saved_tls_err: TlsError?;
+    saved_io_err: io::Error?;
+    flushing_err: bool;
+    timed_out: bool;
+    pending: bool;
+}
+
+type TdsTls8HandshakeOp.Output = TdsTls8HandshakeReply;
+
+drop fn TdsTls8HandshakeOp(self: &mut TdsTls8HandshakeOp) {
+    self.sleep = null;
+    if (self.pending) {
+        if let s = &mut self.tcp {
+            s.clear_read_watch();
+            s.clear_write_watch();
+        }
+        self.pending = false;
+    }
+}
+
+fn TdsTls8HandshakeOp.new(tcp: AsyncTcpStream, sess: TlsSession, deadline: Instant?): TdsTls8HandshakeOp {
+    return TdsTls8HandshakeOp {
+        tcp: move tcp,
+        sess: move sess,
+        out_buf: ArrayList<u8>.new(),
+        out_pos: 0,
+        deadline: deadline,
+        sleep: null,
+        saved_tls_err: null,
+        saved_io_err: null,
+        flushing_err: false,
+        timed_out: false,
+        pending: false,
+    };
+}
+
+fn TdsTls8HandshakeOp.flush_out_step(self: &mut Self, cx: &mut task::Context): i32 {
+    if let tcp = &mut self.tcp {
+        while (true) {
+            while (self.out_pos < self.out_buf.len()) {
+                let rem = self.out_buf.len() - self.out_pos;
+                match tcp.poll_write(
+                    cx,
+                    self.out_buf.as_slice()[self.out_pos..self.out_buf.len()]
+                ) {
+                    .pending => {
+                        return 0;
+                    },
+                    .ready { value } => {
+                        match value {
+                            .ok { value: n } => {
+                                if (n == 0) {
+                                    self.saved_io_err = io::Error { kind: .write_zero, code: 0 };
+                                    return -1;
+                                }
+                                if (n > rem) {
+                                    self.saved_io_err = io::Error { kind: .other, code: 0 };
+                                    return -1;
+                                }
+                                self.out_pos += n;
+                            },
+                            .err { error: e } => {
+                                self.saved_io_err = e;
+                                return -1;
+                            },
+                        }
+                    },
+                }
+            }
+            if (!self.out_buf.is_empty()) {
+                self.out_buf.clear();
+                self.out_pos = 0;
+            }
+            let pend = if let s = &self.sess { s.pending_output() } else { 0 };
+            if (pend == 0) {
+                return 1;
+            }
+            var want = pend;
+            if (want > STREAM_READ_CHUNK) {
+                want = STREAM_READ_CHUNK;
+            }
+            self.out_buf.resize(want, 0);
+            var got: usize = 0;
+            if let s = &mut self.sess {
+                got = s.take_output(self.out_buf.as_mut_slice()[0..want]);
+            }
+            if (got == 0) {
+                self.out_buf.clear();
+                self.out_pos = 0;
+                return 1;
+            }
+            if (got < want) {
+                self.out_buf.resize(got, 0);
+            }
+            self.out_pos = 0;
+        }
+    }
+    return -1;
+}
+
+fn TdsTls8HandshakeOp.finish_reply(self: &mut Self): task::Poll<TdsTls8HandshakeReply> {
+    self.pending = false;
+    self.sleep = null;
+    let t_opt = memory::replace(&mut self.tcp, null);
+    let s_opt = memory::replace(&mut self.sess, null);
+    let te = memory::replace(&mut self.saved_tls_err, null);
+    let ie = self.saved_io_err;
+    let to = self.timed_out;
+    if let t = move t_opt {
+        if let s = move s_opt {
+            return task::Poll<TdsTls8HandshakeReply>.ready {
+                value: TdsTls8HandshakeReply {
+                    tcp: move t,
+                    sess: move s,
+                    tls_err: move te,
+                    io_err: ie,
+                    timed_out: to,
+                },
+            };
+        }
+    }
+    assert(false, "TdsTls8HandshakeOp: polled after completion");
+    while (true) {}
+}
+
+fn TdsTls8HandshakeOp.poll_deadline(self: &mut Self, cx: &mut task::Context): bool {
+    if let dl = self.deadline {
+        let now = Instant.now();
+        if (now >= dl) {
+            self.timed_out = true;
+            return true;
+        }
+        if (self.sleep == null) {
+            self.sleep = timer::sleep(dl.duration_since(now));
+        }
+        if let slp = &mut self.sleep {
+            match slp.poll(cx) {
+                .ready { value: _ } => {
+                    self.timed_out = true;
+                    return true;
+                },
+                .pending => {},
+            }
+        }
+    }
+    return false;
+}
+
+fn TdsTls8HandshakeOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<TdsTls8HandshakeReply> {
+    if (self.poll_deadline(cx)) {
+        return self.finish_reply();
+    }
+    if (self.flushing_err) {
+        let frc = self.flush_out_step(cx);
+        if (frc == 0) {
+            if (self.poll_deadline(cx)) {
+                return self.finish_reply();
+            }
+            self.pending = true;
+            return task::Poll<TdsTls8HandshakeReply>.pending;
+        }
+        self.flushing_err = false;
+        return self.finish_reply();
+    }
+    while (true) {
+        let frc = self.flush_out_step(cx);
+        if (frc == 0) {
+            if (self.poll_deadline(cx)) {
+                return self.finish_reply();
+            }
+            self.pending = true;
+            return task::Poll<TdsTls8HandshakeReply>.pending;
+        }
+        if (frc < 0) {
+            return self.finish_reply();
+        }
+        let hs_done = if let s = &self.sess { s.is_handshake_done() } else { false };
+        if (hs_done) {
+            return self.finish_reply();
+        }
+        var step_ok = false;
+        var step_done = false;
+        var step_err: TlsError? = null;
+        if let s = &mut self.sess {
+            match s.handshake() {
+                ok(b) => {
+                    step_ok = true;
+                    step_done = b;
+                },
+                err(e) => {
+                    step_err = move e;
+                },
+            }
+        }
+        if (!step_ok) {
+            self.saved_tls_err = move step_err;
+            self.flushing_err = true;
+            let efrc = self.flush_out_step(cx);
+            if (efrc == 0) {
+                if (self.poll_deadline(cx)) {
+                    return self.finish_reply();
+                }
+                self.pending = true;
+                return task::Poll<TdsTls8HandshakeReply>.pending;
+            }
+            self.flushing_err = false;
+            return self.finish_reply();
+        }
+        let frc2 = self.flush_out_step(cx);
+        if (frc2 == 0) {
+            if (self.poll_deadline(cx)) {
+                return self.finish_reply();
+            }
+            self.pending = true;
+            return task::Poll<TdsTls8HandshakeReply>.pending;
+        }
+        if (frc2 < 0) {
+            return self.finish_reply();
+        }
+        if (step_done) {
+            return self.finish_reply();
+        }
+        let room = if let s = &self.sess { s.input_room() } else { 0 };
+        if (room == 0) {
+            self.saved_io_err = io::Error { kind: .invalid_data, code: 0 };
+            return self.finish_reply();
+        }
+        var want = STREAM_READ_CHUNK;
+        if (want > room) {
+            want = room;
+        }
+        var scratch: u8[STREAM_READ_CHUNK] = [0; STREAM_READ_CHUNK];
+        var read_res: AsyncIoResult<usize>? = null;
+        if let tcp = &mut self.tcp {
+            match tcp.poll_read(cx, (&mut scratch)[0..want]) {
+                .pending => {
+                    if (self.poll_deadline(cx)) {
+                        return self.finish_reply();
+                    }
+                    self.pending = true;
+                    return task::Poll<TdsTls8HandshakeReply>.pending;
+                },
+                .ready { value } => {
+                    self.pending = false;
+                    read_res = move value;
+                },
+            }
+        }
+        if let rr = move read_res {
+            match rr {
+                .ok { value: n } => {
+                    if (n == 0) {
+                        self.saved_io_err = io::Error { kind: .unexpected_eof, code: 0 };
+                        return self.finish_reply();
+                    }
+                    if let s = &mut self.sess {
+                        match s.feed((&scratch)[0..n]) {
+                            ok(fed) => {
+                                if (fed != n) {
+                                    self.saved_io_err = io::Error { kind: .other, code: 0 };
+                                    return self.finish_reply();
+                                }
+                            },
+                            err(e) => {
+                                self.saved_tls_err = move e;
+                                return self.finish_reply();
+                            },
+                        }
+                    }
+                },
+                .err { error: e } => {
+                    self.saved_io_err = e;
+                    return self.finish_reply();
+                },
+            }
+        }
+    }
+}
+
+fn build_tds_tls_context(cfg: &TdsConfig, use_alpn_tds8: bool): ClientContext fails SqlError {
+    let trust = if let pin = cfg.server_cert_sha256 {
+        var hashes = ArrayList<u8[32]>.with_capacity(1);
+        hashes.push(pin);
+        Trust.pinned { hashes: move hashes }
+    } else if let ca = &cfg.ssl_ca_pem {
+        var pem_bytes = ArrayList<u8>.with_capacity(ca.view().byte_len());
+        pem_bytes.extend_from_slice(ca.view().bytes());
+        Trust.ca_pem { pem: move pem_bytes }
+    } else {
+        Trust.system
+    };
+
+    var tls_cfg = ClientConfig.new(move trust);
+    let tls_cfg2 = if (!cfg.verify_hostname) {
+        (move tls_cfg).without_hostname_check()
+    } else {
+        move tls_cfg
+    };
+    let tls_cfg3 = if (use_alpn_tds8) {
+        let alpn: StringView[1] = ["tds/8.0"];
+        match (move tls_cfg2).with_alpn(&alpn) {
+            ok(c) => move c,
+            err(e) => {
+                return err(tls_err_with_peer_hash("TDS 8.0 ALPN setup failed", &e, null));
+            },
+        }
+    } else {
+        move tls_cfg2
+    };
+    var client_id_opt: Identity? = null;
+    if let cert_p = &cfg.ssl_cert_pem {
+        if let key_s = &cfg.ssl_key_pem {
+            let id = match Identity.from_pem(cert_p.view().bytes(), key_s.expose()) {
+                ok(v) => move v,
+                err(e) => {
+                    return err(
+                        tls_err_with_peer_hash(
+                            "SQL Server client TLS identity failed",
+                            &e,
+                            null
+                        )
+                    );
+                },
+            };
+            client_id_opt = move id;
+        }
+    }
+    let tls_cfg_final = if let cid = move client_id_opt {
+        (move tls_cfg3).with_identity(move cid)
+    } else {
+        move tls_cfg3
+    };
+    return match ClientContext.new(move tls_cfg_final) {
+        ok(c) => ok(move c),
+        err(e) => err(
+            tls_err_with_peer_hash("SQL Server TLS context setup failed", &e, null)
+        ),
+    };
+}
+
+fn feed_session_all(sess: &mut TlsSession, bytes: Slice<u8>) fails SqlError {
+    var off: usize = 0;
+    while (off < bytes.len()) {
+        let fed = match sess.feed(bytes[off..bytes.len()]) {
+            ok(n) => n,
+            err(e) => {
+                return err(tls_err_with_peer_hash("TLS feed failed", &e, null));
+            },
+        };
+        if (fed == 0) {
+            return err(
+                SqlError.with_detail(.protocol_error, 0, "TLS session input buffer full")
+            );
+        }
+        off += fed;
+    }
+    return ok();
+}
+
+async fn send_async_deadlined(
+    var io: AsyncIoPair,
+    bytes: ArrayList<u8>,
+    deadline: Instant?,
+    what: StringView
+): AsyncIoPair fails SqlError {
+    if let te = check_deadline_timeout(deadline) {
+        return err(move te);
+    }
+    let out = await (TimedIoSendOp {
+        op: AsyncIoSendOp.new(move io, move bytes),
+        timer: DeadlineTimer.new(deadline),
+    });
+    match move out {
+        .timed_out => {
+            var e = SqlError.with_detail(.io_error, 0, "SQL Server handshake write timed out");
+            e.cause = SqlCause.timeout;
+            return err(move e);
+        },
+        .done { reply: sr } => {
+            if let e = sr.err {
+                return err(io_err_from(e, what));
+            }
+            return ok(async_io_send_into_io(move sr));
+        },
+    }
+}
+
+async fn send_secret_async_deadlined(
+    var io: AsyncIoPair,
+    bytes: ArrayList<u8>,
+    deadline: Instant?,
+    what: StringView
+): AsyncIoPair fails SqlError {
+    if let te = check_deadline_timeout(deadline) {
+        var clean = move bytes;
+        crypto::cleanse(clean.as_mut_slice());
+        return err(move te);
+    }
+    let sr = await TdsSecretSendOp.new(move io, move bytes, deadline);
+    if (sr.timed_out) {
+        var e = SqlError.with_detail(.io_error, 0, "SQL Server login write timed out");
+        e.cause = SqlCause.timeout;
+        return err(move e);
+    }
+    if let e = sr.err {
+        return err(io_err_from(e, what));
+    }
+    return ok(secret_send_into_io(move sr));
+}
+
+async fn recv_async_deadlined(var io: AsyncIoPair, deadline: Instant?, what: StringView): AsyncIoPair fails SqlError {
+    if let te = check_deadline_timeout(deadline) {
+        return err(move te);
+    }
+    let out = await (TimedIoRecvOp {
+        op: AsyncIoRecvOp.new(move io),
+        timer: DeadlineTimer.new(deadline),
+    });
+    match move out {
+        .timed_out => {
+            var e = SqlError.with_detail(.io_error, 0, "SQL Server handshake read timed out");
+            e.cause = SqlCause.timeout;
+            return err(move e);
+        },
+        .done { reply: rr } => {
+            var err_opt: SqlError? = null;
+            match rr.res {
+                .ok { value: n } => {
+                    if (n == 0) {
+                        err_opt = io_lost_err("SQL Server closed connection during handshake");
+                    }
+                },
+                .err { error: e } => {
+                    err_opt = io_err_from(e, what);
+                },
+            }
+            let io_back = async_io_recv_into_io(move rr);
+            if let se = move err_opt {
+                return err(move se);
+            }
+            return ok(move io_back);
+        },
+    }
+}
+
+struct PreloginIoReply {
+    pub io: AsyncIoPair;
+    pub pre: prelogin::PreloginData;
+}
+
+async fn send_and_recv_prelogin_async(
+    var io: AsyncIoPair,
+    instance: String,
+    enc_byte: u8,
+    packet_size: usize,
+    max_reassembly: usize,
+    deadline: Instant?
+): PreloginIoReply fails SqlError {
+    var pre_body = WriteBuf.new(256);
+    match prelogin::write_prelogin(&mut pre_body, enc_byte, instance.view(), 0) {
+        ok() => {},
+        err(e) => {
+            return err(SqlError.with_detail(.protocol_error, 0, e.description()));
+        },
+    }
+    var pkt = ArrayList<u8>.with_capacity(128);
+    match packet::write_message_bytes(
+        &mut pkt,
+        packet::PKT_PRELOGIN,
+        pre_body.as_slice(),
+        packet_size,
+        max_reassembly
+    ) {
+        ok() => {},
+        err(e) => {
+            return err(SqlError.with_detail(.protocol_error, 0, e.description()));
+        },
+    }
+    let io_after_send = try await send_async_deadlined(
+        move io,
+        move pkt,
+        deadline,
+        "SQL Server PRELOGIN write failed"
+    );
+    io = move io_after_send;
+
+    var pr = PacketReader.new(max_reassembly);
+    while (true) {
+        let ready = match pr.next_message(&mut io.recv) {
+            ok(r) => r,
+            err(e) => {
+                return err(SqlError.with_detail(.protocol_error, 0, e.description()));
+            },
+        };
+        if (ready) {
+            let mtype = pr.msg_type();
+            if (mtype != packet::PKT_TABULAR_RESULT && mtype != packet::PKT_PRELOGIN) {
+                pr.release_current(&mut io.recv);
+                return err(
+                    SqlError.with_detail(
+                        .protocol_error,
+                        0,
+                        "unexpected TDS PRELOGIN reply type"
+                    )
+                );
+            }
+            let parsed = prelogin::parse_prelogin(pr.payload(&io.recv));
+            pr.release_current(&mut io.recv);
+            let pdata = match move parsed {
+                ok(p) => move p,
+                err(e) => {
+                    return err(
+                        SqlError.with_detail(.protocol_error, 0, e.description())
+                    );
+                },
+            };
+            return ok(PreloginIoReply { io: move io, pre: move pdata });
+        }
+        let io_next = try await recv_async_deadlined(
+            move io,
+            deadline,
+            "SQL Server PRELOGIN read failed"
+        );
+        io = move io_next;
+    }
+}
+
+fn unwrap_tcp_from_io(var io: AsyncIoPair): AsyncTcpStream {
+    if let s = async_transport_into_tcp(move io.tr) {
+        return move s;
+    }
+    assert(false, "TDS TLS upgrade expected AsyncTransport.tcp");
+    while (true) {}
+}
+
+fn finish_prelogin8_io(var rep: PreloginIoReply): AsyncIoPair fails SqlError {
+    if (rep.pre.encryption == null) {
+        return err(
+            SqlError.with_detail(
+                .protocol_error,
+                0,
+                "TDS 8.0 inner PRELOGIN missing ENCRYPTION option"
+            )
+        );
+    }
+    return ok(move rep.io);
+}
+
+fn prelogin7_server_enc(rep: &PreloginIoReply): u8 fails SqlError {
+    if let e_byte = rep.pre.encryption {
+        return ok(e_byte);
+    }
+    return err(
+        SqlError.with_detail(
+            .protocol_error,
+            0,
+            "TDS PRELOGIN response missing ENCRYPTION option"
+        )
+    );
+}
+
+fn prelogin_reply_into_io(var rep: PreloginIoReply): AsyncIoPair {
+    return move rep.io;
+}
+
+fn negotiate_result_into_io(var neg: NegotiateResult): AsyncIoPair {
+    return move neg.io;
+}
+
+async fn establish_tls8_async(var tcp: AsyncTcpStream, cfg: TdsConfig, deadline: Instant?): AsyncIoPair fails SqlError {
+    let ctx = try build_tds_tls_context(&cfg, true);
+    var sess = match ctx.new_session_sql(cfg.host.view(), cfg.verify_hostname) {
+        ok(s) => move s,
+        err(e) => {
+            return err(
+                tls_err_with_peer_hash("TDS 8.0 TLS session creation failed", &e, null)
+            );
+        },
+    };
+    var hs = await TdsTls8HandshakeOp.new(move tcp, move sess, deadline);
+    try tls8_reply_check_error(&hs);
+    var tcp_out = tls8_reply_take_tcp(&mut hs);
+    var sess_out = tls8_reply_take_sess(&mut hs);
+
+    var tls_stream = match await AsyncTlsStream<AsyncTcpStream>.from_session(
+        move tcp_out,
+        move sess_out
+    ) {
+        ok(ts) => move ts,
+        err(e) => {
+            return err(tls_err_with_peer_hash("TDS 8.0 TlsStream creation failed", &e, null));
+        },
+    };
+    let alpn_ok = if let proto = tls_stream.alpn_protocol() {
+        proto.view() == "tds/8.0"
+    } else {
+        false
+    };
+    if (!alpn_ok) {
+        return err(
+            SqlError.with_detail(
+                .protocol_error,
+                0,
+                "TDS 8.0 server did not negotiate ALPN tds/8.0"
+            )
+        );
+    }
+    var io = AsyncIoPair {
+        tr: AsyncTransport.of_stream(AsyncTdsTlsStream { inner: move tls_stream }),
+        recv: RecvBuf.new(cfg.max_reassembly + 4096),
+    };
+    let rep = try await send_and_recv_prelogin_async(
+        move io,
+        String.from(cfg.instance.view()),
+        prelogin::ENCRYPT_NOT_SUP,
+        cfg.packet_size,
+        cfg.max_reassembly,
+        deadline
+    );
+    return finish_prelogin8_io(move rep);
+}
+
+async fn establish_tls7_in_prelogin_async(
+    var io: AsyncIoPair,
+    cfg: TdsConfig,
+    deadline: Instant?
+): AsyncIoPair fails SqlError {
+    let ctx = try build_tds_tls_context(&cfg, false);
+    var sess = match ctx.new_session_sql(cfg.host.view(), cfg.verify_hostname) {
+        ok(s) => move s,
+        err(e) => {
+            return err(
+                tls_err_with_peer_hash("TDS 7.x TLS session creation failed", &e, null)
+            );
+        },
+    };
+    var pr = PacketReader.new(cfg.max_reassembly);
+    var tls_out = ArrayList<u8>.with_capacity(16384);
+
+    while (!sess.is_handshake_done()) {
+        var step_done = false;
+        var step_err: TlsError? = null;
+        match sess.handshake() {
+            ok(b) => {
+                step_done = b;
+            },
+            err(e) => {
+                step_err = move e;
+            },
+        }
+        if (sess.pending_output() > 0) {
+            tls_out.clear();
+            var chunk: u8[8192] = [0; 8192];
+            while (sess.pending_output() > 0) {
+                let got = sess.take_output(chunk[0..8192]);
+                if (got == 0) {
+                    break;
+                }
+                tls_out.extend_from_slice(chunk[0..got]);
+            }
+            var pkt_out = ArrayList<u8>.with_capacity(tls_out.len() + 32);
+            match packet::write_message_bytes(
+                &mut pkt_out,
+                packet::PKT_PRELOGIN,
+                tls_out.as_slice(),
+                cfg.packet_size,
+                cfg.max_reassembly
+            ) {
+                ok() => {},
+                err(e) => {
+                    return err(
+                        SqlError.with_detail(.protocol_error, 0, e.description())
+                    );
+                },
+            }
+            let io_sent = try await send_async_deadlined(
+                move io,
+                move pkt_out,
+                deadline,
+                "TDS 7.x PRELOGIN TLS write failed"
+            );
+            io = move io_sent;
+        }
+        if let e = move step_err {
+            return err(
+                tls_err_with_peer_hash("TDS 7.x PRELOGIN TLS handshake failed", &e, &sess)
+            );
+        }
+        if (step_done) {
+            break;
+        }
+        while (true) {
+            let ready = match pr.next_message(&mut io.recv) {
+                ok(r) => r,
+                err(e) => {
+                    return err(
+                        SqlError.with_detail(.protocol_error, 0, e.description())
+                    );
+                },
+            };
+            if (ready) {
+                let mtype = pr.msg_type();
+                if (mtype != packet::PKT_PRELOGIN && mtype != packet::PKT_TABULAR_RESULT) {
+                    pr.release_current(&mut io.recv);
+                    return err(
+                        SqlError.with_detail(
+                            .protocol_error,
+                            0,
+                            "unexpected TDS packet type during TLS PRELOGIN"
+                        )
+                    );
+                }
+                let feed_res = feed_session_all(&mut sess, pr.payload(&io.recv));
+                pr.release_current(&mut io.recv);
+                try move feed_res;
+                break;
+            }
+            let io_recvd = try await recv_async_deadlined(
+                move io,
+                deadline,
+                "TDS 7.x PRELOGIN TLS read failed"
+            );
+            io = move io_recvd;
+        }
+    }
+
+    var tcp = unwrap_tcp_from_io(move io);
+    var tls_stream = match await AsyncTlsStream<AsyncTcpStream>.from_session(move tcp, move sess) {
+        ok(ts) => move ts,
+        err(e) => {
+            return err(tls_err_with_peer_hash("TDS 7.x TlsStream creation failed", &e, null));
+        },
+    };
+    return ok(
+        AsyncIoPair {
+            tr: AsyncTransport.of_stream(AsyncTdsTlsStream { inner: move tls_stream }),
+            recv: RecvBuf.new(cfg.max_reassembly + 4096),
+        }
+    );
+}
+
+struct NegotiateResult {
+    pub io: AsyncIoPair;
+    pub tls_active: bool;
+}
+
+async fn negotiate_tds_transport_async(
+    var tcp: AsyncTcpStream,
+    cfg: TdsConfig,
+    deadline: Instant?
+): NegotiateResult fails SqlError {
+    if (cfg.encrypt == TdsEncrypt.strict) {
+        var io = try await establish_tls8_async(move tcp, move cfg, deadline);
+        return ok(NegotiateResult { io: move io, tls_active: true });
+    }
+    let init_io = AsyncIoPair {
+        tr: AsyncTransport.tcp { s: move tcp },
+        recv: RecvBuf.new(cfg.max_reassembly + 4096),
+    };
+    let rep = try await send_and_recv_prelogin_async(
+        move init_io,
+        String.from(cfg.instance.view()),
+        prelogin::ENCRYPT_ON,
+        cfg.packet_size,
+        cfg.max_reassembly,
+        deadline
+    );
+    let srv_enc = try prelogin7_server_enc(&rep);
+    var io = prelogin_reply_into_io(move rep);
+    if (srv_enc == prelogin::ENCRYPT_OFF) {
+        var se = SqlError.with_detail(
+            .io_error,
+            0,
+            "SQL Server returned ENCRYPT_OFF (login-only TLS mid-stream drop refused)"
+        );
+        se.cause = SqlCause.auth_failed;
+        return err(move se);
+    }
+    if (srv_enc == prelogin::ENCRYPT_NOT_SUP) {
+        if (cfg.encrypt == TdsEncrypt.mandatory) {
+            var se = SqlError.with_detail(
+                .io_error,
+                0,
+                "SQL Server does not support TLS required by encrypt=mandatory"
+            );
+            se.cause = SqlCause.auth_failed;
+            return err(move se);
+        }
+        return ok(NegotiateResult { io: move io, tls_active: false });
+    }
+    if (srv_enc == prelogin::ENCRYPT_ON || srv_enc == prelogin::ENCRYPT_REQ) {
+        var tls_io = try await establish_tls7_in_prelogin_async(move io, move cfg, deadline);
+        return ok(NegotiateResult { io: move tls_io, tls_active: true });
+    }
+    return err(
+        SqlError.with_detail(.protocol_error, 0, "unknown TDS PRELOGIN ENCRYPTION value")
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Statement & Connection structures
+// ---------------------------------------------------------------------------------------------
+
+struct CachedStmt {
+    handle: i32;
+    param_types: ArrayList<TdsParamType>;
+    cols: ArrayList<ColumnMeta>;
+}
+
+struct ActiveStmt {
+    sql: String;
+    num_params: usize;
+}
+
+/// Asynchronous native SQL Server (`TDS 7.4 / 8.0`) connection (`AsyncDriver`, `ColReader`).
+///
+/// SAFETY: owns its transport, buffers, statement cache, and active cursor exclusively;
+/// `ctl` and `wake_slot` are `AtomicShared` for cross-task cancellation.
+pub struct AsyncTdsConn impl AsyncDriver, ColReader, unsafe Transfer {
+    config: TdsConfig;
+    transport: AsyncTransport;
+    ctl: AtomicShared<QueryControl>;
+    wake_slot: AtomicShared<AsyncWakeSlot>;
+    recv: RecvBuf;
+    token_buf: RecvBuf;
+    write_buf: ArrayList<u8>;
+    write_pos: usize;
+    pkt_eom: bool;
+    in_msg: bool;
+    pending_row_consume: usize;
+    packet_size: usize;
+    collation: TdsCollation;
+    current_db: String;
+    tx_desc: u8[8];
+    in_tx: bool;
+    restore_isolation: bool;
+    pending_restore_isolation: bool;
+    tls_active: bool;
+    utf8_ext_ack: bool;
+    broken: bool;
+    resp_phase: u8;
+    packet_id: u8;
+    stmt_cache: StmtCache<CachedStmt>;
+    null_type_cache: StmtCache<ArrayList<TdsParamType>>;
+    pending_unprepares: ArrayList<i32>;
+    in_flight_unprepares: ArrayList<i32>;
+    active_stmts: ArrayList<ActiveStmt?>;
+    row_state: RowStreamState;
+    cursor_open: bool;
+    cursor_exhausted: bool;
+    cursor_cols: ArrayList<ColumnMeta>;
+    cursor_header: RowHeader;
+    cursor_spans: ArrayList<CellSpan>;
+    cursor_cells: ArrayList<DecodedCell>;
+    cursor_scratch: ArrayList<u8>;
+    pending_cursor_err: SqlError?;
+    op_kind: i32;
+    phase: i32;
+    next_phase: i32;
+    op_ready_handle: u32;
+    op_affected: u64;
+    op_err: SqlError?;
+    active_sql: String;
+    active_params: ArrayList<TdsParam>;
+    active_param_types: ArrayList<TdsParamType>;
+    active_want_rows: bool;
+    active_used_cache_hit: bool;
+    active_evict_count: usize;
+    active_attempt: usize;
+    active_null_cache_key: String;
+    desc_err: bool;
+    desc_fatal_err: SqlError?;
+    prep_handle: i32?;
+    prep_cols: ArrayList<ColumnMeta>;
+    prep_err: SqlError?;
+    prep_doneproc_idx: usize;
+    exec_affected: u64;
+    exec_err: SqlError?;
+    exec_needs_reprepare: bool;
+    exec_new_handle: i32?;
+    exec_cols_buf: ArrayList<ColumnMeta>;
+    exec_doneproc_idx: usize;
+    exec_saw_effect: bool;
+    cursor_opened_ok: bool;
+    fetch_has_row: bool;
+    saw_attn: bool;
+    call_timed_out: bool;
+    call_cancelled: bool;
+    cursor_timed_out: bool;
+    cursor_cancelled: bool;
+    cancel_dispatched: bool;
+    timeout_sleep: timer::Sleep?;
+    drain_sleep: timer::Sleep?;
+}
+
+drop fn AsyncTdsConn(self: &mut AsyncTdsConn) {
+    self.ctl.get().end_wire_call();
+    self.transport.clear_watches();
+    self.wake_slot.get().disarm();
+    self.timeout_sleep = null;
+    self.drain_sleep = null;
+    self.config.password.wipe();
+}
+
+pub fn AsyncTdsConn.is_tls(self: &Self): bool {
+    return self.tls_active;
+}
+
+pub fn AsyncTdsConn.is_broken(self: &Self): bool {
+    return self.broken;
+}
+
+pub fn AsyncTdsConn.stmt_cache_len(self: &Self): usize {
+    return self.stmt_cache.len();
+}
+
+pub fn AsyncTdsConn.current_database(self: &Self): StringView from self {
+    return self.current_db.view();
+}
+
+struct TdsLoginState {
+    config: TdsConfig;
+    io: AsyncIoPair?;
+    token_buf: RecvBuf;
+    pkt_eom: bool;
+    in_msg: bool;
+    packet_size: usize;
+    collation: TdsCollation;
+    current_db: String;
+    tx_desc: u8[8];
+    in_tx: bool;
+    tls_active: bool;
+    utf8_ext_ack: bool;
+    broken: bool;
+    row_state: RowStreamState;
+    cols: ArrayList<ColumnMeta>;
+    spans: ArrayList<CellSpan>;
+    scratch: ArrayList<u8>;
+}
+
+fn login_take_io(st: &mut TdsLoginState): AsyncIoPair {
+    let opt = memory::replace(&mut st.io, null);
+    if let p = move opt {
+        return move p;
+    }
+    assert(false, "TdsLoginState: missing AsyncIoPair");
+    while (true) {}
+}
+
+fn login_apply_envchange(st: &mut TdsLoginState, ev: EnvChange) {
+    match move ev {
+        .database { new_db, old_db: _ } => {
+            st.current_db = move new_db;
+        },
+        .packet_size { new_size } => {
+            if (new_size >= packet::MIN_PACKET_SIZE && new_size <= packet::MAX_PACKET_SIZE) {
+                st.packet_size = new_size;
+            }
+        },
+        .collation { new_coll } => {
+            st.collation = new_coll;
+        },
+        .begin_trans { descriptor } => {
+            st.tx_desc = descriptor;
+            st.in_tx = true;
+        },
+        .commit_trans => {
+            st.tx_desc = [0; 8];
+            st.in_tx = false;
+        },
+        .rollback_trans => {
+            st.tx_desc = [0; 8];
+            st.in_tx = false;
+        },
+        _ => {},
+    }
+}
+
+fn login_has_nonzero_tx_desc(st: &TdsLoginState): bool {
+    var i: usize = 0;
+    while (i < 8) {
+        if (st.tx_desc[i] != 0) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn login_update_tx_from_done(st: &mut TdsLoginState, status: u16) {
+    if ((status & token::DONE_INXACT) == 0) {
+        if ((status & token::DONE_MORE) == 0 && !login_has_nonzero_tx_desc(&*st)) {
+            st.in_tx = false;
+        }
+    }
+}
+
+fn finish_login_state(var st: TdsLoginState): AsyncTdsConn {
+    var io = login_take_io(&mut st);
+    let cache_cap = st.config.stmt_cache_capacity;
+    st.config.password.wipe();
+    return AsyncTdsConn {
+        config: move st.config,
+        transport: move io.tr,
+        ctl: QueryControl.new(),
+        wake_slot: AsyncWakeSlot.new(),
+        recv: move io.recv,
+        token_buf: move st.token_buf,
+        write_buf: ArrayList<u8>.new(),
+        write_pos: 0,
+        pkt_eom: false,
+        in_msg: false,
+        pending_row_consume: 0,
+        packet_size: st.packet_size,
+        collation: st.collation,
+        current_db: move st.current_db,
+        tx_desc: st.tx_desc,
+        in_tx: st.in_tx,
+        restore_isolation: false,
+        pending_restore_isolation: false,
+        tls_active: st.tls_active,
+        utf8_ext_ack: st.utf8_ext_ack,
+        broken: st.broken,
+        resp_phase: RESP_NOT_SENT,
+        packet_id: 0,
+        stmt_cache: StmtCache<CachedStmt>.new(cache_cap),
+        null_type_cache: StmtCache<ArrayList<TdsParamType>>.new(cache_cap),
+        pending_unprepares: ArrayList<i32>.new(),
+        in_flight_unprepares: ArrayList<i32>.new(),
+        active_stmts: ArrayList<ActiveStmt?>.new(),
+        row_state: RowStreamState.new(),
+        cursor_open: false,
+        cursor_exhausted: true,
+        cursor_cols: ArrayList<ColumnMeta>.new(),
+        cursor_header: RowHeader.new(ArrayList<String>.new()),
+        cursor_spans: ArrayList<CellSpan>.new(),
+        cursor_cells: ArrayList<DecodedCell>.new(),
+        cursor_scratch: ArrayList<u8>.new(),
+        pending_cursor_err: null,
+        op_kind: OP_NONE,
+        phase: PH_READY_IMMEDIATE,
+        next_phase: PH_READY_IMMEDIATE,
+        op_ready_handle: 0,
+        op_affected: 0,
+        op_err: null,
+        active_sql: String.new(),
+        active_params: ArrayList<TdsParam>.new(),
+        active_param_types: ArrayList<TdsParamType>.new(),
+        active_want_rows: false,
+        active_used_cache_hit: false,
+        active_evict_count: 0,
+        active_attempt: 0,
+        active_null_cache_key: String.new(),
+        desc_err: false,
+        desc_fatal_err: null,
+        prep_handle: null,
+        prep_cols: ArrayList<ColumnMeta>.new(),
+        prep_err: null,
+        prep_doneproc_idx: 0,
+        exec_affected: 0,
+        exec_err: null,
+        exec_needs_reprepare: false,
+        exec_new_handle: null,
+        exec_cols_buf: ArrayList<ColumnMeta>.new(),
+        exec_doneproc_idx: 0,
+        exec_saw_effect: false,
+        cursor_opened_ok: false,
+        fetch_has_row: false,
+        saw_attn: false,
+        call_timed_out: false,
+        call_cancelled: false,
+        cursor_timed_out: false,
+        cursor_cancelled: false,
+        cancel_dispatched: false,
+        timeout_sleep: null,
+        drain_sleep: null,
+    };
+}
+
+enum LoginConnectStep {
+    connected { conn: AsyncTdsConn },
+    route { host: String, port: u16 },
+}
+
+async fn login_step_async(var tcp: AsyncTcpStream, var cfg: TdsConfig, deadline: Instant?): LoginConnectStep fails SqlError {
+    let neg = try await negotiate_tds_transport_async(move tcp, cfg.clone(), deadline);
+    let tls_active = neg.tls_active;
+    var io = negotiate_result_into_io(move neg);
+
+    var login_body = ArrayList<u8>.with_capacity(512);
+    match login::write_login7(&cfg, &mut login_body) {
+        ok() => {},
+        err(e) => {
+            crypto::cleanse(login_body.as_mut_slice());
+            return err(move e);
+        },
+    }
+    var login_pkt = ArrayList<u8>.with_capacity(login_body.len() + 32);
+    match packet::write_message_bytes(
+        &mut login_pkt,
+        packet::PKT_LOGIN7,
+        login_body.as_slice(),
+        cfg.packet_size,
+        cfg.max_reassembly
+    ) {
+        ok() => {},
+        err(e) => {
+            crypto::cleanse(login_body.as_mut_slice());
+            crypto::cleanse(login_pkt.as_mut_slice());
+            return err(SqlError.with_detail(.protocol_error, 0, e.description()));
+        },
+    }
+    crypto::cleanse(login_body.as_mut_slice());
+    let io_after_login = try await send_secret_async_deadlined(
+        move io,
+        move login_pkt,
+        deadline,
+        "SQL Server LOGIN7 write failed"
+    );
+    io = move io_after_login;
+
+    let init_pkt_size = cfg.packet_size;
+    let max_reasm = cfg.max_reassembly;
+    let init_db = String.from(cfg.database.view());
+    var st = TdsLoginState {
+        config: move cfg,
+        io: move io,
+        token_buf: RecvBuf.new(max_reasm),
+        pkt_eom: false,
+        in_msg: true,
+        packet_size: init_pkt_size,
+        collation: TdsCollation.default(),
+        current_db: move init_db,
+        tx_desc: [0; 8],
+        in_tx: false,
+        tls_active: tls_active,
+        utf8_ext_ack: false,
+        broken: false,
+        row_state: RowStreamState.new(),
+        cols: ArrayList<ColumnMeta>.new(),
+        spans: ArrayList<CellSpan>.new(),
+        scratch: ArrayList<u8>.new(),
+    };
+
+    var got_loginack = false;
+    var route_host = String.new();
+    var route_port: u16 = 0;
+    var has_route = false;
+    var login_err: SqlError? = null;
+
+    while (true) {
+        var tok_step: TdsToken? = null;
+        var need_wire = false;
+        if (!st.token_buf.is_empty()) {
+            let step = match token::parse_next_token_stream(
+                st.token_buf.unread(),
+                st.cols.as_slice(),
+                st.config.max_field_bytes,
+                &mut st.row_state,
+                &mut st.spans,
+                &mut st.scratch
+            ) {
+                ok(s) => move s,
+                err(e) => {
+                    st.config.password.wipe();
+                    return err(
+                        SqlError.with_detail(.protocol_error, 0, e.description())
+                    );
+                },
+            };
+            match move step {
+                .need_more => {
+                    if (st.row_state.consumed_on_pause > 0) {
+                        discard st.token_buf.consume(st.row_state.consumed_on_pause);
+                        st.row_state.consumed_on_pause = 0;
+                    }
+                    if (st.pkt_eom) {
+                        st.config.password.wipe();
+                        return err(
+                            SqlError.with_detail(
+                                .protocol_error,
+                                0,
+                                "truncated TDS token during login"
+                            )
+                        );
+                    }
+                    need_wire = true;
+                },
+                .token { tok, consumed } => {
+                    st.row_state.consumed_on_pause = 0;
+                    discard st.token_buf.consume(consumed);
+                    tok_step = move tok;
+                },
+            }
+        } else if (st.pkt_eom) {
+            st.in_msg = false;
+            break;
+        } else {
+            need_wire = true;
+        }
+
+        if (need_wire) {
+            var io_cur = login_take_io(&mut st);
+            while (true) {
+                let fopt = match packet::stream_next_packet(
+                    &mut io_cur.recv,
+                    &mut st.token_buf,
+                    packet::PKT_TABULAR_RESULT
+                ) {
+                    ok(f) => f,
+                    err(e) => {
+                        st.config.password.wipe();
+                        return err(
+                            SqlError.with_detail(.protocol_error, 0, e.description())
+                        );
+                    },
+                };
+                if let info = fopt {
+                    st.pkt_eom = info.eom;
+                    st.io = move io_cur;
+                    break;
+                }
+                let io_next = match await recv_async_deadlined(
+                    move io_cur,
+                    deadline,
+                    "SQL Server login read failed"
+                ) {
+                    ok(back) => move back,
+                    err(e) => {
+                        st.config.password.wipe();
+                        return err(move e);
+                    },
+                };
+                io_cur = move io_next;
+            }
+            continue;
+        }
+
+        if let tok = move tok_step {
+            match move tok {
+                .loginack { interface_type: _, tds_version, prog_name: _, prog_ver: _ } => {
+                    if (tds_version == 0) {
+                        st.config.password.wipe();
+                        return err(
+                            SqlError.with_detail(
+                                .protocol_error,
+                                0,
+                                "SQL Server LOGINACK contained invalid tds_version 0"
+                            )
+                        );
+                    }
+                    got_loginack = true;
+                },
+                .col_metadata { cols } => {
+                    st.cols = move cols;
+                },
+                .featureextack { utf8_supported } => {
+                    st.utf8_ext_ack = utf8_supported;
+                },
+                .envchange { ev } => {
+                    var is_routing = false;
+                    match &ev {
+                        .routing { host, port } => {
+                            if (has_route) {
+                                st.config.password.wipe();
+                                return err(
+                                    SqlError.with_detail(
+                                        .protocol_error,
+                                        0,
+                                        "multiple TDS ROUTING tokens in login"
+                                    )
+                                );
+                            }
+                            route_host = String.from(host.view());
+                            route_port = *port;
+                            has_route = true;
+                            is_routing = true;
+                        },
+                        _ => {},
+                    }
+                    if (!is_routing) {
+                        login_apply_envchange(&mut st, move ev);
+                    }
+                },
+                .diag { d } => {
+                    if (d.is_error) {
+                        var se = diag_to_sql(&d, &mut st.broken);
+                        if (d.number == 18456) {
+                            se.cause = SqlCause.auth_failed;
+                        }
+                        if (login_err == null) {
+                            login_err = move se;
+                        }
+                    }
+                },
+                .done { token_id: _, status, cur_cmd: _, row_count: _ } => {
+                    login_update_tx_from_done(&mut st, status);
+                    if ((status & token::DONE_MORE) == 0 && st.pkt_eom && st.token_buf.is_empty()) {
+                        st.in_msg = false;
+                        break;
+                    }
+                },
+                _ => {},
+            }
+        }
+    }
+
+    if let le = move login_err {
+        st.config.password.wipe();
+        return err(move le);
+    }
+    if (has_route) {
+        st.config.password.wipe();
+        return ok(LoginConnectStep.route { host: move route_host, port: route_port });
+    }
+    if (!got_loginack) {
+        st.config.password.wipe();
+        return err(
+            SqlError.with_detail(
+                .protocol_error,
+                0,
+                "SQL Server login response missing LOGINACK"
+            )
+        );
+    }
+    return ok(LoginConnectStep.connected { conn: finish_login_state(move st) });
+}
+
+async fn connect_tds_owned_async(var cfg: TdsConfig): AsyncTdsConn fails SqlError {
+    if let err(e) = login::validate_config(&cfg) {
+        cfg.password.wipe();
+        return err(move e);
+    }
+    var cur_cfg = move cfg;
+    let total_deadline = Instant.now().checked_add(cur_cfg.connect_timeout);
+    var hops: usize = 0;
+
+    while (true) {
+        if let te = check_deadline_timeout(total_deadline) {
+            cur_cfg.password.wipe();
+            return err(move te);
+        }
+        let addrs = match tcp::resolve_host(cur_cfg.host.view(), cur_cfg.port) {
+            ok(a) => move a,
+            err(e) => {
+                cur_cfg.password.wipe();
+                return err(io_err_from(e, "SQL Server DNS resolution failed"));
+            },
+        };
+        if (addrs.is_empty()) {
+            cur_cfg.password.wipe();
+            return err(io_lost_err("SQL Server host resolved to no addresses"));
+        }
+        var tcp_opt: AsyncTcpStream? = null;
+        var last_err: io::Error? = null;
+        var ai: usize = 0;
+        while (ai < addrs.len()) {
+            match await async_tcp::TcpConnectOp.new(addrs[ai], total_deadline) {
+                .ok { value: s } => {
+                    tcp_opt = move s;
+                    break;
+                },
+                .err { error: e } => {
+                    last_err = e;
+                },
+            }
+            ai += 1;
+        }
+        var tcp = if let s = move tcp_opt {
+            move s
+        } else {
+            cur_cfg.password.wipe();
+            if let le = last_err {
+                return err(io_err_from(le, "SQL Server TCP connect failed"));
+            }
+            return err(io_lost_err("SQL Server TCP connect failed"));
+        };
+        discard tcp.set_nodelay(true);
+
+        let step = match await login_step_async(move tcp, cur_cfg.clone(), total_deadline) {
+            ok(s) => move s,
+            err(e) => {
+                cur_cfg.password.wipe();
+                return err(move e);
+            },
+        };
+        match move step {
+            .connected { conn } => {
+                cur_cfg.password.wipe();
+                return ok(move conn);
+            },
+            .route { host, port } => {
+                if (hops >= token::MAX_ROUTING_HOPS) {
+                    cur_cfg.password.wipe();
+                    return err(
+                        SqlError.with_detail(
+                            .protocol_error,
+                            0,
+                            "TDS login routing hop limit exceeded"
+                        )
+                    );
+                }
+                hops += 1;
+                cur_cfg.host = move host;
+                cur_cfg.port = port;
+            },
+        }
+    }
+    cur_cfg.password.wipe();
+    return err(io_lost_err("SQL Server connect failed"));
+}
+
+/// Connects and authenticates asynchronously to SQL Server using `cfg`.
+pub async fn AsyncTdsConn.connect(cfg: &TdsConfig): AsyncTdsConn fails SqlError {
+    return await connect_tds_owned_async(cfg.clone());
+}
+
+/// Connects asynchronously using `cfg` and returns an erased `AsyncWireConn`.
+pub(std) async fn connect_wire_async(cfg: &TdsConfig): AsyncWireConn fails SqlError {
+    let conn = try await connect_tds_owned_async(cfg.clone());
+    return ok(AsyncWireConn.new<AsyncTdsConn>(move conn));
+}
+
+/// Connects asynchronously using `var cfg` (owned) and returns an erased `AsyncWireConn`.
+pub(std) async fn connect_wire_cfg_owned_async(var cfg: TdsConfig): AsyncWireConn fails SqlError {
+    let conn = try await connect_tds_owned_async(move cfg);
+    return ok(AsyncWireConn.new<AsyncTdsConn>(move conn));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Internal Wire I/O, Token Streaming & Statement Cache Helpers
+// ---------------------------------------------------------------------------------------------
+
+fn AsyncTdsConn.next_packet_id(self: &mut Self): u8 {
+    self.packet_id = (((self.packet_id as u16) + 1) & 0xFF) as u8;
+    return self.packet_id;
+}
+
+fn AsyncTdsConn.begin_response_stream(self: &mut Self) {
+    self.release_pending_row();
+    self.row_state.reset();
+    self.token_buf.clear();
+    self.pkt_eom = false;
+    self.in_msg = true;
+}
+
+fn AsyncTdsConn.release_pending_row(self: &mut Self) {
+    if (self.pending_row_consume > 0) {
+        discard self.token_buf.consume(self.pending_row_consume);
+        self.pending_row_consume = 0;
+    }
+}
+
+fn AsyncTdsConn.apply_envchange(self: &mut Self, ev: EnvChange) {
+    match move ev {
+        .database { new_db, old_db: _ } => {
+            self.current_db = move new_db;
+        },
+        .packet_size { new_size } => {
+            if (new_size >= packet::MIN_PACKET_SIZE && new_size <= packet::MAX_PACKET_SIZE) {
+                self.packet_size = new_size;
+            }
+        },
+        .collation { new_coll } => {
+            self.collation = new_coll;
+        },
+        .begin_trans { descriptor } => {
+            self.tx_desc = descriptor;
+            self.in_tx = true;
+        },
+        .commit_trans => {
+            self.tx_desc = [0; 8];
+            self.in_tx = false;
+        },
+        .rollback_trans => {
+            self.tx_desc = [0; 8];
+            self.in_tx = false;
+        },
+        _ => {},
+    }
+}
+
+fn AsyncTdsConn.has_nonzero_tx_desc(self: &Self): bool {
+    var i: usize = 0;
+    while (i < 8) {
+        if (self.tx_desc[i] != 0) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn AsyncTdsConn.update_tx_from_done(self: &mut Self, status: u16) {
+    if ((status & token::DONE_INXACT) == 0) {
+        if ((status & token::DONE_MORE) == 0 && !self.has_nonzero_tx_desc()) {
+            self.in_tx = false;
+        }
+    }
+}
+
+fn AsyncTdsConn.set_cursor_cols(self: &mut Self, cols: ArrayList<ColumnMeta>) {
+    self.cursor_cols = move cols;
+    var names = ArrayList<String>.with_capacity(self.cursor_cols.len());
+    var ci: usize = 0;
+    while (ci < self.cursor_cols.len()) {
+        names.push(String.from(self.cursor_cols[ci].name.view()));
+        ci += 1;
+    }
+    self.cursor_header = RowHeader.new(move names);
+}
+
+fn AsyncTdsConn.invalidate_stmt_cache(self: &mut Self) {
+    let drained = self.stmt_cache.drain();
+    var i: usize = 0;
+    while (i < drained.len()) {
+        if (drained[i].value.handle > 0) {
+            self.pending_unprepares.push(drained[i].value.handle);
+        }
+        i += 1;
+    }
+    discard self.null_type_cache.drain();
+}
+
+fn AsyncTdsConn.take_pending_unprepares(self: &mut Self): ArrayList<i32> {
+    return memory::replace(&mut self.pending_unprepares, ArrayList<i32>.new());
+}
+
+fn AsyncTdsConn.restore_in_flight_unprepares(self: &mut Self) {
+    if (self.in_flight_unprepares.is_empty()) {
+        return;
+    }
+    var restored = ArrayList<i32>.with_capacity(
+        self.in_flight_unprepares.len() + self.pending_unprepares.len()
+    );
+    var i: usize = 0;
+    while (i < self.in_flight_unprepares.len()) {
+        restored.push(self.in_flight_unprepares[i]);
+        i += 1;
+    }
+    i = 0;
+    while (i < self.pending_unprepares.len()) {
+        restored.push(self.pending_unprepares[i]);
+        i += 1;
+    }
+    self.pending_unprepares = move restored;
+    self.in_flight_unprepares.clear();
+}
+
+fn AsyncTdsConn.record_prepared_handle(
+    self: &mut Self,
+    sql: StringView,
+    handle: i32,
+    param_types: ArrayList<TdsParamType>,
+    cols: ArrayList<ColumnMeta>
+) {
+    if (handle <= 0 || self.stmt_cache.capacity() == 0) {
+        return;
+    }
+    if let evicted = self.stmt_cache.insert(
+        sql,
+        CachedStmt { handle: handle, param_types: move param_types, cols: move cols }
+    ) {
+        if (evicted.value.handle > 0 && evicted.value.handle != handle) {
+            self.pending_unprepares.push(evicted.value.handle);
+        }
+    }
+}
+
+fn AsyncTdsConn.alloc_active_slot(self: &mut Self, st: ActiveStmt): u32 {
+    var i: usize = 0;
+    while (i < self.active_stmts.len()) {
+        if (self.active_stmts[i] == null) {
+            self.active_stmts[i] = move st;
+            return (i + 1) as u32;
+        }
+        i += 1;
+    }
+    let id = (self.active_stmts.len() + 1) as u32;
+    self.active_stmts.push(move st);
+    return id;
+}
+
+fn AsyncTdsConn.begin_call_controls(self: &mut Self) {
+    self.call_timed_out = false;
+    self.call_cancelled = false;
+    self.cancel_dispatched = false;
+    self.timeout_sleep = null;
+    self.drain_sleep = null;
+    self.wake_slot.get().disarm();
+
+    var addr: usize = 0;
+    unsafe {
+        addr = (&raw *self.wake_slot.get()).expose_provenance();
+    }
+    let ctl = self.ctl.get();
+    ctl.begin_wire_call(addr, async_wire_wake);
+    let limit = ctl.timeout_limit_ns();
+    if (limit != 0) {
+        self.timeout_sleep = timer::sleep(Duration.from_nanos(limit));
+    }
+}
+
+fn AsyncTdsConn.end_call_controls(self: &mut Self) {
+    self.ctl.get().end_wire_call();
+    self.wake_slot.get().disarm();
+    self.timeout_sleep = null;
+    self.drain_sleep = null;
+    self.op_kind = OP_NONE;
+    self.in_flight_unprepares.clear();
+}
+
+fn AsyncTdsConn.queue_tds_payload(
+    self: &mut Self,
+    pkt_type: u8,
+    payload: Slice<u8>,
+    next_ph: i32
+): bool {
+    let cap_limit = payload.len() + (payload.len() / packet::MIN_PACKET_SIZE + 2) * packet::HEADER_LEN + 64;
+    self.write_buf.clear();
+    self.write_pos = 0;
+    self.write_buf.reserve(cap_limit);
+    match packet::write_message_bytes(
+        &mut self.write_buf,
+        pkt_type,
+        payload,
+        self.packet_size,
+        cap_limit
+    ) {
+        ok() => {},
+        err(e) => {
+            self.restore_in_flight_unprepares();
+            self.op_err = SqlError.with_detail(.protocol_error, 0, e.description());
+            return false;
+        },
+    }
+    self.resp_phase = RESP_NOT_SENT;
+    self.phase = PH_WRITE_BYTES;
+    self.next_phase = next_ph;
+    return true;
+}
+
+fn AsyncTdsConn.queue_attention_packet(self: &mut Self) {
+    self.release_pending_row();
+    self.write_buf.clear();
+    self.write_pos = 0;
+    var wb = WriteBuf.new(packet::HEADER_LEN);
+    match packet::write_header(
+        &mut wb,
+        packet::PKT_ATTENTION,
+        packet::STATUS_EOM,
+        packet::HEADER_LEN as u16,
+        0,
+        self.next_packet_id()
+    ) {
+        ok() => {},
+        err(_) => {
+            self.mark_broken();
+            return;
+        },
+    }
+    self.write_buf.extend_from_slice(wb.as_slice());
+    self.saw_attn = false;
+    self.drain_sleep = timer::sleep(Duration.from_secs(ATTENTION_DRAIN_SECS));
+    self.phase = PH_ATTENTION_WRITE;
+    self.next_phase = PH_ATTENTION_DRAIN;
+}
+
+fn AsyncTdsConn.flush_write_step(
+    self: &mut Self,
+    cx: &mut task::Context,
+    reset_stream: bool
+): i32 {
+    while (self.write_pos < self.write_buf.len()) {
+        let s = self.write_buf.as_slice()[self.write_pos..self.write_buf.len()];
+        match self.transport.poll_write(cx, s) {
+            .pending => {
+                return 0;
+            },
+            .ready { value } => {
+                match value {
+                    .ok { value: n } => {
+                        if (n == 0) {
+                            self.mark_broken();
+                            self.op_err = io_lost_err("SQL Server socket accepted 0 bytes");
+                            return -1;
+                        }
+                        self.resp_phase = RESP_PARTIAL_WRITE;
+                        self.write_pos += n;
+                    },
+                    .err { error: e } => {
+                        self.mark_broken();
+                        self.op_err = io_err_from(e, "SQL Server socket write failed");
+                        return -1;
+                    },
+                }
+            },
+        }
+    }
+    match self.transport.poll_flush(cx) {
+        .pending => {
+            return 0;
+        },
+        .ready { value: err_opt } => {
+            if let e = err_opt {
+                self.mark_broken();
+                self.op_err = io_err_from(e, "SQL Server socket flush failed");
+                return -1;
+            }
+            self.write_buf.clear();
+            self.write_pos = 0;
+            self.in_flight_unprepares.clear();
+            if (reset_stream) {
+                self.resp_phase = RESP_AWAITING_TOKENS;
+                self.begin_response_stream();
+            } else {
+                self.resp_phase = RESP_NOT_SENT;
+            }
+            return 1;
+        },
+    }
+}
+
+/// Polls next TDS token from `token_buf`, reading from `transport` -> `recv` -> `token_buf` as
+/// needed. Returns:
+/// - `1` + sets `tok_out` when a token is parsed (retaining `ROW` bytes via `pending_row_consume`)
+/// - `2` when message reached `EOM` cleanly with empty `token_buf`
+/// - `0` when waiting on socket readiness (`Poll.pending`)
+/// - `-1` on I/O or protocol error (setting `self.op_err` and `self.broken`).
+fn AsyncTdsConn.poll_next_token_step(
+    self: &mut Self,
+    cx: &mut task::Context,
+    tok_out: &mut (TdsToken?)
+): i32 {
+    *tok_out = null;
+    self.release_pending_row();
+    while (true) {
+        if (!self.token_buf.is_empty()) {
+            let step = match token::parse_next_token_stream(
+                self.token_buf.unread(),
+                self.cursor_cols.as_slice(),
+                self.config.max_field_bytes,
+                &mut self.row_state,
+                &mut self.cursor_spans,
+                &mut self.cursor_scratch
+            ) {
+                ok(s) => move s,
+                err(e) => {
+                    self.mark_broken();
+                    self.op_err = SqlError.with_detail(.protocol_error, 0, e.description());
+                    return -1;
+                },
+            };
+            match move step {
+                .need_more => {
+                    if (self.row_state.consumed_on_pause > 0) {
+                        discard self.token_buf.consume(self.row_state.consumed_on_pause);
+                        self.row_state.consumed_on_pause = 0;
+                    }
+                    if (self.pkt_eom) {
+                        self.mark_broken();
+                        self.op_err = SqlError.with_detail(
+                            .protocol_error,
+                            0,
+                            "truncated TDS token at end of packet stream"
+                        );
+                        return -1;
+                    }
+                },
+                .token { tok, consumed } => {
+                    self.row_state.consumed_on_pause = 0;
+                    let keep_row = match &tok {
+                        .row => true,
+                        _ => false,
+                    };
+                    if (keep_row) {
+                        self.pending_row_consume = consumed;
+                    } else {
+                        discard self.token_buf.consume(consumed);
+                    }
+                    *tok_out = move tok;
+                    return 1;
+                },
+            }
+        }
+        if (self.pkt_eom) {
+            if (self.row_state.active) {
+                self.row_state.reset();
+                self.mark_broken();
+                self.op_err = SqlError.with_detail(
+                    .protocol_error,
+                    0,
+                    "truncated TDS token at end of packet stream"
+                );
+                return -1;
+            }
+            self.in_msg = false;
+            return 2;
+        }
+        while (true) {
+            let fopt = match packet::stream_next_packet(
+                &mut self.recv,
+                &mut self.token_buf,
+                packet::PKT_TABULAR_RESULT
+            ) {
+                ok(f) => f,
+                err(e) => {
+                    self.mark_broken();
+                    self.op_err = SqlError.with_detail(.protocol_error, 0, e.description());
+                    return -1;
+                },
+            };
+            if let info = fopt {
+                self.pkt_eom = info.eom;
+                break;
+            }
+            var scratch: u8[STREAM_READ_CHUNK] = [0; STREAM_READ_CHUNK];
+            match self.transport.poll_read(cx, &mut scratch[..]) {
+                .pending => {
+                    return 0;
+                },
+                .ready { value } => {
+                    match value {
+                        .ok { value: n } => {
+                            if (n == 0) {
+                                self.mark_broken();
+                                self.op_err = io_lost_err("SQL Server closed connection");
+                                return -1;
+                            }
+                            match self.recv.feed(scratch[0..n]) {
+                                ok() => {},
+                                err(_) => {
+                                    self.mark_broken();
+                                    self.op_err = SqlError.with_detail(
+                                        .protocol_error,
+                                        0,
+                                        "TDS receive buffer limit exceeded"
+                                    );
+                                    return -1;
+                                },
+                            }
+                        },
+                        .err { error: e } => {
+                            self.mark_broken();
+                            self.op_err = io_err_from(e, "SQL Server socket read failed");
+                            return -1;
+                        },
+                    }
+                },
+            }
+        }
+    }
+}
+
+fn AsyncTdsConn.reset_exec_accumulators(self: &mut Self) {
+    self.exec_affected = 0;
+    self.exec_err = null;
+    self.exec_needs_reprepare = false;
+    self.exec_new_handle = null;
+    self.exec_cols_buf.clear();
+    self.exec_doneproc_idx = 0;
+    self.exec_saw_effect = false;
+    self.cursor_opened_ok = false;
+}
+
+fn AsyncTdsConn.begin_statement_send(self: &mut Self, force_reprepare: bool): bool {
+    self.cursor_cols.clear();
+    self.reset_exec_accumulators();
+    let want_rows = self.active_want_rows;
+    let target_ph = if (want_rows) { PH_READ_OPEN_CURSOR } else { PH_READ_EXEC };
+
+    if (self.active_params.is_empty()) {
+        if (contains_ddl_keyword(self.active_sql.view())) {
+            self.invalidate_stmt_cache();
+        }
+        let batch = match rpc::build_sql_batch(self.active_sql.view(), self.tx_desc) {
+            ok(b) => move b,
+            err(e) => {
+                self.op_err = move e;
+                return false;
+            },
+        };
+        self.active_used_cache_hit = false;
+        self.active_evict_count = 0;
+        self.active_param_types.clear();
+        return self.queue_tds_payload(packet::PKT_SQL_BATCH, batch.as_slice(), target_ph);
+    }
+
+    var cached_handle: i32? = null;
+    var cached_types = ArrayList<TdsParamType>.new();
+    var cache_hit = false;
+
+    if (!force_reprepare && self.stmt_cache.capacity() > 0) {
+        if let entry = self.stmt_cache.get(self.active_sql.view()) {
+            if (entry.param_types.len() == self.active_params.len()) {
+                var compat = true;
+                var i: usize = 0;
+                while (i < self.active_params.len()) {
+                    let is_c = match rpc::param_type_compatible(
+                        &entry.param_types[i],
+                        &self.active_params[i]
+                    ) {
+                        ok(v) => v,
+                        err(e) => {
+                            self.op_err = move e;
+                            return false;
+                        },
+                    };
+                    if (!is_c) {
+                        compat = false;
+                        break;
+                    }
+                    i += 1;
+                }
+                if (compat) {
+                    cached_handle = entry.handle;
+                    cached_types = clone_param_types(entry.param_types.as_slice());
+                    cache_hit = true;
+                }
+            }
+            if (!cache_hit) {
+                if let old = self.stmt_cache.remove(self.active_sql.view()) {
+                    if (old.handle > 0) {
+                        self.pending_unprepares.push(old.handle);
+                    }
+                }
+            }
+        }
+    } else if (force_reprepare && self.stmt_cache.capacity() > 0) {
+        discard self.stmt_cache.remove(self.active_sql.view());
+    }
+
+    if (cache_hit) {
+        if let h = cached_handle {
+            self.in_flight_unprepares = self.take_pending_unprepares();
+            let evict_len = self.in_flight_unprepares.len();
+            let req = match rpc::build_rpc_execute(
+                h,
+                cached_types.as_slice(),
+                self.active_params.as_slice(),
+                &self.collation,
+                self.tx_desc,
+                self.in_flight_unprepares.as_slice()
+            ) {
+                ok(r) => move r,
+                err(e) => {
+                    self.restore_in_flight_unprepares();
+                    self.op_err = move e;
+                    return false;
+                },
+            };
+            self.active_used_cache_hit = true;
+            self.active_evict_count = evict_len;
+            self.active_param_types = move cached_types;
+            return self.queue_tds_payload(packet::PKT_RPC, req.as_slice(), target_ph);
+        }
+    }
+
+    // Infer parameter types and check for NULL parameters requiring sp_describe_undeclared_parameters.
+    var ptypes = ArrayList<TdsParamType>.with_capacity(self.active_params.len());
+    var has_null = false;
+    var cache_key = String.with_capacity(
+        self.active_sql.view().byte_len() + self.active_params.len() + 2
+    );
+    var pi: usize = 0;
+    while (pi < self.active_params.len()) {
+        let inferred = match rpc::infer_param_type(&self.active_params[pi], null) {
+            ok(t) => move t,
+            err(e) => {
+                self.op_err = move e;
+                return false;
+            },
+        };
+        ptypes.push(move inferred);
+        let is_n = match &self.active_params[pi] {
+            .null_val => true,
+            _ => false,
+        };
+        if (is_n) {
+            has_null = true;
+            cache_key.push('1');
+        } else {
+            cache_key.push('0');
+        }
+        pi += 1;
+    }
+    cache_key.push(':');
+    cache_key.push_str(self.active_sql.view());
+    self.active_param_types = move ptypes;
+    self.active_null_cache_key = move cache_key;
+
+    if (has_null) {
+        var cached_null_hit = false;
+        if (self.null_type_cache.capacity() > 0) {
+            if let cached = self.null_type_cache.get(self.active_null_cache_key.view()) {
+                if (cached.len() == self.active_params.len()) {
+                    var j: usize = 0;
+                    while (j < self.active_params.len()) {
+                        let is_n = match &self.active_params[j] {
+                            .null_val => true,
+                            _ => false,
+                        };
+                        if (is_n) {
+                            self.active_param_types[j] = (*cached)[j].clone();
+                        }
+                        j += 1;
+                    }
+                    cached_null_hit = true;
+                }
+            }
+        }
+        if (!cached_null_hit) {
+            let req = match rpc::build_rpc_describe_undeclared(
+                self.active_sql.view(),
+                "",
+                &self.collation,
+                self.tx_desc
+            ) {
+                ok(r) => move r,
+                err(e) => {
+                    self.op_err = move e;
+                    return false;
+                },
+            };
+            self.desc_err = false;
+            self.desc_fatal_err = null;
+            return self.queue_tds_payload(
+                packet::PKT_RPC,
+                req.as_slice(),
+                PH_READ_DESCRIBE_NULLS
+            );
+        }
+    }
+
+    return self.continue_after_null_types();
+}
+
+fn AsyncTdsConn.continue_after_null_types(self: &mut Self): bool {
+    self.cursor_cols.clear();
+    self.reset_exec_accumulators();
+    let want_rows = self.active_want_rows;
+    let target_ph = if (want_rows) { PH_READ_OPEN_CURSOR } else { PH_READ_EXEC };
+
+    self.in_flight_unprepares = self.take_pending_unprepares();
+    let evict_len = self.in_flight_unprepares.len();
+    self.active_used_cache_hit = false;
+    self.active_evict_count = evict_len;
+
+    if (self.stmt_cache.capacity() == 0) {
+        let req = match rpc::build_rpc_executesql(
+            self.active_sql.view(),
+            self.active_param_types.as_slice(),
+            self.active_params.as_slice(),
+            &self.collation,
+            self.tx_desc,
+            self.in_flight_unprepares.as_slice()
+        ) {
+            ok(r) => move r,
+            err(e) => {
+                self.restore_in_flight_unprepares();
+                self.op_err = move e;
+                return false;
+            },
+        };
+        return self.queue_tds_payload(packet::PKT_RPC, req.as_slice(), target_ph);
+    }
+
+    if (want_rows) {
+        let prep_req = match rpc::build_rpc_prepare(
+            self.active_sql.view(),
+            self.active_param_types.as_slice(),
+            &self.collation,
+            self.tx_desc,
+            self.in_flight_unprepares.as_slice()
+        ) {
+            ok(r) => move r,
+            err(e) => {
+                self.restore_in_flight_unprepares();
+                self.op_err = move e;
+                return false;
+            },
+        };
+        self.prep_handle = null;
+        self.prep_cols.clear();
+        self.prep_err = null;
+        self.prep_doneproc_idx = 0;
+        return self.queue_tds_payload(
+            packet::PKT_RPC,
+            prep_req.as_slice(),
+            PH_READ_SP_PREPARE
+        );
+    }
+
+    let req = match rpc::build_rpc_prepexec(
+        self.active_sql.view(),
+        self.active_param_types.as_slice(),
+        self.active_params.as_slice(),
+        &self.collation,
+        self.tx_desc,
+        self.in_flight_unprepares.as_slice()
+    ) {
+        ok(r) => move r,
+        err(e) => {
+            self.restore_in_flight_unprepares();
+            self.op_err = move e;
+            return false;
+        },
+    };
+    return self.queue_tds_payload(packet::PKT_RPC, req.as_slice(), target_ph);
+}
+
+fn AsyncTdsConn.set_timeout_error(self: &mut Self, is_cursor: bool) {
+    if ((is_cursor && self.cursor_cancelled) || (!is_cursor && self.call_cancelled)) {
+        self.op_err = make_interrupt_err(true, "query cancelled", "query timed out");
+    } else {
+        self.op_err = make_interrupt_err(false, "query cancelled", "query timed out");
+    }
+}
+
+/// Polls wake/timeout state, dispatches `PKT_ATTENTION` if a response is in flight, and checks
+/// drain expiration. Returns `true` when the caller should abort immediately (either pre-send
+/// cancel without breaking connection, or broken partial-write / drain timeout).
+fn AsyncTdsConn.poll_cancel_step(self: &mut Self, cx: &mut task::Context, is_cursor: bool): bool {
+    self.wake_slot.get().arm(cx.waker());
+    if (self.phase == PH_ATTENTION_WRITE || self.phase == PH_ATTENTION_DRAIN) {
+        if let ds = &mut self.drain_sleep {
+            match ds.poll(cx) {
+                .ready { value: _ } => {
+                    self.drain_sleep = null;
+                    self.mark_broken();
+                    self.cursor_cols.clear();
+                    self.set_timeout_error(is_cursor);
+                    return true;
+                },
+                .pending => {},
+            }
+        }
+        return false;
+    }
+
+    if (!self.cancel_dispatched) {
+        if (self.ctl.get().cancel_was_sent() || self.wake_slot.get().was_cancelled()) {
+            if (is_cursor) {
+                self.cursor_cancelled = true;
+            } else {
+                self.call_cancelled = true;
+            }
+        }
+        var fired = false;
+        if let slp = &mut self.timeout_sleep {
+            match slp.poll(cx) {
+                .ready { value: _ } => {
+                    fired = true;
+                    self.timeout_sleep = null;
+                },
+                .pending => {},
+            }
+        }
+        if (fired) {
+            if (is_cursor) {
+                self.cursor_timed_out = true;
+            } else {
+                self.call_timed_out = true;
+            }
+        }
+        let triggered = if (is_cursor) {
+            self.cursor_timed_out || self.cursor_cancelled
+        } else {
+            self.call_timed_out || self.call_cancelled
+        };
+        if (triggered) {
+            self.cancel_dispatched = true;
+            if (!is_cursor && self.resp_phase == RESP_NOT_SENT && self.write_pos == 0) {
+                self.restore_in_flight_unprepares();
+                self.write_buf.clear();
+                self.cursor_cols.clear();
+                self.op_err = make_interrupt_err(
+                    self.call_cancelled,
+                    "query cancelled before send",
+                    "query timed out before send"
+                );
+                return true;
+            }
+            if (self.resp_phase == RESP_PARTIAL_WRITE) {
+                self.mark_broken();
+                self.write_buf.clear();
+                self.cursor_cols.clear();
+                self.set_timeout_error(is_cursor);
+                return true;
+            }
+            self.cursor_open = false;
+            self.cursor_exhausted = true;
+            self.queue_attention_packet();
+            if (self.broken) {
+                self.cursor_cols.clear();
+                self.set_timeout_error(is_cursor);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Core protocol step state machine
+// ---------------------------------------------------------------------------------------------
+
+fn AsyncTdsConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
+    while (true) {
+        if (self.phase == PH_READY_IMMEDIATE) {
+            return STEP_DONE;
+        }
+        if (self.phase == PH_WRITE_BYTES) {
+            let wrc = self.flush_write_step(cx, true);
+            if (wrc == 0) {
+                return STEP_WAIT;
+            }
+            if (wrc < 0) {
+                return STEP_ERR;
+            }
+            self.phase = self.next_phase;
+            continue;
+        }
+        if (self.phase == PH_ATTENTION_WRITE) {
+            let wrc = self.flush_write_step(cx, false);
+            if (wrc == 0) {
+                return STEP_WAIT;
+            }
+            if (wrc < 0) {
+                self.cursor_cols.clear();
+                return STEP_ERR;
+            }
+            self.phase = PH_ATTENTION_DRAIN;
+            continue;
+        }
+
+        var tok_opt: TdsToken? = null;
+        let trc = self.poll_next_token_step(cx, &mut tok_opt);
+        if (trc == 0) {
+            return STEP_WAIT;
+        }
+        if (trc < 0) {
+            if (self.phase == PH_ATTENTION_DRAIN) {
+                self.cursor_cols.clear();
+            }
+            return STEP_ERR;
+        }
+        let is_eof = trc == 2;
+
+        if (self.phase == PH_ATTENTION_DRAIN) {
+            if (is_eof) {
+                if (self.saw_attn) {
+                    self.release_pending_row();
+                    self.cursor_cols.clear();
+                    self.in_msg = false;
+                    self.resp_phase = RESP_NOT_SENT;
+                    if (self.op_kind == OP_CLOSE_CURSOR) {
+                        return STEP_DONE;
+                    }
+                    self.set_timeout_error(self.op_kind == OP_FETCH);
+                    return STEP_ERR;
+                }
+                // Server flushed an earlier packet with EOM before DONE_ATTN arrived; keep reading
+                // while preserving `cursor_cols`.
+                self.begin_response_stream();
+                continue;
+            }
+            if let tok = move tok_opt {
+                match move tok {
+                    .col_metadata { cols } => {
+                        self.cursor_cols = move cols;
+                    },
+                    .envchange { ev } => {
+                        self.apply_envchange(move ev);
+                    },
+                    .diag { d } => {
+                        if (d.is_error && is_auto_abort_err(d.number)) {
+                            self.tx_desc = [0; 8];
+                            self.in_tx = false;
+                        }
+                        if (d.is_error && d.class >= 20) {
+                            self.mark_broken();
+                        }
+                    },
+                    .done { token_id: _, status, cur_cmd: _, row_count: _ } => {
+                        self.update_tx_from_done(status);
+                        if ((status & token::DONE_ATTN) != 0) {
+                            self.saw_attn = true;
+                            if (self.pkt_eom && self.token_buf.is_empty()) {
+                                self.release_pending_row();
+                                self.cursor_cols.clear();
+                                self.in_msg = false;
+                                self.resp_phase = RESP_NOT_SENT;
+                                if (self.op_kind == OP_CLOSE_CURSOR) {
+                                    return STEP_DONE;
+                                }
+                                self.set_timeout_error(self.op_kind == OP_FETCH);
+                                return STEP_ERR;
+                            }
+                        }
+                    },
+                    _ => {},
+                }
+            }
+            continue;
+        }
+
+        if (self.phase == PH_READ_DESCRIBE_NULLS) {
+            var finished = is_eof;
+            if (!is_eof) {
+                if let tok = move tok_opt {
+                    match move tok {
+                        .col_metadata { cols } => {
+                            self.cursor_cols = move cols;
+                        },
+                        .row => {
+                            if (!self.desc_err && self.cursor_cols.len() >= 4) {
+                                match codec::decode_row_cells(
+                                    self.token_buf.unread(),
+                                    self.cursor_cols.as_slice(),
+                                    self.cursor_spans.as_slice(),
+                                    &mut self.cursor_scratch,
+                                    &mut self.cursor_cells
+                                ) {
+                                    ok() => {
+                                        let ord = self.cursor_cells[0].i64_val;
+                                        let ty_cell = &self.cursor_cells[3];
+                                        if (ord >= 1 && (ord as usize) <= self.active_params.len() && ty_cell.col_type == value::COL_TEXT) {
+                                            let idx = (ord as usize) - 1;
+                                            let is_null = match &self.active_params[idx] {
+                                                .null_val => true,
+                                                _ => false,
+                                            };
+                                            if (is_null) {
+                                                let b = if (ty_cell.from_scratch) {
+                                                    self.cursor_scratch.as_slice()[ty_cell.start..ty_cell.end]
+                                                } else {
+                                                    self.token_buf.unread()[ty_cell.start..ty_cell.end]
+                                                };
+                                                match utf8::view(b) {
+                                                    ok(sv) => {
+                                                        self.active_param_types[idx] = rpc::parse_suggested_param_type(
+                                                            sv
+                                                        );
+                                                    },
+                                                    err(_) => {},
+                                                }
+                                            }
+                                        }
+                                    },
+                                    err(_) => {},
+                                }
+                            }
+                        },
+                        .diag { d } => {
+                            if (d.is_error) {
+                                self.desc_err = true;
+                                if (is_auto_abort_err(d.number)) {
+                                    self.tx_desc = [0; 8];
+                                    self.in_tx = false;
+                                }
+                                let se = diag_to_sql(&d, &mut self.broken);
+                                if (d.class >= 20 || self.broken) {
+                                    if (self.desc_fatal_err == null) {
+                                        self.desc_fatal_err = move se;
+                                    }
+                                }
+                            }
+                        },
+                        .envchange { ev } => {
+                            self.apply_envchange(move ev);
+                        },
+                        .done { token_id: _, status, cur_cmd: _, row_count: _ } => {
+                            self.update_tx_from_done(status);
+                            if ((status & token::DONE_MORE) == 0 && self.pkt_eom && self.token_buf.is_empty()) {
+                                self.in_msg = false;
+                                finished = true;
+                            }
+                        },
+                        _ => {},
+                    }
+                }
+            }
+            if (finished) {
+                self.release_pending_row();
+                self.cursor_cols.clear();
+                self.resp_phase = RESP_NOT_SENT;
+                if let fe = memory::replace(&mut self.desc_fatal_err, null) {
+                    self.op_err = move fe;
+                    return STEP_ERR;
+                }
+                if (!self.desc_err && self.null_type_cache.capacity() > 0) {
+                    discard self.null_type_cache.insert(
+                        self.active_null_cache_key.view(),
+                        clone_param_types(self.active_param_types.as_slice())
+                    );
+                }
+                if (!self.continue_after_null_types()) {
+                    return STEP_ERR;
+                }
+            }
+            continue;
+        }
+
+        if (self.phase == PH_READ_SP_PREPARE) {
+            var finished = is_eof;
+            if (!is_eof) {
+                if let tok = move tok_opt {
+                    match move tok {
+                        .col_metadata { cols } => {
+                            if (self.prep_cols.is_empty() && !cols.is_empty()) {
+                                self.prep_cols = token::clone_columns(cols.as_slice());
+                            }
+                            self.cursor_cols = move cols;
+                        },
+                        .returnvalue { rv } => {
+                            if (self.prep_doneproc_idx >= self.active_evict_count && self.prep_handle == null) {
+                                self.prep_handle = decode_returnvalue_i32(&rv);
+                            }
+                        },
+                        .envchange { ev } => {
+                            self.apply_envchange(move ev);
+                        },
+                        .diag { d } => {
+                            if (d.is_error) {
+                                if (is_auto_abort_err(d.number)) {
+                                    self.tx_desc = [0; 8];
+                                    self.in_tx = false;
+                                }
+                                let ignore_evict_stale = self.prep_doneproc_idx < self.active_evict_count && d.class < 20 && is_stale_handle_err(
+                                    d.number
+                                );
+                                if (!ignore_evict_stale) {
+                                    let se = diag_to_sql(&d, &mut self.broken);
+                                    if (self.prep_err == null) {
+                                        self.prep_err = move se;
+                                    }
+                                }
+                            }
+                        },
+                        .done { token_id, status, cur_cmd: _, row_count: _ } => {
+                            self.update_tx_from_done(status);
+                            if (token_id == token::TOK_DONEPROC) {
+                                self.prep_doneproc_idx += 1;
+                            }
+                            if ((status & token::DONE_MORE) == 0 && self.pkt_eom && self.token_buf.is_empty()) {
+                                self.in_msg = false;
+                                finished = true;
+                            }
+                        },
+                        _ => {},
+                    }
+                }
+            }
+            if (finished) {
+                self.release_pending_row();
+                self.cursor_cols.clear();
+                self.resp_phase = RESP_NOT_SENT;
+                if let pe = memory::replace(&mut self.prep_err, null) {
+                    if let h = self.prep_handle {
+                        if (h > 0) {
+                            self.pending_unprepares.push(h);
+                        }
+                    }
+                    self.op_err = move pe;
+                    return STEP_ERR;
+                }
+                let h = if let ph = self.prep_handle {
+                    ph
+                } else {
+                    self.op_err = SqlError.with_detail(
+                        .protocol_error,
+                        0,
+                        "sp_prepare did not return a handle"
+                    );
+                    return STEP_ERR;
+                };
+                if (h <= 0) {
+                    self.op_err = SqlError.with_detail(
+                        .protocol_error,
+                        0,
+                        "sp_prepare returned invalid handle"
+                    );
+                    return STEP_ERR;
+                }
+                let pcols = memory::replace(
+                    &mut self.prep_cols,
+                    ArrayList<ColumnMeta>.new()
+                );
+                self.record_prepared_handle(
+                    self.active_sql.view(),
+                    h,
+                    clone_param_types(self.active_param_types.as_slice()),
+                    move pcols
+                );
+                let empty_evict = ArrayList<i32>.new();
+                let exec_req = match rpc::build_rpc_execute(
+                    h,
+                    self.active_param_types.as_slice(),
+                    self.active_params.as_slice(),
+                    &self.collation,
+                    self.tx_desc,
+                    empty_evict.as_slice()
+                ) {
+                    ok(r) => move r,
+                    err(e) => {
+                        self.op_err = move e;
+                        return STEP_ERR;
+                    },
+                };
+                self.reset_exec_accumulators();
+                self.active_evict_count = 0;
+                self.active_used_cache_hit = false;
+                if (!self.queue_tds_payload(
+                    packet::PKT_RPC,
+                    exec_req.as_slice(),
+                    PH_READ_OPEN_CURSOR
+                )) {
+                    return STEP_ERR;
+                }
+            }
+            continue;
+        }
+
+        if (self.phase == PH_READ_EXEC || self.phase == PH_READ_TM_BEGIN || self.phase == PH_READ_TM_COMMIT || self.phase == PH_READ_TM_ROLLBACK) {
+            var finished = is_eof;
+            if (!is_eof) {
+                if let tok = move tok_opt {
+                    match move tok {
+                        .col_metadata { cols } => {
+                            if (!cols.is_empty()) {
+                                self.exec_saw_effect = true;
+                                if (self.exec_cols_buf.is_empty()) {
+                                    self.exec_cols_buf = token::clone_columns(cols.as_slice());
+                                }
+                            }
+                            self.cursor_cols = move cols;
+                        },
+                        .row => {
+                            self.exec_saw_effect = true;
+                        },
+                        .returnvalue { rv } => {
+                            if (self.exec_doneproc_idx >= self.active_evict_count && self.exec_new_handle == null) {
+                                self.exec_new_handle = decode_returnvalue_i32(&rv);
+                            }
+                        },
+                        .envchange { ev } => {
+                            self.apply_envchange(move ev);
+                        },
+                        .diag { d } => {
+                            if (d.is_error) {
+                                if (is_auto_abort_err(d.number)) {
+                                    self.tx_desc = [0; 8];
+                                    self.in_tx = false;
+                                }
+                                let ignore_evict_stale = self.exec_doneproc_idx < self.active_evict_count && d.class < 20 && is_stale_handle_err(
+                                    d.number
+                                );
+                                if (!ignore_evict_stale) {
+                                    if (self.active_used_cache_hit && !self.exec_saw_effect && self.exec_doneproc_idx >= self.active_evict_count && is_stale_handle_err(
+                                        d.number
+                                    )) {
+                                        self.exec_needs_reprepare = true;
+                                    }
+                                    let se = diag_to_sql(&d, &mut self.broken);
+                                    if (self.exec_err == null) {
+                                        self.exec_err = move se;
+                                    }
+                                }
+                            }
+                        },
+                        .done { token_id, status, cur_cmd: _, row_count } => {
+                            self.update_tx_from_done(status);
+                            if (self.exec_doneproc_idx >= self.active_evict_count && (status & token::DONE_COUNT) != 0) {
+                                self.exec_affected = row_count;
+                                self.exec_saw_effect = true;
+                            }
+                            if (token_id == token::TOK_DONEPROC) {
+                                self.exec_doneproc_idx += 1;
+                            }
+                            if ((status & token::DONE_MORE) == 0 && self.pkt_eom && self.token_buf.is_empty()) {
+                                self.in_msg = false;
+                                finished = true;
+                            }
+                        },
+                        _ => {},
+                    }
+                }
+            }
+            if (finished) {
+                self.release_pending_row();
+                self.cursor_cols.clear();
+                self.resp_phase = RESP_NOT_SENT;
+                if (self.exec_needs_reprepare) {
+                    discard self.stmt_cache.remove(self.active_sql.view());
+                    if let h = self.exec_new_handle {
+                        if (h > 0) {
+                            self.pending_unprepares.push(h);
+                        }
+                    }
+                    if (self.active_attempt < MAX_REPREPARE_ATTEMPTS) {
+                        self.active_attempt += 1;
+                        if (!self.begin_statement_send(true)) {
+                            return STEP_ERR;
+                        }
+                        continue;
+                    }
+                }
+                if let fe = memory::replace(&mut self.exec_err, null) {
+                    if let h = self.exec_new_handle {
+                        if (h > 0) {
+                            self.pending_unprepares.push(h);
+                        }
+                    }
+                    if (self.phase == PH_READ_TM_ROLLBACK) {
+                        self.mark_broken();
+                    }
+                    self.op_err = move fe;
+                    return STEP_ERR;
+                }
+                if let h = self.exec_new_handle {
+                    let cbuf = memory::replace(
+                        &mut self.exec_cols_buf,
+                        ArrayList<ColumnMeta>.new()
+                    );
+                    let ptypes = clone_param_types(self.active_param_types.as_slice());
+                    self.record_prepared_handle(
+                        self.active_sql.view(),
+                        h,
+                        move ptypes,
+                        move cbuf
+                    );
+                }
+                if (self.phase == PH_READ_TM_BEGIN) {
+                    self.restore_isolation = self.pending_restore_isolation;
+                    self.pending_restore_isolation = false;
+                    return STEP_DONE;
+                }
+                if (self.phase == PH_READ_TM_COMMIT || self.phase == PH_READ_TM_ROLLBACK) {
+                    if (self.restore_isolation) {
+                        self.restore_isolation = false;
+                        self.active_sql = String.from(
+                            "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"
+                        );
+                        self.active_params.clear();
+                        self.active_want_rows = false;
+                        self.active_attempt = 0;
+                        if (!self.begin_statement_send(false)) {
+                            return STEP_ERR;
+                        }
+                        continue;
+                    }
+                    return STEP_DONE;
+                }
+                self.op_affected = self.exec_affected;
+                return STEP_DONE;
+            }
+            continue;
+        }
+
+        if (self.phase == PH_READ_OPEN_CURSOR) {
+            var finished = is_eof;
+            if (!is_eof) {
+                if let tok = move tok_opt {
+                    match move tok {
+                        .col_metadata { cols } => {
+                            if (!cols.is_empty()) {
+                                self.exec_saw_effect = true;
+                                self.set_cursor_cols(move cols);
+                                self.cursor_open = true;
+                                self.cursor_exhausted = false;
+                                self.resp_phase = RESP_AWAITING_TOKENS;
+                                self.cursor_opened_ok = true;
+                                if let fe = memory::replace(&mut self.exec_err, null) {
+                                    self.pending_cursor_err = move fe;
+                                }
+                                return STEP_DONE;
+                            }
+                        },
+                        .row => {
+                            self.exec_saw_effect = true;
+                        },
+                        .envchange { ev } => {
+                            self.apply_envchange(move ev);
+                        },
+                        .diag { d } => {
+                            if (d.is_error) {
+                                if (is_auto_abort_err(d.number)) {
+                                    self.tx_desc = [0; 8];
+                                    self.in_tx = false;
+                                }
+                                let ignore_evict_stale = self.exec_doneproc_idx < self.active_evict_count && d.class < 20 && is_stale_handle_err(
+                                    d.number
+                                );
+                                if (!ignore_evict_stale) {
+                                    if (self.active_used_cache_hit && !self.exec_saw_effect && self.exec_doneproc_idx >= self.active_evict_count && is_stale_handle_err(
+                                        d.number
+                                    )) {
+                                        self.exec_needs_reprepare = true;
+                                    }
+                                    let se = diag_to_sql(&d, &mut self.broken);
+                                    if (self.exec_err == null) {
+                                        self.exec_err = move se;
+                                    }
+                                }
+                            }
+                        },
+                        .done { token_id, status, cur_cmd: _, row_count: _ } => {
+                            self.update_tx_from_done(status);
+                            if (self.exec_doneproc_idx >= self.active_evict_count && (status & token::DONE_COUNT) != 0) {
+                                self.exec_saw_effect = true;
+                            }
+                            if (token_id == token::TOK_DONEPROC) {
+                                self.exec_doneproc_idx += 1;
+                            }
+                            if ((status & token::DONE_MORE) == 0 && self.pkt_eom && self.token_buf.is_empty()) {
+                                self.in_msg = false;
+                                finished = true;
+                            }
+                        },
+                        _ => {},
+                    }
+                }
+            }
+            if (finished) {
+                self.release_pending_row();
+                self.resp_phase = RESP_NOT_SENT;
+                if (self.exec_needs_reprepare && !self.cursor_opened_ok) {
+                    discard self.stmt_cache.remove(self.active_sql.view());
+                    if (self.active_attempt < MAX_REPREPARE_ATTEMPTS) {
+                        self.active_attempt += 1;
+                        if (!self.begin_statement_send(true)) {
+                            return STEP_ERR;
+                        }
+                        continue;
+                    }
+                }
+                if let fe = memory::replace(&mut self.exec_err, null) {
+                    self.cursor_cols.clear();
+                    self.op_err = move fe;
+                    return STEP_ERR;
+                }
+                self.cursor_cols.clear();
+                self.cursor_header = RowHeader.new(ArrayList<String>.new());
+                self.cursor_open = true;
+                self.cursor_exhausted = true;
+                return STEP_DONE;
+            }
+            continue;
+        }
+
+        if (self.phase == PH_READ_FETCH) {
+            if (is_eof) {
+                self.cursor_exhausted = true;
+                self.cursor_open = false;
+                self.resp_phase = RESP_NOT_SENT;
+                self.cursor_cols.clear();
+                if let pe = memory::replace(&mut self.pending_cursor_err, null) {
+                    self.op_err = move pe;
+                    return STEP_ERR;
+                }
+                self.fetch_has_row = false;
+                return STEP_DONE;
+            }
+            if let tok = move tok_opt {
+                match move tok {
+                    .row => {
+                        match codec::decode_row_cells(
+                            self.token_buf.unread(),
+                            self.cursor_cols.as_slice(),
+                            self.cursor_spans.as_slice(),
+                            &mut self.cursor_scratch,
+                            &mut self.cursor_cells
+                        ) {
+                            ok() => {
+                                self.fetch_has_row = true;
+                                return STEP_ROW;
+                            },
+                            err(e) => {
+                                self.release_pending_row();
+                                self.mark_broken();
+                                self.cursor_open = false;
+                                self.cursor_exhausted = true;
+                                self.cursor_cols.clear();
+                                self.op_err = move e;
+                                return STEP_ERR;
+                            },
+                        }
+                    },
+                    .col_metadata { cols } => {
+                        self.set_cursor_cols(move cols);
+                    },
+                    .envchange { ev } => {
+                        self.apply_envchange(move ev);
+                    },
+                    .diag { d } => {
+                        if (d.is_error) {
+                            if (is_auto_abort_err(d.number)) {
+                                self.tx_desc = [0; 8];
+                                self.in_tx = false;
+                            }
+                            let se = diag_to_sql(&d, &mut self.broken);
+                            if (self.pending_cursor_err == null) {
+                                self.pending_cursor_err = move se;
+                            }
+                        }
+                    },
+                    .done { token_id: _, status, cur_cmd: _, row_count: _ } => {
+                        self.update_tx_from_done(status);
+                        if ((status & token::DONE_MORE) == 0 && self.pkt_eom && self.token_buf.is_empty()) {
+                            self.in_msg = false;
+                            self.cursor_exhausted = true;
+                            self.cursor_open = false;
+                            self.resp_phase = RESP_NOT_SENT;
+                            self.cursor_cols.clear();
+                            if let pe = memory::replace(&mut self.pending_cursor_err, null) {
+                                self.op_err = move pe;
+                                return STEP_ERR;
+                            }
+                            self.fetch_has_row = false;
+                            return STEP_DONE;
+                        }
+                    },
+                    _ => {},
+                }
+            }
+            continue;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// ColReader implementation (zero-copy over token_buf / cursor_scratch)
+// ---------------------------------------------------------------------------------------------
+
+pub fn AsyncTdsConn.ColReader.col_type(self: &Self, idx: usize): i32 {
+    if (idx >= self.cursor_cells.len()) {
+        return COL_NULL;
+    }
+    return self.cursor_cells[idx].col_type;
+}
+
+pub fn AsyncTdsConn.ColReader.col_int64(self: &Self, idx: usize): i64 {
+    return self.cursor_cells[idx].i64_val;
+}
+
+pub fn AsyncTdsConn.ColReader.col_double(self: &Self, idx: usize): f64 {
+    return self.cursor_cells[idx].f64_val;
+}
+
+pub fn AsyncTdsConn.ColReader.col_text(self: &Self, idx: usize): StringView fails SqlError from self {
+    let c = &self.cursor_cells[idx];
+    let bytes = if (c.from_scratch) {
+        self.cursor_scratch.as_slice()[c.start..c.end]
+    } else {
+        self.token_buf.unread()[c.start..c.end]
+    };
+    return match utf8::view(bytes) {
+        ok(v) => ok(v),
+        err(_) => err(
+            SqlError.with_detail(.protocol_error, 0, "invalid UTF-8 in SQL Server text column")
+        ),
+    };
+}
+
+pub fn AsyncTdsConn.ColReader.col_blob(self: &Self, idx: usize): Slice<u8> from self {
+    let c = &self.cursor_cells[idx];
+    if (c.from_scratch) {
+        return self.cursor_scratch.as_slice()[c.start..c.end];
+    }
+    return self.token_buf.unread()[c.start..c.end];
+}
+
+pub fn AsyncTdsConn.ColReader.col_typed_value(self: &Self, idx: usize): SqlValue {
+    return value::typed_cell_value(self, idx);
+}
+
+pub fn AsyncTdsConn.ColReader.col_bool(self: &Self, idx: usize): bool {
+    return self.cursor_cells[idx].bool_val;
+}
+
+pub fn AsyncTdsConn.ColReader.col_date(self: &Self, idx: usize): Date {
+    return self.cursor_cells[idx].date_val;
+}
+
+pub fn AsyncTdsConn.ColReader.col_time(self: &Self, idx: usize): Time {
+    return self.cursor_cells[idx].time_val;
+}
+
+pub fn AsyncTdsConn.ColReader.col_timestamp(self: &Self, idx: usize): Timestamp {
+    let c = &self.cursor_cells[idx];
+    return Timestamp { date: c.date_val, time: c.time_val };
+}
+
+pub fn AsyncTdsConn.ColReader.col_decimal(self: &Self, idx: usize): StringView from self {
+    let c = &self.cursor_cells[idx];
+    let bytes = if (c.from_scratch) {
+        self.cursor_scratch.as_slice()[c.start..c.end]
+    } else {
+        self.token_buf.unread()[c.start..c.end]
+    };
+    return match utf8::view(bytes) {
+        ok(v) => v,
+        err(_) => "",
+    };
+}
+
+pub fn AsyncTdsConn.ColReader.col_uuid(self: &Self, idx: usize): Uuid {
+    return self.cursor_cells[idx].uuid_val;
+}
+
+// ---------------------------------------------------------------------------------------------
+// AsyncDriver implementation
+// ---------------------------------------------------------------------------------------------
+
+pub fn AsyncTdsConn.AsyncDriver.driver_tag(self: &Self): u32 {
+    discard self;
+    return ASYNC_TDS_DRIVER_TAG;
+}
+
+pub fn AsyncTdsConn.AsyncDriver.dialect(self: &Self): Dialect {
+    discard self;
+    return Dialect.mssql;
+}
+
+pub fn AsyncTdsConn.AsyncDriver.is_tls(self: &Self): bool {
+    return self.tls_active;
+}
+
+pub fn AsyncTdsConn.AsyncDriver.stmt_cache_len(self: &Self): usize {
+    return self.stmt_cache.len();
+}
+
+pub fn AsyncTdsConn.AsyncDriver.last_insert_id(self: &Self): u64? {
+    discard self;
+    return null;
+}
+
+fn AsyncTdsConn.check_ready_for_cmd(self: &mut Self) fails SqlError {
+    if (self.broken) {
+        return err(io_lost_err("SQL Server connection is broken"));
+    }
+    if (self.cursor_open) {
+        self.mark_broken();
+        return err(
+            SqlError.with_detail(.protocol_error, 0, "previous cursor was not closed")
+        );
+    }
+    return ok();
+}
+
+fn AsyncTdsConn.take_op_error(self: &mut Self, is_cursor: bool): SqlError {
+    if let e = memory::replace(&mut self.op_err, null) {
+        return move e;
+    }
+    if ((is_cursor && self.cursor_cancelled) || (!is_cursor && self.call_cancelled)) {
+        return make_interrupt_err(true, "query cancelled", "query timed out");
+    }
+    if ((is_cursor && self.cursor_timed_out) || (!is_cursor && self.call_timed_out)) {
+        return make_interrupt_err(false, "query cancelled", "query timed out");
+    }
+    return SqlError.with_detail(.protocol_error, 0, "SQL Server async driver error");
+}
+
+pub fn AsyncTdsConn.AsyncDriver.start_prepare(self: &mut Self, sql: StringView) fails SqlError {
+    try self.check_ready_for_cmd();
+    let rew = match sqltext::rewrite(sql, ParamStyle.tds, sqltext::MAX_PARAMS_TDS, false) {
+        ok(r) => move r,
+        err(e) => {
+            return err(SqlError.with_detail(.invalid_argument, 0, e.description()));
+        },
+    };
+    let slot_id = self.alloc_active_slot(
+        ActiveStmt { sql: move rew.sql, num_params: rew.params }
+    );
+    self.op_err = null;
+    self.op_ready_handle = slot_id;
+    self.op_kind = OP_PREPARE;
+    self.phase = PH_READY_IMMEDIATE;
+    return ok();
+}
+
+pub fn AsyncTdsConn.AsyncDriver.poll_prepare(self: &mut Self, _cx: &mut task::Context): task::Poll<Result<u32, SqlError>> {
+    self.op_kind = OP_NONE;
+    return task::Poll<Result<u32, SqlError>>.ready { value: ok(self.op_ready_handle) };
+}
+
+pub fn AsyncTdsConn.AsyncDriver.close_stmt(self: &mut Self, id: u32) {
+    if (id == 0) {
+        return;
+    }
+    let idx = (id - 1) as usize;
+    if (idx >= self.active_stmts.len()) {
+        return;
+    }
+    discard memory::replace(&mut self.active_stmts[idx], null);
+}
+
+fn AsyncTdsConn.start_exec_or_cursor(
+    self: &mut Self,
+    id: u32,
+    args: &WireArgs,
+    want_rows: bool
+) fails SqlError {
+    try self.check_ready_for_cmd();
+    if (id == 0) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "invalid TDS statement id"));
+    }
+    let idx = (id - 1) as usize;
+    if (idx >= self.active_stmts.len()) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "invalid TDS statement id"));
+    }
+    var sql_copy = String.new();
+    var np: usize = 0;
+    if let st = &self.active_stmts[idx] {
+        sql_copy = String.from(st.sql.view());
+        np = st.num_params;
+    } else {
+        return err(SqlError.with_detail(.invalid_argument, 0, "closed TDS statement id"));
+    }
+    if (args.len() != np) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "parameter count mismatch"));
+    }
+    var sink = TdsParamSink.new(np);
+    try args.bind_all(&mut sink);
+
+    self.op_err = null;
+    self.op_affected = 0;
+    self.active_sql = move sql_copy;
+    self.active_params = move sink.params;
+    self.active_want_rows = want_rows;
+    self.active_attempt = 0;
+    self.pending_cursor_err = null;
+    if (want_rows) {
+        self.cursor_timed_out = false;
+        self.cursor_cancelled = false;
+    }
+    self.op_kind = if (want_rows) { OP_CURSOR_OPEN } else { OP_EXEC };
+
+    if (!self.begin_statement_send(false)) {
+        let err_out = self.take_op_error(false);
+        self.op_kind = OP_NONE;
+        return err(move err_out);
+    }
+    self.begin_call_controls();
+    return ok();
+}
+
+pub fn AsyncTdsConn.AsyncDriver.start_execute(self: &mut Self, id: u32, args: &WireArgs) fails SqlError {
+    return self.start_exec_or_cursor(id, args, false);
+}
+
+pub fn AsyncTdsConn.AsyncDriver.poll_execute(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u64, SqlError>> {
+    while (true) {
+        if (self.poll_cancel_step(cx, false)) {
+            let err_out = self.take_op_error(false);
+            self.end_call_controls();
+            return task::Poll<Result<u64, SqlError>>.ready { value: err(move err_out) };
+        }
+        let rc = self.step_io(cx);
+        if (rc == STEP_WAIT) {
+            return task::Poll<Result<u64, SqlError>>.pending;
+        }
+        if (rc == STEP_ERR) {
+            let err_out = self.take_op_error(false);
+            self.end_call_controls();
+            return task::Poll<Result<u64, SqlError>>.ready { value: err(move err_out) };
+        }
+        if (rc == STEP_DONE) {
+            if (self.call_cancelled || self.call_timed_out) {
+                let err_out = self.take_op_error(false);
+                self.end_call_controls();
+                return task::Poll<Result<u64, SqlError>>.ready { value: err(move err_out) };
+            }
+            let aff = self.op_affected;
+            self.end_call_controls();
+            return task::Poll<Result<u64, SqlError>>.ready { value: ok(aff) };
+        }
+    }
+}
+
+pub fn AsyncTdsConn.AsyncDriver.start_open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError {
+    return self.start_exec_or_cursor(id, args, true);
+}
+
+pub fn AsyncTdsConn.AsyncDriver.poll_open_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?> {
+    while (true) {
+        if (self.poll_cancel_step(cx, false)) {
+            if (self.cursor_open) {
+                self.mark_broken();
+                self.cursor_open = false;
+                self.cursor_exhausted = true;
+            }
+            let err_out = self.take_op_error(false);
+            self.end_call_controls();
+            return task::Poll<SqlError?>.ready { value: move err_out };
+        }
+        let rc = self.step_io(cx);
+        if (rc == STEP_WAIT) {
+            return task::Poll<SqlError?>.pending;
+        }
+        if (rc == STEP_ERR) {
+            let err_out = self.take_op_error(false);
+            self.end_call_controls();
+            return task::Poll<SqlError?>.ready { value: move err_out };
+        }
+        if (rc == STEP_DONE) {
+            let open_cancelled = self.call_cancelled || self.ctl.get().cancel_was_sent();
+            let open_timed_out = self.call_timed_out;
+            if (open_cancelled || open_timed_out) {
+                self.cursor_cancelled = open_cancelled;
+                self.cursor_timed_out = open_timed_out;
+                if (self.cursor_open) {
+                    self.mark_broken();
+                    self.cursor_open = false;
+                    self.cursor_exhausted = true;
+                    self.cursor_cols.clear();
+                }
+                let err_out = self.take_op_error(true);
+                self.end_call_controls();
+                return task::Poll<SqlError?>.ready { value: move err_out };
+            }
+            self.end_call_controls();
+            return task::Poll<SqlError?>.ready { value: null };
+        }
+    }
+}
+
+pub fn AsyncTdsConn.AsyncDriver.header(self: &Self): &RowHeader from self {
+    return &self.cursor_header;
+}
+
+pub fn AsyncTdsConn.AsyncDriver.start_fetch(self: &mut Self) fails SqlError {
+    self.release_pending_row();
+    if (!self.cursor_open || self.cursor_exhausted) {
+        self.cursor_open = false;
+        self.cursor_cols.clear();
+        self.op_kind = OP_FETCH;
+        self.phase = PH_READY_IMMEDIATE;
+        self.fetch_has_row = false;
+        return ok();
+    }
+    try self.check_ready_for_cmd_fetch();
+    self.op_err = null;
+    self.op_kind = OP_FETCH;
+    self.phase = PH_READ_FETCH;
+    self.resp_phase = RESP_AWAITING_TOKENS;
+    self.begin_call_controls();
+    return ok();
+}
+
+fn AsyncTdsConn.check_ready_for_cmd_fetch(self: &Self) fails SqlError {
+    if (self.broken) {
+        return err(io_lost_err("SQL Server connection is broken"));
+    }
+    return ok();
+}
+
+pub fn AsyncTdsConn.AsyncDriver.poll_fetch(self: &mut Self, cx: &mut task::Context): task::Poll<Result<bool, SqlError>> {
+    if (self.phase == PH_READY_IMMEDIATE) {
+        self.op_kind = OP_NONE;
+        return task::Poll<Result<bool, SqlError>>.ready { value: ok(self.fetch_has_row) };
+    }
+    while (true) {
+        if (self.poll_cancel_step(cx, true)) {
+            let err_out = self.take_op_error(true);
+            self.cursor_open = false;
+            self.cursor_exhausted = true;
+            self.cursor_cols.clear();
+            self.end_call_controls();
+            return task::Poll<Result<bool, SqlError>>.ready { value: err(move err_out) };
+        }
+        let rc = self.step_io(cx);
+        if (rc == STEP_WAIT) {
+            return task::Poll<Result<bool, SqlError>>.pending;
+        }
+        if (rc == STEP_ROW) {
+            self.end_call_controls();
+            return task::Poll<Result<bool, SqlError>>.ready { value: ok(true) };
+        }
+        if (rc == STEP_ERR) {
+            let err_out = self.take_op_error(true);
+            self.cursor_open = false;
+            self.cursor_exhausted = true;
+            self.cursor_cols.clear();
+            self.end_call_controls();
+            return task::Poll<Result<bool, SqlError>>.ready { value: err(move err_out) };
+        }
+        if (rc == STEP_DONE) {
+            if (self.cursor_cancelled || self.cursor_timed_out) {
+                let err_out = self.take_op_error(true);
+                self.cursor_open = false;
+                self.cursor_exhausted = true;
+                self.cursor_cols.clear();
+                self.end_call_controls();
+                return task::Poll<Result<bool, SqlError>>.ready { value: err(move err_out) };
+            }
+            self.end_call_controls();
+            return task::Poll<Result<bool, SqlError>>.ready { value: ok(false) };
+        }
+    }
+}
+
+pub fn AsyncTdsConn.AsyncDriver.row(self: &Self): &ColReader from self {
+    return self;
+}
+
+pub fn AsyncTdsConn.AsyncDriver.try_close_cursor_nowait(self: &mut Self): bool {
+    self.release_pending_row();
+    if (!self.cursor_open) {
+        self.cursor_cols.clear();
+        self.resp_phase = RESP_NOT_SENT;
+        return true;
+    }
+    if (self.cursor_exhausted || self.broken) {
+        self.cursor_open = false;
+        self.cursor_exhausted = true;
+        self.cursor_cols.clear();
+        self.pending_cursor_err = null;
+        self.resp_phase = RESP_NOT_SENT;
+        return true;
+    }
+    // Synchronously drain any already-buffered tokens/packets in `self.token_buf` / `self.recv`.
+    while (true) {
+        if (!self.token_buf.is_empty()) {
+            let step = match token::parse_next_token_stream(
+                self.token_buf.unread(),
+                self.cursor_cols.as_slice(),
+                self.config.max_field_bytes,
+                &mut self.row_state,
+                &mut self.cursor_spans,
+                &mut self.cursor_scratch
+            ) {
+                ok(s) => move s,
+                err(_) => {
+                    self.mark_broken();
+                    self.cursor_open = false;
+                    self.cursor_exhausted = true;
+                    self.cursor_cols.clear();
+                    self.pending_cursor_err = null;
+                    self.resp_phase = RESP_NOT_SENT;
+                    return true;
+                },
+            };
+            match move step {
+                .need_more => {
+                    if (self.row_state.consumed_on_pause > 0) {
+                        discard self.token_buf.consume(self.row_state.consumed_on_pause);
+                        self.row_state.consumed_on_pause = 0;
+                    }
+                    if (self.pkt_eom) {
+                        self.mark_broken();
+                        self.cursor_open = false;
+                        self.cursor_exhausted = true;
+                        self.cursor_cols.clear();
+                        self.pending_cursor_err = null;
+                        self.resp_phase = RESP_NOT_SENT;
+                        return true;
+                    }
+                },
+                .token { tok, consumed } => {
+                    self.row_state.consumed_on_pause = 0;
+                    discard self.token_buf.consume(consumed);
+                    match move tok {
+                        .col_metadata { cols } => {
+                            self.cursor_cols = move cols;
+                        },
+                        .envchange { ev } => {
+                            self.apply_envchange(move ev);
+                        },
+                        .diag { d } => {
+                            if (d.is_error && is_auto_abort_err(d.number)) {
+                                self.tx_desc = [0; 8];
+                                self.in_tx = false;
+                            }
+                            if (d.is_error && d.class >= 20) {
+                                self.mark_broken();
+                            }
+                        },
+                        .done { token_id: _, status, cur_cmd: _, row_count: _ } => {
+                            self.update_tx_from_done(status);
+                            if ((status & token::DONE_MORE) == 0 && self.pkt_eom && self.token_buf.is_empty()) {
+                                self.in_msg = false;
+                                self.cursor_open = false;
+                                self.cursor_exhausted = true;
+                                self.cursor_cols.clear();
+                                self.pending_cursor_err = null;
+                                self.resp_phase = RESP_NOT_SENT;
+                                return true;
+                            }
+                        },
+                        _ => {},
+                    }
+                    continue;
+                },
+            }
+        }
+        if (self.pkt_eom) {
+            self.in_msg = false;
+            self.cursor_open = false;
+            self.cursor_exhausted = true;
+            self.cursor_cols.clear();
+            self.pending_cursor_err = null;
+            self.resp_phase = RESP_NOT_SENT;
+            return true;
+        }
+        let fopt = match packet::stream_next_packet(
+            &mut self.recv,
+            &mut self.token_buf,
+            packet::PKT_TABULAR_RESULT
+        ) {
+            ok(f) => f,
+            err(_) => {
+                self.mark_broken();
+                self.cursor_open = false;
+                self.cursor_exhausted = true;
+                self.cursor_cols.clear();
+                self.pending_cursor_err = null;
+                self.resp_phase = RESP_NOT_SENT;
+                return true;
+            },
+        };
+        if let info = fopt {
+            self.pkt_eom = info.eom;
+            continue;
+        }
+        return false;
+    }
+}
+
+pub fn AsyncTdsConn.AsyncDriver.start_close_cursor(self: &mut Self) {
+    self.release_pending_row();
+    if (!self.cursor_open || self.cursor_exhausted || self.broken || !self.in_msg) {
+        self.cursor_open = false;
+        self.cursor_exhausted = true;
+        self.cursor_cols.clear();
+        self.pending_cursor_err = null;
+        self.resp_phase = RESP_NOT_SENT;
+        self.op_kind = OP_CLOSE_CURSOR;
+        self.phase = PH_READY_IMMEDIATE;
+        return;
+    }
+    self.op_err = null;
+    self.op_kind = OP_CLOSE_CURSOR;
+    self.cursor_open = false;
+    self.cursor_exhausted = true;
+    self.pending_cursor_err = null;
+    self.begin_call_controls();
+    self.queue_attention_packet();
+}
+
+pub fn AsyncTdsConn.AsyncDriver.poll_close_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<bool> {
+    if (self.phase == PH_READY_IMMEDIATE) {
+        self.op_kind = OP_NONE;
+        return task::Poll<bool>.ready { value: !self.broken };
+    }
+    while (true) {
+        if (self.poll_cancel_step(cx, true)) {
+            self.mark_broken();
+            self.cursor_cols.clear();
+            self.end_call_controls();
+            return task::Poll<bool>.ready { value: false };
+        }
+        let rc = self.step_io(cx);
+        if (rc == STEP_WAIT) {
+            return task::Poll<bool>.pending;
+        }
+        if (rc == STEP_ERR) {
+            self.mark_broken();
+            self.cursor_cols.clear();
+            self.end_call_controls();
+            return task::Poll<bool>.ready { value: false };
+        }
+        if (rc == STEP_DONE) {
+            self.cursor_cols.clear();
+            self.end_call_controls();
+            return task::Poll<bool>.ready { value: !self.broken };
+        }
+    }
+}
+
+pub fn AsyncTdsConn.AsyncDriver.has_open_cursor(self: &Self): bool {
+    return self.cursor_open;
+}
+
+pub fn AsyncTdsConn.AsyncDriver.start_begin(self: &mut Self, opts: &TxOptions) fails SqlError {
+    try self.check_ready_for_cmd();
+    if (self.in_transaction()) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "transaction already open"));
+    }
+    let req = rpc::build_tm_begin(opts.isolation, self.tx_desc);
+    self.op_err = null;
+    self.op_kind = OP_UNIT;
+    self.active_sql = String.new();
+    self.active_params.clear();
+    self.active_want_rows = false;
+    self.active_attempt = 0;
+    self.pending_restore_isolation = opts.isolation != null;
+    self.reset_exec_accumulators();
+    self.active_used_cache_hit = false;
+    self.active_evict_count = 0;
+    if (!self.queue_tds_payload(packet::PKT_TX_MANAGER, req.as_slice(), PH_READ_TM_BEGIN)) {
+        let err_out = self.take_op_error(false);
+        self.op_kind = OP_NONE;
+        return err(move err_out);
+    }
+    self.begin_call_controls();
+    return ok();
+}
+
+pub fn AsyncTdsConn.AsyncDriver.start_commit(self: &mut Self) fails SqlError {
+    try self.check_ready_for_cmd();
+    let req = rpc::build_tm_commit(self.tx_desc);
+    self.op_err = null;
+    self.op_kind = OP_UNIT;
+    self.active_sql = String.new();
+    self.active_params.clear();
+    self.active_want_rows = false;
+    self.active_attempt = 0;
+    self.reset_exec_accumulators();
+    self.active_used_cache_hit = false;
+    self.active_evict_count = 0;
+    if (!self.queue_tds_payload(packet::PKT_TX_MANAGER, req.as_slice(), PH_READ_TM_COMMIT)) {
+        let err_out = self.take_op_error(false);
+        self.op_kind = OP_NONE;
+        return err(move err_out);
+    }
+    self.begin_call_controls();
+    return ok();
+}
+
+pub fn AsyncTdsConn.AsyncDriver.start_rollback(self: &mut Self) fails SqlError {
+    try self.check_ready_for_cmd();
+    self.op_err = null;
+    self.op_kind = OP_UNIT;
+    self.active_params.clear();
+    self.active_want_rows = false;
+    self.active_attempt = 0;
+    self.reset_exec_accumulators();
+    self.active_used_cache_hit = false;
+    self.active_evict_count = 0;
+    if (!self.in_tx) {
+        if (self.restore_isolation) {
+            self.restore_isolation = false;
+            self.active_sql = String.from("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+            if (!self.begin_statement_send(false)) {
+                let err_out = self.take_op_error(false);
+                self.op_kind = OP_NONE;
+                return err(move err_out);
+            }
+            self.begin_call_controls();
+            return ok();
+        }
+        self.phase = PH_READY_IMMEDIATE;
+        return ok();
+    }
+    let req = rpc::build_tm_rollback(self.tx_desc);
+    if (!self.queue_tds_payload(
+        packet::PKT_TX_MANAGER,
+        req.as_slice(),
+        PH_READ_TM_ROLLBACK
+    )) {
+        let err_out = self.take_op_error(false);
+        self.op_kind = OP_NONE;
+        return err(move err_out);
+    }
+    self.begin_call_controls();
+    return ok();
+}
+
+pub fn AsyncTdsConn.AsyncDriver.poll_unit(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?> {
+    if (self.phase == PH_READY_IMMEDIATE) {
+        self.op_kind = OP_NONE;
+        return task::Poll<SqlError?>.ready { value: null };
+    }
+    while (true) {
+        if (self.poll_cancel_step(cx, false)) {
+            let err_out = self.take_op_error(false);
+            self.end_call_controls();
+            return task::Poll<SqlError?>.ready { value: move err_out };
+        }
+        let rc = self.step_io(cx);
+        if (rc == STEP_WAIT) {
+            return task::Poll<SqlError?>.pending;
+        }
+        if (rc == STEP_ERR) {
+            let err_out = self.take_op_error(false);
+            self.end_call_controls();
+            return task::Poll<SqlError?>.ready { value: move err_out };
+        }
+        if (rc == STEP_DONE) {
+            if (self.call_cancelled || self.call_timed_out) {
+                let err_out = self.take_op_error(false);
+                self.end_call_controls();
+                return task::Poll<SqlError?>.ready { value: move err_out };
+            }
+            self.end_call_controls();
+            return task::Poll<SqlError?>.ready { value: null };
+        }
+    }
+}
+
+pub fn AsyncTdsConn.AsyncDriver.in_transaction(self: &Self): bool {
+    return self.in_tx;
+}
+
+pub fn AsyncTdsConn.AsyncDriver.is_broken(self: &Self): bool {
+    return self.broken;
+}
+
+pub fn AsyncTdsConn.AsyncDriver.mark_broken(self: &mut Self) {
+    self.broken = true;
+}
+
+pub fn AsyncTdsConn.AsyncDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError {
+    var ns: u64 = 0;
+    if let t = timeout {
+        ns = control::duration_ns(t);
+    }
+    self.ctl.get().set_timeout_ns(ns);
+    return ok();
+}
+
+pub fn AsyncTdsConn.AsyncDriver.cancel_handle(self: &mut Self): SqlCancel {
+    return SqlCancel.of(&self.ctl);
+}
+
+pub fn AsyncTdsConn.AsyncDriver.reset_controls(self: &mut Self) {
+    self.ctl.get().end_wire_call();
+    self.ctl = QueryControl.new();
+}
+
+pub fn AsyncTdsConn.AsyncDriver.abort_inflight(self: &mut Self) {
+    self.transport.clear_watches();
+    if (self.op_kind != OP_NONE && self.phase != PH_READY_IMMEDIATE) {
+        self.mark_broken();
+    }
+    self.end_call_controls();
+}
