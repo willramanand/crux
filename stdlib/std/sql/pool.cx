@@ -9,6 +9,11 @@ import std::collection::ArrayList;
 import std::memory::core as memory;
 import std::meta;
 
+import std::sql::async_sql;
+import std::sql::async_sql::AsyncConnection;
+import std::sql::async_sql::AsyncOp;
+import std::sql::async_sql::AsyncPooledConn;
+import std::sql::async_sql::AsyncResultOp;
 import std::sql::conn::Connection;
 import std::sql::conn::SqlExecutor;
 import std::sql::conn::Tx;
@@ -21,6 +26,9 @@ import std::sql::sqlite::SqliteOptions;
 import std::sql::value::SqlDecode;
 import std::sql::value::SqlEncode;
 import std::sql::value::SqlParam;
+import std::sql::wire::boxed::box_value;
+import std::sql::wire::boxed::release_boxed;
+import std::sql::wire::boxed::BoxPtr;
 import std::sql::wire::conn as wire;
 import std::sql::wire::conn::WireConnector;
 import std::string::String;
@@ -28,6 +36,9 @@ import std::string::StringView;
 import std::sync::AtomicShared;
 import std::sync::Condvar;
 import std::sync::Mutex;
+import std::task;
+import std::task::timer;
+import std::thread;
 import std::time::Duration;
 import std::time::Instant;
 
@@ -86,8 +97,8 @@ enum PoolBackend {
     sqlite_memory,
     /// `dialect == null`: detect per connection from `SQL_DBMS_NAME`.
     odbc { conn_str: String, dialect: Dialect? },
-    /// A native driver's connector (its parsed URL / config).
-    wire { connector: WireConnector },
+    /// A native driver's connector (and optional URL for non-blocking `acquire_async`).
+    wire { connector: WireConnector, url: String? },
 }
 
 struct IdleConn {
@@ -96,13 +107,50 @@ struct IdleConn {
     idle_since: Instant;
 }
 
+/// Erased idle `AsyncConnection` stored in `PoolState` so sync-only programs never link
+/// `std::sql::async_sql` destructors or drivers (preserving A6).
+struct OpaqueAsyncIdle {
+    ptr: u8*;
+    has_ptr: bool;
+    drop_fn: fn(u8*);
+    created_at: Instant;
+    idle_since: Instant;
+}
+
+/// SAFETY: owns a boxed `AsyncConnection?` (`Transfer`), synchronized under `PoolState` mutex.
+OpaqueAsyncIdle impl unsafe Transfer;
+
+drop fn OpaqueAsyncIdle(self: &mut OpaqueAsyncIdle) {
+    if (self.has_ptr) {
+        self.has_ptr = false;
+        let p = self.ptr;
+        (self.drop_fn)(p);
+    }
+}
+
+struct AsyncWaiterEntry {
+    id: u64;
+    waker: task::Waker;
+    deadline: Instant;
+    timed_out: bool;
+    notified: bool;
+}
+
+/// SAFETY: `Waker` is `Share + Transfer` and `AsyncWaiterEntry` is only mutated under `PoolState` mutex.
+AsyncWaiterEntry impl unsafe Transfer;
+
 struct PoolState {
     idle: ArrayList<IdleConn>;
+    idle_async: ArrayList<OpaqueAsyncIdle>;
     in_use: usize;
     closed: bool;
     /// Threads blocked in `available.wait_timeout` (changed under the lock). Releases skip the
     /// futex wake when it is 0; a waiter bumps it before it unlocks, so no wake-up is lost.
     waiters: usize;
+    async_waiters: ArrayList<AsyncWaiterEntry>;
+    next_waiter_id: u64;
+    timer_owner_id: u64?;
+    timer_deadline: Instant?;
     total_timeouts: u64;
     total_evicted: u64;
 }
@@ -148,25 +196,67 @@ drop fn PooledConn(self: &mut PooledConn) {
         }
     }
     let inner = self.inner.get();
-    var guard = inner.state.lock();
-    let st = guard.get_mut();
-    if (st.in_use > 0) {
-        st.in_use -= 1;
-    }
-    if (!st.closed && !self.discard_flag) {
-        if let c = move taken {
-            st.idle.push(
-                IdleConn {
-                    conn: move c,
-                    created_at: self.created_at,
-                    idle_since: Instant.now()
-                }
-            );
+    var waker_to_wake: task::Waker? = null;
+    {
+        var guard = inner.state.lock();
+        let st = guard.get_mut();
+        if (st.in_use > 0) {
+            st.in_use -= 1;
         }
+        if (!st.closed && !self.discard_flag) {
+            if let c = move taken {
+                st.idle.push(
+                    IdleConn {
+                        conn: move c,
+                        created_at: self.created_at,
+                        idle_since: Instant.now()
+                    }
+                );
+            }
+        }
+        waker_to_wake = wake_one_waiter_locked(inner, st, false);
+    }
+    if let w = move waker_to_wake {
+        w.wake();
+    }
+}
+
+fn wake_one_async_waiter_locked(st: &mut PoolState): task::Waker? {
+    var i: usize = 0;
+    while (i < st.async_waiters.len()) {
+        if (!st.async_waiters[i].notified && !st.async_waiters[i].timed_out) {
+            st.async_waiters[i].notified = true;
+            return st.async_waiters[i].waker.clone();
+        }
+        i += 1;
+    }
+    return null;
+}
+
+/// Wakes at most one waiting acquirer (sync `Condvar` or async `Waker`), preferring the side
+/// whose idle pool is warm when `prefer_async` matches, and returning any `Waker` to fire
+/// AFTER the state mutex is unlocked.
+fn wake_one_waiter_locked(inner: &PoolInner, st: &mut PoolState, prefer_async: bool): task::Waker? {
+    if (prefer_async) {
+        if let w = wake_one_async_waiter_locked(st) {
+            return move w;
+        }
+        if (st.waiters > 0) {
+            inner.available.notify_one();
+        }
+        return null;
+    }
+    if (st.waiters > 0 && !st.idle.is_empty()) {
+        inner.available.notify_one();
+        return null;
+    }
+    if let w = wake_one_async_waiter_locked(st) {
+        return move w;
     }
     if (st.waiters > 0) {
         inner.available.notify_one();
     }
+    return null;
 }
 
 /// SQLite open options of a pool connection: defaults plus the pool's busy timeout (`<= 0` keeps
@@ -197,11 +287,30 @@ fn open_pool_conn(backend: &PoolBackend, cfg: &PoolConfig): Connection fails Sql
             }
             return Connection.connect_odbc_auto(conn_str.view());
         },
-        .wire { connector } => {
+        .wire { connector, url: _ } => {
             let c = try connector.connect();
             return ok(Connection.from_wire(move c));
         },
     }
+}
+
+fn new_pool_state_with_idle(
+    idle: ArrayList<IdleConn>,
+    idle_async: ArrayList<OpaqueAsyncIdle>
+): PoolState {
+    return PoolState {
+        idle: move idle,
+        idle_async: move idle_async,
+        in_use: 0,
+        closed: false,
+        waiters: 0,
+        async_waiters: ArrayList<AsyncWaiterEntry>.new(),
+        next_waiter_id: 1,
+        timer_owner_id: null,
+        timer_deadline: null,
+        total_timeouts: 0,
+        total_evicted: 0,
+    };
 }
 
 fn build_pool(backend: PoolBackend, cfg: PoolConfig, max_connections: usize): Pool fails SqlError {
@@ -225,14 +334,7 @@ fn build_pool(backend: PoolBackend, cfg: PoolConfig, max_connections: usize): Po
         backend: move backend,
         cfg: cfg,
         state: Mutex<PoolState>.new(
-            PoolState {
-                idle: move idle,
-                in_use: 0,
-                closed: false,
-                waiters: 0,
-                total_timeouts: 0,
-                total_evicted: 0,
-            }
+            new_pool_state_with_idle(move idle, ArrayList<OpaqueAsyncIdle>.new())
         ),
         available: Condvar.new(),
     };
@@ -284,14 +386,74 @@ pub fn Pool.odbc_auto(conn_str: StringView, cfg: PoolConfig): Pool fails SqlErro
 /// @fails SqlError as `Connection.connect`.
 pub fn Pool.connect(url: StringView, cfg: PoolConfig): Pool fails SqlError {
     let connector = try wire::connector_for_url(url);
-    return Pool.from_connector(move connector, cfg);
+    let max_conns: usize = if (cfg.max_size == 0) { 1 as usize } else { cfg.max_size };
+    return build_pool(
+        PoolBackend.wire { connector: move connector, url: String.from(url) },
+        cfg,
+        max_conns
+    );
 }
 
-/// A pool whose connections come from `connector`.
+/// Opens a pool of native-driver connections asynchronously without blocking the executor thread.
+/// Validates `url` and opens the initial warm connection(s) asynchronously.
+/// @fails SqlError as `AsyncConnection.connect`.
+pub async fn Pool.connect_async(url: StringView, cfg: PoolConfig): Pool fails SqlError {
+    let connector = try wire::connector_for_url(url);
+    let max_conns: usize = if (cfg.max_size == 0) { 1 as usize } else { cfg.max_size };
+    let first = try await async_sql::connect_for_pool_async(url);
+    let now = Instant.now();
+    var idle_async = ArrayList<OpaqueAsyncIdle>.new();
+    idle_async.push(
+        OpaqueAsyncIdle {
+            ptr: (move first).into_boxed(),
+            has_ptr: true,
+            drop_fn: async_sql::async_conn_drop_boxed,
+            created_at: now,
+            idle_since: now,
+        }
+    );
+    if (cfg.min_idle > 1) {
+        let target = if (cfg.min_idle < max_conns) { cfg.min_idle } else { max_conns };
+        while (idle_async.len() < target) {
+            let c = try await async_sql::connect_for_pool_async(url);
+            let t = Instant.now();
+            idle_async.push(
+                OpaqueAsyncIdle {
+                    ptr: (move c).into_boxed(),
+                    has_ptr: true,
+                    drop_fn: async_sql::async_conn_drop_boxed,
+                    created_at: t,
+                    idle_since: t,
+                }
+            );
+        }
+    }
+    let backend = PoolBackend.wire { connector: move connector, url: String.from(url) };
+    let inner = PoolInner {
+        backend: move backend,
+        cfg: cfg,
+        state: Mutex<PoolState>.new(
+            new_pool_state_with_idle(ArrayList<IdleConn>.new(), move idle_async)
+        ),
+        available: Condvar.new(),
+    };
+    return ok(
+        Pool {
+            inner: AtomicShared<PoolInner>.new(move inner),
+            max_connections: max_conns,
+        }
+    );
+}
+
+/// A pool whose connections come from `connector` (synchronous `acquire()` only).
 /// @fails SqlError when the initial connection fails.
 pub(std) fn Pool.from_connector(connector: WireConnector, cfg: PoolConfig): Pool fails SqlError {
     let max_conns: usize = if (cfg.max_size == 0) { 1 as usize } else { cfg.max_size };
-    return build_pool(PoolBackend.wire { connector: move connector }, cfg, max_conns);
+    return build_pool(
+        PoolBackend.wire { connector: move connector, url: null },
+        cfg,
+        max_conns
+    );
 }
 
 /// Clones a handle pointing to the same underlying connection pool.
@@ -304,42 +466,68 @@ enum AcquireStep {
     open_new,
 }
 
-fn is_idle_expired(ic: &IdleConn, cfg: &PoolConfig, now: Instant): bool {
+fn is_timestamps_expired(
+    created_at: Instant,
+    idle_since: Instant,
+    cfg: &PoolConfig,
+    now: Instant
+): bool {
     if let max_life = cfg.max_lifetime {
-        if (now.duration_since(ic.created_at) >= max_life) {
+        if (now.duration_since(created_at) >= max_life) {
             return true;
         }
     }
     if let idle_max = cfg.idle_timeout {
-        if (now.duration_since(ic.idle_since) >= idle_max) {
+        if (now.duration_since(idle_since) >= idle_max) {
             return true;
         }
     }
     return false;
 }
 
-fn evict_expired_idle(
+fn evict_expired_idle_all(
     st: &mut PoolState,
     cfg: &PoolConfig,
-    evicted: &mut ArrayList<Connection>
+    evicted_sync: &mut ArrayList<Connection>,
+    evicted_async: &mut ArrayList<OpaqueAsyncIdle>
 ) {
-    if (st.idle.is_empty() || (cfg.max_lifetime == null && cfg.idle_timeout == null)) {
+    if ((st.idle.is_empty() && st.idle_async.is_empty()) || (cfg.max_lifetime == null && cfg.idle_timeout == null)) {
         return;
     }
     let now = Instant.now();
     var i: usize = st.idle.len();
     while (i > 0) {
         i -= 1;
-        if (is_idle_expired(&st.idle[i], cfg, now)) {
+        if (is_timestamps_expired(
+            st.idle[i].created_at,
+            st.idle[i].idle_since,
+            cfg,
+            now
+        )) {
             let dead = st.idle.remove(i);
             st.total_evicted += 1;
-            evicted.push(move dead.conn);
+            evicted_sync.push(move dead.conn);
+        }
+    }
+    var j: usize = st.idle_async.len();
+    while (j > 0) {
+        j -= 1;
+        if (is_timestamps_expired(
+            st.idle_async[j].created_at,
+            st.idle_async[j].idle_since,
+            cfg,
+            now
+        )) {
+            let dead = st.idle_async.remove(j);
+            st.total_evicted += 1;
+            evicted_async.push(move dead);
         }
     }
 }
 
 fn try_pop_or_reserve(inner: &PoolInner, max_connections: usize, initial_started: Instant?): AcquireStep fails SqlError {
-    var evicted = ArrayList<Connection>.new();
+    var evicted_sync = ArrayList<Connection>.new();
+    var evicted_async = ArrayList<OpaqueAsyncIdle>.new();
     var guard = inner.state.lock();
     // The clock starts at the first wait: the fast path (idle connection or free slot) reads no
     // clock. Time spent taking the lock the first time is not counted against `acquire_timeout`.
@@ -351,7 +539,7 @@ fn try_pop_or_reserve(inner: &PoolInner, max_connections: usize, initial_started
                 SqlError.with_detail(.invalid_argument, 0, "connection pool is closed")
             );
         }
-        evict_expired_idle(st, &inner.cfg, &mut evicted);
+        evict_expired_idle_all(st, &inner.cfg, &mut evicted_sync, &mut evicted_async);
         if (!st.idle.is_empty()) {
             if let ic = st.idle.pop() {
                 st.in_use += 1;
@@ -361,6 +549,11 @@ fn try_pop_or_reserve(inner: &PoolInner, max_connections: usize, initial_started
             }
         }
         if (st.in_use < max_connections) {
+            if (st.in_use + st.idle.len() + st.idle_async.len() >= max_connections && !st.idle_async.is_empty()) {
+                if let dead = st.idle_async.pop() {
+                    evicted_async.push(move dead);
+                }
+            }
             st.in_use += 1;
             return ok(AcquireStep.open_new);
         }
@@ -406,14 +599,18 @@ pub fn Pool.acquire(self: &Self): PooledConn fails SqlError {
                 var c = move conn;
                 if (c.is_broken() || (inner.cfg.test_on_acquire && !ping_conn(&mut c))) {
                     discard move c;
-                    var guard = inner.state.lock();
-                    let st = guard.get_mut();
-                    if (st.in_use > 0) {
-                        st.in_use -= 1;
+                    var wake_waker: task::Waker? = null;
+                    {
+                        var guard = inner.state.lock();
+                        let st = guard.get_mut();
+                        if (st.in_use > 0) {
+                            st.in_use -= 1;
+                        }
+                        st.total_evicted += 1;
+                        wake_waker = wake_one_waiter_locked(inner, st, false);
                     }
-                    st.total_evicted += 1;
-                    if (st.waiters > 0) {
-                        inner.available.notify_one();
+                    if let w = move wake_waker {
+                        w.wake();
                     }
                     if (started == null) {
                         started = Instant.now();
@@ -443,13 +640,17 @@ pub fn Pool.acquire(self: &Self): PooledConn fails SqlError {
                         );
                     },
                     err(e) => {
-                        var guard = inner.state.lock();
-                        let st = guard.get_mut();
-                        if (st.in_use > 0) {
-                            st.in_use -= 1;
+                        var wake_waker: task::Waker? = null;
+                        {
+                            var guard = inner.state.lock();
+                            let st = guard.get_mut();
+                            if (st.in_use > 0) {
+                                st.in_use -= 1;
+                            }
+                            wake_waker = wake_one_waiter_locked(inner, st, false);
                         }
-                        if (st.waiters > 0) {
-                            inner.available.notify_one();
+                        if let w = move wake_waker {
+                            w.wake();
                         }
                         return err(move e);
                     },
@@ -460,6 +661,558 @@ pub fn Pool.acquire(self: &Self): PooledConn fails SqlError {
     return err(SqlError.of(.pool_timeout));
 }
 
+enum AsyncAcquireStep {
+    got_async { raw: u8*, created_at: Instant },
+    open_new,
+}
+
+struct AsyncLeaseCookie {
+    inner: AtomicShared<PoolInner>;
+    created_at: Instant;
+}
+
+/// SAFETY: owns `AtomicShared<PoolInner>` (`Share + Transfer`) and value timestamp.
+AsyncLeaseCookie impl unsafe Transfer;
+
+fn take_lease_cookie(raw_cookie: u8*): AsyncLeaseCookie {
+    var slot: AsyncLeaseCookie? = null;
+    unsafe {
+        let typed = memory::transmute<BoxPtr<AsyncLeaseCookie?>>(raw_cookie);
+        slot = memory::replace(&mut *typed, null);
+    }
+    release_boxed<AsyncLeaseCookie?>(raw_cookie);
+    if let c = move slot {
+        return move c;
+    }
+    assert(false, "take_lease_cookie: empty");
+    while (true) {}
+}
+
+fn pool_release_async_conn(raw_cookie: u8*, opt_conn: AsyncConnection?, keep: bool) {
+    let cookie = take_lease_cookie(raw_cookie);
+    let inner = cookie.inner.get();
+    var waker_to_wake: task::Waker? = null;
+    var drop_conn: AsyncConnection? = null;
+    {
+        var guard = inner.state.lock();
+        let st = guard.get_mut();
+        if (st.in_use > 0) {
+            st.in_use -= 1;
+        }
+        if (!st.closed && keep) {
+            if let c = move opt_conn {
+                st.idle_async.push(
+                    OpaqueAsyncIdle {
+                        ptr: (move c).into_boxed(),
+                        has_ptr: true,
+                        drop_fn: async_sql::async_conn_drop_boxed,
+                        created_at: cookie.created_at,
+                        idle_since: Instant.now(),
+                    }
+                );
+            }
+        } else {
+            drop_conn = move opt_conn;
+        }
+        waker_to_wake = wake_one_waiter_locked(inner, st, true);
+    }
+    discard move drop_conn;
+    if let w = move waker_to_wake {
+        w.wake();
+    }
+}
+
+struct SlotReservationGuard {
+    inner: AtomicShared<PoolInner>;
+    armed: bool;
+    count_evict: bool;
+}
+
+/// SAFETY: owns `AtomicShared<PoolInner>` (`Share + Transfer`) and POD counters only.
+SlotReservationGuard impl unsafe Transfer;
+
+drop fn SlotReservationGuard(self: &mut SlotReservationGuard) {
+    if (!self.armed) {
+        return;
+    }
+    self.armed = false;
+    let inner = self.inner.get();
+    var waker_to_wake: task::Waker? = null;
+    {
+        var guard = inner.state.lock();
+        let st = guard.get_mut();
+        if (st.in_use > 0) {
+            st.in_use -= 1;
+        }
+        if (self.count_evict) {
+            st.total_evicted += 1;
+        }
+        waker_to_wake = wake_one_waiter_locked(inner, st, true);
+    }
+    if let w = move waker_to_wake {
+        w.wake();
+    }
+}
+
+fn remove_async_waiter_locked(st: &mut PoolState, waiter_id: u64): bool {
+    var i: usize = 0;
+    while (i < st.async_waiters.len()) {
+        if (st.async_waiters[i].id == waiter_id) {
+            let timed = st.async_waiters[i].timed_out;
+            discard st.async_waiters.remove(i);
+            return timed;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn find_earliest_waiter_waker_locked(st: &mut PoolState): task::Waker? {
+    var best_idx: usize? = null;
+    var i: usize = 0;
+    while (i < st.async_waiters.len()) {
+        if (!st.async_waiters[i].timed_out) {
+            if let bi = best_idx {
+                if (st.async_waiters[i].deadline < st.async_waiters[bi].deadline) {
+                    best_idx = i;
+                }
+            } else {
+                best_idx = i;
+            }
+        }
+        i += 1;
+    }
+    if let bi = best_idx {
+        return st.async_waiters[bi].waker.clone();
+    }
+    return null;
+}
+
+fn sweep_expired_async_waiters_locked(
+    st: &mut PoolState,
+    now: Instant,
+    self_id: u64,
+    wakers: &mut ArrayList<task::Waker>
+) {
+    var i: usize = 0;
+    while (i < st.async_waiters.len()) {
+        if (!st.async_waiters[i].timed_out && now >= st.async_waiters[i].deadline) {
+            st.async_waiters[i].timed_out = true;
+            if (st.async_waiters[i].id != self_id && !st.async_waiters[i].notified) {
+                st.async_waiters[i].notified = true;
+                wakers.push(st.async_waiters[i].waker.clone());
+            }
+        }
+        i += 1;
+    }
+}
+
+fn release_timer_leader_locked(st: &mut PoolState, self_id: u64): task::Waker? {
+    if let owner = st.timer_owner_id {
+        if (owner == self_id) {
+            st.timer_owner_id = null;
+            st.timer_deadline = null;
+            return find_earliest_waiter_waker_locked(st);
+        }
+    }
+    return null;
+}
+
+/// SAFETY: owns `AtomicShared<PoolInner>` (`Share + Transfer`) and `timer::Sleep?` (`Transfer`),
+/// and mutates shared state strictly under `PoolState` mutex.
+struct PoolAcquireWaitOp impl task::Operation, unsafe Transfer {
+    inner: AtomicShared<PoolInner>;
+    max_connections: usize;
+    waiter_id: u64;
+    registered: bool;
+    deadline: Instant?;
+    sleep: timer::Sleep?;
+    done: bool;
+}
+
+type PoolAcquireWaitOp.Output = Result<AsyncAcquireStep, SqlError>;
+
+drop fn PoolAcquireWaitOp(self: &mut PoolAcquireWaitOp) {
+    self.sleep = null;
+    if (!self.registered) {
+        return;
+    }
+    self.registered = false;
+    let inner = self.inner.get();
+    var wakers = ArrayList<task::Waker>.new();
+    {
+        var guard = inner.state.lock();
+        let st = guard.get_mut();
+        discard remove_async_waiter_locked(st, self.waiter_id);
+        if let nw = release_timer_leader_locked(st, self.waiter_id) {
+            wakers.push(move nw);
+        }
+        if (st.in_use < self.max_connections && !st.closed) {
+            if let sw = wake_one_waiter_locked(inner, st, true) {
+                wakers.push(move sw);
+            }
+        }
+    }
+    var i: usize = 0;
+    while (i < wakers.len()) {
+        wakers[i].wake();
+        i += 1;
+    }
+}
+
+fn PoolAcquireWaitOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<Result<AsyncAcquireStep, SqlError>> {
+    if (self.done) {
+        return task::Poll<Result<AsyncAcquireStep, SqlError>>.ready {
+            value: err(
+                SqlError.with_detail(
+                    .invalid_argument,
+                    0,
+                    "PoolAcquireWaitOp polled after ready"
+                )
+            ),
+        };
+    }
+    let inner = self.inner.get();
+    while (true) {
+        var evicted_sync = ArrayList<Connection>.new();
+        var evicted_async = ArrayList<OpaqueAsyncIdle>.new();
+        var wake_list = ArrayList<task::Waker>.new();
+        var ready_res: Result<AsyncAcquireStep, SqlError>? = null;
+        var become_leader = false;
+        var leader_dl = Instant.now();
+
+        {
+            var guard = inner.state.lock();
+            let st = guard.get_mut();
+            if (st.closed) {
+                if (self.registered) {
+                    self.registered = false;
+                    discard remove_async_waiter_locked(st, self.waiter_id);
+                    if let nw = release_timer_leader_locked(st, self.waiter_id) {
+                        wake_list.push(move nw);
+                    }
+                }
+                ready_res = err(
+                    SqlError.with_detail(.invalid_argument, 0, "connection pool is closed")
+                );
+            } else {
+                evict_expired_idle_all(
+                    st,
+                    &inner.cfg,
+                    &mut evicted_sync,
+                    &mut evicted_async
+                );
+                if (!st.idle_async.is_empty()) {
+                    if let ia = st.idle_async.pop() {
+                        let ptr = ia.ptr;
+                        let created = ia.created_at;
+                        var mut_ia = move ia;
+                        mut_ia.has_ptr = false;
+                        discard move mut_ia;
+                        if (self.registered) {
+                            self.registered = false;
+                            discard remove_async_waiter_locked(st, self.waiter_id);
+                            if let nw = release_timer_leader_locked(st, self.waiter_id) {
+                                wake_list.push(move nw);
+                            }
+                        }
+                        st.in_use += 1;
+                        ready_res = ok(
+                            AsyncAcquireStep.got_async { raw: ptr, created_at: created }
+                        );
+                    }
+                } else if (st.in_use < self.max_connections) {
+                    if (st.in_use + st.idle.len() + st.idle_async.len() >= self.max_connections && !st.idle.is_empty()) {
+                        if let dead = st.idle.pop() {
+                            evicted_sync.push(move dead.conn);
+                        }
+                    }
+                    if (self.registered) {
+                        self.registered = false;
+                        discard remove_async_waiter_locked(st, self.waiter_id);
+                        if let nw = release_timer_leader_locked(st, self.waiter_id) {
+                            wake_list.push(move nw);
+                        }
+                    }
+                    st.in_use += 1;
+                    ready_res = ok(AsyncAcquireStep.open_new);
+                } else {
+                    let now = Instant.now();
+                    let dl = if let existing_dl = self.deadline {
+                        existing_dl
+                    } else {
+                        let computed = if let d = now.checked_add(inner.cfg.acquire_timeout) {
+                            d
+                        } else {
+                            now
+                        };
+                        self.deadline = computed;
+                        computed
+                    };
+                    sweep_expired_async_waiters_locked(
+                        st,
+                        now,
+                        self.waiter_id,
+                        &mut wake_list
+                    );
+                    if (now >= dl) {
+                        if (self.registered) {
+                            self.registered = false;
+                            discard remove_async_waiter_locked(st, self.waiter_id);
+                            if let nw = release_timer_leader_locked(st, self.waiter_id) {
+                                wake_list.push(move nw);
+                            }
+                        }
+                        st.total_timeouts += 1;
+                        ready_res = err(SqlError.of(.pool_timeout));
+                    } else {
+                        if (!self.registered) {
+                            let wid = st.next_waiter_id;
+                            st.next_waiter_id += 1;
+                            self.waiter_id = wid;
+                            self.registered = true;
+                            st.async_waiters.push(
+                                AsyncWaiterEntry {
+                                    id: wid,
+                                    waker: cx.waker().clone(),
+                                    deadline: dl,
+                                    timed_out: false,
+                                    notified: false,
+                                }
+                            );
+                        } else {
+                            var wi: usize = 0;
+                            while (wi < st.async_waiters.len()) {
+                                if (st.async_waiters[wi].id == self.waiter_id) {
+                                    st.async_waiters[wi].waker = cx.waker().clone();
+                                    st.async_waiters[wi].notified = false;
+                                    break;
+                                }
+                                wi += 1;
+                            }
+                        }
+                        if (st.timer_owner_id == null) {
+                            become_leader = true;
+                        } else if let owner = st.timer_owner_id {
+                            if (owner == self.waiter_id) {
+                                become_leader = true;
+                            } else if let td = st.timer_deadline {
+                                if (dl < td) {
+                                    become_leader = true;
+                                }
+                            }
+                        }
+                        if (become_leader) {
+                            st.timer_owner_id = self.waiter_id;
+                            st.timer_deadline = dl;
+                            leader_dl = dl;
+                        } else {
+                            self.sleep = null;
+                        }
+                    }
+                }
+            }
+        }
+
+        var wi: usize = 0;
+        while (wi < wake_list.len()) {
+            wake_list[wi].wake();
+            wi += 1;
+        }
+        if (!evicted_sync.is_empty()) {
+            // Avoid blocking the async executor thread on sync Connection.close() wire teardown.
+            // Fallible thread spawn: falls back to inline close on OS thread refusal rather than aborting.
+            match thread::Builder.new().start(
+                fn [move evicted_sync](): i32 {
+                    discard move evicted_sync;
+                    return 0;
+                }
+            ) {
+                ok(_) => {},
+                err(_) => {},
+            }
+        } else {
+            discard move evicted_sync;
+        }
+        discard move evicted_async;
+
+        if let out = move ready_res {
+            self.sleep = null;
+            self.done = true;
+            return task::Poll<Result<AsyncAcquireStep, SqlError>>.ready { value: move out };
+        }
+
+        if (become_leader) {
+            let now2 = Instant.now();
+            if (now2 >= leader_dl) {
+                self.sleep = null;
+                continue;
+            }
+            if (self.sleep == null) {
+                self.sleep = timer::sleep(leader_dl.duration_since(now2));
+            }
+            var sleep_fired = false;
+            if let sp = &mut self.sleep {
+                match sp.poll(cx) {
+                    .pending => {
+                        return task::Poll<Result<AsyncAcquireStep, SqlError>>.pending;
+                    },
+                    .ready { value: _ } => {
+                        sleep_fired = true;
+                    },
+                }
+            }
+            if (sleep_fired) {
+                self.sleep = null;
+                continue;
+            }
+        }
+
+        return task::Poll<Result<AsyncAcquireStep, SqlError>>.pending;
+    }
+}
+
+fn wire_url_for_pool(inner: &PoolInner): String fails SqlError {
+    match &inner.backend {
+        .wire { connector: _, url } => {
+            if let u = url {
+                return ok(String.from(u.view()));
+            }
+            return err(
+                SqlError.with_detail(
+                    .invalid_argument,
+                    0,
+                    "Pool.from_connector does not support acquire_async without a URL"
+                )
+            );
+        },
+        _ => {
+            return err(
+                SqlError.with_detail(
+                    .invalid_argument,
+                    0,
+                    "Pool.acquire_async requires a PostgreSQL or MySQL Pool"
+                )
+            );
+        },
+    }
+}
+
+fn new_async_lease(
+    inner: AtomicShared<PoolInner>,
+    conn: AsyncConnection,
+    created_at: Instant
+): AsyncPooledConn {
+    let cookie: AsyncLeaseCookie? = AsyncLeaseCookie {
+        inner: move inner,
+        created_at: created_at,
+    };
+    let cookie_ptr = box_value<AsyncLeaseCookie?>(move cookie);
+    return AsyncPooledConn.new_with_hook(move conn, cookie_ptr, pool_release_async_conn);
+}
+
+async fn async_ping_conn(c: &mut AsyncConnection): bool {
+    match await c.query_rows_sv("SELECT 1") {
+        ok(_) => {
+            return !c.is_broken();
+        },
+        err(_) => {
+            return false;
+        },
+    }
+}
+
+async fn check_idle_async_conn(mut_c: &mut AsyncConnection, test_on_acquire: bool): bool {
+    if (mut_c.is_broken()) {
+        return false;
+    }
+    if (test_on_acquire) {
+        return await async_ping_conn(mut_c);
+    }
+    return true;
+}
+
+async fn pool_acquire_async_impl(inner: AtomicShared<PoolInner>, max_connections: usize): AsyncPooledConn fails SqlError {
+    let url = try wire_url_for_pool(inner.get());
+    let now0 = Instant.now();
+    let deadline: Instant? = if let d = now0.checked_add(inner.get().cfg.acquire_timeout) {
+        d
+    } else {
+        now0
+    };
+    while (true) {
+        let step = try await (PoolAcquireWaitOp {
+            inner: inner.clone(),
+            max_connections: max_connections,
+            waiter_id: 0,
+            registered: false,
+            deadline: deadline,
+            sleep: null,
+            done: false,
+        });
+        match move step {
+            .got_async { raw, created_at } => {
+                var guard = SlotReservationGuard {
+                    inner: inner.clone(),
+                    armed: true,
+                    count_evict: true,
+                };
+                var c = async_sql::async_conn_from_boxed(raw);
+                let healthy = if (c.is_broken()) {
+                    false
+                } else if (inner.get().cfg.test_on_acquire) {
+                    match await c.query_rows_sv("SELECT 1") {
+                        ok(_) => !c.is_broken(),
+                        err(_) => false,
+                    }
+                } else {
+                    true
+                };
+                if (!healthy) {
+                    discard move c;
+                    discard move guard;
+                    if let dl = deadline {
+                        if (Instant.now() >= dl) {
+                            var sg = inner.get().state.lock();
+                            sg.get_mut().total_timeouts += 1;
+                            return err(SqlError.of(.pool_timeout));
+                        }
+                    }
+                    continue;
+                }
+                guard.armed = false;
+                return ok(new_async_lease(move inner, move c, created_at));
+            },
+            .open_new => {
+                var guard = SlotReservationGuard {
+                    inner: inner.clone(),
+                    armed: true,
+                    count_evict: false,
+                };
+                let c = try await async_sql::connect_for_pool_owned_async(
+                    String.from(url.view())
+                );
+                guard.armed = false;
+                return ok(new_async_lease(move inner, move c, Instant.now()));
+            },
+        }
+    }
+}
+
+/// Acquires an asynchronous pooled connection (`AsyncPooledConn`) without blocking the async
+/// executor thread (`Condvar` is never awaited).
+///
+/// Shares `max_size`, `acquire_timeout`, `max_lifetime`, `idle_timeout`, and `test_on_acquire`
+/// with synchronous `Pool.acquire()`. Cancelling/dropping the returned operation removes any
+/// registered waiter immediately without losing wakeups.
+pub fn Pool.acquire_async(self: &Self): AsyncResultOp<AsyncPooledConn> {
+    return async_sql::into_result_op(
+        async_sql::erase_op(
+            pool_acquire_async_impl(self.inner.clone(), self.max_connections)
+        )
+    );
+}
+
 /// Returns a point-in-time snapshot of pool utilization and lifecycle counters.
 pub fn Pool.metrics(self: &Self): PoolMetrics {
     let inner = self.inner.get();
@@ -467,8 +1220,8 @@ pub fn Pool.metrics(self: &Self): PoolMetrics {
     let st = guard.get();
     return PoolMetrics {
         active: st.in_use,
-        idle: st.idle.len(),
-        waiters: st.waiters,
+        idle: st.idle.len() + st.idle_async.len(),
+        waiters: st.waiters + st.async_waiters.len(),
         total_timeouts: st.total_timeouts,
         total_evicted: st.total_evicted,
     };
@@ -478,10 +1231,11 @@ pub fn Pool.metrics(self: &Self): PoolMetrics {
 pub fn Pool.idle_count(self: &Self): usize {
     let inner = self.inner.get();
     var guard = inner.state.lock();
-    return guard.get().idle.len();
+    let st = guard.get();
+    return st.idle.len() + st.idle_async.len();
 }
 
-/// Returns the number of connections currently checked out (`PooledConn` handles alive).
+/// Returns the number of connections currently checked out (`PooledConn` or `AsyncPooledConn` leases).
 pub fn Pool.active_count(self: &Self): usize {
     let inner = self.inner.get();
     var guard = inner.state.lock();
@@ -491,11 +1245,37 @@ pub fn Pool.active_count(self: &Self): usize {
 /// Marks the pool closed, closes all currently idle connections, and wakes any waiting callers.
 pub fn Pool.close(self: &Self) {
     let inner = self.inner.get();
-    var guard = inner.state.lock();
-    let st = guard.get_mut();
-    st.closed = true;
-    st.idle.clear();
-    inner.available.notify_all();
+    var evicted_sync = ArrayList<Connection>.new();
+    var evicted_async = ArrayList<OpaqueAsyncIdle>.new();
+    var wakers = ArrayList<task::Waker>.new();
+    {
+        var guard = inner.state.lock();
+        let st = guard.get_mut();
+        st.closed = true;
+        while (!st.idle.is_empty()) {
+            if let ic = st.idle.pop() {
+                evicted_sync.push(move ic.conn);
+            }
+        }
+        while (!st.idle_async.is_empty()) {
+            if let ia = st.idle_async.pop() {
+                evicted_async.push(move ia);
+            }
+        }
+        while (!st.async_waiters.is_empty()) {
+            if let aw = st.async_waiters.pop() {
+                wakers.push(move aw.waker);
+            }
+        }
+        st.timer_owner_id = null;
+        st.timer_deadline = null;
+        inner.available.notify_all();
+    }
+    var i: usize = 0;
+    while (i < wakers.len()) {
+        wakers[i].wake();
+        i += 1;
+    }
 }
 
 /// Borrows the checked-out `Connection` mutably (`begin`, `prepare`, `savepoint`, raw SQL).
