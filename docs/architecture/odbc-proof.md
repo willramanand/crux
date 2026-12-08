@@ -39,7 +39,7 @@ read-only, batch insert, and no perf comparison. Background: `sql-design-review.
    - `Connection.insert_many` / `insert_many_auto` / `Tx.*`: chunked multi-row
      `INSERT ... VALUES` sized per dialect (SQL Server 2000 params and <= 1000 rows, SQLite 32766,
      PostgreSQL / MySQL 65535 params).
-4. **Bench.** `benchmarks/sql_odbc/` twins (Crux, Rust odbc-api, Go go-mssqldb) + `run.py`
+4. **Bench.** `benchmarks/sql_remote/` twins (Crux, Rust odbc-api, Go go-mssqldb) + `run.py`
    (paired, interleaved, NOISY flags). It found that explicit `prepare` bypassed the ODBC
    statement cache (fixed, below). After the fix (paired medians vs Crux, noisy shared host):
    insert / select_pk / pool_read at parity with odbc-api and go-mssqldb; row-wise `scan` ~25%
@@ -58,7 +58,7 @@ read-only, batch insert, and no perf comparison. Background: `sql-design-review.
 | `stdlib/std/sql/error.cx` | `SqlCause.cancelled` / `read_only`, PG / MySQL SQLSTATE mapping |
 | `tests/sql_servers/`, `scripts/sql_servers.py`, `tests/sql_backends.py` | docker servers + backend discovery |
 | `tests/fixtures/sql_conformance/` | shared conformance suite + type unit tests |
-| `benchmarks/sql_odbc/` | ODBC bench twins + `run.py`, results |
+| `benchmarks/sql_remote/` | Remote SQL bench twins (ODBC + native + async + Rust + Go) + `run.py`, results |
 
 ## Verification
 
@@ -67,8 +67,8 @@ read-only, batch insert, and no perf comparison. Background: `sql-design-review.
 - Full conformance with servers: `python scripts/sql_servers.py up` then the gate. Passing on this
   host (2026-12-05): SQLite, LocalDB, SQL Server 2022 (ODBC Driver 18), PostgreSQL 17
   (psqlODBC "PostgreSQL Unicode(x64)"), MySQL 8.4 (Connector/ODBC 9.5 Unicode).
-- Bench: `python benchmarks/sql_odbc/run.py [--server mssql|postgres|mysql]` ->
-  `benchmarks/sql_odbc/results/`.
+- Bench: `python benchmarks/sql_remote/run.py [--server mssql|postgres|mysql]` ->
+  `benchmarks/sql_remote/results/`.
 
 ## Security note (untrusted server input)
 
@@ -137,4 +137,4 @@ The server (and the driver) is untrusted for sizes and counts:
   SQLite conformance test also runs `timeout_cancel` from a `--release` build.
 - `third_party/vendor` gen `--check` drift predates this work.
 - **Bench limits**: Go uses native TDS (different stack); no column-wise / array fetch on either
-  ODBC side. See `benchmarks/sql_odbc/README.md`.
+  ODBC side. See `benchmarks/sql_remote/README.md`.
