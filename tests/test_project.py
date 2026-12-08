@@ -2583,6 +2583,54 @@ fn main(): i32 {
                                       '    @build::feature("fast") { return 1; }\n    return 0;\n}\n')
         self.assertIn('E0804',json.dumps(run(expected=1)))
 
+    def test_build_test_condition_project(self):
+        """V-016: `@build::test` imports, helpers, and tests pass `crux build`, `crux check`,
+        `crux check --test`, and `crux test` cleanly; `--test` on `crux build` is rejected."""
+        app = self.new('build-test-pkg')
+        manifest = app / 'crux.toml'
+        (app / 'src/main.cx').write_text('''module main;
+@build::test import std::io;
+
+@build::test fn helper(): i32 {
+    return 9;
+}
+@target::not(build::test) fn mode(): i32 {
+    return 1;
+}
+@build::test fn mode(): i32 {
+    return 2;
+}
+fn main(): i32 {
+    return mode();
+}
+@build::test test "uses_io_and_helper" {
+    let _out = io::stdout();
+    assert(helper() == 9);
+    assert(mode() == 2);
+}
+''')
+        self.invoke('build', '--manifest-path', manifest, '--offline')
+        self.invoke('check', '--manifest-path', manifest, '--offline')
+        self.invoke('check', '--manifest-path', manifest, '--offline', '--test')
+        tested = self.invoke('test', '--manifest-path', manifest, '--offline')
+        self.assertEqual(len(tested['test_cases']), 1, tested)
+        self.assertEqual(tested['test_cases'][0]['name'], 'uses_io_and_helper')
+        bad_build = self.invoke('build', '--manifest-path', manifest, '--offline', '--test', expected=1)
+        self.assertEqual(bad_build['diagnostics'][0]['code'], 'PKG0001', bad_build)
+        # `crux check --test` checks `@build::test` code that `crux check` excludes.
+        (app / 'src/main.cx').write_text('''module main;
+@build::test fn broken(): i32 {
+    return "wrong";
+}
+fn main(): i32 {
+    return 0;
+}
+''')
+        self.invoke('check', '--manifest-path', manifest, '--offline')
+        failed_test_check = self.invoke('check', '--manifest-path', manifest, '--offline', '--test',
+                                        expected=1)
+        self.assertIn('E0102', failed_test_check['compiler_report_json'], failed_test_check)
+
     def test_sanitize_project(self):
         """H1.5 slice 5c: `crux build|run|test --sanitize=` and `[profile.*] sanitize` reach
         cruxc (flag wins, `none` = off); each set is its own no-op record; a project run reports

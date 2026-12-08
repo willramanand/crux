@@ -2322,11 +2322,21 @@ Program load_program(Source& entry, Module module, const fs::path& root,
     return Loader(entry, std::move(module), root, source_plan, BuildConfig{&target}, &sources)
         .run();
 }
+Program load_program(Source& entry, Module module, const fs::path& root,
+                     const SourcePlan* source_plan, const BuildConfig& build,
+                     const SourceProvider& sources) {
+    return Loader(entry, std::move(module), root, source_plan, build, &sources).run();
+}
 Program load_program_partial(Source& entry, Module module, const fs::path& root,
                              const SourcePlan* source_plan, const TargetDescription& target,
                              const SourceProvider& sources) {
     return Loader(entry, std::move(module), root, source_plan, BuildConfig{&target}, &sources)
         .run(true);
+}
+Program load_program_partial(Source& entry, Module module, const fs::path& root,
+                             const SourcePlan* source_plan, const BuildConfig& build,
+                             const SourceProvider& sources) {
+    return Loader(entry, std::move(module), root, source_plan, build, &sources).run(true);
 }
 
 std::string shipped_std_text(std::string_view relative) {

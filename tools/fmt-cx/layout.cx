@@ -1558,10 +1558,16 @@ fn target_predicate(src: StringView, t: lex::Token): bool {
 fn condition_leaf(src: StringView, p: &mut Layout, name: lex::Token, build: bool) {
     var known = target_predicate(src, name);
     if (build) {
-        known = is(src, name, "feature") || is(src, name, "profile");
+        known = is(src, name, "feature") || is(src, name, "profile") || is(src, name, "test");
     }
     if (known == false) {
         fail(p); // C++ E0120
+        return;
+    }
+    if (build && is(src, name, "test")) {
+        if (at(src, p, "(")) {
+            fail(p); // C++ E0122: `@build::test` does not take arguments
+        }
         return;
     }
     mark_need(src, p, "(", tight);
@@ -1650,8 +1656,9 @@ fn user_annotation(src: StringView, p: &mut Layout) {
 }
 
 // An `@` stack (C++ `target_annotations`): conditions (`@target::..`, `@build::feature` /
-// `@build::profile`; each ends a line when `ends_conds`), built-in directives into `p.directives`,
-// and user annotations (`p.user_anns`; each ends a line when `ends_users`). `@` Prefix, `(` Tight.
+// `@build::profile` / `@build::test`; each ends a line when `ends_conds`), built-in directives
+// into `p.directives`, and user annotations (`p.user_anns`; each ends a line when `ends_users`).
+// `@` Prefix, `(` Tight.
 fn annotation_stack(src: StringView, p: &mut Layout, ends_conds: bool, ends_users: bool) {
     p.targeted = false;
     while (p.failed == 0 && at(src, p, "@")) {
@@ -1664,7 +1671,7 @@ fn annotation_stack(src: StringView, p: &mut Layout, ends_conds: bool, ends_user
             src,
             word,
             "profile"
-        ));
+        ) || spells(src, word, "test"));
         if (at(src, p, "target") == false && build == false) {
             identifier(src, p);
             if (p.failed == 0 && reserved_namespace(src, space)) {
@@ -1703,7 +1710,8 @@ fn annotations(src: StringView, p: &mut Layout) {
     annotation_stack(src, p, true, true);
 }
 
-// H5.4 (C++ `at_condition`): `@target::` or `@build::feature` / `@build::profile` next.
+// H5.4 (C++ `at_condition`): `@target::` or `@build::feature` / `@build::profile` /
+// `@build::test` next.
 fn at_condition(src: StringView, p: &mut Layout): bool {
     if (at(src, p, "@") == false) {
         return false;
@@ -1718,7 +1726,7 @@ fn at_condition(src: StringView, p: &mut Layout): bool {
         src,
         word,
         "feature"
-    ) || spells(src, word, "profile")));
+    ) || spells(src, word, "profile") || spells(src, word, "test")));
 }
 
 // H5.4b (C++ `gated_part`): the condition stack of a block statement, variant or match arm;

@@ -324,7 +324,8 @@ bool target_predicate_value(std::string_view predicate, std::string_view value) 
     return false;
 }
 bool condition_predicate(std::string_view name) {
-    return name == "build::profile" || name == "build::feature" || name == "feature" ||
+    return name == "build::profile" || name == "build::feature" || name == "build::test" ||
+           name == "feature" ||
            std::any_of(std::begin(predicate_values), std::end(predicate_values),
                        [&](const PredicateValues& row) { return row.predicate == name; });
 }
@@ -722,6 +723,7 @@ const BuildConfig& BuildConfig::for_package(std::string_view id,
     result.resolved_cpu = resolved_cpu;
     result.resolved_features = resolved_features;
     result.features_declared = true;
+    result.test_build = test_build;
     const auto found = std::lower_bound(
         packages.begin(), packages.end(), id,
         [](const PackageFeatures& entry, std::string_view key) { return entry.id < key; });
@@ -807,6 +809,9 @@ bool evaluate(const TargetPredicate& condition, const BuildConfig& build) {
     if (predicate == "build::feature") {
         return build.feature(value);
     }
+    if (predicate == "build::test") {
+        return build.test_build;
+    }
     if (predicate == "feature") {
         return build.target_feature(value);
     }
@@ -819,6 +824,9 @@ bool evaluate(const std::vector<TargetPredicate>& conditions, const BuildConfig&
 }
 std::string condition_text(const TargetPredicate& condition) {
     if (condition.kind == TargetPredicate::Leaf) {
+        if (condition.predicate == "build::test") {
+            return "build::test";
+        }
         return condition.predicate + "(" + json_string(condition.value) + ")";
     }
     std::string text = condition.kind == TargetPredicate::Any   ? "any("
@@ -856,6 +864,10 @@ void select_target(Source& source, Module& module, const BuildConfig& build,
         if (condition.predicate == "build::profile") {
             inputs.insert("profile:" + condition.value +
                           (build.profile(condition.value) ? "=1" : "=0"));
+            return;
+        }
+        if (condition.predicate == "build::test") {
+            inputs.insert(build.test_build ? "test=1" : "test=0");
             return;
         }
         if (condition.predicate != "build::feature") {

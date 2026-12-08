@@ -188,5 +188,5 @@ std::shared_ptr<Analysis> analyze(const fs::path& path, const std::string& text,
                                   bool probing = false,
                                   const std::shared_ptr<Analysis>& base = nullptr,
                                   std::optional<size_t> focus = std::nullopt,
-                                  bool trust_disk = false);
+                                  bool trust_disk = false, bool test_build = true);
 } // namespace crux::lsp

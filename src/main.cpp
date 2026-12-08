@@ -1135,6 +1135,7 @@ static int run_compiler(int argc, char** argv) {
         }
         BuildConfig build = build_config(*selected, profile, release, features, declared_features,
                                          !source_plan_path.empty(), cpu, target_feature_changes);
+        build.test_build = test_build;
         // H7.0b: every profile has a code generator (`codegen_only`); only the host links.
         if (command != "check" && !emit_obj && !native_target_available(*selected)) {
             source.fail("E0901",

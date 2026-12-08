@@ -196,6 +196,17 @@ inherits = "release"
 - Toggling a feature rebuilds only the modules whose conditions read it (and their importers when
   an interface changes).
 
+## Test builds (`@build::test`)
+
+`@build::test` is a zero-argument build condition active during test builds (`crux test`, `crux check --test`,
+`cruxc build --test`, `cruxc check --test`) and in LSP analysis. It combines with `@target::not(build::test)`,
+`@target::any(...)`, and `@target::all(...)`.
+
+- Pair `@build::test import ...;` with `@build::test test "..." { ... }` or `@build::test` helper declarations
+  (`fn`, `struct`, `enum`, `const`, `impl`) and `@build::test { ... }` blocks so test-only imports and helpers are
+  excluded from normal `build` and `check`.
+- Unannotated `test "..."` blocks continue to be type-checked in every build.
+
 ## `--target` and `capabilities`
 
 ```text

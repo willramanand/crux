@@ -93,6 +93,7 @@ void Server::submit_workspace(bool background) {
     job->folders = folders;
     collect_overlays(*job->overlays);
     job->target = target;
+    job->test_build = test_build;
     job->generation = workspace_generation;
     for (const auto& [key, document] : documents) {
         job->versions.emplace(key, document.version);

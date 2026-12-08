@@ -130,6 +130,26 @@ void run() {
     require(opt_option(3) == "-O3", "opt_option(3) must spell -O3");
     require(Timings::nested_stage("llvm_passes") && Timings::nested_stage("llvm_mc_emit"),
             "llvm_passes and llvm_mc_emit must be nested timing stages");
+    // V-016: `@build::test` / `build::test` zero-arg condition.
+    {
+        require(condition_predicate("build::test"),
+                "condition_predicate must recognize build::test");
+        TargetPredicate test_leaf{"build::test", "", {0, 0}};
+        TargetPredicate not_test{"not", "", {0, 0}, {test_leaf}, TargetPredicate::Not};
+        require(condition_text(test_leaf) == "build::test",
+                "condition_text for build::test must omit parentheses");
+        require(annotation_text(test_leaf) == "@build::test",
+                "annotation_text for build::test must be @build::test");
+        require(condition_text(not_test) == "not(build::test)",
+                "condition_text for not(build::test) must format cleanly");
+        BuildConfig non_test = build_config(host_target(), "", false, {}, {});
+        BuildConfig test_cfg = build_config(host_target(), "", false, {}, {});
+        test_cfg.test_build = true;
+        require(!evaluate(test_leaf, non_test) && evaluate(not_test, non_test),
+                "build::test must evaluate false when test_build is false");
+        require(evaluate(test_leaf, test_cfg) && !evaluate(not_test, test_cfg),
+                "build::test must evaluate true when test_build is true");
+    }
 }
 } // namespace
 int main() {

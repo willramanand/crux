@@ -26300,6 +26300,97 @@ pub const fn VertexLayout.of<T>(): VertexLayout {
                 data=self.envelope(self.invoke('check',undeclared,flag,'--format','json'))
                 self.assertEqual(data['diagnostics'][0]['code'],'E0005',data)
 
+    def test_build_test_condition(self):
+        # V-016: `@build::test` (and `build::test` inside combinators) is active when `--test` is
+        # set; normal `build` / `check` drops `@build::test` imports, helpers, blocks, and gated
+        # tests, while keeping unannotated `test "..."` blocks checked in every build.
+        host_os = 'windows' if os.name == 'nt' else ('macos' if sys.platform == 'darwin' else 'linux')
+        program = f'''module build_test_cond;
+@build::test import std::io;
+interface Score {{ fn score(self: &Self): i32; }}
+@build::test struct TestBox impl Score {{ v: i32; }}
+@build::test const TEST_K: i32 = 40;
+@build::test enum TestMode {{ alpha, beta }}
+@build::test fn TestBox.score(self: &Self): i32 {{ return self.v; }}
+@build::test fn helper(): i32 {{
+    let b = TestBox {{ v: TEST_K }};
+    let m = TestMode.alpha;
+    return match m {{
+        .alpha => b.score() + 2,
+        .beta => 0,
+    }};
+}}
+@target::all(os("{host_os}"), build::test) fn platform_test_val(): i32 {{ return 7; }}
+@target::not(build::test) fn mode(): i32 {{ return 11; }}
+@build::test fn mode(): i32 {{ return 22; }}
+fn main(): i32 {{
+    var total = mode();
+    @build::test {{ total += 100; }}
+    return total;
+}}
+@build::test test "uses_io_and_helpers" {{
+    let _out = io::stdout();
+    assert(helper() == 42);
+    assert(platform_test_val() == 7);
+    assert(mode() == 22);
+}}
+test "unannotated_always_checked" {{
+    assert(1 + 1 == 2);
+}}
+'''
+        source = self.fixture(program)
+        suffix = '.exe' if os.name == 'nt' else ''
+        cache = source.parent / 'cache'
+        plain = source.parent / ('plain' + suffix)
+        # Non-test check and build succeed, exclude std::io / helper, and run the not(build::test) branch.
+        check_plain = self.envelope(self.invoke('check', source, '--format', 'json'))
+        self.assertEqual(check_plain['status'], 'success', check_plain)
+        build_plain = self.envelope(self.invoke('build', source, '-o', plain, '--cache-root', cache,
+                                                '--format', 'json', '--emit-llvm'))
+        self.assertEqual(build_plain['status'], 'success', build_plain)
+        ir = ''.join(path.read_text() for path in (cache / 'cache').glob('*/ir/*.ll'))
+        self.assertNotIn('uses_io_and_helpers', ir)
+        self.assertNotIn('TestBox', ir)
+        self.assertEqual(subprocess.run([str(plain)], timeout=10 * SCALE).returncode, 11)
+        # Test check and build include @build::test imports, helpers, and tests.
+        check_test = self.envelope(self.invoke('check', source, '--test', '--format', 'json'))
+        self.assertEqual(check_test['status'], 'success', check_test)
+        runner = source.parent / ('runner' + suffix)
+        build_test = self.envelope(self.invoke('build', source, '-o', runner, '--test',
+                                               '--cache-root', cache, '--format', 'json'))
+        self.assertEqual(build_test['status'], 'success', build_test)
+        listed = subprocess.run([str(runner), '--crux-test-list'], capture_output=True, text=True,
+                                timeout=10 * SCALE)
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertEqual(listed.stdout.splitlines(),
+                         ['build_test_cond\t-\tuses_io_and_helpers',
+                          'build_test_cond\t-\tunannotated_always_checked'])
+        for idx in ('0', '1'):
+            ran = subprocess.run([str(runner), '--crux-test-run', idx], capture_output=True,
+                                 text=True, timeout=10 * SCALE)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+        # @build::test import is NOT opened in non-test builds (even cross-target).
+        missing_import = self.fixture('module m;\n@build::test import missing::only_tests;\n'
+                                      'fn main(): i32 { return 0; }\n')
+        self.assertEqual(self.envelope(self.invoke('check', missing_import, '--format', 'json'))['status'],
+                         'success')
+        self.assertEqual(self.envelope(self.invoke('check', missing_import, '--target', 'linux-arm64',
+                                                   '--format', 'json'))['status'], 'success')
+        bad_test_check = self.envelope(self.invoke('check', missing_import, '--test', '--format', 'json'))
+        self.assertEqual(bad_test_check['diagnostics'][0]['code'], 'E0110', bad_test_check)
+        # Unannotated test blocks are still checked in non-test builds.
+        unannotated_bad = self.fixture('module m;\nfn main() {}\ntest "bad" { let x: i32 = true; }\n')
+        bad_plain = self.envelope(self.invoke('check', unannotated_bad, '--format', 'json'))
+        self.assertEqual(bad_plain['diagnostics'][0]['code'], 'E0102', bad_plain)
+        # Reject arguments on @build::test (E0122).
+        for bad_src in ('module bad; @build::test("x") fn f() {} fn main() {}',
+                        'module bad; @build::test() fn f() {} fn main() {}',
+                        'module bad; @target::not(build::test("x")) fn f() {} fn main() {}'):
+            with self.subTest(bad_src=bad_src):
+                data = self.envelope(self.invoke('check', self.fixture(bad_src), '--format', 'json'))
+                self.assertEqual(data['diagnostics'][0]['code'], 'E0122', data)
+                self.assertIn('@build::test does not take arguments', data['diagnostics'][0]['message'])
+
     def test_target_cpu_and_feature_conditions(self):
         # H5.2: `@target::feature` tests the static set --cpu / --target-feature enable (a
         # removal drops what implies it); a non-default set marks every function with

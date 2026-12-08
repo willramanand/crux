@@ -1610,7 +1610,7 @@ void help() {
         << "  " << cli << " update [ALIAS] [--manifest-path PATH] [--offline]\n"
         << "  " << cli
         << " fetch|check|build|run|test|plan [--manifest-path PATH] [--locked] [--offline]\n"
-        << "  " << cli << " check [--lint] [--doc-check]\n"
+        << "  " << cli << " check [--lint] [--doc-check] [--test]\n"
         << "  " << cli
         << " fix [--dry-run] [--manifest-path PATH] [--profile NAME] [--features A,B] "
            "[--release]\n"
@@ -1994,7 +1994,8 @@ int run_project(int argc, char** argv) {
         fs::path manifest = fs::current_path(), output, path, timings, doc_out;
         std::vector<std::string> positional, fuzz_arguments;
         bool release = false, library = false, open_site = false, passthrough = false;
-        bool lint_check = false, doc_check = false, dry_run = false, quiet = false, verbose = false;
+        bool lint_check = false, doc_check = false, check_tests = false, dry_run = false,
+             quiet = false, verbose = false;
         std::string color_flag, diagnostic_style_flag;
         // R6a.9e slice 3 (D792): `crux bind-c --vendor` generates every [c-import.*] of the
         // root package and commits the outputs under vendor/c-import.
@@ -2268,6 +2269,8 @@ int run_project(int argc, char** argv) {
                 lint_check = true;
             } else if (arg == "--doc-check") {
                 doc_check = true;
+            } else if (arg == "--test") {
+                check_tests = true;
             } else if (arg == "--dry-run") {
                 dry_run = true;
             } else if (arg == "-q" || arg == "--quiet") {
@@ -2407,7 +2410,7 @@ int run_project(int argc, char** argv) {
             ((!deny_panic_from.empty() || !panic_allowlist.empty()) && !executable_command &&
              report.command != "check") ||
             (!panic_allowlist.empty() && deny_panic_from.empty()) ||
-            ((lint_check || doc_check) && report.command != "check") ||
+            ((lint_check || doc_check || check_tests) && report.command != "check") ||
             (dry_run && report.command != "fix" && report.command != "migrate") ||
             (report.command == "migrate" &&
              (report.locked || report.offline || (!target.empty() && target != host) ||
@@ -2713,8 +2716,8 @@ int run_project(int argc, char** argv) {
             throw cp::Error("PKG0001", "a library package builds no executable (build checks it): "
                                        "-o / --timings / --copy-to do not apply");
         }
-        // L3 (D639): set while compile() builds the `--test` or `--bench` binary.
-        bool unit_tests = false;
+        // L3 (D639): set while compile() builds or checks the `--test` or `--bench` binary.
+        bool unit_tests = check_tests;
         bool bench_build = false;
         const auto root_state_dir = cp::state_dir_name(root);
         struct CompileResult {
