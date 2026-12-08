@@ -55486,12 +55486,15 @@ fn main(): i32 {
     def test_std_sql_conformance_postgres(self):
         self.sql_conformance("postgres")
 
+    def test_std_sql_conformance_pg_native(self):
+        self.sql_conformance("pg_native")
+
     def test_std_sql_conformance_mysql(self):
         self.sql_conformance("mysql")
 
     def test_std_sql_conformance_native_skip(self):
-        # N0.8: conformance.cx routes postgres://, mysql://, sqlserver:// URLs to
-        # Connection.connect(url) and prints SKIP cleanly on driver_unavailable until P1/M1/T1 land.
+        # N0.8: conformance.cx routes mysql:// and sqlserver:// URLs to Connection.connect(url) and
+        # prints SKIP cleanly on driver_unavailable until M1/T1 land.
         EXE = ".exe" if os.name == "nt" else ""
         source = ROOT / "tests" / "fixtures" / "sql_conformance" / "conformance.cx"
         for fe in ("cxx", "clynx"):
@@ -55502,7 +55505,6 @@ fn main(): i32 {
                 self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
                 CompilerTests._SQL_CONFORMANCE_EXES[fe] = exe
             for backend, url in (
-                ("pg_native", "postgres://crux:crux_test_pw_1@127.0.0.1:55432/crux"),
                 ("mysql_native", "mysql://crux:crux_test_pw_1@127.0.0.1:53306/crux"),
                 ("tds_native", "sqlserver://sa:Crux_test_pw_1@127.0.0.1:51433/tempdb"),
             ):
@@ -55554,6 +55556,123 @@ fn main(): i32 {
     def test_std_sql_wire_url(self):
         # postgres:// mysql:// sqlserver:// URLs and ADO strings: valid, malformed, bounded.
         self.sql_wire_fixture("url_unit")
+
+    def test_std_sql_wire_pg_proto(self):
+        # PostgreSQL 3.0 / 3.2 frame decoder, caps, reservation clamp, sans-IO state guards.
+        self.sql_wire_fixture("pg_proto_unit")
+
+    def test_std_sql_wire_pg_auth(self):
+        # RFC 7677 SCRAM-SHA-256 / -PLUS, MD5, cleartext TLS guard, SASLprep, require_auth, downgrade guards.
+        self.sql_wire_fixture("pg_auth_unit")
+
+    def test_std_sql_wire_pg_codec(self):
+        # PostgreSQL binary decoders/encoders: int/oid/float/numeric/text/jsonb/date/time/ts/uuid/edges.
+        self.sql_wire_fixture("pg_codec_unit")
+
+    def test_std_sql_wire_pg_fuzz_seeds(self):
+        # PostgreSQL wire fuzz harness runs all committed seed packets cleanly without crashing.
+        EXE = ".exe" if os.name == "nt" else ""
+        source = ROOT / "tests" / "fuzz" / "sql_pg" / "main.cx"
+        seeds = sorted((ROOT / "tests" / "fuzz" / "sql_pg" / "seeds").glob("*.pg"))
+        self.assertGreaterEqual(len(seeds), 8)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_wire_pg_fuzz_{fe}{EXE}"
+            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            for seed in seeds:
+                with self.subTest(fe=fe, seed=seed.name):
+                    run = subprocess.run([str(exe), str(seed)], capture_output=True, text=True,
+                                         timeout=30 * SCALE, check=False)
+                    self.assertEqual(run.returncode, 0, (fe, seed.name, run.stdout, run.stderr))
+
+    def test_std_sql_pg_live_auth_and_tls(self):
+        # Live PG HBA auth (trust, password TLS-only, md5, scram-sha-256, scram-sha-256-plus) +
+        # sslmode (disable/prefer/require/verify-ca/verify-full) + direct TLS ALPN postgresql.
+        conn_str, reason = sql_backends.conn_str("pg_native")
+        if conn_str is None:
+            self.skipTest(reason)
+        EXE = ".exe" if os.name == "nt" else ""
+        source = ROOT / "tests" / "fixtures" / "sql_wire" / "pg_auth_tls_live.cx"
+        env = dict(os.environ, CRUX_PG_CA_CERT=str(ROOT / "tests" / "sql_servers" / "certs" / "ca.crt"))
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_pg_auth_tls_live_{fe}{EXE}"
+            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
+                                 timeout=60 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
+            if "PG_AUTH_TLS_SKIP" in run.stdout:
+                self.skipTest("PG container lacks HBA test roles (crux_trust/crux_pw/crux_md5/crux_scram)")
+            self.assertIn("PG_AUTH_TLS_LIVE=0", run.stdout, (fe, run.stdout))
+
+    def test_std_sql_pg_live_driver(self):
+        # Live PG driver extras: connect_pg, as_pg, NoticeResponse, LRU statement cache eviction,
+        # ALTER TABLE 0A000 invalidation retry, capacity=0 unnamed mode, Pool.connect, runtime SCS off.
+        conn_str, reason = sql_backends.conn_str("pg_native")
+        if conn_str is None:
+            self.skipTest(reason)
+        EXE = ".exe" if os.name == "nt" else ""
+        source = ROOT / "tests" / "fixtures" / "sql_wire" / "pg_driver_live.cx"
+        env = dict(os.environ, CRUX_SQL_CONN=conn_str)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_pg_driver_live_{fe}{EXE}"
+            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
+                                 timeout=60 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
+            self.assertIn("PG_DRIVER_LIVE=0", run.stdout, (fe, run.stdout))
+
+    def test_std_sql_pg_link_size(self):
+        # A6 pay-for-what-you-use: release SQLite-only and ODBC-only Connection binaries must NOT
+        # link TLS (SSL_CTX_new/SSL_new/SSL_connect) or PostgreSQL driver code (PgConn/ScramClient/saslprep).
+        EXE = ".exe" if os.name == "nt" else ""
+        cases = (
+            (
+                "sqlite",
+                "module t::a6_sq_only;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    var db = match sql::Connection.open_sqlite_memory() {\n"
+                "        ok(c) => move c,\n"
+                "        err(_) => { return 1; },\n"
+                "    };\n"
+                "    let empty: sql::SqlParam[0] = [];\n"
+                "    discard db.exec(\"SELECT 1\", &empty);\n"
+                "    return 0;\n"
+                "}\n",
+            ),
+            (
+                "odbc",
+                "module t::a6_odbc_only;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    discard sql::Connection.connect_odbc(\"Driver={SQLite3}\", .postgres);\n"
+                "    return 0;\n"
+                "}\n",
+            ),
+        )
+        forbidden = (
+            "SSL_CTX_new",
+            "SSL_new",
+            "SSL_connect",
+            "PgConn.",
+            "PgConnector.",
+            "ScramClient.",
+            "saslprep$prepare_using",
+        )
+        for label, code in cases:
+            with self.subTest(backend=label):
+                src = self.fixture(code)
+                out_exe = src.with_name(f"a6_{label}{EXE}")
+                link_map = src.with_name(f"a6_{label}.map")
+                env = {"CRUX_INTERNAL_LINK_MAP": str(link_map)}
+                r = self.invoke("build", src, "--release", "-o", out_exe, "--format", "json", env=env, timeout=180)
+                self.assertEqual(r.returncode, 0, (label, self.envelope(r)))
+                self.assertTrue(link_map.exists(), (label, link_map))
+                text = link_map.read_text(encoding="utf-8", errors="ignore")
+                for sym in forbidden:
+                    self.assertNotIn(sym, text, (label, sym, f"size={out_exe.stat().st_size}"))
 
     def test_std_sql_odbc_wide_text(self):
         # R6 (sql-design-review M2): UTF-8 <-> UTF-16 helpers behind the ODBC *W calls. Pure; no
@@ -57275,15 +57394,16 @@ fn run_main(): i32 fails sql::SqlError {
         return ok(49);
     }
 
-    // 11. URL connect: native drivers not built yet -> clear errors.
-    if let e = err_of(sql::Connection.connect("postgres://u@localhost/db")) {
-        if (e.kind != .driver_unavailable || e.detail.view().find("PostgreSQL") == null) { return ok(50); }
+    // 11. URL connect: PostgreSQL is active (connects/fails with non-driver_unavailable error);
+    // MySQL and SQL Server are not built yet -> driver_unavailable; bad schemes -> invalid_argument.
+    if let e = err_of(sql::Connection.connect("postgres://u@127.0.0.1:1/db")) {
+        if (e.kind == .driver_unavailable) { return ok(50); }
     } else { return ok(50); }
     if (!kind_is(sql::Connection.connect("MySQL://h/db"), .driver_unavailable)) { return ok(51); }
     if (!kind_is(sql::Connection.connect("sqlserver://h"), .driver_unavailable)) { return ok(52); }
     if (!kind_is(sql::Connection.connect("redis://h"), .invalid_argument)) { return ok(53); }
     if (!kind_is(sql::Connection.connect("localhost"), .invalid_argument)) { return ok(54); }
-    if (!kind_is(sql::Pool.connect("postgresql://h/db", sql::PoolConfig.default()), .driver_unavailable)) { return ok(55); }
+    if (!kind_is(sql::Pool.connect("mysql://h/db", sql::PoolConfig.default()), .driver_unavailable)) { return ok(55); }
     return ok(0);
 }
 

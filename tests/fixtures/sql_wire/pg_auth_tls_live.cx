@@ -1,0 +1,213 @@
+// Live PostgreSQL TLS + HBA authentication verification against 127.0.0.1:55432.
+// Env: CRUX_PG_CA_CERT = path to CA cert PEM (optional; defaults to tests/sql_servers/certs/ca.crt).
+// Checks: default sslmode (loopback vs remote), trust, cleartext refused without TLS & allowed
+// with TLS, md5, scram-sha-256, scram-sha-256-plus + channel_binding=require, require_auth
+// allow/negation policies, sslmode=disable/prefer/require/verify-ca/verify-full, sslnegotiation=direct.
+module t::pg_auth_tls_live;
+
+import std::env;
+import std::io::stdio;
+import std::sql;
+import std::string::String;
+import std::string::StringView;
+
+fn env_text(name: StringView): String {
+    match env::var_os(name) {
+        ok(v) => {
+            if let s = &v {
+                return s.to_string_lossy();
+            }
+            return String.new();
+        },
+        err(_) => {
+            return String.new();
+        },
+    }
+}
+
+fn check_select_one(url: StringView, expect_tls: bool): bool {
+    match sql::Connection.connect(url) {
+        ok(c_val) => {
+            var c = move c_val;
+            if let pg = c.as_pg() {
+                if (pg.is_tls() != expect_tls) {
+                    discard stdio::eprintln($"  tls mismatch for {url}: got {pg.is_tls()} want {expect_tls}");
+                    return false;
+                }
+            } else {
+                return false;
+            }
+            let empty: sql::SqlParam[0] = [];
+            match c.scalar<i64>("SELECT 1", &empty) {
+                ok(v) => { return v == 1; },
+                err(e) => {
+                    discard stdio::eprintln($"  SELECT 1 failed for {url}: {e.detail.view()}");
+                    return false;
+                },
+            }
+        },
+        err(e) => {
+            discard stdio::eprintln($"  connect failed for {url}: {e.detail.view()}");
+            return false;
+        },
+    }
+}
+
+fn must_fail_connect(url: StringView): bool {
+    match sql::Connection.connect(url) {
+        ok(_) => {
+            discard stdio::eprintln($"  expected failure but succeeded: {url}");
+            return false;
+        },
+        err(_) => { return true; },
+    }
+}
+
+fn run_tests(): i32 {
+    // 1. Default sslmode policy: loopback -> prefer, remote -> verify_full
+    match sql::PgConfig.from_url("postgres://u:p@db.example.com:5432/d") {
+        ok(cfg) => {
+            if (cfg.effective_sslmode() != .verify_full) { return 1; }
+        },
+        err(_) => { return 2; },
+    }
+    match sql::PgConfig.from_url("postgres://u:p@127.0.0.1:55432/d") {
+        ok(cfg) => {
+            if (cfg.effective_sslmode() != .prefer) { return 3; }
+        },
+        err(_) => { return 4; },
+    }
+    match sql::PgConfig.from_url("postgres://u:p@localhost:55432/d") {
+        ok(cfg) => {
+            if (cfg.effective_sslmode() != .prefer) { return 5; }
+        },
+        err(_) => { return 6; },
+    }
+    match sql::PgConfig.from_url("postgres://u:p@127.0.1.1:55432/d") {
+        ok(cfg) => {
+            if (cfg.effective_sslmode() != .prefer) { return 6; }
+        },
+        err(_) => { return 6; },
+    }
+    match sql::PgConfig.from_url("postgres://u:p@127.evil.example:5432/d") {
+        ok(cfg) => {
+            if (cfg.effective_sslmode() != .verify_full) { return 6; }
+        },
+        err(_) => { return 6; },
+    }
+    match sql::PgConfig.from_url("postgres://u:p@127.0.0.1.evil.com:5432/d") {
+        ok(cfg) => {
+            if (cfg.effective_sslmode() != .verify_full) { return 6; }
+        },
+        err(_) => { return 6; },
+    }
+
+    var ca = env_text("CRUX_PG_CA_CERT");
+    if (ca.is_empty()) {
+        ca = String.from("tests/sql_servers/certs/ca.crt");
+    }
+    let ca_v = ca.view();
+
+    // 2. Trust auth (plaintext and require_auth=trust)
+    match sql::Connection.connect("postgres://crux_trust@127.0.0.1:55432/crux?sslmode=disable&require_auth=trust") {
+        ok(_) => {},
+        err(e) => {
+            if (e.sqlstate_is("28000") || e.sqlstate_is("28P01")) {
+                discard stdio::println("PG_AUTH_TLS_SKIP=no_hba_roles");
+                return 0;
+            }
+            discard stdio::eprintln($"  trust probe failed: {e.detail.view()}");
+            return 7;
+        },
+    }
+    if (!check_select_one("postgres://crux_trust@127.0.0.1:55432/crux?sslmode=disable&require_auth=trust", false)) {
+        return 7;
+    }
+    if (!check_select_one("postgres://crux_trust@127.0.0.1:55432/crux?sslmode=prefer&require_auth=trust", true)) {
+        return 8;
+    }
+
+    // 3. Cleartext password auth: MUST be refused without TLS, allowed with TLS
+    if (!must_fail_connect("postgres://crux_pw:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=disable")) {
+        return 9;
+    }
+    if (!check_select_one("postgres://crux_pw:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=require&require_auth=password", true)) {
+        return 10;
+    }
+
+    // 4. MD5 auth + require_auth allow / negation
+    if (!check_select_one("postgres://crux_md5:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=disable&require_auth=md5", false)) {
+        return 11;
+    }
+    if (!must_fail_connect("postgres://crux_md5:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=require&require_auth=scram-sha-256")) {
+        return 12;
+    }
+    if (!must_fail_connect("postgres://crux_md5:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=require&require_auth=!md5")) {
+        return 13;
+    }
+
+    // 5. SCRAM-SHA-256 & SCRAM-SHA-256-PLUS + channel_binding
+    if (!check_select_one("postgres://crux_scram:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=disable&channel_binding=disable&require_auth=scram-sha-256", false)) {
+        return 14;
+    }
+    if (!must_fail_connect("postgres://crux_scram:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=disable&channel_binding=require")) {
+        return 15;
+    }
+    if (!check_select_one("postgres://crux_scram:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=require&channel_binding=require&require_auth=scram-sha-256-plus", true)) {
+        return 16;
+    }
+    if (!check_select_one("postgres://crux_scram:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=require&require_auth=!md5,!password", true)) {
+        return 17;
+    }
+    // Over TLS when server offers -PLUS, require_auth=scram-sha-256 MUST send "n,," (never "y,,")
+    if (!check_select_one("postgres://crux_scram:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=require&require_auth=scram-sha-256", true)) {
+        return 17;
+    }
+    if (!check_select_one("postgres://crux_scram:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=require&channel_binding=disable", true)) {
+        return 17;
+    }
+
+    // 6. TLS verification modes: verify-ca, verify-full, wrong CA, wrong password
+    var verify_ca_url = String.from("postgres://crux_scram:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=verify-ca&sslrootcert=");
+    verify_ca_url.push_str(ca_v);
+    if (!check_select_one(verify_ca_url.view(), true)) {
+        return 18;
+    }
+    var verify_full_localhost = String.from("postgres://crux_scram:crux_test_pw_1@localhost:55432/crux?sslmode=verify-full&sslrootcert=");
+    verify_full_localhost.push_str(ca_v);
+    if (!check_select_one(verify_full_localhost.view(), true)) {
+        return 19;
+    }
+    var verify_full_ip = String.from("postgres://crux_scram:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=verify-full&sslrootcert=");
+    verify_full_ip.push_str(ca_v);
+    if (!check_select_one(verify_full_ip.view(), true)) {
+        return 20;
+    }
+    // Wrong CA root cert path must fail
+    if (!must_fail_connect("postgres://crux_scram:crux_test_pw_1@localhost:55432/crux?sslmode=verify-full&sslrootcert=tests/sql_servers/certs/server.crt.nonexistent")) {
+        return 21;
+    }
+    // Hostname mismatch under verify-full (connect to 127.0.0.1 but test server.crt without CA should fail)
+    if (!must_fail_connect("postgres://crux_scram:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=verify-full")) {
+        return 22;
+    }
+    // Wrong password must fail
+    if (!must_fail_connect("postgres://crux_scram:wrong_pw@127.0.0.1:55432/crux?sslmode=require")) {
+        return 23;
+    }
+
+    // 7. PG 17 direct TLS ALPN ('postgresql') + reject direct with sslmode=prefer
+    if (!check_select_one("postgres://crux_scram:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=require&sslnegotiation=direct&channel_binding=require", true)) {
+        return 24;
+    }
+    if (!must_fail_connect("postgres://crux_scram:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=prefer&sslnegotiation=direct")) {
+        return 25;
+    }
+
+    discard stdio::println("PG_AUTH_TLS_LIVE=0");
+    return 0;
+}
+
+fn main(): i32 {
+    return run_tests();
+}

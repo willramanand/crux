@@ -14,6 +14,9 @@ import std::sql::error::SqlErrorKind;
 import std::sql::odbc::OdbcConn;
 import std::sql::odbc::OdbcRows;
 import std::sql::odbc::OdbcStmt;
+import std::sql::pg::conn as pg;
+import std::sql::pg::conn::PgConfig;
+import std::sql::pg::conn::PgConn;
 import std::sql::sqlite::SqliteConn;
 import std::sql::sqlite::SqliteOptions;
 import std::sql::sqlite::SqliteRowRef;
@@ -39,6 +42,7 @@ import std::sql::value::decode_row_take;
 import std::sql::wire::conn as wire;
 import std::sql::wire::conn::WireArgs;
 import std::sql::wire::conn::WireConn;
+import std::sql::wire::conn::WireConnector;
 import std::sql::wire::conn::WireRowRef;
 import std::sql::wire::conn::WireRows;
 import std::sql::wire::conn::WireStmt;
@@ -127,13 +131,71 @@ pub fn Connection.connect_odbc_auto<ref S: Text>(conn_str: S): Connection fails 
     return ok(Connection { backend: Backend.odbc { conn: move c }, broken: false });
 }
 
+/// Resolves `url` to a `WireConnector` (`postgres://` / `postgresql://` native; `mysql://` and
+/// `sqlserver://` return `driver_unavailable` until their milestones land).
+pub(std) fn connector_for_url(url: StringView): WireConnector fails SqlError {
+    let b = url.bytes();
+    var end: usize = 0;
+    while (end + 2 < b.len() && !(b[end] == b':' && b[end + 1] == b'/' && b[end + 2] == b'/')) {
+        end += 1;
+    }
+    if (end == 0 || end + 2 >= b.len()) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "connection URL must start with postgres://, postgresql://, mysql:// or sqlserver://"
+            )
+        );
+    }
+    let scheme = b[0..end];
+    if (scheme_is(scheme, "postgres") || scheme_is(scheme, "postgresql")) {
+        return pg::connector_from_url(url);
+    }
+    if (scheme_is(scheme, "mysql")) {
+        return err(not_built("MySQL"));
+    }
+    if (scheme_is(scheme, "sqlserver")) {
+        return err(not_built("SQL Server"));
+    }
+    return err(
+        SqlError.with_detail(
+            .invalid_argument,
+            0,
+            "unknown connection URL scheme (expected postgres, postgresql, mysql or sqlserver)"
+        )
+    );
+}
+
+fn scheme_is(scheme: Slice<u8>, name: StringView): bool {
+    let n = name.bytes();
+    if (scheme.len() != n.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < n.len()) {
+        if (scheme[i].to_ascii_lowercase() != n[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn not_built(server: StringView): SqlError {
+    var e = SqlError.of(.driver_unavailable);
+    e.detail.push_str(": the native ");
+    e.detail.push_str(server);
+    e.detail.push_str(" driver is not built yet; use Connection.connect_odbc");
+    return move e;
+}
+
 /// Connects to the server named by `url` with its native driver: `postgres://` /
-/// `postgresql://`, `mysql://`, `sqlserver://` (scheme case-insensitive). The native drivers are
-/// not built yet: a known scheme fails with `driver_unavailable` (use `connect_odbc` meanwhile).
-/// @fails SqlError `driver_unavailable` for a known scheme, `invalid_argument` for another URL,
+/// `postgresql://`, `mysql://`, `sqlserver://` (scheme case-insensitive).
+/// @fails SqlError `driver_unavailable` for an unbuilt scheme, `invalid_argument` for another URL,
 /// or the driver's connect / authentication error.
 pub fn Connection.connect<ref S: Text>(url: S): Connection fails SqlError {
-    let connector = try wire::connector_for_url(url.view());
+    let connector = try connector_for_url(url.view());
     let c = try connector.connect();
     return ok(Connection.from_wire(move c));
 }
@@ -141,6 +203,25 @@ pub fn Connection.connect<ref S: Text>(url: S): Connection fails SqlError {
 /// A connection over an already connected native driver.
 pub(std) fn Connection.from_wire(conn: WireConn): Connection {
     return Connection { backend: Backend.wire { conn: move conn }, broken: false };
+}
+
+/// Connects to PostgreSQL using an explicit `PgConfig` (native driver).
+/// @fails SqlError on TCP, TLS, authentication, or protocol error.
+pub fn Connection.connect_pg(cfg: &PgConfig): Connection fails SqlError {
+    let wc = try pg::connect_wire(cfg);
+    return ok(Connection.from_wire(move wc));
+}
+
+/// Downcasts to `&mut PgConn` when this connection uses the native PostgreSQL driver (`null` otherwise).
+pub fn Connection.as_pg(self: &mut Self): &mut PgConn? from self {
+    match &mut self.backend {
+        .wire { conn } => {
+            return pg::as_pg_mut(conn);
+        },
+        _ => {
+            return null;
+        },
+    }
 }
 
 /// Returns the active SQL dialect (`sqlite`, `mssql`, `postgres`, or `mysql`).

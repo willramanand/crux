@@ -1,0 +1,386 @@
+// Live PostgreSQL driver-specific features: Connection.connect_pg, Connection.as_pg,
+// NoticeResponse, Pool.connect + reset keeping stmt cache, LRU statement cache + 0A000
+// invalidation retry after ALTER TABLE, capacity=0 unnamed mode, standard_conforming_strings
+// runtime violation, PG special floats/numeric/timestamp infinity/jsonb/xml/oid/arrays/range checks.
+module t::pg_driver_live;
+
+import std::atomic::Atomic;
+import std::env;
+import std::io::stdio;
+import std::net::addr::SocketAddr;
+import std::net::tcp::TcpListener;
+import std::sql;
+import std::sql::pg::proto::ErrorFields;
+import std::sql::wire::buf::WriteBuf;
+import std::string::String;
+import std::string::StringView;
+import std::thread;
+import std::time::Duration;
+
+static NOTICE_SEEN: Atomic<i32> = Atomic<i32>.new(0);
+
+fn on_pg_notice(fields: &ErrorFields) {
+    if (fields.message.view().contains("crux notice payload")) {
+        NOTICE_SEEN.store(1);
+    }
+}
+
+fn env_text(name: StringView): String {
+    match env::var_os(name) {
+        ok(v) => {
+            if let s = &v {
+                return s.to_string_lossy();
+            }
+            return String.new();
+        },
+        err(_) => {
+            return String.new();
+        },
+    }
+}
+
+fn run_live(): i32 fails sql::SqlError {
+    var url = env_text("CRUX_SQL_CONN");
+    if (url.is_empty()) {
+        url = String.from("postgres://crux:crux_test_pw_1@127.0.0.1:55432/crux");
+    }
+    let empty: sql::SqlParam[0] = [];
+
+    // 1. SQLite as_pg() must return null.
+    {
+        var sq = try sql::Connection.open_sqlite_memory();
+        if (sq.as_pg() != null) {
+            return ok(1);
+        }
+    }
+
+    // 2. Connection.connect_pg(&PgConfig) + Connection.as_pg() + NoticeResponse
+    var cfg = try sql::PgConfig.from_url(url.view());
+    cfg.stmt_cache_capacity = 3;
+    var c = try sql::Connection.connect_pg(&cfg);
+    if let pg = c.as_pg() {
+        if (pg.backend_pid() <= 0) {
+            return ok(2);
+        }
+        if let enc = pg.server_param("server_encoding") {
+            if (enc != "UTF8") { return ok(3); }
+        } else {
+            return ok(4);
+        }
+        if let scs = pg.server_param("standard_conforming_strings") {
+            if (scs != "on") { return ok(5); }
+        } else {
+            return ok(6);
+        }
+        pg.set_notice_handler(on_pg_notice);
+    } else {
+        return ok(7);
+    }
+
+    NOTICE_SEEN.store(0);
+    discard try c.exec("DO $$ BEGIN RAISE NOTICE 'crux notice payload'; END $$", &empty);
+    if (NOTICE_SEEN.load() != 1) {
+        return ok(8);
+    }
+
+    // 3. LRU statement cache bounded at capacity=3
+    let one_i64: sql::SqlParam[1] = [sql::SqlParam.of_i64(1)];
+    if ((try c.scalar<i64>("SELECT $1::int8 + 10", &one_i64)) != 11) { return ok(9); }
+    if ((try c.scalar<i64>("SELECT $1::int8 + 20", &one_i64)) != 21) { return ok(10); }
+    if ((try c.scalar<i64>("SELECT $1::int8 + 30", &one_i64)) != 31) { return ok(11); }
+    if ((try c.scalar<i64>("SELECT $1::int8 + 40", &one_i64)) != 41) { return ok(12); }
+    if ((try c.scalar<i64>("SELECT $1::int8 + 50", &one_i64)) != 51) { return ok(13); }
+    let prep_count = try c.scalar<i64>("SELECT COUNT(*) FROM pg_prepared_statements", &empty);
+    if (prep_count > 3) {
+        discard stdio::eprintln($"  stmt cache exceeded capacity 3: count={prep_count}");
+        return ok(14);
+    }
+
+    // 4. Cached plan invalidation (0A000) & retry outside tx after ALTER TABLE
+    discard try c.exec("CREATE TEMP TABLE crux_pg_alter_t (a int4)", &empty);
+    discard try c.exec("INSERT INTO crux_pg_alter_t VALUES (42)", &empty);
+    if ((try c.scalar<i64>("SELECT a FROM crux_pg_alter_t", &empty)) != 42) {
+        return ok(15);
+    }
+    discard try c.exec("ALTER TABLE crux_pg_alter_t ALTER COLUMN a TYPE int8", &empty);
+    if ((try c.scalar<i64>("SELECT a FROM crux_pg_alter_t", &empty)) != 42) {
+        return ok(16);
+    }
+    // Cached plan retry must ALSO work on cursor path
+    {
+        var alt_st = try c.prepare("SELECT a FROM crux_pg_alter_t");
+        var alt_cur = try alt_st.cursor(&empty);
+        if let rr = try alt_cur.next_ref() {
+            if ((try rr.get<i64>(0)) != 42) {
+                return ok(17);
+            }
+        } else {
+            return ok(17);
+        }
+    }
+
+    // 5. stmt_cache_capacity=0 uses unnamed statements only
+    var cfg0 = try sql::PgConfig.from_url(url.view());
+    cfg0.stmt_cache_capacity = 0;
+    var c0 = try sql::Connection.connect_pg(&cfg0);
+    if ((try c0.scalar<i64>("SELECT $1::int8 + 7", &one_i64)) != 8) {
+        return ok(18);
+    }
+    let prep0 = try c0.scalar<i64>("SELECT COUNT(*) FROM pg_prepared_statements", &empty);
+    if (prep0 != 0) {
+        discard stdio::eprintln($"  expected 0 prepared stmts with cap=0, got {prep0}");
+        return ok(19);
+    }
+
+    // 6. PG-specific types & edge errors
+    {
+        {
+            var st_f = try c.prepare("SELECT 'NaN'::float8, 'Infinity'::float8, '-Infinity'::float8");
+            var cur_f = try st_f.cursor(&empty);
+            if let rr = try cur_f.next_ref() {
+                let nan_v = try rr.get<f64>(0);
+                let inf_v = try rr.get<f64>(1);
+                let ninf_v = try rr.get<f64>(2);
+                if (!(nan_v != nan_v) || !(inf_v > 1e300) || !(ninf_v < -1e300)) {
+                    return ok(20);
+                }
+            } else {
+                return ok(20);
+            }
+        }
+
+        match c.scalar<sql::Decimal>("SELECT 'NaN'::numeric", &empty) {
+            ok(_) => { return ok(21); },
+            err(e) => { if (e.kind != .type_mismatch) { return ok(22); } },
+        }
+        match c.scalar<sql::Timestamp>("SELECT 'infinity'::timestamp", &empty) {
+            ok(_) => { return ok(23); },
+            err(e) => { if (e.kind != .type_mismatch) { return ok(24); } },
+        }
+        {
+            var st_m = try c.prepare(
+                "SELECT '{\"a\":1}'::json, '{\"b\":2}'::jsonb, '<a>hi</a>'::xml, 12345::oid, ARRAY[1,2,3], '1 day'::interval"
+            );
+            var cur_m = try st_m.cursor(&empty);
+            if let rr = try cur_m.next_ref() {
+                let jtxt = try rr.text(0);
+                let jbtxt = try rr.text(1);
+                let xtxt = try rr.text(2);
+                let oidv = try rr.get<i64>(3);
+                let arrtxt = try rr.text(4);
+                let ivtxt = try rr.text(5);
+                if (jtxt != "{\"a\":1}" || !jbtxt.contains("\"b\"") || xtxt != "<a>hi</a>"
+                    || oidv != 12345 || arrtxt != "{1,2,3}" || !ivtxt.contains("1 day")) {
+                    return ok(25);
+                }
+            } else {
+                return ok(25);
+            }
+        }
+        // int2 range check on bind
+        let too_big: sql::SqlParam[1] = [sql::SqlParam.of_i64(40000)];
+        match c.scalar<i64>("SELECT $1::smallint", &too_big) {
+            ok(_) => { return ok(26); },
+            err(e) => { if (e.kind != .narrowing_overflow) { return ok(27); } },
+        }
+    }
+
+    // 7. Pool.connect(url) + tx rollback on return
+    {
+        var pcfg = sql::PoolConfig.default();
+        pcfg.max_size = 2;
+        var pool = try sql::Pool.connect(url.view(), pcfg);
+        {
+            var g = try pool.acquire();
+            discard try g.conn().exec("CREATE TEMP TABLE pool_t (v int)", &empty);
+            var tx = try g.conn().begin();
+            discard try tx.exec("INSERT INTO pool_t VALUES (99)", &empty);
+            // drop tx + lease without committing -> pool reset rolls back
+        }
+        var g2 = try pool.acquire();
+        if ((try g2.conn().scalar<i64>("SELECT 77", &empty)) != 77) {
+            return ok(28);
+        }
+    }
+
+    // 8. Flipping standard_conforming_strings to off MUST mark connection broken
+    match c.exec("SET standard_conforming_strings = off", &empty) {
+        ok(_) => { return ok(29); },
+        err(e) => {
+            if (e.kind != .protocol_error) {
+                return ok(30);
+            }
+        },
+    }
+    if (!c.is_broken()) {
+        return ok(31);
+    }
+    match c.scalar<i64>("SELECT 1", &empty) {
+        ok(_) => { return ok(32); },
+        err(_) => {},
+    }
+
+    // 9. Multi-result simple query ("SELECT 1 AS a; SELECT 2 AS b")
+    {
+        var c2 = try sql::Connection.connect_pg(&cfg);
+        {
+            var st_multi = try c2.prepare("SELECT 1 AS a; SELECT 2 AS b");
+            var cur_multi = try st_multi.cursor(&empty);
+            var sum: i64 = 0;
+            var count: i32 = 0;
+            while (true) {
+                if let rr = try cur_multi.next_ref() {
+                    sum += try rr.get<i64>(0);
+                    count += 1;
+                } else {
+                    break;
+                }
+            }
+            if (count != 2 || sum != 3) {
+                return ok(33);
+            }
+        }
+
+        // 10. Live special temporal values: -infinity, +infinity, BC date, exact 24:00:00 time
+        {
+            var st_t = try c2.prepare(
+                "SELECT '-infinity'::date, '0044-03-15 BC'::date, '24:00:00'::time, '-infinity'::timestamp"
+            );
+            var cur_t = try st_t.cursor(&empty);
+            if let rr = try cur_t.next_ref() {
+                if ((try rr.text(0)) != "-infinity") { return ok(34); }
+                if ((try rr.text(1)) != "0044-03-15 BC") { return ok(35); }
+                if ((try rr.text(2)) != "24:00:00") { return ok(36); }
+                if ((try rr.text(3)) != "-infinity") { return ok(37); }
+                match rr.get<sql::Date>(0) { ok(_) => { return ok(38); }, err(e) => { if (e.kind != .type_mismatch) { return ok(38); } } }
+                match rr.get<sql::Time>(2) { ok(_) => { return ok(39); }, err(e) => { if (e.kind != .type_mismatch) { return ok(39); } } }
+            } else {
+                return ok(40);
+            }
+        }
+    }
+
+    // 11. Scripted FATAL ErrorResponse (57P01) + immediate EOF preserves SQLSTATE & marks broken
+    {
+        let addr = match SocketAddr.parse("127.0.0.1:0") { ok(a) => a, err(_) => { return ok(41); } };
+        let listener = match TcpListener.bind(addr) { ok(l) => move l, err(_) => { return ok(42); } };
+        let local = match listener.local_addr() { ok(a) => a, err(_) => { return ok(43); } };
+        let port = local.port;
+        let th = thread::start(fn [move listener](): i32 {
+            var (sock, _peer) = match listener.accept() { ok(p) => move p, err(_) => { return 1; } };
+            var rbuf: u8[512] = [0; 512];
+            discard sock.read(&mut rbuf[..]);
+            var wb = WriteBuf.new(512);
+            // AuthOk ('R', 0)
+            discard wb.put_u8(b'R'); discard wb.put_i32_be(8); discard wb.put_i32_be(0);
+            // ParameterStatus server_encoding=UTF8, integer_datetimes=on, standard_conforming_strings=on
+            let ps1 = "server_encoding\0UTF8\0".bytes();
+            discard wb.put_u8(b'S'); discard wb.put_i32_be((4 + ps1.len()) as i32); discard wb.put_bytes(ps1);
+            let ps2 = "integer_datetimes\0on\0".bytes();
+            discard wb.put_u8(b'S'); discard wb.put_i32_be((4 + ps2.len()) as i32); discard wb.put_bytes(ps2);
+            let ps3 = "standard_conforming_strings\0on\0".bytes();
+            discard wb.put_u8(b'S'); discard wb.put_i32_be((4 + ps3.len()) as i32); discard wb.put_bytes(ps3);
+            // BackendKeyData (pid=1, 4-byte secret)
+            discard wb.put_u8(b'K'); discard wb.put_i32_be(12); discard wb.put_i32_be(1); discard wb.put_i32_be(0x01020304);
+            // ReadyForQuery('I')
+            discard wb.put_u8(b'Z'); discard wb.put_i32_be(5); discard wb.put_u8(b'I');
+            discard sock.write(wb.as_slice());
+
+            discard sock.read(&mut rbuf[..]);
+            wb.clear();
+            // FATAL 57P01 ErrorResponse followed immediately by EOF (no ReadyForQuery)
+            let ef = "SFATAL\0VFATAL\0C57P01\0Mterminating connection due to admin command\0\0".bytes();
+            discard wb.put_u8(b'E'); discard wb.put_i32_be((4 + ef.len()) as i32); discard wb.put_bytes(ef);
+            discard sock.write(wb.as_slice());
+            return 0;
+        });
+        var scfg = sql::PgConfig.new("127.0.0.1", "crux");
+        scfg.port = port;
+        scfg.sslmode = .disable;
+        var sc = try sql::Connection.connect_pg(&scfg);
+        match sc.exec("SELECT 1; SELECT 1", &empty) {
+            ok(_) => { discard (move th).join(); return ok(44); },
+            err(e) => {
+                if (e.kind != .server_error || !e.sqlstate_is("57P01")) {
+                    discard (move th).join();
+                    return ok(45);
+                }
+            },
+        }
+        if (!sc.is_broken()) {
+            discard (move th).join();
+            return ok(46);
+        }
+        discard (move th).join();
+    }
+
+    // 12. Scripted malformed DataRow marks connection broken immediately
+    {
+        let addr = match SocketAddr.parse("127.0.0.1:0") { ok(a) => a, err(_) => { return ok(47); } };
+        let listener = match TcpListener.bind(addr) { ok(l) => move l, err(_) => { return ok(48); } };
+        let local = match listener.local_addr() { ok(a) => a, err(_) => { return ok(49); } };
+        let port = local.port;
+        let th = thread::start(fn [move listener](): i32 {
+            var (sock, _peer) = match listener.accept() { ok(p) => move p, err(_) => { return 1; } };
+            var rbuf: u8[512] = [0; 512];
+            discard sock.read(&mut rbuf[..]);
+            var wb = WriteBuf.new(512);
+            discard wb.put_u8(b'R'); discard wb.put_i32_be(8); discard wb.put_i32_be(0);
+            let ps1 = "server_encoding\0UTF8\0".bytes();
+            discard wb.put_u8(b'S'); discard wb.put_i32_be((4 + ps1.len()) as i32); discard wb.put_bytes(ps1);
+            let ps2 = "integer_datetimes\0on\0".bytes();
+            discard wb.put_u8(b'S'); discard wb.put_i32_be((4 + ps2.len()) as i32); discard wb.put_bytes(ps2);
+            let ps3 = "standard_conforming_strings\0on\0".bytes();
+            discard wb.put_u8(b'S'); discard wb.put_i32_be((4 + ps3.len()) as i32); discard wb.put_bytes(ps3);
+            discard wb.put_u8(b'K'); discard wb.put_i32_be(12); discard wb.put_i32_be(1); discard wb.put_i32_be(0x01020304);
+            discard wb.put_u8(b'Z'); discard wb.put_i32_be(5); discard wb.put_u8(b'I');
+            discard sock.write(wb.as_slice());
+
+            discard sock.read(&mut rbuf[..]);
+            wb.clear();
+            // RowDescription with 1 column ("x", oid=23, fmt=0)
+            discard wb.put_u8(b'T'); discard wb.put_i32_be(26); discard wb.put_i16_be(1);
+            discard wb.put_bytes("x\0".bytes());
+            discard wb.put_u32_be(0); discard wb.put_i16_be(0); discard wb.put_u32_be(23);
+            discard wb.put_i16_be(4); discard wb.put_i32_be(-1); discard wb.put_i16_be(0);
+            // DataRow claiming 2 columns instead of 1 (protocol_error in decode_data_row!)
+            discard wb.put_u8(b'D'); discard wb.put_i32_be(16); discard wb.put_i16_be(2);
+            discard wb.put_i32_be(1); discard wb.put_u8(b'1');
+            discard wb.put_i32_be(1); discard wb.put_u8(b'2');
+            discard wb.put_u8(b'Z'); discard wb.put_i32_be(5); discard wb.put_u8(b'I');
+            discard sock.write(wb.as_slice());
+            return 0;
+        });
+        var scfg = sql::PgConfig.new("127.0.0.1", "crux");
+        scfg.port = port;
+        scfg.sslmode = .disable;
+        var sc = try sql::Connection.connect_pg(&scfg);
+        match sc.query_rows("SELECT 1; SELECT 1", &empty) {
+            ok(_) => { discard (move th).join(); return ok(50); },
+            err(e) => {
+                if (e.kind != .protocol_error) {
+                    discard (move th).join();
+                    return ok(51);
+                }
+            },
+        }
+        if (!sc.is_broken()) {
+            discard (move th).join();
+            return ok(52);
+        }
+        discard (move th).join();
+    }
+
+    discard stdio::println("PG_DRIVER_LIVE=0");
+    return ok(0);
+}
+
+fn main(): i32 {
+    match run_live() {
+        ok(rc) => { return rc; },
+        err(e) => {
+            discard stdio::eprintln($"unexpected error: {e.detail.view()}");
+            return 99;
+        },
+    }
+}

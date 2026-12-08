@@ -1,0 +1,1775 @@
+/// Pure sans-IO PostgreSQL 3.0 / 3.2 frontend/backend wire protocol core (A2 / P1.1,
+/// `docs/architecture/sql-native-drivers.md`).
+///
+/// Zero sockets, zero blocking I/O: frames are decoded from `RecvBuf` / `Slice<u8>` via `Reader`
+/// and frontend messages are appended into `WriteBuf`. Every untrusted length and count is
+/// validated against its cap and remaining bytes before use; reserve hints are clamped through
+/// `wire::buf::clamp_reserve`.
+///
+/// Driver-internal: not re-exported by `std::sql`.
+///
+/// Layer: os.
+module std::sql::pg::proto;
+
+import std::collection::ArrayList;
+import std::sql::error::SqlError;
+import std::sql::error::SqlErrorKind;
+import std::sql::value::Dialect;
+import std::sql::wire::buf;
+import std::sql::wire::buf::BufError;
+import std::sql::wire::buf::Reader;
+import std::sql::wire::buf::RecvBuf;
+import std::sql::wire::buf::WriteBuf;
+import std::sql::wire::secret::Secret;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+
+/// Maximum columns allowed in a PostgreSQL `RowDescription` or `DataRow` (`MaxTupleAttributeNumber`).
+pub const MAX_COLUMNS: usize = 1664;
+/// Maximum single field payload in a PostgreSQL `DataRow` (1 GiB).
+pub const MAX_FIELD_BYTES: usize = 1073741824;
+/// Maximum frame body length accepted by the protocol decoder (1 GiB).
+pub const MAX_FRAME_BYTES: usize = 1073741824;
+/// Maximum distinct `ParameterStatus` entries tracked per connection.
+pub const MAX_PARAM_STATUS: usize = 256;
+/// Maximum combined byte length of one `ParameterStatus` key + value.
+pub const MAX_PARAM_ENTRY_BYTES: usize = 8192;
+/// Maximum `BackendKeyData` secret key length in bytes (PG 3.2 allows up to 256 bytes).
+pub const MAX_BACKEND_SECRET_BYTES: usize = 256;
+/// Maximum SASL mechanism names accepted in `AuthenticationSASL`.
+pub const MAX_SASL_MECHANISMS: usize = 32;
+/// Maximum parameter descriptions in `ParameterDescription`.
+pub const MAX_PARAMS: usize = 65535;
+/// Maximum fields in one `ErrorResponse` or `NoticeResponse`.
+pub const MAX_ERROR_FIELDS: usize = 64;
+
+/// PostgreSQL protocol version 3.0 (`(3 << 16) | 0`).
+pub const PROTOCOL_VERSION_3_0: i32 = 196608;
+/// PostgreSQL protocol version 3.2 (`(3 << 16) | 2`, PG 18+).
+pub const PROTOCOL_VERSION_3_2: i32 = 196610;
+/// `SSLRequest` startup code (`80877103`).
+pub const SSL_REQUEST_CODE: i32 = 80877103;
+/// `CancelRequest` startup code (`80877102`).
+pub const CANCEL_REQUEST_CODE: i32 = 80877102;
+
+fn proto_err(detail: StringView): SqlError {
+    return SqlError.with_detail(.protocol_error, 0, detail);
+}
+
+fn map_buf_err(e: BufError, context: StringView): SqlError {
+    var msg = String.from(context);
+    msg.push_str(": ");
+    msg.push_str(e.description());
+    return SqlError.with_detail(.protocol_error, 0, msg.view());
+}
+
+fn cstr_utf8(rd: &mut Reader, what: StringView): String fails SqlError {
+    let raw = match rd.read_cstr() {
+        ok(s) => s,
+        err(e) => {
+            return err(map_buf_err(e, what));
+        },
+    };
+    return match utf8::view(raw) {
+        ok(v) => ok(String.from(v)),
+        err(_) => {
+            var msg = String.from("invalid UTF-8 in ");
+            msg.push_str(what);
+            return err(proto_err(msg.view()));
+        },
+    };
+}
+
+fn cstr_lossy(rd: &mut Reader, what: StringView): String fails SqlError {
+    let raw = match rd.read_cstr() {
+        ok(s) => s,
+        err(e) => {
+            return err(map_buf_err(e, what));
+        },
+    };
+    return ok(String.from_utf8_lossy(raw));
+}
+
+fn cstr_utf8_view(rd: &mut Reader, what: StringView): StringView fails SqlError from rd {
+    let raw = match rd.read_cstr() {
+        ok(s) => s,
+        err(e) => {
+            return err(map_buf_err(e, what));
+        },
+    };
+    return match utf8::view(raw) {
+        ok(v) => ok(v),
+        err(_) => {
+            var msg = String.from("invalid UTF-8 in ");
+            msg.push_str(what);
+            return err(proto_err(msg.view()));
+        },
+    };
+}
+
+fn check_done(rd: &Reader, msg_name: StringView) fails SqlError {
+    if (!rd.is_done()) {
+        var msg = String.from("unexpected trailing bytes in ");
+        msg.push_str(msg_name);
+        return err(proto_err(msg.view()));
+    }
+    return ok();
+}
+
+/// Transaction indicator from `ReadyForQuery`.
+pub enum TxStatus: u8 {
+    idle = 0,
+    in_tx = 1,
+    failed_tx = 2,
+}
+
+/// One `ParameterStatus` entry stored on `ServerParams`.
+pub struct ParamStatusEntry {
+    pub name: String;
+    pub value: String;
+}
+
+/// Server runtime parameters reported via `ParameterStatus` (`'S'`).
+pub struct ServerParams {
+    pub entries: ArrayList<ParamStatusEntry>;
+    /// True until the server reports `standard_conforming_strings != "on"`.
+    pub standard_conforming_strings: bool;
+    /// True until the server reports `server_encoding` other than `UTF8`.
+    pub server_encoding_utf8: bool;
+    /// True until the server reports `integer_datetimes != "on"`.
+    pub integer_datetimes: bool;
+    /// Server version string if reported.
+    pub server_version: String;
+}
+
+/// Empty `ServerParams` with safe initial defaults.
+pub fn ServerParams.new(): ServerParams {
+    return ServerParams {
+        entries: ArrayList<ParamStatusEntry>.new(),
+        standard_conforming_strings: true,
+        server_encoding_utf8: true,
+        integer_datetimes: true,
+        server_version: String.new(),
+    };
+}
+
+/// Looks up a parameter value by exact name.
+pub fn ServerParams.get(self: &Self, name: StringView): StringView? from self {
+    var i: usize = 0;
+    while (i < self.entries.len()) {
+        if (self.entries[i].name == name) {
+            return self.entries[i].value.view();
+        }
+        i += 1;
+    }
+    return null;
+}
+
+fn eq_ascii_ci(a: StringView, b: StringView): bool {
+    let ab = a.bytes();
+    let bb = b.bytes();
+    if (ab.len() != bb.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < ab.len()) {
+        if (ab[i].to_ascii_lowercase() != bb[i].to_ascii_lowercase()) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Applies one `ParameterStatus` pair, enforcing caps and required session invariants.
+/// @fails SqlError (`protocol_error`) on cap overflow or unsafe parameter changes.
+pub fn ServerParams.apply(self: &mut Self, name: StringView, value: StringView) fails SqlError {
+    if (name.byte_len() + value.byte_len() > MAX_PARAM_ENTRY_BYTES) {
+        return err(proto_err("ParameterStatus entry exceeds MAX_PARAM_ENTRY_BYTES"));
+    }
+    if (name == "standard_conforming_strings" && value != "on") {
+        self.standard_conforming_strings = false;
+        return err(proto_err("PostgreSQL server sent standard_conforming_strings != on"));
+    }
+    if (name == "server_encoding" && !eq_ascii_ci(value, "UTF8")) {
+        self.server_encoding_utf8 = false;
+        return err(proto_err("PostgreSQL server_encoding must be UTF8"));
+    }
+    if (name == "integer_datetimes" && value != "on") {
+        self.integer_datetimes = false;
+        return err(proto_err("PostgreSQL server sent integer_datetimes != on"));
+    }
+    if (name == "server_version") {
+        self.server_version = String.from(value);
+    }
+    var i: usize = 0;
+    while (i < self.entries.len()) {
+        if (self.entries[i].name == name) {
+            self.entries[i].value = String.from(value);
+            return ok();
+        }
+        i += 1;
+    }
+    if (self.entries.len() >= MAX_PARAM_STATUS) {
+        return err(proto_err("ParameterStatus count exceeds MAX_PARAM_STATUS"));
+    }
+    self.entries.push(ParamStatusEntry { name: String.from(name), value: String.from(value) });
+    return ok();
+}
+
+/// Decoded `Authentication*` (`'R'`) payload.
+pub enum AuthMsg {
+    auth_ok,
+    cleartext_password,
+    md5_password { pub salt: u8[4] },
+    sasl { pub mechanisms: ArrayList<String> },
+    sasl_continue { pub data: ArrayList<u8> },
+    sasl_final { pub data: ArrayList<u8> },
+    unsupported { pub auth_type: i32 },
+}
+
+/// Column metadata inside a `RowDescription` (`'T'`).
+pub struct ColumnDesc {
+    pub name: String;
+    pub table_oid: u32;
+    pub col_attr: i16;
+    pub type_oid: u32;
+    pub type_size: i16;
+    pub type_mod: i32;
+    pub format: i16;
+}
+
+/// Borrowed/offset slice of one `DataRow` (`'D'`) cell relative to the frame body.
+pub struct DataCell {
+    pub is_null: bool;
+    pub offset: usize;
+    pub len: usize;
+}
+
+/// Parsed fields of a PostgreSQL `ErrorResponse` (`'E'`) or `NoticeResponse` (`'N'`).
+pub struct ErrorFields {
+    pub severity: String;
+    pub severity_v: String;
+    pub sqlstate: String;
+    pub message: String;
+    pub detail: String;
+    pub hint: String;
+    pub position: String;
+    pub constraint: String;
+    pub table: String;
+    pub column: String;
+}
+
+/// Empty `ErrorFields`.
+pub fn ErrorFields.new(): ErrorFields {
+    return ErrorFields {
+        severity: String.new(),
+        severity_v: String.new(),
+        sqlstate: String.new(),
+        message: String.new(),
+        detail: String.new(),
+        hint: String.new(),
+        position: String.new(),
+        constraint: String.new(),
+        table: String.new(),
+        column: String.new(),
+    };
+}
+
+/// True when the error severity is `FATAL` or `PANIC`.
+pub fn ErrorFields.is_fatal(self: &Self): bool {
+    let sev = if (!self.severity_v.is_empty()) { self.severity_v.view() } else { self.severity.view() };
+    return sev == "FATAL" || sev == "PANIC";
+}
+
+/// True when `sqlstate` indicates the connection is unusable (class `08` or `57P01`/`57P02`/`57P03`).
+pub fn is_broken_sqlstate(sqlstate: StringView): bool {
+    let b = sqlstate.bytes();
+    if (b.len() != 5) {
+        return false;
+    }
+    if (b[0] == b'0' && b[1] == b'8') {
+        return true;
+    }
+    return sqlstate == "57P01" || sqlstate == "57P02" || sqlstate == "57P03";
+}
+
+/// True when receiving this error leaves the connection unusable.
+pub fn ErrorFields.breaks_connection(self: &Self): bool {
+    return self.is_fatal() || is_broken_sqlstate(self.sqlstate.view());
+}
+
+/// Converts `ErrorFields` to a portable `SqlError` via `error::sqlstate_cause`.
+pub fn ErrorFields.to_sql_error(self: &Self): SqlError {
+    var msg = String.new();
+    if (!self.message.is_empty()) {
+        msg.push_str(self.message.view());
+    } else if (!self.severity_v.is_empty()) {
+        msg.push_str(self.severity_v.view());
+    } else if (!self.severity.is_empty()) {
+        msg.push_str(self.severity.view());
+    } else {
+        msg.push_str("PostgreSQL server error");
+    }
+    if (!self.detail.is_empty()) {
+        msg.push_str("\nDETAIL: ");
+        msg.push_str(self.detail.view());
+    }
+    if (!self.hint.is_empty()) {
+        msg.push_str("\nHINT: ");
+        msg.push_str(self.hint.view());
+    }
+    var e = SqlError.server(Dialect.postgres, self.sqlstate.view(), 0, msg.view());
+    if (!self.column.is_empty()) {
+        e.column = String.from(self.column.view());
+    }
+    return move e;
+}
+
+/// Decoded PostgreSQL backend message.
+pub enum BackendMsg {
+    auth { pub msg: AuthMsg },
+    parameter_status { pub name: String, pub value: String },
+    backend_key_data { pub pid: i32, pub secret: Secret },
+    ready_for_query { pub status: TxStatus },
+    row_description { pub cols: ArrayList<ColumnDesc> },
+    data_row { pub col_count: usize },
+    command_complete { pub tag: String, pub affected_rows: u64 },
+    empty_query_response,
+    parse_complete,
+    bind_complete,
+    close_complete,
+    no_data,
+    parameter_description { pub oids: ArrayList<u32> },
+    portal_suspended,
+    notice_response { pub fields: ErrorFields },
+    notification_response { pub pid: i32, pub channel: String, pub payload: String },
+    error_response { pub fields: ErrorFields },
+    copy_in_response { pub format: u8, pub col_formats: ArrayList<i16> },
+    copy_out_response { pub format: u8, pub col_formats: ArrayList<i16> },
+    copy_both_response { pub format: u8, pub col_formats: ArrayList<i16> },
+    copy_data { pub len: usize },
+    copy_done,
+    negotiate_protocol_version { pub newest_minor: i32, pub unrecognized: ArrayList<String> },
+}
+
+/// Result of inspecting the front of a `RecvBuf` for a complete PostgreSQL backend frame.
+pub enum FrameStatus {
+    /// Need more bytes; `hint` is a bounded reserve suggestion (already applied if using `next_frame`).
+    incomplete { pub hint: usize },
+    /// One complete frame spans `unread[0..total_len]` with tag `tag` and body `unread[5..total_len]`.
+    ready { pub tag: u8, pub total_len: usize },
+}
+
+/// Checks `unread` for a complete backend message header + payload (`tag || i32 len || body`).
+/// @fails SqlError (`protocol_error`) on invalid length (`< 4` or `> MAX_FRAME_BYTES`).
+pub fn peek_frame(unread: Slice<u8>): FrameStatus fails SqlError {
+    if (unread.len() < 5) {
+        return ok(FrameStatus.incomplete { hint: 5 - unread.len() });
+    }
+    let tag = unread[0];
+    var rd = Reader.new(unread[1..5]);
+    let raw_len = match rd.read_i32_be() {
+        ok(v) => v,
+        err(e) => {
+            return err(map_buf_err(e, "frame length"));
+        },
+    };
+    if (raw_len < 4) {
+        return err(proto_err("PostgreSQL backend frame length < 4"));
+    }
+    let body_plus_len = raw_len as usize; // safe: raw_len >= 4
+    if (body_plus_len - 4 > MAX_FRAME_BYTES) {
+        return err(proto_err("PostgreSQL backend frame exceeds MAX_FRAME_BYTES"));
+    }
+    let total_len = 1 + body_plus_len;
+    if (unread.len() < total_len) {
+        let missing = total_len - unread.len();
+        return ok(FrameStatus.incomplete { hint: buf::clamp_reserve(missing, MAX_FRAME_BYTES) });
+    }
+    return ok(FrameStatus.ready { tag: tag, total_len: total_len });
+}
+
+/// Peeks the next frame in `recv`, applying a clamped reserve hint when incomplete.
+/// @fails SqlError (`protocol_error`) on malformed length.
+pub fn next_frame(recv: &mut RecvBuf): FrameStatus fails SqlError {
+    let st = try peek_frame(recv.unread());
+    match st {
+        .incomplete { hint } => {
+            recv.reserve_hint(hint);
+            return ok(FrameStatus.incomplete { hint: hint });
+        },
+        .ready { tag, total_len } => {
+            return ok(FrameStatus.ready { tag: tag, total_len: total_len });
+        },
+    }
+}
+
+/// Extracts affected-row count from a `CommandComplete` tag (`INSERT 0 N`, `UPDATE N`, `DELETE N`,
+/// `MERGE N`, `SELECT N`, `MOVE N`, `FETCH N`, `COPY N`). Returns `0` for DDL or other tags.
+pub fn parse_command_complete_rows(tag: StringView): u64 {
+    let prefix_ok = tag.starts_with("INSERT ") || tag.starts_with("UPDATE ") || tag.starts_with("DELETE ")
+        || tag.starts_with("MERGE ") || tag.starts_with("SELECT ") || tag.starts_with("MOVE ")
+        || tag.starts_with("FETCH ") || tag.starts_with("COPY ");
+    if (!prefix_ok) {
+        return 0;
+    }
+    let b = tag.bytes();
+    var i = b.len();
+    while (i > 0 && b[i - 1] != b' ') {
+        i -= 1;
+    }
+    if (i == b.len() || i == 0) {
+        return 0;
+    }
+    var n: u64 = 0;
+    var k = i;
+    while (k < b.len()) {
+        let c = b[k];
+        if (c < b'0' || c > b'9') {
+            return 0;
+        }
+        let d = (c - b'0') as u64;
+        if (n > (18446744073709551615 - d) / 10) {
+            return 0;
+        }
+        n = n * 10 + d;
+        k += 1;
+    }
+    return n;
+}
+
+fn copy_rest(rd: &mut Reader): ArrayList<u8> fails SqlError {
+    let rem = rd.remaining();
+    let s = match rd.take(rem) {
+        ok(x) => x,
+        err(e) => {
+            return err(map_buf_err(e, "SASL payload"));
+        },
+    };
+    var out = ArrayList<u8>.with_capacity(s.len());
+    out.extend_from_slice(s);
+    return ok(move out);
+}
+
+fn decode_auth(rd: &mut Reader): AuthMsg fails SqlError {
+    let code = match rd.read_i32_be() {
+        ok(v) => v,
+        err(e) => {
+            return err(map_buf_err(e, "Authentication code"));
+        },
+    };
+    if (code == 0) {
+        try check_done(&*rd, "AuthenticationOk");
+        return ok(AuthMsg.auth_ok);
+    }
+    if (code == 3) {
+        try check_done(&*rd, "AuthenticationCleartextPassword");
+        return ok(AuthMsg.cleartext_password);
+    }
+    if (code == 5) {
+        let s = match rd.take(4) {
+            ok(x) => x,
+            err(e) => {
+                return err(map_buf_err(e, "AuthenticationMD5Password salt"));
+            },
+        };
+        try check_done(&*rd, "AuthenticationMD5Password");
+        let salt: u8[4] = [s[0], s[1], s[2], s[3]];
+        return ok(AuthMsg.md5_password { salt: salt });
+    }
+    if (code == 10) {
+        var mechs = ArrayList<String>.new();
+        while (true) {
+            let m = try cstr_utf8(rd, "AuthenticationSASL mechanism");
+            if (m.is_empty()) {
+                break;
+            }
+            if (mechs.len() >= MAX_SASL_MECHANISMS) {
+                return err(proto_err("too many SASL mechanisms in AuthenticationSASL"));
+            }
+            mechs.push(move m);
+        }
+        try check_done(&*rd, "AuthenticationSASL");
+        if (mechs.is_empty()) {
+            return err(proto_err("AuthenticationSASL listed zero mechanisms"));
+        }
+        return ok(AuthMsg.sasl { mechanisms: move mechs });
+    }
+    if (code == 11) {
+        let data = try copy_rest(rd);
+        return ok(AuthMsg.sasl_continue { data: move data });
+    }
+    if (code == 12) {
+        let data = try copy_rest(rd);
+        return ok(AuthMsg.sasl_final { data: move data });
+    }
+    // KerberosV5 (2), SCMCredential (6), GSS (7), GSSContinue (8), SSPI (9), etc.
+    let rem = rd.remaining();
+    discard rd.skip(rem);
+    return ok(AuthMsg.unsupported { auth_type: code });
+}
+
+fn decode_error_fields(rd: &mut Reader, name: StringView): ErrorFields fails SqlError {
+    var f = ErrorFields.new();
+    var count: usize = 0;
+    while (true) {
+        let field_type = match rd.read_u8() {
+            ok(b) => b,
+            err(e) => {
+                return err(map_buf_err(e, name));
+            },
+        };
+        if (field_type == 0) {
+            try check_done(&*rd, name);
+            return ok(move f);
+        }
+        if (count >= MAX_ERROR_FIELDS) {
+            return err(proto_err("too many fields in PostgreSQL Error/NoticeResponse"));
+        }
+        count += 1;
+        let val = try cstr_lossy(rd, name);
+        if (field_type == b'S') {
+            f.severity = move val;
+        } else if (field_type == b'V') {
+            f.severity_v = move val;
+        } else if (field_type == b'C') {
+            f.sqlstate = move val;
+        } else if (field_type == b'M') {
+            f.message = move val;
+        } else if (field_type == b'D') {
+            f.detail = move val;
+        } else if (field_type == b'H') {
+            f.hint = move val;
+        } else if (field_type == b'P') {
+            f.position = move val;
+        } else if (field_type == b'n') {
+            f.constraint = move val;
+        } else if (field_type == b't') {
+            f.table = move val;
+        } else if (field_type == b'c') {
+            f.column = move val;
+        }
+    }
+    return ok(move f);
+}
+
+fn decode_row_description(rd: &mut Reader): ArrayList<ColumnDesc> fails SqlError {
+    let raw_count = match rd.read_i16_be() {
+        ok(v) => v,
+        err(e) => {
+            return err(map_buf_err(e, "RowDescription column count"));
+        },
+    };
+    if (raw_count < 0 || (raw_count as usize) > MAX_COLUMNS) {
+        return err(proto_err("RowDescription column count out of bounds"));
+    }
+    let count = raw_count as usize;
+    var cols = ArrayList<ColumnDesc>.with_capacity(count);
+    var i: usize = 0;
+    while (i < count) {
+        let name = try cstr_utf8(rd, "RowDescription column name");
+        let table_oid = match rd.read_u32_be() {
+            ok(v) => v,
+            err(e) => {
+                return err(map_buf_err(e, "RowDescription table_oid"));
+            },
+        };
+        let col_attr = match rd.read_i16_be() {
+            ok(v) => v,
+            err(e) => {
+                return err(map_buf_err(e, "RowDescription col_attr"));
+            },
+        };
+        let type_oid = match rd.read_u32_be() {
+            ok(v) => v,
+            err(e) => {
+                return err(map_buf_err(e, "RowDescription type_oid"));
+            },
+        };
+        let type_size = match rd.read_i16_be() {
+            ok(v) => v,
+            err(e) => {
+                return err(map_buf_err(e, "RowDescription type_size"));
+            },
+        };
+        let type_mod = match rd.read_i32_be() {
+            ok(v) => v,
+            err(e) => {
+                return err(map_buf_err(e, "RowDescription type_mod"));
+            },
+        };
+        let format = match rd.read_i16_be() {
+            ok(v) => v,
+            err(e) => {
+                return err(map_buf_err(e, "RowDescription format"));
+            },
+        };
+        if (format != 0 && format != 1) {
+            return err(proto_err("RowDescription invalid format code"));
+        }
+        cols.push(
+            ColumnDesc {
+                name: move name,
+                table_oid: table_oid,
+                col_attr: col_attr,
+                type_oid: type_oid,
+                type_size: type_size,
+                type_mod: type_mod,
+                format: format,
+            }
+        );
+        i += 1;
+    }
+    try check_done(&*rd, "RowDescription");
+    return ok(move cols);
+}
+
+/// Decodes a `DataRow` (`'D'`) payload into `cells` (offsets relative to `body`), validating
+/// column count, field lengths (`<= MAX_FIELD_BYTES`), and exact end-of-frame.
+/// @fails SqlError (`protocol_error`) on malformed or truncated `DataRow`.
+pub fn decode_data_row(
+    body: Slice<u8>,
+    expected_cols: usize?,
+    cells: &mut ArrayList<DataCell>
+): usize fails SqlError {
+    cells.clear();
+    var rd = Reader.new(body);
+    let raw_count = match rd.read_i16_be() {
+        ok(v) => v,
+        err(e) => {
+            return err(map_buf_err(e, "DataRow column count"));
+        },
+    };
+    if (raw_count < 0 || (raw_count as usize) > MAX_COLUMNS) {
+        return err(proto_err("DataRow column count out of bounds"));
+    }
+    let count = raw_count as usize;
+    if let exp = expected_cols {
+        if (count != exp) {
+            return err(proto_err("DataRow column count does not match RowDescription"));
+        }
+    }
+    var i: usize = 0;
+    while (i < count) {
+        let flen = match rd.read_i32_be() {
+            ok(v) => v,
+            err(e) => {
+                return err(map_buf_err(e, "DataRow field length"));
+            },
+        };
+        if (flen == -1) {
+            cells.push(DataCell { is_null: true, offset: 0, len: 0 });
+        } else {
+            if (flen < -1 || (flen as usize) > MAX_FIELD_BYTES) {
+                return err(proto_err("DataRow field length out of bounds"));
+            }
+            let ulen = flen as usize;
+            let start = rd.position();
+            match rd.skip(ulen) {
+                ok() => {},
+                err(e) => {
+                    return err(map_buf_err(e, "DataRow field body"));
+                },
+            }
+            cells.push(DataCell { is_null: false, offset: start, len: ulen });
+        }
+        i += 1;
+    }
+    try check_done(&rd, "DataRow");
+    return ok(count);
+}
+
+fn validate_data_row(rd: &mut Reader): usize fails SqlError {
+    let raw_count = match rd.read_i16_be() {
+        ok(v) => v,
+        err(e) => {
+            return err(map_buf_err(e, "DataRow column count"));
+        },
+    };
+    if (raw_count < 0 || (raw_count as usize) > MAX_COLUMNS) {
+        return err(proto_err("DataRow column count out of bounds"));
+    }
+    let count = raw_count as usize;
+    var i: usize = 0;
+    while (i < count) {
+        let flen = match rd.read_i32_be() {
+            ok(v) => v,
+            err(e) => {
+                return err(map_buf_err(e, "DataRow field length"));
+            },
+        };
+        if (flen < -1) {
+            return err(proto_err("DataRow negative field length"));
+        }
+        if (flen >= 0) {
+            let ulen = flen as usize;
+            if (ulen > MAX_FIELD_BYTES) {
+                return err(proto_err("DataRow field exceeds MAX_FIELD_BYTES"));
+            }
+            match rd.skip(ulen) {
+                ok() => {},
+                err(e) => {
+                    return err(map_buf_err(e, "DataRow field body"));
+                },
+            }
+        }
+        i += 1;
+    }
+    try check_done(&*rd, "DataRow");
+    return ok(count);
+}
+
+fn decode_copy_response(rd: &mut Reader, name: StringView): (u8, ArrayList<i16>) fails SqlError {
+    let format = match rd.read_u8() {
+        ok(v) => v,
+        err(e) => {
+            return err(map_buf_err(e, name));
+        },
+    };
+    if (format != 0 && format != 1) {
+        return err(proto_err("CopyResponse invalid overall format code"));
+    }
+    let raw_cols = match rd.read_i16_be() {
+        ok(v) => v,
+        err(e) => {
+            return err(map_buf_err(e, name));
+        },
+    };
+    if (raw_cols < 0 || (raw_cols as usize) > MAX_COLUMNS) {
+        return err(proto_err("CopyResponse column count out of bounds"));
+    }
+    let cols = raw_cols as usize;
+    var fmts = ArrayList<i16>.with_capacity(cols);
+    var i: usize = 0;
+    while (i < cols) {
+        let cf = match rd.read_i16_be() {
+            ok(v) => v,
+            err(e) => {
+                return err(map_buf_err(e, name));
+            },
+        };
+        if (cf != 0 && cf != 1) {
+            return err(proto_err("CopyResponse invalid column format code"));
+        }
+        fmts.push(cf);
+        i += 1;
+    }
+    try check_done(&*rd, name);
+    return ok((format, move fmts));
+}
+
+/// Decodes one complete PostgreSQL backend message (`tag`, `body = frame[5..total_len]`) and
+/// applies any `ParameterStatus` updates to `params`.
+/// @fails SqlError (`protocol_error`) on malformed, truncated, oversized, or unknown frames.
+pub fn decode_body(tag: u8, body: Slice<u8>, params: &mut ServerParams): BackendMsg fails SqlError {
+    var rd = Reader.new(body);
+    if (tag == b'R') {
+        let msg = try decode_auth(&mut rd);
+        return ok(BackendMsg.auth { msg: move msg });
+    }
+    if (tag == b'S') {
+        let name = try cstr_utf8(&mut rd, "ParameterStatus name");
+        let value = try cstr_utf8(&mut rd, "ParameterStatus value");
+        try check_done(&rd, "ParameterStatus");
+        try params.apply(name.view(), value.view());
+        return ok(BackendMsg.parameter_status { name: move name, value: move value });
+    }
+    if (tag == b'K') {
+        let pid = match rd.read_i32_be() {
+            ok(v) => v,
+            err(e) => {
+                return err(map_buf_err(e, "BackendKeyData pid"));
+            },
+        };
+        let rem = rd.remaining();
+        if (rem < 4 || rem > MAX_BACKEND_SECRET_BYTES) {
+            return err(proto_err("BackendKeyData secret length out of bounds (expected 4..=256)"));
+        }
+        let sec_bytes = match rd.take(rem) {
+            ok(s) => s,
+            err(e) => {
+                return err(map_buf_err(e, "BackendKeyData secret"));
+            },
+        };
+        return ok(BackendMsg.backend_key_data { pid: pid, secret: Secret.from_bytes(sec_bytes) });
+    }
+    if (tag == b'Z') {
+        let st_byte = match rd.read_u8() {
+            ok(v) => v,
+            err(e) => {
+                return err(map_buf_err(e, "ReadyForQuery"));
+            },
+        };
+        try check_done(&rd, "ReadyForQuery");
+        let st: TxStatus = if (st_byte == b'I') {
+            .idle
+        } else if (st_byte == b'T') {
+            .in_tx
+        } else if (st_byte == b'E') {
+            .failed_tx
+        } else {
+            return err(proto_err("ReadyForQuery invalid transaction status byte"));
+        };
+        return ok(BackendMsg.ready_for_query { status: st });
+    }
+    if (tag == b'T') {
+        let cols = try decode_row_description(&mut rd);
+        return ok(BackendMsg.row_description { cols: move cols });
+    }
+    if (tag == b'D') {
+        let col_count = try validate_data_row(&mut rd);
+        return ok(BackendMsg.data_row { col_count: col_count });
+    }
+    if (tag == b'C') {
+        let cmd_tag = try cstr_utf8(&mut rd, "CommandComplete");
+        try check_done(&rd, "CommandComplete");
+        let n = parse_command_complete_rows(cmd_tag.view());
+        return ok(BackendMsg.command_complete { tag: move cmd_tag, affected_rows: n });
+    }
+    if (tag == b'I') {
+        try check_done(&rd, "EmptyQueryResponse");
+        return ok(BackendMsg.empty_query_response);
+    }
+    if (tag == b'1') {
+        try check_done(&rd, "ParseComplete");
+        return ok(BackendMsg.parse_complete);
+    }
+    if (tag == b'2') {
+        try check_done(&rd, "BindComplete");
+        return ok(BackendMsg.bind_complete);
+    }
+    if (tag == b'3') {
+        try check_done(&rd, "CloseComplete");
+        return ok(BackendMsg.close_complete);
+    }
+    if (tag == b'n') {
+        try check_done(&rd, "NoData");
+        return ok(BackendMsg.no_data);
+    }
+    if (tag == b's') {
+        try check_done(&rd, "PortalSuspended");
+        return ok(BackendMsg.portal_suspended);
+    }
+    if (tag == b't') {
+        let count = match rd.read_u16_be() {
+            ok(v) => v as usize,
+            err(e) => {
+                return err(map_buf_err(e, "ParameterDescription count"));
+            },
+        };
+        if (count > MAX_PARAMS) {
+            return err(proto_err("ParameterDescription count exceeds MAX_PARAMS"));
+        }
+        if (rd.remaining() < count * 4) {
+            return err(proto_err("truncated ParameterDescription"));
+        }
+        var oids = ArrayList<u32>.with_capacity(count);
+        var i: usize = 0;
+        while (i < count) {
+            let oid = match rd.read_u32_be() {
+                ok(v) => v,
+                err(e) => {
+                    return err(map_buf_err(e, "ParameterDescription oid"));
+                },
+            };
+            oids.push(oid);
+            i += 1;
+        }
+        try check_done(&rd, "ParameterDescription");
+        return ok(BackendMsg.parameter_description { oids: move oids });
+    }
+    if (tag == b'E') {
+        let fields = try decode_error_fields(&mut rd, "ErrorResponse");
+        return ok(BackendMsg.error_response { fields: move fields });
+    }
+    if (tag == b'N') {
+        let fields = try decode_error_fields(&mut rd, "NoticeResponse");
+        return ok(BackendMsg.notice_response { fields: move fields });
+    }
+    if (tag == b'A') {
+        let pid = match rd.read_i32_be() {
+            ok(v) => v,
+            err(e) => {
+                return err(map_buf_err(e, "NotificationResponse pid"));
+            },
+        };
+        let channel = try cstr_utf8(&mut rd, "NotificationResponse channel");
+        let payload = try cstr_utf8(&mut rd, "NotificationResponse payload");
+        try check_done(&rd, "NotificationResponse");
+        return ok(
+            BackendMsg.notification_response {
+                pid: pid,
+                channel: move channel,
+                payload: move payload,
+            }
+        );
+    }
+    if (tag == b'G') {
+        let pair = try decode_copy_response(&mut rd, "CopyInResponse");
+        return ok(BackendMsg.copy_in_response { format: pair.0, col_formats: move pair.1 });
+    }
+    if (tag == b'H') {
+        let pair = try decode_copy_response(&mut rd, "CopyOutResponse");
+        return ok(BackendMsg.copy_out_response { format: pair.0, col_formats: move pair.1 });
+    }
+    if (tag == b'W') {
+        let pair = try decode_copy_response(&mut rd, "CopyBothResponse");
+        return ok(BackendMsg.copy_both_response { format: pair.0, col_formats: move pair.1 });
+    }
+    if (tag == b'd') {
+        return ok(BackendMsg.copy_data { len: rd.remaining() });
+    }
+    if (tag == b'c') {
+        try check_done(&rd, "CopyDone");
+        return ok(BackendMsg.copy_done);
+    }
+    if (tag == b'v') {
+        let newest = match rd.read_i32_be() {
+            ok(v) => v,
+            err(e) => {
+                return err(map_buf_err(e, "NegotiateProtocolVersion version"));
+            },
+        };
+        let raw_n = match rd.read_i32_be() {
+            ok(v) => v,
+            err(e) => {
+                return err(map_buf_err(e, "NegotiateProtocolVersion count"));
+            },
+        };
+        if (raw_n < 0 || (raw_n as usize) > MAX_PARAM_STATUS) {
+            return err(proto_err("NegotiateProtocolVersion option count out of bounds"));
+        }
+        let n = raw_n as usize;
+        var unrecognized = ArrayList<String>.with_capacity(n);
+        var i: usize = 0;
+        while (i < n) {
+            let opt = try cstr_utf8(&mut rd, "NegotiateProtocolVersion option");
+            unrecognized.push(move opt);
+            i += 1;
+        }
+        try check_done(&rd, "NegotiateProtocolVersion");
+        return ok(
+            BackendMsg.negotiate_protocol_version {
+                newest_minor: newest,
+                unrecognized: move unrecognized,
+            }
+        );
+    }
+    return err(proto_err("unknown PostgreSQL backend message tag"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Frontend message writers (append into WriteBuf)
+// ---------------------------------------------------------------------------------------------
+
+fn write_err(e: BufError, what: StringView): SqlError {
+    var msg = String.from("cannot encode PostgreSQL ");
+    msg.push_str(what);
+    msg.push_str(": ");
+    msg.push_str(e.description());
+    let kind: SqlErrorKind = match e {
+        .malformed => .invalid_argument,
+        _ => .protocol_error,
+    };
+    return SqlError.with_detail(kind, 0, msg.view());
+}
+
+fn put_kv(buf: &mut WriteBuf, key: StringView, val: StringView) fails SqlError {
+    match buf.put_cstr(key.bytes()) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, key));
+        },
+    }
+    match buf.put_cstr(val.bytes()) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, key));
+        },
+    }
+    return ok();
+}
+
+fn begin_tagged(buf: &mut WriteBuf, tag: u8, what: StringView): usize fails SqlError {
+    match buf.put_u8(tag) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, what));
+        },
+    }
+    return match buf.begin_len32_be() {
+        ok(at) => ok(at),
+        err(e) => err(write_err(e, what)),
+    };
+}
+
+fn finish_tagged(buf: &mut WriteBuf, at: usize, what: StringView) fails SqlError {
+    return match buf.finish_len32_be(at) {
+        ok() => ok(),
+        err(e) => err(write_err(e, what)),
+    };
+}
+
+/// Appends an 8-byte PostgreSQL `SSLRequest`.
+pub fn write_ssl_request(buf: &mut WriteBuf) fails SqlError {
+    let at = match buf.begin_len32_be() {
+        ok(p) => p,
+        err(e) => {
+            return err(write_err(e, "SSLRequest"));
+        },
+    };
+    match buf.put_i32_be(SSL_REQUEST_CODE) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "SSLRequest"));
+        },
+    }
+    return finish_tagged(buf, at, "SSLRequest");
+}
+
+/// Appends a `CancelRequest` (`pid` + 4..=256-byte `secret`).
+pub fn write_cancel_request(buf: &mut WriteBuf, pid: i32, secret: Slice<u8>) fails SqlError {
+    if (secret.len() < 4 || secret.len() > MAX_BACKEND_SECRET_BYTES) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "invalid BackendKeyData secret length"));
+    }
+    let at = match buf.begin_len32_be() {
+        ok(p) => p,
+        err(e) => {
+            return err(write_err(e, "CancelRequest"));
+        },
+    };
+    match buf.put_i32_be(CANCEL_REQUEST_CODE) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "CancelRequest"));
+        },
+    }
+    match buf.put_i32_be(pid) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "CancelRequest"));
+        },
+    }
+    match buf.put_bytes(secret) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "CancelRequest"));
+        },
+    }
+    return finish_tagged(buf, at, "CancelRequest");
+}
+
+/// Appends a PostgreSQL `StartupMessage` with required session parameters
+/// (`client_encoding=UTF8`, `DateStyle=ISO`, `TimeZone=UTC`, `extra_float_digits=3`,
+/// `standard_conforming_strings=on`).
+pub fn write_startup_message(
+    buf: &mut WriteBuf,
+    version: i32,
+    user: StringView,
+    database: StringView,
+    application_name: StringView
+) fails SqlError {
+    let at = match buf.begin_len32_be() {
+        ok(p) => p,
+        err(e) => {
+            return err(write_err(e, "StartupMessage"));
+        },
+    };
+    match buf.put_i32_be(version) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "StartupMessage"));
+        },
+    }
+    try put_kv(buf, "user", user);
+    if (!database.is_empty()) {
+        try put_kv(buf, "database", database);
+    }
+    if (!application_name.is_empty()) {
+        try put_kv(buf, "application_name", application_name);
+    }
+    try put_kv(buf, "client_encoding", "UTF8");
+    try put_kv(buf, "DateStyle", "ISO");
+    try put_kv(buf, "TimeZone", "UTC");
+    try put_kv(buf, "extra_float_digits", "3");
+    try put_kv(buf, "standard_conforming_strings", "on");
+    match buf.put_u8(0) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "StartupMessage"));
+        },
+    }
+    return finish_tagged(buf, at, "StartupMessage");
+}
+
+/// Appends a simple `Query` (`'Q'`) message.
+pub fn write_query(buf: &mut WriteBuf, sql: StringView) fails SqlError {
+    let at = try begin_tagged(buf, b'Q', "Query");
+    match buf.put_cstr(sql.bytes()) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "Query"));
+        },
+    }
+    return finish_tagged(buf, at, "Query");
+}
+
+/// Appends a `Parse` (`'P'`) message.
+pub fn write_parse(buf: &mut WriteBuf, stmt: StringView, sql: StringView, param_oids: Slice<u32>) fails SqlError {
+    if (param_oids.len() > MAX_PARAMS) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "too many parameter OIDs in Parse"));
+    }
+    let at = try begin_tagged(buf, b'P', "Parse");
+    match buf.put_cstr(stmt.bytes()) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "Parse"));
+        },
+    }
+    match buf.put_cstr(sql.bytes()) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "Parse"));
+        },
+    }
+    match buf.put_u16_be(param_oids.len() as u16) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "Parse"));
+        },
+    }
+    var i: usize = 0;
+    while (i < param_oids.len()) {
+        match buf.put_u32_be(param_oids[i]) {
+            ok() => {},
+            err(e) => {
+                return err(write_err(e, "Parse"));
+            },
+        }
+        i += 1;
+    }
+    return finish_tagged(buf, at, "Parse");
+}
+
+/// One parameter value for `write_bind`.
+pub ref enum BindParam {
+    null_val,
+    bytes { pub data: Slice<u8> },
+}
+
+/// Appends a `Bind` (`'B'`) message.
+pub fn write_bind(
+    buf: &mut WriteBuf,
+    portal: StringView,
+    stmt: StringView,
+    param_formats: Slice<i16>,
+    param_values: Slice<BindParam>,
+    result_formats: Slice<i16>
+) fails SqlError {
+    if (param_formats.len() > MAX_PARAMS || param_values.len() > MAX_PARAMS || result_formats.len() > MAX_COLUMNS) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "too many parameters or formats in Bind"));
+    }
+    let at = try begin_tagged(buf, b'B', "Bind");
+    match buf.put_cstr(portal.bytes()) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "Bind"));
+        },
+    }
+    match buf.put_cstr(stmt.bytes()) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "Bind"));
+        },
+    }
+    match buf.put_u16_be(param_formats.len() as u16) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "Bind"));
+        },
+    }
+    var i: usize = 0;
+    while (i < param_formats.len()) {
+        match buf.put_i16_be(param_formats[i]) {
+            ok() => {},
+            err(e) => {
+                return err(write_err(e, "Bind"));
+            },
+        }
+        i += 1;
+    }
+    match buf.put_u16_be(param_values.len() as u16) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "Bind"));
+        },
+    }
+    i = 0;
+    while (i < param_values.len()) {
+        match &param_values[i] {
+            .null_val => {
+                match buf.put_i32_be(-1) {
+                    ok() => {},
+                    err(e) => {
+                        return err(write_err(e, "Bind"));
+                    },
+                }
+            },
+            .bytes { data } => {
+                if (data.len() > MAX_FIELD_BYTES) {
+                    return err(SqlError.with_detail(.invalid_argument, 0, "Bind parameter exceeds 1 GiB"));
+                }
+                match buf.put_i32_be(data.len() as i32) {
+                    ok() => {},
+                    err(e) => {
+                        return err(write_err(e, "Bind"));
+                    },
+                }
+                match buf.put_bytes(*data) {
+                    ok() => {},
+                    err(e) => {
+                        return err(write_err(e, "Bind"));
+                    },
+                }
+            },
+        }
+        i += 1;
+    }
+    match buf.put_u16_be(result_formats.len() as u16) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "Bind"));
+        },
+    }
+    i = 0;
+    while (i < result_formats.len()) {
+        match buf.put_i16_be(result_formats[i]) {
+            ok() => {},
+            err(e) => {
+                return err(write_err(e, "Bind"));
+            },
+        }
+        i += 1;
+    }
+    return finish_tagged(buf, at, "Bind");
+}
+
+fn write_kind_name_msg(buf: &mut WriteBuf, tag: u8, kind: u8, name: StringView, what: StringView) fails SqlError {
+    if (kind != b'S' && kind != b'P') {
+        return err(SqlError.with_detail(.invalid_argument, 0, "target kind must be 'S' or 'P'"));
+    }
+    let at = try begin_tagged(buf, tag, what);
+    match buf.put_u8(kind) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, what));
+        },
+    }
+    match buf.put_cstr(name.bytes()) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, what));
+        },
+    }
+    return finish_tagged(buf, at, what);
+}
+
+/// Appends a `Describe` (`'D'`) message (`kind`: `'S'` statement or `'P'` portal).
+pub fn write_describe(buf: &mut WriteBuf, kind: u8, name: StringView) fails SqlError {
+    return write_kind_name_msg(buf, b'D', kind, name, "Describe");
+}
+
+/// Appends an `Execute` (`'E'`) message (`max_rows = 0` means unlimited).
+pub fn write_execute(buf: &mut WriteBuf, portal: StringView, max_rows: i32) fails SqlError {
+    let at = try begin_tagged(buf, b'E', "Execute");
+    match buf.put_cstr(portal.bytes()) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "Execute"));
+        },
+    }
+    match buf.put_i32_be(max_rows) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "Execute"));
+        },
+    }
+    return finish_tagged(buf, at, "Execute");
+}
+
+/// Appends a `Close` (`'C'`) message (`kind`: `'S'` statement or `'P'` portal).
+pub fn write_close(buf: &mut WriteBuf, kind: u8, name: StringView) fails SqlError {
+    return write_kind_name_msg(buf, b'C', kind, name, "Close");
+}
+
+fn write_empty_tagged(buf: &mut WriteBuf, tag: u8, what: StringView) fails SqlError {
+    let at = try begin_tagged(buf, tag, what);
+    return finish_tagged(buf, at, what);
+}
+
+/// Appends a `Sync` (`'S'`) message.
+pub fn write_sync(buf: &mut WriteBuf) fails SqlError {
+    return write_empty_tagged(buf, b'S', "Sync");
+}
+
+/// Appends a `Terminate` (`'X'`) message.
+pub fn write_terminate(buf: &mut WriteBuf) fails SqlError {
+    return write_empty_tagged(buf, b'X', "Terminate");
+}
+
+/// Appends a `CopyData` (`'d'`) message.
+pub fn write_copy_data(buf: &mut WriteBuf, data: Slice<u8>) fails SqlError {
+    let at = try begin_tagged(buf, b'd', "CopyData");
+    match buf.put_bytes(data) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "CopyData"));
+        },
+    }
+    return finish_tagged(buf, at, "CopyData");
+}
+
+/// Appends a `CopyDone` (`'c'`) message.
+pub fn write_copy_done(buf: &mut WriteBuf) fails SqlError {
+    return write_empty_tagged(buf, b'c', "CopyDone");
+}
+
+/// Appends a `CopyFail` (`'f'`) message.
+pub fn write_copy_fail(buf: &mut WriteBuf, reason: StringView) fails SqlError {
+    let at = try begin_tagged(buf, b'f', "CopyFail");
+    match buf.put_cstr(reason.bytes()) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "CopyFail"));
+        },
+    }
+    return finish_tagged(buf, at, "CopyFail");
+}
+
+/// Appends a `PasswordMessage` (`'p'`, NUL-terminated string for cleartext or MD5).
+pub fn write_password_message(buf: &mut WriteBuf, pw: Slice<u8>) fails SqlError {
+    let at = try begin_tagged(buf, b'p', "PasswordMessage");
+    match buf.put_cstr(pw) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "PasswordMessage"));
+        },
+    }
+    return finish_tagged(buf, at, "PasswordMessage");
+}
+
+/// Appends a `SASLInitialResponse` (`'p'`).
+pub fn write_sasl_initial_response(
+    buf: &mut WriteBuf,
+    mechanism: StringView,
+    initial_response: Slice<u8>?
+) fails SqlError {
+    let at = try begin_tagged(buf, b'p', "SASLInitialResponse");
+    match buf.put_cstr(mechanism.bytes()) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "SASLInitialResponse"));
+        },
+    }
+    if let resp = initial_response {
+        if (resp.len() > MAX_FIELD_BYTES) {
+            return err(SqlError.with_detail(.invalid_argument, 0, "SASLInitialResponse too large"));
+        }
+        match buf.put_i32_be(resp.len() as i32) {
+            ok() => {},
+            err(e) => {
+                return err(write_err(e, "SASLInitialResponse"));
+            },
+        }
+        match buf.put_bytes(resp) {
+            ok() => {},
+            err(e) => {
+                return err(write_err(e, "SASLInitialResponse"));
+            },
+        }
+    } else {
+        match buf.put_i32_be(-1) {
+            ok() => {},
+            err(e) => {
+                return err(write_err(e, "SASLInitialResponse"));
+            },
+        }
+    }
+    return finish_tagged(buf, at, "SASLInitialResponse");
+}
+
+/// Appends a `SASLResponse` (`'p'`, raw bytes).
+pub fn write_sasl_response(buf: &mut WriteBuf, data: Slice<u8>) fails SqlError {
+    let at = try begin_tagged(buf, b'p', "SASLResponse");
+    match buf.put_bytes(data) {
+        ok() => {},
+        err(e) => {
+            return err(write_err(e, "SASLResponse"));
+        },
+    }
+    return finish_tagged(buf, at, "SASLResponse");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sans-IO protocol state machine (startup, simple/extended query, copy, out-of-state guards)
+// ---------------------------------------------------------------------------------------------
+
+/// Current protocol phase of a PostgreSQL connection.
+pub enum ProtoPhase {
+    startup_pre_auth,
+    startup_in_auth,
+    startup_post_auth,
+    ready,
+    simple_query,
+    extended_query,
+    copy_in,
+    copy_out,
+    broken,
+}
+
+/// Sans-IO state tracker enforcing valid PostgreSQL backend message ordering.
+pub struct ProtoState {
+    pub phase: ProtoPhase;
+    pub negotiated: bool;
+    pub has_row_desc: bool;
+    pub tx_status: TxStatus;
+    pub requested_minor: i32;
+    pub negotiated_minor: i32;
+}
+
+/// Creates a fresh `ProtoState` for protocol 3.0 right after sending `StartupMessage`.
+pub fn ProtoState.new(): ProtoState {
+    return ProtoState.new_with_version(PROTOCOL_VERSION_3_0);
+}
+
+/// Creates a fresh `ProtoState` for `protocol_version` right after sending `StartupMessage`.
+pub fn ProtoState.new_with_version(protocol_version: i32): ProtoState {
+    let minor = protocol_version & 0xffff;
+    return ProtoState {
+        phase: .startup_pre_auth,
+        negotiated: false,
+        has_row_desc: false,
+        tx_status: .idle,
+        requested_minor: minor,
+        negotiated_minor: minor,
+    };
+}
+
+/// Transitions into simple-query mode after sending `Query`.
+pub fn ProtoState.begin_simple_query(self: &mut Self) fails SqlError {
+    match self.phase {
+        .ready => {
+            self.phase = .simple_query;
+            self.has_row_desc = false;
+            return ok();
+        },
+        _ => {
+            self.phase = .broken;
+            return err(proto_err("cannot send Query when connection is not ready"));
+        },
+    }
+}
+
+/// Transitions into extended-query mode after sending `Parse`/`Bind`/`Execute`/`Sync`.
+pub fn ProtoState.begin_extended_query(self: &mut Self) fails SqlError {
+    return self.begin_extended_query_with_desc(false);
+}
+
+/// Transitions into extended-query mode when `RowDescription` is already known from `Describe`.
+pub fn ProtoState.begin_extended_query_with_desc(self: &mut Self, has_row_desc: bool) fails SqlError {
+    match self.phase {
+        .ready => {
+            self.phase = .extended_query;
+            self.has_row_desc = has_row_desc;
+            return ok();
+        },
+        _ => {
+            self.phase = .broken;
+            return err(proto_err("cannot send extended query when connection is not ready"));
+        },
+    }
+}
+
+/// Validates and applies one decoded `BackendMsg` to the sans-IO state machine.
+/// @fails SqlError (`protocol_error`) on out-of-state messages (marking the state `broken`).
+pub fn ProtoState.on_msg(self: &mut Self, msg: &BackendMsg) fails SqlError {
+    match self.phase {
+        .broken => {
+            return err(proto_err("PostgreSQL protocol state is broken"));
+        },
+        _ => {},
+    }
+    match msg {
+        .parameter_status { name: _, value: _ } => {
+            return ok();
+        },
+        .notice_response { fields: _ } => {
+            return ok();
+        },
+        .notification_response { pid: _, channel: _, payload: _ } => {
+            return ok();
+        },
+        .error_response { fields } => {
+            self.has_row_desc = false;
+            if (fields.breaks_connection()) {
+                self.phase = .broken;
+            }
+            return ok();
+        },
+        .negotiate_protocol_version { newest_minor, unrecognized: _ } => {
+            match self.phase {
+                .startup_pre_auth => {
+                    if (self.negotiated) {
+                        self.phase = .broken;
+                        return err(proto_err("duplicate NegotiateProtocolVersion"));
+                    }
+                    if (*newest_minor < 0 || *newest_minor > self.requested_minor) {
+                        self.phase = .broken;
+                        return err(proto_err("NegotiateProtocolVersion newest_minor out of requested range"));
+                    }
+                    self.negotiated = true;
+                    self.negotiated_minor = *newest_minor;
+                    return ok();
+                },
+                _ => {
+                    self.phase = .broken;
+                    return err(proto_err("unexpected NegotiateProtocolVersion after startup"));
+                },
+            }
+        },
+        .auth { msg: auth_msg } => {
+            let in_auth = match self.phase {
+                .startup_pre_auth => true,
+                .startup_in_auth => true,
+                _ => false,
+            };
+            if (!in_auth) {
+                self.phase = .broken;
+                return err(proto_err("unexpected Authentication message outside startup"));
+            }
+            match auth_msg {
+                .auth_ok => {
+                    self.phase = .startup_post_auth;
+                },
+                _ => {
+                    self.phase = .startup_in_auth;
+                },
+            }
+            return ok();
+        },
+        .backend_key_data { pid: _, secret } => {
+            match self.phase {
+                .startup_post_auth => {
+                    if (self.negotiated_minor == 0) {
+                        if (secret.len() != 4) {
+                            self.phase = .broken;
+                            return err(proto_err("BackendKeyData secret must be 4 bytes for PostgreSQL 3.0"));
+                        }
+                    } else if (secret.len() < 4 || secret.len() > MAX_BACKEND_SECRET_BYTES) {
+                        self.phase = .broken;
+                        return err(proto_err("BackendKeyData secret length out of bounds (expected 4..=256)"));
+                    }
+                    return ok();
+                },
+                _ => {
+                    self.phase = .broken;
+                    return err(proto_err("unexpected BackendKeyData outside post-auth startup"));
+                },
+            }
+        },
+        .ready_for_query { status } => {
+            let can_ready = match self.phase {
+                .startup_post_auth => true,
+                .simple_query => true,
+                .extended_query => true,
+                .copy_in => true,
+                .copy_out => true,
+                _ => false,
+            };
+            if (!can_ready) {
+                self.phase = .broken;
+                return err(proto_err("unexpected ReadyForQuery before authentication completed"));
+            }
+            self.tx_status = *status;
+            self.has_row_desc = false;
+            self.phase = .ready;
+            return ok();
+        },
+        .row_description { cols: _ } => {
+            let in_q = match self.phase {
+                .simple_query => true,
+                .extended_query => true,
+                _ => false,
+            };
+            if (!in_q) {
+                self.phase = .broken;
+                return err(proto_err("unexpected RowDescription outside query"));
+            }
+            self.has_row_desc = true;
+            return ok();
+        },
+        .data_row { col_count: _ } => {
+            let in_q = match self.phase {
+                .simple_query => true,
+                .extended_query => true,
+                _ => false,
+            };
+            if (!in_q || !self.has_row_desc) {
+                self.phase = .broken;
+                return err(proto_err("unexpected DataRow without preceding RowDescription"));
+            }
+            return ok();
+        },
+        .command_complete { tag: _, affected_rows: _ } => {
+            let valid = match self.phase {
+                .simple_query => true,
+                .extended_query => true,
+                .copy_in => true,
+                .copy_out => true,
+                _ => false,
+            };
+            if (!valid) {
+                self.phase = .broken;
+                return err(proto_err("unexpected CommandComplete"));
+            }
+            self.has_row_desc = false;
+            return ok();
+        },
+        .empty_query_response => {
+            let valid = match self.phase {
+                .simple_query => true,
+                .extended_query => true,
+                _ => false,
+            };
+            if (!valid) {
+                self.phase = .broken;
+                return err(proto_err("unexpected EmptyQueryResponse"));
+            }
+            self.has_row_desc = false;
+            return ok();
+        },
+        .parse_complete => {
+            match self.phase {
+                .extended_query => {
+                    return ok();
+                },
+                _ => {
+                    self.phase = .broken;
+                    return err(proto_err("unexpected ParseComplete outside extended query"));
+                },
+            }
+        },
+        .bind_complete => {
+            match self.phase {
+                .extended_query => {
+                    return ok();
+                },
+                _ => {
+                    self.phase = .broken;
+                    return err(proto_err("unexpected BindComplete outside extended query"));
+                },
+            }
+        },
+        .close_complete => {
+            match self.phase {
+                .extended_query => {
+                    return ok();
+                },
+                _ => {
+                    self.phase = .broken;
+                    return err(proto_err("unexpected CloseComplete outside extended query"));
+                },
+            }
+        },
+        .no_data => {
+            match self.phase {
+                .extended_query => {
+                    self.has_row_desc = false;
+                    return ok();
+                },
+                _ => {
+                    self.phase = .broken;
+                    return err(proto_err("unexpected NoData outside extended query"));
+                },
+            }
+        },
+        .parameter_description { oids: _ } => {
+            match self.phase {
+                .extended_query => {
+                    return ok();
+                },
+                _ => {
+                    self.phase = .broken;
+                    return err(proto_err("unexpected ParameterDescription outside extended query"));
+                },
+            }
+        },
+        .portal_suspended => {
+            match self.phase {
+                .extended_query => {
+                    return ok();
+                },
+                _ => {
+                    self.phase = .broken;
+                    return err(proto_err("unexpected PortalSuspended outside extended query"));
+                },
+            }
+        },
+        .copy_in_response { format: _, col_formats: _ } => {
+            let in_q = match self.phase {
+                .simple_query => true,
+                .extended_query => true,
+                _ => false,
+            };
+            if (!in_q) {
+                self.phase = .broken;
+                return err(proto_err("unexpected CopyInResponse"));
+            }
+            self.has_row_desc = false;
+            self.phase = .copy_in;
+            return ok();
+        },
+        .copy_out_response { format: _, col_formats: _ } => {
+            let in_q = match self.phase {
+                .simple_query => true,
+                .extended_query => true,
+                _ => false,
+            };
+            if (!in_q) {
+                self.phase = .broken;
+                return err(proto_err("unexpected CopyOutResponse"));
+            }
+            self.has_row_desc = false;
+            self.phase = .copy_out;
+            return ok();
+        },
+        .copy_both_response { format: _, col_formats: _ } => {
+            self.phase = .broken;
+            return err(proto_err("unexpected CopyBothResponse (replication unsupported)"));
+        },
+        .copy_data { len: _ } => {
+            match self.phase {
+                .copy_out => {
+                    return ok();
+                },
+                _ => {
+                    self.phase = .broken;
+                    return err(proto_err("unexpected CopyData outside CopyOut"));
+                },
+            }
+        },
+        .copy_done => {
+            match self.phase {
+                .copy_out => {
+                    return ok();
+                },
+                _ => {
+                    self.phase = .broken;
+                    return err(proto_err("unexpected CopyDone outside CopyOut"));
+                },
+            }
+        },
+    }
+}
