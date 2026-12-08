@@ -776,7 +776,7 @@ fn test_transactions(
     var pcfg = sql::PoolConfig.default();
     pcfg.max_size = 1;
     pcfg.acquire_timeout = Duration.from_secs(5);
-    var pool = match sql::Pool.connect(url, pcfg) {
+    var pool = match wait_op(rx, sql::Pool.connect_async(url, pcfg)) {
         ok(p) => move p,
         err(e) => {
             ck.check(false, tag, e.detail.view());
@@ -1360,7 +1360,7 @@ fn test_pool_async(ck: &mut Checker, rx: &mut OsReactor, pg_url: StringView) {
     var cfg = sql::PoolConfig.default();
     cfg.max_size = 2;
     cfg.acquire_timeout = Duration.from_secs(10);
-    var pool = match sql::Pool.connect(pg_url, cfg) {
+    var pool = match wait_op(rx, sql::Pool.connect_async(pg_url, cfg)) {
         ok(p) => move p,
         err(e) => {
             ck.check(false, "PoolAsync", e.detail.view());
@@ -1403,7 +1403,7 @@ fn test_pool_async(ck: &mut Checker, rx: &mut OsReactor, pg_url: StringView) {
     var cfg_to = sql::PoolConfig.default();
     cfg_to.max_size = 2;
     cfg_to.acquire_timeout = Duration.from_millis(200);
-    var pool_to = match sql::Pool.connect(pg_url, cfg_to) {
+    var pool_to = match wait_op(rx, sql::Pool.connect_async(pg_url, cfg_to)) {
         ok(p) => move p,
         err(e) => {
             ck.check(false, "PoolTimeout", e.detail.view());
@@ -1484,7 +1484,7 @@ fn test_pool_async(ck: &mut Checker, rx: &mut OsReactor, pg_url: StringView) {
     var rcfg = sql::PoolConfig.default();
     rcfg.max_size = 1;
     rcfg.acquire_timeout = Duration.from_secs(3);
-    var pool_rel = match sql::Pool.connect(pg_url, rcfg) {
+    var pool_rel = match wait_op(rx, sql::Pool.connect_async(pg_url, rcfg)) {
         ok(p) => move p,
         err(e) => {
             ck.check(false, "PoolRelCancel", e.detail.view());
@@ -1553,7 +1553,7 @@ fn test_pool_async(ck: &mut Checker, rx: &mut OsReactor, pg_url: StringView) {
     var mcfg = sql::PoolConfig.default();
     mcfg.max_size = 1;
     mcfg.acquire_timeout = Duration.from_millis(150);
-    var pool_mw = match sql::Pool.connect(pg_url, mcfg) {
+    var pool_mw = match wait_op(rx, sql::Pool.connect_async(pg_url, mcfg)) {
         ok(p) => move p,
         err(e) => {
             ck.check(false, "PoolMultiTimeout", e.detail.view());
@@ -1613,7 +1613,7 @@ fn test_pool_async(ck: &mut Checker, rx: &mut OsReactor, pg_url: StringView) {
     var scfg = sql::PoolConfig.default();
     scfg.max_size = 1;
     scfg.acquire_timeout = Duration.from_secs(5);
-    var pool_sw = match sql::Pool.connect(pg_url, scfg) {
+    var pool_sw = match wait_op(rx, sql::Pool.connect_async(pg_url, scfg)) {
         ok(p) => move p,
         err(e) => {
             ck.check(false, "PoolSyncWake", e.detail.view());
@@ -1659,7 +1659,7 @@ fn test_pool_async(ck: &mut Checker, rx: &mut OsReactor, pg_url: StringView) {
     var dcfg = sql::PoolConfig.default();
     dcfg.max_size = 1;
     dcfg.acquire_timeout = Duration.from_secs(3);
-    var pool_dirty = match sql::Pool.connect(pg_url, dcfg) {
+    var pool_dirty = match wait_op(rx, sql::Pool.connect_async(pg_url, dcfg)) {
         ok(p) => move p,
         err(e) => {
             ck.check(false, "PoolDirtyRelease", e.detail.view());
@@ -1855,7 +1855,7 @@ async fn async_fn_syntax_inner(url: String): bool fails SqlError {
     var cfg = sql::PoolConfig.default();
     cfg.max_size = 2;
     cfg.acquire_timeout = Duration.from_secs(5);
-    var pool = try sql::Pool.connect(url.view(), cfg);
+    var pool = try await sql::Pool.connect_async(url.view(), cfg);
     var lease = try await pool.acquire_async();
     let v1 = try await lease.scalar_sv<i64>("SELECT 42");
     var st = try await lease.prepare("SELECT $1 + 1");
