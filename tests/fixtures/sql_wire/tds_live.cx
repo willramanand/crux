@@ -1,0 +1,239 @@
+// T1/T2: Live SQL Server 2022 TDS integration test (`CRUX_TDS_PORT`, `CRUX_TDS_CA`).
+// Exercises: Connection.connect_tds(&TdsConfig) + as_tds(), sys.dm_exec_connections encrypt_option,
+// peer SHA-256 mismatch diagnostic + SHA-256 pinning, SNAPSHOT isolation transaction in tempdb,
+// and 100,000-row streaming BulkLoadBCP (`0x07`) via Connection.bulk_insert<T>.
+// Exit code 0 = pass; non-zero identifies the failing check.
+module t::sql_wire_tds_live;
+
+import std::collection::ArrayList;
+import std::env;
+import std::fmt;
+import std::fs;
+import std::io::stdio;
+import std::memory::AllocRef;
+import std::sql;
+import std::sql::error::SqlError;
+import std::sql::tds::login::TdsConfig;
+import std::sql::tds::login::TdsEncrypt;
+import std::sql::value::IsolationLevel;
+import std::sql::value::SqlParam;
+import std::sql::value::TxOptions;
+import std::sql::wire::secret::Secret;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+
+struct BulkItem {
+    pub id: i64;
+    pub label: String;
+    pub val: f64;
+}
+
+struct T {
+    n: i32;
+    first: i32;
+}
+
+fn T.ok(self: &mut Self, good: bool, what: StringView) {
+    self.n += 1;
+    if (!good) {
+        discard stdio::println($"FAIL #{self.n}: {what}");
+        if (self.first == 0) {
+            self.first = self.n;
+        }
+    }
+}
+
+fn env_or(name: StringView, fallback: StringView): String {
+    match env::var_os(name) {
+        ok(v) => {
+            if let s = &v {
+                let txt = s.to_string_lossy();
+                if (!txt.is_empty()) {
+                    return move txt;
+                }
+            }
+        },
+        err(_) => {},
+    }
+    return String.from(fallback);
+}
+
+fn extract_sha256_64hex(detail: StringView): String? {
+    // Look for a 64-character lowercase hex digest printed in the TLS mismatch message.
+    let b = detail.bytes();
+    if (b.len() < 64) {
+        return null;
+    }
+    var i: usize = 0;
+    while (i + 64 <= b.len()) {
+        var j: usize = 0;
+        var ok_hex = true;
+        while (j < 64) {
+            let c = b[i + j];
+            let is_h = (c >= b'0' && c <= b'9') || (c >= b'a' && c <= b'f');
+            if (!is_h) {
+                ok_hex = false;
+                break;
+            }
+            j += 1;
+        }
+        if (ok_hex) {
+            let before_ok = (i == 0) || !((b[i - 1] >= b'0' && b[i - 1] <= b'9') || (b[i - 1] >= b'a' && b[i - 1] <= b'f'));
+            let after_ok = (i + 64 == b.len()) || !((b[i + 64] >= b'0' && b[i + 64] <= b'9') || (b[i + 64] >= b'a' && b[i + 64] <= b'f'));
+            if (before_ok && after_ok) {
+                match utf8::view(b[i..i + 64]) {
+                    ok(sv) => {
+                        return String.from(sv);
+                    },
+                    err(_) => {},
+                }
+            }
+        }
+        i += 1;
+    }
+    return null;
+}
+
+fn run_checks(t: &mut T) fails SqlError {
+    let port_s = env_or("CRUX_TDS_PORT", "51433");
+    let ca_path = env_or("CRUX_TDS_CA", "");
+    let host = "127.0.0.1";
+    let user = "sa";
+    let pw = "Crux_test_pw_1";
+    let empty: SqlParam[0] = [];
+
+    // 1. Wrong pin fails AND reports peer cert SHA-256 hex -> use that SHA-256 to pin!
+    let wrong_pin = "0000000000000000000000000000000000000000000000000000000000000000";
+    var bad_buf: u8[256] = [0; 256];
+    var bad_fb = fmt::Buffer.over(&mut bad_buf);
+    discard bad_fb.try_write(
+        $"sqlserver://{user}:{pw}@{host}:{port_s}/tempdb?encrypt=mandatory&trust-cert-sha256={wrong_pin}"
+    );
+    let bad_url = String.from_utf8_lossy(bad_fb.as_bytes());
+    var discovered_pin: String? = null;
+    match sql::Connection.connect(bad_url.view()) {
+        ok(_) => {
+            t.ok(false, "expected SHA-256 pin mismatch");
+        },
+        err(e) => {
+            discovered_pin = extract_sha256_64hex(e.detail.view());
+            t.ok(discovered_pin != null, "TLS mismatch reports peer SHA-256");
+        },
+    }
+
+    if let pin_hex = move discovered_pin {
+        var pin_buf: u8[256] = [0; 256];
+        var pin_fb = fmt::Buffer.over(&mut pin_buf);
+        discard pin_fb.try_write(
+            $"sqlserver://{user}:{pw}@{host}:{port_s}/tempdb?encrypt=mandatory&trust-cert-sha256={pin_hex}"
+        );
+        let pin_url = String.from_utf8_lossy(pin_fb.as_bytes());
+        var c_pin = try sql::Connection.connect(pin_url.view());
+        let enc_opt = try c_pin.scalar<String>(
+            "SELECT CAST(encrypt_option AS NVARCHAR(16)) FROM sys.dm_exec_connections WHERE session_id = @@SPID",
+            &empty
+        );
+        t.ok(enc_opt.view() == "TRUE", "TLS active via encrypt_option == TRUE (pinned)");
+    }
+
+    // 2. Connection.connect_tds(&TdsConfig) + as_tds() + ping()
+    var cfg = TdsConfig.default();
+    cfg.host = String.from(host);
+    cfg.port = 51433;
+    cfg.user = String.from(user);
+    cfg.password = Secret.from_text(pw);
+    cfg.database = String.from("tempdb");
+    cfg.encrypt = TdsEncrypt.mandatory;
+    if (!ca_path.is_empty()) {
+        match fs::read_file(ca_path.view(), AllocRef.heap()) {
+            ok(pem_bytes) => {
+                cfg.ssl_ca_pem = String.from_utf8_lossy(pem_bytes.as_slice());
+            },
+            err(_) => {},
+        }
+    }
+    var conn = try sql::Connection.connect_tds(&cfg);
+    t.ok(conn.as_tds() != null, "as_tds() non-null");
+    if let tc = conn.as_tds() {
+        try tc.ping();
+        t.ok(!tc.is_broken(), "ping healthy");
+    }
+
+    // 3. SNAPSHOT isolation transaction (requires a database with ALLOW_SNAPSHOT_ISOLATION ON)
+    discard try conn.exec(
+        "IF DB_ID('crux_tds_snap_db') IS NULL CREATE DATABASE crux_tds_snap_db",
+        &empty
+    );
+    discard try conn.exec(
+        "ALTER DATABASE crux_tds_snap_db SET ALLOW_SNAPSHOT_ISOLATION ON",
+        &empty
+    );
+    discard try conn.exec("USE crux_tds_snap_db", &empty);
+    discard try conn.exec("DROP TABLE IF EXISTS dbo.crux_tds_snap_t", &empty);
+    discard try conn.exec(
+        "CREATE TABLE dbo.crux_tds_snap_t (id INT PRIMARY KEY, v INT NOT NULL)",
+        &empty
+    );
+    discard try conn.exec("INSERT INTO dbo.crux_tds_snap_t VALUES (1, 10)", &empty);
+    {
+        var opts = TxOptions.default();
+        opts.isolation = IsolationLevel.snapshot;
+        var tx = try conn.begin_with(&opts);
+        let v1 = try tx.scalar<i64>("SELECT v FROM dbo.crux_tds_snap_t WHERE id = 1", &empty);
+        t.ok(v1 == 10, "snapshot read");
+        try tx.commit();
+    }
+    discard try conn.exec("USE tempdb", &empty);
+    discard try conn.exec(
+        "ALTER DATABASE crux_tds_snap_db SET SINGLE_USER WITH ROLLBACK IMMEDIATE",
+        &empty
+    );
+    discard try conn.exec("DROP DATABASE IF EXISTS crux_tds_snap_db", &empty);
+
+    // 4. 100,000-row streaming BulkLoadBCP via Connection.bulk_insert<T>
+    discard try conn.exec("DROP TABLE IF EXISTS dbo.crux_tds_bcp_t", &empty);
+    discard try conn.exec(
+        "CREATE TABLE dbo.crux_tds_bcp_t (id BIGINT NOT NULL, label NVARCHAR(64) NOT NULL, val FLOAT NOT NULL)",
+        &empty
+    );
+    let total_rows: usize = 100000;
+    var batch = ArrayList<BulkItem>.with_capacity(total_rows);
+    var i: usize = 0;
+    while (i < total_rows) {
+        var lbuf: u8[32] = [0; 32];
+        var lfb = fmt::Buffer.over(&mut lbuf);
+        discard lfb.try_write($"row_{i % 97}");
+        batch.push(
+            BulkItem {
+                id: i as i64,
+                label: String.from_utf8_lossy(lfb.as_bytes()),
+                val: (i as f64) * 0.5
+            }
+        );
+        i += 1;
+    }
+    let inserted = try conn.bulk_insert<BulkItem>("dbo.crux_tds_bcp_t", batch.as_slice());
+    t.ok(inserted == total_rows as u64, "bulk_insert 100k row count");
+    let db_cnt = try conn.scalar<i64>("SELECT COUNT(*) FROM dbo.crux_tds_bcp_t", &empty);
+    t.ok(db_cnt == total_rows as i64, "SELECT COUNT(*) == 100000");
+    let check_last = try conn.scalar<i64>("SELECT MAX(id) FROM dbo.crux_tds_bcp_t", &empty);
+    t.ok(check_last == 99999, "MAX(id) == 99999");
+    discard try conn.exec("DROP TABLE IF EXISTS dbo.crux_tds_bcp_t", &empty);
+    return ok();
+}
+
+fn main(): i32 {
+    var t = T { n: 0, first: 0 };
+    match run_checks(&mut t) {
+        ok() => {},
+        err(e) => {
+            discard stdio::println($"ERROR: {e.description()}");
+            return 99;
+        },
+    }
+    if (t.first == 0) {
+        discard stdio::println("tds_live PASS");
+    }
+    return t.first;
+}

@@ -1,0 +1,1193 @@
+/// TDS request builders: `ALL_HEADERS`, `SQLBatch` (`0x01`), `RPCRequest` (`0x03`)
+/// (`sp_executesql`, `sp_prepexec`, `sp_execute`, `sp_unprepare`,
+/// `sp_describe_undeclared_parameters`), `TMRequest` (`0x0E`), and `ATTENTION` (`0x06`)
+/// (`[MS-TDS]` sections 2.2.5.3, 2.2.6.1, 2.2.6.6, 2.2.6.8, `docs/architecture/sql-native-drivers.md`
+/// T1.1 / T2.1 / T2.3).
+///
+/// Layer: os.
+module std::sql::tds::rpc;
+
+import std::collection::ArrayList;
+import std::sql::error::SqlError;
+import std::sql::error::SqlErrorKind;
+import std::sql::tds::codec;
+import std::sql::tds::codec::TdsParam;
+import std::sql::tds::login;
+import std::sql::tds::packet;
+import std::sql::tds::token;
+import std::sql::tds::token::TdsCollation;
+import std::sql::types::Date;
+import std::sql::types::Decimal;
+import std::sql::types::Time;
+import std::sql::types::Timestamp;
+import std::sql::types::Uuid;
+import std::sql::value::IsolationLevel;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+
+/// `[MS-TDS]` 2.2.6.6 well-known Special ProcIDs.
+pub const PROC_SP_EXECUTESQL: u16 = 10;
+pub const PROC_SP_PREPARE: u16 = 11;
+pub const PROC_SP_EXECUTE: u16 = 12;
+pub const PROC_SP_PREPEXEC: u16 = 13;
+pub const PROC_SP_PREPEXECRPC: u16 = 14;
+pub const PROC_SP_UNPREPARE: u16 = 15;
+
+/// `[MS-TDS]` 2.2.6.6 `OptionFlags` / `StatusFlags` / batch separator.
+pub const RPC_OPT_NONE: u16 = 0x0000;
+pub const RPC_OPT_WITH_RECOMP: u16 = 0x0001;
+pub const RPC_OPT_NO_METADATA: u16 = 0x0002;
+pub const RPC_PARAM_BYREF: u8 = 0x01;
+pub const RPC_BATCH_SEPARATOR: u8 = 0xFF;
+
+/// `[MS-TDS]` 2.2.6.8 `TMRequest` types.
+pub const TM_BEGIN_XACT: u16 = 5;
+pub const TM_PROMOTE_XACT: u16 = 6;
+pub const TM_COMMIT_XACT: u16 = 7;
+pub const TM_ROLLBACK_XACT: u16 = 8;
+pub const TM_SAVE_XACT: u16 = 9;
+
+/// `[MS-TDS]` 2.2.6.8.1 isolation level constants.
+pub const TM_ISO_NO_CHANGE: u8 = 0x00;
+pub const TM_ISO_READ_UNCOMMITTED: u8 = 0x01;
+pub const TM_ISO_READ_COMMITTED: u8 = 0x02;
+pub const TM_ISO_REPEATABLE_READ: u8 = 0x03;
+pub const TM_ISO_SERIALIZABLE: u8 = 0x04;
+pub const TM_ISO_SNAPSHOT: u8 = 0x05;
+
+const HEADER_TYPE_TX_DESC: u16 = 0x0002;
+const TX_ALL_HEADERS_TOTAL_LEN: u32 = 22;
+const TX_HEADER_BODY_LEN: u32 = 18;
+
+/// Concrete SQL / TDS parameter type descriptor used for `@P1 ...` declarations and RPC encoding.
+pub enum TdsParamType {
+    bit_t,
+    int_t,
+    bigint_t,
+    float_t,
+    nvarchar_short_t,
+    nvarchar_max_t,
+    varbinary_short_t,
+    varbinary_max_t,
+    date_t,
+    time_t { pub scale: u8 },
+    datetime2_t { pub scale: u8 },
+    datetimeoffset_t { pub scale: u8 },
+    decimal_t { pub precision: u8, pub scale: u8 },
+    guid_t,
+}
+
+/// Clones a `TdsParamType`.
+pub fn TdsParamType.clone(self: &Self): TdsParamType {
+    return match self {
+        .bit_t => TdsParamType.bit_t,
+        .int_t => TdsParamType.int_t,
+        .bigint_t => TdsParamType.bigint_t,
+        .float_t => TdsParamType.float_t,
+        .nvarchar_short_t => TdsParamType.nvarchar_short_t,
+        .nvarchar_max_t => TdsParamType.nvarchar_max_t,
+        .varbinary_short_t => TdsParamType.varbinary_short_t,
+        .varbinary_max_t => TdsParamType.varbinary_max_t,
+        .date_t => TdsParamType.date_t,
+        .time_t { scale } => TdsParamType.time_t { scale: *scale },
+        .datetime2_t { scale } => TdsParamType.datetime2_t { scale: *scale },
+        .datetimeoffset_t { scale } => TdsParamType.datetimeoffset_t { scale: *scale },
+        .decimal_t { precision, scale } => TdsParamType.decimal_t {
+            precision: *precision,
+            scale: *scale
+        },
+        .guid_t => TdsParamType.guid_t,
+    };
+}
+
+fn append_u16_le(out: &mut ArrayList<u8>, v: u16) {
+    out.push((v & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+}
+
+fn append_u32_le(out: &mut ArrayList<u8>, v: u32) {
+    out.push((v & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+    out.push(((v >> 16) & 0xFF) as u8);
+    out.push(((v >> 24) & 0xFF) as u8);
+}
+
+fn append_u64_le(out: &mut ArrayList<u8>, v: u64) {
+    var i: usize = 0;
+    while (i < 8) {
+        out.push(((v >> ((i * 8) as u64)) & 0xFF) as u8);
+        i += 1;
+    }
+}
+
+fn append_i32_le(out: &mut ArrayList<u8>, v: i32) {
+    append_u32_le(out, v.cast_unsigned());
+}
+
+fn append_i64_le(out: &mut ArrayList<u8>, v: i64) {
+    append_u64_le(out, v.cast_unsigned());
+}
+
+fn append_u24_le(out: &mut ArrayList<u8>, v: u32) {
+    out.push((v & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+    out.push(((v >> 16) & 0xFF) as u8);
+}
+
+fn append_u40_le(out: &mut ArrayList<u8>, v: u64) {
+    var i: usize = 0;
+    while (i < 5) {
+        out.push(((v >> ((i * 8) as u64)) & 0xFF) as u8);
+        i += 1;
+    }
+}
+
+/// Appends UTF-8 string `s` encoded as UTF-16LE (no length prefix) and returns the UTF-16 unit count.
+pub fn append_utf16le_units(out: &mut ArrayList<u8>, s: StringView): usize fails SqlError {
+    var units: usize = 0;
+    let b = s.bytes();
+    var i: usize = 0;
+    while (i < b.len()) {
+        let dec = if let d = utf8::decode_next(b, i) {
+            d
+        } else {
+            return err(
+                SqlError.with_detail(
+                    .invalid_argument,
+                    0,
+                    "invalid UTF-8 in SQL text or string"
+                )
+            );
+        };
+        let cp = dec.scalar as u32;
+        i += dec.length;
+        if (cp <= 0xFFFF) {
+            append_u16_le(out, cp as u16);
+            units += 1;
+        } else {
+            let adj = cp - 0x10000;
+            let hi = (0xD800 + (adj >> 10)) as u16;
+            let lo = (0xDC00 + (adj & 0x3FF)) as u16;
+            append_u16_le(out, hi);
+            append_u16_le(out, lo);
+            units += 2;
+        }
+    }
+    return ok(units);
+}
+
+/// Counts UTF-16 code units in valid UTF-8 `s`.
+pub fn utf16_unit_len(s: StringView): usize fails SqlError {
+    var units: usize = 0;
+    let b = s.bytes();
+    var i: usize = 0;
+    while (i < b.len()) {
+        let dec = if let d = utf8::decode_next(b, i) {
+            d
+        } else {
+            return err(
+                SqlError.with_detail(.invalid_argument, 0, "invalid UTF-8 in parameter string")
+            );
+        };
+        i += dec.length;
+        if ((dec.scalar as u32) <= 0xFFFF) {
+            units += 1;
+        } else {
+            units += 2;
+        }
+    }
+    return ok(units);
+}
+
+/// Writes `[MS-TDS]` 2.2.5.3 `ALL_HEADERS` carrying the current 8-byte transaction descriptor.
+pub fn append_all_headers(out: &mut ArrayList<u8>, tx_desc: u8[8]) {
+    append_u32_le(out, TX_ALL_HEADERS_TOTAL_LEN);
+    append_u32_le(out, TX_HEADER_BODY_LEN);
+    append_u16_le(out, HEADER_TYPE_TX_DESC);
+    var i: usize = 0;
+    while (i < 8) {
+        out.push(tx_desc[i]);
+        i += 1;
+    }
+    append_u32_le(out, 1);
+}
+
+/// Encodes a `SQLBatch` (`0x01`) TDS message payload (`ALL_HEADERS` + UTF-16LE `sql`).
+pub fn build_sql_batch(sql: StringView, tx_desc: u8[8]): ArrayList<u8> fails SqlError {
+    var out = ArrayList<u8>.with_capacity(24 + sql.byte_len() * 2);
+    append_all_headers(&mut out, tx_desc);
+    discard try append_utf16le_units(&mut out, sql);
+    return ok(move out);
+}
+
+/// Maps `IsolationLevel` to `[MS-TDS]` 2.2.6.8.1 byte code.
+pub fn tm_isolation_code(iso: IsolationLevel): u8 {
+    return match iso {
+        .read_uncommitted => TM_ISO_READ_UNCOMMITTED,
+        .read_committed => TM_ISO_READ_COMMITTED,
+        .repeatable_read => TM_ISO_REPEATABLE_READ,
+        .serializable => TM_ISO_SERIALIZABLE,
+        .snapshot => TM_ISO_SNAPSHOT,
+    };
+}
+
+/// Encodes `TM_BEGIN_XACT` (`0x0E`) message payload (`null` keeps the session's current level).
+pub fn build_tm_begin(iso: IsolationLevel?, tx_desc: u8[8]): ArrayList<u8> {
+    var out = ArrayList<u8>.with_capacity(28);
+    append_all_headers(&mut out, tx_desc);
+    append_u16_le(&mut out, TM_BEGIN_XACT);
+    let iso_byte: u8 = if let lvl = iso { tm_isolation_code(lvl) } else { TM_ISO_NO_CHANGE };
+    out.push(iso_byte);
+    out.push(0); // BEGIN_XACT_NAME length = 0
+    return move out;
+}
+
+/// Encodes `TM_COMMIT_XACT` (`0x0E`) message payload.
+pub fn build_tm_commit(tx_desc: u8[8]): ArrayList<u8> {
+    var out = ArrayList<u8>.with_capacity(28);
+    append_all_headers(&mut out, tx_desc);
+    append_u16_le(&mut out, TM_COMMIT_XACT);
+    out.push(0); // COMMIT_XACT_NAME length = 0
+    out.push(0); // XACT_FLAGS = 0
+    return move out;
+}
+
+/// Encodes `TM_ROLLBACK_XACT` (`0x0E`) message payload.
+pub fn build_tm_rollback(tx_desc: u8[8]): ArrayList<u8> {
+    var out = ArrayList<u8>.with_capacity(28);
+    append_all_headers(&mut out, tx_desc);
+    append_u16_le(&mut out, TM_ROLLBACK_XACT);
+    out.push(0); // ROLLBACK_XACT_NAME length = 0
+    out.push(0); // XACT_FLAGS = 0
+    return move out;
+}
+
+/// Encodes `TM_SAVE_XACT` (`0x0E`) message payload.
+pub fn build_tm_save(name: StringView, tx_desc: u8[8]): ArrayList<u8> fails SqlError {
+    var out = ArrayList<u8>.with_capacity(32 + name.byte_len() * 2);
+    append_all_headers(&mut out, tx_desc);
+    append_u16_le(&mut out, TM_SAVE_XACT);
+    var name_bytes = ArrayList<u8>.with_capacity(name.byte_len() * 2);
+    discard try append_utf16le_units(&mut name_bytes, name);
+    if (name_bytes.len() > 255) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "TDS savepoint name too long")
+        );
+    }
+    out.push(name_bytes.len() as u8);
+    out.extend_from_slice(name_bytes.as_slice());
+    return ok(move out);
+}
+
+/// Infers `TdsParamType` for a concrete `TdsParam`, using `fallback` when the parameter is `null_val`.
+pub fn infer_param_type(p: &TdsParam, fallback: &TdsParamType?): TdsParamType fails SqlError {
+    match p {
+        .null_val => {
+            if let fb = fallback {
+                return ok(fb.clone());
+            }
+            return ok(TdsParamType.nvarchar_short_t);
+        },
+        .bool_val { v: _ } => {
+            return ok(TdsParamType.bit_t);
+        },
+        .i64_val { v } => {
+            if (*v >= -2147483648 && *v <= 2147483647) {
+                return ok(TdsParamType.int_t);
+            }
+            return ok(TdsParamType.bigint_t);
+        },
+        .f64_val { v: _ } => {
+            return ok(TdsParamType.float_t);
+        },
+        .text_val { v } => {
+            let units = try utf16_unit_len(v.view());
+            if (units <= codec::MAX_SHORT_NVARCHAR_UNITS) {
+                return ok(TdsParamType.nvarchar_short_t);
+            }
+            return ok(TdsParamType.nvarchar_max_t);
+        },
+        .bytes_val { v } => {
+            if (v.len() <= codec::MAX_SHORT_VARBINARY_BYTES) {
+                return ok(TdsParamType.varbinary_short_t);
+            }
+            return ok(TdsParamType.varbinary_max_t);
+        },
+        .date_val { v: _ } => {
+            return ok(TdsParamType.date_t);
+        },
+        .time_val { v: _ } => {
+            return ok(TdsParamType.time_t { scale: 7 });
+        },
+        .timestamp_val { v: _ } => {
+            return ok(TdsParamType.datetime2_t { scale: 7 });
+        },
+        .decimal_val { v } => {
+            let sc = v.scale();
+            var prec = v.precision();
+            if (prec < 1) {
+                prec = 1;
+            }
+            if (prec > 38 || sc > 38) {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "decimal precision/scale exceeds SQL Server limit (38)"
+                    )
+                );
+            }
+            return ok(TdsParamType.decimal_t { precision: prec as u8, scale: sc as u8 });
+        },
+        .uuid_val { v: _ } => {
+            return ok(TdsParamType.guid_t);
+        },
+    }
+}
+
+/// Checks whether a cached parameter type can safely encode the incoming value without re-preparing.
+pub fn param_type_compatible(cached: &TdsParamType, p: &TdsParam): bool fails SqlError {
+    match p {
+        .null_val => {
+            return ok(true);
+        },
+        .bool_val { v: _ } => {
+            return ok(
+                match cached {
+                    .bit_t => true,
+                    _ => false,
+                }
+            );
+        },
+        .i64_val { v } => {
+            return ok(
+                match cached {
+                    .int_t => (*v >= -2147483648 && *v <= 2147483647),
+                    .bigint_t => true,
+                    _ => false,
+                }
+            );
+        },
+        .f64_val { v: _ } => {
+            return ok(
+                match cached {
+                    .float_t => true,
+                    _ => false,
+                }
+            );
+        },
+        .text_val { v } => {
+            let units = try utf16_unit_len(v.view());
+            return ok(
+                match cached {
+                    .nvarchar_short_t => units <= codec::MAX_SHORT_NVARCHAR_UNITS,
+                    .nvarchar_max_t => true,
+                    _ => false,
+                }
+            );
+        },
+        .bytes_val { v } => {
+            return ok(
+                match cached {
+                    .varbinary_short_t => v.len() <= codec::MAX_SHORT_VARBINARY_BYTES,
+                    .varbinary_max_t => true,
+                    _ => false,
+                }
+            );
+        },
+        .date_val { v: _ } => {
+            return ok(
+                match cached {
+                    .date_t => true,
+                    _ => false,
+                }
+            );
+        },
+        .time_val { v: _ } => {
+            return ok(
+                match cached {
+                    .time_t { scale } => *scale == 7,
+                    _ => false,
+                }
+            );
+        },
+        .timestamp_val { v: _ } => {
+            return ok(
+                match cached {
+                    .datetime2_t { scale } => *scale == 7,
+                    _ => false,
+                }
+            );
+        },
+        .decimal_val { v } => {
+            if (v.scale() > 38 || v.precision() > 38) {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "decimal precision/scale exceeds SQL Server limit (38)"
+                    )
+                );
+            }
+            let sc = v.scale() as u8;
+            let prec = v.precision() as u8;
+            return ok(
+                match cached {
+                    .decimal_t { precision: cp, scale: cs } => *cs == sc && prec <= *cp,
+                    _ => false,
+                }
+            );
+        },
+        .uuid_val { v: _ } => {
+            return ok(
+                match cached {
+                    .guid_t => true,
+                    _ => false,
+                }
+            );
+        },
+    }
+}
+
+/// Parses a `sp_describe_undeclared_parameters` `suggested_system_type_name` into a `TdsParamType`.
+pub fn parse_suggested_param_type(sql_ty: StringView): TdsParamType {
+    let b = sql_ty.bytes();
+    var lbytes = ArrayList<u8>.with_capacity(b.len());
+    var i: usize = 0;
+    while (i < b.len()) {
+        let ch = b[i];
+        if (ch >= b'A' && ch <= b'Z') {
+            lbytes.push(ch + 32);
+        } else {
+            lbytes.push(ch);
+        }
+        i += 1;
+    }
+    let lower = String.from_utf8_lossy(lbytes.as_slice());
+    let lv = lower.view();
+    if (lv == "bit") {
+        return TdsParamType.bit_t;
+    }
+    if (lv == "tinyint" || lv == "smallint" || lv == "int") {
+        return TdsParamType.int_t;
+    }
+    if (lv == "bigint") {
+        return TdsParamType.bigint_t;
+    }
+    if (lv == "real" || lv == "float") {
+        return TdsParamType.float_t;
+    }
+    if (lv == "date") {
+        return TdsParamType.date_t;
+    }
+    if (lv == "uniqueidentifier") {
+        return TdsParamType.guid_t;
+    }
+    if (lv.starts_with("time")) {
+        return TdsParamType.time_t { scale: 7 };
+    }
+    if (lv.starts_with("datetime2") || lv == "datetime" || lv == "smalldatetime") {
+        return TdsParamType.datetime2_t { scale: 7 };
+    }
+    if (lv.starts_with("datetimeoffset")) {
+        return TdsParamType.datetimeoffset_t { scale: 7 };
+    }
+    if (lv.starts_with("varbinary(max") || lv == "image") {
+        return TdsParamType.varbinary_max_t;
+    }
+    if (lv.starts_with("varbinary") || lv.starts_with("binary")) {
+        return TdsParamType.varbinary_short_t;
+    }
+    if (lv.starts_with("nvarchar(max") || lv.starts_with("varchar(max") || lv == "text" || lv == "ntext" || lv == "xml") {
+        return TdsParamType.nvarchar_max_t;
+    }
+    if (lv.starts_with("decimal(") || lv.starts_with("numeric(")) {
+        // Parse precision,scale if present; fallback to (38, 10)
+        var p: u32 = 38;
+        var s: u32 = 10;
+        let open = lv.find("(");
+        if let oi = open {
+            let close = lv.find(")");
+            if let ci = close {
+                if (ci > oi + 1) {
+                    let inner = lv.slice(oi + 1, ci);
+                    let comma = inner.find(",");
+                    if let cmi = comma {
+                        p = parse_small_u32(inner.slice(0, cmi), 38);
+                        s = parse_small_u32(inner.slice(cmi + 1, inner.byte_len()), 0);
+                    }
+                }
+            }
+        }
+        if (p < 1 || p > 38) {
+            p = 38;
+        }
+        if (s > p) {
+            s = 0;
+        }
+        return TdsParamType.decimal_t { precision: p as u8, scale: s as u8 };
+    }
+    if (lv == "money" || lv == "smallmoney") {
+        return TdsParamType.decimal_t { precision: 19, scale: 4 };
+    }
+    return TdsParamType.nvarchar_short_t;
+}
+
+fn parse_small_u32(sv: StringView, fallback: u32): u32 {
+    let b = sv.bytes();
+    var i: usize = 0;
+    while (i < b.len() && b[i] == b' ') {
+        i += 1;
+    }
+    if (i >= b.len()) {
+        return fallback;
+    }
+    var acc: u32 = 0;
+    var any = false;
+    while (i < b.len()) {
+        let ch = b[i];
+        if (ch >= b'0' && ch <= b'9') {
+            acc = acc * 10 + ((ch - b'0') as u32);
+            any = true;
+            if (acc > 100) {
+                return fallback;
+            }
+        } else if (ch != b' ') {
+            return fallback;
+        }
+        i += 1;
+    }
+    if (!any) {
+        return fallback;
+    }
+    return acc;
+}
+
+fn append_usize_dec(out: &mut String, v: usize) {
+    if (v == 0) {
+        out.push('0');
+        return;
+    }
+    var buf: u8[20] = [0; 20];
+    var n: usize = 0;
+    var x = v;
+    while (x > 0) {
+        buf[n] = b'0' + ((x % 10) as u8);
+        n += 1;
+        x /= 10;
+    }
+    var rev: u8[20] = [0; 20];
+    var ri: usize = 0;
+    while (n > 0) {
+        n -= 1;
+        rev[ri] = buf[n];
+        ri += 1;
+    }
+    out.push_str(String.from_utf8_lossy(rev[0..ri]).view());
+}
+
+/// Appends the T-SQL type name for `ty` onto `out`.
+pub fn append_tsql_type(out: &mut String, ty: &TdsParamType) {
+    match ty {
+        .bit_t => out.push_str("bit"),
+        .int_t => out.push_str("int"),
+        .bigint_t => out.push_str("bigint"),
+        .float_t => out.push_str("float"),
+        .nvarchar_short_t => out.push_str("nvarchar(4000)"),
+        .nvarchar_max_t => out.push_str("nvarchar(max)"),
+        .varbinary_short_t => out.push_str("varbinary(8000)"),
+        .varbinary_max_t => out.push_str("varbinary(max)"),
+        .date_t => out.push_str("date"),
+        .time_t { scale } => {
+            out.push_str("time(");
+            append_usize_dec(out, *scale as usize);
+            out.push(')');
+        },
+        .datetime2_t { scale } => {
+            out.push_str("datetime2(");
+            append_usize_dec(out, *scale as usize);
+            out.push(')');
+        },
+        .datetimeoffset_t { scale } => {
+            out.push_str("datetimeoffset(");
+            append_usize_dec(out, *scale as usize);
+            out.push(')');
+        },
+        .decimal_t { precision, scale } => {
+            out.push_str("decimal(");
+            append_usize_dec(out, *precision as usize);
+            out.push(',');
+            append_usize_dec(out, *scale as usize);
+            out.push(')');
+        },
+        .guid_t => out.push_str("uniqueidentifier"),
+    }
+}
+
+/// Builds `@P1 <type>,@P2 <type>,...` for `sp_executesql` / `sp_prepexec`.
+pub fn build_param_decls(types: Slice<TdsParamType>): String {
+    var out = String.with_capacity(types.len() * 18);
+    var i: usize = 0;
+    while (i < types.len()) {
+        if (i > 0) {
+            out.push(',');
+        }
+        out.push_str("@P");
+        append_usize_dec(&mut out, i + 1);
+        out.push(' ');
+        append_tsql_type(&mut out, &types[i]);
+        i += 1;
+    }
+    return move out;
+}
+
+fn append_b_varchar(out: &mut ArrayList<u8>, name: StringView) fails SqlError {
+    if (name.is_empty()) {
+        out.push(0);
+        return ok();
+    }
+    let len_idx = out.len();
+    out.push(0);
+    let units = try append_utf16le_units(out, name);
+    if (units > 255) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "TDS RPC parameter name too long")
+        );
+    }
+    out[len_idx] = units as u8;
+    return ok();
+}
+
+fn append_collation_bytes(out: &mut ArrayList<u8>, coll: &TdsCollation) {
+    var i: usize = 0;
+    while (i < 5) {
+        out.push(coll.raw[i]);
+        i += 1;
+    }
+}
+
+fn encode_rpc_nvarchar_param(
+    out: &mut ArrayList<u8>,
+    name: StringView,
+    status: u8,
+    max_units: usize,
+    is_plp: bool,
+    val: StringView?,
+    coll: &TdsCollation
+) fails SqlError {
+    try append_b_varchar(out, name);
+    out.push(status);
+    out.push(token::TY_NVARCHAR);
+    if (is_plp) {
+        append_u16_le(out, 0xFFFF);
+    } else {
+        append_u16_le(out, (max_units * 2) as u16);
+    }
+    append_collation_bytes(out, coll);
+
+    if let sv = val {
+        var utf16 = ArrayList<u8>.with_capacity(sv.byte_len() * 2);
+        discard try append_utf16le_units(&mut utf16, sv);
+        if (is_plp) {
+            let n = utf16.len();
+            append_u64_le(out, n as u64);
+            if (n > 0) {
+                append_u32_le(out, n as u32);
+                out.extend_from_slice(utf16.as_slice());
+            }
+            append_u32_le(out, 0);
+        } else {
+            if (utf16.len() > max_units * 2) {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "short NVARCHAR parameter overflow"
+                    )
+                );
+            }
+            append_u16_le(out, utf16.len() as u16);
+            out.extend_from_slice(utf16.as_slice());
+        }
+    } else {
+        if (is_plp) {
+            append_u64_le(out, 0xFFFFFFFFFFFFFFFF);
+        } else {
+            append_u16_le(out, 0xFFFF);
+        }
+    }
+    return ok();
+}
+
+fn encode_rpc_varbinary_param(
+    out: &mut ArrayList<u8>,
+    name: StringView,
+    status: u8,
+    is_plp: bool,
+    val: Slice<u8>?,
+    has_val: bool
+) fails SqlError {
+    discard has_val;
+    try append_b_varchar(out, name);
+    out.push(status);
+    out.push(token::TY_BIGVARBINARY);
+    if (is_plp) {
+        append_u16_le(out, 0xFFFF);
+        if let v = val {
+            let n = v.len();
+            append_u64_le(out, n as u64);
+            if (n > 0) {
+                append_u32_le(out, n as u32);
+                out.extend_from_slice(v);
+            }
+            append_u32_le(out, 0);
+        } else {
+            append_u64_le(out, 0xFFFFFFFFFFFFFFFF);
+        }
+    } else {
+        append_u16_le(out, codec::MAX_SHORT_VARBINARY_BYTES as u16);
+        if let v = val {
+            if (v.len() > codec::MAX_SHORT_VARBINARY_BYTES) {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "short VARBINARY parameter overflow"
+                    )
+                );
+            }
+            append_u16_le(out, v.len() as u16);
+            out.extend_from_slice(v);
+        } else {
+            append_u16_le(out, 0xFFFF);
+        }
+    }
+    return ok();
+}
+
+fn encode_rpc_int_param(
+    out: &mut ArrayList<u8>,
+    name: StringView,
+    status: u8,
+    width: u8,
+    val: i64?
+) fails SqlError {
+    try append_b_varchar(out, name);
+    out.push(status);
+    out.push(token::TY_INTN);
+    out.push(width);
+    if let v = val {
+        out.push(width);
+        if (width == 4) {
+            append_i32_le(out, v as i32);
+        } else {
+            append_i64_le(out, v);
+        }
+    } else {
+        out.push(0);
+    }
+    return ok();
+}
+
+fn encode_rpc_typed_param(
+    out: &mut ArrayList<u8>,
+    name: StringView,
+    ty: &TdsParamType,
+    p: &TdsParam,
+    coll: &TdsCollation
+) fails SqlError {
+    match p {
+        .null_val => {
+            match ty {
+                .bit_t => {
+                    try append_b_varchar(out, name);
+                    out.push(0);
+                    out.push(token::TY_BITN);
+                    out.push(1);
+                    out.push(0);
+                },
+                .int_t => {
+                    try encode_rpc_int_param(out, name, 0, 4, null);
+                },
+                .bigint_t => {
+                    try encode_rpc_int_param(out, name, 0, 8, null);
+                },
+                .float_t => {
+                    try append_b_varchar(out, name);
+                    out.push(0);
+                    out.push(token::TY_FLTN);
+                    out.push(8);
+                    out.push(0);
+                },
+                .nvarchar_short_t => {
+                    try encode_rpc_nvarchar_param(
+                        out,
+                        name,
+                        0,
+                        codec::MAX_SHORT_NVARCHAR_UNITS,
+                        false,
+                        null,
+                        coll
+                    );
+                },
+                .nvarchar_max_t => {
+                    try encode_rpc_nvarchar_param(out, name, 0, 0, true, null, coll);
+                },
+                .varbinary_short_t => {
+                    try encode_rpc_varbinary_param(out, name, 0, false, null, false);
+                },
+                .varbinary_max_t => {
+                    try encode_rpc_varbinary_param(out, name, 0, true, null, false);
+                },
+                .date_t => {
+                    try append_b_varchar(out, name);
+                    out.push(0);
+                    out.push(token::TY_DATEN);
+                    out.push(0);
+                },
+                .time_t { scale } => {
+                    try append_b_varchar(out, name);
+                    out.push(0);
+                    out.push(token::TY_TIMEN);
+                    out.push(*scale);
+                    out.push(0);
+                },
+                .datetime2_t { scale } => {
+                    try append_b_varchar(out, name);
+                    out.push(0);
+                    out.push(token::TY_DATETIME2N);
+                    out.push(*scale);
+                    out.push(0);
+                },
+                .datetimeoffset_t { scale } => {
+                    try append_b_varchar(out, name);
+                    out.push(0);
+                    out.push(token::TY_DATETIMEOFFSETN);
+                    out.push(*scale);
+                    out.push(0);
+                },
+                .decimal_t { precision, scale } => {
+                    try append_b_varchar(out, name);
+                    out.push(0);
+                    out.push(token::TY_DECIMALN);
+                    out.push(17);
+                    out.push(*precision);
+                    out.push(*scale);
+                    out.push(0);
+                },
+                .guid_t => {
+                    try append_b_varchar(out, name);
+                    out.push(0);
+                    out.push(token::TY_GUID);
+                    out.push(16);
+                    out.push(0);
+                },
+            }
+            return ok();
+        },
+        .bool_val { v } => {
+            try append_b_varchar(out, name);
+            out.push(0);
+            out.push(token::TY_BITN);
+            out.push(1);
+            out.push(1);
+            out.push(if (*v) { 1 } else { 0 });
+            return ok();
+        },
+        .i64_val { v } => {
+            let width: u8 = match ty {
+                .int_t => 4,
+                _ => 8,
+            };
+            return encode_rpc_int_param(out, name, 0, width, *v);
+        },
+        .f64_val { v } => {
+            try append_b_varchar(out, name);
+            out.push(0);
+            out.push(token::TY_FLTN);
+            out.push(8);
+            out.push(8);
+            append_u64_le(out, (*v).to_bits());
+            return ok();
+        },
+        .text_val { v } => {
+            let is_plp = match ty {
+                .nvarchar_max_t => true,
+                _ => false,
+            };
+            return encode_rpc_nvarchar_param(
+                out,
+                name,
+                0,
+                codec::MAX_SHORT_NVARCHAR_UNITS,
+                is_plp,
+                v.view(),
+                coll
+            );
+        },
+        .bytes_val { v } => {
+            let is_plp = match ty {
+                .varbinary_max_t => true,
+                _ => false,
+            };
+            return encode_rpc_varbinary_param(out, name, 0, is_plp, v.as_slice(), true);
+        },
+        .date_val { v } => {
+            try append_b_varchar(out, name);
+            out.push(0);
+            out.push(token::TY_DATEN);
+            out.push(3);
+            let days = codec::days_from_civil(v.year, v.month, v.day) + codec::DAYS_0001_TO_1970;
+            if (days < 0 || days > 3652058) {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "TDS DATE out of range (0001-9999)"
+                    )
+                );
+            }
+            append_u24_le(out, days as u32);
+            return ok();
+        },
+        .time_val { v } => {
+            try append_b_varchar(out, name);
+            out.push(0);
+            out.push(token::TY_TIMEN);
+            out.push(7);
+            out.push(5);
+            let secs = (v.hour as u64) * 3600 + (v.minute as u64) * 60 + (v.second as u64);
+            let ticks = secs * 10000000 + ((v.nanosecond as u64) / 100);
+            append_u40_le(out, ticks);
+            return ok();
+        },
+        .timestamp_val { v } => {
+            try append_b_varchar(out, name);
+            out.push(0);
+            out.push(token::TY_DATETIME2N);
+            out.push(7);
+            out.push(8);
+            let secs = (v.time.hour as u64) * 3600 + (v.time.minute as u64) * 60 + (v.time.second as u64);
+            let ticks = secs * 10000000 + ((v.time.nanosecond as u64) / 100);
+            append_u40_le(out, ticks);
+            let days = codec::days_from_civil(v.date.year, v.date.month, v.date.day) + codec::DAYS_0001_TO_1970;
+            if (days < 0 || days > 3652058) {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "TDS DATETIME2 date out of range (0001-9999)"
+                    )
+                );
+            }
+            append_u24_le(out, days as u32);
+            return ok();
+        },
+        .decimal_val { v } => {
+            let enc = try codec::encode_tds_decimal(v);
+            var prec = enc.0;
+            var sc = enc.1;
+            match ty {
+                .decimal_t { precision: cp, scale: _ } => {
+                    if (*cp > prec) {
+                        prec = *cp;
+                    }
+                },
+                _ => {},
+            }
+            try append_b_varchar(out, name);
+            out.push(0);
+            out.push(token::TY_DECIMALN);
+            out.push(17);
+            out.push(prec);
+            out.push(sc);
+            out.push(17);
+            out.push(enc.2);
+            out.extend_from_slice(enc.3[0..16]);
+            return ok();
+        },
+        .uuid_val { v } => {
+            try append_b_varchar(out, name);
+            out.push(0);
+            out.push(token::TY_GUID);
+            out.push(16);
+            out.push(16);
+            let raw = codec::encode_tds_guid(v);
+            out.extend_from_slice(raw[0..16]);
+            return ok();
+        },
+    }
+}
+
+fn append_proc_id_header(out: &mut ArrayList<u8>, proc_id: u16, opts: u16) {
+    append_u16_le(out, 0xFFFF);
+    append_u16_le(out, proc_id);
+    append_u16_le(out, opts);
+}
+
+fn append_proc_name_header(out: &mut ArrayList<u8>, proc_name: StringView, opts: u16) fails SqlError {
+    let len_idx = out.len();
+    append_u16_le(out, 0);
+    let units = try append_utf16le_units(out, proc_name);
+    if (units > 65535) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "TDS procedure name too long")
+        );
+    }
+    out[len_idx] = (units & 0xFF) as u8;
+    out[len_idx + 1] = ((units >> 8) & 0xFF) as u8;
+    append_u16_le(out, opts);
+    return ok();
+}
+
+/// Appends `sp_unprepare(@handle)` RPC body (without `ALL_HEADERS`) for piggybacking before
+/// another RPC in the same `PKT_RPC` message.
+pub fn append_rpc_unprepare_body(out: &mut ArrayList<u8>, handle: i32) fails SqlError {
+    append_proc_id_header(out, PROC_SP_UNPREPARE, RPC_OPT_NONE);
+    try encode_rpc_int_param(out, "", 0, 4, handle as i64);
+    return ok();
+}
+
+/// Builds a standalone `sp_unprepare(@handle)` `PKT_RPC` payload.
+pub fn build_rpc_unprepare(handle: i32, tx_desc: u8[8]): ArrayList<u8> fails SqlError {
+    var out = ArrayList<u8>.with_capacity(64);
+    append_all_headers(&mut out, tx_desc);
+    try append_rpc_unprepare_body(&mut out, handle);
+    return ok(move out);
+}
+
+fn append_param_list(
+    out: &mut ArrayList<u8>,
+    param_types: Slice<TdsParamType>,
+    params: Slice<TdsParam>,
+    coll: &TdsCollation
+) fails SqlError {
+    if (param_types.len() != params.len()) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "TDS parameter count mismatch")
+        );
+    }
+    var i: usize = 0;
+    while (i < params.len()) {
+        var pname = String.with_capacity(8);
+        pname.push_str("@P");
+        append_usize_dec(&mut pname, i + 1);
+        try encode_rpc_typed_param(
+            out,
+            pname.view(),
+            &param_types[i],
+            &params[i],
+            coll
+        );
+        i += 1;
+    }
+    return ok();
+}
+
+/// Builds `sp_executesql(@stmt, @params, @P1, ...)` `PKT_RPC` payload.
+pub fn build_rpc_executesql(
+    sql: StringView,
+    param_types: Slice<TdsParamType>,
+    params: Slice<TdsParam>,
+    coll: &TdsCollation,
+    tx_desc: u8[8],
+    evict_handles: Slice<i32>
+): ArrayList<u8> fails SqlError {
+    var out = ArrayList<u8>.with_capacity(128 + sql.byte_len() * 2 + params.len() * 24);
+    append_all_headers(&mut out, tx_desc);
+    var ei: usize = 0;
+    while (ei < evict_handles.len()) {
+        try append_rpc_unprepare_body(&mut out, evict_handles[ei]);
+        out.push(RPC_BATCH_SEPARATOR);
+        ei += 1;
+    }
+    append_proc_id_header(&mut out, PROC_SP_EXECUTESQL, RPC_OPT_NONE);
+    try encode_rpc_nvarchar_param(&mut out, "", 0, 0, true, sql, coll);
+    if (!params.is_empty()) {
+        let decls = build_param_decls(param_types);
+        try encode_rpc_nvarchar_param(&mut out, "", 0, 0, true, decls.view(), coll);
+        try append_param_list(&mut out, param_types, params, coll);
+    }
+    return ok(move out);
+}
+
+/// Builds `sp_prepexec(@handle OUTPUT, @params, @stmt, @P1, ...)` `PKT_RPC` payload
+/// (optionally preceded by piggybacked `sp_unprepare` batch items).
+pub fn build_rpc_prepexec(
+    sql: StringView,
+    param_types: Slice<TdsParamType>,
+    params: Slice<TdsParam>,
+    coll: &TdsCollation,
+    tx_desc: u8[8],
+    evict_handles: Slice<i32>
+): ArrayList<u8> fails SqlError {
+    var out = ArrayList<u8>.with_capacity(160 + sql.byte_len() * 2 + params.len() * 24);
+    append_all_headers(&mut out, tx_desc);
+    var ei: usize = 0;
+    while (ei < evict_handles.len()) {
+        try append_rpc_unprepare_body(&mut out, evict_handles[ei]);
+        out.push(RPC_BATCH_SEPARATOR);
+        ei += 1;
+    }
+    append_proc_id_header(&mut out, PROC_SP_PREPEXEC, RPC_OPT_NONE);
+    // Param 1: @handle INT OUTPUT (null initial value)
+    try encode_rpc_int_param(&mut out, "", RPC_PARAM_BYREF, 4, null);
+    // Param 2: @params NVARCHAR(MAX) (null when 0 params)
+    if (params.is_empty()) {
+        try encode_rpc_nvarchar_param(&mut out, "", 0, 0, true, null, coll);
+    } else {
+        let decls = build_param_decls(param_types);
+        try encode_rpc_nvarchar_param(&mut out, "", 0, 0, true, decls.view(), coll);
+    }
+    // Param 3: @stmt NVARCHAR(MAX)
+    try encode_rpc_nvarchar_param(&mut out, "", 0, 0, true, sql, coll);
+    try append_param_list(&mut out, param_types, params, coll);
+    return ok(move out);
+}
+
+/// Builds `sp_execute(@handle, @P1, ...)` `PKT_RPC` payload
+/// (optionally preceded by piggybacked `sp_unprepare` batch items).
+pub fn build_rpc_execute(
+    handle: i32,
+    param_types: Slice<TdsParamType>,
+    params: Slice<TdsParam>,
+    coll: &TdsCollation,
+    tx_desc: u8[8],
+    evict_handles: Slice<i32>
+): ArrayList<u8> fails SqlError {
+    var out = ArrayList<u8>.with_capacity(96 + params.len() * 24);
+    append_all_headers(&mut out, tx_desc);
+    var ei: usize = 0;
+    while (ei < evict_handles.len()) {
+        try append_rpc_unprepare_body(&mut out, evict_handles[ei]);
+        out.push(RPC_BATCH_SEPARATOR);
+        ei += 1;
+    }
+    append_proc_id_header(&mut out, PROC_SP_EXECUTE, RPC_OPT_NONE);
+    try encode_rpc_int_param(&mut out, "", 0, 4, handle as i64);
+    try append_param_list(&mut out, param_types, params, coll);
+    return ok(move out);
+}
+
+/// Builds `sp_describe_undeclared_parameters(@tsql, @params)` `PKT_RPC` payload to infer
+/// parameter SQL types when one or more bound values are `NULL`.
+pub fn build_rpc_describe_undeclared(
+    sql: StringView,
+    known_decls: StringView,
+    coll: &TdsCollation,
+    tx_desc: u8[8]
+): ArrayList<u8> fails SqlError {
+    var out = ArrayList<u8>.with_capacity(
+        96 + sql.byte_len() * 2 + known_decls.byte_len() * 2
+    );
+    append_all_headers(&mut out, tx_desc);
+    try append_proc_name_header(&mut out, "sp_describe_undeclared_parameters", RPC_OPT_NONE);
+    try encode_rpc_nvarchar_param(&mut out, "@tsql", 0, 0, true, sql, coll);
+    if (known_decls.is_empty()) {
+        try encode_rpc_nvarchar_param(&mut out, "@params", 0, 0, true, null, coll);
+    } else {
+        try encode_rpc_nvarchar_param(&mut out, "@params", 0, 0, true, known_decls, coll);
+    }
+    return ok(move out);
+}

@@ -6,6 +6,7 @@ module std::sql::wire::conn;
 import std::sql::error::SqlError;
 import std::sql::mysql::conn as mysql_conn;
 import std::sql::pg::conn as pg_conn;
+import std::sql::tds::conn as tds_conn;
 pub import std::sql::wire::driver::BatchOp;
 pub import std::sql::wire::driver::BatchResult;
 pub import std::sql::wire::driver::WireArgs;
@@ -45,7 +46,7 @@ pub(std) fn connector_for_url(url: StringView): WireConnector fails SqlError {
         return mysql_conn::connector_from_url(url);
     }
     if (scheme_is(scheme, "sqlserver")) {
-        return err(not_built("SQL Server"));
+        return tds_conn::connector_from_url(url);
     }
     return err(
         SqlError.with_detail(

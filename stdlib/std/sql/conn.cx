@@ -26,6 +26,9 @@ import std::sql::sqlite::SqliteOptions;
 import std::sql::sqlite::SqliteRowRef;
 import std::sql::sqlite::SqliteRows;
 import std::sql::sqlite::SqliteStmt;
+import std::sql::tds::conn::TDS_DRIVER_TAG;
+import std::sql::tds::conn::TdsConn;
+import std::sql::tds::login::TdsConfig;
 import std::sql::value::AutoIncrement;
 import std::sql::value::Column;
 import std::sql::value::Dialect;
@@ -189,6 +192,33 @@ pub fn Connection.as_mysql(self: &mut Self): &mut MySqlConn? from self {
             if let raw = conn.as_driver_ptr(MYSQL_DRIVER_TAG) {
                 unsafe {
                     return &mut *memory::transmute<MySqlConnPtr>(raw);
+                }
+            }
+            return null;
+        },
+        _ => {
+            return null;
+        },
+    }
+}
+
+type TdsConnPtr = TdsConn*;
+
+/// Connects to a SQL Server database using typed configuration `cfg`.
+/// @fails SqlError on TCP, TLS, authentication, or session setup failure.
+pub fn Connection.connect_tds(cfg: &TdsConfig): Connection fails SqlError {
+    let tc = try TdsConn.connect(cfg);
+    return ok(Connection.from_wire(WireConn.new(move tc)));
+}
+
+/// Returns a mutable reference to the underlying `TdsConn` when backed by the native SQL Server
+/// driver, else `null`.
+pub fn Connection.as_tds(self: &mut Self): &mut TdsConn? from self {
+    match &mut self.backend {
+        .wire { conn } => {
+            if let raw = conn.as_driver_ptr(TDS_DRIVER_TAG) {
+                unsafe {
+                    return &mut *memory::transmute<TdsConnPtr>(raw);
                 }
             }
             return null;

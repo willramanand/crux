@@ -130,25 +130,67 @@ fn ts_text_eq(a: StringView, b: StringView): bool {
     }
 }
 
-fn strip_utc_suffix(s: StringView): StringView {
+fn civil_to_days(y_in: i32, m_in: u8, d_in: u8): i64 {
+    var y = y_in as i64;
+    let m = m_in as i64;
+    let d = d_in as i64;
+    if (m <= 2) {
+        y -= 1;
+    }
+    let era = if (y >= 0) { y / 400 } else { (y - 399) / 400 };
+    let yoe = y - era * 400;
+    let mp = m + (if (m > 2) { -3 } else { 9 });
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+fn parse_zoned_utc(s: StringView): (i64, u32)? {
     let b = s.bytes();
-    if (b.len() >= 6 && b[b.len() - 6] == b'+' && b[b.len() - 5] == b'0' && b[b.len() - 4] == b'0' && b[b.len() - 3] == b':' && b[b.len() - 2] == b'0' && b[b.len() - 1] == b'0') {
-        return match utf8::view(b[0..b.len() - 6]) {
-            ok(sv) => sv,
-            err(_) => s,
-        };
+    var end = b.len();
+    var off_secs: i64 = 0;
+    // Strip optional trailing `[ ]+HH:MM` or `[ ]+HH` or `Z`.
+    if (end >= 1 && (b[end - 1] == b'Z' || b[end - 1] == b'z')) {
+        end -= 1;
+    } else if (end >= 6 && (b[end - 6] == b'+' || b[end - 6] == b'-') && b[end - 3] == b':') {
+        let sign: i64 = if (b[end - 6] == b'-') { -1 } else { 1 };
+        let h = (((b[end - 5] - b'0') as i64) * 10) + ((b[end - 4] - b'0') as i64);
+        let m = (((b[end - 2] - b'0') as i64) * 10) + ((b[end - 1] - b'0') as i64);
+        off_secs = sign * (h * 3600 + m * 60);
+        end -= 6;
+    } else if (end >= 3 && (b[end - 3] == b'+' || b[end - 3] == b'-')) {
+        let sign: i64 = if (b[end - 3] == b'-') { -1 } else { 1 };
+        let h = (((b[end - 2] - b'0') as i64) * 10) + ((b[end - 1] - b'0') as i64);
+        off_secs = sign * h * 3600;
+        end -= 3;
     }
-    if (b.len() >= 3 && b[b.len() - 3] == b'+' && b[b.len() - 2] == b'0' && b[b.len() - 1] == b'0') {
-        return match utf8::view(b[0..b.len() - 3]) {
-            ok(sv) => sv,
-            err(_) => s,
-        };
+    while (end > 0 && b[end - 1] == b' ') {
+        end -= 1;
     }
-    return s;
+    let prefix = match utf8::view(b[0..end]) {
+        ok(sv) => sv,
+        err(_) => {
+            return null;
+        },
+    };
+    let ts = match Timestamp.parse(prefix) {
+        ok(t) => t,
+        err(_) => {
+            return null;
+        },
+    };
+    let days = civil_to_days(ts.date.year, ts.date.month, ts.date.day);
+    let sec = days * 86400 + (ts.time.hour as i64) * 3600 + (ts.time.minute as i64) * 60 + (ts.time.second as i64) - off_secs;
+    return (sec, ts.time.nanosecond);
 }
 
 fn tstz_text_eq(a: StringView, b: StringView): bool {
-    return ts_text_eq(strip_utc_suffix(a), strip_utc_suffix(b));
+    if let za = parse_zoned_utc(a) {
+        if let zb = parse_zoned_utc(b) {
+            return za.0 == zb.0 && za.1 == zb.1;
+        }
+    }
+    return false;
 }
 
 fn dec_text_eq(a: StringView, b: StringView): bool {
@@ -299,8 +341,8 @@ fn values_match(
                     if (ot.view() == nt.view()) {
                         return true;
                     }
-                    // Genuine ODBC driver quirk 1: psqlODBC formats UUID in uppercase.
-                    if (dialect == .postgres && col_name == "c_uuid") {
+                    // Genuine ODBC driver quirk 1: psqlODBC / SQL Server ODBC format UUID in uppercase.
+                    if ((dialect == .postgres || dialect == .mssql) && col_name == "c_uuid") {
                         let lo_o = ascii_lower(ot.view());
                         let lo_n = ascii_lower(nt.view());
                         if (lo_o.view() == lo_n.view()) {
@@ -318,7 +360,10 @@ fn values_match(
                     if (col_name == "c_tstz" && tstz_text_eq(ot.view(), nt.view())) {
                         return true;
                     }
-                    if (col_name == "c_dec" && dec_text_eq(ot.view(), nt.view())) {
+                    if ((col_name == "c_dec" || col_name == "c_money") && dec_text_eq(
+                        ot.view(),
+                        nt.view()
+                    )) {
                         return true;
                     }
                     var msg = String.from("text mismatch: odbc='");
@@ -467,7 +512,13 @@ fn check_error_parity(
     }
     let so = sqlstate_str(&eo);
     let sn = sqlstate_str(&en);
-    if (so.view() != sn.view()) {
+    if (dialect == .mssql && en.sqlstate == null) {
+        // TDS does not carry 5-char SQLSTATE; verify native SQL Server message number matches ODBC.
+        if (eo.code != en.code) {
+            discard stdio::println($"DIFF err {label}: code odbc={eo.code} native={en.code}");
+            return 5;
+        }
+    } else if (so.view() != sn.view()) {
         // Genuine ODBC driver quirk: MySQL Connector/ODBC reports HY000 for ER_DIVISION_BY_ZERO (1365)
         // while the MySQL server sends SQLSTATE 22012 directly on the wire. Verify native error code matches.
         if (!(dialect == .mysql && so.view() == "HY000" && sn.view() == "22012" && eo.code == en.code)) {
@@ -490,18 +541,24 @@ fn run_diff_inner(
         // Ensure deterministic UTC session timezone across both ODBC and native for TIMESTAMPTZ.
         discard try odbc.exec("SET TIME ZONE 'UTC'", &empty);
         discard try native.exec("SET TIME ZONE 'UTC'", &empty);
-    } else {
+    } else if (dialect == .mysql) {
         discard try odbc.exec("SET time_zone = '+00:00'", &empty);
         discard try native.exec("SET time_zone = '+00:00'", &empty);
     }
 
     let ddl: StringView = if (dialect == .postgres) {
         "CREATE TABLE crux_diff_matrix (id BIGINT PRIMARY KEY, c_bool BOOLEAN NULL, c_i8 SMALLINT NULL, c_i16 SMALLINT NULL, c_i32 INTEGER NULL, c_i64 BIGINT NULL, c_f32 REAL NULL, c_f64 DOUBLE PRECISION NULL, c_dec NUMERIC(38, 10) NULL, c_str TEXT NULL, c_bytes BYTEA NULL, c_date DATE NULL, c_time TIME(6) NULL, c_ts TIMESTAMP(6) NULL, c_tstz TIMESTAMPTZ NULL, c_ivl INTERVAL NULL, c_uuid UUID NULL, c_json JSON NULL, c_jsonb JSONB NULL)"
-    } else {
+    } else if (dialect == .mysql) {
         "CREATE TABLE crux_diff_matrix (id BIGINT PRIMARY KEY, c_bool BOOLEAN NULL, c_i8 TINYINT NULL, c_i16 SMALLINT NULL, c_i32 INT NULL, c_i64 BIGINT NULL, c_u64 BIGINT UNSIGNED NULL, c_f32 FLOAT NULL, c_f64 DOUBLE NULL, c_dec DECIMAL(38, 10) NULL, c_str LONGTEXT NULL, c_bytes LONGBLOB NULL, c_date DATE NULL, c_time TIME(6) NULL, c_ts DATETIME(6) NULL, c_tstz TIMESTAMP(6) NULL, c_uuid CHAR(36) NULL, c_json JSON NULL)"
+    } else {
+        "CREATE TABLE crux_diff_matrix (id BIGINT PRIMARY KEY, c_bool BIT NULL, c_i8 TINYINT NULL, c_i16 SMALLINT NULL, c_i32 INT NULL, c_i64 BIGINT NULL, c_f32 REAL NULL, c_f64 FLOAT(53) NULL, c_dec DECIMAL(38, 10) NULL, c_money MONEY NULL, c_str NVARCHAR(MAX) NULL, c_bytes VARBINARY(MAX) NULL, c_date DATE NULL, c_time TIME(6) NULL, c_ts DATETIME2(6) NULL, c_tstz DATETIMEOFFSET(6) NULL, c_uuid UNIQUEIDENTIFIER NULL)"
     };
 
-    discard try native.exec("DROP TABLE IF EXISTS crux_diff_matrix", &empty);
+    if (dialect == .mssql) {
+        discard try native.exec("DROP TABLE IF EXISTS dbo.crux_diff_matrix", &empty);
+    } else {
+        discard try native.exec("DROP TABLE IF EXISTS crux_diff_matrix", &empty);
+    }
     discard try native.exec(ddl, &empty);
 
     let d1 = try Date.new(2024, 2, 29);
@@ -662,7 +719,7 @@ fn run_diff_inner(
             &nul,
             &nul
         );
-    } else {
+    } else if (dialect == .mysql) {
         let ins_my = "INSERT INTO crux_diff_matrix (id, c_bool, c_i8, c_i16, c_i32, c_i64, c_u64, c_f32, c_f64, c_dec, c_str, c_bytes, c_date, c_time, c_ts, c_tstz, c_uuid, c_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSON))";
         let id1: i64 = 1;
         let b1 = true;
@@ -726,6 +783,78 @@ fn run_diff_inner(
             &tstz2,
             &u2,
             &j2
+        );
+
+        // Row 3: decimal zero + scientific float + NULLs
+        discard try native.exec(
+            "INSERT INTO crux_diff_matrix (id, c_f64, c_dec) VALUES (3, -1.0e300, 0.0000000000)",
+            &empty
+        );
+
+        // Row 4: all NULLs
+        discard try native.exec("INSERT INTO crux_diff_matrix (id) VALUES (4)", &empty);
+    } else if (dialect == .mssql) {
+        let ins_ms = "INSERT INTO crux_diff_matrix (id, c_bool, c_i8, c_i16, c_i32, c_i64, c_f32, c_f64, c_dec, c_money, c_str, c_bytes, c_date, c_time, c_ts, c_tstz, c_uuid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS MONEY), ?, ?, ?, ?, ?, CAST(? AS DATETIMEOFFSET(6)), ?)";
+        let id1: i64 = 1;
+        let b1 = true;
+        let i8_1: i64 = 0;
+        let i16_1: i64 = -32768;
+        let i32_1: i64 = -2147483648;
+        let i64_1: i64 = -9223372036854775807 - 1;
+        let f32_1: f64 = 1.5;
+        let f64_1: f64 = 1.25e-10;
+        let m1 = try Decimal.parse("92233720368547.7580");
+        let tstz1_txt: StringView = "2024-06-15 10:20:30.500000+00:00";
+        discard try native.exec_args(
+            ins_ms,
+            &id1,
+            &b1,
+            &i8_1,
+            &i16_1,
+            &i32_1,
+            &i64_1,
+            &f32_1,
+            &f64_1,
+            &dec1,
+            &m1,
+            &utf8_rich,
+            &bytes1,
+            &d1,
+            &t1,
+            &ts1,
+            &tstz1_txt,
+            &u1
+        );
+
+        let id2: i64 = 2;
+        let b2 = false;
+        let i8_2: i64 = 255;
+        let i16_2: i64 = 32767;
+        let i32_2: i64 = 2147483647;
+        let i64_2: i64 = 9223372036854775807;
+        let f32_2: f64 = -0.0;
+        let emp_str: StringView = "";
+        let m2 = try Decimal.parse("-1234.5678");
+        let tstz2_txt: StringView = "2025-01-02 03:04:05.000000+02:00";
+        discard try odbc.exec_args(
+            ins_ms,
+            &id2,
+            &b2,
+            &i8_2,
+            &i16_2,
+            &i32_2,
+            &i64_2,
+            &f32_2,
+            &neg_zero,
+            &dec2,
+            &m2,
+            &emp_str,
+            &empty_bytes,
+            &d2,
+            &t2,
+            &ts2,
+            &tstz2_txt,
+            &u2
         );
 
         // Row 3: decimal zero + scientific float + NULLs
@@ -854,6 +983,8 @@ fn main(): i32 {
         .postgres
     } else if (d_str.view() == "mysql") {
         .mysql
+    } else if (d_str.view() == "mssql") {
+        .mssql
     } else {
         discard stdio::eprintln("unknown CRUX_DIFF_DIALECT");
         return 2;

@@ -1,0 +1,292 @@
+/// TDS `PRELOGIN` (`0x12`) option builder and bounds-checked parser (`[MS-TDS]` section 2.2.6.4,
+/// `docs/architecture/sql-native-drivers.md` T1.1 / T1.2).
+///
+/// Pure sans-IO over byte slices and `WriteBuf`:
+/// - Supports `VERSION`, `ENCRYPTION`, `INSTOPT`, `THREADID`, `MARS` (`= 0`), `TRACEID`,
+///   `FEDAUTHREQUIRED`, `NONCEOPT`, terminated by `0xFF`.
+/// - Every option offset & length is checked against payload bounds, the option table end,
+///   overlap with other non-empty options, and duplicate option tokens (zero panics).
+///
+/// Layer: os.
+module std::sql::tds::prelogin;
+
+import std::collection::ArrayList;
+import std::fmt;
+import std::ops::Eq;
+import std::sql::wire::buf::BufError;
+import std::sql::wire::buf::WriteBuf;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+
+/// PRELOGIN option token numbers (`[MS-TDS]` 2.2.6.4).
+pub const OPT_VERSION: u8 = 0x00;
+pub const OPT_ENCRYPTION: u8 = 0x01;
+pub const OPT_INSTOPT: u8 = 0x02;
+pub const OPT_THREADID: u8 = 0x03;
+pub const OPT_MARS: u8 = 0x04;
+pub const OPT_TRACEID: u8 = 0x05;
+pub const OPT_FEDAUTHREQUIRED: u8 = 0x06;
+pub const OPT_NONCEOPT: u8 = 0x07;
+pub const OPT_TERMINATOR: u8 = 0xFF;
+
+/// PRELOGIN `ENCRYPTION` values (`[MS-TDS]` 2.2.6.4).
+pub const ENCRYPT_OFF: u8 = 0x00;
+pub const ENCRYPT_ON: u8 = 0x01;
+pub const ENCRYPT_NOT_SUP: u8 = 0x02;
+pub const ENCRYPT_REQ: u8 = 0x03;
+
+const MAX_PRELOGIN_OPTIONS: usize = 32;
+
+/// Why parsing a `PRELOGIN` payload failed.
+pub enum PreloginError impl fmt::Describe, Eq {
+    /// Truncated payload, missing `0xFF` terminator, or too many option headers.
+    malformed,
+    /// An option offset or length pointed inside the header table or past the payload end.
+    out_of_bounds,
+    /// Two non-empty options overlapped or an option token appeared twice.
+    overlapping_or_duplicate,
+}
+
+/// Stable numeric id of `self`.
+pub fn PreloginError.code(self: &Self): u32 {
+    return match *self {
+        .malformed => 1,
+        .out_of_bounds => 2,
+        .overlapping_or_duplicate => 3,
+    };
+}
+
+/// Equality check for `PreloginError`.
+pub fn PreloginError.eq(self: &Self, other: &Self): bool {
+    return self.code() == other.code();
+}
+
+/// Human-readable description of a `PRELOGIN` error.
+pub fn PreloginError.description(self: &Self): StringView {
+    return match *self {
+        .malformed => "malformed TDS PRELOGIN payload",
+        .out_of_bounds => "TDS PRELOGIN option offset/length out of bounds",
+        .overlapping_or_duplicate => "TDS PRELOGIN contains overlapping or duplicate options",
+    };
+}
+
+/// Parsed `PRELOGIN` response/request fields.
+pub struct PreloginData {
+    pub has_version: bool;
+    pub version_major: u8;
+    pub version_minor: u8;
+    pub version_build: u16;
+    pub subbuild: u16;
+    pub encryption: u8?;
+    pub instance: String;
+    pub thread_id: u32?;
+    pub mars: u8?;
+    pub fedauth_required: u8?;
+}
+
+struct OptionSpan {
+    token: u8;
+    off: usize;
+    len: usize;
+}
+
+/// Builds a client `PRELOGIN` payload into `out` with `VERSION`, `ENCRYPTION`, `INSTOPT`,
+/// `THREADID`, and `MARS = 0`.
+pub fn write_prelogin(
+    out: &mut WriteBuf,
+    encryption: u8,
+    instance_name: StringView,
+    thread_id: u32
+) fails BufError {
+    // Instance name in PRELOGIN is null-terminated ASCII/UTF-8 bytes (empty -> single NUL byte).
+    let inst_raw = instance_name.bytes();
+    if (inst_raw.contains(&0) || inst_raw.len() > 255) {
+        return err(BufError.malformed);
+    }
+    let inst_len = inst_raw.len() + 1;
+    // 5 option entries (5 bytes each) + 1 terminator byte (0xFF) = 26 bytes.
+    let header_len: usize = 5 * 5 + 1;
+    let ver_off = header_len;
+    let enc_off = ver_off + 6;
+    let inst_off = enc_off + 1;
+    let tid_off = inst_off + inst_len;
+    let mars_off = tid_off + 4;
+
+    // VERSION (6B)
+    try out.put_u8(OPT_VERSION);
+    try out.put_u16_be(ver_off as u16);
+    try out.put_u16_be(6);
+    // ENCRYPTION (1B)
+    try out.put_u8(OPT_ENCRYPTION);
+    try out.put_u16_be(enc_off as u16);
+    try out.put_u16_be(1);
+    // INSTOPT (NUL-terminated)
+    try out.put_u8(OPT_INSTOPT);
+    try out.put_u16_be(inst_off as u16);
+    try out.put_u16_be(inst_len as u16);
+    // THREADID (4B)
+    try out.put_u8(OPT_THREADID);
+    try out.put_u16_be(tid_off as u16);
+    try out.put_u16_be(4);
+    // MARS (1B = 0)
+    try out.put_u8(OPT_MARS);
+    try out.put_u16_be(mars_off as u16);
+    try out.put_u16_be(1);
+    // TERMINATOR
+    try out.put_u8(OPT_TERMINATOR);
+
+    // Data payload
+    // Client version: 1.0.0.0, subbuild 0
+    try out.put_u8(1);
+    try out.put_u8(0);
+    try out.put_u16_be(0);
+    try out.put_u16_be(0);
+    // Encryption byte
+    try out.put_u8(encryption);
+    // Instance + NUL
+    if (inst_raw.len() > 0) {
+        try out.put_bytes(inst_raw);
+    }
+    try out.put_u8(0);
+    // ThreadID (u32 LE)
+    try out.put_u32_le(thread_id);
+    // MARS = 0 (disabled)
+    return out.put_u8(0);
+}
+
+/// Parses a `PRELOGIN` payload, validating every option's offset, length, bounds, and overlap.
+/// @fails PreloginError on malformed framing, OOB offsets, or overlapping/duplicate options.
+pub fn parse_prelogin(payload: Slice<u8>): PreloginData fails PreloginError {
+    var spans = ArrayList<OptionSpan>.new();
+    var pos: usize = 0;
+    var found_term = false;
+    while (pos < payload.len()) {
+        let tok = payload[pos];
+        pos += 1;
+        if (tok == OPT_TERMINATOR) {
+            found_term = true;
+            break;
+        }
+        if (spans.len() >= MAX_PRELOGIN_OPTIONS) {
+            return err(PreloginError.malformed);
+        }
+        if (payload.len() - pos < 4) {
+            return err(PreloginError.malformed);
+        }
+        let off = (((payload[pos] as usize) << 8) | (payload[pos + 1] as usize));
+        let len = (((payload[pos + 2] as usize) << 8) | (payload[pos + 3] as usize));
+        pos += 4;
+        // Reject duplicate option tokens.
+        var di: usize = 0;
+        while (di < spans.len()) {
+            if (spans[di].token == tok) {
+                return err(PreloginError.overlapping_or_duplicate);
+            }
+            di += 1;
+        }
+        spans.push(OptionSpan { token: tok, off: off, len: len });
+    }
+    if (!found_term) {
+        return err(PreloginError.malformed);
+    }
+    let header_end = pos;
+
+    // Validate every option's bounds and check for overlaps among non-empty options.
+    var i: usize = 0;
+    while (i < spans.len()) {
+        let sp = spans[i];
+        if (sp.off > payload.len() || sp.len > payload.len() - sp.off) {
+            return err(PreloginError.out_of_bounds);
+        }
+        if (sp.len > 0 && sp.off < header_end) {
+            return err(PreloginError.out_of_bounds);
+        }
+        if (sp.len > 0) {
+            var j: usize = i + 1;
+            while (j < spans.len()) {
+                let other = spans[j];
+                if (other.len > 0) {
+                    let a_end = sp.off + sp.len;
+                    let b_end = other.off + other.len;
+                    if (sp.off < b_end && other.off < a_end) {
+                        return err(PreloginError.overlapping_or_duplicate);
+                    }
+                }
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+
+    var out = PreloginData {
+        has_version: false,
+        version_major: 0,
+        version_minor: 0,
+        version_build: 0,
+        subbuild: 0,
+        encryption: null,
+        instance: String.new(),
+        thread_id: null,
+        mars: null,
+        fedauth_required: null,
+    };
+
+    i = 0;
+    while (i < spans.len()) {
+        let sp = spans[i];
+        let slice = payload[sp.off..sp.off + sp.len];
+        if (sp.token == OPT_VERSION) {
+            if (sp.len != 6) {
+                return err(PreloginError.malformed);
+            }
+            out.has_version = true;
+            out.version_major = slice[0];
+            out.version_minor = slice[1];
+            out.version_build = (((slice[2] as u16) << 8) | (slice[3] as u16));
+            out.subbuild = (((slice[4] as u16) << 8) | (slice[5] as u16));
+        } else if (sp.token == OPT_ENCRYPTION) {
+            if (sp.len != 1) {
+                return err(PreloginError.malformed);
+            }
+            out.encryption = slice[0];
+        } else if (sp.token == OPT_INSTOPT) {
+            if (sp.len > 0) {
+                // Trim trailing NUL(s) if present.
+                var end = sp.len;
+                while (end > 0 && slice[end - 1] == 0) {
+                    end -= 1;
+                }
+                if (end > 0) {
+                    match utf8::view(slice[0..end]) {
+                        ok(sv) => {
+                            out.instance = String.from(sv);
+                        },
+                        err(_) => {
+                            return err(PreloginError.malformed);
+                        },
+                    }
+                }
+            }
+        } else if (sp.token == OPT_THREADID) {
+            if (sp.len == 4) {
+                let tid = (slice[0] as u32) | ((slice[1] as u32) << 8) | ((slice[2] as u32) << 16) | ((slice[3] as u32) << 24);
+                out.thread_id = tid;
+            } else if (sp.len != 0) {
+                return err(PreloginError.malformed);
+            }
+        } else if (sp.token == OPT_MARS) {
+            if (sp.len != 1) {
+                return err(PreloginError.malformed);
+            }
+            out.mars = slice[0];
+        } else if (sp.token == OPT_FEDAUTHREQUIRED) {
+            if (sp.len != 1) {
+                return err(PreloginError.malformed);
+            }
+            out.fedauth_required = slice[0];
+        }
+        i += 1;
+    }
+    return ok(move out);
+}

@@ -1,0 +1,2591 @@
+/// TDS binary & character codecs and Windows single-byte code pages (`[MS-TDS]` 2.2.5.4,
+/// `[MS-LCID]`, `docs/architecture/sql-native-drivers.md` T1.3 / T2.2).
+///
+/// Decodes TDS result cells (`CellSpan` + `ColumnMeta`) into `DecodedCell` entries for zero-copy
+/// `ColReader` access (`COL_*`), and provides `TdsParam` / `TdsParamSink` for encoding parameters
+/// in RPC (`sp_executesql` / `sp_prepexec` / `sp_execute`) and `BulkLoadBCP`.
+///
+/// Layer: os.
+module std::sql::tds::codec;
+
+import std::collection::ArrayList;
+import std::memory::core as memory;
+import std::sql::error::SqlError;
+import std::sql::error::SqlErrorKind;
+import std::sql::tds::token;
+import std::sql::tds::token::CellSpan;
+import std::sql::tds::token::ColumnMeta;
+import std::sql::tds::token::TdsCollation;
+import std::sql::tds::token::TdsTypeInfo;
+import std::sql::types::Date;
+import std::sql::types::Decimal;
+import std::sql::types::Time;
+import std::sql::types::Timestamp;
+import std::sql::types::Uuid;
+import std::sql::value;
+import std::sql::value::COL_BLOB;
+import std::sql::value::COL_BOOL;
+import std::sql::value::COL_DATE;
+import std::sql::value::COL_DECIMAL;
+import std::sql::value::COL_FLOAT;
+import std::sql::value::COL_INTEGER;
+import std::sql::value::COL_NULL;
+import std::sql::value::COL_TEXT;
+import std::sql::value::COL_TIME;
+import std::sql::value::COL_TIMESTAMP;
+import std::sql::value::COL_UUID;
+import std::sql::value::ParamSink;
+import std::sql::value::SqlParam;
+import std::sql::value::SqlValue;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+import std::time::DateTime;
+
+/// Days from `0001-01-01` to Unix epoch `1970-01-01`.
+pub const DAYS_0001_TO_1970: i64 = 719162;
+/// Days from `1900-01-01` to Unix epoch `1970-01-01` (`1900-01-01` is `-25567`).
+pub const DAYS_1900_TO_1970: i64 = 25567;
+/// Maximum short `NVARCHAR` parameter length in UTF-16 code units (`nvarchar(4000)`).
+pub const MAX_SHORT_NVARCHAR_UNITS: usize = 4000;
+/// Maximum short `VARBINARY` parameter length in bytes (`varbinary(8000)`).
+pub const MAX_SHORT_VARBINARY_BYTES: usize = 8000;
+
+const CP1252_HIGH: u16[128] = [
+    0x20AC,
+    0xFFFD,
+    0x201A,
+    0x0192,
+    0x201E,
+    0x2026,
+    0x2020,
+    0x2021,
+    0x02C6,
+    0x2030,
+    0x0160,
+    0x2039,
+    0x0152,
+    0xFFFD,
+    0x017D,
+    0xFFFD,
+    0xFFFD,
+    0x2018,
+    0x2019,
+    0x201C,
+    0x201D,
+    0x2022,
+    0x2013,
+    0x2014,
+    0x02DC,
+    0x2122,
+    0x0161,
+    0x203A,
+    0x0153,
+    0xFFFD,
+    0x017E,
+    0x0178,
+    0x00A0,
+    0x00A1,
+    0x00A2,
+    0x00A3,
+    0x00A4,
+    0x00A5,
+    0x00A6,
+    0x00A7,
+    0x00A8,
+    0x00A9,
+    0x00AA,
+    0x00AB,
+    0x00AC,
+    0x00AD,
+    0x00AE,
+    0x00AF,
+    0x00B0,
+    0x00B1,
+    0x00B2,
+    0x00B3,
+    0x00B4,
+    0x00B5,
+    0x00B6,
+    0x00B7,
+    0x00B8,
+    0x00B9,
+    0x00BA,
+    0x00BB,
+    0x00BC,
+    0x00BD,
+    0x00BE,
+    0x00BF,
+    0x00C0,
+    0x00C1,
+    0x00C2,
+    0x00C3,
+    0x00C4,
+    0x00C5,
+    0x00C6,
+    0x00C7,
+    0x00C8,
+    0x00C9,
+    0x00CA,
+    0x00CB,
+    0x00CC,
+    0x00CD,
+    0x00CE,
+    0x00CF,
+    0x00D0,
+    0x00D1,
+    0x00D2,
+    0x00D3,
+    0x00D4,
+    0x00D5,
+    0x00D6,
+    0x00D7,
+    0x00D8,
+    0x00D9,
+    0x00DA,
+    0x00DB,
+    0x00DC,
+    0x00DD,
+    0x00DE,
+    0x00DF,
+    0x00E0,
+    0x00E1,
+    0x00E2,
+    0x00E3,
+    0x00E4,
+    0x00E5,
+    0x00E6,
+    0x00E7,
+    0x00E8,
+    0x00E9,
+    0x00EA,
+    0x00EB,
+    0x00EC,
+    0x00ED,
+    0x00EE,
+    0x00EF,
+    0x00F0,
+    0x00F1,
+    0x00F2,
+    0x00F3,
+    0x00F4,
+    0x00F5,
+    0x00F6,
+    0x00F7,
+    0x00F8,
+    0x00F9,
+    0x00FA,
+    0x00FB,
+    0x00FC,
+    0x00FD,
+    0x00FE,
+    0x00FF,
+];
+
+const CP1250_HIGH: u16[128] = [
+    0x20AC,
+    0xFFFD,
+    0x201A,
+    0xFFFD,
+    0x201E,
+    0x2026,
+    0x2020,
+    0x2021,
+    0xFFFD,
+    0x2030,
+    0x0160,
+    0x2039,
+    0x015A,
+    0x0164,
+    0x017D,
+    0x0179,
+    0xFFFD,
+    0x2018,
+    0x2019,
+    0x201C,
+    0x201D,
+    0x2022,
+    0x2013,
+    0x2014,
+    0xFFFD,
+    0x2122,
+    0x0161,
+    0x203A,
+    0x015B,
+    0x0165,
+    0x017E,
+    0x017A,
+    0x00A0,
+    0x02C7,
+    0x02D8,
+    0x0141,
+    0x00A4,
+    0x0104,
+    0x00A6,
+    0x00A7,
+    0x00A8,
+    0x00A9,
+    0x015E,
+    0x00AB,
+    0x00AC,
+    0x00AD,
+    0x00AE,
+    0x017B,
+    0x00B0,
+    0x00B1,
+    0x02DB,
+    0x0142,
+    0x00B4,
+    0x00B5,
+    0x00B6,
+    0x00B7,
+    0x00B8,
+    0x0105,
+    0x015F,
+    0x00BB,
+    0x013D,
+    0x02DD,
+    0x013E,
+    0x017C,
+    0x0154,
+    0x00C1,
+    0x00C2,
+    0x0102,
+    0x00C4,
+    0x0139,
+    0x0106,
+    0x00C7,
+    0x010C,
+    0x00C9,
+    0x0118,
+    0x00CB,
+    0x011A,
+    0x00CD,
+    0x00CE,
+    0x010E,
+    0x0110,
+    0x0143,
+    0x0147,
+    0x00D3,
+    0x00D4,
+    0x0150,
+    0x00D6,
+    0x00D7,
+    0x0158,
+    0x016E,
+    0x00DA,
+    0x0170,
+    0x00DC,
+    0x00DD,
+    0x0162,
+    0x00DF,
+    0x0155,
+    0x00E1,
+    0x00E2,
+    0x0103,
+    0x00E4,
+    0x013A,
+    0x0107,
+    0x00E7,
+    0x010D,
+    0x00E9,
+    0x0119,
+    0x00EB,
+    0x011B,
+    0x00ED,
+    0x00EE,
+    0x010F,
+    0x0111,
+    0x0144,
+    0x0148,
+    0x00F3,
+    0x00F4,
+    0x0151,
+    0x00F6,
+    0x00F7,
+    0x0159,
+    0x016F,
+    0x00FA,
+    0x0171,
+    0x00FC,
+    0x00FD,
+    0x0163,
+    0x02D9,
+];
+
+const CP1251_HIGH: u16[128] = [
+    0x0402,
+    0x0403,
+    0x201A,
+    0x0453,
+    0x201E,
+    0x2026,
+    0x2020,
+    0x2021,
+    0x20AC,
+    0x2030,
+    0x0409,
+    0x2039,
+    0x040A,
+    0x040C,
+    0x040B,
+    0x040F,
+    0x0452,
+    0x2018,
+    0x2019,
+    0x201C,
+    0x201D,
+    0x2022,
+    0x2013,
+    0x2014,
+    0xFFFD,
+    0x2122,
+    0x0459,
+    0x203A,
+    0x045A,
+    0x045C,
+    0x045B,
+    0x045F,
+    0x00A0,
+    0x040E,
+    0x045E,
+    0x0408,
+    0x00A4,
+    0x0490,
+    0x00A6,
+    0x00A7,
+    0x0401,
+    0x00A9,
+    0x0404,
+    0x00AB,
+    0x00AC,
+    0x00AD,
+    0x00AE,
+    0x0407,
+    0x00B0,
+    0x00B1,
+    0x0406,
+    0x0456,
+    0x0491,
+    0x00B5,
+    0x00B6,
+    0x00B7,
+    0x0451,
+    0x2116,
+    0x0454,
+    0x00BB,
+    0x0458,
+    0x0405,
+    0x0455,
+    0x0457,
+    0x0410,
+    0x0411,
+    0x0412,
+    0x0413,
+    0x0414,
+    0x0415,
+    0x0416,
+    0x0417,
+    0x0418,
+    0x0419,
+    0x041A,
+    0x041B,
+    0x041C,
+    0x041D,
+    0x041E,
+    0x041F,
+    0x0420,
+    0x0421,
+    0x0422,
+    0x0423,
+    0x0424,
+    0x0425,
+    0x0426,
+    0x0427,
+    0x0428,
+    0x0429,
+    0x042A,
+    0x042B,
+    0x042C,
+    0x042D,
+    0x042E,
+    0x042F,
+    0x0430,
+    0x0431,
+    0x0432,
+    0x0433,
+    0x0434,
+    0x0435,
+    0x0436,
+    0x0437,
+    0x0438,
+    0x0439,
+    0x043A,
+    0x043B,
+    0x043C,
+    0x043D,
+    0x043E,
+    0x043F,
+    0x0440,
+    0x0441,
+    0x0442,
+    0x0443,
+    0x0444,
+    0x0445,
+    0x0446,
+    0x0447,
+    0x0448,
+    0x0449,
+    0x044A,
+    0x044B,
+    0x044C,
+    0x044D,
+    0x044E,
+    0x044F,
+];
+
+const CP1253_HIGH: u16[128] = [
+    0x20AC,
+    0xFFFD,
+    0x201A,
+    0x0192,
+    0x201E,
+    0x2026,
+    0x2020,
+    0x2021,
+    0xFFFD,
+    0x2030,
+    0xFFFD,
+    0x2039,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0x2018,
+    0x2019,
+    0x201C,
+    0x201D,
+    0x2022,
+    0x2013,
+    0x2014,
+    0xFFFD,
+    0x2122,
+    0xFFFD,
+    0x203A,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0x00A0,
+    0x0385,
+    0x0386,
+    0x00A3,
+    0x00A4,
+    0x00A5,
+    0x00A6,
+    0x00A7,
+    0x00A8,
+    0x00A9,
+    0xFFFD,
+    0x00AB,
+    0x00AC,
+    0x00AD,
+    0x00AE,
+    0x2015,
+    0x00B0,
+    0x00B1,
+    0x00B2,
+    0x00B3,
+    0x0384,
+    0x00B5,
+    0x00B6,
+    0x00B7,
+    0x0388,
+    0x0389,
+    0x038A,
+    0x00BB,
+    0x038C,
+    0x00BD,
+    0x038E,
+    0x038F,
+    0x0390,
+    0x0391,
+    0x0392,
+    0x0393,
+    0x0394,
+    0x0395,
+    0x0396,
+    0x0397,
+    0x0398,
+    0x0399,
+    0x039A,
+    0x039B,
+    0x039C,
+    0x039D,
+    0x039E,
+    0x039F,
+    0x03A0,
+    0x03A1,
+    0xFFFD,
+    0x03A3,
+    0x03A4,
+    0x03A5,
+    0x03A6,
+    0x03A7,
+    0x03A8,
+    0x03A9,
+    0x03AA,
+    0x03AB,
+    0x03AC,
+    0x03AD,
+    0x03AE,
+    0x03AF,
+    0x03B0,
+    0x03B1,
+    0x03B2,
+    0x03B3,
+    0x03B4,
+    0x03B5,
+    0x03B6,
+    0x03B7,
+    0x03B8,
+    0x03B9,
+    0x03BA,
+    0x03BB,
+    0x03BC,
+    0x03BD,
+    0x03BE,
+    0x03BF,
+    0x03C0,
+    0x03C1,
+    0x03C2,
+    0x03C3,
+    0x03C4,
+    0x03C5,
+    0x03C6,
+    0x03C7,
+    0x03C8,
+    0x03C9,
+    0x03CA,
+    0x03CB,
+    0x03CC,
+    0x03CD,
+    0x03CE,
+    0xFFFD,
+];
+
+const CP1254_HIGH: u16[128] = [
+    0x20AC,
+    0xFFFD,
+    0x201A,
+    0x0192,
+    0x201E,
+    0x2026,
+    0x2020,
+    0x2021,
+    0x02C6,
+    0x2030,
+    0x0160,
+    0x2039,
+    0x0152,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0x2018,
+    0x2019,
+    0x201C,
+    0x201D,
+    0x2022,
+    0x2013,
+    0x2014,
+    0x02DC,
+    0x2122,
+    0x0161,
+    0x203A,
+    0x0153,
+    0xFFFD,
+    0xFFFD,
+    0x0178,
+    0x00A0,
+    0x00A1,
+    0x00A2,
+    0x00A3,
+    0x00A4,
+    0x00A5,
+    0x00A6,
+    0x00A7,
+    0x00A8,
+    0x00A9,
+    0x00AA,
+    0x00AB,
+    0x00AC,
+    0x00AD,
+    0x00AE,
+    0x00AF,
+    0x00B0,
+    0x00B1,
+    0x00B2,
+    0x00B3,
+    0x00B4,
+    0x00B5,
+    0x00B6,
+    0x00B7,
+    0x00B8,
+    0x00B9,
+    0x00BA,
+    0x00BB,
+    0x00BC,
+    0x00BD,
+    0x00BE,
+    0x00BF,
+    0x00C0,
+    0x00C1,
+    0x00C2,
+    0x00C3,
+    0x00C4,
+    0x00C5,
+    0x00C6,
+    0x00C7,
+    0x00C8,
+    0x00C9,
+    0x00CA,
+    0x00CB,
+    0x00CC,
+    0x00CD,
+    0x00CE,
+    0x00CF,
+    0x011E,
+    0x00D1,
+    0x00D2,
+    0x00D3,
+    0x00D4,
+    0x00D5,
+    0x00D6,
+    0x00D7,
+    0x00D8,
+    0x00D9,
+    0x00DA,
+    0x00DB,
+    0x00DC,
+    0x0130,
+    0x015E,
+    0x00DF,
+    0x00E0,
+    0x00E1,
+    0x00E2,
+    0x00E3,
+    0x00E4,
+    0x00E5,
+    0x00E6,
+    0x00E7,
+    0x00E8,
+    0x00E9,
+    0x00EA,
+    0x00EB,
+    0x00EC,
+    0x00ED,
+    0x00EE,
+    0x00EF,
+    0x011F,
+    0x00F1,
+    0x00F2,
+    0x00F3,
+    0x00F4,
+    0x00F5,
+    0x00F6,
+    0x00F7,
+    0x00F8,
+    0x00F9,
+    0x00FA,
+    0x00FB,
+    0x00FC,
+    0x0131,
+    0x015F,
+    0x00FF,
+];
+
+const CP1255_HIGH: u16[128] = [
+    0x20AC,
+    0xFFFD,
+    0x201A,
+    0x0192,
+    0x201E,
+    0x2026,
+    0x2020,
+    0x2021,
+    0x02C6,
+    0x2030,
+    0xFFFD,
+    0x2039,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0x2018,
+    0x2019,
+    0x201C,
+    0x201D,
+    0x2022,
+    0x2013,
+    0x2014,
+    0x02DC,
+    0x2122,
+    0xFFFD,
+    0x203A,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0x00A0,
+    0x00A1,
+    0x00A2,
+    0x00A3,
+    0x20AA,
+    0x00A5,
+    0x00A6,
+    0x00A7,
+    0x00A8,
+    0x00A9,
+    0x00D7,
+    0x00AB,
+    0x00AC,
+    0x00AD,
+    0x00AE,
+    0x00AF,
+    0x00B0,
+    0x00B1,
+    0x00B2,
+    0x00B3,
+    0x00B4,
+    0x00B5,
+    0x00B6,
+    0x00B7,
+    0x00B8,
+    0x00B9,
+    0x00F7,
+    0x00BB,
+    0x00BC,
+    0x00BD,
+    0x00BE,
+    0x00BF,
+    0x05B0,
+    0x05B1,
+    0x05B2,
+    0x05B3,
+    0x05B4,
+    0x05B5,
+    0x05B6,
+    0x05B7,
+    0x05B8,
+    0x05B9,
+    0xFFFD,
+    0x05BB,
+    0x05BC,
+    0x05BD,
+    0x05BE,
+    0x05BF,
+    0x05C0,
+    0x05C1,
+    0x05C2,
+    0x05C3,
+    0x05F0,
+    0x05F1,
+    0x05F2,
+    0x05F3,
+    0x05F4,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0x05D0,
+    0x05D1,
+    0x05D2,
+    0x05D3,
+    0x05D4,
+    0x05D5,
+    0x05D6,
+    0x05D7,
+    0x05D8,
+    0x05D9,
+    0x05DA,
+    0x05DB,
+    0x05DC,
+    0x05DD,
+    0x05DE,
+    0x05DF,
+    0x05E0,
+    0x05E1,
+    0x05E2,
+    0x05E3,
+    0x05E4,
+    0x05E5,
+    0x05E6,
+    0x05E7,
+    0x05E8,
+    0x05E9,
+    0x05EA,
+    0xFFFD,
+    0xFFFD,
+    0x200E,
+    0x200F,
+    0xFFFD,
+];
+
+const CP1256_HIGH: u16[128] = [
+    0x20AC,
+    0x067E,
+    0x201A,
+    0x0192,
+    0x201E,
+    0x2026,
+    0x2020,
+    0x2021,
+    0x02C6,
+    0x2030,
+    0x0679,
+    0x2039,
+    0x0152,
+    0x0686,
+    0x0698,
+    0x0688,
+    0x06AF,
+    0x2018,
+    0x2019,
+    0x201C,
+    0x201D,
+    0x2022,
+    0x2013,
+    0x2014,
+    0x06A9,
+    0x2122,
+    0x0691,
+    0x203A,
+    0x0153,
+    0x200C,
+    0x200D,
+    0x06BA,
+    0x00A0,
+    0x060C,
+    0x00A2,
+    0x00A3,
+    0x00A4,
+    0x00A5,
+    0x00A6,
+    0x00A7,
+    0x00A8,
+    0x00A9,
+    0x06BE,
+    0x00AB,
+    0x00AC,
+    0x00AD,
+    0x00AE,
+    0x00AF,
+    0x00B0,
+    0x00B1,
+    0x00B2,
+    0x00B3,
+    0x00B4,
+    0x00B5,
+    0x00B6,
+    0x00B7,
+    0x00B8,
+    0x00B9,
+    0x061B,
+    0x00BB,
+    0x00BC,
+    0x00BD,
+    0x00BE,
+    0x061F,
+    0x06C1,
+    0x0621,
+    0x0622,
+    0x0623,
+    0x0624,
+    0x0625,
+    0x0626,
+    0x0627,
+    0x0628,
+    0x0629,
+    0x062A,
+    0x062B,
+    0x062C,
+    0x062D,
+    0x062E,
+    0x062F,
+    0x0630,
+    0x0631,
+    0x0632,
+    0x0633,
+    0x0634,
+    0x0635,
+    0x0636,
+    0x00D7,
+    0x0637,
+    0x0638,
+    0x0639,
+    0x063A,
+    0x0640,
+    0x0641,
+    0x0642,
+    0x0643,
+    0x00E0,
+    0x0644,
+    0x00E2,
+    0x0645,
+    0x0646,
+    0x0647,
+    0x0648,
+    0x00E7,
+    0x00E8,
+    0x00E9,
+    0x00EA,
+    0x00EB,
+    0x0649,
+    0x064A,
+    0x00EE,
+    0x00EF,
+    0x064B,
+    0x064C,
+    0x064D,
+    0x064E,
+    0x00F4,
+    0x064F,
+    0x0650,
+    0x00F7,
+    0x0651,
+    0x00F9,
+    0x0652,
+    0x00FB,
+    0x00FC,
+    0x200E,
+    0x200F,
+    0x06D2,
+];
+
+const CP1257_HIGH: u16[128] = [
+    0x20AC,
+    0xFFFD,
+    0x201A,
+    0xFFFD,
+    0x201E,
+    0x2026,
+    0x2020,
+    0x2021,
+    0xFFFD,
+    0x2030,
+    0xFFFD,
+    0x2039,
+    0xFFFD,
+    0x00A8,
+    0x02C7,
+    0x00B8,
+    0xFFFD,
+    0x2018,
+    0x2019,
+    0x201C,
+    0x201D,
+    0x2022,
+    0x2013,
+    0x2014,
+    0xFFFD,
+    0x2122,
+    0xFFFD,
+    0x203A,
+    0xFFFD,
+    0x00AF,
+    0x02DB,
+    0xFFFD,
+    0x00A0,
+    0xFFFD,
+    0x00A2,
+    0x00A3,
+    0x00A4,
+    0xFFFD,
+    0x00A6,
+    0x00A7,
+    0x00D8,
+    0x00A9,
+    0x0156,
+    0x00AB,
+    0x00AC,
+    0x00AD,
+    0x00AE,
+    0x00C6,
+    0x00B0,
+    0x00B1,
+    0x00B2,
+    0x00B3,
+    0x00B4,
+    0x00B5,
+    0x00B6,
+    0x00B7,
+    0x00F8,
+    0x00B9,
+    0x0157,
+    0x00BB,
+    0x00BC,
+    0x00BD,
+    0x00BE,
+    0x00E6,
+    0x0104,
+    0x012E,
+    0x0100,
+    0x0106,
+    0x00C4,
+    0x00C5,
+    0x0118,
+    0x0112,
+    0x010C,
+    0x00C9,
+    0x0179,
+    0x0116,
+    0x0122,
+    0x0136,
+    0x012A,
+    0x013B,
+    0x0160,
+    0x0143,
+    0x0145,
+    0x00D3,
+    0x014C,
+    0x00D5,
+    0x00D6,
+    0x00D7,
+    0x0172,
+    0x0141,
+    0x015A,
+    0x016A,
+    0x00DC,
+    0x017B,
+    0x017D,
+    0x00DF,
+    0x0105,
+    0x012F,
+    0x0101,
+    0x0107,
+    0x00E4,
+    0x00E5,
+    0x0119,
+    0x0113,
+    0x010D,
+    0x00E9,
+    0x017A,
+    0x0117,
+    0x0123,
+    0x0137,
+    0x012B,
+    0x013C,
+    0x0161,
+    0x0144,
+    0x0146,
+    0x00F3,
+    0x014D,
+    0x00F5,
+    0x00F6,
+    0x00F7,
+    0x0173,
+    0x0142,
+    0x015B,
+    0x016B,
+    0x00FC,
+    0x017C,
+    0x017E,
+    0x02D9,
+];
+
+const CP1258_HIGH: u16[128] = [
+    0x20AC,
+    0xFFFD,
+    0x201A,
+    0x0192,
+    0x201E,
+    0x2026,
+    0x2020,
+    0x2021,
+    0x02C6,
+    0x2030,
+    0xFFFD,
+    0x2039,
+    0x0152,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0x2018,
+    0x2019,
+    0x201C,
+    0x201D,
+    0x2022,
+    0x2013,
+    0x2014,
+    0x02DC,
+    0x2122,
+    0xFFFD,
+    0x203A,
+    0x0153,
+    0xFFFD,
+    0xFFFD,
+    0x0178,
+    0x00A0,
+    0x00A1,
+    0x00A2,
+    0x00A3,
+    0x00A4,
+    0x00A5,
+    0x00A6,
+    0x00A7,
+    0x00A8,
+    0x00A9,
+    0x00AA,
+    0x00AB,
+    0x00AC,
+    0x00AD,
+    0x00AE,
+    0x00AF,
+    0x00B0,
+    0x00B1,
+    0x00B2,
+    0x00B3,
+    0x00B4,
+    0x00B5,
+    0x00B6,
+    0x00B7,
+    0x00B8,
+    0x00B9,
+    0x00BA,
+    0x00BB,
+    0x00BC,
+    0x00BD,
+    0x00BE,
+    0x00BF,
+    0x00C0,
+    0x00C1,
+    0x00C2,
+    0x0102,
+    0x00C4,
+    0x00C5,
+    0x00C6,
+    0x00C7,
+    0x00C8,
+    0x00C9,
+    0x00CA,
+    0x00CB,
+    0x0300,
+    0x00CD,
+    0x00CE,
+    0x00CF,
+    0x0110,
+    0x00D1,
+    0x0309,
+    0x00D3,
+    0x00D4,
+    0x01A0,
+    0x00D6,
+    0x00D7,
+    0x00D8,
+    0x00D9,
+    0x00DA,
+    0x00DB,
+    0x00DC,
+    0x01AF,
+    0x0303,
+    0x00DF,
+    0x00E0,
+    0x00E1,
+    0x00E2,
+    0x0103,
+    0x00E4,
+    0x00E5,
+    0x00E6,
+    0x00E7,
+    0x00E8,
+    0x00E9,
+    0x00EA,
+    0x00EB,
+    0x0301,
+    0x00ED,
+    0x00EE,
+    0x00EF,
+    0x0111,
+    0x00F1,
+    0x0323,
+    0x00F3,
+    0x00F4,
+    0x01A1,
+    0x00F6,
+    0x00F7,
+    0x00F8,
+    0x00F9,
+    0x00FA,
+    0x00FB,
+    0x00FC,
+    0x01B0,
+    0x20AB,
+    0x00FF,
+];
+
+const CP874_HIGH: u16[128] = [
+    0x20AC,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0x2026,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0x2018,
+    0x2019,
+    0x201C,
+    0x201D,
+    0x2022,
+    0x2013,
+    0x2014,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0x00A0,
+    0x0E01,
+    0x0E02,
+    0x0E03,
+    0x0E04,
+    0x0E05,
+    0x0E06,
+    0x0E07,
+    0x0E08,
+    0x0E09,
+    0x0E0A,
+    0x0E0B,
+    0x0E0C,
+    0x0E0D,
+    0x0E0E,
+    0x0E0F,
+    0x0E10,
+    0x0E11,
+    0x0E12,
+    0x0E13,
+    0x0E14,
+    0x0E15,
+    0x0E16,
+    0x0E17,
+    0x0E18,
+    0x0E19,
+    0x0E1A,
+    0x0E1B,
+    0x0E1C,
+    0x0E1D,
+    0x0E1E,
+    0x0E1F,
+    0x0E20,
+    0x0E21,
+    0x0E22,
+    0x0E23,
+    0x0E24,
+    0x0E25,
+    0x0E26,
+    0x0E27,
+    0x0E28,
+    0x0E29,
+    0x0E2A,
+    0x0E2B,
+    0x0E2C,
+    0x0E2D,
+    0x0E2E,
+    0x0E2F,
+    0x0E30,
+    0x0E31,
+    0x0E32,
+    0x0E33,
+    0x0E34,
+    0x0E35,
+    0x0E36,
+    0x0E37,
+    0x0E38,
+    0x0E39,
+    0x0E3A,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0x0E3F,
+    0x0E40,
+    0x0E41,
+    0x0E42,
+    0x0E43,
+    0x0E44,
+    0x0E45,
+    0x0E46,
+    0x0E47,
+    0x0E48,
+    0x0E49,
+    0x0E4A,
+    0x0E4B,
+    0x0E4C,
+    0x0E4D,
+    0x0E4E,
+    0x0E4F,
+    0x0E50,
+    0x0E51,
+    0x0E52,
+    0x0E53,
+    0x0E54,
+    0x0E55,
+    0x0E56,
+    0x0E57,
+    0x0E58,
+    0x0E59,
+    0x0E5A,
+    0x0E5B,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+    0xFFFD,
+];
+
+/// Maps `[MS-LCID]` collation LCID to Windows ANSI code page number (0 = UTF-8).
+pub fn code_page_for_collation(coll: &TdsCollation): u32 {
+    if (coll.is_utf8) {
+        return 0;
+    }
+    let lcid = coll.lcid & 0xFFFF;
+    let lang = lcid & 0x03FF;
+    // DBCS code pages (Japanese, Chinese Simplified, Korean, Chinese Traditional).
+    if (lang == 0x11) {
+        return 932;
+    }
+    if (lcid == 0x0804 || lcid == 0x1004 || lcid == 0x0004) {
+        return 936;
+    }
+    if (lang == 0x12) {
+        return 949;
+    }
+    if (lcid == 0x0404 || lcid == 0x0C04 || lcid == 0x1404 || lang == 0x04) {
+        return 950;
+    }
+    // Single-byte Windows code pages.
+    if (lang == 0x1E) {
+        return 874;
+    }
+    if (lcid == 0x0C1A || lcid == 0x1C1A || lcid == 0x281A || lcid == 0x301A || lcid == 0x0843) {
+        return 1251;
+    }
+    if (lang == 0x05 || lang == 0x0E || lang == 0x15 || lang == 0x18 || lang == 0x1A || lang == 0x1B || lang == 0x1C || lang == 0x24 || lang == 0x2E) {
+        return 1250;
+    }
+    if (lang == 0x02 || lang == 0x19 || lang == 0x22 || lang == 0x23 || lang == 0x28 || lang == 0x2F || lang == 0x3F || lang == 0x40 || lang == 0x44 || lang == 0x50) {
+        return 1251;
+    }
+    if (lang == 0x08) {
+        return 1253;
+    }
+    if (lang == 0x1F || lcid == 0x042C || lcid == 0x0443) {
+        return 1254;
+    }
+    if (lang == 0x0D) {
+        return 1255;
+    }
+    if (lang == 0x01 || lang == 0x20 || lang == 0x29) {
+        return 1256;
+    }
+    if (lang == 0x25 || lang == 0x26 || lang == 0x27) {
+        return 1257;
+    }
+    if (lang == 0x2A) {
+        return 1258;
+    }
+    return 1252;
+}
+
+fn dbcs_hint_err(cp: u32): SqlError {
+    var msg = String.from("DBCS code page ");
+    if (cp == 932) {
+        msg.push_str("932");
+    } else if (cp == 936) {
+        msg.push_str("936");
+    } else if (cp == 949) {
+        msg.push_str("949");
+    } else {
+        msg.push_str("950");
+    }
+    msg.push_str(" varchar is unsupported; use CAST(.. AS NVARCHAR)");
+    return SqlError.with_detail(.type_mismatch, 0, msg.view());
+}
+
+fn cp_lookup(cp: u32, idx: usize): u16 {
+    if (cp == 1250) {
+        return CP1250_HIGH[idx];
+    }
+    if (cp == 1251) {
+        return CP1251_HIGH[idx];
+    }
+    if (cp == 1253) {
+        return CP1253_HIGH[idx];
+    }
+    if (cp == 1254) {
+        return CP1254_HIGH[idx];
+    }
+    if (cp == 1255) {
+        return CP1255_HIGH[idx];
+    }
+    if (cp == 1256) {
+        return CP1256_HIGH[idx];
+    }
+    if (cp == 1257) {
+        return CP1257_HIGH[idx];
+    }
+    if (cp == 1258) {
+        return CP1258_HIGH[idx];
+    }
+    if (cp == 874) {
+        return CP874_HIGH[idx];
+    }
+    return CP1252_HIGH[idx];
+}
+
+fn proto_err(msg: StringView): SqlError {
+    return SqlError.with_detail(.protocol_error, 0, msg);
+}
+
+fn mismatch_err(msg: StringView): SqlError {
+    return SqlError.with_detail(.type_mismatch, 0, msg);
+}
+
+/// Decodes `VARCHAR`/`CHAR`/`TEXT` bytes using `coll`, either zero-copy (`from_scratch = false`)
+/// or converted into `scratch` (`from_scratch = true`).
+pub fn decode_varchar_to_scratch(
+    raw: Slice<u8>,
+    coll: &TdsCollation,
+    scratch: &mut ArrayList<u8>
+): (bool, usize, usize) fails SqlError {
+    let cp = code_page_for_collation(coll);
+    if (cp == 932 || cp == 936 || cp == 949 || cp == 950) {
+        return err(dbcs_hint_err(cp));
+    }
+    if (cp == 0) {
+        if (!utf8::validate(raw)) {
+            return err(proto_err("invalid UTF-8 in TDS UTF-8 varchar column"));
+        }
+        return ok((false, 0, raw.len()));
+    }
+    // Single-byte code page: ASCII fast check (zero copy when all bytes < 0x80).
+    var all_ascii = true;
+    var i: usize = 0;
+    while (i < raw.len()) {
+        if (raw[i] >= 0x80) {
+            all_ascii = false;
+            break;
+        }
+        i += 1;
+    }
+    if (all_ascii) {
+        return ok((false, 0, raw.len()));
+    }
+    let start = scratch.len();
+    discard scratch.try_reserve(raw.len() * 2);
+    var enc: u8[4] = [0; 4];
+    i = 0;
+    while (i < raw.len()) {
+        let b = raw[i];
+        if (b < 0x80) {
+            scratch.push(b);
+        } else {
+            let u = cp_lookup(cp, (b - 0x80) as usize);
+            if (u == 0xFFFD) {
+                return err(mismatch_err("unmapped byte in Windows code page varchar column"));
+            }
+            if let ch = char.from_u32(u as u32) {
+                let n = utf8::encode(ch, enc[0..4]);
+                scratch.extend_from_slice(enc[0..n]);
+            }
+        }
+        i += 1;
+    }
+    return ok((true, start, scratch.len()));
+}
+
+/// Decodes UTF-16LE bytes into UTF-8 appended to `scratch`.
+pub fn decode_utf16le_to_scratch(raw: Slice<u8>, scratch: &mut ArrayList<u8>): (usize, usize) fails SqlError {
+    if ((raw.len() & 1) != 0) {
+        return err(proto_err("odd byte length in TDS NVARCHAR/NCHAR cell"));
+    }
+    let start = scratch.len();
+    discard scratch.try_reserve(raw.len());
+    var enc: u8[4] = [0; 4];
+    var i: usize = 0;
+    while (i < raw.len()) {
+        let u = (raw[i] as u16) | ((raw[i + 1] as u16) << 8);
+        i += 2;
+        var cp: u32 = u as u32;
+        if (u >= 0xD800 && u <= 0xDBFF) {
+            if (i + 2 > raw.len()) {
+                return err(proto_err("truncated surrogate pair in TDS NVARCHAR cell"));
+            }
+            let lo = (raw[i] as u16) | ((raw[i + 1] as u16) << 8);
+            if (lo < 0xDC00 || lo > 0xDFFF) {
+                return err(proto_err("invalid surrogate pair in TDS NVARCHAR cell"));
+            }
+            i += 2;
+            cp = 0x10000 + (((u - 0xD800) as u32) << 10) + ((lo - 0xDC00) as u32);
+        } else if (u >= 0xDC00 && u <= 0xDFFF) {
+            return err(proto_err("unpaired low surrogate in TDS NVARCHAR cell"));
+        }
+        if let ch = char.from_u32(cp) {
+            let n = utf8::encode(ch, enc[0..4]);
+            scratch.extend_from_slice(enc[0..n]);
+        } else {
+            return err(proto_err("invalid Unicode scalar in TDS NVARCHAR cell"));
+        }
+    }
+    return ok((start, scratch.len()));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Calendar & numeric helpers
+// ---------------------------------------------------------------------------------------------
+
+/// Converts proleptic Gregorian `(year, month, day)` to days since `1970-01-01`.
+pub fn days_from_civil(y_in: i32, m_in: u8, d_in: u8): i64 {
+    var y = y_in as i64;
+    let m = m_in as i64;
+    let d = d_in as i64;
+    if (m <= 2) {
+        y -= 1;
+    }
+    let era_num: i64 = if (y >= 0) { y } else { y - 399 };
+    let era = era_num / 400;
+    let yoe = y - era * 400;
+    let m_adj: i64 = if (m > 2) { m - 3 } else { m + 9 };
+    let doy = (153 * m_adj + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+/// Converts days since `1970-01-01` to proleptic Gregorian `(year, month, day)`.
+pub fn civil_from_days(z_in: i64): (i32, u8, u8) {
+    let z = z_in + 719468;
+    let era_num: i64 = if (z >= 0) { z } else { z - 146096 };
+    let era = era_num / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y0 = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m: i64 = if (mp < 10) { mp + 3 } else { mp - 9 };
+    let y_off: i64 = if (m <= 2) { 1 } else { 0 };
+    let y = y0 + y_off;
+    return (y as i32, m as u8, d as u8);
+}
+
+fn read_u16_le_at(b: Slice<u8>, at: usize): u16 {
+    return (b[at] as u16) | ((b[at + 1] as u16) << 8);
+}
+
+fn read_i16_le_at(b: Slice<u8>, at: usize): i16 {
+    return read_u16_le_at(b, at).cast_signed();
+}
+
+fn read_u24_le_at(b: Slice<u8>, at: usize): u32 {
+    return (b[at] as u32) | ((b[at + 1] as u32) << 8) | ((b[at + 2] as u32) << 16);
+}
+
+fn read_u32_le_at(b: Slice<u8>, at: usize): u32 {
+    return (b[at] as u32) | ((b[at + 1] as u32) << 8) | ((b[at + 2] as u32) << 16) | ((b[at + 3] as u32) << 24);
+}
+
+fn read_i32_le_at(b: Slice<u8>, at: usize): i32 {
+    return read_u32_le_at(b, at).cast_signed();
+}
+
+fn read_u64_le_at(b: Slice<u8>, at: usize): u64 {
+    let lo = read_u32_le_at(b, at) as u64;
+    let hi = read_u32_le_at(b, at + 4) as u64;
+    return lo | (hi << 32);
+}
+
+fn read_i64_le_at(b: Slice<u8>, at: usize): i64 {
+    return read_u64_le_at(b, at).cast_signed();
+}
+
+fn scale_pow10(scale: u8): u64 {
+    var p: u64 = 1;
+    var i: u8 = scale;
+    while (i < 9) {
+        p *= 10;
+        i += 1;
+    }
+    return p;
+}
+
+/// Decodes TDS `DATEN` (3-byte days since `0001-01-01`).
+pub fn decode_tds_date(raw: Slice<u8>): Date fails SqlError {
+    if (raw.len() != 3) {
+        return err(proto_err("TDS DATE must be 3 bytes"));
+    }
+    let days_since_0001 = read_u24_le_at(raw, 0) as i64;
+    let (y, m, d) = civil_from_days(days_since_0001 - DAYS_0001_TO_1970);
+    match Date.new(y, m, d) {
+        ok(dt) => {
+            return ok(dt);
+        },
+        err(_) => {
+            return err(proto_err("TDS DATE out of valid range"));
+        },
+    }
+}
+
+/// Decodes TDS `TIMEN(scale)` (3, 4, or 5 bytes LE ticks of `10^(-scale)` seconds).
+pub fn decode_tds_time(raw: Slice<u8>, scale: u8): Time fails SqlError {
+    if (raw.len() < 3 || raw.len() > 5 || scale > 7) {
+        return err(proto_err("invalid TDS TIME length or scale"));
+    }
+    var ticks: u64 = 0;
+    var i: usize = 0;
+    while (i < raw.len()) {
+        ticks = ticks | ((raw[i] as u64) << ((i * 8) as u64));
+        i += 1;
+    }
+    let mult = scale_pow10(scale);
+    if (ticks > 86400000000000 / mult) {
+        return err(proto_err("TDS TIME value exceeds 24 hours"));
+    }
+    let total_ns = ticks * mult;
+    if (total_ns >= 86400000000000) {
+        return err(proto_err("TDS TIME value >= 24 hours"));
+    }
+    let total_secs = total_ns / 1000000000;
+    let nanos = (total_ns % 1000000000) as u32;
+    let hour = (total_secs / 3600) as u8;
+    let minute = ((total_secs % 3600) / 60) as u8;
+    let second = (total_secs % 60) as u8;
+    match Time.new(hour, minute, second, nanos) {
+        ok(t) => {
+            return ok(t);
+        },
+        err(_) => {
+            return err(proto_err("TDS TIME components out of range"));
+        },
+    }
+}
+
+/// Decodes TDS `DATETIME2N(scale)` (time bytes + 3-byte date).
+pub fn decode_tds_datetime2(raw: Slice<u8>, scale: u8): Timestamp fails SqlError {
+    if (raw.len() < 6 || raw.len() > 8) {
+        return err(proto_err("invalid TDS DATETIME2 length"));
+    }
+    let time_len = raw.len() - 3;
+    let t = try decode_tds_time(raw[0..time_len], scale);
+    let d = try decode_tds_date(raw[time_len..raw.len()]);
+    return ok(Timestamp { date: d, time: t });
+}
+
+/// Decodes TDS `DATETIME` (8 bytes: `i32` days since 1900-01-01 + `u32` ticks of 1/300s).
+pub fn decode_tds_datetime(raw: Slice<u8>): Timestamp fails SqlError {
+    if (raw.len() != 8) {
+        return err(proto_err("TDS DATETIME must be 8 bytes"));
+    }
+    let days_1900 = read_i32_le_at(raw, 0) as i64;
+    let ticks = read_u32_le_at(raw, 4) as u64;
+    if (ticks >= 25920000) {
+        return err(proto_err("TDS DATETIME ticks out of 24-hour range"));
+    }
+    let (y, m, d) = civil_from_days(days_1900 - DAYS_1900_TO_1970);
+    let dt = match Date.new(y, m, d) {
+        ok(x) => x,
+        err(_) => {
+            return err(proto_err("TDS DATETIME date out of range"));
+        },
+    };
+    let total_secs = ticks / 300;
+    let rem_ticks = ticks % 300;
+    // SQL Server rounds 1/300s ticks to nearest millisecond (.000, .003, .007).
+    var ms = (rem_ticks * 1000 + 150) / 300;
+    if (ms >= 1000) {
+        ms = 999;
+    }
+    let hour = (total_secs / 3600) as u8;
+    let minute = ((total_secs % 3600) / 60) as u8;
+    let second = (total_secs % 60) as u8;
+    let tm = match Time.new(hour, minute, second, (ms * 1000000) as u32) {
+        ok(x) => x,
+        err(_) => {
+            return err(proto_err("TDS DATETIME time out of range"));
+        },
+    };
+    return ok(Timestamp { date: dt, time: tm });
+}
+
+/// Decodes TDS `SMALLDATETIME` (4 bytes: `u16` days since 1900-01-01 + `u16` minutes since midnight).
+pub fn decode_tds_smalldatetime(raw: Slice<u8>): Timestamp fails SqlError {
+    if (raw.len() != 4) {
+        return err(proto_err("TDS SMALLDATETIME must be 4 bytes"));
+    }
+    let days_1900 = read_u16_le_at(raw, 0) as i64;
+    let mins = read_u16_le_at(raw, 2);
+    if (mins >= 1440) {
+        return err(proto_err("TDS SMALLDATETIME minutes >= 1440"));
+    }
+    let (y, m, d) = civil_from_days(days_1900 - DAYS_1900_TO_1970);
+    let dt = match Date.new(y, m, d) {
+        ok(x) => x,
+        err(_) => {
+            return err(proto_err("TDS SMALLDATETIME date out of range"));
+        },
+    };
+    let tm = match Time.new((mins / 60) as u8, (mins % 60) as u8, 0, 0) {
+        ok(x) => x,
+        err(_) => {
+            return err(proto_err("TDS SMALLDATETIME time out of range"));
+        },
+    };
+    return ok(Timestamp { date: dt, time: tm });
+}
+
+fn push_padded_digits(out: &mut ArrayList<u8>, v: u64, width: usize) {
+    var digits: u8[20] = [0; 20];
+    var n: usize = 0;
+    var x = v;
+    while (true) {
+        digits[n] = b'0' + ((x % 10) as u8);
+        n += 1;
+        x /= 10;
+        if (x == 0) {
+            break;
+        }
+    }
+    var pad = n;
+    while (pad < width) {
+        out.push(b'0');
+        pad += 1;
+    }
+    while (n > 0) {
+        n -= 1;
+        out.push(digits[n]);
+    }
+}
+
+/// Decodes TDS `DATETIMEOFFSETN(scale)` (UTC time + UTC date + i16 offset minutes)
+/// into canonical UTC zoned text `"YYYY-MM-DD HH:MM:SS[.f]+00:00"` appended to `scratch`.
+pub fn decode_tds_datetimeoffset_to_scratch(
+    raw: Slice<u8>,
+    scale: u8,
+    scratch: &mut ArrayList<u8>
+): (usize, usize) fails SqlError {
+    if (raw.len() < 8 || raw.len() > 10) {
+        return err(proto_err("invalid TDS DATETIMEOFFSET length"));
+    }
+    let time_len = raw.len() - 5;
+    let t = try decode_tds_time(raw[0..time_len], scale);
+    let d = try decode_tds_date(raw[time_len..time_len + 3]);
+    let off_mins = read_i16_le_at(raw, time_len + 3);
+    if (off_mins < -840 || off_mins > 840) {
+        return err(proto_err("TDS DATETIMEOFFSET offset minutes out of range"));
+    }
+    let ts = Timestamp { date: d, time: t };
+    let text = ts.to_text();
+    let start = scratch.len();
+    scratch.extend_from_slice(text.view().bytes());
+    scratch.extend_from_slice("+00:00".bytes());
+    return ok((start, scratch.len()));
+}
+
+/// Decodes TDS `GUID` (16-byte mixed-endian 4-2-2-8) into `Uuid`.
+pub fn decode_tds_guid(raw: Slice<u8>): Uuid fails SqlError {
+    if (raw.len() != 16) {
+        return err(proto_err("TDS GUID must be 16 bytes"));
+    }
+    return ok(
+        Uuid {
+            bytes: [
+                raw[3],
+                raw[2],
+                raw[1],
+                raw[0],
+                raw[5],
+                raw[4],
+                raw[7],
+                raw[6],
+                raw[8],
+                raw[9],
+                raw[10],
+                raw[11],
+                raw[12],
+                raw[13],
+                raw[14],
+                raw[15],
+            ],
+        }
+    );
+}
+
+/// Encodes `Uuid` into 16-byte mixed-endian TDS `GUID` bytes.
+pub fn encode_tds_guid(u: &Uuid): u8[16] {
+    let b = u.bytes;
+    return [
+        b[3],
+        b[2],
+        b[1],
+        b[0],
+        b[5],
+        b[4],
+        b[7],
+        b[6],
+        b[8],
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15],
+    ];
+}
+
+/// Formats signed scaled integer (`v * 10^-scale`, 4 for `MONEY`/`SMALLMONEY`) into `scratch`.
+fn format_scaled_i64_to_scratch(v: i64, scale: usize, scratch: &mut ArrayList<u8>): (usize, usize) {
+    let start = scratch.len();
+    let neg = v < 0;
+    let mag: u64 = if (neg) { ((-(v + 1)) as u64) + 1 } else { v as u64 };
+    var rev = ArrayList<u8>.with_capacity(24);
+    var x = mag;
+    while (x > 0) {
+        rev.push(b'0' + ((x % 10) as u8));
+        x /= 10;
+    }
+    if (neg && mag != 0) {
+        scratch.push(b'-');
+    }
+    if (scale == 0) {
+        if (rev.is_empty()) {
+            scratch.push(b'0');
+        } else {
+            var ri = rev.len();
+            while (ri > 0) {
+                ri -= 1;
+                scratch.push(rev[ri]);
+            }
+        }
+        return (start, scratch.len());
+    }
+    if (rev.len() <= scale) {
+        scratch.push(b'0');
+        scratch.push(b'.');
+        var z: usize = scale - rev.len();
+        while (z > 0) {
+            scratch.push(b'0');
+            z -= 1;
+        }
+        var ri = rev.len();
+        while (ri > 0) {
+            ri -= 1;
+            scratch.push(rev[ri]);
+        }
+    } else {
+        var ri = rev.len();
+        while (ri > scale) {
+            ri -= 1;
+            scratch.push(rev[ri]);
+        }
+        scratch.push(b'.');
+        while (ri > 0) {
+            ri -= 1;
+            scratch.push(rev[ri]);
+        }
+    }
+    return (start, scratch.len());
+}
+
+/// Decodes TDS `MONEY` (`8` bytes: `hi: i32 LE` + `lo: u32 LE`) or `SMALLMONEY` (`4` bytes: `i32 LE`).
+pub fn decode_tds_money_to_scratch(raw: Slice<u8>, scratch: &mut ArrayList<u8>): (usize, usize) fails SqlError {
+    if (raw.len() == 4) {
+        let v = read_i32_le_at(raw, 0) as i64;
+        return ok(format_scaled_i64_to_scratch(v, 4, scratch));
+    }
+    if (raw.len() == 8) {
+        let hi = read_i32_le_at(raw, 0) as i64;
+        let lo = read_u32_le_at(raw, 4) as i64;
+        let v = (hi << 32) | lo;
+        return ok(format_scaled_i64_to_scratch(v, 4, scratch));
+    }
+    return err(proto_err("TDS MONEY/SMALLMONEY must be 4 or 8 bytes"));
+}
+
+/// Decodes TDS `DECIMALN`/`NUMERICN` (1-byte sign `1=pos/0=neg` + LE magnitude up to 16 bytes)
+/// into canonical decimal ASCII text appended to `scratch`.
+pub fn decode_tds_decimal_to_scratch(
+    raw: Slice<u8>,
+    scale: u8,
+    scratch: &mut ArrayList<u8>
+): (usize, usize) fails SqlError {
+    if (raw.len() != 5 && raw.len() != 9 && raw.len() != 13 && raw.len() != 17) {
+        return err(proto_err("invalid TDS DECIMAL/NUMERIC byte length"));
+    }
+    let sign = raw[0];
+    if (sign != 0 && sign != 1) {
+        return err(proto_err("invalid TDS DECIMAL/NUMERIC sign byte"));
+    }
+    let neg = sign == 0;
+    let mag_bytes = raw.len() - 1;
+    var words: u32[4] = [0; 4];
+    let nwords = mag_bytes / 4;
+    var wi: usize = 0;
+    while (wi < nwords) {
+        words[wi] = read_u32_le_at(raw, 1 + wi * 4);
+        wi += 1;
+    }
+
+    var rev = ArrayList<u8>.with_capacity(40);
+    while (words[0] != 0 || words[1] != 0 || words[2] != 0 || words[3] != 0) {
+        var rem: u64 = 0;
+        var k: usize = 4;
+        while (k > 0) {
+            k -= 1;
+            let num = (rem << 32) | (words[k] as u64);
+            words[k] = (num / 10) as u32;
+            rem = num % 10;
+        }
+        rev.push(b'0' + (rem as u8));
+    }
+
+    let start = scratch.len();
+    let sc = scale as usize;
+    let is_zero = rev.is_empty();
+    if (neg && !is_zero) {
+        scratch.push(b'-');
+    }
+    if (sc == 0) {
+        if (is_zero) {
+            scratch.push(b'0');
+        } else {
+            var ri = rev.len();
+            while (ri > 0) {
+                ri -= 1;
+                scratch.push(rev[ri]);
+            }
+        }
+        return ok((start, scratch.len()));
+    }
+    if (rev.len() <= sc) {
+        scratch.push(b'0');
+        scratch.push(b'.');
+        var z: usize = sc - rev.len();
+        while (z > 0) {
+            scratch.push(b'0');
+            z -= 1;
+        }
+        var ri = rev.len();
+        while (ri > 0) {
+            ri -= 1;
+            scratch.push(rev[ri]);
+        }
+    } else {
+        var ri = rev.len();
+        while (ri > sc) {
+            ri -= 1;
+            scratch.push(rev[ri]);
+        }
+        scratch.push(b'.');
+        while (ri > 0) {
+            ri -= 1;
+            scratch.push(rev[ri]);
+        }
+    }
+    return ok((start, scratch.len()));
+}
+
+/// Encodes `Decimal` into TDS `DECIMALN` components: `(precision, scale, sign_byte, le_words_16)`.
+/// Fails with `invalid_argument` if precision > 38 or scale > 38.
+pub fn encode_tds_decimal(d: &Decimal): (u8, u8, u8, u8[16]) fails SqlError {
+    let sc_sz = d.scale();
+    let prec_sz = d.precision();
+    if (sc_sz > 38 || prec_sz > 38) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "decimal precision/scale exceeds SQL Server limit (38)"
+            )
+        );
+    }
+    let b = d.view().bytes();
+    var i: usize = 0;
+    var neg = false;
+    if (i < b.len() && b[i] == b'-') {
+        neg = true;
+        i += 1;
+    }
+    var words: u32[4] = [0; 4];
+    var non_zero = false;
+    while (i < b.len()) {
+        let ch = b[i];
+        i += 1;
+        if (ch == b'.') {
+            continue;
+        }
+        if (ch < b'0' || ch > b'9') {
+            return err(SqlError.with_detail(.invalid_argument, 0, "invalid decimal digit"));
+        }
+        let digit = (ch - b'0') as u64;
+        if (digit != 0) {
+            non_zero = true;
+        }
+        var carry = digit;
+        var k: usize = 0;
+        while (k < 4) {
+            let sum = (words[k] as u64) * 10 + carry;
+            words[k] = (sum & 0xFFFFFFFF) as u32;
+            carry = sum >> 32;
+            k += 1;
+        }
+        if (carry != 0) {
+            return err(
+                SqlError.with_detail(
+                    .invalid_argument,
+                    0,
+                    "decimal magnitude exceeds 128-bit SQL Server limit"
+                )
+            );
+        }
+    }
+    var out: u8[16] = [0; 16];
+    var wi: usize = 0;
+    while (wi < 4) {
+        let w = words[wi];
+        out[wi * 4] = (w & 0xFF) as u8;
+        out[wi * 4 + 1] = ((w >> 8) & 0xFF) as u8;
+        out[wi * 4 + 2] = ((w >> 16) & 0xFF) as u8;
+        out[wi * 4 + 3] = ((w >> 24) & 0xFF) as u8;
+        wi += 1;
+    }
+    let sign_byte: u8 = if (neg && non_zero) { 0 } else { 1 };
+    let prec_out: u8 = if (prec_sz == 0) { 1 } else { prec_sz as u8 };
+    return ok((prec_out, sc_sz as u8, sign_byte, out));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Row cell decoding
+// ---------------------------------------------------------------------------------------------
+
+/// One decoded cell of the current result row.
+pub struct DecodedCell {
+    pub col_type: i32;
+    pub i64_val: i64;
+    pub f64_val: f64;
+    pub bool_val: bool;
+    pub date_val: Date;
+    pub time_val: Time;
+    pub uuid_val: Uuid;
+    pub start: usize;
+    pub end: usize;
+    pub from_scratch: bool;
+}
+
+fn default_cell(col_type: i32): DecodedCell {
+    return DecodedCell {
+        col_type: col_type,
+        i64_val: 0,
+        f64_val: 0.0,
+        bool_val: false,
+        date_val: Date { year: 1, month: 1, day: 1 },
+        time_val: Time { hour: 0, minute: 0, second: 0, nanosecond: 0 },
+        uuid_val: Uuid { bytes: [0; 16] },
+        start: 0,
+        end: 0,
+        from_scratch: false,
+    };
+}
+
+/// Converts a `DecodedCell` into an owned `SqlValue` matching ODBC Driver 18 output.
+pub fn DecodedCell.to_sql_value(self: &Self, raw: Slice<u8>, scratch: Slice<u8>): SqlValue fails SqlError {
+    let slice = if (self.from_scratch) {
+        scratch[self.start..self.end]
+    } else {
+        raw[self.start..self.end]
+    };
+    if (self.col_type == COL_NULL) {
+        return ok(SqlValue.null_val);
+    }
+    if (self.col_type == COL_INTEGER) {
+        return ok(SqlValue.i64_val { v: self.i64_val });
+    }
+    if (self.col_type == COL_FLOAT) {
+        return ok(SqlValue.f64_val { v: self.f64_val });
+    }
+    if (self.col_type == COL_BOOL) {
+        return ok(SqlValue.bool_val { v: self.bool_val });
+    }
+    if (self.col_type == COL_BLOB) {
+        var b = ArrayList<u8>.with_capacity(slice.len());
+        b.extend_from_slice(slice);
+        return ok(SqlValue.bytes_val { v: move b });
+    }
+    if (self.col_type == COL_DATE) {
+        return ok(SqlValue.text_val { v: self.date_val.to_text() });
+    }
+    if (self.col_type == COL_TIME) {
+        return ok(SqlValue.text_val { v: self.time_val.to_text() });
+    }
+    if (self.col_type == COL_TIMESTAMP) {
+        let ts = Timestamp { date: self.date_val, time: self.time_val };
+        return ok(SqlValue.text_val { v: ts.to_text() });
+    }
+    if (self.col_type == COL_UUID) {
+        return ok(SqlValue.text_val { v: self.uuid_val.to_text() });
+    }
+    let sv = match utf8::view(slice) {
+        ok(v) => v,
+        err(_) => {
+            return err(proto_err("invalid UTF-8 in TDS text cell"));
+        },
+    };
+    return ok(SqlValue.text_val { v: String.from(sv) });
+}
+
+/// Decodes one row's `CellSpan`s into `out_cells` using `raw` and `scratch`.
+/// `scratch` may already hold PLP bytes referenced by `spans` (`from_scratch == true`).
+pub fn decode_row_cells(
+    raw: Slice<u8>,
+    cols: Slice<ColumnMeta>,
+    spans: Slice<CellSpan>,
+    scratch: &mut ArrayList<u8>,
+    out_cells: &mut ArrayList<DecodedCell>
+): void fails SqlError {
+    if (cols.len() != spans.len()) {
+        return err(proto_err("TDS row column count mismatch"));
+    }
+    out_cells.clear();
+    out_cells.reserve(cols.len());
+    var i: usize = 0;
+    while (i < cols.len()) {
+        let sp = spans[i];
+        if (sp.is_null) {
+            out_cells.push(default_cell(COL_NULL));
+            i += 1;
+            continue;
+        }
+        let ti = &cols[i].ti;
+        let ty = ti.type_id;
+
+        if (ty == token::TY_NVARCHAR || ty == token::TY_NCHAR || ty == token::TY_NTEXT || ty == token::TY_XML) {
+            var cell = default_cell(COL_TEXT);
+            if (sp.from_scratch) {
+                var tmp = ArrayList<u8>.with_capacity(sp.end - sp.start);
+                tmp.extend_from_slice(scratch.as_slice()[sp.start..sp.end]);
+                let span = try decode_utf16le_to_scratch(tmp.as_slice(), scratch);
+                cell.start = span.0;
+                cell.end = span.1;
+            } else {
+                let span = try decode_utf16le_to_scratch(raw[sp.start..sp.end], scratch);
+                cell.start = span.0;
+                cell.end = span.1;
+            }
+            cell.from_scratch = true;
+            out_cells.push(cell);
+            i += 1;
+            continue;
+        }
+        if (ty == token::TY_BIGVARCHAR || ty == token::TY_BIGCHAR || ty == token::TY_TEXT) {
+            var cell = default_cell(COL_TEXT);
+            if (sp.from_scratch) {
+                var tmp = ArrayList<u8>.with_capacity(sp.end - sp.start);
+                tmp.extend_from_slice(scratch.as_slice()[sp.start..sp.end]);
+                let res = try decode_varchar_to_scratch(
+                    tmp.as_slice(),
+                    &ti.collation,
+                    scratch
+                );
+                if (res.0) {
+                    cell.start = res.1;
+                    cell.end = res.2;
+                    cell.from_scratch = true;
+                } else {
+                    cell.start = sp.start;
+                    cell.end = sp.end;
+                    cell.from_scratch = true;
+                }
+            } else {
+                let res = try decode_varchar_to_scratch(
+                    raw[sp.start..sp.end],
+                    &ti.collation,
+                    scratch
+                );
+                if (res.0) {
+                    cell.start = res.1;
+                    cell.end = res.2;
+                    cell.from_scratch = true;
+                } else {
+                    cell.start = sp.start;
+                    cell.end = sp.end;
+                    cell.from_scratch = false;
+                }
+            }
+            out_cells.push(cell);
+            i += 1;
+            continue;
+        }
+        if (ty == token::TY_BIGVARBINARY || ty == token::TY_BIGBINARY || ty == token::TY_IMAGE) {
+            var cell = default_cell(COL_BLOB);
+            cell.start = sp.start;
+            cell.end = sp.end;
+            cell.from_scratch = sp.from_scratch;
+            out_cells.push(cell);
+            i += 1;
+            continue;
+        }
+        if (sp.from_scratch) {
+            return err(proto_err("unexpected PLP buffer source for scalar TDS column"));
+        }
+        let bytes = raw[sp.start..sp.end];
+
+        if (ty == token::TY_INT1 || ty == token::TY_INT2 || ty == token::TY_INT4 || ty == token::TY_INT8 || ty == token::TY_INTN) {
+            var cell = default_cell(COL_INTEGER);
+            if (bytes.len() == 1) {
+                cell.i64_val = bytes[0] as i64;
+            } else if (bytes.len() == 2) {
+                cell.i64_val = read_i16_le_at(bytes, 0) as i64;
+            } else if (bytes.len() == 4) {
+                cell.i64_val = read_i32_le_at(bytes, 0) as i64;
+            } else if (bytes.len() == 8) {
+                cell.i64_val = read_i64_le_at(bytes, 0);
+            } else {
+                return err(proto_err("invalid TDS integer byte length"));
+            }
+            out_cells.push(cell);
+        } else if (ty == token::TY_BIT || ty == token::TY_BITN) {
+            if (bytes.len() != 1) {
+                return err(proto_err("TDS BIT cell must be 1 byte"));
+            }
+            var cell = default_cell(COL_BOOL);
+            cell.bool_val = bytes[0] != 0;
+            out_cells.push(cell);
+        } else if (ty == token::TY_FLT4 || ty == token::TY_FLT8 || ty == token::TY_FLTN) {
+            var cell = default_cell(COL_FLOAT);
+            if (bytes.len() == 4) {
+                let bits = read_u32_le_at(bytes, 0);
+                cell.f64_val = (memory::bitcast<f32>(bits)) as f64;
+            } else if (bytes.len() == 8) {
+                let bits = read_u64_le_at(bytes, 0);
+                cell.f64_val = memory::bitcast<f64>(bits);
+            } else {
+                return err(proto_err("invalid TDS float byte length"));
+            }
+            out_cells.push(cell);
+        } else if (ty == token::TY_MONEY || ty == token::TY_MONEY4 || ty == token::TY_MONEYN) {
+            var cell = default_cell(COL_DECIMAL);
+            let span = try decode_tds_money_to_scratch(bytes, scratch);
+            cell.start = span.0;
+            cell.end = span.1;
+            cell.from_scratch = true;
+            out_cells.push(cell);
+        } else if (ty == token::TY_DECIMALN || ty == token::TY_NUMERICN) {
+            var cell = default_cell(COL_DECIMAL);
+            let span = try decode_tds_decimal_to_scratch(bytes, ti.scale, scratch);
+            cell.start = span.0;
+            cell.end = span.1;
+            cell.from_scratch = true;
+            out_cells.push(cell);
+        } else if (ty == token::TY_DATEN) {
+            var cell = default_cell(COL_DATE);
+            cell.date_val = try decode_tds_date(bytes);
+            out_cells.push(cell);
+        } else if (ty == token::TY_TIMEN) {
+            var cell = default_cell(COL_TIME);
+            cell.time_val = try decode_tds_time(bytes, ti.scale);
+            out_cells.push(cell);
+        } else if (ty == token::TY_DATETIME2N) {
+            var cell = default_cell(COL_TIMESTAMP);
+            let ts = try decode_tds_datetime2(bytes, ti.scale);
+            cell.date_val = ts.date;
+            cell.time_val = ts.time;
+            out_cells.push(cell);
+        } else if (ty == token::TY_DATETIME) {
+            var cell = default_cell(COL_TIMESTAMP);
+            let ts = try decode_tds_datetime(bytes);
+            cell.date_val = ts.date;
+            cell.time_val = ts.time;
+            out_cells.push(cell);
+        } else if (ty == token::TY_DATETIM4) {
+            var cell = default_cell(COL_TIMESTAMP);
+            let ts = try decode_tds_smalldatetime(bytes);
+            cell.date_val = ts.date;
+            cell.time_val = ts.time;
+            out_cells.push(cell);
+        } else if (ty == token::TY_DATETIMN) {
+            var cell = default_cell(COL_TIMESTAMP);
+            let ts = if (bytes.len() == 4) {
+                try decode_tds_smalldatetime(bytes)
+            } else if (bytes.len() == 8) {
+                try decode_tds_datetime(bytes)
+            } else {
+                return err(proto_err("invalid TDS DATETIMN length"));
+            };
+            cell.date_val = ts.date;
+            cell.time_val = ts.time;
+            out_cells.push(cell);
+        } else if (ty == token::TY_DATETIMEOFFSETN) {
+            var cell = default_cell(COL_TEXT);
+            let span = try decode_tds_datetimeoffset_to_scratch(bytes, ti.scale, scratch);
+            cell.start = span.0;
+            cell.end = span.1;
+            cell.from_scratch = true;
+            out_cells.push(cell);
+        } else if (ty == token::TY_GUID) {
+            var cell = default_cell(COL_UUID);
+            cell.uuid_val = try decode_tds_guid(bytes);
+            out_cells.push(cell);
+        } else if (ty == token::TY_BIGVARBINARY || ty == token::TY_BIGBINARY || ty == token::TY_IMAGE) {
+            var cell = default_cell(COL_BLOB);
+            cell.start = sp.start;
+            cell.end = sp.end;
+            cell.from_scratch = sp.from_scratch;
+            out_cells.push(cell);
+        } else if (ty == token::TY_NVARCHAR || ty == token::TY_NCHAR || ty == token::TY_NTEXT || ty == token::TY_XML) {
+            var cell = default_cell(COL_TEXT);
+            if (sp.from_scratch) {
+                // Copy PLP raw UTF-16LE bytes to avoid reading while appending to `scratch`.
+                var tmp = ArrayList<u8>.with_capacity(bytes.len());
+                tmp.extend_from_slice(bytes);
+                let span = try decode_utf16le_to_scratch(tmp.as_slice(), scratch);
+                cell.start = span.0;
+                cell.end = span.1;
+            } else {
+                let span = try decode_utf16le_to_scratch(bytes, scratch);
+                cell.start = span.0;
+                cell.end = span.1;
+            }
+            cell.from_scratch = true;
+            out_cells.push(cell);
+        } else if (ty == token::TY_BIGVARCHAR || ty == token::TY_BIGCHAR || ty == token::TY_TEXT) {
+            var cell = default_cell(COL_TEXT);
+            if (sp.from_scratch) {
+                var tmp = ArrayList<u8>.with_capacity(bytes.len());
+                tmp.extend_from_slice(bytes);
+                let res = try decode_varchar_to_scratch(
+                    tmp.as_slice(),
+                    &ti.collation,
+                    scratch
+                );
+                if (res.0) {
+                    cell.start = res.1;
+                    cell.end = res.2;
+                    cell.from_scratch = true;
+                } else {
+                    cell.start = sp.start;
+                    cell.end = sp.end;
+                    cell.from_scratch = true;
+                }
+            } else {
+                let res = try decode_varchar_to_scratch(bytes, &ti.collation, scratch);
+                if (res.0) {
+                    cell.start = res.1;
+                    cell.end = res.2;
+                    cell.from_scratch = true;
+                } else {
+                    cell.start = sp.start;
+                    cell.end = sp.end;
+                    cell.from_scratch = false;
+                }
+            }
+            out_cells.push(cell);
+        } else if (ty == token::TY_SSVARIANT || ty == token::TY_UDT) {
+            return err(
+                mismatch_err("SQL_VARIANT / UDT / TVP columns require explicit CAST in SQL")
+            );
+        } else {
+            return err(mismatch_err("unsupported TDS column type"));
+        }
+        i += 1;
+    }
+    return ok();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Parameter collection via ParamSink
+// ---------------------------------------------------------------------------------------------
+
+/// Tagged bound parameter collected in-place via `ParamSink` before RPC encoding.
+pub enum TdsParam {
+    null_val,
+    bool_val { pub v: bool },
+    i64_val { pub v: i64 },
+    f64_val { pub v: f64 },
+    text_val { pub v: String },
+    bytes_val { pub v: ArrayList<u8> },
+    date_val { pub v: Date },
+    time_val { pub v: Time },
+    timestamp_val { pub v: Timestamp },
+    decimal_val { pub v: Decimal },
+    uuid_val { pub v: Uuid },
+}
+
+/// `ParamSink` collecting TDS parameters from `WireArgs.bind_all`.
+pub struct TdsParamSink impl ParamSink {
+    pub params: ArrayList<TdsParam>;
+}
+
+/// Creates a `TdsParamSink` with initial capacity `cap`.
+pub fn TdsParamSink.new(cap: usize): TdsParamSink {
+    return TdsParamSink { params: ArrayList<TdsParam>.with_capacity(cap) };
+}
+
+pub fn TdsParamSink.ParamSink.null_value(self: &mut Self) {
+    self.params.push(TdsParam.null_val);
+}
+
+pub fn TdsParamSink.ParamSink.int64(self: &mut Self, v: i64) {
+    self.params.push(TdsParam.i64_val { v: v });
+}
+
+pub fn TdsParamSink.ParamSink.double(self: &mut Self, v: f64) {
+    self.params.push(TdsParam.f64_val { v: v });
+}
+
+pub fn TdsParamSink.ParamSink.text(self: &mut Self, v: StringView) {
+    self.params.push(TdsParam.text_val { v: String.from(v) });
+}
+
+pub fn TdsParamSink.ParamSink.blob(self: &mut Self, v: Slice<u8>) {
+    var out = ArrayList<u8>.with_capacity(v.len());
+    out.extend_from_slice(v);
+    self.params.push(TdsParam.bytes_val { v: move out });
+}
+
+pub fn TdsParamSink.ParamSink.param_copied(self: &mut Self, p: &SqlParam) {
+    match p {
+        .null_val => {
+            self.params.push(TdsParam.null_val);
+        },
+        .bool_val { v } => {
+            self.params.push(TdsParam.bool_val { v: *v });
+        },
+        .i64_val { v } => {
+            self.params.push(TdsParam.i64_val { v: *v });
+        },
+        .f64_val { v } => {
+            self.params.push(TdsParam.f64_val { v: *v });
+        },
+        .text_val { v } => {
+            self.params.push(TdsParam.text_val { v: String.from(v.view()) });
+        },
+        .bytes_val { v } => {
+            var out = ArrayList<u8>.with_capacity(v.len());
+            out.extend_from_slice(v.as_slice());
+            self.params.push(TdsParam.bytes_val { v: move out });
+        },
+        .date_val { v } => {
+            self.params.push(
+                TdsParam.date_val {
+                    v: Date { year: v.year, month: v.month, day: v.day }
+                }
+            );
+        },
+        .time_val { v } => {
+            self.params.push(
+                TdsParam.time_val {
+                    v: Time {
+                        hour: v.hour,
+                        minute: v.minute,
+                        second: v.second,
+                        nanosecond: v.nanosecond,
+                    },
+                }
+            );
+        },
+        .timestamp_val { v } => {
+            self.params.push(
+                TdsParam.timestamp_val {
+                    v: Timestamp {
+                        date: Date {
+                            year: v.date.year,
+                            month: v.date.month,
+                            day: v.date.day
+                        },
+                        time: Time {
+                            hour: v.time.hour,
+                            minute: v.time.minute,
+                            second: v.time.second,
+                            nanosecond: v.time.nanosecond,
+                        },
+                    },
+                }
+            );
+        },
+        .decimal_val { v } => {
+            self.params.push(TdsParam.decimal_val { v: v.clone() });
+        },
+        .uuid_val { v } => {
+            self.params.push(TdsParam.uuid_val { v: Uuid { bytes: v.bytes } });
+        },
+    }
+}
+
+pub fn TdsParamSink.ParamSink.date(self: &mut Self, v: &Date): bool {
+    self.params.push(
+        TdsParam.date_val { v: Date { year: v.year, month: v.month, day: v.day } }
+    );
+    return true;
+}
+
+pub fn TdsParamSink.ParamSink.time(self: &mut Self, v: &Time): bool {
+    self.params.push(
+        TdsParam.time_val {
+            v: Time {
+                hour: v.hour,
+                minute: v.minute,
+                second: v.second,
+                nanosecond: v.nanosecond,
+            },
+        }
+    );
+    return true;
+}
+
+pub fn TdsParamSink.ParamSink.timestamp(self: &mut Self, v: &Timestamp): bool {
+    self.params.push(
+        TdsParam.timestamp_val {
+            v: Timestamp {
+                date: Date {
+                    year: v.date.year,
+                    month: v.date.month,
+                    day: v.date.day
+                },
+                time: Time {
+                    hour: v.time.hour,
+                    minute: v.time.minute,
+                    second: v.time.second,
+                    nanosecond: v.time.nanosecond,
+                },
+            },
+        }
+    );
+    return true;
+}
+
+pub fn TdsParamSink.ParamSink.decimal(self: &mut Self, v: &Decimal): bool {
+    self.params.push(TdsParam.decimal_val { v: v.clone() });
+    return true;
+}
+
+pub fn TdsParamSink.ParamSink.uuid(self: &mut Self, v: &Uuid): bool {
+    self.params.push(TdsParam.uuid_val { v: Uuid { bytes: v.bytes } });
+    return true;
+}

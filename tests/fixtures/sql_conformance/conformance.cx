@@ -1040,7 +1040,9 @@ fn case_constraint_errors(ctx: &Ctx): i32 fails sql::SqlError {
         if (!is_engine_error(&e) || e.cause != .unique_violation || !e.is_unique_violation() || e.is_retryable()) {
             return ok(fail_with(1, &e));
         }
-        if (!ctx.is_sqlite() && !e.sqlstate_is("23000") && !e.sqlstate_is("23505")) {
+        if (!ctx.is_sqlite() && !(ctx.native && ctx.dialect == .mssql) && !e.sqlstate_is("23000") && !e.sqlstate_is(
+            "23505"
+        )) {
             return ok(fail_with(2, &e));
         }
     } else {

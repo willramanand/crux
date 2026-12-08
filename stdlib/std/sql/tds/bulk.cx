@@ -1,0 +1,951 @@
+/// TDS `BulkLoadBCP` (`0x07`) encoders: `SELECT TOP 0` column discovery,
+/// `INSERT BULK <table> (<cols>)` DDL builder, `COLMETADATA` (`0x81`), binary `ROW` (`0xD1`),
+/// and `DONE` (`0xFD`) trailer (`[MS-TDS]` sections 2.2.6.2, 2.2.7.4,
+/// `docs/architecture/sql-native-drivers.md` T2.2).
+///
+/// Layer: os.
+module std::sql::tds::bulk;
+
+import std::collection::ArrayList;
+import std::sql::error::SqlError;
+import std::sql::error::SqlErrorKind;
+import std::sql::tds::codec;
+import std::sql::tds::codec::TdsParam;
+import std::sql::tds::rpc;
+import std::sql::tds::token;
+import std::sql::tds::token::ColumnMeta;
+import std::sql::tds::token::TdsCollation;
+import std::sql::tds::token::TdsTypeInfo;
+import std::sql::types::Decimal;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+
+fn append_u16_le(out: &mut ArrayList<u8>, v: u16) {
+    out.push((v & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+}
+
+fn append_u32_le(out: &mut ArrayList<u8>, v: u32) {
+    out.push((v & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+    out.push(((v >> 16) & 0xFF) as u8);
+    out.push(((v >> 24) & 0xFF) as u8);
+}
+
+fn append_u64_le(out: &mut ArrayList<u8>, v: u64) {
+    var i: usize = 0;
+    while (i < 8) {
+        out.push(((v >> ((i * 8) as u64)) & 0xFF) as u8);
+        i += 1;
+    }
+}
+
+fn append_i16_le(out: &mut ArrayList<u8>, v: i16) {
+    append_u16_le(out, v.cast_unsigned());
+}
+
+fn append_i32_le(out: &mut ArrayList<u8>, v: i32) {
+    append_u32_le(out, v.cast_unsigned());
+}
+
+fn append_i64_le(out: &mut ArrayList<u8>, v: i64) {
+    append_u64_le(out, v.cast_unsigned());
+}
+
+fn append_u24_le(out: &mut ArrayList<u8>, v: u32) {
+    out.push((v & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+    out.push(((v >> 16) & 0xFF) as u8);
+}
+
+fn append_u40_le(out: &mut ArrayList<u8>, v: u64) {
+    var i: usize = 0;
+    while (i < 5) {
+        out.push(((v >> ((i * 8) as u64)) & 0xFF) as u8);
+        i += 1;
+    }
+}
+
+fn append_usize_dec(out: &mut String, v: usize) {
+    if (v == 0) {
+        out.push('0');
+        return;
+    }
+    var buf: u8[20] = [0; 20];
+    var n: usize = 0;
+    var x = v;
+    while (x > 0) {
+        buf[n] = b'0' + ((x % 10) as u8);
+        n += 1;
+        x /= 10;
+    }
+    var rev: u8[20] = [0; 20];
+    var ri: usize = 0;
+    while (n > 0) {
+        n -= 1;
+        rev[ri] = buf[n];
+        ri += 1;
+    }
+    out.push_str(String.from_utf8_lossy(rev[0..ri]).view());
+}
+
+fn append_bracket_ident(out: &mut String, ident: StringView) {
+    out.push('[');
+    let b = ident.bytes();
+    var bytes = ArrayList<u8>.with_capacity(b.len());
+    var i: usize = 0;
+    while (i < b.len()) {
+        bytes.push(b[i]);
+        if (b[i] == b']') {
+            bytes.push(b']');
+        }
+        i += 1;
+    }
+    out.push_str(String.from_utf8_lossy(bytes.as_slice()).view());
+    out.push(']');
+}
+
+/// Builds `SELECT TOP 0 [col1], [col2], ... FROM <quoted_table>` to discover exact target column
+/// metadata (`COLMETADATA`) prior to `INSERT BULK`.
+pub fn build_probe_sql(quoted_table: StringView, cols: Slice<String>): String {
+    var out = String.with_capacity(32 + quoted_table.byte_len() + cols.len() * 16);
+    out.push_str("SELECT TOP 0 ");
+    var i: usize = 0;
+    while (i < cols.len()) {
+        if (i > 0) {
+            out.push_str(", ");
+        }
+        append_bracket_ident(&mut out, cols[i].view());
+        i += 1;
+    }
+    out.push_str(" FROM ");
+    out.push_str(quoted_table);
+    return move out;
+}
+
+fn append_tsql_col_decl(out: &mut String, ti: &TdsTypeInfo) fails SqlError {
+    let ty = ti.type_id;
+    if (ty == token::TY_BIT || ty == token::TY_BITN) {
+        out.push_str("bit");
+    } else if (ty == token::TY_INT1) {
+        out.push_str("tinyint");
+    } else if (ty == token::TY_INT2) {
+        out.push_str("smallint");
+    } else if (ty == token::TY_INT4) {
+        out.push_str("int");
+    } else if (ty == token::TY_INT8) {
+        out.push_str("bigint");
+    } else if (ty == token::TY_INTN) {
+        if (ti.max_len == 1) {
+            out.push_str("tinyint");
+        } else if (ti.max_len == 2) {
+            out.push_str("smallint");
+        } else if (ti.max_len == 4) {
+            out.push_str("int");
+        } else {
+            out.push_str("bigint");
+        }
+    } else if (ty == token::TY_FLT4) {
+        out.push_str("real");
+    } else if (ty == token::TY_FLT8) {
+        out.push_str("float");
+    } else if (ty == token::TY_FLTN) {
+        if (ti.max_len == 4) {
+            out.push_str("real");
+        } else {
+            out.push_str("float");
+        }
+    } else if (ty == token::TY_MONEY4) {
+        out.push_str("smallmoney");
+    } else if (ty == token::TY_MONEY || ty == token::TY_MONEYN) {
+        if (ty == token::TY_MONEYN && ti.max_len == 4) {
+            out.push_str("smallmoney");
+        } else {
+            out.push_str("money");
+        }
+    } else if (ty == token::TY_DECIMALN) {
+        out.push_str("decimal(");
+        append_usize_dec(out, ti.precision as usize);
+        out.push(',');
+        append_usize_dec(out, ti.scale as usize);
+        out.push(')');
+    } else if (ty == token::TY_NUMERICN) {
+        out.push_str("numeric(");
+        append_usize_dec(out, ti.precision as usize);
+        out.push(',');
+        append_usize_dec(out, ti.scale as usize);
+        out.push(')');
+    } else if (ty == token::TY_DATEN) {
+        out.push_str("date");
+    } else if (ty == token::TY_TIMEN) {
+        out.push_str("time(");
+        append_usize_dec(out, ti.scale as usize);
+        out.push(')');
+    } else if (ty == token::TY_DATETIME2N) {
+        out.push_str("datetime2(");
+        append_usize_dec(out, ti.scale as usize);
+        out.push(')');
+    } else if (ty == token::TY_DATETIMEOFFSETN) {
+        out.push_str("datetimeoffset(");
+        append_usize_dec(out, ti.scale as usize);
+        out.push(')');
+    } else if (ty == token::TY_DATETIME) {
+        out.push_str("datetime");
+    } else if (ty == token::TY_DATETIM4) {
+        out.push_str("smalldatetime");
+    } else if (ty == token::TY_DATETIMN) {
+        if (ti.max_len == 4) {
+            out.push_str("smalldatetime");
+        } else {
+            out.push_str("datetime");
+        }
+    } else if (ty == token::TY_GUID) {
+        out.push_str("uniqueidentifier");
+    } else if (ty == token::TY_NVARCHAR) {
+        if (ti.is_plp) {
+            out.push_str("nvarchar(max)");
+        } else {
+            out.push_str("nvarchar(");
+            append_usize_dec(out, (ti.max_len / 2) as usize);
+            out.push(')');
+        }
+    } else if (ty == token::TY_NCHAR) {
+        out.push_str("nchar(");
+        append_usize_dec(out, (ti.max_len / 2) as usize);
+        out.push(')');
+    } else if (ty == token::TY_NTEXT) {
+        out.push_str("ntext");
+    } else if (ty == token::TY_XML) {
+        out.push_str("xml");
+    } else if (ty == token::TY_BIGVARCHAR) {
+        if (ti.is_plp) {
+            out.push_str("varchar(max)");
+        } else {
+            out.push_str("varchar(");
+            append_usize_dec(out, ti.max_len as usize);
+            out.push(')');
+        }
+    } else if (ty == token::TY_BIGCHAR) {
+        out.push_str("char(");
+        append_usize_dec(out, ti.max_len as usize);
+        out.push(')');
+    } else if (ty == token::TY_TEXT) {
+        out.push_str("text");
+    } else if (ty == token::TY_BIGVARBINARY) {
+        if (ti.is_plp) {
+            out.push_str("varbinary(max)");
+        } else {
+            out.push_str("varbinary(");
+            append_usize_dec(out, ti.max_len as usize);
+            out.push(')');
+        }
+    } else if (ty == token::TY_BIGBINARY) {
+        out.push_str("binary(");
+        append_usize_dec(out, ti.max_len as usize);
+        out.push(')');
+    } else if (ty == token::TY_IMAGE) {
+        out.push_str("image");
+    } else {
+        return err(
+            SqlError.with_detail(
+                .type_mismatch,
+                0,
+                "unsupported SQL Server column type for BulkLoadBCP"
+            )
+        );
+    }
+    return ok();
+}
+
+/// Builds `INSERT BULK <quoted_table> ([c1] <type1>, ...)` SQL command.
+pub fn build_insert_bulk_sql(
+    quoted_table: StringView,
+    cols: Slice<String>,
+    meta: Slice<ColumnMeta>
+): String fails SqlError {
+    if (cols.len() != meta.len()) {
+        return err(
+            SqlError.with_detail(
+                .protocol_error,
+                0,
+                "BulkLoadBCP column metadata count mismatch"
+            )
+        );
+    }
+    var out = String.with_capacity(64 + quoted_table.byte_len() + cols.len() * 32);
+    out.push_str("INSERT BULK ");
+    out.push_str(quoted_table);
+    out.push_str(" (");
+    var i: usize = 0;
+    while (i < cols.len()) {
+        if (i > 0) {
+            out.push_str(", ");
+        }
+        append_bracket_ident(&mut out, cols[i].view());
+        out.push(' ');
+        try append_tsql_col_decl(&mut out, &meta[i].ti);
+        i += 1;
+    }
+    out.push(')');
+    return ok(move out);
+}
+
+fn append_type_info(out: &mut ArrayList<u8>, ti: &TdsTypeInfo) fails SqlError {
+    let ty = ti.type_id;
+    out.push(ty);
+    if (ty == token::TY_INT1 || ty == token::TY_BIT || ty == token::TY_INT2 || ty == token::TY_INT4 || ty == token::TY_INT8 || ty == token::TY_FLT4 || ty == token::TY_FLT8 || ty == token::TY_MONEY || ty == token::TY_MONEY4 || ty == token::TY_DATETIME || ty == token::TY_DATETIM4 || ty == token::TY_DATEN) {
+        return ok();
+    }
+    if (ty == token::TY_INTN || ty == token::TY_BITN || ty == token::TY_FLTN || ty == token::TY_MONEYN || ty == token::TY_DATETIMN || ty == token::TY_GUID) {
+        out.push(ti.max_len as u8);
+        return ok();
+    }
+    if (ty == token::TY_TIMEN || ty == token::TY_DATETIME2N || ty == token::TY_DATETIMEOFFSETN) {
+        out.push(ti.scale);
+        return ok();
+    }
+    if (ty == token::TY_DECIMALN || ty == token::TY_NUMERICN) {
+        out.push(17);
+        out.push(ti.precision);
+        out.push(ti.scale);
+        return ok();
+    }
+    if (ty == token::TY_BIGVARBINARY || ty == token::TY_BIGBINARY) {
+        if (ti.is_plp) {
+            append_u16_le(out, 0xFFFF);
+        } else {
+            append_u16_le(out, ti.max_len as u16);
+        }
+        return ok();
+    }
+    if (ty == token::TY_BIGVARCHAR || ty == token::TY_BIGCHAR || ty == token::TY_NVARCHAR || ty == token::TY_NCHAR) {
+        if (ti.is_plp) {
+            append_u16_le(out, 0xFFFF);
+        } else {
+            append_u16_le(out, ti.max_len as u16);
+        }
+        var ci: usize = 0;
+        while (ci < 5) {
+            out.push(ti.collation.raw[ci]);
+            ci += 1;
+        }
+        return ok();
+    }
+    if (ty == token::TY_XML) {
+        out.push(0); // SchemaPresent = 0
+        return ok();
+    }
+    if (ty == token::TY_TEXT || ty == token::TY_NTEXT || ty == token::TY_IMAGE) {
+        append_u32_le(out, ti.max_len);
+        if (ty != token::TY_IMAGE) {
+            var ci: usize = 0;
+            while (ci < 5) {
+                out.push(ti.collation.raw[ci]);
+                ci += 1;
+            }
+        }
+        // Dummy empty TABNAME part count = 1, length = 0
+        out.push(1);
+        append_u16_le(out, 0);
+        return ok();
+    }
+    return err(
+        SqlError.with_detail(.type_mismatch, 0, "unsupported BulkLoadBCP TYPE_INFO")
+    );
+}
+
+/// Appends `COLMETADATA` (`0x81`) token for `BulkLoadBCP` (`0x07`).
+pub fn append_bulk_colmetadata(out: &mut ArrayList<u8>, cols: Slice<ColumnMeta>) fails SqlError {
+    if (cols.len() == 0 || cols.len() > token::MAX_COLUMNS) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "invalid column count for BulkLoadBCP")
+        );
+    }
+    out.push(token::TOK_COLMETADATA);
+    append_u16_le(out, cols.len() as u16);
+    var i: usize = 0;
+    while (i < cols.len()) {
+        let c = &cols[i];
+        append_u32_le(out, c.user_type);
+        append_u16_le(out, c.flags);
+        try append_type_info(out, &c.ti);
+        // ColName as B_VARCHAR
+        let len_idx = out.len();
+        out.push(0);
+        let units = try rpc::append_utf16le_units(out, c.name.view());
+        if (units > 255) {
+            return err(
+                SqlError.with_detail(.invalid_argument, 0, "BulkLoadBCP column name too long")
+            );
+        }
+        out[len_idx] = units as u8;
+        i += 1;
+    }
+    return ok();
+}
+
+/// Appends the trailing `DONE` (`0xFD`) token terminating a `BulkLoadBCP` stream.
+pub fn append_bulk_done(out: &mut ArrayList<u8>) {
+    out.push(token::TOK_DONE);
+    append_u16_le(out, 0); // Status = DONE_FINAL
+    append_u16_le(out, 0); // CurCmd = 0
+    append_u64_le(out, 0); // RowCount = 0
+}
+
+fn pow10_u64(exp: u8): u64 {
+    var r: u64 = 1;
+    var i: u8 = 0;
+    while (i < exp) {
+        r *= 10;
+        i += 1;
+    }
+    return r;
+}
+
+fn encode_decimal_scaled(d: &Decimal, target_prec: u8, target_scale: u8): (u8, u8[16]) fails SqlError {
+    if (target_prec > 38 || target_scale > 38) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "target decimal precision/scale > 38")
+        );
+    }
+    let b = d.view().bytes();
+    var i: usize = 0;
+    var neg = false;
+    if (i < b.len() && b[i] == b'-') {
+        neg = true;
+        i += 1;
+    }
+    var digits = ArrayList<u8>.with_capacity(b.len());
+    var seen_dot = false;
+    var src_scale: usize = 0;
+    while (i < b.len()) {
+        let ch = b[i];
+        i += 1;
+        if (ch == b'.') {
+            seen_dot = true;
+            continue;
+        }
+        if (ch < b'0' || ch > b'9') {
+            return err(SqlError.with_detail(.invalid_argument, 0, "invalid decimal digit"));
+        }
+        digits.push(ch - b'0');
+        if (seen_dot) {
+            src_scale += 1;
+        }
+    }
+    let t_scale = target_scale as usize;
+    if (src_scale > t_scale) {
+        // Trim excess fractional digits only if all trailing digits are zero; else precision loss
+        var trim = src_scale - t_scale;
+        while (trim > 0) {
+            if (digits.is_empty()) {
+                break;
+            }
+            let last = digits[digits.len() - 1];
+            if (last != 0) {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "decimal scale exceeds target BulkLoadBCP column scale"
+                    )
+                );
+            }
+            discard digits.pop();
+            trim -= 1;
+        }
+    } else if (src_scale < t_scale) {
+        var pad = t_scale - src_scale;
+        while (pad > 0) {
+            digits.push(0);
+            pad -= 1;
+        }
+    }
+
+    var words: u32[4] = [0; 4];
+    var non_zero = false;
+    var di: usize = 0;
+    while (di < digits.len()) {
+        let dig = digits[di] as u64;
+        if (dig != 0) {
+            non_zero = true;
+        }
+        var carry = dig;
+        var k: usize = 0;
+        while (k < 4) {
+            let sum = (words[k] as u64) * 10 + carry;
+            words[k] = (sum & 0xFFFFFFFF) as u32;
+            carry = sum >> 32;
+            k += 1;
+        }
+        if (carry != 0) {
+            return err(
+                SqlError.with_detail(.invalid_argument, 0, "decimal overflow for BulkLoadBCP")
+            );
+        }
+        di += 1;
+    }
+    var out: u8[16] = [0; 16];
+    var wi: usize = 0;
+    while (wi < 4) {
+        let w = words[wi];
+        out[wi * 4] = (w & 0xFF) as u8;
+        out[wi * 4 + 1] = ((w >> 8) & 0xFF) as u8;
+        out[wi * 4 + 2] = ((w >> 16) & 0xFF) as u8;
+        out[wi * 4 + 3] = ((w >> 24) & 0xFF) as u8;
+        wi += 1;
+    }
+    let sign: u8 = if (neg && non_zero) { 0 } else { 1 };
+    return ok((sign, out));
+}
+
+fn time_len_for_scale(scale: u8): usize {
+    if (scale <= 2) {
+        return 3;
+    }
+    if (scale <= 4) {
+        return 4;
+    }
+    return 5;
+}
+
+fn append_scaled_time(
+    out: &mut ArrayList<u8>,
+    ticks_100ns: u64,
+    scale: u8,
+    nbytes: usize
+) {
+    let div = pow10_u64(if (scale < 7) { 7 - scale } else { 0 });
+    let scaled = ticks_100ns / div;
+    var i: usize = 0;
+    while (i < nbytes) {
+        out.push(((scaled >> ((i * 8) as u64)) & 0xFF) as u8);
+        i += 1;
+    }
+}
+
+fn append_bulk_cell_null(out: &mut ArrayList<u8>, col: &ColumnMeta) fails SqlError {
+    if ((col.flags & 0x01) == 0) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "cannot insert NULL into NOT NULL BulkLoadBCP column"
+            )
+        );
+    }
+    let ty = col.ti.type_id;
+    if (ty == token::TY_INTN || ty == token::TY_BITN || ty == token::TY_FLTN || ty == token::TY_MONEYN || ty == token::TY_DATETIMN || ty == token::TY_GUID || ty == token::TY_DATEN || ty == token::TY_TIMEN || ty == token::TY_DATETIME2N || ty == token::TY_DATETIMEOFFSETN || ty == token::TY_DECIMALN || ty == token::TY_NUMERICN) {
+        out.push(0);
+        return ok();
+    }
+    if (col.ti.is_plp || ty == token::TY_XML) {
+        append_u64_le(out, 0xFFFFFFFFFFFFFFFF);
+        return ok();
+    }
+    if (ty == token::TY_NVARCHAR || ty == token::TY_NCHAR || ty == token::TY_BIGVARCHAR || ty == token::TY_BIGCHAR || ty == token::TY_BIGVARBINARY || ty == token::TY_BIGBINARY) {
+        append_u16_le(out, 0xFFFF);
+        return ok();
+    }
+    if (ty == token::TY_TEXT || ty == token::TY_NTEXT || ty == token::TY_IMAGE) {
+        out.push(0);
+        return ok();
+    }
+    return err(
+        SqlError.with_detail(.invalid_argument, 0, "NULL not representable in fixed TDS column")
+    );
+}
+
+fn append_bulk_varchar_bytes(out: &mut ArrayList<u8>, s: StringView, ti: &TdsTypeInfo) fails SqlError {
+    var encoded = ArrayList<u8>.with_capacity(s.byte_len());
+    if (ti.collation.is_utf8) {
+        encoded.extend_from_slice(s.bytes());
+    } else {
+        // Single-byte ASCII/Windows-1252 subset check; non-ASCII fails cleanly if not CP1252-mappable
+        let b = s.bytes();
+        var i: usize = 0;
+        while (i < b.len()) {
+            let dec = if let d = utf8::decode_next(b, i) {
+                d
+            } else {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "invalid UTF-8 in BulkLoadBCP text"
+                    )
+                );
+            };
+            i += dec.length;
+            let cp = dec.scalar as u32;
+            if (cp < 0x80) {
+                encoded.push(cp as u8);
+            } else if (cp >= 0xA0 && cp <= 0xFF) {
+                encoded.push(cp as u8);
+            } else {
+                return err(
+                    SqlError.with_detail(
+                        .type_mismatch,
+                        0,
+                        "non-Latin1 character cannot be encoded into non-UTF8 VARCHAR column; use NVARCHAR or UTF-8 collation"
+                    )
+                );
+            }
+        }
+    }
+    if (ti.is_plp) {
+        let n = encoded.len();
+        append_u64_le(out, n as u64);
+        if (n > 0) {
+            append_u32_le(out, n as u32);
+            out.extend_from_slice(encoded.as_slice());
+        }
+        append_u32_le(out, 0);
+        return ok();
+    }
+    if (encoded.len() > ti.max_len as usize) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "VARCHAR value exceeds BulkLoadBCP column width"
+            )
+        );
+    }
+    if (ti.type_id == token::TY_TEXT) {
+        append_u32_le(out, encoded.len() as u32);
+    } else {
+        append_u16_le(out, encoded.len() as u16);
+    }
+    out.extend_from_slice(encoded.as_slice());
+    return ok();
+}
+
+/// Appends one `ROW` (`0xD1`) token to `out` matching `cols` order and `TYPE_INFO`.
+pub fn append_bulk_row(
+    out: &mut ArrayList<u8>,
+    cols: Slice<ColumnMeta>,
+    params: Slice<TdsParam>
+) fails SqlError {
+    if (cols.len() != params.len()) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "BulkLoadBCP row field count mismatch")
+        );
+    }
+    out.push(token::TOK_ROW);
+    var i: usize = 0;
+    while (i < cols.len()) {
+        let c = &cols[i];
+        let p = &params[i];
+        let ty = c.ti.type_id;
+        match p {
+            .null_val => {
+                try append_bulk_cell_null(out, c);
+            },
+            .bool_val { v } => {
+                let bv: u8 = if (*v) { 1 } else { 0 };
+                if (ty == token::TY_BIT) {
+                    out.push(bv);
+                } else if (ty == token::TY_BITN) {
+                    out.push(1);
+                    out.push(bv);
+                } else {
+                    return err(
+                        SqlError.with_detail(
+                            .type_mismatch,
+                            0,
+                            "bool field requires BIT column"
+                        )
+                    );
+                }
+            },
+            .i64_val { v } => {
+                let iv = *v;
+                if (ty == token::TY_INT1) {
+                    if (iv < 0 || iv > 255) {
+                        return err(
+                            SqlError.with_detail(.invalid_argument, 0, "tinyint overflow")
+                        );
+                    }
+                    out.push(iv as u8);
+                } else if (ty == token::TY_INT2) {
+                    if (iv < -32768 || iv > 32767) {
+                        return err(
+                            SqlError.with_detail(.invalid_argument, 0, "smallint overflow")
+                        );
+                    }
+                    append_i16_le(out, iv as i16);
+                } else if (ty == token::TY_INT4) {
+                    if (iv < -2147483648 || iv > 2147483647) {
+                        return err(
+                            SqlError.with_detail(.invalid_argument, 0, "int overflow")
+                        );
+                    }
+                    append_i32_le(out, iv as i32);
+                } else if (ty == token::TY_INT8) {
+                    append_i64_le(out, iv);
+                } else if (ty == token::TY_INTN) {
+                    if (c.ti.max_len == 1) {
+                        if (iv < 0 || iv > 255) {
+                            return err(
+                                SqlError.with_detail(.invalid_argument, 0, "tinyint overflow")
+                            );
+                        }
+                        out.push(1);
+                        out.push(iv as u8);
+                    } else if (c.ti.max_len == 2) {
+                        if (iv < -32768 || iv > 32767) {
+                            return err(
+                                SqlError.with_detail(.invalid_argument, 0, "smallint overflow")
+                            );
+                        }
+                        out.push(2);
+                        append_i16_le(out, iv as i16);
+                    } else if (c.ti.max_len == 4) {
+                        if (iv < -2147483648 || iv > 2147483647) {
+                            return err(
+                                SqlError.with_detail(.invalid_argument, 0, "int overflow")
+                            );
+                        }
+                        out.push(4);
+                        append_i32_le(out, iv as i32);
+                    } else {
+                        out.push(8);
+                        append_i64_le(out, iv);
+                    }
+                } else if (ty == token::TY_BIT) {
+                    out.push(if (iv != 0) { 1 } else { 0 });
+                } else if (ty == token::TY_BITN) {
+                    out.push(1);
+                    out.push(if (iv != 0) { 1 } else { 0 });
+                } else {
+                    return err(
+                        SqlError.with_detail(
+                            .type_mismatch,
+                            0,
+                            "integer field does not match BulkLoadBCP column type"
+                        )
+                    );
+                }
+            },
+            .f64_val { v } => {
+                let fv = *v;
+                if (ty == token::TY_FLT4) {
+                    append_u32_le(out, (fv as f32).to_bits());
+                } else if (ty == token::TY_FLT8) {
+                    append_u64_le(out, fv.to_bits());
+                } else if (ty == token::TY_FLTN) {
+                    if (c.ti.max_len == 4) {
+                        out.push(4);
+                        append_u32_le(out, (fv as f32).to_bits());
+                    } else {
+                        out.push(8);
+                        append_u64_le(out, fv.to_bits());
+                    }
+                } else {
+                    return err(
+                        SqlError.with_detail(
+                            .type_mismatch,
+                            0,
+                            "float field requires FLOAT/REAL column"
+                        )
+                    );
+                }
+            },
+            .text_val { v } => {
+                if (ty == token::TY_NVARCHAR || ty == token::TY_NCHAR || ty == token::TY_NTEXT || ty == token::TY_XML) {
+                    var utf16 = ArrayList<u8>.with_capacity(v.len() * 2);
+                    discard try rpc::append_utf16le_units(&mut utf16, v.view());
+                    if (c.ti.is_plp || ty == token::TY_XML) {
+                        let n = utf16.len();
+                        append_u64_le(out, n as u64);
+                        if (n > 0) {
+                            append_u32_le(out, n as u32);
+                            out.extend_from_slice(utf16.as_slice());
+                        }
+                        append_u32_le(out, 0);
+                    } else if (ty == token::TY_NTEXT) {
+                        append_u32_le(out, utf16.len() as u32);
+                        out.extend_from_slice(utf16.as_slice());
+                    } else {
+                        if (utf16.len() > c.ti.max_len as usize) {
+                            return err(
+                                SqlError.with_detail(
+                                    .invalid_argument,
+                                    0,
+                                    "NVARCHAR value exceeds BulkLoadBCP column width"
+                                )
+                            );
+                        }
+                        append_u16_le(out, utf16.len() as u16);
+                        out.extend_from_slice(utf16.as_slice());
+                    }
+                } else if (ty == token::TY_BIGVARCHAR || ty == token::TY_BIGCHAR || ty == token::TY_TEXT) {
+                    try append_bulk_varchar_bytes(out, v.view(), &c.ti);
+                } else {
+                    return err(
+                        SqlError.with_detail(
+                            .type_mismatch,
+                            0,
+                            "text field requires character column"
+                        )
+                    );
+                }
+            },
+            .bytes_val { v } => {
+                if (ty == token::TY_BIGVARBINARY || ty == token::TY_BIGBINARY || ty == token::TY_IMAGE) {
+                    if (c.ti.is_plp) {
+                        let n = v.len();
+                        append_u64_le(out, n as u64);
+                        if (n > 0) {
+                            append_u32_le(out, n as u32);
+                            out.extend_from_slice(v.as_slice());
+                        }
+                        append_u32_le(out, 0);
+                    } else if (ty == token::TY_IMAGE) {
+                        append_u32_le(out, v.len() as u32);
+                        out.extend_from_slice(v.as_slice());
+                    } else {
+                        if (v.len() > c.ti.max_len as usize) {
+                            return err(
+                                SqlError.with_detail(
+                                    .invalid_argument,
+                                    0,
+                                    "VARBINARY value exceeds BulkLoadBCP column width"
+                                )
+                            );
+                        }
+                        append_u16_le(out, v.len() as u16);
+                        out.extend_from_slice(v.as_slice());
+                    }
+                } else {
+                    return err(
+                        SqlError.with_detail(
+                            .type_mismatch,
+                            0,
+                            "blob field requires binary column"
+                        )
+                    );
+                }
+            },
+            .date_val { v } => {
+                let days = codec::days_from_civil(v.year, v.month, v.day) + codec::DAYS_0001_TO_1970;
+                if (days < 0 || days > 3652058) {
+                    return err(
+                        SqlError.with_detail(.invalid_argument, 0, "DATE out of range")
+                    );
+                }
+                if (ty == token::TY_DATEN) {
+                    out.push(3);
+                    append_u24_le(out, days as u32);
+                } else if (ty == token::TY_DATETIME2N) {
+                    let nb = time_len_for_scale(c.ti.scale);
+                    out.push((nb + 3) as u8);
+                    append_scaled_time(out, 0, c.ti.scale, nb);
+                    append_u24_le(out, days as u32);
+                } else {
+                    return err(
+                        SqlError.with_detail(
+                            .type_mismatch,
+                            0,
+                            "date field requires DATE/DATETIME2 column"
+                        )
+                    );
+                }
+            },
+            .time_val { v } => {
+                if (ty != token::TY_TIMEN) {
+                    return err(
+                        SqlError.with_detail(
+                            .type_mismatch,
+                            0,
+                            "time field requires TIME column"
+                        )
+                    );
+                }
+                let secs = (v.hour as u64) * 3600 + (v.minute as u64) * 60 + (v.second as u64);
+                let ticks = secs * 10000000 + ((v.nanosecond as u64) / 100);
+                let nb = time_len_for_scale(c.ti.scale);
+                out.push(nb as u8);
+                append_scaled_time(out, ticks, c.ti.scale, nb);
+            },
+            .timestamp_val { v } => {
+                let days = codec::days_from_civil(
+                    v.date.year,
+                    v.date.month,
+                    v.date.day
+                ) + codec::DAYS_0001_TO_1970;
+                if (days < 0 || days > 3652058) {
+                    return err(
+                        SqlError.with_detail(
+                            .invalid_argument,
+                            0,
+                            "DATETIME2 date out of range"
+                        )
+                    );
+                }
+                let secs = (v.time.hour as u64) * 3600 + (v.time.minute as u64) * 60 + (v.time.second as u64);
+                let ticks = secs * 10000000 + ((v.time.nanosecond as u64) / 100);
+                if (ty == token::TY_DATETIME2N) {
+                    let nb = time_len_for_scale(c.ti.scale);
+                    out.push((nb + 3) as u8);
+                    append_scaled_time(out, ticks, c.ti.scale, nb);
+                    append_u24_le(out, days as u32);
+                } else if (ty == token::TY_DATETIME || ty == token::TY_DATETIMN) {
+                    let days1900 = codec::days_from_civil(
+                        v.date.year,
+                        v.date.month,
+                        v.date.day
+                    ) + codec::DAYS_1900_TO_1970;
+                    let ms = secs * 1000 + ((v.time.nanosecond as u64) / 1000000);
+                    let dticks = (ms * 300 + 500) / 1000;
+                    if (ty == token::TY_DATETIMN) {
+                        out.push(8);
+                    }
+                    append_i32_le(out, days1900 as i32);
+                    append_u32_le(out, dticks as u32);
+                } else {
+                    return err(
+                        SqlError.with_detail(
+                            .type_mismatch,
+                            0,
+                            "timestamp field requires DATETIME2/DATETIME column"
+                        )
+                    );
+                }
+            },
+            .decimal_val { v } => {
+                if (ty != token::TY_DECIMALN && ty != token::TY_NUMERICN) {
+                    return err(
+                        SqlError.with_detail(
+                            .type_mismatch,
+                            0,
+                            "decimal field requires DECIMAL/NUMERIC column"
+                        )
+                    );
+                }
+                let enc = try encode_decimal_scaled(v, c.ti.precision, c.ti.scale);
+                out.push(17);
+                out.push(enc.0);
+                out.extend_from_slice(enc.1[0..16]);
+            },
+            .uuid_val { v } => {
+                if (ty != token::TY_GUID) {
+                    return err(
+                        SqlError.with_detail(
+                            .type_mismatch,
+                            0,
+                            "uuid field requires UNIQUEIDENTIFIER column"
+                        )
+                    );
+                }
+                out.push(16);
+                let raw = codec::encode_tds_guid(v);
+                out.extend_from_slice(raw[0..16]);
+            },
+        }
+        i += 1;
+    }
+    return ok();
+}
