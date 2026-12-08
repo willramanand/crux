@@ -2543,6 +2543,8 @@ extern C fn socket(domain: c_int, sock_type: c_int, protocol: c_int): c_int;
 extern C fn bind(fd: c_int, addr: (const u8*)?, len: u32): c_int;
 extern C fn listen(fd: c_int, backlog: c_int): c_int;
 extern C fn accept(fd: c_int, addr: u8*?, addrlen: u32*?): c_int;
+@target::os("linux")
+extern C fn accept4(fd: c_int, addr: u8*?, addrlen: u32*?, flags: c_int): c_int;
 extern C fn connect(fd: c_int, addr: (const u8*)?, len: u32): c_int;
 extern C fn getsockname(fd: c_int, addr: u8*?, len: u32*?): c_int;
 extern C fn getpeername(fd: c_int, addr: u8*?, len: u32*?): c_int;
@@ -2571,8 +2573,23 @@ const SOCK_F_SETFD: c_int = 2;
 const SOCK_F_GETFL: c_int = 3;
 const SOCK_F_SETFL: c_int = 4;
 const SOCK_FD_CLOEXEC: c_int = 1;
+const SOCK_CLOEXEC_LINUX: c_int = 524288;
 const SOCK_POLLOUT: i16 = 4;
 const SOCK_EINVAL: i32 = 22;
+
+@target::os("linux")
+fn sock_type_cloexec(): c_int {
+    return SOCK_CLOEXEC_LINUX;
+}
+@target::os("macos")
+fn sock_type_cloexec(): c_int {
+    return 0;
+}
+/// Windows stub so std sources check as roots (`cruxc doc`).
+@target::os("windows")
+fn sock_type_cloexec(): c_int {
+    return 0;
+}
 
 @target::os("linux")
 fn sock_sol_socket(): c_int {
@@ -2653,6 +2670,19 @@ fn sock_msg_nosignal(): c_int {
 }
 
 @target::os("linux")
+fn sock_eagain(): i32 {
+    return 11;
+}
+@target::os("macos")
+fn sock_eagain(): i32 {
+    return 35;
+}
+@target::os("windows")
+fn sock_eagain(): i32 {
+    return 11;
+}
+
+@target::os("linux")
 fn sock_einprogress(): i32 {
     return 115;
 }
@@ -2663,6 +2693,32 @@ fn sock_einprogress(): i32 {
 @target::os("windows")
 fn sock_einprogress(): i32 {
     return 115;
+}
+
+@target::os("linux")
+fn sock_ealready(): i32 {
+    return 114;
+}
+@target::os("macos")
+fn sock_ealready(): i32 {
+    return 37;
+}
+@target::os("windows")
+fn sock_ealready(): i32 {
+    return 114;
+}
+
+@target::os("linux")
+fn sock_eisconn(): i32 {
+    return 106;
+}
+@target::os("macos")
+fn sock_eisconn(): i32 {
+    return 56;
+}
+@target::os("windows")
+fn sock_eisconn(): i32 {
+    return 106;
 }
 
 @target::os("linux")
@@ -2747,10 +2803,7 @@ fn fill_sockaddr_un(path: Slice<u8>, sa: &mut PosixSockAddrUn): u32 fails i32 {
         sa.data[1] = AF_UNIX as u8;
     }
     @target::os("linux") {
-        sa.data[0] = (AF_UNIX & 0xFF) as u8;
-        sa.data[1] = ((AF_UNIX >> 8) & 0xFF) as u8;
-    }
-    @target::os("windows") {
+        // Linux sockaddr_un begins with 2-byte native little-endian sun_family (x64/arm64).
         sa.data[0] = (AF_UNIX & 0xFF) as u8;
         sa.data[1] = ((AF_UNIX >> 8) & 0xFF) as u8;
     }
@@ -2856,13 +2909,29 @@ pub(std) fn unix_set_timeout(
         return ok();
     }
     @target::os("windows") {
-        var tv = SockTimeval { tv_sec: tv_sec, tv_usec: tv_usec };
+        discard tv_sec;
+        discard tv_usec;
+        discard opt;
+        return err(SOCK_EINVAL);
+    }
+}
+
+fn accept_raw_unix(fd: c_int, addr: u8*?, addrlen: u32*?): c_int {
+    @target::os("linux") {
         unsafe {
-            if (setsockopt(fd, sock_sol_socket(), opt, (&raw tv).cast<u8>(), 16) != 0) {
-                return err(errno());
-            }
+            return accept4(fd, addr, addrlen, SOCK_CLOEXEC_LINUX);
         }
-        return ok();
+    }
+    @target::os("macos") {
+        unsafe {
+            return accept(fd, addr, addrlen);
+        }
+    }
+    @target::os("windows") {
+        discard fd;
+        discard addr;
+        discard addrlen;
+        return -1;
     }
 }
 
@@ -2872,7 +2941,7 @@ pub(std) fn unix_bind_listen(path: Slice<u8>, backlog: i32, nonblocking: bool): 
     let salen = try fill_sockaddr_un(path, &mut sa);
     var fd: c_int = -1;
     unsafe {
-        fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        fd = socket(AF_UNIX, SOCK_STREAM | sock_type_cloexec(), 0);
     }
     if (fd < 0) {
         return err(errno());
@@ -2911,7 +2980,7 @@ pub(std) fn unix_accept(fd: i32, nonblocking: bool, peer_out: &mut ArrayList<u8>
     var client: c_int = -1;
     while (true) {
         unsafe {
-            client = accept(fd, &raw mut sa.data[0], &raw mut addr_len);
+            client = accept_raw_unix(fd, &raw mut sa.data[0], &raw mut addr_len);
         }
         if (client >= 0) {
             break;
@@ -2943,7 +3012,7 @@ pub(std) fn unix_connect(path: Slice<u8>): i32 fails i32 {
     let salen = try fill_sockaddr_un(path, &mut sa);
     var fd: c_int = -1;
     unsafe {
-        fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        fd = socket(AF_UNIX, SOCK_STREAM | sock_type_cloexec(), 0);
     }
     if (fd < 0) {
         return err(errno());
@@ -2969,12 +3038,16 @@ pub(std) fn unix_connect(path: Slice<u8>): i32 fails i32 {
 }
 
 /// Connects an `AF_UNIX` `SOCK_STREAM` socket to `path` with a timeout in milliseconds.
+///
+/// Retries `EAGAIN` (returned by Linux non-blocking `AF_UNIX` `connect()` when the listener
+/// backlog is full) and `EINTR` against the monotonic deadline before falling back to
+/// `poll(POLLOUT)` on `EINPROGRESS` / `EALREADY`.
 pub(std) fn unix_connect_timeout(path: Slice<u8>, timeout_ms: u64): i32 fails i32 {
     var sa = PosixSockAddrUn { data: [0; 110] };
     let salen = try fill_sockaddr_un(path, &mut sa);
     var fd: c_int = -1;
     unsafe {
-        fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        fd = socket(AF_UNIX, SOCK_STREAM | sock_type_cloexec(), 0);
     }
     if (fd < 0) {
         return err(errno());
@@ -2989,20 +3062,45 @@ pub(std) fn unix_connect_timeout(path: Slice<u8>, timeout_ms: u64): i32 fails i3
             return err(e);
         },
     }
-    var imm = false;
-    unsafe {
-        if (connect(fd, &raw sa.data[0], salen) == 0) {
-            imm = true;
-        } else {
-            let code = errno();
-            if (code != sock_einprogress()) {
-                discard close(fd);
-                return err(code);
+    let start_ns = monotonic_nanos();
+    while (true) {
+        var rc: c_int = 0;
+        var code: i32 = 0;
+        unsafe {
+            rc = connect(fd, &raw sa.data[0], salen);
+            if (rc != 0) {
+                code = errno();
             }
         }
-    }
-    if (!imm) {
-        let start_ns = monotonic_nanos();
+        if (rc == 0 || code == sock_eisconn()) {
+            break;
+        }
+        if (code == EINTR || code == sock_eagain()) {
+            let elapsed_ms = (monotonic_nanos() - start_ns) / 1000000;
+            if (elapsed_ms >= timeout_ms) {
+                unsafe {
+                    discard close(fd);
+                }
+                return err(sock_etimedout());
+            }
+            if (code == sock_eagain()) {
+                var rem_ms = timeout_ms - elapsed_ms;
+                var sleep_ms: u64 = 2;
+                if (rem_ms < sleep_ms) {
+                    sleep_ms = rem_ms;
+                }
+                if (sleep_ms > 0) {
+                    thread_sleep(0, (sleep_ms * 1000000) as u32); // bounded: <= 2_000_000 ns
+                }
+            }
+            continue;
+        }
+        if (code != sock_einprogress() && code != sock_ealready()) {
+            unsafe {
+                discard close(fd);
+            }
+            return err(code);
+        }
         while (true) {
             let elapsed_ms = (monotonic_nanos() - start_ns) / 1000000;
             if (elapsed_ms >= timeout_ms) {
@@ -3016,11 +3114,11 @@ pub(std) fn unix_connect_timeout(path: Slice<u8>, timeout_ms: u64): i32 fails i3
                 rem_ms = MAX_POLL_MILLIS;
             }
             var pfd = PollFd { fd: fd, events: SOCK_POLLOUT, revents: 0 };
-            var rc: c_int = 0;
+            var prc: c_int = 0;
             unsafe {
-                rc = poll(&raw mut pfd, 1, rem_ms as c_int); // ffi: range checked for C ABI / wire boundary
+                prc = poll(&raw mut pfd, 1, rem_ms as c_int); // ffi: range checked for C ABI / wire boundary
             }
-            if (rc > 0) {
+            if (prc > 0) {
                 var so_err: i32 = 0;
                 var slen: u32 = 4;
                 unsafe {
@@ -3034,6 +3132,9 @@ pub(std) fn unix_connect_timeout(path: Slice<u8>, timeout_ms: u64): i32 fails i3
                         so_err = errno();
                     }
                 }
+                if (so_err == sock_eagain() || so_err == sock_einprogress() || so_err == sock_ealready()) {
+                    continue;
+                }
                 if (so_err != 0) {
                     unsafe {
                         discard close(fd);
@@ -3042,20 +3143,24 @@ pub(std) fn unix_connect_timeout(path: Slice<u8>, timeout_ms: u64): i32 fails i3
                 }
                 break;
             }
-            if (rc == 0) {
+            if (prc == 0) {
+                if (rem_ms == MAX_POLL_MILLIS) {
+                    continue;
+                }
                 unsafe {
                     discard close(fd);
                 }
                 return err(sock_etimedout());
             }
-            let code = errno();
-            if (code != EINTR) {
+            let pcode = errno();
+            if (pcode != EINTR) {
                 unsafe {
                     discard close(fd);
                 }
-                return err(code);
+                return err(pcode);
             }
         }
+        break;
     }
     match unix_set_nonblocking(fd, false) {
         ok() => {},

@@ -44,6 +44,8 @@ const SHA256_REQUEST_PUBLIC_KEY: u8 = 0x01;
 /// Policy governing MySQL authentication plugins and key retrieval.
 pub struct AuthPolicy {
     pub tls_active: bool;
+    /// True when the transport itself is confidential (either active TLS or a local Unix domain socket).
+    pub secure_transport: bool;
     pub allow_public_key_retrieval: bool;
     pub server_rsa_public_key: String?;
     pub allow_native_password: bool;
@@ -53,10 +55,15 @@ pub struct AuthPolicy {
 pub fn AuthPolicy.default(tls_active: bool): AuthPolicy {
     return AuthPolicy {
         tls_active: tls_active,
+        secure_transport: tls_active,
         allow_public_key_retrieval: false,
         server_rsa_public_key: null,
         allow_native_password: true,
     };
+}
+
+fn AuthPolicy.is_secure(self: &Self): bool {
+    return self.tls_active || self.secure_transport;
 }
 
 /// Next step produced by `AuthMachine.on_step`.
@@ -303,8 +310,10 @@ fn AuthMachine.begin_plugin(
             return scramble_caching_sha2(pw, self.nonce.as_slice());
         },
         .clear_pw => {
-            if (!self.policy.tls_active) {
-                return err(auth_failed("mysql_clear_password refused without active TLS"));
+            if (!self.policy.is_secure()) {
+                return err(
+                    auth_failed("mysql_clear_password refused without active TLS or Unix socket")
+                );
             }
             self.phase = AuthPhase.wait_final_ok;
             return cleartext_nul_bytes(pw);
@@ -314,7 +323,7 @@ fn AuthMachine.begin_plugin(
                 self.phase = AuthPhase.wait_final_ok;
                 return ok(ArrayList<u8>.new());
             }
-            if (self.policy.tls_active) {
+            if (self.policy.is_secure()) {
                 self.phase = AuthPhase.wait_final_ok;
                 return cleartext_nul_bytes(pw);
             }
@@ -394,7 +403,7 @@ fn AuthMachine.handle_more_data(self: &mut Self, data: Slice<u8>, password: &Sec
                 return ok(AuthAction.wait_more);
             }
             if (code == CACHING_SHA2_FULL_AUTH) {
-                if (self.policy.tls_active) {
+                if (self.policy.is_secure()) {
                     self.phase = AuthPhase.wait_final_ok;
                     let clr = try cleartext_nul_bytes(pw);
                     return ok(AuthAction.send { payload: move clr });

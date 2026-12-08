@@ -8,6 +8,7 @@ import std::collection::ArrayList;
 import std::compress::gzip;
 import std::compress::zstd;
 import std::io::stdio;
+import std::sql;
 import std::sql::error::SqlErrorKind;
 import std::sql::mysql::compress;
 import std::sql::mysql::compress::CompressAlgo;
@@ -406,11 +407,143 @@ fn test_guards(t: &mut T) {
     }
 }
 
+fn test_multi_packet_split_and_kill_frame(t: &mut T) {
+    // 1. > 16 MiB payload must split into >= 2 compressed packets with incrementing seq_id
+    //    and round-trip cleanly back through CompressReader.
+    let huge_len = packet::MAX_PAYLOAD_SPLIT + 128;
+    var huge = ArrayList<u8>.with_capacity(huge_len);
+    var hi: usize = 0;
+    while (hi < huge_len) {
+        huge.push(b'K');
+        hi += 1;
+    }
+    var wire = ArrayList<u8>.new();
+    var wseq: u8 = 0;
+    match compress::write_compressed_packets(
+        &mut wire,
+        &mut wseq,
+        huge.as_slice(),
+        CompressAlgo.zstd,
+        1,
+        huge_len + 4096
+    ) {
+        ok() => {
+            t.ok(wseq == 2, ">16 MiB splits into 2 compressed frames");
+            let hdr0 = match packet::parse_compress_header(wire.as_slice()[0..7]) {
+                ok(h) => h,
+                err(_) => {
+                    t.ok(false, ">16 MiB parse hdr0");
+                    return;
+                },
+            };
+            t.ok(
+                hdr0.seq_id == 0 && hdr0.uncompressed_len == packet::MAX_PAYLOAD_SPLIT,
+                ">16 MiB frame 0 covers MAX_PAYLOAD_SPLIT"
+            );
+            let off1 = 7 + hdr0.compressed_len;
+            let hdr1 = match packet::parse_compress_header(
+                wire.as_slice()[off1..off1 + 7]
+            ) {
+                ok(h) => h,
+                err(_) => {
+                    t.ok(false, ">16 MiB parse hdr1");
+                    return;
+                },
+            };
+            t.ok(
+                hdr1.seq_id == 1 && hdr1.uncompressed_len == 128,
+                ">16 MiB frame 1 carries tail"
+            );
+
+            var wire_recv = RecvBuf.new(wire.len() + 64);
+            var plain_recv = RecvBuf.new(huge_len + 64);
+            discard wire_recv.feed(wire.as_slice());
+            var cr = CompressReader.new(CompressAlgo.zstd, huge_len + 64);
+            var pumps: i32 = 0;
+            while (true) {
+                match cr.pump_one(&mut wire_recv, &mut plain_recv) {
+                    ok(got) => {
+                        if (!got) {
+                            break;
+                        }
+                        pumps += 1;
+                    },
+                    err(_) => {
+                        t.ok(false, ">16 MiB pump_one ok");
+                        return;
+                    },
+                }
+            }
+            t.ok(
+                pumps == 2 && plain_recv.len() == huge_len && plain_recv.unread()[huge_len - 1] == b'K',
+                ">16 MiB round-trip reassembled"
+            );
+        },
+        err(_) => {
+            t.ok(false, ">16 MiB write_compressed_packets ok");
+        },
+    }
+
+    // 2. Compressed KILL QUERY framing stays < 50B uncompressed passthrough (seq 0)
+    var kbuf = WriteBuf.new(64);
+    var kseq: u8 = 0;
+    discard proto::write_com_query(&mut kbuf, &mut kseq, "KILL QUERY 4242");
+    var kwire = ArrayList<u8>.new();
+    var kcseq: u8 = 0;
+    match compress::write_compressed_packets(
+        &mut kwire,
+        &mut kcseq,
+        kbuf.as_slice(),
+        CompressAlgo.zlib,
+        3,
+        256
+    ) {
+        ok() => {
+            let kh = match packet::parse_compress_header(kwire.as_slice()[0..7]) {
+                ok(h) => h,
+                err(_) => {
+                    t.ok(false, "kill query compress hdr");
+                    return;
+                },
+            };
+            t.ok(
+                kh.uncompressed_len == 0 && kh.seq_id == 0 && kh.compressed_len == kbuf.len(),
+                "kill query framed cleanly"
+            );
+        },
+        err(_) => {
+            t.ok(false, "kill query write_compressed_packets");
+        },
+    }
+
+    // 3. URL ?compress=zlib without opt-in codec fails closed at connect
+    match sql::Connection.connect("mysql://crux@127.0.0.1:53306/crux?compress=zlib") {
+        ok(_) => {
+            t.ok(false, "url compress without codec must fail");
+        },
+        err(e) => {
+            t.ok(e.kind == SqlErrorKind.invalid_argument, "url compress missing codec");
+        },
+    }
+
+    // 4. Opt-in with_zlib / with_zstd configuration
+    var cz = MySqlConfig.default();
+    cz.with_zlib();
+    t.ok(cz.compress == MySqlCompressMode.zlib, "with_zlib sets mode");
+    var cz2 = MySqlConfig.default();
+    cz2.with_zstd(7);
+    t.ok(
+        cz2.compress == MySqlCompressMode.zstd && cz2.zstd_compression_level == 7,
+        "with_zstd sets mode and level"
+    );
+}
+
 fn main(): i32 {
     var t = T { n: 0, first: 0 };
     test_headers_and_config(&mut t);
     test_round_trip(&mut t, CompressAlgo.zlib, "zlib round trip");
     test_round_trip(&mut t, CompressAlgo.zstd, "zstd round trip");
     test_guards(&mut t);
+    test_multi_packet_split_and_kill_frame(&mut t);
     return t.first;
 }

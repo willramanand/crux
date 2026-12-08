@@ -18,10 +18,26 @@ import std::compress::gzip;
 import std::compress::zstd;
 import std::ops::Eq;
 import std::sql::mysql::packet;
+import std::sql::mysql::packet::CompressCodecBox;
+import std::sql::mysql::packet::CompressHeader;
+import std::sql::mysql::packet::MySqlCompressCodec;
 import std::sql::mysql::packet::PacketError;
 import std::sql::wire::buf::RecvBuf;
 
 const SCRATCH_SHRINK_THRESHOLD: usize = 65536;
+
+fn zstd_window_log_for_size(uncompressed_len: usize): u8 {
+    if (uncompressed_len >= 134217728) {
+        return 27;
+    }
+    var p: u8 = 10;
+    var cap: usize = 1024;
+    while (p < 27 && cap < uncompressed_len) {
+        p += 1;
+        cap = cap * 2;
+    }
+    return p;
+}
 
 /// Negotiated MySQL wire compression algorithm.
 pub enum CompressAlgo impl Eq {
@@ -66,6 +82,119 @@ fn write_raw_uncompressed_chunk(
     return ok();
 }
 
+fn write_compressed_or_raw(
+    out: &mut ArrayList<u8>,
+    seq: &mut u8,
+    chunk: Slice<u8>,
+    compressed: &ArrayList<u8>,
+    comp_ok: bool,
+    max_cap: usize
+) fails PacketError {
+    if (comp_ok && compressed.len() < chunk.len() && compressed.len() <= packet::MAX_PAYLOAD_SPLIT) {
+        let clen = compressed.len();
+        if (out.len() > max_cap || max_cap - out.len() < packet::COMPRESS_HEADER_LEN + clen) {
+            return err(PacketError.too_large);
+        }
+        try packet::write_compress_header(out, clen, *seq, chunk.len());
+        out.extend_from_slice(compressed.as_slice());
+        *seq = packet::seq_next(*seq);
+    } else {
+        try write_raw_uncompressed_chunk(out, seq, chunk, max_cap);
+    }
+    return ok();
+}
+
+fn write_empty_compress_frame(out: &mut ArrayList<u8>, seq: &mut u8, max_cap: usize) fails PacketError {
+    if (out.len() > max_cap || max_cap - out.len() < packet::COMPRESS_HEADER_LEN) {
+        return err(PacketError.too_large);
+    }
+    try packet::write_compress_header(out, 0, *seq, 0);
+    *seq = packet::seq_next(*seq);
+    return ok();
+}
+
+fn check_and_peek_compress_header(wire_recv: &mut RecvBuf, next_seq: u8, limit: usize): CompressHeader? fails PacketError {
+    if (wire_recv.len() < packet::COMPRESS_HEADER_LEN) {
+        return ok(null);
+    }
+    let hdr = try packet::parse_compress_header(
+        wire_recv.unread()[0..packet::COMPRESS_HEADER_LEN]
+    );
+    if (hdr.seq_id != next_seq) {
+        return err(PacketError.bad_seq { expected: next_seq, got: hdr.seq_id });
+    }
+    if (hdr.uncompressed_len == 0) {
+        if (hdr.compressed_len > limit) {
+            return err(PacketError.too_large);
+        }
+    } else {
+        if (hdr.compressed_len == 0) {
+            return err(PacketError.malformed);
+        }
+        if (hdr.uncompressed_len > limit) {
+            return err(PacketError.too_large);
+        }
+        if (hdr.compressed_len > limit && hdr.compressed_len - limit > 1024) {
+            return err(PacketError.too_large);
+        }
+    }
+    if (wire_recv.len() < packet::COMPRESS_HEADER_LEN + hdr.compressed_len) {
+        wire_recv.reserve_hint(packet::COMPRESS_HEADER_LEN + hdr.compressed_len);
+        return ok(null);
+    }
+    return ok(hdr);
+}
+
+fn feed_plain_checked(plain_recv: &mut RecvBuf, data: Slice<u8>) fails PacketError {
+    if (data.len() == 0) {
+        return ok();
+    }
+    match plain_recv.feed(data) {
+        ok() => {
+            return ok();
+        },
+        err(_) => {
+            return err(PacketError.too_large);
+        },
+    }
+}
+
+fn decode_zlib_frame(payload: Slice<u8>, expected_len: usize, plain_recv: &mut RecvBuf) fails PacketError {
+    let dec = match gzip::deflate_decompress(payload, expected_len) {
+        ok(d) => move d,
+        err(e) => {
+            return err(map_decompress_err(e));
+        },
+    };
+    if (dec.len() != expected_len) {
+        return err(PacketError.malformed);
+    }
+    return feed_plain_checked(plain_recv, dec.as_slice());
+}
+
+fn decode_zstd_frame(
+    payload: Slice<u8>,
+    expected_len: usize,
+    scratch: &mut ArrayList<u8>,
+    plain_recv: &mut RecvBuf
+) fails PacketError {
+    scratch.clear();
+    let limits = Limits {
+        max_output: expected_len as u64,
+        window_log_max: zstd_window_log_for_size(expected_len),
+    };
+    match zstd::decompress_to(payload, scratch, limits) {
+        ok() => {},
+        err(e) => {
+            return err(map_decompress_err(e));
+        },
+    }
+    if (scratch.len() != expected_len) {
+        return err(PacketError.malformed);
+    }
+    return feed_plain_checked(plain_recv, scratch.as_slice());
+}
+
 /// Frames `payload` (one or more normal 4-byte-header MySQL packets) into MySQL 7-byte
 /// compressed packet(s) appended to `out`, advancing `seq` per frame.
 pub fn write_compressed_packets(
@@ -77,12 +206,7 @@ pub fn write_compressed_packets(
     max_cap: usize
 ) fails PacketError {
     if (payload.len() == 0) {
-        if (out.len() > max_cap || max_cap - out.len() < packet::COMPRESS_HEADER_LEN) {
-            return err(PacketError.too_large);
-        }
-        try packet::write_compress_header(out, 0, *seq, 0);
-        *seq = packet::seq_next(*seq);
-        return ok();
+        return write_empty_compress_frame(out, seq, max_cap);
     }
 
     var off: usize = 0;
@@ -120,18 +244,7 @@ pub fn write_compressed_packets(
             },
             .off => {},
         }
-
-        if (comp_ok && compressed.len() < chunk_len && compressed.len() <= packet::MAX_PAYLOAD_SPLIT) {
-            let clen = compressed.len();
-            if (out.len() > max_cap || max_cap - out.len() < packet::COMPRESS_HEADER_LEN + clen) {
-                return err(PacketError.too_large);
-            }
-            try packet::write_compress_header(out, clen, *seq, chunk_len);
-            out.extend_from_slice(compressed.as_slice());
-            *seq = packet::seq_next(*seq);
-        } else {
-            try write_raw_uncompressed_chunk(out, seq, chunk, max_cap);
-        }
+        try write_compressed_or_raw(out, seq, chunk, &compressed, comp_ok, max_cap);
         off += chunk_len;
     }
     return ok();
@@ -178,88 +291,30 @@ pub fn CompressReader.pump_one(
     wire_recv: &mut RecvBuf,
     plain_recv: &mut RecvBuf
 ): bool fails PacketError {
-    if (wire_recv.len() < packet::COMPRESS_HEADER_LEN) {
-        return ok(false);
-    }
-    let hdr = try packet::parse_compress_header(
-        wire_recv.unread()[0..packet::COMPRESS_HEADER_LEN]
-    );
-    if (hdr.seq_id != self.next_seq) {
-        return err(PacketError.bad_seq { expected: self.next_seq, got: hdr.seq_id });
-    }
-    if (hdr.uncompressed_len == 0) {
-        if (hdr.compressed_len > self.limit) {
-            return err(PacketError.too_large);
-        }
+    var hdr = CompressHeader { compressed_len: 0, seq_id: 0, uncompressed_len: 0 };
+    if let h = try check_and_peek_compress_header(wire_recv, self.next_seq, self.limit) {
+        hdr = h;
     } else {
-        if (hdr.compressed_len == 0) {
-            return err(PacketError.malformed);
-        }
-        if (hdr.uncompressed_len > self.limit) {
-            return err(PacketError.too_large);
-        }
-        if (hdr.compressed_len > self.limit + 1024) {
-            return err(PacketError.too_large);
-        }
-    }
-    if (wire_recv.len() < packet::COMPRESS_HEADER_LEN + hdr.compressed_len) {
-        wire_recv.reserve_hint(packet::COMPRESS_HEADER_LEN + hdr.compressed_len);
         return ok(false);
     }
-
     self.next_seq = packet::seq_next(self.next_seq);
     let comp_end = packet::COMPRESS_HEADER_LEN + hdr.compressed_len;
     let payload = wire_recv.unread()[packet::COMPRESS_HEADER_LEN..comp_end];
 
     if (hdr.uncompressed_len == 0) {
-        if (payload.len() > 0) {
-            match plain_recv.feed(payload) {
-                ok() => {},
-                err(_) => {
-                    return err(PacketError.too_large);
-                },
-            }
-        }
+        try feed_plain_checked(plain_recv, payload);
     } else {
         match self.algo {
             .zlib => {
-                let dec = match gzip::deflate_decompress(payload, hdr.uncompressed_len) {
-                    ok(d) => move d,
-                    err(e) => {
-                        return err(map_decompress_err(e));
-                    },
-                };
-                if (dec.len() != hdr.uncompressed_len) {
-                    return err(PacketError.malformed);
-                }
-                match plain_recv.feed(dec.as_slice()) {
-                    ok() => {},
-                    err(_) => {
-                        return err(PacketError.too_large);
-                    },
-                }
+                try decode_zlib_frame(payload, hdr.uncompressed_len, plain_recv);
             },
             .zstd => {
-                self.scratch.clear();
-                let limits = Limits {
-                    max_output: hdr.uncompressed_len as u64,
-                    window_log_max: 27,
-                };
-                match zstd::decompress_to(payload, &mut self.scratch, limits) {
-                    ok() => {},
-                    err(e) => {
-                        return err(map_decompress_err(e));
-                    },
-                }
-                if (self.scratch.len() != hdr.uncompressed_len) {
-                    return err(PacketError.malformed);
-                }
-                match plain_recv.feed(self.scratch.as_slice()) {
-                    ok() => {},
-                    err(_) => {
-                        return err(PacketError.too_large);
-                    },
-                }
+                try decode_zstd_frame(
+                    payload,
+                    hdr.uncompressed_len,
+                    &mut self.scratch,
+                    plain_recv
+                );
             },
             .off => {
                 return err(PacketError.malformed);
@@ -272,4 +327,209 @@ pub fn CompressReader.pump_one(
         self.scratch = ArrayList<u8>.new();
     }
     return ok(true);
+}
+
+// ---- Boxed A6 codecs (each isolates zlib-ng or zstd behind `MySqlCompressCodec`) ----
+
+/// SAFETY: Contains only plain scalar state (`usize`, `u8`) with no shared aliasing.
+struct ZlibCompressCodec impl MySqlCompressCodec, unsafe Transfer {
+    limit: usize;
+    next_seq: u8;
+}
+
+fn ZlibCompressCodec.encode_packets(
+    self: &mut Self,
+    out: &mut ArrayList<u8>,
+    seq: &mut u8,
+    payload: Slice<u8>,
+    max_cap: usize
+) fails PacketError {
+    discard self.limit;
+    if (payload.len() == 0) {
+        return write_empty_compress_frame(out, seq, max_cap);
+    }
+    var off: usize = 0;
+    while (off < payload.len()) {
+        var chunk_len = payload.len() - off;
+        if (chunk_len > packet::MAX_PAYLOAD_SPLIT) {
+            chunk_len = packet::MAX_PAYLOAD_SPLIT;
+        }
+        let chunk = payload[off..off + chunk_len];
+        if (chunk_len < packet::MIN_COMPRESS_LENGTH) {
+            try write_raw_uncompressed_chunk(out, seq, chunk, max_cap);
+            off += chunk_len;
+            continue;
+        }
+        var compressed = ArrayList<u8>.new();
+        var comp_ok = false;
+        match gzip::deflate_compress(chunk, -1) {
+            ok(c) => {
+                compressed = move c;
+                comp_ok = true;
+            },
+            err(_) => {},
+        }
+        try write_compressed_or_raw(out, seq, chunk, &compressed, comp_ok, max_cap);
+        off += chunk_len;
+    }
+    return ok();
+}
+
+fn ZlibCompressCodec.pump_one(
+    self: &mut Self,
+    wire_recv: &mut RecvBuf,
+    plain_recv: &mut RecvBuf
+): bool fails PacketError {
+    var hdr = CompressHeader { compressed_len: 0, seq_id: 0, uncompressed_len: 0 };
+    if let h = try check_and_peek_compress_header(wire_recv, self.next_seq, self.limit) {
+        hdr = h;
+    } else {
+        return ok(false);
+    }
+    self.next_seq = packet::seq_next(self.next_seq);
+    let comp_end = packet::COMPRESS_HEADER_LEN + hdr.compressed_len;
+    let payload = wire_recv.unread()[packet::COMPRESS_HEADER_LEN..comp_end];
+    if (hdr.uncompressed_len == 0) {
+        try feed_plain_checked(plain_recv, payload);
+    } else {
+        try decode_zlib_frame(payload, hdr.uncompressed_len, plain_recv);
+    }
+    discard wire_recv.consume(comp_end);
+    return ok(true);
+}
+
+fn ZlibCompressCodec.seq(self: &Self): u8 {
+    return self.next_seq;
+}
+
+fn ZlibCompressCodec.set_seq(self: &mut Self, seq: u8) {
+    self.next_seq = seq;
+}
+
+fn ZlibCompressCodec.reset_command(self: &mut Self) {
+    self.next_seq = 0;
+}
+
+fn ZlibCompressCodec.set_limit(self: &mut Self, max_packet: usize) {
+    self.limit = max_packet;
+}
+
+fn ZlibCompressCodec.clone_box(self: &Self): CompressCodecBox {
+    return CompressCodecBox.new(
+        ZlibCompressCodec { limit: self.limit, next_seq: self.next_seq }
+    );
+}
+
+/// SAFETY: Owns its `ArrayList<u8>` scratch buffer exclusively with no shared aliasing.
+struct ZstdCompressCodec impl MySqlCompressCodec, unsafe Transfer {
+    level: i32;
+    limit: usize;
+    next_seq: u8;
+    scratch: ArrayList<u8>;
+}
+
+fn ZstdCompressCodec.encode_packets(
+    self: &mut Self,
+    out: &mut ArrayList<u8>,
+    seq: &mut u8,
+    payload: Slice<u8>,
+    max_cap: usize
+) fails PacketError {
+    if (payload.len() == 0) {
+        return write_empty_compress_frame(out, seq, max_cap);
+    }
+    var off: usize = 0;
+    while (off < payload.len()) {
+        var chunk_len = payload.len() - off;
+        if (chunk_len > packet::MAX_PAYLOAD_SPLIT) {
+            chunk_len = packet::MAX_PAYLOAD_SPLIT;
+        }
+        let chunk = payload[off..off + chunk_len];
+        if (chunk_len < packet::MIN_COMPRESS_LENGTH) {
+            try write_raw_uncompressed_chunk(out, seq, chunk, max_cap);
+            off += chunk_len;
+            continue;
+        }
+        var compressed = ArrayList<u8>.new();
+        var comp_ok = false;
+        match zstd::compress_to(chunk, &mut compressed, self.level) {
+            ok() => {
+                comp_ok = true;
+            },
+            err(_) => {},
+        }
+        try write_compressed_or_raw(out, seq, chunk, &compressed, comp_ok, max_cap);
+        off += chunk_len;
+    }
+    return ok();
+}
+
+fn ZstdCompressCodec.pump_one(
+    self: &mut Self,
+    wire_recv: &mut RecvBuf,
+    plain_recv: &mut RecvBuf
+): bool fails PacketError {
+    var hdr = CompressHeader { compressed_len: 0, seq_id: 0, uncompressed_len: 0 };
+    if let h = try check_and_peek_compress_header(wire_recv, self.next_seq, self.limit) {
+        hdr = h;
+    } else {
+        return ok(false);
+    }
+    self.next_seq = packet::seq_next(self.next_seq);
+    let comp_end = packet::COMPRESS_HEADER_LEN + hdr.compressed_len;
+    let payload = wire_recv.unread()[packet::COMPRESS_HEADER_LEN..comp_end];
+    if (hdr.uncompressed_len == 0) {
+        try feed_plain_checked(plain_recv, payload);
+    } else {
+        try decode_zstd_frame(payload, hdr.uncompressed_len, &mut self.scratch, plain_recv);
+    }
+    discard wire_recv.consume(comp_end);
+    if (self.scratch.capacity() > SCRATCH_SHRINK_THRESHOLD) {
+        self.scratch = ArrayList<u8>.new();
+    }
+    return ok(true);
+}
+
+fn ZstdCompressCodec.seq(self: &Self): u8 {
+    return self.next_seq;
+}
+
+fn ZstdCompressCodec.set_seq(self: &mut Self, seq: u8) {
+    self.next_seq = seq;
+}
+
+fn ZstdCompressCodec.reset_command(self: &mut Self) {
+    self.next_seq = 0;
+}
+
+fn ZstdCompressCodec.set_limit(self: &mut Self, max_packet: usize) {
+    self.limit = max_packet;
+}
+
+fn ZstdCompressCodec.clone_box(self: &Self): CompressCodecBox {
+    return CompressCodecBox.new(
+        ZstdCompressCodec {
+            level: self.level,
+            limit: self.limit,
+            next_seq: self.next_seq,
+            scratch: ArrayList<u8>.new(),
+        }
+    );
+}
+
+/// Creates a boxed RFC 1950 zlib codec implementing `MySqlCompressCodec`.
+pub(std) fn make_zlib_codec(max_packet: usize): CompressCodecBox {
+    return CompressCodecBox.new(ZlibCompressCodec { limit: max_packet, next_seq: 0 });
+}
+
+/// Creates a boxed Zstandard codec implementing `MySqlCompressCodec`.
+pub(std) fn make_zstd_codec(level: i32, max_packet: usize): CompressCodecBox {
+    return CompressCodecBox.new(
+        ZstdCompressCodec {
+            level: level,
+            limit: max_packet,
+            next_seq: 0,
+            scratch: ArrayList<u8>.new(),
+        }
+    );
 }

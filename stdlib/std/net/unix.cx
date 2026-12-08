@@ -155,11 +155,19 @@ const WIN_INVALID_SOCKET: usize = 0xFFFFFFFFFFFFFFFF;
 @target::os("windows")
 const WIN_WSAEWOULDBLOCK: i32 = 10035;
 @target::os("windows")
+const WIN_WSAEINPROGRESS: i32 = 10036;
+@target::os("windows")
+const WIN_WSAEALREADY: i32 = 10037;
+@target::os("windows")
+const WIN_WSAEISCONN: i32 = 10056;
+@target::os("windows")
 const WIN_WSAETIMEDOUT: i32 = 10060;
 @target::os("windows")
 const WIN_POLLRDNORM: i16 = 256;
 @target::os("windows")
 const WIN_POLLWRNORM: i16 = 16;
+@target::os("windows")
+const WIN_WSA_SOCKET_FLAGS: u32 = 0x81; // WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT
 
 @target::os("windows")
 c struct WinWsaData {
@@ -248,6 +256,9 @@ extern C fn wsa_shutdown(sock: usize, how: c_int): c_int;
 @target::os("windows")
 @link::name("closesocket")
 extern C fn wsa_closesocket(sock: usize): c_int;
+@target::os("windows")
+@link::name("Sleep")
+extern C fn win_sleep(ms: u32);
 
 @target::os("windows")
 static UNIX_WSA_ONCE: Once<i32> = Once.new();
@@ -412,7 +423,14 @@ pub fn UnixListener.bind_with(addr: &UnixAddr, options: UnixOptions): Self fails
         let salen = try win_fill_sockaddr_un(addr, &mut sa);
         var sock: usize = WIN_INVALID_SOCKET;
         unsafe {
-            sock = wsa_socket_w(WIN_AF_UNIX, WIN_SOCK_STREAM, 0, null, 0, 1);
+            sock = wsa_socket_w(
+                WIN_AF_UNIX,
+                WIN_SOCK_STREAM,
+                0,
+                null,
+                0,
+                WIN_WSA_SOCKET_FLAGS
+            );
             if (sock == WIN_INVALID_SOCKET) {
                 return err(io::Error.from_os(wsa_get_last_error()));
             }
@@ -473,7 +491,15 @@ pub fn UnixListener.accept(self: &Self): (UnixStream, UnixAddr) fails io::Error 
         if (err_code != 0) {
             return err(io::Error.from_os(err_code));
         }
-        discard win_set_nonblocking(client, false);
+        match win_set_nonblocking(client, false) {
+            ok() => {},
+            err(e) => {
+                unsafe {
+                    discard wsa_closesocket(client);
+                }
+                return err(e);
+            },
+        }
         let peer = win_decode_sockaddr_un(&sa, addr_len);
         return ok((UnixStream { sock: client }, move peer));
     }
@@ -590,7 +616,14 @@ pub fn UnixStream.connect_addr(addr: &UnixAddr): Self fails io::Error {
         let salen = try win_fill_sockaddr_un(addr, &mut sa);
         var sock: usize = WIN_INVALID_SOCKET;
         unsafe {
-            sock = wsa_socket_w(WIN_AF_UNIX, WIN_SOCK_STREAM, 0, null, 0, 1);
+            sock = wsa_socket_w(
+                WIN_AF_UNIX,
+                WIN_SOCK_STREAM,
+                0,
+                null,
+                0,
+                WIN_WSA_SOCKET_FLAGS
+            );
             if (sock == WIN_INVALID_SOCKET) {
                 return err(io::Error.from_os(wsa_get_last_error()));
             }
@@ -630,7 +663,14 @@ pub fn UnixStream.connect_addr_timeout(addr: &UnixAddr, timeout: Duration): Self
         let salen = try win_fill_sockaddr_un(addr, &mut sa);
         var sock: usize = WIN_INVALID_SOCKET;
         unsafe {
-            sock = wsa_socket_w(WIN_AF_UNIX, WIN_SOCK_STREAM, 0, null, 0, 1);
+            sock = wsa_socket_w(
+                WIN_AF_UNIX,
+                WIN_SOCK_STREAM,
+                0,
+                null,
+                0,
+                WIN_WSA_SOCKET_FLAGS
+            );
             if (sock == WIN_INVALID_SOCKET) {
                 return err(io::Error.from_os(wsa_get_last_error()));
             }
@@ -644,52 +684,91 @@ pub fn UnixStream.connect_addr_timeout(addr: &UnixAddr, timeout: Duration): Self
                 return err(e);
             },
         }
-        var imm = false;
-        unsafe {
-            if (wsa_connect(sock, &raw sa.data[0], salen) == 0) {
-                imm = true;
-            } else {
-                let code = wsa_get_last_error();
-                if (code != WIN_WSAEWOULDBLOCK) {
-                    discard wsa_closesocket(sock);
-                    return err(io::Error.from_os(code));
-                }
-            }
-        }
-        if (!imm) {
-            let start = Instant.now();
-            let elapsed_ms = start.elapsed().as_millis();
-            var rem_ms: u64 = 0;
-            if (total_ms > elapsed_ms) {
-                rem_ms = total_ms - elapsed_ms;
-            }
-            var pfd = WinPollFd { fd: sock, events: WIN_POLLWRNORM, revents: 0 };
-            var rc: c_int = 0;
-            var poll_err: i32 = 0;
+        let start = Instant.now();
+        var connected = false;
+        while (!connected) {
+            var code: i32 = 0;
             unsafe {
-                rc = wsa_poll(&raw mut pfd, 1, rem_ms as c_int); // ffi: range checked for C ABI / wire boundary
+                if (wsa_connect(sock, &raw sa.data[0], salen) == 0) {
+                    connected = true;
+                } else {
+                    code = wsa_get_last_error();
+                }
+            }
+            if (connected || code == WIN_WSAEISCONN) {
+                connected = true;
+                break;
+            }
+            if (code != WIN_WSAEWOULDBLOCK && code != WIN_WSAEINPROGRESS && code != WIN_WSAEALREADY) {
+                unsafe {
+                    discard wsa_closesocket(sock);
+                }
+                return err(io::Error.from_os(code));
+            }
+            // Wait via WSAPoll until writable or deadline; retry transient EWOULDBLOCK/EINPROGRESS/EALREADY.
+            while (true) {
+                let elapsed_ms = start.elapsed().as_millis();
+                if (elapsed_ms >= total_ms) {
+                    unsafe {
+                        discard wsa_closesocket(sock);
+                    }
+                    return err(io::Error.from_os(WIN_WSAETIMEDOUT));
+                }
+                var rem_ms = total_ms - elapsed_ms;
+                if (rem_ms > 60000) {
+                    rem_ms = 60000;
+                }
+                var pfd = WinPollFd { fd: sock, events: WIN_POLLWRNORM, revents: 0 };
+                var rc: c_int = 0;
+                var poll_err: i32 = 0;
+                unsafe {
+                    rc = wsa_poll(&raw mut pfd, 1, rem_ms as c_int); // ffi: range checked for C ABI / wire boundary
+                    if (rc < 0) {
+                        poll_err = wsa_get_last_error();
+                    }
+                }
                 if (rc < 0) {
-                    poll_err = wsa_get_last_error();
+                    unsafe {
+                        discard wsa_closesocket(sock);
+                    }
+                    return err(io::Error.from_os(poll_err));
                 }
-            }
-            if (rc < 0) {
-                unsafe {
-                    discard wsa_closesocket(sock);
+                if (rc == 0) {
+                    if (rem_ms == 60000 && start.elapsed().as_millis() < total_ms) {
+                        continue;
+                    }
+                    unsafe {
+                        discard wsa_closesocket(sock);
+                    }
+                    return err(io::Error.from_os(WIN_WSAETIMEDOUT));
                 }
-                return err(io::Error.from_os(poll_err));
-            }
-            if (rc == 0) {
-                unsafe {
-                    discard wsa_closesocket(sock);
+                let so_err = win_get_so_error(sock);
+                if (so_err == WIN_WSAEWOULDBLOCK || so_err == WIN_WSAEINPROGRESS || so_err == WIN_WSAEALREADY) {
+                    let rem_after = if (total_ms > start.elapsed().as_millis()) {
+                        total_ms - start.elapsed().as_millis()
+                    } else {
+                        0
+                    };
+                    if (rem_after == 0) {
+                        unsafe {
+                            discard wsa_closesocket(sock);
+                        }
+                        return err(io::Error.from_os(WIN_WSAETIMEDOUT));
+                    }
+                    let sleep_ms = if (rem_after < 2) { rem_after as u32 } else { 2 };
+                    unsafe {
+                        win_sleep(sleep_ms);
+                    }
+                    break; // Retry wsa_connect if backlog cleared before deadline.
                 }
-                return err(io::Error.from_os(WIN_WSAETIMEDOUT));
-            }
-            let so_err = win_get_so_error(sock);
-            if (so_err != 0) {
-                unsafe {
-                    discard wsa_closesocket(sock);
+                if (so_err != 0) {
+                    unsafe {
+                        discard wsa_closesocket(sock);
+                    }
+                    return err(io::Error.from_os(so_err));
                 }
-                return err(io::Error.from_os(so_err));
+                connected = true;
+                break;
             }
         }
         match win_set_nonblocking(sock, false) {

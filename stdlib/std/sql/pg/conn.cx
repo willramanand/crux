@@ -21,6 +21,7 @@ import std::memory::core as memory;
 import std::memory::AllocRef;
 import std::net::addr::IpAddr;
 import std::net::tcp::TcpStream;
+import std::net::unix::UnixAddr;
 import std::net::unix::UnixStream;
 import std::net::tls;
 import std::net::tls::ClientConfig;
@@ -429,7 +430,27 @@ pub fn PgConfig.from_url(raw_url: StringView): PgConfig fails SqlError {
             );
         }
     }
+    try cfg.validate();
     return ok(move cfg);
+}
+
+/// Validates PostgreSQL configuration constraints (such as Unix socket path length).
+pub fn PgConfig.validate(self: &Self) fails SqlError {
+    if let sp = self.unix_socket_path() {
+        match UnixAddr.from_path(sp.view()) {
+            ok(_) => {},
+            err(_) => {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "invalid PostgreSQL Unix socket path"
+                    )
+                );
+            },
+        }
+    }
+    return ok();
 }
 
 fn is_unix_socket_host(host: StringView): bool {
@@ -482,6 +503,11 @@ pub fn PgConfig.unix_socket_path(self: &Self): String? {
     }
     var trimmed = h;
     while (trimmed.byte_len() > 1 && (trimmed.bytes()[trimmed.byte_len() - 1] == b'/' || trimmed.bytes()[trimmed.byte_len() - 1] == b'\\')) {
+        @target::os("windows") {
+            if (trimmed.byte_len() == 3 && trimmed.bytes()[1] == b':') {
+                break;
+            }
+        }
         trimmed = trimmed[0..trimmed.byte_len() - 1];
     }
     var out = String.from(trimmed);
@@ -703,6 +729,7 @@ fn upgrade_tcp_tls(tcp: TcpStream, cfg: &PgConfig, mode: SslMode, use_alpn: bool
 }
 
 fn open_transport(cfg: &PgConfig): (Transport, usize, bool, ArrayList<u8>?) fails SqlError {
+    try cfg.validate();
     let mode = cfg.effective_sslmode();
     match cfg.sslnegotiation {
         .direct => {

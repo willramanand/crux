@@ -716,6 +716,16 @@ fn mysql_check_startup_query_pkt(payload: Slice<u8>, proto_state: &mut ProtoStat
 }
 
 async fn open_and_handshake_state(var cfg: MySqlConfig): MySqlConnectState fails SqlError {
+    if (cfg.unix_socket_path() != null || cfg.compress != .off) {
+        cfg.password.wipe();
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "async MySQL driver does not support Unix sockets or compression yet"
+            )
+        );
+    }
     if let err(e) = validate_mysql_config(&cfg) {
         cfg.password.wipe();
         return err(move e);

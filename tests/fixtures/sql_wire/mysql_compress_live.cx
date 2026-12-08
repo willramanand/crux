@@ -7,9 +7,12 @@ import std::collection::ArrayList;
 import std::env;
 import std::io::stdio;
 import std::sql;
+import std::sql::error::SqlErrorKind;
 import std::sql::mysql::conn::MySqlCompressMode;
+import std::sql::mysql::conn::MySqlConfig;
 import std::string::String;
 import std::string::StringView;
+import std::time::Duration;
 
 struct T {
     n: i32;
@@ -46,6 +49,7 @@ fn verify_mode(
     port: StringView,
     query: StringView,
     want_mode: MySqlCompressMode,
+    zstd_lvl: i32,
     label: StringView
 ) {
     var url = String.from("mysql://crux:crux_test_pw_1@127.0.0.1:");
@@ -53,7 +57,24 @@ fn verify_mode(
     url.push_str("/crux?");
     url.push_str(query);
 
-    match sql::Connection.connect(url.view()) {
+    var cfg = MySqlConfig.default();
+    match MySqlConfig.from_url(url.view()) {
+        ok(c) => {
+            cfg = move c;
+        },
+        err(e) => {
+            discard stdio::eprintln($"  from_url({label}) err: {e}");
+            t.ok(false, label);
+            return;
+        },
+    }
+    if (want_mode == MySqlCompressMode.zlib) {
+        cfg.with_zlib();
+    } else if (want_mode == MySqlCompressMode.zstd) {
+        cfg.with_zstd(zstd_lvl);
+    }
+
+    match sql::Connection.connect_mysql(&cfg) {
         ok(c) => {
             var conn = move c;
             verify_conn(t, &mut conn, want_mode, label);
@@ -143,37 +164,75 @@ fn verify_conn(
             t.ok(false, label);
         },
     }
+
+    // 3. Compressed KILL QUERY timeout + recovery on same connection
+    discard conn.set_query_timeout(Duration.from_millis(200));
+    match conn.scalar<i64>("SELECT SLEEP(3)", &empty) {
+        ok(_) => {
+            t.ok(false, label);
+        },
+        err(_) => {
+            t.ok(true, label);
+        },
+    }
+    discard conn.set_query_timeout(null);
+    match conn.scalar<i64>("SELECT 99", &empty) {
+        ok(v) => {
+            t.ok(v == 99, label);
+        },
+        err(e) => {
+            discard stdio::eprintln($"  post-kill recovery({label}) err: {e}");
+            t.ok(false, label);
+        },
+    }
 }
 
 fn main(): i32 {
     var t = T { n: 0, first: 0 };
     let port = env_or("CRUX_MYSQL_PORT", "53306");
+    // URL ?compress=... without opt-in with_zlib()/with_zstd() fails closed cleanly (A6 guard).
+    var bad_url = String.from("mysql://crux:crux_test_pw_1@127.0.0.1:");
+    bad_url.push_str(port.view());
+    bad_url.push_str("/crux?compress=zlib");
+    match sql::Connection.connect(bad_url.view()) {
+        ok(_) => {
+            t.ok(false, "url compress without codec must fail");
+        },
+        err(e) => {
+            t.ok(e.kind == SqlErrorKind.invalid_argument, "url compress without codec error");
+        },
+    }
+
     verify_mode(
         &mut t,
         port.view(),
-        "compress=zlib&ssl-mode=DISABLED",
+        "ssl-mode=DISABLED",
         MySqlCompressMode.zlib,
+        0,
         "zlib plain"
     );
     verify_mode(
         &mut t,
         port.view(),
-        "compress=zlib",
+        "",
         MySqlCompressMode.zlib,
+        0,
         "zlib preferred tls"
     );
     verify_mode(
         &mut t,
         port.view(),
-        "compress=zstd&zstd-compression-level=3&ssl-mode=DISABLED",
+        "ssl-mode=DISABLED",
         MySqlCompressMode.zstd,
+        3,
         "zstd plain"
     );
     verify_mode(
         &mut t,
         port.view(),
-        "compress=zstd&zstd-compression-level=5",
+        "",
         MySqlCompressMode.zstd,
+        5,
         "zstd preferred tls"
     );
     if (t.first == 0) {

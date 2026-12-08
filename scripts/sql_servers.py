@@ -1,11 +1,12 @@
 """Start / stop / inspect the throwaway server databases used by the std::sql ODBC & native
 conformance tests and benchmarks (tests/sql_servers/docker-compose.yml: postgres:17, mysql:8.4,
-SQL Server 2022).
+SQL Server 2022, and optional --mariadb profile with mariadb:11).
 
-    python scripts/sql_servers.py up       # generate test TLS certs if missing, start, wait healthy
-    python scripts/sql_servers.py down     # stop + remove containers (images kept)
-    python scripts/sql_servers.py status   # TLS cert status + container health + connection status
-    python scripts/sql_servers.py certs    # generate test-only CA + server TLS certs (in tests/sql_servers/certs/)
+    python scripts/sql_servers.py up             # generate test TLS certs if missing, start, wait healthy
+    python scripts/sql_servers.py up --mariadb  # also start optional mariadb:11 container (port 53307)
+    python scripts/sql_servers.py down           # stop + remove containers (images kept)
+    python scripts/sql_servers.py status         # TLS cert status + container health + connection status
+    python scripts/sql_servers.py certs          # generate test-only CA + server TLS certs (in tests/sql_servers/certs/)
 
 Never needed by the default test suite: live tests skip when a backend is unavailable.
 """

@@ -238,6 +238,39 @@ fn test_guards_and_downgrade(t: &mut T) {
         },
     }
 
+    // 4b. caching_sha2_password full auth (0x04) with secure_transport=true, tls_active=false (Unix socket)
+    var unix_pol = AuthPolicy.default(false);
+    unix_pol.secure_transport = true;
+    match AuthMachine.start("caching_sha2_password", nonce.as_slice(), &pw, move unix_pol) {
+        ok(pair) => {
+            var m = move pair.0;
+            var st = ProtoState.new();
+            var more = ArrayList<u8>.new();
+            more.push(0x04);
+            match m.on_step(AuthStepPacket.more_data { data: move more }, &mut st, &pw) {
+                ok(act) => {
+                    match move act {
+                        .send { payload } => {
+                            t.ok(
+                                payload.len() == 15 && payload[14] == 0,
+                                "full auth Unix socket secure_transport cleartext"
+                            );
+                        },
+                        _ => {
+                            t.ok(false, "expected send on secure_transport");
+                        },
+                    }
+                },
+                err(_) => {
+                    t.ok(false, "full auth secure_transport failed");
+                },
+            }
+        },
+        err(_) => {
+            t.ok(false, "start caching_sha2 secure_transport failed");
+        },
+    }
+
     // 5. Downgrade refusal: server AuthSwitchRequest to mysql_native_password when allow_native_password = false
     var strict_pol = AuthPolicy.default(true);
     strict_pol.allow_native_password = false;

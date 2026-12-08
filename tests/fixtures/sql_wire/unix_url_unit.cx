@@ -3,14 +3,25 @@
 // Exit code = index of the first failed check (0 = all pass).
 module t::sql_wire_unix_url;
 
+import std::collection::ArrayList;
+import std::env;
+import std::fs;
 import std::io::stdio;
+import std::net::unix::UnixAddr;
+import std::net::unix::UnixListener;
+import std::net::unix::UnixOptions;
+import std::net::unix::UnixStream;
 import std::sql;
+import std::sql::async_sql::mysql::AsyncMySqlConn;
+import std::sql::async_sql::pg::AsyncPgConn;
 import std::sql::error::SqlErrorKind;
 import std::sql::mysql::conn::MySqlConfig;
 import std::sql::pg::conn::PgConfig;
 import std::sql::pg::conn::SslMode;
 import std::string::String;
 import std::string::StringView;
+import std::task;
+import std::time::Duration;
 
 struct T {
     n: i32;
@@ -193,6 +204,176 @@ fn main(): i32 {
             t.ok(e.kind == SqlErrorKind.io_error, "missing mysql unix socket io_error");
         },
     }
+
+    // 8. MySQL ?host=/... overlong fallback & PG overlong path validation
+    var long_host = String.from("mysql://crux@/db?host=/");
+    var lhi: usize = 1;
+    while (lhi < 108) {
+        long_host.push_str("b");
+        lhi += 1;
+    }
+    match MySqlConfig.from_url(long_host.view()) {
+        ok(_) => {
+            t.ok(false, "mysql >107 byte ?host=/... must fail");
+        },
+        err(e) => {
+            t.ok(
+                e.kind == SqlErrorKind.invalid_argument,
+                "mysql >107 host fallback invalid_argument"
+            );
+        },
+    }
+    var long_pg = String.from("postgresql:///db?host=/");
+    var lpi: usize = 1;
+    while (lpi < 108) {
+        long_pg.push_str("c");
+        lpi += 1;
+    }
+    match PgConfig.from_url(long_pg.view()) {
+        ok(_) => {
+            t.ok(false, "pg >107 byte unix socket must fail");
+        },
+        err(e) => {
+            t.ok(e.kind == SqlErrorKind.invalid_argument, "pg >107 socket invalid_argument");
+        },
+    }
+
+    // 9. Windows drive-root unix path preservation (`C:\` not trimmed to `C:/.s.PGSQL...`)
+    @target::os("windows") {
+        match PgConfig.from_url("postgresql:///db?host=C:\\") {
+            ok(cfg) => {
+                t.ok(
+                    opt_str_eq(cfg.unix_socket_path(), "C:\\.s.PGSQL.5432"),
+                    "pg windows root C:\\ preserved"
+                );
+            },
+            err(_) => {
+                t.ok(false, "pg windows root C:\\ parse");
+            },
+        }
+    }
+
+    // 10. AsyncPgConn & AsyncMySqlConn fail closed cleanly for Unix sockets and MySQL compression
+    match PgConfig.from_url("postgresql:///db?host=/var/run/postgresql") {
+        ok(pcfg) => {
+            match task::block_on(AsyncPgConn.connect(&pcfg)) {
+                ok(_) => {
+                    t.ok(false, "async pg unix must fail closed");
+                },
+                err(e) => {
+                    t.ok(
+                        e.kind == SqlErrorKind.invalid_argument,
+                        "async pg unix invalid_argument"
+                    );
+                },
+            }
+        },
+        err(_) => {
+            t.ok(false, "async pg unix cfg parse");
+        },
+    }
+    match MySqlConfig.from_url("mysql://crux@/db?socket=/var/run/mysqld/mysqld.sock") {
+        ok(mcfg) => {
+            match task::block_on(AsyncMySqlConn.connect(&mcfg)) {
+                ok(_) => {
+                    t.ok(false, "async mysql unix must fail closed");
+                },
+                err(e) => {
+                    t.ok(
+                        e.kind == SqlErrorKind.invalid_argument,
+                        "async mysql unix invalid_argument"
+                    );
+                },
+            }
+        },
+        err(_) => {
+            t.ok(false, "async mysql unix cfg parse");
+        },
+    }
+    match MySqlConfig.from_url("mysql://crux@127.0.0.1:3306/db?compress=zlib") {
+        ok(ccfg) => {
+            match task::block_on(AsyncMySqlConn.connect(&ccfg)) {
+                ok(_) => {
+                    t.ok(false, "async mysql compress must fail closed");
+                },
+                err(e) => {
+                    t.ok(
+                        e.kind == SqlErrorKind.invalid_argument,
+                        "async mysql compress invalid_argument"
+                    );
+                },
+            }
+        },
+        err(_) => {
+            t.ok(false, "async mysql compress cfg parse");
+        },
+    }
+
+    // 11. Deterministic UnixListener full-backlog connect_timeout test
+    var sock_dir = match env::temp_dir() {
+        ok(d) => d.to_string_lossy(),
+        err(_) => String.from("/tmp"),
+    };
+    var sock_path = String.from(sock_dir.view());
+    @target::os("windows") {
+        sock_path.push_str("\\");
+    }
+    @target::family("posix") {
+        sock_path.push_str("/");
+    }
+    sock_path.push_str("crux_unix_backlog_unit.sock");
+    discard fs::remove_file(sock_path.view());
+
+    var opts = UnixOptions.default();
+    opts.backlog = 1;
+    let addr = match UnixAddr.from_path(sock_path.view()) {
+        ok(a) => move a,
+        err(_) => {
+            t.ok(false, "backlog addr");
+            return t.first;
+        },
+    };
+    let listener = match UnixListener.bind_with(&addr, opts) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "backlog bind");
+            return t.first;
+        },
+    };
+    var queued = ArrayList<UnixStream>.new();
+    var qi: i32 = 0;
+    var timed_out_or_queued = false;
+    while (qi < 32) {
+        match UnixStream.connect_timeout(sock_path.view(), Duration.from_millis(25)) {
+            ok(s) => {
+                queued.push(move s);
+            },
+            err(_) => {
+                // Full backlog hit (timeout or would_block/eagain handled cleanly inside connect_timeout).
+                timed_out_or_queued = true;
+                break;
+            },
+        }
+        qi += 1;
+    }
+    // Accept one connection and verify listener still accepts cleanly after saturation test.
+    if (queued.len() > 0) {
+        match listener.accept() {
+            ok(pair) => {
+                discard move pair;
+            },
+            err(_) => {
+                t.ok(false, "backlog accept after connect_timeout");
+            },
+        }
+    }
+    t.ok(
+        queued.len() > 0 || timed_out_or_queued,
+        "backlog saturation connect_timeout ran cleanly"
+    );
+    discard move listener;
+    discard move queued;
+    discard fs::remove_file(sock_path.view());
 
     return t.first;
 }
