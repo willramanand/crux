@@ -83,6 +83,7 @@ pub struct PreloginData {
     pub thread_id: u32?;
     pub mars: u8?;
     pub fedauth_required: u8?;
+    pub nonce: ArrayList<u8>;
 }
 
 struct OptionSpan {
@@ -99,19 +100,63 @@ pub fn write_prelogin(
     instance_name: StringView,
     thread_id: u32
 ) fails BufError {
+    return write_prelogin_with_fedauth(out, encryption, instance_name, thread_id, false);
+}
+
+/// Builds a client `PRELOGIN` payload into `out`, optionally requesting `OPT_FEDAUTHREQUIRED` (`0x06`).
+pub fn write_prelogin_with_fedauth(
+    out: &mut WriteBuf,
+    encryption: u8,
+    instance_name: StringView,
+    thread_id: u32,
+    fedauth_required: bool
+) fails BufError {
+    let empty: u8[0] = [];
+    return write_prelogin_full(
+        out,
+        encryption,
+        instance_name,
+        thread_id,
+        fedauth_required,
+        &empty
+    );
+}
+
+/// Builds a `PRELOGIN` payload into `out` with optional `OPT_FEDAUTHREQUIRED` (`0x06`) and
+/// optional 32-byte `OPT_NONCEOPT` (`0x07`).
+pub fn write_prelogin_full(
+    out: &mut WriteBuf,
+    encryption: u8,
+    instance_name: StringView,
+    thread_id: u32,
+    fedauth_required: bool,
+    nonce: Slice<u8>
+) fails BufError {
     // Instance name in PRELOGIN is null-terminated ASCII/UTF-8 bytes (empty -> single NUL byte).
     let inst_raw = instance_name.bytes();
     if (inst_raw.contains(&0) || inst_raw.len() > 255) {
         return err(BufError.malformed);
     }
+    if (nonce.len() != 0 && nonce.len() != 32) {
+        return err(BufError.malformed);
+    }
     let inst_len = inst_raw.len() + 1;
-    // 5 option entries (5 bytes each) + 1 terminator byte (0xFF) = 26 bytes.
-    let header_len: usize = 5 * 5 + 1;
+    let has_nonce = nonce.len() == 32;
+    var opt_count: usize = 5;
+    if (fedauth_required) {
+        opt_count += 1;
+    }
+    if (has_nonce) {
+        opt_count += 1;
+    }
+    let header_len: usize = opt_count * 5 + 1;
     let ver_off = header_len;
     let enc_off = ver_off + 6;
     let inst_off = enc_off + 1;
     let tid_off = inst_off + inst_len;
     let mars_off = tid_off + 4;
+    let fed_off = mars_off + 1;
+    let nonce_off = fed_off + (if (fedauth_required) { 1 } else { 0 });
 
     // VERSION (6B)
     try out.put_u8(OPT_VERSION);
@@ -133,6 +178,16 @@ pub fn write_prelogin(
     try out.put_u8(OPT_MARS);
     try out.put_u16_be(mars_off as u16);
     try out.put_u16_be(1);
+    if (fedauth_required) {
+        try out.put_u8(OPT_FEDAUTHREQUIRED);
+        try out.put_u16_be(fed_off as u16);
+        try out.put_u16_be(1);
+    }
+    if (has_nonce) {
+        try out.put_u8(OPT_NONCEOPT);
+        try out.put_u16_be(nonce_off as u16);
+        try out.put_u16_be(32);
+    }
     // TERMINATOR
     try out.put_u8(OPT_TERMINATOR);
 
@@ -152,7 +207,14 @@ pub fn write_prelogin(
     // ThreadID (u32 BE per [MS-TDS] 2.2.6.4)
     try out.put_u32_be(thread_id);
     // MARS = 0 (disabled)
-    return out.put_u8(0);
+    try out.put_u8(0);
+    if (fedauth_required) {
+        try out.put_u8(0x01);
+    }
+    if (has_nonce) {
+        try out.put_bytes(nonce);
+    }
+    return ok();
 }
 
 /// Parses a `PRELOGIN` payload, validating every option's offset, length, bounds, and overlap.
@@ -230,6 +292,7 @@ pub fn parse_prelogin(payload: Slice<u8>): PreloginData fails PreloginError {
         thread_id: null,
         mars: null,
         fedauth_required: null,
+        nonce: ArrayList<u8>.new(),
     };
 
     i = 0;
@@ -285,6 +348,15 @@ pub fn parse_prelogin(payload: Slice<u8>): PreloginData fails PreloginError {
                 return err(PreloginError.malformed);
             }
             out.fedauth_required = slice[0];
+        } else if (sp.token == OPT_NONCEOPT) {
+            if (sp.len != 32) {
+                return err(PreloginError.malformed);
+            }
+            var ni: usize = 0;
+            while (ni < 32) {
+                out.nonce.push(slice[ni]);
+                ni += 1;
+            }
         }
         i += 1;
     }

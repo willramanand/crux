@@ -1160,6 +1160,18 @@ fn PgRowReader.bind_row(self: &mut Self, total_len: usize) fails SqlError {
                 discard try codec::decode_jsonb_bin(raw);
                 self.cell_kinds.push(COL_TEXT);
                 self.cell_slots.push(CellSlot.raw);
+            } else if (codec::is_array_oid(oid)) {
+                let arr_txt = try codec::decode_array_to_pg_text(oid, raw);
+                let sidx = self.text_bufs.len();
+                self.text_bufs.push(move arr_txt);
+                self.cell_kinds.push(COL_TEXT);
+                self.cell_slots.push(CellSlot.text_slot { idx: sidx });
+            } else if (codec::is_range_oid(oid)) {
+                let rng_txt = try codec::decode_range_to_pg_text(oid, raw);
+                let sidx = self.text_bufs.len();
+                self.text_bufs.push(move rng_txt);
+                self.cell_kinds.push(COL_TEXT);
+                self.cell_slots.push(CellSlot.text_slot { idx: sidx });
             } else {
                 discard try codec::decode_text_utf8(raw);
                 self.cell_kinds.push(COL_TEXT);
@@ -1264,6 +1276,10 @@ fn PgRowReader.bind_row(self: &mut Self, total_len: usize) fails SqlError {
                         self.cell_slots.push(CellSlot.raw);
                     },
                 }
+            } else if (codec::is_array_oid(oid)) {
+                try codec::validate_1d_array_text(sv);
+                self.cell_kinds.push(COL_TEXT);
+                self.cell_slots.push(CellSlot.raw);
             } else {
                 self.cell_kinds.push(COL_TEXT);
                 self.cell_slots.push(CellSlot.raw);
@@ -1736,6 +1752,28 @@ fn PgParamSink.text(self: &mut Self, v: StringView) {
     if (!self.text_mode && oid == codec::OID_JSONB) {
         if (self.put_u8_checked(1) && self.put_bytes_checked(v.bytes())) {
             self.finish_value(len_at, 1);
+        }
+        return;
+    }
+    if (!self.text_mode && codec::is_array_oid(oid)) {
+        match codec::encode_array_text_as_bin(self.buf, oid, v) {
+            ok() => {
+                self.finish_value(len_at, 1);
+            },
+            err(e) => {
+                self.fail_if_none(move e);
+            },
+        }
+        return;
+    }
+    if (!self.text_mode && codec::is_range_oid(oid)) {
+        match codec::encode_range_text_as_bin(self.buf, oid, v) {
+            ok() => {
+                self.finish_value(len_at, 1);
+            },
+            err(e) => {
+                self.fail_if_none(move e);
+            },
         }
         return;
     }
@@ -3479,7 +3517,13 @@ pub fn PgConn.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlEr
             match self.row_reader.bind_row(row_total_len) {
                 ok() => {},
                 err(e) => {
-                    self.mark_broken();
+                    let break_conn = match e.kind {
+                        .protocol_error => true,
+                        _ => false,
+                    };
+                    if (break_conn) {
+                        self.mark_broken();
+                    }
                     self.row_reader.release_current_row();
                     self.cursor_open = true;
                     self.cursor_has_rows = false;
@@ -3566,8 +3610,20 @@ pub fn PgConn.fetch(self: &mut Self): bool fails SqlError {
                         return ok(true);
                     },
                     err(e) => {
-                        self.mark_broken();
-                        self.cursor_open = false;
+                        let break_conn = match e.kind {
+                            .protocol_error => true,
+                            _ => false,
+                        };
+                        if (break_conn) {
+                            self.mark_broken();
+                            self.cursor_open = false;
+                        } else {
+                            self.row_reader.release_current_row();
+                            self.cursor_open = true;
+                            self.cursor_has_rows = false;
+                            self.cursor_ready_seen = false;
+                            self.close_cursor();
+                        }
                         return err(move e);
                     },
                 }

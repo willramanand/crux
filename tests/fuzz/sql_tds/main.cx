@@ -96,8 +96,14 @@ fn record_token_trace(
         .loginack { interface_type: _, tds_version, prog_name: _, prog_ver: _ } => {
             tag = 60000 + (*tds_version as u64);
         },
-        .featureextack { utf8_supported } => {
-            tag = if (*utf8_supported) { 71 } else { 70 };
+        .featureextack { utf8_supported, fedauth_acked, fedauth_nonce: _ } => {
+            tag = (if (*utf8_supported) { 71 } else { 70 }) + (if (*fedauth_acked) { 100 } else { 0 });
+        },
+        .sspi { data } => {
+            tag = 12000 + (data.len() as u64);
+        },
+        .fedauth_info { sts_url, spn } => {
+            tag = 13000 + ((sts_url.view().byte_len() + spn.view().byte_len()) as u64);
         },
         .returnvalue { rv } => {
             tag = 8000 + (rv.data.len() as u64);

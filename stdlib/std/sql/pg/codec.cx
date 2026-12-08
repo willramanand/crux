@@ -1,17 +1,21 @@
-/// PostgreSQL wire binary & text codecs (P2.1 / P2.2,
+/// PostgreSQL wire binary & text codecs (P2.1 / P2.2 / T3,
 /// `docs/architecture/sql-native-drivers.md`).
 ///
 /// Supports binary format for:
 /// `bool`, `int2`, `int4`, `int8`, `oid`, `float4`, `float8`, `numeric` (base 10000),
 /// `text` / `varchar` / `bpchar` / `name` / `json` / `jsonb` (v1) / `xml`, `bytea`,
-/// `date`, `time`, `timestamp`, `timestamptz` (UTC us), `uuid`.
-/// Intervals, `timetz`, enums, domains, arrays, ranges, and unknown OIDs use text format.
+/// `date`, `time`, `timestamp`, `timestamptz` (UTC us), `uuid`,
+/// 1D arrays (`bool[]`, `int2[]`, `int4[]`, `int8[]`, `oid[]`, `float4[]`, `float8[]`,
+/// `numeric[]`, `text[]`, `varchar[]`, `bpchar[]`, `name[]`, `json[]`, `jsonb[]`, `xml[]`,
+/// `bytea[]`, `date[]`, `time[]`, `timestamp[]`, `timestamptz[]`, `uuid[]`),
+/// and built-in ranges (`int4range`, `int8range`, `numrange`, `daterange`, `tsrange`, `tstzrange`).
 ///
 /// Layer: os.
 module std::sql::pg::codec;
 
 import std::collection::ArrayList;
 import std::memory::core as memory;
+import std::reflect::type_id;
 import std::sql::error::SqlError;
 import std::sql::types::parse_zoned;
 import std::sql::types::Date;
@@ -19,8 +23,15 @@ import std::sql::types::Decimal;
 import std::sql::types::Time;
 import std::sql::types::Timestamp;
 import std::sql::types::Uuid;
+import std::sql::value::ParamSink;
+import std::sql::value::SqlBytes;
+import std::sql::value::SqlDecode;
+import std::sql::value::SqlEncode;
+import std::sql::value::SqlParam;
+import std::sql::value::SqlValue;
 import std::sql::wire::buf::Reader;
 import std::sql::wire::buf::WriteBuf;
+import std::string::float as str_float;
 import std::string::String;
 import std::string::StringView;
 import std::string::utf8;
@@ -51,6 +62,47 @@ pub const OID_NUMERIC: u32 = 1700;
 pub const OID_UUID: u32 = 2950;
 pub const OID_JSONB: u32 = 3802;
 
+// PostgreSQL 1D array OIDs
+pub const OID_BOOL_ARRAY: u32 = 1000;
+pub const OID_BYTEA_ARRAY: u32 = 1001;
+pub const OID_NAME_ARRAY: u32 = 1003;
+pub const OID_INT2_ARRAY: u32 = 1005;
+pub const OID_INT4_ARRAY: u32 = 1007;
+pub const OID_TEXT_ARRAY: u32 = 1009;
+pub const OID_OID_ARRAY: u32 = 1028;
+pub const OID_JSON_ARRAY: u32 = 199;
+pub const OID_XML_ARRAY: u32 = 143;
+pub const OID_FLOAT4_ARRAY: u32 = 1021;
+pub const OID_FLOAT8_ARRAY: u32 = 1022;
+pub const OID_BPCHAR_ARRAY: u32 = 1014;
+pub const OID_VARCHAR_ARRAY: u32 = 1015;
+pub const OID_INT8_ARRAY: u32 = 1016;
+pub const OID_DATE_ARRAY: u32 = 1182;
+pub const OID_TIME_ARRAY: u32 = 1183;
+pub const OID_TIMESTAMP_ARRAY: u32 = 1115;
+pub const OID_TIMESTAMPTZ_ARRAY: u32 = 1185;
+pub const OID_NUMERIC_ARRAY: u32 = 1231;
+pub const OID_UUID_ARRAY: u32 = 2951;
+pub const OID_JSONB_ARRAY: u32 = 3807;
+
+// PostgreSQL built-in range OIDs
+pub const OID_INT4RANGE: u32 = 3904;
+pub const OID_NUMRANGE: u32 = 3906;
+pub const OID_TSRANGE: u32 = 3908;
+pub const OID_TSTZRANGE: u32 = 3910;
+pub const OID_DATERANGE: u32 = 3912;
+pub const OID_INT8RANGE: u32 = 3926;
+
+/// Maximum 1D array elements accepted when decoding untrusted server bytes.
+pub const MAX_PG_ARRAY_ELEMENTS: usize = 4194304;
+
+/// PostgreSQL range wire flags (`range_serialize` / `range_deserialize`).
+pub const PG_RANGE_EMPTY: u8 = 0x01;
+pub const PG_RANGE_LB_INC: u8 = 0x02;
+pub const PG_RANGE_UB_INC: u8 = 0x04;
+pub const PG_RANGE_LB_INF: u8 = 0x08;
+pub const PG_RANGE_UB_INF: u8 = 0x10;
+
 /// Days from Unix epoch (1970-01-01) to PostgreSQL epoch (2000-01-01).
 pub const PG_EPOCH_UNIX_DAYS: i64 = 10957;
 /// Microseconds per day (`86400 * 1_000_000`).
@@ -72,8 +124,112 @@ const PG_NUMERIC_NINF: u16 = 0xF000;
 const I64_MIN: i64 = -9223372036854775807 - 1;
 const I64_MAX: i64 = 9223372036854775807;
 
+/// Returns the scalar element OID for a supported PostgreSQL 1D array OID, or `null`.
+pub fn array_elem_oid(oid: u32): u32? {
+    if (oid == OID_BOOL_ARRAY) {
+        return OID_BOOL;
+    }
+    if (oid == OID_BYTEA_ARRAY) {
+        return OID_BYTEA;
+    }
+    if (oid == OID_NAME_ARRAY) {
+        return OID_NAME;
+    }
+    if (oid == OID_INT2_ARRAY) {
+        return OID_INT2;
+    }
+    if (oid == OID_INT4_ARRAY) {
+        return OID_INT4;
+    }
+    if (oid == OID_TEXT_ARRAY) {
+        return OID_TEXT;
+    }
+    if (oid == OID_OID_ARRAY) {
+        return OID_OID;
+    }
+    if (oid == OID_JSON_ARRAY) {
+        return OID_JSON;
+    }
+    if (oid == OID_XML_ARRAY) {
+        return OID_XML;
+    }
+    if (oid == OID_FLOAT4_ARRAY) {
+        return OID_FLOAT4;
+    }
+    if (oid == OID_FLOAT8_ARRAY) {
+        return OID_FLOAT8;
+    }
+    if (oid == OID_BPCHAR_ARRAY) {
+        return OID_BPCHAR;
+    }
+    if (oid == OID_VARCHAR_ARRAY) {
+        return OID_VARCHAR;
+    }
+    if (oid == OID_INT8_ARRAY) {
+        return OID_INT8;
+    }
+    if (oid == OID_DATE_ARRAY) {
+        return OID_DATE;
+    }
+    if (oid == OID_TIME_ARRAY) {
+        return OID_TIME;
+    }
+    if (oid == OID_TIMESTAMP_ARRAY) {
+        return OID_TIMESTAMP;
+    }
+    if (oid == OID_TIMESTAMPTZ_ARRAY) {
+        return OID_TIMESTAMPTZ;
+    }
+    if (oid == OID_NUMERIC_ARRAY) {
+        return OID_NUMERIC;
+    }
+    if (oid == OID_UUID_ARRAY) {
+        return OID_UUID;
+    }
+    if (oid == OID_JSONB_ARRAY) {
+        return OID_JSONB;
+    }
+    return null;
+}
+
+/// True when `oid` is a supported PostgreSQL 1D array OID.
+pub fn is_array_oid(oid: u32): bool {
+    return array_elem_oid(oid) != null;
+}
+
+/// Returns the subtype OID for a supported PostgreSQL built-in range OID, or `null`.
+pub fn range_subtype_oid(oid: u32): u32? {
+    if (oid == OID_INT4RANGE) {
+        return OID_INT4;
+    }
+    if (oid == OID_INT8RANGE) {
+        return OID_INT8;
+    }
+    if (oid == OID_NUMRANGE) {
+        return OID_NUMERIC;
+    }
+    if (oid == OID_DATERANGE) {
+        return OID_DATE;
+    }
+    if (oid == OID_TSRANGE) {
+        return OID_TIMESTAMP;
+    }
+    if (oid == OID_TSTZRANGE) {
+        return OID_TIMESTAMPTZ;
+    }
+    return null;
+}
+
+/// True when `oid` is a supported PostgreSQL built-in range OID.
+pub fn is_range_oid(oid: u32): bool {
+    return range_subtype_oid(oid) != null;
+}
+
 /// True when `oid` has a verified binary codec for results (otherwise request text format `0`).
 pub fn supports_binary_result(oid: u32): bool {
+    if (is_array_oid(oid) || is_range_oid(oid)) {
+        return true;
+    }
     return oid == OID_BOOL || oid == OID_BYTEA || oid == OID_NAME || oid == OID_INT8 || oid == OID_INT2 || oid == OID_INT4 || oid == OID_TEXT || oid == OID_OID || oid == OID_JSON || oid == OID_XML || oid == OID_FLOAT4 || oid == OID_FLOAT8 || oid == OID_BPCHAR || oid == OID_VARCHAR || oid == OID_DATE || oid == OID_TIME || oid == OID_TIMESTAMP || oid == OID_TIMESTAMPTZ || oid == OID_NUMERIC || oid == OID_UUID || oid == OID_JSONB;
 }
 
@@ -973,4 +1129,1961 @@ pub fn encode_decimal_bin(buf: &mut WriteBuf, dec: &Decimal) fails SqlError {
         g += 1;
     }
     return ok();
+}
+
+// ---------------------------------------------------------------------------------------------
+// PostgreSQL 1D Array & Range Codecs + Ergonomic Helpers (T3)
+// ---------------------------------------------------------------------------------------------
+
+fn push_i64_ascii(out: &mut ArrayList<u8>, v: i64) {
+    var digits: u8[24] = [0; 24];
+    var pos: usize = 24;
+    var x: u64 = if (v < 0) { ((-(v + 1)) as u64) + 1 } else { v as u64 };
+    while (true) {
+        pos -= 1;
+        digits[pos] = b'0' + ((x % 10) as u8); // bounded: 0..=9
+        x /= 10;
+        if (x == 0) {
+            break;
+        }
+    }
+    if (v < 0) {
+        pos -= 1;
+        digits[pos] = b'-';
+    }
+    while (pos < 24) {
+        out.push(digits[pos]);
+        pos += 1;
+    }
+}
+
+fn push_f64_ascii(out: &mut ArrayList<u8>, v: f64) {
+    let bits = memory::bitcast<u64>(v);
+    if (((bits >> 52) & 0x7FF) == 0x7FF) {
+        if ((bits & 0x000FFFFFFFFFFFFF) != 0) {
+            out.extend_from_slice("NaN".bytes());
+        } else if ((bits >> 63) != 0) {
+            out.extend_from_slice("-Infinity".bytes());
+        } else {
+            out.extend_from_slice("Infinity".bytes());
+        }
+        return;
+    }
+    var fbuf: u8[32] = [0; 32];
+    let n = str_float::format_f64(v, (&mut fbuf)[0..32]);
+    out.extend_from_slice((&fbuf)[0..n]);
+}
+
+fn parse_i64_strict(sv: StringView): i64 fails SqlError {
+    let b = sv.bytes();
+    if (b.is_empty()) {
+        return err(mismatch_err("empty integer in PostgreSQL array/range"));
+    }
+    var i: usize = 0;
+    var neg = false;
+    if (b[0] == b'-') {
+        neg = true;
+        i = 1;
+    } else if (b[0] == b'+') {
+        i = 1;
+    }
+    if (i >= b.len()) {
+        return err(mismatch_err("invalid integer in PostgreSQL array/range"));
+    }
+    let sign_bit: u64 = (1 as u64) << 63;
+    let limit: u64 = if (neg) { sign_bit } else { sign_bit - 1 };
+    var acc: u64 = 0;
+    while (i < b.len()) {
+        let ch = b[i];
+        if (ch < b'0' || ch > b'9') {
+            return err(mismatch_err("invalid integer digit in PostgreSQL array/range"));
+        }
+        let d = (ch - b'0') as u64;
+        if (acc > (limit - d) / 10) {
+            return err(SqlError.of(.narrowing_overflow));
+        }
+        acc = acc * 10 + d;
+        i += 1;
+    }
+    if (neg) {
+        if (acc == sign_bit) {
+            return ok(I64_MIN);
+        }
+        return ok(-(acc as i64));
+    }
+    return ok(acc as i64);
+}
+
+fn parse_f64_strict(sv: StringView): f64 fails SqlError {
+    if (sv == "NaN" || sv == "nan") {
+        let bits: u64 = (0x7FF8 as u64) << 48;
+        return ok(memory::bitcast<f64>(bits));
+    }
+    if (sv == "Infinity" || sv == "infinity" || sv == "inf" || sv == "+Infinity") {
+        let bits: u64 = (0x7FF0 as u64) << 48;
+        return ok(memory::bitcast<f64>(bits));
+    }
+    if (sv == "-Infinity" || sv == "-infinity" || sv == "-inf") {
+        let bits: u64 = (0xFFF0 as u64) << 48;
+        return ok(memory::bitcast<f64>(bits));
+    }
+    return match str_float::parse_f64(sv) {
+        ok(v) => ok(v),
+        err(_) => err(mismatch_err("invalid float in PostgreSQL array")),
+    };
+}
+
+fn eq_ascii_ci(a: StringView, b: StringView): bool {
+    let ab = a.bytes();
+    let bb = b.bytes();
+    if (ab.len() != bb.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < ab.len()) {
+        if (ab[i].to_ascii_lowercase() != bb[i].to_ascii_lowercase()) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn hex_val(b: u8): u8? {
+    if (b >= b'0' && b <= b'9') {
+        return b - b'0';
+    }
+    if (b >= b'a' && b <= b'f') {
+        return (b - b'a') + 10;
+    }
+    if (b >= b'A' && b <= b'F') {
+        return (b - b'A') + 10;
+    }
+    return null;
+}
+
+fn parse_bytea_text_bytes(sv: StringView): ArrayList<u8> fails SqlError {
+    let b = sv.bytes();
+    if (b.len() >= 2 && b[0] == b'\\' && (b[1] == b'x' || b[1] == b'X')) {
+        let hex_len = b.len() - 2;
+        if ((hex_len % 2) != 0) {
+            return err(mismatch_err("odd number of hex digits in PostgreSQL bytea"));
+        }
+        var out = ArrayList<u8>.with_capacity(hex_len / 2);
+        var i: usize = 2;
+        while (i < b.len()) {
+            let hi = if let h = hex_val(b[i]) {
+                h
+            } else {
+                return err(mismatch_err("invalid hex digit in PostgreSQL bytea"));
+            };
+            let lo = if let l = hex_val(b[i + 1]) {
+                l
+            } else {
+                return err(mismatch_err("invalid hex digit in PostgreSQL bytea"));
+            };
+            out.push((hi << 4) | lo);
+            i += 2;
+        }
+        return ok(move out);
+    }
+    // PostgreSQL escape format fallback (\NNN octal or \\)
+    var out = ArrayList<u8>.with_capacity(b.len());
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (b[i] == b'\\') {
+            if (i + 1 < b.len() && b[i + 1] == b'\\') {
+                out.push(b'\\');
+                i += 2;
+            } else if (i + 3 < b.len() && b[i + 1] >= b'0' && b[i + 1] <= b'3' && b[i + 2] >= b'0' && b[i + 2] <= b'7' && b[i + 3] >= b'0' && b[i + 3] <= b'7') {
+                let v = ((b[i + 1] - b'0') * 64) + ((b[i + 2] - b'0') * 8) + (b[i + 3] - b'0');
+                out.push(v);
+                i += 4;
+            } else {
+                return err(mismatch_err("invalid escape in PostgreSQL bytea"));
+            }
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    return ok(move out);
+}
+
+fn format_bytea_hex_string(bytes: Slice<u8>): String {
+    let hex = "0123456789abcdef".bytes();
+    var out = ArrayList<u8>.with_capacity(2 + bytes.len() * 2);
+    out.push(b'\\');
+    out.push(b'x');
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        let v = bytes[i];
+        out.push(hex[((v >> 4) & 0x0F) as usize]);
+        out.push(hex[(v & 0x0F) as usize]);
+        i += 1;
+    }
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+fn is_pg_ws(b: u8): bool {
+    return b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' || b == 0x0B || b == 0x0C;
+}
+
+fn needs_array_quoting(s: StringView): bool {
+    let b = s.bytes();
+    if (b.is_empty()) {
+        return true;
+    }
+    if (eq_ascii_ci(s, "NULL")) {
+        return true;
+    }
+    var i: usize = 0;
+    while (i < b.len()) {
+        let c = b[i];
+        if (is_pg_ws(c) || c == b'{' || c == b'}' || c == b',' || c == b'"' || c == b'\\') {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn push_array_elem_text(out: &mut ArrayList<u8>, s: StringView) {
+    if (!needs_array_quoting(s)) {
+        out.extend_from_slice(s.bytes());
+        return;
+    }
+    out.push(b'"');
+    let b = s.bytes();
+    var i: usize = 0;
+    while (i < b.len()) {
+        let c = b[i];
+        if (c == b'"' || c == b'\\') {
+            out.push(b'\\');
+        }
+        out.push(c);
+        i += 1;
+    }
+    out.push(b'"');
+}
+
+/// Formats 1D array element strings (with `null` for SQL NULL) into canonical PostgreSQL array text.
+pub fn format_pg_array_text(items: Slice<String?>, lbound: i32): String {
+    if (items.is_empty()) {
+        return String.from("{}");
+    }
+    var out = ArrayList<u8>.with_capacity(16 + items.len() * 8);
+    if (lbound != 1) {
+        out.push(b'[');
+        push_i64_ascii(&mut out, lbound as i64);
+        out.push(b':');
+        push_i64_ascii(&mut out, (lbound as i64) + (items.len() as i64) - 1);
+        out.extend_from_slice("]=".bytes());
+    }
+    out.push(b'{');
+    var i: usize = 0;
+    while (i < items.len()) {
+        if (i > 0) {
+            out.push(b',');
+        }
+        if let elem = &items[i] {
+            push_array_elem_text(&mut out, elem.view());
+        } else {
+            out.extend_from_slice("NULL".bytes());
+        }
+        i += 1;
+    }
+    out.push(b'}');
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+/// Parses PostgreSQL 1D array text (`{...}` or `[lo:hi]={...}`), rejecting multi-dimensional
+/// arrays (`dims > 1`) and malformed syntax.
+pub fn parse_pg_array_text(text: StringView): (ArrayList<String?>, i32) fails SqlError {
+    let b = text.bytes();
+    var i: usize = 0;
+    while (i < b.len() && is_pg_ws(b[i])) {
+        i += 1;
+    }
+    var lbound: i32 = 1;
+    var has_bounds = false;
+    var ub_val: i64 = 0;
+    if (i < b.len() && b[i] == b'[') {
+        var dims: usize = 0;
+        while (i < b.len() && b[i] == b'[') {
+            dims += 1;
+            if (dims > 1) {
+                return err(
+                    mismatch_err("PostgreSQL multi-dimensional array unsupported (dims > 1)")
+                );
+            }
+            i += 1;
+            let lb_start = i;
+            if (i < b.len() && (b[i] == b'-' || b[i] == b'+')) {
+                i += 1;
+            }
+            while (i < b.len() && b[i] >= b'0' && b[i] <= b'9') {
+                i += 1;
+            }
+            if (i == lb_start || i >= b.len() || b[i] != b':') {
+                return err(mismatch_err("invalid PostgreSQL array dimension prefix"));
+            }
+            let lb_sv = match utf8::view(b[lb_start..i]) {
+                ok(v) => v,
+                err(_) => {
+                    return err(mismatch_err("invalid UTF-8 in array bound"));
+                },
+            };
+            let lb_val = try parse_i64_strict(lb_sv);
+            if (lb_val < -2147483648 || lb_val > 2147483647) {
+                return err(mismatch_err("PostgreSQL array lower bound out of i32 range"));
+            }
+            lbound = lb_val as i32;
+            i += 1; // skip ':'
+            let ub_start = i;
+            if (i < b.len() && (b[i] == b'-' || b[i] == b'+')) {
+                i += 1;
+            }
+            while (i < b.len() && b[i] >= b'0' && b[i] <= b'9') {
+                i += 1;
+            }
+            if (i == ub_start || i >= b.len() || b[i] != b']') {
+                return err(mismatch_err("invalid PostgreSQL array upper bound prefix"));
+            }
+            let ub_sv = match utf8::view(b[ub_start..i]) {
+                ok(v) => v,
+                err(_) => {
+                    return err(mismatch_err("invalid UTF-8 in array upper bound"));
+                },
+            };
+            ub_val = try parse_i64_strict(ub_sv);
+            if (ub_val < -2147483648 || ub_val > 2147483647) {
+                return err(mismatch_err("PostgreSQL array upper bound out of i32 range"));
+            }
+            has_bounds = true;
+            i += 1; // skip ']'
+            while (i < b.len() && is_pg_ws(b[i])) {
+                i += 1;
+            }
+        }
+        if (i >= b.len() || b[i] != b'=') {
+            return err(mismatch_err("missing '=' after PostgreSQL array dimension prefix"));
+        }
+        i += 1;
+        while (i < b.len() && is_pg_ws(b[i])) {
+            i += 1;
+        }
+    }
+    if (i >= b.len() || b[i] != b'{') {
+        return err(mismatch_err("PostgreSQL array text must start with '{'"));
+    }
+    i += 1;
+    while (i < b.len() && is_pg_ws(b[i])) {
+        i += 1;
+    }
+    var items = ArrayList<String?>.new();
+    if (i < b.len() && b[i] == b'}') {
+        i += 1;
+        while (i < b.len() && is_pg_ws(b[i])) {
+            i += 1;
+        }
+        if (i != b.len()) {
+            return err(mismatch_err("trailing characters after PostgreSQL array"));
+        }
+        if (has_bounds) {
+            return err(mismatch_err("empty PostgreSQL array cannot declare non-empty bounds"));
+        }
+        return ok((move items, 1));
+    }
+
+    while (true) {
+        while (i < b.len() && is_pg_ws(b[i])) {
+            i += 1;
+        }
+        if (i >= b.len()) {
+            return err(mismatch_err("unterminated PostgreSQL array text"));
+        }
+        if (b[i] == b'{') {
+            return err(
+                mismatch_err("PostgreSQL multi-dimensional array unsupported (dims > 1)")
+            );
+        }
+        if (items.len() >= MAX_PG_ARRAY_ELEMENTS) {
+            return err(mismatch_err("PostgreSQL array element count exceeds limit"));
+        }
+        if (b[i] == b'"') {
+            i += 1;
+            var elem = ArrayList<u8>.new();
+            var closed = false;
+            while (i < b.len()) {
+                let c = b[i];
+                if (c == b'\\') {
+                    if (i + 1 >= b.len()) {
+                        return err(mismatch_err("dangling escape in PostgreSQL array element"));
+                    }
+                    elem.push(b[i + 1]);
+                    i += 2;
+                } else if (c == b'"') {
+                    i += 1;
+                    closed = true;
+                    break;
+                } else {
+                    elem.push(c);
+                    i += 1;
+                }
+            }
+            if (!closed) {
+                return err(mismatch_err("unterminated quoted element in PostgreSQL array"));
+            }
+            let s = match String.from_utf8(move elem) {
+                ok(v) => move v,
+                err(_) => {
+                    return err(mismatch_err("invalid UTF-8 in PostgreSQL array element"));
+                },
+            };
+            items.push(move s);
+        } else {
+            var elem = ArrayList<u8>.new();
+            var last_non_ws: usize = 0;
+            var saw_escape = false;
+            while (i < b.len()) {
+                let c = b[i];
+                if (c == b',' || c == b'}') {
+                    break;
+                }
+                if (c == b'{' || c == b'"') {
+                    if (c == b'{') {
+                        return err(
+                            mismatch_err(
+                                "PostgreSQL multi-dimensional array unsupported (dims > 1)"
+                            )
+                        );
+                    }
+                    return err(
+                        mismatch_err("unexpected quote in unquoted PostgreSQL array element")
+                    );
+                }
+                if (c == b'\\') {
+                    if (i + 1 >= b.len()) {
+                        return err(mismatch_err("dangling escape in PostgreSQL array element"));
+                    }
+                    elem.push(b[i + 1]);
+                    last_non_ws = elem.len();
+                    saw_escape = true;
+                    i += 2;
+                } else {
+                    elem.push(c);
+                    if (!is_pg_ws(c)) {
+                        last_non_ws = elem.len();
+                    }
+                    i += 1;
+                }
+            }
+            if (elem.is_empty() || last_non_ws == 0) {
+                return err(mismatch_err("empty unquoted element in PostgreSQL array"));
+            }
+            while (elem.len() > last_non_ws) {
+                discard elem.pop();
+            }
+            let s = match String.from_utf8(move elem) {
+                ok(v) => move v,
+                err(_) => {
+                    return err(mismatch_err("invalid UTF-8 in PostgreSQL array element"));
+                },
+            };
+            if (!saw_escape && eq_ascii_ci(s.view(), "NULL")) {
+                items.push(null);
+            } else {
+                items.push(move s);
+            }
+        }
+        while (i < b.len() && is_pg_ws(b[i])) {
+            i += 1;
+        }
+        if (i >= b.len()) {
+            return err(mismatch_err("unterminated PostgreSQL array text"));
+        }
+        if (b[i] == b',') {
+            i += 1;
+            continue;
+        }
+        if (b[i] == b'}') {
+            i += 1;
+            break;
+        }
+        return err(mismatch_err("expected ',' or '}' in PostgreSQL array text"));
+    }
+    while (i < b.len() && is_pg_ws(b[i])) {
+        i += 1;
+    }
+    if (i != b.len()) {
+        return err(mismatch_err("trailing characters after PostgreSQL array"));
+    }
+    if (has_bounds) {
+        let lb64 = lbound as i64;
+        if (ub_val < lb64 || (ub_val - lb64 + 1) != (items.len() as i64)) {
+            return err(mismatch_err("PostgreSQL array bounds do not match element count"));
+        }
+    }
+    return ok((move items, lbound));
+}
+
+/// Validates that `text` is a well-formed 1D PostgreSQL array literal (`dims <= 1`).
+pub fn validate_1d_array_text(text: StringView) fails SqlError {
+    discard try parse_pg_array_text(text);
+    return ok();
+}
+
+fn decode_scalar_bin_to_text(elem_oid: u32, raw: Slice<u8>): String fails SqlError {
+    if (elem_oid == OID_BOOL) {
+        let v = try decode_bool_bin(raw);
+        return ok(String.from(if (v) { "t" } else { "f" }));
+    }
+    if (elem_oid == OID_INT2) {
+        let v = try decode_i16_bin(raw);
+        var out = ArrayList<u8>.with_capacity(8);
+        push_i64_ascii(&mut out, v);
+        return ok(String.from_utf8_lossy(out.as_slice()));
+    }
+    if (elem_oid == OID_INT4) {
+        let v = try decode_i32_bin(raw);
+        var out = ArrayList<u8>.with_capacity(12);
+        push_i64_ascii(&mut out, v);
+        return ok(String.from_utf8_lossy(out.as_slice()));
+    }
+    if (elem_oid == OID_INT8) {
+        let v = try decode_i64_bin(raw);
+        var out = ArrayList<u8>.with_capacity(24);
+        push_i64_ascii(&mut out, v);
+        return ok(String.from_utf8_lossy(out.as_slice()));
+    }
+    if (elem_oid == OID_OID) {
+        let v = try decode_oid_bin(raw);
+        var out = ArrayList<u8>.with_capacity(12);
+        push_i64_ascii(&mut out, v);
+        return ok(String.from_utf8_lossy(out.as_slice()));
+    }
+    if (elem_oid == OID_FLOAT4) {
+        let v = try decode_f32_bin(raw);
+        var out = ArrayList<u8>.with_capacity(24);
+        push_f64_ascii(&mut out, v);
+        return ok(String.from_utf8_lossy(out.as_slice()));
+    }
+    if (elem_oid == OID_FLOAT8) {
+        let v = try decode_f64_bin(raw);
+        var out = ArrayList<u8>.with_capacity(32);
+        push_f64_ascii(&mut out, v);
+        return ok(String.from_utf8_lossy(out.as_slice()));
+    }
+    if (elem_oid == OID_NUMERIC) {
+        let nv = try decode_numeric_bin(raw);
+        return match move nv {
+            .finite { text } => ok(move text),
+            .nan => ok(String.from("NaN")),
+            .pos_inf => ok(String.from("Infinity")),
+            .neg_inf => ok(String.from("-Infinity")),
+        };
+    }
+    if (elem_oid == OID_DATE) {
+        let dc = try decode_date_cell(raw);
+        return match move dc {
+            .date { v } => ok(v.to_text()),
+            .text { s } => ok(move s),
+        };
+    }
+    if (elem_oid == OID_TIME) {
+        let tc = try decode_time_cell(raw);
+        return match move tc {
+            .time { v } => ok(v.to_text()),
+            .text { s } => ok(move s),
+        };
+    }
+    if (elem_oid == OID_TIMESTAMP) {
+        let tsc = try decode_timestamp_cell(raw, false);
+        return match move tsc {
+            .ts { v } => ok(v.to_text()),
+            .text { s } => ok(move s),
+        };
+    }
+    if (elem_oid == OID_TIMESTAMPTZ) {
+        let tsc = try decode_timestamp_cell(raw, true);
+        match move tsc {
+            .ts { v } => {
+                var s = v.to_text();
+                s.push_str("+00");
+                return ok(move s);
+            },
+            .text { s } => {
+                return ok(move s);
+            },
+        }
+    }
+    if (elem_oid == OID_UUID) {
+        let u = try decode_uuid_bin(raw);
+        return ok(u.to_text());
+    }
+    if (elem_oid == OID_BYTEA) {
+        return ok(format_bytea_hex_string(raw));
+    }
+    if (elem_oid == OID_JSONB) {
+        let sv = try decode_jsonb_bin(raw);
+        return ok(String.from(sv));
+    }
+    if (elem_oid == OID_TEXT || elem_oid == OID_VARCHAR || elem_oid == OID_BPCHAR || elem_oid == OID_NAME || elem_oid == OID_JSON || elem_oid == OID_XML) {
+        let sv = try decode_text_utf8(raw);
+        return ok(String.from(sv));
+    }
+    return err(proto_err("unsupported PostgreSQL binary element OID in array/range"));
+}
+
+fn encode_scalar_text_to_bin(buf: &mut WriteBuf, elem_oid: u32, sv: StringView) fails SqlError {
+    if (elem_oid == OID_BOOL) {
+        if (eq_ascii_ci(sv, "t") || eq_ascii_ci(sv, "true") || sv == "1") {
+            return encode_bool_bin(buf, true);
+        }
+        if (eq_ascii_ci(sv, "f") || eq_ascii_ci(sv, "false") || sv == "0") {
+            return encode_bool_bin(buf, false);
+        }
+        return err(mismatch_err("invalid bool element in PostgreSQL array"));
+    }
+    if (elem_oid == OID_INT2) {
+        return encode_i16_bin(buf, try parse_i64_strict(sv));
+    }
+    if (elem_oid == OID_INT4) {
+        return encode_i32_bin(buf, try parse_i64_strict(sv));
+    }
+    if (elem_oid == OID_INT8) {
+        return encode_i64_bin(buf, try parse_i64_strict(sv));
+    }
+    if (elem_oid == OID_OID) {
+        return encode_oid_bin(buf, try parse_i64_strict(sv));
+    }
+    if (elem_oid == OID_FLOAT4) {
+        return encode_f32_bin(buf, try parse_f64_strict(sv));
+    }
+    if (elem_oid == OID_FLOAT8) {
+        return encode_f64_bin(buf, try parse_f64_strict(sv));
+    }
+    if (elem_oid == OID_NUMERIC) {
+        if (eq_ascii_ci(sv, "NaN")) {
+            return write_numeric_hdr(buf, 0, 0, PG_NUMERIC_NAN, 0);
+        }
+        if (eq_ascii_ci(sv, "Infinity") || eq_ascii_ci(sv, "inf") || sv == "+Infinity") {
+            return write_numeric_hdr(buf, 0, 0, PG_NUMERIC_PINF, 0);
+        }
+        if (eq_ascii_ci(sv, "-Infinity") || eq_ascii_ci(sv, "-inf")) {
+            return write_numeric_hdr(buf, 0, 0, PG_NUMERIC_NINF, 0);
+        }
+        let d = try Decimal.parse(sv);
+        return encode_decimal_bin(buf, &d);
+    }
+    if (elem_oid == OID_DATE) {
+        if (eq_ascii_ci(sv, "infinity")) {
+            return match buf.put_i32_be(2147483647) {
+                ok() => ok(),
+                err(_) => err(write_buf_err("failed to write date element")),
+            };
+        }
+        if (eq_ascii_ci(sv, "-infinity")) {
+            return match buf.put_i32_be(-2147483647 - 1) {
+                ok() => ok(),
+                err(_) => err(write_buf_err("failed to write date element")),
+            };
+        }
+        let d = try Date.parse(sv);
+        return encode_date_bin(buf, &d);
+    }
+    if (elem_oid == OID_TIME) {
+        if (sv == "24:00:00" || sv == "24:00:00.0" || sv == "24:00:00.000000") {
+            return match buf.put_i64_be(US_PER_DAY) {
+                ok() => ok(),
+                err(_) => err(write_buf_err("failed to write time element")),
+            };
+        }
+        let t = try Time.parse(sv);
+        return encode_time_bin(buf, &t);
+    }
+    if (elem_oid == OID_TIMESTAMP) {
+        if (eq_ascii_ci(sv, "infinity")) {
+            return match buf.put_i64_be(I64_MAX) {
+                ok() => ok(),
+                err(_) => err(write_buf_err("failed to write timestamp element")),
+            };
+        }
+        if (eq_ascii_ci(sv, "-infinity")) {
+            return match buf.put_i64_be(I64_MIN) {
+                ok() => ok(),
+                err(_) => err(write_buf_err("failed to write timestamp element")),
+            };
+        }
+        let ts = try Timestamp.parse(sv);
+        return encode_timestamp_bin(buf, &ts);
+    }
+    if (elem_oid == OID_TIMESTAMPTZ) {
+        if (eq_ascii_ci(sv, "infinity")) {
+            return match buf.put_i64_be(I64_MAX) {
+                ok() => ok(),
+                err(_) => err(write_buf_err("failed to write timestamptz element")),
+            };
+        }
+        if (eq_ascii_ci(sv, "-infinity")) {
+            return match buf.put_i64_be(I64_MIN) {
+                ok() => ok(),
+                err(_) => err(write_buf_err("failed to write timestamptz element")),
+            };
+        }
+        let z = try parse_zoned(sv);
+        let days = days_from_civil(
+            z.stamp.date.year,
+            z.stamp.date.month,
+            z.stamp.date.day
+        ) - PG_EPOCH_UNIX_DAYS;
+        let time_us = ((z.stamp.time.hour as i64) * 3600 + (z.stamp.time.minute as i64) * 60 + (z.stamp.time.second as i64)) * 1000000 + ((z.stamp.time.nanosecond / 1000) as i64);
+        let pg_us = days * US_PER_DAY + time_us - ((z.offset_secs as i64) * 1000000);
+        return match buf.put_i64_be(pg_us) {
+            ok() => ok(),
+            err(_) => err(write_buf_err("failed to write timestamptz element")),
+        };
+    }
+    if (elem_oid == OID_UUID) {
+        let u = try Uuid.parse(sv);
+        return encode_uuid_bin(buf, &u);
+    }
+    if (elem_oid == OID_BYTEA) {
+        let bytes = try parse_bytea_text_bytes(sv);
+        return match buf.put_bytes(bytes.as_slice()) {
+            ok() => ok(),
+            err(_) => err(write_buf_err("failed to write bytea element")),
+        };
+    }
+    if (elem_oid == OID_JSONB) {
+        match buf.put_u8(1) {
+            ok() => {},
+            err(_) => {
+                return err(write_buf_err("failed to write jsonb element version"));
+            },
+        }
+        return match buf.put_bytes(sv.bytes()) {
+            ok() => ok(),
+            err(_) => err(write_buf_err("failed to write jsonb element")),
+        };
+    }
+    if (elem_oid == OID_TEXT || elem_oid == OID_VARCHAR || elem_oid == OID_BPCHAR || elem_oid == OID_NAME || elem_oid == OID_JSON || elem_oid == OID_XML) {
+        return match buf.put_bytes(sv.bytes()) {
+            ok() => ok(),
+            err(_) => err(write_buf_err("failed to write text element")),
+        };
+    }
+    return err(mismatch_err("unsupported PostgreSQL binary element OID"));
+}
+
+/// Decodes a PostgreSQL binary 1D array payload (for `array_oid`, or `0` to trust wire elem OID)
+/// into element strings (`null` for SQL NULL) and `lbound`, rejecting `dims > 1`.
+pub fn decode_array_bin_parts(array_oid: u32, raw: Slice<u8>): (ArrayList<String?>, i32) fails SqlError {
+    if (raw.len() < 12) {
+        return err(proto_err("PostgreSQL binary array shorter than 12-byte header"));
+    }
+    var rd = Reader.new(raw);
+    let ndim = match rd.read_i32_be() {
+        ok(v) => v,
+        err(_) => {
+            return err(proto_err("truncated PostgreSQL array ndim"));
+        },
+    };
+    if (ndim < 0) {
+        return err(proto_err("PostgreSQL array ndim < 0"));
+    }
+    if (ndim > 1) {
+        return err(mismatch_err("PostgreSQL multi-dimensional array unsupported (dims > 1)"));
+    }
+    let flags = match rd.read_i32_be() {
+        ok(v) => v,
+        err(_) => {
+            return err(proto_err("truncated PostgreSQL array flags"));
+        },
+    };
+    if (flags != 0 && flags != 1) {
+        return err(proto_err("PostgreSQL array invalid flags (expected 0 or 1)"));
+    }
+    let wire_elem_oid = match rd.read_u32_be() {
+        ok(v) => v,
+        err(_) => {
+            return err(proto_err("truncated PostgreSQL array elem_oid"));
+        },
+    };
+    if (array_oid != 0) {
+        if let exp_elem = array_elem_oid(array_oid) {
+            if (wire_elem_oid != exp_elem) {
+                return err(proto_err("PostgreSQL array element OID mismatch"));
+            }
+        }
+    }
+    var items = ArrayList<String?>.new();
+    if (ndim == 0) {
+        if (rd.remaining() != 0) {
+            return err(proto_err("PostgreSQL empty binary array has trailing bytes"));
+        }
+        return ok((move items, 1));
+    }
+    let dim_i = match rd.read_i32_be() {
+        ok(v) => v,
+        err(_) => {
+            return err(proto_err("truncated PostgreSQL array dim"));
+        },
+    };
+    let lbound = match rd.read_i32_be() {
+        ok(v) => v,
+        err(_) => {
+            return err(proto_err("truncated PostgreSQL array lbound"));
+        },
+    };
+    if (dim_i < 0) {
+        return err(proto_err("PostgreSQL array negative dimension length"));
+    }
+    let dim = dim_i as usize;
+    if (dim > MAX_PG_ARRAY_ELEMENTS || dim > rd.remaining() / 4) {
+        return err(proto_err("PostgreSQL array element count exceeds bounds"));
+    }
+    items.reserve(dim);
+    var i: usize = 0;
+    while (i < dim) {
+        let elen = match rd.read_i32_be() {
+            ok(v) => v,
+            err(_) => {
+                return err(proto_err("truncated PostgreSQL array element length"));
+            },
+        };
+        if (elen == -1) {
+            items.push(null);
+        } else if (elen < -1) {
+            return err(proto_err("PostgreSQL array invalid element length < -1"));
+        } else {
+            let ebytes = match rd.take(elen as usize) {
+                ok(s) => s,
+                err(_) => {
+                    return err(proto_err("truncated PostgreSQL array element payload"));
+                },
+            };
+            let s = try decode_scalar_bin_to_text(wire_elem_oid, ebytes);
+            items.push(move s);
+        }
+        i += 1;
+    }
+    if (rd.remaining() != 0) {
+        return err(proto_err("PostgreSQL binary array has trailing bytes"));
+    }
+    return ok((move items, lbound));
+}
+
+/// Decodes a PostgreSQL binary 1D array payload into canonical PostgreSQL array text,
+/// rejecting multi-dimensional arrays with `dims > 1`.
+pub fn decode_array_to_pg_text(array_oid: u32, raw: Slice<u8>): String fails SqlError {
+    let (items, lbound) = try decode_array_bin_parts(array_oid, raw);
+    return ok(format_pg_array_text(items.as_slice(), lbound));
+}
+
+/// Encodes a PostgreSQL 1D array literal (`text`) into PostgreSQL wire binary format directly in `buf`.
+pub fn encode_array_text_as_bin(buf: &mut WriteBuf, array_oid: u32, text: StringView) fails SqlError {
+    let elem_oid = if let eo = array_elem_oid(array_oid) {
+        eo
+    } else {
+        return err(mismatch_err("unsupported PostgreSQL array OID for binary encoding"));
+    };
+    let (items, lbound) = try parse_pg_array_text(text);
+    if (items.is_empty()) {
+        match buf.put_i32_be(0) {
+            ok() => {},
+            err(_) => {
+                return err(write_buf_err("array header overflow"));
+            }
+        }
+        match buf.put_i32_be(0) {
+            ok() => {},
+            err(_) => {
+                return err(write_buf_err("array flags overflow"));
+            }
+        }
+        match buf.put_u32_be(elem_oid) {
+            ok() => {},
+            err(_) => {
+                return err(write_buf_err("array oid overflow"));
+            }
+        }
+        return ok();
+    }
+    var has_null: i32 = 0;
+    var i: usize = 0;
+    while (i < items.len()) {
+        if (items[i] == null) {
+            has_null = 1;
+            break;
+        }
+        i += 1;
+    }
+    match buf.put_i32_be(1) {
+        ok() => {},
+        err(_) => {
+            return err(write_buf_err("array ndim overflow"));
+        }
+    }
+    match buf.put_i32_be(has_null) {
+        ok() => {},
+        err(_) => {
+            return err(write_buf_err("array flags overflow"));
+        }
+    }
+    match buf.put_u32_be(elem_oid) {
+        ok() => {},
+        err(_) => {
+            return err(write_buf_err("array oid overflow"));
+        }
+    }
+    match buf.put_i32_be(items.len() as i32) {
+        ok() => {},
+        err(_) => {
+            return err(write_buf_err("array dim overflow"));
+        }
+    }
+    match buf.put_i32_be(lbound) {
+        ok() => {},
+        err(_) => {
+            return err(write_buf_err("array lbound overflow"));
+        }
+    }
+    i = 0;
+    while (i < items.len()) {
+        if let s = &items[i] {
+            let len_at = buf.len();
+            match buf.put_i32_be(0) {
+                ok() => {},
+                err(_) => {
+                    return err(write_buf_err("array elem length overflow"));
+                },
+            }
+            try encode_scalar_text_to_bin(buf, elem_oid, s.view());
+            let elem_len = buf.len() - (len_at + 4);
+            discard buf.patch_u32_be(len_at, elem_len as u32);
+        } else {
+            match buf.put_i32_be(-1) {
+                ok() => {},
+                err(_) => {
+                    return err(write_buf_err("array null elem overflow"));
+                },
+            }
+        }
+        i += 1;
+    }
+    return ok();
+}
+
+// ---------------------------------------------------------------------------------------------
+// PostgreSQL Range Binary & Text Codecs
+// ---------------------------------------------------------------------------------------------
+
+fn needs_range_bound_quoting(s: StringView): bool {
+    let b = s.bytes();
+    if (b.is_empty()) {
+        return true;
+    }
+    if (eq_ascii_ci(s, "empty")) {
+        return true;
+    }
+    var i: usize = 0;
+    while (i < b.len()) {
+        let c = b[i];
+        if (is_pg_ws(c) || c == b'(' || c == b')' || c == b'[' || c == b']' || c == b',' || c == b'"' || c == b'\\') {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn push_range_bound_text(out: &mut ArrayList<u8>, s: StringView) {
+    if (!needs_range_bound_quoting(s)) {
+        out.extend_from_slice(s.bytes());
+        return;
+    }
+    out.push(b'"');
+    let b = s.bytes();
+    var i: usize = 0;
+    while (i < b.len()) {
+        let c = b[i];
+        if (c == b'"' || c == b'\\') {
+            out.push(b'\\');
+        }
+        out.push(c);
+        i += 1;
+    }
+    out.push(b'"');
+}
+
+/// Parsed PostgreSQL range literal components.
+pub struct ParsedPgRange {
+    pub is_empty: bool;
+    pub lower_inclusive: bool;
+    pub lower: String?;
+    pub upper_inclusive: bool;
+    pub upper: String?;
+}
+
+/// Formats `ParsedPgRange` into canonical PostgreSQL range text (`"empty"`, `[lo,hi)`, `(,hi]`, etc.).
+pub fn format_pg_range_text(r: &ParsedPgRange): String {
+    if (r.is_empty) {
+        return String.from("empty");
+    }
+    var out = ArrayList<u8>.with_capacity(32);
+    let lb_ch: u8 = if (r.lower != null && r.lower_inclusive) { b'[' } else { b'(' };
+    out.push(lb_ch);
+    if let lo = &r.lower {
+        push_range_bound_text(&mut out, lo.view());
+    }
+    out.push(b',');
+    if let hi = &r.upper {
+        push_range_bound_text(&mut out, hi.view());
+    }
+    let ub_ch: u8 = if (r.upper != null && r.upper_inclusive) { b']' } else { b')' };
+    out.push(ub_ch);
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+fn parse_range_bound_at(b: Slice<u8>, pos: &mut usize, stop_ch: u8): String? fails SqlError {
+    var i = *pos;
+    while (i < b.len() && is_pg_ws(b[i])) {
+        i += 1;
+    }
+    if (i < b.len() && b[i] == stop_ch) {
+        *pos = i;
+        return ok(null);
+    }
+    if (i >= b.len()) {
+        return err(mismatch_err("unterminated PostgreSQL range literal"));
+    }
+    if (b[i] == b'"') {
+        i += 1;
+        var buf = ArrayList<u8>.new();
+        var closed = false;
+        while (i < b.len()) {
+            let c = b[i];
+            if (c == b'\\') {
+                if (i + 1 >= b.len()) {
+                    return err(mismatch_err("dangling escape in PostgreSQL range bound"));
+                }
+                buf.push(b[i + 1]);
+                i += 2;
+            } else if (c == b'"') {
+                if (i + 1 < b.len() && b[i + 1] == b'"') {
+                    buf.push(b'"');
+                    i += 2;
+                } else {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+            } else {
+                buf.push(c);
+                i += 1;
+            }
+        }
+        if (!closed) {
+            return err(mismatch_err("unterminated quoted bound in PostgreSQL range"));
+        }
+        while (i < b.len() && is_pg_ws(b[i])) {
+            i += 1;
+        }
+        if (i >= b.len() || b[i] != stop_ch) {
+            return err(
+                mismatch_err("unexpected characters after quoted PostgreSQL range bound")
+            );
+        }
+        *pos = i;
+        let s = match String.from_utf8(move buf) {
+            ok(v) => move v,
+            err(_) => {
+                return err(mismatch_err("invalid UTF-8 in PostgreSQL range bound"));
+            },
+        };
+        return ok(move s);
+    }
+    var buf = ArrayList<u8>.new();
+    var last_non_ws: usize = 0;
+    while (i < b.len() && b[i] != stop_ch) {
+        let c = b[i];
+        if (c == b'\\') {
+            if (i + 1 >= b.len()) {
+                return err(mismatch_err("dangling escape in PostgreSQL range bound"));
+            }
+            buf.push(b[i + 1]);
+            last_non_ws = buf.len();
+            i += 2;
+        } else {
+            buf.push(c);
+            if (!is_pg_ws(c)) {
+                last_non_ws = buf.len();
+            }
+            i += 1;
+        }
+    }
+    if (i >= b.len() || b[i] != stop_ch) {
+        return err(mismatch_err("unterminated PostgreSQL range literal"));
+    }
+    while (buf.len() > last_non_ws) {
+        discard buf.pop();
+    }
+    *pos = i;
+    if (buf.is_empty()) {
+        return ok(null);
+    }
+    let s = match String.from_utf8(move buf) {
+        ok(v) => move v,
+        err(_) => {
+            return err(mismatch_err("invalid UTF-8 in PostgreSQL range bound"));
+        },
+    };
+    return ok(move s);
+}
+
+/// Parses PostgreSQL range text (`"empty"`, `[lo,hi)`, `(lo,hi]`, `[lo,hi]`, `(lo,hi)`, `(,hi)`, `[lo,)`, `(,)`).
+pub fn parse_pg_range_text(text: StringView): ParsedPgRange fails SqlError {
+    let b = text.bytes();
+    var start: usize = 0;
+    while (start < b.len() && is_pg_ws(b[start])) {
+        start += 1;
+    }
+    var end = b.len();
+    while (end > start && is_pg_ws(b[end - 1])) {
+        end -= 1;
+    }
+    if (start >= end) {
+        return err(mismatch_err("empty text is not a valid PostgreSQL range"));
+    }
+    let trimmed = match utf8::view(b[start..end]) {
+        ok(v) => v,
+        err(_) => {
+            return err(mismatch_err("invalid UTF-8 in PostgreSQL range"));
+        },
+    };
+    if (eq_ascii_ci(trimmed, "empty")) {
+        return ok(
+            ParsedPgRange {
+                is_empty: true,
+                lower_inclusive: false,
+                lower: null,
+                upper_inclusive: false,
+                upper: null,
+            }
+        );
+    }
+    let tb = trimmed.bytes();
+    if (tb.len() < 3) {
+        return err(mismatch_err("PostgreSQL range literal too short"));
+    }
+    let lb_open = tb[0];
+    if (lb_open != b'[' && lb_open != b'(') {
+        return err(mismatch_err("PostgreSQL range must start with '[' or '('"));
+    }
+    let ub_close = tb[tb.len() - 1];
+    if (ub_close != b']' && ub_close != b')') {
+        return err(mismatch_err("PostgreSQL range must end with ']' or ')'"));
+    }
+    var pos: usize = 1;
+    let lo2 = try parse_range_bound_at(tb, &mut pos, b',');
+    if (pos >= tb.len() || tb[pos] != b',') {
+        return err(mismatch_err("PostgreSQL range missing ',' separator"));
+    }
+    pos += 1;
+    let inner_end = tb.len() - 1;
+    let hi2 = try parse_range_bound_at_end(tb, &mut pos, inner_end);
+    let lb_inc = lb_open == b'[' && lo2 != null;
+    let ub_inc = ub_close == b']' && hi2 != null;
+    return ok(
+        ParsedPgRange {
+            is_empty: false,
+            lower_inclusive: lb_inc,
+            lower: move lo2,
+            upper_inclusive: ub_inc,
+            upper: move hi2,
+        }
+    );
+}
+
+fn parse_range_bound_at_end(b: Slice<u8>, pos: &mut usize, end: usize): String? fails SqlError {
+    var i = *pos;
+    while (i < end && is_pg_ws(b[i])) {
+        i += 1;
+    }
+    if (i >= end) {
+        *pos = i;
+        return ok(null);
+    }
+    if (b[i] == b'"') {
+        i += 1;
+        var buf = ArrayList<u8>.new();
+        var closed = false;
+        while (i < end) {
+            let c = b[i];
+            if (c == b'\\') {
+                if (i + 1 >= end) {
+                    return err(mismatch_err("dangling escape in PostgreSQL range bound"));
+                }
+                buf.push(b[i + 1]);
+                i += 2;
+            } else if (c == b'"') {
+                if (i + 1 < end && b[i + 1] == b'"') {
+                    buf.push(b'"');
+                    i += 2;
+                } else {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+            } else {
+                buf.push(c);
+                i += 1;
+            }
+        }
+        if (!closed) {
+            return err(mismatch_err("unterminated quoted upper bound in PostgreSQL range"));
+        }
+        while (i < end && is_pg_ws(b[i])) {
+            i += 1;
+        }
+        if (i != end) {
+            return err(mismatch_err("trailing characters after quoted upper bound"));
+        }
+        *pos = i;
+        let s = match String.from_utf8(move buf) {
+            ok(v) => move v,
+            err(_) => {
+                return err(mismatch_err("invalid UTF-8 in PostgreSQL range bound"));
+            },
+        };
+        return ok(move s);
+    }
+    var buf = ArrayList<u8>.new();
+    var last_non_ws: usize = 0;
+    while (i < end) {
+        let c = b[i];
+        if (c == b'\\') {
+            if (i + 1 >= end) {
+                return err(mismatch_err("dangling escape in PostgreSQL range bound"));
+            }
+            buf.push(b[i + 1]);
+            last_non_ws = buf.len();
+            i += 2;
+        } else {
+            buf.push(c);
+            if (!is_pg_ws(c)) {
+                last_non_ws = buf.len();
+            }
+            i += 1;
+        }
+    }
+    while (buf.len() > last_non_ws) {
+        discard buf.pop();
+    }
+    *pos = i;
+    if (buf.is_empty()) {
+        return ok(null);
+    }
+    let s = match String.from_utf8(move buf) {
+        ok(v) => move v,
+        err(_) => {
+            return err(mismatch_err("invalid UTF-8 in PostgreSQL range bound"));
+        },
+    };
+    return ok(move s);
+}
+
+/// Decodes a PostgreSQL binary range payload into `ParsedPgRange`.
+pub fn decode_range_bin_parts(range_oid: u32, raw: Slice<u8>): ParsedPgRange fails SqlError {
+    let subtype = if let st = range_subtype_oid(range_oid) {
+        st
+    } else {
+        return err(proto_err("unsupported PostgreSQL range OID"));
+    };
+    if (raw.len() < 1) {
+        return err(proto_err("PostgreSQL binary range shorter than 1-byte flags"));
+    }
+    var rd = Reader.new(raw);
+    let flags = match rd.read_u8() {
+        ok(v) => v,
+        err(_) => {
+            return err(proto_err("truncated PostgreSQL range flags"));
+        },
+    };
+    if ((flags & (~0x1F)) != 0) {
+        return err(proto_err("PostgreSQL binary range contains unknown flag bits"));
+    }
+    if ((flags & PG_RANGE_EMPTY) != 0) {
+        if (flags != PG_RANGE_EMPTY || rd.remaining() != 0) {
+            return err(
+                proto_err("PostgreSQL empty binary range has extra flags or trailing bytes")
+            );
+        }
+        return ok(
+            ParsedPgRange {
+                is_empty: true,
+                lower_inclusive: false,
+                lower: null,
+                upper_inclusive: false,
+                upper: null,
+            }
+        );
+    }
+    let lb_inf = (flags & PG_RANGE_LB_INF) != 0;
+    let ub_inf = (flags & PG_RANGE_UB_INF) != 0;
+    let lb_inc = (flags & PG_RANGE_LB_INC) != 0;
+    let ub_inc = (flags & PG_RANGE_UB_INC) != 0;
+    if ((lb_inf && lb_inc) || (ub_inf && ub_inc)) {
+        return err(proto_err("PostgreSQL binary range cannot mark infinite bound inclusive"));
+    }
+    var lo: String? = null;
+    if (!lb_inf) {
+        let len = match rd.read_i32_be() {
+            ok(v) => v,
+            err(_) => {
+                return err(proto_err("truncated PostgreSQL range lower length"));
+            },
+        };
+        if (len < 0) {
+            return err(proto_err("PostgreSQL range negative lower bound length"));
+        }
+        let lbytes = match rd.take(len as usize) {
+            ok(s) => s,
+            err(_) => {
+                return err(proto_err("truncated PostgreSQL range lower bound"));
+            },
+        };
+        lo = try decode_scalar_bin_to_text(subtype, lbytes);
+    }
+    var hi: String? = null;
+    if (!ub_inf) {
+        let len = match rd.read_i32_be() {
+            ok(v) => v,
+            err(_) => {
+                return err(proto_err("truncated PostgreSQL range upper length"));
+            },
+        };
+        if (len < 0) {
+            return err(proto_err("PostgreSQL range negative upper bound length"));
+        }
+        let ubytes = match rd.take(len as usize) {
+            ok(s) => s,
+            err(_) => {
+                return err(proto_err("truncated PostgreSQL range upper bound"));
+            },
+        };
+        hi = try decode_scalar_bin_to_text(subtype, ubytes);
+    }
+    if (rd.remaining() != 0) {
+        return err(proto_err("PostgreSQL binary range has trailing bytes"));
+    }
+    return ok(
+        ParsedPgRange {
+            is_empty: false,
+            lower_inclusive: lb_inc,
+            lower: move lo,
+            upper_inclusive: ub_inc,
+            upper: move hi,
+        }
+    );
+}
+
+/// Decodes a PostgreSQL binary range payload into canonical PostgreSQL range text.
+pub fn decode_range_to_pg_text(range_oid: u32, raw: Slice<u8>): String fails SqlError {
+    let parsed = try decode_range_bin_parts(range_oid, raw);
+    return ok(format_pg_range_text(&parsed));
+}
+
+/// Encodes PostgreSQL range text directly into binary range wire bytes in `buf`.
+pub fn encode_range_text_as_bin(buf: &mut WriteBuf, range_oid: u32, text: StringView) fails SqlError {
+    let subtype = if let st = range_subtype_oid(range_oid) {
+        st
+    } else {
+        return err(mismatch_err("unsupported PostgreSQL range OID for binary encoding"));
+    };
+    let parsed = try parse_pg_range_text(text);
+    if (parsed.is_empty) {
+        return match buf.put_u8(PG_RANGE_EMPTY) {
+            ok() => ok(),
+            err(_) => err(write_buf_err("range flags overflow")),
+        };
+    }
+    var flags: u8 = 0;
+    if (parsed.lower == null) {
+        flags |= PG_RANGE_LB_INF;
+    } else if (parsed.lower_inclusive) {
+        flags |= PG_RANGE_LB_INC;
+    }
+    if (parsed.upper == null) {
+        flags |= PG_RANGE_UB_INF;
+    } else if (parsed.upper_inclusive) {
+        flags |= PG_RANGE_UB_INC;
+    }
+    match buf.put_u8(flags) {
+        ok() => {},
+        err(_) => {
+            return err(write_buf_err("range flags overflow"));
+        },
+    }
+    if let lo = &parsed.lower {
+        let len_at = buf.len();
+        match buf.put_i32_be(0) {
+            ok() => {},
+            err(_) => {
+                return err(write_buf_err("range lower length overflow"));
+            },
+        }
+        try encode_scalar_text_to_bin(buf, subtype, lo.view());
+        let blen = buf.len() - (len_at + 4);
+        discard buf.patch_u32_be(len_at, blen as u32);
+    }
+    if let hi = &parsed.upper {
+        let len_at = buf.len();
+        match buf.put_i32_be(0) {
+            ok() => {},
+            err(_) => {
+                return err(write_buf_err("range upper length overflow"));
+            },
+        }
+        try encode_scalar_text_to_bin(buf, subtype, hi.view());
+        let blen = buf.len() - (len_at + 4);
+        discard buf.patch_u32_be(len_at, blen as u32);
+    }
+    return ok();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Typed PgArray<T>, PgRange<T>, and explicit PG helpers
+// ---------------------------------------------------------------------------------------------
+
+fn encode_param_for_pg_array(p: &SqlParam): String fails SqlError {
+    match p {
+        .null_val => {
+            return err(mismatch_err("unexpected null in non-null array element"));
+        },
+        .bool_val { v } => {
+            return ok(String.from(if (*v) { "t" } else { "f" }));
+        },
+        .i64_val { v } => {
+            var out = ArrayList<u8>.with_capacity(24);
+            push_i64_ascii(&mut out, *v);
+            return ok(String.from_utf8_lossy(out.as_slice()));
+        },
+        .f64_val { v } => {
+            var out = ArrayList<u8>.with_capacity(32);
+            push_f64_ascii(&mut out, *v);
+            return ok(String.from_utf8_lossy(out.as_slice()));
+        },
+        .text_val { v } => {
+            return ok(String.from(v.view()));
+        },
+        .bytes_val { v } => {
+            return ok(format_bytea_hex_string(v.as_slice()));
+        },
+        .date_val { v } => {
+            return ok(v.to_text());
+        },
+        .time_val { v } => {
+            return ok(v.to_text());
+        },
+        .timestamp_val { v } => {
+            return ok(v.to_text());
+        },
+        .decimal_val { v } => {
+            return ok(String.from(v.view()));
+        },
+        .uuid_val { v } => {
+            return ok(v.to_text());
+        },
+    }
+}
+
+fn decode_pg_elem_for<T: SqlDecode>(raw_elem: String): T fails SqlError {
+    let tid = type_id<T>();
+    if (tid == type_id<bool>()) {
+        if (eq_ascii_ci(raw_elem.view(), "t") || eq_ascii_ci(raw_elem.view(), "true") || raw_elem.view() == "1") {
+            return T.from_sql(&SqlValue.bool_val { v: true });
+        }
+        if (eq_ascii_ci(raw_elem.view(), "f") || eq_ascii_ci(raw_elem.view(), "false") || raw_elem.view() == "0") {
+            return T.from_sql(&SqlValue.bool_val { v: false });
+        }
+        return err(mismatch_err("invalid PostgreSQL bool element"));
+    }
+    if (tid == type_id<SqlBytes>()) {
+        let bytes = try parse_bytea_text_bytes(raw_elem.view());
+        return T.from_sql(&SqlValue.bytes_val { v: move bytes });
+    }
+    if (tid == type_id<f64>() || tid == type_id<f32>()) {
+        if (eq_ascii_ci(raw_elem.view(), "NaN") || eq_ascii_ci(raw_elem.view(), "Infinity") || eq_ascii_ci(
+            raw_elem.view(),
+            "-Infinity"
+        )) {
+            let fv = try parse_f64_strict(raw_elem.view());
+            return T.from_sql(&SqlValue.f64_val { v: fv });
+        }
+    }
+    return T.from_sql(&SqlValue.text_val { v: move raw_elem });
+}
+
+/// Typed 1D PostgreSQL array wrapper (`bool[]`, `int4[]`, `int8[]`, `text[]`, `bytea[]`,
+/// `date[]`, `timestamp[]`, `timestamptz[]`, `numeric[]`, `uuid[]`, etc.) with NULL elements.
+pub struct PgArray<T> {
+    pub items: ArrayList<T?>;
+    pub lower_bound: i32;
+}
+
+/// Creates an empty 1D `PgArray<T>` (`{}`).
+pub fn PgArray.new(): PgArray<T> {
+    return PgArray<T> { items: ArrayList<T?>.new(), lower_bound: 1 };
+}
+
+/// Wraps an owned `ArrayList<T?>` into a 1D `PgArray<T>`.
+pub fn PgArray.from_items(items: ArrayList<T?>): PgArray<T> {
+    return PgArray<T> { items: move items, lower_bound: 1 };
+}
+
+/// Number of elements in `self`.
+pub fn PgArray.len(self: &Self): usize {
+    return self.items.len();
+}
+
+/// True when `self` has zero elements.
+pub fn PgArray.is_empty(self: &Self): bool {
+    return self.items.is_empty();
+}
+
+/// Appends a non-null element to `self`.
+pub fn PgArray.push(self: &mut Self, value: T) {
+    self.items.push(move value);
+}
+
+/// Appends a SQL `NULL` element to `self`.
+pub fn PgArray.push_null(self: &mut Self) {
+    self.items.push(null);
+}
+
+/// Returns a reference to the element at `idx`, or `null` if that element is SQL `NULL`.
+pub fn PgArray.get(self: &Self, idx: usize): (&T)? from self {
+    if let v = &self.items[idx] {
+        return v;
+    }
+    return null;
+}
+
+/// Encodes `self` to canonical PostgreSQL 1D array text (`{...}`).
+pub fn PgArray<T: SqlEncode>.to_pg_text(self: &Self): String fails SqlError {
+    var strs = ArrayList<String?>.with_capacity(self.items.len());
+    var i: usize = 0;
+    while (i < self.items.len()) {
+        if let elem = &self.items[i] {
+            let p = try elem.to_sql_param();
+            let s = try encode_param_for_pg_array(&p);
+            strs.push(move s);
+        } else {
+            strs.push(null);
+        }
+        i += 1;
+    }
+    return ok(format_pg_array_text(strs.as_slice(), self.lower_bound));
+}
+
+/// Parses canonical PostgreSQL 1D array text into `PgArray<T>`, rejecting `dims > 1`.
+pub fn PgArray<T: SqlDecode>.parse(text: StringView): PgArray<T> fails SqlError {
+    let (raw_items, lbound) = try parse_pg_array_text(text);
+    var out = ArrayList<T?>.with_capacity(raw_items.len());
+    var i: usize = 0;
+    while (i < raw_items.len()) {
+        if let raw = &raw_items[i] {
+            let v = try decode_pg_elem_for<T>(String.from(raw.view()));
+            out.push(move v);
+        } else {
+            out.push(null);
+        }
+        i += 1;
+    }
+    return ok(PgArray<T> { items: move out, lower_bound: lbound });
+}
+
+PgArray<T: SqlDecode> impl SqlDecode;
+/// Decodes `SqlValue.text_val` (1D PostgreSQL array literal) into `PgArray<T>`.
+pub fn PgArray<T: SqlDecode>.from_sql(val: &SqlValue): Self fails SqlError {
+    match val {
+        .text_val { v } => {
+            return PgArray<T>.parse(v.view());
+        },
+        .null_val => {
+            return err(SqlError.of(.unexpected_null));
+        },
+        _ => {
+            return err(SqlError.of(.type_mismatch));
+        },
+    }
+}
+
+PgArray<T: SqlEncode> impl SqlEncode;
+/// Encodes `PgArray<T>` as `SqlParam.text_val` (automatically converted to wire binary by `PgParamSink` when the described parameter OID is a 1D array OID).
+pub fn PgArray<T: SqlEncode>.to_sql_param(self: &Self): SqlParam fails SqlError {
+    let txt = try self.to_pg_text();
+    return ok(SqlParam.text_val { v: move txt });
+}
+
+/// Binds `PgArray<T>` to `sink`.
+pub fn PgArray<T: SqlEncode>.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+    let txt = try self.to_pg_text();
+    sink.text(txt.view());
+    return ok();
+}
+
+/// Bound of a PostgreSQL range (`int4range`, `int8range`, `numrange`, `daterange`, `tsrange`, `tstzrange`).
+pub enum RangeBound<T> {
+    unbounded,
+    inclusive { pub val: T },
+    exclusive { pub val: T },
+}
+
+/// Typed PostgreSQL range value (`empty`, `[)`, `()`, `(]`, `[]`, and unbounded bounds).
+pub struct PgRange<T> {
+    pub is_empty: bool;
+    pub lower: RangeBound<T>;
+    pub upper: RangeBound<T>;
+}
+
+/// Returns an empty `PgRange<T>` (`"empty"`).
+pub fn PgRange.empty(): PgRange<T> {
+    return PgRange<T> {
+        is_empty: true,
+        lower: RangeBound<T>.unbounded,
+        upper: RangeBound<T>.unbounded,
+    };
+}
+
+/// Constructs a non-empty `PgRange<T>` with explicit `lower` and `upper` bounds.
+pub fn PgRange.new(lower: RangeBound<T>, upper: RangeBound<T>): PgRange<T> {
+    return PgRange<T> { is_empty: false, lower: move lower, upper: move upper };
+}
+
+/// Constructs a `[lo, hi)` range.
+pub fn PgRange.closed_open(lo: T, hi: T): PgRange<T> {
+    return PgRange<T>.new(
+        RangeBound<T>.inclusive { val: move lo },
+        RangeBound<T>.exclusive { val: move hi }
+    );
+}
+
+/// Constructs a `[lo, hi]` range.
+pub fn PgRange.closed(lo: T, hi: T): PgRange<T> {
+    return PgRange<T>.new(
+        RangeBound<T>.inclusive { val: move lo },
+        RangeBound<T>.inclusive { val: move hi }
+    );
+}
+
+/// Constructs a `(lo, hi)` range.
+pub fn PgRange.open(lo: T, hi: T): PgRange<T> {
+    return PgRange<T>.new(
+        RangeBound<T>.exclusive { val: move lo },
+        RangeBound<T>.exclusive { val: move hi }
+    );
+}
+
+/// Constructs a `(lo, hi]` range.
+pub fn PgRange.open_closed(lo: T, hi: T): PgRange<T> {
+    return PgRange<T>.new(
+        RangeBound<T>.exclusive { val: move lo },
+        RangeBound<T>.inclusive { val: move hi }
+    );
+}
+
+/// Encodes `self` into canonical PostgreSQL range text (`"empty"`, `[lo,hi)`, `(,hi]`, etc.).
+pub fn PgRange<T: SqlEncode>.to_pg_text(self: &Self): String fails SqlError {
+    if (self.is_empty) {
+        return ok(String.from("empty"));
+    }
+    var lb_inc = false;
+    var lo_str: String? = null;
+    match &self.lower {
+        .unbounded => {},
+        .inclusive { val } => {
+            lb_inc = true;
+            let p = try val.to_sql_param();
+            lo_str = try encode_param_for_pg_array(&p);
+        },
+        .exclusive { val } => {
+            lb_inc = false;
+            let p = try val.to_sql_param();
+            lo_str = try encode_param_for_pg_array(&p);
+        },
+    }
+    var ub_inc = false;
+    var hi_str: String? = null;
+    match &self.upper {
+        .unbounded => {},
+        .inclusive { val } => {
+            ub_inc = true;
+            let p = try val.to_sql_param();
+            hi_str = try encode_param_for_pg_array(&p);
+        },
+        .exclusive { val } => {
+            ub_inc = false;
+            let p = try val.to_sql_param();
+            hi_str = try encode_param_for_pg_array(&p);
+        },
+    }
+    let pr = ParsedPgRange {
+        is_empty: false,
+        lower_inclusive: lb_inc,
+        lower: move lo_str,
+        upper_inclusive: ub_inc,
+        upper: move hi_str,
+    };
+    return ok(format_pg_range_text(&pr));
+}
+
+/// Parses PostgreSQL range text into `PgRange<T>`.
+pub fn PgRange<T: SqlDecode>.parse(text: StringView): PgRange<T> fails SqlError {
+    let pr = try parse_pg_range_text(text);
+    if (pr.is_empty) {
+        return ok(PgRange<T>.empty());
+    }
+    var lower = RangeBound<T>.unbounded;
+    if let lo = move pr.lower {
+        let v = try decode_pg_elem_for<T>(move lo);
+        lower = if (pr.lower_inclusive) {
+            RangeBound<T>.inclusive { val: move v }
+        } else {
+            RangeBound<T>.exclusive { val: move v }
+        };
+    }
+    var upper = RangeBound<T>.unbounded;
+    if let hi = move pr.upper {
+        let v = try decode_pg_elem_for<T>(move hi);
+        upper = if (pr.upper_inclusive) {
+            RangeBound<T>.inclusive { val: move v }
+        } else {
+            RangeBound<T>.exclusive { val: move v }
+        };
+    }
+    return ok(PgRange<T>.new(move lower, move upper));
+}
+
+PgRange<T: SqlDecode> impl SqlDecode;
+/// Decodes `SqlValue.text_val` (PostgreSQL range literal) into `PgRange<T>`.
+pub fn PgRange<T: SqlDecode>.from_sql(val: &SqlValue): Self fails SqlError {
+    match val {
+        .text_val { v } => {
+            return PgRange<T>.parse(v.view());
+        },
+        .null_val => {
+            return err(SqlError.of(.unexpected_null));
+        },
+        _ => {
+            return err(SqlError.of(.type_mismatch));
+        },
+    }
+}
+
+PgRange<T: SqlEncode> impl SqlEncode;
+/// Encodes `PgRange<T>` as `SqlParam.text_val` (automatically converted to wire binary by `PgParamSink` when the described parameter OID is a built-in range OID).
+pub fn PgRange<T: SqlEncode>.to_sql_param(self: &Self): SqlParam fails SqlError {
+    let txt = try self.to_pg_text();
+    return ok(SqlParam.text_val { v: move txt });
+}
+
+/// Binds `PgRange<T>` to `sink`.
+pub fn PgRange<T: SqlEncode>.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+    let txt = try self.to_pg_text();
+    sink.text(txt.view());
+    return ok();
+}
+
+// Explicit convenience helpers (`pg_array_*`, `pg_range*`) returning `SqlParam`.
+
+/// Encodes a 1D `bool[]` parameter (with optional `null` elements) as `SqlParam`.
+pub fn pg_array_bool(items: Slice<bool?>): SqlParam {
+    var strs = ArrayList<String?>.with_capacity(items.len());
+    var i: usize = 0;
+    while (i < items.len()) {
+        if let v = items[i] {
+            strs.push(String.from(if (v) { "t" } else { "f" }));
+        } else {
+            strs.push(null);
+        }
+        i += 1;
+    }
+    return SqlParam.text_val { v: format_pg_array_text(strs.as_slice(), 1) };
+}
+
+/// Encodes a 1D `int2[]` / `int4[]` / `int8[]` parameter (with optional `null` elements) as `SqlParam`.
+pub fn pg_array_i64(items: Slice<i64?>): SqlParam {
+    var strs = ArrayList<String?>.with_capacity(items.len());
+    var i: usize = 0;
+    while (i < items.len()) {
+        if let v = items[i] {
+            var buf = ArrayList<u8>.with_capacity(24);
+            push_i64_ascii(&mut buf, v);
+            strs.push(String.from_utf8_lossy(buf.as_slice()));
+        } else {
+            strs.push(null);
+        }
+        i += 1;
+    }
+    return SqlParam.text_val { v: format_pg_array_text(strs.as_slice(), 1) };
+}
+
+/// Encodes a 1D `float4[]` / `float8[]` parameter (with optional `null` elements) as `SqlParam`.
+pub fn pg_array_f64(items: Slice<f64?>): SqlParam {
+    var strs = ArrayList<String?>.with_capacity(items.len());
+    var i: usize = 0;
+    while (i < items.len()) {
+        if let v = items[i] {
+            var buf = ArrayList<u8>.with_capacity(32);
+            push_f64_ascii(&mut buf, v);
+            strs.push(String.from_utf8_lossy(buf.as_slice()));
+        } else {
+            strs.push(null);
+        }
+        i += 1;
+    }
+    return SqlParam.text_val { v: format_pg_array_text(strs.as_slice(), 1) };
+}
+
+/// Encodes a 1D `text[]` / `varchar[]` parameter (with optional `null` elements) as `SqlParam`.
+pub fn pg_array_text(items: Slice<StringView?>): SqlParam {
+    var strs = ArrayList<String?>.with_capacity(items.len());
+    var i: usize = 0;
+    while (i < items.len()) {
+        if let v = items[i] {
+            strs.push(String.from(v));
+        } else {
+            strs.push(null);
+        }
+        i += 1;
+    }
+    return SqlParam.text_val { v: format_pg_array_text(strs.as_slice(), 1) };
+}
+
+/// Encodes a 1D `bytea[]` parameter (with optional `null` elements) as `SqlParam`.
+pub fn pg_array_bytes(items: Slice<Slice<u8>?>): SqlParam {
+    var strs = ArrayList<String?>.with_capacity(items.len());
+    var i: usize = 0;
+    while (i < items.len()) {
+        if let v = items[i] {
+            strs.push(format_bytea_hex_string(v));
+        } else {
+            strs.push(null);
+        }
+        i += 1;
+    }
+    return SqlParam.text_val { v: format_pg_array_text(strs.as_slice(), 1) };
+}
+
+/// Encodes a 1D `date[]` parameter (with optional `null` elements) as `SqlParam`.
+pub fn pg_array_date(items: Slice<Date?>): SqlParam {
+    var strs = ArrayList<String?>.with_capacity(items.len());
+    var i: usize = 0;
+    while (i < items.len()) {
+        if let v = items[i] {
+            strs.push(v.to_text());
+        } else {
+            strs.push(null);
+        }
+        i += 1;
+    }
+    return SqlParam.text_val { v: format_pg_array_text(strs.as_slice(), 1) };
+}
+
+/// Encodes a 1D `time[]` parameter (with optional `null` elements) as `SqlParam`.
+pub fn pg_array_time(items: Slice<Time?>): SqlParam {
+    var strs = ArrayList<String?>.with_capacity(items.len());
+    var i: usize = 0;
+    while (i < items.len()) {
+        if let v = items[i] {
+            strs.push(v.to_text());
+        } else {
+            strs.push(null);
+        }
+        i += 1;
+    }
+    return SqlParam.text_val { v: format_pg_array_text(strs.as_slice(), 1) };
+}
+
+/// Encodes a 1D `timestamp[]` / `timestamptz[]` parameter (with optional `null` elements) as `SqlParam`.
+pub fn pg_array_timestamp(items: Slice<Timestamp?>): SqlParam {
+    var strs = ArrayList<String?>.with_capacity(items.len());
+    var i: usize = 0;
+    while (i < items.len()) {
+        if let v = items[i] {
+            strs.push(v.to_text());
+        } else {
+            strs.push(null);
+        }
+        i += 1;
+    }
+    return SqlParam.text_val { v: format_pg_array_text(strs.as_slice(), 1) };
+}
+
+/// Encodes a 1D `numeric[]` parameter (with optional `null` elements) as `SqlParam`.
+pub fn pg_array_decimal(items: Slice<Decimal?>): SqlParam {
+    var strs = ArrayList<String?>.with_capacity(items.len());
+    var i: usize = 0;
+    while (i < items.len()) {
+        if let v = &items[i] {
+            strs.push(String.from(v.view()));
+        } else {
+            strs.push(null);
+        }
+        i += 1;
+    }
+    return SqlParam.text_val { v: format_pg_array_text(strs.as_slice(), 1) };
+}
+
+/// Encodes a 1D `uuid[]` parameter (with optional `null` elements) as `SqlParam`.
+pub fn pg_array_uuid(items: Slice<Uuid?>): SqlParam {
+    var strs = ArrayList<String?>.with_capacity(items.len());
+    var i: usize = 0;
+    while (i < items.len()) {
+        if let v = items[i] {
+            strs.push(v.to_text());
+        } else {
+            strs.push(null);
+        }
+        i += 1;
+    }
+    return SqlParam.text_val { v: format_pg_array_text(strs.as_slice(), 1) };
+}
+
+/// Encodes a `PgRange<T>` into `SqlParam`.
+pub fn pg_range<T: SqlEncode>(r: &PgRange<T>): SqlParam fails SqlError {
+    return r.to_sql_param();
+}
+
+/// Returns an empty PostgreSQL range parameter (`"empty"`).
+pub fn pg_range_empty(): SqlParam {
+    return SqlParam.text_val { v: String.from("empty") };
+}
+
+/// Encodes an integer range (`int4range` / `int8range`) parameter (`null` = unbounded).
+pub fn pg_range_i64(lo: i64?, lo_inc: bool, hi: i64?, hi_inc: bool): SqlParam {
+    var lo_s: String? = null;
+    if let v = lo {
+        var b = ArrayList<u8>.with_capacity(24);
+        push_i64_ascii(&mut b, v);
+        lo_s = String.from_utf8_lossy(b.as_slice());
+    }
+    var hi_s: String? = null;
+    if let v = hi {
+        var b = ArrayList<u8>.with_capacity(24);
+        push_i64_ascii(&mut b, v);
+        hi_s = String.from_utf8_lossy(b.as_slice());
+    }
+    let pr = ParsedPgRange {
+        is_empty: false,
+        lower_inclusive: lo_inc && lo_s != null,
+        lower: move lo_s,
+        upper_inclusive: hi_inc && hi_s != null,
+        upper: move hi_s,
+    };
+    return SqlParam.text_val { v: format_pg_range_text(&pr) };
 }

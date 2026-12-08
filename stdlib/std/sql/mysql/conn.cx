@@ -76,6 +76,9 @@ import std::sql::value::TxOptions;
 import std::sql::wire::buf::RecvBuf;
 import std::sql::wire::buf::WriteBuf;
 import std::sql::wire::cache::StmtCache;
+import std::sql::wire::driver;
+import std::sql::wire::driver::BatchOp;
+import std::sql::wire::driver::BatchResult;
 import std::sql::wire::driver::WireArgs;
 import std::sql::wire::driver::WireConn;
 import std::sql::wire::driver::WireConnect;
@@ -3501,6 +3504,1356 @@ pub fn MySqlConn.WireDriver.cancel_handle(self: &mut Self): SqlCancel {
 
 pub fn MySqlConn.WireDriver.reset_controls(self: &mut Self) {
     self.ctl = QueryControl.new();
+}
+
+const BATCH_CMD_WAIT_START: u8 = 0;
+const BATCH_CMD_WAIT_COLS: u8 = 1;
+const BATCH_CMD_WAIT_COL_EOF: u8 = 2;
+const BATCH_CMD_WAIT_ROWS: u8 = 3;
+
+struct MySqlBatchPlan {
+    sql: String;
+    stmt_id: u32;
+    num_params: u16;
+    use_text: bool;
+}
+
+struct MySqlBatchCmd {
+    op_idx: usize;
+    is_text: bool;
+    is_query: bool;
+    expected_seq: u8;
+    expected_comp_seq: u8;
+}
+
+struct MySqlBatchState {
+    out: ArrayList<BatchResult>;
+    cur: usize;
+    cmd_started: bool;
+    in_extra_result: bool;
+    phase: u8;
+    cur_col_need: usize;
+    cur_cols: ArrayList<ColumnDef>;
+    cur_header: RowHeader;
+    cur_col_eof_pending: bool;
+    cur_rows: ArrayList<Row>;
+    cur_spans: ArrayList<TextCellSpan>;
+    first_err: SqlError?;
+    first_err_op: usize;
+    fatal_err: SqlError?;
+}
+
+fn is_sql_ident_byte(b: u8): bool {
+    return (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_';
+}
+
+fn eq_word_ascii_ci(word: Slice<u8>, target: StringView): bool {
+    let tb = target.bytes();
+    if (word.len() != tb.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < word.len()) {
+        if (word[i].to_ascii_lowercase() != tb[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn skip_sql_ws_and_comments(b: Slice<u8>, pos: usize): usize {
+    let n = b.len();
+    var i = pos;
+    while (i < n) {
+        let ch = b[i];
+        if (ch == b' ' || ch == b'\t' || ch == b'\n' || ch == b'\r') {
+            i += 1;
+            continue;
+        }
+        if (ch == b'#') {
+            i += 1;
+            while (i < n && b[i] != b'\n') {
+                i += 1;
+            }
+            continue;
+        }
+        if (ch == b'-' && i + 1 < n && b[i + 1] == b'-') {
+            i += 2;
+            while (i < n && b[i] != b'\n') {
+                i += 1;
+            }
+            continue;
+        }
+        if (ch == b'/' && i + 1 < n && b[i + 1] == b'*') {
+            if (i + 2 < n && b[i + 2] == b'!') {
+                // Step past `/*!` + optional version digits into the conditional body.
+                i += 3;
+                while (i < n && b[i] >= b'0' && b[i] <= b'9') {
+                    i += 1;
+                }
+                continue;
+            }
+            i += 2;
+            while (i + 1 < n && !(b[i] == b'*' && b[i + 1] == b'/')) {
+                i += 1;
+            }
+            if (i + 1 < n) {
+                i += 2;
+            } else {
+                i = n;
+            }
+            continue;
+        }
+        if (ch == b'*' && i + 1 < n && b[i + 1] == b'/') {
+            i += 2;
+            continue;
+        }
+        break;
+    }
+    return i;
+}
+
+fn scan_mysql_barrier_kind(sql: StringView): u8 {
+    // Returns:
+    //   0 = regular DML/DQL
+    //   1 = non-tx-ending barrier (DDL, SET, USE, SAVEPOINT, RELEASE, CALL, ROLLBACK [WORK] TO ...)
+    //   2 = tx-ending/restarting barrier (`BEGIN`, `START`, `XA`, `COMMIT`, non-`TO` `ROLLBACK`)
+    let b = sql.bytes();
+    let n = b.len();
+    var i: usize = 0;
+    var at_stmt_start = true;
+    var kind: u8 = 0;
+    while (i < n) {
+        i = skip_sql_ws_and_comments(b, i);
+        if (i >= n) {
+            break;
+        }
+        let ch = b[i];
+        if (ch == b';') {
+            at_stmt_start = true;
+            i += 1;
+            continue;
+        }
+        if (ch == b'\'' || ch == b'"' || ch == b'`') {
+            let quote = ch;
+            i += 1;
+            while (i < n) {
+                let qc = b[i];
+                if (qc == b'\\' && quote != b'`' && i + 1 < n) {
+                    i += 2;
+                    continue;
+                }
+                if (qc == quote) {
+                    if (i + 1 < n && b[i + 1] == quote) {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            at_stmt_start = false;
+            continue;
+        }
+        if (at_stmt_start && is_sql_ident_byte(ch)) {
+            let start = i;
+            while (i < n && is_sql_ident_byte(b[i])) {
+                i += 1;
+            }
+            let w = b[start..i];
+            if (eq_word_ascii_ci(w, "begin") || eq_word_ascii_ci(w, "start") || eq_word_ascii_ci(
+                w,
+                "xa"
+            ) || eq_word_ascii_ci(w, "commit")) {
+                return 2;
+            }
+            if (eq_word_ascii_ci(w, "rollback")) {
+                var j = skip_sql_ws_and_comments(b, i);
+                let w1_start = j;
+                while (j < n && is_sql_ident_byte(b[j])) {
+                    j += 1;
+                }
+                var is_to = eq_word_ascii_ci(b[w1_start..j], "to");
+                if (!is_to && eq_word_ascii_ci(b[w1_start..j], "work")) {
+                    j = skip_sql_ws_and_comments(b, j);
+                    let w2_start = j;
+                    while (j < n && is_sql_ident_byte(b[j])) {
+                        j += 1;
+                    }
+                    is_to = eq_word_ascii_ci(b[w2_start..j], "to");
+                }
+                if (!is_to) {
+                    return 2;
+                }
+                kind = 1;
+                at_stmt_start = false;
+                continue;
+            }
+            if (eq_word_ascii_ci(w, "create") || eq_word_ascii_ci(w, "drop") || eq_word_ascii_ci(
+                w,
+                "alter"
+            ) || eq_word_ascii_ci(w, "truncate") || eq_word_ascii_ci(w, "rename") || eq_word_ascii_ci(
+                w,
+                "grant"
+            ) || eq_word_ascii_ci(w, "revoke") || eq_word_ascii_ci(w, "lock") || eq_word_ascii_ci(
+                w,
+                "unlock"
+            ) || eq_word_ascii_ci(w, "savepoint") || eq_word_ascii_ci(w, "release") || eq_word_ascii_ci(
+                w,
+                "set"
+            ) || eq_word_ascii_ci(w, "use") || eq_word_ascii_ci(w, "call") || eq_word_ascii_ci(
+                w,
+                "flush"
+            ) || eq_word_ascii_ci(w, "analyze") || eq_word_ascii_ci(w, "optimize") || eq_word_ascii_ci(
+                w,
+                "repair"
+            ) || eq_word_ascii_ci(w, "install") || eq_word_ascii_ci(w, "uninstall") || eq_word_ascii_ci(
+                w,
+                "load"
+            )) {
+                kind = 1;
+            }
+            at_stmt_start = false;
+            continue;
+        }
+        at_stmt_start = false;
+        i += 1;
+    }
+    return kind;
+}
+
+fn is_mysql_ddl_sql(sql: StringView): bool {
+    return scan_mysql_barrier_kind(sql) != 0;
+}
+
+fn is_mysql_tx_restarting_sql(sql: StringView): bool {
+    return scan_mysql_barrier_kind(sql) == 2;
+}
+
+fn build_batch_aborted_results(
+    committed_ops: &mut ArrayList<BatchResult>,
+    committed_upto_idx: usize,
+    total: usize,
+    fail_op: usize,
+    fail_err: SqlError
+): ArrayList<BatchResult> {
+    var out = ArrayList<BatchResult>.with_capacity(total);
+    var k: usize = 0;
+    while (k < fail_op) {
+        if (k < committed_upto_idx && k < committed_ops.len()) {
+            out.push(
+                memory::replace(&mut (*committed_ops)[k], BatchResult.affected { n: 0 })
+            );
+        } else {
+            out.push(
+                BatchResult.failed {
+                    err: SqlError.with_detail(.batch_aborted, 0, "rolled back with batch"),
+                }
+            );
+        }
+        k += 1;
+    }
+    out.push(BatchResult.failed { err: move fail_err });
+    k = fail_op + 1;
+    while (k < total) {
+        out.push(
+            BatchResult.failed {
+                err: SqlError.with_detail(
+                    .batch_aborted,
+                    0,
+                    "batch command aborted by earlier error"
+                ),
+            }
+        );
+        k += 1;
+    }
+    return move out;
+}
+
+fn MySqlConn.rollback_batch_scope(
+    self: &mut Self,
+    started_tx: bool,
+    used_savepoint: bool,
+    deadline: Instant?
+) {
+    if (self.broken) {
+        return;
+    }
+    if (started_tx) {
+        discard self.rollback();
+    } else if (used_savepoint) {
+        discard self.exec_text_inner("ROLLBACK TO SAVEPOINT crux_batch_sp", deadline, false);
+        discard self.exec_text_inner("RELEASE SAVEPOINT crux_batch_sp", deadline, false);
+    }
+}
+
+fn MySqlConn.close_temp_stmt_ids(self: &mut Self, ids: Slice<u32>) {
+    var i: usize = 0;
+    while (i < ids.len()) {
+        self.queue_or_close_stmt_id(ids[i]);
+        i += 1;
+    }
+    self.flush_pending_closes();
+}
+
+fn MySqlConn.try_pump_one_packet(self: &mut Self): bool fails SqlError {
+    while (true) {
+        match self.reader.next_packet(&mut self.recv) {
+            ok(ready) => {
+                if (ready) {
+                    return ok(true);
+                }
+            },
+            err(e) => {
+                self.broken = true;
+                return err(pkt_err_to_sql(e));
+            },
+        }
+        if let cb = &mut self.comp_codec {
+            match cb.get().pump_one(&mut self.wire_recv, &mut self.recv) {
+                ok(pumped) => {
+                    if (pumped) {
+                        continue;
+                    }
+                },
+                err(e) => {
+                    self.broken = true;
+                    return err(pkt_err_to_sql(e));
+                },
+            }
+        }
+        return ok(false);
+    }
+    return ok(false);
+}
+
+fn MySqlConn.batch_recv_len(self: &Self): usize {
+    if (self.comp_codec != null) {
+        return self.wire_recv.len();
+    }
+    return self.recv.len();
+}
+
+fn MySqlConn.try_read_batch_bytes(self: &mut Self, allow_interrupt: bool): bool fails SqlError {
+    let has_compress = self.comp_codec != null;
+    let buf_cap = self.config.max_packet + 65536;
+    var tmp: u8[16384] = [0; 16384];
+    var reads: usize = 0;
+    var read_any = false;
+    while (reads < 16) {
+        if (allow_interrupt && self.ctl.get().cancel_was_sent()) {
+            self.interrupted_kind = 1;
+            return err(SqlError.with_detail(.server_error, 1317, "query cancelled"));
+        }
+        let cur_len = self.batch_recv_len();
+        if (cur_len >= buf_cap) {
+            return ok(read_any);
+        }
+        let avail = buf_cap - cur_len;
+        let to_read = if (avail < 16384) { avail } else { 16384 };
+        match self.transport.read(tmp[0..to_read]) {
+            ok(n) => {
+                if (n == 0) {
+                    if (read_any) {
+                        return ok(true);
+                    }
+                    self.broken = true;
+                    return err(io_lost_err("MySQL server closed connection"));
+                }
+                let feed_res = if (has_compress) {
+                    self.wire_recv.feed(tmp[0..n])
+                } else {
+                    self.recv.feed(tmp[0..n])
+                };
+                match feed_res {
+                    ok() => {},
+                    err(_) => {
+                        self.broken = true;
+                        return err(
+                            SqlError.with_detail(
+                                .protocol_error,
+                                0,
+                                "MySQL receive buffer limit exceeded"
+                            )
+                        );
+                    },
+                }
+                read_any = true;
+                reads += 1;
+            },
+            err(e) => {
+                match e.kind {
+                    .would_block => {
+                        return ok(read_any);
+                    },
+                    .interrupted => {},
+                    _ => {
+                        self.broken = true;
+                        return err(io_err_from(e, "MySQL socket read failed"));
+                    },
+                }
+            },
+        }
+    }
+    return ok(read_any);
+}
+
+fn MySqlConn.wait_batch_socket(
+    self: &mut Self,
+    interest: Interest,
+    deadline: Instant?,
+    allow_interrupt: bool
+) fails SqlError {
+    if (allow_interrupt && self.ctl.get().cancel_was_sent()) {
+        self.interrupted_kind = 1;
+        return err(SqlError.with_detail(.server_error, 1317, "query cancelled"));
+    }
+    let sock = if let s = self.raw_socket {
+        s
+    } else {
+        self.broken = true;
+        return err(io_lost_err("MySQL batch I/O blocked without OS socket"));
+    };
+    let out = match self.waiter.wait(sock, interest, deadline) {
+        ok(o) => o,
+        err(we) => {
+            self.broken = true;
+            return err(io_err_from(we, "MySQL socket wait failed"));
+        },
+    };
+    match out {
+        .interrupted => {
+            if (allow_interrupt) {
+                self.interrupted_kind = 1;
+                return err(SqlError.with_detail(.server_error, 1317, "query cancelled"));
+            }
+        },
+        .timed_out => {
+            if (allow_interrupt) {
+                self.interrupted_kind = 2;
+                return err(SqlError.with_detail(.server_error, 3024, "query timed out"));
+            }
+            self.broken = true;
+            return err(io_lost_err("MySQL batch operation timed out"));
+        },
+        .ready => {},
+    }
+    return ok();
+}
+
+fn MySqlConn.advance_batch_cmd_done(
+    self: &mut Self,
+    cmd: &MySqlBatchCmd,
+    st: &mut MySqlBatchState,
+    affected: u64
+) {
+    if (self.proto_state.more_results()) {
+        st.in_extra_result = true;
+        st.phase = BATCH_CMD_WAIT_START;
+        st.cur_cols.clear();
+        return;
+    }
+    if (!st.in_extra_result) {
+        if (st.first_err == null) {
+            if (cmd.is_query) {
+                st.out.push(
+                    BatchResult.rows {
+                        r: memory::replace(&mut st.cur_rows, ArrayList<Row>.new())
+                    }
+                );
+            } else {
+                st.out.push(BatchResult.affected { n: affected });
+            }
+        }
+    }
+    st.cur_rows.clear();
+    st.cur_cols.clear();
+    st.cur += 1;
+    st.cmd_started = false;
+    st.in_extra_result = false;
+    st.phase = BATCH_CMD_WAIT_START;
+}
+
+fn MySqlConn.advance_batch_cmd_err(
+    self: &mut Self,
+    cmd: &MySqlBatchCmd,
+    st: &mut MySqlBatchState,
+    ep: ErrPacket
+): bool {
+    self.proto_state.clear_more_results();
+    let se = err_pkt_to_sql(&ep, &mut self.broken);
+    if (self.broken) {
+        st.fatal_err = move se;
+        return false;
+    }
+    if (st.first_err == null) {
+        st.first_err = move se;
+        st.first_err_op = cmd.op_idx;
+    }
+    st.cur_rows.clear();
+    st.cur_cols.clear();
+    st.cur += 1;
+    st.cmd_started = false;
+    st.in_extra_result = false;
+    st.phase = BATCH_CMD_WAIT_START;
+    return true;
+}
+
+fn MySqlConn.process_batch_recv(
+    self: &mut Self,
+    cmds: Slice<MySqlBatchCmd>,
+    st: &mut MySqlBatchState
+) fails SqlError {
+    while (st.cur < cmds.len()) {
+        let cmd = &cmds[st.cur];
+        if (!st.cmd_started) {
+            self.reader.set_seq(cmd.expected_seq);
+            if let cb = &mut self.comp_codec {
+                cb.get().set_seq(cmd.expected_comp_seq);
+            }
+            st.cmd_started = true;
+            st.in_extra_result = false;
+            st.phase = BATCH_CMD_WAIT_START;
+            st.cur_cols.clear();
+            st.cur_rows.clear();
+        }
+        if (!(try self.try_pump_one_packet())) {
+            break;
+        }
+        let payload = self.reader.payload(&self.recv);
+        if (st.phase == BATCH_CMD_WAIT_START) {
+            let start = match proto::parse_query_response_start(payload) {
+                ok(s) => move s,
+                err(e) => {
+                    self.reader.release_current(&mut self.recv);
+                    self.broken = true;
+                    return err(proto_err_to_sql(e));
+                },
+            };
+            self.reader.release_current(&mut self.recv);
+            match move start {
+                .ok_pkt { ok_p } => {
+                    self.proto_state.update_from_ok(&ok_p);
+                    self.advance_batch_cmd_done(cmd, st, ok_p.affected_rows);
+                },
+                .err_pkt { e } => {
+                    if (!self.advance_batch_cmd_err(cmd, st, move e)) {
+                        if let fe = memory::replace(&mut st.fatal_err, null) {
+                            return err(move fe);
+                        }
+                        return err(io_lost_err("MySQL fatal batch error"));
+                    }
+                },
+                .local_infile { filename: _ } => {
+                    self.broken = true;
+                    return err(
+                        SqlError.with_detail(
+                            .invalid_argument,
+                            0,
+                            "MySQL LOCAL INFILE is disabled"
+                        )
+                    );
+                },
+                .columns { count } => {
+                    st.cur_cols.clear();
+                    st.cur_col_need = count;
+                    st.cur_col_eof_pending = !self.proto_state.deprecate_eof;
+                    if (!st.in_extra_result) {
+                        st.cur_rows.clear();
+                    }
+                    st.phase = BATCH_CMD_WAIT_COLS;
+                },
+            }
+        } else if (st.phase == BATCH_CMD_WAIT_COLS) {
+            let cd = match proto::parse_column_def41(payload) {
+                ok(c) => move c,
+                err(e) => {
+                    self.reader.release_current(&mut self.recv);
+                    self.broken = true;
+                    return err(proto_err_to_sql(e));
+                },
+            };
+            self.reader.release_current(&mut self.recv);
+            st.cur_cols.push(move cd);
+            if (st.cur_cols.len() == st.cur_col_need) {
+                if (!st.in_extra_result && st.first_err == null && cmd.is_query) {
+                    st.cur_header = build_row_header(st.cur_cols.as_slice());
+                }
+                if (st.cur_col_eof_pending) {
+                    st.phase = BATCH_CMD_WAIT_COL_EOF;
+                } else {
+                    st.phase = BATCH_CMD_WAIT_ROWS;
+                }
+            }
+        } else if (st.phase == BATCH_CMD_WAIT_COL_EOF) {
+            let eof = match proto::parse_column_eof(payload) {
+                ok(x) => x,
+                err(e) => {
+                    self.reader.release_current(&mut self.recv);
+                    self.broken = true;
+                    return err(proto_err_to_sql(e));
+                },
+            };
+            self.reader.release_current(&mut self.recv);
+            self.proto_state.update_from_eof(&eof);
+            st.phase = BATCH_CMD_WAIT_ROWS;
+        } else {
+            let rd = if (cmd.is_text) {
+                proto::parse_text_row_or_done(
+                    payload,
+                    st.cur_cols.len(),
+                    self.proto_state.deprecate_eof,
+                    &mut st.cur_spans
+                )
+            } else {
+                proto::parse_binary_row_or_done(
+                    payload,
+                    st.cur_cols.as_slice(),
+                    self.proto_state.deprecate_eof,
+                    &mut st.cur_spans
+                )
+            };
+            let kind = match move rd {
+                ok(k) => move k,
+                err(e) => {
+                    self.reader.release_current(&mut self.recv);
+                    self.broken = true;
+                    return err(proto_err_to_sql(e));
+                },
+            };
+            match move kind {
+                .row => {
+                    if (!st.in_extra_result && st.first_err == null && cmd.is_query) {
+                        let dec_res = if (cmd.is_text) {
+                            self.cursor_scratch.clear();
+                            codec::decode_text_cells(
+                                payload,
+                                st.cur_cols.as_slice(),
+                                st.cur_spans.as_slice(),
+                                &mut self.cursor_cells
+                            )
+                        } else {
+                            codec::decode_binary_cells(
+                                payload,
+                                st.cur_cols.as_slice(),
+                                st.cur_spans.as_slice(),
+                                &mut self.cursor_cells,
+                                &mut self.cursor_scratch
+                            )
+                        };
+                        match move dec_res {
+                            ok() => {},
+                            err(e) => {
+                                self.reader.release_current(&mut self.recv);
+                                self.broken = true;
+                                return err(move e);
+                            },
+                        }
+                        let row_res = driver::read_row(
+                            &st.cur_header,
+                            MySqlConn.WireDriver.row(&*self)
+                        );
+                        self.reader.release_current(&mut self.recv);
+                        match move row_res {
+                            ok(r) => {
+                                st.cur_rows.push(move r);
+                            },
+                            err(e) => {
+                                self.broken = true;
+                                return err(move e);
+                            },
+                        }
+                    } else {
+                        self.reader.release_current(&mut self.recv);
+                    }
+                },
+                .ok_pkt { ok_p } => {
+                    self.reader.release_current(&mut self.recv);
+                    self.proto_state.update_from_ok(&ok_p);
+                    self.advance_batch_cmd_done(cmd, st, ok_p.affected_rows);
+                },
+                .eof_pkt { eof } => {
+                    self.reader.release_current(&mut self.recv);
+                    self.proto_state.update_from_eof(&eof);
+                    self.advance_batch_cmd_done(cmd, st, self.proto_state.last_affected_rows);
+                },
+                .err_pkt { e } => {
+                    self.reader.release_current(&mut self.recv);
+                    if (!self.advance_batch_cmd_err(cmd, st, move e)) {
+                        if let fe = memory::replace(&mut st.fatal_err, null) {
+                            return err(move fe);
+                        }
+                        return err(io_lost_err("MySQL fatal batch error"));
+                    }
+                },
+            }
+        }
+    }
+    return ok();
+}
+
+fn MySqlConn.execute_batch_pipeline_io(
+    self: &mut Self,
+    outbound: Slice<u8>,
+    cmds: Slice<MySqlBatchCmd>,
+    deadline: Instant?
+): (ArrayList<BatchResult>, (usize, SqlError)?) fails SqlError {
+    self.interrupted_kind = 0;
+    self.resp_phase = RESP_NOT_SENT;
+    self.resp_is_text = false;
+    self.ctl.get().begin_wire_call(self.wake_addr(), mysql_wire_wake);
+
+    var st = MySqlBatchState {
+        out: ArrayList<BatchResult>.with_capacity(cmds.len()),
+        cur: 0,
+        cmd_started: false,
+        in_extra_result: false,
+        phase: BATCH_CMD_WAIT_START,
+        cur_col_need: 0,
+        cur_cols: ArrayList<ColumnDef>.new(),
+        cur_header: RowHeader.new(ArrayList<String>.new()),
+        cur_col_eof_pending: false,
+        cur_rows: ArrayList<Row>.new(),
+        cur_spans: ArrayList<TextCellSpan>.new(),
+        first_err: null,
+        first_err_op: 0,
+        fatal_err: null,
+    };
+
+    var at: usize = 0;
+    while (at < outbound.len()) {
+        if (self.interrupted_kind != 0) {
+            let is_cancel = self.interrupted_kind == 1;
+            return err(self.handle_interrupt(is_cancel));
+        }
+        match self.try_read_batch_bytes(true) {
+            ok(_) => {},
+            err(e) => {
+                if (self.interrupted_kind != 0) {
+                    discard move e;
+                    return err(self.handle_interrupt(self.interrupted_kind == 1));
+                }
+                self.ctl.get().end_wire_call();
+                discard self.waiter.take_interrupt();
+                return err(move e);
+            },
+        }
+        match self.process_batch_recv(cmds, &mut st) {
+            ok() => {},
+            err(e) => {
+                self.ctl.get().end_wire_call();
+                discard self.waiter.take_interrupt();
+                return err(move e);
+            },
+        }
+        match self.transport.write_some(outbound[at..outbound.len()]) {
+            ok(n) => {
+                if (n == 0) {
+                    self.broken = true;
+                    self.ctl.get().end_wire_call();
+                    discard self.waiter.take_interrupt();
+                    return err(io_lost_err("MySQL socket accepted 0 bytes in batch"));
+                }
+                self.resp_phase = RESP_PARTIAL_WRITE;
+                at += n;
+            },
+            err(e) => {
+                let is_wb = match e.kind {
+                    .would_block => true,
+                    _ => false,
+                };
+                if (is_wb) {
+                    match self.try_read_batch_bytes(true) {
+                        ok(_) => {},
+                        err(re) => {
+                            if (self.interrupted_kind != 0) {
+                                discard move re;
+                                return err(
+                                    self.handle_interrupt(self.interrupted_kind == 1)
+                                );
+                            }
+                            self.ctl.get().end_wire_call();
+                            discard self.waiter.take_interrupt();
+                            return err(move re);
+                        },
+                    }
+                    match self.process_batch_recv(cmds, &mut st) {
+                        ok() => {},
+                        err(pe) => {
+                            self.ctl.get().end_wire_call();
+                            discard self.waiter.take_interrupt();
+                            return err(move pe);
+                        },
+                    }
+                    let buf_cap = self.config.max_packet + 65536;
+                    if (self.transport.has_buffered_input() && self.batch_recv_len() < buf_cap) {
+                        continue;
+                    }
+                    match self.wait_batch_socket(Interest.read_write, deadline, true) {
+                        ok() => {},
+                        err(we) => {
+                            if (self.interrupted_kind != 0) {
+                                discard move we;
+                                return err(
+                                    self.handle_interrupt(self.interrupted_kind == 1)
+                                );
+                            }
+                            self.ctl.get().end_wire_call();
+                            discard self.waiter.take_interrupt();
+                            return err(move we);
+                        },
+                    }
+                } else {
+                    let is_intr = match e.kind {
+                        .interrupted => true,
+                        _ => false,
+                    };
+                    if (!is_intr) {
+                        self.broken = true;
+                        self.ctl.get().end_wire_call();
+                        discard self.waiter.take_interrupt();
+                        return err(io_err_from(e, "MySQL batch socket write failed"));
+                    }
+                }
+            },
+        }
+    }
+
+    self.resp_phase = RESP_UNSYNCED;
+    while (true) {
+        match self.try_read_batch_bytes(true) {
+            ok(_) => {},
+            err(e) => {
+                if (self.interrupted_kind != 0) {
+                    discard move e;
+                    return err(self.handle_interrupt(self.interrupted_kind == 1));
+                }
+                self.ctl.get().end_wire_call();
+                discard self.waiter.take_interrupt();
+                return err(move e);
+            },
+        }
+        match self.process_batch_recv(cmds, &mut st) {
+            ok() => {},
+            err(e) => {
+                self.ctl.get().end_wire_call();
+                discard self.waiter.take_interrupt();
+                return err(move e);
+            },
+        }
+        match self.transport.flush() {
+            ok() => {
+                break;
+            },
+            err(e) => {
+                let is_wb = match e.kind {
+                    .would_block => true,
+                    _ => false,
+                };
+                if (is_wb) {
+                    let buf_cap = self.config.max_packet + 65536;
+                    if (self.transport.has_buffered_input() && self.batch_recv_len() < buf_cap) {
+                        continue;
+                    }
+                    match self.wait_batch_socket(Interest.read_write, deadline, true) {
+                        ok() => {},
+                        err(we) => {
+                            if (self.interrupted_kind != 0) {
+                                discard move we;
+                                return err(
+                                    self.handle_interrupt(self.interrupted_kind == 1)
+                                );
+                            }
+                            self.ctl.get().end_wire_call();
+                            discard self.waiter.take_interrupt();
+                            return err(move we);
+                        },
+                    }
+                } else {
+                    let is_intr = match e.kind {
+                        .interrupted => true,
+                        _ => false,
+                    };
+                    if (!is_intr) {
+                        self.broken = true;
+                        self.ctl.get().end_wire_call();
+                        discard self.waiter.take_interrupt();
+                        return err(io_err_from(e, "MySQL batch socket flush failed"));
+                    }
+                }
+            },
+        }
+    }
+
+    while (st.cur < cmds.len()) {
+        match self.process_batch_recv(cmds, &mut st) {
+            ok() => {},
+            err(e) => {
+                self.ctl.get().end_wire_call();
+                discard self.waiter.take_interrupt();
+                return err(move e);
+            },
+        }
+        if (st.cur >= cmds.len()) {
+            break;
+        }
+        var read_any = false;
+        var read_err: SqlError? = null;
+        match self.try_read_batch_bytes(true) {
+            ok(r) => {
+                read_any = r;
+            },
+            err(e) => {
+                read_err = move e;
+            },
+        }
+        if let re = move read_err {
+            if (self.interrupted_kind != 0) {
+                discard move re;
+                return err(self.handle_interrupt(self.interrupted_kind == 1));
+            }
+            self.ctl.get().end_wire_call();
+            discard self.waiter.take_interrupt();
+            return err(move re);
+        }
+        if (read_any) {
+            continue;
+        }
+        match self.process_batch_recv(cmds, &mut st) {
+            ok() => {},
+            err(e) => {
+                self.ctl.get().end_wire_call();
+                discard self.waiter.take_interrupt();
+                return err(move e);
+            },
+        }
+        if (st.cur >= cmds.len()) {
+            break;
+        }
+        let buf_cap = self.config.max_packet + 65536;
+        if (self.transport.has_buffered_input() && self.batch_recv_len() < buf_cap) {
+            continue;
+        }
+        match self.wait_batch_socket(Interest.readable, deadline, true) {
+            ok() => {},
+            err(we) => {
+                if (self.interrupted_kind != 0) {
+                    discard move we;
+                    return err(self.handle_interrupt(self.interrupted_kind == 1));
+                }
+                self.ctl.get().end_wire_call();
+                discard self.waiter.take_interrupt();
+                return err(move we);
+            },
+        }
+    }
+
+    self.resp_phase = RESP_NOT_SENT;
+    self.ctl.get().end_wire_call();
+    discard self.waiter.take_interrupt();
+
+    var err_pair: (usize, SqlError)? = null;
+    if let fe = move st.first_err {
+        err_pair = (st.first_err_op, move fe);
+    }
+    return ok((move st.out, move err_pair));
+}
+
+/// Executes a batch of SQL operations in order using pipelined MySQL wire commands with
+/// interleaved non-blocking write-drain and response-reading (preventing >4 MiB deadlocks).
+///
+/// Transactional DDL / session-control statements (CREATE, DROP, ALTER, TRUNCATE, RENAME, GRANT,
+/// REVOKE, LOCK, UNLOCK, BEGIN, START, COMMIT, ROLLBACK, SAVEPOINT, RELEASE, SET, USE) execute
+/// in isolated solo barrier segments so an earlier failing statement prevents subsequent DDL from
+/// running; once executed, MySQL DDL implicitly commits and cannot be rolled back inside a batch.
+pub fn MySqlConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<BatchResult> fails SqlError {
+    if (ops.is_empty()) {
+        return ok(ArrayList<BatchResult>.new());
+    }
+    try self.check_live();
+    self.close_cursor();
+    self.flush_pending_closes();
+
+    let backslash = self.proto_state.backslash_escapes();
+    var rew_sqls = ArrayList<String>.with_capacity(ops.len());
+    var ddl_flags = ArrayList<bool>.with_capacity(ops.len());
+    var ri: usize = 0;
+    while (ri < ops.len()) {
+        let rew = match sqltext::rewrite(
+            ops[ri].sql.view(),
+            ParamStyle.mysql,
+            sqltext::MAX_PARAMS_16BIT,
+            backslash
+        ) {
+            ok(r) => move r,
+            err(e) => {
+                return err(SqlError.with_detail(.invalid_argument, 0, e.description()));
+            },
+        };
+        if (ops[ri].params.len() != rew.params) {
+            return err(
+                SqlError.with_detail(.invalid_argument, 0, "SQL parameter count mismatch")
+            );
+        }
+        ddl_flags.push(is_mysql_ddl_sql(rew.sql.view()));
+        rew_sqls.push(move rew.sql);
+        ri += 1;
+    }
+
+    let deadline = self.current_deadline();
+    let in_tx = self.proto_state.in_transaction();
+    var tx_started_by_batch = !in_tx;
+    var has_batch_savepoint = in_tx;
+    if (tx_started_by_batch) {
+        try self.begin(&TxOptions.default());
+    } else {
+        discard try self.exec_text_inner("SAVEPOINT crux_batch_sp", deadline, false);
+    }
+
+    var results = ArrayList<BatchResult>.with_capacity(ops.len());
+    var committed_upto_idx: usize = 0;
+    var seg_start: usize = 0;
+    while (seg_start < ops.len()) {
+        var seg_end = seg_start;
+        if (ddl_flags[seg_start]) {
+            seg_end = seg_start + 1;
+        } else {
+            while (seg_end < ops.len() && !ddl_flags[seg_end]) {
+                seg_end += 1;
+            }
+        }
+
+        // Pre-prepare unique parameterized/query operations in this segment.
+        // Keep statement IDs pinned for both cache hits and misses across the full segment
+        // and defer closing any cache-evicted IDs until after `execute_batch_pipeline_io`.
+        var temp_stmt_ids = ArrayList<u32>.new();
+        var seg_prep_keys = ArrayList<String>.new();
+        var seg_prep_ids = ArrayList<u32>.new();
+        var seg_prep_nps = ArrayList<u16>.new();
+        var seg_prep_text = ArrayList<bool>.new();
+        var pi = seg_start;
+        while (pi < seg_end) {
+            let want_ps = (ops[pi].params.len() > 0 || ops[pi].is_query) && !ddl_flags[pi];
+            if (want_ps) {
+                let cache_key = ops[pi].sql.view();
+                let wsql = rew_sqls[pi].view();
+                var found_local = false;
+                var li: usize = 0;
+                while (li < seg_prep_keys.len()) {
+                    if (seg_prep_keys[li].view() == cache_key) {
+                        found_local = true;
+                        break;
+                    }
+                    li += 1;
+                }
+                if (!found_local) {
+                    if let cached = self.stmt_cache.get(cache_key) {
+                        seg_prep_keys.push(String.from(cache_key));
+                        seg_prep_ids.push(cached.stmt_id);
+                        seg_prep_nps.push(cached.num_params);
+                        seg_prep_text.push(false);
+                    } else {
+                        match self.prepare_on_wire(wsql, ops[pi].params.len(), deadline) {
+                            ok(prep) => {
+                                let is_text_only = prep.3;
+                                if (is_text_only && ops[pi].params.len() > 0) {
+                                    self.rollback_batch_scope(
+                                        tx_started_by_batch && self.proto_state.in_transaction(),
+                                        has_batch_savepoint && self.proto_state.in_transaction(),
+                                        deadline
+                                    );
+                                    self.close_temp_stmt_ids(temp_stmt_ids.as_slice());
+                                    return err(
+                                        SqlError.with_detail(
+                                            .invalid_argument,
+                                            0,
+                                            "MySQL ER_UNSUPPORTED_PS (1295) with bound parameters"
+                                        )
+                                    );
+                                }
+                                let sid = prep.0;
+                                let np = prep.1;
+                                let pcols = move prep.2;
+                                if (!is_text_only) {
+                                    if (self.stmt_cache.capacity() > 0) {
+                                        self.cached_stmt_ids.push(sid);
+                                        if let evicted = self.stmt_cache.insert(
+                                            cache_key,
+                                            CachedStmt {
+                                                stmt_id: sid,
+                                                num_params: np,
+                                                cols: move pcols
+                                            }
+                                        ) {
+                                            self.untrack_cached_stmt_id(evicted.value.stmt_id);
+                                            temp_stmt_ids.push(evicted.value.stmt_id);
+                                        }
+                                    } else {
+                                        temp_stmt_ids.push(sid);
+                                    }
+                                }
+                                seg_prep_keys.push(String.from(cache_key));
+                                seg_prep_ids.push(sid);
+                                seg_prep_nps.push(np);
+                                seg_prep_text.push(is_text_only);
+                            },
+                            err(pe) => {
+                                self.rollback_batch_scope(
+                                    tx_started_by_batch && self.proto_state.in_transaction(),
+                                    has_batch_savepoint && self.proto_state.in_transaction(),
+                                    deadline
+                                );
+                                self.close_temp_stmt_ids(temp_stmt_ids.as_slice());
+                                if (self.broken || pe.cause == .cancelled || pe.cause == .timeout) {
+                                    return err(move pe);
+                                }
+                                return ok(
+                                    build_batch_aborted_results(
+                                        &mut results,
+                                        committed_upto_idx,
+                                        ops.len(),
+                                        pi,
+                                        move pe
+                                    )
+                                );
+                            },
+                        }
+                    }
+                }
+            }
+            pi += 1;
+        }
+
+        // Encode segment commands back-to-back into `outbound`.
+        var outbound = ArrayList<u8>.with_capacity((seg_end - seg_start) * 64 + 256);
+        var cmds = ArrayList<MySqlBatchCmd>.with_capacity(seg_end - seg_start);
+        var encode_err: SqlError? = null;
+        var ei = seg_start;
+        while (ei < seg_end) {
+            let cache_key = ops[ei].sql.view();
+            let wsql = rew_sqls[ei].view();
+            var cmd_seq: u8 = 0;
+            var cmd_buf = WriteBuf.with_hint(
+                self.config.max_packet + 1024,
+                32 + wsql.byte_len()
+            );
+            var sid: u32 = 0;
+            var np: u16 = 0;
+            var use_text_cmd = !((ops[ei].params.len() > 0 || ops[ei].is_query) && !ddl_flags[ei]);
+            var found_sid = false;
+            if (!use_text_cmd) {
+                var li: usize = 0;
+                while (li < seg_prep_keys.len()) {
+                    if (seg_prep_keys[li].view() == cache_key) {
+                        if (seg_prep_text[li]) {
+                            use_text_cmd = true;
+                        } else {
+                            sid = seg_prep_ids[li];
+                            np = seg_prep_nps[li];
+                            found_sid = true;
+                        }
+                        break;
+                    }
+                    li += 1;
+                }
+            }
+            if (use_text_cmd) {
+                if (ops[ei].params.len() > 0) {
+                    encode_err = SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "parameter count mismatch"
+                    );
+                    break;
+                }
+                match proto::write_com_query(&mut cmd_buf, &mut cmd_seq, wsql) {
+                    ok() => {},
+                    err(e) => {
+                        encode_err = proto_err_to_sql(e);
+                        break;
+                    },
+                }
+            } else {
+                if (!found_sid) {
+                    encode_err = SqlError.with_detail(
+                        .protocol_error,
+                        0,
+                        "missing prepared statement in MySQL batch"
+                    );
+                    break;
+                }
+                if (ops[ei].params.len() != (np as usize)) {
+                    encode_err = SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "parameter count mismatch"
+                    );
+                    break;
+                }
+                let args = WireArgs.params { p: ops[ei].params.as_slice() };
+                var sink = MySqlParamSink.new(np as usize, self.config.max_packet);
+                match args.bind_all(&mut sink) {
+                    ok() => {},
+                    err(e) => {
+                        encode_err = move e;
+                        break;
+                    },
+                }
+                var payload = ArrayList<u8>.new();
+                var payload_ok = true;
+                match sink.finish() {
+                    ok(p) => {
+                        payload = move p;
+                    },
+                    err(e) => {
+                        encode_err = move e;
+                        payload_ok = false;
+                    },
+                }
+                if (!payload_ok) {
+                    break;
+                }
+                match proto::write_com_stmt_execute(
+                    &mut cmd_buf,
+                    &mut cmd_seq,
+                    sid,
+                    proto::CURSOR_TYPE_NO_CURSOR,
+                    1,
+                    payload.as_slice()
+                ) {
+                    ok() => {},
+                    err(e) => {
+                        encode_err = proto_err_to_sql(e);
+                        break;
+                    },
+                }
+            }
+
+            var comp_seq: u8 = 0;
+            if let cb = &mut self.comp_codec {
+                let raw_cmd = cmd_buf.as_slice();
+                let extra = raw_cmd.len() + (raw_cmd.len() / packet::MAX_PAYLOAD_SPLIT + 2) * packet::COMPRESS_HEADER_LEN + 1024;
+                let max_out = outbound.len() + extra;
+                match cb.get().encode_packets(&mut outbound, &mut comp_seq, raw_cmd, max_out) {
+                    ok() => {},
+                    err(e) => {
+                        encode_err = pkt_err_to_sql(e);
+                        break;
+                    },
+                }
+            } else {
+                outbound.extend_from_slice(cmd_buf.as_slice());
+            }
+            cmds.push(
+                MySqlBatchCmd {
+                    op_idx: ei,
+                    is_text: use_text_cmd,
+                    is_query: ops[ei].is_query,
+                    expected_seq: cmd_seq,
+                    expected_comp_seq: comp_seq,
+                }
+            );
+            ei += 1;
+        }
+
+        if let ee = move encode_err {
+            self.rollback_batch_scope(
+                tx_started_by_batch && self.proto_state.in_transaction(),
+                has_batch_savepoint && self.proto_state.in_transaction(),
+                deadline
+            );
+            self.close_temp_stmt_ids(temp_stmt_ids.as_slice());
+            return err(move ee);
+        }
+
+        let pipe_res = self.execute_batch_pipeline_io(
+            outbound.as_slice(),
+            cmds.as_slice(),
+            deadline
+        );
+        self.close_temp_stmt_ids(temp_stmt_ids.as_slice());
+
+        var seg_out = ArrayList<BatchResult>.new();
+        var seg_err: (usize, SqlError)? = null;
+        match move pipe_res {
+            ok(p) => {
+                seg_out = move p.0;
+                seg_err = move p.1;
+            },
+            err(e) => {
+                if (!self.broken && (e.cause == .cancelled || e.cause == .timeout)) {
+                    self.rollback_batch_scope(
+                        tx_started_by_batch && self.proto_state.in_transaction(),
+                        has_batch_savepoint && self.proto_state.in_transaction(),
+                        deadline
+                    );
+                }
+                return err(move e);
+            },
+        }
+        if let err_pair = move seg_err {
+            self.rollback_batch_scope(
+                tx_started_by_batch && self.proto_state.in_transaction(),
+                has_batch_savepoint && self.proto_state.in_transaction(),
+                deadline
+            );
+            return ok(
+                build_batch_aborted_results(
+                    &mut results,
+                    committed_upto_idx,
+                    ops.len(),
+                    err_pair.0,
+                    move err_pair.1
+                )
+            );
+        }
+        var si: usize = 0;
+        while (si < seg_out.len()) {
+            results.push(
+                memory::replace(&mut seg_out[si], BatchResult.affected { n: 0 })
+            );
+            si += 1;
+        }
+        if (ddl_flags[seg_start]) {
+            let drained = self.stmt_cache.drain();
+            var di: usize = 0;
+            while (di < drained.len()) {
+                let dsid = drained[di].value.stmt_id;
+                self.untrack_cached_stmt_id(dsid);
+                self.queue_or_close_stmt_id(dsid);
+                di += 1;
+            }
+            self.flush_pending_closes();
+            let now_in_tx = self.proto_state.in_transaction();
+            let tx_restarted = is_mysql_tx_restarting_sql(rew_sqls[seg_start].view());
+            if (!now_in_tx || tx_restarted) {
+                committed_upto_idx = seg_end;
+                has_batch_savepoint = false;
+                if (seg_end < ops.len()) {
+                    if (!now_in_tx) {
+                        try self.begin(&TxOptions.default());
+                    }
+                    tx_started_by_batch = true;
+                } else {
+                    tx_started_by_batch = false;
+                }
+            }
+        }
+        seg_start = seg_end;
+    }
+
+    if (tx_started_by_batch && self.proto_state.in_transaction()) {
+        try self.commit();
+    } else if (has_batch_savepoint && self.proto_state.in_transaction()) {
+        discard try self.exec_text_inner("RELEASE SAVEPOINT crux_batch_sp", deadline, false);
+    }
+    return ok(move results);
+}
+
+pub fn MySqlConn.WireDriver.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<BatchResult> fails SqlError {
+    return self.execute_batch(ops);
 }
 
 // ---- ColReader Implementation (zero-copy over RecvBuf / PacketReader) ----

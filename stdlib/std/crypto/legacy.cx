@@ -1,7 +1,8 @@
-/// Legacy hashes `MD5` (RFC 1321) and `SHA-1` (RFC 3174) over AWS-LC.
+/// Legacy hashes `MD4` (RFC 1320), `MD5` (RFC 1321), and `SHA-1` (RFC 3174).
 ///
-/// Both are broken for collision resistance. They exist only for wire-protocol compatibility
-/// (PostgreSQL `md5` password auth, MySQL `mysql_native_password`, RSA-OAEP with SHA-1 MGF).
+/// All three are broken for collision resistance. They exist only for wire-protocol compatibility
+/// (NTLM authentication `NTOWFv2`, PostgreSQL `md5` password auth, MySQL `mysql_native_password`,
+/// RSA-OAEP with SHA-1 MGF).
 /// Never use them for signatures, integrity, password storage, or any new security design;
 /// use `std::crypto::sha2` or `std::crypto::sha3` instead.
 ///
@@ -47,6 +48,16 @@ fn zero_sha1_ctx(): sys::SHA_CTX {
 /// Streaming MD5 hasher. Legacy: protocol compatibility only, not for security.
 pub struct Md5 impl Write {
     ctx: sys::MD5_CTX;
+}
+
+drop fn Md5(self: &mut Md5) {
+    unsafe {
+        sys::OPENSSL_cleanse((&raw mut self.ctx.h[0]).cast<void>(), 16);
+        sys::OPENSSL_cleanse((&raw mut self.ctx.data[0]).cast<void>(), 64);
+    }
+    self.ctx.Nl = 0;
+    self.ctx.Nh = 0;
+    self.ctx.num = 0;
 }
 
 /// Feeds `bytes` into the MD5 state (`std::io::Write`).
@@ -172,4 +183,245 @@ pub fn sha1(bytes: Slice<u8>): u8[20] {
         );
     }
     return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Clean-room RFC 1320 MD4 (protocol compatibility only: NTLMv2 NTOWFv2)
+// ---------------------------------------------------------------------------------------------
+
+fn md4_f(x: u32, y: u32, z: u32): u32 {
+    return (x & y) | ((~x) & z);
+}
+
+fn md4_g(x: u32, y: u32, z: u32): u32 {
+    return (x & y) | (x & z) | (y & z);
+}
+
+fn md4_h(x: u32, y: u32, z: u32): u32 {
+    return x ^ y ^ z;
+}
+
+fn md4_rotl(x: u32, s: u32): u32 {
+    return (x << s) | (x >> (32 - s));
+}
+
+fn md4_ff(a: u32, b: u32, c: u32, d: u32, x: u32, s: u32): u32 {
+    return md4_rotl(a +% md4_f(b, c, d) +% x, s);
+}
+
+fn md4_gg(a: u32, b: u32, c: u32, d: u32, x: u32, s: u32): u32 {
+    return md4_rotl(a +% md4_g(b, c, d) +% x +% 0x5A827999, s);
+}
+
+fn md4_hh(a: u32, b: u32, c: u32, d: u32, x: u32, s: u32): u32 {
+    return md4_rotl(a +% md4_h(b, c, d) +% x +% 0x6ED9EBA1, s);
+}
+
+fn md4_compress(state: &mut u32[4], block: Slice<u8>) {
+    var x: u32[16] = [0; 16];
+    var i: usize = 0;
+    while (i < 16) {
+        let j = i * 4;
+        x[i] = (block[j] as u32) | ((block[j + 1] as u32) << 8) | ((block[j + 2] as u32) << 16) | ((block[j + 3] as u32) << 24);
+        i += 1;
+    }
+
+    var a = state[0];
+    var b = state[1];
+    var c = state[2];
+    var d = state[3];
+
+    // Round 1 (RFC 1320 §3.4)
+    a = md4_ff(a, b, c, d, x[0], 3);
+    d = md4_ff(d, a, b, c, x[1], 7);
+    c = md4_ff(c, d, a, b, x[2], 11);
+    b = md4_ff(b, c, d, a, x[3], 19);
+    a = md4_ff(a, b, c, d, x[4], 3);
+    d = md4_ff(d, a, b, c, x[5], 7);
+    c = md4_ff(c, d, a, b, x[6], 11);
+    b = md4_ff(b, c, d, a, x[7], 19);
+    a = md4_ff(a, b, c, d, x[8], 3);
+    d = md4_ff(d, a, b, c, x[9], 7);
+    c = md4_ff(c, d, a, b, x[10], 11);
+    b = md4_ff(b, c, d, a, x[11], 19);
+    a = md4_ff(a, b, c, d, x[12], 3);
+    d = md4_ff(d, a, b, c, x[13], 7);
+    c = md4_ff(c, d, a, b, x[14], 11);
+    b = md4_ff(b, c, d, a, x[15], 19);
+
+    // Round 2 (RFC 1320 §3.4)
+    a = md4_gg(a, b, c, d, x[0], 3);
+    d = md4_gg(d, a, b, c, x[4], 5);
+    c = md4_gg(c, d, a, b, x[8], 9);
+    b = md4_gg(b, c, d, a, x[12], 13);
+    a = md4_gg(a, b, c, d, x[1], 3);
+    d = md4_gg(d, a, b, c, x[5], 5);
+    c = md4_gg(c, d, a, b, x[9], 9);
+    b = md4_gg(b, c, d, a, x[13], 13);
+    a = md4_gg(a, b, c, d, x[2], 3);
+    d = md4_gg(d, a, b, c, x[6], 5);
+    c = md4_gg(c, d, a, b, x[10], 9);
+    b = md4_gg(b, c, d, a, x[14], 13);
+    a = md4_gg(a, b, c, d, x[3], 3);
+    d = md4_gg(d, a, b, c, x[7], 5);
+    c = md4_gg(c, d, a, b, x[11], 9);
+    b = md4_gg(b, c, d, a, x[15], 13);
+
+    // Round 3 (RFC 1320 §3.4)
+    a = md4_hh(a, b, c, d, x[0], 3);
+    d = md4_hh(d, a, b, c, x[8], 9);
+    c = md4_hh(c, d, a, b, x[4], 11);
+    b = md4_hh(b, c, d, a, x[12], 15);
+    a = md4_hh(a, b, c, d, x[2], 3);
+    d = md4_hh(d, a, b, c, x[10], 9);
+    c = md4_hh(c, d, a, b, x[6], 11);
+    b = md4_hh(b, c, d, a, x[14], 15);
+    a = md4_hh(a, b, c, d, x[1], 3);
+    d = md4_hh(d, a, b, c, x[9], 9);
+    c = md4_hh(c, d, a, b, x[5], 11);
+    b = md4_hh(b, c, d, a, x[13], 15);
+    a = md4_hh(a, b, c, d, x[3], 3);
+    d = md4_hh(d, a, b, c, x[11], 9);
+    c = md4_hh(c, d, a, b, x[7], 11);
+    b = md4_hh(b, c, d, a, x[15], 15);
+
+    state[0] = state[0] +% a;
+    state[1] = state[1] +% b;
+    state[2] = state[2] +% c;
+    state[3] = state[3] +% d;
+
+    unsafe {
+        sys::OPENSSL_cleanse((&raw mut x[0]).cast<void>(), 64);
+    }
+}
+
+/// Streaming clean-room RFC 1320 MD4 hasher.
+/// Legacy: protocol compatibility only (NTLMv2), not for security.
+pub struct Md4 impl Write {
+    state: u32[4];
+    count: u64;
+    buf: u8[64];
+    buf_len: usize;
+}
+
+drop fn Md4(self: &mut Md4) {
+    unsafe {
+        sys::OPENSSL_cleanse((&raw mut self.state[0]).cast<void>(), 16);
+        sys::OPENSSL_cleanse((&raw mut self.buf[0]).cast<void>(), 64);
+    }
+    self.count = 0;
+    self.buf_len = 0;
+}
+
+/// Feeds `bytes` into the MD4 state (`std::io::Write`).
+pub fn Md4.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    self.update(bytes);
+    return ok(bytes.len());
+}
+
+/// Creates a fresh MD4 hasher initialized with the RFC 1320 §3.3 IV.
+pub fn Md4.new(): Self {
+    return Md4 {
+        state: [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476],
+        count: 0,
+        buf: [0; 64],
+        buf_len: 0,
+    };
+}
+
+/// Feeds `bytes` into the MD4 hash state.
+pub fn Md4.update(self: &mut Self, bytes: Slice<u8>) {
+    if (bytes.len() == 0) {
+        return;
+    }
+    self.count = self.count +% (bytes.len() as u64);
+    var off: usize = 0;
+    if (self.buf_len > 0) {
+        let need = 64 - self.buf_len;
+        if (bytes.len() < need) {
+            var i: usize = 0;
+            while (i < bytes.len()) {
+                self.buf[self.buf_len + i] = bytes[i];
+                i += 1;
+            }
+            self.buf_len += bytes.len();
+            return;
+        }
+        var i: usize = 0;
+        while (i < need) {
+            self.buf[self.buf_len + i] = bytes[i];
+            i += 1;
+        }
+        md4_compress(&mut self.state, &self.buf);
+        self.buf_len = 0;
+        off = need;
+    }
+    while (off + 64 <= bytes.len()) {
+        md4_compress(&mut self.state, bytes[off..off + 64]);
+        off += 64;
+    }
+    while (off < bytes.len()) {
+        self.buf[self.buf_len] = bytes[off];
+        self.buf_len += 1;
+        off += 1;
+    }
+}
+
+/// Resets the hasher back to its RFC 1320 initial state and cleanses the block buffer.
+pub fn Md4.reset(self: &mut Self) {
+    self.state[0] = 0x67452301;
+    self.state[1] = 0xEFCDAB89;
+    self.state[2] = 0x98BADCFE;
+    self.state[3] = 0x10325476;
+    self.count = 0;
+    self.buf_len = 0;
+    unsafe {
+        sys::OPENSSL_cleanse((&raw mut self.buf[0]).cast<void>(), 64);
+    }
+}
+
+/// Finalizes the MD4 digest, returns the 16-byte hash, and resets/cleanses the hasher for reuse.
+pub fn Md4.finish(self: &mut Self): u8[16] {
+    let total_bits = self.count *% 8;
+    self.buf[self.buf_len] = 0x80;
+    self.buf_len += 1;
+    if (self.buf_len > 56) {
+        while (self.buf_len < 64) {
+            self.buf[self.buf_len] = 0;
+            self.buf_len += 1;
+        }
+        md4_compress(&mut self.state, &self.buf);
+        self.buf_len = 0;
+    }
+    while (self.buf_len < 56) {
+        self.buf[self.buf_len] = 0;
+        self.buf_len += 1;
+    }
+    var bi: usize = 0;
+    while (bi < 8) {
+        self.buf[56 + bi] = ((total_bits >> ((bi * 8) as u64)) & 0xFF) as u8;
+        bi += 1;
+    }
+    md4_compress(&mut self.state, &self.buf);
+
+    var out: u8[16] = [0; 16];
+    var si: usize = 0;
+    while (si < 4) {
+        let w = self.state[si];
+        out[si * 4] = (w & 0xFF) as u8;
+        out[si * 4 + 1] = ((w >> 8) & 0xFF) as u8;
+        out[si * 4 + 2] = ((w >> 16) & 0xFF) as u8;
+        out[si * 4 + 3] = ((w >> 24) & 0xFF) as u8;
+        si += 1;
+    }
+    self.reset();
+    return out;
+}
+
+/// Computes the one-shot clean-room RFC 1320 MD4 digest of `bytes`.
+/// Legacy: protocol compatibility only (NTLMv2), not for security.
+pub fn md4(bytes: Slice<u8>): u8[16] {
+    var h = Md4.new();
+    h.update(bytes);
+    return h.finish();
 }
