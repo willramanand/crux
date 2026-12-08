@@ -1726,9 +1726,9 @@ fn case_pool_soak(ctx: &Ctx): i32 fails sql::SqlError {
 /// more on SQLite where the row count is sized for a fast idle host) and then succeeds.
 fn medium_sql(ctx: &Ctx): StringView {
     if (ctx.backend.view() == "mariadb_native") {
-        // Bounded recursion depth (165 < default cte_max_recursion_depth=1000) cross-joined
-        // deterministically takes ~1.8s regardless of information_schema table count.
-        return "WITH RECURSIVE d(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM d WHERE n < 165) SELECT SUM(a.n + b.n + c.n) FROM d a CROSS JOIN d b CROSS JOIN d c";
+        // Bounded recursion depth (270 < default cte_max_recursion_depth=1000) cross-joined
+        // deterministically takes ~1.3-1.8s on an idle host regardless of information_schema count.
+        return "WITH RECURSIVE d(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM d WHERE n < 270) SELECT SUM(a.n + b.n + c.n) FROM d a CROSS JOIN d b CROSS JOIN d c";
     }
     return match ctx.dialect {
         .sqlite => "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 32000000) SELECT COUNT(*) FROM c",
