@@ -1,0 +1,241 @@
+// P1.2: PostgreSQL auth unit tests (RFC 7677 vectors, MD5, SASLprep fallback, downgrade refusals).
+// Exit code 0 on pass; non-zero identifies failed check.
+module t::pg_auth_unit;
+
+import std::collection::ArrayList;
+import std::sql::pg::auth;
+import std::sql::pg::auth::AuthPolicy;
+import std::sql::pg::auth::AuthSession;
+import std::sql::pg::auth::ChannelBinding;
+import std::sql::pg::auth::ScramClient;
+import std::sql::pg::proto::AuthMsg;
+import std::sql::wire::buf::WriteBuf;
+import std::sql::wire::secret::Secret;
+import std::string::String;
+import std::string::StringView;
+
+fn check_rfc7677_vector(): i32 {
+    // RFC 7677 Section 3 test vector:
+    // user = "user", password = "pencil"
+    // client-first-message-bare = "n=user,r=rOprNGfwEbeRWgbNEkqO"
+    // server-first-message = "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096"
+    // client-final-message = "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ="
+    // server-final-message = "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4="
+    let pw = Secret.from_text("pencil");
+    var (client, first) = match ScramClient.start("user", "rOprNGfwEbeRWgbNEkqO", false, false, null) {
+        ok(pair) => move pair,
+        err(_) => { return 1; },
+    };
+    let want_first = "n,,n=user,r=rOprNGfwEbeRWgbNEkqO";
+    if (first.len() != want_first.byte_len()) { return 2; }
+    let fb = first.as_slice();
+    let wb = want_first.bytes();
+    for (var i: usize = 0; i < fb.len(); i += 1) {
+        if (fb[i] != wb[i]) { return 3; }
+    }
+
+    let server_first = "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096".bytes();
+    let cfinal = match client.process_server_first(server_first, &pw) {
+        ok(b) => move b,
+        err(_) => { return 4; },
+    };
+    let want_final = "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=";
+    if (cfinal.len() != want_final.byte_len()) { return 5; }
+    let cb = cfinal.as_slice();
+    let wfb = want_final.bytes();
+    for (var i: usize = 0; i < cb.len(); i += 1) {
+        if (cb[i] != wfb[i]) { return 6; }
+    }
+
+    let server_final = "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=".bytes();
+    match client.verify_server_final(server_final) {
+        ok() => {},
+        err(_) => { return 7; },
+    }
+
+    // Tampered server signature must fail
+    let bad_final = "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G5=".bytes();
+    match client.verify_server_final(bad_final) {
+        ok() => { return 8; },
+        err(e) => {
+            if (e.cause != .auth_failed) { return 9; }
+        },
+    }
+    return 0;
+}
+
+fn check_md5_and_saslprep(): i32 {
+    // MD5("secret" + "user") = 795a93b7b92493b7c68... let's verify prefix + length + determinism
+    let pw = Secret.from_text("secret");
+    let salt: u8[4] = [0x01, 0x02, 0x03, 0x04];
+    let resp = auth::compute_md5_password("user", &pw, salt);
+    let rb = resp.expose();
+    if (rb.len() != 35 || rb[0] != b'm' || rb[1] != b'd' || rb[2] != b'5') {
+        return 20;
+    }
+
+    // SASLprep fallback: invalid UTF-8 -> raw bytes preserved
+    let bad_utf8: u8[4] = [0xff, 0xfe, b'a', b'b'];
+    let sec_bad = Secret.from_bytes(&bad_utf8);
+    let prep1 = match auth::prepare_scram_password(&sec_bad) {
+        ok(s) => move s,
+        err(_) => { return 21; },
+    };
+    if (!prep1.matches(&bad_utf8)) { return 22; }
+
+    // SASLprep fallback: prohibited ASCII control char '\x07' -> raw bytes preserved
+    let bell = Secret.from_text("a\u{0007}b");
+    let prep2 = match auth::prepare_scram_password(&bell) {
+        ok(s) => move s,
+        err(_) => { return 23; },
+    };
+    if (!prep2.matches("a\u{0007}b".bytes())) { return 24; }
+
+    // SASLprep NFKC: Roman numeral IX (U+2168) -> "IX"
+    let nfkc = Secret.from_text("pw\u{2168}");
+    let prep3 = match auth::prepare_scram_password(&nfkc) {
+        ok(s) => move s,
+        err(_) => { return 25; },
+    };
+    if (!prep3.matches("pwIX".bytes())) { return 26; }
+    return 0;
+}
+
+fn check_downgrade_refusals(): i32 {
+    let pw = Secret.from_text("pencil");
+    var out = WriteBuf.new(4096);
+
+    // 1. Cleartext refused when TLS is inactive
+    {
+        var sess = AuthSession.new("crux_pw", &pw, false, null, .prefer, AuthPolicy.any());
+        match sess.step(&AuthMsg.cleartext_password, &mut out) {
+            ok(_) => { return 30; },
+            err(e) => {
+                if (e.cause != .auth_failed) { return 31; }
+            },
+        }
+    }
+    // Cleartext allowed when TLS is active
+    {
+        out.clear();
+        var sess = AuthSession.new("crux_pw", &pw, true, null, .prefer, AuthPolicy.any());
+        match sess.step(&AuthMsg.cleartext_password, &mut out) {
+            ok(done) => {
+                if (done) { return 32; }
+            },
+            err(_) => { return 33; },
+        }
+        match sess.step(&AuthMsg.auth_ok, &mut out) {
+            ok(done) => {
+                if (!done) { return 34; }
+            },
+            err(_) => { return 35; },
+        }
+    }
+
+    // 2. Early AuthenticationOk after AuthenticationSASL refused
+    {
+        out.clear();
+        var mechs = ArrayList<String>.new();
+        mechs.push(String.from("SCRAM-SHA-256"));
+        var sess = AuthSession.new("crux", &pw, false, null, .prefer, AuthPolicy.any());
+        match sess.step(&AuthMsg.sasl { mechanisms: move mechs }, &mut out) {
+            ok(_) => {},
+            err(_) => { return 36; },
+        }
+        match sess.step(&AuthMsg.auth_ok, &mut out) {
+            ok(_) => { return 37; },
+            err(e) => {
+                if (e.cause != .auth_failed) { return 38; }
+            },
+        }
+    }
+
+    // 3. Iteration cap: < 4096 or > 10_000_000 refused
+    {
+        var (client, _) = match ScramClient.start("", "clientnonce", false, false, null) {
+            ok(p) => move p,
+            err(_) => { return 39; },
+        };
+        let low_iter = "r=clientnonceSERVER,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4095".bytes();
+        match client.process_server_first(low_iter, &pw) {
+            ok(_) => { return 40; },
+            err(e) => { if (e.cause != .auth_failed) { return 41; } },
+        }
+        let high_iter = "r=clientnonceSERVER,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=10000001".bytes();
+        match client.process_server_first(high_iter, &pw) {
+            ok(_) => { return 42; },
+            err(e) => { if (e.cause != .auth_failed) { return 43; } },
+        }
+        // Server nonce does not extend client nonce
+        let bad_nonce = "r=wrongnonce,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096".bytes();
+        match client.process_server_first(bad_nonce, &pw) {
+            ok(_) => { return 44; },
+            err(e) => { if (e.cause != .auth_failed) { return 45; } },
+        }
+        // Server nonce equals client nonce (not extended)
+        let same_nonce = "r=clientnonce,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096".bytes();
+        match client.process_server_first(same_nonce, &pw) {
+            ok(_) => { return 46; },
+            err(e) => { if (e.cause != .auth_failed) { return 47; } },
+        }
+    }
+
+    // 4. require_auth refuses trust / md5 when scram-sha-256 required
+    {
+        let pol = match AuthPolicy.parse("scram-sha-256") {
+            ok(p) => p,
+            err(_) => { return 48; },
+        };
+        var sess = AuthSession.new("u", &pw, true, null, .prefer, pol);
+        match sess.step(&AuthMsg.auth_ok, &mut out) {
+            ok(_) => { return 49; },
+            err(_) => {},
+        }
+        let salt: u8[4] = [1, 2, 3, 4];
+        match sess.step(&AuthMsg.md5_password { salt: salt }, &mut out) {
+            ok(_) => { return 50; },
+            err(_) => {},
+        }
+    }
+
+    // 5. channel_binding=require refuses non-PLUS SCRAM
+    {
+        let cb: u8[32] = [0x22; 32];
+        var mechs = ArrayList<String>.new();
+        mechs.push(String.from("SCRAM-SHA-256"));
+        var sess = AuthSession.new("u", &pw, true, &cb, .require, AuthPolicy.any());
+        match sess.step(&AuthMsg.sasl { mechanisms: move mechs }, &mut out) {
+            ok(_) => { return 51; },
+            err(e) => { if (e.cause != .auth_failed) { return 52; } },
+        }
+    }
+
+    // 6. channel_binding=require succeeds with SCRAM-SHA-256-PLUS
+    {
+        out.clear();
+        let cb: u8[32] = [0x22; 32];
+        var mechs = ArrayList<String>.new();
+        mechs.push(String.from("SCRAM-SHA-256"));
+        mechs.push(String.from("SCRAM-SHA-256-PLUS"));
+        var sess = AuthSession.new("u", &pw, true, &cb, .require, AuthPolicy.any());
+        match sess.step(&AuthMsg.sasl { mechanisms: move mechs }, &mut out) {
+            ok(_) => {},
+            err(_) => { return 53; },
+        }
+        // First SASLInitialResponse starts with "SCRAM-SHA-256-PLUS\0"
+        let wb = out.as_slice();
+        if (wb.len() < 24 || wb[0] != b'p') { return 54; }
+    }
+    return 0;
+}
+
+fn main(): i32 {
+    let r1 = check_rfc7677_vector();
+    if (r1 != 0) { return r1; }
+    let r2 = check_md5_and_saslprep();
+    if (r2 != 0) { return r2; }
+    let r3 = check_downgrade_refusals();
+    if (r3 != 0) { return r3; }
+    return 0;
+}

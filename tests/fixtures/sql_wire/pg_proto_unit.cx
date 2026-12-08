@@ -1,0 +1,269 @@
+// P1.1: PostgreSQL wire protocol vector & sans-IO state-machine unit tests.
+// Exit code 0 on pass; non-zero exit code identifies the failed check.
+module t::pg_proto_unit;
+
+import std::collection::ArrayList;
+import std::sql::pg::proto;
+import std::sql::pg::proto::BackendMsg;
+import std::sql::pg::proto::BindParam;
+import std::sql::pg::proto::DataCell;
+import std::sql::pg::proto::FrameStatus;
+import std::sql::pg::proto::ProtoState;
+import std::sql::pg::proto::ServerParams;
+import std::sql::wire::buf::MAX_RESERVE_HINT;
+import std::sql::wire::buf::RecvBuf;
+import std::sql::wire::buf::WriteBuf;
+
+fn check_startup_and_cancel_vectors(): i32 {
+    var wb = WriteBuf.new(4096);
+    match proto::write_ssl_request(&mut wb) {
+        ok() => {},
+        err(_) => { return 1; },
+    }
+    let ssl = wb.as_slice();
+    // 8 bytes: length=8 (00 00 00 08), code=80877103 (04 d2 16 2f)
+    if (ssl.len() != 8 || ssl[0] != 0 || ssl[1] != 0 || ssl[2] != 0 || ssl[3] != 8) {
+        return 2;
+    }
+    if (ssl[4] != 0x04 || ssl[5] != 0xd2 || ssl[6] != 0x16 || ssl[7] != 0x2f) {
+        return 3;
+    }
+
+    wb.clear();
+    let sec4: u8[4] = [1, 2, 3, 4];
+    match proto::write_cancel_request(&mut wb, 42, &sec4) {
+        ok() => {},
+        err(_) => { return 4; },
+    }
+    let cr = wb.as_slice();
+    // 16 bytes: len=16, code=80877102 (04 d2 16 2e), pid=42, secret=01 02 03 04
+    if (cr.len() != 16 || cr[3] != 16 || cr[7] != 0x2e || cr[11] != 42 || cr[15] != 4) {
+        return 5;
+    }
+
+    // PG 3.2 CancelRequest with 32-byte secret
+    wb.clear();
+    let sec32: u8[32] = [0xab; 32];
+    match proto::write_cancel_request(&mut wb, 99, &sec32) {
+        ok() => {},
+        err(_) => { return 6; },
+    }
+    if (wb.len() != 44) {
+        return 7;
+    }
+
+    // Secret > 256 bytes or 0 bytes rejected
+    let sec0: u8[0] = [];
+    match proto::write_cancel_request(&mut wb, 1, &sec0) {
+        ok() => { return 8; },
+        err(_) => {},
+    }
+    let sec257: u8[257] = [1; 257];
+    match proto::write_cancel_request(&mut wb, 1, &sec257) {
+        ok() => { return 9; },
+        err(_) => {},
+    }
+
+    // StartupMessage 3.0 & 3.2
+    wb.clear();
+    match proto::write_startup_message(&mut wb, proto::PROTOCOL_VERSION_3_0, "crux", "db", "app") {
+        ok() => {},
+        err(_) => { return 10; },
+    }
+    let sm = wb.as_slice();
+    if (sm[4] != 0x00 || sm[5] != 0x03 || sm[6] != 0x00 || sm[7] != 0x00) {
+        return 11;
+    }
+    if (sm[sm.len() - 1] != 0 || sm[sm.len() - 2] != 0) {
+        return 12;
+    }
+    return 0;
+}
+
+fn check_frame_caps_and_reserve_clamp(): i32 {
+    // Frame length < 4 -> protocol_error
+    let short_hdr: u8[5] = [b'R', 0, 0, 0, 3];
+    match proto::peek_frame(&short_hdr) {
+        ok(_) => { return 20; },
+        err(e) => {
+            if (e.kind != .protocol_error) { return 21; }
+        },
+    }
+
+    // Frame length > MAX_FRAME_BYTES + 4 -> protocol_error
+    let huge_hdr: u8[5] = [b'D', 0x40, 0x00, 0x00, 0x05]; // 1 GiB + 5
+    match proto::peek_frame(&huge_hdr) {
+        ok(_) => { return 22; },
+        err(e) => {
+            if (e.kind != .protocol_error) { return 23; }
+        },
+    }
+
+    // Valid large frame (100 MiB) incomplete: reserve hint clamped to MAX_RESERVE_HINT (16 MiB)
+    let large_hdr: u8[5] = [b'D', 0x06, 0x40, 0x00, 0x04];
+    match proto::peek_frame(&large_hdr) {
+        ok(st) => {
+            match st {
+                .incomplete { hint } => {
+                    if (hint != MAX_RESERVE_HINT) { return 24; }
+                },
+                _ => { return 25; },
+            }
+        },
+        err(_) => { return 26; },
+    }
+
+    var recv = RecvBuf.new(1024 * 1024 * 32);
+    discard recv.feed(&large_hdr);
+    discard proto::next_frame(&mut recv);
+    if (recv.allocated() > MAX_RESERVE_HINT + 1024) {
+        return 27;
+    }
+    return 0;
+}
+
+fn check_decode_vectors_and_states(): i32 {
+    var params = ServerParams.new();
+    var st = ProtoState.new();
+
+    // NegotiateProtocolVersion (3.0 = 196608, 1 unrecognized option "foo")
+    let neg: u8[12] = [0x00, 0x03, 0x00, 0x00, 0, 0, 0, 1, b'f', b'o', b'o', 0];
+    let neg_msg = match proto::decode_body(b'v', &neg, &mut params) {
+        ok(m) => move m,
+        err(_) => { return 30; },
+    };
+    match st.on_msg(&neg_msg) {
+        ok() => {},
+        err(_) => { return 31; },
+    }
+    // Duplicate NegotiateProtocolVersion refused
+    match st.on_msg(&neg_msg) {
+        ok() => { return 32; },
+        err(_) => {},
+    }
+
+    // Fresh state: ReadyForQuery before auth refused
+    st = ProtoState.new();
+    let rfq_idle: u8[1] = [b'I'];
+    let rfq_msg = match proto::decode_body(b'Z', &rfq_idle, &mut params) {
+        ok(m) => move m,
+        err(_) => { return 33; },
+    };
+    match st.on_msg(&rfq_msg) {
+        ok() => { return 34; },
+        err(_) => {},
+    }
+
+    // Valid startup sequence: AuthOk -> ParameterStatus -> BackendKeyData (3.2 8-byte secret) -> ReadyForQuery
+    st = ProtoState.new();
+    let auth_ok_body: u8[4] = [0, 0, 0, 0];
+    let auth_ok = match proto::decode_body(b'R', &auth_ok_body, &mut params) {
+        ok(m) => move m,
+        err(_) => { return 35; },
+    };
+    match st.on_msg(&auth_ok) {
+        ok() => {},
+        err(_) => { return 36; },
+    }
+    let ps_enc = "server_encoding\0UTF8\0".bytes();
+    let ps_msg = match proto::decode_body(b'S', ps_enc, &mut params) {
+        ok(m) => move m,
+        err(_) => { return 37; },
+    };
+    match st.on_msg(&ps_msg) {
+        ok() => {},
+        err(_) => { return 38; },
+    }
+    let bkd: u8[12] = [0, 0, 0, 7, 1, 2, 3, 4, 5, 6, 7, 8];
+    let bkd_msg = match proto::decode_body(b'K', &bkd, &mut params) {
+        ok(m) => move m,
+        err(_) => { return 39; },
+    };
+    match st.on_msg(&bkd_msg) {
+        ok() => {},
+        err(_) => { return 40; },
+    }
+    match st.on_msg(&rfq_msg) {
+        ok() => {},
+        err(_) => { return 41; },
+    }
+
+    // DataRow without RowDescription refused
+    match st.begin_simple_query() {
+        ok() => {},
+        err(_) => { return 42; },
+    }
+    let dr_body: u8[7] = [0, 1, 0, 0, 0, 1, b'1'];
+    let dr_msg = match proto::decode_body(b'D', &dr_body, &mut params) {
+        ok(m) => move m,
+        err(_) => { return 43; },
+    };
+    match st.on_msg(&dr_msg) {
+        ok() => { return 44; },
+        err(_) => {},
+    }
+
+    // standard_conforming_strings flipping to off fails ParameterStatus
+    let bad_scs = "standard_conforming_strings\0off\0".bytes();
+    match proto::decode_body(b'S', bad_scs, &mut params) {
+        ok(_) => { return 45; },
+        err(_) => {},
+    }
+    if (params.standard_conforming_strings) {
+        return 46;
+    }
+
+    // CommandComplete affected rows
+    if (proto::parse_command_complete_rows("INSERT 0 15") != 15) { return 47; }
+    if (proto::parse_command_complete_rows("UPDATE 3") != 3) { return 48; }
+    if (proto::parse_command_complete_rows("CREATE TABLE") != 0) { return 49; }
+
+    // decode_data_row with NULL and value
+    let dr2: u8[11] = [0, 2, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 1, b'x'];
+    var cells = ArrayList<DataCell>.new();
+    let cnt = match proto::decode_data_row(&dr2, 2 as usize, &mut cells) {
+        ok(n) => n,
+        err(_) => { return 50; },
+    };
+    if (cnt != 2 || !cells[0].is_null || cells[1].is_null || cells[1].len != 1) {
+        return 51;
+    }
+    if (dr2[cells[1].offset] != b'x') {
+        return 52;
+    }
+
+    // Bind & Parse encoders
+    var wb = WriteBuf.new(4096);
+    let oids: u32[1] = [23];
+    match proto::write_parse(&mut wb, "s1", "SELECT $1", &oids) {
+        ok() => {},
+        err(_) => { return 53; },
+    }
+    let fmts: i16[1] = [1];
+    let pval: u8[4] = [0, 0, 0, 42];
+    let bparams: BindParam[1] = [BindParam.bytes { data: &pval }];
+    let rfmts: i16[1] = [1];
+    match proto::write_bind(&mut wb, "", "s1", &fmts, &bparams, &rfmts) {
+        ok() => {},
+        err(_) => { return 54; },
+    }
+    match proto::write_execute(&mut wb, "", 0) {
+        ok() => {},
+        err(_) => { return 55; },
+    }
+    match proto::write_sync(&mut wb) {
+        ok() => {},
+        err(_) => { return 56; },
+    }
+    return 0;
+}
+
+fn main(): i32 {
+    let r1 = check_startup_and_cancel_vectors();
+    if (r1 != 0) { return r1; }
+    let r2 = check_frame_caps_and_reserve_clamp();
+    if (r2 != 0) { return r2; }
+    let r3 = check_decode_vectors_and_states();
+    if (r3 != 0) { return r3; }
+    return 0;
+}
