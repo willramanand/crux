@@ -237,7 +237,13 @@ fn pool_read(url: &str, n: u64, rows: u64, threads: u64) -> Res<()> {
     }
     let base = make_opts(url)?;
     let constraints = PoolConstraints::new(threads as usize, threads as usize).unwrap();
-    let pool = Pool::new(OptsBuilder::from_opts(base).pool_opts(PoolOpts::default().with_constraints(constraints)))?;
+    let pool = Pool::new(
+        OptsBuilder::from_opts(base).pool_opts(
+            PoolOpts::default()
+                .with_constraints(constraints)
+                .with_reset_connection(false),
+        ),
+    )?;
     {
         let mut held = Vec::with_capacity(threads as usize);
         for _ in 0..threads {
@@ -298,7 +304,7 @@ fn main() {
     let threads: u64 = args[4].parse().unwrap_or(0);
     let r = match args[1].as_str() {
         "insert_bulk" => insert_bulk(&url, n),
-        "insert_batch" => insert_chunked(&url, n, INSERT_BATCH_CHUNK, "insert_batch"),
+        "insert_batch" => insert_chunked(&url, n, INSERT_BATCH_CHUNK_PG_MYSQL, "insert_batch"),
         "bulk" => insert_chunked(&url, n, BULK_MYSQL_CHUNK, "bulk"),
         "batch" => batch(&url, n),
         "select_pk" => select_pk(&url, n, rows),

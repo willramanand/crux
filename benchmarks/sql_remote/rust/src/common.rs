@@ -7,10 +7,18 @@ use uuid::Uuid;
 pub type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 pub const TEXT_COUNT: usize = 16;
-pub const INSERT_BATCH_CHUNK: usize = 400;
-pub const BULK_MYSQL_CHUNK: usize = 1000;
+pub const INSERT_BATCH_CHUNK_PG_MYSQL: usize = 1000;
+pub const INSERT_BATCH_CHUNK_MSSQL: usize = 400;
+pub const BULK_MYSQL_CHUNK: usize = 2000;
 pub const BATCH_PAIRS: u64 = 25;
 pub const POOL_CONNS_CONCURRENT: usize = 32;
+
+pub fn insert_batch_chunk() -> usize {
+    match std::env::var("SQL_BENCH_DIALECT").as_deref() {
+        Ok("postgres") | Ok("mysql") => INSERT_BATCH_CHUNK_PG_MYSQL,
+        _ => INSERT_BATCH_CHUNK_MSSQL,
+    }
+}
 
 pub struct Ddl {
     pub drop: &'static str,

@@ -20,11 +20,18 @@ async fn connect_mysql(url: &str) -> Res<MySqlConnection> {
 
 async fn make_pool(url: &str, max_size: u32) -> Res<MySqlPool> {
     let opts = parse_opts(url)?;
-    Ok(MySqlPoolOptions::new()
+    let pool = MySqlPoolOptions::new()
         .max_connections(max_size)
         .min_connections(max_size)
+        .test_before_acquire(false)
         .connect_with(opts)
-        .await?)
+        .await?;
+    let mut held = Vec::with_capacity(max_size as usize);
+    for _ in 0..max_size {
+        held.push(pool.acquire().await?);
+    }
+    drop(held);
+    Ok(pool)
 }
 
 async fn reset_table(conn: &mut MySqlConnection, rows: u64) -> Res<()> {
@@ -364,7 +371,7 @@ fn main() {
                 match w {
                     "insert_bulk" => insert_bulk(&url, n).await,
                     "insert_batch" => {
-                        insert_chunked(&url, n, INSERT_BATCH_CHUNK, "insert_batch").await
+                        insert_chunked(&url, n, INSERT_BATCH_CHUNK_PG_MYSQL, "insert_batch").await
                     }
                     "bulk" => insert_chunked(&url, n, BULK_MYSQL_CHUNK, "bulk").await,
                     "batch" => batch(&url, n).await,

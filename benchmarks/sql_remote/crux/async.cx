@@ -203,7 +203,10 @@ fn w_insert_bulk(rx: &mut OsReactor, url: StringView, n: u64) fails sql::SqlErro
         discard try (try block_io(rx, tx.commit()));
     }
     let ns = now_ns(&t0);
-    let cnt = try (try block_io(rx, db.scalar_sv<i64>("SELECT COUNT(*) FROM crux_remote_bench")));
+    let cnt = try (try block_io(
+        rx,
+        db.scalar_sv<i64>("SELECT COUNT(*) FROM crux_remote_bench")
+    ));
     report("insert_bulk", n, ns, cnt as u64);
     return ok();
 }
@@ -214,7 +217,10 @@ fn w_select_pk(rx: &mut OsReactor, url: StringView, n: u64, rows: u64) fails sql
     var check: u64 = 0;
     let t0 = Instant.now();
     {
-        var st = try (try block_io(rx, db.prepare("SELECT i, s, r, b FROM crux_remote_bench WHERE id = ?")));
+        var st = try (try block_io(
+            rx,
+            db.prepare("SELECT i, s, r, b FROM crux_remote_bench WHERE id = ?")
+        ));
         var op: u64 = 0;
         while (op < n) {
             let id = pk_of(op, rows);
@@ -235,7 +241,10 @@ fn w_scan(rx: &mut OsReactor, url: StringView, rows: u64) fails sql::SqlError {
     var out = ArrayList<Rec>.with_capacity(rows as usize);
     let t0 = Instant.now();
     {
-        var st = try (try block_io(rx, db.prepare("SELECT id, i, s, r, b FROM crux_remote_bench")));
+        var st = try (try block_io(
+            rx,
+            db.prepare("SELECT id, i, s, r, b FROM crux_remote_bench")
+        ));
         let empty: sql::SqlParam[0] = [];
         var cur = try (try block_io(rx, st.cursor(&empty)));
         while (true) {
@@ -511,23 +520,27 @@ fn w_concurrent(rx: &mut OsReactor, url: StringView, n: u64, rows: u64, concurre
         i += 1;
     }
     var ex = LocalExecutor.new(n_tasks + 16);
+    let t0 = Instant.now();
     i = 0;
     while (i < n_tasks) {
         unsafe {
             if (!ex.spawn_in(&mut qtasks[i])) {
                 pool.close();
-                return err(sql::SqlError.with_detail(.io_error, 0, "LocalExecutor.spawn_in failed"));
+                return err(
+                    sql::SqlError.with_detail(.io_error, 0, "LocalExecutor.spawn_in failed")
+                );
             }
         }
         i += 1;
     }
 
-    let t0 = Instant.now();
     match rx.run_local(&mut ex) {
         ok() => {},
         err(_) => {
             pool.close();
-            return err(sql::SqlError.with_detail(.io_error, 0, "OsReactor.run_local failed"));
+            return err(
+                sql::SqlError.with_detail(.io_error, 0, "OsReactor.run_local failed")
+            );
         },
     }
     let ns = now_ns(&t0);

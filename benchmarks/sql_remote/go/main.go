@@ -30,10 +30,11 @@ import (
 )
 
 const (
-	insertBatchChunk    = 400
-	bulkMySQLChunk      = 1000
-	batchPairs          = 25
-	poolConnsConcurrent = 32
+	insertBatchChunkPGMySQL = 1000
+	insertBatchChunkMSSQL   = 400
+	bulkMySQLChunk          = 2000
+	batchPairs              = 25
+	poolConnsConcurrent     = 32
 )
 
 type ddlSpec struct {
@@ -263,15 +264,14 @@ func runPostgres(rawURL, workload string, n, rows, threads uint64) error {
 		if err != nil {
 			return err
 		}
-		fullSQL := multiInsertSQL(insertBatchChunk, "postgres")
+		fullSQL := multiInsertSQL(insertBatchChunkPGMySQL, "postgres")
+		if _, err := tx.Prepare(ctx, "ins_batch_full", fullSQL); err != nil {
+			return err
+		}
 		for start := uint64(1); start <= n; {
 			take := int(n - start + 1)
-			if take > insertBatchChunk {
-				take = insertBatchChunk
-			}
-			sqlStr := fullSQL
-			if take != insertBatchChunk {
-				sqlStr = multiInsertSQL(take, "postgres")
+			if take > insertBatchChunkPGMySQL {
+				take = insertBatchChunkPGMySQL
 			}
 			args := make([]any, 0, take*5)
 			for off := 0; off < take; off++ {
@@ -279,8 +279,14 @@ func runPostgres(rawURL, workload string, n, rows, threads uint64) error {
 				m := k % 16
 				args = append(args, int64(k), int64(k*7), texts[m], float64(k)*0.5, blobs[m])
 			}
-			if _, err := tx.Exec(ctx, sqlStr, args...); err != nil {
-				return err
+			if take == insertBatchChunkPGMySQL {
+				if _, err := tx.Exec(ctx, "ins_batch_full", args...); err != nil {
+					return err
+				}
+			} else {
+				if _, err := tx.Exec(ctx, multiInsertSQL(take, "postgres"), args...); err != nil {
+					return err
+				}
 			}
 			start += uint64(take)
 		}
@@ -353,10 +359,6 @@ func runPostgres(rawURL, workload string, n, rows, threads uint64) error {
 			if chunk > batchPairs {
 				chunk = batchPairs
 			}
-			tx, err := conn.Begin(ctx)
-			if err != nil {
-				return err
-			}
 			b := &pgx.Batch{}
 			for k := uint64(0); k < chunk; k++ {
 				id := int64(done + k + 1)
@@ -368,7 +370,7 @@ func runPostgres(rawURL, workload string, n, rows, threads uint64) error {
 				id := int64(done + k + 1)
 				b.Queue("SELECT i, s, r, b FROM crux_remote_bench WHERE id = $1", id)
 			}
-			br := tx.SendBatch(ctx, b)
+			br := conn.SendBatch(ctx, b)
 			for k := uint64(0); k < chunk; k++ {
 				if _, err := br.Exec(); err != nil {
 					br.Close()
@@ -387,9 +389,6 @@ func runPostgres(rawURL, workload string, n, rows, threads uint64) error {
 				check += uint64(i) + uint64(len(s)) + uint64(r) + uint64(len(bl))
 			}
 			if err := br.Close(); err != nil {
-				return err
-			}
-			if err := tx.Commit(ctx); err != nil {
 				return err
 			}
 			done += chunk
@@ -540,6 +539,21 @@ func runPostgres(rawURL, workload string, n, rows, threads uint64) error {
 			return err
 		}
 		c0.Release()
+
+		held := make([]*pgxpool.Conn, 0, int(poolSize))
+		for t := int32(0); t < poolSize; t++ {
+			hc, err := pool.Acquire(ctx)
+			if err != nil {
+				for _, x := range held {
+					x.Release()
+				}
+				return err
+			}
+			held = append(held, hc)
+		}
+		for _, hc := range held {
+			hc.Release()
+		}
 
 		per := n / threads
 		if per == 0 {
@@ -715,7 +729,10 @@ func runDatabaseSQL(dialect, rawURL, workload string, n, rows, threads uint64) e
 		if workload == "bulk" && dialect == "mssql" {
 			os.Exit(3)
 		}
-		chunkSize := insertBatchChunk
+		chunkSize := insertBatchChunkPGMySQL
+		if dialect == "mssql" {
+			chunkSize = insertBatchChunkMSSQL
+		}
 		if workload == "bulk" {
 			chunkSize = bulkMySQLChunk
 		}
@@ -729,14 +746,14 @@ func runDatabaseSQL(dialect, rawURL, workload string, n, rows, threads uint64) e
 			return err
 		}
 		fullSQL := multiInsertSQL(chunkSize, dialect)
+		fullSt, err := tx.Prepare(fullSQL)
+		if err != nil {
+			return err
+		}
 		for start := uint64(1); start <= n; {
 			take := int(n - start + 1)
 			if take > chunkSize {
 				take = chunkSize
-			}
-			sqlStr := fullSQL
-			if take != chunkSize {
-				sqlStr = multiInsertSQL(take, dialect)
 			}
 			args := make([]any, 0, take*5)
 			for off := 0; off < take; off++ {
@@ -744,11 +761,20 @@ func runDatabaseSQL(dialect, rawURL, workload string, n, rows, threads uint64) e
 				m := k % 16
 				args = append(args, int64(k), int64(k*7), texts[m], float64(k)*0.5, blobs[m])
 			}
-			if _, err := tx.Exec(sqlStr, args...); err != nil {
-				return err
+			if take == chunkSize {
+				if _, err := fullSt.Exec(args...); err != nil {
+					fullSt.Close()
+					return err
+				}
+			} else {
+				if _, err := tx.Exec(multiInsertSQL(take, dialect), args...); err != nil {
+					fullSt.Close()
+					return err
+				}
 			}
 			start += uint64(take)
 		}
+		fullSt.Close()
 		if err := tx.Commit(); err != nil {
 			return err
 		}
@@ -846,21 +872,31 @@ func runDatabaseSQL(dialect, rawURL, workload string, n, rows, threads uint64) e
 		}
 		out := make([]rec, 0, rows)
 		t0 := time.Now()
-		q, err := db.Query("SELECT id, i, s, r, b FROM crux_remote_bench")
+		st, err := db.Prepare("SELECT id, i, s, r, b FROM crux_remote_bench")
 		if err != nil {
+			return err
+		}
+		q, err := st.Query()
+		if err != nil {
+			st.Close()
 			return err
 		}
 		for q.Next() {
 			var x rec
 			if err := q.Scan(&x.id, &x.i, &x.s, &x.r, &x.b); err != nil {
+				q.Close()
+				st.Close()
 				return err
 			}
 			out = append(out, x)
 		}
 		if err := q.Err(); err != nil {
+			q.Close()
+			st.Close()
 			return err
 		}
 		q.Close()
+		st.Close()
 		ns := time.Since(t0).Nanoseconds()
 		var check uint64
 		for idx := range out {
@@ -875,8 +911,13 @@ func runDatabaseSQL(dialect, rawURL, workload string, n, rows, threads uint64) e
 		}
 		out := make([]richRec, 0, rows)
 		t0 := time.Now()
-		q, err := db.Query("SELECT id, b_flag, i32_val, i64_val, f64_val, dec_val, d_val, ts_val, u_val, bin_val FROM crux_remote_rich")
+		st, err := db.Prepare("SELECT id, b_flag, i32_val, i64_val, f64_val, dec_val, d_val, ts_val, u_val, bin_val FROM crux_remote_rich")
 		if err != nil {
+			return err
+		}
+		q, err := st.Query()
+		if err != nil {
+			st.Close()
 			return err
 		}
 		for q.Next() {
@@ -886,11 +927,15 @@ func runDatabaseSQL(dialect, rawURL, workload string, n, rows, threads uint64) e
 			if dialect == "mssql" {
 				var u mssql.NullUniqueIdentifier
 				if err := q.Scan(&x.id, &x.bFlag, &x.i32Val, &x.i64Val, &x.f64Val, &dec, &d, &ts, &u, &x.binVal); err != nil {
+					q.Close()
+					st.Close()
 					return err
 				}
 				if u.Valid {
 					parsed, err := uuid.Parse(u.UUID.String())
 					if err != nil {
+						q.Close()
+						st.Close()
 						return err
 					}
 					ub := [16]byte(parsed)
@@ -899,11 +944,15 @@ func runDatabaseSQL(dialect, rawURL, workload string, n, rows, threads uint64) e
 			} else {
 				var u sql.NullString
 				if err := q.Scan(&x.id, &x.bFlag, &x.i32Val, &x.i64Val, &x.f64Val, &dec, &d, &ts, &u, &x.binVal); err != nil {
+					q.Close()
+					st.Close()
 					return err
 				}
 				if u.Valid {
 					parsed, err := uuid.Parse(strings.TrimSpace(u.String))
 					if err != nil {
+						q.Close()
+						st.Close()
 						return err
 					}
 					ub := [16]byte(parsed)
@@ -911,7 +960,13 @@ func runDatabaseSQL(dialect, rawURL, workload string, n, rows, threads uint64) e
 				}
 			}
 			if dec.Valid {
-				s := dec.String
+				parsedDec, err := decimal.NewFromString(dec.String)
+				if err != nil {
+					q.Close()
+					st.Close()
+					return err
+				}
+				s := parsedDec.String()
 				x.decStr = &s
 			}
 			if d.Valid {
@@ -925,9 +980,12 @@ func runDatabaseSQL(dialect, rawURL, workload string, n, rows, threads uint64) e
 			out = append(out, x)
 		}
 		if err := q.Err(); err != nil {
+			q.Close()
+			st.Close()
 			return err
 		}
 		q.Close()
+		st.Close()
 		ns := time.Since(t0).Nanoseconds()
 		var check uint64
 		for idx := range out {

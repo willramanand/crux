@@ -78,39 +78,43 @@ fn insert_batch(env: &Environment, cs: &str, n: u64) -> Res<()> {
     let conn = env.connect_with_connection_string(cs, ConnectionOptions::default())?;
     reset_table(&conn, 0)?;
     let (texts, blobs) = (texts(), blobs());
+    let chunk_size = insert_batch_chunk();
     let t0 = Instant::now();
     conn.set_autocommit(false)?;
-    let mut start = 1u64;
-    let full_sql = multi_insert_sql_qmark(INSERT_BATCH_CHUNK);
-    while start <= n {
-        let take = ((n - start + 1) as usize).min(INSERT_BATCH_CHUNK);
-        let sql = if take == INSERT_BATCH_CHUNK {
-            full_sql.as_str()
-        } else {
-            &multi_insert_sql_qmark(take)
-        };
-        let mut ids = Vec::with_capacity(take);
-        let mut is = Vec::with_capacity(take);
-        let mut rs = Vec::with_capacity(take);
-        let mut ms = Vec::with_capacity(take);
-        for off in 0..take {
-            let k = start + off as u64;
-            ids.push(k as i64);
-            is.push((k * 7) as i64);
-            rs.push(k as f64 * 0.5);
-            ms.push((k % 16) as usize);
+    {
+        let full_sql = multi_insert_sql_qmark(chunk_size);
+        let mut full_st = conn.prepare(&full_sql)?;
+        let mut start = 1u64;
+        while start <= n {
+            let take = ((n - start + 1) as usize).min(chunk_size);
+            let mut ids = Vec::with_capacity(take);
+            let mut is = Vec::with_capacity(take);
+            let mut rs = Vec::with_capacity(take);
+            let mut ms = Vec::with_capacity(take);
+            for off in 0..take {
+                let k = start + off as u64;
+                ids.push(k as i64);
+                is.push((k * 7) as i64);
+                rs.push(k as f64 * 0.5);
+                ms.push((k % 16) as usize);
+            }
+            let mut params: Vec<Box<dyn InputParameter>> = Vec::with_capacity(take * 5);
+            for off in 0..take {
+                let m = ms[off];
+                params.push(Box::new(ids[off].into_parameter()));
+                params.push(Box::new(is[off].into_parameter()));
+                params.push(Box::new(texts[m].as_str().into_parameter()));
+                params.push(Box::new(rs[off].into_parameter()));
+                params.push(Box::new(blobs[m].as_slice().into_parameter()));
+            }
+            if take == chunk_size {
+                full_st.execute(params.as_slice())?;
+            } else {
+                let tail_sql = multi_insert_sql_qmark(take);
+                conn.execute(&tail_sql, params.as_slice(), None)?;
+            }
+            start += take as u64;
         }
-        let mut params: Vec<Box<dyn InputParameter>> = Vec::with_capacity(take * 5);
-        for off in 0..take {
-            let m = ms[off];
-            params.push(Box::new(ids[off].into_parameter()));
-            params.push(Box::new(is[off].into_parameter()));
-            params.push(Box::new(texts[m].as_str().into_parameter()));
-            params.push(Box::new(rs[off].into_parameter()));
-            params.push(Box::new(blobs[m].as_slice().into_parameter()));
-        }
-        conn.execute(sql, params.as_slice(), None)?;
-        start += take as u64;
     }
     conn.commit()?;
     conn.set_autocommit(true)?;
@@ -274,31 +278,58 @@ fn pool_read(env: &Environment, cs: &str, n: u64, rows: u64, threads: u64) -> Re
         let conn = env.connect_with_connection_string(cs, ConnectionOptions::default())?;
         reset_table(&conn, rows)?;
     }
-    let mut conns = Vec::new();
+    let mut conns = Vec::with_capacity(threads as usize);
     for _ in 0..threads {
         conns.push(env.connect_with_connection_string(cs, ConnectionOptions::default())?);
     }
+    let pool = std::sync::Mutex::new(conns);
     let per = n / threads;
     let t0 = Instant::now();
     let results: Vec<Result<u64, String>> = std::thread::scope(|sc| {
-        let hs: Vec<_> = conns
-            .into_iter()
-            .enumerate()
-            .map(|(tid, conn)| {
+        let hs: Vec<_> = (0..threads)
+            .map(|tid| {
+                let pool_ref = &pool;
                 sc.spawn(move || -> Result<u64, String> {
-                    let mut st = conn
-                        .prepare("SELECT i, s, r, b FROM crux_remote_bench WHERE id = ?")
-                        .map_err(|e| e.to_string())?;
                     let mut buf = Vec::new();
                     let mut check = 0u64;
                     for op in 0..per {
                         let id = pk_of(
-                            op.wrapping_mul(31).wrapping_add((tid as u64).wrapping_mul(1000003)),
+                            op.wrapping_mul(31).wrapping_add(tid.wrapping_mul(1000003)),
                             rows,
                         );
-                        check = check.wrapping_add(
-                            read_point(&mut st, id, &mut buf).map_err(|e| e.to_string())?,
-                        );
+                        let conn = {
+                            let mut guard = pool_ref.lock().unwrap();
+                            guard.pop().ok_or_else(|| "empty ODBC pool".to_string())?
+                        };
+                        let res = (|| -> Res<u64> {
+                            let mut row_sum = 0u64;
+                            if let Some(mut cur) = conn.execute(
+                                "SELECT i, s, r, b FROM crux_remote_bench WHERE id = ?",
+                                &id,
+                                None,
+                            )? {
+                                if let Some(mut row) = cur.next_row()? {
+                                    let (mut i, mut r) = (0i64, 0f64);
+                                    row.get_data(1, &mut i)?;
+                                    row.get_text(2, &mut buf)?;
+                                    let s = String::from_utf8(std::mem::take(&mut buf))?;
+                                    row.get_data(3, &mut r)?;
+                                    let mut b = Vec::new();
+                                    row.get_binary(4, &mut b)?;
+                                    row_sum = (i as u64)
+                                        .wrapping_add(s.len() as u64)
+                                        .wrapping_add(r as u64)
+                                        .wrapping_add(b.len() as u64);
+                                    buf = s.into_bytes();
+                                }
+                            }
+                            Ok(row_sum)
+                        })();
+                        {
+                            let mut guard = pool_ref.lock().unwrap();
+                            guard.push(conn);
+                        }
+                        check = check.wrapping_add(res.map_err(|e| e.to_string())?);
                     }
                     Ok(check)
                 })

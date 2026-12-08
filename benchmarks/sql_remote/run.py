@@ -18,6 +18,7 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -58,13 +59,13 @@ SERVER_IMPLS = {
 }
 WORKLOADS = {
     "insert_bulk": "N prepared INSERTs in one transaction (one round trip each)",
-    "insert_batch": "N rows via chunked multi-row INSERT VALUES (Tx.insert_many / 400-row chunks)",
+    "insert_batch": "N rows via chunked multi-row INSERT VALUES (1000 rows/stmt on PG/MySQL, 400 on MSSQL)",
     "select_pk": "N point lookups by primary key, one prepared statement, single connection",
     "scan": "SELECT all rows, decode 5 columns into structs",
     "scan_rich": "SELECT all rows across bool, i32, i64, f64, Decimal, Date, Timestamp, Uuid, Bytea + nulls",
     "pool_read": "N point lookups across T OS threads over a warm pool",
     "batch": "N heterogeneous ops in 50-op batches (25 INSERT + 25 SELECT; SqlBatch / pgx.Batch / tokio-postgres pipeline)",
-    "bulk": "N rows via native bulk load (PG binary COPY / bulk_insert<T> / CopyFrom / BinaryCopyInWriter; MySQL chunked INSERT)",
+    "bulk": "N rows via native bulk load (PG binary COPY / bulk_insert<T> / CopyFrom / BinaryCopyInWriter; MySQL 2000-row chunked INSERT)",
     "concurrent": "N point lookups across C concurrent tasks on 1 OS thread over a 32-conn pool",
 }
 SERVERS = {
@@ -121,6 +122,8 @@ def base_impl(impl: str) -> str:
         return "crux_async"
     if impl.startswith("crux_odbc"):
         return "crux_odbc"
+    if impl.startswith("crux_"):
+        return "crux_native"
     return impl
 
 
@@ -151,6 +154,47 @@ def crux_env(cruxc: Path) -> dict[str, str]:
         if vs.is_dir():
             env["CRUX_INTERNAL_VENDOR_ROOT"] = str(vs)
     return env
+
+
+def git_rev() -> str:
+    try:
+        p = sqlb.run_cmd(["git", "rev-parse", "--short", "HEAD"], 15, cwd=ROOT)
+        return p.stdout.strip() if p.returncode == 0 else "unknown"
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+
+
+def dep_versions() -> dict[str, dict[str, str]]:
+    rust_deps: dict[str, str] = {}
+    lock_path = BENCH_DIR / "rust" / "Cargo.lock"
+    if lock_path.is_file():
+        want = {"odbc-api", "tokio-postgres", "deadpool-postgres", "sqlx", "mysql", "tokio"}
+        cur_name: str | None = None
+        for line in lock_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            m_name = re.match(r'^name = "([^"]+)"$', line.strip())
+            if m_name:
+                cur_name = m_name.group(1)
+                continue
+            m_ver = re.match(r'^version = "([^"]+)"$', line.strip())
+            if m_ver and cur_name in want and cur_name not in rust_deps:
+                rust_deps[cur_name] = m_ver.group(1)
+            elif line.strip() == "[[package]]":
+                cur_name = None
+
+    go_deps: dict[str, str] = {}
+    gomod_path = BENCH_DIR / "go" / "go.mod"
+    if gomod_path.is_file():
+        want_go = (
+            "github.com/jackc/pgx/v5",
+            "github.com/go-sql-driver/mysql",
+            "github.com/microsoft/go-mssqldb",
+        )
+        text = gomod_path.read_text(encoding="utf-8", errors="ignore")
+        for pkg in want_go:
+            m = re.search(rf"{re.escape(pkg)}\s+(v[^\s]+)", text)
+            if m:
+                go_deps[pkg] = m.group(1)
+    return {"rust": rust_deps, "go": go_deps}
 
 
 def build_crux_target(cruxc: Path | None, src_name: str, out_dir: Path, timeout: int, name: str) -> dict:
@@ -250,7 +294,18 @@ def workload_args(w: str, a) -> tuple[int, int, int]:
     }[w]
 
 
-def ref_impl_for(w: str, server: str, impls: list[str]) -> str | None:
+def round_order(runnable: list[str], round_idx: int) -> list[str]:
+    if not runnable:
+        return []
+    shift = (round_idx // 2) % len(runnable)
+    rot = runnable[shift:] + runnable[:shift]
+    return list(reversed(rot)) if (round_idx % 2 == 1) else rot
+
+
+def ref_impl_for(impl: str, w: str, server: str, impls: list[str]) -> str | None:
+    bi = base_impl(impl)
+    if impl not in ALL_IMPLS and bi in impls and bi != impl:
+        return bi
     if w == "concurrent" and "crux_async" in impls:
         return "crux_async"
     if server != "mssql" and "crux_native" in impls:
@@ -264,8 +319,14 @@ def markdown(res: dict) -> str:
     server = res["server_key"]
     impls = list(res["impls"])
     out = [f"# {SERVERS[server]} remote SQL bench {res['date']} ({res['host']})", ""]
+    if res.get("host_noisy"):
+        out.append(
+            f"> **WARNING — HOST NOISY**: host CPU load was {sqlb.fmt_load(res.get('cpu_load_pct_at_start'))} "
+            f"(above quiet threshold {res['config'].get('quiet_pct')}%) when the timed run began. Rerun on a quiet host before trusting absolute timings."
+        )
+        out.append("")
     out.append(
-        f"Server: {res['server']}. ODBC driver: {res['odbc_driver']}. "
+        f"Server: {res['server']}. ODBC driver: {res['odbc_driver']}. Commit: `{res.get('git_rev', 'unknown')}`. "
         f"Threads (`pool_read`): {res['config']['threads']}. "
         f"Concurrency (`concurrent`): {res['config']['concurrency']} on 1 OS thread. "
         f"Repeats: {res['config']['repeats']} (median ns/op, [spread %], ratio vs Crux; lower ns/op = faster)."
@@ -280,8 +341,6 @@ def markdown(res: dict) -> str:
     out.append("|---|---|" + "---|" * len(impls))
     for w in res["workloads"]:
         cells = []
-        ref = ref_impl_for(w, server, impls)
-        ref_res = res["results"].get(ref, {}).get(w) if ref else None
         ops = ""
         row_noisy = False
         for i in impls:
@@ -290,6 +349,8 @@ def markdown(res: dict) -> str:
                 cells.append("skip" if r is None else f"skip: {r['skip']}")
                 continue
             ops = ops or str(r["ops"])
+            ref = ref_impl_for(i, w, server, impls)
+            ref_res = res["results"].get(ref, {}).get(w) if ref else None
             ratio = ""
             if ref_res and "skip" not in ref_res and i != ref:
                 ratio = f", {r['ns_per_op_median'] / ref_res['ns_per_op_median']:.2f}x"
@@ -302,12 +363,15 @@ def markdown(res: dict) -> str:
         flag = " (NOISY)" if row_noisy else ""
         out.append(f"| {w}{flag} | {ops} | " + " | ".join(cells) + " |")
 
-    others = [i for i in impls if i not in ("crux_native", "crux_async") or server == "mssql"]
-    if server == "mssql":
-        others = [i for i in impls if i != "crux_odbc"]
+    default_ref = "crux_odbc" if server == "mssql" else "crux_native"
+    others = [i for i in impls if i != default_ref]
     if others:
         out.append("")
-        out.append("Paired per-round ratio impl / Crux (median [min-max]; > 1.00 = Crux faster; `crux_async` ref for `concurrent`, `crux_native` ref otherwise, `crux_odbc` on MSSQL):")
+        out.append(
+            "Paired per-round ratio impl / Crux (median [min-max]; > 1.00 = Crux faster; "
+            "`crux_async` ref for `concurrent`, `crux_native` ref for other PG/MySQL workloads, `crux_odbc` on MSSQL; "
+            "variants compared against their matching base impl):"
+        )
         out.append("")
         out.append("| workload | " + " | ".join(impl_label(i, server) for i in others) + " |")
         out.append("|---|" + "---|" * len(others))
@@ -384,23 +448,6 @@ def main() -> int:
         a.copy_rows = 2_000
         a.concurrent_ops = 1_024
 
-    server = a.server
-    if not sql_backends.port_open(sql_backends.PORTS[server]):
-        print(f"skip: {SERVERS[server]} not reachable (python scripts/sql_servers.py up {server})", file=sys.stderr)
-        return 0
-
-    cs, odbc_why = sql_backends.conn_str(server)
-    if cs is not None and server == "mssql":
-        cs += "ConnectRetryCount=0;"
-    driver = cs.split("Driver={", 1)[1].split("}", 1)[0] if cs and "Driver={" in cs else (odbc_why or "n/a")
-
-    env = dict(
-        os.environ,
-        SQL_BENCH_CONN=cs or "",
-        SQL_BENCH_URL=SERVER_URLS[server],
-        SQL_BENCH_DIALECT=server,
-    )
-
     variants: dict[str, Path] = {}
     for spec in a.crux_variant:
         name, _, path = spec.partition("=")
@@ -416,19 +463,53 @@ def main() -> int:
         variants.setdefault(name, Path(path))
 
     if a.impls == "auto":
-        impls = list(SERVER_IMPLS[server])
+        impls = list(SERVER_IMPLS[a.server])
     else:
-        impls = [i for i in a.impls.split(",") if i in ALL_IMPLS or i in variants]
+        requested = [i.strip() for i in a.impls.split(",") if i.strip()]
+        known = set(ALL_IMPLS) | set(variants)
+        unknown = [i for i in requested if i not in known]
+        if unknown:
+            ap.error(f"unknown --impls: {', '.join(unknown)}")
+        impls = requested
     impls += [v for v in variants if v not in impls]
 
-    workloads = [w for w in a.workloads.split(",") if w in WORKLOADS]
+    requested_w = [w.strip() for w in a.workloads.split(",") if w.strip()]
+    unknown_w = [w for w in requested_w if w not in WORKLOADS]
+    if unknown_w:
+        ap.error(f"unknown --workloads: {', '.join(unknown_w)}")
+    workloads = requested_w
+
+    server = a.server
+    if not sql_backends.port_open(sql_backends.PORTS[server]):
+        print(f"skip: {SERVERS[server]} not reachable (python scripts/sql_servers.py up {server})", file=sys.stderr)
+        return 0
+
+    cs, odbc_why = sql_backends.conn_str(server)
+    driver = cs.split("Driver={", 1)[1].split("}", 1)[0] if cs and "Driver={" in cs else (odbc_why or "n/a")
+    if cs is not None:
+        if server == "mssql":
+            cs += "ConnectRetryCount=0;"
+        elif server == "mysql" and "MySQL ODBC" in driver and "SSLMODE" not in cs.upper():
+            cs += "SSLMODE=DISABLED;"
+
+    env = dict(
+        os.environ,
+        SQL_BENCH_CONN=cs or "",
+        SQL_BENCH_URL=SERVER_URLS[server],
+        SQL_BENCH_DIALECT=server,
+    )
 
     load = sqlb.windows_cpu_load()
-    deadline = time.monotonic() + 60 * a.quiet_wait_min
-    while load is not None and load > a.quiet_pct and time.monotonic() < deadline:
-        print(f"host CPU load {load:.0f}% > {a.quiet_pct}%: waiting for a quiet host ...", file=sys.stderr)
-        time.sleep(15)
-        load = sqlb.windows_cpu_load()
+    host_noisy = False
+    if not a.smoke:
+        deadline = time.monotonic() + 60 * a.quiet_wait_min
+        while load is not None and load > a.quiet_pct and time.monotonic() < deadline:
+            print(f"host CPU load {load:.0f}% > {a.quiet_pct}%: waiting for a quiet host ...", file=sys.stderr)
+            time.sleep(15)
+            load = sqlb.windows_cpu_load()
+        if load is not None and load > a.quiet_pct:
+            host_noisy = True
+            print(f"warning: host CPU load {load:.0f}% > {a.quiet_pct}% after wait (marking host_noisy)", file=sys.stderr)
     if load is not None:
         print(f"host CPU load: {load:.0f}%", file=sys.stderr)
 
@@ -449,7 +530,8 @@ def main() -> int:
             "go": lambda: build_go(scratch, a.build_timeout),
         }
         for v, path in variants.items():
-            src_kind = "async" if v.startswith("crux_async") else ("odbc" if v.startswith("crux_odbc") else "native")
+            bi = base_impl(v)
+            src_kind = "async" if bi == "crux_async" else ("odbc" if bi == "crux_odbc" else "native")
             builders[v] = lambda v=v, path=path, src_kind=src_kind: build_crux_target(path, src_kind, scratch, a.build_timeout, v)
         for v, exe in prebuilt.items():
             builders[v] = lambda exe=exe: {
@@ -497,7 +579,7 @@ def main() -> int:
         round_loads: list[float | None] = []
         for r in range(a.repeats):
             round_loads.append(sqlb.windows_cpu_load())
-            order = runnable[r % len(runnable):] + runnable[: r % len(runnable)] if runnable else []
+            order = round_order(runnable, r)
             for w in workloads:
                 n, rows, thr = workload_args(w, a)
                 for i in order:
@@ -513,10 +595,19 @@ def main() -> int:
                     if p.returncode != 0 or kv.get("workload") != w:
                         errors[i][w] = f"rc={p.returncode} {(p.stdout + p.stderr).strip()[-400:]}"
                         continue
+                    if not all(k in kv for k in ("ops", "ns", "check")):
+                        errors[i][w] = f"malformed output line: {p.stdout.strip()[-200:]}"
+                        continue
+                    try:
+                        ops_v = int(kv["ops"])
+                        ns_v = int(kv["ns"])
+                    except ValueError:
+                        errors[i][w] = f"non-integer metrics in output: {p.stdout.strip()[-200:]}"
+                        continue
                     samples[i].setdefault(w, []).append(
-                        {"ops": int(kv["ops"]), "ns": int(kv["ns"]), "check": kv["check"], "round": r}
+                        {"ops": ops_v, "ns": ns_v, "check": kv["check"], "round": r}
                     )
-                    per = int(kv["ns"]) / max(1, int(kv["ops"]))
+                    per = ns_v / max(1, ops_v)
                     print(f"  round {r + 1} {w:13s} {i:12s} {per:12.1f} ns/op", file=sys.stderr)
 
         results: dict[str, dict[str, dict]] = {}
@@ -546,7 +637,7 @@ def main() -> int:
         for i in impls:
             paired[i] = {}
             for w in workloads:
-                ref = ref_impl_for(w, server, impls)
+                ref = ref_impl_for(i, w, server, impls)
                 if ref is None or i == ref:
                     paired[i][w] = None
                 else:
@@ -555,14 +646,17 @@ def main() -> int:
         date = dt.date.today().isoformat()
         res = {
             "date": date,
+            "git_rev": git_rev(),
             "host": a.host,
             "platform": platform.platform(),
             "cpu_count": os.cpu_count(),
             "server": f"{SERVERS[server]} (docker, scripts/sql_servers.py)",
             "server_key": server,
             "odbc_driver": driver,
+            "host_noisy": host_noisy,
             "cpu_load_pct_at_start": load,
             "cpu_load_pct_at_end": sqlb.windows_cpu_load(),
+            "deps": dep_versions(),
             "config": {
                 "repeats": a.repeats,
                 "threads": a.threads,
@@ -575,6 +669,7 @@ def main() -> int:
                 "batch_ops": a.batch_ops,
                 "copy_rows": a.copy_rows,
                 "concurrent_ops": a.concurrent_ops,
+                "quiet_pct": a.quiet_pct,
                 "smoke": a.smoke,
             },
             "workloads": workloads,

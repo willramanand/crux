@@ -85,15 +85,11 @@ async fn insert_batch(url: &str, n: u64) -> Res<()> {
     let t0 = Instant::now();
     {
         let tx = client.transaction().await?;
-        let full_sql = multi_insert_sql_pg(INSERT_BATCH_CHUNK);
+        let full_sql = multi_insert_sql_pg(INSERT_BATCH_CHUNK_PG_MYSQL);
+        let full_st = tx.prepare(&full_sql).await?;
         let mut start = 1u64;
         while start <= n {
-            let take = ((n - start + 1) as usize).min(INSERT_BATCH_CHUNK);
-            let sql = if take == INSERT_BATCH_CHUNK {
-                full_sql.as_str()
-            } else {
-                &multi_insert_sql_pg(take)
-            };
+            let take = ((n - start + 1) as usize).min(INSERT_BATCH_CHUNK_PG_MYSQL);
             let mut ids = Vec::with_capacity(take);
             let mut is = Vec::with_capacity(take);
             let mut rs = Vec::with_capacity(take);
@@ -114,7 +110,12 @@ async fn insert_batch(url: &str, n: u64) -> Res<()> {
                 params.push(&rs[off]);
                 params.push(&blobs[m]);
             }
-            tx.execute(sql, &params).await?;
+            if take == INSERT_BATCH_CHUNK_PG_MYSQL {
+                tx.execute(&full_st, &params).await?;
+            } else {
+                let tail_sql = multi_insert_sql_pg(take);
+                tx.execute(&tail_sql, &params).await?;
+            }
             start += take as u64;
         }
         tx.commit().await?;
@@ -165,7 +166,7 @@ async fn bulk(url: &str, n: u64) -> Res<()> {
 }
 
 async fn batch(url: &str, n: u64) -> Res<()> {
-    let mut client = connect_pg(url).await?;
+    let client = connect_pg(url).await?;
     reset_table(&client, 0).await?;
     let (texts, blobs) = (texts(), blobs());
     let total_pairs = n / 2;
@@ -180,7 +181,6 @@ async fn batch(url: &str, n: u64) -> Res<()> {
     let mut done = 0u64;
     while done < total_pairs {
         let chunk = (total_pairs - done).min(BATCH_PAIRS);
-        let tx = client.transaction().await?;
         let mut ids = Vec::with_capacity(chunk as usize);
         let mut is = Vec::with_capacity(chunk as usize);
         let mut rs = Vec::with_capacity(chunk as usize);
@@ -202,8 +202,8 @@ async fn batch(url: &str, n: u64) -> Res<()> {
         let mut ins_futs = Vec::with_capacity(chunk as usize);
         let mut sel_futs = Vec::with_capacity(chunk as usize);
         for idx in 0..(chunk as usize) {
-            ins_futs.push(tx.execute(&ins_st, &ins_params[idx]));
-            sel_futs.push(tx.query_one(&sel_st, &sel_params[idx]));
+            ins_futs.push(client.execute(&ins_st, &ins_params[idx]));
+            sel_futs.push(client.query_one(&sel_st, &sel_params[idx]));
         }
         let (_, qrows) = tokio::try_join!(try_join_all(ins_futs), try_join_all(sel_futs))?;
         for row in qrows {
@@ -217,7 +217,6 @@ async fn batch(url: &str, n: u64) -> Res<()> {
                 .wrapping_add(r as u64)
                 .wrapping_add(b.len() as u64);
         }
-        tx.commit().await?;
         done += chunk;
     }
     let ns = t0.elapsed().as_nanos();

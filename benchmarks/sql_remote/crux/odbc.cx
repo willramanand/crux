@@ -352,7 +352,14 @@ fn w_batch(cs: StringView, n: u64) fails sql::SqlError {
             let m = ((done + k + 1) % 16) as usize;
             let iv = id * 7;
             let rv = (id as f64) * 0.5;
-            try b.push_exec_args(ins_sql, &id, &iv, &data.texts[m], &rv, &data.blobs[m]);
+            try b.push_exec_args(
+                ins_sql,
+                &id,
+                &iv,
+                &data.texts[m],
+                &rv,
+                &data.blobs[m]
+            );
             k += 1;
         }
         k = 0;
@@ -485,7 +492,9 @@ fn w_scan_rich(cs: StringView, rows: u64) fails sql::SqlError {
     var out = ArrayList<RichRec>.with_capacity(rows as usize);
     let t0 = Instant.now();
     {
-        var st = try db.prepare("SELECT id, b_flag, i32_val, i64_val, f64_val, dec_val, d_val, ts_val, u_val, bin_val FROM crux_remote_rich");
+        var st = try db.prepare(
+            "SELECT id, b_flag, i32_val, i64_val, f64_val, dec_val, d_val, ts_val, u_val, bin_val FROM crux_remote_rich"
+        );
         let empty: sql::SqlParam[0] = [];
         var cur = try st.cursor(&empty);
         while (true) {
@@ -528,11 +537,8 @@ fn pool_worker_run(pool: &sql::Pool, tid: u64, ops: u64, rows: u64): u64 fails s
     return ok(check);
 }
 
-fn pool_worker(pool: sql::Pool, tid: u64, ops: u64, rows: u64): u64 {
-    return match pool_worker_run(&pool, tid, ops, rows) {
-        ok(c) => c,
-        err(_) => 0,
-    };
+fn pool_worker(pool: sql::Pool, tid: u64, ops: u64, rows: u64): Result<u64, sql::SqlError> {
+    return pool_worker_run(&pool, tid, ops, rows);
 }
 
 fn w_pool_read(cs: StringView, n: u64, rows: u64, threads: u64) fails sql::SqlError {
@@ -553,12 +559,12 @@ fn w_pool_read(cs: StringView, n: u64, rows: u64, threads: u64) fails sql::SqlEr
     }
     let per = n / threads;
     let t0 = Instant.now();
-    var handles: ArrayList<thread::JoinHandle<u64>> = ArrayList.new();
+    var handles: ArrayList<thread::JoinHandle<Result<u64, sql::SqlError>>> = ArrayList.new();
     var t: u64 = 0;
     while (t < threads) {
         let p = pool.clone();
         let h = thread::start(
-            fn [move p, move t, move per, move rows](): u64 {
+            fn [move p, move t, move per, move rows](): Result<u64, sql::SqlError> {
                 return pool_worker(move p, t, per, rows);
             }
         );
@@ -566,19 +572,24 @@ fn w_pool_read(cs: StringView, n: u64, rows: u64, threads: u64) fails sql::SqlEr
         t += 1;
     }
     var check: u64 = 0;
-    var failed = false;
+    var first_err: sql::SqlError? = null;
     while (handles.len() > 0) {
         if let h = handles.pop() {
-            let c = (move h).join();
-            if (c == 0) {
-                failed = true;
+            match (move h).join() {
+                ok(c) => {
+                    check = check +% c;
+                },
+                err(e) => {
+                    if (first_err == null) {
+                        first_err = move e;
+                    }
+                },
             }
-            check = check +% c;
         }
     }
     let ns = now_ns(&t0);
-    if (failed) {
-        return err(sql::SqlError.of(.not_found));
+    if let e = move first_err {
+        return err(move e);
     }
     report("pool_read", per * threads, ns, check);
     return ok();
