@@ -1021,12 +1021,16 @@ fn PoolAcquireWaitOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<R
         }
         if (!evicted_sync.is_empty()) {
             // Avoid blocking the async executor thread on sync Connection.close() wire teardown.
-            discard thread::start(
+            // Fallible thread spawn: falls back to inline close on OS thread refusal rather than aborting.
+            match thread::Builder.new().start(
                 fn [move evicted_sync](): i32 {
                     discard move evicted_sync;
                     return 0;
                 }
-            );
+            ) {
+                ok(_) => {},
+                err(_) => {},
+            }
         } else {
             discard move evicted_sync;
         }

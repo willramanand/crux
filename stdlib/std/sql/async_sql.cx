@@ -885,8 +885,16 @@ async fn collect_rows_and_close(var rows: AsyncRows): ArrayList<Row> fails SqlEr
     while (true) {
         var has_row = false;
         match await rows_step_fetch_state(rs.clone()) {
-            ok(v) => {
-                has_row = v;
+            ok(s) => {
+                match move s {
+                    .eof => {
+                        has_row = false;
+                    },
+                    .row { conn, cursor_gen: _, row_gen: _ } => {
+                        discard move conn;
+                        has_row = true;
+                    },
+                }
             },
             err(e) => {
                 saved_err = move e;
@@ -2125,8 +2133,16 @@ async fn collect_typed_and_close<T: meta::Record + Transfer>(var rows: AsyncRows
     while (true) {
         var has_row = false;
         match await rows_step_fetch_state(rs.clone()) {
-            ok(v) => {
-                has_row = v;
+            ok(s) => {
+                match move s {
+                    .eof => {
+                        has_row = false;
+                    },
+                    .row { conn, cursor_gen: _, row_gen: _ } => {
+                        discard move conn;
+                        has_row = true;
+                    },
+                }
             },
             err(e) => {
                 row_err = move e;
@@ -2171,8 +2187,16 @@ async fn single_typed_and_close<T: meta::Record + Transfer>(var rows: AsyncRows)
     var step1_err: SqlError? = null;
     var has_first = false;
     match await rows_step_fetch_state(rs.clone()) {
-        ok(v) => {
-            has_first = v;
+        ok(s) => {
+            match move s {
+                .eof => {
+                    has_first = false;
+                },
+                .row { conn, cursor_gen: _, row_gen: _ } => {
+                    discard move conn;
+                    has_first = true;
+                },
+            }
         },
         err(e) => {
             step1_err = move e;
@@ -2200,7 +2224,15 @@ async fn single_typed_and_close<T: meta::Record + Transfer>(var rows: AsyncRows)
     var step2_err: SqlError? = null;
     match await rows_step_fetch_state(rs.clone()) {
         ok(extra) => {
-            has_extra = extra;
+            match move extra {
+                .eof => {
+                    has_extra = false;
+                },
+                .row { conn, cursor_gen: _, row_gen: _ } => {
+                    discard move conn;
+                    has_extra = true;
+                },
+            }
         },
         err(e) => {
             step2_err = move e;
@@ -2235,7 +2267,15 @@ async fn scalar_opt_and_close<T: SqlDecode + Transfer>(var rows: AsyncRows): T? 
     var step1_err: SqlError? = null;
     match await rows_step_fetch_state(rs.clone()) {
         ok(has_row) => {
-            found_row = has_row;
+            match move has_row {
+                .eof => {
+                    found_row = false;
+                },
+                .row { conn, cursor_gen: _, row_gen: _ } => {
+                    discard move conn;
+                    found_row = true;
+                },
+            }
         },
         err(e) => {
             step1_err = move e;
@@ -2263,7 +2303,15 @@ async fn scalar_opt_and_close<T: SqlDecode + Transfer>(var rows: AsyncRows): T? 
     var step2_err: SqlError? = null;
     match await rows_step_fetch_state(rs.clone()) {
         ok(extra) => {
-            has_extra = extra;
+            match move extra {
+                .eof => {
+                    has_extra = false;
+                },
+                .row { conn, cursor_gen: _, row_gen: _ } => {
+                    discard move conn;
+                    has_extra = true;
+                },
+            }
         },
         err(e) => {
             step2_err = move e;
@@ -2413,7 +2461,12 @@ pub fn AsyncRows.close(self: &mut Self): AsyncOp<bool> {
     return erase_op(unit_result_to_bool(rows_close_state(self.state.clone())));
 }
 
-async fn rows_step_fetch_state(state: AtomicShared<Mutex<AsyncRowsState>>): bool fails SqlError {
+enum FetchStepResult {
+    eof,
+    row { conn: AtomicShared<AsyncConnBox>, cursor_gen: u64, row_gen: u64 },
+}
+
+async fn rows_step_fetch_state(state: AtomicShared<Mutex<AsyncRowsState>>): FetchStepResult fails SqlError {
     var conn_opt: AtomicShared<AsyncConnBox>? = null;
     var owns_stmt = false;
     var stmt_id: u32 = 0;
@@ -2422,7 +2475,7 @@ async fn rows_step_fetch_state(state: AtomicShared<Mutex<AsyncRowsState>>): bool
         let rg = state.get().lock();
         let rs = rg.get();
         if (!rs.active) {
-            return ok(false);
+            return ok(FetchStepResult.eof);
         }
         owns_stmt = rs.owns_stmt;
         stmt_id = rs.stmt_id;
@@ -2495,40 +2548,44 @@ async fn rows_step_fetch_state(state: AtomicShared<Mutex<AsyncRowsState>>): bool
         }
         return err(move fe);
     }
-    var g = conn.get().inner.lock();
-    let st = g.get_mut();
-    if (st.cursor_gen != cgen || st.broken || st.wire.driver_ref().is_broken()) {
-        if (st.wire.driver_ref().is_broken()) {
-            st.broken = true;
+    var rgen: u64 = 0;
+    {
+        var g = conn.get().inner.lock();
+        let st = g.get_mut();
+        if (st.cursor_gen != cgen || st.broken || st.wire.driver_ref().is_broken()) {
+            if (st.wire.driver_ref().is_broken()) {
+                st.broken = true;
+            }
+            {
+                var rg = state.get().lock();
+                rg.get_mut().active = false;
+            }
+            return err(
+                SqlError.with_detail(
+                    .invalid_argument,
+                    0,
+                    "AsyncRows cursor was invalidated during fetch"
+                )
+            );
         }
-        {
-            var rg = state.get().lock();
-            rg.get_mut().active = false;
+        if (!has_row) {
+            {
+                var rg = state.get().lock();
+                rg.get_mut().active = false;
+            }
+            st.cursor_gen += 1;
+            st.row_gen = 0;
+            if (owns_stmt && stmt_id != 0) {
+                st.wire.driver().close_stmt(stmt_id);
+                st.cursor_stmt_id = 0;
+                st.cursor_owns_stmt = false;
+            }
+            return ok(FetchStepResult.eof);
         }
-        return err(
-            SqlError.with_detail(
-                .invalid_argument,
-                0,
-                "AsyncRows cursor was invalidated during fetch"
-            )
-        );
+        st.row_gen += 1;
+        rgen = st.row_gen;
     }
-    if (!has_row) {
-        {
-            var rg = state.get().lock();
-            rg.get_mut().active = false;
-        }
-        st.cursor_gen += 1;
-        st.row_gen = 0;
-        if (owns_stmt && stmt_id != 0) {
-            st.wire.driver().close_stmt(stmt_id);
-            st.cursor_stmt_id = 0;
-            st.cursor_owns_stmt = false;
-        }
-        return ok(false);
-    }
-    st.row_gen += 1;
-    return ok(true);
+    return ok(FetchStepResult.row { conn: move conn, cursor_gen: cgen, row_gen: rgen });
 }
 
 fn rows_materialize_current_row(
@@ -2565,40 +2622,51 @@ async fn rows_next_owned(
     state: AtomicShared<Mutex<AsyncRowsState>>,
     header: AtomicShared<RowHeader>
 ): Row? fails SqlError {
-    if (!try await rows_step_fetch_state(state.clone())) {
-        return ok(null);
+    match try await rows_step_fetch_state(state.clone()) {
+        .eof => {
+            return ok(null);
+        },
+        .row { conn, cursor_gen: _, row_gen: _ } => {
+            discard move conn;
+            return ok(try rows_materialize_current_row(&state, header.get()));
+        },
     }
-    return ok(try rows_materialize_current_row(&state, header.get()));
 }
 
 async fn rows_next_ref_owned(state: AtomicShared<Mutex<AsyncRowsState>>, col_count: usize): AsyncRowRef? fails SqlError {
-    if (!try await rows_step_fetch_state(state.clone())) {
-        return ok(null);
+    match try await rows_step_fetch_state(state.clone()) {
+        .eof => {
+            return ok(null);
+        },
+        .row { conn, cursor_gen, row_gen } => {
+            return ok(
+                AsyncRowRef {
+                    conn: move conn,
+                    cursor_gen: cursor_gen,
+                    row_gen: row_gen,
+                    col_count: col_count,
+                    not_share: null,
+                }
+            );
+        },
     }
-    let rg = state.get().lock();
-    let rs = rg.get();
-    let g = rs.conn.get().inner.lock();
-    return ok(
-        AsyncRowRef {
-            conn: rs.conn.clone(),
-            cursor_gen: rs.cursor_gen,
-            row_gen: g.get().row_gen,
-            col_count: col_count,
-            not_share: null,
-        }
-    );
 }
 
 async fn rows_next_as_owned<T: meta::Record + Transfer>(
     state: AtomicShared<Mutex<AsyncRowsState>>,
     header: AtomicShared<RowHeader>
 ): T? fails SqlError {
-    if (!try await rows_step_fetch_state(state.clone())) {
-        return ok(null);
+    match try await rows_step_fetch_state(state.clone()) {
+        .eof => {
+            return ok(null);
+        },
+        .row { conn, cursor_gen: _, row_gen: _ } => {
+            discard move conn;
+            var col_map = ArrayList<usize>.new();
+            try value::build_col_map<T>(header.get(), &mut col_map);
+            return ok(try rows_decode_current_state<T>(&state, col_map.as_slice()));
+        },
     }
-    var col_map = ArrayList<usize>.new();
-    try value::build_col_map<T>(header.get(), &mut col_map);
-    return ok(try rows_decode_current_state<T>(&state, col_map.as_slice()));
 }
 
 /// Fetches the next row as an owned `Row`, or `null` at end of results.
@@ -3613,7 +3681,7 @@ pub fn AsyncPooledConn.release(self: &mut Self): AsyncOp<bool> {
     let reset_op: AsyncOp<bool>? = if (self.discard_flag) {
         null
     } else {
-        erase_op(unit_result_to_bool(reset_conn_box_bool(box_handle.clone())))
+        erase_op(reset_conn_box_bool(box_handle.clone()))
     };
     return erase_op(
         PoolReleaseOp {

@@ -8,6 +8,7 @@
 module std::sql::async_sql::pg;
 
 import std::collection::ArrayList;
+import std::crypto;
 import std::fs;
 import std::io;
 import std::memory::core as memory;
@@ -204,6 +205,13 @@ struct PgTlsAssets {
     ca_pem: ArrayList<u8>?;
     cert_pem: ArrayList<u8>?;
     key_pem: ArrayList<u8>?;
+}
+
+drop fn PgTlsAssets(self: &mut PgTlsAssets) {
+    if let kp = &mut self.key_pem {
+        crypto::cleanse(kp.as_mut_slice());
+        kp.clear();
+    }
 }
 
 fn empty_pg_tls_assets(): PgTlsAssets {
@@ -546,7 +554,7 @@ async fn open_async_state_owned(var cfg: PgConfig): PgConnectState fails SqlErro
     };
 
     let deadline = Instant.now().checked_add(cfg.connect_timeout);
-    let addrs = match tcp::resolve_host(cfg.host.view(), cfg.port) {
+    var addrs = match tcp::resolve_host(cfg.host.view(), cfg.port) {
         ok(a) => move a,
         err(e) => {
             cfg.password.wipe();
@@ -563,6 +571,11 @@ async fn open_async_state_owned(var cfg: PgConfig): PgConnectState fails SqlErro
     while (ai < addrs.len()) {
         match await async_tcp::TcpConnectOp.new(addrs[ai], deadline) {
             .ok { value: s } => {
+                if (ai > 0) {
+                    let connected = addrs[ai];
+                    addrs[ai] = addrs[0];
+                    addrs[0] = connected;
+                }
                 tcp_opt = move s;
                 break;
             },

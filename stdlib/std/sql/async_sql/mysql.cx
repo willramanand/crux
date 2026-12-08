@@ -460,6 +460,7 @@ fn mysql_finish_connect(var st: MySqlConnectState): AsyncMySqlConn {
         broken: false,
         stmt_cache: StmtCache<MySqlCachedStmt>.new(cache_cap),
         pending_closes: ArrayList<u32>.new(),
+        in_flight_closes: ArrayList<u32>.new(),
         handles: ArrayList<MySqlPreparedHandle>.new(),
         col_defs: ArrayList<ColumnDef>.new(),
         cur_header: RowHeader.new(ArrayList<String>.new()),
@@ -473,6 +474,7 @@ fn mysql_finish_connect(var st: MySqlConnectState): AsyncMySqlConn {
         cursor_draining_more: false,
         uncached_stmt_id: 0,
         pending_tx_start_sql: String.new(),
+        tx_isolation_applied: false,
         op_kind: OP_NONE,
         phase: PH_READY_IMMEDIATE,
         next_phase: PH_QUERY_START,
@@ -1177,6 +1179,7 @@ pub struct AsyncMySqlConn impl AsyncDriver, ColReader, unsafe Transfer {
     broken: bool;
     stmt_cache: StmtCache<MySqlCachedStmt>;
     pending_closes: ArrayList<u32>;
+    in_flight_closes: ArrayList<u32>;
     handles: ArrayList<MySqlPreparedHandle>;
     col_defs: ArrayList<ColumnDef>;
     cur_header: RowHeader;
@@ -1190,6 +1193,7 @@ pub struct AsyncMySqlConn impl AsyncDriver, ColReader, unsafe Transfer {
     cursor_draining_more: bool;
     uncached_stmt_id: u32;
     pending_tx_start_sql: String;
+    tx_isolation_applied: bool;
     op_kind: i32;
     phase: i32;
     next_phase: i32;
@@ -1301,6 +1305,7 @@ fn AsyncMySqlConn.flush_write_step(self: &mut Self, cx: &mut task::Context): i32
                             return -1;
                         }
                         self.write_pos += n;
+                        self.in_flight_closes.clear();
                     },
                     .err { error: e } => {
                         self.mark_broken();
@@ -1393,11 +1398,14 @@ fn AsyncMySqlConn.queue_pending_closes_into_buf(self: &mut Self): bool {
         let sid = self.pending_closes[i];
         var seq_tmp: u8 = 0;
         match proto::write_com_stmt_close(&mut self.write_buf, &mut seq_tmp, sid) {
-            ok() => {},
+            ok() => {
+                self.in_flight_closes.push(sid);
+            },
             err(e) => {
                 self.mark_broken();
                 self.op_err = map_proto_err(e);
                 self.pending_closes.clear();
+                self.in_flight_closes.clear();
                 return false;
             },
         }
@@ -1603,6 +1611,8 @@ fn AsyncMySqlConn.end_call_controls(self: &mut Self) {
     self.drain_sleep = null;
     self.kill_box = null;
     self.op_kind = OP_NONE;
+    self.tx_isolation_applied = false;
+    self.in_flight_closes.clear();
 }
 
 /// Polls wake/timeout state, launches out-of-band `KILL QUERY`, and checks drain expiration.
@@ -1645,6 +1655,9 @@ fn AsyncMySqlConn.poll_cancel_step(
         };
         if (triggered) {
             self.cancel_dispatched = true;
+            if (!is_cursor && (self.phase == PH_BEGIN_ISOLATION || self.tx_isolation_applied || (self.phase == PH_WRITE_BYTES && self.next_phase == PH_BEGIN_ISOLATION && self.write_pos > 0))) {
+                self.mark_broken();
+            }
             if (!is_cursor && self.phase == PH_WRITE_BYTES && self.write_pos == 0) {
                 return false;
             }
@@ -1734,6 +1747,27 @@ fn AsyncMySqlConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
         }
         if (self.phase == PH_WRITE_BYTES) {
             if (self.write_pos == 0 && (self.call_cancelled || self.call_timed_out)) {
+                if (!self.in_flight_closes.is_empty()) {
+                    var restored = ArrayList<u32>.with_capacity(
+                        self.in_flight_closes.len() + self.pending_closes.len()
+                    );
+                    var ri: usize = 0;
+                    while (ri < self.in_flight_closes.len()) {
+                        restored.push(self.in_flight_closes[ri]);
+                        ri += 1;
+                    }
+                    ri = 0;
+                    while (ri < self.pending_closes.len()) {
+                        restored.push(self.pending_closes[ri]);
+                        ri += 1;
+                    }
+                    self.pending_closes = move restored;
+                    self.in_flight_closes.clear();
+                }
+                if (self.tx_isolation_applied) {
+                    self.mark_broken();
+                }
+                self.write_buf.clear();
                 self.set_timeout_error(false);
                 return STEP_ERR;
             }
@@ -1773,6 +1807,12 @@ fn AsyncMySqlConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
         }
 
         if (self.phase == PH_BEGIN_ISOLATION) {
+            self.tx_isolation_applied = true;
+            if (self.call_cancelled || self.call_timed_out) {
+                self.mark_broken();
+                self.set_timeout_error(false);
+                return STEP_ERR;
+            }
             let qrs = match proto::parse_query_response_start(
                 self.pkt.payload(&self.recv)
             ) {
@@ -2909,6 +2949,7 @@ pub fn AsyncMySqlConn.AsyncDriver.start_begin(self: &mut Self, opts: &TxOptions)
         var set_sql = String.from("SET TRANSACTION ISOLATION LEVEL ");
         set_sql.push_str(iso.sql_name());
         self.pending_tx_start_sql = String.from(start_sql);
+        self.tx_isolation_applied = false;
         self.op_err = null;
         self.op_kind = OP_UNIT;
         self.active_want_rows = false;

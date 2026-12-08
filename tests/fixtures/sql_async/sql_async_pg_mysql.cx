@@ -1654,6 +1654,56 @@ fn test_pool_async(ck: &mut Checker, rx: &mut OsReactor, pg_url: StringView) {
         "blocked sync Pool.acquire() woken promptly by async release"
     );
     pool_sw.close();
+
+    // Regression 4: dirty release (live AsyncRows open) MUST return false and NOT pool conn
+    var dcfg = sql::PoolConfig.default();
+    dcfg.max_size = 1;
+    dcfg.acquire_timeout = Duration.from_secs(3);
+    var pool_dirty = match sql::Pool.connect(pg_url, dcfg) {
+        ok(p) => move p,
+        err(e) => {
+            ck.check(false, "PoolDirtyRelease", e.detail.view());
+            return;
+        },
+    };
+    match wait_op(rx, pool_dirty.acquire_async()) {
+        ok(dl_val) => {
+            var dl = move dl_val;
+            var cur_hold: sql::AsyncRows? = null;
+            match wait_op(rx, dl.cursor_sv("SELECT generate_series(1, 5)")) {
+                ok(cur) => {
+                    cur_hold = move cur;
+                },
+                err(e) => ck.check(false, "PoolDirtyRelease", e.detail.view()),
+            }
+            let rel_ok = wait_op(rx, dl.release());
+            ck.check(
+                !rel_ok,
+                "PoolDirtyRelease",
+                "release() with live AsyncRows must return false"
+            );
+            discard move cur_hold;
+            let dm = pool_dirty.metrics();
+            ck.check(
+                dm.idle == 0 && dm.active == 0,
+                "PoolDirtyRelease",
+                "dirty connection discarded and not returned idle"
+            );
+            match wait_op(rx, pool_dirty.acquire_async()) {
+                ok(dl2_val) => {
+                    var dl2 = move dl2_val;
+                    match wait_op(rx, dl2.scalar_sv<i64>("SELECT 99")) {
+                        ok(v) => ck.check(v == 99, "PoolDirtyRelease", "replacement conn clean"),
+                        err(e) => ck.check(false, "PoolDirtyRelease", e.detail.view()),
+                    }
+                    discard wait_op(rx, dl2.release());
+                },
+                err(e) => ck.check(false, "PoolDirtyRelease", e.detail.view()),
+            }
+        },
+        err(e) => ck.check(false, "PoolDirtyRelease", e.detail.view()),
+    }
+    pool_dirty.close();
 }
 
 // ---------------------------------------------------------------------------------------------
