@@ -1,0 +1,47 @@
+[package]
+name = "sql_remote_bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Paired remote SQL bench twins for Crux std::sql:
+#   rust_odbc  : odbc-api over the server's ODBC driver (MSSQL / PostgreSQL / MySQL)
+#   rust_pg    : tokio-postgres + deadpool-postgres (PostgreSQL)
+#   rust_sqlx  : sqlx MySqlPool (MySQL async)
+#   rust_mysql : mysql sync crate (MySQL sync)
+# Exact versions pinned via Cargo.lock.
+
+[[bin]]
+name = "rust_odbc"
+path = "src/bin/rust_odbc.rs"
+
+[[bin]]
+name = "rust_pg"
+path = "src/bin/rust_pg.rs"
+
+[[bin]]
+name = "rust_sqlx"
+path = "src/bin/rust_sqlx.rs"
+
+[[bin]]
+name = "rust_mysql"
+path = "src/bin/rust_mysql.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+deadpool-postgres = "0.15"
+futures = "0.3"
+mysql = { version = "28.0", default-features = false, features = ["default-rust", "chrono", "rust_decimal"] }
+odbc-api = "=30.1.0"
+rust_decimal = { version = "1", features = ["db-tokio-postgres"] }
+sqlx = { version = "0.9", default-features = false, features = ["mysql", "runtime-tokio", "tls-none", "chrono", "rust_decimal", "uuid"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "net", "time"] }
+tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-uuid-1"] }
+uuid = "1"
+
+[profile.release]
+opt-level = 2
+codegen-units = 1
+debug = false
+
+[workspace]
