@@ -1225,6 +1225,15 @@ pub fn write_ssl_request(
     }
 }
 
+fn handshake_response_body_cap(
+    username: StringView,
+    auth_response: Slice<u8>,
+    database: StringView,
+    auth_plugin_name: StringView
+): usize {
+    return 32 + username.byte_len() + 1 + 9 + auth_response.len() + 1 + database.byte_len() + 1 + auth_plugin_name.byte_len() + 1 + 64;
+}
+
 /// Appends a `HandshakeResponse41` packet to `out`, advancing `seq` and cleansing scratch buffers.
 pub fn write_handshake_response41(
     out: &mut WriteBuf,
@@ -1237,7 +1246,9 @@ pub fn write_handshake_response41(
     database: StringView,
     auth_plugin_name: StringView
 ) fails ProtoError {
-    var body = ArrayList<u8>.with_capacity(512);
+    var body = ArrayList<u8>.with_capacity(
+        handshake_response_body_cap(username, auth_response, database, auth_plugin_name)
+    );
     match build_handshake_response_raw(
         &mut body,
         caps,
@@ -1279,7 +1290,9 @@ pub fn write_handshake_response41_secret(
     auth_plugin_name: StringView,
     buf_cap: usize
 ) fails ProtoError {
-    var body = ArrayList<u8>.with_capacity(512);
+    var body = ArrayList<u8>.with_capacity(
+        handshake_response_body_cap(username, auth_response, database, auth_plugin_name)
+    );
     match build_handshake_response_raw(
         &mut body,
         caps,
@@ -1649,4 +1662,9 @@ pub fn ProtoState.backslash_escapes(self: &Self): bool {
 /// True when `SERVER_MORE_RESULTS_EXISTS` is set.
 pub fn ProtoState.more_results(self: &Self): bool {
     return (self.server_status & SERVER_MORE_RESULTS_EXISTS) != 0;
+}
+
+/// Clears `SERVER_MORE_RESULTS_EXISTS` (e.g. after an `ERR_Packet` terminates a multi-result sequence).
+pub fn ProtoState.clear_more_results(self: &mut Self) {
+    self.server_status = self.server_status & (~SERVER_MORE_RESULTS_EXISTS);
 }

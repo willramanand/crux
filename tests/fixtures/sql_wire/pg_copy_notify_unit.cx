@@ -1,0 +1,923 @@
+// Unit & scripted TCP tests for PG COPY IN/OUT, identifier validation, and LISTEN/NOTIFY bounded queue caps.
+// Covers:
+// - PgCopyIn write + abort + connection reuse, mid-copy transport close marks broken
+// - PgCopyOut multi-chunk streaming + early drop auto-drain + reuse
+// - Notification queue 1024-entry cap + dropped_notifications counter
+// - Notification queue 1 MiB (1048576 byte) payload+channel cap + dropped_notifications counter
+// - Identifier & NUL validation on bulk_insert, listen, notify
+module t::sql_wire_pg_copy_notify_unit;
+
+import std::collection::ArrayList;
+import std::io::stdio;
+import std::net::addr::SocketAddr;
+import std::net::tcp::TcpListener;
+import std::net::tcp::TcpStream;
+import std::sql;
+import std::sql::error::SqlErrorKind;
+import std::sql::wire::buf::WriteBuf;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+import std::thread;
+
+struct SimpleRow {
+    pub id: i64;
+}
+
+fn write_startup_ok(sock: &mut TcpStream) {
+    var wb = WriteBuf.new(256);
+    discard wb.put_u8(b'R');
+    discard wb.put_i32_be(8);
+    discard wb.put_i32_be(0);
+    let ps1 = "server_encoding\0UTF8\0".bytes();
+    discard wb.put_u8(b'S');
+    discard wb.put_i32_be((4 + ps1.len()) as i32);
+    discard wb.put_bytes(ps1);
+    let ps2 = "integer_datetimes\0on\0".bytes();
+    discard wb.put_u8(b'S');
+    discard wb.put_i32_be((4 + ps2.len()) as i32);
+    discard wb.put_bytes(ps2);
+    let ps3 = "standard_conforming_strings\0on\0".bytes();
+    discard wb.put_u8(b'S');
+    discard wb.put_i32_be((4 + ps3.len()) as i32);
+    discard wb.put_bytes(ps3);
+    discard wb.put_u8(b'K');
+    discard wb.put_i32_be(12);
+    discard wb.put_i32_be(77);
+    discard wb.put_i32_be(0x01020304);
+    discard wb.put_u8(b'Z');
+    discard wb.put_i32_be(5);
+    discard wb.put_u8(b'I');
+    discard sock.write(wb.as_slice());
+}
+
+fn push_notification_msg(wb: &mut WriteBuf, pid: i32, ch: StringView, pl: StringView) {
+    let cb = ch.bytes();
+    let pb = pl.bytes();
+    let flen = 4 + 4 + cb.len() + 1 + pb.len() + 1;
+    discard wb.put_u8(b'A');
+    discard wb.put_i32_be(flen as i32);
+    discard wb.put_i32_be(pid);
+    discard wb.put_bytes(cb);
+    discard wb.put_u8(0);
+    discard wb.put_bytes(pb);
+    discard wb.put_u8(0);
+}
+
+fn push_cmd_complete(wb: &mut WriteBuf, tag: StringView) {
+    let tb = tag.bytes();
+    discard wb.put_u8(b'C');
+    discard wb.put_i32_be((4 + tb.len() + 1) as i32);
+    discard wb.put_bytes(tb);
+    discard wb.put_u8(0);
+}
+
+fn push_ready(wb: &mut WriteBuf, st: u8) {
+    discard wb.put_u8(b'Z');
+    discard wb.put_i32_be(5);
+    discard wb.put_u8(st);
+}
+
+fn read_exact_tcp(sock: &mut TcpStream, dst: SliceMut<u8>): bool {
+    var at: usize = 0;
+    while (at < dst.len()) {
+        match sock.read(dst[at..dst.len()]) {
+            ok(n) => {
+                if (n == 0) {
+                    return false;
+                }
+                at += n;
+            },
+            err(_) => {
+                return false;
+            },
+        }
+    }
+    return true;
+}
+
+fn skip_tcp(sock: &mut TcpStream, count: usize): bool {
+    var rem = count;
+    var tmp: u8[512] = [0; 512];
+    while (rem > 0) {
+        var want = rem;
+        if (want > 512) {
+            want = 512;
+        }
+        if (!read_exact_tcp(sock, (&mut tmp)[0..want])) {
+            return false;
+        }
+        rem -= want;
+    }
+    return true;
+}
+
+fn read_pg_startup(sock: &mut TcpStream): bool {
+    var hdr: u8[4] = [0; 4];
+    if (!read_exact_tcp(sock, (&mut hdr)[0..4])) {
+        return false;
+    }
+    let total = (((hdr[0] as usize) << 24) | ((hdr[1] as usize) << 16) | ((hdr[2] as usize) << 8) | (hdr[3] as usize));
+    if (total < 8 || total > 4096) {
+        return false;
+    }
+    return skip_tcp(sock, total - 4);
+}
+
+fn accept_pg_startup(listener: &TcpListener, cancel_count: &mut usize): TcpStream fails i32 {
+    while (true) {
+        var (sock, _p) = match listener.accept() {
+            ok(pair) => move pair,
+            err(_) => {
+                return err(1);
+            },
+        };
+        var hdr: u8[8] = [0; 8];
+        if (!read_exact_tcp(&mut sock, (&mut hdr)[0..8])) {
+            return err(1);
+        }
+        let total = (((hdr[0] as usize) << 24) | ((hdr[1] as usize) << 16) | ((hdr[2] as usize) << 8) | (hdr[3] as usize));
+        let code = (((hdr[4] as u32) << 24) | ((hdr[5] as u32) << 16) | ((hdr[6] as u32) << 8) | (hdr[7] as u32));
+        if (total == 16 && code == 80877102) {
+            *cancel_count += 1;
+            discard skip_tcp(&mut sock, 8);
+            continue;
+        }
+        if (total < 8 || total > 4096) {
+            return err(1);
+        }
+        if (!skip_tcp(&mut sock, total - 8)) {
+            return err(1);
+        }
+        return ok(move sock);
+    }
+    return err(1);
+}
+
+fn read_pg_msg(sock: &mut TcpStream): u8 {
+    var hdr: u8[5] = [0; 5];
+    if (!read_exact_tcp(sock, (&mut hdr)[0..5])) {
+        return 0;
+    }
+    let tag = hdr[0];
+    let flen = (((hdr[1] as usize) << 24) | ((hdr[2] as usize) << 16) | ((hdr[3] as usize) << 8) | (hdr[4] as usize));
+    if (flen < 4 || flen > 65536) {
+        return 0;
+    }
+    if (flen > 4 && !skip_tcp(sock, flen - 4)) {
+        return 0;
+    }
+    return tag;
+}
+
+fn write_all_tcp(sock: &mut TcpStream, b: Slice<u8>): bool {
+    var at: usize = 0;
+    while (at < b.len()) {
+        match sock.write(b[at..b.len()]) {
+            ok(n) => {
+                if (n == 0) {
+                    return false;
+                }
+                at += n;
+            },
+            err(_) => {
+                return false;
+            },
+        }
+    }
+    return true;
+}
+
+fn test_notify_count_and_byte_caps(): i32 {
+    let addr = match SocketAddr.parse("127.0.0.1:0") {
+        ok(a) => a,
+        err(_) => {
+            return 1;
+        }
+    };
+    let listener = match TcpListener.bind(addr) {
+        ok(l) => move l,
+        err(_) => {
+            return 2;
+        }
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return 3;
+        }
+    };
+
+    let th = thread::start(
+        fn [move listener](): i32 {
+            var rbuf: u8[2048] = [0; 2048];
+            // Conn 1: 1030 notifications delivered during LISTEN -> capped at 1024, dropped = 6!
+            {
+                var (sock, _p) = match listener.accept() {
+                    ok(pair) => move pair,
+                    err(_) => {
+                        return 10;
+                    }
+                };
+                if (!read_pg_startup(&mut sock)) {
+                    return 10;
+                }
+                write_startup_ok(&mut sock);
+                if (read_pg_msg(&mut sock) != b'Q') {
+                    return 10;
+                } // LISTEN "c1"
+                var wb = WriteBuf.new(32768);
+                var i: i32 = 0;
+                while (i < 1030) {
+                    push_notification_msg(&mut wb, 1000 + i, "c1", "hi");
+                    if (wb.len() >= 16384) {
+                        if (!write_all_tcp(&mut sock, wb.as_slice())) {
+                            return 11;
+                        }
+                        wb.clear();
+                    }
+                    i += 1;
+                }
+                push_cmd_complete(&mut wb, "LISTEN");
+                push_ready(&mut wb, b'I');
+                if (!write_all_tcp(&mut sock, wb.as_slice())) {
+                    return 12;
+                }
+
+                // Wait for UNLISTEN "c1", emit 1 more async notification
+                if (read_pg_msg(&mut sock) != b'Q') {
+                    return 12;
+                }
+                wb.clear();
+                push_notification_msg(&mut wb, 9999, "c1", "after-drain");
+                push_cmd_complete(&mut wb, "UNLISTEN");
+                push_ready(&mut wb, b'I');
+                discard write_all_tcp(&mut sock, wb.as_slice());
+                discard sock.read(&mut rbuf[..]);
+            }
+
+            // Conn 2: 20 x 64000-byte payload notifications (1.28 MB) -> capped at 16 (1024048 <= 1048576), dropped = 4!
+            {
+                var (sock2, _p2) = match listener.accept() {
+                    ok(pair) => move pair,
+                    err(_) => {
+                        return 13;
+                    }
+                };
+                if (!read_pg_startup(&mut sock2)) {
+                    return 13;
+                }
+                write_startup_ok(&mut sock2);
+                if (read_pg_msg(&mut sock2) != b'Q') {
+                    return 13;
+                } // LISTEN "big"
+
+                var big_pl = ArrayList<u8>.with_capacity(64000);
+                var bi: usize = 0;
+                while (bi < 64000) {
+                    big_pl.push(b'x');
+                    bi += 1;
+                }
+                let pl_sv = match utf8::view(big_pl.as_slice()) {
+                    ok(s) => s,
+                    err(_) => {
+                        return 14;
+                    },
+                };
+                var wb = WriteBuf.new(70000);
+                var k: i32 = 0;
+                while (k < 20) {
+                    wb.clear();
+                    push_notification_msg(&mut wb, 2000 + k, "big", pl_sv);
+                    if (!write_all_tcp(&mut sock2, wb.as_slice())) {
+                        return 15;
+                    }
+                    k += 1;
+                }
+                wb.clear();
+                push_cmd_complete(&mut wb, "LISTEN");
+                push_ready(&mut wb, b'I');
+                discard write_all_tcp(&mut sock2, wb.as_slice());
+                discard sock2.read(&mut rbuf[..]);
+            }
+            return 0;
+        }
+    );
+
+    // Conn 1
+    {
+        var cfg = sql::PgConfig.new("127.0.0.1", "crux");
+        cfg.port = port;
+        cfg.sslmode = .disable;
+        var conn = match sql::Connection.connect_pg(&cfg) {
+            ok(c) => move c,
+            err(_) => {
+                discard (move th).join();
+                return 20;
+            }
+        };
+        let pg = if let p = conn.as_pg() {
+            move p
+        } else {
+            discard (move th).join();
+            return 21;
+        };
+        match pg.listen("c1") {
+            ok() => {},
+            err(_) => {
+                discard (move th).join();
+                return 22;
+            }
+        }
+        if (pg.dropped_notifications() != 6) {
+            discard (move th).join();
+            return 23;
+        }
+        var count: usize = 0;
+        var first_pid: i32 = 0;
+        var last_pid: i32 = 0;
+        while (true) {
+            match pg.poll_notification() {
+                ok(opt) => {
+                    if let n = move opt {
+                        if (count == 0) {
+                            first_pid = n.pid;
+                        }
+                        last_pid = n.pid;
+                        count += 1;
+                    } else {
+                        break;
+                    }
+                },
+                err(_) => {
+                    discard (move th).join();
+                    return 24;
+                },
+            }
+        }
+        if (count != 1024 || first_pid != 1000 || last_pid != 2023) {
+            discard (move th).join();
+            return 25;
+        }
+        // Now queue has space again -> next notification is accepted (dropped stays 6)
+        match pg.unlisten("c1") {
+            ok() => {},
+            err(_) => {
+                discard (move th).join();
+                return 26;
+            }
+        }
+        if (pg.dropped_notifications() != 6) {
+            discard (move th).join();
+            return 27;
+        }
+        match pg.poll_notification() {
+            ok(opt) => {
+                if let n = move opt {
+                    if (n.pid != 9999 || n.payload != "after-drain") {
+                        discard (move th).join();
+                        return 28;
+                    }
+                } else {
+                    discard (move th).join();
+                    return 29;
+                }
+            },
+            err(_) => {
+                discard (move th).join();
+                return 30;
+            },
+        }
+    }
+
+    // Conn 2 (1 MiB cap)
+    {
+        var cfg2 = sql::PgConfig.new("127.0.0.1", "crux");
+        cfg2.port = port;
+        cfg2.sslmode = .disable;
+        var conn2 = match sql::Connection.connect_pg(&cfg2) {
+            ok(c) => move c,
+            err(_) => {
+                discard (move th).join();
+                return 31;
+            }
+        };
+        let pg2 = if let p = conn2.as_pg() {
+            move p
+        } else {
+            discard (move th).join();
+            return 32;
+        };
+        match pg2.listen("big") {
+            ok() => {},
+            err(_) => {
+                discard (move th).join();
+                return 33;
+            }
+        }
+        if (pg2.dropped_notifications() != 4) {
+            discard (move th).join();
+            return 34;
+        }
+        var count2: usize = 0;
+        while (true) {
+            match pg2.poll_notification() {
+                ok(opt) => {
+                    if let _n = move opt {
+                        count2 += 1;
+                    } else {
+                        break;
+                    }
+                },
+                err(_) => {
+                    discard (move th).join();
+                    return 35;
+                },
+            }
+        }
+        if (count2 != 16) {
+            discard (move th).join();
+            return 36;
+        }
+    }
+
+    let srv_rc = (move th).join();
+    if (srv_rc != 0) {
+        return 40 + srv_rc;
+    }
+    return 0;
+}
+
+fn test_copy_abort_drop_and_broken(): i32 {
+    let addr = match SocketAddr.parse("127.0.0.1:0") {
+        ok(a) => a,
+        err(_) => {
+            return 101;
+        }
+    };
+    let listener = match TcpListener.bind(addr) {
+        ok(l) => move l,
+        err(_) => {
+            return 102;
+        }
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return 103;
+        }
+    };
+
+    let th = thread::start(
+        fn [move listener](): i32 {
+            // Conn 1: CopyIn abort + CopyOut early-drop auto-drain + reuse check
+            {
+                var (sock, _p) = match listener.accept() {
+                    ok(pair) => move pair,
+                    err(_) => {
+                        return 1;
+                    }
+                };
+                if (!read_pg_startup(&mut sock)) {
+                    return 1;
+                }
+                write_startup_ok(&mut sock);
+
+                // 1) COPY IN query -> CopyInResponse (fmt=0, 1 col)
+                if (read_pg_msg(&mut sock) != b'Q') {
+                    return 2;
+                }
+                var wb = WriteBuf.new(256);
+                discard wb.put_u8(b'G');
+                discard wb.put_i32_be(9);
+                discard wb.put_u8(0);
+                discard wb.put_i16_be(1);
+                discard wb.put_i16_be(0);
+                discard write_all_tcp(&mut sock, wb.as_slice());
+
+                // Read CopyData ('d') then CopyFail ('f') -> respond ErrorResponse(57014) + ReadyForQuery('I')
+                while (true) {
+                    let tag = read_pg_msg(&mut sock);
+                    if (tag == 0) {
+                        return 3;
+                    }
+                    if (tag == b'f') {
+                        break;
+                    }
+                }
+                wb.clear();
+                let ep = "SERROR\0VERROR\0C57014\0Mcopy failed\0\0".bytes();
+                discard wb.put_u8(b'E');
+                discard wb.put_i32_be((4 + ep.len()) as i32);
+                discard wb.put_bytes(ep);
+                push_ready(&mut wb, b'I');
+                discard write_all_tcp(&mut sock, wb.as_slice());
+
+                // 2) COPY OUT query -> CopyOutResponse + 2 CopyData + CopyDone + CommandComplete + ReadyForQuery
+                if (read_pg_msg(&mut sock) != b'Q') {
+                    return 4;
+                }
+                wb.clear();
+                discard wb.put_u8(b'H');
+                discard wb.put_i32_be(9);
+                discard wb.put_u8(0);
+                discard wb.put_i16_be(1);
+                discard wb.put_i16_be(0);
+                discard wb.put_u8(b'd');
+                discard wb.put_i32_be(8);
+                discard wb.put_bytes("row1".bytes());
+                discard wb.put_u8(b'd');
+                discard wb.put_i32_be(8);
+                discard wb.put_bytes("row2".bytes());
+                discard wb.put_u8(b'c');
+                discard wb.put_i32_be(4);
+                push_cmd_complete(&mut wb, "COPY 2");
+                push_ready(&mut wb, b'I');
+                discard write_all_tcp(&mut sock, wb.as_slice());
+
+                // 3) Verify connection is STILL healthy after early-drop CopyOut!
+                if (read_pg_msg(&mut sock) != b'Q') {
+                    return 5;
+                } // LISTEN "ok"
+                wb.clear();
+                push_cmd_complete(&mut wb, "LISTEN");
+                push_ready(&mut wb, b'I');
+                discard write_all_tcp(&mut sock, wb.as_slice());
+                discard read_pg_msg(&mut sock); // wait for Terminate ('X') on client close
+            }
+
+            // Conn 2: Mid-COPY IN sudden socket drop -> finish() fails and marks connection broken!
+            // Also verify Conn 1 early-drop CopyOut did NOT emit a redundant CancelRequest!
+            var cancels: usize = 0;
+            {
+                var sock2 = match accept_pg_startup(&listener, &mut cancels) {
+                    ok(s) => move s,
+                    err(_) => {
+                        return 6;
+                    },
+                };
+                if (cancels != 0) {
+                    return 12;
+                }
+                write_startup_ok(&mut sock2);
+                if (read_pg_msg(&mut sock2) != b'Q') {
+                    return 7;
+                }
+                var wb = WriteBuf.new(64);
+                discard wb.put_u8(b'G');
+                discard wb.put_i32_be(9);
+                discard wb.put_u8(0);
+                discard wb.put_i16_be(1);
+                discard wb.put_i16_be(0);
+                discard write_all_tcp(&mut sock2, wb.as_slice());
+                discard read_pg_msg(&mut sock2); // read CopyDone, then immediately close sock2 without CommandComplete!
+            }
+
+            // Conn 3: multi-statement query in copy_in -> RowDescription rejected as protocol_error + broken
+            {
+                var sock3 = match accept_pg_startup(&listener, &mut cancels) {
+                    ok(s) => move s,
+                    err(_) => {
+                        return 8;
+                    },
+                };
+                write_startup_ok(&mut sock3);
+                if (read_pg_msg(&mut sock3) != b'Q') {
+                    return 9;
+                }
+                var wb = WriteBuf.new(64);
+                discard wb.put_u8(b'T');
+                discard wb.put_i32_be(26);
+                discard wb.put_i16_be(1);
+                discard wb.put_bytes("x\0".bytes());
+                discard wb.put_u32_be(0);
+                discard wb.put_i16_be(0);
+                discard wb.put_u32_be(20);
+                discard wb.put_i16_be(8);
+                discard wb.put_i32_be(-1);
+                discard wb.put_i16_be(0);
+                discard write_all_tcp(&mut sock3, wb.as_slice());
+                var dummy: u8[64] = [0; 64];
+                discard sock3.read(&mut dummy[..]);
+            }
+
+            // Conn 4: Stalled COPY OUT (only CopyOutResponse + chunk1 sent; no CopyDone yet).
+            // Early drop must send CancelRequest, receive 57014 + ReadyForQuery, and stay usable!
+            {
+                var sock4 = match accept_pg_startup(&listener, &mut cancels) {
+                    ok(s) => move s,
+                    err(_) => {
+                        return 10;
+                    },
+                };
+                write_startup_ok(&mut sock4);
+                if (read_pg_msg(&mut sock4) != b'Q') {
+                    return 11;
+                }
+                var wb = WriteBuf.new(128);
+                discard wb.put_u8(b'H');
+                discard wb.put_i32_be(9);
+                discard wb.put_u8(0);
+                discard wb.put_i16_be(1);
+                discard wb.put_i16_be(0);
+                discard wb.put_u8(b'd');
+                discard wb.put_i32_be(8);
+                discard wb.put_bytes("stal".bytes());
+                discard write_all_tcp(&mut sock4, wb.as_slice());
+
+                // Wait for CancelRequest side socket
+                match listener.accept() {
+                    ok(pair) => {
+                        var csock = move pair.0;
+                        var hdr: u8[16] = [0; 16];
+                        if (!read_exact_tcp(&mut csock, (&mut hdr)[0..16])) {
+                            return 13;
+                        }
+                    },
+                    err(_) => {
+                        return 14;
+                    },
+                }
+                wb.clear();
+                let epay = "SERROR\0VERROR\0C57014\0Mcanceling copy\0\0".bytes();
+                discard wb.put_u8(b'E');
+                discard wb.put_i32_be((4 + epay.len()) as i32);
+                discard wb.put_bytes(epay);
+                push_ready(&mut wb, b'I');
+                discard write_all_tcp(&mut sock4, wb.as_slice());
+
+                if (read_pg_msg(&mut sock4) != b'Q') {
+                    return 15;
+                } // LISTEN "ok2"
+                wb.clear();
+                push_cmd_complete(&mut wb, "LISTEN");
+                push_ready(&mut wb, b'I');
+                discard write_all_tcp(&mut sock4, wb.as_slice());
+                discard read_pg_msg(&mut sock4);
+            }
+            return 0;
+        }
+    );
+
+    var cfg = sql::PgConfig.new("127.0.0.1", "crux");
+    cfg.port = port;
+    cfg.sslmode = .disable;
+
+    {
+        var conn = match sql::Connection.connect_pg(&cfg) {
+            ok(c) => move c,
+            err(_) => {
+                discard (move th).join();
+                return 104;
+            }
+        };
+        {
+            let pg = if let p = conn.as_pg() {
+                move p
+            } else {
+                discard (move th).join();
+                return 105;
+            };
+            {
+                var ci = match pg.copy_in("COPY t FROM STDIN") {
+                    ok(c) => move c,
+                    err(_) => {
+                        discard (move th).join();
+                        return 106;
+                    }
+                };
+                match ci.write_data("abc\n".bytes()) {
+                    ok() => {},
+                    err(_) => {
+                        discard (move th).join();
+                        return 107;
+                    }
+                }
+                match ci.abort("test abort") {
+                    ok() => {},
+                    err(_) => {
+                        discard (move th).join();
+                        return 108;
+                    }
+                }
+            }
+            {
+                var co = match pg.copy_out("COPY t TO STDOUT") {
+                    ok(c) => move c,
+                    err(_) => {
+                        discard (move th).join();
+                        return 109;
+                    }
+                };
+                let chunk1 = match co.next_chunk() {
+                    ok(opt) => move opt,
+                    err(_) => {
+                        discard (move th).join();
+                        return 110;
+                    }
+                };
+                if let b = move chunk1 {
+                    if (b.len() != 4) {
+                        discard (move th).join();
+                        return 111;
+                    }
+                } else {
+                    discard (move th).join();
+                    return 112;
+                }
+                // Drop co early without reading chunk2 -> drop must auto-drain remaining CopyData + CopyDone + ReadyForQuery!
+            }
+            match pg.listen("ok") {
+                ok() => {},
+                err(_) => {
+                    discard (move th).join();
+                    return 113;
+                }
+            }
+        }
+
+        // Identifier & channel validation checks:
+        // - bulk_insert SQL-injection rejected
+        // - LISTEN channel > 63 bytes rejected
+        let rows: SimpleRow[1] = [SimpleRow { id: 1 }];
+        match conn.bulk_insert<SimpleRow>("t; DROP TABLE users", &rows) {
+            ok(_) => {
+                discard (move th).join();
+                return 114;
+            },
+            err(e) => {
+                if (e.kind != .invalid_argument) {
+                    discard (move th).join();
+                    return 115;
+                }
+            },
+        }
+        {
+            let pg3 = if let p = conn.as_pg() {
+                move p
+            } else {
+                discard (move th).join();
+                return 121;
+            };
+            let ch64 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            match pg3.listen(ch64) {
+                ok() => {
+                    discard (move th).join();
+                    return 122;
+                },
+                err(e) => {
+                    if (e.kind != .invalid_argument) {
+                        discard (move th).join();
+                        return 123;
+                    }
+                },
+            }
+        }
+    }
+
+    // Conn 2: sudden EOF on finish() marks broken
+    {
+        var conn2 = match sql::Connection.connect_pg(&cfg) {
+            ok(c) => move c,
+            err(_) => {
+                discard (move th).join();
+                return 116;
+            }
+        };
+        {
+            let pg2 = if let p = conn2.as_pg() {
+                move p
+            } else {
+                discard (move th).join();
+                return 117;
+            };
+            var ci2 = match pg2.copy_in("COPY t FROM STDIN") {
+                ok(c) => move c,
+                err(_) => {
+                    discard (move th).join();
+                    return 118;
+                }
+            };
+            match ci2.finish() {
+                ok(_) => {
+                    discard (move th).join();
+                    return 119;
+                },
+                err(_) => {},
+            }
+        }
+        if (!conn2.is_broken()) {
+            discard (move th).join();
+            return 120;
+        }
+    }
+
+    // Conn 3: multi-statement query in copy_in rejected cleanly as protocol_error + broken
+    {
+        var conn3 = match sql::Connection.connect_pg(&cfg) {
+            ok(c) => move c,
+            err(_) => {
+                discard (move th).join();
+                return 124;
+            },
+        };
+        {
+            let pg3 = if let p = conn3.as_pg() {
+                move p
+            } else {
+                discard (move th).join();
+                return 125;
+            };
+            match pg3.copy_in("SELECT 1; COPY t FROM STDIN") {
+                ok(_) => {
+                    discard (move th).join();
+                    return 126;
+                },
+                err(e) => {
+                    if (e.kind != .protocol_error) {
+                        discard (move th).join();
+                        return 127;
+                    }
+                },
+            }
+        }
+        if (!conn3.is_broken()) {
+            discard (move th).join();
+            return 128;
+        }
+    }
+
+    // Conn 4: stalled COPY OUT drops -> cancels via CancelRequest, drains 57014, stays healthy!
+    {
+        var conn4 = match sql::Connection.connect_pg(&cfg) {
+            ok(c) => move c,
+            err(_) => {
+                discard (move th).join();
+                return 129;
+            },
+        };
+        {
+            let pg4 = if let p = conn4.as_pg() {
+                move p
+            } else {
+                discard (move th).join();
+                return 130;
+            };
+            {
+                var co4 = match pg4.copy_out("COPY t TO STDOUT") {
+                    ok(c) => move c,
+                    err(_) => {
+                        discard (move th).join();
+                        return 131;
+                    },
+                };
+                match co4.next_chunk() {
+                    ok(opt) => {
+                        if let b = move opt {
+                            if (b.len() != 4) {
+                                discard (move th).join();
+                                return 132;
+                            }
+                        } else {
+                            discard (move th).join();
+                            return 133;
+                        }
+                    },
+                    err(_) => {
+                        discard (move th).join();
+                        return 134;
+                    },
+                }
+                // Drop co4 while CopyDone has NOT arrived -> must emit CancelRequest + drain!
+            }
+            match pg4.listen("ok2") {
+                ok() => {},
+                err(_) => {
+                    discard (move th).join();
+                    return 135;
+                },
+            }
+        }
+    }
+
+    let srv_rc = (move th).join();
+    if (srv_rc != 0) {
+        return 140 + srv_rc;
+    }
+    return 0;
+}
+
+fn main(): i32 {
+    let r1 = test_notify_count_and_byte_caps();
+    if (r1 != 0) {
+        discard stdio::println($"PG_COPY_NOTIFY_UNIT_FAIL=r1:{r1}");
+        return r1;
+    }
+    let r2 = test_copy_abort_drop_and_broken();
+    if (r2 != 0) {
+        discard stdio::println($"PG_COPY_NOTIFY_UNIT_FAIL=r2:{r2}");
+        return r2;
+    }
+    discard stdio::println("PG_COPY_NOTIFY_UNIT=0");
+    return 0;
+}

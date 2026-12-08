@@ -82,19 +82,46 @@ pub fn parse(data: Slice<u8>) {
     feed_stream(data, 7);
     if (data.len() >= 1) {
         var params = ServerParams.new();
-        discard proto::decode_body(data[0], data[1..data.len()], &mut params);
+        let tail = data[1..data.len()];
+        discard proto::decode_body(data[0], tail, &mut params);
+        // Explicitly exercise COPY and NotificationResponse decoders on fuzzed payloads.
+        discard proto::decode_body(b'G', tail, &mut params);
+        discard proto::decode_body(b'H', tail, &mut params);
+        discard proto::decode_body(b'W', tail, &mut params);
+        discard proto::decode_body(b'd', tail, &mut params);
+        discard proto::decode_body(b'c', tail, &mut params);
+        discard proto::decode_body(b'A', tail, &mut params);
         var cells = ArrayList<DataCell>.new();
-        discard proto::decode_data_row(data[1..data.len()], null, &mut cells);
-        discard codec::decode_date_cell(data[1..data.len()]);
-        discard codec::decode_time_cell(data[1..data.len()]);
-        discard codec::decode_timestamp_cell(data[1..data.len()], false);
-        discard codec::decode_numeric_bin(data[1..data.len()]);
+        discard proto::decode_data_row(tail, null, &mut cells);
+        discard codec::decode_date_cell(tail);
+        discard codec::decode_time_cell(tail);
+        discard codec::decode_timestamp_cell(tail, false);
+        discard codec::decode_numeric_bin(tail);
 
-        // Exercise ProtoState transitions and AuthSession over fuzzed frames
+        // Exercise ProtoState transitions (startup, simple/extended query, COPY IN/OUT) and AuthSession
         var st = ProtoState.new();
+        var st_copy = ProtoState.new();
+        st_copy.phase = .ready;
+        discard st_copy.begin_simple_query();
+        var st_ext = ProtoState.new();
+        st_ext.phase = .ready;
+        discard st_ext.begin_extended_query();
+        var st_ext_desc = ProtoState.new();
+        st_ext_desc.phase = .ready;
+        discard st_ext_desc.begin_extended_query_with_desc(true);
         let pw_sec = Secret.from_bytes("pw".bytes());
         var auth = AuthSession.new("u", &pw_sec, false, null, .prefer, AuthPolicy.any());
         var out = WriteBuf.new(4096);
+        discard proto::write_copy_data(&mut out, tail);
+        discard proto::write_copy_done(&mut out);
+        match utf8::view(tail) {
+            ok(s) => {
+                discard proto::write_copy_fail(&mut out, s);
+            },
+            err(_) => {
+                discard proto::write_copy_fail(&mut out, "fuzz fail");
+            },
+        }
         var recv2 = RecvBuf.new(65536);
         discard recv2.feed(data);
         while (true) {
@@ -106,6 +133,29 @@ pub fn parse(data: Slice<u8>) {
                             match proto::decode_body(tag, body, &mut params) {
                                 ok(msg) => {
                                     discard st.on_msg(&msg);
+                                    match st_copy.on_msg(&msg) {
+                                        ok() => {},
+                                        err(_) => {
+                                            st_copy.phase = .ready;
+                                            discard st_copy.begin_simple_query();
+                                        },
+                                    }
+                                    match st_ext.on_msg(&msg) {
+                                        ok() => {},
+                                        err(_) => {
+                                            st_ext.phase = .ready;
+                                            discard st_ext.begin_extended_query();
+                                        },
+                                    }
+                                    match st_ext_desc.on_msg(&msg) {
+                                        ok() => {},
+                                        err(_) => {
+                                            st_ext_desc.phase = .ready;
+                                            discard st_ext_desc.begin_extended_query_with_desc(
+                                                true
+                                            );
+                                        },
+                                    }
                                     match &msg {
                                         .auth { msg: am } => {
                                             out.clear();
@@ -114,14 +164,20 @@ pub fn parse(data: Slice<u8>) {
                                         _ => {},
                                     }
                                 },
-                                err(_) => { break; },
+                                err(_) => {
+                                    break;
+                                },
                             }
                             discard recv2.consume(total_len);
                         },
-                        .incomplete { hint: _ } => { break; },
+                        .incomplete { hint: _ } => {
+                            break;
+                        },
                     }
                 },
-                err(_) => { break; },
+                err(_) => {
+                    break;
+                },
             }
         }
     }

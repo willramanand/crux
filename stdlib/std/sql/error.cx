@@ -56,6 +56,8 @@ pub enum SqlErrorKind: u8 {
     protocol_error,
     /// Socket, TLS or name-resolution failure on a native-driver connection.
     io_error,
+    /// Batch operation skipped or rolled back because another operation in the same batch failed.
+    batch_aborted,
 }
 
 /// Returns a stable human-readable summary for `kind`.
@@ -82,6 +84,7 @@ pub fn SqlErrorKind.summary(self: &Self): StringView {
         .server_error => "database server error",
         .protocol_error => "malformed or unexpected data from the database server",
         .io_error => "database connection I/O error",
+        .batch_aborted => "batch command aborted or rolled back due to another failure",
     };
 }
 
@@ -373,7 +376,12 @@ pub fn odbc_cause(sqlstate: StringView, native: i32): SqlCause {
 /// A `server_error` a native driver read from the server: `sqlstate` (5 ASCII chars, or empty
 /// when the protocol has none, e.g. TDS) and the server's own number `code`. The cause comes from
 /// the SQLSTATE, else from `native_cause(dialect, code)`.
-pub(std) fn SqlError.server(dialect: Dialect, sqlstate: StringView, code: i32, detail: StringView): SqlError {
+pub(std) fn SqlError.server(
+    dialect: Dialect,
+    sqlstate: StringView,
+    code: i32,
+    detail: StringView
+): SqlError {
     var e = SqlError.with_detail(.server_error, code, detail);
     let b = sqlstate.bytes();
     if (b.len() == 5) {

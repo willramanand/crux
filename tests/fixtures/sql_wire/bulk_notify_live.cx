@@ -1,0 +1,396 @@
+// Live P3.4 + M2.5 + P3.5 tests:
+// - PostgreSQL (55432): PgConn.copy_in / copy_out streaming, 100,000-row binary COPY bulk_insert<T> +
+//   copy_out verification, bulk_insert_auto<T>, identifier-injection rejection, and 2-connection
+//   LISTEN / NOTIFY (listen, notify, wait_notification, timeout -> null, unlisten, backend_pid check).
+// - MySQL (53306): 100,000-row chunked multi-row bulk_insert<T> + verification.
+// - SQLite: bulk_insert<T> + bulk_insert_auto<T> fallback verification.
+module t::sql_bulk_notify_live;
+
+import std::collection::ArrayList;
+import std::env;
+import std::io::stdio;
+import std::sql;
+import std::sql::error::SqlErrorKind;
+import std::string::String;
+import std::string::StringView;
+import std::thread;
+import std::time::Duration;
+
+struct BulkRow {
+    pub id: i64;
+    pub i32_col: i32;
+    pub flag: bool;
+    pub score: f64;
+    pub label: String;
+}
+
+struct AutoBulkRow {
+    @sql::AutoIncrement
+    pub id: i64;
+    pub label: String;
+}
+
+fn env_text(name: StringView): String {
+    match env::var_os(name) {
+        ok(v) => {
+            if let s = &v {
+                return s.to_string_lossy();
+            }
+            return String.new();
+        },
+        err(_) => {
+            return String.new();
+        },
+    }
+}
+
+fn make_100k_rows(): ArrayList<BulkRow> {
+    var rows = ArrayList<BulkRow>.with_capacity(100000);
+    var i: usize = 0;
+    while (i < 100000) {
+        rows.push(
+            BulkRow {
+                id: i as i64,
+                i32_col: ((i as i64) * 3 - 500) as i32,
+                flag: (i % 2) == 0,
+                score: ((i % 1000) as f64) * 0.25,
+                label: if ((i % 2) == 0) {
+                    String.from("even")
+                } else {
+                    String.from("odd")
+                },
+            }
+        );
+        i += 1;
+    }
+    return move rows;
+}
+
+fn test_sqlite(): i32 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    var sq = try sql::Connection.open_sqlite_memory();
+    discard try sq.exec(
+        "CREATE TABLE sq_bulk (id INTEGER PRIMARY KEY, i32_col INTEGER NOT NULL, flag INTEGER NOT NULL, score REAL NOT NULL, label TEXT NOT NULL)",
+        &empty
+    );
+
+    var sample = ArrayList<BulkRow>.with_capacity(1200);
+    var i: usize = 0;
+    while (i < 1200) {
+        sample.push(
+            BulkRow {
+                id: i as i64,
+                i32_col: (i * 2) as i32,
+                flag: (i % 2) == 0,
+                score: 1.5,
+                label: String.from("sq"),
+            }
+        );
+        i += 1;
+    }
+    let inserted = try sq.bulk_insert<BulkRow>("sq_bulk", sample.as_slice());
+    if (inserted != 1200) {
+        return ok(10);
+    }
+    if ((try sq.scalar<i64>("SELECT COUNT(*) FROM sq_bulk", &empty)) != 1200) {
+        return ok(11);
+    }
+
+    discard try sq.exec(
+        "CREATE TABLE sq_auto (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL)",
+        &empty
+    );
+    let autos: AutoBulkRow[3] = [
+        AutoBulkRow { id: 99, label: String.from("a") },
+        AutoBulkRow { id: 99, label: String.from("b") },
+        AutoBulkRow { id: 99, label: String.from("c") },
+    ];
+    let ai = try sq.bulk_insert_auto<AutoBulkRow>("sq_auto", &autos);
+    if (ai != 3) {
+        return ok(12);
+    }
+    if ((try sq.scalar<i64>("SELECT SUM(id) FROM sq_auto", &empty)) != 6) {
+        return ok(13);
+    }
+    return ok(0);
+}
+
+fn test_pg_live(url: StringView, rows_100k: Slice<BulkRow>): i32 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    var conn = try sql::Connection.connect(url);
+    discard conn.exec("DROP TABLE IF EXISTS w2_pg_bulk", &empty);
+    discard try conn.exec(
+        "CREATE TABLE w2_pg_bulk (id BIGINT PRIMARY KEY, i32_col INTEGER NOT NULL, flag BOOLEAN NOT NULL, score DOUBLE PRECISION NOT NULL, label TEXT NOT NULL)",
+        &empty
+    );
+
+    // 1. Live 100,000-row PostgreSQL binary COPY via Connection.bulk_insert<T>
+    let inserted = try conn.bulk_insert<BulkRow>("w2_pg_bulk", rows_100k);
+    if (inserted != 100000) {
+        return ok(100);
+    }
+    if ((try conn.scalar<i64>("SELECT COUNT(*) FROM w2_pg_bulk", &empty)) != 100000) {
+        return ok(101);
+    }
+    let p_sample: sql::SqlParam[1] = [sql::SqlParam.of_i64(98765)];
+    let got = try conn.query_one<BulkRow>(
+        "SELECT id, i32_col, flag, score, label FROM w2_pg_bulk WHERE id = ?",
+        &p_sample
+    );
+    if let row = move got {
+        if (row.id != 98765 || row.i32_col != (98765 * 3 - 500) || row.flag || row.label != "odd") {
+            return ok(102);
+        }
+    } else {
+        return ok(103);
+    }
+
+    // 2. PgConn.copy_out verification (binary COPY roundtrip check + text copy_in/copy_out)
+    {
+        let pg = if let p = conn.as_pg() {
+            move p
+        } else {
+            return ok(104);
+        };
+        var co = try pg.copy_out(
+            "COPY (SELECT id, label FROM w2_pg_bulk WHERE id < 5 ORDER BY id) TO STDOUT (FORMAT binary)"
+        );
+        if (co.format_code() != 1) {
+            return ok(105);
+        }
+        var total_bytes: usize = 0;
+        var has_pgcopy_sig = false;
+        while (true) {
+            if let chunk = try co.next_chunk() {
+                if (!has_pgcopy_sig && chunk.len() >= 11) {
+                    has_pgcopy_sig = chunk[0] == b'P' && chunk[1] == b'G' && chunk[2] == b'C' && chunk[3] == b'O' && chunk[4] == b'P' && chunk[5] == b'Y';
+                }
+                total_bytes += chunk.len();
+            } else {
+                break;
+            }
+        }
+        if (!has_pgcopy_sig || total_bytes == 0 || co.rows_affected() != 5) {
+            return ok(106);
+        }
+    }
+    {
+        discard conn.exec("DROP TABLE IF EXISTS w2_pg_copy_txt", &empty);
+        discard try conn.exec("CREATE TABLE w2_pg_copy_txt (k INT, v TEXT)", &empty);
+        {
+            let pg2 = if let p = conn.as_pg() {
+                move p
+            } else {
+                return ok(107);
+            };
+            var ci = try pg2.copy_in("COPY w2_pg_copy_txt (k, v) FROM STDIN");
+            try ci.write_data("10\thello\n20\tworld\n".bytes());
+            if ((try ci.finish()) != 2) {
+                return ok(108);
+            }
+        }
+        if ((try conn.scalar<i64>("SELECT SUM(k) FROM w2_pg_copy_txt", &empty)) != 30) {
+            return ok(109);
+        }
+        discard conn.exec("DROP TABLE IF EXISTS w2_pg_copy_txt", &empty);
+    }
+
+    // 3. bulk_insert_auto<T>
+    {
+        discard conn.exec("DROP TABLE IF EXISTS w2_pg_auto", &empty);
+        discard try conn.exec(
+            "CREATE TABLE w2_pg_auto (id SERIAL PRIMARY KEY, label TEXT NOT NULL)",
+            &empty
+        );
+        let autos: AutoBulkRow[3] = [
+            AutoBulkRow { id: 99, label: String.from("x") },
+            AutoBulkRow { id: 99, label: String.from("y") },
+            AutoBulkRow { id: 99, label: String.from("z") },
+        ];
+        if ((try conn.bulk_insert_auto<AutoBulkRow>("w2_pg_auto", &autos)) != 3) {
+            return ok(110);
+        }
+        if ((try conn.scalar<i64>("SELECT SUM(id) FROM w2_pg_auto", &empty)) != 6) {
+            return ok(111);
+        }
+        discard conn.exec("DROP TABLE IF EXISTS w2_pg_auto", &empty);
+    }
+
+    // 4. Reject SQL injection identifier cleanly
+    match conn.bulk_insert<BulkRow>("w2_pg_bulk; DROP TABLE w2_pg_bulk", rows_100k[0..1]) {
+        ok(_) => {
+            return ok(112);
+        },
+        err(e) => {
+            if (e.kind != .invalid_argument) {
+                return ok(113);
+            }
+        },
+    }
+
+    discard conn.exec("DROP TABLE IF EXISTS w2_pg_bulk", &empty);
+
+    // 5. Live 2-connection LISTEN / NOTIFY
+    var conn2 = try sql::Connection.connect(url);
+    let pg_listen = if let p = conn.as_pg() {
+        move p
+    } else {
+        return ok(114);
+    };
+    let pg_notify = if let p = conn2.as_pg() {
+        move p
+    } else {
+        return ok(115);
+    };
+    let notify_pid = pg_notify.backend_pid();
+
+    try pg_listen.listen("w2_live_chan");
+    // Idle wait timeout returns null and leaves connection healthy
+    if let unexpected = try pg_listen.wait_notification(Duration.from_millis(25)) {
+        discard (move unexpected);
+        return ok(116);
+    }
+
+    // Spawn sender thread so listener blocks in wait_notification and wakes on socket event
+    let url_copy = String.from(url);
+    let sender = thread::start(
+        fn [move url_copy](): i32 {
+            thread::sleep(Duration.from_millis(30));
+            var sc = match sql::Connection.connect(url_copy.view()) {
+                ok(c) => move c,
+                err(_) => {
+                    return 1;
+                }
+            };
+            let spg = if let p = sc.as_pg() {
+                move p
+            } else {
+                return 2;
+            };
+            match spg.notify("w2_live_chan", "async-wake-payload") {
+                ok() => {},
+                err(_) => {
+                    return 3;
+                }
+            }
+            return 0;
+        }
+    );
+    if let n = try pg_listen.wait_notification(Duration.from_millis(2000)) {
+        if (n.channel != "w2_live_chan" || n.payload != "async-wake-payload") {
+            discard (move sender).join();
+            return ok(117);
+        }
+    } else {
+        discard (move sender).join();
+        return ok(118);
+    }
+    if ((move sender).join() != 0) {
+        return ok(119);
+    }
+
+    // Direct 2-conn notify & pid check
+    try pg_notify.notify("w2_live_chan", "direct-payload");
+    if let n2 = try pg_listen.wait_notification(Duration.from_millis(2000)) {
+        if (n2.pid != notify_pid || n2.channel != "w2_live_chan" || n2.payload != "direct-payload") {
+            return ok(120);
+        }
+    } else {
+        return ok(121);
+    }
+
+    // unlisten stops delivery
+    try pg_listen.unlisten("w2_live_chan");
+    try pg_notify.notify("w2_live_chan", "ignored-payload");
+    if let n3 = try pg_listen.wait_notification(Duration.from_millis(40)) {
+        discard (move n3);
+        return ok(122);
+    }
+
+    return ok(0);
+}
+
+fn test_mysql_live(url: StringView, rows_100k: Slice<BulkRow>): i32 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    var conn = try sql::Connection.connect(url);
+    discard conn.exec("DROP TABLE IF EXISTS w2_my_bulk", &empty);
+    discard try conn.exec(
+        "CREATE TABLE w2_my_bulk (id BIGINT PRIMARY KEY, i32_col INT NOT NULL, flag TINYINT(1) NOT NULL, score DOUBLE NOT NULL, label VARCHAR(32) NOT NULL)",
+        &empty
+    );
+
+    // Live 100,000-row MySQL chunked multi-row bulk_insert inside Tx
+    var total_ins: u64 = 0;
+    {
+        var tx = try conn.begin();
+        total_ins = try tx.bulk_insert<BulkRow>("w2_my_bulk", rows_100k);
+        try tx.commit();
+    }
+    if (total_ins != 100000) {
+        return ok(200);
+    }
+    if ((try conn.scalar<i64>("SELECT COUNT(*) FROM w2_my_bulk", &empty)) != 100000) {
+        return ok(201);
+    }
+    let p_sample: sql::SqlParam[1] = [sql::SqlParam.of_i64(54321)];
+    if let row = try conn.query_one<BulkRow>(
+        "SELECT id, i32_col, flag, score, label FROM w2_my_bulk WHERE id = ?",
+        &p_sample
+    ) {
+        if (row.id != 54321 || row.i32_col != (54321 * 3 - 500) || row.flag || row.label != "odd") {
+            return ok(202);
+        }
+    } else {
+        return ok(203);
+    }
+    discard conn.exec("DROP TABLE IF EXISTS w2_my_bulk", &empty);
+    return ok(0);
+}
+
+fn main(): i32 {
+    let sq_rc = match test_sqlite() {
+        ok(n) => n,
+        err(_) => 1,
+    };
+    if (sq_rc != 0) {
+        discard stdio::println($"BULK_SQLITE_FAIL={sq_rc}");
+        return sq_rc;
+    }
+
+    let rows_100k = make_100k_rows();
+
+    let pg_url = env_text("CRUX_PG_CONN");
+    if (!pg_url.is_empty()) {
+        match test_pg_live(pg_url.view(), rows_100k.as_slice()) {
+            ok(pg_rc) => {
+                if (pg_rc != 0) {
+                    discard stdio::println($"BULK_PG_FAIL={pg_rc}");
+                    return pg_rc;
+                }
+            },
+            err(e) => {
+                discard stdio::println($"BULK_PG_ERR={e.detail.view()}");
+                return 2;
+            },
+        }
+    }
+
+    let my_url = env_text("CRUX_MYSQL_CONN");
+    if (!my_url.is_empty()) {
+        match test_mysql_live(my_url.view(), rows_100k.as_slice()) {
+            ok(my_rc) => {
+                if (my_rc != 0) {
+                    discard stdio::println($"BULK_MYSQL_FAIL={my_rc}");
+                    return my_rc;
+                }
+            },
+            err(e) => {
+                discard stdio::println($"BULK_MYSQL_ERR={e.detail.view()}");
+                return 3;
+            },
+        }
+    }
+
+    discard stdio::println("BULK_NOTIFY_LIVE=0");
+    return 0;
+}

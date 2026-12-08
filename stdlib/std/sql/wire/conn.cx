@@ -6,6 +6,8 @@ module std::sql::wire::conn;
 import std::sql::error::SqlError;
 import std::sql::mysql::conn as mysql_conn;
 import std::sql::pg::conn as pg_conn;
+pub import std::sql::wire::driver::BatchOp;
+pub import std::sql::wire::driver::BatchResult;
 pub import std::sql::wire::driver::WireArgs;
 pub import std::sql::wire::driver::WireConn;
 pub import std::sql::wire::driver::WireConnect;
