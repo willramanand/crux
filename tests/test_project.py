@@ -4404,5 +4404,223 @@ fn main(): i32 {
             # Validation runs BEFORE publishing the EXE so no orphan EXE is left behind.
             self.assertEqual(list(bad_copy.glob(f'{app.name}{exe_ext}')) if bad_copy.exists() else [], [])
 
+    def test_v011_bench_links_root_and_transitive_c_source(self):
+        dep = self.new('bench-c-dep', library=True)
+        (dep / 'csrc').mkdir(parents=True)
+        (dep / 'csrc/dep.c').write_text(
+            'int dep_c_mul(int a, int b) { return a * b; }\n'
+        )
+        (dep / 'crux.toml').write_text(
+            '[package]\nname = "bench-c-dep"\nversion = "0.1.0"\n\n'
+            '[c-source.depc]\n'
+            'lang = "c"\n'
+            'std = "c11"\n'
+            'path = "csrc"\n'
+            'files = ["dep.c"]\n'
+        )
+        (dep / 'src/lib.cx').write_text(
+            'module lib;\n'
+            'extern C fn dep_c_mul(a: i32, b: i32): i32;\n'
+            'pub fn call_dep_c(a: i32, b: i32): i32 {\n'
+            '    unsafe { return dep_c_mul(a, b); }\n'
+            '}\n'
+        )
+
+        app = self.new('bench-c-app')
+        (app / 'rootc/include').mkdir(parents=True)
+        (app / 'rootc/include/rootc.h').write_text(
+            '#pragma once\n'
+            'int root_c_add(int a, int b);\n'
+        )
+        (app / 'rootc/root.c').write_text(
+            '#include "rootc.h"\n'
+            'int root_c_add(int a, int b) { return a + b; }\n'
+        )
+        (app / 'crux.toml').write_text(
+            '[package]\nname = "bench-c-app"\nversion = "0.1.0"\n\n'
+            '[dependencies]\n'
+            'bench_c_dep = { path = "../bench-c-dep" }\n\n'
+            '[c-source.rootc]\n'
+            'lang = "c"\n'
+            'std = "c11"\n'
+            'path = "rootc"\n'
+            'files = ["root.c"]\n'
+            'includes = ["include"]\n'
+            'headers = ["include/rootc.h"]\n'
+            'module = "rootc"\n'
+        )
+        (app / 'src/main.cx').write_text(
+            'module main;\n'
+            'import bench_c_dep;\n'
+            'import rootc;\n'
+            'import std::hint;\n'
+            'import std::test;\n'
+            'fn main(): i32 { return 0; }\n'
+            'bench "c_source_transitive" (b: &mut test::Bencher) {\n'
+            '    while (b.next()) {\n'
+            '        var res: i32 = 0;\n'
+            '        unsafe {\n'
+            '            res = rootc::root_c_add(bench_c_dep::call_dep_c(3, 4), 5);\n'
+            '        }\n'
+            '        assert(res == 17);\n'
+            '        discard hint::black_box(res);\n'
+            '    }\n'
+            '}\n'
+        )
+        # Start from an unlocked/unprepared state so `crux bench --offline` itself must prepare
+        # dependencies, compile root + transitive [c-source.*], and link both archives.
+        lock_file = app / 'crux.lock'
+        if lock_file.exists():
+            lock_file.unlink()
+        rep = self.invoke('bench', 'c_source_transitive', '--manifest-path', app / 'crux.toml',
+                          '--offline')
+        self.assertEqual(len(rep['bench_cases']), 1, rep)
+        self.assertEqual(rep['bench_cases'][0]['name'], 'c_source_transitive')
+        self.assertEqual(rep['bench_cases'][0]['samples'], 25)
+        lock_data = tomllib.loads(lock_file.read_text())
+        cs_names = {r['name'] for r in lock_data.get('c_source', [])}
+        self.assertEqual(cs_names, {'depc', 'rootc'}, lock_data)
+
+    def test_nested_worktree_crux_lock_preserves_junction_paths(self):
+        def plant(link, target):
+            if os.name == 'nt':
+                subprocess.run(['cmd', '/d', '/c', 'mklink', '/J', str(link), str(target)],
+                               check=True, capture_output=True)
+            else:
+                os.symlink(target, link, target_is_directory=True)
+
+        depth1 = self.root / 'depth1'
+        (depth1 / 'ext_a/src').mkdir(parents=True)
+        (depth1 / 'ext_a/crux.toml').write_text('[package]\nname = "ext_a"\nversion = "0.1.0"\n')
+        (depth1 / 'ext_a/src/lib.cx').write_text('module lib;\npub fn val_a(): i32 { return 19; }\n')
+
+        (depth1 / 'ext_b/src').mkdir(parents=True)
+        (depth1 / 'ext_b/crux.toml').write_text(
+            '[package]\nname = "ext_b"\nversion = "0.1.0"\n'
+            '[dependencies]\next_a = { path = "../ext_a" }\n'
+        )
+        (depth1 / 'ext_b/src/lib.cx').write_text(
+            'module lib;\nimport ext_a;\npub fn val_b(): i32 { return ext_a::val_a() + 23; }\n'
+        )
+
+        (depth1 / 'builder/lib/src').mkdir(parents=True)
+        (depth1 / 'builder/lib/crux.toml').write_text(
+            '[package]\nname = "lib"\nversion = "0.1.0"\n'
+            '[dependencies]\n'
+            'ext_a = { path = "../../ext_a" }\n'
+            'ext_b = { path = "../../ext_b" }\n'
+        )
+        (depth1 / 'builder/lib/src/lib.cx').write_text(
+            'module lib;\nimport ext_a;\nimport ext_b;\n'
+            'pub fn total(): i32 { return ext_a::val_a() + ext_b::val_b(); }\n'
+        )
+
+        (depth1 / 'builder/app/src').mkdir(parents=True)
+        (depth1 / 'builder/app/crux.toml').write_text(
+            '[package]\nname = "app"\nversion = "0.1.0"\n'
+            '[dependencies]\nlib = { path = "../lib" }\n'
+        )
+        (depth1 / 'builder/app/src/main.cx').write_text(
+            'module main;\nimport lib;\nimport std::test;\n'
+            'fn main(): i32 { return 0; }\n'
+            'test "junction_total" { assert(lib::total() == 61); }\n'
+        )
+
+        self.invoke('fetch', '--manifest-path', depth1 / 'builder/app/crux.toml', '--offline')
+        depth1_lock = (depth1 / 'builder/app/crux.lock').read_bytes()
+        depth1_text = depth1_lock.decode()
+        self.assertIn("'../../ext_a'", depth1_text)
+        self.assertIn("'../../ext_b'", depth1_text)
+
+        # 3-level nested worktree: out/wt/builder/app -> ../lib -> ../../ext_a, ../../ext_b
+        # where out/wt/ext_a and out/wt/ext_b are junctions/symlinks to depth1/ext_a, depth1/ext_b.
+        wt = self.root / 'out/wt'
+        wt.mkdir(parents=True)
+        shutil.copytree(depth1 / 'builder', wt / 'builder')
+        plant(wt / 'ext_a', depth1 / 'ext_a')
+        plant(wt / 'ext_b', depth1 / 'ext_b')
+
+        wt_manifest = wt / 'builder/app/crux.toml'
+        wt_lock = wt / 'builder/app/crux.lock'
+        self.assertEqual(wt_lock.read_bytes(), depth1_lock)
+
+        # (a) Checked-in depth-1 crux.lock passes `crux test --offline --locked`.
+        locked_rep = self.invoke('test', '--manifest-path', wt_manifest, '--offline', '--locked')
+        self.assertEqual(locked_rep['test_summary'],
+                         {'passed': 1, 'failed': 0, 'skipped': 0, 'filtered': 0})
+
+        # (b) Unlocked `crux test --offline` leaves crux.lock byte-identical.
+        unlocked_rep = self.invoke('test', '--manifest-path', wt_manifest, '--offline')
+        self.assertEqual(unlocked_rep['test_summary'],
+                         {'passed': 1, 'failed': 0, 'skipped': 0, 'filtered': 0})
+        self.assertEqual(wt_lock.read_bytes(), depth1_lock)
+
+        # Unnormalized lockfile paths like `../../ext_b/../ext_a` must still fail PKG0007.
+        tampered = depth1_text.replace("'../../ext_a'", "'../../ext_b/../ext_a'")
+        self.assertNotEqual(tampered, depth1_text)
+        wt_lock.write_text(tampered)
+        bad = self.invoke('test', '--manifest-path', wt_manifest, '--offline', '--locked',
+                          expected=1)
+        self.assertEqual(bad['diagnostics'][0]['code'], 'PKG0007', bad)
+        wt_lock.write_bytes(depth1_lock)
+
+        # `crux add --path` pointing through a junction writes the logical relative path.
+        (depth1 / 'ext_c/src').mkdir(parents=True)
+        (depth1 / 'ext_c/crux.toml').write_text('[package]\nname = "ext_c"\nversion = "0.1.0"\n')
+        (depth1 / 'ext_c/src/lib.cx').write_text('module lib;\npub fn val_c(): i32 { return 7; }\n')
+        plant(wt / 'ext_c', depth1 / 'ext_c')
+        self.invoke('add', 'ext_c', '--path', wt / 'ext_c', '--manifest-path', wt_manifest,
+                    '--offline')
+        self.assertIn("'../../ext_c'", wt_manifest.read_text().replace('"', "'"))
+        self.assertIn("'../../ext_c'", wt_lock.read_text())
+
+    def test_v018_parallel_c_source_multi_tu_and_error(self):
+        app = self.new('csource-multi')
+        (app / 'csrc/include').mkdir(parents=True)
+        (app / 'csrc/include/multi.h').write_text(
+            '#pragma once\n'
+            'int tu0(void);\n'
+            'int tu1(void);\n'
+            'int tu2(void);\n'
+            'int tu3(void);\n'
+        )
+        for idx, val in enumerate((10, 11, 12, 9)):
+            (app / f'csrc/tu{idx}.c').write_text(
+                '#include "multi.h"\n'
+                f'int tu{idx}(void) {{ return {val}; }}\n'
+            )
+        (app / 'crux.toml').write_text(
+            '[package]\nname = "csource-multi"\nversion = "0.1.0"\n\n'
+            '[c-source.multi]\n'
+            'lang = "c"\n'
+            'std = "c11"\n'
+            'path = "csrc"\n'
+            'files = ["tu0.c", "tu1.c", "tu2.c", "tu3.c"]\n'
+            'includes = ["include"]\n'
+            'headers = ["include/multi.h"]\n'
+            'module = "multi"\n'
+        )
+        (app / 'src/main.cx').write_text(
+            'module main;\n'
+            'import multi;\n'
+            'fn main(): i32 {\n'
+            '    unsafe {\n'
+            '        return multi::tu0() + multi::tu1() + multi::tu2() + multi::tu3();\n'
+            '    }\n'
+            '}\n'
+        )
+        self.invoke('run', '--manifest-path', app / 'crux.toml', '--offline', expected=42)
+        objs = list((app / '.crux/c-source/multi').glob('obj_*.o'))
+        self.assertEqual(len(objs), 4, objs)
+
+        # One failing TU in a multi-TU parallel compile reports PKG0001 cleanly.
+        (app / 'csrc/tu2.c').write_text(
+            '#include "multi.h"\n'
+            'int tu2(void) { return UNDEFINED_SYMBOL_ERROR; }\n'
+        )
+        failed = self.invoke('build', '--manifest-path', app / 'crux.toml', '--offline', expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'], 'PKG0001', failed)
+        self.assertIn('tu2.c', failed['diagnostics'][0]['message'], failed)
+
 if __name__=='__main__':
     unittest.main(verbosity=2,failfast=True)

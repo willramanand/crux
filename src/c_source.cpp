@@ -1,5 +1,6 @@
 #include "c_source.hpp"
 
+#include "codegen/pool.hpp"
 #include "config.hpp"
 #include "git_source.hpp"
 
@@ -8,6 +9,7 @@
 #include <charconv>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -600,8 +602,17 @@ CSourceBuildResult prepare_c_sources(const Graph& graph, const FeatureSets& feat
             fs::create_directories(cs_cache);
 
             // Compile each translation unit with object cache (`crux-cobj-1`) & bounded depfile.
-            std::vector<fs::path> objects;
-            bool any_recompiled = false;
+            std::vector<fs::path> objects(src_files.size());
+            struct PendingTu {
+                size_t idx = 0;
+                fs::path src;
+                std::string src_digest;
+                std::string compile_key;
+                fs::path obj_path;
+                fs::path dep_path;
+                fs::path meta_path;
+            };
+            std::vector<PendingTu> pending;
             const std::string opt_flag = opt_level == 0 ? "-O0" : (opt_level >= 3 ? "-O3" : "-O2");
             const std::string std_flag = "-std=" + effective_std(cs);
             const std::string lang_flag = cs.lang == "c++" ? "c++" : "c";
@@ -621,13 +632,17 @@ CSourceBuildResult prepare_c_sources(const Graph& graph, const FeatureSets& feat
                 const auto dep_path = cs_cache / (stem + ".d");
                 const auto meta_path = cs_cache / (stem + ".meta");
 
+                objects[idx] = obj_path;
                 if (depfile_meta_matches(meta_path, obj_path, compile_key, base, sys_roots)) {
-                    objects.push_back(obj_path);
                     continue;
                 }
+                pending.push_back(
+                    PendingTu{idx, src, src_digest, compile_key, obj_path, dep_path, meta_path});
+            }
 
-                any_recompiled = true;
-                std::vector<std::string> argv{
+            const bool any_recompiled = !pending.empty();
+            if (any_recompiled) {
+                std::vector<std::string> base_argv{
                     fs::path(CRUX_CLANG_PATH).string(),
                     "-x",
                     lang_flag,
@@ -639,76 +654,126 @@ CSourceBuildResult prepare_c_sources(const Graph& graph, const FeatureSets& feat
                     "-ffunction-sections",
                     "-fdata-sections",
                     "-MD",
-                    "-MF",
-                    dep_path.string(),
                 };
                 if (cs.lang == "c++") {
-                    argv.emplace_back("-fno-exceptions");
-                    argv.emplace_back("-fno-rtti");
+                    base_argv.emplace_back("-fno-exceptions");
+                    base_argv.emplace_back("-fno-rtti");
                     if (std::string_view(target.os) == "windows") {
-                        argv.emplace_back("-D_HAS_EXCEPTIONS=0");
+                        base_argv.emplace_back("-D_HAS_EXCEPTIONS=0");
                     }
                 }
                 if (debug_level != "none") {
-                    argv.emplace_back("-g");
+                    base_argv.emplace_back("-g");
                 }
                 for (const auto& inc : inc_dirs) {
-                    argv.emplace_back("-I");
-                    argv.push_back(inc.string());
+                    base_argv.emplace_back("-I");
+                    base_argv.push_back(inc.string());
                 }
                 if (std::string_view(target.os) == "windows") {
                     if (builtin_inc) {
-                        argv.emplace_back("-isystem");
-                        argv.push_back(builtin_inc->string());
+                        base_argv.emplace_back("-isystem");
+                        base_argv.push_back(builtin_inc->string());
                     }
                     const std::string host_inc = CRUX_HOST_INCLUDE;
                     for (const auto& sys_inc : split_include_env(host_inc)) {
-                        argv.emplace_back("-isystem");
-                        argv.push_back(sys_inc.string());
+                        base_argv.emplace_back("-isystem");
+                        base_argv.push_back(sys_inc.string());
                     }
                     if (host_inc.empty()) {
                         if (const auto env_inc = environment_value("INCLUDE");
                             env_inc && !env_inc->empty()) {
                             for (const auto& sys_inc : split_include_env(*env_inc)) {
-                                argv.emplace_back("-isystem");
-                                argv.push_back(sys_inc.string());
+                                base_argv.emplace_back("-isystem");
+                                base_argv.push_back(sys_inc.string());
                             }
                         }
                     }
                 }
                 for (const auto& [k, v] : cs.defines) {
-                    argv.push_back(v.empty() ? ("-D" + k)
-                                             : std::string("-D").append(k).append("=").append(v));
-                }
-                argv.push_back(src.string());
-                argv.emplace_back("-o");
-                argv.push_back(obj_path.string());
-
-                const auto res = capture_process(argv, 65536, false, c_source_compile_timeout_ms);
-                if (res.exit_code != 0) {
-                    fail_cs("PKG0001", where + " compilation failed for " +
-                                           src.filename().string() + ":\n" +
-                                           sanitize_error_output(res.err + res.out));
+                    base_argv.push_back(
+                        v.empty() ? ("-D" + k) : std::string("-D").append(k).append("=").append(v));
                 }
 
-                // Read & strictly confine depfile before caching metadata.
-                const auto dep_read = read_bounded(dep_path, max_c_source_depfile_bytes);
-                if (dep_read.status != BoundedRead::Ok) {
-                    fail_cs("PKG0001", where + ": missing or oversized depfile after compile");
-                }
-                const auto deps = parse_c_source_depfile(dep_read.text, base, sys_roots);
-                std::ostringstream meta_out;
-                meta_out << "crux-cobj-1\n" << compile_key << "\n";
-                meta_out << src_digest << "\t" << src.string() << "\n";
-                for (const auto& d : deps) {
-                    std::error_code ec;
-                    if (!fs::is_regular_file(d, ec)) {
-                        fail_cs("PKG0001", where + ": depfile entry missing");
+                std::mutex err_mu;
+                size_t err_tu_idx = SIZE_MAX;
+                std::string err_code;
+                std::string err_msg;
+                auto record_error = [&](size_t tu_idx, std::string code, std::string msg) {
+                    const std::lock_guard<std::mutex> lock(err_mu);
+                    if (tu_idx < err_tu_idx) {
+                        err_tu_idx = tu_idx;
+                        err_code = std::move(code);
+                        err_msg = std::move(msg);
                     }
-                    meta_out << file_fingerprint(d) << "\t" << d.string() << "\n";
+                };
+
+                auto compile_tu = [&](size_t p_idx) -> bool {
+                    const auto& item = pending[p_idx];
+                    try {
+                        std::vector<std::string> argv = base_argv;
+                        argv.emplace_back("-MF");
+                        argv.push_back(item.dep_path.string());
+                        argv.push_back(item.src.string());
+                        argv.emplace_back("-o");
+                        argv.push_back(item.obj_path.string());
+
+                        const auto res =
+                            capture_process(argv, 65536, false, c_source_compile_timeout_ms);
+                        if (res.exit_code != 0) {
+                            record_error(item.idx, "PKG0001",
+                                         where + " compilation failed for " +
+                                             item.src.filename().string() + ":\n" +
+                                             sanitize_error_output(res.err + res.out));
+                            return false;
+                        }
+
+                        // Read & strictly confine depfile before caching metadata.
+                        const auto dep_read =
+                            read_bounded(item.dep_path, max_c_source_depfile_bytes);
+                        if (dep_read.status != BoundedRead::Ok) {
+                            record_error(item.idx, "PKG0001",
+                                         where + ": missing or oversized depfile after compile");
+                            return false;
+                        }
+                        const auto deps = parse_c_source_depfile(dep_read.text, base, sys_roots);
+                        std::ostringstream meta_out;
+                        meta_out << "crux-cobj-1\n" << item.compile_key << "\n";
+                        meta_out << item.src_digest << "\t" << item.src.string() << "\n";
+                        for (const auto& d : deps) {
+                            std::error_code dep_ec;
+                            if (!fs::is_regular_file(d, dep_ec)) {
+                                record_error(item.idx, "PKG0001",
+                                             where + ": depfile entry missing");
+                                return false;
+                            }
+                            meta_out << file_fingerprint(d) << "\t" << d.string() << "\n";
+                        }
+                        write_file(item.meta_path, meta_out.str());
+                        return true;
+                    } catch (const Error& e) {
+                        record_error(item.idx, e.code, e.what());
+                        return false;
+                    } catch (const std::exception& e) {
+                        record_error(item.idx, "PKG0001", e.what());
+                        return false;
+                    }
+                };
+
+                if (pending.size() >= 2) {
+                    const auto exceptions =
+                        run_pool(default_workers(pending.size()), pending.size(), compile_tu);
+                    for (const auto& ex : exceptions) {
+                        if (ex) {
+                            std::rethrow_exception(ex);
+                        }
+                    }
+                } else {
+                    (void)compile_tu(0);
                 }
-                write_file(meta_path, meta_out.str());
-                objects.push_back(obj_path);
+
+                if (err_tu_idx != SIZE_MAX) {
+                    fail_cs(err_code, err_msg);
+                }
             }
 
             const fs::path archive_path = cs_cache / ("lib" + cs_name + ".a");
