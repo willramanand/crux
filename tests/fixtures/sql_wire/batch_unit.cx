@@ -13,11 +13,14 @@ import std::net::tcp::TcpStream;
 import std::sql;
 import std::sql::error::SqlCause;
 import std::sql::error::SqlErrorKind;
+import std::sql::types::Decimal;
 import std::sql::wire::buf::WriteBuf;
 import std::string::String;
 import std::string::StringView;
+import std::string::utf8;
 import std::thread;
 import std::time::Duration;
+import std::time::Instant;
 
 fn write_be_u32(buf: &mut WriteBuf, v: u32) {
     discard buf.put_u32_be(v);
@@ -761,7 +764,13 @@ fn test_large_pipeline_interleaved_deadlock(): i32 {
             let rbytes = resp.as_slice();
             var at_w: usize = 0;
             var eof_seen = false;
+            let deadline = Instant.now().checked_add(Duration.from_secs(10));
             while (at_w < rbytes.len() || !eof_seen) {
+                if let dl = deadline {
+                    if (Instant.now() >= dl) {
+                        return 5;
+                    }
+                }
                 var did_io = false;
                 if (at_w < rbytes.len()) {
                     match sock.write(rbytes[at_w..rbytes.len()]) {
@@ -772,7 +781,16 @@ fn test_large_pipeline_interleaved_deadlock(): i32 {
                             at_w += n;
                             did_io = true;
                         },
-                        err(_) => {},
+                        err(we) => {
+                            match we.kind {
+                                .would_block => {},
+                                .interrupted => {},
+                                .timed_out => {},
+                                _ => {
+                                    return 6;
+                                },
+                            }
+                        },
                     }
                 }
                 // Deliberately stall draining client's remaining outbound pipeline until
@@ -785,7 +803,16 @@ fn test_large_pipeline_interleaved_deadlock(): i32 {
                             }
                             did_io = true;
                         },
-                        err(_) => {},
+                        err(re) => {
+                            match re.kind {
+                                .would_block => {},
+                                .interrupted => {},
+                                .timed_out => {},
+                                _ => {
+                                    eof_seen = true;
+                                },
+                            }
+                        },
                     }
                 }
                 if (!did_io) {
@@ -867,6 +894,243 @@ fn test_large_pipeline_interleaved_deadlock(): i32 {
     return 0;
 }
 
+fn extract_first_parse_name(pkt: Slice<u8>): String {
+    var pos: usize = 0;
+    while (pos + 5 <= pkt.len()) {
+        let tag = pkt[pos];
+        let flen = (((pkt[pos + 1] as usize) << 24) | ((pkt[pos + 2] as usize) << 16) | ((pkt[pos + 3] as usize) << 8) | (pkt[pos + 4] as usize));
+        if (flen < 4 || pos + 1 + flen > pkt.len()) {
+            break;
+        }
+        if (tag == b'P') {
+            var s = pos + 5;
+            let end = pos + 1 + flen;
+            while (s < end && pkt[s] != 0) {
+                s += 1;
+            }
+            if (s < end) {
+                match utf8::view(pkt[pos + 5..s]) {
+                    ok(sv) => {
+                        return String.from(sv);
+                    },
+                    err(_) => {
+                        return String.new();
+                    },
+                }
+            }
+        }
+        pos += 1 + flen;
+    }
+    return String.new();
+}
+
+fn packet_has_close_stmt(pkt: Slice<u8>, target: StringView): bool {
+    var pos: usize = 0;
+    while (pos + 5 <= pkt.len()) {
+        let tag = pkt[pos];
+        let flen = (((pkt[pos + 1] as usize) << 24) | ((pkt[pos + 2] as usize) << 16) | ((pkt[pos + 3] as usize) << 8) | (pkt[pos + 4] as usize));
+        if (flen < 4 || pos + 1 + flen > pkt.len()) {
+            break;
+        }
+        if (tag == b'C' && flen >= 7 && pkt[pos + 5] == b'S') {
+            var s = pos + 6;
+            let end = pos + 1 + flen;
+            while (s < end && pkt[s] != 0) {
+                s += 1;
+            }
+            if (s < end) {
+                match utf8::view(pkt[pos + 6..s]) {
+                    ok(sv) => {
+                        if (sv == target) {
+                            return true;
+                        }
+                    },
+                    err(_) => {},
+                }
+            }
+        }
+        pos += 1 + flen;
+    }
+    return false;
+}
+
+fn count_close_frames(pkt: Slice<u8>): usize {
+    var count: usize = 0;
+    var pos: usize = 0;
+    while (pos + 5 <= pkt.len()) {
+        let tag = pkt[pos];
+        let flen = (((pkt[pos + 1] as usize) << 24) | ((pkt[pos + 2] as usize) << 16) | ((pkt[pos + 3] as usize) << 8) | (pkt[pos + 4] as usize));
+        if (flen < 4 || pos + 1 + flen > pkt.len()) {
+            break;
+        }
+        if (tag == b'C') {
+            count += 1;
+        }
+        pos += 1 + flen;
+    }
+    return count;
+}
+
+fn test_evicted_close_preserved_on_encode_fail(): i32 {
+    let empty: sql::SqlParam[0] = [];
+    let addr = match SocketAddr.parse("127.0.0.1:0") {
+        ok(a) => a,
+        err(_) => {
+            return 500;
+        },
+    };
+    let listener = match TcpListener.bind(addr) {
+        ok(l) => move l,
+        err(_) => {
+            return 501;
+        },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return 502;
+        },
+    };
+    let th = thread::start(
+        fn [move listener](): i32 {
+            var (sock, _p) = match listener.accept() {
+                ok(p) => move p,
+                err(_) => {
+                    return 1;
+                },
+            };
+            var rbuf: u8[4096] = [0; 4096];
+            discard sock.read(&mut rbuf[..]);
+            write_startup_ok(&mut sock);
+
+            // 1) Prepare A ("SELECT 1")
+            let n1 = match sock.read(&mut rbuf[..]) {
+                ok(n) => n,
+                err(_) => {
+                    return 2;
+                },
+            };
+            let name_a = extract_first_parse_name(rbuf[0..n1]);
+            if (name_a.is_empty()) {
+                return 3;
+            }
+            var wb = WriteBuf.new(256);
+            push_prep_ok(&mut wb, false);
+            push_ready(&mut wb, b'I');
+            discard sock.write(wb.as_slice());
+
+            // Bind + Execute A
+            discard sock.read(&mut rbuf[..]);
+            wb.clear();
+            discard wb.put_u8(b'2');
+            discard wb.put_i32_be(4);
+            push_cmd_complete(&mut wb, "SELECT 1");
+            push_ready(&mut wb, b'I');
+            discard sock.write(wb.as_slice());
+
+            // 2) Prepare B ("SELECT $1") -> evicts A into pending_closes, then client fails bind locally!
+            discard sock.read(&mut rbuf[..]);
+            wb.clear();
+            discard wb.put_u8(b'1');
+            discard wb.put_i32_be(4);
+            discard wb.put_u8(b't');
+            discard wb.put_i32_be(10);
+            discard wb.put_i16_be(1);
+            discard wb.put_u32_be(1700);
+            discard wb.put_u8(b'n');
+            discard wb.put_i32_be(4);
+            push_ready(&mut wb, b'I');
+            discard sock.write(wb.as_slice());
+
+            // 3) Next query C ("SELECT 3") prepare must STILL emit Close('S', name_A)!
+            let n3 = match sock.read(&mut rbuf[..]) {
+                ok(n) => n,
+                err(_) => {
+                    return 4;
+                },
+            };
+            if (!packet_has_close_stmt(rbuf[0..n3], name_a.view())) {
+                return 5;
+            }
+            let close_cnt = count_close_frames(rbuf[0..n3]);
+            wb.clear();
+            var ci: usize = 0;
+            while (ci < close_cnt) {
+                discard wb.put_u8(b'3');
+                discard wb.put_i32_be(4);
+                ci += 1;
+            }
+            push_prep_ok(&mut wb, false);
+            push_ready(&mut wb, b'I');
+            discard sock.write(wb.as_slice());
+
+            // Bind + Execute C
+            discard sock.read(&mut rbuf[..]);
+            wb.clear();
+            discard wb.put_u8(b'2');
+            discard wb.put_i32_be(4);
+            push_cmd_complete(&mut wb, "SELECT 1");
+            push_ready(&mut wb, b'I');
+            discard sock.write(wb.as_slice());
+            discard sock.read(&mut rbuf[..]);
+            return 0;
+        }
+    );
+
+    var cfg = sql::PgConfig.new("127.0.0.1", "crux");
+    cfg.port = port;
+    cfg.sslmode = .disable;
+    cfg.stmt_cache_capacity = 1;
+    {
+        var conn = match sql::Connection.connect_pg(&cfg) {
+            ok(c) => move c,
+            err(_) => {
+                discard (move th).join();
+                return 503;
+            },
+        };
+        match conn.exec("SELECT 1", &empty) {
+            ok(_) => {},
+            err(_) => {
+                discard (move th).join();
+                return 504;
+            },
+        }
+        let bad_dec = match Decimal.parse("1e-16384") {
+            ok(d) => move d,
+            err(_) => {
+                discard (move th).join();
+                return 505;
+            },
+        };
+        let p_bad: sql::SqlParam[1] = [sql::SqlParam.decimal_val { v: move bad_dec }];
+        match conn.exec("SELECT ?", &p_bad) {
+            ok(_) => {
+                discard (move th).join();
+                return 506;
+            },
+            err(e) => {
+                if (e.kind != .invalid_argument) {
+                    discard (move th).join();
+                    return 507;
+                }
+            },
+        }
+        match conn.exec("SELECT 3", &empty) {
+            ok(_) => {},
+            err(_) => {
+                discard (move th).join();
+                return 508;
+            },
+        }
+    }
+    let srv_rc = (move th).join();
+    if (srv_rc != 0) {
+        return 510 + srv_rc;
+    }
+    return 0;
+}
+
 fn main(): i32 {
     let r1 = test_single_write_and_error_recovery();
     if (r1 != 0) {
@@ -887,6 +1151,11 @@ fn main(): i32 {
     if (r4 != 0) {
         discard stdio::println($"BATCH_UNIT_FAIL=r4:{r4}");
         return r4;
+    }
+    let r5 = test_evicted_close_preserved_on_encode_fail();
+    if (r5 != 0) {
+        discard stdio::println($"BATCH_UNIT_FAIL=r5:{r5}");
+        return r5;
     }
     discard stdio::println("BATCH_UNIT=0");
     return 0;

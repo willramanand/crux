@@ -2551,9 +2551,10 @@ fn PgConn.exec_simple_internal(self: &mut Self, sql: StringView): u64 fails SqlE
     return move res;
 }
 
-fn PgConn.flush_pending_closes_into_buf(self: &mut Self) fails SqlError {
+fn PgConn.flush_pending_closes_into_buf(self: &mut Self): usize fails SqlError {
+    let count = self.pending_closes.len();
     var i: usize = 0;
-    while (i < self.pending_closes.len()) {
+    while (i < count) {
         try proto::write_close(
             &mut self.write_buf,
             b'S',
@@ -2561,8 +2562,23 @@ fn PgConn.flush_pending_closes_into_buf(self: &mut Self) fails SqlError {
         );
         i += 1;
     }
-    self.pending_closes.clear();
-    return ok();
+    return ok(count);
+}
+
+fn PgConn.consume_pending_closes(self: &mut Self, count: usize) {
+    if (count == 0) {
+        return;
+    }
+    if (count >= self.pending_closes.len()) {
+        self.pending_closes.clear();
+        return;
+    }
+    var old = memory::replace(&mut self.pending_closes, ArrayList<String>.new());
+    var i = count;
+    while (i < old.len()) {
+        self.pending_closes.push(String.from(old[i].view()));
+        i += 1;
+    }
 }
 
 fn PgConn.prepare_on_server(
@@ -2572,7 +2588,7 @@ fn PgConn.prepare_on_server(
     deadline: Instant?
 ): PgCachedStmt fails SqlError {
     self.write_buf.clear();
-    try self.flush_pending_closes_into_buf();
+    let close_n = try self.flush_pending_closes_into_buf();
     let empty_oids: u32[0] = [];
     try proto::write_parse(&mut self.write_buf, name, wire_sql, &empty_oids);
     try proto::write_describe(&mut self.write_buf, b'S', name);
@@ -2580,6 +2596,7 @@ fn PgConn.prepare_on_server(
 
     try self.proto_state.begin_extended_query();
     try self.write_all_nonblocking(self.write_buf.as_slice(), deadline);
+    self.consume_pending_closes(close_n);
 
     var param_oids = ArrayList<u32>.new();
     var cols = ArrayList<ColumnDesc>.new();
@@ -2847,11 +2864,12 @@ fn PgConn.encode_bind_execute_sync(
     cols: &ArrayList<ColumnDesc>,
     args: &WireArgs,
     want_rows: bool
-) fails SqlError {
+): usize fails SqlError {
     self.write_buf.clear();
-    try self.flush_pending_closes_into_buf();
+    let close_n = try self.flush_pending_closes_into_buf();
     try self.encode_bind_execute_op(stmt_name, param_oids, cols, args, want_rows, false);
-    return proto::write_sync(&mut self.write_buf);
+    try proto::write_sync(&mut self.write_buf);
+    return ok(close_n);
 }
 
 fn PgConn.ensure_prepared_for_handle(self: &mut Self, id: u32, deadline: Instant?): (String, ArrayList<u32>, ArrayList<ColumnDesc>) fails SqlError {
@@ -3039,19 +3057,19 @@ pub fn PgConn.execute(self: &mut Self, id: u32, args: &WireArgs): u64 fails SqlE
                 SqlError.with_detail(.invalid_argument, 0, "SQL parameter count mismatch")
             );
         }
-        match self.encode_bind_execute_sync(
+        let close_n = match self.encode_bind_execute_sync(
             sname.view(),
             param_oids.as_slice(),
             &cols,
             args,
             false
         ) {
-            ok() => {},
+            ok(n) => n,
             err(e) => {
                 self.end_call();
                 return err(move e);
             },
-        }
+        };
         match self.proto_state.begin_extended_query_with_desc(!cols.is_empty()) {
             ok() => {},
             err(e) => {
@@ -3061,7 +3079,9 @@ pub fn PgConn.execute(self: &mut Self, id: u32, args: &WireArgs): u64 fails SqlE
             },
         }
         match self.write_all_nonblocking(self.write_buf.as_slice(), deadline) {
-            ok() => {},
+            ok() => {
+                self.consume_pending_closes(close_n);
+            },
             err(e) => {
                 self.end_call();
                 return err(move e);
@@ -3118,6 +3138,7 @@ pub fn PgConn.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlEr
     while (attempt < 2) {
         let deadline = self.begin_call();
         var col_descs = ArrayList<ColumnDesc>.new();
+        var close_n: usize = 0;
         if (simple) {
             self.write_buf.clear();
             match proto::write_query(&mut self.write_buf, wire_sql.view()) {
@@ -3150,19 +3171,19 @@ pub fn PgConn.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlEr
                 );
             }
             col_descs = move cols;
-            match self.encode_bind_execute_sync(
+            close_n = match self.encode_bind_execute_sync(
                 sname.view(),
                 param_oids.as_slice(),
                 &col_descs,
                 args,
                 true
             ) {
-                ok() => {},
+                ok(n) => n,
                 err(e) => {
                     self.end_call();
                     return err(move e);
                 },
-            }
+            };
             match self.proto_state.begin_extended_query_with_desc(!col_descs.is_empty()) {
                 ok() => {},
                 err(e) => {
@@ -3174,7 +3195,9 @@ pub fn PgConn.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlEr
         }
 
         match self.write_all_nonblocking(self.write_buf.as_slice(), deadline) {
-            ok() => {},
+            ok() => {
+                self.consume_pending_closes(close_n);
+            },
             err(e) => {
                 self.end_call();
                 return err(move e);
@@ -4006,7 +4029,7 @@ fn PgConn.preprepare_batch_misses(
     deadline: Instant?
 ): (usize, SqlError)? fails SqlError {
     self.write_buf.clear();
-    try self.flush_pending_closes_into_buf();
+    let close_n = try self.flush_pending_closes_into_buf();
     let empty_oids: u32[0] = [];
     var mi: usize = 0;
     while (mi < misses.len()) {
@@ -4101,6 +4124,7 @@ fn PgConn.preprepare_batch_misses(
     }
     outbound.clear();
     self.write_buf = move outbound;
+    self.consume_pending_closes(close_n);
 
     while (!st.done) {
         try self.process_preprepare_recv_buf(misses, &mut st);
@@ -4329,13 +4353,13 @@ fn PgConn.execute_batch_pipeline(
     }
 
     self.write_buf.clear();
-    match self.flush_pending_closes_into_buf() {
-        ok() => {},
+    let close_n = match self.flush_pending_closes_into_buf() {
+        ok(n) => n,
         err(e) => {
             self.end_call();
             return err(move e);
         },
-    }
+    };
     let empty_oids: u32[0] = [];
     let empty_cols = ArrayList<ColumnDesc>.new();
     var ei: usize = 0;
@@ -4541,6 +4565,7 @@ fn PgConn.execute_batch_pipeline(
     }
     outbound.clear();
     self.write_buf = move outbound;
+    self.consume_pending_closes(close_n);
 
     while (!st.done) {
         match self.process_batch_recv_buf(ops, plans.as_slice(), &mut st) {

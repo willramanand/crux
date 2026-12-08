@@ -1785,6 +1785,8 @@ fn est_param_slice_bytes(params: Slice<SqlParam>): usize {
                 total += 16;
             },
         }
+        // Account for per-parameter wire overhead (2-byte type code + null/length prefix).
+        total += 3;
         i += 1;
     }
     return total;
