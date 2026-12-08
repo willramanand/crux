@@ -43,6 +43,7 @@ import std::sql::error::native_cause;
 import std::sql::error::SqlCause;
 import std::sql::error::SqlError;
 import std::sql::error::SqlErrorKind;
+import std::sql::tds::browser;
 import std::sql::tds::bulk;
 import std::sql::tds::codec;
 import std::sql::tds::codec::DecodedCell;
@@ -51,6 +52,7 @@ import std::sql::tds::codec::TdsParamSink;
 import std::sql::tds::login;
 import std::sql::tds::login::TdsConfig;
 import std::sql::tds::login::TdsEncrypt;
+import std::sql::tds::ntlm;
 import std::sql::tds::packet;
 import std::sql::tds::prelogin;
 import std::sql::tds::rpc;
@@ -880,6 +882,23 @@ pub fn TdsConn.connect(cfg: &TdsConfig): TdsConn fails SqlError {
     try login::validate_config(cfg);
     var cur_cfg = cfg.clone();
     let total_deadline = Instant.now().checked_add(cur_cfg.connect_timeout);
+    if (!cur_cfg.instance.is_empty() && ((!cur_cfg.explicit_port && cur_cfg.port == login::DEFAULT_TDS_PORT) || cur_cfg.port == 0)) {
+        let rem = try remaining_timeout(total_deadline);
+        let rem_ns = control::duration_ns(rem);
+        let cap_ms = browser::DEFAULT_BROWSER_TIMEOUT_MS;
+        let cap_ns = cap_ms * 1000000;
+        let b_to = if (rem_ns > 0 && rem_ns < cap_ns) {
+            rem
+        } else {
+            Duration.from_millis(cap_ms)
+        };
+        cur_cfg.port = try browser::resolve_instance_port(
+            cur_cfg.host.view(),
+            cur_cfg.instance.view(),
+            cur_cfg.browser_port,
+            b_to
+        );
+    }
     var hops: usize = 0;
     while (true) {
         let hop_timeout = try remaining_timeout(total_deadline);
@@ -1028,6 +1047,39 @@ fn negotiate_tds_transport(
     );
 }
 
+fn auth_err(msg: StringView): SqlError {
+    var se = SqlError.with_detail(.io_error, 0, msg);
+    se.cause = SqlCause.auth_failed;
+    return move se;
+}
+
+fn TdsConn.send_cleansed_tds_message(
+    self: &mut Self,
+    pkt_type: u8,
+    body: &mut ArrayList<u8>,
+    deadline: Instant?
+) fails SqlError {
+    var pkt = ArrayList<u8>.with_capacity(body.len() + 32);
+    match packet::write_message_bytes(
+        &mut pkt,
+        pkt_type,
+        body.as_slice(),
+        self.packet_size,
+        self.config.max_reassembly
+    ) {
+        ok() => {},
+        err(e) => {
+            std::crypto::cleanse(body.as_mut_slice());
+            std::crypto::cleanse(pkt.as_mut_slice());
+            return err(SqlError.with_detail(.protocol_error, 0, e.description()));
+        },
+    }
+    std::crypto::cleanse(body.as_mut_slice());
+    let write_res = self.write_all_deadlined(pkt.as_slice(), deadline, false);
+    std::crypto::cleanse(pkt.as_mut_slice());
+    return move write_res;
+}
+
 fn TdsConn.connect_internal(
     transport_in: Transport,
     raw_socket: usize?,
@@ -1045,6 +1097,11 @@ fn TdsConn.connect_internal(
     );
     var transport = move neg.0;
     let tls_active = neg.1;
+    if (cfg.access_token != null && !tls_active) {
+        return err(
+            auth_err("TDS FEDAUTH requires active TLS encryption; cleartext token refused")
+        );
+    }
 
     let waiter = match Waiter.new() {
         ok(w) => move w,
@@ -1101,114 +1158,205 @@ fn TdsConn.connect_internal(
     };
 
     // Send `LOGIN7` (`0x10`) using nonblocking deadlined I/O.
+    var ntlm_client: ntlm::NtlmClient? = null;
     var login_body = ArrayList<u8>.with_capacity(512);
-    match login::write_login7(&conn.config, &mut login_body) {
-        ok() => {},
-        err(e) => {
-            std::crypto::cleanse(login_body.as_mut_slice());
-            return err(move e);
-        },
+    if (conn.config.use_ntlm) {
+        let (nc, type1) = ntlm::NtlmClient.start(
+            conn.config.user.view(),
+            conn.config.domain.view(),
+            conn.config.workstation.view()
+        );
+        ntlm_client = move nc;
+        match login::write_login7_with_sspi(
+            &conn.config,
+            type1.as_slice(),
+            &mut login_body
+        ) {
+            ok() => {},
+            err(e) => {
+                std::crypto::cleanse(login_body.as_mut_slice());
+                return err(move e);
+            },
+        }
+    } else {
+        match login::write_login7(&conn.config, &mut login_body) {
+            ok() => {},
+            err(e) => {
+                std::crypto::cleanse(login_body.as_mut_slice());
+                return err(move e);
+            },
+        }
     }
-    var login_pkt = ArrayList<u8>.with_capacity(login_body.len() + 32);
-    match packet::write_message_bytes(
-        &mut login_pkt,
-        packet::PKT_LOGIN7,
-        login_body.as_slice(),
-        conn.packet_size,
-        conn.config.max_reassembly
-    ) {
-        ok() => {},
-        err(e) => {
-            std::crypto::cleanse(login_body.as_mut_slice());
-            std::crypto::cleanse(login_pkt.as_mut_slice());
-            return err(SqlError.with_detail(.protocol_error, 0, e.description()));
-        },
-    }
-    std::crypto::cleanse(login_body.as_mut_slice());
-    let write_res = conn.write_all_deadlined(login_pkt.as_slice(), deadline, false);
-    std::crypto::cleanse(login_pkt.as_mut_slice());
-    try move write_res;
+    try conn.send_cleansed_tds_message(packet::PKT_LOGIN7, &mut login_body, deadline);
 
     var got_loginack = false;
     var route_host = String.new();
     var route_port: u16 = 0;
     var has_route = false;
     var login_err: SqlError? = null;
+    var pending_sspi: ArrayList<u8>? = null;
+    var sent_sspi = false;
+    var fedauth_acked = false;
+    var fedauth_nonce = ArrayList<u8>.new();
+    var saw_fedauth_info = false;
+    var sent_fedauth = false;
     conn.begin_response_stream();
 
     while (true) {
+        var round_complete = false;
         let tok_opt = match conn.read_next_token_step(deadline, false) {
             ok(t) => move t,
             err(e) => {
                 return err(move e);
             },
         };
-        let tok = if let t = move tok_opt {
-            move t
-        } else {
-            break;
-        };
-        match move tok {
-            .loginack { interface_type: _, tds_version, prog_name: _, prog_ver: _ } => {
-                if (tds_version == 0) {
-                    return err(
-                        SqlError.with_detail(
-                            .protocol_error,
-                            0,
-                            "SQL Server LOGINACK contained invalid tds_version 0"
-                        )
-                    );
-                }
-                got_loginack = true;
-            },
-            .col_metadata { cols } => {
-                conn.cursor_cols = move cols;
-            },
-            .featureextack { utf8_supported } => {
-                conn.utf8_ext_ack = utf8_supported;
-            },
-            .envchange { ev } => {
-                var is_routing = false;
-                match &ev {
-                    .routing { host, port } => {
-                        if (has_route) {
-                            return err(
-                                SqlError.with_detail(
-                                    .protocol_error,
-                                    0,
-                                    "multiple TDS ROUTING tokens in login"
-                                )
-                            );
+        if let tok = move tok_opt {
+            match move tok {
+                .loginack { interface_type: _, tds_version, prog_name: _, prog_ver: _ } => {
+                    if (tds_version == 0) {
+                        return err(
+                            SqlError.with_detail(
+                                .protocol_error,
+                                0,
+                                "SQL Server LOGINACK contained invalid tds_version 0"
+                            )
+                        );
+                    }
+                    got_loginack = true;
+                },
+                .col_metadata { cols } => {
+                    conn.cursor_cols = move cols;
+                },
+                .featureextack { utf8_supported, fedauth_acked: fa_ack, fedauth_nonce: fa_nonce } => {
+                    conn.utf8_ext_ack = utf8_supported;
+                    if (fa_ack) {
+                        fedauth_acked = true;
+                        fedauth_nonce = move fa_nonce;
+                    }
+                },
+                .sspi { data } => {
+                    if (!conn.config.use_ntlm || sent_sspi) {
+                        return err(auth_err("unexpected TDS SSPI challenge token"));
+                    }
+                    pending_sspi = move data;
+                },
+                .fedauth_info { sts_url: _, spn: _ } => {
+                    if (conn.config.access_token == null || !conn.tls_active || sent_fedauth) {
+                        return err(
+                            auth_err(
+                                "unexpected TDS FEDAUTHINFO token without active TLS FEDAUTH session"
+                            )
+                        );
+                    }
+                    saw_fedauth_info = true;
+                },
+                .envchange { ev } => {
+                    var is_routing = false;
+                    match &ev {
+                        .routing { host, port } => {
+                            if (has_route) {
+                                return err(
+                                    SqlError.with_detail(
+                                        .protocol_error,
+                                        0,
+                                        "multiple TDS ROUTING tokens in login"
+                                    )
+                                );
+                            }
+                            route_host = String.from(host.view());
+                            route_port = *port;
+                            has_route = true;
+                            is_routing = true;
+                        },
+                        _ => {},
+                    }
+                    if (!is_routing) {
+                        conn.apply_envchange(move ev);
+                    }
+                },
+                .diag { d } => {
+                    if (d.is_error) {
+                        var se = diag_to_sql(&d, &mut conn.broken);
+                        if (d.number == 18456) {
+                            se.cause = SqlCause.auth_failed;
                         }
-                        route_host = String.from(host.view());
-                        route_port = *port;
-                        has_route = true;
-                        is_routing = true;
+                        if (login_err == null) {
+                            login_err = move se;
+                        }
+                    }
+                },
+                .done { token_id: _, status, cur_cmd: _, row_count: _ } => {
+                    conn.update_tx_from_done(status);
+                    if ((status & token::DONE_MORE) == 0 && conn.pkt_eom && conn.token_buf.is_empty()) {
+                        round_complete = true;
+                    }
+                },
+                _ => {},
+            }
+        } else {
+            round_complete = true;
+        }
+        if (round_complete) {
+            if (login_err != null) {
+                break;
+            }
+            var sent_sspi_round = false;
+            if let chal = &pending_sspi {
+                if let nc = &mut ntlm_client {
+                    var type3 = match nc.process_challenge(
+                        chal.as_slice(),
+                        &conn.config.password,
+                        null
+                    ) {
+                        ok(m) => move m,
+                        err(e) => {
+                            return err(auth_err(e.description()));
+                        },
+                    };
+                    try conn.send_cleansed_tds_message(packet::PKT_SSPI, &mut type3, deadline);
+                    sent_sspi_round = true;
+                } else {
+                    return err(auth_err("missing NTLM client state"));
+                }
+            }
+            if (sent_sspi_round) {
+                pending_sspi = null;
+                sent_sspi = true;
+                conn.begin_response_stream();
+                continue;
+            }
+            if ((saw_fedauth_info || (fedauth_acked && !got_loginack)) && !sent_fedauth) {
+                if (!conn.tls_active) {
+                    return err(auth_err("TDS FEDAUTH refused: TLS is not active"));
+                }
+                let tok = if let at = &conn.config.access_token {
+                    at
+                } else {
+                    return err(auth_err("missing FEDAUTH access token"));
+                };
+                var fa_body = ArrayList<u8>.with_capacity(256);
+                match login::write_fedauth_token_packet(
+                    tok,
+                    fedauth_nonce.as_slice(),
+                    &mut fa_body
+                ) {
+                    ok() => {},
+                    err(e) => {
+                        std::crypto::cleanse(fa_body.as_mut_slice());
+                        return err(move e);
                     },
-                    _ => {},
                 }
-                if (!is_routing) {
-                    conn.apply_envchange(move ev);
-                }
-            },
-            .diag { d } => {
-                if (d.is_error) {
-                    var se = diag_to_sql(&d, &mut conn.broken);
-                    if (d.number == 18456) {
-                        se.cause = SqlCause.auth_failed;
-                    }
-                    if (login_err == null) {
-                        login_err = move se;
-                    }
-                }
-            },
-            .done { token_id: _, status, cur_cmd: _, row_count: _ } => {
-                conn.update_tx_from_done(status);
-                if ((status & token::DONE_MORE) == 0 && conn.pkt_eom && conn.token_buf.is_empty()) {
-                    break;
-                }
-            },
-            _ => {},
+                try conn.send_cleansed_tds_message(
+                    packet::PKT_FEDAUTH_TOKEN,
+                    &mut fa_body,
+                    deadline
+                );
+                saw_fedauth_info = false;
+                sent_fedauth = true;
+                conn.begin_response_stream();
+                continue;
+            }
+            break;
         }
     }
     conn.cursor_cols.clear();
@@ -1218,6 +1366,9 @@ fn TdsConn.connect_internal(
     }
     if (has_route) {
         return ok(ConnectStep.route { host: move route_host, port: route_port });
+    }
+    if (conn.config.access_token != null && !sent_fedauth) {
+        return err(auth_err("SQL Server did not complete FEDAUTH negotiation"));
     }
     if (!got_loginack) {
         return err(

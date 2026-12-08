@@ -1,0 +1,576 @@
+// T3: PostgreSQL 1D Arrays & Built-in Ranges unit + live PostgreSQL 17 round-trip tests.
+// Exit code 0 = pass; non-zero identifies the failing check.
+module t::sql_wire_t3_pg_arrays_ranges;
+
+import std::collection::ArrayList;
+import std::env;
+import std::io::stdio;
+import std::sql;
+import std::sql::error::SqlErrorKind;
+import std::sql::pg::codec;
+import std::sql::pg::codec::PgArray;
+import std::sql::pg::codec::PgRange;
+import std::sql::pg::codec::RangeBound;
+import std::sql::types::Date;
+import std::sql::types::Decimal;
+import std::sql::types::Time;
+import std::sql::types::Timestamp;
+import std::sql::types::Uuid;
+import std::sql::value::SqlBytes;
+import std::sql::wire::buf::WriteBuf;
+import std::string::String;
+import std::string::StringView;
+import std::time::DateTime;
+
+struct T {
+    n: i32;
+    first: i32;
+}
+
+fn T.ok(self: &mut Self, good: bool, what: StringView) {
+    self.n += 1;
+    if (!good) {
+        discard stdio::println($"FAIL #{self.n}: {what}");
+        if (self.first == 0) {
+            self.first = self.n;
+        }
+    }
+}
+
+fn env_text(name: StringView): String {
+    match env::var_os(name) {
+        ok(v) => {
+            if let s = &v {
+                return s.to_string_lossy();
+            }
+            return String.new();
+        },
+        err(_) => {
+            return String.new();
+        },
+    }
+}
+
+fn check_roundtrip_arr_bin(
+    t: &mut T,
+    arr_oid: u32,
+    pg_text: StringView,
+    expect_text: StringView,
+    label: StringView
+) {
+    var wb = WriteBuf.new(4096);
+    match codec::encode_array_text_as_bin(&mut wb, arr_oid, pg_text) {
+        ok() => {},
+        err(e) => {
+            discard stdio::println($"encode_array_text_as_bin fail ({label}): {e.detail.view()}");
+            t.ok(false, label);
+            return;
+        },
+    }
+    match codec::decode_array_to_pg_text(arr_oid, wb.as_slice()) {
+        ok(got) => {
+            t.ok(got.view() == expect_text, label);
+        },
+        err(e) => {
+            discard stdio::println($"decode_array_to_pg_text fail ({label}): {e.detail.view()}");
+            t.ok(false, label);
+        },
+    }
+}
+
+fn check_roundtrip_range_bin(
+    t: &mut T,
+    range_oid: u32,
+    pg_text: StringView,
+    expect_text: StringView,
+    label: StringView
+) {
+    var wb = WriteBuf.new(1024);
+    match codec::encode_range_text_as_bin(&mut wb, range_oid, pg_text) {
+        ok() => {},
+        err(e) => {
+            discard stdio::println($"encode_range_text_as_bin fail ({label}): {e.detail.view()}");
+            t.ok(false, label);
+            return;
+        },
+    }
+    match codec::decode_range_to_pg_text(range_oid, wb.as_slice()) {
+        ok(got) => {
+            t.ok(got.view() == expect_text, label);
+        },
+        err(e) => {
+            discard stdio::println($"decode_range_to_pg_text fail ({label}): {e.detail.view()}");
+            t.ok(false, label);
+        },
+    }
+}
+
+fn check_unit_arrays_and_ranges(t: &mut T) {
+    // 1. 1D array binary/text round-trips across scalar types
+    check_roundtrip_arr_bin(
+        t,
+        codec::OID_BOOL_ARRAY,
+        "{t,NULL,f}",
+        "{t,NULL,f}",
+        "bin bool[]"
+    );
+    check_roundtrip_arr_bin(
+        t,
+        codec::OID_INT2_ARRAY,
+        "{-32768,0,32767}",
+        "{-32768,0,32767}",
+        "bin int2[]"
+    );
+    check_roundtrip_arr_bin(
+        t,
+        codec::OID_INT4_ARRAY,
+        "{1,NULL,-42,99}",
+        "{1,NULL,-42,99}",
+        "bin int4[]"
+    );
+    check_roundtrip_arr_bin(
+        t,
+        codec::OID_INT8_ARRAY,
+        "{-9223372036854775808,0,9223372036854775807}",
+        "{-9223372036854775808,0,9223372036854775807}",
+        "bin int8[]"
+    );
+    check_roundtrip_arr_bin(
+        t,
+        codec::OID_FLOAT4_ARRAY,
+        "{1.5,NaN}",
+        "{1.5,NaN}",
+        "bin float4[]"
+    );
+    check_roundtrip_arr_bin(
+        t,
+        codec::OID_FLOAT8_ARRAY,
+        "{3.25,-Infinity,NULL}",
+        "{3.25,-Infinity,NULL}",
+        "bin float8[]"
+    );
+    check_roundtrip_arr_bin(
+        t,
+        codec::OID_TEXT_ARRAY,
+        "{\"a,b\",NULL,\"\",\"q\\\"r\",plain}",
+        "{\"a,b\",NULL,\"\",\"q\\\"r\",plain}",
+        "bin text[]"
+    );
+    check_roundtrip_arr_bin(
+        t,
+        codec::OID_BYTEA_ARRAY,
+        "{\"\\\\xdeadbeef\",NULL,\"\\\\x\"}",
+        "{\"\\\\xdeadbeef\",NULL,\"\\\\x\"}",
+        "bin bytea[]"
+    );
+    check_roundtrip_arr_bin(
+        t,
+        codec::OID_UUID_ARRAY,
+        "{550e8400-e29b-41d4-a716-446655440000,NULL}",
+        "{550e8400-e29b-41d4-a716-446655440000,NULL}",
+        "bin uuid[]"
+    );
+    check_roundtrip_arr_bin(
+        t,
+        codec::OID_DATE_ARRAY,
+        "{2026-12-08,NULL,2000-01-01}",
+        "{2026-12-08,NULL,2000-01-01}",
+        "bin date[]"
+    );
+    check_roundtrip_arr_bin(
+        t,
+        codec::OID_TIMESTAMP_ARRAY,
+        "{\"2026-12-08 01:02:03.123456\",NULL}",
+        "{\"2026-12-08 01:02:03.123456\",NULL}",
+        "bin timestamp[]"
+    );
+    check_roundtrip_arr_bin(
+        t,
+        codec::OID_TIMESTAMPTZ_ARRAY,
+        "{\"2026-12-08 01:02:03+00\",NULL}",
+        "{\"2026-12-08 01:02:03+00\",NULL}",
+        "bin timestamptz[]"
+    );
+    check_roundtrip_arr_bin(
+        t,
+        codec::OID_NUMERIC_ARRAY,
+        "{123.45,NULL,-0.005}",
+        "{123.45,NULL,-0.005}",
+        "bin numeric[]"
+    );
+    check_roundtrip_arr_bin(t, codec::OID_INT4_ARRAY, "{}", "{}", "bin empty array");
+
+    // 2. Multi-dimensional array rejection (dims > 1): binary header & text literal
+    let bad_text_2d = match codec::validate_1d_array_text("{{1,2},{3,4}}") {
+        ok() => false,
+        err(e) => e.detail.view().contains("dims > 1") || e.detail.view().contains(
+            "multi-dimensional"
+        ),
+    };
+    t.ok(bad_text_2d, "reject 2D text array");
+
+    // Raw PG array binary with ndim = 2, has_null = 0, elem_oid = 23, dim0 = 2, lb0 = 1, dim1 = 2, lb1 = 1
+    let bin_2d: u8[28] = [
+        0,
+        0,
+        0,
+        2, // ndim = 2
+        0,
+        0,
+        0,
+        0, // has_null = 0
+        0,
+        0,
+        0,
+        23, // elem_oid = 23
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        1
+    ];
+    let bad_bin_2d = match codec::decode_array_bin_parts(codec::OID_INT4_ARRAY, &bin_2d) {
+        ok(_) => false,
+        err(e) => e.detail.view().contains("dims > 1"),
+    };
+    t.ok(bad_bin_2d, "reject 2D binary array (dims > 1)");
+
+    // 3. Built-in range binary/text round-trips across all 6 range OIDs
+    check_roundtrip_range_bin(
+        t,
+        codec::OID_INT4RANGE,
+        "empty",
+        "empty",
+        "bin int4range empty"
+    );
+    check_roundtrip_range_bin(
+        t,
+        codec::OID_INT4RANGE,
+        "[1,10)",
+        "[1,10)",
+        "bin int4range [1,10)"
+    );
+    check_roundtrip_range_bin(
+        t,
+        codec::OID_INT4RANGE,
+        "(1,10]",
+        "(1,10]",
+        "bin int4range (1,10]"
+    );
+    check_roundtrip_range_bin(t, codec::OID_INT4RANGE, "(,5)", "(,5)", "bin int4range (,5)");
+    check_roundtrip_range_bin(t, codec::OID_INT4RANGE, "[5,)", "[5,)", "bin int4range [5,)");
+    check_roundtrip_range_bin(t, codec::OID_INT4RANGE, "(,)", "(,)", "bin int4range (,)");
+    check_roundtrip_range_bin(
+        t,
+        codec::OID_INT8RANGE,
+        "[100000000000,200000000000)",
+        "[100000000000,200000000000)",
+        "bin int8range"
+    );
+    check_roundtrip_range_bin(
+        t,
+        codec::OID_NUMRANGE,
+        "(1.25,9.75]",
+        "(1.25,9.75]",
+        "bin numrange"
+    );
+    check_roundtrip_range_bin(
+        t,
+        codec::OID_DATERANGE,
+        "[2026-01-01,2026-12-31)",
+        "[2026-01-01,2026-12-31)",
+        "bin daterange"
+    );
+    check_roundtrip_range_bin(
+        t,
+        codec::OID_TSRANGE,
+        "[\"2026-01-01 00:00:00\",\"2026-06-01 12:30:00\")",
+        "[\"2026-01-01 00:00:00\",\"2026-06-01 12:30:00\")",
+        "bin tsrange"
+    );
+    check_roundtrip_range_bin(
+        t,
+        codec::OID_TSTZRANGE,
+        "[\"2026-01-01 00:00:00+00\",\"2026-06-01 12:30:00+00\")",
+        "[\"2026-01-01 00:00:00+00\",\"2026-06-01 12:30:00+00\")",
+        "bin tstzrange"
+    );
+
+    // 4. Typed PgArray<T> & PgRange<T> API
+    match PgArray<i64>.parse("{10,NULL,-20}") {
+        ok(pa) => {
+            t.ok(pa.len() == 3, "PgArray<i64>.len");
+            if let v0 = pa.get(0) {
+                t.ok(*v0 == 10, "PgArray[0]");
+            } else {
+                t.ok(false, "PgArray[0] null");
+            }
+            t.ok(pa.get(1) == null, "PgArray[1] null");
+            if let v2 = pa.get(2) {
+                t.ok(*v2 == -20, "PgArray[2]");
+            } else {
+                t.ok(false, "PgArray[2] null");
+            }
+        },
+        err(_) => {
+            t.ok(false, "PgArray<i64>.parse");
+        },
+    }
+    match PgRange<i64>.parse("(1,10]") {
+        ok(pr) => {
+            let lo_exc = match &pr.lower {
+                .exclusive { val: _ } => true,
+                _ => false,
+            };
+            let hi_inc = match &pr.upper {
+                .inclusive { val: _ } => true,
+                _ => false,
+            };
+            t.ok(!pr.is_empty && lo_exc && hi_inc, "PgRange<i64> flags");
+        },
+        err(_) => {
+            t.ok(false, "PgRange<i64>.parse");
+        },
+    }
+    let emp = PgRange<i64>.empty();
+    match emp.to_pg_text() {
+        ok(s) => t.ok(s.view() == "empty", "PgRange.empty text"),
+        err(_) => t.ok(false, "PgRange.empty to_pg_text"),
+    }
+}
+
+fn is_inc<T>(b: &RangeBound<T>): bool {
+    return match b {
+        .inclusive { val: _ } => true,
+        _ => false,
+    };
+}
+
+fn is_exc<T>(b: &RangeBound<T>): bool {
+    return match b {
+        .exclusive { val: _ } => true,
+        _ => false,
+    };
+}
+
+fn is_unb<T>(b: &RangeBound<T>): bool {
+    return match b {
+        .unbounded => true,
+        _ => false,
+    };
+}
+
+fn check_live_pg17(t: &mut T, url: StringView) fails sql::SqlError {
+    var conn = try sql::Connection.connect(url);
+
+    // 1. int4[] with NULLs, empty array, and bound parameter round-trip
+    let i4_in: (i64?)[4] = [10, null, -5, 42];
+    let p_i4: sql::SqlParam[1] = [codec::pg_array_i64(&i4_in)];
+    let got_i4 = try conn.scalar<PgArray<i64>>("SELECT ?::int4[]", &p_i4);
+    t.ok(got_i4.len() == 4, "live int4[] len");
+    t.ok(got_i4.get(1) == null, "live int4[] null elem");
+    if let v2 = got_i4.get(2) {
+        t.ok(*v2 == -5, "live int4[] elem 2");
+    } else {
+        t.ok(false, "live int4[] elem 2");
+    }
+
+    let empty_i4: (i64?)[0] = [];
+    let p_emp: sql::SqlParam[1] = [codec::pg_array_i64(&empty_i4)];
+    let got_emp = try conn.scalar<PgArray<i64>>("SELECT ?::int4[]", &p_emp);
+    t.ok(got_emp.is_empty(), "live empty int4[]");
+
+    // 2. text[] with commas/quotes/NULLs, bool[], bytea[], float8[], uuid[], date[], timestamp[], numeric[]
+    let txt_in: (StringView?)[4] = ["hello, world", null, "a\"b", ""];
+    let p_txt: sql::SqlParam[1] = [codec::pg_array_text(&txt_in)];
+    let got_txt = try conn.scalar<PgArray<String>>("SELECT ?::text[]", &p_txt);
+    t.ok(got_txt.len() == 4 && got_txt.get(1) == null, "live text[] len+null");
+    if let t0 = got_txt.get(0) {
+        t.ok(t0.view() == "hello, world", "live text[] comma");
+    } else {
+        t.ok(false, "live text[] 0");
+    }
+    if let t2 = got_txt.get(2) {
+        t.ok(t2.view() == "a\"b", "live text[] quote");
+    } else {
+        t.ok(false, "live text[] 2");
+    }
+
+    let b_in: (bool?)[3] = [true, null, false];
+    let p_b: sql::SqlParam[1] = [codec::pg_array_bool(&b_in)];
+    let got_b = try conn.scalar<PgArray<bool>>("SELECT ?::bool[]", &p_b);
+    t.ok(got_b.len() == 3 && got_b.get(1) == null, "live bool[]");
+    if let b0 = got_b.get(0) {
+        t.ok(*b0, "live bool[0]");
+    } else {
+        t.ok(false, "live bool[0]");
+    }
+
+    let b1: u8[3] = [1, 2, 3];
+    let b2: u8[0] = [];
+    let ba_in: (Slice<u8>?)[3] = [&b1, null, &b2];
+    let p_ba: sql::SqlParam[1] = [codec::pg_array_bytes(&ba_in)];
+    let got_ba = try conn.scalar<PgArray<SqlBytes>>("SELECT ?::bytea[]", &p_ba);
+    t.ok(got_ba.len() == 3 && got_ba.get(1) == null, "live bytea[]");
+    if let ba0 = got_ba.get(0) {
+        let s = ba0.data.as_slice();
+        t.ok(s.len() == 3 && s[0] == 1 && s[2] == 3, "live bytea[0]");
+    } else {
+        t.ok(false, "live bytea[0]");
+    }
+
+    let f_in: (f64?)[2] = [1.25, null];
+    let p_f: sql::SqlParam[1] = [codec::pg_array_f64(&f_in)];
+    let got_f = try conn.scalar<PgArray<f64>>("SELECT ?::float8[]", &p_f);
+    t.ok(got_f.len() == 2 && got_f.get(1) == null, "live float8[]");
+
+    let u1 = try Uuid.parse("550e8400-e29b-41d4-a716-446655440000");
+    let u_in: (Uuid?)[2] = [u1, null];
+    let p_u: sql::SqlParam[1] = [codec::pg_array_uuid(&u_in)];
+    let got_u = try conn.scalar<PgArray<Uuid>>("SELECT ?::uuid[]", &p_u);
+    t.ok(got_u.len() == 2 && got_u.get(1) == null, "live uuid[]");
+
+    let d1 = try Date.new(2026, 12, 8);
+    let d_in: (Date?)[2] = [d1, null];
+    let p_d: sql::SqlParam[1] = [codec::pg_array_date(&d_in)];
+    let got_d = try conn.scalar<PgArray<Date>>("SELECT ?::date[]", &p_d);
+    t.ok(got_d.len() == 2 && got_d.get(1) == null, "live date[]");
+
+    let ts1 = Timestamp { date: d1, time: try Time.parse("01:02:03.456"), };
+    let ts_in: (Timestamp?)[2] = [ts1, null];
+    let p_ts: sql::SqlParam[1] = [codec::pg_array_timestamp(&ts_in)];
+    let got_ts = try conn.scalar<PgArray<Timestamp>>("SELECT ?::timestamp[]", &p_ts);
+    t.ok(got_ts.len() == 2 && got_ts.get(1) == null, "live timestamp[]");
+
+    let dec1 = try Decimal.parse("123.45");
+    let dec_in: (Decimal?)[2] = [move dec1, null];
+    let p_dec: sql::SqlParam[1] = [codec::pg_array_decimal(&dec_in)];
+    let got_dec = try conn.scalar<PgArray<Decimal>>("SELECT ?::numeric[]", &p_dec);
+    t.ok(got_dec.len() == 2 && got_dec.get(1) == null, "live numeric[]");
+
+    // int2[], float4[], varchar[], timestamptz[] via PG server cast
+    let empty: sql::SqlParam[0] = [];
+    let got_i2 = try conn.scalar<PgArray<i64>>("SELECT ARRAY[1, NULL, 300]::int2[]", &empty);
+    t.ok(got_i2.len() == 3 && got_i2.get(1) == null, "live int2[]");
+    let got_f4 = try conn.scalar<PgArray<f64>>("SELECT ARRAY[2.5, NULL]::float4[]", &empty);
+    t.ok(got_f4.len() == 2 && got_f4.get(1) == null, "live float4[]");
+    let got_vc = try conn.scalar<PgArray<String>>("SELECT ARRAY['abc', NULL]::varchar[]", &empty);
+    t.ok(got_vc.len() == 2 && got_vc.get(1) == null, "live varchar[]");
+    let got_tstz = try conn.scalar<PgArray<DateTime>>(
+        "SELECT ARRAY['2026-12-08T01:02:03Z'::timestamptz, NULL]",
+        &empty
+    );
+    t.ok(got_tstz.len() == 2 && got_tstz.get(1) == null, "live timestamptz[]");
+
+    // 3. Multi-dimensional array returned from live PG 17 MUST reject with dims > 1
+    let bad_2d = match conn.scalar<PgArray<i64>>("SELECT ARRAY[[1,2],[3,4]]::int4[]", &empty) {
+        ok(_) => false,
+        err(e) => e.detail.view().contains("dims > 1") || e.detail.view().contains(
+            "multi-dimensional"
+        ),
+    };
+    t.ok(bad_2d, "live PG 2D array rejected (dims > 1)");
+
+    // 4. Built-in PG ranges (int4range, int8range, numrange, daterange, tsrange, tstzrange)
+    let pr_i4: sql::SqlParam[1] = [codec::pg_range_i64(1, true, 10, false)];
+    let got_r4 = try conn.scalar<PgRange<i64>>("SELECT ?::int4range", &pr_i4);
+    t.ok(
+        !got_r4.is_empty && is_inc(&got_r4.lower) && is_exc(&got_r4.upper),
+        "live int4range [1,10)"
+    );
+
+    let pr_unb_lo: sql::SqlParam[1] = [codec::pg_range_i64(null, false, 5, false)];
+    let got_r_lo = try conn.scalar<PgRange<i64>>("SELECT ?::int8range", &pr_unb_lo);
+    t.ok(is_unb(&got_r_lo.lower) && is_exc(&got_r_lo.upper), "live int8range (,5)");
+
+    let pr_unb_hi: sql::SqlParam[1] = [codec::pg_range_i64(5, true, null, false)];
+    let got_r_hi = try conn.scalar<PgRange<i64>>("SELECT ?::int8range", &pr_unb_hi);
+    t.ok(is_inc(&got_r_hi.lower) && is_unb(&got_r_hi.upper), "live int8range [5,)");
+
+    let pr_emp: sql::SqlParam[1] = [codec::pg_range_empty()];
+    let got_r_emp = try conn.scalar<PgRange<i64>>("SELECT ?::int4range", &pr_emp);
+    t.ok(got_r_emp.is_empty, "live empty int4range");
+
+    let got_all_unb = try conn.scalar<PgRange<i64>>("SELECT '(,)'::int4range", &empty);
+    t.ok(
+        !got_all_unb.is_empty && is_unb(&got_all_unb.lower) && is_unb(&got_all_unb.upper),
+        "live (,) unbounded int4range"
+    );
+
+    let r_num_in = PgRange<Decimal>.open_closed(
+        try Decimal.parse("1.25"),
+        try Decimal.parse("9.75")
+    );
+    let p_num_r: sql::SqlParam[1] = [try codec::pg_range(&r_num_in)];
+    let got_num_r = try conn.scalar<PgRange<Decimal>>("SELECT ?::numrange", &p_num_r);
+    t.ok(
+        is_exc(&got_num_r.lower) && is_inc(&got_num_r.upper),
+        "live numrange (1.25, 9.75]"
+    );
+
+    let got_dr = try conn.scalar<PgRange<Date>>(
+        "SELECT '[2026-01-01,2026-12-31)'::daterange",
+        &empty
+    );
+    t.ok(
+        !got_dr.is_empty && is_inc(&got_dr.lower) && is_exc(&got_dr.upper),
+        "live daterange"
+    );
+
+    let got_tsr = try conn.scalar<PgRange<Timestamp>>(
+        "SELECT '[2026-01-01 00:00:00, 2026-06-01 00:00:00)'::tsrange",
+        &empty
+    );
+    t.ok(
+        !got_tsr.is_empty && is_inc(&got_tsr.lower) && is_exc(&got_tsr.upper),
+        "live tsrange"
+    );
+
+    let got_tstzr = try conn.scalar<PgRange<DateTime>>(
+        "SELECT '[2026-01-01 00:00:00Z, 2026-06-01 00:00:00Z)'::tstzrange",
+        &empty
+    );
+    t.ok(
+        !got_tstzr.is_empty && is_inc(&got_tstzr.lower) && is_exc(&got_tstzr.upper),
+        "live tstzrange"
+    );
+
+    return ok();
+}
+
+fn main(): i32 {
+    var t = T { n: 0, first: 0 };
+    check_unit_arrays_and_ranges(&mut t);
+
+    var url = env_text("CRUX_PG_CONN");
+    if (url.is_empty()) {
+        url = env_text("CRUX_SQL_CONN");
+    }
+    if (url.is_empty()) {
+        discard stdio::println("MISSING CRUX_PG_CONN / CRUX_SQL_CONN");
+        return 99;
+    }
+    match check_live_pg17(&mut t, url.view()) {
+        ok() => {},
+        err(e) => {
+            discard stdio::println($"LIVE_PG_ERR: {e.detail.view()}");
+            return 98;
+        },
+    }
+    if (t.first != 0) {
+        return t.first;
+    }
+    discard stdio::println("T3_PG_ARRAYS_RANGES=0");
+    return 0;
+}

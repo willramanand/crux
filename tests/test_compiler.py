@@ -56050,6 +56050,44 @@ fn main(): i32 {
                                          timeout=30 * SCALE, check=False)
                     self.assertEqual(run.returncode, 0, (fe, seed.name, run.stdout, run.stderr[-2000:]))
 
+    def test_std_sql_t3_pg_arrays_ranges(self):
+        # T3: PG 1D arrays (incl. NULLs, empty, multi-dim dims>1 rejection) & built-in ranges live PG 17.
+        conn_str, reason = sql_backends.conn_str("pg_native")
+        if conn_str is None:
+            self.skipTest(reason)
+        EXE = ".exe" if os.name == "nt" else ""
+        source = ROOT / "tests" / "fixtures" / "sql_wire" / "t3_pg_arrays_ranges.cx"
+        env = dict(os.environ, CRUX_PG_CONN=conn_str)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_t3_pg_arrays_ranges_{fe}{EXE}"
+            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
+                                 timeout=60 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
+            self.assertIn("T3_PG_ARRAYS_RANGES=0", run.stdout, (fe, run.stdout))
+
+    def test_std_sql_t3_tds_ntlm_fedauth_browser(self):
+        # T3: RFC 1320 MD4, [MS-NLMP] NTLMv2 + mock SSPI TDS, FEDAUTH over TLS + cleartext refusal, UDP Browser.
+        self.sql_wire_fixture("t3_tds_ntlm_fedauth_browser")
+
+    def test_std_sql_t3_mysql_batch_live(self):
+        # T3: MySQL pipelined SqlBatch > 4 MiB deadlock regression & per-stmt error sync against live MySQL 8.4.
+        my_conn, reason = sql_backends.conn_str("mysql_native")
+        if my_conn is None:
+            self.skipTest(reason)
+        EXE = ".exe" if os.name == "nt" else ""
+        source = ROOT / "tests" / "fixtures" / "sql_wire" / "t3_mysql_batch_live.cx"
+        env = dict(os.environ, CRUX_MYSQL_CONN=my_conn)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_t3_mysql_batch_live_{fe}{EXE}"
+            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
+                                 timeout=90 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
+            self.assertIn("T3_MYSQL_BATCH_LIVE=0", run.stdout, (fe, run.stdout))
+
     def test_std_sql_link_size(self):
         # Combined A6 pay-for-what-you-use check with positive controls:
         # - Negative controls: SQLite-only and ODBC-only --release binaries link ZERO TLS/PG/MySQL/TDS symbols.
@@ -56065,12 +56103,17 @@ fn main(): i32 {
             "PgConnector.",
             "ScramClient.",
             "std.crypto.saslprep$",
+            "std.crypto.legacy$Md4",
+            "std.crypto.legacy$md4",
             "MySqlConn",
             "TdsConn.",
             "TdsConnector.",
             "std.sql.pg",
             "std.sql.mysql",
             "std.sql.tds",
+            "std.sql.tds.ntlm",
+            "std.sql.tds.browser",
+            "FEDAUTH",
         )
         neg_cases = (
             (
@@ -56189,7 +56232,7 @@ fn main(): i32 {
                 "    return 0;\n"
                 "}\n",
                 ("SSL_CTX_new", "SSL_new", "SSL_do_handshake", "PgConn.", "ScramClient.", "std.sql.pg"),
-                ("TdsConn.", "TdsConnector.", "std.sql.tds", "MySqlConn", "std.sql.mysql"),
+                ("TdsConn.", "TdsConnector.", "std.sql.tds", "std.sql.tds.ntlm", "std.sql.tds.browser", "std.crypto.legacy$Md4", "std.crypto.legacy$md4", "FEDAUTH", "MySqlConn", "std.sql.mysql"),
             ),
             (
                 "mysql_typed_isolated",
@@ -56203,7 +56246,7 @@ fn main(): i32 {
                 "    return 0;\n"
                 "}\n",
                 ("SSL_CTX_new", "SSL_new", "MySqlConn", "std.sql.mysql"),
-                ("TdsConn.", "TdsConnector.", "std.sql.tds", "PgConn.", "PgConnector.", "std.sql.pg"),
+                ("TdsConn.", "TdsConnector.", "std.sql.tds", "std.sql.tds.ntlm", "std.sql.tds.browser", "std.crypto.legacy$Md4", "std.crypto.legacy$md4", "FEDAUTH", "PgConn.", "PgConnector.", "std.sql.pg"),
             ),
             (
                 "tds_typed_isolated",
@@ -56216,7 +56259,7 @@ fn main(): i32 {
                 "    }\n"
                 "    return 0;\n"
                 "}\n",
-                ("SSL_CTX_new", "SSL_new", "SSL_do_handshake", "TdsConn.", "std.sql.tds"),
+                ("SSL_CTX_new", "SSL_new", "SSL_do_handshake", "TdsConn.", "std.sql.tds", "std.sql.tds.ntlm", "std.sql.tds.browser", "std.crypto.legacy$Md4", "write_fedauth_token_packet"),
                 ("PgConn.", "PgConnector.", "std.sql.pg", "MySqlConn", "std.sql.mysql"),
             ),
         )

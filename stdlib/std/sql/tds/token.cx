@@ -47,6 +47,8 @@ pub const TOK_FEATUREEXTACK: u8 = 0xAE;
 pub const TOK_ROW: u8 = 0xD1;
 pub const TOK_NBCROW: u8 = 0xD2;
 pub const TOK_ENVCHANGE: u8 = 0xE3;
+pub const TOK_SSPI: u8 = 0xED;
+pub const TOK_FEDAUTHINFO: u8 = 0xEE;
 pub const TOK_DONE: u8 = 0xFD;
 pub const TOK_DONEPROC: u8 = 0xFE;
 pub const TOK_DONEINPROC: u8 = 0xFF;
@@ -292,7 +294,13 @@ pub enum TdsToken {
         pub prog_name: String,
         pub prog_ver: u32
     },
-    featureextack { pub utf8_supported: bool },
+    featureextack {
+        pub utf8_supported: bool,
+        pub fedauth_acked: bool,
+        pub fedauth_nonce: ArrayList<u8>
+    },
+    sspi { pub data: ArrayList<u8> },
+    fedauth_info { pub sts_url: String, pub spn: String },
     returnvalue { pub rv: ReturnValueToken },
     returnstatus { pub value: i32 },
     order { pub cols: ArrayList<u16> },
@@ -1556,6 +1564,8 @@ pub fn parse_next_token_stream(
 
     if (tag == TOK_FEATUREEXTACK) {
         var utf8_ok = false;
+        var fedauth_ok = false;
+        var fedauth_nonce = ArrayList<u8>.new();
         var features_seen: usize = 0;
         while (true) {
             let fid = match r.read_u8() {
@@ -1588,11 +1598,107 @@ pub fn parse_next_token_stream(
             };
             if (fid == 0x0A && flen >= 1 && fdata[0] != 0) {
                 utf8_ok = true;
+            } else if (fid == 0x02) {
+                fedauth_ok = true;
+                if (flen == 32) {
+                    fedauth_nonce.clear();
+                    var ni: usize = 0;
+                    while (ni < 32) {
+                        fedauth_nonce.push(fdata[ni]);
+                        ni += 1;
+                    }
+                } else if (flen != 0) {
+                    return err(proto_err("invalid FEDAUTH FEATUREEXTACK nonce length"));
+                }
             }
         }
         return ok(
             TokenStep.token {
-                tok: TdsToken.featureextack { utf8_supported: utf8_ok },
+                tok: TdsToken.featureextack {
+                    utf8_supported: utf8_ok,
+                    fedauth_acked: fedauth_ok,
+                    fedauth_nonce: move fedauth_nonce,
+                },
+                consumed: r.position(),
+            }
+        );
+    }
+
+    if (tag == TOK_SSPI) {
+        let tok_len = match r.read_u16_le() {
+            ok(x) => x as usize,
+            err(_) => {
+                return ok(TokenStep.need_more);
+            },
+        };
+        let sub = match r.take(tok_len) {
+            ok(s) => s,
+            err(_) => {
+                return ok(TokenStep.need_more);
+            },
+        };
+        var data = ArrayList<u8>.with_capacity(tok_len);
+        var i: usize = 0;
+        while (i < tok_len) {
+            data.push(sub[i]);
+            i += 1;
+        }
+        return ok(
+            TokenStep.token {
+                tok: TdsToken.sspi { data: move data },
+                consumed: r.position(),
+            }
+        );
+    }
+
+    if (tag == TOK_FEDAUTHINFO) {
+        let total_len = match r.read_u32_le() {
+            ok(x) => x as usize,
+            err(_) => {
+                return ok(TokenStep.need_more);
+            },
+        };
+        if (total_len < 4 || total_len > 65536) {
+            return err(proto_err("invalid FEDAUTHINFO token length"));
+        }
+        let body = match r.take(total_len) {
+            ok(s) => s,
+            err(_) => {
+                return ok(TokenStep.need_more);
+            },
+        };
+        let count_ids = ((body[0] as u32) | ((body[1] as u32) << 8) | ((body[2] as u32) << 16) | ((body[3] as u32) << 24)) as usize;
+        if (count_ids > 32) {
+            return err(proto_err("too many FEDAUTHINFO entries"));
+        }
+        let header_end = 4 + count_ids * 9;
+        if (header_end > total_len) {
+            return err(proto_err("truncated FEDAUTHINFO option table"));
+        }
+        var sts_url = String.new();
+        var spn = String.new();
+        var idx: usize = 0;
+        while (idx < count_ids) {
+            let p = 4 + idx * 9;
+            let info_id = body[p];
+            let dlen = ((body[p + 1] as u32) | ((body[p + 2] as u32) << 8) | ((body[p + 3] as u32) << 16) | ((body[p + 4] as u32) << 24)) as usize;
+            let doff = ((body[p + 5] as u32) | ((body[p + 6] as u32) << 8) | ((body[p + 7] as u32) << 16) | ((body[p + 8] as u32) << 24)) as usize;
+            if (doff < header_end || dlen > total_len - doff) {
+                return err(proto_err("FEDAUTHINFO entry offset out of bounds"));
+            }
+            if ((info_id == 0x01 || info_id == 0x02) && dlen > 0) {
+                let s = try decode_utf16le(body[doff..doff + dlen]);
+                if (info_id == 0x01) {
+                    sts_url = move s;
+                } else {
+                    spn = move s;
+                }
+            }
+            idx += 1;
+        }
+        return ok(
+            TokenStep.token {
+                tok: TdsToken.fedauth_info { sts_url: move sts_url, spn: move spn },
                 consumed: r.position(),
             }
         );

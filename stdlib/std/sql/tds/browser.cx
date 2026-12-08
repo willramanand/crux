@@ -1,0 +1,455 @@
+/// SQL Server Browser UDP 1434 resolution (`[MC-SQLR]` `CLNT_UCAST_INST` `0x04` / `SVR_RESP` `0x05`).
+///
+/// Used when `TdsConfig` specifies `host\instance` (or `instance`) without an explicit TCP port.
+/// Enforces a strict bounded timeout (default `1500 ms`), bounded response parsing (`<= 4096`
+/// bytes, `<= 256` tokens), and strict TCP port validation (`1..=65535`).
+///
+/// Layer: os.
+module std::sql::tds::browser;
+
+import std::collection::ArrayList;
+import std::net::addr::IpAddr;
+import std::net::addr::Ipv4Addr;
+import std::net::addr::Ipv6Addr;
+import std::net::addr::SocketAddr;
+import std::net::tcp;
+import std::net::udp::UdpOptions;
+import std::net::udp::UdpSocket;
+import std::sql::error::SqlCause;
+import std::sql::error::SqlError;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+import std::time::Duration;
+import std::time::Instant;
+
+/// Standard SQL Server Browser UDP port (`[MC-SQLR]` §1.9).
+pub const SQL_BROWSER_PORT: u16 = 1434;
+/// `[MC-SQLR]` §2.2.2 `CLNT_UCAST_INST` message type byte.
+pub const CLNT_UCAST_INST: u8 = 0x04;
+/// `[MC-SQLR]` §2.2.4 `SVR_RESP` message type byte.
+pub const SVR_RESP: u8 = 0x05;
+
+/// Strict short default timeout for UDP 1434 SQL Browser queries (1.5 seconds).
+pub const DEFAULT_BROWSER_TIMEOUT_MS: u64 = 1500;
+const MAX_INSTANCE_LEN: usize = 255;
+const MAX_BROWSER_RESP_BYTES: usize = 4096;
+const MAX_BROWSER_TOKENS: usize = 256;
+const MAX_RECV_ATTEMPTS: usize = 8;
+
+fn eq_ascii_ci(a: StringView, b: StringView): bool {
+    let ab = a.bytes();
+    let bb = b.bytes();
+    if (ab.len() != bb.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < ab.len()) {
+        if (ab[i].to_ascii_lowercase() != bb[i].to_ascii_lowercase()) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Splits `host\instance` into `(host, instance)` or `(host, null)` if no `\` is present.
+/// Rejects empty host, empty instance, or multiple `\` separators.
+pub fn split_host_instance(raw_host: StringView): (String, String?) fails SqlError {
+    let b = raw_host.bytes();
+    var slash: usize? = null;
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (b[i] == b'\\') {
+            if (slash != null) {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "SQL Server host\\instance must contain at most one '\\'"
+                    )
+                );
+            }
+            slash = i;
+        }
+        i += 1;
+    }
+    if let pos = slash {
+        if (pos == 0 || pos + 1 >= b.len()) {
+            return err(
+                SqlError.with_detail(
+                    .invalid_argument,
+                    0,
+                    "SQL Server host\\instance requires non-empty host and instance"
+                )
+            );
+        }
+        let h_sv = match utf8::view(b[0..pos]) {
+            ok(v) => v,
+            err(_) => {
+                return err(
+                    SqlError.with_detail(.invalid_argument, 0, "invalid UTF-8 in host")
+                );
+            },
+        };
+        let i_sv = match utf8::view(b[pos + 1..b.len()]) {
+            ok(v) => v,
+            err(_) => {
+                return err(
+                    SqlError.with_detail(.invalid_argument, 0, "invalid UTF-8 in instance")
+                );
+            },
+        };
+        return ok((String.from(h_sv), String.from(i_sv)));
+    }
+    return ok((String.from(raw_host), null));
+}
+
+/// Builds a `[MC-SQLR]` `CLNT_UCAST_INST` (`0x04 || instance || 0x00`) request packet.
+pub fn build_browser_request(instance: StringView): ArrayList<u8> fails SqlError {
+    let b = instance.bytes();
+    if (b.is_empty() || b.len() > MAX_INSTANCE_LEN) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "SQL Server instance name must be 1..=255 bytes"
+            )
+        );
+    }
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (b[i] == 0 || b[i] == b';') {
+            return err(
+                SqlError.with_detail(
+                    .invalid_argument,
+                    0,
+                    "SQL Server instance name contains invalid byte"
+                )
+            );
+        }
+        i += 1;
+    }
+    var out = ArrayList<u8>.with_capacity(b.len() + 2);
+    out.push(CLNT_UCAST_INST);
+    out.extend_from_slice(b);
+    out.push(0);
+    return ok(move out);
+}
+
+fn parse_browser_port(s: StringView): u16 fails SqlError {
+    let b = s.bytes();
+    if (b.is_empty() || b.len() > 5) {
+        return err(
+            SqlError.with_detail(
+                .protocol_error,
+                0,
+                "invalid TCP port in SQL Server Browser response"
+            )
+        );
+    }
+    var v: u32 = 0;
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (b[i] < b'0' || b[i] > b'9') {
+            return err(
+                SqlError.with_detail(
+                    .protocol_error,
+                    0,
+                    "non-numeric TCP port in SQL Server Browser response"
+                )
+            );
+        }
+        v = v * 10 + ((b[i] - b'0') as u32);
+        i += 1;
+    }
+    if (v == 0 || v > 65535) {
+        return err(
+            SqlError.with_detail(
+                .protocol_error,
+                0,
+                "SQL Server Browser TCP port out of 1..=65535 range"
+            )
+        );
+    }
+    return ok(v as u16); // bounded: 1..=65535 checked above
+}
+
+/// Parses a `[MC-SQLR]` `SVR_RESP` (`0x05`) UDP response packet and returns the validated TCP
+/// port `1..=65535` for `wanted_instance`.
+pub fn parse_browser_response(packet: Slice<u8>, wanted_instance: StringView): u16 fails SqlError {
+    if (packet.len() < 3) {
+        return err(
+            SqlError.with_detail(.protocol_error, 0, "truncated SQL Server Browser response")
+        );
+    }
+    if (packet[0] != SVR_RESP) {
+        return err(
+            SqlError.with_detail(
+                .protocol_error,
+                0,
+                "unexpected packet type in SQL Server Browser response"
+            )
+        );
+    }
+    let resp_len = ((packet[1] as usize) | ((packet[2] as usize) << 8));
+    if (resp_len == 0 || resp_len > MAX_BROWSER_RESP_BYTES || packet.len() - 3 < resp_len) {
+        return err(
+            SqlError.with_detail(
+                .protocol_error,
+                0,
+                "invalid payload length in SQL Server Browser response"
+            )
+        );
+    }
+    let body = packet[3..3 + resp_len];
+    let text = match utf8::view(body) {
+        ok(v) => v,
+        err(_) => {
+            return err(
+                SqlError.with_detail(
+                    .protocol_error,
+                    0,
+                    "SQL Server Browser response is not valid UTF-8"
+                )
+            );
+        },
+    };
+    let tb = text.bytes();
+    var token_starts = ArrayList<usize>.new();
+    var token_ends = ArrayList<usize>.new();
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i <= tb.len()) {
+        if (i == tb.len() || tb[i] == b';') {
+            if (token_starts.len() >= MAX_BROWSER_TOKENS) {
+                return err(
+                    SqlError.with_detail(
+                        .protocol_error,
+                        0,
+                        "SQL Server Browser response exceeded token limit"
+                    )
+                );
+            }
+            token_starts.push(start);
+            token_ends.push(i);
+            start = i + 1;
+        }
+        i += 1;
+    }
+
+    var idx: usize = 0;
+    var cur_inst: StringView = "";
+    var cur_tcp: StringView = "";
+    var saw_any_record = false;
+    let tok_count = token_starts.len();
+    while (idx < tok_count) {
+        let key = match utf8::view(tb[token_starts[idx]..token_ends[idx]]) {
+            ok(v) => v,
+            err(_) => "",
+        };
+        if (key.is_empty()) {
+            // Empty token marks `;;` end of record.
+            if (!cur_tcp.is_empty() && (cur_inst.is_empty() || eq_ascii_ci(
+                cur_inst,
+                wanted_instance
+            ))) {
+                return parse_browser_port(cur_tcp);
+            }
+            cur_inst = "";
+            cur_tcp = "";
+            idx += 1;
+            continue;
+        }
+        if (idx + 1 >= tok_count) {
+            return err(
+                SqlError.with_detail(
+                    .protocol_error,
+                    0,
+                    "SQL Server Browser response has dangling key without value"
+                )
+            );
+        }
+        let val = match utf8::view(tb[token_starts[idx + 1]..token_ends[idx + 1]]) {
+            ok(v) => v,
+            err(_) => "",
+        };
+        saw_any_record = true;
+        if (eq_ascii_ci(key, "InstanceName")) {
+            cur_inst = val;
+        } else if (eq_ascii_ci(key, "tcp")) {
+            cur_tcp = val;
+        }
+        idx += 2;
+    }
+    if (!cur_tcp.is_empty() && (cur_inst.is_empty() || eq_ascii_ci(cur_inst, wanted_instance))) {
+        return parse_browser_port(cur_tcp);
+    }
+    if (!saw_any_record) {
+        return err(
+            SqlError.with_detail(
+                .protocol_error,
+                0,
+                "SQL Server Browser response contained no instance metadata"
+            )
+        );
+    }
+    return err(
+        SqlError.with_detail(
+            .io_error,
+            0,
+            "SQL Server Browser did not return a TCP port for requested instance"
+        )
+    );
+}
+
+fn browser_udp_options(): UdpOptions {
+    var opts = UdpOptions.default();
+    opts.dont_fragment = false;
+    opts.recv_ecn = false;
+    opts.enable_gro = false;
+    opts.dual_stack = false;
+    return opts;
+}
+
+/// Queries SQL Server Browser over UDP (`browser_port`, normally `1434`) for `instance` on `host`
+/// with a strict bounded `timeout` (clamped to `<= 1.5s` by callers when unspecified).
+pub fn resolve_instance_port(
+    host: StringView,
+    instance: StringView,
+    browser_port: u16,
+    timeout: Duration
+): u16 fails SqlError {
+    let req = try build_browser_request(instance);
+    let addrs = match tcp::resolve_host(host, browser_port) {
+        ok(list) => move list,
+        err(e) => {
+            var se = SqlError.with_detail(
+                .io_error,
+                e.code,
+                "failed to resolve host for SQL Server Browser UDP query"
+            );
+            se.cause = SqlCause.connection_lost;
+            return err(move se);
+        },
+    };
+    if (addrs.is_empty()) {
+        return err(
+            SqlError.with_detail(.io_error, 0, "no addresses resolved for SQL Server Browser")
+        );
+    }
+    let deadline = if let dl = Instant.now().checked_add(timeout) { dl } else { Instant.now() };
+
+    var last_err: SqlError? = null;
+    var ai: usize = 0;
+    while (ai < addrs.len()) {
+        let target = addrs[ai];
+        let bind_addr = if (target.ip.is_v6()) {
+            SocketAddr { ip: IpAddr.v6 { addr: Ipv6Addr.unspecified() }, port: 0 }
+        } else {
+            SocketAddr { ip: IpAddr.v4 { addr: Ipv4Addr.unspecified() }, port: 0 }
+        };
+        var sock_opt: UdpSocket? = null;
+        match UdpSocket.bind(bind_addr, browser_udp_options()) {
+            ok(s) => {
+                sock_opt = move s;
+            },
+            err(e) => {
+                last_err = SqlError.with_detail(
+                    .io_error,
+                    e.code,
+                    "failed to bind UDP socket for SQL Server Browser"
+                );
+                ai += 1;
+                continue;
+            },
+        }
+        let sock = if let bound = move sock_opt {
+            move bound
+        } else {
+            ai += 1;
+            continue;
+        };
+        match sock.send_to(req.as_slice(), target) {
+            ok(_) => {},
+            err(e) => {
+                last_err = SqlError.with_detail(
+                    .io_error,
+                    e.code,
+                    "failed to send SQL Server Browser UDP request"
+                );
+                ai += 1;
+                continue;
+            },
+        }
+
+        var buf: u8[MAX_BROWSER_RESP_BYTES + 16] = [0; MAX_BROWSER_RESP_BYTES + 16];
+        var attempt: usize = 0;
+        while (attempt < MAX_RECV_ATTEMPTS) {
+            let now = Instant.now();
+            match now.compare(&deadline) {
+                .less => {},
+                _ => {
+                    var te = SqlError.with_detail(
+                        .io_error,
+                        0,
+                        "SQL Server Browser (UDP 1434) resolution timed out"
+                    );
+                    te.cause = SqlCause.timeout;
+                    last_err = move te;
+                    break;
+                },
+            }
+            let rem = deadline.duration_since(now);
+            var ready = false;
+            var wait_failed = false;
+            match sock.wait_readable(rem) {
+                ok(b) => {
+                    ready = b;
+                },
+                err(e) => {
+                    last_err = SqlError.with_detail(
+                        .io_error,
+                        e.code,
+                        "SQL Server Browser UDP poll failed"
+                    );
+                    wait_failed = true;
+                },
+            }
+            if (wait_failed) {
+                break;
+            }
+            if (!ready) {
+                var te = SqlError.with_detail(
+                    .io_error,
+                    0,
+                    "SQL Server Browser (UDP 1434) resolution timed out"
+                );
+                te.cause = SqlCause.timeout;
+                last_err = move te;
+                break;
+            }
+            match sock.recv_from(&mut buf) {
+                ok(pkt) => {
+                    if (pkt.from.port == target.port) {
+                        return parse_browser_response(buf[0..pkt.len], instance);
+                    }
+                },
+                err(_) => {},
+            }
+            attempt += 1;
+        }
+        ai += 1;
+    }
+
+    if let le = move last_err {
+        return err(move le);
+    }
+    var te = SqlError.with_detail(
+        .io_error,
+        0,
+        "SQL Server Browser (UDP 1434) resolution failed"
+    );
+    te.cause = SqlCause.timeout;
+    return err(move te);
+}

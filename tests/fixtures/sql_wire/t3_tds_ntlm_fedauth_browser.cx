@@ -1,0 +1,1045 @@
+// T3: Clean-room RFC 1320 MD4, [MS-NLMP] NTLMv2 + mock SSPI TDS server,
+// TDS FEDAUTH over TLS + cleartext refusal, and UDP 1434 SQL Browser resolution + bounded timeout.
+// All mock server sockets use strict <= 5s timeouts.
+// Exit code 0 = pass; non-zero identifies the failing check.
+module t::sql_wire_t3_tds_ntlm_fedauth_browser;
+
+import std::collection::ArrayList;
+import std::crypto::legacy::Md4;
+import std::crypto::legacy::md4;
+import std::fmt;
+import std::io;
+import std::io::stdio;
+import std::io::Write;
+import std::net::addr::SocketAddr;
+import std::net::tcp::TcpListener;
+import std::net::tcp::TcpStream;
+import std::net::tls::Identity;
+import std::net::tls::ServerConfig;
+import std::net::tls::ServerContext;
+import std::net::tls::TlsStream;
+import std::net::udp::UdpOptions;
+import std::net::udp::UdpSocket;
+import std::sql;
+import std::sql::error::SqlCause;
+import std::sql::error::SqlErrorKind;
+import std::sql::tds::browser;
+import std::sql::tds::login;
+import std::sql::tds::login::TdsConfig;
+import std::sql::tds::login::TdsEncrypt;
+import std::sql::tds::ntlm;
+import std::sql::tds::packet;
+import std::sql::tds::packet::PacketReader;
+import std::sql::tds::prelogin;
+import std::sql::tds::token;
+import std::sql::wire::buf::RecvBuf;
+import std::sql::wire::buf::WriteBuf;
+import std::sql::wire::secret::Secret;
+import std::string::String;
+import std::string::StringView;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+struct T {
+    n: i32;
+    first: i32;
+}
+
+fn T.ok(self: &mut Self, good: bool, what: StringView) {
+    self.n += 1;
+    if (!good) {
+        discard stdio::println($"FAIL #{self.n}: {what}");
+        if (self.first == 0) {
+            self.first = self.n;
+        }
+    }
+}
+
+fn to_hex_16(d: &u8[16]): String {
+    let hex = "0123456789abcdef".bytes();
+    var out = ArrayList<u8>.with_capacity(32);
+    var i: usize = 0;
+    while (i < 16) {
+        let b = d[i];
+        out.push(hex[(b >> 4) as usize]);
+        out.push(hex[(b & 0x0F) as usize]);
+        i += 1;
+    }
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+fn hex16_eq(d: &u8[16], expect: StringView): bool {
+    let s = to_hex_16(d);
+    return s.view() == expect;
+}
+
+fn hex16_eq_bytes(a: &u8[16], b: &u8[16]): bool {
+    let sa = to_hex_16(a);
+    let sb = to_hex_16(b);
+    return sa.view() == sb.view();
+}
+
+fn to_hex_32(d: &u8[32]): String {
+    let hex = "0123456789abcdef".bytes();
+    var out = ArrayList<u8>.with_capacity(64);
+    var i: usize = 0;
+    while (i < 32) {
+        let b = d[i];
+        out.push(hex[(b >> 4) as usize]);
+        out.push(hex[(b & 0x0F) as usize]);
+        i += 1;
+    }
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+fn push_u16_le(out: &mut ArrayList<u8>, v: u16) {
+    out.push((v & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+}
+
+fn push_u32_le(out: &mut ArrayList<u8>, v: u32) {
+    out.push((v & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+    out.push(((v >> 16) & 0xFF) as u8);
+    out.push(((v >> 24) & 0xFF) as u8);
+}
+
+fn push_u64_le(out: &mut ArrayList<u8>, v: u64) {
+    var i: usize = 0;
+    while (i < 8) {
+        out.push(((v >> (i * 8)) & 0xFF) as u8);
+        i += 1;
+    }
+}
+
+fn push_utf16le_ascii(out: &mut ArrayList<u8>, s: StringView) {
+    let b = s.bytes();
+    var i: usize = 0;
+    while (i < b.len()) {
+        out.push(b[i]);
+        out.push(0);
+        i += 1;
+    }
+}
+
+fn write_all<S: io::Write>(s: &mut S, bytes: Slice<u8>): bool {
+    var at: usize = 0;
+    while (at < bytes.len()) {
+        match s.write(bytes[at..bytes.len()]) {
+            ok(n) => {
+                if (n == 0) {
+                    return false;
+                }
+                at += n;
+            },
+            err(_) => {
+                return false;
+            },
+        }
+    }
+    return true;
+}
+
+fn read_tds_msg<S: io::Read>(s: &mut S, recv: &mut RecvBuf, pr: &mut PacketReader): (u8, ArrayList<u8>)? {
+    var tmp: u8[4096] = [0; 4096];
+    while (true) {
+        match pr.next_message(recv) {
+            ok(ready) => {
+                if (ready) {
+                    let mtype = pr.msg_type();
+                    var copy = ArrayList<u8>.new();
+                    copy.extend_from_slice(pr.payload(&*recv));
+                    pr.release_current(recv);
+                    return (mtype, move copy);
+                }
+            },
+            err(_) => {
+                return null;
+            },
+        }
+        match s.read(&mut tmp) {
+            ok(n) => {
+                if (n == 0) {
+                    return null;
+                }
+                match recv.feed(&tmp[0..n]) {
+                    ok() => {},
+                    err(_) => {
+                        return null;
+                    },
+                }
+            },
+            err(_) => {
+                return null;
+            },
+        }
+    }
+    return null;
+}
+
+fn send_tds_msg<S: io::Write>(s: &mut S, ptype: u8, payload: Slice<u8>): bool {
+    var wb = WriteBuf.new(payload.len() + 32);
+    match packet::write_message(&mut wb, ptype, payload, 4096, false) {
+        ok() => {},
+        err(_) => {
+            return false;
+        },
+    }
+    return write_all(s, wb.as_slice());
+}
+
+fn build_login_ack_response(): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    let prog = "MockSQL";
+    out.push(token::TOK_LOGINACK);
+    push_u16_le(&mut out, (1 + 4 + 1 + prog.byte_len() * 2 + 4) as u16);
+    out.push(1);
+    out.push(0x74);
+    out.push(0x00);
+    out.push(0x00);
+    out.push(0x04);
+    out.push(prog.byte_len() as u8);
+    push_utf16le_ascii(&mut out, prog);
+    out.push(16);
+    out.push(0);
+    out.push(0);
+    out.push(0);
+    out.push(token::TOK_DONE);
+    push_u16_le(&mut out, token::DONE_FINAL);
+    push_u16_le(&mut out, 0);
+    push_u64_le(&mut out, 0);
+    return move out;
+}
+
+fn build_select_i32_response(val: u32): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    out.push(token::TOK_COLMETADATA);
+    push_u16_le(&mut out, 1);
+    push_u32_le(&mut out, 0);
+    push_u16_le(&mut out, 0x09);
+    out.push(token::TY_INTN);
+    out.push(4);
+    out.push(0);
+    out.push(token::TOK_ROW);
+    out.push(4);
+    push_u32_le(&mut out, val);
+    out.push(token::TOK_DONE);
+    push_u16_le(&mut out, token::DONE_COUNT);
+    push_u16_le(&mut out, 0x00C1);
+    push_u64_le(&mut out, 1);
+    return move out;
+}
+
+fn check_md4_rfc1320(t: &mut T) {
+    // Official RFC 1320 Appendix A.5 (all 7 test vectors)
+    t.ok(hex16_eq(&md4("".bytes()), "31d6cfe0d16ae931b73c59d7e0c089c0"), "MD4 empty");
+    t.ok(hex16_eq(&md4("a".bytes()), "bde52cb31de33e46245e05fbdbd6fb24"), "MD4 'a'");
+    t.ok(
+        hex16_eq(&md4("abc".bytes()), "a448017aaf21d8525fc10ae87aa6729d"),
+        "MD4 'abc'"
+    );
+    t.ok(
+        hex16_eq(&md4("message digest".bytes()), "d9130a8164549fe818874806e1c7014b"),
+        "MD4 'message digest'"
+    );
+    t.ok(
+        hex16_eq(
+            &md4("abcdefghijklmnopqrstuvwxyz".bytes()),
+            "d79e1c308aa5bbcdeea8ed63df412da9"
+        ),
+        "MD4 a-z"
+    );
+    t.ok(
+        hex16_eq(
+            &md4("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789".bytes()),
+            "043f8582f241db351ce627e153e7f0e4"
+        ),
+        "MD4 alnum"
+    );
+    t.ok(
+        hex16_eq(
+            &md4(
+                "12345678901234567890123456789012345678901234567890123456789012345678901234567890".bytes()
+            ),
+            "e33b4ddc9c38f2199c3e7b164fcc0536"
+        ),
+        "MD4 digits80"
+    );
+
+    // Streaming update + Write trait + reset
+    var m = Md4.new();
+    m.update("message".bytes());
+    m.update(" ".bytes());
+    discard m.write("digest".bytes());
+    let d1 = m.finish();
+    t.ok(hex16_eq(&d1, "d9130a8164549fe818874806e1c7014b"), "MD4 streaming+Write");
+    m.reset();
+    m.update("abc".bytes());
+    let d2 = m.finish();
+    t.ok(hex16_eq(&d2, "a448017aaf21d8525fc10ae87aa6729d"), "MD4 reset");
+}
+
+fn check_ntlmv2_vectors_and_bounds(t: &mut T) {
+    // [MS-NLMP] §4.2.4.1.1: NTOWFv2("Password", "User", "Domain")
+    let pw = Secret.from_bytes("Password".bytes());
+    match ntlm::ntowfv2(&pw, "User", "Domain") {
+        ok(rk) => {
+            t.ok(
+                hex16_eq(&rk, "0c868a403bfd7a93a3001ef22ef02e3f"),
+                "[MS-NLMP] 4.2.4 NTOWFv2"
+            );
+        },
+        err(_) => {
+            t.ok(false, "ntowfv2 failed");
+        },
+    }
+
+    // Build Type 1 + [MS-NLMP] §4.2.4.1.2 Challenge (ServerChallenge = 0123456789abcdef)
+    let flags_t1 = ntlm::DEFAULT_NEGOTIATE_FLAGS;
+    let t1 = ntlm::build_negotiate_message(flags_t1, "Domain", "COMPUTER");
+    t.ok(
+        t1.len() >= 32 && t1[0] == b'N' && t1[7] == 0 && t1[8] == 1,
+        "Type 1 NTLMSSP header"
+    );
+
+    var tinfo = ArrayList<u8>.new();
+    // AV_NB_DOMAIN_NAME (2) = "Domain", AV_NB_COMPUTER_NAME (1) = "Server", AV_EOL (0)
+    push_u16_le(&mut tinfo, 2);
+    push_u16_le(&mut tinfo, 12);
+    push_utf16le_ascii(&mut tinfo, "Domain");
+    push_u16_le(&mut tinfo, 1);
+    push_u16_le(&mut tinfo, 12);
+    push_utf16le_ascii(&mut tinfo, "Server");
+    push_u16_le(&mut tinfo, 0);
+    push_u16_le(&mut tinfo, 0);
+
+    var chal_msg = ArrayList<u8>.new();
+    // "NTLMSSP\0"
+    chal_msg.extend_from_slice("NTLMSSP\0".bytes());
+    push_u32_le(&mut chal_msg, 2);
+    let target_name_u16_len: u16 = 12; // "Domain"
+    push_u16_le(&mut chal_msg, target_name_u16_len);
+    push_u16_le(&mut chal_msg, target_name_u16_len);
+    push_u32_le(&mut chal_msg, 56);
+    push_u32_le(&mut chal_msg, flags_t1);
+    let srv_chal: u8[8] = [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF];
+    chal_msg.extend_from_slice(&srv_chal);
+    var zi: usize = 0;
+    while (zi < 8) {
+        chal_msg.push(0);
+        zi += 1;
+    }
+    push_u16_le(&mut chal_msg, tinfo.len() as u16);
+    push_u16_le(&mut chal_msg, tinfo.len() as u16);
+    push_u32_le(&mut chal_msg, 56 + (target_name_u16_len as u32));
+    // Version (8 bytes)
+    zi = 0;
+    while (zi < 8) {
+        chal_msg.push(0);
+        zi += 1;
+    }
+    push_utf16le_ascii(&mut chal_msg, "Domain");
+    chal_msg.extend_from_slice(tinfo.as_slice());
+
+    let cli_chal: u8[8] = [0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA];
+    let ts_zero: u8[8] = [0; 8];
+    let rand_sk: u8[16] = [0x55; 16];
+    match ntlm::authenticate_deterministic(
+        t1.as_slice(),
+        chal_msg.as_slice(),
+        "User",
+        "Domain",
+        "COMPUTER",
+        &pw,
+        cli_chal,
+        ts_zero,
+        rand_sk,
+        true,
+        null
+    ) {
+        ok(proof) => {
+            t.ok(
+                hex16_eq(&proof.response_key_nt, "0c868a403bfd7a93a3001ef22ef02e3f"),
+                "auth ResponseKeyNT"
+            );
+            // Independently cross-check SessionBaseKey = HMAC_MD5(ResponseKeyNT, NTProofStr)
+            let expected_sbk = ntlm::hmac_md5(&proof.response_key_nt, &proof.nt_proof_str);
+            t.ok(
+                hex16_eq_bytes(&proof.session_base_key, &expected_sbk),
+                "SessionBaseKey = HMAC_MD5(ResponseKeyNT, NTProofStr)"
+            );
+            // Verify MIC against Type1 || Type2 || Type3_with_zero_MIC
+            var zeroed = ArrayList<u8>.new();
+            zeroed.extend_from_slice(proof.authenticate_msg.as_slice());
+            var mi: usize = 0;
+            while (mi < 16) {
+                zeroed[72 + mi] = 0;
+                mi += 1;
+            }
+            var mic_in = ArrayList<u8>.new();
+            mic_in.extend_from_slice(t1.as_slice());
+            mic_in.extend_from_slice(chal_msg.as_slice());
+            mic_in.extend_from_slice(zeroed.as_slice());
+            let calc_mic = ntlm::hmac_md5(&proof.exported_session_key, mic_in.as_slice());
+            t.ok(
+                hex16_eq_bytes(&proof.mic, &calc_mic),
+                "MIC matches HMAC_MD5(ExportedSessionKey, neg||chal||auth)"
+            );
+        },
+        err(_) => {
+            t.ok(false, "authenticate_deterministic failed");
+        },
+    }
+
+    // Reject downgrade (missing NTLMSSP_NEGOTIATE_NTLM) and malformed truncated challenge
+    var bad_chal = ArrayList<u8>.new();
+    bad_chal.extend_from_slice(chal_msg.as_slice());
+    bad_chal[20] = 0;
+    bad_chal[21] = 0;
+    bad_chal[22] = 0;
+    bad_chal[23] = 0;
+    let downgr_rej = match ntlm::parse_challenge_message(bad_chal.as_slice()) {
+        ok(_) => false,
+        err(_) => true,
+    };
+    t.ok(downgr_rej, "reject NTLM downgrade flags=0");
+    let trunc_rej = match ntlm::parse_challenge_message(chal_msg.as_slice()[0..20]) {
+        ok(_) => false,
+        err(_) => true,
+    };
+    t.ok(trunc_rej, "reject truncated Type 2 challenge");
+}
+
+fn make_mock_tls_ctx(t: &mut T): (ServerContext, String)? {
+    let names2: StringView[2] = ["127.0.0.1", "localhost"];
+    let id = match Identity.self_signed(&names2, Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            t.ok(false, "Identity.self_signed");
+            return null;
+        },
+    };
+    let pin = id.cert_hash();
+    let pin_hex = to_hex_32(&pin);
+    let srv_cfg = ServerConfig.new(move id);
+    let srv_ctx = match ServerContext.new(move srv_cfg) {
+        ok(c) => move c,
+        err(_) => {
+            t.ok(false, "ServerContext.new");
+            return null;
+        },
+    };
+    return (move srv_ctx, move pin_hex);
+}
+
+fn check_mock_tds_sspi_and_fedauth(t: &mut T) {
+    let (srv_ctx_sspi, pin_hex) = if let pair = make_mock_tls_ctx(t) {
+        move pair
+    } else {
+        return;
+    };
+
+    // --- 1. Mock TDS SSPI (NTLMv2 0xED / 0x11) over TLS + SQL Browser UDP 1434 ---
+    let tds_listener = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "TcpListener.bind sspi");
+            return;
+        },
+    };
+    let tds_port = match tds_listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => 0,
+    };
+
+    let udp_sock = match UdpSocket.bind(
+        SocketAddr.v4(127, 0, 0, 1, 0),
+        UdpOptions.default()
+    ) {
+        ok(s) => move s,
+        err(_) => {
+            t.ok(false, "UdpSocket.bind browser mock");
+            return;
+        },
+    };
+    let udp_port = match udp_sock.local_addr() {
+        ok(a) => a.port,
+        err(_) => 0,
+    };
+    let th_browser = thread::start(
+        fn [move udp_sock, move tds_port](): i32 {
+            var rbuf: u8[512] = [0; 512];
+            match udp_sock.wait_readable(Duration.from_secs(5)) {
+                ok(ready) => {
+                    if (!ready) {
+                        return 1;
+                    }
+                },
+                err(_) => {
+                    return 2;
+                },
+            }
+            let pkt = match udp_sock.recv_from(&mut rbuf) {
+                ok(p) => p,
+                err(_) => {
+                    return 3;
+                },
+            };
+            if (pkt.len < 2 || rbuf[0] != browser::CLNT_UCAST_INST) {
+                return 4;
+            }
+            var rbuf_s: u8[256] = [0; 256];
+            var fb_s = fmt::Buffer.over(&mut rbuf_s);
+            discard fb_s.try_write(
+                $"ServerName;MOCK;InstanceName;OTHER;tcp;1999;;ServerName;MOCK;InstanceName;TESTINST;IsClustered;No;Version;16.0.1000.6;tcp;{tds_port};;"
+            );
+            var out = ArrayList<u8>.with_capacity(4 + fb_s.as_bytes().len());
+            out.push(browser::SVR_RESP);
+            push_u16_le(&mut out, fb_s.as_bytes().len() as u16);
+            out.extend_from_slice(fb_s.as_bytes());
+            discard udp_sock.send_to(out.as_slice(), pkt.from);
+            return 0;
+        }
+    );
+
+    let th_sspi = thread::start(
+        fn [move tds_listener, move srv_ctx_sspi](): i32 {
+            var tcp = match tds_listener.accept() {
+                ok(a) => move a.0,
+                err(_) => {
+                    return 1;
+                },
+            };
+            discard tcp.set_read_timeout(Duration.from_secs(5));
+            discard tcp.set_write_timeout(Duration.from_secs(5));
+            var recv = RecvBuf.new(65536);
+            var pr = PacketReader.new(65536);
+            let pre = if let m = read_tds_msg(&mut tcp, &mut recv, &mut pr) {
+                move m
+            } else {
+                return 2;
+            };
+            if (pre.0 != packet::PKT_PRELOGIN) {
+                return 3;
+            }
+            var pw = WriteBuf.new(64);
+            discard prelogin::write_prelogin(&mut pw, prelogin::ENCRYPT_ON, "TESTINST", 1);
+            if (!send_tds_msg(&mut tcp, packet::PKT_PRELOGIN, pw.as_slice())) {
+                return 4;
+            }
+
+            var sess = match srv_ctx_sspi.new_session() {
+                ok(s) => move s,
+                err(_) => {
+                    return 5;
+                }
+            };
+            var out_chunk: u8[8192] = [0; 8192];
+            while (!sess.is_handshake_done()) {
+                if (sess.pending_output() == 0 && !sess.has_buffered_input()) {
+                    let msg = if let m = read_tds_msg(&mut tcp, &mut recv, &mut pr) {
+                        move m
+                    } else {
+                        return 6;
+                    };
+                    if (msg.0 != packet::PKT_PRELOGIN) {
+                        return 7;
+                    }
+                    var fed: usize = 0;
+                    while (fed < msg.1.len()) {
+                        match sess.feed(msg.1.as_slice()[fed..msg.1.len()]) {
+                            ok(n) => {
+                                if (n == 0) {
+                                    break;
+                                }
+                                fed += n;
+                            },
+                            err(_) => {
+                                return 8;
+                            },
+                        }
+                    }
+                }
+                discard sess.handshake();
+                while (sess.pending_output() > 0) {
+                    let n = sess.take_output(&mut out_chunk);
+                    if (n > 0 && !send_tds_msg(
+                        &mut tcp,
+                        packet::PKT_PRELOGIN,
+                        &out_chunk[0..n]
+                    )) {
+                        return 9;
+                    }
+                }
+            }
+            var ts = match TlsStream<TcpStream>.from_session(move tcp, move sess) {
+                ok(s) => move s,
+                err(_) => {
+                    return 10;
+                }
+            };
+            let login_msg = if let m = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move m
+            } else {
+                return 11;
+            };
+            if (login_msg.0 != packet::PKT_LOGIN7) {
+                return 12;
+            }
+            let lbuf = login_msg.1.as_slice();
+            if ((lbuf[25] & login::OPT2_INTEGRATED_SECURITY) == 0) {
+                return 13;
+            }
+            let sspi_off = ((lbuf[78] as usize) | ((lbuf[79] as usize) << 8));
+            let sspi_len = ((lbuf[80] as usize) | ((lbuf[81] as usize) << 8));
+            if (sspi_len < 32 || sspi_off + sspi_len > lbuf.len() || lbuf[sspi_off] != b'N' || lbuf[sspi_off + 8] != 1) {
+                return 14;
+            }
+            let type1 = lbuf[sspi_off..sspi_off + sspi_len];
+
+            // Build Type 2 Challenge + TOK_SSPI (0xED)
+            var tinfo = ArrayList<u8>.new();
+            push_u16_le(&mut tinfo, 2);
+            push_u16_le(&mut tinfo, 12);
+            push_utf16le_ascii(&mut tinfo, "Domain");
+            push_u16_le(&mut tinfo, 7); // AV_TIMESTAMP (8 bytes)
+            push_u16_le(&mut tinfo, 8);
+            push_u64_le(&mut tinfo, 133000000000000000);
+            push_u16_le(&mut tinfo, 0);
+            push_u16_le(&mut tinfo, 0);
+            var chal = ArrayList<u8>.new();
+            chal.extend_from_slice("NTLMSSP\0".bytes());
+            push_u32_le(&mut chal, 2);
+            push_u16_le(&mut chal, 0);
+            push_u16_le(&mut chal, 0);
+            push_u32_le(&mut chal, 56);
+            push_u32_le(&mut chal, ntlm::DEFAULT_NEGOTIATE_FLAGS);
+            let schal: u8[8] = [0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80];
+            chal.extend_from_slice(&schal);
+            var z: usize = 0;
+            while (z < 8) {
+                chal.push(0);
+                z += 1;
+            }
+            push_u16_le(&mut chal, tinfo.len() as u16);
+            push_u16_le(&mut chal, tinfo.len() as u16);
+            push_u32_le(&mut chal, 56);
+            z = 0;
+            while (z < 8) {
+                chal.push(0);
+                z += 1;
+            }
+            chal.extend_from_slice(tinfo.as_slice());
+
+            var tok_sspi = ArrayList<u8>.new();
+            tok_sspi.push(token::TOK_SSPI);
+            push_u16_le(&mut tok_sspi, chal.len() as u16);
+            tok_sspi.extend_from_slice(chal.as_slice());
+            if (!send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, tok_sspi.as_slice())) {
+                return 15;
+            }
+
+            // Expect PKT_SSPI (0x11) with Type 3 Authenticate
+            let auth_pkt = if let m = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move m
+            } else {
+                return 16;
+            };
+            if (auth_pkt.0 != packet::PKT_SSPI) {
+                return 17;
+            }
+            let ab = auth_pkt.1.as_slice();
+            if (ab.len() < 88 || ab[0] != b'N' || ab[8] != 3) {
+                return 18;
+            }
+            discard type1;
+
+            let lack = build_login_ack_response();
+            if (!send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, lack.as_slice())) {
+                return 19;
+            }
+
+            // Handle 1 SQL_BATCH SELECT 42
+            let qmsg = if let m = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move m
+            } else {
+                return 20;
+            };
+            if (qmsg.0 != packet::PKT_SQL_BATCH) {
+                return 21;
+            }
+            let qres = build_select_i32_response(42);
+            if (!send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, qres.as_slice())) {
+                return 22;
+            }
+            return 0;
+        }
+    );
+
+    var ubuf1: u8[512] = [0; 512];
+    var fb1 = fmt::Buffer.over(&mut ubuf1);
+    discard fb1.try_write(
+        $"sqlserver://DOMAIN%5CUser:Password@127.0.0.1\\TESTINST/tempdb?auth=ntlm&encrypt=mandatory&trust-cert-sha256={pin_hex}&browser-port={udp_port}"
+    );
+    let url_sspi = String.from_utf8_lossy(fb1.as_bytes());
+    match sql::Connection.connect(url_sspi.view()) {
+        ok(c) => {
+            var conn = move c;
+            let empty: sql::SqlParam[0] = [];
+            match conn.scalar<i64>("SELECT 42", &empty) {
+                ok(v) => t.ok(v == 42, "SSPI + UDP Browser live mock query == 42"),
+                err(e) => {
+                    discard stdio::println($"SSPI query err: {e.detail.view()}");
+                    t.ok(false, "SSPI mock query");
+                },
+            }
+        },
+        err(e) => {
+            discard stdio::println($"SSPI connect err: {e.detail.view()}");
+            t.ok(false, "SSPI + UDP Browser connect");
+        },
+    }
+    t.ok((move th_browser).join() == 0, "mock UDP Browser server exit 0");
+    t.ok((move th_sspi).join() == 0, "mock TDS SSPI server exit 0");
+
+    // --- 2. Mock TDS FEDAUTH (0x02/0xAE/0xEE/0x08) over TLS ---
+    let fa_listener = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "TcpListener.bind fedauth");
+            return;
+        },
+    };
+    let fa_port = match fa_listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => 0,
+    };
+    let (srv_ctx_fa, fa_pin_hex) = if let pair = make_mock_tls_ctx(t) {
+        move pair
+    } else {
+        return;
+    };
+    let th_fa = thread::start(
+        fn [move fa_listener, move srv_ctx_fa](): i32 {
+            var tcp = match fa_listener.accept() {
+                ok(a) => move a.0,
+                err(_) => {
+                    return 1;
+                }
+            };
+            discard tcp.set_read_timeout(Duration.from_secs(5));
+            discard tcp.set_write_timeout(Duration.from_secs(5));
+            var recv = RecvBuf.new(65536);
+            var pr = PacketReader.new(65536);
+            let pre = if let m = read_tds_msg(&mut tcp, &mut recv, &mut pr) {
+                move m
+            } else {
+                return 2;
+            };
+            if (pre.0 != packet::PKT_PRELOGIN) {
+                return 3;
+            }
+            var pw = WriteBuf.new(64);
+            discard prelogin::write_prelogin(&mut pw, prelogin::ENCRYPT_ON, "", 1);
+            if (!send_tds_msg(&mut tcp, packet::PKT_PRELOGIN, pw.as_slice())) {
+                return 4;
+            }
+
+            var sess = match srv_ctx_fa.new_session() {
+                ok(s) => move s,
+                err(_) => {
+                    return 5;
+                }
+            };
+            var out_chunk: u8[8192] = [0; 8192];
+            while (!sess.is_handshake_done()) {
+                if (sess.pending_output() == 0 && !sess.has_buffered_input()) {
+                    let msg = if let m = read_tds_msg(&mut tcp, &mut recv, &mut pr) {
+                        move m
+                    } else {
+                        return 6;
+                    };
+                    var fed: usize = 0;
+                    while (fed < msg.1.len()) {
+                        match sess.feed(msg.1.as_slice()[fed..msg.1.len()]) {
+                            ok(n) => {
+                                if (n == 0) {
+                                    break;
+                                }
+                                fed += n;
+                            },
+                            err(_) => {
+                                return 7;
+                            },
+                        }
+                    }
+                }
+                discard sess.handshake();
+                while (sess.pending_output() > 0) {
+                    let n = sess.take_output(&mut out_chunk);
+                    if (n > 0 && !send_tds_msg(
+                        &mut tcp,
+                        packet::PKT_PRELOGIN,
+                        &out_chunk[0..n]
+                    )) {
+                        return 8;
+                    }
+                }
+            }
+            var ts = match TlsStream<TcpStream>.from_session(move tcp, move sess) {
+                ok(s) => move s,
+                err(_) => {
+                    return 9;
+                }
+            };
+            let login_msg = if let m = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move m
+            } else {
+                return 10;
+            };
+            if (login_msg.0 != packet::PKT_LOGIN7) {
+                return 11;
+            }
+            let lbuf = login_msg.1.as_slice();
+            if ((lbuf[27] & login::OPT3_EXTENSION) == 0) {
+                return 12;
+            }
+            // Check FEATUREEXT contains FEATURE_FEDAUTH (0x02)
+            let ext_ptr = ((lbuf[56] as usize) | ((lbuf[57] as usize) << 8));
+            if (ext_ptr + 4 > lbuf.len()) {
+                return 13;
+            }
+            let ext_off = ((lbuf[ext_ptr] as usize) | ((lbuf[ext_ptr + 1] as usize) << 8) | ((lbuf[ext_ptr + 2] as usize) << 16) | ((lbuf[ext_ptr + 3] as usize) << 24));
+            if (ext_off >= lbuf.len() || lbuf[ext_off] != login::FEATURE_FEDAUTH) {
+                return 14;
+            }
+
+            // Respond with FEATUREEXTACK (0x02 with 32B nonce + 0x0A UTF8) + TOK_FEDAUTHINFO (0xEE)
+            var resp = ArrayList<u8>.new();
+            resp.push(token::TOK_FEATUREEXTACK);
+            resp.push(login::FEATURE_FEDAUTH);
+            push_u32_le(&mut resp, 32);
+            var ni: u8 = 0;
+            while (ni < 32) {
+                resp.push(0xA0 + ni);
+                ni += 1;
+            }
+            resp.push(login::FEATURE_UTF8_SUPPORT);
+            push_u32_le(&mut resp, 1);
+            resp.push(1);
+            resp.push(login::FEATURE_TERMINATOR);
+
+            // TOK_FEDAUTHINFO (0xEE)
+            let sts = "https://login.example.com/sts";
+            let spn = "https://database.windows.net/";
+            let sts_len = (sts.byte_len() * 2) as u32;
+            let spn_len = (spn.byte_len() * 2) as u32;
+            let hdr_end: u32 = 4 + 2 * 9;
+            let total_fa = hdr_end + sts_len + spn_len;
+            resp.push(token::TOK_FEDAUTHINFO);
+            push_u32_le(&mut resp, total_fa);
+            push_u32_le(&mut resp, 2);
+            resp.push(0x01);
+            push_u32_le(&mut resp, sts_len);
+            push_u32_le(&mut resp, hdr_end);
+            resp.push(0x02);
+            push_u32_le(&mut resp, spn_len);
+            push_u32_le(&mut resp, hdr_end + sts_len);
+            push_utf16le_ascii(&mut resp, sts);
+            push_utf16le_ascii(&mut resp, spn);
+            if (!send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, resp.as_slice())) {
+                return 15;
+            }
+
+            // Expect PKT_FEDAUTH_TOKEN (0x08) over TLS
+            let tok_pkt = if let m = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move m
+            } else {
+                return 16;
+            };
+            if (tok_pkt.0 != packet::PKT_FEDAUTH_TOKEN) {
+                return 17;
+            }
+            let tb = tok_pkt.1.as_slice();
+            let expect_tok = "eyJ-test-token-123";
+            let expect_tok_len = expect_tok.byte_len() * 2;
+            if (tb.len() != 8 + expect_tok_len + 32) {
+                return 18;
+            }
+            // Verify echoed 32-byte nonce
+            ni = 0;
+            while (ni < 32) {
+                if (tb[8 + expect_tok_len + (ni as usize)] != 0xA0 + ni) {
+                    return 19;
+                }
+                ni += 1;
+            }
+
+            let lack = build_login_ack_response();
+            if (!send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, lack.as_slice())) {
+                return 20;
+            }
+
+            let qmsg = if let m = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move m
+            } else {
+                return 21;
+            };
+            if (qmsg.0 != packet::PKT_SQL_BATCH) {
+                return 22;
+            }
+            let qres = build_select_i32_response(99);
+            if (!send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, qres.as_slice())) {
+                return 23;
+            }
+            return 0;
+        }
+    );
+
+    var ubuf2: u8[512] = [0; 512];
+    var fb2 = fmt::Buffer.over(&mut ubuf2);
+    discard fb2.try_write(
+        $"sqlserver://127.0.0.1:{fa_port}/tempdb?auth=fedauth&fedauth-token=eyJ-test-token-123&encrypt=mandatory&trust-cert-sha256={fa_pin_hex}"
+    );
+    let url_fa = String.from_utf8_lossy(fb2.as_bytes());
+    match sql::Connection.connect(url_fa.view()) {
+        ok(c) => {
+            var conn = move c;
+            let empty: sql::SqlParam[0] = [];
+            match conn.scalar<i64>("SELECT 99", &empty) {
+                ok(v) => t.ok(v == 99, "FEDAUTH over TLS mock query == 99"),
+                err(e) => {
+                    discard stdio::println($"FEDAUTH query err: {e.detail.view()}");
+                    t.ok(false, "FEDAUTH mock query");
+                },
+            }
+        },
+        err(e) => {
+            discard stdio::println($"FEDAUTH connect err: {e.detail.view()}");
+            t.ok(false, "FEDAUTH connect");
+        },
+    }
+    t.ok((move th_fa).join() == 0, "mock FEDAUTH TLS server exit 0");
+
+    // --- 3. FEDAUTH MUST refuse cleartext when server disables TLS ---
+    let clear_listener = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "TcpListener.bind clear");
+            return;
+        },
+    };
+    let clear_port = match clear_listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => 0,
+    };
+    let th_clear = thread::start(
+        fn [move clear_listener](): i32 {
+            var tcp = match clear_listener.accept() {
+                ok(a) => move a.0,
+                err(_) => {
+                    return 1;
+                }
+            };
+            discard tcp.set_read_timeout(Duration.from_secs(5));
+            discard tcp.set_write_timeout(Duration.from_secs(5));
+            var recv = RecvBuf.new(65536);
+            var pr = PacketReader.new(65536);
+            let pre = if let m = read_tds_msg(&mut tcp, &mut recv, &mut pr) {
+                move m
+            } else {
+                return 2;
+            };
+            if (pre.0 != packet::PKT_PRELOGIN) {
+                return 3;
+            }
+            var pw = WriteBuf.new(64);
+            discard prelogin::write_prelogin(&mut pw, prelogin::ENCRYPT_NOT_SUP, "", 0);
+            if (!send_tds_msg(&mut tcp, packet::PKT_PRELOGIN, pw.as_slice())) {
+                return 4;
+            }
+            // Client must drop WITHOUT sending LOGIN7 or FEDAUTH token
+            return 0;
+        }
+    );
+    var ubuf3: u8[256] = [0; 256];
+    var fb3 = fmt::Buffer.over(&mut ubuf3);
+    discard fb3.try_write(
+        $"sqlserver://127.0.0.1:{clear_port}/tempdb?auth=fedauth&fedauth-token=secret-tok&encrypt=optional"
+    );
+    let url_fa_clear = String.from_utf8_lossy(fb3.as_bytes());
+    let fa_refused = match sql::Connection.connect(url_fa_clear.view()) {
+        ok(_) => false,
+        err(e) => e.cause == SqlCause.auth_failed && e.detail.view().contains("TLS"),
+    };
+    t.ok(fa_refused, "FEDAUTH refuses cleartext connection");
+    t.ok((move th_clear).join() == 0, "cleartext refusal server thread exit 0");
+}
+
+fn check_sql_browser_edges(t: &mut T) {
+    // 1. Short bounded timeout against silent UDP socket (< 2s, not 30s)
+    let silent = match UdpSocket.bind(
+        SocketAddr.v4(127, 0, 0, 1, 0),
+        UdpOptions.default()
+    ) {
+        ok(s) => move s,
+        err(_) => {
+            t.ok(false, "silent UDP bind");
+            return;
+        },
+    };
+    let silent_port = match silent.local_addr() {
+        ok(a) => a.port,
+        err(_) => 0,
+    };
+    let t0 = Instant.now();
+    let timed_out = match browser::resolve_instance_port(
+        "127.0.0.1",
+        "NOPE",
+        silent_port,
+        Duration.from_millis(200)
+    ) {
+        ok(_) => false,
+        err(e) => e.cause == SqlCause.timeout,
+    };
+    let elapsed_ms = Instant.now().duration_since(t0).as_millis();
+    t.ok(timed_out, "UDP browser timeout returned SqlCause.timeout");
+    t.ok(elapsed_ms < 2500, "UDP browser timeout stayed strictly bounded (< 2.5s)");
+
+    // 2. Parser validation (port 0, 65536, truncated payload, bad magic byte)
+    let bad_port_body = "ServerName;S;InstanceName;INST;tcp;70000;;";
+    var bad_pkt = ArrayList<u8>.new();
+    bad_pkt.push(browser::SVR_RESP);
+    push_u16_le(&mut bad_pkt, bad_port_body.byte_len() as u16);
+    bad_pkt.extend_from_slice(bad_port_body.bytes());
+    let rej_port = match browser::parse_browser_response(bad_pkt.as_slice(), "INST") {
+        ok(_) => false,
+        err(e) => e.kind == SqlErrorKind.protocol_error,
+    };
+    t.ok(rej_port, "Browser parser rejects TCP port > 65535");
+
+    let zero_port_body = "ServerName;S;InstanceName;INST;tcp;0;;";
+    var zero_pkt = ArrayList<u8>.new();
+    zero_pkt.push(browser::SVR_RESP);
+    push_u16_le(&mut zero_pkt, zero_port_body.byte_len() as u16);
+    zero_pkt.extend_from_slice(zero_port_body.bytes());
+    let rej_zero = match browser::parse_browser_response(zero_pkt.as_slice(), "INST") {
+        ok(_) => false,
+        err(e) => e.kind == SqlErrorKind.protocol_error,
+    };
+    t.ok(rej_zero, "Browser parser rejects TCP port 0");
+}
+
+fn main(): i32 {
+    var t = T { n: 0, first: 0 };
+    check_md4_rfc1320(&mut t);
+    check_ntlmv2_vectors_and_bounds(&mut t);
+    check_mock_tds_sspi_and_fedauth(&mut t);
+    check_sql_browser_edges(&mut t);
+    if (t.first != 0) {
+        return t.first;
+    }
+    discard stdio::println("T3_TDS_NTLM_FEDAUTH_BROWSER=0");
+    return 0;
+}

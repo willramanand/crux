@@ -20,7 +20,9 @@ import std::crypto;
 import std::fs;
 import std::memory::AllocRef;
 import std::ops::Eq;
+import std::sql::error::SqlCause;
 import std::sql::error::SqlError;
+import std::sql::tds::browser;
 import std::sql::tds::packet;
 import std::sql::wire::secret::Secret;
 import std::sql::wire::url;
@@ -41,6 +43,8 @@ pub const OPT1_SET_LANG_ON: u8 = 0x80;
 pub const OPT2_INIT_LANG_FATAL: u8 = 0x01;
 /// Enable ODBC-compatible ANSI session settings (`ANSI_NULLS`, `QUOTED_IDENTIFIER`, etc.).
 pub const OPT2_ODBC: u8 = 0x02;
+/// Enable SSPI / integrated security (`fIntSecurity`, `[MS-TDS]` 2.2.6.3).
+pub const OPT2_INTEGRATED_SECURITY: u8 = 0x80;
 
 /// `TypeFlags` bits (`[MS-TDS]` 2.2.6.3).
 pub const TYPE_READONLY_INTENT: u8 = 0x20;
@@ -50,8 +54,12 @@ pub const OPT3_UNKNOWN_COLLATION_HANDLING: u8 = 0x08;
 pub const OPT3_EXTENSION: u8 = 0x10;
 
 /// `FEATUREEXT` feature identifiers (`[MS-TDS]` 2.2.6.3 / 2.2.7.27).
+pub const FEATURE_FEDAUTH: u8 = 0x02;
 pub const FEATURE_UTF8_SUPPORT: u8 = 0x0A;
 pub const FEATURE_TERMINATOR: u8 = 0xFF;
+
+/// `FEDAUTH` `FEATUREEXT` option byte: SecurityToken (`0x02`) / ADAL (`0x04`) without echo.
+pub const FEDAUTH_OPT_ADAL: u8 = 0x04;
 
 /// Default TDS connection port.
 pub const DEFAULT_TDS_PORT: u16 = 1433;
@@ -102,8 +110,20 @@ pub struct TdsConfig {
     pub password: Secret;
     /// Initial database name (empty for login default).
     pub database: String;
-    /// Optional SQL Server named instance (sent in `PRELOGIN` `INSTOPT`).
+    /// Optional SQL Server named instance (sent in `PRELOGIN` `INSTOPT` and resolved via UDP 1434 when port is implicit).
     pub instance: String;
+    /// NTLM authentication domain (optional).
+    pub domain: String;
+    /// NTLM workstation name (default `"crux"`).
+    pub workstation: String;
+    /// Enable NTLMv2 SSPI authentication (`0xED` / `0x11`).
+    pub use_ntlm: bool;
+    /// Federated Authentication (`FEDAUTH`) bearer access token (requires active TLS).
+    pub access_token: Secret?;
+    /// Whether an explicit TCP port was provided (disables UDP 1434 SQL Browser resolution when `true` and `port != 0`).
+    pub explicit_port: bool;
+    /// SQL Server Browser UDP port (default `1434`).
+    pub browser_port: u16;
     /// Application name reported in `LOGIN7` (default `"crux"`).
     pub application_name: String;
     /// TLS encryption mode (`mandatory` by default).
@@ -141,6 +161,12 @@ pub fn TdsConfig.default(): TdsConfig {
         password: Secret.empty(),
         database: String.new(),
         instance: String.new(),
+        domain: String.new(),
+        workstation: String.from("crux"),
+        use_ntlm: false,
+        access_token: null,
+        explicit_port: false,
+        browser_port: browser::SQL_BROWSER_PORT,
         application_name: String.from("crux"),
         encrypt: .mandatory,
         ssl_ca_pem: null,
@@ -171,6 +197,10 @@ pub fn TdsConfig.clone(self: &Self): TdsConfig {
     if let k = &self.ssl_key_pem {
         key_copy = Secret.from_bytes(k.expose());
     }
+    var tok_copy: Secret? = null;
+    if let tok = &self.access_token {
+        tok_copy = Secret.from_bytes(tok.expose());
+    }
     return TdsConfig {
         host: String.from(self.host.view()),
         port: self.port,
@@ -178,6 +208,12 @@ pub fn TdsConfig.clone(self: &Self): TdsConfig {
         password: Secret.from_bytes(self.password.expose()),
         database: String.from(self.database.view()),
         instance: String.from(self.instance.view()),
+        domain: String.from(self.domain.view()),
+        workstation: String.from(self.workstation.view()),
+        use_ntlm: self.use_ntlm,
+        access_token: move tok_copy,
+        explicit_port: self.explicit_port,
+        browser_port: self.browser_port,
         application_name: String.from(self.application_name.view()),
         encrypt: self.encrypt,
         ssl_ca_pem: move ca_copy,
@@ -451,7 +487,121 @@ pub fn validate_config(cfg: &TdsConfig) fails SqlError {
             )
         );
     }
+    if (cfg.use_ntlm && cfg.access_token != null) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "SQL Server NTLM and FEDAUTH authentication cannot both be enabled"
+            )
+        );
+    }
+    if let tok = &cfg.access_token {
+        if (tok.expose().len() == 0) {
+            return err(
+                SqlError.with_detail(
+                    .invalid_argument,
+                    0,
+                    "SQL Server FEDAUTH access token must not be empty"
+                )
+            );
+        }
+    }
+    if (cfg.browser_port == 0) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "SQL Server browser_port must be in 1..=65535"
+            )
+        );
+    }
     return ok();
+}
+
+fn has_explicit_port(conn_str: StringView, parsed_port: u16): bool {
+    if (parsed_port != DEFAULT_TDS_PORT) {
+        return true;
+    }
+    let b = conn_str.bytes();
+    let n = b.len();
+    if (n >= 12) {
+        let pfx = "sqlserver://".bytes();
+        var is_url = true;
+        var pi: usize = 0;
+        while (pi < 12) {
+            if (b[pi].to_ascii_lowercase() != pfx[pi]) {
+                is_url = false;
+                break;
+            }
+            pi += 1;
+        }
+        if (is_url) {
+            var i: usize = 12;
+            var in_bracket = false;
+            var saw_colon = false;
+            while (i < n && b[i] != 47 && b[i] != 63 && b[i] != 35) {
+                if (b[i] == 64) {
+                    saw_colon = false;
+                    in_bracket = false;
+                } else if (b[i] == 91) {
+                    in_bracket = true;
+                } else if (b[i] == 93) {
+                    in_bracket = false;
+                } else if (b[i] == 58 && !in_bracket) {
+                    saw_colon = true;
+                }
+                i += 1;
+            }
+            return saw_colon;
+        }
+    }
+    var pos: usize = 0;
+    while (pos < n) {
+        while (pos < n && (b[pos] == 32 || b[pos] == 9 || b[pos] == 59)) {
+            pos += 1;
+        }
+        if (pos >= n) {
+            break;
+        }
+        var eq = pos;
+        while (eq < n && b[eq] != 61) {
+            eq += 1;
+        }
+        if (eq >= n) {
+            break;
+        }
+        var key_bytes = ArrayList<u8>.new();
+        var ki = pos;
+        while (ki < eq) {
+            if (b[ki] != 32 && b[ki] != 9) {
+                key_bytes.push(b[ki].to_ascii_lowercase());
+            }
+            ki += 1;
+        }
+        var end = eq + 1;
+        while (end < n && b[end] != 59) {
+            end += 1;
+        }
+        let kv = match utf8::view(key_bytes.as_slice()) {
+            ok(v) => v,
+            err(_) => "",
+        };
+        if (kv == "port") {
+            return true;
+        }
+        if (kv == "server" || kv == "datasource" || kv == "address" || kv == "addr" || kv == "networkaddress") {
+            var vi = eq + 1;
+            while (vi < end) {
+                if (b[vi] == 44) {
+                    return true;
+                }
+                vi += 1;
+            }
+        }
+        pos = end + 1;
+    }
+    return false;
 }
 
 /// Parses a `sqlserver://` URL or ADO keyword connection string into `TdsConfig`.
@@ -476,12 +626,18 @@ pub fn TdsConfig.from_url(conn_str: StringView): TdsConfig fails SqlError {
     }
     var cfg = TdsConfig.default();
     if (!parsed.host.is_empty()) {
-        cfg.host = String.from(parsed.host.view());
+        let (h_only, inst_opt) = try browser::split_host_instance(parsed.host.view());
+        cfg.host = move h_only;
+        if let inst = move inst_opt {
+            cfg.instance = move inst;
+        }
     }
     cfg.port = parsed.port;
+    cfg.explicit_port = has_explicit_port(conn_str, parsed.port);
     cfg.user = String.from(parsed.user.view());
     cfg.password = Secret.from_bytes(parsed.password.expose());
     cfg.database = String.from(parsed.database.view());
+    var want_fedauth = false;
 
     var i: usize = 0;
     while (i < parsed.params.len()) {
@@ -568,12 +724,83 @@ pub fn TdsConfig.from_url(conn_str: StringView): TdsConfig fails SqlError {
             }
         } else if (eq_ascii_ci(k, "instance")) {
             cfg.instance = String.from(v);
+        } else if (eq_ascii_ci(k, "auth") || eq_ascii_ci(k, "authentication")) {
+            if (eq_ascii_ci(v, "ntlm") || eq_ascii_ci(v, "sspi") || eq_ascii_ci(v, "integrated") || eq_ascii_ci(
+                v,
+                "activedirectoryintegrated"
+            )) {
+                cfg.use_ntlm = true;
+            } else if (eq_ascii_ci(v, "fedauth") || eq_ascii_ci(v, "activedirectoryaccesstoken") || eq_ascii_ci(
+                v,
+                "accesstoken"
+            )) {
+                cfg.use_ntlm = false;
+                want_fedauth = true;
+            } else if (eq_ascii_ci(v, "sql") || eq_ascii_ci(v, "sqlpassword")) {
+                cfg.use_ntlm = false;
+                want_fedauth = false;
+            } else {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "unknown SQL Server authentication mode"
+                    )
+                );
+            }
+        } else if (eq_ascii_ci(k, "integratedsecurity") || eq_ascii_ci(k, "integrated-security") || eq_ascii_ci(
+            k,
+            "integrated_security"
+        )) {
+            if (eq_ascii_ci(v, "sspi")) {
+                cfg.use_ntlm = true;
+            } else {
+                cfg.use_ntlm = try parse_bool_param(v, k);
+            }
+        } else if (eq_ascii_ci(k, "domain")) {
+            cfg.domain = String.from(v);
+        } else if (eq_ascii_ci(k, "workstation") || eq_ascii_ci(k, "wsid")) {
+            cfg.workstation = String.from(v);
+        } else if (eq_ascii_ci(k, "fedauth-token") || eq_ascii_ci(k, "fedauth_token") || eq_ascii_ci(
+            k,
+            "access-token"
+        ) || eq_ascii_ci(k, "access_token") || eq_ascii_ci(k, "accesstoken")) {
+            cfg.access_token = Secret.from_bytes(v.bytes());
+        } else if (eq_ascii_ci(k, "browser-port") || eq_ascii_ci(k, "browser_port")) {
+            let bp = try parse_uint_param(v, k);
+            if (bp == 0 || bp > 65535) {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "SQL Server browser-port must be in 1..=65535"
+                    )
+                );
+            }
+            cfg.browser_port = bp as u16;
         } else {
             var msg = String.from("unknown SQL Server connection parameter: ");
             msg.push_str(k);
             return err(SqlError.with_detail(.invalid_argument, 0, msg.view()));
         }
         i += 1;
+    }
+    if (want_fedauth && cfg.access_token == null) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "SQL Server FEDAUTH authentication requires fedauth-token / access-token"
+            )
+        );
+    }
+    if (cfg.use_ntlm && cfg.domain.is_empty()) {
+        let (dom_user, dom_opt) = try browser::split_host_instance(cfg.user.view());
+        if let dom = move dom_opt {
+            // `DOMAIN\user` has domain before `\` and username after `\`.
+            cfg.domain = move dom_user;
+            cfg.user = move dom;
+        }
     }
     try validate_config(&cfg);
     return ok(move cfg);
@@ -661,7 +888,18 @@ pub fn obfuscate_password_byte(b: u8): u8 {
 /// `out` is pre-reserved up front so sensitive password bytes never copy across reallocations,
 /// and `out` is cleansed on every error path.
 pub fn write_login7(cfg: &TdsConfig, out: &mut ArrayList<u8>) fails SqlError {
-    match write_login7_inner(cfg, out) {
+    var empty = ArrayList<u8>.new();
+    return write_login7_with_sspi(cfg, empty.as_slice(), out);
+}
+
+/// Builds a TDS 7.4 `LOGIN7` (`0x10`) payload with optional SSPI token bytes in `out`.
+/// `out` is pre-reserved up front and cleansed on every error path.
+pub fn write_login7_with_sspi(
+    cfg: &TdsConfig,
+    sspi_bytes: Slice<u8>,
+    out: &mut ArrayList<u8>
+) fails SqlError {
+    match write_login7_inner(cfg, sspi_bytes, out) {
         ok() => {
             return ok();
         },
@@ -673,12 +911,19 @@ pub fn write_login7(cfg: &TdsConfig, out: &mut ArrayList<u8>) fails SqlError {
     }
 }
 
-fn write_login7_inner(cfg: &TdsConfig, out: &mut ArrayList<u8>) fails SqlError {
-    let host_name: StringView = "crux";
+fn write_login7_inner(cfg: &TdsConfig, sspi_bytes: Slice<u8>, out: &mut ArrayList<u8>) fails SqlError {
+    let host_name: StringView = if (cfg.workstation.is_empty()) {
+        "crux"
+    } else {
+        cfg.workstation.view()
+    };
     let clt_int_name: StringView = "CruxTDS";
+    let use_sspi = sspi_bytes.len() > 0;
+    let use_fedauth = cfg.access_token != null;
+    let omit_sql_creds = use_sspi || use_fedauth;
     let pw_raw = cfg.password.expose();
     // Upper bound on LOGIN7 byte size (every UTF-8 byte produces <= 4 UTF-16LE bytes).
-    let max_var_bytes = 64 + host_name.byte_len() * 4 + cfg.user.view().byte_len() * 4 + pw_raw.len() * 4 + cfg.application_name.view().byte_len() * 4 + cfg.host.view().byte_len() * 4 + clt_int_name.byte_len() * 4 + cfg.database.view().byte_len() * 4;
+    let max_var_bytes = 64 + host_name.byte_len() * 4 + cfg.user.view().byte_len() * 4 + pw_raw.len() * 4 + cfg.application_name.view().byte_len() * 4 + cfg.host.view().byte_len() * 4 + clt_int_name.byte_len() * 4 + cfg.database.view().byte_len() * 4 + sspi_bytes.len() + 16;
     let total_bound = LOGIN7_FIXED_LEN + max_var_bytes + 32;
     out.clear();
     out.reserve(total_bound);
@@ -696,7 +941,7 @@ fn write_login7_inner(cfg: &TdsConfig, out: &mut ArrayList<u8>) fails SqlError {
     patch_u32_le(out, 16, 1); // ClientPID
     patch_u32_le(out, 20, 0); // ConnectionID
     out[24] = OPT1_USE_DB | OPT1_INIT_DB_FATAL | OPT1_SET_LANG_ON;
-    out[25] = OPT2_ODBC;
+    out[25] = OPT2_ODBC | (if (use_sspi) { OPT2_INTEGRATED_SECURITY } else { 0 });
     out[26] = if (cfg.read_only_intent) { TYPE_READONLY_INTENT } else { 0 };
     out[27] = OPT3_UNKNOWN_COLLATION_HANDLING | OPT3_EXTENSION;
     patch_u32_le(out, 28, 0); // ClientTimeZone (UTC)
@@ -708,31 +953,39 @@ fn write_login7_inner(cfg: &TdsConfig, out: &mut ArrayList<u8>) fails SqlError {
     patch_u16_le(out, 36, host_off);
     patch_u16_le(out, 38, host_cch);
 
-    // UserName (offset 40)
-    let user_off = out.len() as u16;
-    let user_cch = try encode_utf16le_checked(cfg.user.view().bytes(), out);
-    patch_u16_le(out, 40, user_off);
-    patch_u16_le(out, 42, user_cch);
+    // UserName (offset 40) & Password (offset 44) - omitted for SSPI / FEDAUTH
+    if (omit_sql_creds) {
+        let cred_off = out.len() as u16;
+        patch_u16_le(out, 40, cred_off);
+        patch_u16_le(out, 42, 0);
+        patch_u16_le(out, 44, cred_off);
+        patch_u16_le(out, 46, 0);
+    } else {
+        let user_off = out.len() as u16;
+        let user_cch = try encode_utf16le_checked(cfg.user.view().bytes(), out);
+        patch_u16_le(out, 40, user_off);
+        patch_u16_le(out, 42, user_cch);
 
-    // Password (offset 44) - encoded into temporary pre-reserved buffer then obfuscated in-place
-    let pw_off = out.len() as u16;
-    var pw_u16 = ArrayList<u8>.with_capacity(pw_raw.len() * 4);
-    let pw_cch = match encode_utf16le_checked(pw_raw, &mut pw_u16) {
-        ok(c) => c,
-        err(e) => {
-            crypto::cleanse(pw_u16.as_mut_slice());
-            crypto::cleanse(out.as_mut_slice());
-            return err(move e);
-        },
-    };
-    var pi: usize = 0;
-    while (pi < pw_u16.len()) {
-        out.push(obfuscate_password_byte(pw_u16[pi]));
-        pi += 1;
+        // Password (offset 44) - encoded into temporary pre-reserved buffer then obfuscated in-place
+        let pw_off = out.len() as u16;
+        var pw_u16 = ArrayList<u8>.with_capacity(pw_raw.len() * 4);
+        let pw_cch = match encode_utf16le_checked(pw_raw, &mut pw_u16) {
+            ok(c) => c,
+            err(e) => {
+                crypto::cleanse(pw_u16.as_mut_slice());
+                crypto::cleanse(out.as_mut_slice());
+                return err(move e);
+            },
+        };
+        var pi: usize = 0;
+        while (pi < pw_u16.len()) {
+            out.push(obfuscate_password_byte(pw_u16[pi]));
+            pi += 1;
+        }
+        crypto::cleanse(pw_u16.as_mut_slice());
+        patch_u16_le(out, 44, pw_off);
+        patch_u16_le(out, 46, pw_cch);
     }
-    crypto::cleanse(pw_u16.as_mut_slice());
-    patch_u16_le(out, 44, pw_off);
-    patch_u16_le(out, 46, pw_cch);
 
     // AppName (offset 48)
     let app_off = out.len() as u16;
@@ -776,9 +1029,26 @@ fn write_login7_inner(cfg: &TdsConfig, out: &mut ArrayList<u8>) fails SqlError {
     out[76] = 0x02;
     out[77] = 0x03;
 
-    // SSPI / AtchDBFile / ChangePassword (offsets 78..94): empty
-    patch_u16_le(out, 78, out.len() as u16);
-    patch_u16_le(out, 80, 0);
+    // SSPI (offset 78..82)
+    let sspi_off = out.len() as u16;
+    if (sspi_bytes.len() > 65535) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "SSPI token exceeds 65535-byte LOGIN7 limit"
+            )
+        );
+    }
+    var si: usize = 0;
+    while (si < sspi_bytes.len()) {
+        out.push(sspi_bytes[si]);
+        si += 1;
+    }
+    patch_u16_le(out, 78, sspi_off);
+    patch_u16_le(out, 80, sspi_bytes.len() as u16);
+
+    // AtchDBFile / ChangePassword (offsets 82..94): empty
     patch_u16_le(out, 82, out.len() as u16);
     patch_u16_le(out, 84, 0);
     patch_u16_le(out, 86, out.len() as u16);
@@ -788,6 +1058,11 @@ fn write_login7_inner(cfg: &TdsConfig, out: &mut ArrayList<u8>) fails SqlError {
     // FEATUREEXT starts here
     let feat_off = out.len() as u32;
     patch_u32_le(out, ext_ptr_off as usize, feat_off);
+    if (use_fedauth) {
+        out.push(FEATURE_FEDAUTH);
+        push_u32_le(out, 1);
+        out.push(FEDAUTH_OPT_ADAL);
+    }
     out.push(FEATURE_UTF8_SUPPORT);
     push_u32_le(out, 0); // FeatureDataLen = 0
     out.push(FEATURE_TERMINATOR);
@@ -799,5 +1074,55 @@ fn write_login7_inner(cfg: &TdsConfig, out: &mut ArrayList<u8>) fails SqlError {
         );
     }
     patch_u32_le(out, 0, out.len() as u32);
+    return ok();
+}
+
+/// Builds a `[MS-TDS]` §2.2.6.9 `FEDAUTH` Token (`0x08`) packet body into `out` (cleansed by caller).
+/// Encodes `token` as UTF-16LE and appends `nonce` if provided (`32` bytes).
+pub fn write_fedauth_token_packet(
+    token: &Secret,
+    nonce: Slice<u8>,
+    out: &mut ArrayList<u8>
+) fails SqlError {
+    let raw = token.expose();
+    if (raw.len() == 0) {
+        var se = SqlError.with_detail(.io_error, 0, "FEDAUTH access token is empty");
+        se.cause = SqlCause.auth_failed;
+        return err(move se);
+    }
+    if (nonce.len() != 0 && nonce.len() != 32) {
+        return err(
+            SqlError.with_detail(
+                .protocol_error,
+                0,
+                "FEDAUTH server nonce must be 0 or 32 bytes"
+            )
+        );
+    }
+    out.clear();
+    out.reserve(12 + raw.len() * 4 + nonce.len());
+    var tok_u16 = ArrayList<u8>.with_capacity(raw.len() * 4);
+    let _cch = match encode_utf16le_checked(raw, &mut tok_u16) {
+        ok(c) => c,
+        err(e) => {
+            crypto::cleanse(tok_u16.as_mut_slice());
+            return err(move e);
+        },
+    };
+    let tok_bytes = tok_u16.len();
+    let data_len = 4 + tok_bytes + nonce.len();
+    push_u32_le(out, data_len as u32);
+    push_u32_le(out, tok_bytes as u32);
+    var i: usize = 0;
+    while (i < tok_bytes) {
+        out.push(tok_u16[i]);
+        i += 1;
+    }
+    crypto::cleanse(tok_u16.as_mut_slice());
+    var ni: usize = 0;
+    while (ni < nonce.len()) {
+        out.push(nonce[ni]);
+        ni += 1;
+    }
     return ok();
 }
