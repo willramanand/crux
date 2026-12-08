@@ -55440,6 +55440,10 @@ fn main(): i32 {
         elif backend in ("mssql", "mssql_localdb"):
             conn_str += ("Database=tempdb;" if backend == "mssql_localdb" else "") + "ConnectRetryCount=0;"
             env["CRUX_SQL_BACKEND"] = "mssql"
+        elif backend == "tds_native":
+            if os.path.isfile(sql_backends.CA_CERT) and "?" not in conn_str:
+                conn_str += f"?ssl-ca={sql_backends.CA_CERT}"
+            env["CRUX_SQL_BACKEND"] = backend
         else:
             env["CRUX_SQL_BACKEND"] = backend
         env["CRUX_SQL_CONN"] = conn_str
@@ -55498,6 +55502,9 @@ fn main(): i32 {
     def test_std_sql_conformance_mariadb_native(self):
         self.sql_conformance("mariadb_native")
 
+    def test_std_sql_conformance_tds_native(self):
+        self.sql_conformance("tds_native")
+
     _SQL_DIFF_EXES = {}
 
     def sql_diff(self, dialect, odbc_backend, native_backend):
@@ -55507,6 +55514,8 @@ fn main(): i32 {
         nat_url, nat_reason = sql_backends.conn_str(native_backend)
         if nat_url is None:
             self.skipTest(nat_reason)
+        if native_backend == "tds_native" and os.path.isfile(sql_backends.CA_CERT) and "?" not in nat_url:
+            nat_url += f"?ssl-ca={sql_backends.CA_CERT}"
         EXE = ".exe" if os.name == "nt" else ""
         source = ROOT / "tests" / "fixtures" / "sql_conformance" / "diff.cx"
         for fe in ("cxx", "clynx"):
@@ -55529,9 +55538,13 @@ fn main(): i32 {
     def test_std_sql_diff_mysql(self):
         self.sql_diff("mysql", "mysql", "mysql_native")
 
+    def test_std_sql_diff_mssql(self):
+        self.sql_diff("mssql", "mssql", "tds_native")
+
     def test_std_sql_conformance_native_skip(self):
-        # N0.8: conformance.cx routes sqlserver:// URLs to Connection.connect(url) and
-        # prints SKIP cleanly on driver_unavailable until T1 lands (PG and MySQL native drivers are active).
+        # All three native URL schemes (postgres://, mysql://, sqlserver://) now route to active
+        # native drivers instead of driver_unavailable. Verify unreachable closed port fails connect
+        # without reporting driver_unavailable.
         EXE = ".exe" if os.name == "nt" else ""
         source = ROOT / "tests" / "fixtures" / "sql_conformance" / "conformance.cx"
         for fe in ("cxx", "clynx"):
@@ -55542,14 +55555,14 @@ fn main(): i32 {
                 self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
                 CompilerTests._SQL_CONFORMANCE_EXES[fe] = exe
             for backend, url in (
-                ("tds_native", "sqlserver://sa:Crux_test_pw_1@127.0.0.1:51433/tempdb"),
+                ("tds_native", "sqlserver://sa:Crux_test_pw_1@127.0.0.1:1/tempdb?connect-timeout=1"),
             ):
                 with self.subTest(fe=fe, backend=backend):
                     env = dict(os.environ, CRUX_SQL_BACKEND=backend, CRUX_SQL_CONN=url, CRUX_SQL_CASE="connect")
                     run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
                                          timeout=60 * SCALE, check=False)
-                    self.assertEqual(run.returncode, 0, (fe, backend, run.stdout, run.stderr))
-                    self.assertIn("SKIP connect: driver_unavailable", run.stdout, (fe, backend))
+                    self.assertNotEqual(run.returncode, 0, (fe, backend, run.stdout, run.stderr))
+                    self.assertNotIn("driver_unavailable", run.stdout, (fe, backend))
 
     def test_std_sql_types_parse(self):
         # Date / Time / Timestamp / DateTime offsets / Decimal / Uuid text parsing, canonical text
@@ -55986,12 +55999,63 @@ fn main(): i32 {
         for sym in forbidden:
             self.assertIn(sym, pos_text, f"positive control missing {sym}")
 
+    def test_std_sql_tds_proto(self):
+        # T1.1/T1.3: TDS packet framing, PRELOGIN bounds, [MS-TDS] token parser, MSSQL native_cause codes.
+        self.sql_wire_fixture("tds_proto_unit")
+
+    def test_std_sql_tds_auth_tls(self):
+        # T1.2: TDS 7.x in-PRELOGIN TLS, TDS 8.0 ALPN tds/8.0, SHA-256 pinning, ENCRYPT_OFF refusal, ROUTING<=1.
+        self.sql_wire_fixture("tds_auth_tls_unit")
+
+    def test_std_sql_tds_codec(self):
+        # T2.1: GUID mixed-endian, MONEY/DECIMAL 128-bit, temporal types, CP1250/1251/1252, DBCS hint, PLP cap.
+        self.sql_wire_fixture("tds_codec_unit")
+
+    def test_std_sql_tds_conn(self):
+        # T2.2-T2.6: SQLBatch, LRU sp_prepexec/sp_unprepare, 8179/586 reprepare, ATTENTION cancel, BulkLoadBCP, broken guards.
+        self.sql_wire_fixture("tds_conn_unit")
+
+    def test_std_sql_tds_live(self):
+        # T1/T2: Live SQL Server 2022 tests (connect_tds, as_tds, TLS encrypt_option, SHA-256 pin mismatch,
+        # SNAPSHOT isolation tx, and 100k-row streaming BulkLoadBCP).
+        port = sql_backends.PORTS["mssql"]
+        if not sql_backends.port_open(port):
+            self.skipTest(f"SQL Server not listening on 127.0.0.1:{port}")
+        EXE = ".exe" if os.name == "nt" else ""
+        source = ROOT / "tests" / "fixtures" / "sql_wire" / "tds_live.cx"
+        ca_path = ROOT / "tests" / "sql_servers" / "certs" / "ca.crt"
+        env = dict(os.environ, CRUX_TDS_PORT=str(port), CRUX_TDS_CA=str(ca_path) if ca_path.is_file() else "")
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_tds_live_{fe}{EXE}"
+            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=120 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
+            self.assertIn("tds_live PASS", run.stdout, fe)
+
+    def test_std_sql_tds_fuzz_seeds(self):
+        # T1/T2: Build tests/fuzz/sql_tds/main.cx and replay committed fuzz seeds without crash/panic.
+        EXE = ".exe" if os.name == "nt" else ""
+        fuzz_dir = ROOT / "tests" / "fuzz" / "sql_tds"
+        source = fuzz_dir / "main.cx"
+        seeds = sorted((fuzz_dir / "seeds").glob("*.tds"))
+        self.assertGreaterEqual(len(seeds), 8)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_tds_fuzz_{fe}{EXE}"
+            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            for seed in seeds:
+                with self.subTest(fe=fe, seed=seed.name):
+                    run = subprocess.run([str(exe), str(seed)], capture_output=True, text=True,
+                                         timeout=30 * SCALE, check=False)
+                    self.assertEqual(run.returncode, 0, (fe, seed.name, run.stdout, run.stderr[-2000:]))
+
     def test_std_sql_link_size(self):
         # Combined A6 pay-for-what-you-use check with positive controls:
-        # - Negative controls: SQLite-only and ODBC-only --release binaries link ZERO TLS/PG/MySQL symbols.
-        # - Positive controls: Connection.connect("postgres://...") and Connection.connect("mysql://...")
-        #   --release binaries DO contain the checked PG/MySQL/TLS symbol prefixes in .map so symbol
-        #   mangling changes cannot silently weaken the negative check.
+        # - Negative controls: SQLite-only and ODBC-only --release binaries link ZERO TLS/PG/MySQL/TDS symbols.
+        # - Positive controls: Connection.connect("postgres://..."), Connection.connect("mysql://..."), and
+        #   Connection.connect("sqlserver://...") --release binaries DO contain the checked PG/MySQL/TDS/TLS
+        #   symbol prefixes in .map so symbol mangling changes cannot silently weaken the negative check.
         EXE = ".exe" if os.name == "nt" else ""
         forbidden = (
             "SSL_CTX_new",
@@ -56002,8 +56066,11 @@ fn main(): i32 {
             "ScramClient.",
             "std.crypto.saslprep$",
             "MySqlConn",
+            "TdsConn.",
+            "TdsConnector.",
             "std.sql.pg",
             "std.sql.mysql",
+            "std.sql.tds",
         )
         neg_cases = (
             (
@@ -56086,6 +56153,7 @@ fn main(): i32 {
                 "    return 0;\n"
                 "}\n",
                 ("SSL_CTX_new", "SSL_new", "SSL_do_handshake", "PgConn.", "PgConnector.", "ScramClient.", "std.crypto.saslprep$", "std.sql.pg"),
+                (),
             ),
             (
                 "mysql_connect",
@@ -56096,9 +56164,63 @@ fn main(): i32 {
                 "    return 0;\n"
                 "}\n",
                 ("SSL_CTX_new", "SSL_new", "MySqlConn", "std.sql.mysql"),
+                (),
+            ),
+            (
+                "tds_connect",
+                "module t::a6_comb_tds;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    discard sql::Connection.connect(\"sqlserver://127.0.0.1:51433/tempdb\");\n"
+                "    return 0;\n"
+                "}\n",
+                ("SSL_CTX_new", "SSL_new", "SSL_do_handshake", "TdsConn.", "TdsConnector.", "std.sql.tds"),
+                (),
+            ),
+            (
+                "pg_typed_isolated",
+                "module t::a6_comb_pg_iso;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    match sql::PgConfig.from_url(\"postgres://127.0.0.1:55432/crux\") {\n"
+                "        ok(cfg) => { discard sql::Connection.connect_pg(&cfg); },\n"
+                "        err(_) => {},\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n",
+                ("SSL_CTX_new", "SSL_new", "SSL_do_handshake", "PgConn.", "ScramClient.", "std.sql.pg"),
+                ("TdsConn.", "TdsConnector.", "std.sql.tds", "MySqlConn", "std.sql.mysql"),
+            ),
+            (
+                "mysql_typed_isolated",
+                "module t::a6_comb_mysql_iso;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    match sql::MySqlConfig.from_url(\"mysql://127.0.0.1:53306/crux\") {\n"
+                "        ok(cfg) => { discard sql::Connection.connect_mysql(&cfg); },\n"
+                "        err(_) => {},\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n",
+                ("SSL_CTX_new", "SSL_new", "MySqlConn", "std.sql.mysql"),
+                ("TdsConn.", "TdsConnector.", "std.sql.tds", "PgConn.", "PgConnector.", "std.sql.pg"),
+            ),
+            (
+                "tds_typed_isolated",
+                "module t::a6_comb_tds_iso;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    match sql::TdsConfig.from_url(\"sqlserver://127.0.0.1:51433/tempdb\") {\n"
+                "        ok(cfg) => { discard sql::Connection.connect_tds(&cfg); },\n"
+                "        err(_) => {},\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n",
+                ("SSL_CTX_new", "SSL_new", "SSL_do_handshake", "TdsConn.", "std.sql.tds"),
+                ("PgConn.", "PgConnector.", "std.sql.pg", "MySqlConn", "std.sql.mysql"),
             ),
         )
-        for label, code, expected in pos_cases:
+        for label, code, expected, excluded in pos_cases:
             with self.subTest(kind="positive", backend=label):
                 src = self.fixture(code, name=f"sql_a6_comb_{label}.cx")
                 exe = RUN / f"sql_a6_comb_{label}{EXE}"
@@ -56111,6 +56233,8 @@ fn main(): i32 {
                 text = map_file.read_text(encoding="utf-8", errors="replace")
                 missing = [sym for sym in expected if sym not in text]
                 self.assertEqual(missing, [], (label, missing))
+                leaked = [sym for sym in excluded if sym in text]
+                self.assertEqual(leaked, [], (label, leaked))
 
     def test_std_sql_odbc_wide_text(self):
         # R6 (sql-design-review M2): UTF-8 <-> UTF-16 helpers behind the ODBC *W calls. Pure; no
@@ -57832,12 +57956,15 @@ fn run_main(): i32 fails sql::SqlError {
         return ok(49);
     }
 
-    // 11. URL connect: PostgreSQL and MySQL route to native drivers; SQL Server not built yet -> driver_unavailable.
+    // 11. URL connect: PostgreSQL, MySQL, and SQL Server route to native drivers (never driver_unavailable).
     if let e = err_of(sql::Connection.connect("postgres://u@127.0.0.1:1/db")) {
         if (e.kind == .driver_unavailable) { return ok(50); }
     } else { return ok(50); }
     if (!kind_is(sql::Connection.connect("MySQL://h/db?ssl-mode=BOGUS"), .invalid_argument)) { return ok(51); }
-    if (!kind_is(sql::Connection.connect("sqlserver://h"), .driver_unavailable)) { return ok(52); }
+    if let e = err_of(sql::Connection.connect("sqlserver://u@127.0.0.1:1/db")) {
+        if (e.kind == .driver_unavailable) { return ok(52); }
+    } else { return ok(52); }
+    if (!kind_is(sql::Connection.connect("sqlserver://h/db?encrypt=BOGUS"), .invalid_argument)) { return ok(56); }
     if (!kind_is(sql::Connection.connect("redis://h"), .invalid_argument)) { return ok(53); }
     if (!kind_is(sql::Connection.connect("localhost"), .invalid_argument)) { return ok(54); }
     if (!kind_is(sql::Pool.connect("mysql://h/db?ssl-mode=BOGUS", sql::PoolConfig.default()), .invalid_argument)) { return ok(55); }

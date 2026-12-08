@@ -282,6 +282,9 @@ pub fn native_cause(dialect: Dialect, code: i32): SqlCause {
             if (code == 1222) {
                 return .timeout;
             }
+            if (code == 3960) {
+                return .serialization_failure;
+            }
             if (code == 18456) {
                 return .auth_failed;
             }

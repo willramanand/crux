@@ -1,0 +1,383 @@
+// T1/T2: std::sql::tds protocol & codec fuzz target (`crux fuzz main::parse`).
+// Feeds arbitrary byte streams into TDS packet framing, PRELOGIN parser, [MS-TDS] token
+// stream parser (COLMETADATA, ROW, NBCROW, DONE*, ERROR/INFO, ENVCHANGE, LOGINACK,
+// FEATUREEXTACK, RETURNVALUE, PLP), row/scalar codecs, and URL/ADO config parsing.
+// `main` replays seed files passed on the command line.
+module main;
+
+import std::collection::ArrayList;
+import std::env;
+import std::fs;
+import std::memory::AllocRef;
+import std::sql::tds::codec;
+import std::sql::tds::codec::DecodedCell;
+import std::sql::tds::login;
+import std::sql::tds::login::TdsConfig;
+import std::sql::tds::packet;
+import std::sql::tds::packet::PacketReader;
+import std::sql::tds::prelogin;
+import std::sql::tds::rpc;
+import std::sql::tds::token;
+import std::sql::tds::token::CellSpan;
+import std::sql::tds::token::ColumnMeta;
+import std::sql::tds::token::RowStreamState;
+import std::sql::tds::token::TdsCollation;
+import std::sql::tds::token::TdsToken;
+import std::sql::tds::token::TokenStep;
+import std::sql::wire::buf::RecvBuf;
+import std::string::utf8;
+
+fn feed_packets(data: Slice<u8>, chunk_size: usize) {
+    var recv = RecvBuf.new(65536 + packet::HEADER_LEN);
+    var pr = PacketReader.new(65536);
+    var at: usize = 0;
+    while (at < data.len()) {
+        var end = at + chunk_size;
+        if (end > data.len()) {
+            end = data.len();
+        }
+        match recv.feed(data[at..end]) {
+            ok() => {},
+            err(_) => {
+                return;
+            },
+        }
+        at = end;
+        while (true) {
+            let before = recv.len();
+            let ready = match pr.next_message(&mut recv) {
+                ok(b) => b,
+                err(_) => {
+                    return;
+                },
+            };
+            if (!ready) {
+                break;
+            }
+            let mtype = pr.msg_type();
+            let payload = pr.payload(&recv);
+            if (mtype == packet::PKT_PRELOGIN) {
+                discard prelogin::parse_prelogin(payload);
+            } else if (mtype == packet::PKT_TABULAR_RESULT) {
+                feed_token_stream(payload);
+            }
+            pr.release_current(&mut recv);
+            assert(recv.len() < before, "PacketReader did not consume message bytes");
+        }
+    }
+}
+
+fn record_token_trace(
+    tok: &TdsToken,
+    raw: Slice<u8>,
+    cols: Slice<ColumnMeta>,
+    spans: Slice<CellSpan>,
+    scratch: &mut ArrayList<u8>,
+    cells: &mut ArrayList<DecodedCell>,
+    trace: &mut ArrayList<u64>
+) {
+    var tag: u64 = 0;
+    match tok {
+        .col_metadata { cols: nc } => {
+            tag = 1000 + (nc.len() as u64);
+        },
+        .row => {
+            tag = 2;
+        },
+        .done { token_id, status, cur_cmd: _, row_count: _ } => {
+            tag = 300000 + ((*token_id as u64) << 16) + (*status as u64);
+        },
+        .diag { d } => {
+            tag = 4000 ^ (d.number.cast_unsigned() as u64);
+        },
+        .envchange { ev: _ } => {
+            tag = 5;
+        },
+        .loginack { interface_type: _, tds_version, prog_name: _, prog_ver: _ } => {
+            tag = 60000 + (*tds_version as u64);
+        },
+        .featureextack { utf8_supported } => {
+            tag = if (*utf8_supported) { 71 } else { 70 };
+        },
+        .returnvalue { rv } => {
+            tag = 8000 + (rv.data.len() as u64);
+        },
+        .returnstatus { value } => {
+            tag = 90000 ^ ((*value).cast_unsigned() as u64);
+        },
+        .order { cols: oc } => {
+            tag = 10000 + (oc.len() as u64);
+        },
+        .ignored => {
+            tag = 11;
+        },
+    }
+    trace.push(tag);
+    match tok {
+        .row => {
+            match codec::decode_row_cells(raw, cols, spans, scratch, cells) {
+                ok() => {
+                    trace.push(cells.len() as u64);
+                    var ci: usize = 0;
+                    while (ci < cells.len()) {
+                        match (*cells)[ci].to_sql_value(raw, scratch.as_slice()) {
+                            ok(v) => {
+                                var sig: u64 = 0;
+                                match &v {
+                                    .null_val => {
+                                        sig = 1;
+                                    },
+                                    .bool_val { v: b } => {
+                                        sig = if (*b) { 21 } else { 20 };
+                                    },
+                                    .i64_val { v: n } => {
+                                        sig = 3000000 ^ (n.cast_unsigned());
+                                    },
+                                    .f64_val { v: _ } => {
+                                        sig = 400;
+                                    },
+                                    .text_val { v: s } => {
+                                        let bs = s.view().bytes();
+                                        let h: u64 = if (bs.is_empty()) {
+                                            0
+                                        } else {
+                                            (bs[0] as u64) ^ ((bs[bs.len() - 1] as u64) << 8)
+                                        };
+                                        sig = 5000000 + ((bs.len() as u64) << 16) + h;
+                                    },
+                                    .bytes_val { v: bs } => {
+                                        let h: u64 = if (bs.is_empty()) {
+                                            0
+                                        } else {
+                                            (bs[0] as u64) ^ ((bs[bs.len() - 1] as u64) << 8)
+                                        };
+                                        sig = 6000000 + ((bs.len() as u64) << 16) + h;
+                                    },
+                                }
+                                trace.push(sig);
+                            },
+                            err(_) => {
+                                trace.push(0xDEAD);
+                            },
+                        }
+                        ci += 1;
+                    }
+                },
+                err(_) => {
+                    trace.push(0xBEEF);
+                },
+            }
+        },
+        _ => {},
+    }
+}
+
+fn feed_token_stream(stream: Slice<u8>): (ArrayList<u64>, bool) {
+    var cols = ArrayList<ColumnMeta>.new();
+    var spans = ArrayList<CellSpan>.new();
+    var scratch = ArrayList<u8>.new();
+    var cells = ArrayList<DecodedCell>.new();
+    var trace = ArrayList<u64>.new();
+    var off: usize = 0;
+    var steps: usize = 0;
+    while (off < stream.len() && steps < 256) {
+        steps += 1;
+        let rem = stream[off..stream.len()];
+        let step = match token::parse_next_token(
+            rem,
+            cols.as_slice(),
+            65536,
+            &mut spans,
+            &mut scratch
+        ) {
+            ok(s) => move s,
+            err(_) => {
+                return (move trace, true);
+            },
+        };
+        match move step {
+            .need_more => {
+                return (move trace, false);
+            },
+            .token { tok, consumed } => {
+                assert(consumed > 0 && consumed <= rem.len(), "invalid token consumed count");
+                record_token_trace(
+                    &tok,
+                    rem,
+                    cols.as_slice(),
+                    spans.as_slice(),
+                    &mut scratch,
+                    &mut cells,
+                    &mut trace
+                );
+                match move tok {
+                    .col_metadata { cols: new_cols } => {
+                        cols = move new_cols;
+                    },
+                    _ => {},
+                }
+                off += consumed;
+            },
+        }
+    }
+    return (move trace, false);
+}
+
+fn feed_token_stream_chunked(stream: Slice<u8>, chunk_size: usize): (ArrayList<u64>, bool) {
+    var rbuf = RecvBuf.new(stream.len() + 64);
+    var state = RowStreamState.new();
+    var cols = ArrayList<ColumnMeta>.new();
+    var spans = ArrayList<CellSpan>.new();
+    var scratch = ArrayList<u8>.new();
+    var cells = ArrayList<DecodedCell>.new();
+    var trace = ArrayList<u64>.new();
+    var off: usize = 0;
+    var steps: usize = 0;
+    while ((off < stream.len() || !rbuf.is_empty()) && steps < 4096) {
+        if (off < stream.len()) {
+            var end = off + chunk_size;
+            if (end > stream.len()) {
+                end = stream.len();
+            }
+            discard rbuf.feed(stream[off..end]);
+            off = end;
+        }
+        while (!rbuf.is_empty() && steps < 4096) {
+            steps += 1;
+            let step = match token::parse_next_token_stream(
+                rbuf.unread(),
+                cols.as_slice(),
+                65536,
+                &mut state,
+                &mut spans,
+                &mut scratch
+            ) {
+                ok(s) => move s,
+                err(_) => {
+                    return (move trace, true);
+                },
+            };
+            match move step {
+                .need_more => {
+                    if (state.consumed_on_pause > 0) {
+                        assert(
+                            state.consumed_on_pause <= rbuf.unread().len(),
+                            "invalid consumed_on_pause"
+                        );
+                        discard rbuf.consume(state.consumed_on_pause);
+                        state.consumed_on_pause = 0;
+                    }
+                    break;
+                },
+                .token { tok, consumed } => {
+                    state.consumed_on_pause = 0;
+                    assert(
+                        consumed > 0 && consumed <= rbuf.unread().len(),
+                        "invalid chunked consumed count"
+                    );
+                    record_token_trace(
+                        &tok,
+                        rbuf.unread(),
+                        cols.as_slice(),
+                        spans.as_slice(),
+                        &mut scratch,
+                        &mut cells,
+                        &mut trace
+                    );
+                    match move tok {
+                        .col_metadata { cols: new_cols } => {
+                            cols = move new_cols;
+                        },
+                        _ => {},
+                    }
+                    discard rbuf.consume(consumed);
+                },
+            }
+        }
+        if (off >= stream.len() && rbuf.is_empty()) {
+            break;
+        }
+        if (off >= stream.len()) {
+            if (state.active) {
+                return (move trace, false);
+            }
+            break;
+        }
+    }
+    return (move trace, false);
+}
+
+pub fn parse(data: Slice<u8>) {
+    feed_packets(data, 65536);
+    feed_packets(data, 7);
+    let whole = feed_token_stream(data);
+    if (whole.0.len() < 240 && data.len() <= 4096) {
+        let chunked = feed_token_stream_chunked(data, 7);
+        assert(
+            whole.1 == chunked.1 && whole.0.len() == chunked.0.len(),
+            "chunked vs whole RowStreamState trace length/error mismatch"
+        );
+        var ti: usize = 0;
+        while (ti < whole.0.len()) {
+            assert(
+                whole.0[ti] == chunked.0[ti],
+                "chunked vs whole RowStreamState trace value mismatch"
+            );
+            ti += 1;
+        }
+    }
+    discard packet::parse_header(data);
+    discard prelogin::parse_prelogin(data);
+    discard token::decode_utf16le(data);
+    if (data.len() >= 5) {
+        discard token::parse_collation_bytes(data[0..5]);
+    }
+
+    // Exercise individual scalar & code-page decoders directly on arbitrary tail bytes.
+    var scratch = ArrayList<u8>.new();
+    discard codec::decode_tds_date(data);
+    discard codec::decode_tds_datetime(data);
+    discard codec::decode_tds_smalldatetime(data);
+    discard codec::decode_tds_guid(data);
+    discard codec::decode_tds_money_to_scratch(data, &mut scratch);
+    discard codec::decode_utf16le_to_scratch(data, &mut scratch);
+    let coll = TdsCollation.default();
+    discard codec::decode_varchar_to_scratch(data, &coll, &mut scratch);
+    if (data.len() >= 1) {
+        let scale = data[0] % 8;
+        let tail = data[1..data.len()];
+        discard codec::decode_tds_time(tail, scale);
+        discard codec::decode_tds_datetime2(tail, scale);
+        discard codec::decode_tds_datetimeoffset_to_scratch(tail, scale, &mut scratch);
+        discard codec::decode_tds_decimal_to_scratch(tail, scale, &mut scratch);
+    }
+
+    match utf8::view(data) {
+        ok(sv) => {
+            discard TdsConfig.from_url(sv);
+            discard login::parse_sha256_hex(sv);
+            discard rpc::parse_suggested_param_type(sv);
+        },
+        err(_) => {},
+    }
+}
+
+fn main(): i32 {
+    let args = env::args();
+    for (i in 1..args.len()) {
+        let path = match args[i].to_str() {
+            ok(p) => p,
+            err(_) => {
+                return 2;
+            },
+        };
+        let data = match fs::read_file(path, AllocRef.heap()) {
+            ok(d) => move d,
+            err(_) => {
+                return 3;
+            },
+        };
+        parse(data.as_slice());
+    }
+    return 0;
+}

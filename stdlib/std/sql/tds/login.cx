@@ -1,0 +1,803 @@
+/// SQL Server `TdsConfig`, URL / ADO keyword connection-string parser, and `LOGIN7` (`0x10`)
+/// packet builder (`[MS-TDS]` section 2.2.6.3, `docs/architecture/sql-native-drivers.md` T1.1–T1.3).
+///
+/// Security:
+/// - `TdsEncrypt`: `strict` (TDS 8.0 direct TLS, ALPN `tds/8.0`), `mandatory` (default: TDS 7.x
+///   TLS-in-PRELOGIN), `optional` (TLS if supported, plaintext only on `ENCRYPT_NOT_SUP`).
+/// - No blind accept-any trust (`TrustServerCertificate=true` is refused); verify against OS CA,
+///   explicit `ssl-ca` PEM, or `server_cert_sha256` pin (`?trust-cert-sha256=<hex>` /
+///   `TrustServerCertificate=<hex>`).
+/// - Password obfuscation (`((b << 4) | (b >> 4)) ^ 0xA5`) and temporary UTF-16LE buffers are
+///   pre-reserved and cleansed via `std::crypto::cleanse`.
+/// - `fODBC` (`0x02`) enables ANSI session semantics matching ODBC Driver 18; `FEATUREEXT`
+///   requests `UTF8_SUPPORT` (`0x0A`).
+///
+/// Layer: os.
+module std::sql::tds::login;
+
+import std::collection::ArrayList;
+import std::crypto;
+import std::fs;
+import std::memory::AllocRef;
+import std::ops::Eq;
+import std::sql::error::SqlError;
+import std::sql::tds::packet;
+import std::sql::wire::secret::Secret;
+import std::sql::wire::url;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+import std::time::Duration;
+
+/// TDS 7.4 version constant (`0x74000004`, little-endian on wire).
+pub const TDS_VERSION_7_4: u32 = 0x74000004;
+
+/// `OptionFlags1` bits (`[MS-TDS]` 2.2.6.3).
+pub const OPT1_USE_DB: u8 = 0x20;
+pub const OPT1_INIT_DB_FATAL: u8 = 0x40;
+pub const OPT1_SET_LANG_ON: u8 = 0x80;
+
+/// `OptionFlags2` bits (`[MS-TDS]` 2.2.6.3).
+pub const OPT2_INIT_LANG_FATAL: u8 = 0x01;
+/// Enable ODBC-compatible ANSI session settings (`ANSI_NULLS`, `QUOTED_IDENTIFIER`, etc.).
+pub const OPT2_ODBC: u8 = 0x02;
+
+/// `TypeFlags` bits (`[MS-TDS]` 2.2.6.3).
+pub const TYPE_READONLY_INTENT: u8 = 0x20;
+
+/// `OptionFlags3` bits (`[MS-TDS]` 2.2.6.3).
+pub const OPT3_UNKNOWN_COLLATION_HANDLING: u8 = 0x08;
+pub const OPT3_EXTENSION: u8 = 0x10;
+
+/// `FEATUREEXT` feature identifiers (`[MS-TDS]` 2.2.6.3 / 2.2.7.27).
+pub const FEATURE_UTF8_SUPPORT: u8 = 0x0A;
+pub const FEATURE_TERMINATOR: u8 = 0xFF;
+
+/// Default TDS connection port.
+pub const DEFAULT_TDS_PORT: u16 = 1433;
+/// Default maximum reassembled message size (64 MiB).
+pub const DEFAULT_MAX_REASSEMBLY: usize = 67108864;
+/// Default maximum single field/PLP value size (256 MiB).
+pub const DEFAULT_MAX_FIELD_BYTES: usize = 268435456;
+/// Maximum allowed field size cap (1 GiB).
+pub const MAX_FIELD_BYTES_LIMIT: usize = 1073741824;
+/// Default LRU prepared statement cache capacity (`sp_prepexec`).
+pub const DEFAULT_STMT_CACHE_CAP: usize = 64;
+
+const LOGIN7_FIXED_LEN: usize = 94;
+const DEFAULT_LCID_EN_US: u32 = 0x00000409;
+
+/// TLS encryption policy for native SQL Server connections (`encrypt` URL/ADO parameter).
+pub enum TdsEncrypt impl Eq {
+    /// TDS 8.0 strict mode: direct TLS with ALPN `tds/8.0` before `PRELOGIN`.
+    strict,
+    /// TDS 7.x mandatory TLS (default): TLS handshake wrapped in `PRELOGIN`; refuses `ENCRYPT_OFF` and `ENCRYPT_NOT_SUP`.
+    mandatory,
+    /// TDS 7.x optional TLS: TLS if server responds `ENCRYPT_ON`/`ENCRYPT_REQ`, plaintext only on `ENCRYPT_NOT_SUP` (still refuses `ENCRYPT_OFF` mid-stream drop).
+    optional,
+}
+
+fn tds_encrypt_id(e: &TdsEncrypt): u8 {
+    return match *e {
+        .strict => 0,
+        .mandatory => 1,
+        .optional => 2,
+    };
+}
+
+/// Equality check for `TdsEncrypt`.
+pub fn TdsEncrypt.eq(self: &Self, other: &Self): bool {
+    return tds_encrypt_id(self) == tds_encrypt_id(other);
+}
+
+/// Configuration for a native SQL Server connection (`Connection.connect_tds` / `sqlserver://`).
+pub struct TdsConfig {
+    /// Hostname or IP address (default `"127.0.0.1"`).
+    pub host: String;
+    /// TCP port (default `1433`).
+    pub port: u16;
+    /// SQL login username.
+    pub user: String;
+    /// SQL login password (cleansed on drop).
+    pub password: Secret;
+    /// Initial database name (empty for login default).
+    pub database: String;
+    /// Optional SQL Server named instance (sent in `PRELOGIN` `INSTOPT`).
+    pub instance: String;
+    /// Application name reported in `LOGIN7` (default `"crux"`).
+    pub application_name: String;
+    /// TLS encryption mode (`mandatory` by default).
+    pub encrypt: TdsEncrypt;
+    /// Optional PEM CA certificate(s) for verifying the server certificate.
+    pub ssl_ca_pem: String?;
+    /// Optional PEM client certificate for mutual TLS.
+    pub ssl_cert_pem: String?;
+    /// Optional PEM client private key for mutual TLS.
+    pub ssl_key_pem: Secret?;
+    /// Optional SHA-256 leaf certificate pin (`?trust-cert-sha256=<hex>` / `TrustServerCertificate=<hex>`).
+    pub server_cert_sha256: u8[32]?;
+    /// Verify peer hostname/IP against certificate SANs (`true` by default; ignored when pinned).
+    pub verify_hostname: bool;
+    /// Request read-only application intent (`ApplicationIntent=ReadOnly`).
+    pub read_only_intent: bool;
+    /// Connect and handshake timeout (default 10s).
+    pub connect_timeout: Duration;
+    /// Initial TDS packet size requested in `LOGIN7` (`4096` default, `512..=32767`).
+    pub packet_size: usize;
+    /// Maximum TDS message reassembly size (default 64 MiB).
+    pub max_reassembly: usize;
+    /// Maximum single PLP/field payload size (default 256 MiB, max 1 GiB).
+    pub max_field_bytes: usize;
+    /// LRU `sp_prepexec` statement cache capacity (`64` default, `0` disables caching).
+    pub stmt_cache_capacity: usize;
+}
+
+/// Returns a default `TdsConfig` targeting `127.0.0.1:1433` with `encrypt = .mandatory`.
+pub fn TdsConfig.default(): TdsConfig {
+    return TdsConfig {
+        host: String.from("127.0.0.1"),
+        port: DEFAULT_TDS_PORT,
+        user: String.new(),
+        password: Secret.empty(),
+        database: String.new(),
+        instance: String.new(),
+        application_name: String.from("crux"),
+        encrypt: .mandatory,
+        ssl_ca_pem: null,
+        ssl_cert_pem: null,
+        ssl_key_pem: null,
+        server_cert_sha256: null,
+        verify_hostname: true,
+        read_only_intent: false,
+        connect_timeout: Duration.from_secs(10),
+        packet_size: packet::DEFAULT_PACKET_SIZE,
+        max_reassembly: DEFAULT_MAX_REASSEMBLY,
+        max_field_bytes: DEFAULT_MAX_FIELD_BYTES,
+        stmt_cache_capacity: DEFAULT_STMT_CACHE_CAP,
+    };
+}
+
+/// Deep copy of `TdsConfig` (cloning secrets).
+pub fn TdsConfig.clone(self: &Self): TdsConfig {
+    var ca_copy: String? = null;
+    if let ca = &self.ssl_ca_pem {
+        ca_copy = String.from(ca.view());
+    }
+    var cert_copy: String? = null;
+    if let cert = &self.ssl_cert_pem {
+        cert_copy = String.from(cert.view());
+    }
+    var key_copy: Secret? = null;
+    if let k = &self.ssl_key_pem {
+        key_copy = Secret.from_bytes(k.expose());
+    }
+    return TdsConfig {
+        host: String.from(self.host.view()),
+        port: self.port,
+        user: String.from(self.user.view()),
+        password: Secret.from_bytes(self.password.expose()),
+        database: String.from(self.database.view()),
+        instance: String.from(self.instance.view()),
+        application_name: String.from(self.application_name.view()),
+        encrypt: self.encrypt,
+        ssl_ca_pem: move ca_copy,
+        ssl_cert_pem: move cert_copy,
+        ssl_key_pem: move key_copy,
+        server_cert_sha256: self.server_cert_sha256,
+        verify_hostname: self.verify_hostname,
+        read_only_intent: self.read_only_intent,
+        connect_timeout: self.connect_timeout,
+        packet_size: self.packet_size,
+        max_reassembly: self.max_reassembly,
+        max_field_bytes: self.max_field_bytes,
+        stmt_cache_capacity: self.stmt_cache_capacity,
+    };
+}
+
+fn eq_ascii_ci(a: StringView, b: StringView): bool {
+    let ab = a.bytes();
+    let bb = b.bytes();
+    if (ab.len() != bb.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < ab.len()) {
+        if (ab[i].to_ascii_lowercase() != bb[i].to_ascii_lowercase()) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn parse_bool_param(val: StringView, key: StringView): bool fails SqlError {
+    if (eq_ascii_ci(val, "true") || val == "1" || eq_ascii_ci(val, "yes")) {
+        return ok(true);
+    }
+    if (eq_ascii_ci(val, "false") || val == "0" || eq_ascii_ci(val, "no")) {
+        return ok(false);
+    }
+    var msg = String.from("invalid boolean for SQL Server parameter ");
+    msg.push_str(key);
+    return err(SqlError.with_detail(.invalid_argument, 0, msg.view()));
+}
+
+fn parse_uint_param(val: StringView, key: StringView): usize fails SqlError {
+    let b = val.bytes();
+    if (b.len() == 0) {
+        var msg = String.from("empty integer for SQL Server parameter ");
+        msg.push_str(key);
+        return err(SqlError.with_detail(.invalid_argument, 0, msg.view()));
+    }
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (b[i] < b'0' || b[i] > b'9') {
+            var msg = String.from("invalid integer for SQL Server parameter ");
+            msg.push_str(key);
+            return err(SqlError.with_detail(.invalid_argument, 0, msg.view()));
+        }
+        let d = (b[i] - b'0') as usize;
+        if (n > (0xFFFFFFFF - d) / 10) {
+            var msg = String.from("integer overflow for SQL Server parameter ");
+            msg.push_str(key);
+            return err(SqlError.with_detail(.invalid_argument, 0, msg.view()));
+        }
+        n = n * 10 + d;
+        i += 1;
+    }
+    return ok(n);
+}
+
+fn parse_encrypt_param(val: StringView): TdsEncrypt fails SqlError {
+    if (eq_ascii_ci(val, "strict")) {
+        return ok(TdsEncrypt.strict);
+    }
+    if (eq_ascii_ci(val, "mandatory") || eq_ascii_ci(val, "true") || eq_ascii_ci(val, "yes") || val == "1") {
+        return ok(TdsEncrypt.mandatory);
+    }
+    if (eq_ascii_ci(val, "optional")) {
+        return ok(TdsEncrypt.optional);
+    }
+    if (eq_ascii_ci(val, "false") || eq_ascii_ci(val, "no") || val == "0") {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "encrypt=false is refused; pass encrypt=optional, encrypt=mandatory, or encrypt=strict"
+            )
+        );
+    }
+    return err(
+        SqlError.with_detail(
+            .invalid_argument,
+            0,
+            "invalid SQL Server encrypt mode (expected strict, mandatory, or optional)"
+        )
+    );
+}
+
+fn hex_nibble(b: u8): u8? {
+    if (b >= b'0' && b <= b'9') {
+        return b - b'0';
+    }
+    if (b >= b'a' && b <= b'f') {
+        return b - b'a' + 10;
+    }
+    if (b >= b'A' && b <= b'F') {
+        return b - b'A' + 10;
+    }
+    return null;
+}
+
+fn bytes_starts_with_ci(b: Slice<u8>, prefix: Slice<u8>): bool {
+    if (b.len() < prefix.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < prefix.len()) {
+        var c = b[i];
+        if (c >= b'A' && c <= b'Z') {
+            c += 32;
+        }
+        if (c != prefix[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Parses a 64-hex-digit SHA-256 certificate fingerprint (optional `sha256:` prefix and `:`/`-` separators).
+pub fn parse_sha256_hex(raw: StringView): u8[32] fails SqlError {
+    var b = raw.bytes();
+    if (bytes_starts_with_ci(b, "sha256:".bytes())) {
+        b = b[7..b.len()];
+    } else if (bytes_starts_with_ci(b, "sha-256:".bytes())) {
+        b = b[8..b.len()];
+    }
+    var nibbles = ArrayList<u8>.with_capacity(64);
+    var i: usize = 0;
+    while (i < b.len()) {
+        let ch = b[i];
+        if (ch == b':' || ch == b'-' || ch == b' ') {
+            i += 1;
+            continue;
+        }
+        if let v = hex_nibble(ch) {
+            if (nibbles.len() >= 64) {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "SHA-256 certificate pin must be exactly 64 hex digits"
+                    )
+                );
+            }
+            nibbles.push(v);
+        } else {
+            return err(
+                SqlError.with_detail(
+                    .invalid_argument,
+                    0,
+                    "invalid hex character in SHA-256 certificate pin"
+                )
+            );
+        }
+        i += 1;
+    }
+    if (nibbles.len() != 64) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "SHA-256 certificate pin must be exactly 64 hex digits"
+            )
+        );
+    }
+    var out: u8[32] = [0; 32];
+    i = 0;
+    while (i < 32) {
+        out[i] = (nibbles[i * 2] << 4) | nibbles[i * 2 + 1];
+        i += 1;
+    }
+    return ok(out);
+}
+
+fn read_pem_text(path: StringView, label: StringView): String fails SqlError {
+    let bytes = match fs::read_file(path, AllocRef.heap()) {
+        ok(d) => move d,
+        err(_) => {
+            var msg = String.from("failed to read ");
+            msg.push_str(label);
+            msg.push_str(" file");
+            return err(SqlError.with_detail(.invalid_argument, 0, msg.view()));
+        },
+    };
+    return match String.from_utf8(move bytes) {
+        ok(s) => ok(move s),
+        err(_) => {
+            var msg = String.from(label);
+            msg.push_str(" file is not valid UTF-8 PEM");
+            return err(SqlError.with_detail(.invalid_argument, 0, msg.view()));
+        },
+    };
+}
+
+fn read_pem_secret(path: StringView, label: StringView): Secret fails SqlError {
+    let bytes = match fs::read_file(path, AllocRef.heap()) {
+        ok(d) => move d,
+        err(_) => {
+            var msg = String.from("failed to read ");
+            msg.push_str(label);
+            msg.push_str(" file");
+            return err(SqlError.with_detail(.invalid_argument, 0, msg.view()));
+        },
+    };
+    if (utf8::first_error(bytes.as_slice()) != null) {
+        var s = Secret.from_list(move bytes);
+        s.wipe();
+        var msg = String.from(label);
+        msg.push_str(" file is not valid UTF-8 PEM");
+        return err(SqlError.with_detail(.invalid_argument, 0, msg.view()));
+    }
+    return ok(Secret.from_list(move bytes));
+}
+
+/// Validates `TdsConfig` bounds and mTLS configuration.
+pub fn validate_config(cfg: &TdsConfig) fails SqlError {
+    if (cfg.packet_size < packet::MIN_PACKET_SIZE || cfg.packet_size > packet::MAX_PACKET_SIZE) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "SQL Server packet_size must be between 512 and 32767"
+            )
+        );
+    }
+    if (cfg.max_reassembly < packet::MIN_PACKET_SIZE || cfg.max_reassembly > MAX_FIELD_BYTES_LIMIT) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "SQL Server max_reassembly out of range")
+        );
+    }
+    if (cfg.max_field_bytes == 0 || cfg.max_field_bytes > MAX_FIELD_BYTES_LIMIT) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "SQL Server max_field_bytes must be between 1 and 1 GiB"
+            )
+        );
+    }
+    if let ns = cfg.connect_timeout.as_nanos() {
+        if (ns == 0) {
+            return err(
+                SqlError.with_detail(
+                    .invalid_argument,
+                    0,
+                    "SQL Server connect_timeout must be > 0"
+                )
+            );
+        }
+    }
+    let has_cert = cfg.ssl_cert_pem != null;
+    let has_key = cfg.ssl_key_pem != null;
+    if (has_cert != has_key) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "SQL Server client TLS authentication requires both ssl-cert and ssl-key"
+            )
+        );
+    }
+    return ok();
+}
+
+/// Parses a `sqlserver://` URL or ADO keyword connection string into `TdsConfig`.
+pub fn TdsConfig.from_url(conn_str: StringView): TdsConfig fails SqlError {
+    let parsed = match url::parse(conn_str) {
+        ok(p) => move p,
+        err(e) => {
+            return err(SqlError.with_detail(.invalid_argument, 0, e.description()));
+        },
+    };
+    match parsed.scheme {
+        .sqlserver => {},
+        _ => {
+            return err(
+                SqlError.with_detail(
+                    .invalid_argument,
+                    0,
+                    "expected sqlserver:// URL or SQL Server ADO connection string"
+                )
+            );
+        },
+    }
+    var cfg = TdsConfig.default();
+    if (!parsed.host.is_empty()) {
+        cfg.host = String.from(parsed.host.view());
+    }
+    cfg.port = parsed.port;
+    cfg.user = String.from(parsed.user.view());
+    cfg.password = Secret.from_bytes(parsed.password.expose());
+    cfg.database = String.from(parsed.database.view());
+
+    var i: usize = 0;
+    while (i < parsed.params.len()) {
+        let k = parsed.params[i].key.view();
+        let v = parsed.params[i].value.view();
+        if (eq_ascii_ci(k, "encrypt")) {
+            cfg.encrypt = try parse_encrypt_param(v);
+        } else if (eq_ascii_ci(k, "trust-cert-sha256") || eq_ascii_ci(k, "trust_cert_sha256") || eq_ascii_ci(
+            k,
+            "server-cert-sha256"
+        ) || eq_ascii_ci(k, "servercertsha256")) {
+            cfg.server_cert_sha256 = try parse_sha256_hex(v);
+        } else if (eq_ascii_ci(k, "trustservercertificate") || eq_ascii_ci(
+            k,
+            "trust-server-certificate"
+        ) || eq_ascii_ci(k, "trust_server_certificate")) {
+            if (eq_ascii_ci(v, "true") || v == "1" || eq_ascii_ci(v, "yes")) {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "blind TrustServerCertificate=true is refused; pass SHA-256 fingerprint via trust-cert-sha256=<hex> or TrustServerCertificate=<hex>, or configure ssl-ca=<path>"
+                    )
+                );
+            } else if (eq_ascii_ci(v, "false") || v == "0" || eq_ascii_ci(v, "no")) {
+                // Explicit TrustServerCertificate=false preserves any configured SHA-256 pin.
+            } else {
+                cfg.server_cert_sha256 = try parse_sha256_hex(v);
+            }
+        } else if (eq_ascii_ci(k, "ssl-ca") || eq_ascii_ci(k, "sslca") || eq_ascii_ci(
+            k,
+            "sslrootcert"
+        ) || eq_ascii_ci(k, "hostcertificate")) {
+            cfg.ssl_ca_pem = try read_pem_text(v, "ssl-ca");
+        } else if (eq_ascii_ci(k, "ssl-cert") || eq_ascii_ci(k, "sslcert")) {
+            cfg.ssl_cert_pem = try read_pem_text(v, "ssl-cert");
+        } else if (eq_ascii_ci(k, "ssl-key") || eq_ascii_ci(k, "sslkey")) {
+            cfg.ssl_key_pem = try read_pem_secret(v, "ssl-key");
+        } else if (eq_ascii_ci(k, "ssl-verify-hostname") || eq_ascii_ci(k, "ssl_verify_hostname")) {
+            cfg.verify_hostname = try parse_bool_param(v, k);
+        } else if (eq_ascii_ci(k, "applicationname") || eq_ascii_ci(k, "application-name") || eq_ascii_ci(
+            k,
+            "application_name"
+        ) || eq_ascii_ci(k, "app")) {
+            cfg.application_name = String.from(v);
+        } else if (eq_ascii_ci(k, "connecttimeout") || eq_ascii_ci(k, "connect-timeout") || eq_ascii_ci(
+            k,
+            "connect_timeout"
+        ) || eq_ascii_ci(k, "connectiontimeout")) {
+            let secs = try parse_uint_param(v, k);
+            if (secs == 0) {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "SQL Server connect-timeout must be > 0"
+                    )
+                );
+            }
+            cfg.connect_timeout = Duration.from_secs(secs as u64);
+        } else if (eq_ascii_ci(k, "packetsize") || eq_ascii_ci(k, "packet-size") || eq_ascii_ci(
+            k,
+            "packet_size"
+        )) {
+            cfg.packet_size = try parse_uint_param(v, k);
+        } else if (eq_ascii_ci(k, "stmtcache") || eq_ascii_ci(k, "stmt-cache") || eq_ascii_ci(
+            k,
+            "stmt_cache"
+        )) {
+            cfg.stmt_cache_capacity = try parse_uint_param(v, k);
+        } else if (eq_ascii_ci(k, "applicationintent")) {
+            if (eq_ascii_ci(v, "readonly")) {
+                cfg.read_only_intent = true;
+            } else if (eq_ascii_ci(v, "readwrite")) {
+                cfg.read_only_intent = false;
+            } else {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "invalid ApplicationIntent (expected ReadOnly or ReadWrite)"
+                    )
+                );
+            }
+        } else if (eq_ascii_ci(k, "instance")) {
+            cfg.instance = String.from(v);
+        } else {
+            var msg = String.from("unknown SQL Server connection parameter: ");
+            msg.push_str(k);
+            return err(SqlError.with_detail(.invalid_argument, 0, msg.view()));
+        }
+        i += 1;
+    }
+    try validate_config(&cfg);
+    return ok(move cfg);
+}
+
+fn push_u16_le(out: &mut ArrayList<u8>, v: u16) {
+    out.push((v & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+}
+
+fn push_u32_le(out: &mut ArrayList<u8>, v: u32) {
+    out.push((v & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+    out.push(((v >> 16) & 0xFF) as u8);
+    out.push(((v >> 24) & 0xFF) as u8);
+}
+
+fn patch_u16_le(out: &mut ArrayList<u8>, at: usize, v: u16) {
+    out[at] = (v & 0xFF) as u8;
+    out[at + 1] = ((v >> 8) & 0xFF) as u8;
+}
+
+fn patch_u32_le(out: &mut ArrayList<u8>, at: usize, v: u32) {
+    out[at] = (v & 0xFF) as u8;
+    out[at + 1] = ((v >> 8) & 0xFF) as u8;
+    out[at + 2] = ((v >> 16) & 0xFF) as u8;
+    out[at + 3] = ((v >> 24) & 0xFF) as u8;
+}
+
+/// Encodes UTF-8 `bytes` as UTF-16LE into `out`, returning UTF-16 code-unit count.
+/// Rejects invalid UTF-8 and embedded NULs.
+pub fn encode_utf16le_checked(bytes: Slice<u8>, out: &mut ArrayList<u8>): u16 fails SqlError {
+    var units: usize = 0;
+    var at: usize = 0;
+    while (at < bytes.len()) {
+        if let d = utf8::decode_next(bytes, at) {
+            let cp = d.scalar as u32;
+            if (cp == 0) {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "NUL byte is not allowed in LOGIN7 text field"
+                    )
+                );
+            }
+            if (cp <= 0xFFFF) {
+                if (units + 1 > 65535) {
+                    return err(
+                        SqlError.with_detail(.invalid_argument, 0, "LOGIN7 text field too long")
+                    );
+                }
+                push_u16_le(out, cp as u16);
+                units += 1;
+            } else {
+                if (units + 2 > 65535) {
+                    return err(
+                        SqlError.with_detail(.invalid_argument, 0, "LOGIN7 text field too long")
+                    );
+                }
+                let v = cp - 0x10000;
+                let hi = (0xD800 + (v >> 10)) as u16;
+                let lo = (0xDC00 + (v & 0x3FF)) as u16;
+                push_u16_le(out, hi);
+                push_u16_le(out, lo);
+                units += 2;
+            }
+            at += d.length;
+        } else {
+            return err(
+                SqlError.with_detail(.invalid_argument, 0, "LOGIN7 field is not valid UTF-8")
+            );
+        }
+    }
+    return ok(units as u16);
+}
+
+/// Obfuscates one UTF-16LE password byte per `[MS-TDS]` 2.2.6.3:
+/// swap nibbles and XOR with `0xA5`.
+pub fn obfuscate_password_byte(b: u8): u8 {
+    return (((b << 4) | (b >> 4)) ^ 0xA5);
+}
+
+/// Builds a TDS 7.4 `LOGIN7` (`0x10`) payload in `out` (cleansed by caller after sending).
+/// `out` is pre-reserved up front so sensitive password bytes never copy across reallocations,
+/// and `out` is cleansed on every error path.
+pub fn write_login7(cfg: &TdsConfig, out: &mut ArrayList<u8>) fails SqlError {
+    match write_login7_inner(cfg, out) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            crypto::cleanse(out.as_mut_slice());
+            out.clear();
+            return err(move e);
+        },
+    }
+}
+
+fn write_login7_inner(cfg: &TdsConfig, out: &mut ArrayList<u8>) fails SqlError {
+    let host_name: StringView = "crux";
+    let clt_int_name: StringView = "CruxTDS";
+    let pw_raw = cfg.password.expose();
+    // Upper bound on LOGIN7 byte size (every UTF-8 byte produces <= 4 UTF-16LE bytes).
+    let max_var_bytes = 64 + host_name.byte_len() * 4 + cfg.user.view().byte_len() * 4 + pw_raw.len() * 4 + cfg.application_name.view().byte_len() * 4 + cfg.host.view().byte_len() * 4 + clt_int_name.byte_len() * 4 + cfg.database.view().byte_len() * 4;
+    let total_bound = LOGIN7_FIXED_LEN + max_var_bytes + 32;
+    out.clear();
+    out.reserve(total_bound);
+
+    // 94-byte fixed header placeholder (offsets/lengths patched below).
+    var zi: usize = 0;
+    while (zi < LOGIN7_FIXED_LEN) {
+        out.push(0);
+        zi += 1;
+    }
+
+    patch_u32_le(out, 4, TDS_VERSION_7_4);
+    patch_u32_le(out, 8, cfg.packet_size as u32);
+    patch_u32_le(out, 12, 0x01000000); // ClientProgVer
+    patch_u32_le(out, 16, 1); // ClientPID
+    patch_u32_le(out, 20, 0); // ConnectionID
+    out[24] = OPT1_USE_DB | OPT1_INIT_DB_FATAL | OPT1_SET_LANG_ON;
+    out[25] = OPT2_ODBC;
+    out[26] = if (cfg.read_only_intent) { TYPE_READONLY_INTENT } else { 0 };
+    out[27] = OPT3_UNKNOWN_COLLATION_HANDLING | OPT3_EXTENSION;
+    patch_u32_le(out, 28, 0); // ClientTimeZone (UTC)
+    patch_u32_le(out, 32, DEFAULT_LCID_EN_US);
+
+    // HostName (offset 36)
+    let host_off = out.len() as u16;
+    let host_cch = try encode_utf16le_checked(host_name.bytes(), out);
+    patch_u16_le(out, 36, host_off);
+    patch_u16_le(out, 38, host_cch);
+
+    // UserName (offset 40)
+    let user_off = out.len() as u16;
+    let user_cch = try encode_utf16le_checked(cfg.user.view().bytes(), out);
+    patch_u16_le(out, 40, user_off);
+    patch_u16_le(out, 42, user_cch);
+
+    // Password (offset 44) - encoded into temporary pre-reserved buffer then obfuscated in-place
+    let pw_off = out.len() as u16;
+    var pw_u16 = ArrayList<u8>.with_capacity(pw_raw.len() * 4);
+    let pw_cch = match encode_utf16le_checked(pw_raw, &mut pw_u16) {
+        ok(c) => c,
+        err(e) => {
+            crypto::cleanse(pw_u16.as_mut_slice());
+            crypto::cleanse(out.as_mut_slice());
+            return err(move e);
+        },
+    };
+    var pi: usize = 0;
+    while (pi < pw_u16.len()) {
+        out.push(obfuscate_password_byte(pw_u16[pi]));
+        pi += 1;
+    }
+    crypto::cleanse(pw_u16.as_mut_slice());
+    patch_u16_le(out, 44, pw_off);
+    patch_u16_le(out, 46, pw_cch);
+
+    // AppName (offset 48)
+    let app_off = out.len() as u16;
+    let app_cch = try encode_utf16le_checked(cfg.application_name.view().bytes(), out);
+    patch_u16_le(out, 48, app_off);
+    patch_u16_le(out, 50, app_cch);
+
+    // ServerName (offset 52)
+    let srv_off = out.len() as u16;
+    let srv_cch = try encode_utf16le_checked(cfg.host.view().bytes(), out);
+    patch_u16_le(out, 52, srv_off);
+    patch_u16_le(out, 54, srv_cch);
+
+    // Extension offset slot (offset 56): points to a 4-byte LE offset of FEATUREEXT.
+    let ext_ptr_off = out.len() as u16;
+    push_u32_le(out, 0); // patched once FEATUREEXT offset is known
+    patch_u16_le(out, 56, ext_ptr_off);
+    patch_u16_le(out, 58, 4);
+
+    // CltIntName (offset 60)
+    let clt_off = out.len() as u16;
+    let clt_cch = try encode_utf16le_checked(clt_int_name.bytes(), out);
+    patch_u16_le(out, 60, clt_off);
+    patch_u16_le(out, 62, clt_cch);
+
+    // Language (offset 64): empty
+    patch_u16_le(out, 64, out.len() as u16);
+    patch_u16_le(out, 66, 0);
+
+    // Database (offset 68)
+    let db_off = out.len() as u16;
+    let db_cch = try encode_utf16le_checked(cfg.database.view().bytes(), out);
+    patch_u16_le(out, 68, db_off);
+    patch_u16_le(out, 70, db_cch);
+
+    // ClientID (offset 72..78): fixed 6-byte identifier
+    out[72] = 0x00;
+    out[73] = 0x50;
+    out[74] = 0x56;
+    out[75] = 0x01;
+    out[76] = 0x02;
+    out[77] = 0x03;
+
+    // SSPI / AtchDBFile / ChangePassword (offsets 78..94): empty
+    patch_u16_le(out, 78, out.len() as u16);
+    patch_u16_le(out, 80, 0);
+    patch_u16_le(out, 82, out.len() as u16);
+    patch_u16_le(out, 84, 0);
+    patch_u16_le(out, 86, out.len() as u16);
+    patch_u16_le(out, 88, 0);
+    patch_u32_le(out, 90, 0);
+
+    // FEATUREEXT starts here
+    let feat_off = out.len() as u32;
+    patch_u32_le(out, ext_ptr_off as usize, feat_off);
+    out.push(FEATURE_UTF8_SUPPORT);
+    push_u32_le(out, 0); // FeatureDataLen = 0
+    out.push(FEATURE_TERMINATOR);
+
+    if (out.len() > 65535) {
+        crypto::cleanse(out.as_mut_slice());
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "LOGIN7 packet exceeds maximum size")
+        );
+    }
+    patch_u32_le(out, 0, out.len() as u32);
+    return ok();
+}

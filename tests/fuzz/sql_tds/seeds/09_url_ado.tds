@@ -1,0 +1,1 @@
+sqlserver://sa:Crux_1@127.0.0.1,1433/tempdb?encrypt=strict&trust-cert-sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

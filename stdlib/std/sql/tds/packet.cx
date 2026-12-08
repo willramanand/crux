@@ -1,0 +1,461 @@
+/// TDS 7.4 / 8.0 8-byte packet header framing and bounded multi-packet reassembly
+/// (`[MS-TDS]` section 2.2.3, `docs/architecture/sql-native-drivers.md` T1.1).
+///
+/// Pure sans-IO framing over `std::sql::wire::buf::{RecvBuf, WriteBuf}` (zero sockets):
+/// - 8-byte big-endian header: `Type` (1B), `Status` (1B, `EOM=0x01`, `RESETCONNECTION=0x08`),
+///   `Length` (2B BE, including the 8-byte header), `SPID` (2B BE), `PacketID` (1B), `Window` (1B).
+/// - Outgoing messages larger than `packet_size` (initial `4096`, negotiated `512..=32767`)
+///   are split across TDS packets with `EOM` set only on the final packet and `RESETCONNECTION`
+///   only on the first packet when requested.
+/// - Incoming multi-packet messages are reassembled up to `max_reassembly` (default 64 MiB),
+///   rejecting `< 8` header lengths, empty non-EOM continuation packets, and mid-message packet
+///   type changes with `PacketError.malformed` (zero panics).
+///
+/// Layer: os.
+module std::sql::tds::packet;
+
+import std::collection::ArrayList;
+import std::fmt;
+import std::ops::Eq;
+import std::sql::wire::buf;
+import std::sql::wire::buf::BufError;
+import std::sql::wire::buf::RecvBuf;
+import std::sql::wire::buf::WriteBuf;
+import std::string::StringView;
+
+/// TDS 8-byte packet header length.
+pub const HEADER_LEN: usize = 8;
+/// Initial TDS packet size before `ENVCHANGE` negotiation.
+pub const DEFAULT_PACKET_SIZE: usize = 4096;
+/// Minimum negotiated TDS packet size (`[MS-TDS]` 2.2.6.3).
+pub const MIN_PACKET_SIZE: usize = 512;
+/// Maximum negotiated TDS packet size (`[MS-TDS]` 2.2.6.3 / 2.2.7.8).
+pub const MAX_PACKET_SIZE: usize = 32767;
+/// Default maximum reassembled TDS message size (64 MiB).
+pub const DEFAULT_MAX_REASSEMBLY: usize = 67108864;
+
+const MULTI_BUF_SHRINK_THRESHOLD: usize = 65536;
+
+/// TDS Packet Types (`[MS-TDS]` 2.2.3.1.1).
+pub const PKT_SQL_BATCH: u8 = 0x01;
+pub const PKT_RPC: u8 = 0x03;
+pub const PKT_TABULAR_RESULT: u8 = 0x04;
+pub const PKT_ATTENTION: u8 = 0x06;
+pub const PKT_BULK_LOAD: u8 = 0x07;
+pub const PKT_FEDAUTH_TOKEN: u8 = 0x08;
+pub const PKT_TX_MANAGER: u8 = 0x0E;
+pub const PKT_LOGIN7: u8 = 0x10;
+pub const PKT_SSPI: u8 = 0x11;
+pub const PKT_PRELOGIN: u8 = 0x12;
+
+/// TDS Packet Status bits (`[MS-TDS]` 2.2.3.1.2).
+pub const STATUS_NORMAL: u8 = 0x00;
+pub const STATUS_EOM: u8 = 0x01;
+pub const STATUS_IGNORE: u8 = 0x02;
+pub const STATUS_RESETCONNECTION: u8 = 0x08;
+pub const STATUS_RESETCONNECTIONSKIPTRAN: u8 = 0x10;
+
+/// Parsed 8-byte TDS packet header.
+pub struct PacketHeader impl Eq {
+    pub pkt_type: u8;
+    pub status: u8;
+    pub length: u16;
+    pub spid: u16;
+    pub packet_id: u8;
+    pub window: u8;
+}
+
+/// Equality check for `PacketHeader`.
+pub fn PacketHeader.eq(self: &Self, other: &Self): bool {
+    return self.pkt_type == other.pkt_type && self.status == other.status && self.length == other.length && self.spid == other.spid && self.packet_id == other.packet_id && self.window == other.window;
+}
+
+/// Why incoming TDS packet framing or reassembly failed.
+pub enum PacketError impl fmt::Describe, Eq {
+    /// Header length `< 8`, truncated header, empty non-EOM packet, or mixed packet types.
+    malformed,
+    /// Reassembled message exceeded `max_reassembly`.
+    too_large,
+}
+
+/// Stable numeric id of `self`.
+pub fn PacketError.code(self: &Self): u32 {
+    return match *self {
+        .malformed => 1,
+        .too_large => 2,
+    };
+}
+
+/// Equality check for `PacketError`.
+pub fn PacketError.eq(self: &Self, other: &Self): bool {
+    return self.code() == other.code();
+}
+
+/// Human-readable description of a TDS packet error.
+pub fn PacketError.description(self: &Self): StringView {
+    return match *self {
+        .malformed => "malformed TDS packet header or framing",
+        .too_large => "TDS message exceeds max_reassembly limit",
+    };
+}
+
+/// Clamps `packet_size` to the valid `[MIN_PACKET_SIZE, MAX_PACKET_SIZE]` range.
+pub fn clamp_packet_size(packet_size: usize): usize {
+    if (packet_size < MIN_PACKET_SIZE) {
+        return MIN_PACKET_SIZE;
+    }
+    if (packet_size > MAX_PACKET_SIZE) {
+        return MAX_PACKET_SIZE;
+    }
+    return packet_size;
+}
+
+/// Parses an 8-byte TDS packet header from `bytes`.
+/// @fails PacketError.malformed if fewer than 8 bytes or `length < 8`.
+pub fn parse_header(bytes: Slice<u8>): PacketHeader fails PacketError {
+    if (bytes.len() < HEADER_LEN) {
+        return err(PacketError.malformed);
+    }
+    let length = (((bytes[2] as u16) << 8) | (bytes[3] as u16));
+    if ((length as usize) < HEADER_LEN) {
+        return err(PacketError.malformed);
+    }
+    let spid = (((bytes[4] as u16) << 8) | (bytes[5] as u16));
+    return ok(
+        PacketHeader {
+            pkt_type: bytes[0],
+            status: bytes[1],
+            length: length,
+            spid: spid,
+            packet_id: bytes[6],
+            window: bytes[7],
+        }
+    );
+}
+
+/// Writes a single 8-byte TDS packet header into `out`.
+pub fn write_header(
+    out: &mut WriteBuf,
+    pkt_type: u8,
+    status: u8,
+    total_len: u16,
+    spid: u16,
+    packet_id: u8
+) fails BufError {
+    try out.put_u8(pkt_type);
+    try out.put_u8(status);
+    try out.put_u16_be(total_len);
+    try out.put_u16_be(spid);
+    try out.put_u8(packet_id);
+    return out.put_u8(0);
+}
+
+/// Frames `payload` into one or more TDS packets of at most `packet_size` bytes in `out`.
+/// Empty payloads (such as `PKT_ATTENTION`) produce one 8-byte header-only packet with `EOM`.
+pub fn write_message(
+    out: &mut WriteBuf,
+    pkt_type: u8,
+    payload: Slice<u8>,
+    packet_size: usize,
+    reset_conn: bool
+) fails BufError {
+    let ps = clamp_packet_size(packet_size);
+    let max_chunk = ps - HEADER_LEN;
+    var pkt_id: u8 = 1;
+    if (payload.len() == 0) {
+        var st = STATUS_EOM;
+        if (reset_conn) {
+            st = st | STATUS_RESETCONNECTION;
+        }
+        return write_header(out, pkt_type, st, HEADER_LEN as u16, 0, pkt_id);
+    }
+    var off: usize = 0;
+    while (off < payload.len()) {
+        var chunk = payload.len() - off;
+        if (chunk > max_chunk) {
+            chunk = max_chunk;
+        }
+        let is_first = off == 0;
+        let is_last = off + chunk == payload.len();
+        var st: u8 = STATUS_NORMAL;
+        if (is_first && reset_conn) {
+            st = st | STATUS_RESETCONNECTION;
+        }
+        if (is_last) {
+            st = st | STATUS_EOM;
+        }
+        let total = (HEADER_LEN + chunk) as u16; // bounded: <= MAX_PACKET_SIZE (32767)
+        try write_header(out, pkt_type, st, total, 0, pkt_id);
+        try out.put_bytes(payload[off..off + chunk]);
+        off += chunk;
+        pkt_id = (((pkt_id as u16) + 1) & 0xFF) as u8;
+    }
+    return ok();
+}
+
+/// Frames `payload` into TDS packets appended to `out` (suitable for sensitive `LOGIN7`
+/// payloads that the caller immediately wipes with `crypto::cleanse`).
+pub fn write_message_bytes(
+    out: &mut ArrayList<u8>,
+    pkt_type: u8,
+    payload: Slice<u8>,
+    packet_size: usize,
+    max_cap: usize
+) fails BufError {
+    let ps = clamp_packet_size(packet_size);
+    let max_chunk = ps - HEADER_LEN;
+    var pkt_id: u8 = 1;
+    if (payload.len() == 0) {
+        if (out.len() > max_cap || max_cap - out.len() < HEADER_LEN) {
+            return err(BufError.too_large);
+        }
+        out.push(pkt_type);
+        out.push(STATUS_EOM);
+        out.push(0);
+        out.push(HEADER_LEN as u8);
+        out.push(0);
+        out.push(0);
+        out.push(pkt_id);
+        out.push(0);
+        return ok();
+    }
+    var off: usize = 0;
+    while (off < payload.len()) {
+        var chunk = payload.len() - off;
+        if (chunk > max_chunk) {
+            chunk = max_chunk;
+        }
+        if (out.len() > max_cap || max_cap - out.len() < HEADER_LEN + chunk) {
+            return err(BufError.too_large);
+        }
+        let is_last = off + chunk == payload.len();
+        let st: u8 = if (is_last) { STATUS_EOM } else { STATUS_NORMAL };
+        let total = HEADER_LEN + chunk;
+        out.push(pkt_type);
+        out.push(st);
+        out.push(((total >> 8) & 0xFF) as u8);
+        out.push((total & 0xFF) as u8);
+        out.push(0);
+        out.push(0);
+        out.push(pkt_id);
+        out.push(0);
+        out.extend_from_slice(payload[off..off + chunk]);
+        off += chunk;
+        pkt_id = (((pkt_id as u16) + 1) & 0xFF) as u8;
+    }
+    return ok();
+}
+
+/// Incremental sans-IO TDS packet reader and multi-packet reassembler.
+///
+/// Single-packet messages (`EOM` on the first packet) are borrowed zero-copy directly from
+/// `RecvBuf` until the next `next_message` or `release_current` call. Multi-packet messages are
+/// reassembled into `multi_buf` bounded by `max_reassembly`.
+pub struct PacketReader {
+    limit: usize;
+    in_progress: bool;
+    cur_msg_type: u8;
+    cur_last_status: u8;
+    cur_last_spid: u16;
+    multi_buf: ArrayList<u8>;
+    pending_consume: usize;
+    last_from_multi: bool;
+    last_len: usize;
+}
+
+/// Creates a `PacketReader` enforcing `max_reassembly` total payload bytes.
+pub fn PacketReader.new(max_reassembly: usize): Self {
+    return PacketReader {
+        limit: max_reassembly,
+        in_progress: false,
+        cur_msg_type: 0,
+        cur_last_status: 0,
+        cur_last_spid: 0,
+        multi_buf: ArrayList<u8>.new(),
+        pending_consume: 0,
+        last_from_multi: false,
+        last_len: 0,
+    };
+}
+
+/// Maximum reassembled payload size allowed.
+pub fn PacketReader.max_reassembly(self: &Self): usize {
+    return self.limit;
+}
+
+/// TDS packet type (`PKT_*`) of the last completed message.
+pub fn PacketReader.msg_type(self: &Self): u8 {
+    return self.cur_msg_type;
+}
+
+/// Status byte of the final packet of the last completed message.
+pub fn PacketReader.last_status(self: &Self): u8 {
+    return self.cur_last_status;
+}
+
+/// Server SPID from the last completed message header.
+pub fn PacketReader.last_spid(self: &Self): u16 {
+    return self.cur_last_spid;
+}
+
+/// Drops any active single-packet borrow from `recv` (must be called before feeding more bytes
+/// after `next_message` returned `true`).
+pub fn PacketReader.release_current(self: &mut Self, recv: &mut RecvBuf) {
+    if (self.pending_consume > 0) {
+        discard recv.consume(self.pending_consume);
+        self.pending_consume = 0;
+    }
+    self.last_len = 0;
+    self.last_from_multi = false;
+    if (!self.in_progress && self.multi_buf.capacity() > MULTI_BUF_SHRINK_THRESHOLD) {
+        self.multi_buf = ArrayList<u8>.new();
+    }
+}
+
+/// Resets any partial reassembly state (e.g. after `ATTENTION` or new request).
+pub fn PacketReader.reset(self: &mut Self, recv: &mut RecvBuf) {
+    self.release_current(recv);
+    self.in_progress = false;
+    self.cur_msg_type = 0;
+    self.cur_last_status = 0;
+    self.multi_buf.clear();
+    if (self.multi_buf.capacity() > MULTI_BUF_SHRINK_THRESHOLD) {
+        self.multi_buf = ArrayList<u8>.new();
+    }
+}
+
+/// Advances the reader over `recv`. Returns `true` when a complete TDS message (up to `EOM`) is
+/// ready via `payload(recv)`, or `false` when more wire bytes are needed.
+/// @fails PacketError on `< 8` length, empty non-EOM packet, mixed types, or exceeding `limit`.
+pub fn PacketReader.next_message(self: &mut Self, recv: &mut RecvBuf): bool fails PacketError {
+    self.release_current(recv);
+    while (true) {
+        if (recv.len() < HEADER_LEN) {
+            return ok(false);
+        }
+        let hdr = try parse_header(recv.unread());
+        let pkt_len = hdr.length as usize;
+        let chunk_len = pkt_len - HEADER_LEN;
+        let eom = (hdr.status & STATUS_EOM) != 0;
+
+        if (!eom && chunk_len == 0) {
+            return err(PacketError.malformed);
+        }
+        if (self.in_progress) {
+            if (hdr.pkt_type != self.cur_msg_type) {
+                return err(PacketError.malformed);
+            }
+        }
+        let base_len = if (self.in_progress) { self.multi_buf.len() } else { 0 };
+        if (chunk_len > self.limit || base_len > self.limit - chunk_len) {
+            return err(PacketError.too_large);
+        }
+        if (recv.len() < pkt_len) {
+            recv.reserve_hint(pkt_len);
+            return ok(false);
+        }
+
+        if (!self.in_progress && eom) {
+            // Fast path: single-packet message stays zero-copy inside `recv`.
+            discard recv.consume(HEADER_LEN);
+            self.cur_msg_type = hdr.pkt_type;
+            self.cur_last_status = hdr.status;
+            self.cur_last_spid = hdr.spid;
+            self.pending_consume = chunk_len;
+            self.last_from_multi = false;
+            self.last_len = chunk_len;
+            return ok(true);
+        }
+
+        if (!self.in_progress) {
+            self.multi_buf.clear();
+            let hint = buf::clamp_reserve(chunk_len + 4096, self.limit);
+            discard self.multi_buf.try_reserve(hint);
+            self.cur_msg_type = hdr.pkt_type;
+            self.in_progress = true;
+        }
+        if (chunk_len > 0) {
+            let chunk = recv.unread()[HEADER_LEN..pkt_len];
+            match self.multi_buf.try_extend_from_slice(chunk) {
+                ok() => {},
+                err(_) => {
+                    return err(PacketError.too_large);
+                },
+            }
+        }
+        discard recv.consume(pkt_len);
+        self.cur_last_status = hdr.status;
+        self.cur_last_spid = hdr.spid;
+        if (eom) {
+            self.in_progress = false;
+            self.last_from_multi = true;
+            self.last_len = self.multi_buf.len();
+            return ok(true);
+        }
+    }
+    return ok(false);
+}
+
+/// The payload bytes of the last completed message returned by `next_message`.
+pub fn PacketReader.payload(self: &Self, recv: &RecvBuf): Slice<u8> from self, recv {
+    if (self.last_from_multi) {
+        return self.multi_buf.as_slice();
+    }
+    let unread = recv.unread();
+    if (self.last_len > unread.len()) {
+        return unread[0..0];
+    }
+    return unread[0..self.last_len];
+}
+
+/// One validated TDS packet frame extracted for incremental token streaming.
+pub struct PacketFrameInfo {
+    pub pkt_type: u8;
+    pub status: u8;
+    pub spid: u16;
+    pub payload_len: usize;
+    pub eom: bool;
+}
+
+/// Reads the next complete TDS packet from `recv` without reassembling the full multi-packet
+/// message, appending its payload into `token_buf`. Returns `PacketFrameInfo` when one packet
+/// was consumed, or `null` when more wire bytes are needed.
+/// @fails PacketError on malformed header, empty non-EOM packet, or exceeding `token_buf` cap.
+pub fn stream_next_packet(recv: &mut RecvBuf, token_buf: &mut RecvBuf, expected_type: u8): PacketFrameInfo? fails PacketError {
+    if (recv.len() < HEADER_LEN) {
+        return ok(null);
+    }
+    let hdr = try parse_header(recv.unread());
+    if (expected_type != 0 && hdr.pkt_type != expected_type) {
+        return err(PacketError.malformed);
+    }
+    let pkt_len = hdr.length as usize;
+    let chunk_len = pkt_len - HEADER_LEN;
+    let eom = (hdr.status & STATUS_EOM) != 0;
+    if (!eom && chunk_len == 0) {
+        return err(PacketError.malformed);
+    }
+    if (recv.len() < pkt_len) {
+        recv.reserve_hint(pkt_len);
+        return ok(null);
+    }
+    if (chunk_len > 0) {
+        let chunk = recv.unread()[HEADER_LEN..pkt_len];
+        match token_buf.feed(chunk) {
+            ok() => {},
+            err(_) => {
+                return err(PacketError.too_large);
+            },
+        }
+    }
+    discard recv.consume(pkt_len);
+    return ok(
+        PacketFrameInfo {
+            pkt_type: hdr.pkt_type,
+            status: hdr.status,
+            spid: hdr.spid,
+            payload_len: chunk_len,
+            eom: eom,
+        }
+    );
+}

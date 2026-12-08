@@ -6,6 +6,7 @@ module std::sql::wire::conn;
 import std::sql::error::SqlError;
 import std::sql::mysql::conn as mysql_conn;
 import std::sql::pg::conn as pg_conn;
+import std::sql::tds::conn as tds_conn;
 pub import std::sql::wire::driver::BatchOp;
 pub import std::sql::wire::driver::BatchResult;
 pub import std::sql::wire::driver::WireArgs;
@@ -19,9 +20,8 @@ pub import std::sql::wire::driver::WireStmt;
 import std::string::StringView;
 
 /// The native driver for `url`'s scheme (`postgres://` / `postgresql://`, `mysql://`,
-/// `sqlserver://`). `postgres://`, `postgresql://`, and `mysql://` route to their native
-/// drivers; `sqlserver://` fails with `driver_unavailable` until its milestone lands.
-/// @fails SqlError `driver_unavailable` for an unbuilt known scheme, `invalid_argument` otherwise.
+/// `sqlserver://`). All three route to their native wire drivers.
+/// @fails SqlError `invalid_argument` for unknown or malformed schemes.
 pub(std) fn connector_for_url(url: StringView): WireConnector fails SqlError {
     let b = url.bytes();
     var end: usize = 0;
@@ -45,7 +45,7 @@ pub(std) fn connector_for_url(url: StringView): WireConnector fails SqlError {
         return mysql_conn::connector_from_url(url);
     }
     if (scheme_is(scheme, "sqlserver")) {
-        return err(not_built("SQL Server"));
+        return tds_conn::connector_from_url(url);
     }
     return err(
         SqlError.with_detail(

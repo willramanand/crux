@@ -1,0 +1,627 @@
+// T2.1: TDS binary scalar & code-page codec unit tests.
+// Exit code 0 = pass; non-zero identifies the failing check.
+module t::sql_wire_tds_codec;
+
+import std::collection::ArrayList;
+import std::io::stdio;
+import std::sql::error::SqlError;
+import std::sql::error::SqlErrorKind;
+import std::sql::tds::codec;
+import std::sql::tds::codec::DecodedCell;
+import std::sql::tds::token;
+import std::sql::tds::token::CellSpan;
+import std::sql::tds::token::ColumnMeta;
+import std::sql::tds::token::RowStreamState;
+import std::sql::tds::token::TdsCollation;
+import std::sql::tds::token::TdsToken;
+import std::sql::tds::token::TokenStep;
+import std::sql::wire::buf::RecvBuf;
+import std::sql::types::Date;
+import std::sql::types::Decimal;
+import std::sql::types::Time;
+import std::sql::types::Timestamp;
+import std::sql::types::Uuid;
+import std::sql::value::SqlValue;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+
+struct T {
+    n: i32;
+    first: i32;
+}
+
+fn T.ok(self: &mut Self, good: bool, what: StringView) {
+    self.n += 1;
+    if (!good) {
+        discard stdio::println($"FAIL #{self.n}: {what}");
+        if (self.first == 0) {
+            self.first = self.n;
+        }
+    }
+}
+
+fn check_guid(t: &mut T) {
+    let u = match Uuid.parse("6f9619ff-8b86-d011-b42d-00c04fc964ff") {
+        ok(x) => x,
+        err(_) => {
+            t.ok(false, "Uuid.parse");
+            return;
+        },
+    };
+    let raw = codec::encode_tds_guid(&u);
+    // Mixed-endian: Data1 LE (ff 19 96 6f), Data2 LE (86 8b), Data3 LE (11 d0), Data4 BE (b4 2d ...)
+    t.ok(
+        raw[0] == 0xff && raw[3] == 0x6f && raw[4] == 0x86 && raw[5] == 0x8b && raw[6] == 0x11 && raw[7] == 0xd0 && raw[8] == 0xb4,
+        "GUID mixed-endian encode"
+    );
+    match codec::decode_tds_guid(&raw) {
+        ok(u2) => {
+            let s = u2.to_text();
+            t.ok(s.view() == "6f9619ff-8b86-d011-b42d-00c04fc964ff", "GUID roundtrip");
+        },
+        err(_) => {
+            t.ok(false, "decode_tds_guid");
+        },
+    }
+}
+
+fn scratch_sv(scratch: &ArrayList<u8>, sp: (usize, usize)): StringView {
+    return match utf8::view(scratch.as_slice()[sp.0..sp.1]) {
+        ok(v) => v,
+        err(_) => "",
+    };
+}
+
+fn vc_str(raw: Slice<u8>, scratch: &ArrayList<u8>, sp: (bool, usize, usize)): String {
+    let bytes = if (sp.0) {
+        scratch.as_slice()[sp.1..sp.2]
+    } else {
+        raw[sp.1..sp.2]
+    };
+    return String.from_utf8_lossy(bytes);
+}
+
+fn check_decimal_and_money(t: &mut T) {
+    var scratch = ArrayList<u8>.new();
+    // DECIMAL(38, 4): sign=1(+), 12345678901234567890 -> 1234567890123456.7890
+    let d_in = match Decimal.parse("-12345678901234567890.1234") {
+        ok(d) => move d,
+        err(_) => {
+            t.ok(false, "Decimal.parse");
+            return;
+        },
+    };
+    match codec::encode_tds_decimal(&d_in) {
+        ok(enc) => {
+            t.ok(enc.0 == 24 && enc.1 == 4 && enc.2 == 0, "encode_tds_decimal meta");
+            var buf: u8[17] = [0; 17];
+            buf[0] = enc.2;
+            var i: usize = 0;
+            while (i < 16) {
+                buf[1 + i] = enc.3[i];
+                i += 1;
+            }
+            match codec::decode_tds_decimal_to_scratch(&buf, enc.1, &mut scratch) {
+                ok(sp) => {
+                    t.ok(
+                        scratch_sv(&scratch, sp) == "-12345678901234567890.1234",
+                        "decimal 128-bit roundtrip"
+                    );
+                },
+                err(_) => t.ok(false, "decode_tds_decimal"),
+            }
+        },
+        err(_) => t.ok(false, "encode_tds_decimal"),
+    }
+
+    // SMALLMONEY = 12345 -> "1.2345" (4-byte LE)
+    let sm: u8[4] = [0x39, 0x30, 0x00, 0x00];
+    match codec::decode_tds_money_to_scratch(&sm, &mut scratch) {
+        ok(sp) => {
+            t.ok(scratch_sv(&scratch, sp) == "1.2345", "SMALLMONEY 1.2345");
+        },
+        err(_) => t.ok(false, "decode SMALLMONEY"),
+    }
+
+    // MONEY = -10000 (-1.0000): high i32 = -1 (FF FF FF FF), low u32 = 0xFFFFD8F0
+    let mon: u8[8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xF0, 0xD8, 0xFF, 0xFF];
+    match codec::decode_tds_money_to_scratch(&mon, &mut scratch) {
+        ok(sp) => {
+            t.ok(scratch_sv(&scratch, sp) == "-1.0000", "MONEY -1.0000 high-then-low");
+        },
+        err(_) => t.ok(false, "decode MONEY"),
+    }
+}
+
+fn check_temporal(t: &mut T) {
+    // DATEN: 2025-01-02 -> days since 0001-01-01
+    let days_unix = codec::days_from_civil(2025, 1, 2);
+    let days_0001 = (days_unix + codec::DAYS_0001_TO_1970) as u32;
+    let dbytes: u8[3] = [
+        (days_0001 & 0xFF) as u8,
+        ((days_0001 >> 8) & 0xFF) as u8,
+        ((days_0001 >> 16) & 0xFF) as u8
+    ];
+    match codec::decode_tds_date(&dbytes) {
+        ok(d) => {
+            let s = d.to_text();
+            t.ok(s.view() == "2025-01-02", "DATEN 2025-01-02");
+        },
+        err(_) => t.ok(false, "decode DATEN"),
+    }
+
+    // TIMEN(scale=7): 03:04:05.1234567 -> ticks = (3*3600 + 4*60 + 5)*10_000_000 + 1234567
+    let ticks: u64 = ((3 * 3600 + 4 * 60 + 5) as u64) * 10000000 + 1234567;
+    let tbytes: u8[5] = [
+        (ticks & 0xFF) as u8,
+        ((ticks >> 8) & 0xFF) as u8,
+        ((ticks >> 16) & 0xFF) as u8,
+        ((ticks >> 24) & 0xFF) as u8,
+        ((ticks >> 32) & 0xFF) as u8,
+    ];
+    match codec::decode_tds_time(&tbytes, 7) {
+        ok(tm) => {
+            let s = tm.to_text();
+            t.ok(s.view() == "03:04:05.1234567", "TIMEN(7)");
+        },
+        err(_) => t.ok(false, "decode TIMEN(7)"),
+    }
+
+    // DATETIMEOFFSETN(scale=0): UTC 2025-01-02 01:04:05 with offset +02:00 (120 mins)
+    // TDS transmits UTC time+date + signed 16-bit offset minutes.
+    let ticks0: u64 = (1 * 3600 + 4 * 60 + 5) as u64;
+    let dto: u8[8] = [
+        (ticks0 & 0xFF) as u8,
+        ((ticks0 >> 8) & 0xFF) as u8,
+        ((ticks0 >> 16) & 0xFF) as u8,
+        dbytes[0],
+        dbytes[1],
+        dbytes[2],
+        0x78,
+        0x00,
+    ];
+    var scratch = ArrayList<u8>.new();
+    match codec::decode_tds_datetimeoffset_to_scratch(&dto, 0, &mut scratch) {
+        ok(sp) => {
+            t.ok(
+                scratch_sv(&scratch, sp) == "2025-01-02 01:04:05+00:00",
+                "DATETIMEOFFSETN UTC text"
+            );
+        },
+        err(_) => t.ok(false, "decode DATETIMEOFFSETN"),
+    }
+
+    // SMALLDATETIME: 2025-01-02 03:04 -> minutes = 3*60 + 4 = 184
+    let days_1900 = (days_unix + codec::DAYS_1900_TO_1970) as u16;
+    let mins: u16 = 184;
+    let sdt: u8[4] = [
+        (days_1900 & 0xFF) as u8,
+        (days_1900 >> 8) as u8,
+        (mins & 0xFF) as u8,
+        (mins >> 8) as u8
+    ];
+    match codec::decode_tds_smalldatetime(&sdt) {
+        ok(ts) => {
+            let s = ts.to_text();
+            t.ok(s.view() == "2025-01-02 03:04:00", "SMALLDATETIME");
+        },
+        err(_) => t.ok(false, "decode SMALLDATETIME"),
+    }
+}
+
+fn check_codepages_and_plp_errors(t: &mut T) {
+    var scratch = ArrayList<u8>.new();
+    // CP1252 byte 0x80 (€) + 0xE9 (é)
+    let cp1252_coll = TdsCollation {
+        lcid: 0x0409,
+        flags: 0,
+        sort_id: 0,
+        is_utf8: false,
+        raw: [0; 5]
+    };
+    let b1252: u8[2] = [0x80, 0xE9];
+    match codec::decode_varchar_to_scratch(&b1252, &cp1252_coll, &mut scratch) {
+        ok(sp) => {
+            let s = vc_str(&b1252, &scratch, sp);
+            t.ok(s.view() == "€é", "CP1252 0x80+0xE9 -> €é");
+        },
+        err(_) => t.ok(false, "CP1252 decode"),
+    }
+
+    // CP1250 byte 0xA3 (Ł) -> Polish LCID 0x0415
+    let cp1250_coll = TdsCollation {
+        lcid: 0x0415,
+        flags: 0,
+        sort_id: 0,
+        is_utf8: false,
+        raw: [0; 5]
+    };
+    let b1250: u8[1] = [0xA3];
+    match codec::decode_varchar_to_scratch(&b1250, &cp1250_coll, &mut scratch) {
+        ok(sp) => {
+            let s = vc_str(&b1250, &scratch, sp);
+            t.ok(s.view() == "Ł", "CP1250 0xA3 -> Ł");
+        },
+        err(_) => t.ok(false, "CP1250 decode"),
+    }
+
+    // CP1251 byte 0xC0 (А) -> Russian LCID 0x0419
+    let cp1251_coll = TdsCollation {
+        lcid: 0x0419,
+        flags: 0,
+        sort_id: 0,
+        is_utf8: false,
+        raw: [0; 5]
+    };
+    let b1251: u8[1] = [0xC0];
+    match codec::decode_varchar_to_scratch(&b1251, &cp1251_coll, &mut scratch) {
+        ok(sp) => {
+            let s = vc_str(&b1251, &scratch, sp);
+            t.ok(s.view() == "А", "CP1251 0xC0 -> А");
+        },
+        err(_) => t.ok(false, "CP1251 decode"),
+    }
+
+    // DBCS (Japanese Shift_JIS 0x0411 -> CP932) fails with type_mismatch + CAST(.. AS NVARCHAR) hint
+    let dbcs_coll = TdsCollation {
+        lcid: 0x0411,
+        flags: 0,
+        sort_id: 0,
+        is_utf8: false,
+        raw: [0; 5]
+    };
+    let dbcs_res = match codec::decode_varchar_to_scratch(&b1252, &dbcs_coll, &mut scratch) {
+        ok(_) => false,
+        err(e) => e.kind == SqlErrorKind.type_mismatch && e.detail.view().contains(
+            "CAST(.. AS NVARCHAR)"
+        ),
+    };
+    t.ok(dbcs_res, "DBCS fails type_mismatch with CAST hint");
+
+    // UTF-8 collation passes UTF-8 directly
+    let u8_coll = TdsCollation {
+        lcid: 0x0409,
+        flags: 0,
+        sort_id: 0,
+        is_utf8: true,
+        raw: [0; 5]
+    };
+    let u8b = "héllo_🔥".bytes();
+    match codec::decode_varchar_to_scratch(u8b, &u8_coll, &mut scratch) {
+        ok(sp) => {
+            let s = vc_str(u8b, &scratch, sp);
+            t.ok(s.view() == "héllo_🔥", "UTF-8 collation decode");
+        },
+        err(_) => t.ok(false, "UTF-8 collation"),
+    }
+
+    // PLP nvarchar(max) exceeds max_field_bytes -> rejected cleanly by parse_next_token
+    var plp_stream = ArrayList<u8>.new();
+    plp_stream.push(token::TOK_COLMETADATA);
+    plp_stream.push(1);
+    plp_stream.push(0); // 1 col
+    plp_stream.push(0);
+    plp_stream.push(0);
+    plp_stream.push(0);
+    plp_stream.push(0); // user_type
+    plp_stream.push(0x09);
+    plp_stream.push(0); // flags
+    plp_stream.push(token::TY_NVARCHAR);
+    plp_stream.push(0xFF);
+    plp_stream.push(0xFF); // MAX PLP
+    plp_stream.push(0x09);
+    plp_stream.push(0x04);
+    plp_stream.push(0xD0);
+    plp_stream.push(0x00);
+    plp_stream.push(0x34);
+    plp_stream.push(1);
+    plp_stream.push(b'x');
+    plp_stream.push(0);
+
+    var cols = ArrayList<ColumnMeta>.new();
+    var spans = ArrayList<CellSpan>.new();
+    match token::parse_next_token(
+        plp_stream.as_slice(),
+        cols.as_slice(),
+        1024,
+        &mut spans,
+        &mut scratch
+    ) {
+        ok(.token { tok: .col_metadata { cols: c }, consumed: _ }) => {
+            cols = move c;
+        },
+        _ => {
+            t.ok(false, "PLP colmeta");
+            return;
+        },
+    }
+    var row_plp = ArrayList<u8>.new();
+    row_plp.push(token::TOK_ROW);
+    // Declared total len = 2000 > max_field_bytes=100
+    row_plp.push(0xD0);
+    row_plp.push(0x07);
+    row_plp.push(0);
+    row_plp.push(0);
+    row_plp.push(0);
+    row_plp.push(0);
+    row_plp.push(0);
+    row_plp.push(0);
+    let cap_err = match token::parse_next_token(
+        row_plp.as_slice(),
+        cols.as_slice(),
+        100,
+        &mut spans,
+        &mut scratch
+    ) {
+        ok(_) => false,
+        err(_) => true,
+    };
+    t.ok(cap_err, "PLP max_field_bytes limit enforced");
+
+    // 5. Reject ROW / NBCROW when no active COLMETADATA is set
+    let empty_cols = ArrayList<ColumnMeta>.new();
+    let orphan_row: u8[2] = [token::TOK_ROW, 0x01];
+    let orphan_nbc: u8[2] = [token::TOK_NBCROW, 0x01];
+    t.ok(
+        (
+            match token::parse_next_token(
+                &orphan_row,
+                empty_cols.as_slice(),
+                1024,
+                &mut spans,
+                &mut scratch
+            ) {
+                ok(_) => false,
+                err(_) => true,
+            }
+        ),
+        "ROW without COLMETADATA rejected"
+    );
+    t.ok(
+        (
+            match token::parse_next_token(
+                &orphan_nbc,
+                empty_cols.as_slice(),
+                1024,
+                &mut spans,
+                &mut scratch
+            ) {
+                ok(_) => false,
+                err(_) => true,
+            }
+        ),
+        "NBCROW without COLMETADATA rejected"
+    );
+}
+
+fn push_u32_le(out: &mut ArrayList<u8>, v: u32) {
+    out.push((v & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+    out.push(((v >> 16) & 0xFF) as u8);
+    out.push(((v >> 24) & 0xFF) as u8);
+}
+
+fn check_incremental_large_plp_and_varchar_encode(t: &mut T) {
+    // Multi-packet >64 KiB NVARCHAR(MAX) PLP streamed 17 bytes at a time via RowStreamState
+    var msg = ArrayList<u8>.with_capacity(72000);
+    // COLMETADATA: 1 col NVARCHAR(MAX) named "s"
+    msg.push(token::TOK_COLMETADATA);
+    msg.push(1);
+    msg.push(0);
+    msg.push(0);
+    msg.push(0);
+    msg.push(0);
+    msg.push(0);
+    msg.push(0x09);
+    msg.push(0);
+    msg.push(token::TY_NVARCHAR);
+    msg.push(0xFF);
+    msg.push(0xFF);
+    msg.push(0x09);
+    msg.push(0x04);
+    msg.push(0xD0);
+    msg.push(0x00);
+    msg.push(0x34);
+    msg.push(1);
+    msg.push(b's');
+    msg.push(0);
+
+    // TOK_ROW: 70000 bytes (35000 ASCII UTF-16LE chars) split across 3 PLP chunks + terminator
+    let total_bytes: usize = 70000;
+    msg.push(token::TOK_ROW);
+    push_u32_le(&mut msg, total_bytes as u32);
+    push_u32_le(&mut msg, 0);
+    // Chunk 1: 32768 bytes
+    push_u32_le(&mut msg, 32768);
+    var k: usize = 0;
+    while (k < 16384) {
+        msg.push(b'A' + ((k % 26) as u8));
+        msg.push(0);
+        k += 1;
+    }
+    // Chunk 2: 32768 bytes
+    push_u32_le(&mut msg, 32768);
+    while (k < 32768) {
+        msg.push(b'A' + ((k % 26) as u8));
+        msg.push(0);
+        k += 1;
+    }
+    // Chunk 3: 4464 bytes
+    push_u32_le(&mut msg, 4464);
+    while (k < 35000) {
+        msg.push(b'A' + ((k % 26) as u8));
+        msg.push(0);
+        k += 1;
+    }
+    push_u32_le(&mut msg, 0);
+
+    var rbuf = RecvBuf.new(131072);
+    var state = RowStreamState.new();
+    var cols = ArrayList<ColumnMeta>.new();
+    var spans = ArrayList<CellSpan>.new();
+    var scratch = ArrayList<u8>.new();
+    var cells = ArrayList<DecodedCell>.new();
+    var off: usize = 0;
+    var decoded_len: usize = 0;
+    var first_last_ok = false;
+
+    while (off < msg.len() || !rbuf.is_empty()) {
+        if (off < msg.len()) {
+            let rem = msg.len() - off;
+            let take: usize = if (rem > 17) { 17 } else { rem };
+            discard rbuf.feed(msg.as_slice()[off..off + take]);
+            off += take;
+        }
+        while (!rbuf.is_empty()) {
+            let step = match token::parse_next_token_stream(
+                rbuf.unread(),
+                cols.as_slice(),
+                262144,
+                &mut state,
+                &mut spans,
+                &mut scratch
+            ) {
+                ok(s) => move s,
+                err(_) => {
+                    t.ok(false, "incremental PLP error");
+                    return;
+                },
+            };
+            match move step {
+                .need_more => {
+                    if (state.consumed_on_pause > 0) {
+                        discard rbuf.consume(state.consumed_on_pause);
+                        state.consumed_on_pause = 0;
+                    }
+                    break;
+                },
+                .token { tok, consumed } => {
+                    state.consumed_on_pause = 0;
+                    match move tok {
+                        .col_metadata { cols: c } => {
+                            cols = move c;
+                            discard rbuf.consume(consumed);
+                        },
+                        .row => {
+                            discard try_decode_plp(
+                                rbuf.unread(),
+                                cols.as_slice(),
+                                spans.as_slice(),
+                                &mut scratch,
+                                &mut cells,
+                                &mut decoded_len,
+                                &mut first_last_ok
+                            );
+                            discard rbuf.consume(consumed);
+                        },
+                        _ => {
+                            discard rbuf.consume(consumed);
+                        },
+                    }
+                },
+            }
+        }
+    }
+    t.ok(decoded_len == 35000 && first_last_ok, "incremental 70KB PLP streamed in 17B chunks");
+
+    // encode_varchar_for_collation roundtrip for CP1250, CP1251, CP1252, UTF-8 + rejection
+    var out = ArrayList<u8>.new();
+    let cp1250 = TdsCollation {
+        lcid: 0x0405,
+        flags: 0,
+        sort_id: 0,
+        is_utf8: false,
+        raw: [0; 5]
+    };
+    match codec::encode_varchar_for_collation("č", &cp1250, &mut out) {
+        ok() => {
+            t.ok(out.len() == 1 && out[0] == 0xE8, "CP1250 encode cz");
+        },
+        err(_) => t.ok(false, "CP1250 encode"),
+    }
+    out.clear();
+    let cp1251 = TdsCollation {
+        lcid: 0x0419,
+        flags: 0,
+        sort_id: 0,
+        is_utf8: false,
+        raw: [0; 5]
+    };
+    match codec::encode_varchar_for_collation("Ж", &cp1251, &mut out) {
+        ok() => {
+            t.ok(out.len() == 1 && out[0] == 0xC6, "CP1251 encode Zhe");
+        },
+        err(_) => t.ok(false, "CP1251 encode"),
+    }
+    out.clear();
+    let cp1252 = TdsCollation {
+        lcid: 0x0409,
+        flags: 0,
+        sort_id: 0,
+        is_utf8: false,
+        raw: [0; 5]
+    };
+    match codec::encode_varchar_for_collation("café", &cp1252, &mut out) {
+        ok() => {
+            t.ok(out.len() == 4 && out[3] == 0xE9, "CP1252 encode cafe");
+        },
+        err(_) => t.ok(false, "CP1252 encode"),
+    }
+    out.clear();
+    let unenc = match codec::encode_varchar_for_collation("🔥", &cp1252, &mut out) {
+        ok() => false,
+        err(e) => e.kind == SqlErrorKind.type_mismatch,
+    };
+    t.ok(unenc, "CP1252 rejects emoji with type_mismatch");
+}
+
+fn try_decode_plp(
+    raw: Slice<u8>,
+    cols: Slice<ColumnMeta>,
+    spans: Slice<CellSpan>,
+    scratch: &mut ArrayList<u8>,
+    cells: &mut ArrayList<DecodedCell>,
+    len_out: &mut usize,
+    fl_out: &mut bool
+): bool {
+    match codec::decode_row_cells(raw, cols, spans, scratch, cells) {
+        ok() => {},
+        err(_) => {
+            return false;
+        },
+    }
+    if (cells.len() != 1) {
+        return false;
+    }
+    let v = match (*cells)[0].to_sql_value(raw, scratch.as_slice()) {
+        ok(sv) => move sv,
+        err(_) => {
+            return false;
+        },
+    };
+    match move v {
+        .text_val { v: s } => {
+            *len_out = s.view().byte_len();
+            let b = s.view().bytes();
+            *fl_out = (b.len() == 35000 && b[0] == b'A' && b[34999] == b'A' + ((34999 % 26) as u8));
+            return true;
+        },
+        _ => {
+            return false;
+        },
+    }
+}
+
+fn main(): i32 {
+    var t = T { n: 0, first: 0 };
+    check_guid(&mut t);
+    check_decimal_and_money(&mut t);
+    check_temporal(&mut t);
+    check_codepages_and_plp_errors(&mut t);
+    check_incremental_large_plp_and_varchar_encode(&mut t);
+    if (t.first == 0) {
+        discard stdio::println("tds_codec_unit PASS");
+    }
+    return t.first;
+}

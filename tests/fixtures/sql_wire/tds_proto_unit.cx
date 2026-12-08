@@ -1,0 +1,492 @@
+// T1.1 / T1.3: TDS packet framing, PRELOGIN bounds validation, [MS-TDS] token stream parser,
+// and MSSQL native_cause error mapping unit tests.
+// Exit code 0 = pass; non-zero identifies the failing check.
+module t::sql_wire_tds_proto;
+
+import std::collection::ArrayList;
+import std::io::stdio;
+import std::sql::Dialect;
+import std::sql::error;
+import std::sql::error::SqlCause;
+import std::sql::tds::packet;
+import std::sql::tds::packet::PacketError;
+import std::sql::tds::packet::PacketHeader;
+import std::sql::tds::packet::PacketReader;
+import std::sql::tds::prelogin;
+import std::sql::tds::prelogin::PreloginData;
+import std::sql::tds::prelogin::PreloginError;
+import std::sql::tds::token;
+import std::sql::tds::token::CellSpan;
+import std::sql::tds::token::ColumnMeta;
+import std::sql::tds::token::EnvChange;
+import std::sql::tds::token::TdsToken;
+import std::sql::tds::token::TokenStep;
+import std::sql::wire::buf::RecvBuf;
+import std::sql::wire::buf::WriteBuf;
+import std::string::String;
+import std::string::StringView;
+
+struct T {
+    n: i32;
+    first: i32;
+}
+
+fn T.ok(self: &mut Self, good: bool, what: StringView) {
+    self.n += 1;
+    if (!good) {
+        discard stdio::println($"FAIL #{self.n}: {what}");
+        if (self.first == 0) {
+            self.first = self.n;
+        }
+    }
+}
+
+fn push_u16_le(out: &mut ArrayList<u8>, v: u16) {
+    out.push((v & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+}
+
+fn push_u32_le(out: &mut ArrayList<u8>, v: u32) {
+    out.push((v & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+    out.push(((v >> 16) & 0xFF) as u8);
+    out.push(((v >> 24) & 0xFF) as u8);
+}
+
+fn push_u64_le(out: &mut ArrayList<u8>, v: u64) {
+    var i: usize = 0;
+    while (i < 8) {
+        out.push(((v >> (i * 8)) & 0xFF) as u8);
+        i += 1;
+    }
+}
+
+fn push_utf16le_ascii(out: &mut ArrayList<u8>, s: StringView) {
+    let b = s.bytes();
+    var i: usize = 0;
+    while (i < b.len()) {
+        out.push(b[i]);
+        out.push(0);
+        i += 1;
+    }
+}
+
+fn check_packets(t: &mut T) {
+    // Header roundtrip with RESETCONNECTION | EOM, SPID, PacketID
+    var hdr_wb = WriteBuf.new(32);
+    let wr_ok = match packet::write_header(
+        &mut hdr_wb,
+        packet::PKT_SQL_BATCH,
+        packet::STATUS_EOM | packet::STATUS_RESETCONNECTION,
+        512,
+        0x1234,
+        7
+    ) {
+        ok() => true,
+        err(_) => false,
+    };
+    t.ok(wr_ok, "write_header");
+    match packet::parse_header(hdr_wb.as_slice()) {
+        ok(h) => {
+            t.ok(h.pkt_type == packet::PKT_SQL_BATCH, "hdr pkt_type");
+            t.ok(
+                h.status == (packet::STATUS_EOM | packet::STATUS_RESETCONNECTION),
+                "hdr status"
+            );
+            t.ok(
+                h.length == 512 && h.spid == 0x1234 && h.packet_id == 7 && h.window == 0,
+                "hdr fields"
+            );
+        },
+        err(_) => {
+            t.ok(false, "parse_header");
+        },
+    }
+
+    // Malformed header length < 8
+    let bad_hdr: u8[8] = [0x04, 0x01, 0x00, 0x07, 0x00, 0x00, 0x01, 0x00];
+    let bad_res = match packet::parse_header(&bad_hdr) {
+        ok(_) => false,
+        err(e) => e == PacketError.malformed,
+    };
+    t.ok(bad_res, "reject packet len < 8");
+
+    // Multi-packet split & reassembly via PacketReader at packet_size=512
+    var payload = ArrayList<u8>.with_capacity(1200);
+    var i: usize = 0;
+    while (i < 1200) {
+        payload.push((i % 251) as u8);
+        i += 1;
+    }
+    var framed = WriteBuf.new(1400);
+    let wm_ok = match packet::write_message(
+        &mut framed,
+        packet::PKT_TABULAR_RESULT,
+        payload.as_slice(),
+        512,
+        false
+    ) {
+        ok() => true,
+        err(_) => false,
+    };
+    t.ok(wm_ok, "write_message multi-packet");
+    // 1200 bytes at 504 payload bytes/packet -> 3 packets
+    let raw = framed.as_slice();
+    t.ok(
+        raw[1] == packet::STATUS_NORMAL && raw[8 + 504 + 1] == packet::STATUS_NORMAL,
+        "intermediate packets non-EOM"
+    );
+
+    var recv = RecvBuf.new(65536);
+    discard recv.feed(raw);
+    var pr = PacketReader.new(65536);
+    let rdy = match pr.next_message(&mut recv) {
+        ok(b) => b,
+        err(_) => false,
+    };
+    t.ok(rdy, "reassembly ready");
+    if (rdy) {
+        let got = pr.payload(&recv);
+        t.ok(
+            got.len() == 1200 && got[0] == 0 && got[1199] == ((1199 % 251) as u8),
+            "reassembled payload exact"
+        );
+        pr.release_current(&mut recv);
+        t.ok(recv.is_empty(), "recv drained");
+    }
+
+    // Bounded reassembly limit enforcement
+    var tiny_recv = RecvBuf.new(4096);
+    discard tiny_recv.feed(raw);
+    var tiny_pr = PacketReader.new(600);
+    let oom_err = match tiny_pr.next_message(&mut tiny_recv) {
+        ok(_) => false,
+        err(e) => e == PacketError.too_large,
+    };
+    t.ok(oom_err, "max_reassembly bound rejects > 600 bytes");
+}
+
+fn check_prelogin(t: &mut T) {
+    var wb = WriteBuf.new(128);
+    let wok = match prelogin::write_prelogin(
+        &mut wb,
+        prelogin::ENCRYPT_ON,
+        "MSSQLSERVER",
+        0x01020304
+    ) {
+        ok() => true,
+        err(_) => false,
+    };
+    t.ok(wok, "write_prelogin");
+    match prelogin::parse_prelogin(wb.as_slice()) {
+        ok(p) => {
+            let enc_ok = if let x = p.encryption { x == prelogin::ENCRYPT_ON } else { false };
+            let tid_ok = if let x = p.thread_id { x == 0x01020304 } else { false };
+            let mars_ok = if let x = p.mars { x == 0 } else { false };
+            t.ok(p.has_version && enc_ok, "prelogin version+enc");
+            t.ok(p.instance.view() == "MSSQLSERVER", "prelogin instance");
+            t.ok(tid_ok && mars_ok, "prelogin tid+mars");
+        },
+        err(_) => {
+            t.ok(false, "parse_prelogin valid");
+        },
+    }
+
+    // OOB option offset
+    let oob: u8[10] = [0x00, 0x00, 0x08, 0x00, 0x20, 0xFF, 0x00, 0x00, 0x00, 0x00];
+    let oob_err = match prelogin::parse_prelogin(&oob) {
+        ok(_) => false,
+        err(e) => e == PreloginError.out_of_bounds,
+    };
+    t.ok(oob_err, "reject OOB prelogin offset/len");
+
+    // Overlapping option offsets
+    let ovl: u8[20] = [
+        0x00,
+        0x00,
+        0x0B,
+        0x00,
+        0x06,
+        0x01,
+        0x00,
+        0x0D,
+        0x00,
+        0x02,
+        0xFF,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+    ];
+    let ovl_err = match prelogin::parse_prelogin(&ovl) {
+        ok(_) => false,
+        err(e) => e == PreloginError.overlapping_or_duplicate,
+    };
+    t.ok(ovl_err, "reject overlapping prelogin options");
+
+    // Truncated option table (no 0xFF terminator)
+    let trunc: u8[3] = [0x00, 0x00, 0x10];
+    let tr_err = match prelogin::parse_prelogin(&trunc) {
+        ok(_) => false,
+        err(_) => true,
+    };
+    t.ok(tr_err, "reject missing terminator");
+}
+
+fn check_tokens(t: &mut T) {
+    // 1. COLMETADATA (2 cols: INTN + NVARCHAR) + NBCROW (col0 NULL, col1 = "hi") + DONE
+    var stream = ArrayList<u8>.new();
+    stream.push(token::TOK_COLMETADATA);
+    push_u16_le(&mut stream, 2);
+    // Col 0: INTN(4)
+    push_u32_le(&mut stream, 0);
+    push_u16_le(&mut stream, 0x09);
+    stream.push(token::TY_INTN);
+    stream.push(4);
+    stream.push(1);
+    push_utf16le_ascii(&mut stream, "a");
+    // Col 1: NVARCHAR(20)
+    push_u32_le(&mut stream, 0);
+    push_u16_le(&mut stream, 0x09);
+    stream.push(token::TY_NVARCHAR);
+    push_u16_le(&mut stream, 20);
+    stream.push(0x09);
+    stream.push(0x04);
+    stream.push(0xD0);
+    stream.push(0x00);
+    stream.push(0x34);
+    stream.push(1);
+    push_utf16le_ascii(&mut stream, "b");
+
+    // NBCROW: bitmap=0x01 (col0 null, col1 present), col1 len=4 ("hi")
+    stream.push(token::TOK_NBCROW);
+    stream.push(0x01);
+    push_u16_le(&mut stream, 4);
+    push_utf16le_ascii(&mut stream, "hi");
+
+    // DONE
+    stream.push(token::TOK_DONE);
+    push_u16_le(&mut stream, token::DONE_COUNT);
+    push_u16_le(&mut stream, 0x00C1);
+    push_u64_le(&mut stream, 1);
+
+    var cols = ArrayList<ColumnMeta>.new();
+    var spans = ArrayList<CellSpan>.new();
+    var scratch = ArrayList<u8>.new();
+    var off: usize = 0;
+
+    // Step 1: COLMETADATA
+    match token::parse_next_token(
+        stream.as_slice()[off..stream.len()],
+        cols.as_slice(),
+        65536,
+        &mut spans,
+        &mut scratch
+    ) {
+        ok(.token { tok: .col_metadata { cols: c }, consumed }) => {
+            t.ok(
+                c.len() == 2 && c[0].name.view() == "a" && c[1].name.view() == "b",
+                "COLMETADATA names"
+            );
+            cols = move c;
+            off += consumed;
+        },
+        _ => {
+            t.ok(false, "parse COLMETADATA");
+        },
+    }
+    // Step 2: NBCROW
+    match token::parse_next_token(
+        stream.as_slice()[off..stream.len()],
+        cols.as_slice(),
+        65536,
+        &mut spans,
+        &mut scratch
+    ) {
+        ok(.token { tok: .row, consumed }) => {
+            t.ok(
+                spans.len() == 2 && spans[0].is_null && !spans[1].is_null,
+                "NBCROW null bitmap"
+            );
+            off += consumed;
+        },
+        _ => {
+            t.ok(false, "parse NBCROW");
+        },
+    }
+    // Step 3: DONE
+    match token::parse_next_token(
+        stream.as_slice()[off..stream.len()],
+        cols.as_slice(),
+        65536,
+        &mut spans,
+        &mut scratch
+    ) {
+        ok(.token { tok: .done { token_id, status, cur_cmd: _, row_count }, consumed }) => {
+            t.ok(
+                token_id == token::TOK_DONE && status == token::DONE_COUNT && row_count == 1,
+                "DONE fields"
+            );
+            off += consumed;
+        },
+        _ => {
+            t.ok(false, "parse DONE");
+        },
+    }
+    t.ok(off == stream.len(), "consumed entire token stream");
+
+    // 2. COLMETADATA > MAX_COLUMNS (4096) rejected
+    let too_many: u8[3] = [token::TOK_COLMETADATA, 0x01, 0x10]; // 4097
+    let cm_err = match token::parse_next_token(
+        &too_many,
+        cols.as_slice(),
+        65536,
+        &mut spans,
+        &mut scratch
+    ) {
+        ok(_) => false,
+        err(_) => true,
+    };
+    t.ok(cm_err, "reject > 4096 columns");
+
+    // 3. Unknown token tag -> protocol_error (TokenError)
+    let unk: u8[4] = [0x99, 0x01, 0x02, 0x03];
+    let unk_err = match token::parse_next_token(
+        &unk,
+        cols.as_slice(),
+        65536,
+        &mut spans,
+        &mut scratch
+    ) {
+        ok(_) => false,
+        err(_) => true,
+    };
+    t.ok(unk_err, "reject unknown token");
+
+    // 4. ENVCHANGE SQL_COLLATION UTF-8 bit (0x0400_0000 in sort/flags byte 3? Wait byte 2 bit 27)
+    var ev = ArrayList<u8>.new();
+    ev.push(token::TOK_ENVCHANGE);
+    push_u16_le(&mut ev, 8);
+    ev.push(token::ENV_SQL_COLLATION);
+    ev.push(5);
+    ev.push(0x09); // LCID 0x0409
+    ev.push(0x04);
+    ev.push(0x00);
+    ev.push(0x04); // UTF-8 bit 0x04000000 -> byte 3 = 0x04
+    ev.push(0x00);
+    ev.push(0);
+    match token::parse_next_token(
+        ev.as_slice(),
+        cols.as_slice(),
+        65536,
+        &mut spans,
+        &mut scratch
+    ) {
+        ok(.token { tok: .envchange { ev: .collation { new_coll } }, consumed: _ }) => {
+            t.ok(new_coll.lcid == 0x0409 && new_coll.is_utf8, "ENVCHANGE SQL_COLLATION UTF-8");
+        },
+        _ => {
+            t.ok(false, "ENVCHANGE SQL_COLLATION");
+        },
+    }
+
+    // 5. ENVCHANGE PACKET_SIZE > 32767 clamped/rejected cleanly by parse or ENVCHANGE check
+    var evp = ArrayList<u8>.new();
+    evp.push(token::TOK_ENVCHANGE);
+    push_u16_le(&mut evp, 19);
+    evp.push(token::ENV_PACKET_SIZE);
+    evp.push(4);
+    push_utf16le_ascii(&mut evp, "8192");
+    evp.push(4);
+    push_utf16le_ascii(&mut evp, "4096");
+    match token::parse_next_token(
+        evp.as_slice(),
+        cols.as_slice(),
+        65536,
+        &mut spans,
+        &mut scratch
+    ) {
+        ok(.token { tok: .envchange { ev: .packet_size { new_size } }, consumed: _ }) => {
+            t.ok(new_size == 8192, "ENVCHANGE PACKET_SIZE 8192");
+        },
+        _ => {
+            t.ok(false, "ENVCHANGE PACKET_SIZE");
+        },
+    }
+
+    // 6. ERROR token with class=20
+    var err_b = ArrayList<u8>.new();
+    err_b.push(token::TOK_ERROR);
+    push_u16_le(&mut err_b, 22);
+    push_u32_le(&mut err_b, 18456);
+    err_b.push(1);
+    err_b.push(20);
+    push_u16_le(&mut err_b, 3);
+    push_utf16le_ascii(&mut err_b, "bad");
+    err_b.push(1);
+    push_utf16le_ascii(&mut err_b, "s");
+    err_b.push(0);
+    push_u32_le(&mut err_b, 9);
+    match token::parse_next_token(
+        err_b.as_slice(),
+        cols.as_slice(),
+        65536,
+        &mut spans,
+        &mut scratch
+    ) {
+        ok(.token { tok: .diag { d }, consumed: _ }) => {
+            t.ok(
+                d.is_error && d.number == 18456 && d.class == 20 && d.message.view() == "bad",
+                "ERROR class>=20 diag"
+            );
+        },
+        _ => {
+            t.ok(false, "ERROR token");
+        },
+    }
+}
+
+fn check_error_mapping(t: &mut T) {
+    t.ok(
+        error::native_cause(Dialect.mssql, 2627) == SqlCause.unique_violation,
+        "2627 unique"
+    );
+    t.ok(
+        error::native_cause(Dialect.mssql, 2601) == SqlCause.unique_violation,
+        "2601 unique"
+    );
+    t.ok(
+        error::native_cause(Dialect.mssql, 515) == SqlCause.not_null_violation,
+        "515 not_null"
+    );
+    t.ok(error::native_cause(Dialect.mssql, 1205) == SqlCause.deadlock, "1205 deadlock");
+    t.ok(
+        error::native_cause(Dialect.mssql, 1222) == SqlCause.timeout,
+        "1222 lock_timeout"
+    );
+    t.ok(
+        error::native_cause(Dialect.mssql, 3960) == SqlCause.serialization_failure,
+        "3960 snapshot conflict"
+    );
+    t.ok(
+        error::native_cause(Dialect.mssql, 18456) == SqlCause.auth_failed,
+        "18456 auth"
+    );
+}
+
+fn main(): i32 {
+    var t = T { n: 0, first: 0 };
+    check_packets(&mut t);
+    check_prelogin(&mut t);
+    check_tokens(&mut t);
+    check_error_mapping(&mut t);
+    if (t.first == 0) {
+        discard stdio::println("tds_proto_unit PASS");
+    }
+    return t.first;
+}

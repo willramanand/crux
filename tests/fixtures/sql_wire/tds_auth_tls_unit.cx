@@ -1,0 +1,833 @@
+// T1.2: TDS 7.x in-PRELOGIN TLS, TDS 8.0 encrypt=strict ALPN `tds/8.0`, SHA-256 cert
+// pinning, peer SHA-256 error reporting, ENCRYPT_OFF refusal, TrustServerCertificate=true refusal,
+// URL/ADO config parsing, LOGIN7 structure, and ENVCHANGE ROUTING <= 1 hop unit tests.
+// Exit code 0 = pass; non-zero identifies the failing check.
+module t::sql_wire_tds_auth_tls;
+
+import std::collection::ArrayList;
+import std::fmt;
+import std::io;
+import std::io::stdio;
+import std::net::addr::SocketAddr;
+import std::net::tcp::TcpListener;
+import std::net::tcp::TcpStream;
+import std::net::tls;
+import std::net::tls::Identity;
+import std::net::tls::ServerConfig;
+import std::net::tls::ServerContext;
+import std::net::tls::TlsSession;
+import std::net::tls::TlsStream;
+import std::sql;
+import std::sql::error::SqlError;
+import std::sql::error::SqlErrorKind;
+import std::sql::tds::login;
+import std::sql::tds::login::TdsConfig;
+import std::sql::tds::login::TdsEncrypt;
+import std::sql::tds::packet;
+import std::sql::tds::packet::PacketReader;
+import std::sql::tds::prelogin;
+import std::sql::tds::token;
+import std::sql::value::SqlParam;
+import std::sql::wire::buf::RecvBuf;
+import std::sql::wire::buf::WriteBuf;
+import std::sql::wire::secret::Secret;
+import std::string::String;
+import std::string::StringView;
+import std::thread;
+import std::time::Duration;
+
+struct T {
+    n: i32;
+    first: i32;
+}
+
+fn T.ok(self: &mut Self, good: bool, what: StringView) {
+    self.n += 1;
+    if (!good) {
+        discard stdio::println($"FAIL #{self.n}: {what}");
+        if (self.first == 0) {
+            self.first = self.n;
+        }
+    }
+}
+
+fn push_u16_le(out: &mut ArrayList<u8>, v: u16) {
+    out.push((v & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+}
+
+fn push_u32_le(out: &mut ArrayList<u8>, v: u32) {
+    out.push((v & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+    out.push(((v >> 16) & 0xFF) as u8);
+    out.push(((v >> 24) & 0xFF) as u8);
+}
+
+fn push_u64_le(out: &mut ArrayList<u8>, v: u64) {
+    var i: usize = 0;
+    while (i < 8) {
+        out.push(((v >> (i * 8)) & 0xFF) as u8);
+        i += 1;
+    }
+}
+
+fn push_utf16le_ascii(out: &mut ArrayList<u8>, s: StringView) {
+    let b = s.bytes();
+    var i: usize = 0;
+    while (i < b.len()) {
+        out.push(b[i]);
+        out.push(0);
+        i += 1;
+    }
+}
+
+fn hash_to_hex(h: &u8[32]): String {
+    let hex = "0123456789abcdef".bytes();
+    var out = ArrayList<u8>.with_capacity(64);
+    var i: usize = 0;
+    while (i < 32) {
+        let b = h[i];
+        out.push(hex[(b >> 4) as usize]);
+        out.push(hex[(b & 0x0F) as usize]);
+        i += 1;
+    }
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+fn write_all<S: io::Write>(s: &mut S, bytes: Slice<u8>): bool {
+    var at: usize = 0;
+    while (at < bytes.len()) {
+        match s.write(bytes[at..bytes.len()]) {
+            ok(n) => {
+                if (n == 0) {
+                    return false;
+                }
+                at += n;
+            },
+            err(_) => {
+                return false;
+            },
+        }
+    }
+    return true;
+}
+
+fn read_tds_msg<S: io::Read>(s: &mut S, recv: &mut RecvBuf, pr: &mut PacketReader): (u8, ArrayList<u8>)? {
+    var tmp: u8[4096] = [0; 4096];
+    while (true) {
+        match pr.next_message(recv) {
+            ok(ready) => {
+                if (ready) {
+                    let mtype = pr.msg_type();
+                    var copy = ArrayList<u8>.new();
+                    copy.extend_from_slice(pr.payload(&*recv));
+                    pr.release_current(recv);
+                    return (mtype, move copy);
+                }
+            },
+            err(_) => {
+                return null;
+            },
+        }
+        match s.read(&mut tmp) {
+            ok(n) => {
+                if (n == 0) {
+                    return null;
+                }
+                match recv.feed(&tmp[0..n]) {
+                    ok() => {},
+                    err(_) => {
+                        return null;
+                    },
+                }
+            },
+            err(_) => {
+                return null;
+            },
+        }
+    }
+    return null;
+}
+
+fn send_tds_msg<S: io::Write>(s: &mut S, ptype: u8, payload: Slice<u8>): bool {
+    var wb = WriteBuf.new(payload.len() + 32);
+    match packet::write_message(&mut wb, ptype, payload, 4096, false) {
+        ok() => {},
+        err(_) => {
+            return false;
+        },
+    }
+    return write_all(s, wb.as_slice());
+}
+
+fn build_login_ack_response(): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    // ENVCHANGE DATABASE: "tempdb" <- "master"
+    out.push(token::TOK_ENVCHANGE);
+    let new_db = "tempdb";
+    let old_db = "master";
+    push_u16_le(
+        &mut out,
+        (1 + 1 + new_db.byte_len() * 2 + 1 + old_db.byte_len() * 2) as u16
+    );
+    out.push(token::ENV_DATABASE);
+    out.push(new_db.byte_len() as u8);
+    push_utf16le_ascii(&mut out, new_db);
+    out.push(old_db.byte_len() as u8);
+    push_utf16le_ascii(&mut out, old_db);
+
+    // LOGINACK
+    let prog = "MockSQL";
+    out.push(token::TOK_LOGINACK);
+    push_u16_le(&mut out, (1 + 4 + 1 + prog.byte_len() * 2 + 4) as u16);
+    out.push(1);
+    out.push(0x74);
+    out.push(0x00);
+    out.push(0x00);
+    out.push(0x04);
+    out.push(prog.byte_len() as u8);
+    push_utf16le_ascii(&mut out, prog);
+    out.push(16);
+    out.push(0);
+    out.push(0);
+    out.push(0);
+
+    // DONE
+    out.push(token::TOK_DONE);
+    push_u16_le(&mut out, token::DONE_FINAL);
+    push_u16_le(&mut out, 0);
+    push_u64_le(&mut out, 0);
+    return move out;
+}
+
+fn build_routing_response(port: u16): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    let host = "127.0.0.1";
+    let rval_len = 1 + 2 + 2 + host.byte_len() * 2;
+    let env_len = 1 + 2 + rval_len + 2;
+    out.push(token::TOK_ENVCHANGE);
+    push_u16_le(&mut out, env_len as u16);
+    out.push(token::ENV_ROUTING);
+    push_u16_le(&mut out, rval_len as u16);
+    out.push(0);
+    push_u16_le(&mut out, port);
+    push_u16_le(&mut out, host.byte_len() as u16);
+    push_utf16le_ascii(&mut out, host);
+    push_u16_le(&mut out, 0);
+
+    out.push(token::TOK_DONE);
+    push_u16_le(&mut out, token::DONE_FINAL);
+    push_u16_le(&mut out, 0);
+    push_u64_le(&mut out, 0);
+    return move out;
+}
+
+fn build_select1_response(): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    // COLMETADATA: 1 col INTN(4)
+    out.push(token::TOK_COLMETADATA);
+    push_u16_le(&mut out, 1);
+    push_u32_le(&mut out, 0);
+    push_u16_le(&mut out, 0x09);
+    out.push(token::TY_INTN);
+    out.push(4);
+    out.push(0);
+    // ROW: 4-byte i32 = 42
+    out.push(token::TOK_ROW);
+    out.push(4);
+    push_u32_le(&mut out, 42);
+    // DONE
+    out.push(token::TOK_DONE);
+    push_u16_le(&mut out, token::DONE_COUNT);
+    push_u16_le(&mut out, 0x00C1);
+    push_u64_le(&mut out, 1);
+    return move out;
+}
+
+fn check_config_and_login7(t: &mut T) {
+    // 1. URL with host,port + SHA-256 pin + strict
+    let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    var url = String.from(
+        "sqlserver://sa:p%40ss@127.0.0.1:51433/mydb?encrypt=strict&trust-cert-sha256="
+    );
+    url.push_str(sha);
+    url.push_str("&application-name=tapp");
+    match TdsConfig.from_url(url.view()) {
+        ok(cfg) => {
+            t.ok(cfg.host.view() == "127.0.0.1" && cfg.port == 51433, "url host,port");
+            t.ok(
+                cfg.database.view() == "mydb" && cfg.encrypt == TdsEncrypt.strict,
+                "url db + strict"
+            );
+            t.ok(cfg.application_name.view() == "tapp", "url app_name");
+            t.ok(cfg.server_cert_sha256 != null, "url sha256 pin");
+        },
+        err(_) => {
+            t.ok(false, "TdsConfig.from_url valid");
+        },
+    }
+
+    // 2. ADO string with TrustServerCertificate=true MUST fail cleanly (no blind trust-any)
+    let ado_bad = "Server=127.0.0.1,1433;Database=tempdb;User Id=sa;Password=pw;Encrypt=yes;TrustServerCertificate=true;";
+    let bad_trust = match TdsConfig.from_url(ado_bad) {
+        ok(_) => false,
+        err(e) => e.kind == SqlErrorKind.invalid_argument,
+    };
+    t.ok(bad_trust, "refuse TrustServerCertificate=true");
+
+    // 3. ADO string with TrustServerCertificate=<hex> and valid Encrypt=Mandatory
+    var ado_ok = String.from(
+        "Server=127.0.0.1,51433;Database=tempdb;User Id=sa;Password=pw;Encrypt=Mandatory;TrustServerCertificate="
+    );
+    ado_ok.push_str(sha);
+    ado_ok.push_str(";");
+    match TdsConfig.from_url(ado_ok.view()) {
+        ok(cfg) => {
+            t.ok(
+                cfg.encrypt == TdsEncrypt.mandatory && cfg.server_cert_sha256 != null,
+                "ADO pinned parse"
+            );
+        },
+        err(_) => {
+            t.ok(false, "ADO valid pinned");
+        },
+    }
+
+    // 4. LOGIN7 structure & password byte obfuscation + fODBC + UTF8_SUPPORT
+    t.ok(login::obfuscate_password_byte(b'A') == 0xB1, "obfuscate_password_byte('A')");
+    var cfg = TdsConfig.default();
+    cfg.user = String.from("sa");
+    cfg.password = Secret.from_text("Crux1");
+    cfg.database = String.from("tempdb");
+    var lbuf = ArrayList<u8>.new();
+    match login::write_login7(&cfg, &mut lbuf) {
+        ok() => {
+            // OptionFlags2 at offset 25 contains OPT2_ODBC (0x02)
+            // OptionFlags3 at offset 27 contains OPT3_EXTENSION (0x10)
+            t.ok(lbuf.len() >= 94, "LOGIN7 min header len");
+            t.ok((lbuf[25] & login::OPT2_ODBC) != 0, "LOGIN7 fODBC set");
+            t.ok((lbuf[27] & login::OPT3_EXTENSION) != 0, "LOGIN7 FEATUREEXT set");
+        },
+        err(_) => {
+            t.ok(false, "write_login7");
+        },
+    }
+}
+
+fn check_tds7_in_prelogin_pinned(t: &mut T) {
+    let names2: StringView[2] = ["127.0.0.1", "localhost"];
+    let id = match Identity.self_signed(&names2, Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            t.ok(false, "Identity.self_signed");
+            return;
+        },
+    };
+    let pin = id.cert_hash();
+    let pin_hex = hash_to_hex(&pin);
+    let srv_cfg = ServerConfig.new(move id);
+    let srv_ctx = match ServerContext.new(move srv_cfg) {
+        ok(c) => move c,
+        err(_) => {
+            t.ok(false, "ServerContext.new");
+            return;
+        },
+    };
+
+    let listener = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "TcpListener.bind");
+            return;
+        },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => 0,
+    };
+
+    let th = thread::start(
+        fn [move listener, move srv_ctx](): i32 {
+            var tcp = match listener.accept() {
+                ok(a) => move a.0,
+                err(_) => {
+                    return 1;
+                },
+            };
+            var recv = RecvBuf.new(65536);
+            var pr = PacketReader.new(65536);
+            // 1. PRELOGIN
+            let pre = if let m = read_tds_msg(&mut tcp, &mut recv, &mut pr) {
+                move m
+            } else {
+                return 2;
+            };
+            if (pre.0 != packet::PKT_PRELOGIN) {
+                return 3;
+            }
+            var pw = WriteBuf.new(64);
+            discard prelogin::write_prelogin(&mut pw, prelogin::ENCRYPT_ON, "", 1);
+            if (!send_tds_msg(&mut tcp, packet::PKT_PRELOGIN, pw.as_slice())) {
+                return 4;
+            }
+
+            // 2. TLS 7.x handshake wrapped inside PKT_PRELOGIN
+            var sess = match srv_ctx.new_session() {
+                ok(s) => move s,
+                err(_) => {
+                    return 5;
+                },
+            };
+            var out_chunk: u8[8192] = [0; 8192];
+            while (!sess.is_handshake_done()) {
+                if (sess.pending_output() == 0 && !sess.has_buffered_input()) {
+                    let msg = if let m = read_tds_msg(&mut tcp, &mut recv, &mut pr) {
+                        move m
+                    } else {
+                        return 6;
+                    };
+                    if (msg.0 != packet::PKT_PRELOGIN) {
+                        return 7;
+                    }
+                    var fed: usize = 0;
+                    while (fed < msg.1.len()) {
+                        match sess.feed(msg.1.as_slice()[fed..msg.1.len()]) {
+                            ok(n) => {
+                                if (n == 0) {
+                                    break;
+                                }
+                                fed += n;
+                            },
+                            err(_) => {
+                                return 8;
+                            },
+                        }
+                    }
+                }
+                discard sess.handshake();
+                while (sess.pending_output() > 0) {
+                    let n = sess.take_output(&mut out_chunk);
+                    if (n > 0) {
+                        if (!send_tds_msg(
+                            &mut tcp,
+                            packet::PKT_PRELOGIN,
+                            &out_chunk[0..n]
+                        )) {
+                            return 9;
+                        }
+                    }
+                }
+            }
+            var ts = match TlsStream<TcpStream>.from_session(move tcp, move sess) {
+                ok(s) => move s,
+                err(_) => {
+                    return 10;
+                },
+            };
+            // 3. LOGIN7 inside TLS
+            let login_msg = if let m = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move m
+            } else {
+                return 11;
+            };
+            if (login_msg.0 != packet::PKT_LOGIN7) {
+                return 12;
+            }
+            let lack = build_login_ack_response();
+            if (!send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, lack.as_slice())) {
+                return 13;
+            }
+
+            // 4. SQLBatch SELECT 1
+            let qmsg = if let m = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move m
+            } else {
+                return 14;
+            };
+            if (qmsg.0 != packet::PKT_SQL_BATCH) {
+                return 15;
+            }
+            let sel = build_select1_response();
+            if (!send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, sel.as_slice())) {
+                return 16;
+            }
+            return 0;
+        }
+    );
+
+    var url_buf: u8[256] = [0; 256];
+    var url_fb = fmt::Buffer.over(&mut url_buf);
+    discard url_fb.try_write(
+        $"sqlserver://sa:pw@127.0.0.1:{port}/tempdb?encrypt=mandatory&trust-cert-sha256={pin_hex}"
+    );
+    let url = String.from_utf8_lossy(url_fb.as_bytes());
+    match TdsConfig.from_url(url.view()) {
+        ok(cfg) => {
+            match sql::Connection.connect_tds(&cfg) {
+                ok(c) => {
+                    var conn = move c;
+                    let empty_p: SqlParam[0] = [];
+                    match conn.scalar<i64>("SELECT 1", &empty_p) {
+                        ok(v) => {
+                            t.ok(v == 42, "tds7 row val 42");
+                        },
+                        err(e) => {
+                            discard stdio::println($"tds7 query err: {e.description()}");
+                            t.ok(false, "tds7 query over in-PRELOGIN TLS");
+                        },
+                    }
+                },
+                err(e) => {
+                    discard stdio::println($"tds7 connect err: {e.description()}");
+                    t.ok(false, "tds7 connect");
+                },
+            }
+        },
+        err(_) => {
+            t.ok(false, "tds7 url");
+        },
+    }
+    let srv_rc = (move th).join();
+    t.ok(srv_rc == 0, "tds7 server thread rc==0");
+}
+
+fn check_tds8_strict_alpn_and_mismatch_hash(t: &mut T) {
+    let names2: StringView[2] = ["127.0.0.1", "localhost"];
+    let id = match Identity.self_signed(&names2, Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            t.ok(false, "id8");
+            return;
+        },
+    };
+    let pin = id.cert_hash();
+    let pin_hex = hash_to_hex(&pin);
+    let cert_pem = match id.cert_pem() {
+        ok(p) => move p,
+        err(_) => {
+            t.ok(false, "cert_pem");
+            return;
+        },
+    };
+    let ca_pem_str = String.from_utf8_lossy(cert_pem.as_slice());
+
+    let alpn_list: StringView[1] = ["tds/8.0"];
+    let srv_cfg = match ServerConfig.new(move id).with_alpn(&alpn_list) {
+        ok(c) => move c,
+        err(_) => {
+            t.ok(false, "with_alpn");
+            return;
+        },
+    };
+    let srv_ctx = match ServerContext.new(move srv_cfg) {
+        ok(c) => move c,
+        err(_) => {
+            t.ok(false, "srv8 ctx");
+            return;
+        },
+    };
+    let listener = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "listen8");
+            return;
+        },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => 0,
+    };
+
+    let th = thread::start(
+        fn [move listener, move srv_ctx](): i32 {
+            // Serve 2 connections: #1 fails cert pin mismatch, #2 completes TDS 8.0 handshake!
+            // Connection #1:
+            {
+                let tcp1 = match listener.accept() {
+                    ok(a) => move a.0,
+                    err(_) => {
+                        return 1;
+                    },
+                };
+                // Client aborts TLS verify cleanly
+                discard srv_ctx.accept(move tcp1);
+            }
+            // Connection #2:
+            {
+                let tcp2 = match listener.accept() {
+                    ok(a) => move a.0,
+                    err(_) => {
+                        return 2;
+                    },
+                };
+                var ts = match srv_ctx.accept(move tcp2) {
+                    ok(s) => move s,
+                    err(_) => {
+                        return 3;
+                    },
+                };
+                let neg_alpn = ts.alpn_protocol();
+                if let a = &neg_alpn {
+                    if (a.view() != "tds/8.0") {
+                        return 4;
+                    }
+                } else {
+                    return 5;
+                }
+                var recv = RecvBuf.new(65536);
+                var pr = PacketReader.new(65536);
+                // TDS 8.0: PRELOGIN arrives INSIDE TLS!
+                let pre = if let m = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                    move m
+                } else {
+                    return 6;
+                };
+                if (pre.0 != packet::PKT_PRELOGIN) {
+                    return 7;
+                }
+                var pw = WriteBuf.new(64);
+                discard prelogin::write_prelogin(&mut pw, prelogin::ENCRYPT_ON, "", 1);
+                if (!send_tds_msg(&mut ts, packet::PKT_PRELOGIN, pw.as_slice())) {
+                    return 8;
+                }
+                // LOGIN7
+                let lm = if let m = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                    move m
+                } else {
+                    return 9;
+                };
+                if (lm.0 != packet::PKT_LOGIN7) {
+                    return 10;
+                }
+                let lack = build_login_ack_response();
+                if (!send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, lack.as_slice())) {
+                    return 11;
+                }
+            }
+            return 0;
+        }
+    );
+
+    // #1: strict without matching pin or CA -> error message includes peer cert SHA-256 hex!
+    var bad_cfg = TdsConfig.default();
+    bad_cfg.host = String.from("127.0.0.1");
+    bad_cfg.port = port;
+    bad_cfg.encrypt = TdsEncrypt.strict;
+    match sql::Connection.connect_tds(&bad_cfg) {
+        ok(_) => {
+            t.ok(false, "expected cert verify failure");
+        },
+        err(e) => {
+            t.ok(
+                e.detail.view().contains(pin_hex.view()),
+                "verify error prints peer SHA-256 hash"
+            );
+        },
+    }
+
+    // #2: strict with CA PEM succeeds over ALPN tds/8.0!
+    var ok_cfg = TdsConfig.default();
+    ok_cfg.host = String.from("127.0.0.1");
+    ok_cfg.port = port;
+    ok_cfg.user = String.from("sa");
+    ok_cfg.password = Secret.from_text("pw");
+    ok_cfg.encrypt = TdsEncrypt.strict;
+    ok_cfg.ssl_ca_pem = String.from(ca_pem_str.view());
+    match sql::Connection.connect_tds(&ok_cfg) {
+        ok(_) => {
+            t.ok(true, "tds8 strict ALPN tds/8.0 connect");
+        },
+        err(e) => {
+            discard stdio::println($"tds8 err: {e.description()}");
+            t.ok(false, "tds8 strict connect");
+        },
+    }
+    let srv_rc = (move th).join();
+    t.ok(srv_rc == 0, "tds8 server rc==0");
+}
+
+fn check_encrypt_off_refused_and_routing_limit(t: &mut T) {
+    let listener = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "listen_off");
+            return;
+        },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => 0,
+    };
+
+    let th = thread::start(
+        fn [move listener](): i32 {
+            // Serve 2 ENCRYPT_OFF responses (for mandatory and optional).
+            var i: usize = 0;
+            while (i < 2) {
+                var tcp = match listener.accept() {
+                    ok(a) => move a.0,
+                    err(_) => {
+                        return 1;
+                    },
+                };
+                var recv = RecvBuf.new(4096);
+                var pr = PacketReader.new(4096);
+                discard read_tds_msg(&mut tcp, &mut recv, &mut pr);
+                var pw = WriteBuf.new(64);
+                discard prelogin::write_prelogin(&mut pw, prelogin::ENCRYPT_OFF, "", 1);
+                discard send_tds_msg(&mut tcp, packet::PKT_PRELOGIN, pw.as_slice());
+                i += 1;
+            }
+            return 0;
+        }
+    );
+
+    var c1 = TdsConfig.default();
+    c1.host = String.from("127.0.0.1");
+    c1.port = port;
+    c1.encrypt = TdsEncrypt.mandatory;
+    let r1 = match sql::Connection.connect_tds(&c1) {
+        ok(_) => false,
+        err(_) => true,
+    };
+    t.ok(r1, "refuse ENCRYPT_OFF in mandatory");
+
+    var c2 = TdsConfig.default();
+    c2.host = String.from("127.0.0.1");
+    c2.port = port;
+    c2.encrypt = TdsEncrypt.optional;
+    let r2 = match sql::Connection.connect_tds(&c2) {
+        ok(_) => false,
+        err(_) => true,
+    };
+    t.ok(r2, "refuse ENCRYPT_OFF login-only drop in optional");
+
+    discard (move th).join();
+
+    // Test ENVCHANGE ROUTING > 1 hop rejected
+    let names1: StringView[1] = ["127.0.0.1"];
+    let id = match Identity.self_signed(&names1, Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            t.ok(false, "id_rt");
+            return;
+        },
+    };
+    let pin = id.cert_hash();
+    let srv_ctx = match ServerContext.new(ServerConfig.new(move id)) {
+        ok(c) => move c,
+        err(_) => {
+            t.ok(false, "ctx_rt");
+            return;
+        },
+    };
+    let rlisten = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "listen_rt");
+            return;
+        },
+    };
+    let rport = match rlisten.local_addr() {
+        ok(a) => a.port,
+        err(_) => 0,
+    };
+    let rth = thread::start(
+        fn [move rlisten, move srv_ctx, move rport](): i32 {
+            // Two hops both redirecting back to rport!
+            var hop: usize = 0;
+            while (hop < 2) {
+                var tcp = match rlisten.accept() {
+                    ok(a) => move a.0,
+                    err(_) => {
+                        return 1;
+                    },
+                };
+                var recv = RecvBuf.new(65536);
+                var pr = PacketReader.new(65536);
+                discard read_tds_msg(&mut tcp, &mut recv, &mut pr);
+                var pw = WriteBuf.new(64);
+                discard prelogin::write_prelogin(&mut pw, prelogin::ENCRYPT_ON, "", 1);
+                discard send_tds_msg(&mut tcp, packet::PKT_PRELOGIN, pw.as_slice());
+                var sess = match srv_ctx.new_session() {
+                    ok(s) => move s,
+                    err(_) => {
+                        return 2;
+                    }
+                };
+                var out_chunk: u8[8192] = [0; 8192];
+                while (!sess.is_handshake_done()) {
+                    if (sess.pending_output() == 0 && !sess.has_buffered_input()) {
+                        let m = if let x = read_tds_msg(&mut tcp, &mut recv, &mut pr) {
+                            move x
+                        } else {
+                            return 3;
+                        };
+                        var f: usize = 0;
+                        while (f < m.1.len()) {
+                            match sess.feed(m.1.as_slice()[f..m.1.len()]) {
+                                ok(n) => {
+                                    if (n == 0) {
+                                        break;
+                                    }
+                                    f += n;
+                                },
+                                err(_) => {
+                                    return 4;
+                                }
+                            }
+                        }
+                    }
+                    discard sess.handshake();
+                    while (sess.pending_output() > 0) {
+                        let n = sess.take_output(&mut out_chunk);
+                        if (n > 0) {
+                            discard send_tds_msg(
+                                &mut tcp,
+                                packet::PKT_PRELOGIN,
+                                &out_chunk[0..n]
+                            );
+                        }
+                    }
+                }
+                var ts = match TlsStream<TcpStream>.from_session(move tcp, move sess) {
+                    ok(s) => move s,
+                    err(_) => {
+                        return 5;
+                    }
+                };
+                discard read_tds_msg(&mut ts, &mut recv, &mut pr);
+                let rt_rsp = build_routing_response(rport);
+                discard send_tds_msg(
+                    &mut ts,
+                    packet::PKT_TABULAR_RESULT,
+                    rt_rsp.as_slice()
+                );
+                hop += 1;
+            }
+            return 0;
+        }
+    );
+    var rc = TdsConfig.default();
+    rc.host = String.from("127.0.0.1");
+    rc.port = rport;
+    rc.server_cert_sha256 = pin;
+    let rt_err = match sql::Connection.connect_tds(&rc) {
+        ok(_) => false,
+        err(e) => e.detail.view().contains("routing"),
+    };
+    t.ok(rt_err, "reject ENVCHANGE ROUTING > 1 hop");
+    discard (move rth).join();
+}
+
+fn main(): i32 {
+    var t = T { n: 0, first: 0 };
+    check_config_and_login7(&mut t);
+    check_tds7_in_prelogin_pinned(&mut t);
+    check_tds8_strict_alpn_and_mismatch_hash(&mut t);
+    check_encrypt_off_refused_and_routing_limit(&mut t);
+    if (t.first == 0) {
+        discard stdio::println("tds_auth_tls_unit PASS");
+    }
+    return t.first;
+}

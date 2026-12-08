@@ -1,0 +1,1729 @@
+/// Complete sans-IO `[MS-TDS]` token stream parser (`[MS-TDS]` section 2.2.7,
+/// `docs/architecture/sql-native-drivers.md` T1.1 / T1.3 / T2.1 / T2.2).
+///
+/// Parses over a bounded `std::sql::wire::buf::Reader`:
+/// - `COLMETADATA` (`0x81`, capped at `MAX_COLUMNS = 4096`), `ROW` (`0xD1`), `NBCROW` (`0xD2`)
+/// - `DONE` (`0xFD`), `DONEPROC` (`0xFE`), `DONEINPROC` (`0xFF`)
+/// - `ERROR` (`0xAA`), `INFO` (`0xAB`) (`class >= 20` breaks connection)
+/// - `ENVCHANGE` (`0xE3`: `DATABASE`, `PACKET_SIZE <= 32767`, `SQL_COLLATION`, `BEGIN_TRANS`,
+///   `COMMIT_TRANS`, `ROLLBACK_TRANS`, `ROUTING`, etc.)
+/// - `LOGINACK` (`0xAD`), `FEATUREEXTACK` (`0xAE`), `RETURNVALUE` (`0xAC`), `RETURNSTATUS` (`0x79`),
+///   `ORDER` (`0xA9`), `TABNAME` (`0xA4`), `COLINFO` (`0xA5`)
+/// - Unknown token -> `TokenError.protocol_error` (never panics).
+/// - Distinguishes truncated tokens (`TokenStep.need_more`) from fatal protocol violations
+///   (`TokenError.protocol_error` / `.too_large`) so streaming connections can read another
+///   packet when a token spans TDS packet boundaries.
+///
+/// Layer: os.
+module std::sql::tds::token;
+
+import std::collection::ArrayList;
+import std::fmt;
+import std::ops::Eq;
+import std::sql::tds::packet;
+import std::sql::wire::buf;
+import std::sql::wire::buf::BufError;
+import std::sql::wire::buf::Reader;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+
+/// Maximum columns allowed in a `COLMETADATA` token.
+pub const MAX_COLUMNS: usize = 4096;
+/// Maximum routing hops allowed during a single login.
+pub const MAX_ROUTING_HOPS: usize = 1;
+
+/// TDS Token IDs (`[MS-TDS]` 2.2.7).
+pub const TOK_RETURNSTATUS: u8 = 0x79;
+pub const TOK_COLMETADATA: u8 = 0x81;
+pub const TOK_TABNAME: u8 = 0xA4;
+pub const TOK_COLINFO: u8 = 0xA5;
+pub const TOK_ORDER: u8 = 0xA9;
+pub const TOK_ERROR: u8 = 0xAA;
+pub const TOK_INFO: u8 = 0xAB;
+pub const TOK_RETURNVALUE: u8 = 0xAC;
+pub const TOK_LOGINACK: u8 = 0xAD;
+pub const TOK_FEATUREEXTACK: u8 = 0xAE;
+pub const TOK_ROW: u8 = 0xD1;
+pub const TOK_NBCROW: u8 = 0xD2;
+pub const TOK_ENVCHANGE: u8 = 0xE3;
+pub const TOK_DONE: u8 = 0xFD;
+pub const TOK_DONEPROC: u8 = 0xFE;
+pub const TOK_DONEINPROC: u8 = 0xFF;
+
+/// `DONE` / `DONEPROC` / `DONEINPROC` status flags (`[MS-TDS]` 2.2.7.5).
+pub const DONE_FINAL: u16 = 0x0000;
+pub const DONE_MORE: u16 = 0x0001;
+pub const DONE_ERROR: u16 = 0x0002;
+pub const DONE_INXACT: u16 = 0x0004;
+pub const DONE_COUNT: u16 = 0x0010;
+pub const DONE_ATTN: u16 = 0x0020;
+pub const DONE_SRVERROR: u16 = 0x0100;
+
+/// `ENVCHANGE` type identifiers (`[MS-TDS]` 2.2.7.8).
+pub const ENV_DATABASE: u8 = 1;
+pub const ENV_LANGUAGE: u8 = 2;
+pub const ENV_CHARSET: u8 = 3;
+pub const ENV_PACKET_SIZE: u8 = 4;
+pub const ENV_SQL_COLLATION: u8 = 7;
+pub const ENV_BEGIN_TRANS: u8 = 8;
+pub const ENV_COMMIT_TRANS: u8 = 9;
+pub const ENV_ROLLBACK_TRANS: u8 = 10;
+pub const ENV_TRANS_ENDED: u8 = 17;
+pub const ENV_RESET_CONN_COMPLETION: u8 = 18;
+pub const ENV_ROUTING: u8 = 20;
+
+/// TDS Data Type IDs (`[MS-TDS]` 2.2.5.4).
+pub const TY_NULL: u8 = 0x1F;
+pub const TY_IMAGE: u8 = 0x22;
+pub const TY_TEXT: u8 = 0x23;
+pub const TY_GUID: u8 = 0x24;
+pub const TY_INTN: u8 = 0x26;
+pub const TY_DATEN: u8 = 0x28;
+pub const TY_TIMEN: u8 = 0x29;
+pub const TY_DATETIME2N: u8 = 0x2A;
+pub const TY_DATETIMEOFFSETN: u8 = 0x2B;
+pub const TY_INT1: u8 = 0x30;
+pub const TY_BIT: u8 = 0x32;
+pub const TY_INT2: u8 = 0x34;
+pub const TY_INT4: u8 = 0x38;
+pub const TY_DATETIM4: u8 = 0x3A;
+pub const TY_FLT4: u8 = 0x3B;
+pub const TY_MONEY: u8 = 0x3C;
+pub const TY_DATETIME: u8 = 0x3D;
+pub const TY_FLT8: u8 = 0x3E;
+pub const TY_SSVARIANT: u8 = 0x62;
+pub const TY_NTEXT: u8 = 0x63;
+pub const TY_BITN: u8 = 0x68;
+pub const TY_DECIMALN: u8 = 0x6A;
+pub const TY_NUMERICN: u8 = 0x6C;
+pub const TY_FLTN: u8 = 0x6D;
+pub const TY_MONEYN: u8 = 0x6E;
+pub const TY_DATETIMN: u8 = 0x6F;
+pub const TY_MONEY4: u8 = 0x7A;
+pub const TY_INT8: u8 = 0x7F;
+pub const TY_BIGVARBINARY: u8 = 0xA5;
+pub const TY_BIGVARCHAR: u8 = 0xA7;
+pub const TY_BIGBINARY: u8 = 0xAD;
+pub const TY_BIGCHAR: u8 = 0xAF;
+pub const TY_NVARCHAR: u8 = 0xE7;
+pub const TY_NCHAR: u8 = 0xEF;
+pub const TY_UDT: u8 = 0xF0;
+pub const TY_XML: u8 = 0xF1;
+
+const PLP_NULL_LEN: u64 = 0xFFFFFFFFFFFFFFFF;
+const PLP_UNKNOWN_LEN: u64 = 0xFFFFFFFFFFFFFFFE;
+const UTF8_COLLATION_FLAG: u32 = 0x04000000;
+
+/// Fatal token-stream parsing error.
+pub enum TokenError impl fmt::Describe, Eq {
+    /// Malformed token structure, unknown token ID, invalid UTF-16, or OOB metadata.
+    protocol_error { pub detail: String },
+    /// Field or PLP payload exceeded `max_field_bytes`.
+    too_large,
+}
+
+/// Equality check for `TokenError`.
+pub fn TokenError.eq(self: &Self, other: &Self): bool {
+    return match self {
+        .protocol_error { detail: d1 } => match other {
+            .protocol_error { detail: d2 } => d1.view() == d2.view(),
+            _ => false,
+        },
+        .too_large => match other {
+            .too_large => true,
+            _ => false,
+        },
+    };
+}
+
+/// Human-readable description of a `TokenError`.
+pub fn TokenError.description(self: &Self): StringView {
+    return match self {
+        .protocol_error { detail } => detail.view(),
+        .too_large => "TDS field or PLP value exceeds max_field_bytes",
+    };
+}
+
+fn proto_err(msg: StringView): TokenError {
+    return TokenError.protocol_error { detail: String.from(msg) };
+}
+
+/// Decoded 5-byte TDS SQL collation (`[MS-TDS]` 2.2.5.1.2).
+pub struct TdsCollation impl Eq {
+    pub lcid: u32;
+    pub flags: u8;
+    pub sort_id: u8;
+    pub is_utf8: bool;
+    pub raw: u8[5];
+}
+
+/// Default empty collation.
+pub fn TdsCollation.default(): TdsCollation {
+    return TdsCollation {
+        lcid: 0x0409,
+        flags: 0xD0,
+        sort_id: 0x34,
+        is_utf8: false,
+        raw: [0x09, 0x04, 0xD0, 0x00, 0x34],
+    };
+}
+
+/// Equality check for `TdsCollation`.
+pub fn TdsCollation.eq(self: &Self, other: &Self): bool {
+    var i: usize = 0;
+    while (i < 5) {
+        if (self.raw[i] != other.raw[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Parses a 5-byte TDS collation descriptor.
+pub fn parse_collation_bytes(b: Slice<u8>): TdsCollation fails TokenError {
+    if (b.len() != 5) {
+        return err(proto_err("TDS collation must be 5 bytes"));
+    }
+    let info = (b[0] as u32) | ((b[1] as u32) << 8) | ((b[2] as u32) << 16) | ((b[3] as u32) << 24);
+    let lcid = info & 0x000FFFFF;
+    let flags = ((info >> 20) & 0xFF) as u8;
+    let is_utf8 = (info & UTF8_COLLATION_FLAG) != 0;
+    return ok(
+        TdsCollation {
+            lcid: lcid,
+            flags: flags,
+            sort_id: b[4],
+            is_utf8: is_utf8,
+            raw: [b[0], b[1], b[2], b[3], b[4]],
+        }
+    );
+}
+
+/// Column or parameter `TYPE_INFO` metadata (`[MS-TDS]` 2.2.5.4).
+pub struct TdsTypeInfo {
+    pub type_id: u8;
+    pub max_len: u32;
+    pub is_plp: bool;
+    pub scale: u8;
+    pub precision: u8;
+    pub collation: TdsCollation;
+}
+
+/// One column described by `COLMETADATA` (`0x81`).
+pub struct ColumnMeta {
+    pub name: String;
+    pub user_type: u32;
+    pub flags: u16;
+    pub ti: TdsTypeInfo;
+}
+
+/// Clones a `ColumnMeta` slice.
+pub fn clone_columns(src: Slice<ColumnMeta>): ArrayList<ColumnMeta> {
+    var out = ArrayList<ColumnMeta>.with_capacity(src.len());
+    var i: usize = 0;
+    while (i < src.len()) {
+        out.push(
+            ColumnMeta {
+                name: String.from(src[i].name.view()),
+                user_type: src[i].user_type,
+                flags: src[i].flags,
+                ti: src[i].ti,
+            }
+        );
+        i += 1;
+    }
+    return move out;
+}
+
+/// Raw slice coordinates of one cell in a `ROW` / `NBCROW`.
+pub struct CellSpan {
+    pub is_null: bool;
+    pub start: usize;
+    pub end: usize;
+    pub from_scratch: bool;
+}
+
+/// Parsed `ERROR` (`0xAA`) or `INFO` (`0xAB`) diagnostic record.
+pub struct TdsDiag {
+    pub is_error: bool;
+    pub number: i32;
+    pub state: u8;
+    pub class: u8;
+    pub message: String;
+    pub server: String;
+    pub proc_name: String;
+    pub line: u32;
+}
+
+/// Parsed `ENVCHANGE` (`0xE3`) payload.
+pub enum EnvChange {
+    database { pub new_db: String, pub old_db: String },
+    packet_size { pub new_size: usize },
+    collation { pub new_coll: TdsCollation },
+    begin_trans { pub descriptor: u8[8] },
+    commit_trans,
+    rollback_trans,
+    routing { pub host: String, pub port: u16 },
+    other { pub env_type: u8 },
+}
+
+/// Parsed `RETURNVALUE` (`0xAC`) token.
+pub struct ReturnValueToken {
+    pub ordinal: u16;
+    pub name: String;
+    pub status: u8;
+    pub ti: TdsTypeInfo;
+    pub is_null: bool;
+    pub data: ArrayList<u8>;
+}
+
+/// Decoded TDS token from the server stream.
+pub enum TdsToken {
+    col_metadata { pub cols: ArrayList<ColumnMeta> },
+    row,
+    done { pub token_id: u8, pub status: u16, pub cur_cmd: u16, pub row_count: u64 },
+    diag { pub d: TdsDiag },
+    envchange { pub ev: EnvChange },
+    loginack {
+        pub interface_type: u8,
+        pub tds_version: u32,
+        pub prog_name: String,
+        pub prog_ver: u32
+    },
+    featureextack { pub utf8_supported: bool },
+    returnvalue { pub rv: ReturnValueToken },
+    returnstatus { pub value: i32 },
+    order { pub cols: ArrayList<u16> },
+    ignored,
+}
+
+/// Incremental result of `parse_next_token`.
+pub enum TokenStep {
+    /// More wire bytes are required before this token is complete.
+    need_more,
+    /// A complete token was decoded consuming `consumed` bytes from the input slice.
+    token { pub tok: TdsToken, pub consumed: usize },
+}
+
+/// Incremental resume state for streaming multi-packet `ROW` / `NBCROW` / `PLP` cells in O(N) time.
+pub struct RowStreamState {
+    pub active: bool;
+    pub is_nbc: bool;
+    pub cols_expected: usize;
+    pub col_idx: usize;
+    pub null_bmp: ArrayList<u8>;
+    pub in_plp: bool;
+    pub plp_have_total: bool;
+    pub plp_declared_total: u64;
+    pub plp_total_read: usize;
+    pub plp_chunk_rem: usize;
+    pub plp_cell_start: usize;
+    pub consumed_on_pause: usize;
+}
+
+/// Creates a clean `RowStreamState`.
+pub fn RowStreamState.new(): RowStreamState {
+    return RowStreamState {
+        active: false,
+        is_nbc: false,
+        cols_expected: 0,
+        col_idx: 0,
+        null_bmp: ArrayList<u8>.new(),
+        in_plp: false,
+        plp_have_total: false,
+        plp_declared_total: 0,
+        plp_total_read: 0,
+        plp_chunk_rem: 0,
+        plp_cell_start: 0,
+        consumed_on_pause: 0,
+    };
+}
+
+/// Clears any partial incremental row / PLP state.
+pub fn RowStreamState.reset(self: &mut Self) {
+    self.active = false;
+    self.is_nbc = false;
+    self.cols_expected = 0;
+    self.col_idx = 0;
+    self.null_bmp.clear();
+    self.in_plp = false;
+    self.plp_have_total = false;
+    self.plp_declared_total = 0;
+    self.plp_total_read = 0;
+    self.plp_chunk_rem = 0;
+    self.plp_cell_start = 0;
+    self.consumed_on_pause = 0;
+}
+
+/// Decodes a UTF-16LE byte slice (exact even byte length) into a UTF-8 `String`.
+/// Rejects odd byte lengths and unpaired UTF-16 surrogates.
+pub fn decode_utf16le(raw: Slice<u8>): String fails TokenError {
+    if ((raw.len() & 1) != 0) {
+        return err(proto_err("odd byte length in TDS UTF-16LE string"));
+    }
+    var out = ArrayList<u8>.with_capacity(raw.len());
+    var i: usize = 0;
+    var enc: u8[4] = [0; 4];
+    while (i < raw.len()) {
+        let u = (raw[i] as u16) | ((raw[i + 1] as u16) << 8);
+        i += 2;
+        var cp: u32 = u as u32;
+        if (u >= 0xD800 && u <= 0xDBFF) {
+            if (i + 2 > raw.len()) {
+                return err(proto_err("truncated UTF-16 surrogate pair in TDS string"));
+            }
+            let lo = (raw[i] as u16) | ((raw[i + 1] as u16) << 8);
+            if (lo < 0xDC00 || lo > 0xDFFF) {
+                return err(proto_err("invalid UTF-16 surrogate pair in TDS string"));
+            }
+            i += 2;
+            cp = 0x10000 + (((u - 0xD800) as u32) << 10) + ((lo - 0xDC00) as u32);
+        } else if (u >= 0xDC00 && u <= 0xDFFF) {
+            return err(proto_err("unpaired low UTF-16 surrogate in TDS string"));
+        }
+        if let ch = char.from_u32(cp) {
+            let n = utf8::encode(ch, enc[0..4]);
+            out.extend_from_slice(enc[0..n]);
+        } else {
+            return err(proto_err("invalid Unicode scalar in TDS UTF-16LE string"));
+        }
+    }
+    return match String.from_utf8(move out) {
+        ok(s) => ok(move s),
+        err(_) => err(proto_err("failed to build UTF-8 string from TDS UTF-16LE")),
+    };
+}
+
+enum ReadOutcome<T> {
+    need_more,
+    value { v: T },
+}
+
+fn read_b_varchar(r: &mut Reader): ReadOutcome<String> fails TokenError {
+    let cch = match r.read_u8() {
+        ok(x) => x as usize,
+        err(_) => {
+            return ok(ReadOutcome.need_more);
+        },
+    };
+    let byte_len = cch * 2;
+    let raw = match r.take(byte_len) {
+        ok(s) => s,
+        err(_) => {
+            return ok(ReadOutcome.need_more);
+        },
+    };
+    let s = try decode_utf16le(raw);
+    return ok(ReadOutcome.value { v: move s });
+}
+
+fn read_us_varchar(r: &mut Reader): ReadOutcome<String> fails TokenError {
+    let cch = match r.read_u16_le() {
+        ok(x) => x as usize,
+        err(_) => {
+            return ok(ReadOutcome.need_more);
+        },
+    };
+    let byte_len = cch * 2;
+    let raw = match r.take(byte_len) {
+        ok(s) => s,
+        err(_) => {
+            return ok(ReadOutcome.need_more);
+        },
+    };
+    let s = try decode_utf16le(raw);
+    return ok(ReadOutcome.value { v: move s });
+}
+
+fn skip_table_name(r: &mut Reader): bool fails TokenError {
+    let num_parts = match r.read_u8() {
+        ok(x) => x as usize,
+        err(_) => {
+            return ok(false);
+        },
+    };
+    var p: usize = 0;
+    while (p < num_parts) {
+        match try read_us_varchar(r) {
+            .need_more => {
+                return ok(false);
+            },
+            .value { v: _ } => {},
+        }
+        p += 1;
+    }
+    return ok(true);
+}
+
+/// Reads `TYPE_INFO` (`[MS-TDS]` 2.2.5.4). Returns `null` if more bytes are needed.
+pub fn read_type_info(r: &mut Reader): TdsTypeInfo? fails TokenError {
+    let ty = match r.read_u8() {
+        ok(x) => x,
+        err(_) => {
+            return ok(null);
+        },
+    };
+    var info = TdsTypeInfo {
+        type_id: ty,
+        max_len: 0,
+        is_plp: false,
+        scale: 0,
+        precision: 0,
+        collation: TdsCollation.default(),
+    };
+
+    if (ty == TY_NULL) {
+        return ok(info);
+    }
+    if (ty == TY_INT1 || ty == TY_BIT) {
+        info.max_len = 1;
+        return ok(info);
+    }
+    if (ty == TY_INT2) {
+        info.max_len = 2;
+        return ok(info);
+    }
+    if (ty == TY_INT4 || ty == TY_DATETIM4 || ty == TY_FLT4 || ty == TY_MONEY4) {
+        info.max_len = 4;
+        return ok(info);
+    }
+    if (ty == TY_MONEY || ty == TY_DATETIME || ty == TY_FLT8 || ty == TY_INT8) {
+        info.max_len = 8;
+        return ok(info);
+    }
+    if (ty == TY_DATEN) {
+        info.max_len = 3;
+        return ok(info);
+    }
+    if (ty == TY_GUID || ty == TY_INTN || ty == TY_BITN || ty == TY_FLTN || ty == TY_MONEYN || ty == TY_DATETIMN) {
+        let ml = match r.read_u8() {
+            ok(x) => x as u32,
+            err(_) => {
+                return ok(null);
+            },
+        };
+        info.max_len = ml;
+        return ok(info);
+    }
+    if (ty == TY_TIMEN || ty == TY_DATETIME2N || ty == TY_DATETIMEOFFSETN) {
+        let sc = match r.read_u8() {
+            ok(x) => x,
+            err(_) => {
+                return ok(null);
+            },
+        };
+        if (sc > 7) {
+            return err(proto_err("TDS temporal scale > 7"));
+        }
+        info.scale = sc;
+        return ok(info);
+    }
+    if (ty == TY_DECIMALN || ty == TY_NUMERICN) {
+        let ml = match r.read_u8() {
+            ok(x) => x,
+            err(_) => {
+                return ok(null);
+            },
+        };
+        let prec = match r.read_u8() {
+            ok(x) => x,
+            err(_) => {
+                return ok(null);
+            },
+        };
+        let sc = match r.read_u8() {
+            ok(x) => x,
+            err(_) => {
+                return ok(null);
+            },
+        };
+        if (ml > 17 || prec == 0 || prec > 38 || sc > prec) {
+            return err(proto_err("invalid TDS DECIMAL/NUMERIC metadata"));
+        }
+        info.max_len = ml as u32;
+        info.precision = prec;
+        info.scale = sc;
+        return ok(info);
+    }
+    if (ty == TY_BIGVARBINARY || ty == TY_BIGBINARY) {
+        let ml = match r.read_u16_le() {
+            ok(x) => x,
+            err(_) => {
+                return ok(null);
+            },
+        };
+        info.max_len = ml as u32;
+        info.is_plp = ml == 0xFFFF;
+        return ok(info);
+    }
+    if (ty == TY_BIGVARCHAR || ty == TY_BIGCHAR || ty == TY_NVARCHAR || ty == TY_NCHAR) {
+        let ml = match r.read_u16_le() {
+            ok(x) => x,
+            err(_) => {
+                return ok(null);
+            },
+        };
+        let cbytes = match r.take(5) {
+            ok(s) => s,
+            err(_) => {
+                return ok(null);
+            },
+        };
+        info.max_len = ml as u32;
+        info.is_plp = ml == 0xFFFF;
+        info.collation = try parse_collation_bytes(cbytes);
+        return ok(info);
+    }
+    if (ty == TY_IMAGE) {
+        let ml = match r.read_u32_le() {
+            ok(x) => x,
+            err(_) => {
+                return ok(null);
+            },
+        };
+        if (!(try skip_table_name(r))) {
+            return ok(null);
+        }
+        info.max_len = ml;
+        return ok(info);
+    }
+    if (ty == TY_TEXT || ty == TY_NTEXT) {
+        let ml = match r.read_u32_le() {
+            ok(x) => x,
+            err(_) => {
+                return ok(null);
+            },
+        };
+        let cbytes = match r.take(5) {
+            ok(s) => s,
+            err(_) => {
+                return ok(null);
+            },
+        };
+        info.collation = try parse_collation_bytes(cbytes);
+        if (!(try skip_table_name(r))) {
+            return ok(null);
+        }
+        info.max_len = ml;
+        return ok(info);
+    }
+    if (ty == TY_XML) {
+        let schema_present = match r.read_u8() {
+            ok(x) => x,
+            err(_) => {
+                return ok(null);
+            },
+        };
+        if (schema_present != 0) {
+            var si: usize = 0;
+            while (si < 3) {
+                match try read_b_varchar(r) {
+                    .need_more => {
+                        return ok(null);
+                    },
+                    .value { v: _ } => {},
+                }
+                si += 1;
+            }
+        }
+        info.max_len = 0xFFFF;
+        info.is_plp = true;
+        return ok(info);
+    }
+    if (ty == TY_SSVARIANT) {
+        let ml = match r.read_u32_le() {
+            ok(x) => x,
+            err(_) => {
+                return ok(null);
+            },
+        };
+        info.max_len = ml;
+        return ok(info);
+    }
+    if (ty == TY_UDT) {
+        let ml = match r.read_u16_le() {
+            ok(x) => x,
+            err(_) => {
+                return ok(null);
+            },
+        };
+        var bi: usize = 0;
+        while (bi < 3) {
+            match try read_b_varchar(r) {
+                .need_more => {
+                    return ok(null);
+                },
+                .value { v: _ } => {},
+            }
+            bi += 1;
+        }
+        match try read_us_varchar(r) {
+            .need_more => {
+                return ok(null);
+            },
+            .value { v: _ } => {},
+        }
+        info.max_len = ml as u32;
+        info.is_plp = true;
+        return ok(info);
+    }
+    return err(proto_err("unsupported TDS column type ID"));
+}
+
+fn read_plp_cell_incremental(
+    r: &mut Reader,
+    max_field_bytes: usize,
+    state: &mut RowStreamState,
+    scratch: &mut ArrayList<u8>,
+    span_out: &mut CellSpan
+): bool fails TokenError {
+    if (!state.in_plp) {
+        if (r.remaining() < 8) {
+            return ok(false);
+        }
+        let total_len = match r.read_u64_le() {
+            ok(x) => x,
+            err(_) => {
+                return ok(false);
+            },
+        };
+        if (total_len == PLP_NULL_LEN) {
+            *span_out = CellSpan { is_null: true, start: 0, end: 0, from_scratch: false };
+            return ok(true);
+        }
+        if (total_len != PLP_UNKNOWN_LEN && total_len > (max_field_bytes as u64)) {
+            return err(TokenError.too_large);
+        }
+        state.in_plp = true;
+        state.plp_have_total = total_len != PLP_UNKNOWN_LEN;
+        state.plp_declared_total = total_len;
+        state.plp_total_read = 0;
+        state.plp_chunk_rem = 0;
+        state.plp_cell_start = scratch.len();
+        if (state.plp_have_total) {
+            let hint = buf::clamp_reserve(total_len as usize, max_field_bytes);
+            discard scratch.try_reserve(hint);
+        }
+    }
+    while (state.in_plp) {
+        if (state.plp_chunk_rem == 0) {
+            if (r.remaining() < 4) {
+                return ok(false);
+            }
+            let chunk_len = match r.read_u32_le() {
+                ok(x) => x as usize,
+                err(_) => {
+                    return ok(false);
+                },
+            };
+            if (chunk_len == 0) {
+                state.in_plp = false;
+                *span_out = CellSpan {
+                    is_null: false,
+                    start: state.plp_cell_start,
+                    end: scratch.len(),
+                    from_scratch: true,
+                };
+                return ok(true);
+            }
+            if (chunk_len > max_field_bytes || state.plp_total_read > max_field_bytes - chunk_len) {
+                return err(TokenError.too_large);
+            }
+            state.plp_chunk_rem = chunk_len;
+        }
+        let rem = r.remaining();
+        if (rem == 0) {
+            return ok(false);
+        }
+        let take_n = if (rem < state.plp_chunk_rem) { rem } else { state.plp_chunk_rem };
+        let chunk = match r.take(take_n) {
+            ok(s) => s,
+            err(_) => {
+                return ok(false);
+            },
+        };
+        match scratch.try_extend_from_slice(chunk) {
+            ok() => {},
+            err(_) => {
+                return err(TokenError.too_large);
+            },
+        }
+        state.plp_total_read += take_n;
+        state.plp_chunk_rem -= take_n;
+    }
+    return ok(true);
+}
+
+fn read_non_plp_cell(
+    r: &mut Reader,
+    ti: &TdsTypeInfo,
+    max_field_bytes: usize,
+    span_out: &mut CellSpan
+): bool fails TokenError {
+    let ty = ti.type_id;
+    if (ty == TY_NULL) {
+        *span_out = CellSpan { is_null: true, start: 0, end: 0, from_scratch: false };
+        return ok(true);
+    }
+    if (ty == TY_INT1 || ty == TY_BIT || ty == TY_INT2 || ty == TY_INT4 || ty == TY_DATETIM4 || ty == TY_FLT4 || ty == TY_MONEY || ty == TY_DATETIME || ty == TY_FLT8 || ty == TY_MONEY4 || ty == TY_INT8) {
+        let n = ti.max_len as usize;
+        let start = r.position();
+        match r.skip(n) {
+            ok() => {},
+            err(_) => {
+                return ok(false);
+            },
+        }
+        *span_out = CellSpan {
+            is_null: false,
+            start: start,
+            end: start + n,
+            from_scratch: false
+        };
+        return ok(true);
+    }
+    if (ty == TY_GUID || ty == TY_INTN || ty == TY_BITN || ty == TY_FLTN || ty == TY_MONEYN || ty == TY_DATETIMN || ty == TY_DATEN || ty == TY_TIMEN || ty == TY_DATETIME2N || ty == TY_DATETIMEOFFSETN || ty == TY_DECIMALN || ty == TY_NUMERICN) {
+        let n = match r.read_u8() {
+            ok(x) => x as usize,
+            err(_) => {
+                return ok(false);
+            },
+        };
+        if (n == 0) {
+            *span_out = CellSpan { is_null: true, start: 0, end: 0, from_scratch: false };
+            return ok(true);
+        }
+        let start = r.position();
+        match r.skip(n) {
+            ok() => {},
+            err(_) => {
+                return ok(false);
+            },
+        }
+        *span_out = CellSpan {
+            is_null: false,
+            start: start,
+            end: start + n,
+            from_scratch: false
+        };
+        return ok(true);
+    }
+    if (ty == TY_BIGVARBINARY || ty == TY_BIGBINARY || ty == TY_BIGVARCHAR || ty == TY_BIGCHAR || ty == TY_NVARCHAR || ty == TY_NCHAR) {
+        let n = match r.read_u16_le() {
+            ok(x) => x,
+            err(_) => {
+                return ok(false);
+            },
+        };
+        if (n == 0xFFFF) {
+            *span_out = CellSpan { is_null: true, start: 0, end: 0, from_scratch: false };
+            return ok(true);
+        }
+        let len = n as usize;
+        if (len > max_field_bytes) {
+            return err(TokenError.too_large);
+        }
+        let start = r.position();
+        match r.skip(len) {
+            ok() => {},
+            err(_) => {
+                return ok(false);
+            },
+        }
+        *span_out = CellSpan {
+            is_null: false,
+            start: start,
+            end: start + len,
+            from_scratch: false
+        };
+        return ok(true);
+    }
+    if (ty == TY_IMAGE || ty == TY_TEXT || ty == TY_NTEXT) {
+        let ptr_len = match r.read_u8() {
+            ok(x) => x as usize,
+            err(_) => {
+                return ok(false);
+            },
+        };
+        if (ptr_len == 0) {
+            *span_out = CellSpan { is_null: true, start: 0, end: 0, from_scratch: false };
+            return ok(true);
+        }
+        // Skip TextPtr + 8-byte Timestamp
+        match r.skip(ptr_len + 8) {
+            ok() => {},
+            err(_) => {
+                return ok(false);
+            },
+        }
+        let len = match r.read_u32_le() {
+            ok(x) => x as usize,
+            err(_) => {
+                return ok(false);
+            },
+        };
+        if (len > max_field_bytes) {
+            return err(TokenError.too_large);
+        }
+        let start = r.position();
+        match r.skip(len) {
+            ok() => {},
+            err(_) => {
+                return ok(false);
+            },
+        }
+        *span_out = CellSpan {
+            is_null: false,
+            start: start,
+            end: start + len,
+            from_scratch: false
+        };
+        return ok(true);
+    }
+    if (ty == TY_SSVARIANT) {
+        let len = match r.read_u32_le() {
+            ok(x) => x as usize,
+            err(_) => {
+                return ok(false);
+            },
+        };
+        if (len == 0) {
+            *span_out = CellSpan { is_null: true, start: 0, end: 0, from_scratch: false };
+            return ok(true);
+        }
+        if (len > max_field_bytes) {
+            return err(TokenError.too_large);
+        }
+        let start = r.position();
+        match r.skip(len) {
+            ok() => {},
+            err(_) => {
+                return ok(false);
+            },
+        }
+        *span_out = CellSpan {
+            is_null: false,
+            start: start,
+            end: start + len,
+            from_scratch: false
+        };
+        return ok(true);
+    }
+    return err(proto_err("unsupported TDS column type in row"));
+}
+
+fn promote_spans_to_scratch(
+    data: Slice<u8>,
+    row_cells: &mut ArrayList<CellSpan>,
+    row_scratch: &mut ArrayList<u8>,
+    state: &mut RowStreamState
+) {
+    // Move completed non-scratch spans out of `data` before `token_buf` consumes them.
+    var any_unpromoted = false;
+    var k: usize = 0;
+    while (k < row_cells.len()) {
+        if (!row_cells[k].is_null && !row_cells[k].from_scratch) {
+            any_unpromoted = true;
+            break;
+        }
+        k += 1;
+    }
+    if (!any_unpromoted) {
+        return;
+    }
+    var saved_plp = ArrayList<u8>.new();
+    let had_plp = state.in_plp && row_scratch.len() >= state.plp_cell_start;
+    if (had_plp) {
+        saved_plp.extend_from_slice(
+            row_scratch.as_slice()[state.plp_cell_start..row_scratch.len()]
+        );
+        while (row_scratch.len() > state.plp_cell_start) {
+            discard row_scratch.pop();
+        }
+    }
+    var i: usize = 0;
+    while (i < row_cells.len()) {
+        let sp = row_cells[i];
+        if (!sp.is_null && !sp.from_scratch) {
+            let dst_start = row_scratch.len();
+            row_scratch.extend_from_slice(data[sp.start..sp.end]);
+            let dst_end = row_scratch.len();
+            row_cells[i] = CellSpan {
+                is_null: false,
+                start: dst_start,
+                end: dst_end,
+                from_scratch: true,
+            };
+        }
+        i += 1;
+    }
+    if (had_plp) {
+        state.plp_cell_start = row_scratch.len();
+        row_scratch.extend_from_slice(saved_plp.as_slice());
+    }
+}
+
+fn continue_row_parse(
+    r: &mut Reader,
+    data: Slice<u8>,
+    cols: Slice<ColumnMeta>,
+    max_field_bytes: usize,
+    state: &mut RowStreamState,
+    row_cells: &mut ArrayList<CellSpan>,
+    row_scratch: &mut ArrayList<u8>
+): TokenStep fails TokenError {
+    if (cols.is_empty() || cols.len() != state.cols_expected) {
+        state.reset();
+        return err(proto_err("TDS ROW metadata mismatch during incremental parse"));
+    }
+    while (state.col_idx < cols.len()) {
+        let ci = state.col_idx;
+        if (state.is_nbc) {
+            let is_null = (state.null_bmp[ci / 8] & ((1 as u8) << ((ci % 8) as u8))) != 0;
+            if (is_null) {
+                row_cells.push(
+                    CellSpan { is_null: true, start: 0, end: 0, from_scratch: false }
+                );
+                state.col_idx += 1;
+                continue;
+            }
+        }
+        var sp = CellSpan { is_null: true, start: 0, end: 0, from_scratch: false };
+        let cell_start_pos = r.position();
+        let ti = &cols[ci].ti;
+        let done_res = if (ti.is_plp) {
+            read_plp_cell_incremental(r, max_field_bytes, state, row_scratch, &mut sp)
+        } else {
+            read_non_plp_cell(r, ti, max_field_bytes, &mut sp)
+        };
+        let done = match move done_res {
+            ok(b) => b,
+            err(e) => {
+                state.reset();
+                return err(move e);
+            },
+        };
+        if (!done) {
+            promote_spans_to_scratch(data, row_cells, row_scratch, state);
+            state.consumed_on_pause = if (ti.is_plp) { r.position() } else { cell_start_pos };
+            return ok(TokenStep.need_more);
+        }
+        row_cells.push(sp);
+        state.col_idx += 1;
+    }
+    state.reset();
+    return ok(TokenStep.token { tok: TdsToken.row, consumed: r.position() });
+}
+
+fn parse_diag(r: &mut Reader, is_error: bool): TokenStep fails TokenError {
+    let tok_len = match r.read_u16_le() {
+        ok(x) => x as usize,
+        err(_) => {
+            return ok(TokenStep.need_more);
+        },
+    };
+    let sub_slice = match r.take(tok_len) {
+        ok(s) => s,
+        err(_) => {
+            return ok(TokenStep.need_more);
+        },
+    };
+    var sr = Reader.new(sub_slice);
+    let number = match sr.read_i32_le() {
+        ok(x) => x,
+        err(_) => {
+            return err(proto_err("truncated TDS ERROR/INFO token"));
+        },
+    };
+    let state = match sr.read_u8() {
+        ok(x) => x,
+        err(_) => {
+            return err(proto_err("truncated TDS ERROR/INFO state"));
+        },
+    };
+    let class = match sr.read_u8() {
+        ok(x) => x,
+        err(_) => {
+            return err(proto_err("truncated TDS ERROR/INFO class"));
+        },
+    };
+    let msg = match try read_us_varchar(&mut sr) {
+        .need_more => {
+            return err(proto_err("truncated TDS ERROR/INFO message"));
+        },
+        .value { v } => move v,
+    };
+    let srv = match try read_b_varchar(&mut sr) {
+        .need_more => {
+            return err(proto_err("truncated TDS ERROR/INFO server"));
+        },
+        .value { v } => move v,
+    };
+    let proc_n = match try read_b_varchar(&mut sr) {
+        .need_more => {
+            return err(proto_err("truncated TDS ERROR/INFO proc"));
+        },
+        .value { v } => move v,
+    };
+    let line = match sr.read_u32_le() {
+        ok(x) => x,
+        err(_) => {
+            return err(proto_err("truncated TDS ERROR/INFO line"));
+        },
+    };
+    return ok(
+        TokenStep.token {
+            tok: TdsToken.diag {
+                d: TdsDiag {
+                    is_error: is_error,
+                    number: number,
+                    state: state,
+                    class: class,
+                    message: move msg,
+                    server: move srv,
+                    proc_name: move proc_n,
+                    line: line,
+                },
+            },
+            consumed: r.position(),
+        }
+    );
+}
+
+fn parse_ascii_uint(s: StringView): usize fails TokenError {
+    let b = s.bytes();
+    if (b.len() == 0) {
+        return err(proto_err("empty integer in TDS ENVCHANGE"));
+    }
+    var v: usize = 0;
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (b[i] < b'0' || b[i] > b'9') {
+            return err(proto_err("invalid integer in TDS ENVCHANGE"));
+        }
+        let d = (b[i] - b'0') as usize;
+        if (v > (0xFFFFFFFF - d) / 10) {
+            return err(proto_err("integer overflow in TDS ENVCHANGE"));
+        }
+        v = v * 10 + d;
+        i += 1;
+    }
+    return ok(v);
+}
+
+fn parse_envchange(r: &mut Reader): TokenStep fails TokenError {
+    let tok_len = match r.read_u16_le() {
+        ok(x) => x as usize,
+        err(_) => {
+            return ok(TokenStep.need_more);
+        },
+    };
+    let sub_slice = match r.take(tok_len) {
+        ok(s) => s,
+        err(_) => {
+            return ok(TokenStep.need_more);
+        },
+    };
+    var sr = Reader.new(sub_slice);
+    let env_type = match sr.read_u8() {
+        ok(x) => x,
+        err(_) => {
+            return err(proto_err("truncated TDS ENVCHANGE type"));
+        },
+    };
+    if (env_type == ENV_DATABASE) {
+        let new_db = match try read_b_varchar(&mut sr) {
+            .need_more => {
+                return err(proto_err("truncated ENVCHANGE DATABASE new"));
+            },
+            .value { v } => move v,
+        };
+        let old_db = match try read_b_varchar(&mut sr) {
+            .need_more => {
+                return err(proto_err("truncated ENVCHANGE DATABASE old"));
+            },
+            .value { v } => move v,
+        };
+        return ok(
+            TokenStep.token {
+                tok: TdsToken.envchange {
+                    ev: EnvChange.database { new_db: move new_db, old_db: move old_db },
+                },
+                consumed: r.position(),
+            }
+        );
+    }
+    if (env_type == ENV_PACKET_SIZE) {
+        let new_str = match try read_b_varchar(&mut sr) {
+            .need_more => {
+                return err(proto_err("truncated ENVCHANGE PACKET_SIZE new"));
+            },
+            .value { v } => move v,
+        };
+        discard try read_b_varchar(&mut sr);
+        let sz = try parse_ascii_uint(new_str.view());
+        if (sz < packet::MIN_PACKET_SIZE || sz > packet::MAX_PACKET_SIZE) {
+            return err(proto_err("TDS server negotiated packet size out of 512..=32767"));
+        }
+        return ok(
+            TokenStep.token {
+                tok: TdsToken.envchange { ev: EnvChange.packet_size { new_size: sz } },
+                consumed: r.position(),
+            }
+        );
+    }
+    if (env_type == ENV_SQL_COLLATION) {
+        let nlen = match sr.read_u8() {
+            ok(x) => x as usize,
+            err(_) => {
+                return err(proto_err("truncated ENVCHANGE SQL_COLLATION"));
+            },
+        };
+        let nbytes = match sr.take(nlen) {
+            ok(s) => s,
+            err(_) => {
+                return err(proto_err("truncated ENVCHANGE SQL_COLLATION bytes"));
+            },
+        };
+        let coll = if (nlen == 5) {
+            try parse_collation_bytes(nbytes)
+        } else if (nlen == 0) {
+            TdsCollation.default()
+        } else {
+            return err(proto_err("invalid ENVCHANGE SQL_COLLATION length"));
+        };
+        return ok(
+            TokenStep.token {
+                tok: TdsToken.envchange { ev: EnvChange.collation { new_coll: coll } },
+                consumed: r.position(),
+            }
+        );
+    }
+    if (env_type == ENV_BEGIN_TRANS) {
+        let nlen = match sr.read_u8() {
+            ok(x) => x as usize,
+            err(_) => {
+                return err(proto_err("truncated ENVCHANGE BEGIN_TRANS"));
+            },
+        };
+        if (nlen != 8) {
+            return err(proto_err("TDS BEGIN_TRANS descriptor must be 8 bytes"));
+        }
+        let dbytes = match sr.take(8) {
+            ok(s) => s,
+            err(_) => {
+                return err(proto_err("truncated ENVCHANGE BEGIN_TRANS bytes"));
+            },
+        };
+        let desc: u8[8] = [
+            dbytes[0],
+            dbytes[1],
+            dbytes[2],
+            dbytes[3],
+            dbytes[4],
+            dbytes[5],
+            dbytes[6],
+            dbytes[7],
+        ];
+        return ok(
+            TokenStep.token {
+                tok: TdsToken.envchange { ev: EnvChange.begin_trans { descriptor: desc } },
+                consumed: r.position(),
+            }
+        );
+    }
+    if (env_type == ENV_COMMIT_TRANS || env_type == ENV_TRANS_ENDED) {
+        return ok(
+            TokenStep.token {
+                tok: TdsToken.envchange { ev: EnvChange.commit_trans },
+                consumed: r.position(),
+            }
+        );
+    }
+    if (env_type == ENV_ROLLBACK_TRANS) {
+        return ok(
+            TokenStep.token {
+                tok: TdsToken.envchange { ev: EnvChange.rollback_trans },
+                consumed: r.position(),
+            }
+        );
+    }
+    if (env_type == ENV_ROUTING) {
+        let vlen = match sr.read_u16_le() {
+            ok(x) => x as usize,
+            err(_) => {
+                return err(proto_err("truncated ENVCHANGE ROUTING len"));
+            },
+        };
+        let rsub = match sr.take(vlen) {
+            ok(s) => s,
+            err(_) => {
+                return err(proto_err("truncated ENVCHANGE ROUTING value"));
+            },
+        };
+        var rr = Reader.new(rsub);
+        let proto = match rr.read_u8() {
+            ok(x) => x,
+            err(_) => {
+                return err(proto_err("truncated ROUTING protocol"));
+            },
+        };
+        if (proto != 0) {
+            return err(proto_err("unsupported TDS ROUTING protocol (expected TCP = 0)"));
+        }
+        let port = match rr.read_u16_le() {
+            ok(x) => x,
+            err(_) => {
+                return err(proto_err("truncated ROUTING port"));
+            },
+        };
+        if (port == 0) {
+            return err(proto_err("invalid TDS ROUTING port 0"));
+        }
+        let alt_srv = match try read_us_varchar(&mut rr) {
+            .need_more => {
+                return err(proto_err("truncated ROUTING AltServer"));
+            },
+            .value { v } => move v,
+        };
+        if (alt_srv.is_empty()) {
+            return err(proto_err("empty TDS ROUTING AltServer"));
+        }
+        return ok(
+            TokenStep.token {
+                tok: TdsToken.envchange {
+                    ev: EnvChange.routing { host: move alt_srv, port: port },
+                },
+                consumed: r.position(),
+            }
+        );
+    }
+    return ok(
+        TokenStep.token {
+            tok: TdsToken.envchange { ev: EnvChange.other { env_type: env_type } },
+            consumed: r.position(),
+        }
+    );
+}
+
+fn read_cell_span(
+    r: &mut Reader,
+    ti: &TdsTypeInfo,
+    max_field_bytes: usize,
+    scratch: &mut ArrayList<u8>,
+    span_out: &mut CellSpan
+): bool fails TokenError {
+    if (ti.is_plp) {
+        var st = RowStreamState.new();
+        return read_plp_cell_incremental(r, max_field_bytes, &mut st, scratch, span_out);
+    }
+    return read_non_plp_cell(r, ti, max_field_bytes, span_out);
+}
+
+/// Parses one TDS token from `data` without caller-retained incremental row state.
+pub fn parse_next_token(
+    data: Slice<u8>,
+    cols: Slice<ColumnMeta>,
+    max_field_bytes: usize,
+    row_cells: &mut ArrayList<CellSpan>,
+    row_scratch: &mut ArrayList<u8>
+): TokenStep fails TokenError {
+    var st = RowStreamState.new();
+    return parse_next_token_stream(
+        data,
+        cols,
+        max_field_bytes,
+        &mut st,
+        row_cells,
+        row_scratch
+    );
+}
+
+/// Parses one TDS token from `data`, preserving incremental `ROW`/`NBCROW`/`PLP` progress in
+/// `state` across `TokenStep.need_more` boundaries so multi-packet LOBs stream in O(N) time.
+pub fn parse_next_token_stream(
+    data: Slice<u8>,
+    cols: Slice<ColumnMeta>,
+    max_field_bytes: usize,
+    state: &mut RowStreamState,
+    row_cells: &mut ArrayList<CellSpan>,
+    row_scratch: &mut ArrayList<u8>
+): TokenStep fails TokenError {
+    if (data.len() == 0) {
+        state.consumed_on_pause = 0;
+        return ok(TokenStep.need_more);
+    }
+    var r = Reader.new(data);
+    if (state.active) {
+        return continue_row_parse(
+            &mut r,
+            data,
+            cols,
+            max_field_bytes,
+            state,
+            row_cells,
+            row_scratch
+        );
+    }
+    let tag = match r.read_u8() {
+        ok(x) => x,
+        err(_) => {
+            return ok(TokenStep.need_more);
+        },
+    };
+
+    if (tag == TOK_COLMETADATA) {
+        let count_raw = match r.read_u16_le() {
+            ok(x) => x,
+            err(_) => {
+                return ok(TokenStep.need_more);
+            },
+        };
+        if (count_raw == 0xFFFF) {
+            return ok(
+                TokenStep.token {
+                    tok: TdsToken.col_metadata { cols: ArrayList<ColumnMeta>.new() },
+                    consumed: r.position(),
+                }
+            );
+        }
+        let count = count_raw as usize;
+        if (count > MAX_COLUMNS) {
+            return err(proto_err("TDS COLMETADATA column count exceeds 4096"));
+        }
+        var out_cols = ArrayList<ColumnMeta>.with_capacity(count);
+        var ci: usize = 0;
+        while (ci < count) {
+            let user_type = match r.read_u32_le() {
+                ok(x) => x,
+                err(_) => {
+                    return ok(TokenStep.need_more);
+                },
+            };
+            let flags = match r.read_u16_le() {
+                ok(x) => x,
+                err(_) => {
+                    return ok(TokenStep.need_more);
+                },
+            };
+            let ti = if let t = try read_type_info(&mut r) {
+                t
+            } else {
+                return ok(TokenStep.need_more);
+            };
+            let cname = match try read_b_varchar(&mut r) {
+                .need_more => {
+                    return ok(TokenStep.need_more);
+                },
+                .value { v } => move v,
+            };
+            out_cols.push(
+                ColumnMeta { name: move cname, user_type: user_type, flags: flags, ti: ti }
+            );
+            ci += 1;
+        }
+        return ok(
+            TokenStep.token {
+                tok: TdsToken.col_metadata { cols: move out_cols },
+                consumed: r.position(),
+            }
+        );
+    }
+
+    if (tag == TOK_ROW || tag == TOK_NBCROW) {
+        if (cols.is_empty()) {
+            return err(proto_err("received TDS ROW/NBCROW without active COLMETADATA"));
+        }
+        state.reset();
+        state.is_nbc = tag == TOK_NBCROW;
+        if (state.is_nbc) {
+            let bmp_bytes = (cols.len() + 7) / 8;
+            let bmp = match r.take(bmp_bytes) {
+                ok(s) => s,
+                err(_) => {
+                    return ok(TokenStep.need_more);
+                },
+            };
+            state.null_bmp.extend_from_slice(bmp);
+        }
+        row_cells.clear();
+        row_scratch.clear();
+        state.cols_expected = cols.len();
+        state.active = true;
+        return continue_row_parse(
+            &mut r,
+            data,
+            cols,
+            max_field_bytes,
+            state,
+            row_cells,
+            row_scratch
+        );
+    }
+
+    if (tag == TOK_DONE || tag == TOK_DONEPROC || tag == TOK_DONEINPROC) {
+        let status = match r.read_u16_le() {
+            ok(x) => x,
+            err(_) => {
+                return ok(TokenStep.need_more);
+            },
+        };
+        let cur_cmd = match r.read_u16_le() {
+            ok(x) => x,
+            err(_) => {
+                return ok(TokenStep.need_more);
+            },
+        };
+        let row_count = match r.read_u64_le() {
+            ok(x) => x,
+            err(_) => {
+                return ok(TokenStep.need_more);
+            },
+        };
+        return ok(
+            TokenStep.token {
+                tok: TdsToken.done {
+                    token_id: tag,
+                    status: status,
+                    cur_cmd: cur_cmd,
+                    row_count: row_count,
+                },
+                consumed: r.position(),
+            }
+        );
+    }
+
+    if (tag == TOK_ERROR || tag == TOK_INFO) {
+        return parse_diag(&mut r, tag == TOK_ERROR);
+    }
+
+    if (tag == TOK_ENVCHANGE) {
+        return parse_envchange(&mut r);
+    }
+
+    if (tag == TOK_LOGINACK) {
+        let tok_len = match r.read_u16_le() {
+            ok(x) => x as usize,
+            err(_) => {
+                return ok(TokenStep.need_more);
+            },
+        };
+        let sub_slice = match r.take(tok_len) {
+            ok(s) => s,
+            err(_) => {
+                return ok(TokenStep.need_more);
+            },
+        };
+        var sr = Reader.new(sub_slice);
+        let iface = match sr.read_u8() {
+            ok(x) => x,
+            err(_) => {
+                return err(proto_err("truncated LOGINACK interface"));
+            },
+        };
+        let tds_ver = match sr.read_u32_be() {
+            ok(x) => x,
+            err(_) => {
+                return err(proto_err("truncated LOGINACK version"));
+            },
+        };
+        let prog = match try read_b_varchar(&mut sr) {
+            .need_more => {
+                return err(proto_err("truncated LOGINACK prog name"));
+            },
+            .value { v } => move v,
+        };
+        let prog_ver = match sr.read_u32_be() {
+            ok(x) => x,
+            err(_) => {
+                return err(proto_err("truncated LOGINACK prog ver"));
+            },
+        };
+        return ok(
+            TokenStep.token {
+                tok: TdsToken.loginack {
+                    interface_type: iface,
+                    tds_version: tds_ver,
+                    prog_name: move prog,
+                    prog_ver: prog_ver,
+                },
+                consumed: r.position(),
+            }
+        );
+    }
+
+    if (tag == TOK_FEATUREEXTACK) {
+        var utf8_ok = false;
+        var features_seen: usize = 0;
+        while (true) {
+            let fid = match r.read_u8() {
+                ok(x) => x,
+                err(_) => {
+                    return ok(TokenStep.need_more);
+                },
+            };
+            if (fid == 0xFF) {
+                break;
+            }
+            features_seen += 1;
+            if (features_seen > 64) {
+                return err(proto_err("too many FEATUREEXTACK entries"));
+            }
+            let flen = match r.read_u32_le() {
+                ok(x) => x as usize,
+                err(_) => {
+                    return ok(TokenStep.need_more);
+                },
+            };
+            if (flen > 65536) {
+                return err(proto_err("oversized FEATUREEXTACK entry"));
+            }
+            let fdata = match r.take(flen) {
+                ok(s) => s,
+                err(_) => {
+                    return ok(TokenStep.need_more);
+                },
+            };
+            if (fid == 0x0A && flen >= 1 && fdata[0] != 0) {
+                utf8_ok = true;
+            }
+        }
+        return ok(
+            TokenStep.token {
+                tok: TdsToken.featureextack { utf8_supported: utf8_ok },
+                consumed: r.position(),
+            }
+        );
+    }
+
+    if (tag == TOK_RETURNVALUE) {
+        let ord = match r.read_u16_le() {
+            ok(x) => x,
+            err(_) => {
+                return ok(TokenStep.need_more);
+            },
+        };
+        let pname = match try read_b_varchar(&mut r) {
+            .need_more => {
+                return ok(TokenStep.need_more);
+            },
+            .value { v } => move v,
+        };
+        let status = match r.read_u8() {
+            ok(x) => x,
+            err(_) => {
+                return ok(TokenStep.need_more);
+            },
+        };
+        discard match r.read_u32_le() {
+            ok(x) => x,
+            err(_) => {
+                return ok(TokenStep.need_more);
+            },
+        };
+        discard match r.read_u16_le() {
+            ok(x) => x,
+            err(_) => {
+                return ok(TokenStep.need_more);
+            },
+        };
+        let ti = if let t = try read_type_info(&mut r) {
+            t
+        } else {
+            return ok(TokenStep.need_more);
+        };
+        var sp = CellSpan { is_null: true, start: 0, end: 0, from_scratch: false };
+        var rv_scratch = ArrayList<u8>.new();
+        if (!(try read_cell_span(&mut r, &ti, max_field_bytes, &mut rv_scratch, &mut sp))) {
+            return ok(TokenStep.need_more);
+        }
+        var rv_bytes = ArrayList<u8>.new();
+        if (!sp.is_null) {
+            if (sp.from_scratch) {
+                rv_bytes = move rv_scratch;
+            } else {
+                rv_bytes.extend_from_slice(data[sp.start..sp.end]);
+            }
+        }
+        return ok(
+            TokenStep.token {
+                tok: TdsToken.returnvalue {
+                    rv: ReturnValueToken {
+                        ordinal: ord,
+                        name: move pname,
+                        status: status,
+                        ti: ti,
+                        is_null: sp.is_null,
+                        data: move rv_bytes,
+                    },
+                },
+                consumed: r.position(),
+            }
+        );
+    }
+
+    if (tag == TOK_RETURNSTATUS) {
+        let v = match r.read_i32_le() {
+            ok(x) => x,
+            err(_) => {
+                return ok(TokenStep.need_more);
+            },
+        };
+        return ok(
+            TokenStep.token {
+                tok: TdsToken.returnstatus { value: v },
+                consumed: r.position()
+            }
+        );
+    }
+
+    if (tag == TOK_ORDER) {
+        let tok_len = match r.read_u16_le() {
+            ok(x) => x as usize,
+            err(_) => {
+                return ok(TokenStep.need_more);
+            },
+        };
+        if ((tok_len & 1) != 0 || tok_len / 2 > MAX_COLUMNS) {
+            return err(proto_err("invalid TDS ORDER token length"));
+        }
+        let sub = match r.take(tok_len) {
+            ok(s) => s,
+            err(_) => {
+                return ok(TokenStep.need_more);
+            },
+        };
+        var ords = ArrayList<u16>.with_capacity(tok_len / 2);
+        var oi: usize = 0;
+        while (oi + 1 < tok_len) {
+            ords.push((sub[oi] as u16) | ((sub[oi + 1] as u16) << 8));
+            oi += 2;
+        }
+        return ok(
+            TokenStep.token {
+                tok: TdsToken.order { cols: move ords },
+                consumed: r.position(),
+            }
+        );
+    }
+
+    if (tag == TOK_TABNAME || tag == TOK_COLINFO) {
+        let tok_len = match r.read_u16_le() {
+            ok(x) => x as usize,
+            err(_) => {
+                return ok(TokenStep.need_more);
+            },
+        };
+        match r.skip(tok_len) {
+            ok() => {},
+            err(_) => {
+                return ok(TokenStep.need_more);
+            },
+        }
+        return ok(TokenStep.token { tok: TdsToken.ignored, consumed: r.position() });
+    }
+
+    return err(proto_err("unknown TDS token in server stream"));
+}
