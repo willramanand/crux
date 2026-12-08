@@ -583,20 +583,44 @@ fn check_ntlmv2_vectors_and_bounds(t: &mut T) {
     };
     t.ok(bad_fa_rej, "reject TOK_FEDAUTHINFO with doff > total_len");
 
-    // URL auth=sql clears prior access_token cleanly
+    // URL auth mode resolution is order-independent (`auth=sql` clears token; `auth=ntlm` + token fails both ways)
     match TdsConfig.from_url(
         "sqlserver://u:pw@127.0.0.1/tempdb?auth=fedauth&fedauth-token=secret-jwt&auth=sql"
     ) {
         ok(cfg) => {
             t.ok(
                 !cfg.use_ntlm && cfg.access_token == null,
-                "auth=sql clears prior access_token"
+                "auth=sql after token clears access_token"
             );
         },
         err(_) => {
             t.ok(false, "TdsConfig.from_url auth=sql");
         },
     }
+    match TdsConfig.from_url("sqlserver://u:pw@127.0.0.1/tempdb?auth=sql&fedauth-token=secret-jwt") {
+        ok(cfg) => {
+            t.ok(
+                !cfg.use_ntlm && cfg.access_token == null,
+                "auth=sql before token clears access_token"
+            );
+        },
+        err(_) => {
+            t.ok(false, "TdsConfig.from_url auth=sql order 2");
+        },
+    }
+    let ntlm_tok_1 = match TdsConfig.from_url(
+        "sqlserver://u:pw@127.0.0.1/tempdb?auth=ntlm&access-token=secret-jwt"
+    ) {
+        ok(_) => false,
+        err(_) => true,
+    };
+    let ntlm_tok_2 = match TdsConfig.from_url(
+        "sqlserver://u:pw@127.0.0.1/tempdb?access-token=secret-jwt&auth=ntlm"
+    ) {
+        ok(_) => false,
+        err(_) => true,
+    };
+    t.ok(ntlm_tok_1 && ntlm_tok_2, "NTLM + access-token rejected regardless of URL param order");
 }
 
 fn make_mock_tls_ctx(t: &mut T): (ServerContext, String)? {
@@ -1069,7 +1093,7 @@ fn check_mock_tds_sspi_and_fedauth(t: &mut T) {
     }
     t.ok((move th_sec).join() == 0, "mock FEDAUTH inline SECURITYTOKEN server exit 0");
 
-    // --- 2b. Mock TDS FEDAUTH ADAL workflow (PRELOGIN FEDAUTHREQUIRED -> 0x04 -> 0xEE -> 0x08) over TLS ---
+    // --- 2b. Mock TDS FEDAUTH SECURITYTOKEN with PRELOGIN FEDAUTHREQUIRED=1 + 32B NONCEOPT (bOptions = 0x03) ---
     let fa_listener = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
         ok(l) => move l,
         err(_) => {
@@ -1106,13 +1130,20 @@ fn check_mock_tds_sspi_and_fedauth(t: &mut T) {
             if (pre.0 != packet::PKT_PRELOGIN) {
                 return 3;
             }
-            var pw = WriteBuf.new(64);
-            discard prelogin::write_prelogin_with_fedauth(
+            var srv_nonce: u8[32] = [0; 32];
+            var ni: usize = 0;
+            while (ni < 32) {
+                srv_nonce[ni] = (0xA0 + ni) as u8;
+                ni += 1;
+            }
+            var pw = WriteBuf.new(128);
+            discard prelogin::write_prelogin_full(
                 &mut pw,
                 prelogin::ENCRYPT_ON,
                 "",
                 1,
-                true
+                true,
+                &srv_nonce
             );
             if (!send_tds_msg(&mut tcp, packet::PKT_PRELOGIN, pw.as_slice())) {
                 return 4;
@@ -1177,80 +1208,50 @@ fn check_mock_tds_sspi_and_fedauth(t: &mut T) {
             if ((lbuf[27] & login::OPT3_EXTENSION) == 0) {
                 return 12;
             }
-            // Check FEATUREEXT contains FEATURE_FEDAUTH (0x02)
             let ext_ptr = ((lbuf[56] as usize) | ((lbuf[57] as usize) << 8));
             if (ext_ptr + 4 > lbuf.len()) {
                 return 13;
             }
             let ext_off = ((lbuf[ext_ptr] as usize) | ((lbuf[ext_ptr + 1] as usize) << 8) | ((lbuf[ext_ptr + 2] as usize) << 16) | ((lbuf[ext_ptr + 3] as usize) << 24));
-            if (ext_off >= lbuf.len() || lbuf[ext_off] != login::FEATURE_FEDAUTH) {
-                return 14;
-            }
-
-            // Respond with FEATUREEXTACK (0x02 with 32B nonce + 0x0A UTF8) + TOK_FEDAUTHINFO (0xEE)
-            var resp = ArrayList<u8>.new();
-            resp.push(token::TOK_FEATUREEXTACK);
-            resp.push(login::FEATURE_FEDAUTH);
-            push_u32_le(&mut resp, 32);
-            var ni: u8 = 0;
-            while (ni < 32) {
-                resp.push(0xA0 + ni);
-                ni += 1;
-            }
-            resp.push(login::FEATURE_UTF8_SUPPORT);
-            push_u32_le(&mut resp, 1);
-            resp.push(1);
-            resp.push(login::FEATURE_TERMINATOR);
-
-            // TOK_FEDAUTHINFO (0xEE)
-            let sts = "https://login.example.com/sts";
-            let spn = "https://database.windows.net/";
-            let sts_len = (sts.byte_len() * 2) as u32;
-            let spn_len = (spn.byte_len() * 2) as u32;
-            let hdr_end: u32 = 4 + 2 * 9;
-            let total_fa = hdr_end + sts_len + spn_len;
-            resp.push(token::TOK_FEDAUTHINFO);
-            push_u32_le(&mut resp, total_fa);
-            push_u32_le(&mut resp, 2);
-            resp.push(0x01);
-            push_u32_le(&mut resp, sts_len);
-            push_u32_le(&mut resp, hdr_end);
-            resp.push(0x02);
-            push_u32_le(&mut resp, spn_len);
-            push_u32_le(&mut resp, hdr_end + sts_len);
-            push_utf16le_ascii(&mut resp, sts);
-            push_utf16le_ascii(&mut resp, spn);
-            if (!send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, resp.as_slice())) {
-                return 15;
-            }
-
-            // Expect PKT_FEDAUTH_TOKEN (0x08) over TLS
-            let tok_pkt = if let m = read_tds_msg(&mut ts, &mut recv, &mut pr) {
-                move m
-            } else {
-                return 16;
-            };
-            if (tok_pkt.0 != packet::PKT_FEDAUTH_TOKEN) {
-                return 17;
-            }
-            let tb = tok_pkt.1.as_slice();
             let expect_tok = "eyJ-test-token-123";
             let expect_tok_len = expect_tok.byte_len() * 2;
-            if (tb.len() != 8 + expect_tok_len + 32) {
-                return 18;
+            // Expect FEATURE_FEDAUTH (0x02), dwFeatureDataLen = 1 + 4 + expect_tok_len + 32,
+            // bOptions = 0x03 (SECURITYTOKEN | bFedAuthEcho), dwFedAuthTokenLen = expect_tok_len, UTF-16LE token, 32B nonce
+            if (ext_off + 10 + expect_tok_len + 32 > lbuf.len() || lbuf[ext_off] != login::FEATURE_FEDAUTH) {
+                return 14;
             }
-            // Verify echoed 32-byte nonce
+            let feat_len = ((lbuf[ext_off + 1] as usize) | ((lbuf[ext_off + 2] as usize) << 8) | ((lbuf[ext_off + 3] as usize) << 16) | ((lbuf[ext_off + 4] as usize) << 24));
+            if (feat_len != 1 + 4 + expect_tok_len + 32) {
+                return 15;
+            }
+            if (lbuf[ext_off + 5] != (login::FEDAUTH_OPT_SECURITYTOKEN | login::FEDAUTH_ECHO_BIT)) {
+                return 16;
+            }
+            let tok_len = ((lbuf[ext_off + 6] as usize) | ((lbuf[ext_off + 7] as usize) << 8) | ((lbuf[ext_off + 8] as usize) << 16) | ((lbuf[ext_off + 9] as usize) << 24));
+            if (tok_len != expect_tok_len) {
+                return 17;
+            }
             ni = 0;
             while (ni < 32) {
-                if (tb[8 + expect_tok_len + (ni as usize)] != 0xA0 + ni) {
-                    return 19;
+                if (lbuf[ext_off + 10 + expect_tok_len + ni] != (0xA0 + ni) as u8) {
+                    return 18;
                 }
                 ni += 1;
             }
 
+            // Acknowledge SECURITYTOKEN inline with FEATUREEXTACK + LOGINACK + DONE
+            var resp = ArrayList<u8>.new();
+            resp.push(token::TOK_FEATUREEXTACK);
+            resp.push(login::FEATURE_FEDAUTH);
+            push_u32_le(&mut resp, 0);
+            resp.push(login::FEATURE_UTF8_SUPPORT);
+            push_u32_le(&mut resp, 1);
+            resp.push(1);
+            resp.push(login::FEATURE_TERMINATOR);
             let lack = build_login_ack_response();
-            if (!send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, lack.as_slice())) {
-                return 20;
+            resp.extend_from_slice(lack.as_slice());
+            if (!send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, resp.as_slice())) {
+                return 19;
             }
 
             let qmsg = if let m = read_tds_msg(&mut ts, &mut recv, &mut pr) {
@@ -1280,7 +1281,7 @@ fn check_mock_tds_sspi_and_fedauth(t: &mut T) {
             var conn = move c;
             let empty: sql::SqlParam[0] = [];
             match conn.scalar<i64>("SELECT 99", &empty) {
-                ok(v) => t.ok(v == 99, "FEDAUTH over TLS mock query == 99"),
+                ok(v) => t.ok(v == 99, "FEDAUTH bOptions=0x03 + NONCEOPT over TLS query == 99"),
                 err(e) => {
                     discard stdio::println($"FEDAUTH query err: {e.detail.view()}");
                     t.ok(false, "FEDAUTH mock query");
@@ -1292,7 +1293,128 @@ fn check_mock_tds_sspi_and_fedauth(t: &mut T) {
             t.ok(false, "FEDAUTH connect");
         },
     }
-    t.ok((move th_fa).join() == 0, "mock FEDAUTH TLS server exit 0");
+    t.ok((move th_fa).join() == 0, "mock FEDAUTH echo+nonce server exit 0");
+
+    // --- 2c. Unexpected TOK_FEDAUTHINFO (0xEE) during SECURITYTOKEN login must fail with protocol_error ---
+    let unexp_listener = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "TcpListener.bind unexp fedauthinfo");
+            return;
+        },
+    };
+    let unexp_port = match unexp_listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => 0,
+    };
+    let (srv_ctx_unexp, unexp_pin_hex) = if let pair = make_mock_tls_ctx(t) {
+        move pair
+    } else {
+        return;
+    };
+    let th_unexp = thread::start(
+        fn [move unexp_listener, move srv_ctx_unexp](): i32 {
+            var tcp = match unexp_listener.accept() {
+                ok(a) => move a.0,
+                err(_) => {
+                    return 1;
+                }
+            };
+            discard tcp.set_read_timeout(Duration.from_secs(5));
+            discard tcp.set_write_timeout(Duration.from_secs(5));
+            var recv = RecvBuf.new(65536);
+            var pr = PacketReader.new(65536);
+            let pre = if let m = read_tds_msg(&mut tcp, &mut recv, &mut pr) {
+                move m
+            } else {
+                return 2;
+            };
+            if (pre.0 != packet::PKT_PRELOGIN) {
+                return 3;
+            }
+            var pw = WriteBuf.new(64);
+            discard prelogin::write_prelogin(&mut pw, prelogin::ENCRYPT_ON, "", 1);
+            if (!send_tds_msg(&mut tcp, packet::PKT_PRELOGIN, pw.as_slice())) {
+                return 4;
+            }
+            var sess = match srv_ctx_unexp.new_session() {
+                ok(s) => move s,
+                err(_) => {
+                    return 5;
+                }
+            };
+            var out_chunk: u8[8192] = [0; 8192];
+            while (!sess.is_handshake_done()) {
+                if (sess.pending_output() == 0 && !sess.has_buffered_input()) {
+                    let msg = if let m = read_tds_msg(&mut tcp, &mut recv, &mut pr) {
+                        move m
+                    } else {
+                        return 6;
+                    };
+                    var fed: usize = 0;
+                    while (fed < msg.1.len()) {
+                        match sess.feed(msg.1.as_slice()[fed..msg.1.len()]) {
+                            ok(n) => {
+                                if (n == 0) {
+                                    break;
+                                }
+                                fed += n;
+                            },
+                            err(_) => {
+                                return 7;
+                            },
+                        }
+                    }
+                }
+                discard sess.handshake();
+                while (sess.pending_output() > 0) {
+                    let n = sess.take_output(&mut out_chunk);
+                    if (n > 0 && !send_tds_msg(
+                        &mut tcp,
+                        packet::PKT_PRELOGIN,
+                        &out_chunk[0..n]
+                    )) {
+                        return 8;
+                    }
+                }
+            }
+            var ts = match TlsStream<TcpStream>.from_session(move tcp, move sess) {
+                ok(s) => move s,
+                err(_) => {
+                    return 9;
+                }
+            };
+            let login_msg = if let m = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move m
+            } else {
+                return 10;
+            };
+            if (login_msg.0 != packet::PKT_LOGIN7) {
+                return 11;
+            }
+            var resp = ArrayList<u8>.new();
+            resp.push(token::TOK_FEDAUTHINFO);
+            push_u32_le(&mut resp, 13);
+            push_u32_le(&mut resp, 1);
+            resp.push(0x01);
+            push_u32_le(&mut resp, 0);
+            push_u32_le(&mut resp, 13);
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, resp.as_slice());
+            return 0;
+        }
+    );
+    var ubuf2c: u8[512] = [0; 512];
+    var fb2c = fmt::Buffer.over(&mut ubuf2c);
+    discard fb2c.try_write(
+        $"sqlserver://127.0.0.1:{unexp_port}/tempdb?auth=fedauth&fedauth-token=eyJ-test-token-123&encrypt=mandatory&trust-cert-sha256={unexp_pin_hex}"
+    );
+    let url_unexp = String.from_utf8_lossy(fb2c.as_bytes());
+    let rej_ee = match sql::Connection.connect(url_unexp.view()) {
+        ok(_) => false,
+        err(e) => e.kind == SqlErrorKind.protocol_error,
+    };
+    t.ok(rej_ee, "reject unexpected TOK_FEDAUTHINFO during SECURITYTOKEN login");
+    t.ok((move th_unexp).join() == 0, "unexpected TOK_FEDAUTHINFO server exit 0");
 
     // --- 3. FEDAUTH MUST refuse cleartext when server disables TLS ---
     let clear_listener = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {

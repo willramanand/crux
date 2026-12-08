@@ -12,6 +12,7 @@ import std::sql::error::SqlCause;
 import std::sql::error::SqlErrorKind;
 import std::sql::mysql::conn::MySqlCompressMode;
 import std::sql::mysql::conn::MySqlConfig;
+import std::sql::mysql::conn::MySqlConn;
 import std::string::String;
 import std::string::StringView;
 
@@ -192,11 +193,18 @@ fn run_t3_mysql(my_url: StringView): i32 fails sql::SqlError {
         return ok(rc_plain);
     }
 
-    // Pipeline >64 distinct parameterized prepared queries inside ONE batch (exceeds LRU cap 64)
+    // Pipeline >64 distinct parameterized prepared queries inside ONE batch (exceeds LRU cap 64),
+    // including a pre-cached hit at slot 0 that gets evicted mid-segment and reused at the tail.
     {
+        let p_prime: sql::SqlParam[1] = [sql::SqlParam.of_i64(500)];
+        if ((try conn.scalar<i64>("SELECT ? + 999 AS val", &p_prime)) != 1499) {
+            return ok(179);
+        }
         var ps_batch = conn.batch();
+        let p0: sql::SqlParam[1] = [sql::SqlParam.of_i64(500)];
+        ps_batch.push_query("SELECT ? + 999 AS val", &p0);
         var qi: i64 = 0;
-        while (qi < 90) {
+        while (qi < 80) {
             var qbuf: u8[64] = [0; 64];
             var qfb = fmt::Buffer.over(&mut qbuf);
             discard qfb.try_write($"SELECT ? + {qi} AS val");
@@ -205,16 +213,24 @@ fn run_t3_mysql(my_url: StringView): i32 fails sql::SqlError {
             ps_batch.push_query(qsql.view(), &qp);
             qi += 1;
         }
+        let p_tail: sql::SqlParam[1] = [sql::SqlParam.of_i64(501)];
+        ps_batch.push_query("SELECT ? + 999 AS val", &p_tail);
         var pres = try ps_batch.execute();
-        if (pres.len() != 90) {
+        if (pres.len() != 82) {
             return ok(180);
         }
+        if ((try pres.next_scalar<i64>()) != 1499) {
+            return ok(181);
+        }
         var check_i: i64 = 0;
-        while (check_i < 90) {
+        while (check_i < 80) {
             if ((try pres.next_scalar<i64>()) != 1000 + check_i) {
-                return ok(181);
+                return ok(182);
             }
             check_i += 1;
+        }
+        if ((try pres.next_scalar<i64>()) != 1500) {
+            return ok(183);
         }
     }
 
@@ -346,6 +362,194 @@ fn run_t3_mysql(my_url: StringView): i32 fails sql::SqlError {
     }
     if ((try conn.scalar<i64>("SELECT 123", &empty)) != 123) {
         return ok(29);
+    }
+
+    // Verify non-committing barriers (`SET` / `SAVEPOINT`) still roll back prior ops on later failure.
+    {
+        var nb_batch = conn.batch();
+        let p8001: sql::SqlParam[2] = [
+            sql::SqlParam.of_i64(8001),
+            sql::SqlParam.of_text("set-sp")
+        ];
+        nb_batch.push_exec("INSERT INTO t3_mysql_batch_big (id, payload) VALUES (?, ?)", &p8001);
+        nb_batch.push_exec("SET @t3_sp_var = 42", &empty);
+        nb_batch.push_exec("SAVEPOINT t3_inner_sp", &empty);
+        let p_dup: sql::SqlParam[2] = [
+            sql::SqlParam.of_i64(1),
+            sql::SqlParam.of_text("dup")
+        ];
+        nb_batch.push_exec("INSERT INTO t3_mysql_batch_big (id, payload) VALUES (?, ?)", &p_dup);
+        let p8002: sql::SqlParam[2] = [
+            sql::SqlParam.of_i64(8002),
+            sql::SqlParam.of_text("after")
+        ];
+        nb_batch.push_exec("INSERT INTO t3_mysql_batch_big (id, payload) VALUES (?, ?)", &p8002);
+
+        var nbr = try nb_batch.execute();
+        if (nbr.len() != 5) {
+            return ok(30);
+        }
+        var ni: usize = 0;
+        while (ni < 3) {
+            match nbr.next_exec() {
+                ok(_) => {
+                    return ok(31);
+                },
+                err(e) => {
+                    if (e.kind != SqlErrorKind.batch_aborted || e.detail.view() != "rolled back with batch") {
+                        return ok(32);
+                    }
+                },
+            }
+            ni += 1;
+        }
+        match nbr.next_exec() {
+            ok(_) => {
+                return ok(33);
+            },
+            err(e) => {
+                if (e.cause != SqlCause.unique_violation) {
+                    return ok(34);
+                }
+            },
+        }
+        match nbr.next_exec() {
+            ok(_) => {
+                return ok(35);
+            },
+            err(e) => {
+                if (e.kind != SqlErrorKind.batch_aborted) {
+                    return ok(36);
+                }
+            },
+        }
+        if ((try conn.scalar<i64>(
+            "SELECT COUNT(*) FROM t3_mysql_batch_big WHERE id = 8001",
+            &empty
+        )) != 0) {
+            return ok(37);
+        }
+    }
+
+    // Verify `committed_upto_idx` tracking across a committing DDL barrier followed by later failure:
+    // ops before & including the committing DDL preserve their executed results, while only post-DDL ops roll back.
+    discard conn.exec("DROP TABLE IF EXISTS t3_mysql_barrier_ok", &empty);
+    {
+        var bar_batch = conn.batch();
+        let p8101: sql::SqlParam[2] = [
+            sql::SqlParam.of_i64(8101),
+            sql::SqlParam.of_text("before-ddl")
+        ];
+        bar_batch.push_exec("INSERT INTO t3_mysql_batch_big (id, payload) VALUES (?, ?)", &p8101);
+        bar_batch.push_exec("CREATE TABLE t3_mysql_barrier_ok (id INT PRIMARY KEY)", &empty);
+        let p8102: sql::SqlParam[2] = [
+            sql::SqlParam.of_i64(8102),
+            sql::SqlParam.of_text("after-ddl")
+        ];
+        bar_batch.push_exec("INSERT INTO t3_mysql_batch_big (id, payload) VALUES (?, ?)", &p8102);
+        let p_dup2: sql::SqlParam[2] = [
+            sql::SqlParam.of_i64(1),
+            sql::SqlParam.of_text("dup")
+        ];
+        bar_batch.push_exec(
+            "INSERT INTO t3_mysql_batch_big (id, payload) VALUES (?, ?)",
+            &p_dup2
+        );
+        let p8103: sql::SqlParam[2] = [
+            sql::SqlParam.of_i64(8103),
+            sql::SqlParam.of_text("aborted")
+        ];
+        bar_batch.push_exec("INSERT INTO t3_mysql_batch_big (id, payload) VALUES (?, ?)", &p8103);
+
+        var br = try bar_batch.execute();
+        if (br.len() != 5) {
+            return ok(40);
+        }
+        if ((try br.next_exec()) != 1) {
+            return ok(41);
+        }
+        if ((try br.next_exec()) != 0) {
+            return ok(42);
+        }
+        match br.next_exec() {
+            ok(_) => {
+                return ok(43);
+            },
+            err(e) => {
+                if (e.kind != SqlErrorKind.batch_aborted || e.detail.view() != "rolled back with batch") {
+                    return ok(44);
+                }
+            },
+        }
+        match br.next_exec() {
+            ok(_) => {
+                return ok(45);
+            },
+            err(e) => {
+                if (e.cause != SqlCause.unique_violation) {
+                    return ok(46);
+                }
+            },
+        }
+        match br.next_exec() {
+            ok(_) => {
+                return ok(47);
+            },
+            err(e) => {
+                if (e.kind != SqlErrorKind.batch_aborted) {
+                    return ok(48);
+                }
+            },
+        }
+        if ((try conn.scalar<i64>(
+            "SELECT COUNT(*) FROM t3_mysql_batch_big WHERE id = 8101",
+            &empty
+        )) != 1) {
+            return ok(49);
+        }
+        if ((try conn.scalar<i64>(
+            "SELECT COUNT(*) FROM t3_mysql_batch_big WHERE id = 8102",
+            &empty
+        )) != 0) {
+            return ok(50);
+        }
+        if ((try conn.scalar<i64>(
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 't3_mysql_barrier_ok'",
+            &empty
+        )) != 1) {
+            return ok(51);
+        }
+        discard conn.exec("DROP TABLE IF EXISTS t3_mysql_barrier_ok", &empty);
+    }
+
+    // Verify `read_row` decode error (invalid UTF-8 text column) marks `is_broken() == true` and fails closed.
+    {
+        var bad_conn = try sql::Connection.connect(plain_url.view());
+        discard try bad_conn.exec("SET character_set_results = NULL", &empty);
+        var bad_batch = bad_conn.batch();
+        bad_batch.push_query("SELECT CAST(0xFF AS CHAR CHARACTER SET latin1)", &empty);
+        bad_batch.push_query("SELECT 1", &empty);
+        let got_err = match bad_batch.execute() {
+            ok(_) => false,
+            err(e) => e.kind == SqlErrorKind.protocol_error,
+        };
+        if (!got_err) {
+            return ok(60);
+        }
+        if let my = bad_conn.as_mysql() {
+            if (!MySqlConn.WireDriver.is_broken(&*my)) {
+                return ok(61);
+            }
+        } else {
+            return ok(62);
+        }
+        let still_broken = match bad_conn.scalar<i64>("SELECT 1", &empty) {
+            ok(_) => false,
+            err(_) => true,
+        };
+        if (!still_broken) {
+            return ok(63);
+        }
     }
 
     discard conn.exec("DROP TABLE IF EXISTS t3_mysql_batch_big", &empty);

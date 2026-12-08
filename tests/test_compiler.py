@@ -56113,7 +56113,6 @@ fn main(): i32 {
             "std.sql.tds",
             "std.sql.tds.ntlm",
             "std.sql.tds.browser",
-            "write_fedauth_token_packet",
             "build_fedauth_feature",
         )
         neg_cases = (
@@ -56233,7 +56232,7 @@ fn main(): i32 {
                 "    return 0;\n"
                 "}\n",
                 ("SSL_CTX_new", "SSL_new", "SSL_do_handshake", "PgConn.", "ScramClient.", "std.sql.pg"),
-                ("TdsConn.", "TdsConnector.", "std.sql.tds", "std.sql.tds.ntlm", "std.sql.tds.browser", "std.crypto.legacy$Md4", "std.crypto.legacy$md4", "write_fedauth_token_packet", "build_fedauth_feature", "MySqlConn", "std.sql.mysql"),
+                ("TdsConn.", "TdsConnector.", "std.sql.tds", "std.sql.tds.ntlm", "std.sql.tds.browser", "std.crypto.legacy$Md4", "std.crypto.legacy$md4", "build_fedauth_feature", "MySqlConn", "std.sql.mysql"),
             ),
             (
                 "mysql_typed_isolated",
@@ -56247,7 +56246,7 @@ fn main(): i32 {
                 "    return 0;\n"
                 "}\n",
                 ("SSL_CTX_new", "SSL_new", "MySqlConn", "std.sql.mysql"),
-                ("TdsConn.", "TdsConnector.", "std.sql.tds", "std.sql.tds.ntlm", "std.sql.tds.browser", "std.crypto.legacy$Md4", "std.crypto.legacy$md4", "write_fedauth_token_packet", "build_fedauth_feature", "PgConn.", "PgConnector.", "std.sql.pg"),
+                ("TdsConn.", "TdsConnector.", "std.sql.tds", "std.sql.tds.ntlm", "std.sql.tds.browser", "std.crypto.legacy$Md4", "std.crypto.legacy$md4", "build_fedauth_feature", "PgConn.", "PgConnector.", "std.sql.pg"),
             ),
             (
                 "tds_typed_isolated",
@@ -56260,7 +56259,7 @@ fn main(): i32 {
                 "    }\n"
                 "    return 0;\n"
                 "}\n",
-                ("SSL_CTX_new", "SSL_new", "SSL_do_handshake", "TdsConn.", "std.sql.tds", "std.sql.tds.ntlm", "std.sql.tds.browser", "std.crypto.legacy$Md4", "write_fedauth_token_packet", "build_fedauth_feature"),
+                ("SSL_CTX_new", "SSL_new", "SSL_do_handshake", "TdsConn.", "std.sql.tds", "std.sql.tds.ntlm", "std.sql.tds.browser", "std.crypto.legacy$Md4", "build_fedauth_feature"),
                 ("PgConn.", "PgConnector.", "std.sql.pg", "MySqlConn", "std.sql.mysql"),
             ),
         )

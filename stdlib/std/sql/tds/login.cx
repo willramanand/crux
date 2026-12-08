@@ -60,10 +60,10 @@ pub const FEATURE_UTF8_SUPPORT: u8 = 0x0A;
 pub const FEATURE_TERMINATOR: u8 = 0xFF;
 
 /// `FEDAUTH` `FEATUREEXT` option bytes (`[MS-TDS]` 2.2.6.3):
-/// - `FEDAUTH_OPT_SECURITYTOKEN` (`0x02` = `LIBRARY_SECURITYTOKEN << 1`, inline UTF-16LE token in `LOGIN7`)
-/// - `FEDAUTH_OPT_ADAL` (`0x04` = `LIBRARY_ADAL << 1`, `FEDAUTHINFO` `0xEE` + `PKT_FEDAUTH_TOKEN` `0x08`)
+/// - `FEDAUTH_OPT_SECURITYTOKEN` (`0x02` = `LIBRARY_SECURITYTOKEN << 1`)
+/// - `FEDAUTH_ECHO_BIT` (`0x01` = `bFedAuthEcho` mirroring `PRELOGIN` `FEDAUTHREQUIRED`)
 pub const FEDAUTH_OPT_SECURITYTOKEN: u8 = 0x02;
-pub const FEDAUTH_OPT_ADAL: u8 = 0x04;
+pub const FEDAUTH_ECHO_BIT: u8 = 0x01;
 
 /// Default TDS connection port.
 pub const DEFAULT_TDS_PORT: u16 = 1433;
@@ -668,7 +668,8 @@ fn parse_tds_config_from_conn_params(conn_str: StringView, parsed: &mut url::Con
     cfg.user = String.from(parsed.user.view());
     cfg.password = Secret.from_bytes(parsed.password.expose());
     cfg.database = String.from(parsed.database.view());
-    var want_fedauth = false;
+    var auth_mode: u8 = 0; // 0 = unset, 1 = sql, 2 = ntlm, 3 = fedauth
+    var saw_int_sec: bool? = null;
 
     var i: usize = 0;
     while (i < parsed.params.len()) {
@@ -761,18 +762,16 @@ fn parse_tds_config_from_conn_params(conn_str: StringView, parsed: &mut url::Con
                 "activedirectoryintegrated"
             )) {
                 cfg.use_ntlm = true;
-                cfg.access_token = null;
-                want_fedauth = false;
+                auth_mode = 2;
             } else if (eq_ascii_ci(v, "fedauth") || eq_ascii_ci(v, "activedirectoryaccesstoken") || eq_ascii_ci(
                 v,
                 "accesstoken"
             )) {
                 cfg.use_ntlm = false;
-                want_fedauth = true;
+                auth_mode = 3;
             } else if (eq_ascii_ci(v, "sql") || eq_ascii_ci(v, "sqlpassword")) {
                 cfg.use_ntlm = false;
-                cfg.access_token = null;
-                want_fedauth = false;
+                auth_mode = 1;
             } else {
                 return err(
                     SqlError.with_detail(
@@ -787,9 +786,9 @@ fn parse_tds_config_from_conn_params(conn_str: StringView, parsed: &mut url::Con
             "integrated_security"
         )) {
             if (eq_ascii_ci(v, "sspi")) {
-                cfg.use_ntlm = true;
+                saw_int_sec = true;
             } else {
-                cfg.use_ntlm = try parse_bool_param(v, k);
+                saw_int_sec = try parse_bool_param(v, k);
             }
         } else if (eq_ascii_ci(k, "domain")) {
             cfg.domain = String.from(v);
@@ -820,7 +819,29 @@ fn parse_tds_config_from_conn_params(conn_str: StringView, parsed: &mut url::Con
         }
         i += 1;
     }
-    if (want_fedauth && cfg.access_token == null) {
+    if let int_sec = saw_int_sec {
+        if (int_sec) {
+            if (auth_mode == 3) {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "SQL Server IntegratedSecurity cannot be combined with FEDAUTH"
+                    )
+                );
+            }
+            cfg.use_ntlm = true;
+            auth_mode = 2;
+        } else {
+            cfg.use_ntlm = false;
+            if (auth_mode == 2) {
+                auth_mode = 1;
+            }
+        }
+    }
+    if (auth_mode == 1) {
+        cfg.access_token = null;
+    } else if (auth_mode == 3 && cfg.access_token == null) {
         return err(
             SqlError.with_detail(
                 .invalid_argument,
@@ -923,8 +944,8 @@ pub fn obfuscate_password_byte(b: u8): u8 {
 /// `out` is pre-reserved up front so sensitive password bytes never copy across reallocations,
 /// and `out` is cleansed on every error path.
 pub fn write_login7(cfg: &TdsConfig, out: &mut ArrayList<u8>) fails SqlError {
-    var empty = ArrayList<u8>.new();
-    return write_login7_with_auth(cfg, empty.as_slice(), false, out);
+    let empty: u8[0] = [];
+    return write_login7_with_auth(cfg, &empty, false, &empty, out);
 }
 
 /// Builds a TDS 7.4 `LOGIN7` (`0x10`) payload with optional SSPI token bytes in `out`.
@@ -934,18 +955,20 @@ pub fn write_login7_with_sspi(
     sspi_bytes: Slice<u8>,
     out: &mut ArrayList<u8>
 ) fails SqlError {
-    return write_login7_with_auth(cfg, sspi_bytes, false, out);
+    let empty: u8[0] = [];
+    return write_login7_with_auth(cfg, sspi_bytes, false, &empty, out);
 }
 
 /// Builds a TDS 7.4 `LOGIN7` (`0x10`) payload with optional SSPI token bytes and
-/// `FEDAUTH` `FEATUREEXT` (`SECURITYTOKEN` inline or `ADAL` challenge workflow).
+/// `FEDAUTH` `FEATUREEXT` (`SECURITYTOKEN`, `bFedAuthEcho`, optional 32-byte `PRELOGIN` nonce).
 pub fn write_login7_with_auth(
     cfg: &TdsConfig,
     sspi_bytes: Slice<u8>,
-    fedauth_adal: bool,
+    echo_fedauth: bool,
+    fedauth_nonce: Slice<u8>,
     out: &mut ArrayList<u8>
 ) fails SqlError {
-    match write_login7_inner(cfg, sspi_bytes, fedauth_adal, out) {
+    match write_login7_inner(cfg, sspi_bytes, echo_fedauth, fedauth_nonce, out) {
         ok() => {
             return ok();
         },
@@ -957,15 +980,24 @@ pub fn write_login7_with_auth(
     }
 }
 
-/// Appends the `[MS-TDS]` §2.2.6.3 `FEATUREEXT` `FEDAUTH` (`0x02`) entry to `out`.
-/// When `fedauth_adal` is `false` (`SECURITYTOKEN` library), encodes `bOptions = 0x02`
-/// followed by `u32` LE byte length and UTF-16LE `token`.
-pub fn build_fedauth_feature(token: &Secret, fedauth_adal: bool, out: &mut ArrayList<u8>) fails SqlError {
-    out.push(FEATURE_FEDAUTH);
-    if (fedauth_adal) {
-        push_u32_le(out, 1);
-        out.push(FEDAUTH_OPT_ADAL);
-        return ok();
+/// Appends the `[MS-TDS]` §2.2.6.3 `FEATUREEXT` `FEDAUTH` (`0x02`) entry using
+/// `LIBRARY_SECURITYTOKEN` (`0x02`, or `0x03` when `echo_fedauth` mirrors `PRELOGIN`
+/// `FEDAUTHREQUIRED`), `u32` LE token byte length, UTF-16LE `token`, and optional 32-byte
+/// `PRELOGIN` `NONCEOPT`.
+pub fn build_fedauth_feature(
+    token: &Secret,
+    echo_fedauth: bool,
+    nonce: Slice<u8>,
+    out: &mut ArrayList<u8>
+) fails SqlError {
+    if (nonce.len() != 0 && nonce.len() != 32) {
+        return err(
+            SqlError.with_detail(
+                .protocol_error,
+                0,
+                "FEDAUTH PRELOGIN nonce must be 0 or 32 bytes"
+            )
+        );
     }
     let raw = token.expose();
     var tok_u16 = ArrayList<u8>.with_capacity(raw.len() * 4);
@@ -977,8 +1009,10 @@ pub fn build_fedauth_feature(token: &Secret, fedauth_adal: bool, out: &mut Array
         },
     };
     let tlen = tok_u16.len();
-    push_u32_le(out, (1 + 4 + tlen) as u32);
-    out.push(FEDAUTH_OPT_SECURITYTOKEN);
+    let b_options = FEDAUTH_OPT_SECURITYTOKEN | (if (echo_fedauth) { FEDAUTH_ECHO_BIT } else { 0 });
+    out.push(FEATURE_FEDAUTH);
+    push_u32_le(out, (1 + 4 + tlen + nonce.len()) as u32);
+    out.push(b_options);
     push_u32_le(out, tlen as u32);
     var ti: usize = 0;
     while (ti < tlen) {
@@ -986,13 +1020,19 @@ pub fn build_fedauth_feature(token: &Secret, fedauth_adal: bool, out: &mut Array
         ti += 1;
     }
     crypto::cleanse(tok_u16.as_mut_slice());
+    var ni: usize = 0;
+    while (ni < nonce.len()) {
+        out.push(nonce[ni]);
+        ni += 1;
+    }
     return ok();
 }
 
 fn write_login7_inner(
     cfg: &TdsConfig,
     sspi_bytes: Slice<u8>,
-    fedauth_adal: bool,
+    echo_fedauth: bool,
+    fedauth_nonce: Slice<u8>,
     out: &mut ArrayList<u8>
 ) fails SqlError {
     let host_name: StringView = if (cfg.workstation.is_empty()) {
@@ -1006,9 +1046,9 @@ fn write_login7_inner(
     let omit_sql_creds = use_sspi || use_fedauth;
     let pw_raw = cfg.password.expose();
     var tok_bound: usize = 0;
-    if (use_fedauth && !fedauth_adal) {
+    if (use_fedauth) {
         if let tok = &cfg.access_token {
-            tok_bound = tok.expose().len() * 4 + 16;
+            tok_bound = tok.expose().len() * 4 + 16 + fedauth_nonce.len();
         }
     }
     // Upper bound on LOGIN7 byte size (every UTF-8 byte produces <= 4 UTF-16LE bytes).
@@ -1149,7 +1189,7 @@ fn write_login7_inner(
     patch_u32_le(out, ext_ptr_off as usize, feat_off);
     if (use_fedauth) {
         if let tok = &cfg.access_token {
-            try build_fedauth_feature(tok, fedauth_adal, out);
+            try build_fedauth_feature(tok, echo_fedauth, fedauth_nonce, out);
         }
     }
     out.push(FEATURE_UTF8_SUPPORT);
@@ -1163,55 +1203,5 @@ fn write_login7_inner(
         );
     }
     patch_u32_le(out, 0, out.len() as u32);
-    return ok();
-}
-
-/// Builds a `[MS-TDS]` §2.2.6.9 `FEDAUTH` Token (`0x08`) packet body into `out` (cleansed by caller).
-/// Encodes `token` as UTF-16LE and appends `nonce` if provided (`32` bytes).
-pub fn write_fedauth_token_packet(
-    token: &Secret,
-    nonce: Slice<u8>,
-    out: &mut ArrayList<u8>
-) fails SqlError {
-    let raw = token.expose();
-    if (raw.len() == 0) {
-        var se = SqlError.with_detail(.io_error, 0, "FEDAUTH access token is empty");
-        se.cause = SqlCause.auth_failed;
-        return err(move se);
-    }
-    if (nonce.len() != 0 && nonce.len() != 32) {
-        return err(
-            SqlError.with_detail(
-                .protocol_error,
-                0,
-                "FEDAUTH server nonce must be 0 or 32 bytes"
-            )
-        );
-    }
-    out.clear();
-    out.reserve(12 + raw.len() * 4 + nonce.len());
-    var tok_u16 = ArrayList<u8>.with_capacity(raw.len() * 4);
-    let _cch = match encode_utf16le_checked(raw, &mut tok_u16) {
-        ok(c) => c,
-        err(e) => {
-            crypto::cleanse(tok_u16.as_mut_slice());
-            return err(move e);
-        },
-    };
-    let tok_bytes = tok_u16.len();
-    let data_len = 4 + tok_bytes + nonce.len();
-    push_u32_le(out, data_len as u32);
-    push_u32_le(out, tok_bytes as u32);
-    var i: usize = 0;
-    while (i < tok_bytes) {
-        out.push(tok_u16[i]);
-        i += 1;
-    }
-    crypto::cleanse(tok_u16.as_mut_slice());
-    var ni: usize = 0;
-    while (ni < nonce.len()) {
-        out.push(nonce[ni]);
-        ni += 1;
-    }
     return ok();
 }
