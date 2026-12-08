@@ -374,6 +374,19 @@ fn build_select_int_response(val: i32): ArrayList<u8> {
     return move out;
 }
 
+fn build_rows_chunk_packet_payload(count: i32): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    push_colmeta_int(&mut out, "v");
+    var i: i32 = 0;
+    while (i < count) {
+        out.push(token::TOK_ROW);
+        out.push(4);
+        push_u32_le(&mut out, i as u32);
+        i += 1;
+    }
+    return move out;
+}
+
 fn build_done_ok(rows: u64): ArrayList<u8> {
     var out = ArrayList<u8>.new();
     out.push(token::TOK_DONE);
@@ -1339,6 +1352,114 @@ fn check_batch_lru_reprepare_null_and_errors(t: &mut T, rx: &mut OsReactor) {
                 build_prepexec_return(105, null).as_slice()
             );
 
+            // 7b. 586 stale handle re-prepare on cached exec (cache has 104, 105; inserting 105 evicted 103):
+            // UPDATE t SET v = ? -> unprepare(103) + sp_prepexec(13 -> 106), then repeat -> unprepare(104) + sp_execute(106) -> error 586 -> sp_prepexec(13 -> 107)!
+            let m586_prep = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 26;
+            };
+            if (m586_prep.0 != packet::PKT_RPC || !payload_has_unprepare_then_proc(
+                m586_prep.1.as_slice(),
+                13
+            )) {
+                return 27;
+            }
+            var m586_prep_resp = ArrayList<u8>.new();
+            m586_prep_resp.push(token::TOK_DONEPROC);
+            push_u16_le(&mut m586_prep_resp, token::DONE_MORE);
+            push_u16_le(&mut m586_prep_resp, 0);
+            push_u64_le(&mut m586_prep_resp, 0);
+            let m586_tail = build_prepexec_return(106, null);
+            m586_prep_resp.extend_from_slice(m586_tail.as_slice());
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                m586_prep_resp.as_slice()
+            );
+            // Repeat UPDATE -> piggybacked unprepare(104) + sp_execute(106) -> DONEPROC(MORE) + error 586 -> sp_prepexec(13 -> 107)
+            let m586_hit = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 28;
+            };
+            if (m586_hit.0 != packet::PKT_RPC || !payload_has_unprepare_then_proc(
+                m586_hit.1.as_slice(),
+                12
+            )) {
+                return 29;
+            }
+            var stale_586 = ArrayList<u8>.new();
+            stale_586.push(token::TOK_DONEPROC);
+            push_u16_le(&mut stale_586, token::DONE_MORE);
+            push_u16_le(&mut stale_586, 0);
+            push_u64_le(&mut stale_586, 0);
+            let err_586 = build_error_done(
+                586,
+                16,
+                "The prepared statement handle 106 is not valid",
+                false
+            );
+            stale_586.extend_from_slice(err_586.as_slice());
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                stale_586.as_slice()
+            );
+            let m586_re = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 30;
+            };
+            if (m586_re.0 != packet::PKT_RPC || read_rpc_proc_id(m586_re.1.as_slice()) != 13) {
+                return 31;
+            }
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_prepexec_return(107, null).as_slice()
+            );
+
+            // 7c. Cache now has [107 (UPDATE), 105 (NULL SQL)]. Evict 105 with a new SQL -> sp_prepexec(13 -> 108)
+            // then re-run NULL SQL: MUST hit null_type_cache and go straight to unprepare(105) + sp_prepexec(13 -> 109)
+            // WITHOUT sending sp_describe_undeclared_parameters again!
+            let mev = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 32;
+            };
+            if (mev.0 != packet::PKT_RPC || read_rpc_proc_id(mev.1.as_slice()) != 13) {
+                return 33;
+            }
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_prepexec_return(108, null).as_slice()
+            );
+            let m_null_hit = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 34;
+            };
+            if (m_null_hit.0 != packet::PKT_RPC || !payload_has_unprepare_then_proc(
+                m_null_hit.1.as_slice(),
+                13
+            )) {
+                return 35;
+            }
+            var m_null_resp = ArrayList<u8>.new();
+            m_null_resp.push(token::TOK_DONEPROC);
+            push_u16_le(&mut m_null_resp, token::DONE_MORE);
+            push_u16_le(&mut m_null_resp, 0);
+            push_u64_le(&mut m_null_resp, 0);
+            let m_null_tail = build_prepexec_return(109, null);
+            m_null_resp.extend_from_slice(m_null_tail.as_slice());
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                m_null_resp.as_slice()
+            );
+
             // 8. Deadlock 1205 inside a tx -> auto-aborts in_transaction() to false
             let m10 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
                 move x
@@ -1455,6 +1576,38 @@ fn check_batch_lru_reprepare_null_and_errors(t: &mut T, rx: &mut OsReactor) {
             t.ok(false, "NULL describe+prepexec == 1");
         },
     }
+
+    // 586 stale handle re-prepare
+    t.ok(
+        match wait_op(rx, conn.exec("UPDATE t SET v = ?", &p10)) {
+            ok(v) => v == 1,
+            err(_) => false,
+        },
+        "586 setup prepexec == 1"
+    );
+    t.ok(
+        match wait_op(rx, conn.exec("UPDATE t SET v = ?", &p10)) {
+            ok(v) => v == 1,
+            err(_) => false,
+        },
+        "586 stale handle auto reprepare == 1"
+    );
+
+    // null_type_cache repeat hit after stmt_cache eviction (1 describe across 2 executions)
+    t.ok(
+        match wait_op(rx, conn.exec("UPDATE t SET w = ?", &p10)) {
+            ok(v) => v == 1,
+            err(_) => false,
+        },
+        "evict NULL stmt from stmt_cache"
+    );
+    t.ok(
+        match wait_op(rx, conn.exec("UPDATE t SET a = COALESCE(?, 77)", &pnull)) {
+            ok(v) => v == 1,
+            err(_) => false,
+        },
+        "null_type_cache repeat hit skips describe"
+    );
 
     // Begin tx -> deadlock 1205 clears in_transaction()
     match wait_op(rx, conn.begin()) {
@@ -1724,6 +1877,149 @@ fn check_attention_mid_row_timeout_and_unknown_token(t: &mut T, rx: &mut OsReact
     t.ok((move th).join() == 0, "mid-row/timeout/unknown mock server rc == 0");
 }
 
+fn check_close_cursor_and_midstream_drop(t: &mut T, rx: &mut OsReactor) {
+    let names1: StringView[1] = ["127.0.0.1"];
+    let id = match Identity.self_signed(&names1, Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            t.ok(false, "id_cur");
+            return;
+        },
+    };
+    let pin = id.cert_hash();
+    let srv = match ServerContext.new(ServerConfig.new(move id)) {
+        ok(c) => move c,
+        err(_) => {
+            t.ok(false, "srv_cur");
+            return;
+        },
+    };
+    let listener = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "listen_cur");
+            return;
+        },
+    };
+    let port = local_port(&listener);
+    let th = thread::start(
+        fn [move listener, move srv](): i32 {
+            // Conn 1: >64-row streaming cursor closed early via close() -> ATTENTION -> DONE_ATTN -> healthy SELECT 66
+            var ts1 = if let s = accept_tds7(&listener, &srv) {
+                move s
+            } else {
+                return 1;
+            };
+            var recv1 = RecvBuf.new(65536);
+            var pr1 = PacketReader.new(65536);
+            let mc1 = if let x = read_tds_msg(&mut ts1, &mut recv1, &mut pr1) {
+                move x
+            } else {
+                return 2;
+            };
+            if (mc1.0 != packet::PKT_SQL_BATCH) {
+                return 3;
+            }
+            discard send_tds_pkt(
+                &mut ts1,
+                packet::PKT_TABULAR_RESULT,
+                packet::STATUS_NORMAL,
+                build_rows_chunk_packet_payload(80).as_slice()
+            );
+            let mattn = if let x = read_tds_msg(&mut ts1, &mut recv1, &mut pr1) {
+                move x
+            } else {
+                return 4;
+            };
+            if (mattn.0 != packet::PKT_ATTENTION) {
+                return 5;
+            }
+            var adone = ArrayList<u8>.new();
+            adone.push(token::TOK_DONE);
+            push_u16_le(&mut adone, token::DONE_ATTN);
+            push_u16_le(&mut adone, 0);
+            push_u64_le(&mut adone, 0);
+            discard send_tds_msg(&mut ts1, packet::PKT_TABULAR_RESULT, adone.as_slice());
+
+            let mc2 = if let x = read_tds_msg(&mut ts1, &mut recv1, &mut pr1) {
+                move x
+            } else {
+                return 6;
+            };
+            if (mc2.0 != packet::PKT_SQL_BATCH) {
+                return 7;
+            }
+            discard send_tds_msg(
+                &mut ts1,
+                packet::PKT_TABULAR_RESULT,
+                build_select_int_response(66).as_slice()
+            );
+
+            // Conn 2: client polls exec_sv mid-stream then drops future -> server sees EOF / client is_broken() == true
+            var ts2 = if let s = accept_tds7(&listener, &srv) {
+                move s
+            } else {
+                return 8;
+            };
+            var recv2 = RecvBuf.new(65536);
+            var pr2 = PacketReader.new(65536);
+            discard read_tds_msg(&mut ts2, &mut recv2, &mut pr2);
+            return 0;
+        }
+    );
+
+    var cfg = TdsConfig.default();
+    cfg.host = String.from("127.0.0.1");
+    cfg.port = port;
+    cfg.server_cert_sha256 = pin;
+    var conn1 = match wait_op(rx, AsyncConnection.connect_tds(&cfg)) {
+        ok(c) => move c,
+        err(e) => {
+            t.ok(false, e.detail.view());
+            discard (move th).join();
+            return;
+        },
+    };
+    match wait_op(rx, conn1.cursor_sv("SELECT v FROM big_rows")) {
+        ok(cur_val) => {
+            var cur = move cur_val;
+            let got_first = match wait_op(rx, cur.next()) {
+                ok(r_opt) => r_opt != null,
+                err(_) => false,
+            };
+            t.ok(got_first, "cursor read first row of 80");
+            discard wait_op(rx, cur.close());
+            t.ok(!conn1.is_broken(), "close_cursor via ATTENTION keeps conn healthy");
+            t.ok(
+                match wait_op(rx, conn1.scalar_sv<i64>("SELECT 66")) {
+                    ok(v) => v == 66,
+                    err(_) => false,
+                },
+                "query after close_cursor ATTENTION == 66"
+            );
+        },
+        err(e) => t.ok(false, e.detail.view()),
+    }
+
+    var conn2 = match wait_op(rx, AsyncConnection.connect_tds(&cfg)) {
+        ok(c) => move c,
+        err(e) => {
+            t.ok(false, e.detail.view());
+            discard (move th).join();
+            return;
+        },
+    };
+    {
+        var op = conn2.exec_sv("SELECT mid_drop");
+        let w = task::Waker.noop();
+        var cx = task::Context.with_reactor(&w, &mut *rx);
+        discard op.poll(&mut cx);
+        discard move op;
+    }
+    t.ok(conn2.is_broken(), "dropping polled future mid-stream marks is_broken() == true");
+    t.ok((move th).join() == 0, "close_cursor/midstream-drop mock server rc == 0");
+}
+
 fn main(): i32 {
     var t = T { n: 0, first: 0 };
     var rx = match OsReactor.new() {
@@ -1737,6 +2033,7 @@ fn main(): i32 {
     check_routing_hop_limit(&mut t, &mut rx);
     check_batch_lru_reprepare_null_and_errors(&mut t, &mut rx);
     check_attention_mid_row_timeout_and_unknown_token(&mut t, &mut rx);
+    check_close_cursor_and_midstream_drop(&mut t, &mut rx);
     t.ok(rx.len() == 0, "reactor.len() == 0");
     if (t.first == 0) {
         discard stdio::println("async_tds_unit PASS");

@@ -1289,13 +1289,28 @@ async fn establish_tls7_in_prelogin_async(
                     );
                 },
             }
-            let io_sent = try await send_async_deadlined(
+            match await send_async_deadlined(
                 move io,
                 move pkt_out,
                 deadline,
                 "TDS 7.x PRELOGIN TLS write failed"
-            );
-            io = move io_sent;
+            ) {
+                ok(io_sent) => {
+                    io = move io_sent;
+                },
+                err(we) => {
+                    if let e = move step_err {
+                        return err(
+                            tls_err_with_peer_hash(
+                                "TDS 7.x PRELOGIN TLS handshake failed",
+                                &e,
+                                &sess
+                            )
+                        );
+                    }
+                    return err(move we);
+                },
+            }
         }
         if let e = move step_err {
             return err(
@@ -1451,6 +1466,7 @@ pub struct AsyncTdsConn impl AsyncDriver, ColReader, unsafe Transfer {
     in_tx: bool;
     restore_isolation: bool;
     pending_restore_isolation: bool;
+    in_rollback_iso_restore: bool;
     tls_active: bool;
     utf8_ext_ack: bool;
     broken: bool;
@@ -1483,6 +1499,7 @@ pub struct AsyncTdsConn impl AsyncDriver, ColReader, unsafe Transfer {
     active_used_cache_hit: bool;
     active_evict_count: usize;
     active_attempt: usize;
+    active_started_in_tx: bool;
     active_null_cache_key: String;
     desc_err: bool;
     desc_fatal_err: SqlError?;
@@ -1634,6 +1651,7 @@ fn finish_login_state(var st: TdsLoginState): AsyncTdsConn {
         in_tx: st.in_tx,
         restore_isolation: false,
         pending_restore_isolation: false,
+        in_rollback_iso_restore: false,
         tls_active: st.tls_active,
         utf8_ext_ack: st.utf8_ext_ack,
         broken: st.broken,
@@ -1666,6 +1684,7 @@ fn finish_login_state(var st: TdsLoginState): AsyncTdsConn {
         active_used_cache_hit: false,
         active_evict_count: 0,
         active_attempt: 0,
+        active_started_in_tx: false,
         active_null_cache_key: String.new(),
         desc_err: false,
         desc_fatal_err: null,
@@ -1711,7 +1730,8 @@ async fn login_step_async(var tcp: AsyncTcpStream, var cfg: TdsConfig, deadline:
             return err(move e);
         },
     }
-    var login_pkt = ArrayList<u8>.with_capacity(login_body.len() + 32);
+    let login_pkt_cap = login_body.len() + (login_body.len() / cfg.packet_size + 2) * packet::HEADER_LEN;
+    var login_pkt = ArrayList<u8>.with_capacity(login_pkt_cap);
     match packet::write_message_bytes(
         &mut login_pkt,
         packet::PKT_LOGIN7,
@@ -2301,8 +2321,10 @@ fn AsyncTdsConn.flush_write_step(
                             self.op_err = io_lost_err("SQL Server socket accepted 0 bytes");
                             return -1;
                         }
-                        self.resp_phase = RESP_PARTIAL_WRITE;
                         self.write_pos += n;
+                        if (self.write_pos < self.write_buf.len()) {
+                            self.resp_phase = RESP_PARTIAL_WRITE;
+                        }
                     },
                     .err { error: e } => {
                         self.mark_broken();
@@ -2725,6 +2747,19 @@ fn AsyncTdsConn.continue_after_null_types(self: &mut Self): bool {
     return self.queue_tds_payload(packet::PKT_RPC, req.as_slice(), target_ph);
 }
 
+fn AsyncTdsConn.reclaim_uncommitted_handles(self: &mut Self) {
+    if let h = memory::replace(&mut self.prep_handle, null) {
+        if (h > 0) {
+            self.pending_unprepares.push(h);
+        }
+    }
+    if let h = memory::replace(&mut self.exec_new_handle, null) {
+        if (h > 0) {
+            self.pending_unprepares.push(h);
+        }
+    }
+}
+
 fn AsyncTdsConn.set_timeout_error(self: &mut Self, is_cursor: bool) {
     if ((is_cursor && self.cursor_cancelled) || (!is_cursor && self.call_cancelled)) {
         self.op_err = make_interrupt_err(true, "query cancelled", "query timed out");
@@ -2806,6 +2841,7 @@ fn AsyncTdsConn.poll_cancel_step(self: &mut Self, cx: &mut task::Context, is_cur
             }
             self.cursor_open = false;
             self.cursor_exhausted = true;
+            self.reclaim_uncommitted_handles();
             self.queue_attention_packet();
             if (self.broken) {
                 self.cursor_cols.clear();
@@ -2885,6 +2921,13 @@ fn AsyncTdsConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
                 match move tok {
                     .col_metadata { cols } => {
                         self.cursor_cols = move cols;
+                    },
+                    .returnvalue { rv } => {
+                        if let h = decode_returnvalue_i32(&rv) {
+                            if (h > 0) {
+                                self.pending_unprepares.push(h);
+                            }
+                        }
                     },
                     .envchange { ev } => {
                         self.apply_envchange(move ev);
@@ -3073,7 +3116,7 @@ fn AsyncTdsConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
                 self.cursor_cols.clear();
                 self.resp_phase = RESP_NOT_SENT;
                 if let pe = memory::replace(&mut self.prep_err, null) {
-                    if let h = self.prep_handle {
+                    if let h = memory::replace(&mut self.prep_handle, null) {
                         if (h > 0) {
                             self.pending_unprepares.push(h);
                         }
@@ -3081,7 +3124,7 @@ fn AsyncTdsConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
                     self.op_err = move pe;
                     return STEP_ERR;
                 }
-                let h = if let ph = self.prep_handle {
+                let h = if let ph = memory::replace(&mut self.prep_handle, null) {
                     ph
                 } else {
                     self.op_err = SqlError.with_detail(
@@ -3207,13 +3250,19 @@ fn AsyncTdsConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
                 self.release_pending_row();
                 self.cursor_cols.clear();
                 self.resp_phase = RESP_NOT_SENT;
-                if (self.exec_needs_reprepare) {
-                    discard self.stmt_cache.remove(self.active_sql.view());
-                    if let h = self.exec_new_handle {
-                        if (h > 0) {
-                            self.pending_unprepares.push(h);
+                if (self.in_rollback_iso_restore) {
+                    self.in_rollback_iso_restore = false;
+                    if let fe = memory::replace(&mut self.exec_err, null) {
+                        if (self.broken) {
+                            self.op_err = move fe;
+                            return STEP_ERR;
                         }
                     }
+                    return STEP_DONE;
+                }
+                if (self.exec_needs_reprepare && (!self.active_started_in_tx || self.in_tx)) {
+                    discard self.stmt_cache.remove(self.active_sql.view());
+                    self.reclaim_uncommitted_handles();
                     if (self.active_attempt < MAX_REPREPARE_ATTEMPTS) {
                         self.active_attempt += 1;
                         if (!self.begin_statement_send(true)) {
@@ -3223,11 +3272,7 @@ fn AsyncTdsConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
                     }
                 }
                 if let fe = memory::replace(&mut self.exec_err, null) {
-                    if let h = self.exec_new_handle {
-                        if (h > 0) {
-                            self.pending_unprepares.push(h);
-                        }
-                    }
+                    self.reclaim_uncommitted_handles();
                     if (self.phase == PH_READ_TM_ROLLBACK) {
                         self.mark_broken();
                     }
@@ -3246,6 +3291,7 @@ fn AsyncTdsConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
                         move ptypes,
                         move cbuf
                     );
+                    self.exec_new_handle = null;
                 }
                 if (self.phase == PH_READ_TM_BEGIN) {
                     self.restore_isolation = self.pending_restore_isolation;
@@ -3254,6 +3300,7 @@ fn AsyncTdsConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
                 }
                 if (self.phase == PH_READ_TM_COMMIT || self.phase == PH_READ_TM_ROLLBACK) {
                     if (self.restore_isolation) {
+                        self.in_rollback_iso_restore = (self.phase == PH_READ_TM_ROLLBACK);
                         self.restore_isolation = false;
                         self.active_sql = String.from(
                             "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"
@@ -3262,6 +3309,12 @@ fn AsyncTdsConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
                         self.active_want_rows = false;
                         self.active_attempt = 0;
                         if (!self.begin_statement_send(false)) {
+                            if (self.in_rollback_iso_restore && !self.broken) {
+                                self.in_rollback_iso_restore = false;
+                                self.op_err = null;
+                                return STEP_DONE;
+                            }
+                            self.in_rollback_iso_restore = false;
                             return STEP_ERR;
                         }
                         continue;
@@ -3341,7 +3394,7 @@ fn AsyncTdsConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
             if (finished) {
                 self.release_pending_row();
                 self.resp_phase = RESP_NOT_SENT;
-                if (self.exec_needs_reprepare && !self.cursor_opened_ok) {
+                if (self.exec_needs_reprepare && !self.cursor_opened_ok && (!self.active_started_in_tx || self.in_tx)) {
                     discard self.stmt_cache.remove(self.active_sql.view());
                     if (self.active_attempt < MAX_REPREPARE_ATTEMPTS) {
                         self.active_attempt += 1;
@@ -3646,6 +3699,8 @@ fn AsyncTdsConn.start_exec_or_cursor(
     self.active_params = move sink.params;
     self.active_want_rows = want_rows;
     self.active_attempt = 0;
+    self.active_started_in_tx = self.in_tx;
+    self.in_rollback_iso_restore = false;
     self.pending_cursor_err = null;
     if (want_rows) {
         self.cursor_timed_out = false;
@@ -3912,6 +3967,16 @@ pub fn AsyncTdsConn.AsyncDriver.try_close_cursor_nowait(self: &mut Self): bool {
             }
         }
         if (self.pkt_eom) {
+            if (self.token_buf.is_empty() && self.row_state.active) {
+                self.row_state.reset();
+                self.mark_broken();
+                self.cursor_open = false;
+                self.cursor_exhausted = true;
+                self.cursor_cols.clear();
+                self.pending_cursor_err = null;
+                self.resp_phase = RESP_NOT_SENT;
+                return false;
+            }
             self.in_msg = false;
             self.cursor_open = false;
             self.cursor_exhausted = true;
@@ -4006,6 +4071,7 @@ pub fn AsyncTdsConn.AsyncDriver.start_begin(self: &mut Self, opts: &TxOptions) f
     }
     let req = rpc::build_tm_begin(opts.isolation, self.tx_desc);
     self.op_err = null;
+    self.in_rollback_iso_restore = false;
     self.op_kind = OP_UNIT;
     self.active_sql = String.new();
     self.active_params.clear();
@@ -4028,6 +4094,7 @@ pub fn AsyncTdsConn.AsyncDriver.start_commit(self: &mut Self) fails SqlError {
     try self.check_ready_for_cmd();
     let req = rpc::build_tm_commit(self.tx_desc);
     self.op_err = null;
+    self.in_rollback_iso_restore = false;
     self.op_kind = OP_UNIT;
     self.active_sql = String.new();
     self.active_params.clear();
@@ -4048,6 +4115,7 @@ pub fn AsyncTdsConn.AsyncDriver.start_commit(self: &mut Self) fails SqlError {
 pub fn AsyncTdsConn.AsyncDriver.start_rollback(self: &mut Self) fails SqlError {
     try self.check_ready_for_cmd();
     self.op_err = null;
+    self.in_rollback_iso_restore = false;
     self.op_kind = OP_UNIT;
     self.active_params.clear();
     self.active_want_rows = false;

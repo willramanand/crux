@@ -60003,6 +60003,96 @@ fn main(): i32 {
                 ("AsyncTdsConn",),
                 ("AsyncPgConn", "AsyncMySqlConn"),
             ),
+            (
+                "pool_pg_only",
+                "module t::a6_pool_pg_only;\n"
+                "import std::sql::Pool;\n"
+                "import std::sql::PoolConfig;\n"
+                "import std::sql::pg::conn::PgConfig;\n"
+                "import std::task::reactor::OsReactor;\n"
+                "fn main(): i32 {\n"
+                "    let cfg = PgConfig.new(\"127.0.0.1\", \"crux\");\n"
+                "    var pcfg = PoolConfig.default();\n"
+                "    pcfg.max_size = 1;\n"
+                "    var rx = match OsReactor.new() { ok(v) => move v, err(_) => { return 1; }, };\n"
+                "    match rx.block_on(Pool.connect_pg_async(&cfg, pcfg)) {\n"
+                "        ok(inner) => {\n"
+                "            match move inner {\n"
+                "                ok(p_val) => {\n"
+                "                    var p = move p_val;\n"
+                "                    discard rx.block_on(p.acquire_async());\n"
+                "                    p.close();\n"
+                "                },\n"
+                "                err(_) => {},\n"
+                "            }\n"
+                "        },\n"
+                "        err(_) => {},\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n",
+                ("AsyncPgConn",),
+                ("AsyncMySqlConn", "AsyncTdsConn"),
+            ),
+            (
+                "pool_mysql_only",
+                "module t::a6_pool_mysql_only;\n"
+                "import std::sql::Pool;\n"
+                "import std::sql::PoolConfig;\n"
+                "import std::sql::mysql::conn::MySqlConfig;\n"
+                "import std::task::reactor::OsReactor;\n"
+                "fn main(): i32 {\n"
+                "    let cfg = MySqlConfig.default();\n"
+                "    var pcfg = PoolConfig.default();\n"
+                "    pcfg.max_size = 1;\n"
+                "    var rx = match OsReactor.new() { ok(v) => move v, err(_) => { return 1; }, };\n"
+                "    match rx.block_on(Pool.connect_mysql_async(&cfg, pcfg)) {\n"
+                "        ok(inner) => {\n"
+                "            match move inner {\n"
+                "                ok(p_val) => {\n"
+                "                    var p = move p_val;\n"
+                "                    discard rx.block_on(p.acquire_async());\n"
+                "                    p.close();\n"
+                "                },\n"
+                "                err(_) => {},\n"
+                "            }\n"
+                "        },\n"
+                "        err(_) => {},\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n",
+                ("AsyncMySqlConn",),
+                ("AsyncPgConn", "AsyncTdsConn"),
+            ),
+            (
+                "pool_tds_only",
+                "module t::a6_pool_tds_only;\n"
+                "import std::sql::Pool;\n"
+                "import std::sql::PoolConfig;\n"
+                "import std::sql::tds::login::TdsConfig;\n"
+                "import std::task::reactor::OsReactor;\n"
+                "fn main(): i32 {\n"
+                "    let cfg = TdsConfig.default();\n"
+                "    var pcfg = PoolConfig.default();\n"
+                "    pcfg.max_size = 1;\n"
+                "    var rx = match OsReactor.new() { ok(v) => move v, err(_) => { return 1; }, };\n"
+                "    match rx.block_on(Pool.connect_tds_async(&cfg, pcfg)) {\n"
+                "        ok(inner) => {\n"
+                "            match move inner {\n"
+                "                ok(p_val) => {\n"
+                "                    var p = move p_val;\n"
+                "                    discard rx.block_on(p.acquire_async());\n"
+                "                    p.close();\n"
+                "                },\n"
+                "                err(_) => {},\n"
+                "            }\n"
+                "        },\n"
+                "        err(_) => {},\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n",
+                ("AsyncTdsConn",),
+                ("AsyncPgConn", "AsyncMySqlConn"),
+            ),
         )
         for label, code, must_have, must_exclude in driver_isolation:
             with self.subTest(case=label):

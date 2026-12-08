@@ -3466,6 +3466,15 @@ async fn tx_savepoint_owned(tx: AtomicShared<Mutex<AsyncTxState>>, name: String)
         let cg = conn.get().inner.lock();
         is_mssql = cg.get().wire.driver_ref().dialect() == Dialect.mssql;
     }
+    if (is_mssql && name.view().byte_len() > 32) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "SQL Server savepoint name must be 1..32 bytes"
+            )
+        );
+    }
     let prefix = if (is_mssql) {
         String.from("SAVE TRANSACTION ")
     } else {

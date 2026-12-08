@@ -19,6 +19,8 @@ import std::sql::conn::SqlExecutor;
 import std::sql::conn::Tx;
 import std::sql::error::SqlError;
 import std::sql::error::SqlErrorKind;
+import std::sql::mysql::conn::MySqlConfig;
+import std::sql::pg::conn::PgConfig;
 import std::sql::tds::login::TdsConfig;
 import std::sql::value::Dialect;
 import std::sql::value::IsolationLevel;
@@ -117,8 +119,11 @@ enum PoolBackend {
     sqlite_memory,
     /// `dialect == null`: detect per connection from `SQL_DBMS_NAME`.
     odbc { conn_str: String, dialect: Dialect? },
-    /// A native driver's connector (and optional URL / async connector for non-blocking `acquire_async`).
-    wire { connector: WireConnector?, url: String?, async_conn: OpaqueAsyncConnector? },
+    /// A native driver's synchronous/wire URL connector (`Pool.connect`, `Pool.from_connector`).
+    wire { connector: WireConnector },
+    /// An async-capable pool (`Pool.connect_async`, `Pool.connect_pg_async`,
+    /// `Pool.connect_mysql_async`, `Pool.connect_tds_async`), isolating typed drivers under A6.
+    async_boxed { connector: OpaqueAsyncConnector, sync_connector: WireConnector? },
 }
 
 struct IdleConn {
@@ -307,16 +312,20 @@ fn open_pool_conn(backend: &PoolBackend, cfg: &PoolConfig): Connection fails Sql
             }
             return Connection.connect_odbc_auto(conn_str.view());
         },
-        .wire { connector, url: _, async_conn: _ } => {
-            if let c_ref = connector {
-                let c = try c_ref.connect();
+        .wire { connector } => {
+            let c = try connector.connect();
+            return ok(Connection.from_wire(move c));
+        },
+        .async_boxed { connector: _, sync_connector } => {
+            if let sc = sync_connector {
+                let c = try sc.connect();
                 return ok(Connection.from_wire(move c));
             }
             return err(
                 SqlError.with_detail(
                     .invalid_argument,
                     0,
-                    "Pool created with connect_tds_async requires acquire_async"
+                    "Pool created with connect_*_async requires acquire_async"
                 )
             );
         },
@@ -410,21 +419,30 @@ pub fn Pool.odbc_auto(conn_str: StringView, cfg: PoolConfig): Pool fails SqlErro
     return build_pool(move backend, cfg, max_conns);
 }
 
-/// Opens a pool of native-driver connections to the server named by `url` (see
+/// Opens a synchronous/wire connection pool to the server named by `url` (see
 /// `Connection.connect`). Validates connectivity immediately by opening an initial connection.
+///
+/// Use `Pool.connect_async` (or `connect_pg_async` / `connect_mysql_async` / `connect_tds_async`)
+/// when acquiring connections with `Pool.acquire_async()`.
 /// @fails SqlError as `Connection.connect`.
 pub fn Pool.connect(url: StringView, cfg: PoolConfig): Pool fails SqlError {
     let connector = try wire::connector_for_url(url);
     let max_conns: usize = if (cfg.max_size == 0) { 1 as usize } else { cfg.max_size };
-    return build_pool(
-        PoolBackend.wire {
-            connector: move connector,
-            url: String.from(url),
-            async_conn: null
-        },
-        cfg,
-        max_conns
-    );
+    return build_pool(PoolBackend.wire { connector: move connector }, cfg, max_conns);
+}
+
+fn connect_pg_cfg_boxed(ptr: u8*): AsyncResultOp<AsyncConnection> {
+    unsafe {
+        let typed = memory::transmute<BoxPtr<PgConfig>>(ptr);
+        return AsyncConnection.connect_pg(&*typed);
+    }
+}
+
+fn connect_mysql_cfg_boxed(ptr: u8*): AsyncResultOp<AsyncConnection> {
+    unsafe {
+        let typed = memory::transmute<BoxPtr<MySqlConfig>>(ptr);
+        return AsyncConnection.connect_mysql(&*typed);
+    }
 }
 
 fn connect_tds_cfg_boxed(ptr: u8*): AsyncResultOp<AsyncConnection> {
@@ -434,12 +452,20 @@ fn connect_tds_cfg_boxed(ptr: u8*): AsyncResultOp<AsyncConnection> {
     }
 }
 
-/// Opens a pool of SQL Server connections asynchronously from typed `tds_cfg` without blocking
-/// the executor thread. Validates connectivity and opens the initial warm connection(s).
-/// @fails SqlError as `AsyncConnection.connect_tds`.
-pub async fn Pool.connect_tds_async(tds_cfg: &TdsConfig, cfg: PoolConfig): Pool fails SqlError {
-    let max_conns: usize = if (cfg.max_size == 0) { 1 as usize } else { cfg.max_size };
-    let first = try await AsyncConnection.connect_tds(tds_cfg);
+fn connect_url_boxed(ptr: u8*): AsyncResultOp<AsyncConnection> {
+    unsafe {
+        let typed = memory::transmute<BoxPtr<String>>(ptr);
+        return AsyncConnection.connect((*typed).view());
+    }
+}
+
+async fn finish_boxed_async_pool(
+    first: AsyncConnection,
+    ac: OpaqueAsyncConnector,
+    sync_connector: WireConnector?,
+    cfg: PoolConfig,
+    max_conns: usize
+): Pool fails SqlError {
     let now = Instant.now();
     var idle_async = ArrayList<OpaqueAsyncIdle>.new();
     idle_async.push(
@@ -454,7 +480,9 @@ pub async fn Pool.connect_tds_async(tds_cfg: &TdsConfig, cfg: PoolConfig): Pool 
     if (cfg.min_idle > 1) {
         let target = if (cfg.min_idle < max_conns) { cfg.min_idle } else { max_conns };
         while (idle_async.len() < target) {
-            let c = try await AsyncConnection.connect_tds(tds_cfg);
+            let f = ac.connect_fn;
+            let op = f(ac.ptr);
+            let c = try await move op;
             let t = Instant.now();
             idle_async.push(
                 OpaqueAsyncIdle {
@@ -467,13 +495,10 @@ pub async fn Pool.connect_tds_async(tds_cfg: &TdsConfig, cfg: PoolConfig): Pool 
             );
         }
     }
-    let ac = OpaqueAsyncConnector {
-        ptr: box_value<TdsConfig>(tds_cfg.clone()),
-        has_ptr: true,
-        connect_fn: connect_tds_cfg_boxed,
-        drop_fn: release_boxed<TdsConfig>,
+    let backend = PoolBackend.async_boxed {
+        connector: move ac,
+        sync_connector: move sync_connector,
     };
-    let backend = PoolBackend.wire { connector: null, url: null, async_conn: move ac };
     let inner = PoolInner {
         backend: move backend,
         cfg: cfg,
@@ -490,58 +515,88 @@ pub async fn Pool.connect_tds_async(tds_cfg: &TdsConfig, cfg: PoolConfig): Pool 
     );
 }
 
-/// Opens a pool of native-driver connections asynchronously without blocking the executor thread.
-/// Validates `url` and opens the initial warm connection(s) asynchronously.
-/// @fails SqlError as `AsyncConnection.connect`.
-pub async fn Pool.connect_async(url: StringView, cfg: PoolConfig): Pool fails SqlError {
-    let connector = try wire::connector_for_url(url);
+async fn connect_pg_owned_async(pg_cfg: PgConfig, cfg: PoolConfig): Pool fails SqlError {
     let max_conns: usize = if (cfg.max_size == 0) { 1 as usize } else { cfg.max_size };
-    let first = try await async_sql::connect_for_pool_async(url);
-    let now = Instant.now();
-    var idle_async = ArrayList<OpaqueAsyncIdle>.new();
-    idle_async.push(
-        OpaqueAsyncIdle {
-            ptr: (move first).into_boxed(),
-            has_ptr: true,
-            drop_fn: async_sql::async_conn_drop_boxed,
-            created_at: now,
-            idle_since: now,
-        }
+    let first = try await AsyncConnection.connect_pg(&pg_cfg);
+    let ac = OpaqueAsyncConnector {
+        ptr: box_value<PgConfig>(move pg_cfg),
+        has_ptr: true,
+        connect_fn: connect_pg_cfg_boxed,
+        drop_fn: release_boxed<PgConfig>,
+    };
+    return await finish_boxed_async_pool(move first, move ac, null, cfg, max_conns);
+}
+
+/// Opens a pool of PostgreSQL connections asynchronously from typed `pg_cfg` for `acquire_async()`
+/// without blocking the executor thread or linking other SQL drivers (preserving A6).
+/// @fails SqlError as `AsyncConnection.connect_pg`.
+pub fn Pool.connect_pg_async(pg_cfg: &PgConfig, cfg: PoolConfig): AsyncResultOp<Pool> {
+    return async_sql::into_result_op(
+        async_sql::erase_op(connect_pg_owned_async(pg_cfg.clone(), cfg))
     );
-    if (cfg.min_idle > 1) {
-        let target = if (cfg.min_idle < max_conns) { cfg.min_idle } else { max_conns };
-        while (idle_async.len() < target) {
-            let c = try await async_sql::connect_for_pool_async(url);
-            let t = Instant.now();
-            idle_async.push(
-                OpaqueAsyncIdle {
-                    ptr: (move c).into_boxed(),
-                    has_ptr: true,
-                    drop_fn: async_sql::async_conn_drop_boxed,
-                    created_at: t,
-                    idle_since: t,
-                }
-            );
-        }
-    }
-    let backend = PoolBackend.wire {
-        connector: move connector,
-        url: String.from(url),
-        async_conn: null
+}
+
+async fn connect_mysql_owned_async(mysql_cfg: MySqlConfig, cfg: PoolConfig): Pool fails SqlError {
+    let max_conns: usize = if (cfg.max_size == 0) { 1 as usize } else { cfg.max_size };
+    let first = try await AsyncConnection.connect_mysql(&mysql_cfg);
+    let ac = OpaqueAsyncConnector {
+        ptr: box_value<MySqlConfig>(move mysql_cfg),
+        has_ptr: true,
+        connect_fn: connect_mysql_cfg_boxed,
+        drop_fn: release_boxed<MySqlConfig>,
     };
-    let inner = PoolInner {
-        backend: move backend,
-        cfg: cfg,
-        state: Mutex<PoolState>.new(
-            new_pool_state_with_idle(ArrayList<IdleConn>.new(), move idle_async)
-        ),
-        available: Condvar.new(),
+    return await finish_boxed_async_pool(move first, move ac, null, cfg, max_conns);
+}
+
+/// Opens a pool of MySQL connections asynchronously from typed `mysql_cfg` for `acquire_async()`
+/// without blocking the executor thread or linking other SQL drivers (preserving A6).
+/// @fails SqlError as `AsyncConnection.connect_mysql`.
+pub fn Pool.connect_mysql_async(mysql_cfg: &MySqlConfig, cfg: PoolConfig): AsyncResultOp<Pool> {
+    return async_sql::into_result_op(
+        async_sql::erase_op(connect_mysql_owned_async(mysql_cfg.clone(), cfg))
+    );
+}
+
+async fn connect_tds_owned_async(tds_cfg: TdsConfig, cfg: PoolConfig): Pool fails SqlError {
+    let max_conns: usize = if (cfg.max_size == 0) { 1 as usize } else { cfg.max_size };
+    let first = try await AsyncConnection.connect_tds(&tds_cfg);
+    let ac = OpaqueAsyncConnector {
+        ptr: box_value<TdsConfig>(move tds_cfg),
+        has_ptr: true,
+        connect_fn: connect_tds_cfg_boxed,
+        drop_fn: release_boxed<TdsConfig>,
     };
-    return ok(
-        Pool {
-            inner: AtomicShared<PoolInner>.new(move inner),
-            max_connections: max_conns,
-        }
+    return await finish_boxed_async_pool(move first, move ac, null, cfg, max_conns);
+}
+
+/// Opens a pool of SQL Server connections asynchronously from typed `tds_cfg` for `acquire_async()`
+/// without blocking the executor thread or linking other SQL drivers (preserving A6).
+/// @fails SqlError as `AsyncConnection.connect_tds`.
+pub fn Pool.connect_tds_async(tds_cfg: &TdsConfig, cfg: PoolConfig): AsyncResultOp<Pool> {
+    return async_sql::into_result_op(
+        async_sql::erase_op(connect_tds_owned_async(tds_cfg.clone(), cfg))
+    );
+}
+
+async fn connect_url_owned_async(url: String, cfg: PoolConfig): Pool fails SqlError {
+    let sync_conn = try wire::connector_for_url(url.view());
+    let max_conns: usize = if (cfg.max_size == 0) { 1 as usize } else { cfg.max_size };
+    let first = try await async_sql::connect_for_pool_owned_async(String.from(url.view()));
+    let ac = OpaqueAsyncConnector {
+        ptr: box_value<String>(move url),
+        has_ptr: true,
+        connect_fn: connect_url_boxed,
+        drop_fn: release_boxed<String>,
+    };
+    return await finish_boxed_async_pool(move first, move ac, move sync_conn, cfg, max_conns);
+}
+
+/// Opens a pool of native-driver connections asynchronously from `url` without blocking the
+/// executor thread, supporting both `Pool.acquire_async()` and synchronous `Pool.acquire()`.
+/// @fails SqlError as `AsyncConnection.connect`.
+pub fn Pool.connect_async(url: StringView, cfg: PoolConfig): AsyncResultOp<Pool> {
+    return async_sql::into_result_op(
+        async_sql::erase_op(connect_url_owned_async(String.from(url), cfg))
     );
 }
 
@@ -549,11 +604,7 @@ pub async fn Pool.connect_async(url: StringView, cfg: PoolConfig): Pool fails Sq
 /// @fails SqlError when the initial connection fails.
 pub(std) fn Pool.from_connector(connector: WireConnector, cfg: PoolConfig): Pool fails SqlError {
     let max_conns: usize = if (cfg.max_size == 0) { 1 as usize } else { cfg.max_size };
-    return build_pool(
-        PoolBackend.wire { connector: move connector, url: null, async_conn: null },
-        cfg,
-        max_conns
-    );
+    return build_pool(PoolBackend.wire { connector: move connector }, cfg, max_conns);
 }
 
 /// Clones a handle pointing to the same underlying connection pool.
@@ -1174,27 +1225,15 @@ fn PoolAcquireWaitOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<R
 
 fn validate_async_pool_backend(inner: &PoolInner) fails SqlError {
     match &inner.backend {
-        .wire { connector: _, url, async_conn } => {
-            if let _ac = async_conn {
-                return ok();
-            }
-            if let _u = url {
-                return ok();
-            }
-            return err(
-                SqlError.with_detail(
-                    .invalid_argument,
-                    0,
-                    "Pool.from_connector does not support acquire_async without a URL"
-                )
-            );
+        .async_boxed { connector: _, sync_connector: _ } => {
+            return ok();
         },
         _ => {
             return err(
                 SqlError.with_detail(
                     .invalid_argument,
                     0,
-                    "Pool.acquire_async requires a PostgreSQL, MySQL, or SQL Server Pool"
+                    "Pool.acquire_async requires a pool opened with Pool.connect_async, connect_pg_async, connect_mysql_async, or connect_tds_async"
                 )
             );
         },
@@ -1203,39 +1242,23 @@ fn validate_async_pool_backend(inner: &PoolInner) fails SqlError {
 
 async fn open_pool_conn_async(inner: AtomicShared<PoolInner>): AsyncConnection fails SqlError {
     var op_opt: AsyncResultOp<AsyncConnection>? = null;
-    var url_opt: String? = null;
     match &inner.get().backend {
-        .wire { connector: _, url, async_conn } => {
-            if let ac = async_conn {
-                let f = ac.connect_fn;
-                op_opt = f(ac.ptr);
-            } else if let u = url {
-                url_opt = String.from(u.view());
-            } else {
-                return err(
-                    SqlError.with_detail(
-                        .invalid_argument,
-                        0,
-                        "Pool.from_connector does not support acquire_async without a URL"
-                    )
-                );
-            }
+        .async_boxed { connector, sync_connector: _ } => {
+            let f = connector.connect_fn;
+            op_opt = f(connector.ptr);
         },
         _ => {
             return err(
                 SqlError.with_detail(
                     .invalid_argument,
                     0,
-                    "Pool.acquire_async requires a PostgreSQL, MySQL, or SQL Server Pool"
+                    "Pool.acquire_async requires a pool opened with Pool.connect_async, connect_pg_async, connect_mysql_async, or connect_tds_async"
                 )
             );
         },
     }
     if let op = move op_opt {
         return await move op;
-    }
-    if let u = move url_opt {
-        return await async_sql::connect_for_pool_owned_async(move u);
     }
     return err(SqlError.of(.invalid_argument));
 }
@@ -1340,7 +1363,9 @@ async fn pool_acquire_async_impl(inner: AtomicShared<PoolInner>, max_connections
 }
 
 /// Acquires an asynchronous pooled connection (`AsyncPooledConn`) without blocking the async
-/// executor thread (`Condvar` is never awaited).
+/// executor thread (`Condvar` is never awaited). Requires a pool created via
+/// `Pool.connect_async`, `Pool.connect_pg_async`, `Pool.connect_mysql_async`, or
+/// `Pool.connect_tds_async`.
 ///
 /// Shares `max_size`, `acquire_timeout`, `max_lifetime`, `idle_timeout`, and `test_on_acquire`
 /// with synchronous `Pool.acquire()`. Cancelling/dropping the returned operation removes any

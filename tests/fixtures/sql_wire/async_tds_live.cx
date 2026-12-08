@@ -457,11 +457,11 @@ fn run_checks(t: &mut T, rx: &mut OsReactor) {
     );
     discard move conn;
 
-    // 3. URL Pool.connect("sqlserver://...") + acquire_async check
+    // 3. URL Pool.connect_async("sqlserver://...") + acquire_async check
     if (!pin_url_saved.is_empty()) {
         var ucfg = sql::PoolConfig.default();
         ucfg.max_size = 2;
-        match sql::Pool.connect(pin_url_saved.view(), ucfg) {
+        match wait_op(rx, sql::Pool.connect_async(pin_url_saved.view(), ucfg)) {
             ok(p_val) => {
                 var p = move p_val;
                 match wait_op(rx, p.acquire_async()) {
@@ -472,7 +472,7 @@ fn run_checks(t: &mut T, rx: &mut OsReactor) {
                                 ok(v) => v == 1234,
                                 err(_) => false,
                             },
-                            "Pool.connect(sqlserver://).acquire_async == 1234"
+                            "Pool.connect_async(sqlserver://).acquire_async == 1234"
                         );
                         discard wait_op(rx, l.release());
                     },
