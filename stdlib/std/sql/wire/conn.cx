@@ -130,6 +130,16 @@ pub(std) interface WireDriver {
     fn cancel_handle(self: &mut Self): SqlCancel;
     /// Clears the timeout and detaches the handed-out `SqlCancel`s (pool return).
     fn reset_controls(self: &mut Self);
+    /// Driver-specific identity tag (`0` = none) for `Connection.as_pg` / `as_mysql` / `as_tds`.
+    fn driver_tag(self: &Self): usize {
+        discard self;
+        return 0;
+    }
+    /// Raw pointer to concrete driver state when `driver_tag` matches (`0` = none).
+    fn driver_data_ptr(self: &mut Self): usize {
+        discard &*self;
+        return 0;
+    }
 }
 
 /// Spellings for `transmute` type arguments (fmt-cx cannot parse reference type arguments yet).
@@ -233,67 +243,8 @@ drop fn WireConnector(self: &mut WireConnector) {
     f(self.data);
 }
 
-/// The native driver for `url`'s scheme (`postgres://` / `postgresql://`, `mysql://`,
-/// `sqlserver://`). No native driver is built yet (milestones P / M / T), so a known scheme
-/// fails with `driver_unavailable` and the driver to use instead.
-/// @fails SqlError `driver_unavailable` for a known scheme, `invalid_argument` otherwise.
-pub(std) fn connector_for_url(url: StringView): WireConnector fails SqlError {
-    let b = url.bytes();
-    var end: usize = 0;
-    while (end + 2 < b.len() && !(b[end] == b':' && b[end + 1] == b'/' && b[end + 2] == b'/')) {
-        end += 1;
-    }
-    if (end == 0 || end + 2 >= b.len()) {
-        return err(
-            SqlError.with_detail(
-                .invalid_argument,
-                0,
-                "connection URL must start with postgres://, postgresql://, mysql:// or sqlserver://"
-            )
-        );
-    }
-    let scheme = b[0..end];
-    if (scheme_is(scheme, "postgres") || scheme_is(scheme, "postgresql")) {
-        return err(not_built("PostgreSQL"));
-    }
-    if (scheme_is(scheme, "mysql")) {
-        return err(not_built("MySQL"));
-    }
-    if (scheme_is(scheme, "sqlserver")) {
-        return err(not_built("SQL Server"));
-    }
-    return err(
-        SqlError.with_detail(
-            .invalid_argument,
-            0,
-            "unknown connection URL scheme (expected postgres, postgresql, mysql or sqlserver)"
-        )
-    );
-}
-
-/// ASCII case-insensitive `scheme == name` (`name` lowercase).
-fn scheme_is(scheme: Slice<u8>, name: StringView): bool {
-    let n = name.bytes();
-    if (scheme.len() != n.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < n.len()) {
-        if (scheme[i].to_ascii_lowercase() != n[i]) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
-}
-
-fn not_built(server: StringView): SqlError {
-    var e = SqlError.of(.driver_unavailable);
-    e.detail.push_str(": the native ");
-    e.detail.push_str(server);
-    e.detail.push_str(" driver is not built yet; use Connection.connect_odbc");
-    return move e;
-}
+/// Dispatches native URL schemes in `std::sql::conn::connector_for_url` (kept out of
+/// `wire::conn` so drivers implementing `WireDriver` have an acyclic import DAG).
 
 /// A prepared statement on a `WireConn`, closed on drop.
 pub(std) ref struct WireStmt {

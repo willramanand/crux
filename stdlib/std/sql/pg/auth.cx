@@ -1,0 +1,871 @@
+/// Pure sans-IO PostgreSQL authentication engine (P1.2,
+/// `docs/architecture/sql-native-drivers.md`):
+/// - `trust`
+/// - `cleartext` (refused unless TLS is active)
+/// - `md5` (RFC 1321 legacy compatibility)
+/// - `SCRAM-SHA-256` (RFC 5802 / 7677)
+/// - `SCRAM-SHA-256-PLUS` (`tls-server-end-point`, RFC 5929)
+/// - `require_auth` and `channel_binding` (`disable` / `prefer` / `require`) policies
+/// - Password prep via `crypto::saslprep` (`.postgres` profile + `memory::Cleansing`) with raw
+///   password fallback on `prohibited` / `unassigned` / `bidi` / non-UTF-8 (only OOM fails).
+///
+/// Layer: os.
+module std::sql::pg::auth;
+
+import std::collection::ArrayList;
+import std::crypto;
+import std::crypto::hmac;
+import std::crypto::kdf;
+import std::crypto::legacy as legacy_crypto;
+import std::crypto::saslprep;
+import std::crypto::sha2;
+import std::encoding::base64;
+import std::encoding::hex;
+import std::memory::AllocRef;
+import std::memory::Cleansing;
+import std::memory::Heap;
+import std::random::os as os_rand;
+import std::sql::error::SqlCause;
+import std::sql::error::SqlError;
+import std::sql::error::SqlErrorKind;
+import std::sql::pg::proto;
+import std::sql::pg::proto::AuthMsg;
+import std::sql::wire::buf::WriteBuf;
+import std::sql::wire::secret::Secret;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+import std::sync::arc::AtomicShared;
+
+/// Minimum PBKDF2 iteration count accepted for SCRAM-SHA-256 (RFC 7677 floor).
+pub const MIN_SCRAM_ITERATIONS: u32 = 4096;
+/// Maximum PBKDF2 iteration count accepted for SCRAM-SHA-256 (CPU-DoS guard).
+pub const MAX_SCRAM_ITERATIONS: u32 = 10000000;
+/// Raw random byte count for generated SCRAM client nonces (24 bytes -> 32 base64 chars).
+pub const CLIENT_NONCE_BYTES: usize = 24;
+
+/// Channel-binding mode for PostgreSQL SCRAM authentication (libpq `channel_binding`).
+pub enum ChannelBinding: u8 {
+    disable = 0,
+    prefer = 1,
+    require = 2,
+}
+
+/// Parses `disable` / `prefer` / `require` (case-insensitive).
+pub fn ChannelBinding.parse(s: StringView): ChannelBinding fails SqlError {
+    if (eq_ascii_ci(s, "disable")) {
+        return ok(ChannelBinding.disable);
+    }
+    if (eq_ascii_ci(s, "prefer")) {
+        return ok(ChannelBinding.prefer);
+    }
+    if (eq_ascii_ci(s, "require")) {
+        return ok(ChannelBinding.require);
+    }
+    return err(SqlError.with_detail(.invalid_argument, 0, "invalid channel_binding (expected disable, prefer, or require)"));
+}
+
+/// Parsed `require_auth` policy bitmask (matches libpq `require_auth` comma-separated methods).
+pub struct AuthPolicy {
+    pub allow_trust: bool;
+    pub allow_password: bool;
+    pub allow_md5: bool;
+    pub allow_scram: bool;
+    pub allow_scram_plus: bool;
+}
+
+/// Default permissive policy (still enforces TLS for cleartext and channel_binding rules).
+pub fn AuthPolicy.any(): AuthPolicy {
+    return AuthPolicy {
+        allow_trust: true,
+        allow_password: true,
+        allow_md5: true,
+        allow_scram: true,
+        allow_scram_plus: true,
+    };
+}
+
+fn safe_sv(b: Slice<u8>): StringView {
+    return match utf8::view(b) {
+        ok(v) => v,
+        err(_) => "",
+    };
+}
+
+/// Parses libpq-style `require_auth` spec (empty -> `any`; comma-separated `trust`, `password`,
+/// `md5`, `scram-sha-256`, `scram-sha-256-plus`, or `!method` negations; no mixing `+` and `!`).
+pub fn AuthPolicy.parse(spec: StringView): AuthPolicy fails SqlError {
+    let trimmed = trim_ascii(spec);
+    if (trimmed.is_empty() || eq_ascii_ci(trimmed, "any")) {
+        return ok(AuthPolicy.any());
+    }
+    var has_pos = false;
+    var has_neg = false;
+    var pol = AuthPolicy {
+        allow_trust: false,
+        allow_password: false,
+        allow_md5: false,
+        allow_scram: false,
+        allow_scram_plus: false,
+    };
+    var neg_pol = AuthPolicy.any();
+
+    let b = trimmed.bytes();
+    var pos: usize = 0;
+    while (pos <= b.len()) {
+        var end = pos;
+        while (end < b.len() && b[end] != b',') {
+            end += 1;
+        }
+        let tok = trim_ascii(safe_sv(b[pos..end]));
+        if (tok.is_empty()) {
+            return err(SqlError.with_detail(.invalid_argument, 0, "empty item in require_auth"));
+        }
+        let tb = tok.bytes();
+        if (tb[0] == b'!') {
+            has_neg = true;
+            let name = trim_ascii(safe_sv(tb[1..tb.len()]));
+            try apply_method_flag(&mut neg_pol, name, false);
+        } else {
+            has_pos = true;
+            try apply_method_flag(&mut pol, tok, true);
+        }
+        pos = end + 1;
+    }
+    if (has_pos && has_neg) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "require_auth cannot mix positive and !negated methods"));
+    }
+    if (has_neg) {
+        return ok(neg_pol);
+    }
+    return ok(pol);
+}
+
+fn apply_method_flag(pol: &mut AuthPolicy, name: StringView, val: bool) fails SqlError {
+    if (eq_ascii_ci(name, "trust")) {
+        pol.allow_trust = val;
+        return ok();
+    }
+    if (eq_ascii_ci(name, "password")) {
+        pol.allow_password = val;
+        return ok();
+    }
+    if (eq_ascii_ci(name, "md5")) {
+        pol.allow_md5 = val;
+        return ok();
+    }
+    if (eq_ascii_ci(name, "scram-sha-256")) {
+        pol.allow_scram = val;
+        return ok();
+    }
+    if (eq_ascii_ci(name, "scram-sha-256-plus")) {
+        pol.allow_scram_plus = val;
+        return ok();
+    }
+    if (eq_ascii_ci(name, "any") && val) {
+        *pol = AuthPolicy.any();
+        return ok();
+    }
+    return err(SqlError.with_detail(.invalid_argument, 0, "unsupported auth method in require_auth"));
+}
+
+fn trim_ascii(s: StringView): StringView {
+    let b = s.bytes();
+    var lo: usize = 0;
+    var hi = b.len();
+    while (lo < hi && (b[lo] == b' ' || b[lo] == b'\t')) {
+        lo += 1;
+    }
+    while (hi > lo && (b[hi - 1] == b' ' || b[hi - 1] == b'\t')) {
+        hi -= 1;
+    }
+    return safe_sv(b[lo..hi]);
+}
+
+fn eq_ascii_ci(a: StringView, b: StringView): bool {
+    let ab = a.bytes();
+    let bb = b.bytes();
+    if (ab.len() != bb.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < ab.len()) {
+        if (ab[i].to_ascii_lowercase() != bb[i].to_ascii_lowercase()) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn auth_err(kind: SqlErrorKind, detail: StringView): SqlError {
+    var e = SqlError.with_detail(kind, 0, detail);
+    e.cause = .auth_failed;
+    return move e;
+}
+
+fn cleanse_list(buf: &mut ArrayList<u8>) {
+    crypto::cleanse(buf.as_mut_slice());
+}
+
+/// Computes PostgreSQL legacy MD5 response: `"md5" + hex(md5(hex(md5(password || user)) || salt))`.
+pub fn compute_md5_password(user: StringView, password: &Secret, salt: u8[4]): Secret {
+    let pw = password.expose();
+    var first_in = ArrayList<u8>.with_capacity(pw.len() + user.byte_len());
+    first_in.extend_from_slice(pw);
+    first_in.extend_from_slice(user.bytes());
+    var inner_digest = legacy_crypto::md5(first_in.as_slice());
+    cleanse_list(&mut first_in);
+
+    var inner_hex: u8[32] = [0; 32];
+    discard hex::encode_to(&inner_digest, &mut inner_hex);
+    crypto::cleanse(&mut inner_digest);
+
+    var second_in: u8[36] = [0; 36];
+    var i: usize = 0;
+    while (i < 32) {
+        second_in[i] = inner_hex[i];
+        i += 1;
+    }
+    i = 0;
+    while (i < 4) {
+        second_in[32 + i] = salt[i];
+        i += 1;
+    }
+    crypto::cleanse(&mut inner_hex);
+
+    var outer_digest = legacy_crypto::md5(&second_in);
+    crypto::cleanse(&mut second_in);
+
+    var out = ArrayList<u8>.with_capacity(35);
+    out.extend_from_slice("md5".bytes());
+    var outer_hex: u8[32] = [0; 32];
+    discard hex::encode_to(&outer_digest, &mut outer_hex);
+    crypto::cleanse(&mut outer_digest);
+    out.extend_from_slice(&outer_hex);
+    crypto::cleanse(&mut outer_hex);
+    return Secret.from_list(move out);
+}
+
+/// Prepares `password` for PostgreSQL SCRAM-SHA-256 using `saslprep::prepare_using(.postgres)`
+/// backed by `memory::Cleansing<Heap>`. Falls back to raw password bytes on `prohibited`,
+/// `unassigned`, `bidi`, or invalid UTF-8 (matching libpq); only `out_of_memory` fails.
+pub fn prepare_scram_password(password: &Secret): Secret fails SqlError {
+    let raw = password.expose();
+    let utf8_res = utf8::view(raw);
+    match utf8_res {
+        ok(sv) => {
+            let cleansing = AllocRef.shared(AtomicShared.new(Cleansing.new(Heap {})));
+            match saslprep::prepare_using(sv, .postgres, move cleansing) {
+                ok(prepared) => {
+                    return ok(Secret.from_text(prepared.view()));
+                },
+                err(e) => {
+                    match e {
+                        .out_of_memory => {
+                            return err(SqlError.with_detail(.invalid_argument, 0, "out of memory during SASLprep"));
+                        },
+                        _ => {
+                            return ok(Secret.from_bytes(raw));
+                        },
+                    }
+                },
+            }
+        },
+        err(_) => {
+            return ok(Secret.from_bytes(raw));
+        },
+    }
+}
+
+/// Generates a fresh 24-byte CSPRNG client nonce encoded as Base64.
+pub fn generate_client_nonce(): String {
+    var raw: u8[CLIENT_NONCE_BYTES] = [0; CLIENT_NONCE_BYTES];
+    os_rand::fill(&mut raw[..]);
+    let nonce = base64::encode(&raw);
+    crypto::cleanse(&mut raw);
+    return move nonce;
+}
+
+/// Internal SCRAM-SHA-256 client state.
+pub struct ScramClient {
+    gs2_header: String;
+    cb_input: ArrayList<u8>;
+    client_nonce: String;
+    client_first_bare: String;
+    server_signature: u8[32];
+    has_server_sig: bool;
+}
+
+drop fn ScramClient(self: &mut ScramClient) {
+    crypto::cleanse(&mut self.server_signature);
+    cleanse_list(&mut self.cb_input);
+}
+
+/// Starts a SCRAM-SHA-256 or SCRAM-SHA-256-PLUS exchange (`username = ""` for PostgreSQL).
+/// `use_plus`: selected `SCRAM-SHA-256-PLUS` with `cb_data = tls-server-end-point`.
+/// `tls_active`: true if connection is over TLS (`y,,` when client supports CB but `-PLUS` wasn't selected).
+pub fn ScramClient.start(
+    username: StringView,
+    client_nonce: StringView,
+    use_plus: bool,
+    tls_active: bool,
+    cb_data: Slice<u8>?
+): (ScramClient, ArrayList<u8>) fails SqlError {
+    var gs2 = String.new();
+    var cb_input = ArrayList<u8>.new();
+    if (use_plus) {
+        if let cbd = cb_data {
+            gs2.push_str("p=tls-server-end-point,,");
+            cb_input.extend_from_slice(gs2.view().bytes());
+            cb_input.extend_from_slice(cbd);
+        } else {
+            return err(auth_err(.protocol_error, "SCRAM-SHA-256-PLUS selected without tls-server-end-point"));
+        }
+    } else if (tls_active && cb_data != null) {
+        // Client supports channel binding, server did not advertise -PLUS -> GS2 flag 'y' (RFC 5802).
+        gs2.push_str("y,,");
+        cb_input.extend_from_slice(gs2.view().bytes());
+    } else {
+        gs2.push_str("n,,");
+        cb_input.extend_from_slice(gs2.view().bytes());
+    }
+
+    var bare_bytes = ArrayList<u8>.with_capacity(2 + username.byte_len() + 3 + client_nonce.byte_len());
+    bare_bytes.extend_from_slice("n=".bytes());
+    // Escape '=' -> '=3D', ',' -> '=2C' in username per RFC 5802 Section 5.1.
+    let ub = username.bytes();
+    var ui: usize = 0;
+    while (ui < ub.len()) {
+        if (ub[ui] == b'=') {
+            bare_bytes.extend_from_slice("=3D".bytes());
+        } else if (ub[ui] == b',') {
+            bare_bytes.extend_from_slice("=2C".bytes());
+        } else {
+            bare_bytes.push(ub[ui]);
+        }
+        ui += 1;
+    }
+    bare_bytes.extend_from_slice(",r=".bytes());
+    bare_bytes.extend_from_slice(client_nonce.bytes());
+    let bare = match String.from_utf8(move bare_bytes) {
+        ok(s) => move s,
+        err(_) => {
+            return err(auth_err(.invalid_argument, "invalid UTF-8 in SCRAM username"));
+        },
+    };
+
+    var first = ArrayList<u8>.with_capacity(gs2.len() + bare.len());
+    first.extend_from_slice(gs2.view().bytes());
+    first.extend_from_slice(bare.view().bytes());
+
+    let client = ScramClient {
+        gs2_header: move gs2,
+        cb_input: move cb_input,
+        client_nonce: String.from(client_nonce),
+        client_first_bare: move bare,
+        server_signature: [0; 32],
+        has_server_sig: false,
+    };
+    return ok((move client, move first));
+}
+
+fn parse_u32_strict(s: StringView): u32? {
+    let b = s.bytes();
+    if (b.is_empty()) {
+        return null;
+    }
+    var v: u64 = 0;
+    var i: usize = 0;
+    while (i < b.len()) {
+        let c = b[i];
+        if (c < b'0' || c > b'9') {
+            return null;
+        }
+        v = v * 10 + ((c - b'0') as u64);
+        if (v > 0xFFFFFFFF) {
+            return null;
+        }
+        i += 1;
+    }
+    return v as u32;
+}
+
+/// Processes `server-first-message` (`AuthenticationSASLContinue`) and produces `client-final-message`.
+/// Validates nonce prefix/extension, base64 salt, and iteration bounds `4096 <= i <= 10_000_000`.
+pub fn ScramClient.process_server_first(
+    self: &mut Self,
+    server_first_bytes: Slice<u8>,
+    password: &Secret
+): ArrayList<u8> fails SqlError {
+    let server_first = match utf8::view(server_first_bytes) {
+        ok(v) => v,
+        err(_) => {
+            return err(auth_err(.protocol_error, "invalid UTF-8 in SCRAM server-first-message"));
+        },
+    };
+    var r_val: StringView? = null;
+    var s_val: StringView? = null;
+    var i_val: StringView? = null;
+
+    let sb = server_first.bytes();
+    var pos: usize = 0;
+    while (pos <= sb.len()) {
+        var end = pos;
+        while (end < sb.len() && sb[end] != b',') {
+            end += 1;
+        }
+        if (end - pos < 2 || sb[pos + 1] != b'=') {
+            return err(auth_err(.protocol_error, "malformed attribute in SCRAM server-first-message"));
+        }
+        let key = sb[pos];
+        let val = safe_sv(sb[pos + 2..end]);
+        if (key == b'm') {
+            return err(auth_err(.protocol_error, "unsupported mandatory extension in SCRAM server-first-message"));
+        } else if (key == b'r') {
+            if (r_val != null) {
+                return err(auth_err(.protocol_error, "duplicate nonce in SCRAM server-first-message"));
+            }
+            r_val = val;
+        } else if (key == b's') {
+            if (s_val != null) {
+                return err(auth_err(.protocol_error, "duplicate salt in SCRAM server-first-message"));
+            }
+            s_val = val;
+        } else if (key == b'i') {
+            if (i_val != null) {
+                return err(auth_err(.protocol_error, "duplicate iteration count in SCRAM server-first-message"));
+            }
+            i_val = val;
+        }
+        if (end == sb.len()) {
+            break;
+        }
+        pos = end + 1;
+    }
+
+    let full_nonce = if let rv = r_val {
+        rv
+    } else {
+        return err(auth_err(.protocol_error, "missing nonce in SCRAM server-first-message"));
+    };
+    let salt_b64 = if let sv = s_val {
+        sv
+    } else {
+        return err(auth_err(.protocol_error, "missing salt in SCRAM server-first-message"));
+    };
+    let iter_str = if let iv = i_val {
+        iv
+    } else {
+        return err(auth_err(.protocol_error, "missing iteration count in SCRAM server-first-message"));
+    };
+
+    // Security check: server nonce MUST extend our client nonce (starts_with & strictly longer).
+    if (!full_nonce.starts_with(self.client_nonce.view()) || full_nonce.byte_len() <= self.client_nonce.len()) {
+        return err(auth_err(.protocol_error, "SCRAM server nonce does not extend client nonce"));
+    }
+
+    let salt = match base64::decode(salt_b64) {
+        ok(s) => move s,
+        err(_) => {
+            return err(auth_err(.protocol_error, "invalid base64 salt in SCRAM server-first-message"));
+        },
+    };
+
+    let iters = if let n = parse_u32_strict(iter_str) {
+        n
+    } else {
+        return err(auth_err(.protocol_error, "invalid iteration count in SCRAM server-first-message"));
+    };
+    if (iters < MIN_SCRAM_ITERATIONS || iters > MAX_SCRAM_ITERATIONS) {
+        return err(auth_err(.protocol_error, "SCRAM iteration count outside safe bounds [4096, 10000000]"));
+    }
+
+    let prep_pw = try prepare_scram_password(password);
+    var salted_pw: u8[32] = [0; 32];
+    match kdf::pbkdf2(hmac::Algorithm.sha256, prep_pw.expose(), salt.as_slice(), iters, &mut salted_pw) {
+        ok() => {},
+        err(_) => {
+            crypto::cleanse(&mut salted_pw);
+            return err(auth_err(.protocol_error, "PBKDF2 failed during SCRAM authentication"));
+        },
+    }
+
+    var client_key: u8[32] = [0; 32];
+    match hmac::mac(hmac::Algorithm.sha256, &salted_pw, "Client Key".bytes(), &mut client_key) {
+        ok(_) => {},
+        err(_) => {
+            crypto::cleanse(&mut salted_pw);
+            crypto::cleanse(&mut client_key);
+            return err(auth_err(.protocol_error, "HMAC failed during SCRAM ClientKey"));
+        },
+    }
+    var stored_key = sha2::sha256(&client_key);
+
+    var server_key: u8[32] = [0; 32];
+    match hmac::mac(hmac::Algorithm.sha256, &salted_pw, "Server Key".bytes(), &mut server_key) {
+        ok(_) => {},
+        err(_) => {
+            crypto::cleanse(&mut salted_pw);
+            crypto::cleanse(&mut client_key);
+            crypto::cleanse(&mut stored_key);
+            crypto::cleanse(&mut server_key);
+            return err(auth_err(.protocol_error, "HMAC failed during SCRAM ServerKey"));
+        },
+    }
+    crypto::cleanse(&mut salted_pw);
+
+    let c_b64 = base64::encode(self.cb_input.as_slice());
+    var without_proof = String.from("c=");
+    without_proof.push_str(c_b64.view());
+    without_proof.push_str(",r=");
+    without_proof.push_str(full_nonce);
+
+    var auth_msg = ArrayList<u8>.with_capacity(
+        self.client_first_bare.len() + 1 + server_first.byte_len() + 1 + without_proof.len()
+    );
+    auth_msg.extend_from_slice(self.client_first_bare.view().bytes());
+    auth_msg.push(b',');
+    auth_msg.extend_from_slice(server_first.bytes());
+    auth_msg.push(b',');
+    auth_msg.extend_from_slice(without_proof.view().bytes());
+
+    var client_sig: u8[32] = [0; 32];
+    match hmac::mac(hmac::Algorithm.sha256, &stored_key, auth_msg.as_slice(), &mut client_sig) {
+        ok(_) => {},
+        err(_) => {
+            crypto::cleanse(&mut client_key);
+            crypto::cleanse(&mut stored_key);
+            crypto::cleanse(&mut server_key);
+            crypto::cleanse(&mut client_sig);
+            return err(auth_err(.protocol_error, "HMAC failed during SCRAM ClientSignature"));
+        },
+    }
+    crypto::cleanse(&mut stored_key);
+
+    var client_proof: u8[32] = [0; 32];
+    var idx: usize = 0;
+    while (idx < 32) {
+        client_proof[idx] = client_key[idx] ^ client_sig[idx];
+        idx += 1;
+    }
+    crypto::cleanse(&mut client_key);
+    crypto::cleanse(&mut client_sig);
+
+    match hmac::mac(hmac::Algorithm.sha256, &server_key, auth_msg.as_slice(), &mut self.server_signature) {
+        ok(_) => {},
+        err(_) => {
+            crypto::cleanse(&mut server_key);
+            crypto::cleanse(&mut client_proof);
+            return err(auth_err(.protocol_error, "HMAC failed during SCRAM ServerSignature"));
+        },
+    }
+    crypto::cleanse(&mut server_key);
+    self.has_server_sig = true;
+
+    let proof_b64 = base64::encode(&client_proof);
+    crypto::cleanse(&mut client_proof);
+
+    var out = ArrayList<u8>.with_capacity(without_proof.len() + 3 + proof_b64.len());
+    out.extend_from_slice(without_proof.view().bytes());
+    out.extend_from_slice(",p=".bytes());
+    out.extend_from_slice(proof_b64.view().bytes());
+    return ok(move out);
+}
+
+/// Verifies `server-final-message` (`AuthenticationSASLFinal`) in constant time.
+pub fn ScramClient.verify_server_final(self: &Self, server_final_bytes: Slice<u8>) fails SqlError {
+    if (!self.has_server_sig) {
+        return err(auth_err(.protocol_error, "unexpected AuthenticationSASLFinal before server-first-message"));
+    }
+    let server_final = match utf8::view(server_final_bytes) {
+        ok(v) => v,
+        err(_) => {
+            return err(auth_err(.protocol_error, "invalid UTF-8 in SCRAM server-final-message"));
+        },
+    };
+    var v_val: StringView? = null;
+    let sb = server_final.bytes();
+    var pos: usize = 0;
+    while (pos <= sb.len()) {
+        var end = pos;
+        while (end < sb.len() && sb[end] != b',') {
+            end += 1;
+        }
+        if (end - pos < 2 || sb[pos + 1] != b'=') {
+            return err(auth_err(.protocol_error, "malformed attribute in SCRAM server-final-message"));
+        }
+        let key = sb[pos];
+        let val = safe_sv(sb[pos + 2..end]);
+        if (key == b'e') {
+            var msg = String.from("SCRAM authentication error from server: ");
+            msg.push_str(val);
+            return err(auth_err(.server_error, msg.view()));
+        } else if (key == b'v') {
+            if (v_val != null) {
+                return err(auth_err(.protocol_error, "duplicate verifier in SCRAM server-final-message"));
+            }
+            v_val = val;
+        }
+        if (end == sb.len()) {
+            break;
+        }
+        pos = end + 1;
+    }
+
+    let sig_b64 = if let vv = v_val {
+        vv
+    } else {
+        return err(auth_err(.protocol_error, "missing verifier in SCRAM server-final-message"));
+    };
+    var decoded = match base64::decode(sig_b64) {
+        ok(d) => move d,
+        err(_) => {
+            return err(auth_err(.protocol_error, "invalid base64 verifier in SCRAM server-final-message"));
+        },
+    };
+    if (decoded.len() != 32 || !crypto::constant_time_eq(&self.server_signature, decoded.as_slice())) {
+        cleanse_list(&mut decoded);
+        return err(auth_err(.protocol_error, "SCRAM server signature verification failed"));
+    }
+    cleanse_list(&mut decoded);
+    return ok();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sans-IO Authentication State Machine (enforces require_auth, channel_binding, TLS, no early OK)
+// ---------------------------------------------------------------------------------------------
+
+enum AuthStage: u8 {
+    initial = 0,
+    sent_password = 1,
+    sent_sasl_initial = 2,
+    sent_sasl_final = 3,
+    completed = 4,
+}
+
+/// Sans-IO driver for the PostgreSQL authentication phase.
+pub struct AuthSession {
+    user: String;
+    password: Secret;
+    tls_active: bool;
+    cb_data: ArrayList<u8>?;
+    cb_mode: ChannelBinding;
+    policy: AuthPolicy;
+    stage: AuthStage;
+    sasl_used_plus: bool;
+    sasl_verified: bool;
+    scram: ScramClient?;
+}
+
+/// Creates a new sans-IO authentication session.
+pub fn AuthSession.new(
+    user: StringView,
+    password: &Secret,
+    tls_active: bool,
+    cb_data: Slice<u8>?,
+    cb_mode: ChannelBinding,
+    policy: AuthPolicy
+): AuthSession {
+    var cb_copy: ArrayList<u8>? = null;
+    if let d = cb_data {
+        var list = ArrayList<u8>.with_capacity(d.len());
+        list.extend_from_slice(d);
+        cb_copy = move list;
+    }
+    return AuthSession {
+        user: String.from(user),
+        password: Secret.from_bytes(password.expose()),
+        tls_active: tls_active,
+        cb_data: move cb_copy,
+        cb_mode: cb_mode,
+        policy: policy,
+        stage: .initial,
+        sasl_used_plus: false,
+        sasl_verified: false,
+        scram: null,
+    };
+}
+
+/// Returns true once `AuthenticationOk` has passed all policy and verification checks.
+pub fn AuthSession.is_authenticated(self: &Self): bool {
+    return match self.stage {
+        .completed => true,
+        _ => false,
+    };
+}
+
+/// Advances the authentication state machine with one `AuthMsg` (`'R'`), appending any client
+/// response (`PasswordMessage` / `SASLInitialResponse` / `SASLResponse`) to `out`.
+/// Returns `true` when authentication is complete (`AuthenticationOk`).
+pub fn AuthSession.step(self: &mut Self, msg: &AuthMsg, out: &mut WriteBuf): bool fails SqlError {
+    match msg {
+        .auth_ok => {
+            match self.stage {
+                .initial => {
+                    if (!self.policy.allow_trust) {
+                        return err(auth_err(.server_error, "server requested trust auth, refused by require_auth"));
+                    }
+                    if (self.cb_mode == .require) {
+                        return err(auth_err(.server_error, "channel_binding=require refused trust auth"));
+                    }
+                },
+                .sent_password => {},
+                .sent_sasl_initial => {
+                    return err(auth_err(.protocol_error, "server sent AuthenticationOk before SASL challenge completed"));
+                },
+                .sent_sasl_final => {
+                    if (!self.sasl_verified) {
+                        return err(auth_err(.protocol_error, "server sent AuthenticationOk before AuthenticationSASLFinal"));
+                    }
+                },
+                .completed => {
+                    return err(auth_err(.protocol_error, "duplicate AuthenticationOk"));
+                },
+            }
+            if (self.cb_mode == .require && !self.sasl_used_plus) {
+                return err(auth_err(.server_error, "channel_binding=require requires SCRAM-SHA-256-PLUS"));
+            }
+            self.stage = .completed;
+            self.password.wipe();
+            return ok(true);
+        },
+        .cleartext_password => {
+            match self.stage {
+                .initial => {},
+                _ => {
+                    return err(auth_err(.protocol_error, "unexpected AuthenticationCleartextPassword"));
+                },
+            }
+            if (!self.tls_active) {
+                return err(auth_err(.server_error, "refused cleartext password authentication without active TLS"));
+            }
+            if (!self.policy.allow_password) {
+                return err(auth_err(.server_error, "server requested cleartext password auth, refused by require_auth"));
+            }
+            if (self.cb_mode == .require) {
+                return err(auth_err(.server_error, "channel_binding=require refused cleartext password auth"));
+            }
+            try proto::write_password_message(out, self.password.expose());
+            self.stage = .sent_password;
+            self.password.wipe();
+            return ok(false);
+        },
+        .md5_password { salt } => {
+            match self.stage {
+                .initial => {},
+                _ => {
+                    return err(auth_err(.protocol_error, "unexpected AuthenticationMD5Password"));
+                },
+            }
+            if (!self.policy.allow_md5) {
+                return err(auth_err(.server_error, "server requested md5 auth, refused by require_auth"));
+            }
+            if (self.cb_mode == .require) {
+                return err(auth_err(.server_error, "channel_binding=require refused md5 auth"));
+            }
+            var resp = compute_md5_password(self.user.view(), &self.password, *salt);
+            try proto::write_password_message(out, resp.expose());
+            resp.wipe();
+            self.stage = .sent_password;
+            self.password.wipe();
+            return ok(false);
+        },
+        .sasl { mechanisms } => {
+            match self.stage {
+                .initial => {},
+                _ => {
+                    return err(auth_err(.protocol_error, "unexpected AuthenticationSASL"));
+                },
+            }
+            var has_scram = false;
+            var has_scram_plus = false;
+            var i: usize = 0;
+            while (i < mechanisms.len()) {
+                let m = mechanisms[i].view();
+                if (m == "SCRAM-SHA-256") {
+                    has_scram = true;
+                } else if (m == "SCRAM-SHA-256-PLUS") {
+                    has_scram_plus = true;
+                }
+                i += 1;
+            }
+
+            let cb_slice: Slice<u8>? = if let d = &self.cb_data { d.as_slice() } else { null };
+            let can_plus = self.tls_active && cb_slice != null && self.cb_mode != .disable && self.policy.allow_scram_plus;
+            var use_plus = false;
+            var chosen: StringView = "";
+
+            if (self.cb_mode == .require) {
+                if (!self.tls_active || cb_slice == null) {
+                    return err(auth_err(.server_error, "channel_binding=require requires active TLS with tls-server-end-point"));
+                }
+                if (!self.policy.allow_scram_plus) {
+                    return err(auth_err(.invalid_argument, "channel_binding=require conflicts with require_auth excluding scram-sha-256-plus"));
+                }
+                if (!has_scram_plus) {
+                    return err(auth_err(.server_error, "server does not support SCRAM-SHA-256-PLUS required by channel_binding=require"));
+                }
+                use_plus = true;
+                chosen = "SCRAM-SHA-256-PLUS";
+            } else if (has_scram_plus && can_plus) {
+                use_plus = true;
+                chosen = "SCRAM-SHA-256-PLUS";
+            } else if (has_scram && self.policy.allow_scram) {
+                use_plus = false;
+                chosen = "SCRAM-SHA-256";
+            } else {
+                return err(auth_err(.server_error, "no mutually acceptable SASL mechanism offered by server"));
+            }
+
+            let nonce = generate_client_nonce();
+            let cb_for_scram: Slice<u8>? = if (self.cb_mode == .disable) { null } else { cb_slice };
+            let (client, init_msg) = try ScramClient.start(
+                "",
+                nonce.view(),
+                use_plus,
+                self.tls_active && self.cb_mode != .disable,
+                cb_for_scram
+            );
+            try proto::write_sasl_initial_response(out, chosen, init_msg.as_slice());
+            self.scram = move client;
+            self.sasl_used_plus = use_plus;
+            self.stage = .sent_sasl_initial;
+            return ok(false);
+        },
+        .sasl_continue { data } => {
+            match self.stage {
+                .sent_sasl_initial => {},
+                _ => {
+                    return err(auth_err(.protocol_error, "unexpected AuthenticationSASLContinue"));
+                },
+            }
+            if let sc = &mut self.scram {
+                let final_msg = try sc.process_server_first(data.as_slice(), &self.password);
+                try proto::write_sasl_response(out, final_msg.as_slice());
+                self.stage = .sent_sasl_final;
+                self.password.wipe();
+                return ok(false);
+            }
+            return err(auth_err(.protocol_error, "missing SCRAM client state"));
+        },
+        .sasl_final { data } => {
+            match self.stage {
+                .sent_sasl_final => {},
+                _ => {
+                    return err(auth_err(.protocol_error, "unexpected AuthenticationSASLFinal"));
+                },
+            }
+            if let sc = &self.scram {
+                try sc.verify_server_final(data.as_slice());
+                self.sasl_verified = true;
+                return ok(false);
+            }
+            return err(auth_err(.protocol_error, "missing SCRAM client state"));
+        },
+        .unsupported { auth_type } => {
+            discard auth_type;
+            return err(auth_err(.server_error, "unsupported PostgreSQL authentication method"));
+        },
+    }
+}

@@ -9,6 +9,7 @@ import std::collection::ArrayList;
 import std::memory::core as memory;
 import std::meta;
 
+import std::sql::conn as sql_conn;
 import std::sql::conn::Connection;
 import std::sql::conn::SqlExecutor;
 import std::sql::conn::Tx;
@@ -283,7 +284,7 @@ pub fn Pool.odbc_auto(conn_str: StringView, cfg: PoolConfig): Pool fails SqlErro
 /// `Connection.connect`). Validates connectivity immediately by opening an initial connection.
 /// @fails SqlError as `Connection.connect`.
 pub fn Pool.connect(url: StringView, cfg: PoolConfig): Pool fails SqlError {
-    let connector = try wire::connector_for_url(url);
+    let connector = try sql_conn::connector_for_url(url);
     return Pool.from_connector(move connector, cfg);
 }
 
