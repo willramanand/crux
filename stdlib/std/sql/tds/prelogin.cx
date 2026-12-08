@@ -99,19 +99,31 @@ pub fn write_prelogin(
     instance_name: StringView,
     thread_id: u32
 ) fails BufError {
+    return write_prelogin_with_fedauth(out, encryption, instance_name, thread_id, false);
+}
+
+/// Builds a client `PRELOGIN` payload into `out`, optionally requesting `OPT_FEDAUTHREQUIRED` (`0x06`).
+pub fn write_prelogin_with_fedauth(
+    out: &mut WriteBuf,
+    encryption: u8,
+    instance_name: StringView,
+    thread_id: u32,
+    fedauth_required: bool
+) fails BufError {
     // Instance name in PRELOGIN is null-terminated ASCII/UTF-8 bytes (empty -> single NUL byte).
     let inst_raw = instance_name.bytes();
     if (inst_raw.contains(&0) || inst_raw.len() > 255) {
         return err(BufError.malformed);
     }
     let inst_len = inst_raw.len() + 1;
-    // 5 option entries (5 bytes each) + 1 terminator byte (0xFF) = 26 bytes.
-    let header_len: usize = 5 * 5 + 1;
+    let opt_count: usize = if (fedauth_required) { 6 } else { 5 };
+    let header_len: usize = opt_count * 5 + 1;
     let ver_off = header_len;
     let enc_off = ver_off + 6;
     let inst_off = enc_off + 1;
     let tid_off = inst_off + inst_len;
     let mars_off = tid_off + 4;
+    let fed_off = mars_off + 1;
 
     // VERSION (6B)
     try out.put_u8(OPT_VERSION);
@@ -133,6 +145,11 @@ pub fn write_prelogin(
     try out.put_u8(OPT_MARS);
     try out.put_u16_be(mars_off as u16);
     try out.put_u16_be(1);
+    if (fedauth_required) {
+        try out.put_u8(OPT_FEDAUTHREQUIRED);
+        try out.put_u16_be(fed_off as u16);
+        try out.put_u16_be(1);
+    }
     // TERMINATOR
     try out.put_u8(OPT_TERMINATOR);
 
@@ -152,7 +169,11 @@ pub fn write_prelogin(
     // ThreadID (u32 BE per [MS-TDS] 2.2.6.4)
     try out.put_u32_be(thread_id);
     // MARS = 0 (disabled)
-    return out.put_u8(0);
+    try out.put_u8(0);
+    if (fedauth_required) {
+        try out.put_u8(0x01);
+    }
+    return ok();
 }
 
 /// Parses a `PRELOGIN` payload, validating every option's offset, length, bounds, and overlap.

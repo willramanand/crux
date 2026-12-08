@@ -4,10 +4,14 @@
 /// `std::crypto::legacy::{md4, md5, Md5}` and RFC 2104 HMAC-MD5:
 /// - Type 1 `NEGOTIATE_MESSAGE`: `NTLMSSP\0` signature, Unicode/OEM/NTLM/ExtendedSessionSecurity/TargetInfo/128/56/KeyExch flags.
 /// - Type 2 `CHALLENGE_MESSAGE`: bounded `TargetName`/`TargetInfo`/`AV_PAIR` parser (`<= 64` pairs),
-///   enforces `UNICODE | NTLM` (refuses LM downgrade), extracts 8-byte `ServerChallenge` and `MsvAvTimestamp`.
-/// - Type 3 `AUTHENTICATE_MESSAGE`: `NTOWFv2`, `NTProofStr = HMAC_MD5(ResponseKeyNT, ServerChallenge || temp)`,
-///   `SessionBaseKey = HMAC_MD5(ResponseKeyNT, NTProofStr)`, `EncryptedRandomSessionKey` (when `KEY_EXCH`),
-///   and 16-byte `MIC` binding `NEGOTIATE || CHALLENGE || AUTHENTICATE` with `MsvAvFlags |= 0x02`.
+///   enforces `UNICODE | NTLM | EXTENDED_SESSIONSECURITY` and rejects `LM_KEY` (refuses LM/NTLMv1
+///   downgrade), extracts 8-byte `ServerChallenge` and `MsvAvTimestamp`.
+/// - Type 3 `AUTHENTICATE_MESSAGE`: `NTOWFv2` (ASCII uppercasing for `a..=z` -> `A..=Z` username),
+///   `NTProofStr = HMAC_MD5(ResponseKeyNT, ServerChallenge || temp)` with `[MS-NLMP]` §3.3.2 trailing
+///   `Z(4)` padding, `SessionBaseKey = HMAC_MD5(ResponseKeyNT, NTProofStr)`,
+///   `EncryptedRandomSessionKey` (when `KEY_EXCH`), and 16-byte `MIC` binding
+///   `NEGOTIATE || CHALLENGE || AUTHENTICATE` with `MsvAvFlags |= 0x02` (`AV_CHANNEL_BINDINGS` is
+///   omitted unless a caller provides TLS CBT separately).
 /// - All temporary password UTF-16LE buffers and intermediate keys are cleansed via `std::crypto::cleanse`.
 ///
 /// Layer: os.
@@ -37,6 +41,7 @@ pub const NTLM_NEGOTIATE_OEM: u32 = 0x00000002;
 pub const NTLMSSP_REQUEST_TARGET: u32 = 0x00000004;
 pub const NTLMSSP_NEGOTIATE_SIGN: u32 = 0x00000010;
 pub const NTLMSSP_NEGOTIATE_SEAL: u32 = 0x00000020;
+pub const NTLMSSP_NEGOTIATE_LM_KEY: u32 = 0x00000080;
 pub const NTLMSSP_NEGOTIATE_NTLM: u32 = 0x00000200;
 pub const NTLMSSP_NEGOTIATE_OEM_DOMAIN_SUPPLIED: u32 = 0x00001000;
 pub const NTLMSSP_NEGOTIATE_OEM_WORKSTATION_SUPPLIED: u32 = 0x00002000;
@@ -133,11 +138,15 @@ fn patch_u32_le(out: &mut ArrayList<u8>, off: usize, v: u32) {
     out[off + 3] = ((v >> 24) & 0xFF) as u8;
 }
 
-fn push_sec_buf(out: &mut ArrayList<u8>, len: usize, offset: usize) {
+fn push_sec_buf(out: &mut ArrayList<u8>, len: usize, offset: usize) fails NtlmError {
+    if (len > 65535 || offset > 0xFFFFFFFF) {
+        return err(NtlmError.malformed);
+    }
     let l16 = len as u16;
     push_u16_le(out, l16);
     push_u16_le(out, l16);
     push_u32_le(out, if (len == 0) { 0 } else { offset as u32 });
+    return ok();
 }
 
 fn encode_utf16le_bytes(bytes: Slice<u8>, out: &mut ArrayList<u8>) fails NtlmError {
@@ -229,8 +238,8 @@ pub fn hmac_md5(key: Slice<u8>, data: Slice<u8>): u8[16] {
     return out;
 }
 
-/// Internal clean-room RC4 cipher for `[MS-NLMP]` `NTLMSSP_NEGOTIATE_KEY_EXCH` session key wrapping.
-fn rc4_crypt(key: Slice<u8>, data: Slice<u8>): ArrayList<u8> {
+/// Clean-room RC4 cipher for `[MS-NLMP]` `NTLMSSP_NEGOTIATE_KEY_EXCH` session key wrapping.
+pub fn rc4_crypt(key: Slice<u8>, data: Slice<u8>): ArrayList<u8> {
     var s: u8[256] = [0; 256];
     var i: usize = 0;
     while (i < 256) {
@@ -323,7 +332,7 @@ pub fn parse_av_pairs(raw: Slice<u8>): ArrayList<AvPair> fails NtlmError {
     var count: usize = 0;
     var saw_eol = false;
     while (pos < raw.len()) {
-        if (count >= MAX_AV_PAIRS || raw.len() - pos < 4) {
+        if (raw.len() - pos < 4) {
             return err(NtlmError.malformed);
         }
         let av_id = read_u16_le(raw, pos);
@@ -338,6 +347,9 @@ pub fn parse_av_pairs(raw: Slice<u8>): ArrayList<AvPair> fails NtlmError {
             }
             saw_eol = true;
             break;
+        }
+        if (count >= MAX_AV_PAIRS) {
+            return err(NtlmError.malformed);
         }
         if (av_id == AV_FLAGS && av_len != 4) {
             return err(NtlmError.malformed);
@@ -412,7 +424,7 @@ pub fn parse_challenge_message(msg: Slice<u8>): ChallengeMsg fails NtlmError {
         return err(NtlmError.malformed);
     }
     let flags = read_u32_le(msg, 20);
-    if ((flags & NTLMSSP_NEGOTIATE_UNICODE) == 0 || (flags & NTLMSSP_NEGOTIATE_NTLM) == 0) {
+    if ((flags & NTLMSSP_NEGOTIATE_UNICODE) == 0 || (flags & NTLMSSP_NEGOTIATE_NTLM) == 0 || (flags & NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY) == 0 || (flags & NTLMSSP_NEGOTIATE_LM_KEY) != 0) {
         return err(NtlmError.unsupported_or_downgrade);
     }
     var srv_chal: u8[8] = [0; 8];
@@ -425,8 +437,8 @@ pub fn parse_challenge_message(msg: Slice<u8>): ChallengeMsg fails NtlmError {
     if (msg.len() < min_off) {
         return err(NtlmError.malformed);
     }
-    let target_name = try read_field_slice(msg, 12, 48);
-    let target_info_raw = try read_field_slice(msg, 40, 48);
+    let target_name = try read_field_slice(msg, 12, min_off);
+    let target_info_raw = try read_field_slice(msg, 40, min_off);
     let pairs = try parse_av_pairs(target_info_raw.as_slice());
     var srv_ts: u8[8]? = null;
     var av_flags: u32? = null;
@@ -463,7 +475,7 @@ pub fn parse_challenge_message(msg: Slice<u8>): ChallengeMsg fails NtlmError {
 }
 
 /// Builds a Type 1 `NEGOTIATE_MESSAGE` (`[MS-NLMP]` §2.2.1.1).
-pub fn build_negotiate_message(flags_in: u32, domain: StringView, workstation: StringView): ArrayList<u8> {
+pub fn build_negotiate_message(flags_in: u32, domain: StringView, workstation: StringView): ArrayList<u8> fails NtlmError {
     var flags = flags_in;
     let dom_b = domain.bytes();
     let ws_b = workstation.bytes();
@@ -481,8 +493,8 @@ pub fn build_negotiate_message(flags_in: u32, domain: StringView, workstation: S
     push_u32_le(&mut out, flags);
     let dom_off = hdr_len;
     let ws_off = dom_off + dom_b.len();
-    push_sec_buf(&mut out, dom_b.len(), dom_off);
-    push_sec_buf(&mut out, ws_b.len(), ws_off);
+    try push_sec_buf(&mut out, dom_b.len(), dom_off);
+    try push_sec_buf(&mut out, ws_b.len(), ws_off);
     if (has_ver) {
         // Windows 6.1 NTLMSSP_REVISION_W2K3 (15)
         out.push(6);
@@ -495,7 +507,7 @@ pub fn build_negotiate_message(flags_in: u32, domain: StringView, workstation: S
     }
     out.extend_from_slice(dom_b);
     out.extend_from_slice(ws_b);
-    return move out;
+    return ok(move out);
 }
 
 /// Detailed outputs of deterministic Type 3 computation (used by `[MS-NLMP]` §4.2.4 vector tests).
@@ -606,10 +618,16 @@ pub fn authenticate_deterministic(
         current_windows_filetime_le()
     };
 
-    let target_info_out = try build_target_info_for_auth(&chal, compute_mic, target_spn);
+    var target_info_out = match build_target_info_for_auth(&chal, compute_mic, target_spn) {
+        ok(ti) => move ti,
+        err(e) => {
+            crypto::cleanse(&mut resp_key_nt);
+            return err(e);
+        },
+    };
 
-    // Build `temp` (`NTLMv2_CLIENT_CHALLENGE`, `[MS-NLMP]` §2.2.2.7)
-    var temp = ArrayList<u8>.with_capacity(28 + target_info_out.len());
+    // Build `temp` (`NTLMv2_CLIENT_CHALLENGE`, `[MS-NLMP]` §2.2.2.7 + §3.3.2 trailing `Z(4)`)
+    var temp = ArrayList<u8>.with_capacity(32 + target_info_out.len());
     temp.push(0x01); // RespType
     temp.push(0x01); // HiRespType
     push_u16_le(&mut temp, 0); // Reserved1
@@ -618,16 +636,20 @@ pub fn authenticate_deterministic(
     temp.extend_from_slice(&client_challenge); // ChallengeFromClient (8B)
     push_u32_le(&mut temp, 0); // Reserved3
     temp.extend_from_slice(target_info_out.as_slice()); // AvPairs (incl. MsvAvEOL)
+    push_u32_le(&mut temp, 0); // Z(4) per [MS-NLMP] §3.3.2
+    crypto::cleanse(target_info_out.as_mut_slice());
 
     // NTProofStr = HMAC_MD5(ResponseKeyNT, ServerChallenge || temp)
     var proof_in = ArrayList<u8>.with_capacity(8 + temp.len());
     proof_in.extend_from_slice(&chal.server_challenge);
     proof_in.extend_from_slice(temp.as_slice());
-    let nt_proof_str = hmac_md5(&resp_key_nt, proof_in.as_slice());
+    var nt_proof_str = hmac_md5(&resp_key_nt, proof_in.as_slice());
+    crypto::cleanse(proof_in.as_mut_slice());
 
     var nt_resp = ArrayList<u8>.with_capacity(16 + temp.len());
     nt_resp.extend_from_slice(&nt_proof_str);
     nt_resp.extend_from_slice(temp.as_slice());
+    crypto::cleanse(temp.as_mut_slice());
 
     // LmChallengeResponse (`[MS-NLMP]` §3.3.2: Z(24) when server supplied timestamp + MIC)
     var lm_resp = ArrayList<u8>.with_capacity(24);
@@ -653,10 +675,9 @@ pub fn authenticate_deterministic(
     }
 
     // SessionBaseKey = HMAC_MD5(ResponseKeyNT, NTProofStr)
-    let session_base_key = hmac_md5(&resp_key_nt, &nt_proof_str);
-    var auth_flags = chal.negotiate_flags;
-    auth_flags = auth_flags | NTLMSSP_NEGOTIATE_UNICODE | NTLMSSP_NEGOTIATE_NTLM | NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY;
-    if (!target_info_out.is_empty()) {
+    var session_base_key = hmac_md5(&resp_key_nt, &nt_proof_str);
+    var auth_flags = (chal.negotiate_flags & DEFAULT_NEGOTIATE_FLAGS) | NTLMSSP_NEGOTIATE_UNICODE | NTLMSSP_NEGOTIATE_NTLM | NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY;
+    if (!chal.av_pairs.is_empty()) {
         auth_flags = auth_flags | NTLMSSP_NEGOTIATE_TARGET_INFO;
     }
 
@@ -678,11 +699,44 @@ pub fn authenticate_deterministic(
     }
 
     var dom_u16 = ArrayList<u8>.with_capacity(domain.byte_len() * 2);
-    try encode_utf16le_bytes(domain.bytes(), &mut dom_u16);
     var usr_u16 = ArrayList<u8>.with_capacity(user.byte_len() * 2);
-    try encode_utf16le_bytes(user.bytes(), &mut usr_u16);
     var ws_u16 = ArrayList<u8>.with_capacity(workstation.byte_len() * 2);
-    try encode_utf16le_bytes(workstation.bytes(), &mut ws_u16);
+    var enc_fail: NtlmError? = null;
+    match encode_utf16le_bytes(domain.bytes(), &mut dom_u16) {
+        ok() => {},
+        err(e) => {
+            enc_fail = e;
+        },
+    }
+    if (enc_fail == null) {
+        match encode_utf16le_bytes(user.bytes(), &mut usr_u16) {
+            ok() => {},
+            err(e) => {
+                enc_fail = e;
+            },
+        }
+    }
+    if (enc_fail == null) {
+        match encode_utf16le_bytes(workstation.bytes(), &mut ws_u16) {
+            ok() => {},
+            err(e) => {
+                enc_fail = e;
+            },
+        }
+    }
+    if let ef = enc_fail {
+        crypto::cleanse(&mut resp_key_nt);
+        crypto::cleanse(&mut nt_proof_str);
+        crypto::cleanse(&mut session_base_key);
+        crypto::cleanse(&mut exported_key);
+        crypto::cleanse(dom_u16.as_mut_slice());
+        crypto::cleanse(usr_u16.as_mut_slice());
+        crypto::cleanse(ws_u16.as_mut_slice());
+        crypto::cleanse(lm_resp.as_mut_slice());
+        crypto::cleanse(nt_resp.as_mut_slice());
+        crypto::cleanse(enc_sess_key.as_mut_slice());
+        return err(ef);
+    }
 
     let has_version = (auth_flags & NTLMSSP_NEGOTIATE_VERSION) != 0;
     let header_len: usize = if (compute_mic) { 88 } else if (has_version) { 72 } else { 64 };
@@ -697,12 +751,67 @@ pub fn authenticate_deterministic(
     var auth_msg = ArrayList<u8>.with_capacity(total_len);
     auth_msg.extend_from_slice(&NTLMSSP_SIG);
     push_u32_le(&mut auth_msg, MSG_AUTHENTICATE);
-    push_sec_buf(&mut auth_msg, lm_resp.len(), lm_off);
-    push_sec_buf(&mut auth_msg, nt_resp.len(), nt_off);
-    push_sec_buf(&mut auth_msg, dom_u16.len(), dom_off);
-    push_sec_buf(&mut auth_msg, usr_u16.len(), usr_off);
-    push_sec_buf(&mut auth_msg, ws_u16.len(), ws_off);
-    push_sec_buf(&mut auth_msg, enc_sess_key.len(), esk_off);
+    var hdr_err: NtlmError? = null;
+    match push_sec_buf(&mut auth_msg, lm_resp.len(), lm_off) {
+        ok() => {},
+        err(e) => {
+            hdr_err = e;
+        },
+    }
+    if (hdr_err == null) {
+        match push_sec_buf(&mut auth_msg, nt_resp.len(), nt_off) {
+            ok() => {},
+            err(e) => {
+                hdr_err = e;
+            },
+        }
+    }
+    if (hdr_err == null) {
+        match push_sec_buf(&mut auth_msg, dom_u16.len(), dom_off) {
+            ok() => {},
+            err(e) => {
+                hdr_err = e;
+            },
+        }
+    }
+    if (hdr_err == null) {
+        match push_sec_buf(&mut auth_msg, usr_u16.len(), usr_off) {
+            ok() => {},
+            err(e) => {
+                hdr_err = e;
+            },
+        }
+    }
+    if (hdr_err == null) {
+        match push_sec_buf(&mut auth_msg, ws_u16.len(), ws_off) {
+            ok() => {},
+            err(e) => {
+                hdr_err = e;
+            },
+        }
+    }
+    if (hdr_err == null) {
+        match push_sec_buf(&mut auth_msg, enc_sess_key.len(), esk_off) {
+            ok() => {},
+            err(e) => {
+                hdr_err = e;
+            },
+        }
+    }
+    if let he = hdr_err {
+        crypto::cleanse(&mut resp_key_nt);
+        crypto::cleanse(&mut nt_proof_str);
+        crypto::cleanse(&mut session_base_key);
+        crypto::cleanse(&mut exported_key);
+        crypto::cleanse(dom_u16.as_mut_slice());
+        crypto::cleanse(usr_u16.as_mut_slice());
+        crypto::cleanse(ws_u16.as_mut_slice());
+        crypto::cleanse(lm_resp.as_mut_slice());
+        crypto::cleanse(nt_resp.as_mut_slice());
+        crypto::cleanse(enc_sess_key.as_mut_slice());
+        crypto::cleanse(auth_msg.as_mut_slice());
+        return err(he);
+    }
     push_u32_le(&mut auth_msg, auth_flags);
     if (compute_mic || has_version) {
         if (has_version) {
@@ -735,6 +844,12 @@ pub fn authenticate_deterministic(
     auth_msg.extend_from_slice(lm_resp.as_slice());
     auth_msg.extend_from_slice(nt_resp.as_slice());
     auth_msg.extend_from_slice(enc_sess_key.as_slice());
+    crypto::cleanse(dom_u16.as_mut_slice());
+    crypto::cleanse(usr_u16.as_mut_slice());
+    crypto::cleanse(ws_u16.as_mut_slice());
+    crypto::cleanse(lm_resp.as_mut_slice());
+    crypto::cleanse(nt_resp.as_mut_slice());
+    crypto::cleanse(enc_sess_key.as_mut_slice());
 
     var mic: u8[16] = [0; 16];
     if (compute_mic) {
@@ -745,6 +860,7 @@ pub fn authenticate_deterministic(
         mic_in.extend_from_slice(challenge_msg_bytes);
         mic_in.extend_from_slice(auth_msg.as_slice());
         mic = hmac_md5(&exported_key, mic_in.as_slice());
+        crypto::cleanse(mic_in.as_mut_slice());
         var mi: usize = 0;
         while (mi < 16) {
             auth_msg[mic_off + mi] = mic[mi];
@@ -752,8 +868,6 @@ pub fn authenticate_deterministic(
         }
     }
 
-    crypto::cleanse(temp.as_mut_slice());
-    crypto::cleanse(proof_in.as_mut_slice());
     return ok(
         NtlmTestProof {
             response_key_nt: resp_key_nt,
@@ -775,8 +889,8 @@ pub struct NtlmClient {
 }
 
 /// Starts an NTLMv2 handshake and produces the Type 1 `NEGOTIATE_MESSAGE` payload.
-pub fn NtlmClient.start(user: StringView, domain: StringView, workstation: StringView): (NtlmClient, ArrayList<u8>) {
-    let neg = build_negotiate_message(DEFAULT_NEGOTIATE_FLAGS, domain, workstation);
+pub fn NtlmClient.start(user: StringView, domain: StringView, workstation: StringView): (NtlmClient, ArrayList<u8>) fails NtlmError {
+    let neg = try build_negotiate_message(DEFAULT_NEGOTIATE_FLAGS, domain, workstation);
     var neg_copy = ArrayList<u8>.with_capacity(neg.len());
     neg_copy.extend_from_slice(neg.as_slice());
     let client = NtlmClient {
@@ -785,7 +899,7 @@ pub fn NtlmClient.start(user: StringView, domain: StringView, workstation: Strin
         workstation: String.from(workstation),
         negotiate_msg: move neg_copy,
     };
-    return (move client, move neg);
+    return ok((move client, move neg));
 }
 
 /// Processes a server Type 2 `CHALLENGE_MESSAGE` and returns Type 3 `AUTHENTICATE_MESSAGE`,

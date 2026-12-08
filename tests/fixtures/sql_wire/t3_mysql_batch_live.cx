@@ -10,6 +10,8 @@ import std::io::stdio;
 import std::sql;
 import std::sql::error::SqlCause;
 import std::sql::error::SqlErrorKind;
+import std::sql::mysql::conn::MySqlCompressMode;
+import std::sql::mysql::conn::MySqlConfig;
 import std::string::String;
 import std::string::StringView;
 
@@ -27,8 +29,18 @@ fn env_text(name: StringView): String {
     }
 }
 
-fn run_t3_mysql(my_url: StringView): i32 fails sql::SqlError {
-    var conn = try sql::Connection.connect(my_url);
+fn with_url_param(base: StringView, param: StringView): String {
+    var out = String.from(base);
+    if (base.contains("?")) {
+        out.push_str("&");
+    } else {
+        out.push_str("?");
+    }
+    out.push_str(param);
+    return move out;
+}
+
+fn run_bidir_4mib_batch(conn: &mut sql::Connection, big_str: StringView, code_base: i32): i32 fails sql::SqlError {
     let empty: sql::SqlParam[0] = [];
     discard conn.exec("DROP TABLE IF EXISTS t3_mysql_batch_big", &empty);
     discard try conn.exec(
@@ -36,47 +48,174 @@ fn run_t3_mysql(my_url: StringView): i32 fails sql::SqlError {
         &empty
     );
 
-    // Build an 80 KiB payload string and pipeline 64 INSERTs (= 5.12 MiB > 4 MiB OS buffers!)
-    var chunk_bytes = ArrayList<u8>.with_capacity(81920);
-    var ci: usize = 0;
-    while (ci < 81920) {
-        chunk_bytes.push(b'A' + ((ci % 26) as u8));
-        ci += 1;
-    }
-    let big_str = String.from_utf8_lossy(chunk_bytes.as_slice());
-
+    // Simultaneous >4 MiB outbound INSERTs + >4 MiB inbound SELECTs in ONE pipelined batch
+    // so both client socket send buffers and server send buffers are exercised together.
     var batch = conn.batch();
     var k: i64 = 1;
     while (k <= 64) {
         let p: sql::SqlParam[2] = [
             sql::SqlParam.of_i64(k),
-            sql::SqlParam.of_text(big_str.view())
+            sql::SqlParam.of_text(big_str)
         ];
         batch.push_exec("INSERT INTO t3_mysql_batch_big (id, payload) VALUES (?, ?)", &p);
         k += 1;
     }
+    var g: i64 = 1;
+    while (g <= 64) {
+        let q: sql::SqlParam[2] = [
+            sql::SqlParam.of_i64(g),
+            sql::SqlParam.of_i64(g + 3)
+        ];
+        batch.push_query(
+            "SELECT id, payload FROM t3_mysql_batch_big WHERE id BETWEEN ? AND ? ORDER BY id",
+            &q
+        );
+        g += 4;
+    }
     batch.push_query("SELECT COUNT(*) FROM t3_mysql_batch_big", &empty);
-    batch.push_query(
-        "SELECT CAST(SUM(CHAR_LENGTH(payload)) AS SIGNED) FROM t3_mysql_batch_big",
-        &empty
-    );
 
     var res = try batch.execute();
-    if (res.len() != 66) {
-        return ok(4);
+    if (res.len() != 81) {
+        return ok(code_base + 1);
     }
     var i: usize = 0;
     while (i < 64) {
         if ((try res.next_exec()) != 1) {
-            return ok(5);
+            return ok(code_base + 2);
         }
         i += 1;
     }
-    if ((try res.next_scalar<i64>()) != 64) {
-        return ok(7);
+    var total_inbound_bytes: usize = 0;
+    var expected_id: i64 = 1;
+    var qi: usize = 0;
+    while (qi < 16) {
+        let rows = try res.next_rows();
+        if (rows.len() != 4) {
+            return ok(code_base + 3);
+        }
+        var ri: usize = 0;
+        while (ri < 4) {
+            let rid = match rows[ri].get_at(0) {
+                .i64_val { v } => *v,
+                _ => {
+                    return ok(code_base + 4);
+                },
+            };
+            if (rid != expected_id) {
+                return ok(code_base + 5);
+            }
+            let rlen = match rows[ri].get_at(1) {
+                .text_val { v } => v.view().byte_len(),
+                _ => {
+                    return ok(code_base + 6);
+                },
+            };
+            total_inbound_bytes += rlen;
+            expected_id += 1;
+            ri += 1;
+        }
+        qi += 1;
     }
-    if ((try res.next_scalar<i64>()) != 5242880) {
-        return ok(9);
+    if (total_inbound_bytes != 64 * big_str.byte_len()) {
+        return ok(code_base + 7);
+    }
+    if ((try res.next_scalar<i64>()) != 64) {
+        return ok(code_base + 8);
+    }
+    return ok(0);
+}
+
+fn run_t3_mysql(my_url: StringView): i32 fails sql::SqlError {
+    // Build a 72 KiB payload string (64 rows = 4.61 MiB outbound + 4.61 MiB inbound > 4 MiB).
+    var chunk_bytes = ArrayList<u8>.with_capacity(73728);
+    var ci: usize = 0;
+    while (ci < 73728) {
+        chunk_bytes.push(b'A' + ((ci % 26) as u8));
+        ci += 1;
+    }
+    let big_str = String.from_utf8_lossy(chunk_bytes.as_slice());
+
+    // 1. Bidirectional >4 MiB over TLS (ssl-mode=required)
+    {
+        let tls_url = with_url_param(my_url, "ssl-mode=required");
+        var tls_conn = try sql::Connection.connect(tls_url.view());
+        let rc = try run_bidir_4mib_batch(&mut tls_conn, big_str.view(), 100);
+        if (rc != 0) {
+            return ok(rc);
+        }
+    }
+
+    // 2. Bidirectional >4 MiB over zstd wire compression (level 3)
+    {
+        let plain_url = with_url_param(my_url, "ssl-mode=disabled");
+        var cfg_zstd = try MySqlConfig.from_url(plain_url.view());
+        cfg_zstd.with_zstd(3);
+        var zconn = try sql::Connection.connect_mysql(&cfg_zstd);
+        if let my = zconn.as_mysql() {
+            if (my.compression_mode() != MySqlCompressMode.zstd) {
+                return ok(120);
+            }
+        } else {
+            return ok(121);
+        }
+        let rc = try run_bidir_4mib_batch(&mut zconn, big_str.view(), 130);
+        if (rc != 0) {
+            return ok(rc);
+        }
+    }
+
+    // 3. Bidirectional >4 MiB over zlib wire compression
+    {
+        let plain_url = with_url_param(my_url, "ssl-mode=disabled");
+        var cfg_zlib = try MySqlConfig.from_url(plain_url.view());
+        cfg_zlib.with_zlib();
+        var lconn = try sql::Connection.connect_mysql(&cfg_zlib);
+        if let my = lconn.as_mysql() {
+            if (my.compression_mode() != MySqlCompressMode.zlib) {
+                return ok(150);
+            }
+        } else {
+            return ok(151);
+        }
+        let rc = try run_bidir_4mib_batch(&mut lconn, big_str.view(), 160);
+        if (rc != 0) {
+            return ok(rc);
+        }
+    }
+
+    // 4. Plaintext TCP bidirectional >4 MiB + >64 distinct prepared statements + DDL barrier + error sync
+    let plain_url = with_url_param(my_url, "ssl-mode=disabled");
+    var conn = try sql::Connection.connect(plain_url.view());
+    let empty: sql::SqlParam[0] = [];
+    let rc_plain = try run_bidir_4mib_batch(&mut conn, big_str.view(), 0);
+    if (rc_plain != 0) {
+        return ok(rc_plain);
+    }
+
+    // Pipeline >64 distinct parameterized prepared queries inside ONE batch (exceeds LRU cap 64)
+    {
+        var ps_batch = conn.batch();
+        var qi: i64 = 0;
+        while (qi < 90) {
+            var qbuf: u8[64] = [0; 64];
+            var qfb = fmt::Buffer.over(&mut qbuf);
+            discard qfb.try_write($"SELECT ? + {qi} AS val");
+            let qsql = String.from_utf8_lossy(qfb.as_bytes());
+            let qp: sql::SqlParam[1] = [sql::SqlParam.of_i64(1000)];
+            ps_batch.push_query(qsql.view(), &qp);
+            qi += 1;
+        }
+        var pres = try ps_batch.execute();
+        if (pres.len() != 90) {
+            return ok(180);
+        }
+        var check_i: i64 = 0;
+        while (check_i < 90) {
+            if ((try pres.next_scalar<i64>()) != 1000 + check_i) {
+                return ok(181);
+            }
+            check_i += 1;
+        }
     }
 
     // Pipeline a batch > 1200 statements (many parameterless COM_QUERY statements + SELECT)
@@ -94,7 +233,7 @@ fn run_t3_mysql(my_url: StringView): i32 fails sql::SqlError {
     }
     many_batch.push_query("SELECT COUNT(*) FROM t3_mysql_many", &empty);
     var mres = try many_batch.execute();
-    i = 0;
+    var i: usize = 0;
     while (i < 1200) {
         if ((try mres.next_exec()) != 1) {
             return ok(13);
@@ -105,7 +244,8 @@ fn run_t3_mysql(my_url: StringView): i32 fails sql::SqlError {
         return ok(15);
     }
 
-    // Per-statement error mid-pipeline without desynchronizing remaining batch responses or connection
+    // Per-statement error mid-pipeline followed by DDL solo barrier (DDL MUST NOT execute!)
+    discard conn.exec("DROP TABLE IF EXISTS t3_mysql_ddl_should_not_exist", &empty);
     {
         var err_batch = conn.batch();
         var ei: i64 = 1001;
@@ -136,7 +276,10 @@ fn run_t3_mysql(my_url: StringView): i32 fails sql::SqlError {
             );
             ei += 1;
         }
-        err_batch.push_query("SELECT COUNT(*) FROM t3_mysql_batch_big", &empty);
+        err_batch.push_exec(
+            "CREATE TABLE t3_mysql_ddl_should_not_exist (id INT PRIMARY KEY)",
+            &empty
+        );
 
         var er = try err_batch.execute();
         if (er.len() != 12) {
@@ -179,7 +322,7 @@ fn run_t3_mysql(my_url: StringView): i32 fails sql::SqlError {
             }
             j += 1;
         }
-        match er.next_scalar<i64>() {
+        match er.next_exec() {
             ok(_) => {
                 return ok(25);
             },
@@ -191,7 +334,13 @@ fn run_t3_mysql(my_url: StringView): i32 fails sql::SqlError {
         }
     }
 
-    // Connection must stay synchronized and intact after mid-batch rollback!
+    // Verify DDL barrier did NOT execute & connection stays synchronized after rollback!
+    if ((try conn.scalar<i64>(
+        "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 't3_mysql_ddl_should_not_exist'",
+        &empty
+    )) != 0) {
+        return ok(28);
+    }
     if ((try conn.scalar<i64>("SELECT COUNT(*) FROM t3_mysql_batch_big", &empty)) != 64) {
         return ok(27);
     }

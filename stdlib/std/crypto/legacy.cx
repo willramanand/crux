@@ -50,6 +50,16 @@ pub struct Md5 impl Write {
     ctx: sys::MD5_CTX;
 }
 
+drop fn Md5(self: &mut Md5) {
+    unsafe {
+        sys::OPENSSL_cleanse((&raw mut self.ctx.h[0]).cast<void>(), 16);
+        sys::OPENSSL_cleanse((&raw mut self.ctx.data[0]).cast<void>(), 64);
+    }
+    self.ctx.Nl = 0;
+    self.ctx.Nh = 0;
+    self.ctx.num = 0;
+}
+
 /// Feeds `bytes` into the MD5 state (`std::io::Write`).
 pub fn Md5.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
     self.update(bytes);

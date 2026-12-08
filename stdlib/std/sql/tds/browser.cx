@@ -250,10 +250,10 @@ pub fn parse_browser_response(packet: Slice<u8>, wanted_instance: StringView): u
         };
         if (key.is_empty()) {
             // Empty token marks `;;` end of record.
-            if (!cur_tcp.is_empty() && (cur_inst.is_empty() || eq_ascii_ci(
+            if (!cur_tcp.is_empty() && !cur_inst.is_empty() && eq_ascii_ci(
                 cur_inst,
                 wanted_instance
-            ))) {
+            )) {
                 return parse_browser_port(cur_tcp);
             }
             cur_inst = "";
@@ -282,7 +282,7 @@ pub fn parse_browser_response(packet: Slice<u8>, wanted_instance: StringView): u
         }
         idx += 2;
     }
-    if (!cur_tcp.is_empty() && (cur_inst.is_empty() || eq_ascii_ci(cur_inst, wanted_instance))) {
+    if (!cur_tcp.is_empty() && !cur_inst.is_empty() && eq_ascii_ci(cur_inst, wanted_instance)) {
         return parse_browser_port(cur_tcp);
     }
     if (!saw_any_record) {
@@ -431,7 +431,7 @@ pub fn resolve_instance_port(
             }
             match sock.recv_from(&mut buf) {
                 ok(pkt) => {
-                    if (pkt.from.port == target.port) {
+                    if (pkt.from == target) {
                         return parse_browser_response(buf[0..pkt.len], instance);
                     }
                 },

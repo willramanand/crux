@@ -19,6 +19,7 @@ import std::collection::ArrayList;
 import std::crypto;
 import std::fs;
 import std::memory::AllocRef;
+import std::memory::core as memory;
 import std::ops::Eq;
 import std::sql::error::SqlCause;
 import std::sql::error::SqlError;
@@ -58,7 +59,10 @@ pub const FEATURE_FEDAUTH: u8 = 0x02;
 pub const FEATURE_UTF8_SUPPORT: u8 = 0x0A;
 pub const FEATURE_TERMINATOR: u8 = 0xFF;
 
-/// `FEDAUTH` `FEATUREEXT` option byte: SecurityToken (`0x02`) / ADAL (`0x04`) without echo.
+/// `FEDAUTH` `FEATUREEXT` option bytes (`[MS-TDS]` 2.2.6.3):
+/// - `FEDAUTH_OPT_SECURITYTOKEN` (`0x02` = `LIBRARY_SECURITYTOKEN << 1`, inline UTF-16LE token in `LOGIN7`)
+/// - `FEDAUTH_OPT_ADAL` (`0x04` = `LIBRARY_ADAL << 1`, `FEDAUTHINFO` `0xEE` + `PKT_FEDAUTH_TOKEN` `0x08`)
+pub const FEDAUTH_OPT_SECURITYTOKEN: u8 = 0x02;
 pub const FEDAUTH_OPT_ADAL: u8 = 0x04;
 
 /// Default TDS connection port.
@@ -604,14 +608,41 @@ fn has_explicit_port(conn_str: StringView, parsed_port: u16): bool {
     return false;
 }
 
+fn is_sensitive_param_key(k: StringView): bool {
+    return eq_ascii_ci(k, "fedauth-token") || eq_ascii_ci(k, "fedauth_token") || eq_ascii_ci(
+        k,
+        "access-token"
+    ) || eq_ascii_ci(k, "access_token") || eq_ascii_ci(k, "accesstoken") || eq_ascii_ci(
+        k,
+        "password"
+    ) || eq_ascii_ci(k, "pwd") || eq_ascii_ci(k, "ssl-key") || eq_ascii_ci(k, "sslkey");
+}
+
+fn cleanse_parsed_params(parsed: &mut url::ConnParams) {
+    var i: usize = 0;
+    while (i < parsed.params.len()) {
+        if (is_sensitive_param_key(parsed.params[i].key.view())) {
+            var raw = memory::replace(&mut parsed.params[i].value, String.new()).into_bytes();
+            crypto::cleanse(raw.as_mut_slice());
+        }
+        i += 1;
+    }
+}
+
 /// Parses a `sqlserver://` URL or ADO keyword connection string into `TdsConfig`.
 pub fn TdsConfig.from_url(conn_str: StringView): TdsConfig fails SqlError {
-    let parsed = match url::parse(conn_str) {
+    var parsed = match url::parse(conn_str) {
         ok(p) => move p,
         err(e) => {
             return err(SqlError.with_detail(.invalid_argument, 0, e.description()));
         },
     };
+    let res = parse_tds_config_from_conn_params(conn_str, &mut parsed);
+    cleanse_parsed_params(&mut parsed);
+    return move res;
+}
+
+fn parse_tds_config_from_conn_params(conn_str: StringView, parsed: &mut url::ConnParams): TdsConfig fails SqlError {
     match parsed.scheme {
         .sqlserver => {},
         _ => {
@@ -730,6 +761,8 @@ pub fn TdsConfig.from_url(conn_str: StringView): TdsConfig fails SqlError {
                 "activedirectoryintegrated"
             )) {
                 cfg.use_ntlm = true;
+                cfg.access_token = null;
+                want_fedauth = false;
             } else if (eq_ascii_ci(v, "fedauth") || eq_ascii_ci(v, "activedirectoryaccesstoken") || eq_ascii_ci(
                 v,
                 "accesstoken"
@@ -738,6 +771,7 @@ pub fn TdsConfig.from_url(conn_str: StringView): TdsConfig fails SqlError {
                 want_fedauth = true;
             } else if (eq_ascii_ci(v, "sql") || eq_ascii_ci(v, "sqlpassword")) {
                 cfg.use_ntlm = false;
+                cfg.access_token = null;
                 want_fedauth = false;
             } else {
                 return err(
@@ -765,7 +799,8 @@ pub fn TdsConfig.from_url(conn_str: StringView): TdsConfig fails SqlError {
             k,
             "access-token"
         ) || eq_ascii_ci(k, "access_token") || eq_ascii_ci(k, "accesstoken")) {
-            cfg.access_token = Secret.from_bytes(v.bytes());
+            var tok_bytes = memory::replace(&mut parsed.params[i].value, String.new()).into_bytes();
+            cfg.access_token = Secret.from_list(move tok_bytes);
         } else if (eq_ascii_ci(k, "browser-port") || eq_ascii_ci(k, "browser_port")) {
             let bp = try parse_uint_param(v, k);
             if (bp == 0 || bp > 65535) {
@@ -889,7 +924,7 @@ pub fn obfuscate_password_byte(b: u8): u8 {
 /// and `out` is cleansed on every error path.
 pub fn write_login7(cfg: &TdsConfig, out: &mut ArrayList<u8>) fails SqlError {
     var empty = ArrayList<u8>.new();
-    return write_login7_with_sspi(cfg, empty.as_slice(), out);
+    return write_login7_with_auth(cfg, empty.as_slice(), false, out);
 }
 
 /// Builds a TDS 7.4 `LOGIN7` (`0x10`) payload with optional SSPI token bytes in `out`.
@@ -899,7 +934,18 @@ pub fn write_login7_with_sspi(
     sspi_bytes: Slice<u8>,
     out: &mut ArrayList<u8>
 ) fails SqlError {
-    match write_login7_inner(cfg, sspi_bytes, out) {
+    return write_login7_with_auth(cfg, sspi_bytes, false, out);
+}
+
+/// Builds a TDS 7.4 `LOGIN7` (`0x10`) payload with optional SSPI token bytes and
+/// `FEDAUTH` `FEATUREEXT` (`SECURITYTOKEN` inline or `ADAL` challenge workflow).
+pub fn write_login7_with_auth(
+    cfg: &TdsConfig,
+    sspi_bytes: Slice<u8>,
+    fedauth_adal: bool,
+    out: &mut ArrayList<u8>
+) fails SqlError {
+    match write_login7_inner(cfg, sspi_bytes, fedauth_adal, out) {
         ok() => {
             return ok();
         },
@@ -911,7 +957,44 @@ pub fn write_login7_with_sspi(
     }
 }
 
-fn write_login7_inner(cfg: &TdsConfig, sspi_bytes: Slice<u8>, out: &mut ArrayList<u8>) fails SqlError {
+/// Appends the `[MS-TDS]` §2.2.6.3 `FEATUREEXT` `FEDAUTH` (`0x02`) entry to `out`.
+/// When `fedauth_adal` is `false` (`SECURITYTOKEN` library), encodes `bOptions = 0x02`
+/// followed by `u32` LE byte length and UTF-16LE `token`.
+pub fn build_fedauth_feature(token: &Secret, fedauth_adal: bool, out: &mut ArrayList<u8>) fails SqlError {
+    out.push(FEATURE_FEDAUTH);
+    if (fedauth_adal) {
+        push_u32_le(out, 1);
+        out.push(FEDAUTH_OPT_ADAL);
+        return ok();
+    }
+    let raw = token.expose();
+    var tok_u16 = ArrayList<u8>.with_capacity(raw.len() * 4);
+    let _cch = match encode_utf16le_checked(raw, &mut tok_u16) {
+        ok(c) => c,
+        err(e) => {
+            crypto::cleanse(tok_u16.as_mut_slice());
+            return err(move e);
+        },
+    };
+    let tlen = tok_u16.len();
+    push_u32_le(out, (1 + 4 + tlen) as u32);
+    out.push(FEDAUTH_OPT_SECURITYTOKEN);
+    push_u32_le(out, tlen as u32);
+    var ti: usize = 0;
+    while (ti < tlen) {
+        out.push(tok_u16[ti]);
+        ti += 1;
+    }
+    crypto::cleanse(tok_u16.as_mut_slice());
+    return ok();
+}
+
+fn write_login7_inner(
+    cfg: &TdsConfig,
+    sspi_bytes: Slice<u8>,
+    fedauth_adal: bool,
+    out: &mut ArrayList<u8>
+) fails SqlError {
     let host_name: StringView = if (cfg.workstation.is_empty()) {
         "crux"
     } else {
@@ -922,8 +1005,14 @@ fn write_login7_inner(cfg: &TdsConfig, sspi_bytes: Slice<u8>, out: &mut ArrayLis
     let use_fedauth = cfg.access_token != null;
     let omit_sql_creds = use_sspi || use_fedauth;
     let pw_raw = cfg.password.expose();
+    var tok_bound: usize = 0;
+    if (use_fedauth && !fedauth_adal) {
+        if let tok = &cfg.access_token {
+            tok_bound = tok.expose().len() * 4 + 16;
+        }
+    }
     // Upper bound on LOGIN7 byte size (every UTF-8 byte produces <= 4 UTF-16LE bytes).
-    let max_var_bytes = 64 + host_name.byte_len() * 4 + cfg.user.view().byte_len() * 4 + pw_raw.len() * 4 + cfg.application_name.view().byte_len() * 4 + cfg.host.view().byte_len() * 4 + clt_int_name.byte_len() * 4 + cfg.database.view().byte_len() * 4 + sspi_bytes.len() + 16;
+    let max_var_bytes = 64 + host_name.byte_len() * 4 + cfg.user.view().byte_len() * 4 + pw_raw.len() * 4 + cfg.application_name.view().byte_len() * 4 + cfg.host.view().byte_len() * 4 + clt_int_name.byte_len() * 4 + cfg.database.view().byte_len() * 4 + sspi_bytes.len() + tok_bound + 16;
     let total_bound = LOGIN7_FIXED_LEN + max_var_bytes + 32;
     out.clear();
     out.reserve(total_bound);
@@ -1059,9 +1148,9 @@ fn write_login7_inner(cfg: &TdsConfig, sspi_bytes: Slice<u8>, out: &mut ArrayLis
     let feat_off = out.len() as u32;
     patch_u32_le(out, ext_ptr_off as usize, feat_off);
     if (use_fedauth) {
-        out.push(FEATURE_FEDAUTH);
-        push_u32_le(out, 1);
-        out.push(FEDAUTH_OPT_ADAL);
+        if let tok = &cfg.access_token {
+            try build_fedauth_feature(tok, fedauth_adal, out);
+        }
     }
     out.push(FEATURE_UTF8_SUPPORT);
     push_u32_le(out, 0); // FeatureDataLen = 0

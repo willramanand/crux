@@ -3578,6 +3578,13 @@ fn is_mysql_ddl_sql(sql: StringView): bool {
             i += 1;
             continue;
         }
+        if (ch == b'#') {
+            i += 1;
+            while (i < n && b[i] != b'\n') {
+                i += 1;
+            }
+            continue;
+        }
         if (ch == b'-' && i + 1 < n && b[i + 1] == b'-') {
             i += 2;
             while (i < n && b[i] != b'\n') {
@@ -3597,6 +3604,28 @@ fn is_mysql_ddl_sql(sql: StringView): bool {
             }
             continue;
         }
+        if (ch == b'\'' || ch == b'"' || ch == b'`') {
+            let quote = ch;
+            i += 1;
+            while (i < n) {
+                let qc = b[i];
+                if (qc == b'\\' && quote != b'`' && i + 1 < n) {
+                    i += 2;
+                    continue;
+                }
+                if (qc == quote) {
+                    if (i + 1 < n && b[i + 1] == quote) {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            at_stmt_start = false;
+            continue;
+        }
         if (at_stmt_start && is_sql_ident_byte(ch)) {
             let start = i;
             while (i < n && is_sql_ident_byte(b[i])) {
@@ -3606,7 +3635,19 @@ fn is_mysql_ddl_sql(sql: StringView): bool {
             if (eq_word_ascii_ci(w, "create") || eq_word_ascii_ci(w, "drop") || eq_word_ascii_ci(
                 w,
                 "alter"
-            ) || eq_word_ascii_ci(w, "truncate") || eq_word_ascii_ci(w, "rename")) {
+            ) || eq_word_ascii_ci(w, "truncate") || eq_word_ascii_ci(w, "rename") || eq_word_ascii_ci(
+                w,
+                "grant"
+            ) || eq_word_ascii_ci(w, "revoke") || eq_word_ascii_ci(w, "lock") || eq_word_ascii_ci(
+                w,
+                "unlock"
+            ) || eq_word_ascii_ci(w, "begin") || eq_word_ascii_ci(w, "start") || eq_word_ascii_ci(
+                w,
+                "commit"
+            ) || eq_word_ascii_ci(w, "rollback") || eq_word_ascii_ci(w, "savepoint") || eq_word_ascii_ci(
+                w,
+                "release"
+            ) || eq_word_ascii_ci(w, "set") || eq_word_ascii_ci(w, "use")) {
                 return true;
             }
             at_stmt_start = false;
@@ -3703,8 +3744,16 @@ fn MySqlConn.try_pump_one_packet(self: &mut Self): bool fails SqlError {
     return ok(false);
 }
 
+fn MySqlConn.batch_recv_len(self: &Self): usize {
+    if (self.comp_codec != null) {
+        return self.wire_recv.len();
+    }
+    return self.recv.len();
+}
+
 fn MySqlConn.try_read_batch_bytes(self: &mut Self, allow_interrupt: bool): bool fails SqlError {
     let has_compress = self.comp_codec != null;
+    let buf_cap = self.config.max_packet + 65536;
     var tmp: u8[16384] = [0; 16384];
     var reads: usize = 0;
     var read_any = false;
@@ -3713,7 +3762,13 @@ fn MySqlConn.try_read_batch_bytes(self: &mut Self, allow_interrupt: bool): bool 
             self.interrupted_kind = 1;
             return err(SqlError.with_detail(.server_error, 1317, "query cancelled"));
         }
-        match self.transport.read(tmp[0..16384]) {
+        let cur_len = self.batch_recv_len();
+        if (cur_len >= buf_cap) {
+            return ok(read_any);
+        }
+        let avail = buf_cap - cur_len;
+        let to_read = if (avail < 16384) { avail } else { 16384 };
+        match self.transport.read(tmp[0..to_read]) {
             ok(n) => {
                 if (n == 0) {
                     if (read_any) {
@@ -4016,7 +4071,15 @@ fn MySqlConn.process_batch_recv(
                             MySqlConn.WireDriver.row(&*self)
                         );
                         self.reader.release_current(&mut self.recv);
-                        st.cur_rows.push(try move row_res);
+                        match move row_res {
+                            ok(r) => {
+                                st.cur_rows.push(move r);
+                            },
+                            err(e) => {
+                                self.broken = true;
+                                return err(move e);
+                            },
+                        }
                     } else {
                         self.reader.release_current(&mut self.recv);
                     }
@@ -4139,6 +4202,10 @@ fn MySqlConn.execute_batch_pipeline_io(
                             return err(move pe);
                         },
                     }
+                    let buf_cap = self.config.max_packet + 65536;
+                    if (self.transport.has_buffered_input() && self.batch_recv_len() < buf_cap) {
+                        continue;
+                    }
                     match self.wait_batch_socket(Interest.read_write, deadline, true) {
                         ok() => {},
                         err(we) => {
@@ -4201,6 +4268,10 @@ fn MySqlConn.execute_batch_pipeline_io(
                     _ => false,
                 };
                 if (is_wb) {
+                    let buf_cap = self.config.max_packet + 65536;
+                    if (self.transport.has_buffered_input() && self.batch_recv_len() < buf_cap) {
+                        continue;
+                    }
                     match self.wait_batch_socket(Interest.read_write, deadline, true) {
                         ok() => {},
                         err(we) => {
@@ -4276,6 +4347,10 @@ fn MySqlConn.execute_batch_pipeline_io(
         if (st.cur >= cmds.len()) {
             break;
         }
+        let buf_cap = self.config.max_packet + 65536;
+        if (read_any || (self.transport.has_buffered_input() && self.batch_recv_len() < buf_cap)) {
+            continue;
+        }
         match self.wait_batch_socket(Interest.readable, deadline, true) {
             ok() => {},
             err(we) => {
@@ -4301,8 +4376,13 @@ fn MySqlConn.execute_batch_pipeline_io(
     return ok((move st.out, move err_pair));
 }
 
-/// Executes a batch of SQL operations atomically in order using pipelined MySQL wire commands
-/// with interleaved non-blocking write-drain and response-reading (preventing >4 MiB deadlocks).
+/// Executes a batch of SQL operations in order using pipelined MySQL wire commands with
+/// interleaved non-blocking write-drain and response-reading (preventing >4 MiB deadlocks).
+///
+/// Transactional DDL / session-control statements (CREATE, DROP, ALTER, TRUNCATE, RENAME, GRANT,
+/// REVOKE, LOCK, UNLOCK, BEGIN, START, COMMIT, ROLLBACK, SAVEPOINT, RELEASE, SET, USE) execute
+/// in isolated solo barrier segments so an earlier failing statement prevents subsequent DDL from
+/// running; once executed, MySQL DDL implicitly commits and cannot be rolled back inside a batch.
 pub fn MySqlConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<BatchResult> fails SqlError {
     if (ops.is_empty()) {
         return ok(ArrayList<BatchResult>.new());
@@ -4348,24 +4428,23 @@ pub fn MySqlConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<
     }
 
     var results = ArrayList<BatchResult>.with_capacity(ops.len());
+    var saw_committed_ddl = false;
     var seg_start: usize = 0;
     while (seg_start < ops.len()) {
-        var seg_saw_ddl = false;
         var seg_end = seg_start;
-        while (seg_end < ops.len()) {
-            let want_ps = (ops[seg_end].params.len() > 0 || ops[seg_end].is_query) && !ddl_flags[seg_end];
-            if (want_ps && seg_saw_ddl) {
-                break;
+        if (ddl_flags[seg_start]) {
+            seg_end = seg_start + 1;
+        } else {
+            while (seg_end < ops.len() && !ddl_flags[seg_end]) {
+                seg_end += 1;
             }
-            if (ddl_flags[seg_end]) {
-                seg_saw_ddl = true;
-            }
-            seg_end += 1;
         }
 
-        // Pre-prepare unique parameterized or query cache misses in this segment.
+        // Pre-prepare unique parameterized/query operations in this segment.
+        // Keep statement IDs pinned for both cache hits and misses across the full segment
+        // and defer closing any cache-evicted IDs until after `execute_batch_pipeline_io`.
         var temp_stmt_ids = ArrayList<u32>.new();
-        var seg_prep_sqls = ArrayList<String>.new();
+        var seg_prep_keys = ArrayList<String>.new();
         var seg_prep_ids = ArrayList<u32>.new();
         var seg_prep_nps = ArrayList<u16>.new();
         var seg_prep_text = ArrayList<bool>.new();
@@ -4373,27 +4452,35 @@ pub fn MySqlConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<
         while (pi < seg_end) {
             let want_ps = (ops[pi].params.len() > 0 || ops[pi].is_query) && !ddl_flags[pi];
             if (want_ps) {
+                let cache_key = ops[pi].sql.view();
                 let wsql = rew_sqls[pi].view();
-                if (!self.stmt_cache.contains(wsql)) {
-                    var found_local = false;
-                    var li: usize = 0;
-                    while (li < seg_prep_sqls.len()) {
-                        if (seg_prep_sqls[li].view() == wsql) {
-                            found_local = true;
-                            break;
-                        }
-                        li += 1;
+                var found_local = false;
+                var li: usize = 0;
+                while (li < seg_prep_keys.len()) {
+                    if (seg_prep_keys[li].view() == cache_key) {
+                        found_local = true;
+                        break;
                     }
-                    if (!found_local) {
+                    li += 1;
+                }
+                if (!found_local) {
+                    if let cached = self.stmt_cache.get(cache_key) {
+                        seg_prep_keys.push(String.from(cache_key));
+                        seg_prep_ids.push(cached.stmt_id);
+                        seg_prep_nps.push(cached.num_params);
+                        seg_prep_text.push(false);
+                    } else {
                         match self.prepare_on_wire(wsql, ops[pi].params.len(), deadline) {
                             ok(prep) => {
                                 let is_text_only = prep.3;
                                 if (is_text_only && ops[pi].params.len() > 0) {
-                                    self.rollback_batch_scope(
-                                        started_tx,
-                                        used_savepoint,
-                                        deadline
-                                    );
+                                    if (!saw_committed_ddl || (started_tx && self.proto_state.in_transaction())) {
+                                        self.rollback_batch_scope(
+                                            started_tx,
+                                            used_savepoint && !saw_committed_ddl,
+                                            deadline
+                                        );
+                                    }
                                     self.close_temp_stmt_ids(temp_stmt_ids.as_slice());
                                     return err(
                                         SqlError.with_detail(
@@ -4410,7 +4497,7 @@ pub fn MySqlConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<
                                     if (self.stmt_cache.capacity() > 0) {
                                         self.cached_stmt_ids.push(sid);
                                         if let evicted = self.stmt_cache.insert(
-                                            wsql,
+                                            cache_key,
                                             CachedStmt {
                                                 stmt_id: sid,
                                                 num_params: np,
@@ -4418,30 +4505,29 @@ pub fn MySqlConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<
                                             }
                                         ) {
                                             self.untrack_cached_stmt_id(evicted.value.stmt_id);
-                                            self.queue_or_close_stmt_id(evicted.value.stmt_id);
-                                            self.flush_pending_closes();
+                                            temp_stmt_ids.push(evicted.value.stmt_id);
                                         }
                                     } else {
                                         temp_stmt_ids.push(sid);
                                     }
                                 }
-                                seg_prep_sqls.push(String.from(wsql));
+                                seg_prep_keys.push(String.from(cache_key));
                                 seg_prep_ids.push(sid);
                                 seg_prep_nps.push(np);
                                 seg_prep_text.push(is_text_only);
                             },
                             err(pe) => {
-                                if (self.broken || pe.cause == .cancelled || pe.cause == .timeout) {
+                                if (!saw_committed_ddl || (started_tx && self.proto_state.in_transaction())) {
                                     self.rollback_batch_scope(
                                         started_tx,
-                                        used_savepoint,
+                                        used_savepoint && !saw_committed_ddl,
                                         deadline
                                     );
-                                    self.close_temp_stmt_ids(temp_stmt_ids.as_slice());
+                                }
+                                self.close_temp_stmt_ids(temp_stmt_ids.as_slice());
+                                if (self.broken || pe.cause == .cancelled || pe.cause == .timeout) {
                                     return err(move pe);
                                 }
-                                self.rollback_batch_scope(started_tx, used_savepoint, deadline);
-                                self.close_temp_stmt_ids(temp_stmt_ids.as_slice());
                                 return ok(
                                     build_batch_aborted_results(ops.len(), pi, move pe)
                                 );
@@ -4459,6 +4545,7 @@ pub fn MySqlConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<
         var encode_err: SqlError? = null;
         var ei = seg_start;
         while (ei < seg_end) {
+            let cache_key = ops[ei].sql.view();
             let wsql = rew_sqls[ei].view();
             var cmd_seq: u8 = 0;
             var cmd_buf = WriteBuf.with_hint(
@@ -4470,25 +4557,19 @@ pub fn MySqlConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<
             var use_text_cmd = !((ops[ei].params.len() > 0 || ops[ei].is_query) && !ddl_flags[ei]);
             var found_sid = false;
             if (!use_text_cmd) {
-                if let cached = self.stmt_cache.get(wsql) {
-                    sid = cached.stmt_id;
-                    np = cached.num_params;
-                    found_sid = true;
-                } else {
-                    var li: usize = 0;
-                    while (li < seg_prep_sqls.len()) {
-                        if (seg_prep_sqls[li].view() == wsql) {
-                            if (seg_prep_text[li]) {
-                                use_text_cmd = true;
-                            } else {
-                                sid = seg_prep_ids[li];
-                                np = seg_prep_nps[li];
-                                found_sid = true;
-                            }
-                            break;
+                var li: usize = 0;
+                while (li < seg_prep_keys.len()) {
+                    if (seg_prep_keys[li].view() == cache_key) {
+                        if (seg_prep_text[li]) {
+                            use_text_cmd = true;
+                        } else {
+                            sid = seg_prep_ids[li];
+                            np = seg_prep_nps[li];
+                            found_sid = true;
                         }
-                        li += 1;
+                        break;
                     }
+                    li += 1;
                 }
             }
             if (use_text_cmd) {
@@ -4591,7 +4672,13 @@ pub fn MySqlConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<
         }
 
         if let ee = move encode_err {
-            self.rollback_batch_scope(started_tx, used_savepoint, deadline);
+            if (!saw_committed_ddl || (started_tx && self.proto_state.in_transaction())) {
+                self.rollback_batch_scope(
+                    started_tx,
+                    used_savepoint && !saw_committed_ddl,
+                    deadline
+                );
+            }
             self.close_temp_stmt_ids(temp_stmt_ids.as_slice());
             return err(move ee);
         }
@@ -4612,13 +4699,25 @@ pub fn MySqlConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<
             },
             err(e) => {
                 if (!self.broken && (e.cause == .cancelled || e.cause == .timeout)) {
-                    self.rollback_batch_scope(started_tx, used_savepoint, deadline);
+                    if (!saw_committed_ddl || (started_tx && self.proto_state.in_transaction())) {
+                        self.rollback_batch_scope(
+                            started_tx,
+                            used_savepoint && !saw_committed_ddl,
+                            deadline
+                        );
+                    }
                 }
                 return err(move e);
             },
         }
         if let err_pair = move seg_err {
-            self.rollback_batch_scope(started_tx, used_savepoint, deadline);
+            if (!saw_committed_ddl || (started_tx && self.proto_state.in_transaction())) {
+                self.rollback_batch_scope(
+                    started_tx,
+                    used_savepoint && !saw_committed_ddl,
+                    deadline
+                );
+            }
             return ok(
                 build_batch_aborted_results(ops.len(), err_pair.0, move err_pair.1)
             );
@@ -4630,12 +4729,27 @@ pub fn MySqlConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<
             );
             si += 1;
         }
+        if (ddl_flags[seg_start]) {
+            saw_committed_ddl = true;
+            let drained = self.stmt_cache.drain();
+            var di: usize = 0;
+            while (di < drained.len()) {
+                let dsid = drained[di].value.stmt_id;
+                self.untrack_cached_stmt_id(dsid);
+                self.queue_or_close_stmt_id(dsid);
+                di += 1;
+            }
+            self.flush_pending_closes();
+            if (started_tx && seg_end < ops.len() && !self.proto_state.in_transaction()) {
+                try self.begin(&TxOptions.default());
+            }
+        }
         seg_start = seg_end;
     }
 
-    if (started_tx) {
+    if (started_tx && self.proto_state.in_transaction()) {
         try self.commit();
-    } else if (used_savepoint) {
+    } else if (used_savepoint && !saw_committed_ddl && self.proto_state.in_transaction()) {
         discard try self.exec_text_inner("RELEASE SAVEPOINT crux_batch_sp", deadline, false);
     }
     return ok(move results);

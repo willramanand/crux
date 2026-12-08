@@ -1406,6 +1406,8 @@ pub fn parse_pg_array_text(text: StringView): (ArrayList<String?>, i32) fails Sq
         i += 1;
     }
     var lbound: i32 = 1;
+    var has_bounds = false;
+    var ub_val: i64 = 0;
     if (i < b.len() && b[i] == b'[') {
         var dims: usize = 0;
         while (i < b.len() && b[i] == b'[') {
@@ -1448,6 +1450,17 @@ pub fn parse_pg_array_text(text: StringView): (ArrayList<String?>, i32) fails Sq
             if (i == ub_start || i >= b.len() || b[i] != b']') {
                 return err(mismatch_err("invalid PostgreSQL array upper bound prefix"));
             }
+            let ub_sv = match utf8::view(b[ub_start..i]) {
+                ok(v) => v,
+                err(_) => {
+                    return err(mismatch_err("invalid UTF-8 in array upper bound"));
+                },
+            };
+            ub_val = try parse_i64_strict(ub_sv);
+            if (ub_val < -2147483648 || ub_val > 2147483647) {
+                return err(mismatch_err("PostgreSQL array upper bound out of i32 range"));
+            }
+            has_bounds = true;
             i += 1; // skip ']'
             while (i < b.len() && is_pg_ws(b[i])) {
                 i += 1;
@@ -1476,6 +1489,9 @@ pub fn parse_pg_array_text(text: StringView): (ArrayList<String?>, i32) fails Sq
         }
         if (i != b.len()) {
             return err(mismatch_err("trailing characters after PostgreSQL array"));
+        }
+        if (has_bounds) {
+            return err(mismatch_err("empty PostgreSQL array cannot declare non-empty bounds"));
         }
         return ok((move items, 1));
     }
@@ -1602,6 +1618,12 @@ pub fn parse_pg_array_text(text: StringView): (ArrayList<String?>, i32) fails Sq
     }
     if (i != b.len()) {
         return err(mismatch_err("trailing characters after PostgreSQL array"));
+    }
+    if (has_bounds) {
+        let lb64 = lbound as i64;
+        if (ub_val < lb64 || (ub_val - lb64 + 1) != (items.len() as i64)) {
+            return err(mismatch_err("PostgreSQL array bounds do not match element count"));
+        }
     }
     return ok((move items, lbound));
 }

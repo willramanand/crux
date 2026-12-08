@@ -1683,7 +1683,7 @@ pub fn parse_next_token_stream(
             let info_id = body[p];
             let dlen = ((body[p + 1] as u32) | ((body[p + 2] as u32) << 8) | ((body[p + 3] as u32) << 16) | ((body[p + 4] as u32) << 24)) as usize;
             let doff = ((body[p + 5] as u32) | ((body[p + 6] as u32) << 8) | ((body[p + 7] as u32) << 16) | ((body[p + 8] as u32) << 24)) as usize;
-            if (doff < header_end || dlen > total_len - doff) {
+            if (doff < header_end || doff > total_len || dlen > total_len - doff) {
                 return err(proto_err("FEDAUTHINFO entry offset out of bounds"));
             }
             if ((info_id == 0x01 || info_id == 0x02) && dlen > 0) {

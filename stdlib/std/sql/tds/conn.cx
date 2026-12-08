@@ -558,7 +558,13 @@ fn send_and_recv_prelogin_io<S: io::Read + io::Write>(
     deadline: Instant?
 ): prelogin::PreloginData fails SqlError {
     var pre_body = WriteBuf.new(256);
-    match prelogin::write_prelogin(&mut pre_body, enc_byte, cfg.instance.view(), 0) {
+    match prelogin::write_prelogin_with_fedauth(
+        &mut pre_body,
+        enc_byte,
+        cfg.instance.view(),
+        0,
+        cfg.access_token != null
+    ) {
         ok() => {},
         err(e) => {
             return err(SqlError.with_detail(.protocol_error, 0, e.description()));
@@ -601,7 +607,7 @@ fn establish_tls8_transport(
     recv: &mut RecvBuf,
     pr: &mut packet::PacketReader,
     deadline: Instant?
-): Transport fails SqlError {
+): (Transport, bool) fails SqlError {
     var transport = move transport_in;
     let ctx = try build_tds_tls_context(cfg, true);
     var sess = match ctx.new_session_sql(cfg.host.view(), cfg.verify_hostname) {
@@ -682,7 +688,8 @@ fn establish_tls8_transport(
         );
     }
     set_transport_nonblocking(tls_stream.get_mut().inner_mut());
-    return ok(Transport.of_stream(TdsTlsWireStream { tls: move tls_stream }));
+    let srv_fa = if let fa = inner_pre.fedauth_required { fa != 0 } else { false };
+    return ok((Transport.of_stream(TdsTlsWireStream { tls: move tls_stream }), srv_fa));
 }
 
 /// Runs TDS 7.x TLS handshake wrapped inside `PKT_PRELOGIN` (`0x12`) packets over `transport`.
@@ -979,11 +986,11 @@ fn negotiate_tds_transport(
     recv: &mut RecvBuf,
     pr: &mut packet::PacketReader,
     deadline: Instant?
-): (Transport, bool) fails SqlError {
+): (Transport, bool, bool) fails SqlError {
     if (cfg.encrypt == TdsEncrypt.strict) {
         // TDS 8.0: direct TLS with ALPN `tds/8.0` first, then `PRELOGIN` inside TLS.
-        var tls_t = try establish_tls8_transport(move transport_in, cfg, recv, pr, deadline);
-        return ok((move tls_t, true));
+        let res8 = try establish_tls8_transport(move transport_in, cfg, recv, pr, deadline);
+        return ok((move res8.0, true, res8.1));
     }
 
     // TDS 7.x: plaintext `PRELOGIN` first (`ENCRYPT_ON`), then in-PRELOGIN TLS unless `optional` + `ENCRYPT_NOT_SUP`.
@@ -998,6 +1005,7 @@ fn negotiate_tds_transport(
         deadline
     );
     var plain_t = move adapter.t;
+    let srv_fa = if let fa = pre.fedauth_required { fa != 0 } else { false };
     let srv_enc = if let e_byte = pre.encryption {
         e_byte
     } else {
@@ -1029,7 +1037,7 @@ fn negotiate_tds_transport(
             return err(move se);
         }
         set_transport_nonblocking(&mut plain_t);
-        return ok((move plain_t, false));
+        return ok((move plain_t, false, srv_fa));
     }
     if (srv_enc == prelogin::ENCRYPT_ON || srv_enc == prelogin::ENCRYPT_REQ) {
         var tls_t = try establish_tls7_in_prelogin_transport(
@@ -1040,7 +1048,7 @@ fn negotiate_tds_transport(
             cfg.packet_size,
             deadline
         );
-        return ok((move tls_t, true));
+        return ok((move tls_t, true, srv_fa));
     }
     return err(
         SqlError.with_detail(.protocol_error, 0, "unknown TDS PRELOGIN ENCRYPTION value")
@@ -1097,6 +1105,7 @@ fn TdsConn.connect_internal(
     );
     var transport = move neg.0;
     let tls_active = neg.1;
+    let srv_fedauth_required = neg.2;
     if (cfg.access_token != null && !tls_active) {
         return err(
             auth_err("TDS FEDAUTH requires active TLS encryption; cleartext token refused")
@@ -1158,18 +1167,26 @@ fn TdsConn.connect_internal(
     };
 
     // Send `LOGIN7` (`0x10`) using nonblocking deadlined I/O.
+    let use_fedauth = conn.config.access_token != null;
+    let fedauth_adal = use_fedauth && srv_fedauth_required;
     var ntlm_client: ntlm::NtlmClient? = null;
     var login_body = ArrayList<u8>.with_capacity(512);
     if (conn.config.use_ntlm) {
-        let (nc, type1) = ntlm::NtlmClient.start(
+        let (nc, type1) = match ntlm::NtlmClient.start(
             conn.config.user.view(),
             conn.config.domain.view(),
             conn.config.workstation.view()
-        );
+        ) {
+            ok(p) => move p,
+            err(e) => {
+                return err(auth_err(e.description()));
+            },
+        };
         ntlm_client = move nc;
-        match login::write_login7_with_sspi(
+        match login::write_login7_with_auth(
             &conn.config,
             type1.as_slice(),
+            false,
             &mut login_body
         ) {
             ok() => {},
@@ -1179,7 +1196,13 @@ fn TdsConn.connect_internal(
             },
         }
     } else {
-        match login::write_login7(&conn.config, &mut login_body) {
+        var empty_sspi = ArrayList<u8>.new();
+        match login::write_login7_with_auth(
+            &conn.config,
+            empty_sspi.as_slice(),
+            fedauth_adal,
+            &mut login_body
+        ) {
             ok() => {},
             err(e) => {
                 std::crypto::cleanse(login_body.as_mut_slice());
@@ -1325,7 +1348,7 @@ fn TdsConn.connect_internal(
                 conn.begin_response_stream();
                 continue;
             }
-            if ((saw_fedauth_info || (fedauth_acked && !got_loginack)) && !sent_fedauth) {
+            if ((saw_fedauth_info || (fedauth_adal && fedauth_acked && !got_loginack)) && !sent_fedauth) {
                 if (!conn.tls_active) {
                     return err(auth_err("TDS FEDAUTH refused: TLS is not active"));
                 }
@@ -1367,7 +1390,7 @@ fn TdsConn.connect_internal(
     if (has_route) {
         return ok(ConnectStep.route { host: move route_host, port: route_port });
     }
-    if (conn.config.access_token != null && !sent_fedauth) {
+    if (use_fedauth && !sent_fedauth && !(!fedauth_adal && fedauth_acked)) {
         return err(auth_err("SQL Server did not complete FEDAUTH negotiation"));
     }
     if (!got_loginack) {
