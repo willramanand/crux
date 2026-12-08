@@ -1,0 +1,256 @@
+/// MySQL client/server packet framing (`docs/architecture/sql-native-drivers.md`, M1.1).
+///
+/// Pure sans-IO framing over `std::sql::wire::buf::{RecvBuf, WriteBuf}` (zero sockets):
+/// - 3-byte little-endian payload length + 1-byte sequence id (`seq_id`, mod 256).
+/// - Outgoing payloads larger than `MAX_PAYLOAD_SPLIT` (`0xFFFFFF`, 16 MiB - 1) are split into
+///   `0xFFFFFF` chunks ending with a `< 0xFFFFFF` packet (0-length terminator when an exact
+///   multiple of `0xFFFFFF`).
+/// - Incoming multi-packet sequences are reassembled with strict `seq_id` continuity checks,
+///   clamped reserve hints, and a configurable `max_packet` cap (default 64 MiB).
+///
+/// Layer: os.
+module std::sql::mysql::packet;
+
+import std::collection::ArrayList;
+import std::fmt;
+import std::ops::Eq;
+import std::sql::wire::buf;
+import std::sql::wire::buf::BufError;
+import std::sql::wire::buf::RecvBuf;
+import std::sql::wire::buf::WriteBuf;
+import std::string::StringView;
+
+/// Largest single MySQL packet payload (16 MiB - 1 = `0xFFFFFF`).
+pub const MAX_PAYLOAD_SPLIT: usize = 16777215;
+
+/// Default maximum reassembled MySQL message size (64 MiB).
+pub const DEFAULT_MAX_PACKET: usize = 67108864;
+
+/// Length of the MySQL packet header (3-byte length + 1-byte sequence id).
+pub const HEADER_LEN: usize = 4;
+
+/// Why incoming packet framing or reassembly failed.
+pub enum PacketError impl fmt::Describe, Eq {
+    /// Incoming sequence id did not match the expected value.
+    bad_seq { pub expected: u8, pub got: u8 },
+    /// Claimed chunk or reassembled message exceeded `max_packet`.
+    too_large,
+    /// Malformed header or buffer error.
+    malformed,
+}
+
+/// Stable numeric id of `self`.
+pub fn PacketError.code(self: &Self): u32 {
+    return match self {
+        .bad_seq { expected: _, got: _ } => 1,
+        .too_large => 2,
+        .malformed => 3,
+    };
+}
+
+/// Equality check for `PacketError`.
+pub fn PacketError.eq(self: &Self, other: &Self): bool {
+    match self {
+        .bad_seq { expected: e1, got: g1 } => {
+            match other {
+                .bad_seq { expected: e2, got: g2 } => {
+                    return *e1 == *e2 && *g1 == *g2;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .too_large => {
+            return match other {
+                .too_large => true,
+                _ => false,
+            };
+        },
+        .malformed => {
+            return match other {
+                .malformed => true,
+                _ => false,
+            };
+        },
+    }
+}
+
+/// Human-readable description of a packet framing error.
+pub fn PacketError.description(self: &Self): StringView {
+    return match self {
+        .bad_seq { expected: _, got: _ } => "MySQL packet sequence id mismatch",
+        .too_large => "MySQL packet exceeds max_packet limit",
+        .malformed => "malformed MySQL packet framing",
+    };
+}
+
+/// Increments a MySQL packet sequence id wrapping modulo 256.
+pub fn seq_next(seq: u8): u8 {
+    return (((seq as u16) + 1) & 0xFF) as u8;
+}
+
+/// Frames `payload` into one or more MySQL packets on `out`, advancing `seq` per chunk.
+/// Payloads >= `MAX_PAYLOAD_SPLIT` are split into `0xFFFFFF` chunks with a terminating
+/// `< 0xFFFFFF` packet (a zero-byte packet if `payload.len()` is a non-zero multiple of `0xFFFFFF`).
+/// @fails BufError if `out`'s cap is exceeded.
+pub fn write_packet(out: &mut WriteBuf, seq: &mut u8, payload: Slice<u8>) fails BufError {
+    if (payload.len() == 0) {
+        try out.put_u24_le(0);
+        try out.put_u8(*seq);
+        *seq = seq_next(*seq);
+        return ok();
+    }
+    var off: usize = 0;
+    var last_full = false;
+    while (off < payload.len()) {
+        var chunk = payload.len() - off;
+        if (chunk > MAX_PAYLOAD_SPLIT) {
+            chunk = MAX_PAYLOAD_SPLIT;
+        }
+        try out.put_u24_le(chunk as u32); // bounded: <= MAX_PAYLOAD_SPLIT (0xFFFFFF)
+        try out.put_u8(*seq);
+        try out.put_bytes(payload[off..off + chunk]);
+        *seq = seq_next(*seq);
+        off += chunk;
+        last_full = chunk == MAX_PAYLOAD_SPLIT;
+    }
+    if (last_full) {
+        try out.put_u24_le(0);
+        try out.put_u8(*seq);
+        *seq = seq_next(*seq);
+    }
+    return ok();
+}
+
+/// Incremental sans-IO MySQL packet reader and multi-packet reassembler.
+///
+/// Single-packet messages (`< 0xFFFFFF`) are borrowed zero-copy directly from `RecvBuf` until
+/// the next `next_packet` or `release_current` call. Multi-packet messages are reassembled into
+/// `multi_buf` up to `max_packet`.
+pub struct PacketReader {
+    limit: usize;
+    next_seq: u8;
+    in_progress: bool;
+    multi_buf: ArrayList<u8>;
+    pending_consume: usize;
+    last_from_multi: bool;
+    last_len: usize;
+}
+
+/// Creates a `PacketReader` with `max_packet` total payload limit and initial `seq = 0`.
+pub fn PacketReader.new(max_packet: usize): Self {
+    return PacketReader {
+        limit: max_packet,
+        next_seq: 0,
+        in_progress: false,
+        multi_buf: ArrayList<u8>.new(),
+        pending_consume: 0,
+        last_from_multi: false,
+        last_len: 0,
+    };
+}
+
+/// Expected sequence id of the next incoming packet.
+pub fn PacketReader.seq(self: &Self): u8 {
+    return self.next_seq;
+}
+
+/// Sets the expected sequence id (e.g. after sending outgoing packets).
+pub fn PacketReader.set_seq(self: &mut Self, seq: u8) {
+    self.next_seq = seq;
+}
+
+/// Maximum reassembled payload size allowed.
+pub fn PacketReader.max_packet(self: &Self): usize {
+    return self.limit;
+}
+
+/// Drops the active single-packet borrow from `recv` (must be called before feeding more bytes
+/// if `next_packet` previously returned `true`).
+pub fn PacketReader.release_current(self: &mut Self, recv: &mut RecvBuf) {
+    if (self.pending_consume > 0) {
+        discard recv.consume(self.pending_consume);
+        self.pending_consume = 0;
+    }
+    self.last_len = 0;
+    self.last_from_multi = false;
+}
+
+/// Resets sequence id and any in-progress reassembly at the start of a new MySQL command.
+pub fn PacketReader.reset_command(self: &mut Self, recv: &mut RecvBuf) {
+    self.release_current(recv);
+    self.next_seq = 0;
+    self.in_progress = false;
+    self.multi_buf.clear();
+}
+
+/// Advances the reader over `recv`. Returns `true` when a complete MySQL message is ready to read
+/// via `payload(recv)`, or `false` when more wire bytes must be fed into `recv`.
+/// @fails PacketError on `seq_id` mismatch or if total payload exceeds `max_packet`.
+pub fn PacketReader.next_packet(self: &mut Self, recv: &mut RecvBuf): bool fails PacketError {
+    self.release_current(recv);
+    while (true) {
+        if (recv.len() < HEADER_LEN) {
+            return ok(false);
+        }
+        let hdr = recv.unread();
+        let chunk_len = (hdr[0] as usize) | ((hdr[1] as usize) << 8) | ((hdr[2] as usize) << 16);
+        let pkt_seq = hdr[3];
+        if (pkt_seq != self.next_seq) {
+            return err(PacketError.bad_seq { expected: self.next_seq, got: pkt_seq });
+        }
+        let base_len = if (self.in_progress) { self.multi_buf.len() } else { 0 };
+        if (chunk_len > self.limit || base_len > self.limit - chunk_len) {
+            return err(PacketError.too_large);
+        }
+        if (recv.len() < HEADER_LEN + chunk_len) {
+            recv.reserve_hint(HEADER_LEN + chunk_len);
+            return ok(false);
+        }
+        self.next_seq = seq_next(self.next_seq);
+        if (!self.in_progress && chunk_len < MAX_PAYLOAD_SPLIT) {
+            // Fast path: keep single-packet payload in place inside `recv` (zero-copy).
+            discard recv.consume(HEADER_LEN);
+            self.pending_consume = chunk_len;
+            self.last_from_multi = false;
+            self.last_len = chunk_len;
+            return ok(true);
+        }
+        if (!self.in_progress) {
+            self.multi_buf.clear();
+            let hint = buf::clamp_reserve(chunk_len + 4096, self.limit);
+            discard self.multi_buf.try_reserve(hint);
+            self.in_progress = true;
+        }
+        if (chunk_len > 0) {
+            let chunk = recv.unread()[HEADER_LEN..HEADER_LEN + chunk_len];
+            match self.multi_buf.try_extend_from_slice(chunk) {
+                ok() => {},
+                err(_) => { // fallback: allocation failure mapped to too_large
+                    return err(PacketError.too_large);
+                },
+            }
+        }
+        discard recv.consume(HEADER_LEN + chunk_len);
+        if (chunk_len < MAX_PAYLOAD_SPLIT) {
+            self.in_progress = false;
+            self.last_from_multi = true;
+            self.last_len = self.multi_buf.len();
+            return ok(true);
+        }
+    }
+    return ok(false);
+}
+
+/// The payload bytes of the last message returned by `next_packet`.
+pub fn PacketReader.payload(self: &Self, recv: &RecvBuf): Slice<u8> from self, recv {
+    if (self.last_from_multi) {
+        return self.multi_buf.as_slice();
+    }
+    let unread = recv.unread();
+    if (self.last_len > unread.len()) {
+        return unread[0..0];
+    }
+    return unread[0..self.last_len];
+}

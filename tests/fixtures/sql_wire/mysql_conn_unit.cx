@@ -1,0 +1,756 @@
+// M1.2-M1.3 + M2: Scripted loopback TCP tests for MySqlConn / MySqlConfig / Connection.connect_mysql.
+// Exit code = index of first failed check (0 = all pass).
+module t::sql_wire_mysql_conn;
+
+import std::collection::ArrayList;
+import std::io;
+import std::io::stdio;
+import std::net::addr::SocketAddr;
+import std::net::tcp::TcpListener;
+import std::net::tcp::TcpStream;
+import std::sql;
+import std::sql::error::SqlCause;
+import std::sql::error::SqlError;
+import std::sql::error::SqlErrorKind;
+import std::sql::mysql::conn::MySqlConfig;
+import std::sql::mysql::conn::MySqlConn;
+import std::sql::mysql::conn::MySqlSslMode;
+import std::sql::mysql::packet;
+import std::sql::mysql::proto;
+import std::sql::wire::buf::WriteBuf;
+import std::sql::wire::secret::Secret;
+import std::string::String;
+import std::string::StringView;
+import std::thread;
+import std::time::Duration;
+
+struct T {
+    n: i32;
+    first: i32;
+}
+
+fn T.ok(self: &mut Self, good: bool, what: StringView) {
+    self.n += 1;
+    if (!good) {
+        discard stdio::println($"FAIL #{self.n}: {what}");
+        if (self.first == 0) {
+            self.first = self.n;
+        }
+    }
+}
+
+fn write_all_tcp(s: &mut TcpStream, bytes: Slice<u8>): bool {
+    var at: usize = 0;
+    while (at < bytes.len()) {
+        match s.write(bytes[at..bytes.len()]) {
+            ok(n) => {
+                if (n == 0) {
+                    return false;
+                }
+                at += n;
+            },
+            err(_) => {
+                return false;
+            },
+        }
+    }
+    return true;
+}
+
+fn send_pkt(s: &mut TcpStream, seq: &mut u8, payload: Slice<u8>): bool {
+    var out = WriteBuf.new(payload.len() + 32);
+    match packet::write_packet(&mut out, seq, payload) {
+        ok() => {},
+        err(_) => {
+            return false;
+        },
+    }
+    return write_all_tcp(s, out.as_slice());
+}
+
+fn read_exact(s: &mut TcpStream, n: usize): ArrayList<u8>? {
+    var out = ArrayList<u8>.with_capacity(n);
+    var tmp: u8[4096] = [0; 4096];
+    while (out.len() < n) {
+        let want = n - out.len();
+        var cap: usize = want;
+        if (cap > 4096) {
+            cap = 4096;
+        }
+        match s.read(tmp[0..cap]) {
+            ok(got) => {
+                if (got == 0) {
+                    return null;
+                }
+                out.extend_from_slice(tmp[0..got]);
+            },
+            err(_) => {
+                return null;
+            },
+        }
+    }
+    return move out;
+}
+
+struct WirePkt {
+    seq: u8;
+    body: ArrayList<u8>;
+}
+
+fn read_pkt(s: &mut TcpStream): WirePkt? {
+    if let hdr = read_exact(s, 4) {
+        let len = (hdr[0] as usize) | ((hdr[1] as usize) << 8) | ((hdr[2] as usize) << 16);
+        let seq = hdr[3];
+        if let body = read_exact(s, len) {
+            return WirePkt { seq: seq, body: move body };
+        }
+    }
+    return null;
+}
+
+fn build_handshake_v10(plugin: StringView, status: u16): ArrayList<u8> {
+    var w = WriteBuf.new(256);
+    discard w.put_u8(10);
+    discard w.put_cstr("8.4.0-mock".bytes());
+    discard w.put_u32_le(42);
+    let part1: u8[8] = [1, 2, 3, 4, 5, 6, 7, 8];
+    discard w.put_bytes(part1[0..8]);
+    discard w.put_u8(0);
+    let caps: u32 = proto::CLIENT_LONG_PASSWORD | proto::CLIENT_FOUND_ROWS | proto::CLIENT_LONG_FLAG | proto::CLIENT_CONNECT_WITH_DB | proto::CLIENT_PROTOCOL_41 | proto::CLIENT_TRANSACTIONS | proto::CLIENT_SECURE_CONNECTION | proto::CLIENT_MULTI_RESULTS | proto::CLIENT_PS_MULTI_RESULTS | proto::CLIENT_PLUGIN_AUTH | proto::CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA | proto::CLIENT_DEPRECATE_EOF;
+    discard w.put_u16_le((caps & 0xFFFF) as u16);
+    discard w.put_u8(255);
+    discard w.put_u16_le(status);
+    discard w.put_u16_le(((caps >> 16) & 0xFFFF) as u16);
+    discard w.put_u8(21);
+    let reserved: u8[10] = [0; 10];
+    discard w.put_bytes(reserved[0..10]);
+    let part2: u8[13] = [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 0];
+    discard w.put_bytes(part2[0..13]);
+    discard w.put_cstr(plugin.bytes());
+    var out = ArrayList<u8>.with_capacity(w.len());
+    out.extend_from_slice(w.as_slice());
+    return move out;
+}
+
+fn build_ok_pkt(affected: u64, last_id: u64, status: u16): ArrayList<u8> {
+    var w = WriteBuf.new(32);
+    discard w.put_u8(0x00);
+    discard proto::write_lenenc_int(&mut w, affected);
+    discard proto::write_lenenc_int(&mut w, last_id);
+    discard w.put_u16_le(status);
+    discard w.put_u16_le(0);
+    var out = ArrayList<u8>.with_capacity(w.len());
+    out.extend_from_slice(w.as_slice());
+    return move out;
+}
+
+fn build_err_pkt(code: u16, sqlstate: StringView, msg: StringView): ArrayList<u8> {
+    var w = WriteBuf.new(64 + msg.byte_len());
+    discard w.put_u8(0xFF);
+    discard w.put_u16_le(code);
+    discard w.put_u8(b'#');
+    discard w.put_bytes(sqlstate.bytes()[0..5]);
+    discard w.put_bytes(msg.bytes());
+    var out = ArrayList<u8>.with_capacity(w.len());
+    out.extend_from_slice(w.as_slice());
+    return move out;
+}
+
+struct ListenerPair {
+    lst: TcpListener;
+    port: u16;
+}
+
+fn start_listener(): ListenerPair? {
+    let lst = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            return null;
+        },
+    };
+    let port = match lst.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return null;
+        },
+    };
+    return ListenerPair { lst: move lst, port: port };
+}
+
+fn serve_handshake_and_session(s: &mut TcpStream, plugin: StringView, init_status: u16): bool {
+    var seq: u8 = 0;
+    let hs = build_handshake_v10(plugin, init_status);
+    if (!send_pkt(s, &mut seq, hs.as_slice())) {
+        return false;
+    }
+    if let resp = read_pkt(s) {
+        seq = resp.seq + 1;
+    } else {
+        return false;
+    }
+    let okp = build_ok_pkt(0, 0, init_status);
+    if (!send_pkt(s, &mut seq, okp.as_slice())) {
+        return false;
+    }
+    // init_session sends 2 COM_QUERYs: SET NAMES ... and SET time_zone = '+00:00'
+    var i: i32 = 0;
+    while (i < 2) {
+        if let q = read_pkt(s) {
+            var qseq = q.seq + 1;
+            let qok = build_ok_pkt(0, 0, init_status);
+            if (!send_pkt(s, &mut qseq, qok.as_slice())) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn make_cfg(port: u16): MySqlConfig {
+    var cfg = MySqlConfig.default();
+    cfg.port = port;
+    cfg.user = String.from("tester");
+    cfg.password = Secret.from_bytes("pw".bytes());
+    cfg.database = String.from("db");
+    cfg.ssl_mode = MySqlSslMode.disabled;
+    cfg.connect_timeout = Duration.from_secs(3);
+    return move cfg;
+}
+
+fn test_url_config(t: &mut T) {
+    match MySqlConfig.from_url(
+        "mysql://alice:secret@127.0.0.1:4306/mydb?ssl-mode=VERIFY_IDENTITY&allowPublicKeyRetrieval=true&connectTimeout=5&stmtCache=16"
+    ) {
+        ok(c) => {
+            t.ok(c.host.view() == "127.0.0.1", "url host");
+            t.ok(c.port == 4306, "url port");
+            t.ok(c.user.view() == "alice", "url user");
+            t.ok(c.database.view() == "mydb", "url database");
+            if let m = c.ssl_mode {
+                t.ok(m == MySqlSslMode.verify_identity, "url ssl-mode");
+            } else {
+                t.ok(false, "url ssl-mode expected verify_identity");
+            }
+            t.ok(c.allow_public_key_retrieval, "url allowPublicKeyRetrieval");
+            t.ok(c.stmt_cache_capacity == 16, "url stmtCache");
+        },
+        err(_) => {
+            t.ok(false, "valid mysql url parsed");
+        },
+    }
+    match MySqlConfig.from_url("mysql://u:p@db.internal:3306/app") {
+        ok(c) => {
+            t.ok(
+                c.ssl_mode == null,
+                "remote default ssl_mode stays null (resolved to verify_identity)"
+            );
+        },
+        err(_) => {
+            t.ok(false, "remote mysql url parsed");
+        },
+    }
+    match MySqlConfig.from_url("mysql://u@localhost/db?ssl-mode=BOGUS") {
+        ok(_) => {
+            t.ok(false, "invalid ssl-mode must fail");
+        },
+        err(e) => {
+            t.ok(e.kind == SqlErrorKind.invalid_argument, "invalid ssl-mode error kind");
+        },
+    }
+    match MySqlConfig.from_url("postgres://u@localhost/db") {
+        ok(_) => {
+            t.ok(false, "non-mysql scheme must fail");
+        },
+        err(e) => {
+            t.ok(e.kind == SqlErrorKind.invalid_argument, "non-mysql scheme error kind");
+        },
+    }
+}
+
+fn test_mitm_guard(t: &mut T) {
+    let pair = if let x = start_listener() {
+        move x
+    } else {
+        t.ok(false, "listen mitm");
+        return;
+    };
+    let lst = move pair.lst;
+    let port = pair.port;
+    let th = thread::start(
+        fn [move lst](): i32 {
+            var acc = match lst.accept() {
+                ok(a) => move a,
+                err(_) => {
+                    return 1;
+                }
+            };
+            var s = move acc.0;
+            var seq: u8 = 0;
+            let hs = build_handshake_v10("caching_sha2_password", 0);
+            if (!send_pkt(&mut s, &mut seq, hs.as_slice())) {
+                return 2;
+            }
+            if let resp = read_pkt(&mut s) {
+                seq = resp.seq + 1;
+            } else {
+                return 3;
+            }
+            let full_req: u8[2] = [0x01, 0x04];
+            discard send_pkt(&mut s, &mut seq, full_req[0..2]);
+            return 0;
+        }
+    );
+    let cfg = make_cfg(port);
+    match sql::Connection.connect_mysql(&cfg) {
+        ok(_) => {
+            t.ok(
+                false,
+                "non-TLS caching_sha2 full auth must be refused without allowPublicKeyRetrieval"
+            );
+        },
+        err(e) => {
+            t.ok(
+                e.kind == SqlErrorKind.server_error && e.cause == SqlCause.auth_failed,
+                "MITM guard returns auth_failed"
+            );
+        },
+    }
+    discard (move th).join();
+}
+
+fn test_clear_password_refused(t: &mut T) {
+    let pair = if let x = start_listener() {
+        move x
+    } else {
+        t.ok(false, "listen clear");
+        return;
+    };
+    let lst = move pair.lst;
+    let port = pair.port;
+    let th = thread::start(
+        fn [move lst](): i32 {
+            var acc = match lst.accept() {
+                ok(a) => move a,
+                err(_) => {
+                    return 1;
+                }
+            };
+            var s = move acc.0;
+            var seq: u8 = 0;
+            let hs = build_handshake_v10("mysql_clear_password", 0);
+            discard send_pkt(&mut s, &mut seq, hs.as_slice());
+            return 0;
+        }
+    );
+    let cfg = make_cfg(port);
+    match MySqlConn.connect(&cfg) {
+        ok(_) => {
+            t.ok(false, "mysql_clear_password without TLS must be refused");
+        },
+        err(e) => {
+            t.ok(
+                e.kind == SqlErrorKind.server_error && e.cause == SqlCause.auth_failed,
+                "cleartext refused cleanly"
+            );
+        },
+    }
+    discard (move th).join();
+}
+
+fn test_auth_switch_limit(t: &mut T) {
+    let pair = if let x = start_listener() {
+        move x
+    } else {
+        t.ok(false, "listen switch");
+        return;
+    };
+    let lst = move pair.lst;
+    let port = pair.port;
+    let th = thread::start(
+        fn [move lst](): i32 {
+            var acc = match lst.accept() {
+                ok(a) => move a,
+                err(_) => {
+                    return 1;
+                }
+            };
+            var s = move acc.0;
+            var seq: u8 = 0;
+            let hs = build_handshake_v10("mysql_native_password", 0);
+            if (!send_pkt(&mut s, &mut seq, hs.as_slice())) {
+                return 2;
+            }
+            var step: i32 = 0;
+            while (step < 4) {
+                if let r = read_pkt(&mut s) {
+                    seq = r.seq + 1;
+                } else {
+                    return 0;
+                }
+                var sw = WriteBuf.new(64);
+                discard sw.put_u8(0xFE);
+                discard sw.put_cstr("mysql_native_password".bytes());
+                let nonce: u8[21] = [
+                    1,
+                    2,
+                    3,
+                    4,
+                    5,
+                    6,
+                    7,
+                    8,
+                    9,
+                    10,
+                    11,
+                    12,
+                    13,
+                    14,
+                    15,
+                    16,
+                    17,
+                    18,
+                    19,
+                    20,
+                    0
+                ];
+                discard sw.put_bytes(nonce[0..21]);
+                if (!send_pkt(&mut s, &mut seq, sw.as_slice())) {
+                    return 0;
+                }
+                step += 1;
+            }
+            return 0;
+        }
+    );
+    let cfg = make_cfg(port);
+    match MySqlConn.connect(&cfg) {
+        ok(_) => {
+            t.ok(false, ">3 AuthSwitchRequest redirects must fail");
+        },
+        err(e) => {
+            t.ok(
+                e.kind == SqlErrorKind.protocol_error,
+                ">3 AuthSwitchRequest gives protocol_error"
+            );
+        },
+    }
+    discard (move th).join();
+}
+
+fn test_local_infile_refusal(t: &mut T) {
+    let pair = if let x = start_listener() {
+        move x
+    } else {
+        t.ok(false, "listen infile");
+        return;
+    };
+    let lst = move pair.lst;
+    let port = pair.port;
+    let th = thread::start(
+        fn [move lst](): i32 {
+            var acc = match lst.accept() {
+                ok(a) => move a,
+                err(_) => {
+                    return 1;
+                }
+            };
+            var s = move acc.0;
+            if (!serve_handshake_and_session(&mut s, "mysql_native_password", 0)) {
+                return 2;
+            }
+            var seq: u8 = 0;
+            if let q1 = read_pkt(&mut s) {
+                seq = q1.seq + 1;
+            } else {
+                return 3;
+            }
+            var req = ArrayList<u8>.new();
+            req.push(0xFB);
+            req.extend_from_slice("/etc/passwd".bytes());
+            if (!send_pkt(&mut s, &mut seq, req.as_slice())) {
+                return 4;
+            }
+            if let empty = read_pkt(&mut s) {
+                if (empty.body.len() != 0) {
+                    return 6;
+                }
+                seq = empty.seq + 1;
+            } else {
+                return 5;
+            }
+            let ok1 = build_ok_pkt(0, 0, 0);
+            if (!send_pkt(&mut s, &mut seq, ok1.as_slice())) {
+                return 7;
+            }
+            if let q2 = read_pkt(&mut s) {
+                seq = q2.seq + 1;
+            } else {
+                return 8;
+            }
+            let ok2 = build_ok_pkt(7, 0, 0);
+            discard send_pkt(&mut s, &mut seq, ok2.as_slice());
+            return 0;
+        }
+    );
+    let cfg = make_cfg(port);
+    var c = match MySqlConn.connect(&cfg) {
+        ok(x) => move x,
+        err(_) => {
+            t.ok(false, "connect local_infile");
+            return;
+        },
+    };
+    match c.exec_text("LOAD DATA LOCAL INFILE '/etc/passwd' INTO TABLE t") {
+        ok(_) => {
+            t.ok(false, "LOCAL INFILE must fail");
+        },
+        err(e) => {
+            t.ok(
+                e.kind == SqlErrorKind.invalid_argument,
+                "LOCAL INFILE fails invalid_argument"
+            );
+        },
+    }
+    match c.exec_text("DO 1") {
+        ok(n) => {
+            t.ok(n == 7, "connection remains synced after LOCAL INFILE refusal");
+        },
+        err(_) => {
+            t.ok(false, "follow-up query after LOCAL INFILE failed");
+        },
+    }
+    t.ok((move th).join() == 0, "server verified empty packet sent for LOCAL INFILE");
+}
+
+fn test_broken_and_max_results(t: &mut T) {
+    let p1 = if let x = start_listener() {
+        move x
+    } else {
+        t.ok(false, "listen 2006");
+        return;
+    };
+    let l1 = move p1.lst;
+    let port1 = p1.port;
+    let th1 = thread::start(
+        fn [move l1](): i32 {
+            var acc = match l1.accept() {
+                ok(a) => move a,
+                err(_) => {
+                    return 1;
+                }
+            };
+            var s = move acc.0;
+            if (!serve_handshake_and_session(&mut s, "mysql_native_password", 0)) {
+                return 2;
+            }
+            if let q = read_pkt(&mut s) {
+                var seq = q.seq + 1;
+                let ep = build_err_pkt(2006, "HY000", "MySQL server has gone away");
+                discard send_pkt(&mut s, &mut seq, ep.as_slice());
+            }
+            return 0;
+        }
+    );
+    let cfg1 = make_cfg(port1);
+    var c1 = match sql::Connection.connect_mysql(&cfg1) {
+        ok(x) => move x,
+        err(_) => {
+            t.ok(false, "connect 2006");
+            return;
+        },
+    };
+    if let mc = c1.as_mysql() {
+        t.ok(mc.connection_id() == 42, "as_mysql returns MySqlConn");
+    } else {
+        t.ok(false, "as_mysql returned null");
+    }
+    let empty: sql::SqlParam[0] = [];
+    match c1.exec("SELECT 1", &empty) {
+        ok(_) => {
+            t.ok(false, "2006 must fail");
+        },
+        err(e) => {
+            t.ok(
+                e.kind == SqlErrorKind.server_error && e.cause == SqlCause.connection_lost && e.is_connection_lost(),
+                "ERR 2006 -> connection_lost"
+            );
+        },
+    }
+    match c1.exec("SELECT 2", &empty) {
+        ok(_) => {
+            t.ok(false, "broken connection must fail subsequent exec");
+        },
+        err(e) => {
+            t.ok(e.is_connection_lost(), "broken connection stays broken");
+        },
+    }
+    discard (move th1).join();
+
+    let p2 = if let x = start_listener() {
+        move x
+    } else {
+        t.ok(false, "listen 4096");
+        return;
+    };
+    let l2 = move p2.lst;
+    let port2 = p2.port;
+    let th2 = thread::start(
+        fn [move l2](): i32 {
+            var acc = match l2.accept() {
+                ok(a) => move a,
+                err(_) => {
+                    return 1;
+                }
+            };
+            var s = move acc.0;
+            if (!serve_handshake_and_session(&mut s, "mysql_native_password", 0)) {
+                return 2;
+            }
+            var seq: u8 = 0;
+            if let q = read_pkt(&mut s) {
+                seq = q.seq + 1;
+            } else {
+                return 3;
+            }
+            var k: usize = 0;
+            while (k < 4100) {
+                let ok_more = build_ok_pkt(0, 0, proto::SERVER_MORE_RESULTS_EXISTS);
+                if (!send_pkt(&mut s, &mut seq, ok_more.as_slice())) {
+                    return 0;
+                }
+                k += 1;
+            }
+            return 0;
+        }
+    );
+    let cfg2 = make_cfg(port2);
+    var c2 = match MySqlConn.connect(&cfg2) {
+        ok(x) => move x,
+        err(_) => {
+            t.ok(false, "connect 4096");
+            return;
+        },
+    };
+    match c2.exec_text("CALL many()") {
+        ok(_) => {
+            t.ok(false, ">4096 multi-results must fail");
+        },
+        err(e) => {
+            t.ok(
+                e.kind == SqlErrorKind.protocol_error,
+                ">4096 multi-results gives protocol_error"
+            );
+        },
+    }
+    discard (move th2).join();
+}
+
+fn test_no_backslash_escapes_toggle(t: &mut T) {
+    let pair = if let x = start_listener() {
+        move x
+    } else {
+        t.ok(false, "listen nbse");
+        return;
+    };
+    let lst = move pair.lst;
+    let port = pair.port;
+    let th = thread::start(
+        fn [move lst](): i32 {
+            var acc = match lst.accept() {
+                ok(a) => move a,
+                err(_) => {
+                    return 1;
+                }
+            };
+            var s = move acc.0;
+            if (!serve_handshake_and_session(&mut s, "mysql_native_password", 0)) {
+                return 2;
+            }
+            if let q1 = read_pkt(&mut s) {
+                var seq1 = q1.seq + 1;
+                let ok1 = build_ok_pkt(0, 0, proto::SERVER_STATUS_NO_BACKSLASH_ESCAPES);
+                if (!send_pkt(&mut s, &mut seq1, ok1.as_slice())) {
+                    return 4;
+                }
+            } else {
+                return 3;
+            }
+            if let q2 = read_pkt(&mut s) {
+                var seq2 = q2.seq + 1;
+                let err2 = build_err_pkt(
+                    1295,
+                    "HY000",
+                    "This command is not supported in the prepared statement protocol yet"
+                );
+                if (!send_pkt(&mut s, &mut seq2, err2.as_slice())) {
+                    return 6;
+                }
+            } else {
+                return 5;
+            }
+            if let q3 = read_pkt(&mut s) {
+                var seq3 = q3.seq + 1;
+                let ok3 = build_ok_pkt(1, 0, 0);
+                discard send_pkt(&mut s, &mut seq3, ok3.as_slice());
+            } else {
+                return 7;
+            }
+            return 0;
+        }
+    );
+    let cfg = make_cfg(port);
+    var c = match sql::Connection.connect_mysql(&cfg) {
+        ok(x) => move x,
+        err(_) => {
+            t.ok(false, "connect nbse");
+            return;
+        },
+    };
+    let empty: sql::SqlParam[0] = [];
+    match c.prepare("SELECT 'abc\\'") {
+        ok(_) => {
+            t.ok(false, "with backslash escapes ON, 'abc\\' is unterminated");
+        },
+        err(e) => {
+            t.ok(
+                e.kind == SqlErrorKind.invalid_argument,
+                "backslash escape active before toggle"
+            );
+        },
+    }
+    if let mc = c.as_mysql() {
+        match mc.exec_text("SET sql_mode='NO_BACKSLASH_ESCAPES'") {
+            ok(_) => {},
+            err(_) => {
+                t.ok(false, "exec_text toggle");
+            },
+        }
+    }
+    match c.exec("SELECT 'abc\\'", &empty) {
+        ok(n) => {
+            t.ok(n == 1, "after NO_BACKSLASH_ESCAPES flag, 'abc\\' closes string");
+        },
+        err(_) => {
+            t.ok(false, "query failed after NO_BACKSLASH_ESCAPES toggle");
+        },
+    }
+    discard (move th).join();
+}
+
+fn main(): i32 {
+    var t = T { n: 0, first: 0 };
+    test_url_config(&mut t);
+    test_mitm_guard(&mut t);
+    test_clear_password_refused(&mut t);
+    test_auth_switch_limit(&mut t);
+    test_local_infile_refusal(&mut t);
+    test_broken_and_max_results(&mut t);
+    test_no_backslash_escapes_toggle(&mut t);
+    if (t.first == 0) {
+        discard stdio::println("mysql_conn_unit PASS");
+    }
+    return t.first;
+}

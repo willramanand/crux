@@ -1,0 +1,135 @@
+// M1.1: std::sql::mysql::{packet, proto} sans-IO fuzzer target (`crux fuzz main::parse`).
+// Exercises MySQL packet framing/reassembly (with bounded max_packet) and every sans-IO parser
+// (`HandshakeV10`, `OK`, `ERR`, `EOF`, `AuthStep`, `ColumnDefinition41`, `QueryResponseStart`,
+// `TextRowOrDone`, `StmtPrepareResponse`, `BinaryRowOrDone`, length-encoded integers/strings)
+// against arbitrary untrusted bytes: must never panic, over-read, or exceed bounds.
+module main;
+
+import std::collection::ArrayList;
+import std::env;
+import std::fs;
+import std::memory::AllocRef;
+import std::sql::mysql::packet;
+import std::sql::mysql::packet::PacketReader;
+import std::sql::mysql::proto;
+import std::sql::mysql::proto::ColumnDef;
+import std::sql::mysql::proto::TextCellSpan;
+import std::sql::wire::buf::Reader;
+import std::sql::wire::buf::RecvBuf;
+import std::string::String;
+
+fn fuzz_packet_reader(data: Slice<u8>) {
+    var recv = RecvBuf.new(1048576);
+    if (data.len() > 1048576) {
+        return;
+    }
+    match recv.feed(data) {
+        ok() => {},
+        err(_) => {
+            return;
+        },
+    }
+    var pr = PacketReader.new(262144);
+    var steps: usize = 0;
+    while (steps < 32) {
+        steps += 1;
+        match pr.next_packet(&mut recv) {
+            ok(ready) => {
+                if (!ready) {
+                    break;
+                }
+                let p = pr.payload(&recv);
+                discard proto::parse_initial_packet(p);
+                discard proto::parse_ok_packet(p);
+                discard proto::parse_err_packet(p);
+                discard proto::parse_eof_packet(p);
+                discard proto::parse_auth_step_packet(p);
+                discard proto::parse_column_def41(p);
+                discard proto::parse_query_response_start(p);
+                discard proto::parse_stmt_prepare_response(p);
+            },
+            err(_) => {
+                break;
+            },
+        }
+    }
+    pr.release_current(&mut recv);
+}
+
+fn make_col(ct: u8): ColumnDef {
+    return ColumnDef {
+        name: String.from("c"),
+        character_set: 255,
+        column_length: 16,
+        column_type: ct,
+        flags: 0,
+        decimals: 0,
+    };
+}
+
+pub fn parse(data: Slice<u8>) {
+    fuzz_packet_reader(data);
+
+    // Direct payload parsers (bypass framing header so mutator directly shapes payloads).
+    discard proto::parse_initial_packet(data);
+    discard proto::parse_ok_packet(data);
+    discard proto::parse_err_packet(data);
+    discard proto::parse_eof_packet(data);
+    discard proto::parse_auth_step_packet(data);
+    discard proto::parse_column_def41(data);
+    discard proto::parse_column_eof(data);
+    discard proto::parse_query_response_start(data);
+    discard proto::parse_stmt_prepare_response(data);
+
+    var r1 = Reader.new(data);
+    discard proto::read_lenenc_int(&mut r1);
+    var r2 = Reader.new(data);
+    discard proto::read_lenenc_int_or_null(&mut r2);
+    var r3 = Reader.new(data);
+    discard proto::read_lenenc_str_or_null(&mut r3);
+
+    var spans = ArrayList<TextCellSpan>.new();
+    let counts: usize[4] = [0, 1, 3, 16];
+    var i: usize = 0;
+    while (i < counts.len()) {
+        discard proto::parse_text_row_or_done(data, counts[i], true, &mut spans);
+        discard proto::parse_text_row_or_done(data, counts[i], false, &mut spans);
+        i += 1;
+    }
+
+    var cols = ArrayList<ColumnDef>.new();
+    cols.push(make_col(proto::MYSQL_TYPE_TINY));
+    cols.push(make_col(proto::MYSQL_TYPE_SHORT));
+    cols.push(make_col(proto::MYSQL_TYPE_LONG));
+    cols.push(make_col(proto::MYSQL_TYPE_LONGLONG));
+    cols.push(make_col(proto::MYSQL_TYPE_FLOAT));
+    cols.push(make_col(proto::MYSQL_TYPE_DOUBLE));
+    cols.push(make_col(proto::MYSQL_TYPE_DATE));
+    cols.push(make_col(proto::MYSQL_TYPE_TIME));
+    cols.push(make_col(proto::MYSQL_TYPE_DATETIME));
+    cols.push(make_col(proto::MYSQL_TYPE_NEWDECIMAL));
+    cols.push(make_col(proto::MYSQL_TYPE_VAR_STRING));
+    cols.push(make_col(proto::MYSQL_TYPE_BLOB));
+    discard proto::parse_binary_row_or_done(data, cols.as_slice(), true, &mut spans);
+    discard proto::parse_binary_row_or_done(data, cols.as_slice(), false, &mut spans);
+}
+
+fn main(): i32 {
+    let args = env::args();
+    for (i in 1..args.len()) {
+        let path = match args[i].to_str() {
+            ok(p) => p,
+            err(_) => {
+                return 2;
+            },
+        };
+        let data = match fs::read_file(path, AllocRef.heap()) {
+            ok(d) => move d,
+            err(_) => {
+                return 3;
+            },
+        };
+        parse(data.as_slice());
+    }
+    return 0;
+}

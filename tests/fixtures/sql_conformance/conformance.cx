@@ -213,7 +213,7 @@ fn err_of<T>(r: Result<T, sql::SqlError>): sql::SqlError? {
 }
 
 fn is_engine_error(e: &sql::SqlError): bool {
-    return e.kind == .odbc_error || e.kind == .sqlite_error;
+    return e.kind == .odbc_error || e.kind == .sqlite_error || e.kind == .server_error;
 }
 
 fn report(

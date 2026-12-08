@@ -1,0 +1,1067 @@
+/// MySQL binary protocol codecs and `ParamSink` (`docs/architecture/sql-native-drivers.md`, M2.1).
+///
+/// Decodes MySQL binary protocol cells (`COM_STMT_EXECUTE`) into `DecodedCell` entries for
+/// zero-copy `ColReader` access (`COL_*`), and encodes parameters straight into the
+/// `COM_STMT_EXECUTE` parameter payload via `ParamSink`.
+///
+/// Layer: os.
+module std::sql::mysql::codec;
+
+import std::collection::ArrayList;
+import std::memory::core as memory;
+import std::sql::error::SqlError;
+import std::sql::error::SqlErrorKind;
+import std::sql::mysql::proto;
+import std::sql::mysql::proto::ColumnDef;
+import std::sql::mysql::proto::TextCellSpan;
+import std::sql::types::Date;
+import std::sql::types::Decimal;
+import std::sql::types::Time;
+import std::sql::types::Timestamp;
+import std::sql::types::Uuid;
+import std::sql::value;
+import std::sql::value::COL_BLOB;
+import std::sql::value::COL_BOOL;
+import std::sql::value::COL_DATE;
+import std::sql::value::COL_DECIMAL;
+import std::sql::value::COL_FLOAT;
+import std::sql::value::COL_INTEGER;
+import std::sql::value::COL_NULL;
+import std::sql::value::COL_TEXT;
+import std::sql::value::COL_TIME;
+import std::sql::value::COL_TIMESTAMP;
+import std::sql::value::ParamSink;
+import std::sql::value::SqlParam;
+import std::sql::value::SqlValue;
+import std::sql::wire::buf::BufError;
+import std::sql::wire::buf::Reader;
+import std::sql::wire::buf::WriteBuf;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+
+const I64_MAX_U64: u64 = 9223372036854775807;
+const MAX_DECIMAL_SCALE: usize = 32767;
+
+fn proto_err(msg: StringView): SqlError {
+    return SqlError.with_detail(.protocol_error, 0, msg);
+}
+
+fn push_u64_ascii(out: &mut ArrayList<u8>, v: u64) {
+    var digits: u8[20] = [0; 20];
+    var n: usize = 0;
+    var x = v;
+    while (true) {
+        digits[n] = b'0' + ((x % 10) as u8); // bounded: 0..=9
+        n += 1;
+        x /= 10;
+        if (x == 0) {
+            break;
+        }
+    }
+    while (n > 0) {
+        n -= 1;
+        out.push(digits[n]);
+    }
+}
+
+fn push_padded_ascii(out: &mut ArrayList<u8>, v: u64, width: usize) {
+    var digits: u8[20] = [0; 20];
+    var n: usize = 0;
+    var x = v;
+    while (true) {
+        digits[n] = b'0' + ((x % 10) as u8); // bounded: 0..=9
+        n += 1;
+        x /= 10;
+        if (x == 0) {
+            break;
+        }
+    }
+    var pad = n;
+    while (pad < width) {
+        out.push(b'0');
+        pad += 1;
+    }
+    while (n > 0) {
+        n -= 1;
+        out.push(digits[n]);
+    }
+}
+
+/// One decoded cell of the current result row.
+pub struct DecodedCell {
+    pub col_type: i32;
+    pub i64_val: i64;
+    pub f64_val: f64;
+    pub bool_val: bool;
+    pub date_val: Date;
+    pub time_val: Time;
+    pub start: usize;
+    pub end: usize;
+    pub from_scratch: bool;
+}
+
+/// Converts a `DecodedCell` into an owned `SqlValue` (canonical text for DATE/TIME/TIMESTAMP/DECIMAL).
+pub fn DecodedCell.to_sql_value(self: &Self, raw: Slice<u8>, scratch: Slice<u8>): SqlValue fails SqlError {
+    let slice = if (self.from_scratch) {
+        scratch[self.start..self.end]
+    } else {
+        raw[self.start..self.end]
+    };
+    if (self.col_type == COL_NULL) {
+        return ok(SqlValue.null_val);
+    }
+    if (self.col_type == COL_INTEGER) {
+        return ok(SqlValue.i64_val { v: self.i64_val });
+    }
+    if (self.col_type == COL_FLOAT) {
+        return ok(SqlValue.f64_val { v: self.f64_val });
+    }
+    if (self.col_type == COL_BOOL) {
+        return ok(SqlValue.bool_val { v: self.bool_val });
+    }
+    if (self.col_type == COL_BLOB) {
+        var b = ArrayList<u8>.with_capacity(slice.len());
+        b.extend_from_slice(slice);
+        return ok(SqlValue.bytes_val { v: move b });
+    }
+    if (self.col_type == COL_DATE) {
+        return ok(SqlValue.text_val { v: self.date_val.to_text() });
+    }
+    if (self.col_type == COL_TIME) {
+        return ok(SqlValue.text_val { v: self.time_val.to_text() });
+    }
+    if (self.col_type == COL_TIMESTAMP) {
+        let ts = Timestamp { date: self.date_val, time: self.time_val };
+        return ok(SqlValue.text_val { v: ts.to_text() });
+    }
+    let sv = match utf8::view(slice) {
+        ok(v) => v,
+        err(_) => {
+            return err(proto_err("invalid UTF-8 in MySQL cell"));
+        },
+    };
+    return ok(SqlValue.text_val { v: String.from(sv) });
+}
+
+fn default_cell(col_type: i32): DecodedCell {
+    return DecodedCell {
+        col_type: col_type,
+        i64_val: 0,
+        f64_val: 0.0,
+        bool_val: false,
+        date_val: Date { year: 1, month: 1, day: 1 },
+        time_val: Time { hour: 0, minute: 0, second: 0, nanosecond: 0 },
+        start: 0,
+        end: 0,
+        from_scratch: false,
+    };
+}
+
+fn format_zero_date(scratch: &mut ArrayList<u8>): (usize, usize) {
+    let start = scratch.len();
+    scratch.extend_from_slice("0000-00-00".bytes());
+    return (start, scratch.len());
+}
+
+fn format_zero_datetime(scratch: &mut ArrayList<u8>): (usize, usize) {
+    let start = scratch.len();
+    scratch.extend_from_slice("0000-00-00 00:00:00".bytes());
+    return (start, scratch.len());
+}
+
+fn format_elapsed_time(
+    scratch: &mut ArrayList<u8>,
+    neg: bool,
+    total_hours: u64,
+    minute: u8,
+    second: u8,
+    microsecond: u32
+): (usize, usize) {
+    let start = scratch.len();
+    if (neg) {
+        scratch.push(b'-');
+    }
+    push_padded_ascii(scratch, total_hours, 2);
+    scratch.push(b':');
+    push_padded_ascii(scratch, minute as u64, 2);
+    scratch.push(b':');
+    push_padded_ascii(scratch, second as u64, 2);
+    if (microsecond != 0) {
+        scratch.push(b'.');
+        push_padded_ascii(scratch, microsecond as u64, 6);
+    }
+    return (start, scratch.len());
+}
+
+/// Decodes one binary-protocol cell at `bytes` for column metadata `col`.
+pub fn decode_binary_cell(
+    bytes: Slice<u8>,
+    span_start: usize,
+    span_end: usize,
+    col: &ColumnDef,
+    scratch: &mut ArrayList<u8>
+): DecodedCell fails SqlError {
+    let ct = col.column_type;
+    let unsigned = (col.flags & proto::UNSIGNED_FLAG) != 0;
+    var r = Reader.new(bytes);
+
+    if (ct == proto::MYSQL_TYPE_NULL) {
+        return ok(default_cell(COL_NULL));
+    }
+    if (ct == proto::MYSQL_TYPE_TINY) {
+        var cell = default_cell(COL_INTEGER);
+        if (unsigned) {
+            let v = match r.read_u8() {
+                ok(x) => x,
+                err(_) => {
+                    return err(proto_err("truncated TINY cell"));
+                },
+            };
+            cell.i64_val = v as i64;
+        } else {
+            let v = match r.read_i8() {
+                ok(x) => x,
+                err(_) => {
+                    return err(proto_err("truncated TINY cell"));
+                },
+            };
+            cell.i64_val = v as i64;
+        }
+        return ok(cell);
+    }
+    if (ct == proto::MYSQL_TYPE_SHORT || ct == proto::MYSQL_TYPE_YEAR) {
+        var cell = default_cell(COL_INTEGER);
+        if (unsigned || ct == proto::MYSQL_TYPE_YEAR) {
+            let v = match r.read_u16_le() {
+                ok(x) => x,
+                err(_) => {
+                    return err(proto_err("truncated SHORT/YEAR cell"));
+                },
+            };
+            cell.i64_val = v as i64;
+        } else {
+            let v = match r.read_i16_le() {
+                ok(x) => x,
+                err(_) => {
+                    return err(proto_err("truncated SHORT cell"));
+                },
+            };
+            cell.i64_val = v as i64;
+        }
+        return ok(cell);
+    }
+    if (ct == proto::MYSQL_TYPE_INT24 || ct == proto::MYSQL_TYPE_LONG) {
+        var cell = default_cell(COL_INTEGER);
+        if (unsigned) {
+            let v = match r.read_u32_le() {
+                ok(x) => x,
+                err(_) => {
+                    return err(proto_err("truncated INT24/LONG cell"));
+                },
+            };
+            cell.i64_val = v as i64;
+        } else {
+            let v = match r.read_i32_le() {
+                ok(x) => x,
+                err(_) => {
+                    return err(proto_err("truncated INT24/LONG cell"));
+                },
+            };
+            cell.i64_val = v as i64;
+        }
+        return ok(cell);
+    }
+    if (ct == proto::MYSQL_TYPE_LONGLONG) {
+        if (unsigned) {
+            let v = match r.read_u64_le() {
+                ok(x) => x,
+                err(_) => {
+                    return err(proto_err("truncated LONGLONG cell"));
+                },
+            };
+            if (v > I64_MAX_U64) {
+                // Render as COL_DECIMAL so signed decoders raise narrowing_overflow while Decimal/u64 succeed.
+                let st = scratch.len();
+                push_u64_ascii(scratch, v);
+                var cell = default_cell(COL_DECIMAL);
+                cell.start = st;
+                cell.end = scratch.len();
+                cell.from_scratch = true;
+                return ok(cell);
+            }
+            var cell = default_cell(COL_INTEGER);
+            cell.i64_val = v as i64; // bounded: <= I64_MAX_U64
+            return ok(cell);
+        }
+        let v = match r.read_i64_le() {
+            ok(x) => x,
+            err(_) => {
+                return err(proto_err("truncated LONGLONG cell"));
+            },
+        };
+        var cell = default_cell(COL_INTEGER);
+        cell.i64_val = v;
+        return ok(cell);
+    }
+    if (ct == proto::MYSQL_TYPE_FLOAT) {
+        let bits = match r.read_u32_le() {
+            ok(x) => x,
+            err(_) => {
+                return err(proto_err("truncated FLOAT cell"));
+            },
+        };
+        var cell = default_cell(COL_FLOAT);
+        cell.f64_val = (memory::bitcast<f32>(bits)) as f64;
+        return ok(cell);
+    }
+    if (ct == proto::MYSQL_TYPE_DOUBLE) {
+        let bits = match r.read_u64_le() {
+            ok(x) => x,
+            err(_) => {
+                return err(proto_err("truncated DOUBLE cell"));
+            },
+        };
+        var cell = default_cell(COL_FLOAT);
+        cell.f64_val = memory::bitcast<f64>(bits);
+        return ok(cell);
+    }
+    if (ct == proto::MYSQL_TYPE_NEWDECIMAL || ct == proto::MYSQL_TYPE_DECIMAL) {
+        if (!utf8::validate(bytes)) {
+            return err(proto_err("invalid UTF-8 in MySQL decimal cell"));
+        }
+        var cell = default_cell(COL_DECIMAL);
+        cell.start = span_start;
+        cell.end = span_end;
+        return ok(cell);
+    }
+    if (ct == proto::MYSQL_TYPE_DATE || ct == proto::MYSQL_TYPE_NEWDATE) {
+        if (bytes.len() == 0) {
+            let rng = format_zero_date(scratch);
+            var cell = default_cell(COL_TEXT);
+            cell.start = rng.0;
+            cell.end = rng.1;
+            cell.from_scratch = true;
+            return ok(cell);
+        }
+        if (bytes.len() != 4 && bytes.len() != 7 && bytes.len() != 11) {
+            return err(proto_err("invalid MySQL binary DATE length"));
+        }
+        let y = match r.read_u16_le() {
+            ok(v) => v as i32,
+            err(_) => {
+                return err(proto_err("truncated DATE"));
+            },
+        };
+        let m = match r.read_u8() {
+            ok(v) => v,
+            err(_) => {
+                return err(proto_err("truncated DATE"));
+            },
+        };
+        let d = match r.read_u8() {
+            ok(v) => v,
+            err(_) => {
+                return err(proto_err("truncated DATE"));
+            },
+        };
+        match Date.new(y, m, d) {
+            ok(dt) => {
+                var cell = default_cell(COL_DATE);
+                cell.date_val = dt;
+                return ok(cell);
+            },
+            err(_) => {
+                let rng = format_zero_date(scratch);
+                var cell = default_cell(COL_TEXT);
+                cell.start = rng.0;
+                cell.end = rng.1;
+                cell.from_scratch = true;
+                return ok(cell);
+            },
+        }
+    }
+    if (ct == proto::MYSQL_TYPE_DATETIME || ct == proto::MYSQL_TYPE_DATETIME2 || ct == proto::MYSQL_TYPE_TIMESTAMP || ct == proto::MYSQL_TYPE_TIMESTAMP2) {
+        if (bytes.len() == 0) {
+            let rng = format_zero_datetime(scratch);
+            var cell = default_cell(COL_TEXT);
+            cell.start = rng.0;
+            cell.end = rng.1;
+            cell.from_scratch = true;
+            return ok(cell);
+        }
+        if (bytes.len() != 4 && bytes.len() != 7 && bytes.len() != 11) {
+            return err(proto_err("invalid MySQL binary DATETIME/TIMESTAMP length"));
+        }
+        let y = match r.read_u16_le() {
+            ok(v) => v as i32,
+            err(_) => {
+                return err(proto_err("truncated DATETIME"));
+            },
+        };
+        let m = match r.read_u8() {
+            ok(v) => v,
+            err(_) => {
+                return err(proto_err("truncated DATETIME"));
+            },
+        };
+        let d = match r.read_u8() {
+            ok(v) => v,
+            err(_) => {
+                return err(proto_err("truncated DATETIME"));
+            },
+        };
+        var hh: u8 = 0;
+        var mi: u8 = 0;
+        var ss: u8 = 0;
+        var us: u32 = 0;
+        if (bytes.len() >= 7) {
+            hh = match r.read_u8() {
+                ok(v) => v,
+                err(_) => {
+                    return err(proto_err("truncated DATETIME"));
+                },
+            };
+            mi = match r.read_u8() {
+                ok(v) => v,
+                err(_) => {
+                    return err(proto_err("truncated DATETIME"));
+                },
+            };
+            ss = match r.read_u8() {
+                ok(v) => v,
+                err(_) => {
+                    return err(proto_err("truncated DATETIME"));
+                },
+            };
+        }
+        if (bytes.len() == 11) {
+            us = match r.read_u32_le() {
+                ok(v) => v,
+                err(_) => {
+                    return err(proto_err("truncated DATETIME"));
+                },
+            };
+            if (us >= 1000000) {
+                return err(proto_err("MySQL binary DATETIME microsecond out of range"));
+            }
+        }
+        match Date.new(y, m, d) {
+            ok(dt) => {
+                match Time.new(hh, mi, ss, us * 1000) {
+                    ok(tm) => {
+                        var cell = default_cell(COL_TIMESTAMP);
+                        cell.date_val = dt;
+                        cell.time_val = tm;
+                        return ok(cell);
+                    },
+                    err(_) => {
+                        let rng = format_zero_datetime(scratch);
+                        var cell = default_cell(COL_TEXT);
+                        cell.start = rng.0;
+                        cell.end = rng.1;
+                        cell.from_scratch = true;
+                        return ok(cell);
+                    },
+                }
+            },
+            err(_) => {
+                let rng = format_zero_datetime(scratch);
+                var cell = default_cell(COL_TEXT);
+                cell.start = rng.0;
+                cell.end = rng.1;
+                cell.from_scratch = true;
+                return ok(cell);
+            },
+        }
+    }
+    if (ct == proto::MYSQL_TYPE_TIME || ct == proto::MYSQL_TYPE_TIME2) {
+        if (bytes.len() == 0) {
+            var cell = default_cell(COL_TIME);
+            cell.time_val = Time { hour: 0, minute: 0, second: 0, nanosecond: 0 };
+            return ok(cell);
+        }
+        if (bytes.len() != 8 && bytes.len() != 12) {
+            return err(proto_err("invalid MySQL binary TIME length"));
+        }
+        let neg = match r.read_u8() {
+            ok(v) => v != 0,
+            err(_) => {
+                return err(proto_err("truncated TIME"));
+            },
+        };
+        let days = match r.read_u32_le() {
+            ok(v) => v,
+            err(_) => {
+                return err(proto_err("truncated TIME"));
+            },
+        };
+        let hh = match r.read_u8() {
+            ok(v) => v,
+            err(_) => {
+                return err(proto_err("truncated TIME"));
+            },
+        };
+        let mi = match r.read_u8() {
+            ok(v) => v,
+            err(_) => {
+                return err(proto_err("truncated TIME"));
+            },
+        };
+        let ss = match r.read_u8() {
+            ok(v) => v,
+            err(_) => {
+                return err(proto_err("truncated TIME"));
+            },
+        };
+        var us: u32 = 0;
+        if (bytes.len() == 12) {
+            us = match r.read_u32_le() {
+                ok(v) => v,
+                err(_) => {
+                    return err(proto_err("truncated TIME"));
+                },
+            };
+            if (us >= 1000000) {
+                return err(proto_err("MySQL binary TIME microsecond out of range"));
+            }
+        }
+        if (mi > 59 || ss > 59 || hh > 23) {
+            return err(proto_err("MySQL binary TIME component out of range"));
+        }
+        if (!neg && days == 0) {
+            var cell = default_cell(COL_TIME);
+            cell.time_val = Time { hour: hh, minute: mi, second: ss, nanosecond: us * 1000 };
+            return ok(cell);
+        }
+        // Negative or >= 24h duration: expose as text so Time.from_col yields type_mismatch.
+        let total_hours = (days as u64) * 24 + (hh as u64);
+        let rng = format_elapsed_time(scratch, neg, total_hours, mi, ss, us);
+        var cell = default_cell(COL_TEXT);
+        cell.start = rng.0;
+        cell.end = rng.1;
+        cell.from_scratch = true;
+        return ok(cell);
+    }
+    if (ct == proto::MYSQL_TYPE_BIT) {
+        if (col.column_length == 1 && bytes.len() == 1) {
+            var cell = default_cell(COL_BOOL);
+            cell.bool_val = bytes[0] != 0;
+            return ok(cell);
+        }
+        var cell = default_cell(COL_BLOB);
+        cell.start = span_start;
+        cell.end = span_end;
+        return ok(cell);
+    }
+    if (ct == proto::MYSQL_TYPE_JSON || ct == proto::MYSQL_TYPE_ENUM || ct == proto::MYSQL_TYPE_SET) {
+        if (!utf8::validate(bytes)) {
+            return err(proto_err("invalid UTF-8 in MySQL text/JSON/ENUM/SET cell"));
+        }
+        var cell = default_cell(COL_TEXT);
+        cell.start = span_start;
+        cell.end = span_end;
+        return ok(cell);
+    }
+    if (col.is_binary_blob()) {
+        var cell = default_cell(COL_BLOB);
+        cell.start = span_start;
+        cell.end = span_end;
+        return ok(cell);
+    }
+    if (!utf8::validate(bytes)) {
+        return err(proto_err("invalid UTF-8 in MySQL string cell"));
+    }
+    var cell = default_cell(COL_TEXT);
+    cell.start = span_start;
+    cell.end = span_end;
+    return ok(cell);
+}
+
+/// Decodes all binary-protocol cells of one row into `out` (using `scratch` for formatted edge cells).
+pub fn decode_binary_cells(
+    payload: Slice<u8>,
+    cols: Slice<ColumnDef>,
+    spans: Slice<TextCellSpan>,
+    out: &mut ArrayList<DecodedCell>,
+    scratch: &mut ArrayList<u8>
+) fails SqlError {
+    out.clear();
+    scratch.clear();
+    var c: usize = 0;
+    while (c < cols.len()) {
+        let sp = &spans[c];
+        if (sp.is_null) {
+            out.push(default_cell(COL_NULL));
+        } else {
+            let cell = try decode_binary_cell(
+                payload[sp.start..sp.end],
+                sp.start,
+                sp.end,
+                &cols[c],
+                scratch
+            );
+            out.push(cell);
+        }
+        c += 1;
+    }
+    return ok();
+}
+
+/// Decodes all text-protocol cells (`COM_QUERY`) of one row into `out`.
+pub fn decode_text_cells(
+    payload: Slice<u8>,
+    cols: Slice<ColumnDef>,
+    spans: Slice<TextCellSpan>,
+    out: &mut ArrayList<DecodedCell>
+) fails SqlError {
+    out.clear();
+    var c: usize = 0;
+    while (c < cols.len()) {
+        let sp = &spans[c];
+        if (sp.is_null) {
+            out.push(default_cell(COL_NULL));
+        } else if (cols[c].is_binary_blob()) {
+            var cell = default_cell(COL_BLOB);
+            cell.start = sp.start;
+            cell.end = sp.end;
+            out.push(cell);
+        } else {
+            if (!utf8::validate(payload[sp.start..sp.end])) {
+                return err(proto_err("invalid UTF-8 in MySQL text row cell"));
+            }
+            var cell = default_cell(COL_TEXT);
+            cell.start = sp.start;
+            cell.end = sp.end;
+            out.push(cell);
+        }
+        c += 1;
+    }
+    return ok();
+}
+
+/// Binary-protocol `ParamSink` encoding parameters directly into `COM_STMT_EXECUTE` layout.
+pub struct MySqlParamSink impl ParamSink {
+    expected: usize;
+    count: usize;
+    null_bitmap: ArrayList<u8>;
+    types: ArrayList<u8>;
+    values: WriteBuf;
+    err: SqlError?;
+}
+
+/// Creates a `MySqlParamSink` expecting `num_params` parameters (buffer capped at `max_packet`).
+pub fn MySqlParamSink.new(num_params: usize, max_packet: usize): MySqlParamSink {
+    let bm_len = (num_params + 7) / 8;
+    var bm = ArrayList<u8>.with_capacity(bm_len);
+    var i: usize = 0;
+    while (i < bm_len) {
+        bm.push(0);
+        i += 1;
+    }
+    return MySqlParamSink {
+        expected: num_params,
+        count: 0,
+        null_bitmap: move bm,
+        types: ArrayList<u8>.with_capacity(num_params * 2),
+        values: WriteBuf.new(max_packet),
+        err: null,
+    };
+}
+
+fn MySqlParamSink.fail(self: &mut Self, e: SqlError) {
+    if (self.err == null) {
+        self.err = move e;
+    }
+}
+
+fn MySqlParamSink.fail_buf(self: &mut Self, e: BufError) {
+    match e {
+        .too_large => {
+            self.fail(
+                SqlError.with_detail(
+                    .invalid_argument,
+                    0,
+                    "MySQL parameter payload exceeds max_packet"
+                )
+            );
+        },
+        _ => {
+            self.fail(
+                SqlError.with_detail(.invalid_argument, 0, "invalid MySQL parameter encoding")
+            );
+        },
+    }
+}
+
+fn MySqlParamSink.push_type(self: &mut Self, field_type: u8, unsigned: bool): bool {
+    if (self.err != null) {
+        return false;
+    }
+    if (self.count >= self.expected) {
+        self.fail(SqlError.with_detail(.invalid_argument, 0, "too many SQL parameters"));
+        return false;
+    }
+    self.types.push(field_type);
+    self.types.push(if (unsigned) { 0x80 } else { 0x00 });
+    return true;
+}
+
+pub fn MySqlParamSink.null_value(self: &mut Self) {
+    if (!self.push_type(proto::MYSQL_TYPE_NULL, false)) {
+        return;
+    }
+    let idx = self.count;
+    self.null_bitmap[idx >> 3] = self.null_bitmap[idx >> 3] | ((1 as u8) << ((idx & 7) as u8));
+    self.count += 1;
+}
+
+pub fn MySqlParamSink.int64(self: &mut Self, v: i64) {
+    if (!self.push_type(proto::MYSQL_TYPE_LONGLONG, false)) {
+        return;
+    }
+    match self.values.put_i64_le(v) {
+        ok() => {},
+        err(e) => {
+            self.fail_buf(e);
+            return;
+        },
+    }
+    self.count += 1;
+}
+
+pub fn MySqlParamSink.double(self: &mut Self, v: f64) {
+    if (!self.push_type(proto::MYSQL_TYPE_DOUBLE, false)) {
+        return;
+    }
+    let bits = memory::bitcast<u64>(v);
+    match self.values.put_u64_le(bits) {
+        ok() => {},
+        err(e) => {
+            self.fail_buf(e);
+            return;
+        },
+    }
+    self.count += 1;
+}
+
+pub fn MySqlParamSink.text(self: &mut Self, v: StringView) {
+    if (!self.push_type(proto::MYSQL_TYPE_VAR_STRING, false)) {
+        return;
+    }
+    match proto::write_lenenc_str(&mut self.values, v) {
+        ok() => {},
+        err(e) => {
+            self.fail_buf(e);
+            return;
+        },
+    }
+    self.count += 1;
+}
+
+pub fn MySqlParamSink.blob(self: &mut Self, v: Slice<u8>) {
+    if (!self.push_type(proto::MYSQL_TYPE_BLOB, false)) {
+        return;
+    }
+    match proto::write_lenenc_bytes(&mut self.values, v) {
+        ok() => {},
+        err(e) => {
+            self.fail_buf(e);
+            return;
+        },
+    }
+    self.count += 1;
+}
+
+pub fn MySqlParamSink.date(self: &mut Self, v: &Date): bool {
+    if (!self.push_type(proto::MYSQL_TYPE_DATE, false)) {
+        return true;
+    }
+    var ok_w = true;
+    match self.values.put_u8(4) {
+        ok() => {},
+        err(e) => {
+            self.fail_buf(e);
+            ok_w = false;
+        },
+    }
+    if (ok_w) {
+        match self.values.put_u16_le(v.year as u16) {
+            ok() => {},
+            err(e) => {
+                self.fail_buf(e);
+                ok_w = false;
+            },
+        }
+    }
+    if (ok_w) {
+        match self.values.put_u8(v.month) {
+            ok() => {},
+            err(e) => {
+                self.fail_buf(e);
+                ok_w = false;
+            },
+        }
+    }
+    if (ok_w) {
+        match self.values.put_u8(v.day) {
+            ok() => {},
+            err(e) => {
+                self.fail_buf(e);
+                ok_w = false;
+            },
+        }
+    }
+    if (ok_w) {
+        self.count += 1;
+    }
+    return true;
+}
+
+pub fn MySqlParamSink.time(self: &mut Self, v: &Time): bool {
+    if (!self.push_type(proto::MYSQL_TYPE_TIME, false)) {
+        return true;
+    }
+    let us = v.nanosecond / 1000;
+    let len: u8 = if (us != 0) { 12 } else { 8 };
+    var ok_w = true;
+    match self.values.put_u8(len) {
+        ok() => {},
+        err(e) => {
+            self.fail_buf(e);
+            ok_w = false;
+        },
+    }
+    if (ok_w) {
+        match self.values.put_u8(0) {
+            ok() => {},
+            err(e) => {
+                self.fail_buf(e);
+                ok_w = false;
+            },
+        }
+    } // is_negative = 0
+    if (ok_w) {
+        match self.values.put_u32_le(0) {
+            ok() => {},
+            err(e) => {
+                self.fail_buf(e);
+                ok_w = false;
+            },
+        }
+    } // days = 0
+    if (ok_w) {
+        match self.values.put_u8(v.hour) {
+            ok() => {},
+            err(e) => {
+                self.fail_buf(e);
+                ok_w = false;
+            },
+        }
+    }
+    if (ok_w) {
+        match self.values.put_u8(v.minute) {
+            ok() => {},
+            err(e) => {
+                self.fail_buf(e);
+                ok_w = false;
+            },
+        }
+    }
+    if (ok_w) {
+        match self.values.put_u8(v.second) {
+            ok() => {},
+            err(e) => {
+                self.fail_buf(e);
+                ok_w = false;
+            },
+        }
+    }
+    if (ok_w && us != 0) {
+        match self.values.put_u32_le(us) {
+            ok() => {},
+            err(e) => {
+                self.fail_buf(e);
+                ok_w = false;
+            },
+        }
+    }
+    if (ok_w) {
+        self.count += 1;
+    }
+    return true;
+}
+
+pub fn MySqlParamSink.timestamp(self: &mut Self, v: &Timestamp): bool {
+    if (!self.push_type(proto::MYSQL_TYPE_DATETIME, false)) {
+        return true;
+    }
+    let us = v.time.nanosecond / 1000;
+    let len: u8 = if (us != 0) { 11 } else { 7 };
+    var ok_w = true;
+    match self.values.put_u8(len) {
+        ok() => {},
+        err(e) => {
+            self.fail_buf(e);
+            ok_w = false;
+        },
+    }
+    if (ok_w) {
+        match self.values.put_u16_le(v.date.year as u16) {
+            ok() => {},
+            err(e) => {
+                self.fail_buf(e);
+                ok_w = false;
+            },
+        }
+    }
+    if (ok_w) {
+        match self.values.put_u8(v.date.month) {
+            ok() => {},
+            err(e) => {
+                self.fail_buf(e);
+                ok_w = false;
+            },
+        }
+    }
+    if (ok_w) {
+        match self.values.put_u8(v.date.day) {
+            ok() => {},
+            err(e) => {
+                self.fail_buf(e);
+                ok_w = false;
+            },
+        }
+    }
+    if (ok_w) {
+        match self.values.put_u8(v.time.hour) {
+            ok() => {},
+            err(e) => {
+                self.fail_buf(e);
+                ok_w = false;
+            },
+        }
+    }
+    if (ok_w) {
+        match self.values.put_u8(v.time.minute) {
+            ok() => {},
+            err(e) => {
+                self.fail_buf(e);
+                ok_w = false;
+            },
+        }
+    }
+    if (ok_w) {
+        match self.values.put_u8(v.time.second) {
+            ok() => {},
+            err(e) => {
+                self.fail_buf(e);
+                ok_w = false;
+            },
+        }
+    }
+    if (ok_w && us != 0) {
+        match self.values.put_u32_le(us) {
+            ok() => {},
+            err(e) => {
+                self.fail_buf(e);
+                ok_w = false;
+            },
+        }
+    }
+    if (ok_w) {
+        self.count += 1;
+    }
+    return true;
+}
+
+pub fn MySqlParamSink.decimal(self: &mut Self, v: &Decimal): bool {
+    if (v.scale() > MAX_DECIMAL_SCALE) {
+        self.fail(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "decimal parameter scale exceeds limit (32767)"
+            )
+        );
+        return true;
+    }
+    if (!self.push_type(proto::MYSQL_TYPE_NEWDECIMAL, false)) {
+        return true;
+    }
+    match proto::write_lenenc_str(&mut self.values, v.view()) {
+        ok() => {},
+        err(e) => {
+            self.fail_buf(e);
+            return true;
+        },
+    }
+    self.count += 1;
+    return true;
+}
+
+pub fn MySqlParamSink.uuid(self: &mut Self, v: &Uuid): bool {
+    let txt = v.to_text();
+    self.text(txt.view());
+    return true;
+}
+
+pub fn MySqlParamSink.param_copied(self: &mut Self, p: &SqlParam) {
+    match p {
+        .null_val => {
+            self.null_value();
+        },
+        .bool_val { v } => {
+            self.int64(if (*v) { 1 } else { 0 });
+        },
+        .i64_val { v } => {
+            self.int64(*v);
+        },
+        .f64_val { v } => {
+            self.double(*v);
+        },
+        .text_val { v } => {
+            self.text(v.view());
+        },
+        .bytes_val { v } => {
+            self.blob(v.as_slice());
+        },
+        .date_val { v } => {
+            discard self.date(v);
+        },
+        .time_val { v } => {
+            discard self.time(v);
+        },
+        .timestamp_val { v } => {
+            discard self.timestamp(v);
+        },
+        .decimal_val { v } => {
+            discard self.decimal(v);
+        },
+        .uuid_val { v } => {
+            discard self.uuid(v);
+        },
+    }
+}
+
+/// Validates parameter count and builds the `COM_STMT_EXECUTE` parameter payload.
+pub fn MySqlParamSink.finish(self: &mut Self): ArrayList<u8> fails SqlError {
+    if let e = memory::replace(&mut self.err, null) {
+        return err(move e);
+    }
+    if (self.count != self.expected) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "parameter count mismatch"));
+    }
+    if (self.expected == 0) {
+        return ok(ArrayList<u8>.new());
+    }
+    let val_bytes = self.values.as_slice();
+    var out = ArrayList<u8>.with_capacity(
+        self.null_bitmap.len() + 1 + self.types.len() + val_bytes.len()
+    );
+    out.extend_from_slice(self.null_bitmap.as_slice());
+    out.push(proto::NEW_PARAMS_BOUND_FLAG);
+    out.extend_from_slice(self.types.as_slice());
+    out.extend_from_slice(val_bytes);
+    return ok(move out);
+}

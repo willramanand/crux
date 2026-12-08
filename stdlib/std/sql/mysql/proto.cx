@@ -1,0 +1,1584 @@
+/// Sans-IO MySQL Client/Server Protocol parser, writers, and state tracker
+/// (`docs/architecture/sql-native-drivers.md`, M1.1). Zero sockets inside.
+///
+/// Layer: os.
+module std::sql::mysql::proto;
+
+import std::collection::ArrayList;
+import std::fmt;
+import std::ops::Eq;
+import std::sql::mysql::packet;
+import std::sql::wire::buf::BufError;
+import std::sql::wire::buf::Reader;
+import std::sql::wire::buf::WriteBuf;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+
+// ---- Capability Flags ----
+
+pub const CLIENT_LONG_PASSWORD: u32 = 0x00000001;
+pub const CLIENT_FOUND_ROWS: u32 = 0x00000002;
+pub const CLIENT_LONG_FLAG: u32 = 0x00000004;
+pub const CLIENT_CONNECT_WITH_DB: u32 = 0x00000008;
+pub const CLIENT_LOCAL_FILES: u32 = 0x00000080;
+pub const CLIENT_PROTOCOL_41: u32 = 0x00000200;
+pub const CLIENT_SSL: u32 = 0x00000800;
+pub const CLIENT_TRANSACTIONS: u32 = 0x00002000;
+pub const CLIENT_SECURE_CONNECTION: u32 = 0x00008000;
+pub const CLIENT_MULTI_STATEMENTS: u32 = 0x00010000;
+pub const CLIENT_MULTI_RESULTS: u32 = 0x00020000;
+pub const CLIENT_PS_MULTI_RESULTS: u32 = 0x00040000;
+pub const CLIENT_PLUGIN_AUTH: u32 = 0x00080000;
+pub const CLIENT_CONNECT_ATTRS: u32 = 0x00100000;
+pub const CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA: u32 = 0x00200000;
+pub const CLIENT_DEPRECATE_EOF: u32 = 0x01000000;
+
+// ---- Server Status Flags ----
+
+pub const SERVER_STATUS_IN_TRANS: u16 = 0x0001;
+pub const SERVER_STATUS_AUTOCOMMIT: u16 = 0x0002;
+pub const SERVER_MORE_RESULTS_EXISTS: u16 = 0x0008;
+pub const SERVER_STATUS_NO_BACKSLASH_ESCAPES: u16 = 0x0200;
+
+// ---- Commands & Markers ----
+
+pub const COM_QUIT: u8 = 0x01;
+pub const COM_INIT_DB: u8 = 0x02;
+pub const COM_QUERY: u8 = 0x03;
+pub const COM_PING: u8 = 0x0E;
+pub const COM_STMT_PREPARE: u8 = 0x16;
+pub const COM_STMT_EXECUTE: u8 = 0x17;
+pub const COM_STMT_CLOSE: u8 = 0x19;
+pub const COM_STMT_RESET: u8 = 0x1A;
+
+pub const CURSOR_TYPE_NO_CURSOR: u8 = 0x00;
+pub const NEW_PARAMS_BOUND_FLAG: u8 = 0x01;
+
+pub const PKT_OK: u8 = 0x00;
+pub const PKT_AUTH_MORE_DATA: u8 = 0x01;
+pub const PKT_LOCAL_INFILE: u8 = 0xFB;
+pub const PKT_EOF: u8 = 0xFE;
+pub const PKT_ERR: u8 = 0xFF;
+
+// ---- Column Types & Flags ----
+
+pub const MYSQL_TYPE_DECIMAL: u8 = 0;
+pub const MYSQL_TYPE_TINY: u8 = 1;
+pub const MYSQL_TYPE_SHORT: u8 = 2;
+pub const MYSQL_TYPE_LONG: u8 = 3;
+pub const MYSQL_TYPE_FLOAT: u8 = 4;
+pub const MYSQL_TYPE_DOUBLE: u8 = 5;
+pub const MYSQL_TYPE_NULL: u8 = 6;
+pub const MYSQL_TYPE_TIMESTAMP: u8 = 7;
+pub const MYSQL_TYPE_LONGLONG: u8 = 8;
+pub const MYSQL_TYPE_INT24: u8 = 9;
+pub const MYSQL_TYPE_DATE: u8 = 10;
+pub const MYSQL_TYPE_TIME: u8 = 11;
+pub const MYSQL_TYPE_DATETIME: u8 = 12;
+pub const MYSQL_TYPE_YEAR: u8 = 13;
+pub const MYSQL_TYPE_NEWDATE: u8 = 14;
+pub const MYSQL_TYPE_VARCHAR: u8 = 15;
+pub const MYSQL_TYPE_BIT: u8 = 16;
+pub const MYSQL_TYPE_TIMESTAMP2: u8 = 17;
+pub const MYSQL_TYPE_DATETIME2: u8 = 18;
+pub const MYSQL_TYPE_TIME2: u8 = 19;
+pub const MYSQL_TYPE_JSON: u8 = 245;
+pub const MYSQL_TYPE_NEWDECIMAL: u8 = 246;
+pub const MYSQL_TYPE_ENUM: u8 = 247;
+pub const MYSQL_TYPE_SET: u8 = 248;
+pub const MYSQL_TYPE_TINY_BLOB: u8 = 249;
+pub const MYSQL_TYPE_MEDIUM_BLOB: u8 = 250;
+pub const MYSQL_TYPE_LONG_BLOB: u8 = 251;
+pub const MYSQL_TYPE_BLOB: u8 = 252;
+pub const MYSQL_TYPE_VAR_STRING: u8 = 253;
+pub const MYSQL_TYPE_STRING: u8 = 254;
+pub const MYSQL_TYPE_GEOMETRY: u8 = 255;
+
+pub const CHARSET_BINARY: u16 = 63;
+pub const UNSIGNED_FLAG: u16 = 0x0020;
+pub const BINARY_FLAG: u16 = 0x0080;
+
+// ---- Security Caps & Defaults ----
+
+pub const MAX_COLUMNS: usize = 4096;
+pub const MAX_SKIPPED_RESULTS: usize = 4096;
+pub const MAX_AUTH_SWITCHES: usize = 3;
+pub const COLL_UTF8MB4_0900_AI_CI: u8 = 255;
+
+/// Why parsing or building a MySQL protocol message failed.
+pub enum ProtoError impl fmt::Describe, Eq {
+    /// Bytes did not match the expected wire structure.
+    malformed,
+    /// Message ended before all required fields were read.
+    truncated,
+    /// Unsupported protocol version or missing required capability (`CLIENT_PROTOCOL_41`).
+    unsupported,
+    /// Result set column count was 0 or exceeded `MAX_COLUMNS`.
+    too_many_columns,
+    /// Multi-result loop exceeded `MAX_SKIPPED_RESULTS`.
+    too_many_results,
+    /// Server requested more than `MAX_AUTH_SWITCHES` authentication switches.
+    too_many_auth_switches,
+    /// Outgoing message exceeded buffer capacity or contained an invalid NUL byte.
+    buffer_error,
+}
+
+/// Stable numeric id of `self`.
+pub fn ProtoError.code(self: &Self): u32 {
+    return match *self {
+        .malformed => 1,
+        .truncated => 2,
+        .unsupported => 3,
+        .too_many_columns => 4,
+        .too_many_results => 5,
+        .too_many_auth_switches => 6,
+        .buffer_error => 7,
+    };
+}
+
+/// Equality check for `ProtoError`.
+pub fn ProtoError.eq(self: &Self, other: &Self): bool {
+    return self.code() == other.code();
+}
+
+/// Human-readable description of a MySQL protocol error.
+pub fn ProtoError.description(self: &Self): StringView {
+    return match *self {
+        .malformed => "malformed MySQL protocol packet",
+        .truncated => "truncated MySQL protocol packet",
+        .unsupported => "unsupported MySQL protocol version or capability",
+        .too_many_columns => "MySQL result set exceeds maximum column limit",
+        .too_many_results => "MySQL multi-result set exceeds skipped result limit",
+        .too_many_auth_switches => "MySQL server exceeded maximum auth switches",
+        .buffer_error => "MySQL outgoing buffer capacity or format error",
+    };
+}
+
+fn from_buf_read(e: BufError): ProtoError {
+    return match e {
+        .out_of_bounds => ProtoError.truncated,
+        .too_large => ProtoError.buffer_error,
+        .malformed => ProtoError.malformed,
+    };
+}
+
+fn from_buf_write(e: BufError): ProtoError {
+    discard e;
+    return ProtoError.buffer_error;
+}
+
+// ---- Length-encoded integers and strings ----
+
+/// Reads a MySQL length-encoded integer (`< 0xFB`, `0xFC` u16, `0xFD` u24, `0xFE` u64).
+/// Rejects `0xFB` and `0xFF` as `malformed`; leaves `r` unchanged on error.
+pub fn read_lenenc_int(r: &mut Reader): u64 fails BufError {
+    var val: u64 = 0;
+    var adv: usize = 0;
+    {
+        var probe = Reader.new(r.rest());
+        let first = try probe.read_u8();
+        if (first < 0xFB) {
+            val = first as u64;
+        } else if (first == 0xFC) {
+            val = (try probe.read_u16_le()) as u64;
+        } else if (first == 0xFD) {
+            val = (try probe.read_u24_le()) as u64;
+        } else if (first == 0xFE) {
+            val = try probe.read_u64_le();
+        } else {
+            return err(BufError.malformed);
+        }
+        adv = probe.position();
+    }
+    try r.skip(adv);
+    return ok(val);
+}
+
+/// Reads a MySQL length-encoded integer or `0xFB` NULL (`null`).
+/// Rejects `0xFF` as `malformed`; leaves `r` unchanged on error.
+pub fn read_lenenc_int_or_null(r: &mut Reader): u64? fails BufError {
+    let first = try r.peek_u8();
+    if (first == 0xFB) {
+        try r.skip(1);
+        return ok(null);
+    }
+    let v = try read_lenenc_int(r);
+    return ok(v);
+}
+
+/// Reads a MySQL length-encoded byte string, validating bounds before taking.
+/// Leaves `r` unchanged on error.
+pub fn read_lenenc_str(r: &mut Reader): Slice<u8> fails BufError from r {
+    var adv: usize = 0;
+    var str_len: usize = 0;
+    {
+        var probe = Reader.new(r.rest());
+        let len = try read_lenenc_int(&mut probe);
+        if (len > (probe.remaining() as u64)) {
+            return err(BufError.out_of_bounds);
+        }
+        adv = probe.position();
+        str_len = len as usize; // bounded: checked <= probe.remaining() above
+    }
+    try r.skip(adv);
+    return r.take(str_len); // bounded: checked <= probe.remaining() above
+}
+
+/// Reads a MySQL text-row cell: `0xFB` (`null`) or a length-encoded byte slice.
+/// Leaves `r` unchanged on error.
+pub fn read_lenenc_str_or_null(r: &mut Reader): Slice<u8>? fails BufError from r {
+    let first = try r.peek_u8();
+    if (first == 0xFB) {
+        try r.skip(1);
+        return ok(null);
+    }
+    let s = try read_lenenc_str(r);
+    return ok(s);
+}
+
+/// Appends a MySQL length-encoded integer to `w`.
+pub fn write_lenenc_int(w: &mut WriteBuf, v: u64) fails BufError {
+    if (v < 251) {
+        return w.put_u8(v as u8);
+    }
+    if (v < 65536) {
+        try w.put_u8(0xFC);
+        return w.put_u16_le(v as u16);
+    }
+    if (v < 16777216) {
+        try w.put_u8(0xFD);
+        return w.put_u24_le(v as u32);
+    }
+    try w.put_u8(0xFE);
+    return w.put_u64_le(v);
+}
+
+/// Appends a length-encoded byte slice to `w`.
+pub fn write_lenenc_bytes(w: &mut WriteBuf, bytes: Slice<u8>) fails BufError {
+    try write_lenenc_int(w, bytes.len() as u64);
+    return w.put_bytes(bytes);
+}
+
+/// Appends a length-encoded UTF-8 string to `w`.
+pub fn write_lenenc_str(w: &mut WriteBuf, s: StringView) fails BufError {
+    return write_lenenc_bytes(w, s.bytes());
+}
+
+// ---- Packet Structures ----
+
+/// Initial server greeting (`Protocol::HandshakeV10`).
+pub struct HandshakeV10 {
+    pub protocol_version: u8;
+    pub server_version: String;
+    pub connection_id: u32;
+    pub capabilities: u32;
+    pub character_set: u8;
+    pub status_flags: u16;
+    pub auth_data: ArrayList<u8>;
+    pub auth_plugin_name: String;
+}
+
+/// Server `OK_Packet` (`0x00`, or `0xFE` with length >= 7 when `CLIENT_DEPRECATE_EOF`).
+pub struct OkPacket {
+    pub affected_rows: u64;
+    pub last_insert_id: u64;
+    pub status_flags: u16;
+    pub warnings: u16;
+}
+
+/// Server `ERR_Packet` (`0xFF`).
+pub struct ErrPacket {
+    pub error_code: u16;
+    pub sqlstate: u8[5]?;
+    pub message: String;
+}
+
+/// Server `EOF_Packet` (`0xFE`, length < 9).
+pub struct EofPacket {
+    pub warnings: u16;
+    pub status_flags: u16;
+}
+
+/// Server `AuthSwitchRequest` (`0xFE` during auth).
+pub struct AuthSwitchRequest {
+    pub plugin_name: String;
+    pub auth_data: ArrayList<u8>;
+}
+
+/// Column metadata from `Protocol::ColumnDefinition41`.
+pub struct ColumnDef {
+    pub name: String;
+    pub character_set: u16;
+    pub column_length: u32;
+    pub column_type: u8;
+    pub flags: u16;
+    pub decimals: u8;
+}
+
+/// True when `COM_QUERY` text protocol delivers this column as binary bytes (`COL_BLOB`)
+/// rather than UTF-8 text (`COL_TEXT`).
+pub fn ColumnDef.is_binary_blob(self: &Self): bool {
+    let t = self.column_type;
+    if (t == MYSQL_TYPE_BIT || t == MYSQL_TYPE_GEOMETRY) {
+        return true;
+    }
+    if ((t == MYSQL_TYPE_TINY_BLOB || t == MYSQL_TYPE_MEDIUM_BLOB || t == MYSQL_TYPE_LONG_BLOB || t == MYSQL_TYPE_BLOB || t == MYSQL_TYPE_VARCHAR || t == MYSQL_TYPE_VAR_STRING || t == MYSQL_TYPE_STRING) && self.character_set == CHARSET_BINARY) {
+        return true;
+    }
+    return false;
+}
+
+/// Byte span of one text-protocol cell inside a row packet payload.
+pub struct TextCellSpan {
+    pub start: usize;
+    pub end: usize;
+    pub is_null: bool;
+}
+
+/// Initial packet from server on connect: either `HandshakeV10` or an early `ERR_Packet`.
+pub enum InitialPacket {
+    handshake { pub v10: HandshakeV10 },
+    err_pkt { pub e: ErrPacket },
+}
+
+/// Server packet during authentication exchange.
+pub enum AuthStepPacket {
+    ok_pkt { pub ok_p: OkPacket },
+    err_pkt { pub e: ErrPacket },
+    switch_req { pub req: AuthSwitchRequest },
+    more_data { pub data: ArrayList<u8> },
+}
+
+/// First response packet to `COM_QUERY`.
+pub enum QueryResponseStart {
+    ok_pkt { pub ok_p: OkPacket },
+    err_pkt { pub e: ErrPacket },
+    local_infile { pub filename: String },
+    columns { pub count: usize },
+}
+
+/// Result row or terminator packet inside a `COM_QUERY` or `COM_STMT_EXECUTE` result set.
+pub enum RowOrDone {
+    row,
+    ok_pkt { pub ok_p: OkPacket },
+    eof_pkt { pub eof: EofPacket },
+    err_pkt { pub e: ErrPacket },
+}
+
+/// Prepared statement metadata from `COM_STMT_PREPARE_OK`.
+pub struct StmtPrepareOk {
+    pub statement_id: u32;
+    pub num_columns: u16;
+    pub num_params: u16;
+    pub warning_count: u16;
+}
+
+/// First response packet to `COM_STMT_PREPARE`.
+pub enum StmtPrepareResponse {
+    ok_p { pub prep: StmtPrepareOk },
+    err_pkt { pub e: ErrPacket },
+}
+
+// ---- Parsers ----
+
+fn trim_auth_nul(raw: Slice<u8>): ArrayList<u8> {
+    var n = raw.len();
+    // MySQL 8.x appends a trailing 0x00 byte to the 20-byte nonce in HandshakeV10 / AuthSwitch.
+    if (n == 21 && raw[20] == 0) {
+        n = 20;
+    }
+    var out = ArrayList<u8>.with_capacity(n);
+    out.extend_from_slice(raw[0..n]);
+    return move out;
+}
+
+/// Parses `HandshakeV10` from `payload`.
+pub fn parse_handshake_v10(payload: Slice<u8>): HandshakeV10 fails ProtoError {
+    var r = Reader.new(payload);
+    let proto_ver = match r.read_u8() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    if (proto_ver != 10) {
+        return err(ProtoError.unsupported);
+    }
+    let ver_bytes = match r.read_cstr() {
+        ok(s) => s,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    let server_version = String.from_utf8_lossy(ver_bytes);
+    let conn_id = match r.read_u32_le() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    let part1 = match r.take(8) {
+        ok(s) => s,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    let _filler = match r.read_u8() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    let cap1 = match r.read_u16_le() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    if (r.remaining() == 0) {
+        // Pre-4.1 minimal handshake without PROTOCOL_41.
+        return err(ProtoError.unsupported);
+    }
+    let charset = match r.read_u8() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    let status_flags = match r.read_u16_le() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    let cap2 = match r.read_u16_le() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    let capabilities = (cap1 as u32) | ((cap2 as u32) << 16);
+    if ((capabilities & CLIENT_PROTOCOL_41) == 0) {
+        return err(ProtoError.unsupported);
+    }
+    let auth_len_raw = match r.read_u8() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    match r.skip(10) {
+        ok() => {},
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    }
+    var raw_auth = ArrayList<u8>.with_capacity(21);
+    raw_auth.extend_from_slice(part1);
+    if ((capabilities & CLIENT_SECURE_CONNECTION) != 0) {
+        var part2_len: usize = 13;
+        if ((capabilities & CLIENT_PLUGIN_AUTH) != 0 && (auth_len_raw as usize) > 21) {
+            part2_len = (auth_len_raw as usize) - 8;
+        }
+        let part2 = match r.take(part2_len) {
+            ok(s) => s,
+            err(e) => {
+                return err(from_buf_read(e));
+            },
+        };
+        raw_auth.extend_from_slice(part2);
+    }
+    let auth_data = trim_auth_nul(raw_auth.as_slice());
+    var auth_plugin_name = String.new();
+    if ((capabilities & CLIENT_PLUGIN_AUTH) != 0) {
+        let pname = match r.read_cstr() {
+            ok(s) => s,
+            err(e) => {
+                return err(from_buf_read(e));
+            },
+        };
+        auth_plugin_name = String.from_utf8_lossy(pname);
+    }
+    return ok(
+        HandshakeV10 {
+            protocol_version: proto_ver,
+            server_version: move server_version,
+            connection_id: conn_id,
+            capabilities: capabilities,
+            character_set: charset,
+            status_flags: status_flags,
+            auth_data: move auth_data,
+            auth_plugin_name: move auth_plugin_name,
+        }
+    );
+}
+
+/// Parses an initial server packet: either `HandshakeV10` or an early `ERR_Packet` (`0xFF`).
+pub fn parse_initial_packet(payload: Slice<u8>): InitialPacket fails ProtoError {
+    if (payload.len() == 0) {
+        return err(ProtoError.truncated);
+    }
+    if (payload[0] == PKT_ERR) {
+        let e = try parse_err_packet(payload);
+        return ok(InitialPacket.err_pkt { e: move e });
+    }
+    let hs = try parse_handshake_v10(payload);
+    return ok(InitialPacket.handshake { v10: move hs });
+}
+
+/// Parses an `OK_Packet` (`0x00`, or `0xFE` with length >= 7 under `CLIENT_DEPRECATE_EOF`).
+pub fn parse_ok_packet(payload: Slice<u8>): OkPacket fails ProtoError {
+    var r = Reader.new(payload);
+    let hdr = match r.read_u8() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    if (hdr != PKT_OK && hdr != PKT_EOF) {
+        return err(ProtoError.malformed);
+    }
+    let affected = match read_lenenc_int(&mut r) {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    let insert_id = match read_lenenc_int(&mut r) {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    let status = match r.read_u16_le() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    let warnings = match r.read_u16_le() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    return ok(
+        OkPacket {
+            affected_rows: affected,
+            last_insert_id: insert_id,
+            status_flags: status,
+            warnings: warnings,
+        }
+    );
+}
+
+/// Parses an `ERR_Packet` (`0xFF`).
+pub fn parse_err_packet(payload: Slice<u8>): ErrPacket fails ProtoError {
+    var r = Reader.new(payload);
+    let hdr = match r.read_u8() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    if (hdr != PKT_ERR) {
+        return err(ProtoError.malformed);
+    }
+    let code = match r.read_u16_le() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    var sqlstate: u8[5]? = null;
+    if (r.remaining() >= 6) {
+        let marker = match r.peek_u8() {
+            ok(v) => v,
+            err(_) => 0,
+        };
+        if (marker == b'#') {
+            discard r.skip(1);
+            let st = match r.take(5) {
+                ok(s) => s,
+                err(e) => {
+                    return err(from_buf_read(e));
+                },
+            };
+            sqlstate = [st[0], st[1], st[2], st[3], st[4]];
+        }
+    }
+    let message = String.from_utf8_lossy(r.rest());
+    return ok(ErrPacket { error_code: code, sqlstate: sqlstate, message: move message });
+}
+
+/// Parses an `EOF_Packet` (`0xFE`, length < 9).
+pub fn parse_eof_packet(payload: Slice<u8>): EofPacket fails ProtoError {
+    if (payload.len() >= 9) {
+        return err(ProtoError.malformed);
+    }
+    var r = Reader.new(payload);
+    let hdr = match r.read_u8() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    if (hdr != PKT_EOF) {
+        return err(ProtoError.malformed);
+    }
+    if (r.remaining() == 0) {
+        return ok(EofPacket { warnings: 0, status_flags: 0 });
+    }
+    let warnings = match r.read_u16_le() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    let status = match r.read_u16_le() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    return ok(EofPacket { warnings: warnings, status_flags: status });
+}
+
+/// Parses an authentication exchange packet from the server (`OK`, `ERR`, `AuthSwitchRequest`,
+/// or `AuthMoreData`).
+pub fn parse_auth_step_packet(payload: Slice<u8>): AuthStepPacket fails ProtoError {
+    if (payload.len() == 0) {
+        return err(ProtoError.truncated);
+    }
+    let hdr = payload[0];
+    if (hdr == PKT_OK) {
+        let ok_p = try parse_ok_packet(payload);
+        return ok(AuthStepPacket.ok_pkt { ok_p: ok_p });
+    }
+    if (hdr == PKT_ERR) {
+        let e = try parse_err_packet(payload);
+        return ok(AuthStepPacket.err_pkt { e: move e });
+    }
+    if (hdr == PKT_EOF) {
+        if (payload.len() == 1) {
+            // Legacy 1-byte OldAuthSwitchRequest (mysql_old_password).
+            return err(ProtoError.unsupported);
+        }
+        var r = Reader.new(payload[1..payload.len()]);
+        let pname = match r.read_cstr() {
+            ok(s) => s,
+            err(e) => {
+                return err(from_buf_read(e));
+            },
+        };
+        let auth_data = trim_auth_nul(r.rest());
+        return ok(
+            AuthStepPacket.switch_req {
+                req: AuthSwitchRequest {
+                    plugin_name: String.from_utf8_lossy(pname),
+                    auth_data: move auth_data,
+                },
+            }
+        );
+    }
+    if (hdr == PKT_AUTH_MORE_DATA) {
+        var data = ArrayList<u8>.with_capacity(payload.len() - 1);
+        data.extend_from_slice(payload[1..payload.len()]);
+        return ok(AuthStepPacket.more_data { data: move data });
+    }
+    return err(ProtoError.malformed);
+}
+
+/// Parses a `ColumnDefinition41` packet.
+pub fn parse_column_def41(payload: Slice<u8>): ColumnDef fails ProtoError {
+    var r = Reader.new(payload);
+    // catalog, schema, table, org_table
+    var i: usize = 0;
+    while (i < 4) {
+        match read_lenenc_str(&mut r) {
+            ok(_) => {},
+            err(e) => {
+                return err(from_buf_read(e));
+            },
+        }
+        i += 1;
+    }
+    let name_bytes = match read_lenenc_str(&mut r) {
+        ok(s) => s,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    if (!utf8::validate(name_bytes)) {
+        return err(ProtoError.malformed);
+    }
+    let name = String.from_utf8_lossy(name_bytes);
+    // org_name
+    match read_lenenc_str(&mut r) {
+        ok(_) => {},
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    }
+    let fixed_len = match read_lenenc_int(&mut r) {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    if (fixed_len != 12) {
+        return err(ProtoError.malformed);
+    }
+    let charset = match r.read_u16_le() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    let col_len = match r.read_u32_le() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    let col_type = match r.read_u8() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    let flags = match r.read_u16_le() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    let decimals = match r.read_u8() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    // 2-byte filler
+    match r.skip(2) {
+        ok() => {},
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    }
+    return ok(
+        ColumnDef {
+            name: move name,
+            character_set: charset,
+            column_length: col_len,
+            column_type: col_type,
+            flags: flags,
+            decimals: decimals,
+        }
+    );
+}
+
+/// Parses the first response packet of a `COM_QUERY` (`OK`, `ERR`, `LOCAL INFILE`, or column count).
+pub fn parse_query_response_start(payload: Slice<u8>): QueryResponseStart fails ProtoError {
+    if (payload.len() == 0) {
+        return err(ProtoError.truncated);
+    }
+    let hdr = payload[0];
+    if (hdr == PKT_OK) {
+        let ok_p = try parse_ok_packet(payload);
+        return ok(QueryResponseStart.ok_pkt { ok_p: ok_p });
+    }
+    if (hdr == PKT_ERR) {
+        let e = try parse_err_packet(payload);
+        return ok(QueryResponseStart.err_pkt { e: move e });
+    }
+    if (hdr == PKT_LOCAL_INFILE) {
+        let fname = String.from_utf8_lossy(payload[1..payload.len()]);
+        return ok(QueryResponseStart.local_infile { filename: move fname });
+    }
+    var r = Reader.new(payload);
+    let cnt = match read_lenenc_int(&mut r) {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    if (!r.is_done()) {
+        return err(ProtoError.malformed);
+    }
+    if (cnt == 0 || cnt > (MAX_COLUMNS as u64)) {
+        return err(ProtoError.too_many_columns);
+    }
+    return ok(QueryResponseStart.columns { count: cnt as usize }); // bounded: <= MAX_COLUMNS
+}
+
+fn is_eof_or_ok_terminator(payload: Slice<u8>, deprecate_eof: bool): bool {
+    if (payload.len() == 0 || payload[0] != PKT_EOF) {
+        return false;
+    }
+    if (deprecate_eof && payload.len() >= 7 && payload.len() < packet::MAX_PAYLOAD_SPLIT) {
+        return true;
+    }
+    return payload.len() < 9;
+}
+
+/// Parses a packet inside the row phase of `COM_QUERY` (`ERR`, `OK`/`EOF` terminator, or a text
+/// row whose `col_count` cell spans are written into `spans`).
+pub fn parse_text_row_or_done(
+    payload: Slice<u8>,
+    col_count: usize,
+    deprecate_eof: bool,
+    spans: &mut ArrayList<TextCellSpan>
+): RowOrDone fails ProtoError {
+    if (payload.len() == 0) {
+        return err(ProtoError.truncated);
+    }
+    if (payload[0] == PKT_ERR) {
+        let e = try parse_err_packet(payload);
+        return ok(RowOrDone.err_pkt { e: move e });
+    }
+    if (is_eof_or_ok_terminator(payload, deprecate_eof)) {
+        if (deprecate_eof && payload.len() >= 7) {
+            let ok_p = try parse_ok_packet(payload);
+            return ok(RowOrDone.ok_pkt { ok_p: ok_p });
+        }
+        let eof = try parse_eof_packet(payload);
+        return ok(RowOrDone.eof_pkt { eof: eof });
+    }
+    spans.clear();
+    var r = Reader.new(payload);
+    var c: usize = 0;
+    while (c < col_count) {
+        var cell_len: usize? = null;
+        {
+            let cell = match read_lenenc_str_or_null(&mut r) {
+                ok(v) => v,
+                err(e) => {
+                    return err(from_buf_read(e));
+                },
+            };
+            if let s = cell {
+                cell_len = s.len();
+            }
+        }
+        if let n = cell_len {
+            let end = r.position();
+            let start = end - n;
+            spans.push(TextCellSpan { start: start, end: end, is_null: false });
+        } else {
+            spans.push(TextCellSpan { start: 0, end: 0, is_null: true });
+        }
+        c += 1;
+    }
+    if (!r.is_done()) {
+        return err(ProtoError.malformed);
+    }
+    return ok(RowOrDone.row);
+}
+
+/// Parses the column-definition terminator packet (expected only when `!deprecate_eof`).
+pub fn parse_column_eof(payload: Slice<u8>): EofPacket fails ProtoError {
+    if (payload.len() == 0) {
+        return err(ProtoError.truncated);
+    }
+    if (payload[0] == PKT_ERR) {
+        return err(ProtoError.malformed);
+    }
+    return parse_eof_packet(payload);
+}
+
+/// Parses the first response packet of `COM_STMT_PREPARE` (`COM_STMT_PREPARE_OK` or `ERR_Packet`).
+pub fn parse_stmt_prepare_response(payload: Slice<u8>): StmtPrepareResponse fails ProtoError {
+    if (payload.len() == 0) {
+        return err(ProtoError.truncated);
+    }
+    if (payload[0] == PKT_ERR) {
+        let e = try parse_err_packet(payload);
+        return ok(StmtPrepareResponse.err_pkt { e: move e });
+    }
+    if (payload[0] != PKT_OK) {
+        return err(ProtoError.malformed);
+    }
+    var r = Reader.new(payload);
+    discard r.skip(1);
+    let stmt_id = match r.read_u32_le() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    let num_cols = match r.read_u16_le() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    let num_params = match r.read_u16_le() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    let _reserved = match r.read_u8() {
+        ok(v) => v,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    var warnings: u16 = 0;
+    if (r.remaining() >= 2) {
+        warnings = match r.read_u16_le() {
+            ok(v) => v,
+            err(e) => {
+                return err(from_buf_read(e));
+            },
+        };
+    }
+    if ((num_cols as usize) > MAX_COLUMNS) {
+        return err(ProtoError.too_many_columns);
+    }
+    return ok(
+        StmtPrepareResponse.ok_p {
+            prep: StmtPrepareOk {
+                statement_id: stmt_id,
+                num_columns: num_cols,
+                num_params: num_params,
+                warning_count: warnings,
+            },
+        }
+    );
+}
+
+fn binary_fixed_width(col_type: u8): usize? {
+    if (col_type == MYSQL_TYPE_TINY) {
+        return 1;
+    }
+    if (col_type == MYSQL_TYPE_SHORT || col_type == MYSQL_TYPE_YEAR) {
+        return 2;
+    }
+    if (col_type == MYSQL_TYPE_INT24 || col_type == MYSQL_TYPE_LONG || col_type == MYSQL_TYPE_FLOAT) {
+        return 4;
+    }
+    if (col_type == MYSQL_TYPE_LONGLONG || col_type == MYSQL_TYPE_DOUBLE) {
+        return 8;
+    }
+    if (col_type == MYSQL_TYPE_NULL) {
+        return 0;
+    }
+    return null;
+}
+
+fn binary_is_temporal(col_type: u8): bool {
+    return col_type == MYSQL_TYPE_DATE || col_type == MYSQL_TYPE_NEWDATE || col_type == MYSQL_TYPE_DATETIME || col_type == MYSQL_TYPE_DATETIME2 || col_type == MYSQL_TYPE_TIMESTAMP || col_type == MYSQL_TYPE_TIMESTAMP2 || col_type == MYSQL_TYPE_TIME || col_type == MYSQL_TYPE_TIME2;
+}
+
+/// Parses a packet inside the row phase of `COM_STMT_EXECUTE` (`ERR`, `OK`/`EOF` terminator, or
+/// a binary row whose `cols.len()` cell spans are written into `spans`).
+pub fn parse_binary_row_or_done(
+    payload: Slice<u8>,
+    cols: Slice<ColumnDef>,
+    deprecate_eof: bool,
+    spans: &mut ArrayList<TextCellSpan>
+): RowOrDone fails ProtoError {
+    if (payload.len() == 0) {
+        return err(ProtoError.truncated);
+    }
+    if (payload[0] == PKT_ERR) {
+        let e = try parse_err_packet(payload);
+        return ok(RowOrDone.err_pkt { e: move e });
+    }
+    if (payload[0] == PKT_EOF) {
+        if (deprecate_eof && payload.len() >= 7 && payload.len() < packet::MAX_PAYLOAD_SPLIT) {
+            let ok_p = try parse_ok_packet(payload);
+            return ok(RowOrDone.ok_pkt { ok_p: ok_p });
+        }
+        if (payload.len() < 9) {
+            let eof = try parse_eof_packet(payload);
+            return ok(RowOrDone.eof_pkt { eof: eof });
+        }
+        return err(ProtoError.malformed);
+    }
+    if (payload[0] != PKT_OK) {
+        return err(ProtoError.malformed);
+    }
+    let col_count = cols.len();
+    let bitmap_len = (col_count + 7 + 2) / 8;
+    var r = Reader.new(payload);
+    discard r.skip(1);
+    let bitmap = match r.take(bitmap_len) {
+        ok(s) => s,
+        err(e) => {
+            return err(from_buf_read(e));
+        },
+    };
+    spans.clear();
+    var c: usize = 0;
+    while (c < col_count) {
+        let bit_pos = c + 2;
+        let is_null = (bitmap[bit_pos >> 3] & ((1 as u8) << ((bit_pos & 7) as u8))) != 0;
+        if (is_null) {
+            spans.push(TextCellSpan { start: 0, end: 0, is_null: true });
+            c += 1;
+            continue;
+        }
+        let ct = cols[c].column_type;
+        if let w = binary_fixed_width(ct) {
+            let start = r.position();
+            match r.skip(w) {
+                ok() => {},
+                err(e) => {
+                    return err(from_buf_read(e));
+                },
+            }
+            spans.push(TextCellSpan { start: start, end: r.position(), is_null: false });
+        } else if (binary_is_temporal(ct)) {
+            let n = match r.read_u8() {
+                ok(v) => v as usize,
+                err(e) => {
+                    return err(from_buf_read(e));
+                },
+            };
+            if (ct == MYSQL_TYPE_TIME || ct == MYSQL_TYPE_TIME2) {
+                if (n != 0 && n != 8 && n != 12) {
+                    return err(ProtoError.malformed);
+                }
+            } else {
+                if (n != 0 && n != 4 && n != 7 && n != 11) {
+                    return err(ProtoError.malformed);
+                }
+            }
+            let start = r.position();
+            match r.skip(n) {
+                ok() => {},
+                err(e) => {
+                    return err(from_buf_read(e));
+                },
+            }
+            spans.push(TextCellSpan { start: start, end: r.position(), is_null: false });
+        } else {
+            var cell_len: usize = 0;
+            {
+                let cell = match read_lenenc_str(&mut r) {
+                    ok(v) => v,
+                    err(e) => {
+                        return err(from_buf_read(e));
+                    },
+                };
+                cell_len = cell.len();
+            }
+            let end = r.position();
+            let start = end - cell_len;
+            spans.push(TextCellSpan { start: start, end: end, is_null: false });
+        }
+        c += 1;
+    }
+    if (!r.is_done()) {
+        return err(ProtoError.malformed);
+    }
+    return ok(RowOrDone.row);
+}
+
+// ---- Writers ----
+
+/// Computes client capabilities from server capabilities, database, `found_rows`, and TLS flag.
+/// Never sets `CLIENT_LOCAL_FILES` or `CLIENT_MULTI_STATEMENTS`.
+pub fn negotiate_capabilities(
+    server_caps: u32,
+    has_db: bool,
+    found_rows: bool,
+    use_ssl: bool
+): u32 {
+    var desired = CLIENT_LONG_PASSWORD | CLIENT_LONG_FLAG | CLIENT_PROTOCOL_41 | CLIENT_TRANSACTIONS | CLIENT_SECURE_CONNECTION | CLIENT_MULTI_RESULTS | CLIENT_PS_MULTI_RESULTS | CLIENT_PLUGIN_AUTH | CLIENT_CONNECT_ATTRS | CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA | CLIENT_DEPRECATE_EOF;
+    if (has_db) {
+        desired = desired | CLIENT_CONNECT_WITH_DB;
+    }
+    if (found_rows) {
+        desired = desired | CLIENT_FOUND_ROWS;
+    }
+    if (use_ssl) {
+        desired = desired | CLIENT_SSL;
+    }
+    return desired & server_caps;
+}
+
+fn write_handshake_header_fields(
+    body: &mut WriteBuf,
+    caps: u32,
+    max_packet: u32,
+    charset: u8
+) fails ProtoError {
+    match body.put_u32_le(caps) {
+        ok() => {},
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+    match body.put_u32_le(max_packet) {
+        ok() => {},
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+    match body.put_u8(charset) {
+        ok() => {},
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+    var z: usize = 0;
+    while (z < 23) {
+        match body.put_u8(0) {
+            ok() => {},
+            err(e) => {
+                return err(from_buf_write(e));
+            },
+        }
+        z += 1;
+    }
+    return ok();
+}
+
+/// Appends an `SSLRequest` packet to `out`, advancing `seq`.
+pub fn write_ssl_request(
+    out: &mut WriteBuf,
+    seq: &mut u8,
+    caps: u32,
+    max_packet: u32,
+    charset: u8
+) fails ProtoError {
+    var body = WriteBuf.new(64);
+    try write_handshake_header_fields(&mut body, caps | CLIENT_SSL, max_packet, charset);
+    match packet::write_packet(out, seq, body.as_slice()) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+}
+
+/// Appends a `HandshakeResponse41` packet to `out`, advancing `seq`.
+pub fn write_handshake_response41(
+    out: &mut WriteBuf,
+    seq: &mut u8,
+    caps: u32,
+    max_packet: u32,
+    charset: u8,
+    username: StringView,
+    auth_response: Slice<u8>,
+    database: StringView,
+    auth_plugin_name: StringView
+) fails ProtoError {
+    var body = WriteBuf.new(4096);
+    try write_handshake_header_fields(&mut body, caps, max_packet, charset);
+    match body.put_cstr(username.bytes()) {
+        ok() => {},
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+    if ((caps & CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA) != 0) {
+        match write_lenenc_bytes(&mut body, auth_response) {
+            ok() => {},
+            err(e) => {
+                return err(from_buf_write(e));
+            },
+        }
+    } else if ((caps & CLIENT_SECURE_CONNECTION) != 0) {
+        if (auth_response.len() > 255) {
+            return err(ProtoError.buffer_error);
+        }
+        match body.put_u8(auth_response.len() as u8) { // bounded: <= 255
+            ok() => {},
+            err(e) => {
+                return err(from_buf_write(e));
+            },
+        }
+        match body.put_bytes(auth_response) {
+            ok() => {},
+            err(e) => {
+                return err(from_buf_write(e));
+            },
+        }
+    } else {
+        match body.put_cstr(auth_response) {
+            ok() => {},
+            err(e) => {
+                return err(from_buf_write(e));
+            },
+        }
+    }
+    if ((caps & CLIENT_CONNECT_WITH_DB) != 0) {
+        match body.put_cstr(database.bytes()) {
+            ok() => {},
+            err(e) => {
+                return err(from_buf_write(e));
+            },
+        }
+    }
+    if ((caps & CLIENT_PLUGIN_AUTH) != 0) {
+        match body.put_cstr(auth_plugin_name.bytes()) {
+            ok() => {},
+            err(e) => {
+                return err(from_buf_write(e));
+            },
+        }
+    }
+    if ((caps & CLIENT_CONNECT_ATTRS) != 0) {
+        var attrs = WriteBuf.new(256);
+        match write_lenenc_str(&mut attrs, "_client_name") {
+            ok() => {},
+            err(e) => {
+                return err(from_buf_write(e));
+            },
+        }
+        match write_lenenc_str(&mut attrs, "crux") {
+            ok() => {},
+            err(e) => {
+                return err(from_buf_write(e));
+            },
+        }
+        match write_lenenc_bytes(&mut body, attrs.as_slice()) {
+            ok() => {},
+            err(e) => {
+                return err(from_buf_write(e));
+            },
+        }
+    }
+    match packet::write_packet(out, seq, body.as_slice()) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+}
+
+/// Appends an empty packet (`""`) — used to refuse `LOCAL INFILE` requests.
+pub fn write_empty_packet(out: &mut WriteBuf, seq: &mut u8) fails ProtoError {
+    let empty: u8[0] = [];
+    match packet::write_packet(out, seq, &empty[..]) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+}
+
+/// Appends a raw authentication continuation packet (e.g. `AuthSwitchResponse` or RSA payload).
+pub fn write_auth_data(out: &mut WriteBuf, seq: &mut u8, payload: Slice<u8>) fails ProtoError {
+    match packet::write_packet(out, seq, payload) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+}
+
+/// Appends a `COM_QUERY` packet for `sql` (starts a new command sequence `seq = 0`).
+pub fn write_com_query(out: &mut WriteBuf, seq: &mut u8, sql: StringView) fails ProtoError {
+    *seq = 0;
+    var body = WriteBuf.with_hint(out.cap(), 1 + sql.byte_len());
+    match body.put_u8(COM_QUERY) {
+        ok() => {},
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+    match body.put_bytes(sql.bytes()) {
+        ok() => {},
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+    match packet::write_packet(out, seq, body.as_slice()) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+}
+
+/// Appends a `COM_PING` packet (`seq = 0`).
+pub fn write_com_ping(out: &mut WriteBuf, seq: &mut u8) fails ProtoError {
+    *seq = 0;
+    let pkt: u8[1] = [COM_PING];
+    match packet::write_packet(out, seq, &pkt[..]) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+}
+
+/// Appends a `COM_QUIT` packet (`seq = 0`).
+pub fn write_com_quit(out: &mut WriteBuf, seq: &mut u8) fails ProtoError {
+    *seq = 0;
+    let pkt: u8[1] = [COM_QUIT];
+    match packet::write_packet(out, seq, &pkt[..]) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+}
+
+/// Appends a `COM_INIT_DB` packet (`seq = 0`).
+pub fn write_com_init_db(out: &mut WriteBuf, seq: &mut u8, db: StringView) fails ProtoError {
+    *seq = 0;
+    var body = WriteBuf.with_hint(out.cap(), 1 + db.byte_len());
+    match body.put_u8(COM_INIT_DB) {
+        ok() => {},
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+    match body.put_bytes(db.bytes()) {
+        ok() => {},
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+    match packet::write_packet(out, seq, body.as_slice()) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+}
+
+/// Appends a `COM_STMT_PREPARE` packet (`seq = 0`).
+pub fn write_com_stmt_prepare(out: &mut WriteBuf, seq: &mut u8, sql: StringView) fails ProtoError {
+    *seq = 0;
+    var body = WriteBuf.with_hint(out.cap(), 1 + sql.byte_len());
+    match body.put_u8(COM_STMT_PREPARE) {
+        ok() => {},
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+    match body.put_bytes(sql.bytes()) {
+        ok() => {},
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+    match packet::write_packet(out, seq, body.as_slice()) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+}
+
+/// Appends a `COM_STMT_CLOSE` packet (`seq = 0`; server sends no response).
+pub fn write_com_stmt_close(out: &mut WriteBuf, seq: &mut u8, stmt_id: u32) fails ProtoError {
+    *seq = 0;
+    var body = WriteBuf.new(16);
+    match body.put_u8(COM_STMT_CLOSE) {
+        ok() => {},
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+    match body.put_u32_le(stmt_id) {
+        ok() => {},
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+    match packet::write_packet(out, seq, body.as_slice()) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+}
+
+/// Appends a `COM_STMT_RESET` packet (`seq = 0`).
+pub fn write_com_stmt_reset(out: &mut WriteBuf, seq: &mut u8, stmt_id: u32) fails ProtoError {
+    *seq = 0;
+    var body = WriteBuf.new(16);
+    match body.put_u8(COM_STMT_RESET) {
+        ok() => {},
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+    match body.put_u32_le(stmt_id) {
+        ok() => {},
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+    match packet::write_packet(out, seq, body.as_slice()) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+}
+
+/// Appends a `COM_STMT_EXECUTE` packet (`seq = 0`). `param_payload` holds the null bitmap,
+/// `new_params_bind_flag`, parameter types, and binary parameter values (empty when 0 params).
+pub fn write_com_stmt_execute(
+    out: &mut WriteBuf,
+    seq: &mut u8,
+    stmt_id: u32,
+    flags: u8,
+    iteration_count: u32,
+    param_payload: Slice<u8>
+) fails ProtoError {
+    *seq = 0;
+    var body = WriteBuf.with_hint(out.cap(), 10 + param_payload.len());
+    match body.put_u8(COM_STMT_EXECUTE) {
+        ok() => {},
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+    match body.put_u32_le(stmt_id) {
+        ok() => {},
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+    match body.put_u8(flags) {
+        ok() => {},
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+    match body.put_u32_le(iteration_count) {
+        ok() => {},
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+    if (param_payload.len() > 0) {
+        match body.put_bytes(param_payload) {
+            ok() => {},
+            err(e) => {
+                return err(from_buf_write(e));
+            },
+        }
+    }
+    match packet::write_packet(out, seq, body.as_slice()) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+}
+
+// ---- Protocol State Tracker ----
+
+/// Pure sans-IO MySQL session state tracker (server status bits, negotiated caps, security caps).
+pub struct ProtoState {
+    pub capabilities: u32;
+    pub server_status: u16;
+    pub deprecate_eof: bool;
+    pub auth_switches: usize;
+    pub skipped_results: usize;
+    pub last_affected_rows: u64;
+    pub last_insert_id: u64;
+}
+
+/// Creates a fresh `ProtoState`.
+pub fn ProtoState.new(): Self {
+    return ProtoState {
+        capabilities: 0,
+        server_status: 0,
+        deprecate_eof: false,
+        auth_switches: 0,
+        skipped_results: 0,
+        last_affected_rows: 0,
+        last_insert_id: 0,
+    };
+}
+
+/// Initializes state from `HandshakeV10` and negotiated `client_caps`.
+pub fn ProtoState.update_from_handshake(
+    self: &mut Self,
+    hs: &HandshakeV10,
+    client_caps: u32
+) {
+    self.capabilities = client_caps;
+    self.server_status = hs.status_flags;
+    self.deprecate_eof = (client_caps & CLIENT_DEPRECATE_EOF) != 0;
+    self.auth_switches = 0;
+    self.skipped_results = 0;
+}
+
+/// Updates status flags and row metadata from an `OK_Packet`.
+pub fn ProtoState.update_from_ok(self: &mut Self, ok_p: &OkPacket) {
+    self.server_status = ok_p.status_flags;
+    self.last_affected_rows = ok_p.affected_rows;
+    self.last_insert_id = ok_p.last_insert_id;
+}
+
+/// Updates status flags from an `EOF_Packet`.
+pub fn ProtoState.update_from_eof(self: &mut Self, eof: &EofPacket) {
+    self.server_status = eof.status_flags;
+}
+
+/// Records one `AuthSwitchRequest`; fails `too_many_auth_switches` if > `MAX_AUTH_SWITCHES`.
+pub fn ProtoState.record_auth_switch(self: &mut Self) fails ProtoError {
+    self.auth_switches += 1;
+    if (self.auth_switches > MAX_AUTH_SWITCHES) {
+        return err(ProtoError.too_many_auth_switches);
+    }
+    return ok();
+}
+
+/// Resets the skipped-result counter at the start of a command.
+pub fn ProtoState.reset_skipped_results(self: &mut Self) {
+    self.skipped_results = 0;
+}
+
+/// Records one skipped extra result set; fails `too_many_results` if > `MAX_SKIPPED_RESULTS`.
+pub fn ProtoState.record_skipped_result(self: &mut Self) fails ProtoError {
+    self.skipped_results += 1;
+    if (self.skipped_results > MAX_SKIPPED_RESULTS) {
+        return err(ProtoError.too_many_results);
+    }
+    return ok();
+}
+
+/// True when `SERVER_STATUS_IN_TRANS` is set.
+pub fn ProtoState.in_transaction(self: &Self): bool {
+    return (self.server_status & SERVER_STATUS_IN_TRANS) != 0;
+}
+
+/// True when backslash escapes are active (`SERVER_STATUS_NO_BACKSLASH_ESCAPES` is clear).
+pub fn ProtoState.backslash_escapes(self: &Self): bool {
+    return (self.server_status & SERVER_STATUS_NO_BACKSLASH_ESCAPES) == 0;
+}
+
+/// True when `SERVER_MORE_RESULTS_EXISTS` is set.
+pub fn ProtoState.more_results(self: &Self): bool {
+    return (self.server_status & SERVER_MORE_RESULTS_EXISTS) != 0;
+}

@@ -1,0 +1,441 @@
+/// Sans-IO MySQL authentication state machine and scramble/RSA helpers
+/// (`docs/architecture/sql-native-drivers.md`, M1.2). Zero sockets inside.
+///
+/// Supports:
+/// - `caching_sha2_password` (fast SHA-256 scramble; full auth via cleartext over TLS or
+///   RSA-OAEP(SHA-1) with configured server key or opt-in public key retrieval).
+/// - `mysql_native_password` (SHA-1 scramble via `std::crypto::legacy::sha1`).
+/// - `sha256_password` (cleartext over TLS, or RSA-OAEP(SHA-1)).
+/// - `mysql_clear_password` (refused unless TLS is active).
+///
+/// Security guards:
+/// - `allow_public_key_retrieval` defaults to `false` (MITM guard against rogue servers).
+/// - `mysql_clear_password` is unconditionally refused without TLS.
+/// - `AuthSwitchRequest` redirects are bounded by `MAX_AUTH_SWITCHES` (3).
+/// - Out-of-state `AuthMoreData` or unexpected key requests fail with `protocol_error`.
+///
+/// Layer: os.
+module std::sql::mysql::auth;
+
+import std::collection::ArrayList;
+import std::crypto;
+import std::crypto::legacy;
+import std::crypto::rsa;
+import std::crypto::rsa::OaepHash;
+import std::crypto::rsa::RsaPublicKey;
+import std::crypto::sha2;
+import std::sql::error::SqlCause;
+import std::sql::error::SqlError;
+import std::sql::error::SqlErrorKind;
+import std::sql::mysql::proto;
+import std::sql::mysql::proto::AuthStepPacket;
+import std::sql::mysql::proto::OkPacket;
+import std::sql::mysql::proto::ProtoState;
+import std::sql::wire::secret::Secret;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+
+const CACHING_SHA2_REQUEST_PUBLIC_KEY: u8 = 0x02;
+const CACHING_SHA2_FAST_AUTH_OK: u8 = 0x03;
+const CACHING_SHA2_FULL_AUTH: u8 = 0x04;
+const SHA256_REQUEST_PUBLIC_KEY: u8 = 0x01;
+
+/// Policy governing MySQL authentication plugins and key retrieval.
+pub struct AuthPolicy {
+    pub tls_active: bool;
+    pub allow_public_key_retrieval: bool;
+    pub server_rsa_public_key: String?;
+    pub allow_native_password: bool;
+}
+
+/// Safe default policy: `allow_public_key_retrieval = false`, `allow_native_password = true`.
+pub fn AuthPolicy.default(tls_active: bool): AuthPolicy {
+    return AuthPolicy {
+        tls_active: tls_active,
+        allow_public_key_retrieval: false,
+        server_rsa_public_key: null,
+        allow_native_password: true,
+    };
+}
+
+/// Next step produced by `AuthMachine.on_step`.
+pub enum AuthAction {
+    /// Send `payload` in `HandshakeResponse41` or `write_auth_data`.
+    send { pub payload: ArrayList<u8> },
+    /// No bytes to send; read next auth step packet from server (`fast_auth_success`).
+    wait_more,
+    /// Authentication succeeded (`OK_Packet` received).
+    done { pub ok_p: OkPacket },
+}
+
+enum AuthPlugin {
+    caching_sha2,
+    mysql_native,
+    sha256_pw,
+    clear_pw,
+}
+
+enum AuthPhase {
+    init_sent,
+    caching_sha2_wait_fast_or_full,
+    caching_sha2_wait_pubkey,
+    sha256_wait_pubkey,
+    wait_final_ok,
+    finished,
+}
+
+fn auth_failed(detail: StringView): SqlError {
+    var e = SqlError.with_detail(.server_error, 1045, detail);
+    e.cause = SqlCause.auth_failed;
+    return move e;
+}
+
+fn proto_err(detail: StringView): SqlError {
+    return SqlError.with_detail(.protocol_error, 0, detail);
+}
+
+fn server_err_from_pkt(ep: &proto::ErrPacket): SqlError {
+    var ss_buf: u8[5] = [b'H', b'Y', b'0', b'0', b'0'];
+    var has_ss = false;
+    if let s = ep.sqlstate {
+        ss_buf = s;
+        has_ss = true;
+    }
+    var sv: StringView = "";
+    if (has_ss) {
+        match utf8::view(ss_buf[0..5]) {
+            ok(v) => {
+                sv = v;
+            },
+            err(_) => {},
+        }
+    }
+    return SqlError.server(.mysql, sv, ep.error_code as i32, ep.message.view());
+}
+
+fn parse_plugin(name: StringView): AuthPlugin fails SqlError {
+    if (name == "" || name == "caching_sha2_password") {
+        return ok(AuthPlugin.caching_sha2);
+    }
+    if (name == "mysql_native_password") {
+        return ok(AuthPlugin.mysql_native);
+    }
+    if (name == "sha256_password") {
+        return ok(AuthPlugin.sha256_pw);
+    }
+    if (name == "mysql_clear_password") {
+        return ok(AuthPlugin.clear_pw);
+    }
+    var msg = String.from("unsupported MySQL authentication plugin: ");
+    msg.push_str(name);
+    return err(auth_failed(msg.view()));
+}
+
+/// Canonical plugin name sent in `HandshakeResponse41`.
+pub fn plugin_wire_name(name: StringView): StringView {
+    if (name == "") {
+        return "caching_sha2_password";
+    }
+    return name;
+}
+
+/// Computes `mysql_native_password` 20-byte scramble:
+/// `SHA1(password) XOR SHA1(nonce[0..20] || SHA1(SHA1(password)))`.
+/// Returns empty bytes when `password` is empty.
+pub fn scramble_mysql_native(password: Slice<u8>, nonce: Slice<u8>): ArrayList<u8> fails SqlError {
+    if (password.len() == 0) {
+        return ok(ArrayList<u8>.new());
+    }
+    if (nonce.len() < 20) {
+        return err(proto_err("MySQL auth nonce shorter than 20 bytes"));
+    }
+    var stage1 = legacy::sha1(password);
+    var stage2 = legacy::sha1(stage1[0..20]);
+    var h = legacy::Sha1.new();
+    h.update(nonce[0..20]);
+    h.update(stage2[0..20]);
+    var challenge = h.finish();
+
+    var out = ArrayList<u8>.with_capacity(20);
+    var i: usize = 0;
+    while (i < 20) {
+        out.push(stage1[i] ^ challenge[i]);
+        i += 1;
+    }
+    crypto::cleanse(stage1[0..20]);
+    crypto::cleanse(stage2[0..20]);
+    crypto::cleanse(challenge[0..20]);
+    return ok(move out);
+}
+
+/// Computes `caching_sha2_password` 32-byte scramble:
+/// `SHA256(password) XOR SHA256(SHA256(SHA256(password)) || nonce)`.
+/// Returns empty bytes when `password` is empty.
+pub fn scramble_caching_sha2(password: Slice<u8>, nonce: Slice<u8>): ArrayList<u8> fails SqlError {
+    if (password.len() == 0) {
+        return ok(ArrayList<u8>.new());
+    }
+    if (nonce.len() < 20) {
+        return err(proto_err("MySQL auth nonce shorter than 20 bytes"));
+    }
+    var stage1 = sha2::sha256(password);
+    var stage2 = sha2::sha256(stage1[0..32]);
+    var h = sha2::Sha256.new();
+    h.update(stage2[0..32]);
+    h.update(nonce[0..20]);
+    var digest = h.finish();
+
+    var out = ArrayList<u8>.with_capacity(32);
+    var i: usize = 0;
+    while (i < 32) {
+        out.push(stage1[i] ^ digest[i]);
+        i += 1;
+    }
+    crypto::cleanse(stage1[0..32]);
+    crypto::cleanse(stage2[0..32]);
+    crypto::cleanse(digest[0..32]);
+    return ok(move out);
+}
+
+/// Encrypts `(password || 0x00) XOR nonce` using RSA-OAEP (SHA-1) under `pem` SPKI public key.
+pub fn encrypt_password_rsa(password: Slice<u8>, nonce: Slice<u8>, pem: Slice<u8>): ArrayList<u8> fails SqlError {
+    if (nonce.len() == 0) {
+        return err(proto_err("MySQL auth nonce is empty for RSA encryption"));
+    }
+    if (password.contains(&0)) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "MySQL password contains NUL byte")
+        );
+    }
+    let key = match RsaPublicKey.from_pem(pem) {
+        ok(k) => move k,
+        err(_) => {
+            return err(auth_failed("invalid MySQL server RSA public key PEM"));
+        },
+    };
+    let pw_len = password.len() + 1;
+    if (pw_len > key.max_message_len(OaepHash.sha1)) {
+        return err(auth_failed("password too long for MySQL server RSA key"));
+    }
+    var xored = ArrayList<u8>.with_capacity(pw_len);
+    var i: usize = 0;
+    while (i < password.len()) {
+        xored.push(password[i] ^ nonce[i % nonce.len()]);
+        i += 1;
+    }
+    xored.push(0 ^ nonce[password.len() % nonce.len()]);
+
+    let cipher = match key.encrypt_oaep(OaepHash.sha1, xored.as_slice()) {
+        ok(c) => move c,
+        err(_) => {
+            crypto::cleanse(xored.as_mut_slice());
+            return err(auth_failed("MySQL RSA-OAEP password encryption failed"));
+        },
+    };
+    crypto::cleanse(xored.as_mut_slice());
+    return ok(move cipher);
+}
+
+fn cleartext_nul_bytes(password: Slice<u8>): ArrayList<u8> fails SqlError {
+    if (password.contains(&0)) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "MySQL password contains NUL byte")
+        );
+    }
+    var out = ArrayList<u8>.with_capacity(password.len() + 1);
+    out.extend_from_slice(password);
+    out.push(0);
+    return ok(move out);
+}
+
+/// Sans-IO MySQL authentication state machine.
+pub struct AuthMachine {
+    policy: AuthPolicy;
+    plugin: AuthPlugin;
+    phase: AuthPhase;
+    nonce: ArrayList<u8>;
+}
+
+/// Initializes an `AuthMachine` and builds the initial `auth_response` bytes for `HandshakeResponse41`.
+pub fn AuthMachine.start(
+    plugin_name: StringView,
+    auth_data: Slice<u8>,
+    password: &Secret,
+    policy: AuthPolicy
+): (AuthMachine, ArrayList<u8>) fails SqlError {
+    var m = AuthMachine {
+        policy: move policy,
+        plugin: AuthPlugin.caching_sha2,
+        phase: AuthPhase.init_sent,
+        nonce: ArrayList<u8>.new(),
+    };
+    let resp = try m.begin_plugin(plugin_name, auth_data, password);
+    return ok((move m, move resp));
+}
+
+fn AuthMachine.begin_plugin(
+    self: &mut Self,
+    plugin_name: StringView,
+    auth_data: Slice<u8>,
+    password: &Secret
+): ArrayList<u8> fails SqlError {
+    let p = try parse_plugin(plugin_name);
+    self.plugin = p;
+    self.nonce.clear();
+    self.nonce.extend_from_slice(auth_data);
+    let pw = password.expose();
+
+    match p {
+        .mysql_native => {
+            if (!self.policy.allow_native_password) {
+                return err(auth_failed("mysql_native_password disallowed by client policy"));
+            }
+            self.phase = AuthPhase.wait_final_ok;
+            return scramble_mysql_native(pw, self.nonce.as_slice());
+        },
+        .caching_sha2 => {
+            self.phase = AuthPhase.caching_sha2_wait_fast_or_full;
+            return scramble_caching_sha2(pw, self.nonce.as_slice());
+        },
+        .clear_pw => {
+            if (!self.policy.tls_active) {
+                return err(auth_failed("mysql_clear_password refused without active TLS"));
+            }
+            self.phase = AuthPhase.wait_final_ok;
+            return cleartext_nul_bytes(pw);
+        },
+        .sha256_pw => {
+            if (pw.len() == 0) {
+                self.phase = AuthPhase.wait_final_ok;
+                return ok(ArrayList<u8>.new());
+            }
+            if (self.policy.tls_active) {
+                self.phase = AuthPhase.wait_final_ok;
+                return cleartext_nul_bytes(pw);
+            }
+            if let pem = &self.policy.server_rsa_public_key {
+                self.phase = AuthPhase.wait_final_ok;
+                return encrypt_password_rsa(
+                    pw,
+                    self.nonce.as_slice(),
+                    pem.view().bytes()
+                );
+            }
+            if (!self.policy.allow_public_key_retrieval) {
+                return err(
+                    auth_failed(
+                        "sha256_password without TLS requires server RSA key or allow_public_key_retrieval"
+                    )
+                );
+            }
+            self.phase = AuthPhase.sha256_wait_pubkey;
+            var req = ArrayList<u8>.with_capacity(1);
+            req.push(SHA256_REQUEST_PUBLIC_KEY);
+            return ok(move req);
+        },
+    }
+}
+
+/// Processes one `AuthStepPacket` from the server and updates `state`.
+pub fn AuthMachine.on_step(
+    self: &mut Self,
+    pkt: AuthStepPacket,
+    state: &mut ProtoState,
+    password: &Secret
+): AuthAction fails SqlError {
+    match move pkt {
+        .ok_pkt { ok_p } => {
+            self.phase = AuthPhase.finished;
+            state.update_from_ok(&ok_p);
+            return ok(AuthAction.done { ok_p: ok_p });
+        },
+        .err_pkt { e } => {
+            return err(server_err_from_pkt(&e));
+        },
+        .switch_req { req } => {
+            match state.record_auth_switch() {
+                ok() => {},
+                err(_) => {
+                    return err(
+                        proto_err("MySQL server exceeded maximum AuthSwitchRequest redirects (3)")
+                    );
+                },
+            }
+            let payload = try self.begin_plugin(
+                req.plugin_name.view(),
+                req.auth_data.as_slice(),
+                password
+            );
+            return ok(AuthAction.send { payload: move payload });
+        },
+        .more_data { data } => {
+            return self.handle_more_data(data.as_slice(), password);
+        },
+    }
+}
+
+fn AuthMachine.handle_more_data(self: &mut Self, data: Slice<u8>, password: &Secret): AuthAction fails SqlError {
+    let pw = password.expose();
+    match self.phase {
+        .caching_sha2_wait_fast_or_full => {
+            if (data.len() != 1) {
+                return err(
+                    proto_err("unexpected AuthMoreData length during caching_sha2_password")
+                );
+            }
+            let code = data[0];
+            if (code == CACHING_SHA2_FAST_AUTH_OK) {
+                self.phase = AuthPhase.wait_final_ok;
+                return ok(AuthAction.wait_more);
+            }
+            if (code == CACHING_SHA2_FULL_AUTH) {
+                if (self.policy.tls_active) {
+                    self.phase = AuthPhase.wait_final_ok;
+                    let clr = try cleartext_nul_bytes(pw);
+                    return ok(AuthAction.send { payload: move clr });
+                }
+                if let pem = &self.policy.server_rsa_public_key {
+                    self.phase = AuthPhase.wait_final_ok;
+                    let enc = try encrypt_password_rsa(
+                        pw,
+                        self.nonce.as_slice(),
+                        pem.view().bytes()
+                    );
+                    return ok(AuthAction.send { payload: move enc });
+                }
+                if (!self.policy.allow_public_key_retrieval) {
+                    return err(
+                        auth_failed(
+                            "caching_sha2_password full authentication without TLS requires server RSA key or allow_public_key_retrieval"
+                        )
+                    );
+                }
+                self.phase = AuthPhase.caching_sha2_wait_pubkey;
+                var req = ArrayList<u8>.with_capacity(1);
+                req.push(CACHING_SHA2_REQUEST_PUBLIC_KEY);
+                return ok(AuthAction.send { payload: move req });
+            }
+            return err(proto_err("unknown caching_sha2_password AuthMoreData code"));
+        },
+        .caching_sha2_wait_pubkey => {
+            if (!self.policy.allow_public_key_retrieval) {
+                return err(auth_failed("public key retrieval is disabled"));
+            }
+            self.phase = AuthPhase.wait_final_ok;
+            let enc = try encrypt_password_rsa(pw, self.nonce.as_slice(), data);
+            return ok(AuthAction.send { payload: move enc });
+        },
+        .sha256_wait_pubkey => {
+            if (!self.policy.allow_public_key_retrieval) {
+                return err(auth_failed("public key retrieval is disabled"));
+            }
+            self.phase = AuthPhase.wait_final_ok;
+            let enc = try encrypt_password_rsa(pw, self.nonce.as_slice(), data);
+            return ok(AuthAction.send { payload: move enc });
+        },
+        _ => {
+            return err(proto_err("unexpected AuthMoreData packet for active MySQL auth state"));
+        },
+    }
+}

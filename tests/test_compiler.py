@@ -55489,9 +55489,12 @@ fn main(): i32 {
     def test_std_sql_conformance_mysql(self):
         self.sql_conformance("mysql")
 
+    def test_std_sql_conformance_mysql_native(self):
+        self.sql_conformance("mysql_native")
+
     def test_std_sql_conformance_native_skip(self):
-        # N0.8: conformance.cx routes postgres://, mysql://, sqlserver:// URLs to
-        # Connection.connect(url) and prints SKIP cleanly on driver_unavailable until P1/M1/T1 land.
+        # N0.8: conformance.cx routes postgres://, sqlserver:// URLs to
+        # Connection.connect(url) and prints SKIP cleanly on driver_unavailable until P1/T1 land.
         EXE = ".exe" if os.name == "nt" else ""
         source = ROOT / "tests" / "fixtures" / "sql_conformance" / "conformance.cx"
         for fe in ("cxx", "clynx"):
@@ -55503,7 +55506,6 @@ fn main(): i32 {
                 CompilerTests._SQL_CONFORMANCE_EXES[fe] = exe
             for backend, url in (
                 ("pg_native", "postgres://crux:crux_test_pw_1@127.0.0.1:55432/crux"),
-                ("mysql_native", "mysql://crux:crux_test_pw_1@127.0.0.1:53306/crux"),
                 ("tds_native", "sqlserver://sa:Crux_test_pw_1@127.0.0.1:51433/tempdb"),
             ):
                 with self.subTest(fe=fe, backend=backend):
@@ -55554,6 +55556,55 @@ fn main(): i32 {
     def test_std_sql_wire_url(self):
         # postgres:// mysql:// sqlserver:// URLs and ADO strings: valid, malformed, bounded.
         self.sql_wire_fixture("url_unit")
+
+    def test_std_sql_mysql_proto(self):
+        # M1.1: MySQL packet framing/reassembly and HandshakeV10/OK/ERR/EOF/row/prepared protocol vectors.
+        self.sql_wire_fixture("mysql_proto_unit")
+
+    def test_std_sql_mysql_auth(self):
+        # M1.2: caching_sha2_password, mysql_native_password, sha256_password, clear guard, AuthSwitch limit.
+        self.sql_wire_fixture("mysql_auth_unit")
+
+    def test_std_sql_mysql_codec(self):
+        # M2.1: MySQL binary protocol codecs (ints, unsigned overflow, float/double, decimal, temporal, bits) + ParamSink.
+        self.sql_wire_fixture("mysql_codec_unit")
+
+    def test_std_sql_mysql_conn(self):
+        # M1.2-M2.2: URL ssl-mode defaults, loopback TCP MITM/cleartext/AuthSwitch/LOCAL INFILE/2006/NO_BACKSLASH_ESCAPES.
+        self.sql_wire_fixture("mysql_conn_unit")
+
+    def test_std_sql_mysql_live_auth(self):
+        # M1.2-M1.3: Live MySQL 8.4 user matrix (crux, crux_native, crux_sha2, crux_tls) and TLS modes.
+        port = sql_backends.PORTS["mysql"]
+        if not sql_backends.port_open(port):
+            self.skipTest(f"MySQL server not listening on 127.0.0.1:{port}")
+        EXE = ".exe" if os.name == "nt" else ""
+        source = ROOT / "tests" / "fixtures" / "sql_wire" / "mysql_live_auth.cx"
+        ca_path = ROOT / "tests" / "sql_servers" / "certs" / "ca.crt"
+        env = dict(os.environ, CRUX_MYSQL_PORT=str(port), CRUX_MYSQL_CA=str(ca_path))
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_mysql_live_auth_{fe}{EXE}"
+            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=60 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
+            self.assertIn("mysql_live_auth PASS", run.stdout, fe)
+
+    def test_std_sql_mysql_fuzz_seeds(self):
+        # M1.1: Build tests/fuzz/sql_mysql/main.cx and replay committed fuzz seeds without crash/panic.
+        EXE = ".exe" if os.name == "nt" else ""
+        fuzz_dir = ROOT / "tests" / "fuzz" / "sql_mysql"
+        source = fuzz_dir / "main.cx"
+        seeds = sorted((fuzz_dir / "seeds").iterdir())
+        self.assertGreater(len(seeds), 0)
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_mysql_fuzz_{fe}{EXE}"
+            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            for seed in seeds:
+                run = subprocess.run([str(exe), str(seed)], capture_output=True, text=True,
+                                     timeout=30 * SCALE, check=False)
+                self.assertEqual(run.returncode, 0, (fe, seed.name, run.stdout, run.stderr[-2000:]))
 
     def test_std_sql_odbc_wide_text(self):
         # R6 (sql-design-review M2): UTF-8 <-> UTF-16 helpers behind the ODBC *W calls. Pure; no
@@ -57275,11 +57326,11 @@ fn run_main(): i32 fails sql::SqlError {
         return ok(49);
     }
 
-    // 11. URL connect: native drivers not built yet -> clear errors.
+    // 11. URL connect: MySQL routes to native driver; PG/TDS not built yet -> driver_unavailable.
     if let e = err_of(sql::Connection.connect("postgres://u@localhost/db")) {
         if (e.kind != .driver_unavailable || e.detail.view().find("PostgreSQL") == null) { return ok(50); }
     } else { return ok(50); }
-    if (!kind_is(sql::Connection.connect("MySQL://h/db"), .driver_unavailable)) { return ok(51); }
+    if (!kind_is(sql::Connection.connect("MySQL://h/db?ssl-mode=BOGUS"), .invalid_argument)) { return ok(51); }
     if (!kind_is(sql::Connection.connect("sqlserver://h"), .driver_unavailable)) { return ok(52); }
     if (!kind_is(sql::Connection.connect("redis://h"), .invalid_argument)) { return ok(53); }
     if (!kind_is(sql::Connection.connect("localhost"), .invalid_argument)) { return ok(54); }
