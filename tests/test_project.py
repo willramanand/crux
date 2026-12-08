@@ -3601,6 +3601,57 @@ fn main(): i32 {
         self.assertNotIn('\x1b[', short_plain.stderr)
         self.assertNotIn('-->', short_plain.stderr)
 
+    def test_dx_check_deny_warnings(self):
+        app = self.new('deny-warnings-app')
+        manifest = app / 'crux.toml'
+        (app / 'src/main.cx').write_text(
+            'module main;\n'
+            'fn narrow(x: i32): u8 { return x as u8; }\n'
+            'fn main(): i32 { let n = narrow(7); if (n == 7) { return 0; } return 1; }\n',
+            encoding='utf-8',
+        )
+
+        # Default `crux check --lint` succeeds on warnings.
+        lint_ok = self.invoke('check', '--manifest-path', manifest, '--offline', '--lint')
+        lint_comp = json.loads(lint_ok['compiler_report_json'])
+        self.assertEqual(lint_comp['status'], 'success', lint_comp)
+        self.assertIn('W0925', {d['code'] for d in lint_comp['diagnostics']}, lint_comp)
+
+        # `crux check --lint --deny-warnings` fails with non-zero exit code.
+        deny_fail = self.invoke(
+            'check', '--manifest-path', manifest, '--offline', '--lint', '--deny-warnings',
+            expected=1,
+        )
+        self.assertEqual(deny_fail['status'], 'error', deny_fail)
+        deny_comp = json.loads(deny_fail['compiler_report_json'])
+        self.assertEqual(deny_comp['status'], 'error', deny_comp)
+        self.assertIn('W0925', {d['code'] for d in deny_comp['diagnostics']}, deny_comp)
+
+        human_fail = subprocess.run(
+            [str(TOOL), 'check', '--manifest-path', str(manifest), '--offline', '--lint', '--deny-warnings'],
+            cwd=self.root, capture_output=True, text=True, encoding='utf-8', timeout=45 * SLOW,
+        )
+        self.assertNotEqual(human_fail.returncode, 0, human_fail.stdout + human_fail.stderr)
+        self.assertIn('W0925', human_fail.stderr)
+
+        # Replacing lossy cast with `.clamp(0, 255) as u8` clears W0925 and exits 0.
+        (app / 'src/main.cx').write_text(
+            'module main;\n'
+            'import std::math;\n'
+            'fn narrow(x: i32): u8 { return x.clamp(0, 255) as u8; }\n'
+            'fn main(): i32 { let n = narrow(7); if (n == 7) { return 0; } return 1; }\n',
+            encoding='utf-8',
+        )
+        deny_clean = self.invoke(
+            'check', '--manifest-path', manifest, '--offline', '--lint', '--deny-warnings',
+        )
+        self.assertEqual(deny_clean['status'], 'success', deny_clean)
+        clean_comp = json.loads(deny_clean['compiler_report_json'])
+        self.assertEqual(clean_comp['diagnostics'], [], clean_comp)
+
+        bad_flag = self.invoke('build', '--manifest-path', manifest, '--offline', '--deny-warnings', expected=1)
+        self.assertEqual(bad_flag['diagnostics'][0]['code'], 'PKG0001', bad_flag)
+
     def test_build_dir_manifest_env_cli_precedence_and_clean(self):
         app = self.new('build-dir-app')
         manifest = app / 'crux.toml'

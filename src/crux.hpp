@@ -83,7 +83,8 @@ struct Source {
     // JSON goes to `out`, human diagnostics to `err` (the driver preformats crash reports, D24).
     void report(bool json, const std::map<std::string, std::string>& checks,
                 const std::string& command, const std::string& target,
-                std::ostream& out = std::cout, std::ostream& err = std::cerr) const;
+                std::ostream& out = std::cout, std::ostream& err = std::cerr,
+                bool deny_warnings = false) const;
     // Line-start index for position(), built eagerly by validate() (text is final from then on;
     // re-validate after replacing it), so position() is a const read, safe to share across
     // threads, costing O(log lines + column). Offsets fit u32: validate() bounds text to

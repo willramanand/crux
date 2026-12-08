@@ -97,7 +97,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::json::writer` (29 items, `stdlib/std/json/writer.cx`)
 - `std::log` (3 items, `stdlib/std/log.cx`)
 - `std::log::json_logger` (16 items, `stdlib/std/log/json_logger.cx`)
-- `std::math` (183 items, `stdlib/std/math.cx`)
+- `std::math` (421 items, `stdlib/std/math.cx`)
 - `std::math::linalg` (405 items, `stdlib/std/math/linalg.cx`)
 - `std::memory` (30 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (8 items, `stdlib/std/memory/alloc_ref.cx`)
@@ -3060,6 +3060,244 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `usize.saturating_sub` | fn | `pub fn usize.saturating_sub(self: Self, other: usize): usize` | Saturating `self - other`, clamping at `0` without trapping. |
 | `usize.saturating_mul` | fn | `pub fn usize.saturating_mul(self: Self, other: usize): usize` | Saturating `self * other`, clamping at `usize::MAX` without trapping. |
 | `usize.midpoint` | fn | `pub fn usize.midpoint(self: Self, other: usize): usize` | Overflow-free floor midpoint `(self + other) / 2`. |
+| `i8.saturating_abs` | fn | `pub fn i8.saturating_abs(self: Self): i8` | Saturating absolute value of `self`, clamping `i8::MIN` to `i8::MAX` without trapping. |
+| `i8.unsigned_abs` | fn | `pub fn i8.unsigned_abs(self: Self): u8` | Overflow-free magnitude `\|self\|` as `u8` (valid even for `i8::MIN`). |
+| `i8.checked_abs` | fn | `pub fn i8.checked_abs(self: Self): i8?` | Checked absolute value of `self`, returning `null` on `i8::MIN`. |
+| `i16.saturating_abs` | fn | `pub fn i16.saturating_abs(self: Self): i16` | Saturating absolute value of `self`, clamping `i16::MIN` to `i16::MAX` without trapping. |
+| `i16.unsigned_abs` | fn | `pub fn i16.unsigned_abs(self: Self): u16` | Overflow-free magnitude `\|self\|` as `u16` (valid even for `i16::MIN`). |
+| `i16.checked_abs` | fn | `pub fn i16.checked_abs(self: Self): i16?` | Checked absolute value of `self`, returning `null` on `i16::MIN`. |
+| `i32.saturating_abs` | fn | `pub fn i32.saturating_abs(self: Self): i32` | Saturating absolute value of `self`, clamping `i32::MIN` to `i32::MAX` without trapping. |
+| `i32.unsigned_abs` | fn | `pub fn i32.unsigned_abs(self: Self): u32` | Overflow-free magnitude `\|self\|` as `u32` (valid even for `i32::MIN`). |
+| `i32.checked_abs` | fn | `pub fn i32.checked_abs(self: Self): i32?` | Checked absolute value of `self`, returning `null` on `i32::MIN`. |
+| `i64.saturating_abs` | fn | `pub fn i64.saturating_abs(self: Self): i64` | Saturating absolute value of `self`, clamping `i64::MIN` to `i64::MAX` without trapping. |
+| `i64.unsigned_abs` | fn | `pub fn i64.unsigned_abs(self: Self): u64` | Overflow-free magnitude `\|self\|` as `u64` (valid even for `i64::MIN`). |
+| `i64.checked_abs` | fn | `pub fn i64.checked_abs(self: Self): i64?` | Checked absolute value of `self`, returning `null` on `i64::MIN`. |
+| `i128.saturating_abs` | fn | `pub fn i128.saturating_abs(self: Self): i128` | Saturating absolute value of `self`, clamping `i128::MIN` to `i128::MAX` without trapping. |
+| `i128.unsigned_abs` | fn | `pub fn i128.unsigned_abs(self: Self): u128` | Overflow-free magnitude `\|self\|` as `u128` (valid even for `i128::MIN`). |
+| `i128.checked_abs` | fn | `pub fn i128.checked_abs(self: Self): i128?` | Checked absolute value of `self`, returning `null` on `i128::MIN`. |
+| `isize.saturating_abs` | fn | `pub fn isize.saturating_abs(self: Self): isize` | Saturating absolute value of `self`, clamping `isize::MIN` to `isize::MAX` without trapping. |
+| `isize.unsigned_abs` | fn | `pub fn isize.unsigned_abs(self: Self): usize` | Overflow-free magnitude `\|self\|` as `usize` (valid even for `isize::MIN`). |
+| `isize.checked_abs` | fn | `pub fn isize.checked_abs(self: Self): isize?` | Checked absolute value of `self`, returning `null` on `isize::MIN`. |
+| `f32.saturating_to_i8` | fn | `pub fn f32.saturating_to_i8(self: Self): i8` | Saturating conversion from `f32` to `i8` (`NaN` -> `0`, clamps outside `[i8::MIN, i8::MAX]`). |
+| `f32.try_to_i8` | fn | `pub fn f32.try_to_i8(self: Self): i8?` | Fallible conversion from `f32` to `i8` (returns `null` if non-finite or outside `as i8` domain). |
+| `f32.saturating_to_i16` | fn | `pub fn f32.saturating_to_i16(self: Self): i16` | Saturating conversion from `f32` to `i16` (`NaN` -> `0`, clamps outside `[i16::MIN, i16::MAX]`). |
+| `f32.try_to_i16` | fn | `pub fn f32.try_to_i16(self: Self): i16?` | Fallible conversion from `f32` to `i16` (returns `null` if non-finite or outside `as i16` domain). |
+| `f32.saturating_to_i32` | fn | `pub fn f32.saturating_to_i32(self: Self): i32` | Saturating conversion from `f32` to `i32` (`NaN` -> `0`, clamps outside `[i32::MIN, i32::MAX]`). |
+| `f32.try_to_i32` | fn | `pub fn f32.try_to_i32(self: Self): i32?` | Fallible conversion from `f32` to `i32` (returns `null` if non-finite or outside `as i32` domain). |
+| `f32.saturating_to_i64` | fn | `pub fn f32.saturating_to_i64(self: Self): i64` | Saturating conversion from `f32` to `i64` (`NaN` -> `0`, clamps outside `[i64::MIN, i64::MAX]`). |
+| `f32.try_to_i64` | fn | `pub fn f32.try_to_i64(self: Self): i64?` | Fallible conversion from `f32` to `i64` (returns `null` if non-finite or outside `as i64` domain). |
+| `f32.saturating_to_u8` | fn | `pub fn f32.saturating_to_u8(self: Self): u8` | Saturating conversion from `f32` to `u8` (`NaN` -> `0`, clamps outside `[u8::MIN, u8::MAX]`). |
+| `f32.try_to_u8` | fn | `pub fn f32.try_to_u8(self: Self): u8?` | Fallible conversion from `f32` to `u8` (returns `null` if non-finite or outside `as u8` domain). |
+| `f32.saturating_to_u16` | fn | `pub fn f32.saturating_to_u16(self: Self): u16` | Saturating conversion from `f32` to `u16` (`NaN` -> `0`, clamps outside `[u16::MIN, u16::MAX]`). |
+| `f32.try_to_u16` | fn | `pub fn f32.try_to_u16(self: Self): u16?` | Fallible conversion from `f32` to `u16` (returns `null` if non-finite or outside `as u16` domain). |
+| `f32.saturating_to_u32` | fn | `pub fn f32.saturating_to_u32(self: Self): u32` | Saturating conversion from `f32` to `u32` (`NaN` -> `0`, clamps outside `[u32::MIN, u32::MAX]`). |
+| `f32.try_to_u32` | fn | `pub fn f32.try_to_u32(self: Self): u32?` | Fallible conversion from `f32` to `u32` (returns `null` if non-finite or outside `as u32` domain). |
+| `f32.saturating_to_u64` | fn | `pub fn f32.saturating_to_u64(self: Self): u64` | Saturating conversion from `f32` to `u64` (`NaN` -> `0`, clamps outside `[u64::MIN, u64::MAX]`). |
+| `f32.try_to_u64` | fn | `pub fn f32.try_to_u64(self: Self): u64?` | Fallible conversion from `f32` to `u64` (returns `null` if non-finite or outside `as u64` domain). |
+| `f32.saturating_to_isize` | fn | `pub fn f32.saturating_to_isize(self: Self): isize` | Saturating conversion from `f32` to `isize` (`NaN` -> `0`, clamps outside `[isize::MIN, isize::MAX]`). |
+| `f32.try_to_isize` | fn | `pub fn f32.try_to_isize(self: Self): isize?` | Fallible conversion from `f32` to `isize` (returns `null` if non-finite or outside `as isize` domain). |
+| `f32.saturating_to_usize` | fn | `pub fn f32.saturating_to_usize(self: Self): usize` | Saturating conversion from `f32` to `usize` (`NaN` -> `0`, clamps outside `[usize::MIN, usize::MAX]`). |
+| `f32.try_to_usize` | fn | `pub fn f32.try_to_usize(self: Self): usize?` | Fallible conversion from `f32` to `usize` (returns `null` if non-finite or outside `as usize` domain). |
+| `f64.saturating_to_i8` | fn | `pub fn f64.saturating_to_i8(self: Self): i8` | Saturating conversion from `f64` to `i8` (`NaN` -> `0`, clamps outside `[i8::MIN, i8::MAX]`). |
+| `f64.try_to_i8` | fn | `pub fn f64.try_to_i8(self: Self): i8?` | Fallible conversion from `f64` to `i8` (returns `null` if non-finite or outside `as i8` domain). |
+| `f64.saturating_to_i16` | fn | `pub fn f64.saturating_to_i16(self: Self): i16` | Saturating conversion from `f64` to `i16` (`NaN` -> `0`, clamps outside `[i16::MIN, i16::MAX]`). |
+| `f64.try_to_i16` | fn | `pub fn f64.try_to_i16(self: Self): i16?` | Fallible conversion from `f64` to `i16` (returns `null` if non-finite or outside `as i16` domain). |
+| `f64.saturating_to_i32` | fn | `pub fn f64.saturating_to_i32(self: Self): i32` | Saturating conversion from `f64` to `i32` (`NaN` -> `0`, clamps outside `[i32::MIN, i32::MAX]`). |
+| `f64.try_to_i32` | fn | `pub fn f64.try_to_i32(self: Self): i32?` | Fallible conversion from `f64` to `i32` (returns `null` if non-finite or outside `as i32` domain). |
+| `f64.saturating_to_i64` | fn | `pub fn f64.saturating_to_i64(self: Self): i64` | Saturating conversion from `f64` to `i64` (`NaN` -> `0`, clamps outside `[i64::MIN, i64::MAX]`). |
+| `f64.try_to_i64` | fn | `pub fn f64.try_to_i64(self: Self): i64?` | Fallible conversion from `f64` to `i64` (returns `null` if non-finite or outside `as i64` domain). |
+| `f64.saturating_to_u8` | fn | `pub fn f64.saturating_to_u8(self: Self): u8` | Saturating conversion from `f64` to `u8` (`NaN` -> `0`, clamps outside `[u8::MIN, u8::MAX]`). |
+| `f64.try_to_u8` | fn | `pub fn f64.try_to_u8(self: Self): u8?` | Fallible conversion from `f64` to `u8` (returns `null` if non-finite or outside `as u8` domain). |
+| `f64.saturating_to_u16` | fn | `pub fn f64.saturating_to_u16(self: Self): u16` | Saturating conversion from `f64` to `u16` (`NaN` -> `0`, clamps outside `[u16::MIN, u16::MAX]`). |
+| `f64.try_to_u16` | fn | `pub fn f64.try_to_u16(self: Self): u16?` | Fallible conversion from `f64` to `u16` (returns `null` if non-finite or outside `as u16` domain). |
+| `f64.saturating_to_u32` | fn | `pub fn f64.saturating_to_u32(self: Self): u32` | Saturating conversion from `f64` to `u32` (`NaN` -> `0`, clamps outside `[u32::MIN, u32::MAX]`). |
+| `f64.try_to_u32` | fn | `pub fn f64.try_to_u32(self: Self): u32?` | Fallible conversion from `f64` to `u32` (returns `null` if non-finite or outside `as u32` domain). |
+| `f64.saturating_to_u64` | fn | `pub fn f64.saturating_to_u64(self: Self): u64` | Saturating conversion from `f64` to `u64` (`NaN` -> `0`, clamps outside `[u64::MIN, u64::MAX]`). |
+| `f64.try_to_u64` | fn | `pub fn f64.try_to_u64(self: Self): u64?` | Fallible conversion from `f64` to `u64` (returns `null` if non-finite or outside `as u64` domain). |
+| `f64.saturating_to_isize` | fn | `pub fn f64.saturating_to_isize(self: Self): isize` | Saturating conversion from `f64` to `isize` (`NaN` -> `0`, clamps outside `[isize::MIN, isize::MAX]`). |
+| `f64.try_to_isize` | fn | `pub fn f64.try_to_isize(self: Self): isize?` | Fallible conversion from `f64` to `isize` (returns `null` if non-finite or outside `as isize` domain). |
+| `f64.saturating_to_usize` | fn | `pub fn f64.saturating_to_usize(self: Self): usize` | Saturating conversion from `f64` to `usize` (`NaN` -> `0`, clamps outside `[usize::MIN, usize::MAX]`). |
+| `f64.try_to_usize` | fn | `pub fn f64.try_to_usize(self: Self): usize?` | Fallible conversion from `f64` to `usize` (returns `null` if non-finite or outside `as usize` domain). |
+| `u8.saturating_to_u16` | fn | `pub fn u8.saturating_to_u16(self: Self): u16` | Saturating conversion from `u8` to `u16`, clamping outside `[u16::MIN, u16::MAX]`. |
+| `u8.try_to_u16` | fn | `pub fn u8.try_to_u16(self: Self): u16?` | Fallible conversion from `u8` to `u16`, returning `null` if `self` is outside `[u16::MIN, u16::MAX]`. |
+| `u8.saturating_to_u32` | fn | `pub fn u8.saturating_to_u32(self: Self): u32` | Saturating conversion from `u8` to `u32`, clamping outside `[u32::MIN, u32::MAX]`. |
+| `u8.try_to_u32` | fn | `pub fn u8.try_to_u32(self: Self): u32?` | Fallible conversion from `u8` to `u32`, returning `null` if `self` is outside `[u32::MIN, u32::MAX]`. |
+| `u8.saturating_to_u64` | fn | `pub fn u8.saturating_to_u64(self: Self): u64` | Saturating conversion from `u8` to `u64`, clamping outside `[u64::MIN, u64::MAX]`. |
+| `u8.try_to_u64` | fn | `pub fn u8.try_to_u64(self: Self): u64?` | Fallible conversion from `u8` to `u64`, returning `null` if `self` is outside `[u64::MIN, u64::MAX]`. |
+| `u8.saturating_to_usize` | fn | `pub fn u8.saturating_to_usize(self: Self): usize` | Saturating conversion from `u8` to `usize`, clamping outside `[usize::MIN, usize::MAX]`. |
+| `u8.try_to_usize` | fn | `pub fn u8.try_to_usize(self: Self): usize?` | Fallible conversion from `u8` to `usize`, returning `null` if `self` is outside `[usize::MIN, usize::MAX]`. |
+| `u8.saturating_to_i8` | fn | `pub fn u8.saturating_to_i8(self: Self): i8` | Saturating conversion from `u8` to `i8`, clamping outside `[i8::MIN, i8::MAX]`. |
+| `u8.try_to_i8` | fn | `pub fn u8.try_to_i8(self: Self): i8?` | Fallible conversion from `u8` to `i8`, returning `null` if `self` is outside `[i8::MIN, i8::MAX]`. |
+| `u8.saturating_to_i16` | fn | `pub fn u8.saturating_to_i16(self: Self): i16` | Saturating conversion from `u8` to `i16`, clamping outside `[i16::MIN, i16::MAX]`. |
+| `u8.try_to_i16` | fn | `pub fn u8.try_to_i16(self: Self): i16?` | Fallible conversion from `u8` to `i16`, returning `null` if `self` is outside `[i16::MIN, i16::MAX]`. |
+| `u8.saturating_to_i32` | fn | `pub fn u8.saturating_to_i32(self: Self): i32` | Saturating conversion from `u8` to `i32`, clamping outside `[i32::MIN, i32::MAX]`. |
+| `u8.try_to_i32` | fn | `pub fn u8.try_to_i32(self: Self): i32?` | Fallible conversion from `u8` to `i32`, returning `null` if `self` is outside `[i32::MIN, i32::MAX]`. |
+| `u8.saturating_to_i64` | fn | `pub fn u8.saturating_to_i64(self: Self): i64` | Saturating conversion from `u8` to `i64`, clamping outside `[i64::MIN, i64::MAX]`. |
+| `u8.try_to_i64` | fn | `pub fn u8.try_to_i64(self: Self): i64?` | Fallible conversion from `u8` to `i64`, returning `null` if `self` is outside `[i64::MIN, i64::MAX]`. |
+| `u8.saturating_to_isize` | fn | `pub fn u8.saturating_to_isize(self: Self): isize` | Saturating conversion from `u8` to `isize`, clamping outside `[isize::MIN, isize::MAX]`. |
+| `u8.try_to_isize` | fn | `pub fn u8.try_to_isize(self: Self): isize?` | Fallible conversion from `u8` to `isize`, returning `null` if `self` is outside `[isize::MIN, isize::MAX]`. |
+| `u16.saturating_to_u8` | fn | `pub fn u16.saturating_to_u8(self: Self): u8` | Saturating conversion from `u16` to `u8`, clamping outside `[u8::MIN, u8::MAX]`. |
+| `u16.try_to_u8` | fn | `pub fn u16.try_to_u8(self: Self): u8?` | Fallible conversion from `u16` to `u8`, returning `null` if `self` is outside `[u8::MIN, u8::MAX]`. |
+| `u16.saturating_to_u32` | fn | `pub fn u16.saturating_to_u32(self: Self): u32` | Saturating conversion from `u16` to `u32`, clamping outside `[u32::MIN, u32::MAX]`. |
+| `u16.try_to_u32` | fn | `pub fn u16.try_to_u32(self: Self): u32?` | Fallible conversion from `u16` to `u32`, returning `null` if `self` is outside `[u32::MIN, u32::MAX]`. |
+| `u16.saturating_to_u64` | fn | `pub fn u16.saturating_to_u64(self: Self): u64` | Saturating conversion from `u16` to `u64`, clamping outside `[u64::MIN, u64::MAX]`. |
+| `u16.try_to_u64` | fn | `pub fn u16.try_to_u64(self: Self): u64?` | Fallible conversion from `u16` to `u64`, returning `null` if `self` is outside `[u64::MIN, u64::MAX]`. |
+| `u16.saturating_to_usize` | fn | `pub fn u16.saturating_to_usize(self: Self): usize` | Saturating conversion from `u16` to `usize`, clamping outside `[usize::MIN, usize::MAX]`. |
+| `u16.try_to_usize` | fn | `pub fn u16.try_to_usize(self: Self): usize?` | Fallible conversion from `u16` to `usize`, returning `null` if `self` is outside `[usize::MIN, usize::MAX]`. |
+| `u16.saturating_to_i8` | fn | `pub fn u16.saturating_to_i8(self: Self): i8` | Saturating conversion from `u16` to `i8`, clamping outside `[i8::MIN, i8::MAX]`. |
+| `u16.try_to_i8` | fn | `pub fn u16.try_to_i8(self: Self): i8?` | Fallible conversion from `u16` to `i8`, returning `null` if `self` is outside `[i8::MIN, i8::MAX]`. |
+| `u16.saturating_to_i16` | fn | `pub fn u16.saturating_to_i16(self: Self): i16` | Saturating conversion from `u16` to `i16`, clamping outside `[i16::MIN, i16::MAX]`. |
+| `u16.try_to_i16` | fn | `pub fn u16.try_to_i16(self: Self): i16?` | Fallible conversion from `u16` to `i16`, returning `null` if `self` is outside `[i16::MIN, i16::MAX]`. |
+| `u16.saturating_to_i32` | fn | `pub fn u16.saturating_to_i32(self: Self): i32` | Saturating conversion from `u16` to `i32`, clamping outside `[i32::MIN, i32::MAX]`. |
+| `u16.try_to_i32` | fn | `pub fn u16.try_to_i32(self: Self): i32?` | Fallible conversion from `u16` to `i32`, returning `null` if `self` is outside `[i32::MIN, i32::MAX]`. |
+| `u16.saturating_to_i64` | fn | `pub fn u16.saturating_to_i64(self: Self): i64` | Saturating conversion from `u16` to `i64`, clamping outside `[i64::MIN, i64::MAX]`. |
+| `u16.try_to_i64` | fn | `pub fn u16.try_to_i64(self: Self): i64?` | Fallible conversion from `u16` to `i64`, returning `null` if `self` is outside `[i64::MIN, i64::MAX]`. |
+| `u16.saturating_to_isize` | fn | `pub fn u16.saturating_to_isize(self: Self): isize` | Saturating conversion from `u16` to `isize`, clamping outside `[isize::MIN, isize::MAX]`. |
+| `u16.try_to_isize` | fn | `pub fn u16.try_to_isize(self: Self): isize?` | Fallible conversion from `u16` to `isize`, returning `null` if `self` is outside `[isize::MIN, isize::MAX]`. |
+| `u32.saturating_to_u8` | fn | `pub fn u32.saturating_to_u8(self: Self): u8` | Saturating conversion from `u32` to `u8`, clamping outside `[u8::MIN, u8::MAX]`. |
+| `u32.try_to_u8` | fn | `pub fn u32.try_to_u8(self: Self): u8?` | Fallible conversion from `u32` to `u8`, returning `null` if `self` is outside `[u8::MIN, u8::MAX]`. |
+| `u32.saturating_to_u16` | fn | `pub fn u32.saturating_to_u16(self: Self): u16` | Saturating conversion from `u32` to `u16`, clamping outside `[u16::MIN, u16::MAX]`. |
+| `u32.try_to_u16` | fn | `pub fn u32.try_to_u16(self: Self): u16?` | Fallible conversion from `u32` to `u16`, returning `null` if `self` is outside `[u16::MIN, u16::MAX]`. |
+| `u32.saturating_to_u64` | fn | `pub fn u32.saturating_to_u64(self: Self): u64` | Saturating conversion from `u32` to `u64`, clamping outside `[u64::MIN, u64::MAX]`. |
+| `u32.try_to_u64` | fn | `pub fn u32.try_to_u64(self: Self): u64?` | Fallible conversion from `u32` to `u64`, returning `null` if `self` is outside `[u64::MIN, u64::MAX]`. |
+| `u32.saturating_to_usize` | fn | `pub fn u32.saturating_to_usize(self: Self): usize` | Saturating conversion from `u32` to `usize`, clamping outside `[usize::MIN, usize::MAX]`. |
+| `u32.try_to_usize` | fn | `pub fn u32.try_to_usize(self: Self): usize?` | Fallible conversion from `u32` to `usize`, returning `null` if `self` is outside `[usize::MIN, usize::MAX]`. |
+| `u32.saturating_to_i8` | fn | `pub fn u32.saturating_to_i8(self: Self): i8` | Saturating conversion from `u32` to `i8`, clamping outside `[i8::MIN, i8::MAX]`. |
+| `u32.try_to_i8` | fn | `pub fn u32.try_to_i8(self: Self): i8?` | Fallible conversion from `u32` to `i8`, returning `null` if `self` is outside `[i8::MIN, i8::MAX]`. |
+| `u32.saturating_to_i16` | fn | `pub fn u32.saturating_to_i16(self: Self): i16` | Saturating conversion from `u32` to `i16`, clamping outside `[i16::MIN, i16::MAX]`. |
+| `u32.try_to_i16` | fn | `pub fn u32.try_to_i16(self: Self): i16?` | Fallible conversion from `u32` to `i16`, returning `null` if `self` is outside `[i16::MIN, i16::MAX]`. |
+| `u32.saturating_to_i32` | fn | `pub fn u32.saturating_to_i32(self: Self): i32` | Saturating conversion from `u32` to `i32`, clamping outside `[i32::MIN, i32::MAX]`. |
+| `u32.try_to_i32` | fn | `pub fn u32.try_to_i32(self: Self): i32?` | Fallible conversion from `u32` to `i32`, returning `null` if `self` is outside `[i32::MIN, i32::MAX]`. |
+| `u32.saturating_to_i64` | fn | `pub fn u32.saturating_to_i64(self: Self): i64` | Saturating conversion from `u32` to `i64`, clamping outside `[i64::MIN, i64::MAX]`. |
+| `u32.try_to_i64` | fn | `pub fn u32.try_to_i64(self: Self): i64?` | Fallible conversion from `u32` to `i64`, returning `null` if `self` is outside `[i64::MIN, i64::MAX]`. |
+| `u32.saturating_to_isize` | fn | `pub fn u32.saturating_to_isize(self: Self): isize` | Saturating conversion from `u32` to `isize`, clamping outside `[isize::MIN, isize::MAX]`. |
+| `u32.try_to_isize` | fn | `pub fn u32.try_to_isize(self: Self): isize?` | Fallible conversion from `u32` to `isize`, returning `null` if `self` is outside `[isize::MIN, isize::MAX]`. |
+| `u64.saturating_to_u8` | fn | `pub fn u64.saturating_to_u8(self: Self): u8` | Saturating conversion from `u64` to `u8`, clamping outside `[u8::MIN, u8::MAX]`. |
+| `u64.try_to_u8` | fn | `pub fn u64.try_to_u8(self: Self): u8?` | Fallible conversion from `u64` to `u8`, returning `null` if `self` is outside `[u8::MIN, u8::MAX]`. |
+| `u64.saturating_to_u16` | fn | `pub fn u64.saturating_to_u16(self: Self): u16` | Saturating conversion from `u64` to `u16`, clamping outside `[u16::MIN, u16::MAX]`. |
+| `u64.try_to_u16` | fn | `pub fn u64.try_to_u16(self: Self): u16?` | Fallible conversion from `u64` to `u16`, returning `null` if `self` is outside `[u16::MIN, u16::MAX]`. |
+| `u64.saturating_to_u32` | fn | `pub fn u64.saturating_to_u32(self: Self): u32` | Saturating conversion from `u64` to `u32`, clamping outside `[u32::MIN, u32::MAX]`. |
+| `u64.try_to_u32` | fn | `pub fn u64.try_to_u32(self: Self): u32?` | Fallible conversion from `u64` to `u32`, returning `null` if `self` is outside `[u32::MIN, u32::MAX]`. |
+| `u64.saturating_to_usize` | fn | `pub fn u64.saturating_to_usize(self: Self): usize` | Saturating conversion from `u64` to `usize`, clamping outside `[usize::MIN, usize::MAX]`. |
+| `u64.try_to_usize` | fn | `pub fn u64.try_to_usize(self: Self): usize?` | Fallible conversion from `u64` to `usize`, returning `null` if `self` is outside `[usize::MIN, usize::MAX]`. |
+| `u64.saturating_to_i8` | fn | `pub fn u64.saturating_to_i8(self: Self): i8` | Saturating conversion from `u64` to `i8`, clamping outside `[i8::MIN, i8::MAX]`. |
+| `u64.try_to_i8` | fn | `pub fn u64.try_to_i8(self: Self): i8?` | Fallible conversion from `u64` to `i8`, returning `null` if `self` is outside `[i8::MIN, i8::MAX]`. |
+| `u64.saturating_to_i16` | fn | `pub fn u64.saturating_to_i16(self: Self): i16` | Saturating conversion from `u64` to `i16`, clamping outside `[i16::MIN, i16::MAX]`. |
+| `u64.try_to_i16` | fn | `pub fn u64.try_to_i16(self: Self): i16?` | Fallible conversion from `u64` to `i16`, returning `null` if `self` is outside `[i16::MIN, i16::MAX]`. |
+| `u64.saturating_to_i32` | fn | `pub fn u64.saturating_to_i32(self: Self): i32` | Saturating conversion from `u64` to `i32`, clamping outside `[i32::MIN, i32::MAX]`. |
+| `u64.try_to_i32` | fn | `pub fn u64.try_to_i32(self: Self): i32?` | Fallible conversion from `u64` to `i32`, returning `null` if `self` is outside `[i32::MIN, i32::MAX]`. |
+| `u64.saturating_to_i64` | fn | `pub fn u64.saturating_to_i64(self: Self): i64` | Saturating conversion from `u64` to `i64`, clamping outside `[i64::MIN, i64::MAX]`. |
+| `u64.try_to_i64` | fn | `pub fn u64.try_to_i64(self: Self): i64?` | Fallible conversion from `u64` to `i64`, returning `null` if `self` is outside `[i64::MIN, i64::MAX]`. |
+| `u64.saturating_to_isize` | fn | `pub fn u64.saturating_to_isize(self: Self): isize` | Saturating conversion from `u64` to `isize`, clamping outside `[isize::MIN, isize::MAX]`. |
+| `u64.try_to_isize` | fn | `pub fn u64.try_to_isize(self: Self): isize?` | Fallible conversion from `u64` to `isize`, returning `null` if `self` is outside `[isize::MIN, isize::MAX]`. |
+| `usize.saturating_to_u8` | fn | `pub fn usize.saturating_to_u8(self: Self): u8` | Saturating conversion from `usize` to `u8`, clamping outside `[u8::MIN, u8::MAX]`. |
+| `usize.try_to_u8` | fn | `pub fn usize.try_to_u8(self: Self): u8?` | Fallible conversion from `usize` to `u8`, returning `null` if `self` is outside `[u8::MIN, u8::MAX]`. |
+| `usize.saturating_to_u16` | fn | `pub fn usize.saturating_to_u16(self: Self): u16` | Saturating conversion from `usize` to `u16`, clamping outside `[u16::MIN, u16::MAX]`. |
+| `usize.try_to_u16` | fn | `pub fn usize.try_to_u16(self: Self): u16?` | Fallible conversion from `usize` to `u16`, returning `null` if `self` is outside `[u16::MIN, u16::MAX]`. |
+| `usize.saturating_to_u32` | fn | `pub fn usize.saturating_to_u32(self: Self): u32` | Saturating conversion from `usize` to `u32`, clamping outside `[u32::MIN, u32::MAX]`. |
+| `usize.try_to_u32` | fn | `pub fn usize.try_to_u32(self: Self): u32?` | Fallible conversion from `usize` to `u32`, returning `null` if `self` is outside `[u32::MIN, u32::MAX]`. |
+| `usize.saturating_to_u64` | fn | `pub fn usize.saturating_to_u64(self: Self): u64` | Saturating conversion from `usize` to `u64`, clamping outside `[u64::MIN, u64::MAX]`. |
+| `usize.try_to_u64` | fn | `pub fn usize.try_to_u64(self: Self): u64?` | Fallible conversion from `usize` to `u64`, returning `null` if `self` is outside `[u64::MIN, u64::MAX]`. |
+| `usize.saturating_to_i8` | fn | `pub fn usize.saturating_to_i8(self: Self): i8` | Saturating conversion from `usize` to `i8`, clamping outside `[i8::MIN, i8::MAX]`. |
+| `usize.try_to_i8` | fn | `pub fn usize.try_to_i8(self: Self): i8?` | Fallible conversion from `usize` to `i8`, returning `null` if `self` is outside `[i8::MIN, i8::MAX]`. |
+| `usize.saturating_to_i16` | fn | `pub fn usize.saturating_to_i16(self: Self): i16` | Saturating conversion from `usize` to `i16`, clamping outside `[i16::MIN, i16::MAX]`. |
+| `usize.try_to_i16` | fn | `pub fn usize.try_to_i16(self: Self): i16?` | Fallible conversion from `usize` to `i16`, returning `null` if `self` is outside `[i16::MIN, i16::MAX]`. |
+| `usize.saturating_to_i32` | fn | `pub fn usize.saturating_to_i32(self: Self): i32` | Saturating conversion from `usize` to `i32`, clamping outside `[i32::MIN, i32::MAX]`. |
+| `usize.try_to_i32` | fn | `pub fn usize.try_to_i32(self: Self): i32?` | Fallible conversion from `usize` to `i32`, returning `null` if `self` is outside `[i32::MIN, i32::MAX]`. |
+| `usize.saturating_to_i64` | fn | `pub fn usize.saturating_to_i64(self: Self): i64` | Saturating conversion from `usize` to `i64`, clamping outside `[i64::MIN, i64::MAX]`. |
+| `usize.try_to_i64` | fn | `pub fn usize.try_to_i64(self: Self): i64?` | Fallible conversion from `usize` to `i64`, returning `null` if `self` is outside `[i64::MIN, i64::MAX]`. |
+| `usize.saturating_to_isize` | fn | `pub fn usize.saturating_to_isize(self: Self): isize` | Saturating conversion from `usize` to `isize`, clamping outside `[isize::MIN, isize::MAX]`. |
+| `usize.try_to_isize` | fn | `pub fn usize.try_to_isize(self: Self): isize?` | Fallible conversion from `usize` to `isize`, returning `null` if `self` is outside `[isize::MIN, isize::MAX]`. |
+| `i8.saturating_to_u8` | fn | `pub fn i8.saturating_to_u8(self: Self): u8` | Saturating conversion from `i8` to `u8`, clamping outside `[u8::MIN, u8::MAX]`. |
+| `i8.try_to_u8` | fn | `pub fn i8.try_to_u8(self: Self): u8?` | Fallible conversion from `i8` to `u8`, returning `null` if `self` is outside `[u8::MIN, u8::MAX]`. |
+| `i8.saturating_to_u16` | fn | `pub fn i8.saturating_to_u16(self: Self): u16` | Saturating conversion from `i8` to `u16`, clamping outside `[u16::MIN, u16::MAX]`. |
+| `i8.try_to_u16` | fn | `pub fn i8.try_to_u16(self: Self): u16?` | Fallible conversion from `i8` to `u16`, returning `null` if `self` is outside `[u16::MIN, u16::MAX]`. |
+| `i8.saturating_to_u32` | fn | `pub fn i8.saturating_to_u32(self: Self): u32` | Saturating conversion from `i8` to `u32`, clamping outside `[u32::MIN, u32::MAX]`. |
+| `i8.try_to_u32` | fn | `pub fn i8.try_to_u32(self: Self): u32?` | Fallible conversion from `i8` to `u32`, returning `null` if `self` is outside `[u32::MIN, u32::MAX]`. |
+| `i8.saturating_to_u64` | fn | `pub fn i8.saturating_to_u64(self: Self): u64` | Saturating conversion from `i8` to `u64`, clamping outside `[u64::MIN, u64::MAX]`. |
+| `i8.try_to_u64` | fn | `pub fn i8.try_to_u64(self: Self): u64?` | Fallible conversion from `i8` to `u64`, returning `null` if `self` is outside `[u64::MIN, u64::MAX]`. |
+| `i8.saturating_to_usize` | fn | `pub fn i8.saturating_to_usize(self: Self): usize` | Saturating conversion from `i8` to `usize`, clamping outside `[usize::MIN, usize::MAX]`. |
+| `i8.try_to_usize` | fn | `pub fn i8.try_to_usize(self: Self): usize?` | Fallible conversion from `i8` to `usize`, returning `null` if `self` is outside `[usize::MIN, usize::MAX]`. |
+| `i8.saturating_to_i16` | fn | `pub fn i8.saturating_to_i16(self: Self): i16` | Saturating conversion from `i8` to `i16`, clamping outside `[i16::MIN, i16::MAX]`. |
+| `i8.try_to_i16` | fn | `pub fn i8.try_to_i16(self: Self): i16?` | Fallible conversion from `i8` to `i16`, returning `null` if `self` is outside `[i16::MIN, i16::MAX]`. |
+| `i8.saturating_to_i32` | fn | `pub fn i8.saturating_to_i32(self: Self): i32` | Saturating conversion from `i8` to `i32`, clamping outside `[i32::MIN, i32::MAX]`. |
+| `i8.try_to_i32` | fn | `pub fn i8.try_to_i32(self: Self): i32?` | Fallible conversion from `i8` to `i32`, returning `null` if `self` is outside `[i32::MIN, i32::MAX]`. |
+| `i8.saturating_to_i64` | fn | `pub fn i8.saturating_to_i64(self: Self): i64` | Saturating conversion from `i8` to `i64`, clamping outside `[i64::MIN, i64::MAX]`. |
+| `i8.try_to_i64` | fn | `pub fn i8.try_to_i64(self: Self): i64?` | Fallible conversion from `i8` to `i64`, returning `null` if `self` is outside `[i64::MIN, i64::MAX]`. |
+| `i8.saturating_to_isize` | fn | `pub fn i8.saturating_to_isize(self: Self): isize` | Saturating conversion from `i8` to `isize`, clamping outside `[isize::MIN, isize::MAX]`. |
+| `i8.try_to_isize` | fn | `pub fn i8.try_to_isize(self: Self): isize?` | Fallible conversion from `i8` to `isize`, returning `null` if `self` is outside `[isize::MIN, isize::MAX]`. |
+| `i16.saturating_to_u8` | fn | `pub fn i16.saturating_to_u8(self: Self): u8` | Saturating conversion from `i16` to `u8`, clamping outside `[u8::MIN, u8::MAX]`. |
+| `i16.try_to_u8` | fn | `pub fn i16.try_to_u8(self: Self): u8?` | Fallible conversion from `i16` to `u8`, returning `null` if `self` is outside `[u8::MIN, u8::MAX]`. |
+| `i16.saturating_to_u16` | fn | `pub fn i16.saturating_to_u16(self: Self): u16` | Saturating conversion from `i16` to `u16`, clamping outside `[u16::MIN, u16::MAX]`. |
+| `i16.try_to_u16` | fn | `pub fn i16.try_to_u16(self: Self): u16?` | Fallible conversion from `i16` to `u16`, returning `null` if `self` is outside `[u16::MIN, u16::MAX]`. |
+| `i16.saturating_to_u32` | fn | `pub fn i16.saturating_to_u32(self: Self): u32` | Saturating conversion from `i16` to `u32`, clamping outside `[u32::MIN, u32::MAX]`. |
+| `i16.try_to_u32` | fn | `pub fn i16.try_to_u32(self: Self): u32?` | Fallible conversion from `i16` to `u32`, returning `null` if `self` is outside `[u32::MIN, u32::MAX]`. |
+| `i16.saturating_to_u64` | fn | `pub fn i16.saturating_to_u64(self: Self): u64` | Saturating conversion from `i16` to `u64`, clamping outside `[u64::MIN, u64::MAX]`. |
+| `i16.try_to_u64` | fn | `pub fn i16.try_to_u64(self: Self): u64?` | Fallible conversion from `i16` to `u64`, returning `null` if `self` is outside `[u64::MIN, u64::MAX]`. |
+| `i16.saturating_to_usize` | fn | `pub fn i16.saturating_to_usize(self: Self): usize` | Saturating conversion from `i16` to `usize`, clamping outside `[usize::MIN, usize::MAX]`. |
+| `i16.try_to_usize` | fn | `pub fn i16.try_to_usize(self: Self): usize?` | Fallible conversion from `i16` to `usize`, returning `null` if `self` is outside `[usize::MIN, usize::MAX]`. |
+| `i16.saturating_to_i8` | fn | `pub fn i16.saturating_to_i8(self: Self): i8` | Saturating conversion from `i16` to `i8`, clamping outside `[i8::MIN, i8::MAX]`. |
+| `i16.try_to_i8` | fn | `pub fn i16.try_to_i8(self: Self): i8?` | Fallible conversion from `i16` to `i8`, returning `null` if `self` is outside `[i8::MIN, i8::MAX]`. |
+| `i16.saturating_to_i32` | fn | `pub fn i16.saturating_to_i32(self: Self): i32` | Saturating conversion from `i16` to `i32`, clamping outside `[i32::MIN, i32::MAX]`. |
+| `i16.try_to_i32` | fn | `pub fn i16.try_to_i32(self: Self): i32?` | Fallible conversion from `i16` to `i32`, returning `null` if `self` is outside `[i32::MIN, i32::MAX]`. |
+| `i16.saturating_to_i64` | fn | `pub fn i16.saturating_to_i64(self: Self): i64` | Saturating conversion from `i16` to `i64`, clamping outside `[i64::MIN, i64::MAX]`. |
+| `i16.try_to_i64` | fn | `pub fn i16.try_to_i64(self: Self): i64?` | Fallible conversion from `i16` to `i64`, returning `null` if `self` is outside `[i64::MIN, i64::MAX]`. |
+| `i16.saturating_to_isize` | fn | `pub fn i16.saturating_to_isize(self: Self): isize` | Saturating conversion from `i16` to `isize`, clamping outside `[isize::MIN, isize::MAX]`. |
+| `i16.try_to_isize` | fn | `pub fn i16.try_to_isize(self: Self): isize?` | Fallible conversion from `i16` to `isize`, returning `null` if `self` is outside `[isize::MIN, isize::MAX]`. |
+| `i32.saturating_to_u8` | fn | `pub fn i32.saturating_to_u8(self: Self): u8` | Saturating conversion from `i32` to `u8`, clamping outside `[u8::MIN, u8::MAX]`. |
+| `i32.try_to_u8` | fn | `pub fn i32.try_to_u8(self: Self): u8?` | Fallible conversion from `i32` to `u8`, returning `null` if `self` is outside `[u8::MIN, u8::MAX]`. |
+| `i32.saturating_to_u16` | fn | `pub fn i32.saturating_to_u16(self: Self): u16` | Saturating conversion from `i32` to `u16`, clamping outside `[u16::MIN, u16::MAX]`. |
+| `i32.try_to_u16` | fn | `pub fn i32.try_to_u16(self: Self): u16?` | Fallible conversion from `i32` to `u16`, returning `null` if `self` is outside `[u16::MIN, u16::MAX]`. |
+| `i32.saturating_to_u32` | fn | `pub fn i32.saturating_to_u32(self: Self): u32` | Saturating conversion from `i32` to `u32`, clamping outside `[u32::MIN, u32::MAX]`. |
+| `i32.try_to_u32` | fn | `pub fn i32.try_to_u32(self: Self): u32?` | Fallible conversion from `i32` to `u32`, returning `null` if `self` is outside `[u32::MIN, u32::MAX]`. |
+| `i32.saturating_to_u64` | fn | `pub fn i32.saturating_to_u64(self: Self): u64` | Saturating conversion from `i32` to `u64`, clamping outside `[u64::MIN, u64::MAX]`. |
+| `i32.try_to_u64` | fn | `pub fn i32.try_to_u64(self: Self): u64?` | Fallible conversion from `i32` to `u64`, returning `null` if `self` is outside `[u64::MIN, u64::MAX]`. |
+| `i32.saturating_to_usize` | fn | `pub fn i32.saturating_to_usize(self: Self): usize` | Saturating conversion from `i32` to `usize`, clamping outside `[usize::MIN, usize::MAX]`. |
+| `i32.try_to_usize` | fn | `pub fn i32.try_to_usize(self: Self): usize?` | Fallible conversion from `i32` to `usize`, returning `null` if `self` is outside `[usize::MIN, usize::MAX]`. |
+| `i32.saturating_to_i8` | fn | `pub fn i32.saturating_to_i8(self: Self): i8` | Saturating conversion from `i32` to `i8`, clamping outside `[i8::MIN, i8::MAX]`. |
+| `i32.try_to_i8` | fn | `pub fn i32.try_to_i8(self: Self): i8?` | Fallible conversion from `i32` to `i8`, returning `null` if `self` is outside `[i8::MIN, i8::MAX]`. |
+| `i32.saturating_to_i16` | fn | `pub fn i32.saturating_to_i16(self: Self): i16` | Saturating conversion from `i32` to `i16`, clamping outside `[i16::MIN, i16::MAX]`. |
+| `i32.try_to_i16` | fn | `pub fn i32.try_to_i16(self: Self): i16?` | Fallible conversion from `i32` to `i16`, returning `null` if `self` is outside `[i16::MIN, i16::MAX]`. |
+| `i32.saturating_to_i64` | fn | `pub fn i32.saturating_to_i64(self: Self): i64` | Saturating conversion from `i32` to `i64`, clamping outside `[i64::MIN, i64::MAX]`. |
+| `i32.try_to_i64` | fn | `pub fn i32.try_to_i64(self: Self): i64?` | Fallible conversion from `i32` to `i64`, returning `null` if `self` is outside `[i64::MIN, i64::MAX]`. |
+| `i32.saturating_to_isize` | fn | `pub fn i32.saturating_to_isize(self: Self): isize` | Saturating conversion from `i32` to `isize`, clamping outside `[isize::MIN, isize::MAX]`. |
+| `i32.try_to_isize` | fn | `pub fn i32.try_to_isize(self: Self): isize?` | Fallible conversion from `i32` to `isize`, returning `null` if `self` is outside `[isize::MIN, isize::MAX]`. |
+| `i64.saturating_to_u8` | fn | `pub fn i64.saturating_to_u8(self: Self): u8` | Saturating conversion from `i64` to `u8`, clamping outside `[u8::MIN, u8::MAX]`. |
+| `i64.try_to_u8` | fn | `pub fn i64.try_to_u8(self: Self): u8?` | Fallible conversion from `i64` to `u8`, returning `null` if `self` is outside `[u8::MIN, u8::MAX]`. |
+| `i64.saturating_to_u16` | fn | `pub fn i64.saturating_to_u16(self: Self): u16` | Saturating conversion from `i64` to `u16`, clamping outside `[u16::MIN, u16::MAX]`. |
+| `i64.try_to_u16` | fn | `pub fn i64.try_to_u16(self: Self): u16?` | Fallible conversion from `i64` to `u16`, returning `null` if `self` is outside `[u16::MIN, u16::MAX]`. |
+| `i64.saturating_to_u32` | fn | `pub fn i64.saturating_to_u32(self: Self): u32` | Saturating conversion from `i64` to `u32`, clamping outside `[u32::MIN, u32::MAX]`. |
+| `i64.try_to_u32` | fn | `pub fn i64.try_to_u32(self: Self): u32?` | Fallible conversion from `i64` to `u32`, returning `null` if `self` is outside `[u32::MIN, u32::MAX]`. |
+| `i64.saturating_to_u64` | fn | `pub fn i64.saturating_to_u64(self: Self): u64` | Saturating conversion from `i64` to `u64`, clamping outside `[u64::MIN, u64::MAX]`. |
+| `i64.try_to_u64` | fn | `pub fn i64.try_to_u64(self: Self): u64?` | Fallible conversion from `i64` to `u64`, returning `null` if `self` is outside `[u64::MIN, u64::MAX]`. |
+| `i64.saturating_to_usize` | fn | `pub fn i64.saturating_to_usize(self: Self): usize` | Saturating conversion from `i64` to `usize`, clamping outside `[usize::MIN, usize::MAX]`. |
+| `i64.try_to_usize` | fn | `pub fn i64.try_to_usize(self: Self): usize?` | Fallible conversion from `i64` to `usize`, returning `null` if `self` is outside `[usize::MIN, usize::MAX]`. |
+| `i64.saturating_to_i8` | fn | `pub fn i64.saturating_to_i8(self: Self): i8` | Saturating conversion from `i64` to `i8`, clamping outside `[i8::MIN, i8::MAX]`. |
+| `i64.try_to_i8` | fn | `pub fn i64.try_to_i8(self: Self): i8?` | Fallible conversion from `i64` to `i8`, returning `null` if `self` is outside `[i8::MIN, i8::MAX]`. |
+| `i64.saturating_to_i16` | fn | `pub fn i64.saturating_to_i16(self: Self): i16` | Saturating conversion from `i64` to `i16`, clamping outside `[i16::MIN, i16::MAX]`. |
+| `i64.try_to_i16` | fn | `pub fn i64.try_to_i16(self: Self): i16?` | Fallible conversion from `i64` to `i16`, returning `null` if `self` is outside `[i16::MIN, i16::MAX]`. |
+| `i64.saturating_to_i32` | fn | `pub fn i64.saturating_to_i32(self: Self): i32` | Saturating conversion from `i64` to `i32`, clamping outside `[i32::MIN, i32::MAX]`. |
+| `i64.try_to_i32` | fn | `pub fn i64.try_to_i32(self: Self): i32?` | Fallible conversion from `i64` to `i32`, returning `null` if `self` is outside `[i32::MIN, i32::MAX]`. |
+| `i64.saturating_to_isize` | fn | `pub fn i64.saturating_to_isize(self: Self): isize` | Saturating conversion from `i64` to `isize`, clamping outside `[isize::MIN, isize::MAX]`. |
+| `i64.try_to_isize` | fn | `pub fn i64.try_to_isize(self: Self): isize?` | Fallible conversion from `i64` to `isize`, returning `null` if `self` is outside `[isize::MIN, isize::MAX]`. |
+| `isize.saturating_to_u8` | fn | `pub fn isize.saturating_to_u8(self: Self): u8` | Saturating conversion from `isize` to `u8`, clamping outside `[u8::MIN, u8::MAX]`. |
+| `isize.try_to_u8` | fn | `pub fn isize.try_to_u8(self: Self): u8?` | Fallible conversion from `isize` to `u8`, returning `null` if `self` is outside `[u8::MIN, u8::MAX]`. |
+| `isize.saturating_to_u16` | fn | `pub fn isize.saturating_to_u16(self: Self): u16` | Saturating conversion from `isize` to `u16`, clamping outside `[u16::MIN, u16::MAX]`. |
+| `isize.try_to_u16` | fn | `pub fn isize.try_to_u16(self: Self): u16?` | Fallible conversion from `isize` to `u16`, returning `null` if `self` is outside `[u16::MIN, u16::MAX]`. |
+| `isize.saturating_to_u32` | fn | `pub fn isize.saturating_to_u32(self: Self): u32` | Saturating conversion from `isize` to `u32`, clamping outside `[u32::MIN, u32::MAX]`. |
+| `isize.try_to_u32` | fn | `pub fn isize.try_to_u32(self: Self): u32?` | Fallible conversion from `isize` to `u32`, returning `null` if `self` is outside `[u32::MIN, u32::MAX]`. |
+| `isize.saturating_to_u64` | fn | `pub fn isize.saturating_to_u64(self: Self): u64` | Saturating conversion from `isize` to `u64`, clamping outside `[u64::MIN, u64::MAX]`. |
+| `isize.try_to_u64` | fn | `pub fn isize.try_to_u64(self: Self): u64?` | Fallible conversion from `isize` to `u64`, returning `null` if `self` is outside `[u64::MIN, u64::MAX]`. |
+| `isize.saturating_to_usize` | fn | `pub fn isize.saturating_to_usize(self: Self): usize` | Saturating conversion from `isize` to `usize`, clamping outside `[usize::MIN, usize::MAX]`. |
+| `isize.try_to_usize` | fn | `pub fn isize.try_to_usize(self: Self): usize?` | Fallible conversion from `isize` to `usize`, returning `null` if `self` is outside `[usize::MIN, usize::MAX]`. |
+| `isize.saturating_to_i8` | fn | `pub fn isize.saturating_to_i8(self: Self): i8` | Saturating conversion from `isize` to `i8`, clamping outside `[i8::MIN, i8::MAX]`. |
+| `isize.try_to_i8` | fn | `pub fn isize.try_to_i8(self: Self): i8?` | Fallible conversion from `isize` to `i8`, returning `null` if `self` is outside `[i8::MIN, i8::MAX]`. |
+| `isize.saturating_to_i16` | fn | `pub fn isize.saturating_to_i16(self: Self): i16` | Saturating conversion from `isize` to `i16`, clamping outside `[i16::MIN, i16::MAX]`. |
+| `isize.try_to_i16` | fn | `pub fn isize.try_to_i16(self: Self): i16?` | Fallible conversion from `isize` to `i16`, returning `null` if `self` is outside `[i16::MIN, i16::MAX]`. |
+| `isize.saturating_to_i32` | fn | `pub fn isize.saturating_to_i32(self: Self): i32` | Saturating conversion from `isize` to `i32`, clamping outside `[i32::MIN, i32::MAX]`. |
+| `isize.try_to_i32` | fn | `pub fn isize.try_to_i32(self: Self): i32?` | Fallible conversion from `isize` to `i32`, returning `null` if `self` is outside `[i32::MIN, i32::MAX]`. |
+| `isize.saturating_to_i64` | fn | `pub fn isize.saturating_to_i64(self: Self): i64` | Saturating conversion from `isize` to `i64`, clamping outside `[i64::MIN, i64::MAX]`. |
+| `isize.try_to_i64` | fn | `pub fn isize.try_to_i64(self: Self): i64?` | Fallible conversion from `isize` to `i64`, returning `null` if `self` is outside `[i64::MIN, i64::MAX]`. |
 
 ## `std::math::linalg`
 

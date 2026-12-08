@@ -408,6 +408,23 @@ bool integer_fits(Wide value, int bits, bool is_signed) {
     return value >= -half && value <= half - Wide{1};
 }
 
+bool is_std_math_int_clamp(const Expr& expr) {
+    if ((expr.kind != Expr::Call && expr.kind != Expr::MethodCall) || !expr.type.integer() ||
+        expr.args.size() != 3 || !expr.args[0] || !expr.args[1] || !expr.args[2]) {
+        return false;
+    }
+    const std::string_view type_name = expr.type.name.str();
+    const std::string expected_link = "crux_fn_std.math$" + std::string(type_name) + ".clamp";
+    if (expr.link_name == expected_link) {
+        return true;
+    }
+    if (!expr.link_name.empty()) {
+        return false;
+    }
+    return expr.text == "clamp" || expr.text == (std::string(type_name) + ".clamp") ||
+           expr.text.ends_with("." + std::string(type_name) + ".clamp");
+}
+
 bool expr_is_nonneg(const Expr& expr, int depth = 0) {
     if (depth > 16) {
         return false;
@@ -416,6 +433,10 @@ bool expr_is_nonneg(const Expr& expr, int depth = 0) {
         return *expr.constant >= Wide{0};
     }
     if (expr.type.integer() && !expr.type.signed_int()) {
+        return true;
+    }
+    if (is_std_math_int_clamp(expr) && expr.args[1]->constant && expr.args[2]->constant &&
+        *expr.args[1]->constant >= Wide{0} && *expr.args[1]->constant <= *expr.args[2]->constant) {
         return true;
     }
     if (expr.kind == Expr::Cast && expr.args.size() == 1 && expr.args[0]) {
@@ -453,6 +474,12 @@ bool expr_fits_integer(const Expr& expr, int dst_bits, bool dst_signed, int dept
                 return true;
             }
         }
+    }
+    if (is_std_math_int_clamp(expr) && expr.args[1]->constant && expr.args[2]->constant &&
+        *expr.args[1]->constant <= *expr.args[2]->constant &&
+        integer_fits(*expr.args[1]->constant, dst_bits, dst_signed) &&
+        integer_fits(*expr.args[2]->constant, dst_bits, dst_signed)) {
+        return true;
     }
     if (expr.kind == Expr::Binary && expr.args.size() == 2 && expr.args[0] && expr.args[1]) {
         if (expr.text == "&") {
@@ -1260,6 +1287,51 @@ namespace {
 // (a member), or when a method resolved through the imported module (an impl or conformance
 // statement there, `Unit::implicit_import_uses`). `pub import` re-exports are never flagged.
 // The scan runs only when linting, so builds pay nothing.
+void collect_linked_modules_stmt(const Stmt* st, std::unordered_set<std::string_view>& out);
+
+void collect_linked_modules_expr(const Expr* e, std::unordered_set<std::string_view>& out) {
+    if (!e) {
+        return;
+    }
+    std::string_view link = e->link_name.str();
+    for (const std::string_view prefix : {"crux_fn_", "crux_const_", "crux_static_"}) {
+        if (link.starts_with(prefix)) {
+            link.remove_prefix(prefix.size());
+            if (const size_t dollar = link.find('$'); dollar != std::string_view::npos) {
+                out.insert(link.substr(0, dollar));
+            }
+            break;
+        }
+    }
+    collect_linked_modules_expr(e->count.get(), out);
+    for (const auto& a : e->args) {
+        collect_linked_modules_expr(a.get(), out);
+    }
+    for (const auto& arm : e->arms) {
+        if (arm) {
+            collect_linked_modules_expr(arm->guard.get(), out);
+            collect_linked_modules_expr(arm->expr.get(), out);
+            collect_linked_modules_stmt(arm->body.get(), out);
+        }
+    }
+}
+
+void collect_linked_modules_stmt(const Stmt* st, std::unordered_set<std::string_view>& out) {
+    if (!st) {
+        return;
+    }
+    collect_linked_modules_expr(st->expr.get(), out);
+    collect_linked_modules_expr(st->condition.get(), out);
+    collect_linked_modules_expr(st->place.get(), out);
+    collect_linked_modules_stmt(st->init.get(), out);
+    collect_linked_modules_stmt(st->increment.get(), out);
+    collect_linked_modules_stmt(st->body.get(), out);
+    collect_linked_modules_stmt(st->otherwise.get(), out);
+    for (const auto& s : st->statements) {
+        collect_linked_modules_stmt(s.get(), out);
+    }
+}
+
 void unused_imports(const Program& program, const Unit& unit, std::vector<Diagnostic>& out) {
     const auto& text = unit.source->text;
     const auto& imports = unit.module.imports;
@@ -1295,9 +1367,23 @@ void unused_imports(const Program& program, const Unit& unit, std::vector<Diagno
         }
         named.insert(all.substr(start, i - start));
     }
+    std::unordered_set<std::string_view> linked_modules;
+    for (const auto& f : unit.module.functions) {
+        if (!f.instance && !f.poisoned) {
+            collect_linked_modules_stmt(f.body.get(), linked_modules);
+        }
+    }
+    for (const auto& c : unit.module.constants) {
+        collect_linked_modules_expr(c.expr.get(), linked_modules);
+    }
+    for (const auto& g : unit.module.globals) {
+        collect_linked_modules_expr(g.initializer.get(), linked_modules);
+    }
     const auto implicit = [&](size_t dependency) {
-        return std::ranges::find(unit.implicit_import_uses, &program.units[dependency]->module) !=
-               unit.implicit_import_uses.end();
+        const auto& dep_mod = program.units[dependency]->module;
+        return linked_modules.contains(dep_mod.name) ||
+               std::ranges::find(unit.implicit_import_uses, &dep_mod) !=
+                   unit.implicit_import_uses.end();
     };
     for (const auto& import : imports) {
         if (import.public_symbol || !written(import) || named.contains(import.alias)) {

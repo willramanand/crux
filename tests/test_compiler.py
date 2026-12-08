@@ -72647,6 +72647,210 @@ fn main(): i32 {
                 capture_output=True, text=True, timeout=15, env=env_dm,
             )
 
+    def test_v013_non_trapping_abs_family(self):
+        src = (
+            "module v013_abs;\n"
+            "import std::math;\n"
+            "import std::option;\n"
+            "fn main(): i32 {\n"
+            "    let min8: i8 = -128;\n"
+            "    let max8: i8 = 127;\n"
+            "    if (min8.saturating_abs() != max8 || (-1 as i8).saturating_abs() != 1 || (0 as i8).saturating_abs() != 0 || (1 as i8).saturating_abs() != 1 || max8.saturating_abs() != max8) { return 1; }\n"
+            "    if (min8.unsigned_abs() != 128 || (-1 as i8).unsigned_abs() != 1 || (0 as i8).unsigned_abs() != 0 || (1 as i8).unsigned_abs() != 1 || max8.unsigned_abs() != 127) { return 2; }\n"
+            "    if (min8.checked_abs().is_some() || ((-1 as i8).checked_abs() ?? -1) != 1 || ((0 as i8).checked_abs() ?? -1) != 0 || ((1 as i8).checked_abs() ?? -1) != 1 || (max8.checked_abs() ?? -1) != 127) { return 3; }\n"
+            "    let min16: i16 = -32768;\n"
+            "    let max16: i16 = 32767;\n"
+            "    if (min16.saturating_abs() != max16 || (-1 as i16).saturating_abs() != 1 || (0 as i16).saturating_abs() != 0 || (1 as i16).saturating_abs() != 1 || max16.saturating_abs() != max16) { return 4; }\n"
+            "    if (min16.unsigned_abs() != 32768 || (-1 as i16).unsigned_abs() != 1 || (0 as i16).unsigned_abs() != 0 || (1 as i16).unsigned_abs() != 1 || max16.unsigned_abs() != 32767) { return 5; }\n"
+            "    if (min16.checked_abs().is_some() || ((-1 as i16).checked_abs() ?? -1) != 1 || ((0 as i16).checked_abs() ?? -1) != 0 || (max16.checked_abs() ?? -1) != 32767) { return 6; }\n"
+            "    let min32: i32 = -2147483648;\n"
+            "    let max32: i32 = 2147483647;\n"
+            "    if (min32.saturating_abs() != max32 || (-1 as i32).saturating_abs() != 1 || (0 as i32).saturating_abs() != 0 || (1 as i32).saturating_abs() != 1 || max32.saturating_abs() != max32) { return 7; }\n"
+            "    if (min32.unsigned_abs() != 2147483648 || (-1 as i32).unsigned_abs() != 1 || (0 as i32).unsigned_abs() != 0 || max32.unsigned_abs() != 2147483647) { return 8; }\n"
+            "    if (min32.checked_abs().is_some() || ((-1 as i32).checked_abs() ?? -1) != 1 || ((0 as i32).checked_abs() ?? -1) != 0 || (max32.checked_abs() ?? -1) != 2147483647) { return 9; }\n"
+            "    let min64: i64 = -9223372036854775808;\n"
+            "    let max64: i64 = 9223372036854775807;\n"
+            "    if (min64.saturating_abs() != max64 || (-1 as i64).saturating_abs() != 1 || (0 as i64).saturating_abs() != 0 || max64.saturating_abs() != max64) { return 10; }\n"
+            "    if (min64.unsigned_abs() != 9223372036854775808 || (-1 as i64).unsigned_abs() != 1 || (0 as i64).unsigned_abs() != 0 || max64.unsigned_abs() != 9223372036854775807) { return 11; }\n"
+            "    if (min64.checked_abs().is_some() || ((-1 as i64).checked_abs() ?? -1) != 1 || ((0 as i64).checked_abs() ?? -1) != 0 || (max64.checked_abs() ?? -1) != 9223372036854775807) { return 12; }\n"
+            "    let max128_u: u128 = ((0 as u128) -% 1) >> 1;\n"
+            "    let max128: i128 = max128_u.cast_signed();\n"
+            "    let min128: i128 = (max128_u +% 1).cast_signed();\n"
+            "    if (min128.saturating_abs() != max128 || (-1 as i128).saturating_abs() != 1 || (0 as i128).saturating_abs() != 0 || (1 as i128).saturating_abs() != 1 || max128.saturating_abs() != max128) { return 13; }\n"
+            "    if (min128.unsigned_abs() != (max128_u +% 1) || (-1 as i128).unsigned_abs() != 1 || (0 as i128).unsigned_abs() != 0 || max128.unsigned_abs() != max128_u) { return 14; }\n"
+            "    if (min128.checked_abs().is_some() || ((-1 as i128).checked_abs() ?? -1) != 1 || ((0 as i128).checked_abs() ?? -1) != 0 || (max128.checked_abs() ?? -1) != max128) { return 15; }\n"
+            "    let max_size_u: usize = ((0 as usize) -% 1) >> 1;\n"
+            "    let max_size: isize = max_size_u.cast_signed();\n"
+            "    let min_size: isize = (max_size_u +% 1).cast_signed();\n"
+            "    if (min_size.saturating_abs() != max_size || (-1 as isize).saturating_abs() != 1 || (0 as isize).saturating_abs() != 0 || (1 as isize).saturating_abs() != 1 || max_size.saturating_abs() != max_size) { return 16; }\n"
+            "    if (min_size.unsigned_abs() != (max_size_u +% 1) || (-1 as isize).unsigned_abs() != 1 || (0 as isize).unsigned_abs() != 0 || max_size.unsigned_abs() != max_size_u) { return 17; }\n"
+            "    if (min_size.checked_abs().is_some() || ((-1 as isize).checked_abs() ?? -1) != 1 || ((0 as isize).checked_abs() ?? -1) != 0 || (max_size.checked_abs() ?? -1) != max_size) { return 18; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(src, exit_code=0, mode=mode, build_timeout=60)
+
+    def test_v013_float_saturating_and_try_conversions(self):
+        src = (
+            "module v013_float_conv;\n"
+            "import std::math;\n"
+            "import std::option;\n"
+            "fn main(): i32 {\n"
+            "    let nan32: f32 = 0.0 / 0.0;\n"
+            "    let pinf32: f32 = 1.0 / 0.0;\n"
+            "    let ninf32: f32 = -1.0 / 0.0;\n"
+            "    let nan64: f64 = 0.0 / 0.0;\n"
+            "    let pinf64: f64 = 1.0 / 0.0;\n"
+            "    let ninf64: f64 = -1.0 / 0.0;\n"
+            "    // Special floats: NaN, +inf, -inf, -0.0, -0.5, -1.0\n"
+            "    if (nan32.saturating_to_i32() != 0 || nan32.saturating_to_u32() != 0 || nan64.saturating_to_i64() != 0 || nan64.saturating_to_u64() != 0) { return 1; }\n"
+            "    if (pinf32.saturating_to_i32() != 2147483647 || ninf32.saturating_to_i32() != -2147483648) { return 2; }\n"
+            "    if (pinf32.saturating_to_u32() != 4294967295 || ninf32.saturating_to_u32() != 0) { return 3; }\n"
+            "    if (pinf64.saturating_to_i64() != 9223372036854775807 || ninf64.saturating_to_i64() != -9223372036854775808) { return 4; }\n"
+            "    if (pinf64.saturating_to_u64() != 18446744073709551615 || ninf64.saturating_to_u64() != 0) { return 5; }\n"
+            "    if ((-1.0 as f32).saturating_to_u8() != 0 || (-0.5 as f32).saturating_to_u8() != 0 || (-0.0 as f32).saturating_to_u8() != 0) { return 6; }\n"
+            "    if ((-1.0 as f64).saturating_to_u32() != 0 || (-0.5 as f64).saturating_to_u32() != 0 || (-0.0 as f64).saturating_to_u32() != 0) { return 7; }\n"
+            "    if (nan32.try_to_i32().is_some() || pinf32.try_to_i32().is_some() || ninf32.try_to_i32().is_some()) { return 8; }\n"
+            "    if (nan64.try_to_u64().is_some() || pinf64.try_to_u64().is_some() || ninf64.try_to_u64().is_some()) { return 9; }\n"
+            "    if ((-1.0 as f32).try_to_u32().is_some() || (-1.0 as f64).try_to_u32().is_some()) { return 10; }\n"
+            "    if (((-0.5 as f32).try_to_u32() ?? 99) != 0 || ((-0.5 as f64).try_to_u32() ?? 99) != 0) { return 11; }\n"
+            "    if (((-0.0 as f32).try_to_i32() ?? 99) != 0 || ((-0.0 as f64).try_to_u64() ?? 99) != 0) { return 12; }\n"
+            "    // Exact upper boundaries & precision pitfalls\n"
+            "    let f32_over_i32: f32 = 2147483648.0;\n"
+            "    let f32_near_i32: f32 = 2147483520.0;\n"
+            "    let f32_over_u32: f32 = 4294967296.0;\n"
+            "    let f64_over_i64: f64 = 9223372036854775808.0;\n"
+            "    let f64_over_u64: f64 = 18446744073709551616.0;\n"
+            "    if (f32_over_i32.saturating_to_i32() != 2147483647 || f32_over_i32.try_to_i32().is_some()) { return 13; }\n"
+            "    if (f32_near_i32.saturating_to_i32() != 2147483520 || (f32_near_i32.try_to_i32() ?? 0) != 2147483520) { return 14; }\n"
+            "    if (f32_over_u32.saturating_to_u32() != 4294967295 || f32_over_u32.try_to_u32().is_some()) { return 15; }\n"
+            "    if (f64_over_i64.saturating_to_i64() != 9223372036854775807 || f64_over_i64.try_to_i64().is_some()) { return 16; }\n"
+            "    if (f64_over_u64.saturating_to_u64() != 18446744073709551615 || f64_over_u64.try_to_u64().is_some()) { return 17; }\n"
+            "    // Small widths, negative fractions near MIN, and isize/usize\n"
+            "    if ((-128.5 as f64).saturating_to_i8() != -128 || ((-128.5 as f64).try_to_i8() ?? 0) != -128 || (-129.0 as f64).try_to_i8().is_some()) { return 18; }\n"
+            "    if ((127.9 as f64).saturating_to_i8() != 127 || ((127.9 as f64).try_to_i8() ?? 0) != 127 || (128.0 as f64).try_to_i8().is_some()) { return 19; }\n"
+            "    if ((255.9 as f32).saturating_to_u8() != 255 || ((255.9 as f32).try_to_u8() ?? 0) != 255 || (256.0 as f32).try_to_u8().is_some()) { return 20; }\n"
+            "    if ((32767.5 as f64).saturating_to_i16() != 32767 || (-32768.5 as f64).saturating_to_i16() != -32768 || (65536.0 as f32).saturating_to_u16() != 65535) { return 21; }\n"
+            "    if (((-2147483648.5 as f64).try_to_i32() ?? 0) != -2147483648 || (-2147483649.0 as f64).try_to_i32().is_some()) { return 22; }\n"
+            "    if (((-2147483648.0 as f32).try_to_i32() ?? 0) != -2147483648 || (-2147483904.0 as f32).try_to_i32().is_some()) { return 23; }\n"
+            "    if ((-9223372036854775808.0 as f64).saturating_to_i64() != -9223372036854775808 || ((-9223372036854775808.0 as f64).try_to_i64() ?? 0) != -9223372036854775808) { return 24; }\n"
+            "    if (nan64.saturating_to_isize() != 0 || nan64.saturating_to_usize() != 0 || ninf32.saturating_to_usize() != 0 || ((-0.5 as f64).try_to_usize() ?? 99) != 0) { return 25; }\n"
+            "    if (((42.9 as f32).try_to_isize() ?? 0) != 42 || ((42.9 as f64).try_to_usize() ?? 0) != 42) { return 26; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(src, exit_code=0, mode=mode, build_timeout=60)
+
+    def test_v013_int_saturating_and_try_conversions(self):
+        src = (
+            "module v013_int_conv;\n"
+            "import std::math;\n"
+            "import std::option;\n"
+            "fn main(): i32 {\n"
+            "    let neg_i32: i32 = -5;\n"
+            "    let big_i32: i32 = 300;\n"
+            "    let mid_i32: i32 = 200;\n"
+            "    if (neg_i32.saturating_to_u8() != 0 || big_i32.saturating_to_u8() != 255 || mid_i32.saturating_to_u8() != 200) { return 1; }\n"
+            "    if (neg_i32.try_to_u8().is_some() || big_i32.try_to_u8().is_some() || (mid_i32.try_to_u8() ?? 0) != 200) { return 2; }\n"
+            "    if (mid_i32.saturating_to_i8() != 127 || (-200 as i32).saturating_to_i8() != -128 || (-128 as i32).saturating_to_i8() != -128) { return 3; }\n"
+            "    if (mid_i32.try_to_i8().is_some() || (-200 as i32).try_to_i8().is_some() || ((-128 as i32).try_to_i8() ?? 0) != -128) { return 4; }\n"
+            "    let big_u8: u8 = 200;\n"
+            "    if (big_u8.saturating_to_i8() != 127 || big_u8.try_to_i8().is_some() || ((127 as u8).try_to_i8() ?? 0) != 127) { return 5; }\n"
+            "    let neg_i8: i8 = -1;\n"
+            "    if (neg_i8.saturating_to_u8() != 0 || neg_i8.try_to_u8().is_some() || ((127 as i8).try_to_u8() ?? 0) != 127) { return 6; }\n"
+            "    let max_u64: u64 = 18446744073709551615;\n"
+            "    if (max_u64.saturating_to_i64() != 9223372036854775807 || max_u64.try_to_i64().is_some()) { return 7; }\n"
+            "    if (max_u64.saturating_to_u32() != 4294967295 || max_u64.try_to_u32().is_some()) { return 8; }\n"
+            "    let min_i64: i64 = -9223372036854775808;\n"
+            "    if (min_i64.saturating_to_u64() != 0 || min_i64.try_to_u64().is_some()) { return 9; }\n"
+            "    if (min_i64.saturating_to_i32() != -2147483648 || min_i64.try_to_i32().is_some()) { return 10; }\n"
+            "    let neg_isize: isize = -42;\n"
+            "    let max_usize: usize = (0 as usize) -% 1;\n"
+            "    if (neg_isize.saturating_to_usize() != 0 || neg_isize.try_to_usize().is_some()) { return 11; }\n"
+            "    if (max_usize.saturating_to_isize() != (((0 as usize) -% 1) >> 1).cast_signed() || max_usize.try_to_isize().is_some()) { return 12; }\n"
+            "    if (max_usize.saturating_to_u16() != 65535 || max_usize.try_to_u16().is_some()) { return 13; }\n"
+            "    if (((42 as u8).try_to_usize() ?? 0) != 42 || ((-7 as i16).try_to_isize() ?? 0) != -7) { return 14; }\n"
+            "    if ((250 as u8).saturating_to_i16() != 250 || ((250 as u8).try_to_i16() ?? 0) != 250) { return 15; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(src, exit_code=0, mode=mode, build_timeout=60)
+
+    def test_v013_lint_clamp_and_deny_warnings(self):
+        src = self.fixture(
+            "module v013_lint_clamp;\n"
+            "import std::math;\n"
+            "fn ok_clamps(x: i32, u: u64): i32 {\n"
+            "    let a = x.clamp(0, 255) as u8;\n"
+            "    let b = x.clamp(-128, 127) as i8;\n"
+            "    let c = (x.clamp(0, 127) | 1) as u8;\n"
+            "    let d = u.clamp(0, 255) as u8;\n"
+            "    return (a as i32) + (b as i32) + (c as i32) + (d as i32);\n"
+            "}\n"
+            "fn bad_clamps(x: i32, f: f64): i32 {\n"
+            "    let bad_low = x.clamp(-1, 255) as u8;\n"
+            "    let bad_high = x.clamp(0, 300) as u8;\n"
+            "    let bad_flt = f.clamp(0.0, 255.0) as u8;\n"
+            "    return (bad_low as i32) + (bad_high as i32) + (bad_flt as i32);\n"
+            "}\n"
+            "fn main(): i32 { return ok_clamps(10, 20) + bad_clamps(10, 20.0); }\n"
+        )
+        text = src.read_text(encoding="utf-8")
+        for frontend in ("crux", "cxx"):
+            with self.subTest(frontend=frontend):
+                warn_res = self.invoke("check", src, "--lint", f"--frontend={frontend}", "--format", "json")
+                warn_data = self.envelope(warn_res)
+                self.assertEqual((warn_res.returncode, warn_data["status"]), (0, "success"), warn_data)
+                got = [
+                    (
+                        d["code"],
+                        d["primary_span"]["start_line"],
+                        text[d["primary_span"]["start_byte"]:d["primary_span"]["end_byte"]],
+                    )
+                    for d in warn_data["diagnostics"]
+                ]
+                expected = [
+                    ("W0925", 11, "x.clamp(-1, 255) as u8"),
+                    ("W0925", 12, "x.clamp(0, 300) as u8"),
+                    ("W0925", 13, "f.clamp(0.0, 255.0) as u8"),
+                ]
+                self.assertEqual(got, expected, warn_data)
+
+                deny_res = self.invoke(
+                    "check", src, "--lint", "--deny-warnings", f"--frontend={frontend}", "--format", "json"
+                )
+                deny_data = self.envelope(deny_res)
+                self.assertEqual((deny_res.returncode, deny_data["status"]), (1, "error"), deny_data)
+                self.assertEqual(len(deny_data["diagnostics"]), 3, deny_data)
+
+        human_deny = self.invoke("check", src, "--lint", "--deny-warnings")
+        self.assertEqual(human_deny.returncode, 1, human_deny.stderr)
+        self.assertIn("W0925", human_deny.stderr)
+
+        clean_src = self.fixture(
+            "module v013_lint_clean;\n"
+            "import std::math;\n"
+            "fn clamp_only(x: i32): u8 {\n"
+            "    return x.clamp(0, 255) as u8;\n"
+            "}\n"
+            "fn main(): i32 { return clamp_only(42); }\n"
+        )
+        clean_res = self.invoke("check", clean_src, "--lint", "--deny-warnings", "--format", "json")
+        clean_data = self.envelope(clean_res)
+        self.assertEqual((clean_res.returncode, clean_data["status"]), (0, "success"), clean_data)
+        self.assertEqual(clean_data["diagnostics"], [], clean_data)
+
+        bad_flag = self.invoke("build", clean_src, "--deny-warnings", "--format", "json")
+        bad_flag_data = self.envelope(bad_flag)
+        self.assertNotEqual(bad_flag.returncode, 0)
+        self.assertEqual(bad_flag_data["diagnostics"][0]["code"], "E0005", bad_flag_data)
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 

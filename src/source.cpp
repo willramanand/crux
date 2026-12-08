@@ -764,7 +764,7 @@ uint32_t scan_char_literal(Source& source, size_t& at) {
 }
 void Source::report(bool json, const std::map<std::string, std::string>& checks,
                     const std::string& command, const std::string& target, std::ostream& out,
-                    std::ostream& err) const {
+                    std::ostream& err, bool deny_warnings) const {
     // The final report to the terminal: the progress line is cleared for good first, so no
     // diagnostic lands mid-line (a report formatted into a buffer keeps progress running).
     if (&err == &std::cerr) {
@@ -788,12 +788,13 @@ void Source::report(bool json, const std::map<std::string, std::string>& checks,
     bool unsupported = std::any_of(diagnostics.begin(), diagnostics.end(), [](const auto& d) {
         return d.code == "E0901" || d.code == "E0902";
     });
+    const bool denied_warnings = deny_warnings && !warnings.empty();
     out << "{\"schema_version\":\"1.1\",\"language_version\":\"" CRUX_LANGUAGE_VERSION
            "\",\"compiler_version\":\"" CRUX_COMPILER_VERSION "\",\"command\":"
         << json_string(command) << ",\"status\":"
-        << json_string(diagnostics.empty() ? "success"
-                       : unsupported       ? "unsupported"
-                                           : "error")
+        << json_string(diagnostics.empty() && !denied_warnings ? "success"
+                       : unsupported                           ? "unsupported"
+                                                               : "error")
         << ",\"target\":" << json_string(target) << ",\"checks\":{";
     size_t count = 0;
     for (const auto& [name, status] : checks) {

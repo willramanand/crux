@@ -1610,7 +1610,7 @@ void help() {
         << "  " << cli << " update [ALIAS] [--manifest-path PATH] [--offline]\n"
         << "  " << cli
         << " fetch|check|build|run|test|plan [--manifest-path PATH] [--locked] [--offline]\n"
-        << "  " << cli << " check [--lint] [--doc-check] [--test]\n"
+        << "  " << cli << " check [--lint] [--doc-check] [--test] [--deny-warnings]\n"
         << "  " << cli
         << " fix [--dry-run] [--manifest-path PATH] [--profile NAME] [--features A,B] "
            "[--release]\n"
@@ -1994,8 +1994,8 @@ int run_project(int argc, char** argv) {
         fs::path manifest = fs::current_path(), output, path, timings, doc_out;
         std::vector<std::string> positional, fuzz_arguments;
         bool release = false, library = false, open_site = false, passthrough = false;
-        bool lint_check = false, doc_check = false, check_tests = false, dry_run = false,
-             quiet = false, verbose = false;
+        bool lint_check = false, doc_check = false, check_tests = false, deny_warnings = false,
+             dry_run = false, quiet = false, verbose = false;
         std::string color_flag, diagnostic_style_flag;
         // R6a.9e slice 3 (D792): `crux bind-c --vendor` generates every [c-import.*] of the
         // root package and commits the outputs under vendor/c-import.
@@ -2267,6 +2267,8 @@ int run_project(int argc, char** argv) {
                 open_site = true;
             } else if (arg == "--lint") {
                 lint_check = true;
+            } else if (arg == "--deny-warnings") {
+                deny_warnings = true;
             } else if (arg == "--doc-check") {
                 doc_check = true;
             } else if (arg == "--test") {
@@ -2410,7 +2412,8 @@ int run_project(int argc, char** argv) {
             ((!deny_panic_from.empty() || !panic_allowlist.empty()) && !executable_command &&
              report.command != "check") ||
             (!panic_allowlist.empty() && deny_panic_from.empty()) ||
-            ((lint_check || doc_check || check_tests) && report.command != "check") ||
+            ((lint_check || doc_check || check_tests || deny_warnings) &&
+             report.command != "check") ||
             (dry_run && report.command != "fix" && report.command != "migrate") ||
             (report.command == "migrate" &&
              (report.locked || report.offline || (!target.empty() && target != host) ||
@@ -3010,6 +3013,9 @@ int run_project(int argc, char** argv) {
                 }
                 if (checking && lint_check) {
                     command.push_back("--lint");
+                }
+                if (checking && deny_warnings) {
+                    command.push_back("--deny-warnings");
                 }
                 if (checking && doc_check) {
                     command.push_back("--doc-check");
