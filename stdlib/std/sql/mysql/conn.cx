@@ -1606,6 +1606,7 @@ fn MySqlConn.handle_interrupt(self: &mut Self, is_cancel: bool): SqlError {
                                 break;
                             },
                             .err_pkt { e } => {
+                                self.proto_state.clear_more_results();
                                 discard err_pkt_to_sql(&e, &mut self.broken);
                                 break;
                             },
@@ -3128,4 +3129,8 @@ pub fn MySqlConn.ColReader.col_uuid(self: &Self, idx: usize): Uuid {
     discard idx;
     assert(false, "MySqlConn: col_uuid unreachable");
     return Uuid { bytes: [0; 16] };
+}
+
+pub fn MySqlConn.max_bulk_packet_bytes(self: &Self): usize {
+    return self.config.max_packet;
 }

@@ -19,7 +19,6 @@ import std::fs;
 import std::io;
 import std::memory::core as memory;
 import std::memory::AllocRef;
-import std::meta;
 import std::net::addr::IpAddr;
 import std::net::tcp::TcpStream;
 import std::net::tls;
@@ -62,7 +61,6 @@ import std::sql::types::Time;
 import std::sql::types::Timestamp;
 import std::sql::types::Uuid;
 import std::sql::value;
-import std::sql::value::AutoIncrement;
 import std::sql::value::COL_BLOB;
 import std::sql::value::COL_BOOL;
 import std::sql::value::COL_DATE;
@@ -75,7 +73,6 @@ import std::sql::value::COL_TIME;
 import std::sql::value::COL_TIMESTAMP;
 import std::sql::value::COL_UUID;
 import std::sql::value::ColReader;
-import std::sql::value::Column;
 import std::sql::value::IsolationLevel;
 import std::sql::value::ParamSink;
 import std::sql::value::Row;
@@ -1829,6 +1826,10 @@ pub(std) const PG_DRIVER_TAG: u32 = 1;
 pub const MAX_NOTIFY_COUNT: usize = 1024;
 /// Maximum combined channel + payload bytes kept in `PgConn`'s notification queue (1 MiB).
 pub const MAX_NOTIFY_BYTES: usize = 1048576;
+/// Maximum PostgreSQL identifier length (`NAMEDATALEN - 1`).
+const MAX_PG_IDENT_LEN: usize = 63;
+/// Bounded drain deadline on early `PgCopyOut` drop after sending `CancelRequest`.
+const COPY_DROP_DRAIN_MS: u64 = 2000;
 
 /// Asynchronous notification received from PostgreSQL (`NotificationResponse`, `'A'`).
 pub struct PgNotification {
@@ -1877,6 +1878,10 @@ pub struct PgConn impl WireDriver {
     notify_head: usize;
     notify_bytes: usize;
     notify_dropped: u64;
+    // Active WireDriver streaming binary COPY bulk_insert state
+    bulk_copy_active: bool;
+    bulk_col_descs: ArrayList<ColumnDesc>;
+    bulk_stage: WriteBuf;
     // Per-call cancel / timeout tracking
     call_timed_out: bool;
     call_cancelled: bool;
@@ -2425,6 +2430,9 @@ pub fn PgConn.connect(cfg: &PgConfig): PgConn fails SqlError {
         notify_head: 0,
         notify_bytes: 0,
         notify_dropped: 0,
+        bulk_copy_active: false,
+        bulk_col_descs: ArrayList<ColumnDesc>.new(),
+        bulk_stage: WriteBuf.new(0),
         call_timed_out: false,
         call_cancelled: false,
         cursor_timed_out: false,
@@ -3515,7 +3523,594 @@ struct PgBatchPlan {
     cols: ArrayList<ColumnDesc>;
 }
 
-/// Executes `ops` using PostgreSQL extended-query pipelining in a single outbound flush + `Sync`.
+struct PgBatchMiss {
+    wire_sql: String;
+    stmt_name: String;
+    first_op: usize;
+}
+
+struct PgPrePrepState {
+    cur: usize;
+    param_oids: ArrayList<u32>;
+    cols: ArrayList<ColumnDesc>;
+    err_out: SqlError?;
+    fail_op: usize;
+    done: bool;
+}
+
+struct PgBatchExecState {
+    out: ArrayList<BatchResult>;
+    cur: usize;
+    cur_rows: ArrayList<Row>;
+    pipeline_aborted: bool;
+    fatal_cancel_err: SqlError?;
+    done: bool;
+}
+
+fn PgConn.try_read_nonblocking(self: &mut Self) fails SqlError {
+    var tmp: u8[IO_SCRATCH_BYTES] = [0; IO_SCRATCH_BYTES];
+    while (true) {
+        match self.transport.read(&mut tmp[..]) {
+            ok(n) => {
+                if (n == 0) {
+                    self.mark_broken();
+                    var se = io_err("PostgreSQL server closed connection unexpectedly", 0);
+                    se.cause = .connection_lost;
+                    return err(move se);
+                }
+                match self.row_reader.recv.feed(tmp[0..n]) {
+                    ok() => {},
+                    err(be) => {
+                        self.mark_broken();
+                        return err(
+                            SqlError.with_detail(.protocol_error, 0, be.description())
+                        );
+                    },
+                }
+            },
+            err(e) => {
+                match e.kind {
+                    .would_block => {
+                        return ok();
+                    },
+                    .interrupted => {},
+                    _ => {
+                        self.mark_broken();
+                        var se = io_err("PostgreSQL read error", e.code);
+                        se.cause = .connection_lost;
+                        return err(move se);
+                    },
+                }
+            },
+        }
+    }
+}
+
+fn PgConn.decode_next_buffered_msg(self: &mut Self): (u8, usize, BackendMsg)? fails SqlError {
+    while (true) {
+        let st = match proto::next_frame(&mut self.row_reader.recv) {
+            ok(s) => s,
+            err(e) => {
+                self.mark_broken();
+                return err(move e);
+            },
+        };
+        match st {
+            .incomplete { hint: _ } => {
+                return ok(null);
+            },
+            .ready { tag, total_len } => {
+                let unread = self.row_reader.recv.unread();
+                let body = unread[5..total_len];
+                let msg = match proto::decode_body(tag, body, &mut self.server_params) {
+                    ok(m) => move m,
+                    err(e) => {
+                        self.mark_broken();
+                        return err(move e);
+                    },
+                };
+                match self.proto_state.on_msg(&msg) {
+                    ok() => {},
+                    err(e) => {
+                        self.mark_broken();
+                        return err(move e);
+                    },
+                }
+                match &msg {
+                    .notice_response { fields } => {
+                        if let h = self.notice_handler {
+                            h(fields);
+                        }
+                        discard self.row_reader.recv.consume(total_len);
+                        continue;
+                    },
+                    .notification_response { pid, channel, payload } => {
+                        self.push_notification(
+                            *pid,
+                            String.from(channel.view()),
+                            String.from(payload.view())
+                        );
+                        discard self.row_reader.recv.consume(total_len);
+                        continue;
+                    },
+                    .parameter_status { name: _, value: _ } => {
+                        discard self.row_reader.recv.consume(total_len);
+                        continue;
+                    },
+                    _ => {},
+                }
+                return ok((tag, total_len, move msg));
+            },
+        }
+    }
+}
+
+fn PgConn.finish_preprepare_stmt(
+    self: &mut Self,
+    misses: Slice<PgBatchMiss>,
+    st: &mut PgPrePrepState
+) {
+    if (st.err_out != null || st.cur >= misses.len()) {
+        return;
+    }
+    let m = &misses[st.cur];
+    let cached = PgCachedStmt {
+        name: String.from(m.stmt_name.view()),
+        param_oids: memory::replace(&mut st.param_oids, ArrayList<u32>.new()),
+        cols: memory::replace(&mut st.cols, ArrayList<ColumnDesc>.new()),
+    };
+    if let evicted = self.stmt_cache.insert(m.wire_sql.view(), move cached) {
+        self.pending_closes.push(move evicted.value.name);
+    }
+    st.cur += 1;
+}
+
+fn PgConn.process_preprepare_recv_buf(
+    self: &mut Self,
+    misses: Slice<PgBatchMiss>,
+    st: &mut PgPrePrepState
+) fails SqlError {
+    while (!st.done) {
+        let next = try self.decode_next_buffered_msg();
+        let (tag, total_len, msg) = if let t = move next {
+            move t
+        } else {
+            return ok();
+        };
+        discard tag;
+        discard self.row_reader.recv.consume(total_len);
+        match move msg {
+            .close_complete => {},
+            .parse_complete => {},
+            .parameter_description { oids } => {
+                if (st.err_out == null) {
+                    st.param_oids = move oids;
+                }
+            },
+            .row_description { cols } => {
+                if (st.err_out == null) {
+                    if (st.cur >= misses.len()) {
+                        self.mark_broken();
+                        return err(
+                            SqlError.with_detail(
+                                .protocol_error,
+                                0,
+                                "extra RowDescription in pre-prepare"
+                            )
+                        );
+                    }
+                    st.cols = move cols;
+                    self.finish_preprepare_stmt(misses, st);
+                }
+            },
+            .no_data => {
+                if (st.err_out == null) {
+                    if (st.cur >= misses.len()) {
+                        self.mark_broken();
+                        return err(
+                            SqlError.with_detail(
+                                .protocol_error,
+                                0,
+                                "extra NoData in pre-prepare"
+                            )
+                        );
+                    }
+                    st.cols.clear();
+                    self.finish_preprepare_stmt(misses, st);
+                }
+            },
+            .error_response { fields } => {
+                let err_val = self.adjust_error_cause(fields.to_sql_error());
+                if (fields.breaks_connection()) {
+                    self.mark_broken();
+                    return err(move err_val);
+                }
+                if (st.err_out == null) {
+                    st.err_out = move err_val;
+                    if (st.cur < misses.len()) {
+                        st.fail_op = misses[st.cur].first_op;
+                    } else {
+                        st.fail_op = 0;
+                    }
+                }
+            },
+            .ready_for_query { status: _ } => {
+                st.done = true;
+            },
+            _ => {
+                self.mark_broken();
+                return err(
+                    SqlError.with_detail(
+                        .protocol_error,
+                        0,
+                        "unexpected PostgreSQL message in batch pre-prepare"
+                    )
+                );
+            },
+        }
+    }
+    return ok();
+}
+
+fn PgConn.process_batch_recv_buf(
+    self: &mut Self,
+    ops: Slice<BatchOp>,
+    plans: Slice<PgBatchPlan>,
+    st: &mut PgBatchExecState
+) fails SqlError {
+    while (!st.done) {
+        let next = try self.decode_next_buffered_msg();
+        let (tag, total_len, msg) = if let t = move next {
+            move t
+        } else {
+            return ok();
+        };
+        let keep_row = tag == b'D' && !st.pipeline_aborted && st.cur < ops.len() && ops[st.cur].is_query;
+        if (!keep_row) {
+            discard self.row_reader.recv.consume(total_len);
+        }
+        match move msg {
+            .close_complete => {},
+            .parse_complete => {},
+            .parameter_description { oids: _ } => {},
+            .row_description { cols: rcols } => {
+                if (!st.pipeline_aborted) {
+                    if (st.cur >= ops.len()) {
+                        self.mark_broken();
+                        return err(
+                            SqlError.with_detail(
+                                .protocol_error,
+                                0,
+                                "unexpected RowDescription after batch completed"
+                            )
+                        );
+                    }
+                    var names = ArrayList<String>.with_capacity(rcols.len());
+                    var ni: usize = 0;
+                    while (ni < rcols.len()) {
+                        names.push(String.from(rcols[ni].name.view()));
+                        ni += 1;
+                    }
+                    self.cur_header = RowHeader.new(move names);
+                    self.row_reader.col_descs = move rcols;
+                }
+            },
+            .no_data => {
+                if (!st.pipeline_aborted) {
+                    if (st.cur >= ops.len()) {
+                        self.mark_broken();
+                        return err(
+                            SqlError.with_detail(
+                                .protocol_error,
+                                0,
+                                "unexpected NoData after batch completed"
+                            )
+                        );
+                    }
+                    self.row_reader.col_descs.clear();
+                    self.cur_header = RowHeader.new(ArrayList<String>.new());
+                }
+            },
+            .bind_complete => {
+                if (!st.pipeline_aborted) {
+                    if (st.cur >= ops.len()) {
+                        self.mark_broken();
+                        return err(
+                            SqlError.with_detail(
+                                .protocol_error,
+                                0,
+                                "unexpected BindComplete after batch completed"
+                            )
+                        );
+                    }
+                    if (plans[st.cur].cache_hit) {
+                        var cdescs = clone_cols(&plans[st.cur].cols);
+                        if (ops[st.cur].is_query) {
+                            var ci: usize = 0;
+                            while (ci < cdescs.len()) {
+                                if (codec::supports_binary_result(cdescs[ci].type_oid)) {
+                                    cdescs[ci].format = 1;
+                                }
+                                ci += 1;
+                            }
+                        }
+                        var names = ArrayList<String>.with_capacity(cdescs.len());
+                        var ni: usize = 0;
+                        while (ni < cdescs.len()) {
+                            names.push(String.from(cdescs[ni].name.view()));
+                            ni += 1;
+                        }
+                        self.cur_header = RowHeader.new(move names);
+                        self.row_reader.col_descs = move cdescs;
+                        self.proto_state.set_row_desc(
+                            !self.row_reader.col_descs.is_empty()
+                        );
+                    }
+                }
+            },
+            .data_row { col_count: _ } => {
+                if (st.pipeline_aborted) {
+                    continue;
+                }
+                if (st.cur >= ops.len()) {
+                    self.mark_broken();
+                    return err(
+                        SqlError.with_detail(
+                            .protocol_error,
+                            0,
+                            "unexpected DataRow after batch completed"
+                        )
+                    );
+                }
+                if (!ops[st.cur].is_query) {
+                    continue;
+                }
+                match self.row_reader.bind_row(total_len) {
+                    ok() => {
+                        match driver::read_row(&self.cur_header, &self.row_reader) {
+                            ok(r) => {
+                                st.cur_rows.push(move r);
+                            },
+                            err(e) => {
+                                self.row_reader.release_current_row();
+                                self.mark_broken();
+                                return err(move e);
+                            },
+                        }
+                        self.row_reader.release_current_row();
+                    },
+                    err(e) => {
+                        self.row_reader.release_current_row();
+                        self.mark_broken();
+                        return err(move e);
+                    },
+                }
+            },
+            .command_complete { tag: _, affected_rows } => {
+                if (!st.pipeline_aborted) {
+                    if (st.cur >= ops.len()) {
+                        self.mark_broken();
+                        return err(
+                            SqlError.with_detail(
+                                .protocol_error,
+                                0,
+                                "extra CommandComplete in PostgreSQL batch"
+                            )
+                        );
+                    }
+                    if (ops[st.cur].is_query) {
+                        let taken_rows = memory::replace(
+                            &mut st.cur_rows,
+                            ArrayList<Row>.new()
+                        );
+                        st.out.push(BatchResult.rows { r: move taken_rows });
+                    } else {
+                        st.cur_rows.clear();
+                        st.out.push(BatchResult.affected { n: affected_rows });
+                    }
+                    st.cur += 1;
+                }
+            },
+            .empty_query_response => {
+                if (!st.pipeline_aborted) {
+                    if (st.cur >= ops.len()) {
+                        self.mark_broken();
+                        return err(
+                            SqlError.with_detail(
+                                .protocol_error,
+                                0,
+                                "extra EmptyQueryResponse in PostgreSQL batch"
+                            )
+                        );
+                    }
+                    if (ops[st.cur].is_query) {
+                        let taken_rows = memory::replace(
+                            &mut st.cur_rows,
+                            ArrayList<Row>.new()
+                        );
+                        st.out.push(BatchResult.rows { r: move taken_rows });
+                    } else {
+                        st.cur_rows.clear();
+                        st.out.push(BatchResult.affected { n: 0 });
+                    }
+                    st.cur += 1;
+                }
+            },
+            .error_response { fields } => {
+                let err_val = self.adjust_error_cause(fields.to_sql_error());
+                if (fields.breaks_connection()) {
+                    self.mark_broken();
+                    return err(move err_val);
+                }
+                if (err_val.cause == .cancelled || err_val.cause == .timeout) {
+                    if (st.fatal_cancel_err == null) {
+                        st.fatal_cancel_err = move err_val;
+                    }
+                    st.pipeline_aborted = true;
+                    st.cur_rows.clear();
+                } else if (!st.pipeline_aborted) {
+                    if (st.cur < plans.len() && plans[st.cur].cache_hit && should_retry_cached_stmt(
+                        &err_val
+                    )) {
+                        self.invalidate_cached_stmt(plans[st.cur].wire_sql.view());
+                    }
+                    st.pipeline_aborted = true;
+                    st.cur_rows.clear();
+                    var k: usize = 0;
+                    while (k < st.out.len()) {
+                        st.out[k] = BatchResult.failed {
+                            err: SqlError.with_detail(
+                                .batch_aborted,
+                                0,
+                                "rolled back with batch"
+                            ),
+                        };
+                        k += 1;
+                    }
+                    st.out.push(BatchResult.failed { err: move err_val });
+                    st.cur += 1;
+                }
+            },
+            .ready_for_query { status: _ } => {
+                st.done = true;
+            },
+            _ => {
+                self.mark_broken();
+                return err(
+                    SqlError.with_detail(
+                        .protocol_error,
+                        0,
+                        "unexpected PostgreSQL message in batch"
+                    )
+                );
+            },
+        }
+    }
+    return ok();
+}
+
+fn PgConn.preprepare_batch_misses(
+    self: &mut Self,
+    misses: Slice<PgBatchMiss>,
+    deadline: Instant?
+): (usize, SqlError)? fails SqlError {
+    self.write_buf.clear();
+    try self.flush_pending_closes_into_buf();
+    let empty_oids: u32[0] = [];
+    var mi: usize = 0;
+    while (mi < misses.len()) {
+        try proto::write_parse(
+            &mut self.write_buf,
+            misses[mi].stmt_name.view(),
+            misses[mi].wire_sql.view(),
+            &empty_oids
+        );
+        try proto::write_describe(
+            &mut self.write_buf,
+            b'S',
+            misses[mi].stmt_name.view()
+        );
+        mi += 1;
+    }
+    try proto::write_sync(&mut self.write_buf);
+
+    match self.proto_state.begin_extended_query() {
+        ok() => {},
+        err(e) => {
+            self.mark_broken();
+            return err(move e);
+        },
+    }
+
+    var outbound = memory::replace(&mut self.write_buf, WriteBuf.new(DEFAULT_WRITE_CAP));
+    let bytes = outbound.as_slice();
+    var st = PgPrePrepState {
+        cur: 0,
+        param_oids: ArrayList<u32>.new(),
+        cols: ArrayList<ColumnDesc>.new(),
+        err_out: null,
+        fail_op: 0,
+        done: false,
+    };
+
+    var at: usize = 0;
+    while (at < bytes.len()) {
+        try self.try_read_nonblocking();
+        try self.process_preprepare_recv_buf(misses, &mut st);
+        match self.transport.write_some(bytes[at..bytes.len()]) {
+            ok(n) => {
+                if (n == 0) {
+                    self.mark_broken();
+                    return err(io_err("PostgreSQL socket closed on write", 0));
+                }
+                at += n;
+            },
+            err(e) => {
+                match e.kind {
+                    .would_block => {
+                        try self.try_read_nonblocking();
+                        try self.process_preprepare_recv_buf(misses, &mut st);
+                        try self.wait_socket(.read_write, deadline);
+                    },
+                    .interrupted => {},
+                    _ => {
+                        self.mark_broken();
+                        var se = io_err("PostgreSQL write error", e.code);
+                        se.cause = .connection_lost;
+                        return err(move se);
+                    },
+                }
+            },
+        }
+    }
+    while (true) {
+        try self.try_read_nonblocking();
+        try self.process_preprepare_recv_buf(misses, &mut st);
+        match self.transport.flush() {
+            ok() => {
+                break;
+            },
+            err(e) => {
+                match e.kind {
+                    .would_block => {
+                        try self.try_read_nonblocking();
+                        try self.process_preprepare_recv_buf(misses, &mut st);
+                        try self.wait_socket(.read_write, deadline);
+                    },
+                    .interrupted => {},
+                    _ => {
+                        self.mark_broken();
+                        var se = io_err("PostgreSQL flush error", e.code);
+                        se.cause = .connection_lost;
+                        return err(move se);
+                    },
+                }
+            },
+        }
+    }
+    outbound.clear();
+    self.write_buf = move outbound;
+    self.pending_closes.clear();
+
+    while (!st.done) {
+        try self.process_preprepare_recv_buf(misses, &mut st);
+        if (!st.done) {
+            try self.read_more(deadline);
+        }
+    }
+    if let e = move st.err_out {
+        if (e.cause == .cancelled || e.cause == .timeout) {
+            return err(move e);
+        }
+        return ok((st.fail_op, move e));
+    }
+    return ok(null);
+}
+
+/// Executes `ops` atomically using PostgreSQL extended-query pipelining.
+/// Pre-prepares unique cache misses before DDL in one pipelined `Parse+Describe+Sync` so all
+/// cacheable queries run with identical binary codecs, interleaves socket reads while writing so
+/// large pipelines cannot deadlock, and marks rolled-back/skipped ops with `SqlErrorKind.batch_aborted`.
 pub fn PgConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<BatchResult> fails SqlError {
     if (self.broken) {
         var e = io_err("PostgreSQL connection is broken", 0);
@@ -3529,7 +4124,10 @@ pub fn PgConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<Bat
         return ok(ArrayList<BatchResult>.new());
     }
 
-    var plans = ArrayList<PgBatchPlan>.with_capacity(ops.len());
+    var rewritten_sqls = ArrayList<String>.with_capacity(ops.len());
+    var ddl_flags = ArrayList<bool>.with_capacity(ops.len());
+    var misses = ArrayList<PgBatchMiss>.new();
+    var seen_ddl = false;
     var pi: usize = 0;
     while (pi < ops.len()) {
         let rewritten = match sqltext::rewrite(
@@ -3548,24 +4146,111 @@ pub fn PgConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<Bat
                 SqlError.with_detail(.invalid_argument, 0, "SQL parameter count mismatch")
             );
         }
+        let ddl = is_ddl_or_multi(rewritten.sql.view());
+        if (ddl) {
+            seen_ddl = true;
+        }
+        if (!seen_ddl && self.stmt_cache.capacity() > 0 && !self.stmt_cache.contains(
+            rewritten.sql.view()
+        )) {
+            var already = false;
+            var mi: usize = 0;
+            while (mi < misses.len()) {
+                if (misses[mi].wire_sql.view() == rewritten.sql.view()) {
+                    already = true;
+                    break;
+                }
+                mi += 1;
+            }
+            if (!already) {
+                misses.push(
+                    PgBatchMiss {
+                        wire_sql: String.from(rewritten.sql.view()),
+                        stmt_name: self.alloc_stmt_name(),
+                        first_op: pi,
+                    }
+                );
+            }
+        }
+        rewritten_sqls.push(move rewritten.sql);
+        ddl_flags.push(ddl);
+        pi += 1;
+    }
+
+    let deadline = self.begin_call();
+    if (!misses.is_empty()) {
+        match self.preprepare_batch_misses(misses.as_slice(), deadline) {
+            ok(opt) => {
+                if let fail_pair = move opt {
+                    self.end_call();
+                    let fail_op = fail_pair.0;
+                    let fail_err = move fail_pair.1;
+                    var out = ArrayList<BatchResult>.with_capacity(ops.len());
+                    var k: usize = 0;
+                    while (k < fail_op) {
+                        out.push(
+                            BatchResult.failed {
+                                err: SqlError.with_detail(
+                                    .batch_aborted,
+                                    0,
+                                    "rolled back with batch"
+                                ),
+                            }
+                        );
+                        k += 1;
+                    }
+                    out.push(BatchResult.failed { err: move fail_err });
+                    k = fail_op + 1;
+                    while (k < ops.len()) {
+                        out.push(
+                            BatchResult.failed {
+                                err: SqlError.with_detail(
+                                    .batch_aborted,
+                                    0,
+                                    "batch command aborted by earlier error"
+                                ),
+                            }
+                        );
+                        k += 1;
+                    }
+                    return ok(move out);
+                }
+            },
+            err(e) => {
+                self.end_call();
+                return err(move e);
+            },
+        }
+    }
+
+    var plans = ArrayList<PgBatchPlan>.with_capacity(ops.len());
+    pi = 0;
+    while (pi < ops.len()) {
         var cache_hit = false;
         var stmt_name = String.new();
         var param_oids = ArrayList<u32>.new();
         var cols = ArrayList<ColumnDesc>.new();
-        if let cached = self.stmt_cache.get(rewritten.sql.view()) {
-            cache_hit = true;
-            stmt_name = String.from(cached.name.view());
-            param_oids = clone_u32s(&cached.param_oids);
-            cols = clone_cols(&cached.cols);
-            if (!param_oids.is_empty() && ops[pi].params.len() != param_oids.len()) {
-                return err(
-                    SqlError.with_detail(.invalid_argument, 0, "SQL parameter count mismatch")
-                );
+        if (!ddl_flags[pi]) {
+            if let cached = self.stmt_cache.get(rewritten_sqls[pi].view()) {
+                cache_hit = true;
+                stmt_name = String.from(cached.name.view());
+                param_oids = clone_u32s(&cached.param_oids);
+                cols = clone_cols(&cached.cols);
+                if (!param_oids.is_empty() && ops[pi].params.len() != param_oids.len()) {
+                    self.end_call();
+                    return err(
+                        SqlError.with_detail(
+                            .invalid_argument,
+                            0,
+                            "SQL parameter count mismatch"
+                        )
+                    );
+                }
             }
         }
         plans.push(
             PgBatchPlan {
-                wire_sql: move rewritten.sql,
+                wire_sql: String.from(rewritten_sqls[pi].view()),
                 cache_hit: cache_hit,
                 stmt_name: move stmt_name,
                 param_oids: move param_oids,
@@ -3576,43 +4261,78 @@ pub fn PgConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<Bat
     }
 
     self.write_buf.clear();
-    try self.flush_pending_closes_into_buf();
+    match self.flush_pending_closes_into_buf() {
+        ok() => {},
+        err(e) => {
+            self.end_call();
+            return err(move e);
+        },
+    }
     let empty_oids: u32[0] = [];
     let empty_cols = ArrayList<ColumnDesc>.new();
     var ei: usize = 0;
     while (ei < ops.len()) {
         let args = WireArgs.params { p: ops[ei].params.as_slice() };
         if (plans[ei].cache_hit) {
-            try self.encode_bind_execute_op(
+            match self.encode_bind_execute_op(
                 plans[ei].stmt_name.view(),
                 plans[ei].param_oids.as_slice(),
                 &plans[ei].cols,
                 &args,
                 ops[ei].is_query,
                 false
-            );
+            ) {
+                ok() => {},
+                err(e) => {
+                    self.end_call();
+                    return err(move e);
+                },
+            }
         } else {
-            try proto::write_parse(
+            match proto::write_parse(
                 &mut self.write_buf,
                 "",
                 plans[ei].wire_sql.view(),
                 &empty_oids
-            );
-            try proto::write_describe(&mut self.write_buf, b'S', "");
-            try self.encode_bind_execute_op(
+            ) {
+                ok() => {},
+                err(e) => {
+                    self.end_call();
+                    return err(move e);
+                },
+            }
+            match proto::write_describe(&mut self.write_buf, b'S', "") {
+                ok() => {},
+                err(e) => {
+                    self.end_call();
+                    return err(move e);
+                },
+            }
+            match self.encode_bind_execute_op(
                 "",
                 &empty_oids,
                 &empty_cols,
                 &args,
                 false,
                 true
-            );
+            ) {
+                ok() => {},
+                err(e) => {
+                    self.end_call();
+                    return err(move e);
+                },
+            }
         }
         ei += 1;
     }
-    try proto::write_sync(&mut self.write_buf);
+    match proto::write_sync(&mut self.write_buf) {
+        ok() => {},
+        err(e) => {
+            self.end_call();
+            return err(move e);
+        },
+    }
 
-    let deadline = self.begin_call();
     match self.proto_state.begin_extended_query() {
         ok() => {},
         err(e) => {
@@ -3621,203 +4341,168 @@ pub fn PgConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<Bat
             return err(move e);
         },
     }
-    match self.write_all_nonblocking(self.write_buf.as_slice(), deadline) {
-        ok() => {},
-        err(e) => {
-            self.end_call();
-            return err(move e);
-        },
-    }
-    self.pending_closes.clear();
 
-    var out = ArrayList<BatchResult>.with_capacity(ops.len());
-    var cur: usize = 0;
-    var cur_rows = ArrayList<Row>.new();
-    var pipeline_aborted = false;
-    var fatal_cancel_err: SqlError? = null;
-    var break_loop = false;
-    while (!break_loop) {
-        let (_tag, total_len, msg) = match self.next_msg(deadline, !pipeline_aborted) {
-            ok(t) => move t,
+    var st = PgBatchExecState {
+        out: ArrayList<BatchResult>.with_capacity(ops.len()),
+        cur: 0,
+        cur_rows: ArrayList<Row>.new(),
+        pipeline_aborted: false,
+        fatal_cancel_err: null,
+        done: false,
+    };
+
+    var outbound = memory::replace(&mut self.write_buf, WriteBuf.new(DEFAULT_WRITE_CAP));
+    let bytes = outbound.as_slice();
+    var at: usize = 0;
+    while (at < bytes.len()) {
+        match self.try_read_nonblocking() {
+            ok() => {},
             err(e) => {
                 self.end_call();
                 return err(move e);
             },
-        };
-        match move msg {
-            .close_complete => {},
-            .parse_complete => {},
-            .parameter_description { oids: _ } => {},
-            .row_description { cols: rcols } => {
-                if (!pipeline_aborted) {
-                    var names = ArrayList<String>.with_capacity(rcols.len());
-                    var ni: usize = 0;
-                    while (ni < rcols.len()) {
-                        names.push(String.from(rcols[ni].name.view()));
-                        ni += 1;
-                    }
-                    self.cur_header = RowHeader.new(move names);
-                    self.row_reader.col_descs = move rcols;
-                }
+        }
+        match self.process_batch_recv_buf(ops, plans.as_slice(), &mut st) {
+            ok() => {},
+            err(e) => {
+                self.end_call();
+                return err(move e);
             },
-            .no_data => {
-                if (!pipeline_aborted) {
-                    self.row_reader.col_descs.clear();
-                    self.cur_header = RowHeader.new(ArrayList<String>.new());
-                }
-            },
-            .bind_complete => {
-                if (!pipeline_aborted && cur < plans.len() && plans[cur].cache_hit) {
-                    var cdescs = clone_cols(&plans[cur].cols);
-                    if (ops[cur].is_query) {
-                        var ci: usize = 0;
-                        while (ci < cdescs.len()) {
-                            if (codec::supports_binary_result(cdescs[ci].type_oid)) {
-                                cdescs[ci].format = 1;
-                            }
-                            ci += 1;
-                        }
-                    }
-                    var names = ArrayList<String>.with_capacity(cdescs.len());
-                    var ni: usize = 0;
-                    while (ni < cdescs.len()) {
-                        names.push(String.from(cdescs[ni].name.view()));
-                        ni += 1;
-                    }
-                    self.cur_header = RowHeader.new(move names);
-                    self.row_reader.col_descs = move cdescs;
-                    self.proto_state.set_row_desc(!self.row_reader.col_descs.is_empty());
-                }
-            },
-            .data_row { col_count: _ } => {
-                if (pipeline_aborted || cur >= ops.len()) {
-                    continue;
-                }
-                if (!ops[cur].is_query) {
-                    self.row_reader.frame_len = total_len;
-                    self.row_reader.release_current_row();
-                    continue;
-                }
-                match self.row_reader.bind_row(total_len) {
-                    ok() => {
-                        match driver::read_row(&self.cur_header, &self.row_reader) {
-                            ok(r) => {
-                                cur_rows.push(move r);
-                            },
-                            err(e) => {
-                                self.row_reader.release_current_row();
-                                self.mark_broken();
-                                self.end_call();
-                                return err(move e);
-                            },
-                        }
-                        self.row_reader.release_current_row();
-                    },
-                    err(e) => {
-                        self.row_reader.release_current_row();
-                        self.mark_broken();
-                        self.end_call();
-                        return err(move e);
-                    },
-                }
-            },
-            .command_complete { tag: _, affected_rows } => {
-                if (!pipeline_aborted) {
-                    if (cur >= ops.len()) {
-                        self.mark_broken();
-                        self.end_call();
-                        return err(
-                            SqlError.with_detail(
-                                .protocol_error,
-                                0,
-                                "extra CommandComplete in PostgreSQL batch"
-                            )
-                        );
-                    }
-                    if (ops[cur].is_query) {
-                        out.push(BatchResult.rows { r: move cur_rows });
-                        cur_rows = ArrayList<Row>.new();
-                    } else {
-                        cur_rows.clear();
-                        out.push(BatchResult.affected { n: affected_rows });
-                    }
-                    cur += 1;
-                }
-            },
-            .empty_query_response => {
-                if (!pipeline_aborted) {
-                    if (cur >= ops.len()) {
-                        self.mark_broken();
-                        self.end_call();
-                        return err(
-                            SqlError.with_detail(
-                                .protocol_error,
-                                0,
-                                "extra EmptyQueryResponse in PostgreSQL batch"
-                            )
-                        );
-                    }
-                    if (ops[cur].is_query) {
-                        out.push(BatchResult.rows { r: move cur_rows });
-                        cur_rows = ArrayList<Row>.new();
-                    } else {
-                        cur_rows.clear();
-                        out.push(BatchResult.affected { n: 0 });
-                    }
-                    cur += 1;
-                }
-            },
-            .error_response { fields } => {
-                let err_val = self.adjust_error_cause(fields.to_sql_error());
-                if (fields.breaks_connection()) {
+        }
+        match self.transport.write_some(bytes[at..bytes.len()]) {
+            ok(n) => {
+                if (n == 0) {
                     self.mark_broken();
                     self.end_call();
-                    return err(move err_val);
+                    return err(io_err("PostgreSQL socket closed on write", 0));
                 }
-                if (err_val.cause == .cancelled || err_val.cause == .timeout) {
-                    if (fatal_cancel_err == null) {
-                        fatal_cancel_err = move err_val;
-                    }
-                    pipeline_aborted = true;
-                    cur_rows.clear();
-                } else if (!pipeline_aborted) {
-                    if (cur < plans.len() && plans[cur].cache_hit && should_retry_cached_stmt(
-                        &err_val
-                    )) {
-                        self.invalidate_cached_stmt(plans[cur].wire_sql.view());
-                    }
-                    pipeline_aborted = true;
-                    cur_rows.clear();
-                    out.push(BatchResult.failed { err: move err_val });
-                    cur += 1;
+                at += n;
+            },
+            err(e) => {
+                match e.kind {
+                    .would_block => {
+                        match self.try_read_nonblocking() {
+                            ok() => {},
+                            err(re) => {
+                                self.end_call();
+                                return err(move re);
+                            },
+                        }
+                        match self.process_batch_recv_buf(ops, plans.as_slice(), &mut st) {
+                            ok() => {},
+                            err(pe) => {
+                                self.end_call();
+                                return err(move pe);
+                            },
+                        }
+                        match self.wait_socket(.read_write, deadline) {
+                            ok() => {},
+                            err(we) => {
+                                self.end_call();
+                                return err(move we);
+                            },
+                        }
+                    },
+                    .interrupted => {},
+                    _ => {
+                        self.mark_broken();
+                        self.end_call();
+                        var se = io_err("PostgreSQL write error", e.code);
+                        se.cause = .connection_lost;
+                        return err(move se);
+                    },
                 }
-            },
-            .ready_for_query { status: _ } => {
-                break_loop = true;
-            },
-            _ => {
-                self.mark_broken();
-                self.end_call();
-                return err(
-                    SqlError.with_detail(
-                        .protocol_error,
-                        0,
-                        "unexpected PostgreSQL message in batch"
-                    )
-                );
             },
         }
     }
+    while (true) {
+        match self.try_read_nonblocking() {
+            ok() => {},
+            err(e) => {
+                self.end_call();
+                return err(move e);
+            },
+        }
+        match self.process_batch_recv_buf(ops, plans.as_slice(), &mut st) {
+            ok() => {},
+            err(e) => {
+                self.end_call();
+                return err(move e);
+            },
+        }
+        match self.transport.flush() {
+            ok() => {
+                break;
+            },
+            err(e) => {
+                match e.kind {
+                    .would_block => {
+                        match self.try_read_nonblocking() {
+                            ok() => {},
+                            err(re) => {
+                                self.end_call();
+                                return err(move re);
+                            },
+                        }
+                        match self.process_batch_recv_buf(ops, plans.as_slice(), &mut st) {
+                            ok() => {},
+                            err(pe) => {
+                                self.end_call();
+                                return err(move pe);
+                            },
+                        }
+                        match self.wait_socket(.read_write, deadline) {
+                            ok() => {},
+                            err(we) => {
+                                self.end_call();
+                                return err(move we);
+                            },
+                        }
+                    },
+                    .interrupted => {},
+                    _ => {
+                        self.mark_broken();
+                        self.end_call();
+                        var se = io_err("PostgreSQL flush error", e.code);
+                        se.cause = .connection_lost;
+                        return err(move se);
+                    },
+                }
+            },
+        }
+    }
+    outbound.clear();
+    self.write_buf = move outbound;
+    self.pending_closes.clear();
+
+    while (!st.done) {
+        match self.process_batch_recv_buf(ops, plans.as_slice(), &mut st) {
+            ok() => {},
+            err(e) => {
+                self.end_call();
+                return err(move e);
+            },
+        }
+        if (!st.done) {
+            match self.read_more(deadline) {
+                ok() => {},
+                err(e) => {
+                    self.end_call();
+                    return err(move e);
+                },
+            }
+        }
+    }
     self.end_call();
-    if let fe = move fatal_cancel_err {
+    if let fe = move st.fatal_cancel_err {
         return err(move fe);
     }
-    while (out.len() < ops.len()) {
-        if (pipeline_aborted) {
-            out.push(
+    while (st.out.len() < ops.len()) {
+        if (st.pipeline_aborted) {
+            st.out.push(
                 BatchResult.failed {
                     err: SqlError.with_detail(
-                        .invalid_argument,
+                        .batch_aborted,
                         0,
                         "batch command aborted by earlier error"
                     ),
@@ -3834,7 +4519,7 @@ pub fn PgConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<Bat
             );
         }
     }
-    return ok(move out);
+    return ok(move st.out);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4057,23 +4742,6 @@ pub fn PgConn.copy_in<ref S: Text>(self: &mut Self, copy_sql: S): PgCopyIn fails
                     )
                 );
             },
-            .row_description { cols: _ } => {},
-            .data_row { col_count: _ } => {},
-            .command_complete { tag: _, affected_rows: _ } => {},
-            .empty_query_response => {},
-            .copy_out_response { format: _, col_formats: _ } => {
-                let drained = self.drain_until_ready(
-                    deadline,
-                    SqlError.with_detail(
-                        .invalid_argument,
-                        0,
-                        "SQL statement entered COPY OUT instead of COPY IN"
-                    )
-                );
-                self.end_call();
-                discard try (move drained);
-                return err(SqlError.of(.protocol_error));
-            },
             _ => {
                 self.mark_broken();
                 self.end_call();
@@ -4081,7 +4749,7 @@ pub fn PgConn.copy_in<ref S: Text>(self: &mut Self, copy_sql: S): PgCopyIn fails
                     SqlError.with_detail(
                         .protocol_error,
                         0,
-                        "unexpected response entering COPY IN"
+                        "multi-statement or unexpected response entering COPY IN"
                     )
                 );
             },
@@ -4102,7 +4770,9 @@ pub ref struct PgCopyOut {
 
 drop fn PgCopyOut(self: &mut PgCopyOut) {
     if (self.active && !self.done) {
-        discard self.finish();
+        self.active = false;
+        self.done = true;
+        (*self.conn).copy_out_abort_on_drop();
     }
 }
 
@@ -4213,6 +4883,22 @@ fn PgConn.copy_out_drain(self: &mut Self, done: &mut bool, affected: &mut u64): 
     return ok(n);
 }
 
+fn PgConn.copy_out_abort_on_drop(self: &mut Self) {
+    if (self.broken) {
+        return;
+    }
+    self.send_cancel_packet();
+    self.call_cancelled = true;
+    self.cancel_dispatched = true;
+    self.cancel_drain_deadline = Instant.now().checked_add(
+        Duration.from_millis(COPY_DROP_DRAIN_MS)
+    );
+    discard self.drain_until_ready(self.cancel_drain_deadline, null);
+    self.call_cancelled = false;
+    self.cancel_dispatched = false;
+    self.cancel_drain_deadline = null;
+}
+
 /// Reads the next `CopyData` payload chunk (`null` once `CopyDone` + `ReadyForQuery` arrive).
 /// @fails SqlError on server error or transport/protocol failure.
 pub fn PgCopyOut.next_chunk(self: &mut Self): ArrayList<u8>? fails SqlError {
@@ -4319,10 +5005,6 @@ pub fn PgConn.copy_out<ref S: Text>(self: &mut Self, copy_sql: S): PgCopyOut fai
                     )
                 );
             },
-            .row_description { cols: _ } => {},
-            .data_row { col_count: _ } => {},
-            .command_complete { tag: _, affected_rows: _ } => {},
-            .empty_query_response => {},
             _ => {
                 self.mark_broken();
                 self.end_call();
@@ -4330,7 +5012,7 @@ pub fn PgConn.copy_out<ref S: Text>(self: &mut Self, copy_sql: S): PgCopyOut fai
                     SqlError.with_detail(
                         .protocol_error,
                         0,
-                        "unexpected response entering COPY OUT"
+                        "multi-statement or unexpected response entering COPY OUT"
                     )
                 );
             },
@@ -4934,53 +5616,43 @@ fn PgCopyBinarySink.param_copied(self: &mut Self, p: &SqlParam) {
     }
 }
 
-/// Inserts `rows` into `quoted_table` using PostgreSQL `COPY ... FROM STDIN (FORMAT binary)`.
-/// `quoted_table` must already be a validated & quoted SQL table identifier.
-pub(std) fn PgConn.bulk_insert_records<T: meta::Record>(
+pub fn PgConn.supports_bulk_copy(self: &Self): bool {
+    discard self;
+    return true;
+}
+
+/// Begins a streaming PostgreSQL binary COPY session for `WireDriver.bulk_copy_begin`.
+pub fn PgConn.bulk_copy_begin(
     self: &mut Self,
     quoted_table: StringView,
-    rows: Slice<T>,
-    skip_auto_inc: bool
-): u64 fails SqlError {
-    if (meta::has_hidden<T>()) {
-        return err(SqlError.of(.missing_table_metadata));
-    }
-    var col_list = String.new();
-    var ncols: usize = 0;
-    var bad_col = false;
-    const for <F: SqlEncode>(f in meta::fields<T>()) {
-        if (!skip_auto_inc || !f.has<AutoIncrement>()) {
-            var cname = f.name();
-            if let ca = f.annotation<Column>() {
-                cname = ca.name;
-            }
-            if (!pg_is_plain_ident(cname)) {
-                bad_col = true;
-            } else {
-                if (ncols > 0) {
-                    col_list.push_str(", ");
-                }
-                col_list.push_str(Dialect.postgres.quote_ident(cname).view());
-                ncols += 1;
-            }
-        }
-    }
-    if (bad_col) {
+    cols: Slice<String>
+) fails SqlError {
+    if (cols.is_empty() || cols.len() > proto::MAX_COLUMNS) {
         return err(
             SqlError.with_detail(
                 .invalid_argument,
                 0,
-                "record column must be a plain identifier"
+                "COPY column count out of bounds (1..=1664)"
             )
         );
     }
-    if (ncols == 0) {
-        return err(
-            SqlError.with_detail(.invalid_argument, 0, "record has no insertable fields")
-        );
-    }
-    if (rows.is_empty()) {
-        return ok(0);
+    var col_list = String.new();
+    var ci: usize = 0;
+    while (ci < cols.len()) {
+        if (!pg_is_plain_ident(cols[ci].view())) {
+            return err(
+                SqlError.with_detail(
+                    .invalid_argument,
+                    0,
+                    "record column must be a plain identifier"
+                )
+            );
+        }
+        if (ci > 0) {
+            col_list.push_str(", ");
+        }
+        col_list.push_str(Dialect.postgres.quote_ident(cols[ci].view()).view());
+        ci += 1;
     }
 
     var probe_sql = String.from("SELECT ");
@@ -4989,7 +5661,7 @@ pub(std) fn PgConn.bulk_insert_records<T: meta::Record>(
     probe_sql.push_str(quoted_table);
     probe_sql.push_str(" WHERE 1 = 0");
     let col_descs = try self.describe_columns(probe_sql.view());
-    if (col_descs.len() != ncols) {
+    if (col_descs.len() != cols.len()) {
         return err(SqlError.of(.protocol_error));
     }
 
@@ -4999,13 +5671,16 @@ pub(std) fn PgConn.bulk_insert_records<T: meta::Record>(
     copy_sql.push_str(col_list.view());
     copy_sql.push_str(") FROM STDIN (FORMAT binary)");
 
-    var copy = try self.copy_in(copy_sql.view());
-    if (copy.format_code() != 1) {
-        discard copy.abort("expected PostgreSQL binary COPY format");
-        return err(SqlError.of(.protocol_error));
+    {
+        var copy = try self.copy_in(copy_sql.view());
+        if (copy.format_code() != 1) {
+            discard copy.abort("expected PostgreSQL binary COPY format");
+            return err(SqlError.of(.protocol_error));
+        }
+        copy.active = false;
     }
 
-    var buf = WriteBuf.new(COPY_BINARY_FLUSH_AT + 4096);
+    self.bulk_stage = WriteBuf.new(COPY_BINARY_FLUSH_AT + 4096);
     let sig: u8[11] = [
         b'P',
         b'G',
@@ -5019,55 +5694,101 @@ pub(std) fn PgConn.bulk_insert_records<T: meta::Record>(
         b'\n',
         0x00
     ];
-    if (!wb_is_ok(buf.put_bytes(&sig)) || !wb_is_ok(buf.put_i32_be(0)) || !wb_is_ok(
-        buf.put_i32_be(0)
-    )) {
-        discard copy.abort("COPY header encode overflow");
+    if (!wb_is_ok(self.bulk_stage.put_bytes(&sig)) || !wb_is_ok(
+        self.bulk_stage.put_i32_be(0)
+    ) || !wb_is_ok(self.bulk_stage.put_i32_be(0))) {
+        self.bulk_stage.clear();
+        discard self.copy_in_abort("COPY header encode overflow");
         return err(
             SqlError.with_detail(.invalid_argument, 0, "COPY header buffer overflow")
         );
     }
+    self.bulk_col_descs = move col_descs;
+    self.bulk_copy_active = true;
+    return ok();
+}
 
-    var ri: usize = 0;
-    while (ri < rows.len()) {
-        if (!wb_is_ok(buf.put_i16_be(ncols as i16))) {
-            discard copy.abort("COPY tuple count overflow");
-            return err(SqlError.with_detail(.invalid_argument, 0, "COPY buffer overflow"));
-        }
-        var sink = PgCopyBinarySink {
-            buf: &mut buf,
-            col_descs: col_descs.as_slice(),
-            idx: 0,
-            err: null,
-        };
-        const for <F: SqlEncode>(f in meta::fields<T>()) {
-            if (!skip_auto_inc || !f.has<AutoIncrement>()) {
-                match f.get(&rows[ri]).bind_to(&mut sink) {
-                    ok() => {},
-                    err(e) => {
-                        discard copy.abort("COPY row bind error");
-                        return err(move e);
-                    },
-                }
-            }
-        }
-        if let e = move sink.err {
-            discard copy.abort("COPY row encoding error");
-            return err(move e);
-        }
-        if (buf.len() >= COPY_BINARY_FLUSH_AT) {
-            try copy.write_data(buf.as_slice());
-            buf.clear();
-        }
-        ri += 1;
+/// Encodes one row (`row_args`) into the active binary COPY staging buffer and flushes every 64 KiB.
+pub fn PgConn.bulk_copy_row(self: &mut Self, row_args: &WireArgs) fails SqlError {
+    if (!self.bulk_copy_active) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "no active bulk COPY session")
+        );
     }
-
-    if (!wb_is_ok(buf.put_i16_be(-1))) {
-        discard copy.abort("COPY trailer overflow");
+    let ncols = self.bulk_col_descs.len();
+    assert(ncols > 0 && ncols <= proto::MAX_COLUMNS, "PgConn.bulk_copy_row: invalid ncols");
+    if (row_args.len() != ncols) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "COPY row field count mismatch")
+        );
+    }
+    if (!wb_is_ok(self.bulk_stage.put_i16_be(ncols as i16))) {
         return err(SqlError.with_detail(.invalid_argument, 0, "COPY buffer overflow"));
     }
-    try copy.write_data(buf.as_slice());
-    return copy.finish();
+    var sink = PgCopyBinarySink {
+        buf: &mut self.bulk_stage,
+        col_descs: self.bulk_col_descs.as_slice(),
+        idx: 0,
+        err: null,
+    };
+    try row_args.bind_all(&mut sink);
+    if let e = move sink.err {
+        return err(move e);
+    }
+    if (sink.idx != ncols) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "COPY row field count mismatch")
+        );
+    }
+    if (self.bulk_stage.len() >= COPY_BINARY_FLUSH_AT) {
+        var stage = memory::replace(
+            &mut self.bulk_stage,
+            WriteBuf.new(COPY_BINARY_FLUSH_AT + 4096)
+        );
+        let res = self.copy_in_send_chunk(stage.as_slice());
+        stage.clear();
+        self.bulk_stage = move stage;
+        try (move res);
+    }
+    return ok();
+}
+
+/// Writes the binary COPY trailer, sends `CopyDone`, and drains to `ReadyForQuery`.
+pub fn PgConn.bulk_copy_finish(self: &mut Self): u64 fails SqlError {
+    if (!self.bulk_copy_active) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "no active bulk COPY session")
+        );
+    }
+    self.bulk_copy_active = false;
+    if (!wb_is_ok(self.bulk_stage.put_i16_be(-1))) {
+        self.bulk_stage.clear();
+        self.bulk_col_descs.clear();
+        discard self.copy_in_abort("COPY trailer overflow");
+        return err(SqlError.with_detail(.invalid_argument, 0, "COPY buffer overflow"));
+    }
+    var stage = memory::replace(&mut self.bulk_stage, WriteBuf.new(0));
+    let send_res = self.copy_in_send_chunk(stage.as_slice());
+    stage.clear();
+    self.bulk_col_descs.clear();
+    match move send_res {
+        ok() => {},
+        err(e) => {
+            return err(move e);
+        },
+    }
+    return self.copy_in_finish();
+}
+
+/// Aborts an active bulk COPY session on client encoding error.
+pub fn PgConn.bulk_copy_abort(self: &mut Self, reason: StringView) {
+    if (!self.bulk_copy_active) {
+        return;
+    }
+    self.bulk_copy_active = false;
+    self.bulk_stage.clear();
+    self.bulk_col_descs.clear();
+    discard self.copy_in_abort(reason);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -5277,12 +5998,12 @@ fn validate_notify_channel(channel: StringView, allow_empty: bool) fails SqlErro
             )
         );
     }
-    if (b.len() > 128) {
+    if (b.len() > MAX_PG_IDENT_LEN) {
         return err(
             SqlError.with_detail(
                 .invalid_argument,
                 0,
-                "PostgreSQL channel name exceeds 128 bytes"
+                "PostgreSQL channel name exceeds 63 bytes"
             )
         );
     }

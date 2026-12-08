@@ -1802,8 +1802,69 @@ fn bulk_insert_on<T: meta::Record>(
     let dialect = conn.dialect();
     let quoted_table = try quote_checked_table(dialect, table);
 
-    if let pg_conn = conn.as_pg() {
-        return pg_conn.bulk_insert_records<T>(quoted_table.view(), values, skip_auto_inc);
+    var col_names = ArrayList<String>.new();
+    var bad_col = false;
+    const for <F: SqlEncode>(f in meta::fields<T>()) {
+        if (!skip_auto_inc || !f.has<AutoIncrement>()) {
+            var cname = f.name();
+            if let ca = f.annotation<Column>() {
+                cname = ca.name;
+            }
+            if (!is_plain_identifier(cname)) {
+                bad_col = true;
+            } else {
+                col_names.push(String.from(cname));
+            }
+        }
+    }
+    if (bad_col) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "column name must be a plain identifier")
+        );
+    }
+    if (col_names.is_empty()) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "record has no insertable fields")
+        );
+    }
+    if (values.is_empty()) {
+        return ok(0);
+    }
+
+    let use_wire_copy = match &conn.backend {
+        .wire { conn: wconn } => wconn.driver_ref().supports_bulk_copy(),
+        _ => false,
+    };
+    if (use_wire_copy) {
+        match &mut conn.backend {
+            .wire { conn: wconn } => {
+                let drv = wconn.driver();
+                try drv.bulk_copy_begin(quoted_table.view(), col_names.as_slice());
+                var row_params = ArrayList<SqlParam>.with_capacity(col_names.len());
+                var ri: usize = 0;
+                while (ri < values.len()) {
+                    row_params.clear();
+                    match push_insert_params<T>(&values[ri], skip_auto_inc, &mut row_params) {
+                        ok() => {},
+                        err(e) => {
+                            drv.bulk_copy_abort("COPY row bind error");
+                            return err(move e);
+                        },
+                    }
+                    let args = WireArgs.params { p: row_params.as_slice() };
+                    match drv.bulk_copy_row(&args) {
+                        ok() => {},
+                        err(e) => {
+                            drv.bulk_copy_abort("COPY row encoding error");
+                            return err(move e);
+                        },
+                    }
+                    ri += 1;
+                }
+                return drv.bulk_copy_finish();
+            },
+            _ => {},
+        }
     }
 
     let head = try insert_head_for_table<T>(
@@ -1813,6 +1874,7 @@ fn bulk_insert_on<T: meta::Record>(
         true
     );
     var per = batch_rows(dialect, head.ncols);
+    var mysql_chunk_bytes = BULK_MYSQL_MAX_CHUNK_BYTES;
     if (dialect == .mysql) {
         var my_per: usize = 65535 / head.ncols;
         if (my_per > BULK_MYSQL_MAX_ROWS_PER_STMT) {
@@ -1822,6 +1884,15 @@ fn bulk_insert_on<T: meta::Record>(
             my_per = 1;
         }
         per = my_per;
+        let drv_max = match &conn.backend {
+            .wire { conn: wconn } => wconn.driver_ref().max_bulk_packet_bytes(),
+            _ => BULK_MYSQL_MAX_CHUNK_BYTES,
+        };
+        if (drv_max > 5120 && drv_max - 1024 < mysql_chunk_bytes) {
+            mysql_chunk_bytes = drv_max - 1024;
+        } else if (drv_max <= 5120) {
+            mysql_chunk_bytes = drv_max;
+        }
     }
     var b = try InsertBatch.new_for_head<T>(move head, per, skip_auto_inc);
     var total: u64 = 0;
@@ -1836,7 +1907,7 @@ fn bulk_insert_on<T: meta::Record>(
             let row_bytes = est_param_slice_bytes(
                 b.params.as_slice()[before_len..b.params.len()]
             );
-            if (dialect == .mysql && taken > 0 && approx_bytes + row_bytes > BULK_MYSQL_MAX_CHUNK_BYTES) {
+            if (dialect == .mysql && taken > 0 && approx_bytes + row_bytes > mysql_chunk_bytes) {
                 while (b.params.len() > before_len) {
                     discard b.params.pop();
                 }
@@ -1845,6 +1916,8 @@ fn bulk_insert_on<T: meta::Record>(
             approx_bytes += row_bytes;
             taken += 1;
         }
+        // Full chunks reuse one prepared SQL string; at most one trailing partial chunk per call
+        // prepares a distinct placeholder count (bounded O(1) cache footprint).
         if (taken != b.sql_rows) {
             b.sql = String.from(b.head.prefix.view());
             var r: usize = 0;
@@ -2920,6 +2993,13 @@ pub fn SqlBatch.push_query_args<ref S: Text>(
 }
 
 fn Connection.execute_batch_sequential(self: &mut Self, ops: Slice<BatchOp>): ArrayList<BatchResult> fails SqlError {
+    if (ops.is_empty()) {
+        return ok(ArrayList<BatchResult>.new());
+    }
+    let started_tx = !self.in_transaction();
+    if (started_tx) {
+        try backend_begin_with(self, &TxOptions.default());
+    }
     var out = ArrayList<BatchResult>.with_capacity(ops.len());
     var i: usize = 0;
     var aborted = false;
@@ -2928,7 +3008,7 @@ fn Connection.execute_batch_sequential(self: &mut Self, ops: Slice<BatchOp>): Ar
             out.push(
                 BatchResult.failed {
                     err: SqlError.with_detail(
-                        .invalid_argument,
+                        .batch_aborted,
                         0,
                         "batch command aborted by earlier error"
                     ),
@@ -2945,7 +3025,21 @@ fn Connection.execute_batch_sequential(self: &mut Self, ops: Slice<BatchOp>): Ar
                 },
                 err(e) => {
                     if (e.cause == .cancelled || e.cause == .timeout || self.is_broken()) {
+                        if (started_tx && !self.is_broken()) {
+                            discard backend_rollback(self);
+                        }
                         return err(move e);
+                    }
+                    var k: usize = 0;
+                    while (k < out.len()) {
+                        out[k] = BatchResult.failed {
+                            err: SqlError.with_detail(
+                                .batch_aborted,
+                                0,
+                                "rolled back with batch"
+                            ),
+                        };
+                        k += 1;
                     }
                     out.push(BatchResult.failed { err: move e });
                     aborted = true;
@@ -2958,7 +3052,21 @@ fn Connection.execute_batch_sequential(self: &mut Self, ops: Slice<BatchOp>): Ar
                 },
                 err(e) => {
                     if (e.cause == .cancelled || e.cause == .timeout || self.is_broken()) {
+                        if (started_tx && !self.is_broken()) {
+                            discard backend_rollback(self);
+                        }
                         return err(move e);
+                    }
+                    var k: usize = 0;
+                    while (k < out.len()) {
+                        out[k] = BatchResult.failed {
+                            err: SqlError.with_detail(
+                                .batch_aborted,
+                                0,
+                                "rolled back with batch"
+                            ),
+                        };
+                        k += 1;
                     }
                     out.push(BatchResult.failed { err: move e });
                     aborted = true;
@@ -2967,10 +3075,21 @@ fn Connection.execute_batch_sequential(self: &mut Self, ops: Slice<BatchOp>): Ar
         }
         i += 1;
     }
+    if (started_tx) {
+        if (aborted) {
+            try backend_rollback(self);
+        } else {
+            try backend_commit(self);
+        }
+    }
     return ok(move out);
 }
 
-/// Executes all queued statements in order and clears the queue.
+/// Executes all queued statements atomically in order and clears the queue.
+/// All statements commit together on success; if any statement fails, earlier statements in the
+/// batch roll back (`SqlErrorKind.batch_aborted` with `"rolled back with batch"`), later skipped
+/// statements report `SqlErrorKind.batch_aborted` (`"batch command aborted by earlier error"`), and
+/// the failing statement retains its exact engine `SqlError`.
 /// @fails SqlError on connection failure, timeout, cancellation, or wire protocol error.
 pub fn SqlBatch.execute(self: &mut Self): BatchResults fails SqlError {
     if (self.items.is_empty()) {

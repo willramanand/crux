@@ -35,6 +35,81 @@ fn env_text(name: StringView): String {
     }
 }
 
+fn sql_val_eq(a: &sql::SqlValue, b: &sql::SqlValue): bool {
+    match a {
+        .null_val => {
+            match b {
+                .null_val => {
+                    return true;
+                },
+                _ => {
+                    return false;
+                }
+            }
+        },
+        .bool_val { v: va } => {
+            match b {
+                .bool_val { v: vb } => {
+                    return *va == *vb;
+                },
+                _ => {
+                    return false;
+                }
+            }
+        },
+        .i64_val { v: va } => {
+            match b {
+                .i64_val { v: vb } => {
+                    return *va == *vb;
+                },
+                _ => {
+                    return false;
+                }
+            }
+        },
+        .f64_val { v: va } => {
+            match b {
+                .f64_val { v: vb } => {
+                    return *va == *vb;
+                },
+                _ => {
+                    return false;
+                }
+            }
+        },
+        .text_val { v: va } => {
+            match b {
+                .text_val { v: vb } => {
+                    return va.view() == vb.view();
+                },
+                _ => {
+                    return false;
+                }
+            }
+        },
+        .bytes_val { v: va } => {
+            match b {
+                .bytes_val { v: vb } => {
+                    if (va.len() != vb.len()) {
+                        return false;
+                    }
+                    var i: usize = 0;
+                    while (i < va.len()) {
+                        if (va[i] != vb[i]) {
+                            return false;
+                        }
+                        i += 1;
+                    }
+                    return true;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+    }
+}
+
 fn exercise_backend(conn: &mut sql::Connection, is_pg: bool): i32 fails sql::SqlError {
     let empty: sql::SqlParam[0] = [];
     // 1. Empty batch
@@ -181,7 +256,7 @@ fn exercise_backend(conn: &mut sql::Connection, is_pg: bool): i32 fails sql::Sql
         return ok(28);
     }
 
-    // 5. Mid-batch duplicate PK error + connection reuse
+    // 5. Atomic mid-batch duplicate PK error + connection reuse across ALL backends!
     {
         var eb2 = conn.batch();
         let ins6: sql::SqlParam[3] = [
@@ -203,38 +278,110 @@ fn exercise_backend(conn: &mut sql::Connection, is_pg: bool): i32 fails sql::Sql
         ];
         eb2.push_exec("INSERT INTO batch_items (id, label, active) VALUES (?, ?, ?)", &ins7);
         var er2 = try eb2.execute();
-        if ((try er2.next_exec()) != 1) {
-            return ok(29);
-        }
         match er2.next_exec() {
             ok(_) => {
-                return ok(30);
+                return ok(29);
             },
             err(e) => {
-                if (e.cause != .unique_violation) {
-                    return ok(31);
+                if (e.kind != .batch_aborted || e.detail.view() != "rolled back with batch") {
+                    return ok(30);
                 }
             },
         }
         match er2.next_exec() {
             ok(_) => {
-                return ok(32);
+                return ok(31);
             },
             err(e) => {
-                if (e.kind != .invalid_argument) {
-                    return ok(33);
+                if (e.cause != .unique_violation) {
+                    return ok(32);
+                }
+            },
+        }
+        match er2.next_exec() {
+            ok(_) => {
+                return ok(33);
+            },
+            err(e) => {
+                if (e.kind != .batch_aborted) {
+                    return ok(34);
                 }
             },
         }
     }
 
-    // Verify connection is still usable after mid-batch error and op #3 did NOT run.
-    // On PostgreSQL, an entire extended-query pipeline before Sync runs in one implicit transaction,
-    // so op #1 rolls back with op #2's error (4 rows); sequential backends keep committed op #1 (5 rows).
-    let want_after: i64 = if (is_pg) { 4 } else { 5 };
-    if ((try conn.scalar<i64>("SELECT COUNT(*) FROM batch_items", &empty)) != want_after) {
-        return ok(34);
+    // ALL backends execute SqlBatch atomically: op #1 rolled back with op #2's failure -> 4 rows!
+    if ((try conn.scalar<i64>("SELECT COUNT(*) FROM batch_items", &empty)) != 4) {
+        return ok(35);
     }
+
+    // 6. Large pipeline (>TCP buffer) deadlock freedom check: 400 SELECT ops returning ~100-byte strings
+    {
+        var lb = conn.batch();
+        var li: usize = 0;
+        while (li < 400) {
+            let p_id: sql::SqlParam[1] = [sql::SqlParam.of_i64(((li % 4) + 1) as i64)];
+            let q = if (is_pg) {
+                "SELECT id, repeat(label, 20) AS label, active FROM batch_items WHERE id = ?"
+            } else {
+                "SELECT id, label, active FROM batch_items WHERE id = ?"
+            };
+            lb.push_query(q, &p_id);
+            li += 1;
+        }
+        var lres = try lb.execute();
+        if (lres.len() != 400) {
+            return ok(36);
+        }
+        var qi: usize = 0;
+        while (qi < 400) {
+            let got = try lres.next_as<Item>();
+            if (got.len() != 1) {
+                return ok(37);
+            }
+            qi += 1;
+        }
+    }
+
+    // 7. PG cold (pre-prepared miss) vs warm (cached hit) Timestamp/TIMESTAMPTZ/Decimal/Date parity
+    if (is_pg) {
+        discard conn.exec("DROP TABLE IF EXISTS batch_types_parity", &empty);
+        discard try conn.exec(
+            "CREATE TABLE batch_types_parity (id INT PRIMARY KEY, d DATE, ts TIMESTAMP(6), tstz TIMESTAMPTZ, dec NUMERIC(20, 6))",
+            &empty
+        );
+        discard try conn.exec(
+            "INSERT INTO batch_types_parity VALUES (1, '2025-05-01', '2025-05-01 12:34:56.789000', '2025-05-01 12:34:56.789+00', 12345.678900)",
+            &empty
+        );
+        let q_par = "SELECT id, d, ts, tstz, dec FROM batch_types_parity WHERE id = ?";
+        let p_one: sql::SqlParam[1] = [sql::SqlParam.of_i64(1)];
+
+        var cold = conn.batch();
+        cold.push_query(q_par, &p_one);
+        var r_cold = try cold.execute();
+        let rows_cold = try r_cold.next_rows();
+
+        var warm = conn.batch();
+        warm.push_query(q_par, &p_one);
+        var r_warm = try warm.execute();
+        let rows_warm = try r_warm.next_rows();
+
+        if (rows_cold.len() != 1 || rows_warm.len() != 1) {
+            return ok(38);
+        }
+        var ci: usize = 0;
+        while (ci < rows_cold[0].len()) {
+            let vc = rows_cold[0].get_at(ci);
+            let vw = rows_warm[0].get_at(ci);
+            if (!sql_val_eq(vc, vw)) {
+                return ok(39);
+            }
+            ci += 1;
+        }
+        discard conn.exec("DROP TABLE IF EXISTS batch_types_parity", &empty);
+    }
+
     discard conn.exec("DROP TABLE IF EXISTS batch_items", &empty);
     return ok(0);
 }
@@ -248,12 +395,17 @@ fn main(): i32 {
                 return 1;
             },
         };
-        let rc = match exercise_backend(&mut sq, false) {
-            ok(n) => n,
-            err(_) => {
+        var rc: i32 = 0;
+        match exercise_backend(&mut sq, false) {
+            ok(n) => {
+                rc = n;
+            },
+            err(e) => {
+                discard stdio::println("SQLITE_ERR=");
+                discard stdio::println(e.detail.view());
                 return 2;
             },
-        };
+        }
         if (rc != 0) {
             discard stdio::println($"BATCH_SQLITE_FAIL={rc}");
             return rc;
@@ -269,12 +421,17 @@ fn main(): i32 {
                 return 3;
             },
         };
-        let rc = match exercise_backend(&mut pg, true) {
-            ok(n) => n,
-            err(_) => {
+        var rc: i32 = 0;
+        match exercise_backend(&mut pg, true) {
+            ok(n) => {
+                rc = n;
+            },
+            err(e) => {
+                discard stdio::println("PG_ERR=");
+                discard stdio::println(e.detail.view());
                 return 4;
             },
-        };
+        }
         if (rc != 0) {
             discard stdio::println($"BATCH_PG_FAIL={rc}");
             return 100 + rc;
@@ -290,12 +447,17 @@ fn main(): i32 {
                 return 5;
             },
         };
-        let rc = match exercise_backend(&mut my, false) {
-            ok(n) => n,
-            err(_) => {
+        var rc: i32 = 0;
+        match exercise_backend(&mut my, false) {
+            ok(n) => {
+                rc = n;
+            },
+            err(e) => {
+                discard stdio::println("MYSQL_ERR=");
+                discard stdio::println(e.detail.view());
                 return 6;
             },
-        };
+        }
         if (rc != 0) {
             discard stdio::println($"BATCH_MYSQL_FAIL={rc}");
             return 200 + rc;

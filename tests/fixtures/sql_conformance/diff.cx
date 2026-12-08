@@ -26,6 +26,7 @@ import std::sql::value::SqlParam;
 import std::sql::value::SqlValue;
 import std::string::String;
 import std::string::StringView;
+import std::string::utf8;
 
 fn env_text(name: StringView): String {
     match env::var_os(name) {
@@ -58,6 +59,10 @@ fn f64_bits(v: f64): u64 {
 
 fn is_nan_f64(v: f64): bool {
     return v != v;
+}
+
+fn is_finite_f64(v: f64): bool {
+    return ((f64_bits(v) >> 52) & 0x7FF) != 0x7FF;
 }
 
 fn abs_f64(v: f64): f64 {
@@ -125,6 +130,27 @@ fn ts_text_eq(a: StringView, b: StringView): bool {
     }
 }
 
+fn strip_utc_suffix(s: StringView): StringView {
+    let b = s.bytes();
+    if (b.len() >= 6 && b[b.len() - 6] == b'+' && b[b.len() - 5] == b'0' && b[b.len() - 4] == b'0' && b[b.len() - 3] == b':' && b[b.len() - 2] == b'0' && b[b.len() - 1] == b'0') {
+        return match utf8::view(b[0..b.len() - 6]) {
+            ok(sv) => sv,
+            err(_) => s,
+        };
+    }
+    if (b.len() >= 3 && b[b.len() - 3] == b'+' && b[b.len() - 2] == b'0' && b[b.len() - 1] == b'0') {
+        return match utf8::view(b[0..b.len() - 3]) {
+            ok(sv) => sv,
+            err(_) => s,
+        };
+    }
+    return s;
+}
+
+fn tstz_text_eq(a: StringView, b: StringView): bool {
+    return ts_text_eq(strip_utc_suffix(a), strip_utc_suffix(b));
+}
+
 fn dec_text_eq(a: StringView, b: StringView): bool {
     match Decimal.parse(a) {
         ok(da) => {
@@ -178,10 +204,12 @@ fn values_match(
                     return false;
                 },
                 .i64_val { v: ni } => {
-                    // MySQL BOOLEAN is TINYINT(1): ODBC with SQL_BIT or SQL_TINYINT
-                    let want: i64 = if (*ob) { 1 } else { 0 };
-                    if (*ni == want) {
-                        return true;
+                    // MySQL BOOLEAN is TINYINT(1): ODBC returns BIT/TINYINT as bool or integer.
+                    if (dialect == .mysql) {
+                        let want: i64 = if (*ob) { 1 } else { 0 };
+                        if (*ni == want) {
+                            return true;
+                        }
                     }
                     *why = String.from("bool vs i64 mismatch");
                     return false;
@@ -202,9 +230,11 @@ fn values_match(
                     return false;
                 },
                 .bool_val { v: nb } => {
-                    let want: i64 = if (*nb) { 1 } else { 0 };
-                    if (*oi == want) {
-                        return true;
+                    if (dialect == .mysql) {
+                        let want: i64 = if (*nb) { 1 } else { 0 };
+                        if (*oi == want) {
+                            return true;
+                        }
                     }
                     *why = String.from("ODBC i64 vs native bool mismatch");
                     return false;
@@ -238,13 +268,19 @@ fn values_match(
                     if (is_nan_f64(*ofv) && is_nan_f64(*nfv)) {
                         return true;
                     }
+                    if (!is_finite_f64(*ofv) || !is_finite_f64(*nfv)) {
+                        if (!is_finite_f64(*ofv) && !is_finite_f64(*nfv) && *ofv == *nfv) {
+                            return true;
+                        }
+                        *why = String.from("non-finite f64 mismatch");
+                        return false;
+                    }
                     if (*ofv == *nfv) {
-                        // Distinguish +0.0 vs -0.0 when both are zero if sign bits match;
-                        // note ODBC drivers sometimes normalize -0.0 or preserve it.
                         return true;
                     }
                     let diff = abs_f64(*ofv - *nfv);
-                    let scale = abs_f64(*nfv) * 1.0e-12;
+                    let tol: f64 = if (col_name == "c_f32") { 1.0e-6 } else { 1.0e-12 };
+                    let scale = abs_f64(*nfv) * tol;
                     if (diff <= scale) {
                         return true;
                     }
@@ -277,6 +313,9 @@ fn values_match(
                         return true;
                     }
                     if (col_name == "c_ts" && ts_text_eq(ot.view(), nt.view())) {
+                        return true;
+                    }
+                    if (col_name == "c_tstz" && tstz_text_eq(ot.view(), nt.view())) {
                         return true;
                     }
                     if (col_name == "c_dec" && dec_text_eq(ot.view(), nt.view())) {
@@ -441,15 +480,25 @@ fn check_error_parity(
     return 0;
 }
 
-fn run_diff(dialect: sql::Dialect, odbc_str: StringView, native_url: StringView): i32 fails SqlError {
+fn run_diff_inner(
+    dialect: sql::Dialect,
+    odbc: &mut sql::Connection,
+    native: &mut sql::Connection
+): i32 fails SqlError {
     let empty: SqlParam[0] = [];
-    var odbc = try sql::Connection.connect_odbc(odbc_str, dialect);
-    var native = try sql::Connection.connect(native_url);
+    if (dialect == .postgres) {
+        // Ensure deterministic UTC session timezone across both ODBC and native for TIMESTAMPTZ.
+        discard try odbc.exec("SET TIME ZONE 'UTC'", &empty);
+        discard try native.exec("SET TIME ZONE 'UTC'", &empty);
+    } else {
+        discard try odbc.exec("SET time_zone = '+00:00'", &empty);
+        discard try native.exec("SET time_zone = '+00:00'", &empty);
+    }
 
     let ddl: StringView = if (dialect == .postgres) {
-        "CREATE TABLE crux_diff_matrix (id BIGINT PRIMARY KEY, c_bool BOOLEAN NULL, c_i8 SMALLINT NULL, c_i16 SMALLINT NULL, c_i32 INTEGER NULL, c_i64 BIGINT NULL, c_f32 REAL NULL, c_f64 DOUBLE PRECISION NULL, c_dec NUMERIC(38, 10) NULL, c_str TEXT NULL, c_bytes BYTEA NULL, c_date DATE NULL, c_time TIME(6) NULL, c_ts TIMESTAMP(6) NULL, c_uuid UUID NULL, c_json JSON NULL, c_jsonb JSONB NULL)"
+        "CREATE TABLE crux_diff_matrix (id BIGINT PRIMARY KEY, c_bool BOOLEAN NULL, c_i8 SMALLINT NULL, c_i16 SMALLINT NULL, c_i32 INTEGER NULL, c_i64 BIGINT NULL, c_f32 REAL NULL, c_f64 DOUBLE PRECISION NULL, c_dec NUMERIC(38, 10) NULL, c_str TEXT NULL, c_bytes BYTEA NULL, c_date DATE NULL, c_time TIME(6) NULL, c_ts TIMESTAMP(6) NULL, c_tstz TIMESTAMPTZ NULL, c_ivl INTERVAL NULL, c_uuid UUID NULL, c_json JSON NULL, c_jsonb JSONB NULL)"
     } else {
-        "CREATE TABLE crux_diff_matrix (id BIGINT PRIMARY KEY, c_bool BOOLEAN NULL, c_i8 TINYINT NULL, c_i16 SMALLINT NULL, c_i32 INT NULL, c_i64 BIGINT NULL, c_u64 BIGINT UNSIGNED NULL, c_f32 FLOAT NULL, c_f64 DOUBLE NULL, c_dec DECIMAL(38, 10) NULL, c_str LONGTEXT NULL, c_bytes LONGBLOB NULL, c_date DATE NULL, c_time TIME(6) NULL, c_ts DATETIME(6) NULL, c_uuid CHAR(36) NULL, c_json JSON NULL)"
+        "CREATE TABLE crux_diff_matrix (id BIGINT PRIMARY KEY, c_bool BOOLEAN NULL, c_i8 TINYINT NULL, c_i16 SMALLINT NULL, c_i32 INT NULL, c_i64 BIGINT NULL, c_u64 BIGINT UNSIGNED NULL, c_f32 FLOAT NULL, c_f64 DOUBLE NULL, c_dec DECIMAL(38, 10) NULL, c_str LONGTEXT NULL, c_bytes LONGBLOB NULL, c_date DATE NULL, c_time TIME(6) NULL, c_ts DATETIME(6) NULL, c_tstz TIMESTAMP(6) NULL, c_uuid CHAR(36) NULL, c_json JSON NULL)"
     };
 
     discard try native.exec("DROP TABLE IF EXISTS crux_diff_matrix", &empty);
@@ -460,6 +509,10 @@ fn run_diff(dialect: sql::Dialect, odbc_str: StringView, native_url: StringView)
     let ts1 = Timestamp {
         date: try Date.new(1999, 12, 31),
         time: try Time.new(1, 2, 3, 4000)
+    };
+    let tstz1 = Timestamp {
+        date: try Date.new(2024, 6, 15),
+        time: try Time.new(10, 20, 30, 500000000)
     };
     let dec1 = try Decimal.parse("12345678901234567890.1234567890");
     let u1 = try Uuid.parse("6f9619ff-8b86-d011-b42d-00c04fc964ff");
@@ -479,6 +532,10 @@ fn run_diff(dialect: sql::Dialect, odbc_str: StringView, native_url: StringView)
         date: try Date.new(9999, 12, 31),
         time: try Time.new(23, 59, 59, 999999000)
     };
+    let tstz2 = Timestamp {
+        date: try Date.new(2025, 1, 2),
+        time: try Time.new(3, 4, 5, 0)
+    };
     let dec2 = try Decimal.parse("-9876543210.0000000001");
     let dec_zero = try Decimal.parse("0.0000000000");
     let u2 = try Uuid.parse("00000000-0000-0000-0000-000000000000");
@@ -486,7 +543,7 @@ fn run_diff(dialect: sql::Dialect, odbc_str: StringView, native_url: StringView)
     let neg_zero: f64 = -0.0;
 
     if (dialect == .postgres) {
-        let ins_pg = "INSERT INTO crux_diff_matrix (id, c_bool, c_i8, c_i16, c_i32, c_i64, c_f32, c_f64, c_dec, c_str, c_bytes, c_date, c_time, c_ts, c_uuid, c_json, c_jsonb) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::json, ?::jsonb)";
+        let ins_pg = "INSERT INTO crux_diff_matrix (id, c_bool, c_i8, c_i16, c_i32, c_i64, c_f32, c_f64, c_dec, c_str, c_bytes, c_date, c_time, c_ts, c_tstz, c_ivl, c_uuid, c_json, c_jsonb) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::interval, ?, ?::json, ?::jsonb)";
         let id1: i64 = 1;
         let b1 = true;
         let i8_1: i64 = -128;
@@ -495,6 +552,7 @@ fn run_diff(dialect: sql::Dialect, odbc_str: StringView, native_url: StringView)
         let i64_1: i64 = -9223372036854775807 - 1;
         let f32_1: f64 = 1.5;
         let f64_1: f64 = 1.25e-10;
+        let ivl1: StringView = "1 year 2 mons 3 days 04:05:06";
         let j1: StringView = "{\"k\":1,\"emoji\":\"\u{1f389}\"}";
         discard try native.exec_args(
             ins_pg,
@@ -512,6 +570,8 @@ fn run_diff(dialect: sql::Dialect, odbc_str: StringView, native_url: StringView)
             &d1,
             &t1,
             &ts1,
+            &tstz1,
+            &ivl1,
             &u1,
             &j1,
             &j1
@@ -526,6 +586,7 @@ fn run_diff(dialect: sql::Dialect, odbc_str: StringView, native_url: StringView)
         let i64_2: i64 = 9223372036854775807;
         let f32_2: f64 = -0.0;
         let emp_str: StringView = "";
+        let ivl2: StringView = "00:00:00";
         let j2: StringView = "[true,null,0]";
         discard try odbc.exec_args(
             ins_pg,
@@ -543,6 +604,8 @@ fn run_diff(dialect: sql::Dialect, odbc_str: StringView, native_url: StringView)
             &d2,
             &t2,
             &ts2,
+            &tstz2,
+            &ivl2,
             &u2,
             &j2,
             &j2
@@ -563,6 +626,8 @@ fn run_diff(dialect: sql::Dialect, odbc_str: StringView, native_url: StringView)
             &nul,
             &f64_3,
             &dec_zero,
+            &nul,
+            &nul,
             &nul,
             &nul,
             &nul,
@@ -593,10 +658,12 @@ fn run_diff(dialect: sql::Dialect, odbc_str: StringView, native_url: StringView)
             &nul,
             &nul,
             &nul,
+            &nul,
+            &nul,
             &nul
         );
     } else {
-        let ins_my = "INSERT INTO crux_diff_matrix (id, c_bool, c_i8, c_i16, c_i32, c_i64, c_u64, c_f32, c_f64, c_dec, c_str, c_bytes, c_date, c_time, c_ts, c_uuid, c_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSON))";
+        let ins_my = "INSERT INTO crux_diff_matrix (id, c_bool, c_i8, c_i16, c_i32, c_i64, c_u64, c_f32, c_f64, c_dec, c_str, c_bytes, c_date, c_time, c_ts, c_tstz, c_uuid, c_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSON))";
         let id1: i64 = 1;
         let b1 = true;
         let i8_1: i64 = -128;
@@ -624,6 +691,7 @@ fn run_diff(dialect: sql::Dialect, odbc_str: StringView, native_url: StringView)
             &d1,
             &t1,
             &ts1,
+            &tstz1,
             &u1,
             &j1
         );
@@ -655,6 +723,7 @@ fn run_diff(dialect: sql::Dialect, odbc_str: StringView, native_url: StringView)
             &d2,
             &t2,
             &ts2,
+            &tstz2,
             &u2,
             &j2
         );
@@ -692,7 +761,7 @@ fn run_diff(dialect: sql::Dialect, odbc_str: StringView, native_url: StringView)
         return ok(20 + rc2);
     }
 
-    // PG special NaN float test
+    // PG special NaN / Infinity floats + PG simple Query (`SHOW ...`) parity
     if (dialect == .postgres) {
         let q_nan = "SELECT 'NaN'::float8 AS c_f64, 'Infinity'::float8 AS inf_v, '-Infinity'::float8 AS ninf_v";
         let onan = try odbc.query_rows(q_nan, &empty);
@@ -701,60 +770,76 @@ fn run_diff(dialect: sql::Dialect, odbc_str: StringView, native_url: StringView)
         if (rc_nan != 0) {
             return ok(30 + rc_nan);
         }
+
+        let o_show = try odbc.query_rows("SHOW standard_conforming_strings", &empty);
+        let n_show = try native.query_rows("SHOW standard_conforming_strings", &empty);
+        let rc_show = compare_rows(dialect, "pg_simple_show", &o_show, &n_show);
+        if (rc_show != 0) {
+            return ok(35 + rc_show);
+        }
     }
 
     // Error SQLSTATE / SqlCause parity checks
     // 1. Constraint violation (duplicate PK)
     if (check_error_parity(
         dialect,
-        &mut odbc,
-        &mut native,
+        odbc,
+        native,
         "unique_violation",
         "INSERT INTO crux_diff_matrix (id) VALUES (1)",
         SqlCause.unique_violation
     ) != 0) {
         return ok(41);
     }
-    // 2. Syntax error
+    // 2. Syntax error (verify non-constraint SqlCause.other parity)
     if (check_error_parity(
         dialect,
-        &mut odbc,
-        &mut native,
+        odbc,
+        native,
         "syntax_error",
         "SELEC * FROM crux_diff_matrix",
-        null
+        SqlCause.other
     ) != 0) {
         return ok(42);
     }
-    // 3. Division by zero (PG throws 22012; MySQL in default STRICT/ERROR_FOR_DIVISION_BY_ZERO or SELECT 1/0 returns NULL unless in INSERT, test PG 1/0 and MySQL SIGNAL/error or division)
+    // 3. Division by zero (SqlCause.other parity + SQLSTATE 22012 / MySQL 1365)
     if (dialect == .postgres) {
         if (check_error_parity(
             dialect,
-            &mut odbc,
-            &mut native,
+            odbc,
+            native,
             "div_by_zero",
             "SELECT 1 / 0",
-            null
+            SqlCause.other
         ) != 0) {
             return ok(43);
         }
     } else {
-        // MySQL: INSERT INTO ... SELECT 1/0 under ERROR_FOR_DIVISION_BY_ZERO (default in MySQL 8/9 strict mode) raises 1365 (22012)
         if (check_error_parity(
             dialect,
-            &mut odbc,
-            &mut native,
+            odbc,
+            native,
             "div_by_zero",
             "INSERT INTO crux_diff_matrix (id) VALUES (1 / 0)",
-            null
+            SqlCause.other
         ) != 0) {
             return ok(43);
         }
     }
-
-    discard try native.exec("DROP TABLE IF EXISTS crux_diff_matrix", &empty);
-    discard stdio::println("DIFF PASS");
     return ok(0);
+}
+
+fn run_diff(dialect: sql::Dialect, odbc_str: StringView, native_url: StringView): i32 fails SqlError {
+    let empty: SqlParam[0] = [];
+    var odbc = try sql::Connection.connect_odbc(odbc_str, dialect);
+    var native = try sql::Connection.connect(native_url);
+    let res = run_diff_inner(dialect, &mut odbc, &mut native);
+    discard native.exec("DROP TABLE IF EXISTS crux_diff_matrix", &empty);
+    let rc = try (move res);
+    if (rc == 0) {
+        discard stdio::println("DIFF PASS");
+    }
+    return ok(rc);
 }
 
 fn main(): i32 {

@@ -55905,6 +55905,38 @@ fn main(): i32 {
                 "    return 0;\n"
                 "}\n",
             ),
+            (
+                "sqlite_bulk",
+                "module t::a6_comb_sq_bulk;\n"
+                "import std::sql;\n"
+                "struct R { pub id: i64; }\n"
+                "fn main(): i32 {\n"
+                "    var db = match sql::Connection.open_sqlite_memory() {\n"
+                "        ok(c) => move c,\n"
+                "        err(_) => { return 1; },\n"
+                "    };\n"
+                "    let rows: R[1] = [R { id: 1 }];\n"
+                "    discard db.bulk_insert<R>(\"t\", &rows);\n"
+                "    return 0;\n"
+                "}\n",
+            ),
+            (
+                "sqlite_batch",
+                "module t::a6_comb_sq_batch;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    var db = match sql::Connection.open_sqlite_memory() {\n"
+                "        ok(c) => move c,\n"
+                "        err(_) => { return 1; },\n"
+                "    };\n"
+                "    let empty: sql::SqlParam[0] = [];\n"
+                "    var b = db.batch();\n"
+                "    b.push_exec(\"CREATE TABLE t (id INT)\", &empty);\n"
+                "    b.push_query(\"SELECT 1\", &empty);\n"
+                "    discard b.execute();\n"
+                "    return 0;\n"
+                "}\n",
+            ),
         )
         for label, code in neg_cases:
             with self.subTest(kind="negative", backend=label):

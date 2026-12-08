@@ -103,6 +103,12 @@ pub fn parse(data: Slice<u8>) {
         var st_copy = ProtoState.new();
         st_copy.phase = .ready;
         discard st_copy.begin_simple_query();
+        var st_ext = ProtoState.new();
+        st_ext.phase = .ready;
+        discard st_ext.begin_extended_query();
+        var st_ext_desc = ProtoState.new();
+        st_ext_desc.phase = .ready;
+        discard st_ext_desc.begin_extended_query_with_desc(true);
         let pw_sec = Secret.from_bytes("pw".bytes());
         var auth = AuthSession.new("u", &pw_sec, false, null, .prefer, AuthPolicy.any());
         var out = WriteBuf.new(4096);
@@ -132,6 +138,22 @@ pub fn parse(data: Slice<u8>) {
                                         err(_) => {
                                             st_copy.phase = .ready;
                                             discard st_copy.begin_simple_query();
+                                        },
+                                    }
+                                    match st_ext.on_msg(&msg) {
+                                        ok() => {},
+                                        err(_) => {
+                                            st_ext.phase = .ready;
+                                            discard st_ext.begin_extended_query();
+                                        },
+                                    }
+                                    match st_ext_desc.on_msg(&msg) {
+                                        ok() => {},
+                                        err(_) => {
+                                            st_ext_desc.phase = .ready;
+                                            discard st_ext_desc.begin_extended_query_with_desc(
+                                                true
+                                            );
                                         },
                                     }
                                     match &msg {

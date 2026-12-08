@@ -50,7 +50,7 @@ fn write_startup_ok(sock: &mut TcpStream) {
     discard sock.write(wb.as_slice());
 }
 
-fn push_parse_describe_ok(wb: &mut WriteBuf, has_row: bool) {
+fn push_prep_ok(wb: &mut WriteBuf, has_row: bool) {
     // ParseComplete ('1')
     discard wb.put_u8(b'1');
     discard wb.put_i32_be(4);
@@ -59,7 +59,7 @@ fn push_parse_describe_ok(wb: &mut WriteBuf, has_row: bool) {
     discard wb.put_i32_be(6);
     discard wb.put_i16_be(0);
     if (has_row) {
-        // RowDescription ('T') 1 col "x" INT8 (oid 20), text fmt
+        // RowDescription ('T') 1 col "x" INT8 (oid 20), format=0
         discard wb.put_u8(b'T');
         discard wb.put_i32_be(26);
         discard wb.put_i16_be(1);
@@ -75,6 +75,18 @@ fn push_parse_describe_ok(wb: &mut WriteBuf, has_row: bool) {
         discard wb.put_u8(b'n');
         discard wb.put_i32_be(4);
     }
+}
+
+fn push_i64_bin_data_row(wb: &mut WriteBuf, v: i64) {
+    discard wb.put_u8(b'D');
+    discard wb.put_i32_be(18);
+    discard wb.put_i16_be(1);
+    discard wb.put_i32_be(8);
+    discard wb.put_i64_be(v);
+}
+
+fn push_parse_describe_ok(wb: &mut WriteBuf, has_row: bool) {
+    push_prep_ok(wb, has_row);
     // BindComplete ('2')
     discard wb.put_u8(b'2');
     discard wb.put_i32_be(4);
@@ -107,23 +119,7 @@ fn read_be_u32(b: Slice<u8>, at: usize): u32 {
     return ((b[at] as u32) << 24) | ((b[at + 1] as u32) << 16) | ((b[at + 2] as u32) << 8) | (b[at + 3] as u32);
 }
 
-fn verify_pipeline_packet(pkt: Slice<u8>): i32 {
-    // Expect: P, D, B, E (op0), P, D, B, E (op1), P, D, B, E (op2), S (Sync)
-    let want: u8[13] = [
-        b'P',
-        b'D',
-        b'B',
-        b'E',
-        b'P',
-        b'D',
-        b'B',
-        b'E',
-        b'P',
-        b'D',
-        b'B',
-        b'E',
-        b'S',
-    ];
+fn verify_tags(pkt: Slice<u8>, want: Slice<u8>): i32 {
     var off: usize = 0;
     var count: usize = 0;
     while (off < pkt.len()) {
@@ -135,13 +131,23 @@ fn verify_pipeline_packet(pkt: Slice<u8>): i32 {
         if (flen < 4 || off + 1 + flen > pkt.len()) {
             return -2;
         }
-        if (count >= 13 || tag != want[count]) {
+        if (count >= want.len() || tag != want[count]) {
             return -3;
         }
         count += 1;
         off += 1 + flen;
     }
-    return if (count == 13) { 0 } else { -4 };
+    return if (count == want.len()) { 0 } else { -4 };
+}
+
+fn verify_preprepare_packet(pkt: Slice<u8>): i32 {
+    let want: u8[7] = [b'P', b'D', b'P', b'D', b'P', b'D', b'S'];
+    return verify_tags(pkt, &want);
+}
+
+fn verify_exec_pipeline_packet(pkt: Slice<u8>): i32 {
+    let want: u8[7] = [b'B', b'E', b'B', b'E', b'B', b'E', b'S'];
+    return verify_tags(pkt, &want);
 }
 
 fn test_single_write_and_error_recovery(): i32 {
@@ -175,49 +181,64 @@ fn test_single_write_and_error_recovery(): i32 {
             discard sock.read(&mut rbuf[..]);
             write_startup_ok(&mut sock);
 
-            // Read ONE buffer containing entire 3-op pipeline + Sync
-            let n1 = match sock.read(&mut rbuf[..]) {
+            // 1. Pre-prepare phase: ONE single write [P, D, P, D, P, D, S]
+            let n1p = match sock.read(&mut rbuf[..]) {
                 ok(n) => n,
                 err(_) => {
                     return 11;
                 },
             };
-            // Give small check that the first read contains all 13 PG frames; if TCP fragmented,
-            // wait briefly only if incomplete (loopback single write usually arrives intact).
-            var acc = ArrayList<u8>.with_capacity(n1);
-            acc.extend_from_slice(rbuf[0..n1]);
-            if (verify_pipeline_packet(acc.as_slice()) != 0) {
+            if (verify_preprepare_packet(rbuf[0..n1p]) != 0) {
                 return 12;
             }
-
-            // Send responses for 3 ops: INSERT(1), SELECT("99"), UPDATE(2), ReadyForQuery('I')
             var wb = WriteBuf.new(512);
-            push_parse_describe_ok(&mut wb, false);
-            push_cmd_complete(&mut wb, "INSERT 0 1");
-            push_parse_describe_ok(&mut wb, true);
-            push_text_data_row(&mut wb, "99");
-            push_cmd_complete(&mut wb, "SELECT 1");
-            push_parse_describe_ok(&mut wb, false);
-            push_cmd_complete(&mut wb, "UPDATE 2");
+            push_prep_ok(&mut wb, false);
+            push_prep_ok(&mut wb, true);
+            push_prep_ok(&mut wb, false);
             push_ready(&mut wb, b'I');
             discard sock.write(wb.as_slice());
 
-            // Second batch: op 0 succeeds (INSERT 0 1), op 1 fails at Execute with SQLSTATE 23505,
-            // op 2 ignored by server, trailing ReadyForQuery('I')
-            let n2 = match sock.read(&mut rbuf[..]) {
+            // 2. Execute phase: ONE single write [B, E, B, E, B, E, S] (all cache hits!)
+            let n1e = match sock.read(&mut rbuf[..]) {
                 ok(n) => n,
                 err(_) => {
                     return 13;
                 },
             };
-            if (verify_pipeline_packet(rbuf[0..n2]) != 0) {
+            if (verify_exec_pipeline_packet(rbuf[0..n1e]) != 0) {
                 return 14;
             }
             wb.clear();
-            push_parse_describe_ok(&mut wb, false);
+            discard wb.put_u8(b'2');
+            discard wb.put_i32_be(4);
             push_cmd_complete(&mut wb, "INSERT 0 1");
-            push_parse_describe_ok(&mut wb, false);
-            // ErrorResponse ('E'): S ERROR, C 23505, M dup
+            discard wb.put_u8(b'2');
+            discard wb.put_i32_be(4);
+            push_i64_bin_data_row(&mut wb, 99);
+            push_cmd_complete(&mut wb, "SELECT 1");
+            discard wb.put_u8(b'2');
+            discard wb.put_i32_be(4);
+            push_cmd_complete(&mut wb, "UPDATE 2");
+            push_ready(&mut wb, b'I');
+            discard sock.write(wb.as_slice());
+
+            // 3. Second batch uses identical cached "INSERT INTO t VALUES (1)" -> ZERO pre-prepare!
+            // Reads ONE write [B, E, B, E, B, E, S]; op 0 succeeds (INSERT 0 1), op 1 fails 23505
+            let n2 = match sock.read(&mut rbuf[..]) {
+                ok(n) => n,
+                err(_) => {
+                    return 15;
+                },
+            };
+            if (verify_exec_pipeline_packet(rbuf[0..n2]) != 0) {
+                return 16;
+            }
+            wb.clear();
+            discard wb.put_u8(b'2');
+            discard wb.put_i32_be(4);
+            push_cmd_complete(&mut wb, "INSERT 0 1");
+            discard wb.put_u8(b'2');
+            discard wb.put_i32_be(4);
             let epay = "SERROR\0VERROR\0C23505\0Mduplicate key\0\0".bytes();
             discard wb.put_u8(b'E');
             discard wb.put_i32_be((4 + epay.len()) as i32);
@@ -225,12 +246,42 @@ fn test_single_write_and_error_recovery(): i32 {
             push_ready(&mut wb, b'I');
             discard sock.write(wb.as_slice());
 
-            // Third query (reuse connection after mid-batch pipeline error!)
-            discard sock.read(&mut rbuf[..]);
+            // 4. Third query (reuse connection after mid-batch pipeline error! Pre-prepare + execute)
+            discard sock.read(&mut rbuf[..]); // P, D, S for SELECT 7::bigint
             wb.clear();
-            push_parse_describe_ok(&mut wb, true);
-            push_text_data_row(&mut wb, "7");
+            push_prep_ok(&mut wb, true);
+            push_ready(&mut wb, b'I');
+            discard sock.write(wb.as_slice());
+
+            discard sock.read(&mut rbuf[..]); // B, E, S
+            wb.clear();
+            discard wb.put_u8(b'2');
+            discard wb.put_i32_be(4);
+            push_i64_bin_data_row(&mut wb, 7);
             push_cmd_complete(&mut wb, "SELECT 1");
+            push_ready(&mut wb, b'I');
+            discard sock.write(wb.as_slice());
+
+            // 5. Fourth batch (cached "SELECT 7::bigint AS x"): server emits extra RowDescription + DataRow
+            // after CommandComplete! Must immediately fail protocol_error without spinning!
+            discard sock.read(&mut rbuf[..]); // B, E, S
+            wb.clear();
+            discard wb.put_u8(b'2');
+            discard wb.put_i32_be(4);
+            push_i64_bin_data_row(&mut wb, 7);
+            push_cmd_complete(&mut wb, "SELECT 1");
+            // Stray post-completion RowDescription + DataRow + ReadyForQuery
+            discard wb.put_u8(b'T');
+            discard wb.put_i32_be(26);
+            discard wb.put_i16_be(1);
+            discard wb.put_bytes("x\0".bytes());
+            discard wb.put_u32_be(0);
+            discard wb.put_i16_be(0);
+            discard wb.put_u32_be(20);
+            discard wb.put_i16_be(8);
+            discard wb.put_i32_be(-1);
+            discard wb.put_i16_be(0);
+            push_i64_bin_data_row(&mut wb, 888);
             push_ready(&mut wb, b'I');
             discard sock.write(wb.as_slice());
             return 0;
@@ -306,11 +357,11 @@ fn test_single_write_and_error_recovery(): i32 {
         return 29;
     }
 
-    // Batch 2: mid-batch error
+    // Batch 2: mid-batch error (all cached statements -> [B, E, B, E, B, E, S])
     var b2 = conn.batch();
-    b2.push_exec("INSERT INTO t VALUES (2)", &empty);
     b2.push_exec("INSERT INTO t VALUES (1)", &empty);
-    b2.push_exec("INSERT INTO t VALUES (3)", &empty);
+    b2.push_exec("INSERT INTO t VALUES (1)", &empty);
+    b2.push_exec("INSERT INTO t VALUES (1)", &empty);
     var r2 = match b2.send() {
         ok(r) => move r,
         err(_) => {
@@ -319,15 +370,15 @@ fn test_single_write_and_error_recovery(): i32 {
         },
     };
     match r2.next_exec() {
-        ok(n) => {
-            if (n != 1) {
-                discard (move th).join();
-                return 31;
-            }
-        },
-        err(_) => {
+        ok(_) => {
             discard (move th).join();
-            return 32;
+            return 31;
+        },
+        err(e) => {
+            if (e.kind != .batch_aborted || e.detail.view() != "rolled back with batch") {
+                discard (move th).join();
+                return 32;
+            }
         },
     }
     match r2.next_exec() {
@@ -348,14 +399,14 @@ fn test_single_write_and_error_recovery(): i32 {
             return 35;
         },
         err(e) => {
-            if (e.kind != .invalid_argument) {
+            if (e.kind != .batch_aborted) {
                 discard (move th).join();
                 return 36;
             }
         },
     }
 
-    // Batch 3 (single op or scalar): verify connection is healthy and reusable!
+    // Batch 3: verify connection is healthy and reusable!
     var b3 = conn.batch();
     b3.push_query("SELECT 7::bigint AS x", &empty);
     var r3 = match b3.execute() {
@@ -375,6 +426,22 @@ fn test_single_write_and_error_recovery(): i32 {
         err(_) => {
             discard (move th).join();
             return 39;
+        },
+    }
+
+    // Batch 4: stray RowDescription + DataRow after CommandComplete must fail protocol_error immediately
+    var b4 = conn.batch();
+    b4.push_query("SELECT 7::bigint AS x", &empty);
+    match b4.execute() {
+        ok(_) => {
+            discard (move th).join();
+            return 40;
+        },
+        err(e) => {
+            if (e.kind != .protocol_error || !conn.is_broken()) {
+                discard (move th).join();
+                return 41;
+            }
         },
     }
 

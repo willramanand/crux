@@ -154,10 +154,50 @@ pub(std) interface WireDriver {
     fn cancel_handle(self: &mut Self): SqlCancel;
     /// Clears the timeout and detaches the handed-out `SqlCancel`s (pool return).
     fn reset_controls(self: &mut Self);
-    /// Executes a batch of operations in order. The default implementation executes sequentially
-    /// and aborts remaining entries on the first error; PostgreSQL overrides this with single-write
-    /// extended-protocol pipelining.
+    /// Maximum single outbound packet size supported for batched `INSERT`s.
+    fn max_bulk_packet_bytes(self: &Self): usize {
+        discard self;
+        return 1048576;
+    }
+    /// True when this driver supports native streaming binary bulk COPY (`bulk_copy_*`).
+    fn supports_bulk_copy(self: &Self): bool {
+        discard self;
+        return false;
+    }
+    /// Begins a native binary bulk COPY into `quoted_table` for `cols`.
+    fn bulk_copy_begin(self: &mut Self, quoted_table: StringView, cols: Slice<String>) fails SqlError {
+        discard move self;
+        discard quoted_table;
+        discard cols;
+        return err(SqlError.of(.unsupported_dialect_feature));
+    }
+    /// Appends one row's fields (`row_args`) to the active bulk COPY stream.
+    fn bulk_copy_row(self: &mut Self, row_args: &WireArgs) fails SqlError {
+        discard move self;
+        discard row_args;
+        return err(SqlError.of(.unsupported_dialect_feature));
+    }
+    /// Completes the active bulk COPY stream and returns the number of inserted rows.
+    fn bulk_copy_finish(self: &mut Self): u64 fails SqlError {
+        discard move self;
+        return err(SqlError.of(.unsupported_dialect_feature));
+    }
+    /// Aborts an active bulk COPY stream after a client-side encoding error.
+    fn bulk_copy_abort(self: &mut Self, reason: StringView) {
+        discard move self;
+        discard reason;
+    }
+    /// Executes a batch of operations atomically in order. The default implementation wraps the
+    /// batch in a transaction when not already in one, executes sequentially, and aborts/rolls back
+    /// all entries on the first error; PostgreSQL overrides this with single-pipeline execution.
     fn execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<BatchResult> fails SqlError {
+        if (ops.is_empty()) {
+            return ok(ArrayList<BatchResult>.new());
+        }
+        let started_tx = !self.in_transaction();
+        if (started_tx) {
+            try self.begin(&TxOptions.default());
+        }
         var out = ArrayList<BatchResult>.with_capacity(ops.len());
         var i: usize = 0;
         var aborted = false;
@@ -166,7 +206,7 @@ pub(std) interface WireDriver {
                 out.push(
                     BatchResult.failed {
                         err: SqlError.with_detail(
-                            .invalid_argument,
+                            .batch_aborted,
                             0,
                             "batch command aborted by earlier error"
                         ),
@@ -210,7 +250,21 @@ pub(std) interface WireDriver {
                                 self.close_stmt(sid);
                                 if let fe = move fetch_err {
                                     if (self.is_broken() || fe.cause == .cancelled || fe.cause == .timeout) {
+                                        if (started_tx && !self.is_broken()) {
+                                            discard self.rollback();
+                                        }
                                         return err(move fe);
+                                    }
+                                    var k: usize = 0;
+                                    while (k < out.len()) {
+                                        out[k] = BatchResult.failed {
+                                            err: SqlError.with_detail(
+                                                .batch_aborted,
+                                                0,
+                                                "rolled back with batch"
+                                            ),
+                                        };
+                                        k += 1;
                                     }
                                     out.push(BatchResult.failed { err: move fe });
                                     aborted = true;
@@ -221,7 +275,21 @@ pub(std) interface WireDriver {
                             err(e) => {
                                 self.close_stmt(sid);
                                 if (self.is_broken() || e.cause == .cancelled || e.cause == .timeout) {
+                                    if (started_tx && !self.is_broken()) {
+                                        discard self.rollback();
+                                    }
                                     return err(move e);
+                                }
+                                var k: usize = 0;
+                                while (k < out.len()) {
+                                    out[k] = BatchResult.failed {
+                                        err: SqlError.with_detail(
+                                            .batch_aborted,
+                                            0,
+                                            "rolled back with batch"
+                                        ),
+                                    };
+                                    k += 1;
                                 }
                                 out.push(BatchResult.failed { err: move e });
                                 aborted = true;
@@ -236,7 +304,21 @@ pub(std) interface WireDriver {
                             err(e) => {
                                 self.close_stmt(sid);
                                 if (self.is_broken() || e.cause == .cancelled || e.cause == .timeout) {
+                                    if (started_tx && !self.is_broken()) {
+                                        discard self.rollback();
+                                    }
                                     return err(move e);
+                                }
+                                var k: usize = 0;
+                                while (k < out.len()) {
+                                    out[k] = BatchResult.failed {
+                                        err: SqlError.with_detail(
+                                            .batch_aborted,
+                                            0,
+                                            "rolled back with batch"
+                                        ),
+                                    };
+                                    k += 1;
                                 }
                                 out.push(BatchResult.failed { err: move e });
                                 aborted = true;
@@ -246,13 +328,34 @@ pub(std) interface WireDriver {
                 },
                 err(e) => {
                     if (self.is_broken() || e.cause == .cancelled || e.cause == .timeout) {
+                        if (started_tx && !self.is_broken()) {
+                            discard self.rollback();
+                        }
                         return err(move e);
+                    }
+                    var k: usize = 0;
+                    while (k < out.len()) {
+                        out[k] = BatchResult.failed {
+                            err: SqlError.with_detail(
+                                .batch_aborted,
+                                0,
+                                "rolled back with batch"
+                            ),
+                        };
+                        k += 1;
                     }
                     out.push(BatchResult.failed { err: move e });
                     aborted = true;
                 },
             }
             i += 1;
+        }
+        if (started_tx) {
+            if (aborted) {
+                try self.rollback();
+            } else {
+                try self.commit();
+            }
         }
         return ok(move out);
     }
