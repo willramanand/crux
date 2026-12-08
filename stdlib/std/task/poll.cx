@@ -361,6 +361,16 @@ pub fn Poller.len(self: &Self): usize {
     return self.live;
 }
 
+/// The underlying OS poller handle (Windows `\Device\Afd` / Linux epoll fd).
+pub(std) fn Poller.os_handle(self: &Self): usize {
+    return self.afd;
+}
+
+/// The underlying wake handle (Windows IOCP handle / Linux eventfd).
+pub(std) fn Poller.wake_handle(self: &Self): usize {
+    return self.wake.get().handle;
+}
+
 /// Watches socket `sock` (raw SOCKET / fd, nonblocking) for `interest` (`READABLE` |
 /// `WRITABLE`); events carry `token`. Returns the registration id for `modify` / `deregister`.
 /// The socket must stay open until `deregister`.
@@ -425,6 +435,7 @@ pub fn Poller.register(self: &mut Self, sock: usize, token: u64, interest: u32):
 pub fn Poller.modify(self: &mut Self, id: usize, interest: u32) {
     @target::os("windows") {
         var cancel = false;
+        var queue = false;
         if let reg = &mut self.regs[id] {
             if (reg.interest == interest) {
                 return;
@@ -436,11 +447,13 @@ pub fn Poller.modify(self: &mut Self, id: usize, interest: u32) {
                     reg.stale = true;
                     cancel = true;
                 }
+            } else {
+                queue = true;
             }
         }
         if (cancel) {
             self.cancel_poll(id);
-        } else {
+        } else if (queue) {
             self.queue_rearm(id);
         }
         return;
@@ -579,11 +592,12 @@ pub fn Poller.wait(self: &mut Self, out: &mut ArrayList<PollEvent>, timeout: Dur
             }
             let f = flags[i];
             // EPOLLIN 1, EPOLLPRI 2, EPOLLOUT 4, EPOLLERR 8, EPOLLHUP 16, EPOLLRDHUP 8192.
+            let hangup_err = (f & (8 | 16)) != 0;
             let closed = (f & (8 | 16 | 8192)) != 0;
             out.push(PollEvent {
                 token: self.tokens[s],
                 readable: (f & (1 | 2)) != 0 || closed,
-                writable: (f & 4) != 0 || (f & 8) != 0,
+                writable: (f & 4) != 0 || hangup_err,
                 closed: closed,
             });
         }
@@ -806,7 +820,7 @@ fn Poller.complete(self: &mut Self, id: usize, out: &mut ArrayList<PollEvent>) {
                 let ev = reg.info.events;
                 let closed = (ev & (AFD_POLL_DISCONNECT | AFD_POLL_ABORT | AFD_POLL_LOCAL_CLOSE | AFD_POLL_CONNECT_FAIL)) != 0;
                 let rd = (ev & (AFD_POLL_RECEIVE | AFD_POLL_ACCEPT | AFD_POLL_DISCONNECT | AFD_POLL_ABORT | AFD_POLL_CONNECT_FAIL)) != 0;
-                let wr = (ev & (AFD_POLL_SEND | AFD_POLL_ABORT | AFD_POLL_CONNECT_FAIL)) != 0;
+                let wr = (ev & (AFD_POLL_SEND | AFD_POLL_ABORT | AFD_POLL_CONNECT_FAIL | AFD_POLL_LOCAL_CLOSE)) != 0;
                 let want_r = (reg.interest & READABLE) != 0;
                 let want_w = (reg.interest & WRITABLE) != 0;
                 if ((rd && want_r) || (wr && want_w) || closed) {

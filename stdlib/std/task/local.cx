@@ -154,6 +154,17 @@ pub unsafe fn LocalExecutor.spawn_in<O: task::Operation>(
 /// Polls every woken task once (a task woken during its own poll waits for the next call).
 /// Returns the polls made: 0 means nothing is ready, so a frame loop moves on.
 pub fn LocalExecutor.run_until_stalled(self: &mut Self): usize {
+    return self.poll_woken(null);
+}
+
+/// Polls every woken task once with `reactor` in its context (so tasks awaiting timers or
+/// reactor-backed sockets can register and wake cleanly). Returns the polls made: 0 means
+/// nothing is ready.
+pub fn LocalExecutor.run_until_stalled_with(self: &mut Self, reactor: &mut task::Reactor): usize {
+    return self.poll_woken(move reactor);
+}
+
+fn LocalExecutor.poll_woken(self: &mut Self, var reactor: (&mut task::Reactor)?): usize {
     var polls: usize = 0;
     var i: usize = 0;
     while (i < self.entries.len()) {
@@ -172,8 +183,13 @@ pub fn LocalExecutor.run_until_stalled(self: &mut Self): usize {
                     data,
                     task::WakerVtable { wake: wake, clone: same, release: nothing }
                 );
-                var cx = task::Context.from_waker(&waker);
-                done = poll(task_address, &mut cx);
+                if let r = &mut reactor {
+                    var cx = task::Context.with_reactor(&waker, *r);
+                    done = poll(task_address, &mut cx);
+                } else {
+                    var cx = task::Context.from_waker(&waker);
+                    done = poll(task_address, &mut cx);
+                }
             }
             polls += 1;
             if (done) {
